@@ -117,11 +117,12 @@ export function Reader({
   const [viewing, setViewing] = useState<Attachment | null>(null)
   const desk = useDesk()
 
-  // Real mail: its bodies, fetched now if the service hasn't yet.
+  // Real mail: its bodies, fetched now if the service hasn't yet: those of each thread whose messages it shows, again
+  // when another thread joins the conversation while it is open (loadBodies skips any loaded or loading).
+  const showing = thread ? threadsShowing(thread).join('\n') : ''
   useEffect(() => {
-    // A conversation loads the bodies of each thread whose messages it shows.
-    if (thread && SOURCE === 'service') for (const id of threadsShowing(thread)) void loadBodies(id)
-  }, [thread?.id])
+    if (showing && SOURCE === 'service') for (const id of showing.split('\n')) void loadBodies(id)
+  }, [showing])
 
   // A new thread opens its newest message, and any that were unread.
   useEffect(() => {

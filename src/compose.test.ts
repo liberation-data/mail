@@ -195,4 +195,13 @@ describe('a reply from one account\u2019s own mailbox', () => {
     expect(composeRoute(answerRoute('forward', 'gmail:a@x.example:t:1', null))).toEqual({ mode: 'forward', threadId: 'gmail:a@x.example:t:1', account: null })
     expect(composeRoute('new:a@x.example')).toEqual({ mode: 'new', threadId: null, account: 'a@x.example' })
   })
+
+  it('scopes Reply All and Forward too, and reads a route saved before scopes as the whole conversation', () => {
+    expect(composeRoute(answerRoute('replyAll', 'gmail:a@x.example:t:1', 'a@x.example'))).toEqual({ mode: 'replyAll', threadId: 'gmail:a@x.example:t:1', account: 'a@x.example' })
+    expect(composeRoute(answerRoute('forward', 'gmail:a@x.example:t:1', 'a@x.example'))).toEqual({ mode: 'forward', threadId: 'gmail:a@x.example:t:1', account: 'a@x.example' })
+    // An @ in the thread id is not an account.
+    expect(composeRoute('replyAll:gmail:a@x.example:t:1')).toEqual({ mode: 'replyAll', threadId: 'gmail:a@x.example:t:1', account: null })
+    expect(composeRoute('reply@:t-1')).toEqual({ mode: 'reply', threadId: 't-1', account: null })
+    expect(composeRoute('junk@a@x.example:t-1')).toEqual({ mode: 'new', threadId: null, account: null })
+  })
 })

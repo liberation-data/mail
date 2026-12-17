@@ -246,9 +246,11 @@ export function Compose() {
   const start = (written: string) => startingBody(written, originalNow.current)
 
   // Replying before the original's body has loaded (real mail): load it, and quote it below what is there once it comes.
+  // Again as its threads come: a Compose window restored at launch opens before the mail has loaded.
+  const toLoad = threadId ? (conversationById(threadId, mode === 'new' ? null : startFrom)?.members ?? [threadId]).join('\n') : ''
   useEffect(() => {
-    if (threadId && SOURCE === 'service') for (const id of conversationById(threadId, mode === 'new' ? null : startFrom)?.members ?? [threadId]) void loadBodies(id)
-  }, [threadId])
+    if (toLoad && SOURCE === 'service') for (const id of toLoad.split('\n')) void loadBodies(id)
+  }, [toLoad])
   const quoted = useRef(original !== '' || Boolean(restored))
   useEffect(() => {
     const editor = body.current

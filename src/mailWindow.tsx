@@ -336,11 +336,12 @@ export function MailWindow({
   // New message, the button or File › New message with this window in front, starts from the account it shows.
   const newMessage = () => onCompose(newMessageRoute(accountShown ? account : null))
   useCommand(Commands.compose, newMessage)
-  // From one account's own mailbox (not a search), a reply answers what that mailbox shows.
+  // From one account's own mailbox (not a search), a reply answers what that mailbox shows: the menu's or the reader's.
   const answering = accountShown && !hits ? account : null
-  useCommand(Commands.reply, () => thread && onCompose(answerRoute('reply', thread.id, answering)), { enabled: Boolean(thread) })
-  useCommand(Commands.replyAll, () => thread && onCompose(answerRoute('replyAll', thread.id, answering)), { enabled: Boolean(thread) })
-  useCommand(Commands.forward, () => thread && onCompose(answerRoute('forward', thread.id, answering)), { enabled: Boolean(thread) })
+  const answerWith = (mode: 'reply' | 'replyAll' | 'forward') => thread && onCompose(answerRoute(mode, thread.id, answering))
+  useCommand(Commands.reply, () => answerWith('reply'), { enabled: Boolean(thread) })
+  useCommand(Commands.replyAll, () => answerWith('replyAll'), { enabled: Boolean(thread) })
+  useCommand(Commands.forward, () => answerWith('forward'), { enabled: Boolean(thread) })
   useCommand(Commands.next, () => step(1), { enabled: (mediaBrowse ? files : listed).length > 0 && !showOutbox })
   useCommand(Commands.previous, () => step(-1), { enabled: (mediaBrowse ? files : listed).length > 0 && !showOutbox })
   useCommand(Commands.undo, () => undo(), { enabled: () => !isEditing() })
@@ -663,7 +664,7 @@ export function MailWindow({
     <Reader
       thread={thread}
       wasUnread={Boolean(thread && (thread.unread || rowKept(thread, kept)))}
-      onReply={mode => thread && onCompose(`${mode}:${thread.id}`)}
+      onReply={answerWith}
       back={mediaPlace ? { label: filters ? 'Matching Media' : 'Media', onBack: () => setReading(false) } : undefined}
     />
   )

@@ -51,13 +51,13 @@ export const appendOriginal = (state: EditorState, original: string): Transactio
  * A Compose window's route, "<mode>:<thread id>", read safely: anything unknown is a new message. The id is
  * everything after the first colon, since real mail's thread ids have colons of their own ("gmail:…"). A new
  * message's route may name the account (its address) to start from instead, "new:<address>": the account
- * whose mailbox was showing.
+ * whose mailbox was showing. A reply's or forward's may name that account too, "<mode>@<address>:<thread id>"
+ * ([answerRoute]); one without it (any saved before) reads the whole conversation.
  */
 export function composeRoute(route: string): { mode: ComposeMode; threadId: string | null; account: string | null } {
   const at = route.indexOf(':')
   const named = at < 0 ? route : route.slice(0, at)
   const rest = at < 0 ? null : route.slice(at + 1) || null
-  // A reply's route may name the account whose mailbox it was written from: `reply@<address>:<thread>`.
   const by = named.indexOf('@')
   const kind = by < 0 ? named : named.slice(0, by)
   const scope = by < 0 ? null : named.slice(by + 1) || null
