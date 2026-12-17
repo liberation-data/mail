@@ -239,4 +239,12 @@ describe('changes saved through the service', () => {
     const f = (async () => new Response('not json', { status: 502 })) as typeof fetch
     expect(await sendChanges(['t1'], { unread: false }, f)).toEqual([{ id: 't1', error: 'The Mail service said no (HTTP 502).' }])
   })
+  it('keeps a message\'s Message-ID, and a conversation only when it is not the thread\'s own', () => {
+    const joined = thread({ id: 'gmail:me@example.com:t:2', conversation: 'gmail:me@example.com:t:1', messages: [{ ...thread({}).messages[0]!, messageId: '<a@example.org>' }] })
+    const alone = thread({ id: 'gmail:me@example.com:t:3', conversation: 'gmail:me@example.com:t:3' })
+    const { threads } = toThreads([{ me: 'me@example.com', threads: [joined, alone, thread({})], next: null }])
+    expect(threads.map(t => t.conversation)).toEqual(['gmail:me@example.com:t:1', undefined, undefined])
+    expect(threads[0]!.messages[0]!.messageId).toBe('<a@example.org>')
+    expect(threads[2]!.messages[0]).not.toHaveProperty('messageId')
+  })
 })
