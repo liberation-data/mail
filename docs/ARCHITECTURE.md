@@ -52,6 +52,7 @@ One adapter per provider, in order: **Gmail** (REST API; `history.list` from the
 (:Account)-[:OWNS]->(:Thread)<-[:IN_THREAD]-(:Message)-[:HAS_ATTACHMENT]->(:Attachment)
 (:Person)-[:SENT]->(:Message)-[:TO|CC]->(:Person)
 (:Thread|:Message)-[:LABELLED]->(:Label)      // INBOX, TRASH, quiet:newsletter, user labels
+(:Message)-[:IS]->(:MessageId)-[:REPLIES_TO|REFERS_TO]->(:MessageId)   // by Message-ID, In-Reply-To, References
 ```
 
 ```ts

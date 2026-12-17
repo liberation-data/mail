@@ -121,6 +121,22 @@ class ThreadingTest {
         assertEquals(0L, store.threadingUnreadCount(home))
     }
 
+    @Test
+    fun `headers read again are stored as a fetch stores them, and read back`() {
+        val headers = mapOf("message-id" to "<r@x>", "in-reply-to" to "<p@x>", "references" to "<o@x> <p@x>")
+        storedBefore("h1", 0)
+        store.saveThreading(store.threadingUnread(home, 10).map { it.withThreading(headers) })
+        store.saveFetched(home, listOf(Mapping.parse(home, gm("h2", "ht", headers))))
+        val (again, fetched) = store.messages(listOf(Ids.message(home, "h1"), Ids.message(home, "h2"))).sortedBy { it.providerId }
+        for (m in listOf(again, fetched)) {
+            assertEquals("r@x", m.messageId, m.providerId)
+            assertEquals("p@x", m.inReplyTo, m.providerId)
+            assertEquals(listOf("o@x", "p@x"), m.references, m.providerId)
+            assertEquals(true, m.idsRead, m.providerId)
+        }
+        assertEquals(store.messagesOf(listOf(Ids.thread(home, "ht"))).size, 2)
+    }
+
     /** A message as Mail stored it before it kept threading headers: fetched, its headers never read. */
     private fun storedBefore(providerId: String, order: Long): MessageNode {
         val node = MessageNode(

@@ -13,6 +13,7 @@ import org.drivine.annotation.Unique
  *   (:Person)-[:SENT]->(:Message)-[:TO|CC]->(:Person)
  *   (:Message)-[:LABELLED]->(:Label)
  *   (:Message)-[:HAS_BODY]->(:Body)
+ *   (:Message)-[:IS]->(:MessageId)-[:REPLIES_TO|REFERS_TO]->(:MessageId)   // threads from headers
  *
  * Every id is the provider's own, namespaced by account (`gmail:<account>:<id>`), so a resync matches what is there
  * rather than adding to it. A few values are kept on the nodes as well as in the edges (a message's sender and
