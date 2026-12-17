@@ -1,0 +1,285 @@
+package org.liberationdata.mail.imap
+
+import jakarta.mail.FetchProfile
+import jakarta.mail.Flags
+import jakarta.mail.FolderNotFoundException
+import jakarta.mail.Message
+import jakarta.mail.MessagingException
+import jakarta.mail.UIDFolder
+import jakarta.mail.search.FlagTerm
+import org.eclipse.angus.mail.imap.AppendUID
+import org.eclipse.angus.mail.imap.IMAPFolder
+import org.eclipse.angus.mail.imap.IMAPMessage
+import org.liberationdata.mail.gmail.ChangeFailedException
+import org.liberationdata.mail.gmail.Ids
+import org.liberationdata.mail.gmail.ThreadChange
+import org.liberationdata.mail.gmail.ThreadChanger
+import org.liberationdata.mail.store.Gmail
+import org.liberationdata.mail.store.MailStore
+import org.liberationdata.mail.store.MessageNode
+import java.time.Duration
+import java.util.concurrent.TimeUnit
+
+/**
+ * Read, flag, Archive, Trash and back (Undo) on an IMAP account, made on the server, then in the store as the server
+ * now holds it. Each message of the thread is changed where it is (an IMAP thread is one message, until conversations
+ * join them; many are handled the same way):
+ *
+ *  - read: STORE +FLAGS (\Seen) on every unread one; unread: -FLAGS (\Seen) on the latest (not a draft), as Gmail's
+ *    Mark as Unread does. Flag: +FLAGS (\Flagged) on the latest; unflag: -FLAGS on every flagged one.
+ *  - a mailbox: each message that isn't there yet is moved. Inbox: to INBOX (Sent and Drafts stay where they are,
+ *    unless in the Trash). Archive: to the server's Archive folder; out of the Trash, mail the account sent goes back
+ *    to Sent (that is where Undo of Trash on a sent message asks for "archive"). Trash: to the Trash folder. A server
+ *    with no Archive (or Trash) folder is said so in words; Mail never makes one up.
+ *  - a move is MOVE (RFC 6851) where the server offers it; otherwise COPY, STORE +FLAGS (\Deleted), then UID EXPUNGE
+ *    of just those messages where the server offers UIDPLUS. Without UIDPLUS, EXPUNGE would also remove whatever else
+ *    is marked \Deleted in that folder (another app's choice to make), so it is sent only when a SEARCH DELETED finds
+ *    nothing but the messages moved; otherwise they are left marked \Deleted for the server or that app to expunge.
+ *    Mail treats a message marked \Deleted as gone either way.
+ *  - Quiet: IMAP has nothing to keep it in, so putting mail in Quiet is refused in words; taking it out is nothing
+ *    to do.
+ *
+ * A moved message has a new UID in its new folder. Where the server gives it (COPYUID/MOVEUID, from UIDPLUS), or it
+ * is found there by Message-ID (among the UIDs from the folder's UIDNEXT before the move), the stored message gets
+ * its new provider id in place: its id and its thread's stay, so the conversation never leaves the window to come
+ * back as a new one. One not found keeps its labels as moved and the account syncs at once, which brings it under its
+ * new id.
+ *
+ * Flags are set before a move, where the message is; MOVE and COPY take them along. Folders are opened read-write
+ * (SELECT) only here, one at a time, and closed without expunging; the sync's and bodies' stay read-only. A change
+ * holds [ImapConnection.changing], so the sync never compares a folder with the store halfway through one.
+ *
+ * Errors are said in words with the service's name and the error's kind, never the server's own text (which can
+ * quote what was sent) nor the password.
+ */
+class ImapChanges(
+    private val connection: ImapConnection,
+    private val store: MailStore,
+    private val account: String,
+    private val log: (String) -> Unit = ::println,
+    /** Asks the account's sync to run now: after a move whose new UID isn't known, or mail not where it was. */
+    private val syncSoon: () -> Unit = {},
+    /** Extensions Mail acts as if the server lacked (MOVE, UIDPLUS): for tests of the paths taken without them. */
+    private val lacking: Set<String> = emptySet(),
+) : ThreadChanger {
+    private val service get() = Presets.label(connection.settings)
+    private val email = Ids.emailOf(account)
+
+    /** A stored message where the server has it, and its flags as they will be. */
+    private class At(val node: MessageNode, val role: Role, val uidValidity: Long, val uid: Long) {
+        var seen = Gmail.UNREAD !in node.labelIds.orEmpty()
+        var flagged = Gmail.STARRED in node.labelIds.orEmpty()
+        fun labels(role: Role = this.role) = ImapFolders.labels(role, seen, flagged).toSet()
+    }
+
+    override fun apply(threadId: String, change: ThreadChange, deadline: Long?) {
+        if (change.isEmpty) return
+        if (change.quiet != null && change.quiet != "none") throw ChangeFailedException(NO_QUIET.format(service))
+        if (store.thread(threadId) == null) throw ChangeFailedException("That conversation is gone.")
+        val wait = deadline?.let { it - System.nanoTime() } ?: LOCK_WAIT.toNanos()
+        if (!connection.changing.tryLock(maxOf(0, wait), TimeUnit.NANOSECONDS)) throw ChangeFailedException(tooSlow())
+        try {
+            connection.changesMade.incrementAndGet()
+            make(threadId, change, deadline)
+        } catch (e: ChangeFailedException) {
+            throw e
+        } catch (e: ImapSignInException) {
+            // Already in words, without the password.
+            throw ChangeFailedException(e.message ?: "Mail couldn't sign in to $service.")
+        } catch (e: FolderNotFoundException) {
+            syncSoon()
+            throw ChangeFailedException("A folder Mail uses is gone from $service. Mail is reading its folders again; try again in a moment.")
+        } catch (e: MessagingException) {
+            throw ChangeFailedException("$service didn't make the change (${e.javaClass.simpleName}). Try again in a moment.")
+        } finally {
+            connection.changing.unlock()
+        }
+    }
+
+    private fun make(threadId: String, change: ThreadChange, deadline: Long?) {
+        val messages = store.messagesOf(listOf(threadId)).sortedWith(compareBy({ it.at ?: 0 }, { it.id }))
+        val at = messages.mapNotNull { m -> ImapFolders.parse(m.providerId)?.let { (r, v, u) -> At(m, r, v, u) } }
+        if (at.isEmpty()) throw ChangeFailedException("That conversation is gone.")
+        val folders = store.imapFolders(account).mapNotNull { f -> Role.of(f.role)?.let { it to f.name } }.toMap()
+        // Where each message goes, worked out first: a folder the server lacks is said before anything is changed.
+        val moves = change.mailbox?.let { mailbox -> at.mapNotNull { a -> target(a, mailbox, folders)?.takeIf { it != a.role }?.let { a to it } } }.orEmpty()
+        moves.map { it.second }.firstOrNull { it !in folders }?.let { throw ChangeFailedException(noFolder(it)) }
+
+        val live = at.filter { it.role != Role.TRASH && it.role != Role.JUNK }
+        // Not a draft where there is mail, as for Gmail.
+        val latest = (live.filter { it.role != Role.DRAFTS }.ifEmpty { live }.ifEmpty { at }).last()
+        var gone = 0
+        when (change.unread) {
+            true -> if (latest.seen) gone += flag(listOf(latest), Flags.Flag.SEEN, false, folders, deadline)
+            false -> gone += flag(at.filter { !it.seen }, Flags.Flag.SEEN, true, folders, deadline)
+            null -> {}
+        }
+        when (change.flagged) {
+            true -> if (!latest.flagged) gone += flag(listOf(latest), Flags.Flag.FLAGGED, true, folders, deadline)
+            false -> gone += flag(at.filter { it.flagged }, Flags.Flag.FLAGGED, false, folders, deadline)
+            null -> {}
+        }
+        for ((route, items) in moves.groupBy({ it.first.role to it.second }, { it.first })) {
+            val (from, to) = route
+            val fromName = folders[from]
+            if (fromName == null) {
+                gone += items.size
+                continue
+            }
+            gone += move(fromName, folders.getValue(to), to, items, deadline)
+        }
+        if (gone > 0) {
+            syncSoon()
+            throw ChangeFailedException("That message isn't where Mail last saw it in $service: it was moved or deleted there. Mail is checking $service again.")
+        }
+    }
+
+    /** The folder [a] goes to for [mailbox], or null where it stays. */
+    private fun target(a: At, mailbox: String, folders: Map<Role, String>): Role? = when (mailbox) {
+        "trash" -> Role.TRASH
+        "inbox" -> if (a.role == Role.SENT || a.role == Role.DRAFTS) null else Role.INBOX
+        "archive" -> when (a.role) {
+            Role.INBOX, Role.JUNK -> Role.ARCHIVE
+            Role.TRASH -> if (sentByMe(a) && Role.SENT in folders) Role.SENT else Role.ARCHIVE
+            else -> null
+        }
+        else -> null
+    }
+
+    private fun sentByMe(a: At) = a.node.fromEmail?.trim()?.lowercase() == email
+
+    /** Sets or clears [flag] on [items], folder by folder; the store gets their labels. Gives how many weren't found. */
+    private fun flag(items: List<At>, flag: Flags.Flag, set: Boolean, folders: Map<Role, String>, deadline: Long?): Int {
+        var gone = 0
+        for ((role, group) in items.groupBy { it.role }) {
+            val name = folders[role]
+            if (name == null) {
+                gone += group.size
+                continue
+            }
+            beforeDeadline(deadline)
+            val found = connection.writable(name) { f ->
+                val here = found(f, group)
+                if (here.isNotEmpty()) f.setFlags(here.map { it.second }.toTypedArray(), Flags(flag), set)
+                here.map { it.first }
+            }
+            gone += group.size - found.size
+            for (a in found) if (flag == Flags.Flag.SEEN) a.seen = set else a.flagged = set
+            store.setLabels(account, found.associate { it.node.id to it.labels() })
+        }
+        return gone
+    }
+
+    /** [items] as messages in [f] (open): those still there, by UID, in the same UIDVALIDITY. */
+    private fun found(f: IMAPFolder, items: List<At>): List<Pair<At, Message>> {
+        val here = items.filter { it.uidValidity == f.uidValidity }
+        if (here.isEmpty()) return emptyList()
+        val byUid = here.associateBy { it.uid }
+        return f.getMessagesByUID(here.map { it.uid }.toLongArray()).filterNotNull().filter { !it.isExpunged }
+            .mapNotNull { m -> byUid[f.getUID(m)]?.let { it to m } }
+    }
+
+    /**
+     * Moves [items] from the folder [fromName] to [toName] ([to]'s), then sets their new provider ids and labels in
+     * the store. Gives how many weren't found.
+     */
+    private fun move(fromName: String, toName: String, to: Role, items: List<At>, deadline: Long?): Int {
+        beforeDeadline(deadline)
+        val canMove = offers("MOVE")
+        val uidPlus = offers("UIDPLUS")
+        var destValidity = 0L
+        var uidNext = 0L
+        val moved = LinkedHashMap<At, AppendUID?>()
+        connection.writable(fromName) { f ->
+            val here = found(f, items)
+            if (here.isEmpty()) return@writable
+            val dest = f.store.getFolder(toName) as IMAPFolder
+            // STATUS, before the move: the new UIDs are at or after UIDNEXT, for when the server doesn't say them.
+            destValidity = dest.uidValidity
+            uidNext = dest.uidNext
+            val msgs = here.map { it.second }.toTypedArray()
+            val uids: Array<AppendUID?>? = when {
+                canMove && uidPlus -> f.moveUIDMessages(msgs, dest)
+                canMove -> { f.moveMessages(msgs, dest); null }
+                else -> {
+                    val copied = if (uidPlus) f.copyUIDMessages(msgs, dest) else { f.copyMessages(msgs, dest); null }
+                    f.setFlags(msgs, Flags(Flags.Flag.DELETED), true)
+                    expunge(f, msgs, uidPlus)
+                    copied
+                }
+            }
+            here.forEachIndexed { i, (a, _) -> moved[a] = uids?.getOrNull(i) }
+        }
+        if (moved.isEmpty()) return items.size
+
+        val newUid = HashMap<At, Pair<Long, Long>>()
+        for ((a, u) in moved) if (u != null && u.uid > 0) newUid[a] = u.uidvalidity to u.uid
+        val unknown = moved.keys.filter { it !in newUid }
+        if (unknown.isNotEmpty() && uidNext > 0) newUid += findMoved(toName, destValidity, uidNext, unknown)
+
+        store.moveMessages(account, newUid.entries.associate { (a, u) -> a.node.id to (ImapFolders.providerId(to, u.first, u.second) to a.labels(to)) })
+        val unplaced = moved.keys.filter { it !in newUid }
+        if (unplaced.isNotEmpty()) {
+            // Shown where it went now; the sync brings it under its new UID.
+            store.setLabels(account, unplaced.associate { it.node.id to it.labels(to) })
+            syncSoon()
+        }
+        return items.size - moved.size
+    }
+
+    /**
+     * The new UIDs of [unknown], moved into [toName], when the server didn't say them: the messages from [uidNext] on,
+     * matched by Message-ID; any left, when exactly as many are left on each side, in order (COPY and MOVE keep it).
+     */
+    private fun findMoved(toName: String, validity: Long, uidNext: Long, unknown: List<At>): Map<At, Pair<Long, Long>> =
+        connection.folder(toName) { d ->
+            if (d.uidValidity != validity) return@folder emptyMap()
+            val news = d.getMessagesByUID(uidNext, UIDFolder.MAXUID).filterNotNull().filter { !it.isExpunged }
+            d.fetch(news.toTypedArray(), FetchProfile().apply { add(UIDFolder.FetchProfileItem.UID); add(FetchProfile.Item.ENVELOPE) })
+            val candidates = news.map { d.getUID(it) to (it as IMAPMessage).messageID?.let(::bare) }.filter { it.first >= uidNext }.sortedBy { it.first }.toMutableList()
+            val out = HashMap<At, Pair<Long, Long>>()
+            for (a in unknown.sortedBy { it.uid }) {
+                val id = a.node.messageId?.let(::bare) ?: continue
+                val hit = candidates.firstOrNull { it.second == id } ?: continue
+                candidates.remove(hit)
+                out[a] = validity to hit.first
+            }
+            val left = unknown.filter { it !in out }.sortedBy { it.uid }
+            if (left.isNotEmpty() && left.size == candidates.size) left.zip(candidates).forEach { (a, c) -> out[a] = validity to c.first }
+            out
+        }
+
+    private fun bare(messageId: String) = messageId.trim().removePrefix("<").removeSuffix(">").lowercase()
+
+    /** After COPY and \Deleted: UID EXPUNGE of just [msgs]; without UIDPLUS, EXPUNGE only if nothing else is \Deleted. */
+    private fun expunge(f: IMAPFolder, msgs: Array<Message>, uidPlus: Boolean) {
+        if (uidPlus) {
+            f.expunge(msgs)
+            return
+        }
+        val ours = msgs.map { f.getUID(it) }.toSet()
+        val deleted = f.search(FlagTerm(Flags(Flags.Flag.DELETED), true))
+        if (deleted.all { f.getUID(it) in ours }) f.expunge()
+        else log("$service: ${ours.size} moved messages left marked deleted in ${f.fullName}, as other mail there is marked deleted too")
+    }
+
+    private fun offers(extension: String) = extension !in lacking && connection.offers(extension)
+
+    private fun beforeDeadline(deadline: Long?) {
+        if (deadline != null && System.nanoTime() >= deadline) throw ChangeFailedException(tooSlow())
+    }
+
+    private fun tooSlow() = "$service was too slow to answer just now."
+
+    private fun noFolder(role: Role) = when (role) {
+        Role.ARCHIVE -> "$service has no Archive folder, so Mail can't archive this. Make a folder named Archive in $service (Mail finds it at its next sync), or move this to the Trash."
+        Role.TRASH -> "$service has no Trash folder Mail can find, so Mail can't move this to the Trash. Make a folder named Trash in $service (Mail finds it at its next sync)."
+        else -> "$service has no ${role.id.replaceFirstChar(Char::uppercase)} folder Mail can find, so Mail can't move this there."
+    }
+
+    companion object {
+        /** How long a change waits for another (or the sync's look at a folder) when the app set no deadline. */
+        val LOCK_WAIT: Duration = Duration.ofSeconds(60)
+        const val NO_QUIET = "%s has nothing to keep Quiet in, so Mail can't put this mail in Quiet yet."
+    }
+}

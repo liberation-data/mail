@@ -18,6 +18,7 @@ import org.liberationdata.mail.sync.deleteMessages
 import org.liberationdata.mail.sync.Progress
 import org.liberationdata.mail.sync.SyncStoppedException
 import java.util.Locale
+import kotlin.concurrent.withLock
 
 /**
  * An IMAP account into the store, read-only. Each round, for each folder Mail syncs ([ImapFolders.choose]), newest
@@ -31,7 +32,8 @@ import java.util.Locale
  *    at a time, and are stored as Gmail's are (each its own thread; conversations join them by their Message-IDs).
  *
  * A first sync and a stopped one are the same round: what isn't stored is fetched, so a stopped sync carries on
- * where it was. [stop] is checked between batches. Nothing is ever written to the server.
+ * where it was. [stop] is checked between batches. Nothing is ever written to the server: changes are [ImapChanges]'s,
+ * and a folder is compared with the store under their lock ([ImapConnection.changing]).
  */
 class ImapSync(
     private val connection: ImapConnection,
@@ -69,11 +71,12 @@ class ImapSync(
                 store.deleteMessages(held[role].orEmpty().map { it.id }, forget)
                 states[role.id]?.let { store.deleteImapFolder(it.id) }
             }
+            val changesSeen = connection.changesMade.get()
             var total = 0L
             var complete = true
             for ((role, name) in chosen.entries.sortedBy { it.key.ordinal }) {
                 check()
-                val f = syncFolder(role, name, states[role.id], held[role].orEmpty())
+                val f = syncFolder(role, name, states[role.id], held[role].orEmpty(), changesSeen)
                 total += f.messages ?: 0
                 complete = complete && f.complete == true
             }
@@ -100,50 +103,58 @@ class ImapSync(
         ListedFolder(f.fullName, runCatching { f.separator }.getOrNull(), attributes)
     }
 
-    private fun syncFolder(role: Role, name: String, before: ImapFolderNode?, heldBefore: List<MailStore.Held>): ImapFolderNode =
+    private fun syncFolder(role: Role, name: String, before: ImapFolderNode?, heldBefore: List<MailStore.Held>, changesSeen: Long): ImapFolderNode =
         connection.folder(name) { f ->
             progress.phase = role.id
             val uidValidity = f.uidValidity
             var state = before
             var held = heldBefore
-            if (state != null && (state.uidValidity != uidValidity || state.name != name)) {
-                log("${Presets.label(connection.settings)}: $name changed on the server (UIDVALIDITY), so its mail is read again")
-                store.deleteMessages(held.map { it.id }, forget)
-                held = emptyList()
-                state = null
-            }
-            if (state == null) {
-                state = ImapFolderNode(id = folderId(role), account = account, role = role.id, name = name, uidValidity = uidValidity)
-                store.saveImapFolder(state)
-            }
-
-            // Every message's UID and flags: what is there, and what changed.
-            val all = f.messages
-            f.fetch(all, FetchProfile().apply { add(UIDFolder.FetchProfileItem.UID); add(FetchProfile.Item.FLAGS) })
-            check()
             data class OnServer(val uid: Long, val labels: Set<String>)
-            val onServer = HashMap<Long, OnServer>(all.size * 2)
-            for (m in all) {
-                if (m.isExpunged) continue
-                val flags = m.flags
-                if (flags.contains(Flags.Flag.DELETED)) continue
-                val uid = f.getUID(m)
-                onServer[uid] = OnServer(uid, ImapFolders.labels(role, flags.contains(Flags.Flag.SEEN), flags.contains(Flags.Flag.FLAGGED)).toSet())
+            // Compared with the server under the changes' lock, so a message a change moves is never seen moved on the
+            // server but not yet in the store. Changed since the round began, what is stored is read again; and a NOOP
+            // brings what the server did meanwhile (a message moved in, or out) into the folder this sync has open.
+            val (onServer, heldByUid) = connection.changing.withLock {
+                if (connection.changesMade.get() != changesSeen) held = store.held(account).filter { ImapFolders.parse(it.providerId)?.first == role }
+                f.doCommand { p -> p.noop(); null }
+                if (state != null && (state!!.uidValidity != uidValidity || state!!.name != name)) {
+                    log("${Presets.label(connection.settings)}: $name changed on the server (UIDVALIDITY), so its mail is read again")
+                    store.deleteMessages(held.map { it.id }, forget)
+                    held = emptyList()
+                    state = null
+                }
+                if (state == null) {
+                    state = ImapFolderNode(id = folderId(role), account = account, role = role.id, name = name, uidValidity = uidValidity)
+                    store.saveImapFolder(state!!)
+                }
+
+                // Every message's UID and flags: what is there, and what changed.
+                val all = f.messages
+                f.fetch(all, FetchProfile().apply { add(UIDFolder.FetchProfileItem.UID); add(FetchProfile.Item.FLAGS) })
+                check()
+                val onServer = HashMap<Long, OnServer>(all.size * 2)
+                for (m in all) {
+                    if (m.isExpunged) continue
+                    val flags = m.flags
+                    if (flags.contains(Flags.Flag.DELETED)) continue
+                    val uid = f.getUID(m)
+                    onServer[uid] = OnServer(uid, ImapFolders.labels(role, flags.contains(Flags.Flag.SEEN), flags.contains(Flags.Flag.FLAGGED)).toSet())
+                }
+                val heldByUid = HashMap<Long, MailStore.Held>()
+                val stale = ArrayList<String>()
+                for (h in held) {
+                    val (_, v, uid) = ImapFolders.parse(h.providerId) ?: continue
+                    if (v != uidValidity || uid !in onServer) stale += h.id else heldByUid[uid] = h
+                }
+                if (stale.isNotEmpty()) store.deleteMessages(stale, forget)
+                val relabel = heldByUid.mapNotNull { (uid, h) -> onServer[uid]!!.labels.takeIf { it != h.labelIds }?.let { h.id to it } }.toMap()
+                if (relabel.isNotEmpty()) store.setLabels(account, relabel)
+                onServer to heldByUid
             }
-            val heldByUid = HashMap<Long, MailStore.Held>()
-            val stale = ArrayList<String>()
-            for (h in held) {
-                val (_, v, uid) = ImapFolders.parse(h.providerId) ?: continue
-                if (v != uidValidity || uid !in onServer) stale += h.id else heldByUid[uid] = h
-            }
-            if (stale.isNotEmpty()) store.deleteMessages(stale, forget)
-            val relabel = heldByUid.mapNotNull { (uid, h) -> onServer[uid]!!.labels.takeIf { it != h.labelIds }?.let { h.id to it } }.toMap()
-            if (relabel.isNotEmpty()) store.setLabels(account, relabel)
 
             // What isn't stored yet, newest first.
             val missing = onServer.keys.filter { it !in heldByUid }.sortedDescending()
             if (missing.isNotEmpty() && before == null) log("${Presets.label(connection.settings)}: reading ${missing.size} messages in $name")
-            var lastUid = maxOf(state.lastUid ?: 0, heldByUid.keys.maxOrNull() ?: 0)
+            var lastUid = maxOf(state!!.lastUid ?: 0, heldByUid.keys.maxOrNull() ?: 0)
             for (batch in missing.chunked(batchSize)) {
                 check()
                 val fetched = fetchHeaders(f, role, uidValidity, batch)

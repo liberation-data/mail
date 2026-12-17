@@ -494,6 +494,21 @@ class MailStore(file: Path) : AutoCloseable {
     }
 
     /**
+     * Messages moved on their server (IMAP: to another folder, with a new UID there): each one's provider id and labels
+     * set (node id to the two), its own id and its thread's kept, so the conversation stays where the app has it.
+     */
+    fun moveMessages(account: String, moved: Map<String, Pair<String, Set<String>>>) {
+        if (moved.isEmpty()) return
+        transaction {
+            exec(
+                "UNWIND \$rows AS r MATCH (m:Message {id: r.m}) SET m.providerId = r.p",
+                mapOf("rows" to moved.map { (m, v) -> mapOf("m" to m, "p" to v.first) }),
+            )
+            setLabels(account, moved.mapValues { it.value.second })
+        }
+    }
+
+    /**
      * Deletes messages (node ids) with their bodies, files' records and relationships; a thread left with none goes
      * too, and so do Message-IDs no message left holds or points at ([dropUnheldMessageIds]). Gives the paths of their
      * kept files (bodies' HTML, fetched files), for [ContentFiles] to delete, as [removeAccount] does; the caller also

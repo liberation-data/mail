@@ -100,7 +100,7 @@ internal fun writeOwnerOnly(file: Path, bytes: ByteArray) {
 /**
  * One signed-in account at work: its sync, content fetch, outbox and changes, the sync and fetch each on a thread of
  * its own. Gmail's are [SyncEngine], [GmailContent], [GmailOutbox] and [ThreadChanges]; an IMAP account's are
- * [ImapSync] and [ImapContent], read-only for now ([ImapOutbox], [ImapChanges]).
+ * [ImapSync], [ImapContent] and [ImapChanges], with sending refused until it comes ([ImapOutbox]).
  */
 class AccountRun(
     val id: String,
@@ -288,7 +288,7 @@ class Accounts(
         // Two at a time: an IMAP server allows few connections, and each folder's fetches go one at a time anyway.
         val content = ContentFetcher(ImapContent(connection, store, id), store, files, index, concurrency = 2, log = log)
         val service = Presets.label(settings)
-        run = AccountRun(id, entry.email, engine, content, ImapOutbox(service), ImapChanges(service), syncNow, everyMillis, log, onStop = connection::close, refused = { connection.refused })
+        run = AccountRun(id, entry.email, engine, content, ImapOutbox(service), ImapChanges(connection, store, id, log, syncSoon = { syncNow.offer(Unit) }), syncNow, everyMillis, log, onStop = connection::close, refused = { connection.refused })
         runs[id] = run
         run.start(sync)
     }

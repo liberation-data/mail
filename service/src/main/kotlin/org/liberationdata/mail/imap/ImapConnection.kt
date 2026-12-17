@@ -13,14 +13,17 @@ import java.net.ConnectException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import java.util.Properties
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.locks.ReentrantLock
 import javax.net.ssl.SSLException
 
 /** A sign-in the server turned down, or couldn't be reached for: the message says what to do, and never holds the password. */
 class ImapSignInException(message: String, val refused: Boolean) : Exception(message)
 
 /**
- * One account's IMAP server, read-only: a connection made on first use and made again when the server drops it.
- * Folders are opened READ_ONLY (EXAMINE) and bodies fetched with PEEK, so reading never marks mail read on the server.
+ * One account's IMAP server: a connection made on first use and made again when the server drops it. The sync and
+ * bodies open folders READ_ONLY (EXAMINE) and fetch with PEEK, so reading never marks mail read on the server; only a
+ * change the person makes ([ImapChanges]) opens one read-write ([writable]).
  *
  * The sync opens one folder at a time ([folder], closed after). Bodies and files ([withFolder]) keep a few folders
  * open between fetches, one command at a time on each, so opening a thread doesn't wait for a new connection.
@@ -85,16 +88,37 @@ class ImapConnection(
         return s
     }
 
+    /**
+     * Held by a change ([ImapChanges]) while it writes to the server and the store, and by the sync while it compares a
+     * folder with what is stored: so the sync never sees a message moved on the server but not yet in the store (it
+     * would drop it, and the thread would vanish until the next round brought it back under a new id).
+     */
+    val changing = ReentrantLock()
+    /** Counts the changes made: a sync round that sees it move reads what is stored again. */
+    val changesMade = AtomicLong()
+
     /** [name] opened read-only for [block], then closed. */
-    fun <T> folder(name: String, block: (IMAPFolder) -> T): T {
+    fun <T> folder(name: String, block: (IMAPFolder) -> T): T = opened(name, Folder.READ_ONLY, block)
+
+    /**
+     * [name] opened read-write (SELECT) for [block], then closed without expunging: only changes ([ImapChanges]) open
+     * a folder this way.
+     */
+    fun <T> writable(name: String, block: (IMAPFolder) -> T): T = opened(name, Folder.READ_WRITE, block)
+
+    private fun <T> opened(name: String, mode: Int, block: (IMAPFolder) -> T): T {
         val f = store().getFolder(name) as IMAPFolder
-        f.open(Folder.READ_ONLY)
+        f.open(mode)
         try {
             return block(f)
         } finally {
+            // close(false): Angus leaves with UNSELECT (or EXAMINE, then CLOSE), so nothing marked \Deleted is expunged.
             runCatching { if (f.isOpen) f.close(false) }
         }
     }
+
+    /** Whether the server offers [extension] (MOVE, UIDPLUS…), as its CAPABILITY says. */
+    fun offers(extension: String): Boolean = store().hasCapability(extension)
 
     /**
      * [block] on [name] kept open between calls (one at a time on it); a folder dropped by the server is opened

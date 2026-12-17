@@ -65,7 +65,7 @@ import java.util.concurrent.TimeUnit
  *   POST /api/send                      sends a message (JSON: to, cc, subject, text, html, inReplyTo); gives {id}
  *   GET /api/preferences                the settings the service acts on ({ownRepliesRead, name}); PUT changes them
  *   POST /api/threads/change            JSON {threads: [ids], unread?, flagged?, mailbox?, quiet?}: makes it so in
- *                                       Gmail (see ThreadChange); gives {failed: [{id, error}]}
+ *                                       each thread's Gmail or IMAP server (see ThreadChange); gives {failed: [{id, error}]}
  *
  * A request whose Host is not this machine is refused, so a web page can't reach the API by DNS rebinding. Every
  * write (a send, a change to threads, an account change) also needs the secret the Mail app made for this run, in X-Mail-Secret, and a JSON body: a
@@ -372,7 +372,7 @@ class ApiServer(
                 mapOf("id" to id, "error" to e.message)
             } catch (e: Exception) {
                 // Never a token or a body: the class only.
-                mapOf("id" to id, "error" to "Gmail didn't make the change (${e.javaClass.simpleName}).")
+                mapOf("id" to id, "error" to "Mail couldn't make the change (${e.javaClass.simpleName}).")
             }
         }
         send(ex, 200, mapOf("failed" to failed))

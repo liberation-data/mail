@@ -124,7 +124,7 @@ class ApiChangesTest {
         @Suppress("UNCHECKED_CAST") val failed = (body["failed"] as List<Map<String, String>>).associate { it["id"] to it["error"] }
         assertEquals<Map<String?, String?>>(
             mapOf(
-                ids[1] to "Gmail didn't make the change (JsonParseException).",
+                ids[1] to "Mail couldn't make the change (JsonParseException).",
                 ids[2] to "Mail isn't signed in to bob@example.org.",
                 // Eve's mail isn't shown (no account): as good as gone.
                 ids[3] to "That conversation is gone.",

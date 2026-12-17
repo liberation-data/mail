@@ -1,0 +1,376 @@
+package org.liberationdata.mail.imap
+
+import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
+import com.fasterxml.jackson.module.kotlin.readValue
+import com.icegreen.greenmail.user.GreenMailUser
+import com.icegreen.greenmail.util.GreenMail
+import com.icegreen.greenmail.util.ServerSetup
+import jakarta.mail.Flags
+import jakarta.mail.Message
+import jakarta.mail.Session
+import jakarta.mail.internet.InternetAddress
+import jakarta.mail.internet.MimeMessage
+import org.liberationdata.mail.api.ApiServer
+import org.liberationdata.mail.gmail.ChangeFailedException
+import org.liberationdata.mail.gmail.Ids
+import org.liberationdata.mail.gmail.ThreadChange
+import org.liberationdata.mail.store.ContentFiles
+import org.liberationdata.mail.store.MailStore
+import org.liberationdata.mail.store.Place
+import org.liberationdata.mail.store.ThreadNode
+import org.liberationdata.mail.sync.ContentFetcher
+import java.net.ServerSocket
+import java.net.URI
+import java.net.http.HttpClient
+import java.net.http.HttpRequest
+import java.net.http.HttpResponse
+import java.nio.file.Files
+import java.util.Date
+import java.util.Properties
+import kotlin.io.path.deleteRecursively
+import kotlin.test.AfterTest
+import kotlin.test.Test
+import kotlin.test.assertContains
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertTrue
+
+/** Read, flag, Archive, Trash and Undo made on GreenMail, an IMAP server inside the test: never a real mailbox. */
+class ImapChangesTest {
+    private val green = GreenMail(ServerSetup(0, "127.0.0.1", ServerSetup.PROTOCOL_IMAP).dynamicPort()).apply { start() }
+    private val email = "ada@example.org"
+    private val password = "made-up-app-password"
+    private val user: GreenMailUser = green.setUser(email, email, password)
+    private val dir = Files.createTempDirectory("imap-changes-test")
+    private val store = MailStore(dir.resolve("mail.db"))
+    private val acct = Ids.account(email, "imap")
+    private val settings = ImapSettings(Presets.ZOHO, "com", "127.0.0.1", green.imap.port, Security.NONE, username = email)
+    private val connection = ImapConnection(settings, { password })
+    private val session = Session.getInstance(Properties())
+    private val hosts get() = green.managers.imapHostManager
+    private var syncAsked = 0
+    private val logged = mutableListOf<String>()
+
+    @OptIn(kotlin.io.path.ExperimentalPathApi::class)
+    @AfterTest
+    fun stop() {
+        connection.close()
+        green.stop()
+        store.close()
+        dir.deleteRecursively()
+    }
+
+    private fun sync() = ImapSync(connection, store, email, log = {}).run()
+
+    private fun changes(lacking: Set<String> = emptySet()) =
+        ImapChanges(connection, store, acct, log = { logged += it }, syncSoon = { syncAsked++ }, lacking = lacking)
+
+    private fun message(subject: String, from: String = "Tess <tess@example.com>", to: String = email, id: String? = "$subject@example.com".replace(' ', '-')): MimeMessage =
+        MimeMessage(session).apply {
+            setFrom(InternetAddress(from))
+            setRecipients(Message.RecipientType.TO, to)
+            setSubject(subject)
+            sentDate = Date(1_700_000_000_000)
+            setText("The words of $subject.")
+            saveChanges()
+            if (id != null) setHeader("Message-ID", "<$id>") else removeHeader("Message-ID")
+        }
+
+    private fun folder(name: String) = if (name == "INBOX") hosts.getInbox(user) else (hosts.getFolder(user, name) ?: hosts.createMailbox(user, name))
+
+    private fun append(name: String, m: MimeMessage, vararg flags: Flags.Flag, at: Long = 1_700_000_000_000): Long =
+        folder(name).appendMessage(m, Flags().apply { flags.forEach(::add) }, Date(at))
+
+    /** On the server: the subjects in [name], not marked \Deleted. */
+    private fun subjects(name: String) = folder(name).messages.filter { !it.isSet(Flags.Flag.DELETED) }.map { it.mimeMessage.subject }.toSet()
+
+    private fun byUid(name: String, uid: Long) = folder(name).messages.single { it.uid == uid }
+
+    private fun thread(subject: String): ThreadNode =
+        Place.entries.flatMap { store.threads(acct, it, 100, null) }.first { it.subject == subject }
+
+    private fun only(): ThreadNode = Place.entries.flatMap { store.threads(acct, it, 100, null) }.distinctBy { it.id }.single()
+
+    private fun providerIdOf(t: ThreadNode) = store.messagesOf(listOf(t.id)).single().providerId
+
+    @Test
+    fun `read and unread, flag and unflag are STOREd on the server and in the store`() {
+        val uid = append("INBOX", message("Lunch"))
+        sync()
+        val t = thread("Lunch")
+        assertTrue(t.unread!!)
+
+        changes().apply(t.id, ThreadChange(unread = false))
+        assertTrue(byUid("INBOX", uid).isSet(Flags.Flag.SEEN))
+        assertFalse(store.thread(t.id)!!.unread!!)
+
+        changes().apply(t.id, ThreadChange(unread = true, flagged = true))
+        val m = byUid("INBOX", uid)
+        assertFalse(m.isSet(Flags.Flag.SEEN))
+        assertTrue(m.isSet(Flags.Flag.FLAGGED))
+        assertTrue(store.thread(t.id)!!.unread!!)
+        assertTrue(store.thread(t.id)!!.flagged!!)
+
+        changes().apply(t.id, ThreadChange(flagged = false))
+        assertFalse(byUid("INBOX", uid).isSet(Flags.Flag.FLAGGED))
+        assertFalse(store.thread(t.id)!!.flagged!!)
+        // The next sync agrees: nothing to relabel, nothing dropped.
+        sync()
+        assertEquals(t.id, only().id)
+        assertEquals(0, syncAsked)
+    }
+
+    @Test
+    fun `Archive moves the message to the Archive folder, and the thread keeps its id through the next sync`() {
+        folder("Archive")
+        append("INBOX", message("Receipt"))
+        sync()
+        val t = thread("Receipt")
+        val before = store.messagesOf(listOf(t.id)).single()
+
+        changes().apply(t.id, ThreadChange(mailbox = "archive", unread = false))
+        assertEquals(emptySet(), subjects("INBOX"))
+        assertEquals(setOf("Receipt"), subjects("Archive"))
+        assertTrue(folder("Archive").messages.single().isSet(Flags.Flag.SEEN), "flags are set before the move, and go with it")
+        // In place: the same message and thread, its provider id the Archive folder's UID (from MOVEUID or Message-ID).
+        val after = store.messagesOf(listOf(t.id)).single()
+        assertEquals(before.id, after.id)
+        val (role, validity, uid) = ImapFolders.parse(after.providerId)!!
+        assertEquals(Role.ARCHIVE, role)
+        assertEquals(folder("Archive").uidValidity, validity)
+        assertEquals(folder("Archive").messageUids.single(), uid)
+        assertEquals("archive", store.thread(t.id)!!.mailbox)
+        assertEquals(0, syncAsked, "the new UID was known: no sync needed")
+
+        sync()
+        assertEquals(t.id, only().id)
+        assertEquals("archive", only().mailbox)
+        assertEquals(1, store.held(acct).size)
+
+        // Its body still comes, from its new folder.
+        ContentFiles(dir).let { files ->
+            ContentFetcher(ImapContent(connection, store, acct), store, files, null, concurrency = 1, log = {}).use { it.runOnce(acct) }
+        }
+        assertContains(store.bodies(listOf(after.id)).values.single().text.orEmpty(), "The words of Receipt.")
+    }
+
+    @Test
+    fun `Trash, then Undo back to the Inbox, keeps one thread under one id`() {
+        folder("Trash")
+        append("INBOX", message("Party"))
+        sync()
+        val t = thread("Party")
+
+        changes().apply(t.id, ThreadChange(mailbox = "trash"))
+        assertEquals(setOf("Party"), subjects("Trash"))
+        assertEquals(emptySet(), subjects("INBOX"))
+        assertEquals("trash", store.thread(t.id)!!.mailbox)
+        sync()
+        assertEquals(t.id, only().id)
+
+        changes().apply(t.id, ThreadChange(mailbox = "inbox"))
+        assertEquals(setOf("Party"), subjects("INBOX"))
+        assertEquals(emptySet(), subjects("Trash"))
+        assertEquals("inbox", store.thread(t.id)!!.mailbox)
+        assertEquals(Role.INBOX, ImapFolders.parse(providerIdOf(t))!!.first)
+        sync()
+        assertEquals(t.id, only().id)
+        assertEquals("inbox", only().mailbox)
+    }
+
+    @Test
+    fun `a sent message out of the Trash (Undo asks for archive) goes back to Sent`() {
+        folder("Trash")
+        folder("Archive")
+        append("Sent", message("Re: Lunch", from = email, to = "tess@example.com"), Flags.Flag.SEEN)
+        sync()
+        val t = thread("Re: Lunch")
+        changes().apply(t.id, ThreadChange(mailbox = "trash"))
+        assertEquals(setOf("Re: Lunch"), subjects("Trash"))
+        changes().apply(t.id, ThreadChange(mailbox = "archive"))
+        assertEquals(setOf("Re: Lunch"), subjects("Sent"))
+        assertEquals(emptySet(), subjects("Archive"))
+        assertEquals("sent", store.thread(t.id)!!.mailbox)
+    }
+
+    @Test
+    fun `without MOVE, a move is COPY, delete and UID EXPUNGE of just that message`() {
+        folder("Archive")
+        append("INBOX", message("Bill"))
+        append("INBOX", message("Other"), Flags.Flag.DELETED)
+        sync()
+        val t = thread("Bill")
+        changes(lacking = setOf("MOVE")).apply(t.id, ThreadChange(mailbox = "archive"))
+        assertEquals(setOf("Bill"), subjects("Archive"))
+        // Only Bill was expunged: the other message marked \Deleted (another app's) is still there, still marked.
+        assertEquals(listOf("Other"), folder("INBOX").messages.map { it.mimeMessage.subject })
+        assertEquals(Role.ARCHIVE, ImapFolders.parse(providerIdOf(t))!!.first)
+        sync()
+        assertEquals(t.id, only().id)
+    }
+
+    @Test
+    fun `without MOVE or UIDPLUS, EXPUNGE is sent only when nothing else is marked deleted`() {
+        folder("Archive")
+        append("INBOX", message("Bill"))
+        append("INBOX", message("Note"))
+        sync()
+        changes(lacking = setOf("MOVE", "UIDPLUS")).apply(thread("Bill").id, ThreadChange(mailbox = "archive"))
+        assertEquals(listOf("Note"), folder("INBOX").messages.map { it.mimeMessage.subject }, "expunged: nothing else was marked")
+
+        // Now another app's message is marked deleted: Mail leaves its own marked too, rather than expunge both.
+        append("INBOX", message("Theirs"), Flags.Flag.DELETED)
+        val note = thread("Note")
+        changes(lacking = setOf("MOVE", "UIDPLUS")).apply(note.id, ThreadChange(mailbox = "archive"))
+        assertEquals(setOf("Note", "Theirs"), folder("INBOX").messages.map { it.mimeMessage.subject }.toSet())
+        assertTrue(folder("INBOX").messages.all { it.isSet(Flags.Flag.DELETED) })
+        assertEquals(setOf("Bill", "Note"), subjects("Archive"))
+        assertTrue(logged.any { "left marked deleted" in it })
+        // The new UID was found by Message-ID: in place, no sync needed.
+        assertEquals(Role.ARCHIVE, ImapFolders.parse(providerIdOf(note))!!.first)
+        assertEquals(0, syncAsked)
+        sync()
+        assertEquals(setOf(note.id, thread("Bill").id), store.threads(acct, Place.ARCHIVE, 10, null).map { it.id }.toSet())
+    }
+
+    @Test
+    fun `a message with no Message-ID moved without UIDPLUS is found by its place in the new folder`() {
+        folder("Archive")
+        append("INBOX", message("Plain", id = null))
+        sync()
+        val t = thread("Plain")
+        changes(lacking = setOf("MOVE", "UIDPLUS")).apply(t.id, ThreadChange(mailbox = "archive"))
+        assertEquals(Role.ARCHIVE, ImapFolders.parse(providerIdOf(t))!!.first)
+        assertEquals(0, syncAsked)
+        sync()
+        assertEquals(t.id, only().id)
+    }
+
+    @Test
+    fun `MOVE without UIDPLUS finds the new UID by Message-ID`() {
+        folder("Archive")
+        append("Archive", message("Already there"))
+        append("INBOX", message("Bill"))
+        sync()
+        val t = thread("Bill")
+        changes(lacking = setOf("UIDPLUS")).apply(t.id, ThreadChange(mailbox = "archive"))
+        assertEquals(setOf("Already there", "Bill"), subjects("Archive"))
+        val uid = ImapFolders.parse(providerIdOf(t))!!.third
+        assertEquals("Bill", byUid("Archive", uid).mimeMessage.subject)
+        assertEquals(0, syncAsked)
+        sync()
+        assertEquals(t.id, thread("Bill").id)
+    }
+
+    @Test
+    fun `a sync round that started before a move waits for it, and keeps the thread`() {
+        folder("Archive")
+        append("INBOX", message("Racing"))
+        sync()
+        val t = thread("Racing")
+        val failures = mutableListOf<Throwable>()
+        connection.changing.lock()
+        val round = Thread { runCatching { sync() }.onFailure { failures += it } }
+        try {
+            // The round has read what is stored, and waits to compare the Inbox with it.
+            round.start()
+            val until = System.currentTimeMillis() + 10_000
+            while (!connection.changing.hasQueuedThreads()) {
+                assertTrue(System.currentTimeMillis() < until, "the sync never reached the lock")
+                Thread.sleep(10)
+            }
+            changes().apply(t.id, ThreadChange(mailbox = "archive"))
+        } finally {
+            connection.changing.unlock()
+        }
+        round.join(30_000)
+        assertEquals(emptyList(), failures)
+        assertEquals(t.id, only().id)
+        assertEquals("archive", only().mailbox)
+        assertEquals(1, store.held(acct).size)
+    }
+
+    @Test
+    fun `no Archive folder is said in words, and nothing is changed`() {
+        append("INBOX", message("Keep"))
+        sync()
+        val t = thread("Keep")
+        val e = assertFailsWith<ChangeFailedException> { changes().apply(t.id, ThreadChange(mailbox = "archive", unread = false)) }
+        assertEquals("Zoho Mail has no Archive folder, so Mail can't archive this. Make a folder named Archive in Zoho Mail (Mail finds it at its next sync), or move this to the Trash.", e.message)
+        assertEquals(setOf("Keep"), subjects("INBOX"))
+        assertFalse(folder("INBOX").messages.single().isSet(Flags.Flag.SEEN), "the read was not made either")
+        assertEquals("inbox", store.thread(t.id)!!.mailbox)
+    }
+
+    @Test
+    fun `putting mail in Quiet is refused in words, and taking it out is nothing to do`() {
+        append("INBOX", message("News"))
+        sync()
+        val t = thread("News")
+        val e = assertFailsWith<ChangeFailedException> { changes().apply(t.id, ThreadChange(quiet = "newsletter")) }
+        assertEquals("Zoho Mail has nothing to keep Quiet in, so Mail can't put this mail in Quiet yet.", e.message)
+        changes().apply(t.id, ThreadChange(quiet = "none"))
+    }
+
+    @Test
+    fun `a message gone from the server is said, and a sync asked for`() {
+        val uid = append("INBOX", message("Gone"))
+        sync()
+        val t = thread("Gone")
+        folder("INBOX").setFlags(Flags(Flags.Flag.DELETED), true, uid, null, false)
+        folder("INBOX").expunge()
+        val e = assertFailsWith<ChangeFailedException> { changes().apply(t.id, ThreadChange(flagged = true)) }
+        assertContains(e.message!!, "isn't where Mail last saw it in Zoho Mail")
+        assertEquals(1, syncAsked)
+    }
+
+    @Test
+    fun `a server that turns the password down is said in words, never with the password`() {
+        append("INBOX", message("Hi"))
+        sync()
+        val t = thread("Hi")
+        val wrong = ImapConnection(settings, { "not-the-password" })
+        try {
+            val e = assertFailsWith<ChangeFailedException> { ImapChanges(wrong, store, acct, log = {}).apply(t.id, ThreadChange(unread = false)) }
+            assertContains(e.message!!, "Zoho Mail turned down the address and password")
+            assertFalse("not-the-password" in e.message!!)
+        } finally {
+            wrong.close()
+        }
+    }
+
+    @Test
+    fun `the API changes an IMAP thread end to end`() {
+        folder("Trash")
+        append("INBOX", message("Via API"))
+        sync()
+        val t = thread("Via API")
+        val secret = "s".repeat(64)
+        val port = ServerSocket(0).use { it.localPort }
+        val changer = changes()
+        val server = ApiServer(store, ImapSync(connection, store, email, log = {}), port, secret = secret, changesOf = { a -> if (a == acct) changer else null })
+        server.start()
+        try {
+            val json = jacksonObjectMapper()
+            fun post(body: String): Map<String, Any?> {
+                val req = HttpRequest.newBuilder(URI.create("http://127.0.0.1:$port/api/threads/change"))
+                    .POST(HttpRequest.BodyPublishers.ofString(body)).header("Content-Type", "application/json").header("X-Mail-Secret", secret).build()
+                val res = HttpClient.newHttpClient().send(req, HttpResponse.BodyHandlers.ofString())
+                assertEquals(200, res.statusCode())
+                return json.readValue(res.body())
+            }
+            assertEquals(emptyList<Any>(), post("""{"threads":["${t.id}"],"mailbox":"trash","flagged":true}""")["failed"])
+            assertEquals(setOf("Via API"), subjects("Trash"))
+            assertTrue(folder("Trash").messages.single().isSet(Flags.Flag.FLAGGED))
+            val now = assertNotNull(store.thread(t.id))
+            assertEquals("trash", now.mailbox)
+            // Archive with no Archive folder: failed, with why.
+            val failed = post("""{"threads":["${t.id}"],"mailbox":"archive"}""")["failed"] as List<*>
+            assertEquals(mapOf("id" to t.id, "error" to "Zoho Mail has no Archive folder, so Mail can't archive this. Make a folder named Archive in Zoho Mail (Mail finds it at its next sync), or move this to the Trash."), failed.single())
+        } finally {
+            server.stop()
+        }
+    }
+}
