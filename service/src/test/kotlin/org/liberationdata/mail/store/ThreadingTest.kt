@@ -345,6 +345,23 @@ class ThreadingTest {
     }
 
     @Test
+    fun `the pass over stored mail joins a chain met a batch at a time, publishing only the threads that move`() {
+        // Each message answers the next one down, each in its own thread; the pass meets one message per batch, in id
+        // order (h1 first): a-thread joins b-thread in one batch, and c-thread joins that conversation in the next.
+        store.saveFetched(home, listOf(
+            Mapping.parse(home, gm("h3", "c-thread", mapOf("message-id" to "<a@x>"))),
+            Mapping.parse(home, gm("h2", "b-thread", mapOf("message-id" to "<b@x>", "in-reply-to" to "<a@x>"))),
+            Mapping.parse(home, gm("h1", "a-thread", mapOf("message-id" to "<c@x>", "in-reply-to" to "<b@x>"))),
+        ))
+        store.clearConversationsForTest()
+        val events = mutableListOf<Pair<Changes.Kind, Set<String>>>()
+        store.changes.listen { kind, ids -> events += kind to ids }.use { assertEquals(3, store.joinStoredConversations(home, batch = 1)) }
+        for (t in listOf("a-thread", "b-thread", "c-thread")) assertEquals(Ids.thread(home, "a-thread"), conv(home, t), t)
+        val moved = events.filter { it.first == Changes.Kind.CONTENT }.flatMap { it.second }.toSet()
+        assertEquals(setOf(Ids.thread(home, "b-thread"), Ids.thread(home, "c-thread")), moved)
+    }
+
+    @Test
     fun `a join finds the threads it moves by index, never by a scan of every thread`() {
         // A lookup not by an index scans every thread for each conversation moved: an OR of the two keys did, and a new
         // account's batches of 200 took 10 to 30 seconds each in a store of 25,000 threads, holding the write lock
