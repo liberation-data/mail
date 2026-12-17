@@ -63,7 +63,7 @@ import java.util.concurrent.TimeUnit
  *   GET /api/events                     Server-Sent Events: `threads` {kind: mail|content, ids} as threads change
  *   GET /api/sync/status                counts, progress, the last historyId
  *   POST /api/send                      sends a message (JSON: to, cc, subject, text, html, inReplyTo); gives {id}
- *   GET /api/preferences                the settings the service acts on ({ownRepliesRead}); PUT changes them
+ *   GET /api/preferences                the settings the service acts on ({ownRepliesRead, name}); PUT changes them
  *   POST /api/threads/change            JSON {threads: [ids], unread?, flagged?, mailbox?, quiet?}: makes it so in
  *                                       Gmail (see ThreadChange); gives {failed: [{id, error}]}
  *
@@ -192,7 +192,7 @@ class ApiServer(
         if (segments == listOf("api", "events")) return events(ex)
         if (segments == listOf("api", "accounts")) return send(ex, 200, accountsJson())
         if (segments == listOf("api", "preferences")) {
-            return accounts?.let { send(ex, 200, it.preferences.get()) } ?: send(ex, 404, mapOf("error" to "This Mail service has no settings."))
+            return accounts?.let { send(ex, 200, it.preferences.get().shown()) } ?: send(ex, 404, mapOf("error" to "This Mail service has no settings."))
         }
         if (shown.isEmpty()) return send(ex, 503, mapOf("error" to "no account synced yet"))
         when {
@@ -328,7 +328,7 @@ class ApiServer(
         }
     }
 
-    /** PUT /api/preferences: JSON with any of [PreferenceValues]' fields; gives them all. Needs the secret. */
+    /** PUT /api/preferences: JSON with ownRepliesRead and/or name (text, or null for none); gives them all. Needs the secret. */
     private fun putPreferences(ex: HttpExchange) {
         if (!authorized(ex)) return send(ex, 403, mapOf("error" to "Only the Mail app can change settings."))
         val accounts = accounts ?: return send(ex, 503, mapOf("error" to "This Mail service has no settings."))
@@ -337,7 +337,11 @@ class ApiServer(
             ?: return send(ex, 400, mapOf("error" to "Not something Mail understands."))
         val own = body.path("ownRepliesRead")
         if (!own.isMissingNode && !own.isBoolean) return send(ex, 400, mapOf("error" to "ownRepliesRead is true or false."))
-        send(ex, 200, accounts.preferences.update { p -> if (own.isBoolean) p.copy(ownRepliesRead = own.asBoolean()) else p })
+        val name = body.path("name")
+        if (!name.isMissingNode && !name.isTextual && !name.isNull) return send(ex, 400, mapOf("error" to "name is text, or null for none."))
+        if (own.isBoolean) accounts.preferences.update { it.copy(ownRepliesRead = own.asBoolean()) }
+        if (!name.isMissingNode) accounts.setName(name.takeIf { it.isTextual }?.asText())
+        send(ex, 200, accounts.preferences.get().shown())
     }
 
     /**

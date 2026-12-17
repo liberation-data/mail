@@ -91,6 +91,71 @@ class AccountsTest {
     }
 
     @Test
+    fun `an account sends as its own name, else the one name, else none`() {
+        val prefs = Preferences(null)
+        val accounts = Accounts(
+            store, secrets, AccountList(dir.resolve("accounts.json")), ContentFiles(dir), null,
+            gmailFor = { GmailClient(OAuthToken(it)) }, signIn = null, sync = false, log = {}, preferences = prefs,
+        )
+        accounts.migrate(dir.resolve("no-token.json"))
+        val ada = accounts.add(SignedIn("ada@example.org", token("ada@example.org"))).id
+        accounts.add(SignedIn("bob@example.org", token("bob@example.org")))
+        assertNull(accounts.nameOf("ada@example.org"))
+        assertEquals("Robin Example", accounts.setName("  Robin\n Example ").name)
+        assertEquals("Robin Example", accounts.nameOf("ada@example.org"))
+        assertEquals("Robin Example", accounts.nameOf("bob@example.org"))
+        accounts.rename(ada, "Robin at work")
+        assertEquals("Robin at work", accounts.nameOf("Ada@example.org"))
+        assertEquals("Robin Example", accounts.nameOf("bob@example.org"))
+        // The account's own name stays when the one name goes.
+        assertNull(accounts.setName("   ").name)
+        assertEquals("Robin at work", accounts.nameOf("ada@example.org"))
+        assertNull(accounts.nameOf("bob@example.org"))
+    }
+
+    private fun named(vararg names: String?): Pair<Accounts, Preferences> {
+        AccountList(dir.resolve("accounts.json")).save(names.mapIndexed { i, n -> AccountEntry("a$i@example.org", n) })
+        val prefs = Preferences(dir.resolve("preferences.json"))
+        return Accounts(
+            store, secrets, AccountList(dir.resolve("accounts.json")), ContentFiles(dir), null,
+            gmailFor = { GmailClient(OAuthToken(it)) }, signIn = null, sync = false, log = {}, preferences = prefs,
+        ) to prefs
+    }
+
+    @Test
+    fun `the same name on every named account becomes the one name, and each account still sends as before`() {
+        val (accounts, prefs) = named("Robin Example", null, "Robin Example")
+        accounts.adoptOneName()
+        assertEquals("Robin Example", prefs.get().name)
+        assertEquals(listOf(null, null, null), accounts.all().map { it.name })
+        assertEquals(listOf("Robin Example", "Robin Example", "Robin Example"), (0..2).map { accounts.nameOf("a$it@example.org") })
+        // Kept for the next start, which looks no more: an override set since stays one.
+        assertEquals("Robin Example", Preferences(dir.resolve("preferences.json")).get().name)
+        accounts.setName(null)
+        accounts.rename(Ids.account("a1@example.org"), "Robin at work")
+        accounts.adoptOneName()
+        assertNull(prefs.get().name)
+        assertEquals("Robin at work", accounts.all()[1].name)
+    }
+
+    @Test
+    fun `names that differ stay each account's own`() {
+        val (accounts, prefs) = named("Robin Example", "Robin at work", null)
+        accounts.adoptOneName()
+        assertNull(prefs.get().name)
+        assertEquals(listOf("Robin Example", "Robin at work", null), accounts.all().map { it.name })
+    }
+
+    @Test
+    fun `with no names, nothing moves`() {
+        val (accounts, prefs) = named(null, null)
+        accounts.adoptOneName()
+        assertNull(prefs.get().name)
+        assertEquals(listOf(null, null), accounts.all().map { it.name })
+        assertTrue(prefs.get().oneNameAdopted)
+    }
+
+    @Test
     fun `signing out stops its work, and its sign-in and mail go, while another account stays`() {
         val accounts = accounts()
         accounts.migrate(dir.resolve("no-token.json"))

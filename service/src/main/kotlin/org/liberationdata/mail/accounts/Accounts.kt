@@ -40,7 +40,8 @@ import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 
 /**
- * An account as Mail keeps it, apart from its mail: its address, the name it sends as, and whose it is: Gmail's API,
+ * An account as Mail keeps it, apart from its mail: its address, the name it sends as when it has one of its own (else
+ * the one name in [PreferenceValues.name]), and whose it is: Gmail's API,
  * or an IMAP server with its settings. A list written before IMAP has no provider: those are Gmail's.
  */
 data class AccountEntry(
@@ -80,6 +81,9 @@ class AccountList(private val file: Path) {
     @Synchronized
     fun update(change: (List<AccountEntry>) -> List<AccountEntry>) = save(change(all()))
 }
+
+/** A name as it is kept: on one line (no header can be slipped in after it), at most 200 characters; blank is none. */
+internal fun oneLineName(name: String?): String? = name?.replace(Regex("\\s+"), " ")?.trim()?.take(200)?.ifEmpty { null }
 
 /** Writes [bytes] to [file] whole or not at all (a temporary file beside it, moved over it), readable only by the user. */
 internal fun writeOwnerOnly(file: Path, bytes: ByteArray) {
@@ -308,8 +312,34 @@ class Accounts(
 
     fun runs(): Collection<AccountRun> = runs.values
 
-    /** The name [email]'s mail goes out under: the one set in Mail, if any. */
-    fun nameOf(email: String): String? = list.all().firstOrNull { it.email == email.lowercase() }?.name
+    /**
+     * The name [email]'s mail goes out under: the account's own, else the one name for every account, else null (the
+     * outbox then uses the provider's name for the user, or the address alone).
+     */
+    fun nameOf(email: String): String? = list.all().firstOrNull { it.email == email.trim().lowercase() }?.name ?: preferences.get().name
+
+    /** Sets the one name every account sends as, unless it has its own; blank for none. Gives the settings as they now are. */
+    fun setName(name: String?): PreferenceValues = preferences.update { it.copy(name = oneLineName(name)) }
+
+    /**
+     * Once, at start, from before there was one name for every account: when no one name is set and every account
+     * that has a name has the same one, that name becomes the one name and the accounts' own are cleared, so each
+     * account sends as before. Names that differ stay as each account's own. Later starts change nothing, so an
+     * override set since is never taken for the one name.
+     */
+    @Synchronized
+    fun adoptOneName() {
+        val prefs = preferences.get()
+        if (prefs.oneNameAdopted) return
+        val names = list.all().mapNotNull { it.name }.distinct()
+        val moved = prefs.name == null && names.size == 1
+        // The one name is kept first: stopped between the two writes, the accounts still have their own, the same name.
+        preferences.update { it.copy(name = if (moved) names.single() else it.name, oneNameAdopted = true) }
+        if (moved) {
+            list.update { now -> now.map { it.copy(name = null) } }
+            log("Every account had the same name: it is now the one name for all of them")
+        }
+    }
 
     /** Starts a sign-in; gives the address of Google's page. [done] hears the account signed in, or why not. */
     fun signIn(done: (Result<AccountView>) -> Unit = {}): String {
@@ -401,9 +431,9 @@ class Accounts(
         index?.removeMessages(ids)
     }
 
-    /** Sets the name [id] sends as; blank for none (Gmail's own, or the address alone). */
+    /** Sets the name [id] sends as, over the one name for every account; blank for none (the one name then). */
     fun rename(id: String, name: String?): AccountView? {
-        val clean = name?.replace(Regex("\\s+"), " ")?.trim()?.take(200)?.ifEmpty { null }
+        val clean = oneLineName(name)
         var found = false
         list.update { now -> now.map { if (it.id == id) it.copy(name = clean).also { found = true } else it } }
         return if (found) all().firstOrNull { it.id == id } else null

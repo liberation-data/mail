@@ -11,7 +11,17 @@ import java.nio.file.Path
 data class PreferenceValues(
     /** Mark my own replies from my other accounts as read. */
     val ownRepliesRead: Boolean = true,
-)
+    /**
+     * Who the user's mail says it's from, on every account that has no name of its own ([AccountEntry.name]); null:
+     * each service's own name for them, or the address alone.
+     */
+    val name: String? = null,
+    /** Whether the names set on each account before there was one name have been looked at ([Accounts.adoptOneName]). */
+    val oneNameAdopted: Boolean = false,
+) {
+    /** What the API shows and the app sets: not the service's own bookkeeping. */
+    fun shown(): Map<String, Any?> = mapOf("ownRepliesRead" to ownRepliesRead, "name" to name)
+}
 
 /** [PreferenceValues] in a file beside accounts.json (null: kept in memory only, as in tests); a damaged file reads as defaults. */
 class Preferences(private val file: Path?) {
