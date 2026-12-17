@@ -89,6 +89,23 @@ data class MessageNode(
     val hasAttachments: Boolean? = null,
     /** Its body and attachments' names are stored (a Body node, Attachment nodes); false when Gmail refuses them. */
     val bodyFetched: Boolean? = null,
+    /** Its Message-ID header (without the brackets): the same message held by two accounts has the same one. */
+    @RangeIndex val messageId: String? = null,
+    /** The message it answers (In-Reply-To, or else the last of References), and all of References, in order. */
+    val inReplyTo: String? = null,
+    val references: List<String>? = null,
+    /** Its threading headers have been read (true even when it has none): those stored before were read again once. */
+    val idsRead: Boolean? = null,
+)
+
+/**
+ * A message as the world knows it, by its Message-ID: every copy (a Message in each account that holds it) IS it, and
+ * a reply's REPLIES_TO points at the one it answers, held or not (then it is a placeholder, with no copy). Threads come
+ * from these links, the same for every provider (README, "Threads from headers").
+ */
+@NodeFragment(labels = ["MessageId"])
+data class MessageIdNode(
+    @NodeId @Unique val id: String,
 )
 
 /** A conversation, with the summary the message list shows, worked out from its messages by [ThreadSummary]. */

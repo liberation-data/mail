@@ -49,7 +49,7 @@ object Mapping {
             ccEmails = cc.map { it.email },
             mimeType = m.mimeType,
             hasAttachments = m.mimeType.equals("multipart/mixed", ignoreCase = true),
-        )
+        ).withThreading(m.headers)
         return ParsedMessage(node, from, to, cc)
     }
 
@@ -65,4 +65,16 @@ object Mapping {
             }
         }
     }
+}
+
+/** [this] with its threading headers read from [headers] (lowercased names): see [MessageNode.messageId]. */
+fun MessageNode.withThreading(headers: Map<String, String>): MessageNode {
+    val references = Headers.messageIds(headers["references"])
+    val inReplyTo = Headers.messageIds(headers["in-reply-to"]).firstOrNull() ?: references.lastOrNull()
+    return copy(
+        messageId = Headers.messageIds(headers["message-id"]).firstOrNull(),
+        inReplyTo = inReplyTo,
+        references = references.ifEmpty { null },
+        idsRead = true,
+    )
 }

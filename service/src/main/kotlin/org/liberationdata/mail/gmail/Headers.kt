@@ -18,6 +18,19 @@ data class Address(val email: String, val name: String?)
  */
 object Headers {
 
+    /**
+     * The message ids in a Message-ID, In-Reply-To or References header (RFC 5322 msg-id, `<left@right>`), in order,
+     * each once, without the angle brackets and with surrounding space gone. Ids are compared as written: their left
+     * part is case-sensitive. Text outside brackets (comments, a phrase some old clients add to In-Reply-To) is left out;
+     * a header with no brackets at all is taken whole, as some clients write a bare id.
+     */
+    fun messageIds(value: String?): List<String> {
+        if (value.isNullOrBlank()) return emptyList()
+        val bracketed = Regex("<([^<>\\s]+)>").findAll(value).map { it.groupValues[1] }.toList()
+        val ids = bracketed.ifEmpty { value.trim().takeIf { '@' in it && it.none(Char::isWhitespace) }?.let(::listOf).orEmpty() }
+        return ids.distinct()
+    }
+
     /** The addresses of a From, To or Cc header, in order, each address once, lowercased. */
     fun addresses(value: String?): List<Address> {
         if (value.isNullOrBlank()) return emptyList()

@@ -7,6 +7,7 @@ import org.liberationdata.mail.gmail.HistoryExpiredException
 import org.liberationdata.mail.gmail.Ids
 import org.liberationdata.mail.gmail.Mapping
 import org.liberationdata.mail.gmail.ParsedMessage
+import org.liberationdata.mail.gmail.withThreading
 import org.liberationdata.mail.store.AccountNode
 import org.liberationdata.mail.store.LabelNode
 import org.liberationdata.mail.store.MailStore
@@ -44,6 +45,11 @@ class SyncEngine(
     private val stop: () -> Boolean = { false },
     /** Told of the messages an incremental sync brings (never the first sync's), once they are stored: see OwnReplies. */
     private val arrived: (account: String, messages: List<ParsedMessage>) -> Unit = { _, _ -> },
+    /**
+     * The most messages stored before Mail kept threading headers whose headers one run reads again (see
+     * [readThreading]): a cap, so new mail never waits long behind it; the rest come in later runs.
+     */
+    private val threadingPerRun: Int = 1000,
 ) {
     val progress = Progress()
 
@@ -93,7 +99,10 @@ class SyncEngine(
                             SyncSteps.historyExpired(state)
                         }
                         acct = save(acct.copy(lastSyncAt = System.currentTimeMillis()), next)
-                        if (next is SyncState.Ready) break
+                        if (next is SyncState.Ready) {
+                            readThreading(id)
+                            break
+                        }
                         next
                     }
                 }
@@ -188,6 +197,43 @@ class SyncEngine(
             writer.shutdown()
         }
         return SyncSteps.fetchedAll(state)
+    }
+
+    /**
+     * Reads again, read-only, the Message-ID, In-Reply-To and References of up to [threadingPerRun] messages stored
+     * before Mail kept them, and links them (threads from headers). Once every message has them, it costs one count.
+     */
+    private fun readThreading(account: String) {
+        if (threadingPerRun <= 0) return
+        var left = store.threadingUnreadCount(account)
+        if (left == 0L) return
+        progress.phase = "reading threading headers"
+        val pool = Executors.newFixedThreadPool(concurrency)
+        try {
+            var done = 0
+            while (done < threadingPerRun) {
+                check()
+                val nodes = store.threadingUnread(account, minOf(batchSize, threadingPerRun - done))
+                if (nodes.isEmpty()) break
+                val got = nodes.map { n ->
+                    n to pool.submit(Callable {
+                        try {
+                            gmail.threadingHeaders(n.providerId)
+                        } catch (e: GmailException) {
+                            if (e.status != 400) throw e
+                            null
+                        }
+                    })
+                }.map { (n, f) -> f.get()?.let { n.withThreading(it.headers) } ?: n.copy(idsRead = true) }
+                check()
+                store.saveThreading(got)
+                done += nodes.size
+                left -= nodes.size
+            }
+            log("Read threading headers of $done messages; ${maxOf(0, left)} to go")
+        } finally {
+            pool.shutdownNow()
+        }
     }
 
     /** What fetching one message gave. */

@@ -30,7 +30,7 @@ class MailStore(file: Path) : AutoCloseable {
 
     init {
         val catalog = SchemaCatalog.fromFragments(
-            AccountNode::class, MessageNode::class, ThreadNode::class, PersonNode::class, LabelNode::class, AttachmentNode::class, BodyNode::class,
+            AccountNode::class, MessageNode::class, MessageIdNode::class, ThreadNode::class, PersonNode::class, LabelNode::class, AttachmentNode::class, BodyNode::class,
         ).forDatabase(DB)
         SchemaManager(drivine.persistenceManagerFactory, drivine.databaseRegistry, listOf(catalog)).enforce()
     }
@@ -163,6 +163,72 @@ class MailStore(file: Path) : AutoCloseable {
         if (stubs.isNotEmpty()) transaction { gom.saveAll(stubs.map { it.copy(fetched = false) }) }
     }
 
+    // ---- threads from headers ------------------------------------------------------------------------------------
+
+    /**
+     * Each message's place among messages by Message-ID ([MessageIdNode]): it IS its id; its id REPLIES_TO the one it
+     * answers and REFERS_TO each of its References. Ids not held are placeholders, joined as their messages arrive.
+     * MERGE only: the headers of a message never change, and a copy in another account links to the same ids. Call in
+     * a transaction.
+     */
+    private fun linkThreading(nodes: List<MessageNode>) {
+        val withId = nodes.filter { it.messageId != null }
+        if (withId.isEmpty()) return
+        val ids = withId.flatMap { listOfNotNull(it.messageId, it.inReplyTo) + it.references.orEmpty() }.distinct()
+        gom.saveAll(ids.map { MessageIdNode(id = it) })
+        exec(
+            "UNWIND \$rows AS r MATCH (m:Message {id: r.m}) MATCH (i:MessageId {id: r.i}) MERGE (m)-[:IS]->(i)",
+            mapOf("rows" to withId.map { mapOf("m" to it.id, "i" to it.messageId) }),
+        )
+        val replies = withId.filter { it.inReplyTo != null && it.inReplyTo != it.messageId }
+        if (replies.isNotEmpty()) exec(
+            "UNWIND \$rows AS r MATCH (i:MessageId {id: r.i}) MATCH (p:MessageId {id: r.p}) MERGE (i)-[:REPLIES_TO]->(p)",
+            mapOf("rows" to replies.map { mapOf("i" to it.messageId, "p" to it.inReplyTo) }),
+        )
+        val refs = withId.flatMap { m -> m.references.orEmpty().filter { it != m.messageId }.map { mapOf("i" to m.messageId, "r" to it) } }
+        if (refs.isNotEmpty()) exec(
+            "UNWIND \$rows AS r MATCH (i:MessageId {id: r.i}) MATCH (p:MessageId {id: r.r}) MERGE (i)-[:REFERS_TO]->(p)",
+            mapOf("rows" to refs),
+        )
+    }
+
+    /** Every stored copy of the message whose Message-ID is [messageId] (node ids, one per account that holds it). */
+    fun copiesOf(messageId: String): List<String> = pm.query(
+        QuerySpecification.withStatement("MATCH (m:Message)-[:IS]->(:MessageId {id: \$id}) RETURN m.id ORDER BY m.id")
+            .bind(mapOf("id" to messageId)).transform(String::class.java),
+    )
+
+    /** The Message-ID that [messageId] answers, from the graph (REPLIES_TO), or null. */
+    fun answers(messageId: String): String? = pm.query(
+        QuerySpecification.withStatement("MATCH (:MessageId {id: \$id})-[:REPLIES_TO]->(p:MessageId) RETURN p.id")
+            .bind(mapOf("id" to messageId)).transform(String::class.java),
+    ).firstOrNull()
+
+    /** Fetched messages of [account] whose threading headers haven't been read (stored before Mail kept them). */
+    fun threadingUnread(account: String, limit: Int): List<MessageNode> = pm.query(
+        QuerySpecification.withStatement(
+            """
+            MATCH (m:Message) WHERE m.account = ${'$'}account AND m.fetched = true AND m.idsRead IS NULL
+            RETURN properties(m) ORDER BY m.listOrder LIMIT ${'$'}limit
+            """.trimIndent(),
+        ).bind(mapOf("account" to account, "limit" to limit)).transform(MessageNode::class.java),
+    )
+
+    /** Stores threading headers read again for messages already held ([threadingUnread]), and links them. */
+    fun saveThreading(nodes: List<MessageNode>) {
+        if (nodes.isEmpty()) return
+        transaction {
+            gom.saveAll(nodes)
+            linkThreading(nodes)
+        }
+    }
+
+    /** How many fetched messages of [account] still wait for their threading headers. */
+    fun threadingUnreadCount(account: String): Long = pm.query(
+        QuerySpecification.withStatement("MATCH (m:Message) WHERE m.account = \$account AND m.fetched = true AND m.idsRead IS NULL RETURN count(m)")
+            .bind(mapOf("account" to account)).transform(Long::class.java),
+    ).firstOrNull() ?: 0L
+
     // ---- fetched messages -----------------------------------------------------------------------------------------
 
     /**
@@ -182,6 +248,7 @@ class MailStore(file: Path) : AutoCloseable {
             gom.saveAll(people.values.toList())
             gom.saveAll(labelIds.map { LabelNode(id = labelId(account, it), account = account, providerId = it) })
             gom.saveAll(messages.map { it.node })
+            linkThreading(messages.map { it.node })
             gom.saveAll(messages.map { it.node.threadId }.distinct().map { ThreadNode(id = it, account = account, providerId = it.substringAfterLast(":t:")) })
             val ids = messages.map { it.node.id }
             exec(

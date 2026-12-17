@@ -7,7 +7,9 @@ import org.liberationdata.mail.gmail.GmailClient
 import org.liberationdata.mail.gmail.Ids
 import org.liberationdata.mail.gmail.OAuthToken
 import org.liberationdata.mail.gmail.RateLimiter
+import org.liberationdata.mail.store.AccountNode
 import org.liberationdata.mail.store.MailStore
+import org.liberationdata.mail.store.MessageNode
 import org.liberationdata.mail.store.Place
 import java.net.InetSocketAddress
 import java.net.URLDecoder
@@ -83,7 +85,8 @@ class SyncEngineTest {
                         mapOf("name" to "From", "value" to "Sender ${id.drop(1).toInt() % 4} <s${id.drop(1).toInt() % 4}@example.org>"),
                         mapOf("name" to "To", "value" to "me@example.com"),
                         mapOf("name" to "Subject", "value" to "Thread $thread"),
-                    )),
+                        mapOf("name" to "Message-ID", "value" to "<$id@example.org>"),
+                    ) + (id.drop(1).toInt().takeIf { it % 2 == 0 }?.let { listOf(mapOf("name" to "In-Reply-To", "value" to "<m${it - 1}@example.org>")) } ?: emptyList())),
                 )
             }
             path == "/history" -> {
@@ -104,14 +107,51 @@ class SyncEngineTest {
     /** Every message the engine said arrived, in the order told. */
     private val arrived = Collections.synchronizedList(mutableListOf<String>())
 
-    private fun engine(store: MailStore, stop: () -> Boolean = { false }): SyncEngine {
+    private fun engine(store: MailStore, stop: () -> Boolean = { false }, threadingPerRun: Int = 1000): SyncEngine {
         val token = dir.resolve("token.json")
         if (!Files.exists(token)) Files.writeString(token, """{"token":"t","refresh_token":"r","token_uri":"http://127.0.0.1:1/none","client_id":"c","client_secret":"s","expiry":"2999-01-01T00:00:00Z"}""")
         val gmail = GmailClient(OAuthToken(token), RateLimiter(1e6, burst = 1e6), base = "http://127.0.0.1:${server.address.port}/gmail")
-        return SyncEngine(gmail, store, concurrency = 3, batchSize = 5, log = {}, pageSize = 4, stop = stop, arrived = { _, ms -> arrived += ms.map { it.node.providerId } })
+        return SyncEngine(gmail, store, concurrency = 3, batchSize = 5, log = {}, pageSize = 4, stop = stop, arrived = { _, ms -> arrived += ms.map { it.node.providerId } }, threadingPerRun = threadingPerRun)
     }
 
     private val acct = Ids.account("me@example.com")
+
+    @Test
+    fun `a first sync keeps each message's Message-ID and links a reply to what it answers`() {
+        MailStore(dir.resolve("mail.db")).use { store ->
+            engine(store).run()
+            assertEquals(listOf(Ids.message(acct, "m5")), store.copiesOf("m5@example.org"))
+            assertEquals("m5@example.org", store.answers("m6@example.org"))
+            assertEquals(0L, store.threadingUnreadCount(acct))
+        }
+    }
+
+    @Test
+    fun `messages stored before Mail kept threading headers have them read again, a capped number a run`() {
+        MailStore(dir.resolve("mail.db")).use { store ->
+            // Messages as an older Mail stored them: fetched, no threading headers read; the account is in step.
+            store.saveAccount(AccountNode(id = acct, provider = "gmail", email = "me@example.com", phase = "ready", historyId = historyId.toString()))
+            val old = mailbox.keys.filter { it != "m7" }.mapIndexed { i, id ->
+                MessageNode(id = Ids.message(acct, id), account = acct, providerId = id, threadId = Ids.thread(acct, mailbox[id]!!.first), fetched = true, listOrder = i.toLong())
+            }
+            store.saveStubs(acct, old)
+            store.saveThreading(old)
+            assertEquals(old.size.toLong(), store.threadingUnreadCount(acct))
+            // Gmail's message 3 is gone since: it is marked read, so it isn't asked for again.
+            mailbox.remove("m3")
+            engine(store, threadingPerRun = 12).run()
+            assertEquals(old.size - 12L, store.threadingUnreadCount(acct), "a run reads at most its cap")
+            engine(store, threadingPerRun = 12).run()
+            assertEquals(0L, store.threadingUnreadCount(acct))
+            assertEquals("m1@example.org", store.answers("m2@example.org"))
+            assertEquals(emptyList(), store.copiesOf("m3@example.org"))
+            assertEquals(setOf("GET"), methods, "read-only")
+            // Once every message has them, a run asks Gmail for none.
+            val before = gets.values.sumOf { it.get() }
+            engine(store).run()
+            assertEquals(before, gets.values.sumOf { it.get() })
+        }
+    }
 
     @Test
     fun `a stop (signing out) ends the run between pages, writing no more and recording no error`() {

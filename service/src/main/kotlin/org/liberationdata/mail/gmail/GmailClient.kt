@@ -135,6 +135,21 @@ class GmailClient(
         return get("/messages$q", 5, urgent = true).path("messages").firstOrNull()?.path("id")?.asText()
     }
 
+    /**
+     * A message's Message-ID, In-Reply-To and References headers only, for messages stored before Mail kept them
+     * (threads from headers): null when it is gone.
+     */
+    fun threadingHeaders(id: String): GmailMessage? {
+        val q = query("format" to "metadata", "metadataHeaders" to "Message-ID,In-Reply-To,References", "fields" to "id,threadId,payload(headers)")
+        val n = try {
+            get("/messages/${enc(id)}$q", 5)
+        } catch (e: GmailException) {
+            if (e.status == 404) return null
+            throw e
+        }
+        return parseMessage(n)
+    }
+
     /** A message's Message-ID and References headers, for a reply to it; null when it is gone. */
     fun replyHeaders(id: String): ReplyHeaders? {
         val q = query("format" to "metadata", "metadataHeaders" to "Message-ID,References", "fields" to "id,threadId,payload(headers)")
@@ -333,7 +348,7 @@ class GmailClient(
          * below that; MAIL_GMAIL_UNITS raises it where a project allows more.
          */
         val DEFAULT_UNITS_PER_SECOND: Double = System.getenv("MAIL_GMAIL_UNITS")?.toDoubleOrNull() ?: 35.0
-        const val METADATA_HEADERS = "From,To,Cc,Subject,Date"
+        const val METADATA_HEADERS = "From,To,Cc,Subject,Date,Message-ID,In-Reply-To,References"
 
         /**
          * Every write this client may make, as "METHOD /path" patterns: a test fails on any other. An id is letters
