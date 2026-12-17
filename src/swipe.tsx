@@ -122,6 +122,9 @@ const OPEN_STIFFNESS = 300 // softer, to the open button: a slower sway
 const CARRY = 0.5 // of the release speed carried into the settle, so a fling doesn't throw it far past
 const MAX_CARRY = 300 // px/s: at most this much, so a fast flick (from Flag across to Trash) only sways, never flies
 const DAMPING = 0.52 // under critical: a short swipe goes a few px past the button and comes back (closing stays critical)
+/** How long a committed row shows its action's colour before the gap folds, and how long the fold takes (mail.css). */
+const LEAVE_MS = 140
+const FOLD_MS = 160
 const LEAVE_DAMPING = 1 // a commit eases off the edge, with nothing to bounce against
 const LATCHED_RESIST = 0.42 // latched, the row keeps up a little better: the snap is the difference, a small jump
 const SNAP_STIFFNESS = 380 // the snap at the latch
@@ -351,11 +354,12 @@ export function SwipeRow({ leading, trailing, children }: { readonly leading: Ro
         requestAnimationFrame(() => requestAnimationFrame(() => (el.style.blockSize = '0px')))
       }
       setPhase('gone')
-      window.setTimeout(() => action.run(), 220)
+      window.setTimeout(() => action.run(), FOLD_MS)
     }
     springTo(direction * width() * 1.05, fold, LEAVE_DAMPING)
-    // The spring eases into the edge; the row is out of sight well before it settles.
-    window.setTimeout(fold, 240)
+    // The spring eases into the edge; the row is out of sight well before it settles. The red behind it is only the
+    // action's confirmation: a glimpse, then the gap folds (about 300 ms from release to gone, HIG's limit for motion).
+    window.setTimeout(fold, LEAVE_MS)
   }
 
   // The click a touch swipe ends in is not a choice of the row (Apple Mail selects nothing on a swipe).

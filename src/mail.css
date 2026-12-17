@@ -233,7 +233,7 @@ textarea {
   overflow: hidden;
   /* The browser keeps vertical scrolling; a sideways touch is ours, not a pointercancel mid-swipe. */
   touch-action: pan-y;
-  transition: block-size 200ms var(--desk-ease);
+  transition: block-size 160ms var(--desk-ease); /* FOLD_MS in swipe.tsx */
 }
 
 .swipe-content {
