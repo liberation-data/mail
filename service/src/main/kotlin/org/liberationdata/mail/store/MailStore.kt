@@ -199,7 +199,7 @@ class MailStore(file: Path) : AutoCloseable {
      * Joins the conversation of each of [nodes]' threads with those of every thread holding a message related to it:
      * the same Message-ID, one it answers or refers to, or one that answers or refers to it. The joined conversation
      * takes the smallest id of those it joins. Conversations are never split again: a message deleted later leaves
-     * its threads joined. The threads moved are published as changed. Call in a transaction, after the links are made.
+     * its threads joined. The threads moved are published as changed ([Changes.Kind.CONTENT]). Call in a transaction, after the links are made.
      */
     private fun joinConversations(nodes: List<MessageNode>) {
         val related = HashMap<String, MutableSet<String>>()  // message's thread -> related Message-IDs
@@ -231,7 +231,9 @@ class MailStore(file: Path) : AutoCloseable {
         }
         val moves = parent.keys.map { it to find(it) }.filter { it.first != it.second }
         if (moves.isEmpty()) return
-        // The threads moved are published as changed, so the app loads them again in their new conversation.
+        // The threads moved are published as changed, so a window holding them loads them again in their new
+        // conversation: as CONTENT, so one that hasn't them doesn't fetch them (the pass over a whole mailbox moves
+        // thousands of old threads), and the content fetch isn't woken for mail that is already stored.
         val moved = moves.map { it.first }.chunked(500).flatMap { batch ->
             ids("UNWIND \$ids AS id MATCH (t:Thread) WHERE t.conversation = id OR (t.conversation IS NULL AND t.id = id) RETURN t.id", batch)
         }
@@ -239,7 +241,7 @@ class MailStore(file: Path) : AutoCloseable {
             "UNWIND \$rows AS r MATCH (t:Thread) WHERE t.conversation = r.from OR (t.conversation IS NULL AND t.id = r.from) SET t.conversation = r.to",
             mapOf("rows" to moves.map { mapOf("from" to it.first, "to" to it.second) }),
         )
-        changed(Changes.Kind.MAIL, moved)
+        changed(Changes.Kind.CONTENT, moved)
     }
 
     /**

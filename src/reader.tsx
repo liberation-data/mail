@@ -7,6 +7,7 @@ import { SANDBOX, srcdoc } from './mailHtml'
 import { parsePlain } from '@liberation-data/desk/editor'
 import type { Block } from '@liberation-data/desk/editor'
 import { loadBodies, SOURCE } from './source'
+import { threadsShowing } from './store'
 import { Avatar, Commands, FileThumb, fullDate, MODELS, ModelNote, openFile, snippet, when } from './ui'
 import { useCommand } from '@liberation-data/desk/react'
 
@@ -118,8 +119,8 @@ export function Reader({
 
   // Real mail: its bodies, fetched now if the service hasn't yet.
   useEffect(() => {
-    // A conversation's row loads the bodies of each of its threads.
-    if (thread && SOURCE === 'service') for (const id of thread.members ?? [thread.id]) void loadBodies(id)
+    // A conversation loads the bodies of each thread whose messages it shows.
+    if (thread && SOURCE === 'service') for (const id of threadsShowing(thread)) void loadBodies(id)
   }, [thread?.id])
 
   // A new thread opens its newest message, and any that were unread.

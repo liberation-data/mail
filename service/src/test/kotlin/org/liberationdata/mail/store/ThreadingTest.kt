@@ -302,16 +302,19 @@ class ThreadingTest {
     fun `threads a join moves to another conversation are published as changed, so the app loads them again`() {
         // b-thread holds the original; a reply arrives in a-thread, whose id is smaller: b-thread's conversation moves.
         store.saveFetched(home, listOf(Mapping.parse(home, gm("h1", "b-thread", mapOf("message-id" to "<o@x>")))))
-        val events = mutableListOf<Set<String>>()
-        store.changes.listen { _, ids -> events += ids }.use {
+        val events = mutableListOf<Pair<Changes.Kind, Set<String>>>()
+        store.changes.listen { kind, ids -> events += kind to ids }.use {
             store.saveFetched(home, listOf(Mapping.parse(home, gm("h2", "a-thread", mapOf("message-id" to "<r@x>", "in-reply-to" to "<o@x>")))))
         }
         assertEquals(Ids.thread(home, "a-thread"), conv(home, "b-thread"))
-        assertTrue(events.flatten().contains(Ids.thread(home, "b-thread")), events.toString())
-        // Headers read again, and the pass over stored mail, publish what they join too.
+        // As content: only a window already holding the thread loads it again.
+        assertTrue(events.any { (kind, ids) -> kind == Changes.Kind.CONTENT && Ids.thread(home, "b-thread") in ids }, events.toString())
+        // Headers read again, and the pass over stored mail, publish what they join too, and no mail: the pass over a
+        // whole mailbox would otherwise have the app fetch every old thread it moves.
         events.clear()
         store.clearConversationsForTest()
-        store.changes.listen { _, ids -> events += ids }.use { store.joinStoredConversations(home) }
-        assertTrue(events.flatten().contains(Ids.thread(home, "b-thread")), events.toString())
+        store.changes.listen { kind, ids -> events += kind to ids }.use { store.joinStoredConversations(home) }
+        assertTrue(events.any { (kind, ids) -> kind == Changes.Kind.CONTENT && Ids.thread(home, "b-thread") in ids }, events.toString())
+        assertTrue(events.none { it.first == Changes.Kind.MAIL }, events.toString())
     }
 }

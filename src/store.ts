@@ -197,9 +197,7 @@ export function setBodies(threadId: string, bodies: ReadonlyMap<string, Partial<
 }
 
 /** Changes the threads named, remembering the step for Undo. Returns the step's label. */
-function change(label: string, rows: readonly string[], patch: (t: Thread) => Thread, unread = false): string {
-  // A thread's id reaches that thread; a conversation's id (a row no loaded thread is) reaches its threads.
-  const ids = [...new Set(rows.flatMap(id => (state.threads.some(t => t.id === id) ? [id] : withConversations([id]))))]
+function change(label: string, ids: readonly string[], patch: (t: Thread) => Thread, unread = false): string {
   for (const id of ids) touched.add(id)
   const before = state.threads.filter(t => ids.includes(t.id))
   const after = new Map(before.map(t => [t.id, patch(t)]))
@@ -359,11 +357,29 @@ export function rowHolding(rows: readonly Thread[], id: string, threads: readonl
   return rows.find(r => (r.members ?? [r.id]).some(m => reached.has(m)))?.id
 }
 
+/** The loaded thread holding message [id]: a conversation's messages come from several threads. */
+const threadHolding = (id: string): Thread | undefined => state.threads.find(t => t.messages.some(m => m.id === id))
+
 /** The account of the loaded thread holding message [id]: a conversation's messages come from threads of several. */
-export const accountHolding = (id: string): string | undefined => state.threads.find(t => t.messages.some(m => m.id === id))?.account
+export const accountHolding = (id: string): string | undefined => threadHolding(id)?.account
+
+/**
+ * The threads holding the messages [t] shows: whose bodies the reader loads. A conversation's may be in other places
+ * and accounts than the threads its row stands for (`members`).
+ */
+export const threadsShowing = (t: Thread): string[] => [...new Set(t.messages.map(m => threadHolding(m.id)?.id ?? t.id))]
 
 /** The threads an action on row [t] changes: those it stands for in its list, or itself. */
 export const rowThreads = (t: Thread): readonly string[] => t.members ?? [t.id]
+
+/** How many threads [rows] stand for: a place's total from the service counts threads, not rows. */
+export const threadCount = (rows: readonly Thread[]): number => rows.reduce((n, r) => n + rowThreads(r).length, 0)
+
+/**
+ * Whether row [t] holds one of the threads [kept] (read while an unread list showed it): by thread, so the row stays
+ * though another thread joining its conversation gives it a new id.
+ */
+export const rowKept = (t: Thread, kept: ReadonlySet<string>): boolean => rowThreads(t).some(id => kept.has(id))
 
 /** When the thread last had a message, as ISO time: what lists sort by. */
 export const latest = (t: Thread): string => t.messages.at(-1)!.at

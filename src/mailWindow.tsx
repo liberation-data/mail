@@ -24,7 +24,7 @@ import type { Found, MediaKind } from './others'
 import { Reader } from './reader'
 import { ANSWERS, chips, isQuestion, literal, marks, search, understand } from './search'
 import type { Filters, Hit } from './search'
-import { asConversations, backToInbox, conversationById, conversationOf, markRead, moveTo, onChangeFailed, placeOf, readerThread, rowHolding, rowThreads, setFlagged, setUnread, threadById, threadsIn, undo, useThreads } from './store'
+import { asConversations, backToInbox, conversationById, conversationOf, markRead, moveTo, onChangeFailed, placeOf, readerThread, rowHolding, rowKept, rowThreads, setFlagged, setUnread, threadById, threadCount, threadsIn, undo, useThreads } from './store'
 import type { ViewId } from './store'
 import { Commands, isEditing, MODELS, ModelNote, peekPendingThread, SHOW_THREAD, takePendingThread, when } from './ui'
 import { loadMore, searchService, SOURCE, usePlaceTotal } from './source'
@@ -130,7 +130,7 @@ export function MailWindow({
   })
   // In a media place, the reading pane shows the grid until a message is opened from it.
   const [reading, setReading] = useState(false)
-  // A row read while the unread filter is on stays until the selection moves, as Apple Mail's do.
+  // A row read while the unread filter is on stays until the selection moves, as Apple Mail's do: its threads.
   const [kept, setKept] = useState<ReadonlySet<string>>(new Set())
   const searchField = useRef<HTMLInputElement>(null)
   const mediaSearch = useRef<HTMLInputElement>(null)
@@ -173,7 +173,7 @@ export function MailWindow({
     if (hits) return hits.map(h => h.thread)
     // One row for each conversation: in an account's own mailbox, of that account's threads only.
     const inView = asConversations(inAccount(threadsIn(threads, view), account))
-    return unreadOnly ? inView.filter(t => t.unread || kept.has(t.id)) : inView
+    return unreadOnly ? inView.filter(t => t.unread || rowKept(t, kept)) : inView
   }, [hits, threads, view, account, unreadOnly, kept])
 
   const mediaPlace = filters ? scope === 'media' : view === 'media'
@@ -212,12 +212,12 @@ export function MailWindow({
   const thread = showOutbox || (mediaBrowse && showGrid) ? undefined : readerThread(listed.find(t => t.id === selected), hits ? null : account)
   const placeTotal = usePlaceTotal(view, account)
   // Real mail: the place's count is the service's, until every thread of it is here.
-  const shownCount = placeTotal != null && !unreadOnly && listed.length < placeTotal ? placeTotal : listed.length
+  const shownCount = placeTotal != null && !unreadOnly && threadCount(listed) < placeTotal ? placeTotal : listed.length
   /** Real mail: the next page of a place, as its list nears the end. */
   const more = SOURCE === 'service' && !filters ? () => void loadMore(view) : undefined
   // One account's mailbox is the pages of all accounts', filtered: a list too short to scroll would never ask for
   // more, so it is filled until it holds a screenful or all that account has there.
-  const accountShort = SOURCE === 'service' && account !== null && !filters && !unreadOnly && placeTotal != null && listed.length < Math.min(placeTotal, 50)
+  const accountShort = SOURCE === 'service' && account !== null && !filters && !unreadOnly && placeTotal != null && threadCount(listed) < placeTotal && listed.length < 50
   // So is Media narrowed to a kind or a search, until it shows a screenful or all of Media is here.
   const mediaShort =
     SOURCE === 'service' && mediaBrowse && mediaWantsMore(mediaKind !== 'all' || Boolean(mediaQuery.trim()), threadsIn(threads, 'media').length, placeTotal, files.length)
@@ -240,10 +240,11 @@ export function MailWindow({
   // One that was unread stays in an unread list until the selection moves (`kept`).
   useEffect(() => {
     if (!selected || showGrid) return
+    const row = listed.find(t => t.id === selected)
     if (conversationById(selected)?.unread) {
-      setKept(new Set([selected]))
+      setKept(new Set(row ? rowThreads(row) : [selected]))
       markRead(selected)
-    } else if (!kept.has(selected)) setKept(new Set())
+    } else if (!(row ? rowKept(row, kept) : kept.has(selected))) setKept(new Set())
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selected, showGrid])
 
@@ -659,7 +660,7 @@ export function MailWindow({
   ) : (
     <Reader
       thread={thread}
-      wasUnread={Boolean(thread && (thread.unread || kept.has(thread.id)))}
+      wasUnread={Boolean(thread && (thread.unread || rowKept(thread, kept)))}
       onReply={mode => thread && onCompose(`${mode}:${thread.id}`)}
       back={mediaPlace ? { label: filters ? 'Matching Media' : 'Media', onBack: () => setReading(false) } : undefined}
     />
