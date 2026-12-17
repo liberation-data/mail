@@ -23,6 +23,7 @@ build/install/mail-service/bin/mail-service sync      # first sync (resumable: r
 build/install/mail-service/bin/mail-service serve     # the API, syncing every 2 minutes; --no-sync for the API alone
 build/install/mail-service/bin/mail-service status    # counts
 VITE_MAIL_SOURCE=service npm run dev                  # the UI on the service's threads (Vite proxies /api)
+MAIL_BENCH=40000 ./gradlew test --tests '*SaveFetchedBench*'   # times saving batches of 200 in a made-up 40k-message store
 ```
 
 The first sync of a 30k-message mailbox took about 90 minutes: Gmail held this project to about 5 messages a second ("Units per minute per user"), well under its documented 250 units/s. `MAIL_GMAIL_UNITS` (35 a second) and `MAIL_GMAIL_CONCURRENCY` (4) raise the pace where a project allows more. A stopped sync carries on where it was when run again.
