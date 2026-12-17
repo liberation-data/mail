@@ -449,3 +449,56 @@ describe('saving changes to Gmail', () => {
     expect(reloaded).toEqual([['t-falls', 't-ride']])
   })
 })
+
+describe('conversations', () => {
+  const msg = (id: string, at: string, messageId?: string) => ({ id, from: 'ada', to: ['me'], at, body: id, ...(messageId ? { messageId } : {}) })
+  const thread = (id: string, over: Partial<Thread> = {}): Thread => ({
+    id, subject: `S ${id}`, mailbox: 'inbox', unread: false, flagged: false, messages: [msg(`${id}-m`, '2026-12-01T00:00:00Z')], ...over,
+  })
+  // The same message in two accounts, and a reply Gmail split into its own thread in the first.
+  const home = thread('h', { account: 'me@home.example', conversation: 'h', messages: [msg('h-1', '2026-12-01T00:00:00Z', 'a@x')] })
+  const work = thread('w', { account: 'me@work.example', conversation: 'h', unread: true, messages: [msg('w-1', '2026-12-01T00:00:00Z', 'a@x')] })
+  const reply = thread('r', { account: 'me@home.example', conversation: 'h', flagged: true, subject: 'Re: S', messages: [msg('r-1', '2026-12-02T00:00:00Z', 'b@x')] })
+  const other = thread('o', { account: 'me@home.example', messages: [msg('o-1', '2026-12-03T00:00:00Z', 'c@x')] })
+
+  it('lists one row for each conversation, newest first, each message once', () => {
+    const rows = store.asConversations([home, work, reply, other])
+    expect(rows.map(r => r.id)).toEqual(['o', 'h'])
+    const row = rows[1]!
+    expect(row.members).toEqual(['h', 'w', 'r'])
+    expect(row.messages.map(m => m.messageId)).toEqual(['a@x', 'b@x'])
+    expect(row.subject).toBe('Re: S')
+    expect(row.unread).toBe(true)
+    expect(row.flagged).toBe(true)
+    // A thread with no conversation of its own is its own row, unchanged.
+    expect(rows[0]).toBe(other)
+  })
+
+  it('in one account, only its own threads join; a lone member keeps the conversation as its row id', () => {
+    const rows = store.asConversations([work, other])
+    expect(rows.map(r => r.id)).toEqual(['o', 'h'])
+    expect(rows[1]!.members).toEqual(['w'])
+  })
+
+  it('opens the row as every loaded thread of its conversation, or one account’s only', () => {
+    store.replaceThreads([home, work, reply, other])
+    expect(store.conversationById('h')!.members).toEqual(['h', 'w', 'r'])
+    expect(store.conversationById('w')!.members).toEqual(['h', 'w', 'r'])
+    expect(store.conversationById('h', 'me@work.example')!.members).toEqual(['w'])
+    expect(store.conversationById('nothing')).toBeUndefined()
+  })
+
+  it('an action on a row reaches every thread of it, in every account, and Undo puts each back', () => {
+    store.replaceThreads([home, work, reply, other])
+    store.moveTo(['h'], 'archive')
+    expect(['h', 'w', 'r', 'o'].map(id => get(id).mailbox)).toEqual(['archive', 'archive', 'archive', 'inbox'])
+    store.undo()
+    expect(['h', 'w', 'r'].map(id => get(id).mailbox)).toEqual(['inbox', 'inbox', 'inbox'])
+  })
+
+  it('reading a row marks every unread thread of it read', () => {
+    store.replaceThreads([home, work, reply, other])
+    store.markRead('h')
+    expect(get('w').unread).toBe(false)
+  })
+})

@@ -4,7 +4,7 @@ import { Button, PopUpButton, TextField, useDesk, usePublish, useToast, useWindo
 import { PEOPLE, person } from './data'
 import type { Attachment, Thread } from './data'
 import { Icon } from './icons'
-import { latest, newestFirst, threadById, useThreads } from './store'
+import { conversationById, latest, newestFirst, threadById, useThreads } from './store'
 import { Editor } from '@liberation-data/desk/editor'
 import { answeredMessage, appendOriginal, replySubject, composeRoute, fromAccount, quotedOriginal, replyRecipients, startingBody } from './compose'
 import { loadBodies, SOURCE } from './source'
@@ -222,7 +222,8 @@ export function Compose() {
   const { mode, threadId, account: startFrom } = composeRoute(restored?.route ?? originalRoute(route))
   // Re-rendered as the store changes, so the original's body is quoted once it has loaded.
   useThreads()
-  const thread = threadById(threadId ?? null)
+  // The conversation as the reader showed it: a reply answers its newest message, whichever thread holds it.
+  const thread = conversationById(threadId ?? null)
   const [to, setTo] = useState(() => restored?.message.to ?? replyRecipients(mode, thread))
   const [subject, setSubject] = useState(() => restored?.message.subject ?? replySubject(mode, thread))
   // A Compose window restored at launch opens before the mail has loaded: fill To and Subject once its thread
@@ -246,7 +247,7 @@ export function Compose() {
 
   // Replying before the original's body has loaded (real mail): load it, and quote it below what is there once it comes.
   useEffect(() => {
-    if (threadId && SOURCE === 'service') void loadBodies(threadId)
+    if (threadId && SOURCE === 'service') for (const id of conversationById(threadId)?.members ?? [threadId]) void loadBodies(id)
   }, [threadId])
   const quoted = useRef(original !== '' || Boolean(restored))
   useEffect(() => {

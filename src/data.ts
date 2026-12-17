@@ -64,6 +64,8 @@ export interface Message {
   /** Real mail only: false until its body has come from the service (`body` is the snippet till then). */
   readonly loaded?: boolean
   readonly attachments?: readonly Attachment[]
+  /** Real mail: its Message-ID header. Copies of one message in two accounts share it, and a conversation shows it once. */
+  readonly messageId?: string
 }
 
 export interface Thread {
@@ -80,6 +82,13 @@ export interface Thread {
   readonly messages: readonly Message[]
   /** Real mail: the address of the account it is in, which a reply is sent from. */
   readonly account?: string
+  /**
+   * Real mail: the conversation it is part of, when that isn't just itself: threads whose messages are the same
+   * message (in two accounts) or answer one another. A list shows one row for all of them (`asConversations`).
+   */
+  readonly conversation?: string
+  /** A row that stands for several threads: their ids. Actions reach every one of them. */
+  readonly members?: readonly string[]
 }
 
 export const ME = 'me'

@@ -18,6 +18,7 @@ import org.liberationdata.mail.gmail.SendTooSlowException
 import org.liberationdata.mail.gmail.SendUncertainException
 import org.liberationdata.mail.html.HtmlSafety
 import org.liberationdata.mail.search.Search
+import org.liberationdata.mail.store.conversationOf
 import org.liberationdata.mail.store.AttachmentNode
 import org.liberationdata.mail.store.Changes
 import org.liberationdata.mail.store.ContentFiles
@@ -81,6 +82,8 @@ data class MessageJson(
     val hasAttachments: Boolean,
     val attachments: List<AttachmentJson> = emptyList(),
     val bodyFetched: Boolean = false,
+    /** Its Message-ID header: copies of one message in two accounts share it, so a conversation shows it once. */
+    val messageId: String? = null,
 )
 data class LatestJson(val id: String?, val from: PersonJson?, val to: List<PersonJson>, val at: String?, val snippet: String?)
 data class ThreadJson(
@@ -98,6 +101,8 @@ data class ThreadJson(
     val messages: List<MessageJson>,
     /** The address of the account it is in. */
     val account: String? = null,
+    /** The conversation it is part of (the store's ThreadNode.conversation, or its own id): the app shows one row for each. */
+    val conversation: String? = null,
 )
 data class BodyJson(val id: String, val text: String?, val html: String?, val remoteImages: Boolean, val fetched: Boolean)
 /** A search's hit. For a file search, `files` are the ids of the thread's files it found. */
@@ -384,6 +389,7 @@ class ApiServer(
             ThreadJson(
                 id = t.id,
                 account = Ids.emailOf(t.account),
+                conversation = t.conversationOf,
                 subject = t.subject,
                 mailbox = t.mailbox,
                 inSent = t.inSent == true,
@@ -400,6 +406,7 @@ class ApiServer(
                         iso(m.at), m.snippet, m.subject, m.hasAttachments == true,
                         attachments = atts[m.id].orEmpty().filter { it.listed == true }.map(::attachmentJson),
                         bodyFetched = m.bodyFetched == true,
+                        messageId = m.messageId,
                     )
                 },
             )

@@ -197,7 +197,8 @@ export function setBodies(threadId: string, bodies: ReadonlyMap<string, Partial<
 }
 
 /** Changes the threads named, remembering the step for Undo. Returns the step's label. */
-function change(label: string, ids: readonly string[], patch: (t: Thread) => Thread, unread = false): string {
+function change(label: string, rows: readonly string[], patch: (t: Thread) => Thread, unread = false): string {
+  const ids = withConversations(rows)
   for (const id of ids) touched.add(id)
   const before = state.threads.filter(t => ids.includes(t.id))
   const after = new Map(before.map(t => [t.id, patch(t)]))
@@ -244,11 +245,12 @@ export const setUnread = (ids: readonly string[], unread: boolean) =>
 
 /** Reading a message marks it read, quietly: not a step anyone would undo. */
 export const markRead = (id: string) => {
-  const t = threadById(id)
-  if (!t?.unread) return
-  touched.add(id)
-  set({ ...state, threads: state.threads.map(x => (x.id === id ? { ...x, unread: false } : x)) })
-  save([{ from: t, to: { ...t, unread: false } }])
+  const unread = state.threads.filter(t => t.unread && withConversations([id]).includes(t.id))
+  if (unread.length === 0) return
+  for (const t of unread) touched.add(t.id)
+  const ids = new Set(unread.map(t => t.id))
+  set({ ...state, threads: state.threads.map(x => (ids.has(x.id) ? { ...x, unread: false } : x)) })
+  save(unread.map(t => ({ from: t, to: { ...t, unread: false } })))
 }
 
 export const backToInbox = (ids: readonly string[]) => change('Move to Inbox', ids, t => ({ ...t, quiet: undefined }))
@@ -268,6 +270,68 @@ export function threadsIn(threads: readonly Thread[], view: ViewId): Thread[] {
     }
   })
   return shown.sort(newestFirst)
+}
+
+// ---- conversations: threads shown as one -------------------------------------------------------------------------
+
+/** The conversation a thread is part of: its own id when it is the only thread in it. */
+export const conversationOf = (t: Thread): string => t.conversation ?? t.id
+
+/**
+ * [rows] (thread ids, or the ids of rows standing for a conversation) as the loaded threads they reach: every thread in
+ * the same conversation as one named, in every account. What an action on a row changes.
+ */
+export function withConversations(rows: readonly string[], threads: readonly Thread[] = state.threads): string[] {
+  const wanted = new Set(rows)
+  const convs = new Set(threads.filter(t => wanted.has(t.id) || wanted.has(conversationOf(t))).map(conversationOf))
+  return threads.filter(t => wanted.has(t.id) || convs.has(conversationOf(t))).map(t => t.id)
+}
+
+/**
+ * Threads of one conversation as one row: its id is the conversation's, its subject, place and account the newest
+ * thread's; unread or flagged when any is; its messages every thread's, oldest first, each message once (copies in two
+ * accounts share a Message-ID; the copy in the newest thread is kept). One thread is itself.
+ */
+export function asOne(members: readonly Thread[]): Thread {
+  if (members.length === 1 && !members[0]!.conversation) return members[0]!
+  const byNewest = [...members].sort(newestFirst)
+  const newest = byNewest[0]!
+  const seen = new Set<string>()
+  const messages = byNewest.flatMap(t => t.messages).filter(m => {
+    const key = m.messageId ?? m.id
+    if (seen.has(key)) return false
+    seen.add(key)
+    return true
+  }).sort((a, b) => a.at.localeCompare(b.at))
+  return {
+    ...newest,
+    id: conversationOf(newest),
+    unread: members.some(t => t.unread),
+    flagged: members.some(t => t.flagged),
+    messages,
+    members: members.map(t => t.id),
+  }
+}
+
+/** A list's threads as conversations: one row for the threads of each, newest first. */
+export function asConversations(threads: readonly Thread[]): Thread[] {
+  const groups = new Map<string, Thread[]>()
+  for (const t of threads) {
+    const g = groups.get(conversationOf(t))
+    if (g) g.push(t)
+    else groups.set(conversationOf(t), [t])
+  }
+  return [...groups.values()].map(asOne).sort(newestFirst)
+}
+
+/**
+ * The row [id] names (a thread's id, or a conversation's) as one thread: every loaded thread of its conversation, in
+ * [account] only when one is given (an account's own mailboxes). What the reader shows and a reply answers.
+ */
+export function conversationById(id: string | null, account: string | null = null, threads: readonly Thread[] = state.threads): Thread | undefined {
+  if (!id) return undefined
+  const members = threads.filter(t => withConversations([id], threads).includes(t.id) && (!account || t.account === account))
+  return members.length ? asOne(members) : undefined
 }
 
 /** When the thread last had a message, as ISO time: what lists sort by. */

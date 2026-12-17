@@ -24,7 +24,7 @@ import type { Found, MediaKind } from './others'
 import { Reader } from './reader'
 import { ANSWERS, chips, isQuestion, literal, marks, search, understand } from './search'
 import type { Filters, Hit } from './search'
-import { backToInbox, markRead, moveTo, onChangeFailed, placeOf, setFlagged, setUnread, threadById, threadsIn, undo, useThreads } from './store'
+import { asConversations, backToInbox, conversationById, conversationOf, markRead, moveTo, onChangeFailed, placeOf, setFlagged, setUnread, threadById, threadsIn, undo, useThreads } from './store'
 import type { ViewId } from './store'
 import { Commands, isEditing, MODELS, ModelNote, peekPendingThread, SHOW_THREAD, takePendingThread, when } from './ui'
 import { loadMore, searchService, SOURCE, usePlaceTotal } from './source'
@@ -119,13 +119,14 @@ export function MailWindow({
   // Which conversation is chosen; the selection itself is worked out from the list (see selection.ts).
   // A person's page may have asked for one before this window opened.
   /** An anchor on a thread in its own place, where it sits there: Trash then selects the one below it. */
-  const anchorInPlace = (t: Thread): Anchor => anchorOn(threadsIn(threads, placeOf(t)).map(x => x.id), t.id, listKey(placeOf(t), '', 'all', false))
+  const anchorInPlace = (t: Thread): Anchor =>
+    anchorOn(asConversations(threadsIn(threads, placeOf(t))).map(x => x.id), conversationOf(t), listKey(placeOf(t), '', 'all', false))
   const [anchor, setAnchor] = useState<Anchor>(() => {
     const asked = opened ? null : takePendingThread()
     const t = asked ? threadById(asked) : undefined
     if (t) return anchorInPlace(t)
     if (opened) return { id: null, index: 0, list: listKey('inbox', opened, 'all', false) }
-    return anchorOn(threadsIn(threads, 'inbox').map(x => x.id), 't-banksia', listKey('inbox', '', 'all', false))
+    return anchorOn(asConversations(threadsIn(threads, 'inbox')).map(x => x.id), 't-banksia', listKey('inbox', '', 'all', false))
   })
   // In a media place, the reading pane shows the grid until a message is opened from it.
   const [reading, setReading] = useState(false)
@@ -170,7 +171,8 @@ export function MailWindow({
 
   const listed: readonly Thread[] = useMemo(() => {
     if (hits) return hits.map(h => h.thread)
-    const inView = inAccount(threadsIn(threads, view), account)
+    // One row for each conversation: in an account's own mailbox, of that account's threads only.
+    const inView = asConversations(inAccount(threadsIn(threads, view), account))
     return unreadOnly ? inView.filter(t => t.unread || kept.has(t.id)) : inView
   }, [hits, threads, view, account, unreadOnly, kept])
 
@@ -199,7 +201,7 @@ export function MailWindow({
   const showOutbox = inOutbox && !filters
   // In the Outbox no conversation is shown, so none is acted on (Delete, Archive, Reply…); nor on Media's grid, which
   // has no list beside it.
-  const thread = showOutbox || (mediaBrowse && showGrid) ? undefined : threadById(selected)
+  const thread = showOutbox || (mediaBrowse && showGrid) ? undefined : conversationById(selected, hits ? null : account)
   const placeTotal = usePlaceTotal(view, account)
   // Real mail: the place's count is the service's, until every thread of it is here.
   const shownCount = placeTotal != null && !unreadOnly && listed.length < placeTotal ? placeTotal : listed.length
@@ -230,7 +232,7 @@ export function MailWindow({
   // One that was unread stays in an unread list until the selection moves (`kept`).
   useEffect(() => {
     if (!selected || showGrid) return
-    if (threadById(selected)?.unread) {
+    if (conversationById(selected)?.unread) {
       setKept(new Set([selected]))
       markRead(selected)
     } else if (!kept.has(selected)) setKept(new Set())
@@ -347,7 +349,7 @@ export function MailWindow({
   }
 
   const count = (v: ViewId, acct: string | null = null) => {
-    const list = inAccount(threadsIn(threads, v), acct)
+    const list = asConversations(inAccount(threadsIn(threads, v), acct))
     const n = v === 'drafts' ? list.length : list.filter(t => t.unread).length
     return n > 0 ? n : undefined
   }

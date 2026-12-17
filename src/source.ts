@@ -43,6 +43,8 @@ interface MessageJson {
   readonly subject: string | null
   readonly hasAttachments: boolean
   readonly attachments?: readonly AttachmentJson[]
+  /** Its Message-ID header: copies in two accounts share it. */
+  readonly messageId?: string | null
 }
 export interface ThreadJson {
   readonly id: string
@@ -59,6 +61,8 @@ export interface ThreadJson {
   readonly messages: readonly MessageJson[]
   /** The address of the account it is in. */
   readonly account?: string | null
+  /** The conversation it is part of: one row in a list for all its threads. */
+  readonly conversation?: string | null
 }
 export interface ThreadsJson {
   readonly me: string | null
@@ -153,14 +157,14 @@ export function toThreads(pages: readonly ThreadsJson[]): { threads: Thread[]; p
       seen.add(t.id)
       const at = (iso: string | null) => iso ?? t.latest.at ?? new Date(0).toISOString()
       // The list names the first recipient of a sent message: give one even when the header had none.
-      const message = (id: string, from: PersonJson | null, to: readonly PersonJson[], when: string | null, body: string | null, files?: readonly AttachmentJson[]): Message => {
+      const message = (id: string, from: PersonJson | null, to: readonly PersonJson[], when: string | null, body: string | null, files?: readonly AttachmentJson[], messageId?: string | null): Message => {
         const ids = to.map(idOf)
         const attachments = files?.length ? files.map(toAttachment) : undefined
         const fromName = from?.name?.trim() || undefined
-        return { id, from: idOf(from), ...(fromName ? { fromName } : {}), to: ids.length ? ids : [ME], at: at(when), body: body ?? '', loaded: false, ...(attachments ? { attachments } : {}) }
+        return { id, from: idOf(from), ...(fromName ? { fromName } : {}), to: ids.length ? ids : [ME], at: at(when), body: body ?? '', loaded: false, ...(attachments ? { attachments } : {}), ...(messageId ? { messageId } : {}) }
       }
       const messages: Message[] = t.messages.length
-        ? t.messages.map(m => message(m.id, m.from, [...m.to, ...m.cc], m.at, m.snippet, m.attachments))
+        ? t.messages.map(m => message(m.id, m.from, [...m.to, ...m.cc], m.at, m.snippet, m.attachments, m.messageId))
         : [message(t.latest.id ?? `${t.id}:latest`, t.latest.from, t.latest.to, t.latest.at, t.latest.snippet)]
       const also = [...(t.inSent && t.mailbox !== 'sent' ? ['sent' as const] : []), ...(t.inDrafts && t.mailbox !== 'drafts' ? ['drafts' as const] : [])]
       threads.push({
@@ -172,6 +176,7 @@ export function toThreads(pages: readonly ThreadsJson[]): { threads: Thread[]; p
         quiet: t.quiet ?? undefined,
         ...(also.length ? { also } : {}),
         ...(t.account ? { account: t.account.toLowerCase() } : {}),
+        ...(t.conversation && t.conversation !== t.id ? { conversation: t.conversation } : {}),
         messages,
       })
     }

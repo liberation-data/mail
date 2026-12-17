@@ -118,7 +118,8 @@ export function Reader({
 
   // Real mail: its bodies, fetched now if the service hasn't yet.
   useEffect(() => {
-    if (thread && SOURCE === 'service') void loadBodies(thread.id)
+    // A conversation's row loads the bodies of each of its threads.
+    if (thread && SOURCE === 'service') for (const id of thread.members ?? [thread.id]) void loadBodies(id)
   }, [thread?.id])
 
   // A new thread opens its newest message, and any that were unread.
