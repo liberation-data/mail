@@ -32,7 +32,7 @@ import { anchorAtSelection, anchorOn, listKey, placeId, placeOfId, selectedIn } 
 import { useOutbox } from './outbox'
 import { answerRoute, newMessageRoute } from './compose'
 import { OutboxList } from './outboxView'
-import { accountLabels, useAccounts } from './accounts'
+import { accountLabels, hasSignIn, useAccounts } from './accounts'
 import type { Anchor } from './selection'
 
 /*
@@ -96,7 +96,7 @@ export function MailWindow({
   const opened = route?.startsWith('search:') ? route.slice(7) : ''
   const threads = useThreads()
   const accounts = useAccounts()
-  const signedIn = (accounts?.accounts ?? []).filter(a => a.state === 'signed-in').map(a => a.email)
+  const signedIn = (accounts?.accounts ?? []).filter(hasSignIn).map(a => a.email)
   const desk = useDesk()
   const toast = useToast()
   const labels = useMemo(() => accountLabels(signedIn), [signedIn.join(',')])

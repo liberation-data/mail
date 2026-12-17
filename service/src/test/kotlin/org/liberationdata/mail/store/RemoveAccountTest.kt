@@ -5,6 +5,7 @@ import org.liberationdata.mail.gmail.Ids
 import org.liberationdata.mail.gmail.Mapping
 import org.liberationdata.mail.search.FileDoc
 import org.liberationdata.mail.search.SearchIndex
+import org.liberationdata.mail.sync.deleteMessages
 import java.nio.file.Files
 import java.nio.file.Path
 import kotlin.io.path.deleteRecursively
@@ -71,6 +72,29 @@ class RemoveAccountTest {
         assertNotNull(store.account(kept))
         assertNotNull(store.thread(Ids.thread(kept, "t1")))
         assertEquals(1, store.accounts().size)
+    }
+
+    @Test
+    fun `a deleted message's body, files' records, files and index entries go, and another message's stay`() {
+        val m = Ids.message(gone, "m1")
+        val other = Ids.message(kept, "m1")
+        val html = store.bodies(listOf(m)).values.single().htmlFile!!
+        val file = store.attachment("$m:a:1")!!.localPath!!
+        store.deleteMessages(listOf(m)) { ids, paths -> files.delete(paths); index.removeMessages(ids) }
+
+        assertTrue(store.messages(listOf(m)).isEmpty())
+        assertTrue(store.bodies(listOf(m)).isEmpty())
+        assertNull(store.attachment("$m:a:1"))
+        assertNull(files.file(html))
+        assertNull(files.file(file))
+        assertEquals(listOf(other), index.search("kiwi", 10).map { it.messageId })
+        assertEquals(listOf("$other:a:1"), index.searchFiles("kiwi", 10).map { it.attachmentId })
+
+        val kept = store.bodies(listOf(other)).values.single()
+        assertNotNull(files.file(kept.htmlFile!!))
+        assertNotNull(files.file(store.attachment("$other:a:1")!!.localPath!!))
+        // The account itself stays.
+        assertNotNull(store.account(gone))
     }
 
     @Test

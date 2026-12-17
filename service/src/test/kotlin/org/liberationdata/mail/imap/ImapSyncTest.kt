@@ -298,4 +298,23 @@ class ImapSyncTest {
         assertNull(inbox().firstOrNull())
         assertNotNull(store.account(acct))
     }
+
+    @Test
+    fun `a message deleted on the server takes its body and files with it`() {
+        val uid = append("INBOX", message("Soon gone"))
+        append("INBOX", message("Staying"))
+        sync()
+        val files = ContentFiles(dir.resolve("data"))
+        ContentFetcher(ImapContent(connection, store, acct), store, files, null, concurrency = 1, log = {}).use { it.runOnce(acct) }
+        val bodies = store.bodies(store.held(acct).map { it.id })
+        assertEquals(2, bodies.size)
+        val goneId = bodies.values.single { it.subject == "Soon gone" }.id
+        folder("INBOX").setFlags(Flags(Flags.Flag.DELETED), true, uid, null, false)
+        folder("INBOX").expunge()
+        val forgotten = mutableListOf<Collection<String>>()
+        ImapSync(connection, store, email, batchSize = 2, log = {}, forget = { ids, paths -> forgotten += ids; files.delete(paths) }).run()
+        assertEquals(listOf<Collection<String>>(listOf(goneId)), forgotten)
+        assertTrue(store.bodies(listOf(goneId)).isEmpty())
+        assertEquals(listOf("Staying"), store.bodies(store.held(acct).map { it.id }).values.map { it.subject })
+    }
 }

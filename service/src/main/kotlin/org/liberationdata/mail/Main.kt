@@ -69,11 +69,14 @@ fun main(args: Array<String>) {
     fun opt(name: String): String? = opts.indexOf(name).takeIf { it >= 0 }?.let { opts.getOrNull(it + 1) }
     when (command) {
         "sync" -> openStore().use { store ->
-            val engine = SyncEngine(gmail(), store, concurrency = concurrency, log = ::say)
-            val started = System.currentTimeMillis()
-            engine.run()
-            say("Sync done in ${(System.currentTimeMillis() - started) / 1000}s")
-            printCounts(store, engine.account)
+            SearchIndex(dataDir.resolve("search.db")).use { index ->
+                val files = ContentFiles(dataDir)
+                val engine = SyncEngine(gmail(), store, concurrency = concurrency, log = ::say, forget = { ids, paths -> files.delete(paths); index.removeMessages(ids) })
+                val started = System.currentTimeMillis()
+                engine.run()
+                say("Sync done in ${(System.currentTimeMillis() - started) / 1000}s")
+                printCounts(store, engine.account)
+            }
         }
         "bodies" -> openStore().use { store ->
             val account = store.accounts().firstOrNull()?.id ?: return say("No account synced yet: run sync first")

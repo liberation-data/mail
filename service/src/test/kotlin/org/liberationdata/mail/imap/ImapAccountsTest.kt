@@ -137,6 +137,24 @@ class ImapAccountsTest {
     }
 
     @Test
+    fun `a refused password shows as refused, and signing in again with a new one replaces it and syncs again`() {
+        accounts.addImap(request(), password)
+        assertEquals("signed-in", accounts.all().single().state)
+        user.setPassword("changed-at-the-provider")
+        assertFailsWith<ImapSignInException> { accounts.run(acct)!!.engine.run() }
+        assertEquals("refused", accounts.all().single().state)
+        // The old password is turned down again, and changes nothing.
+        assertFailsWith<ImapSignInException> { accounts.addImap(request(), password) }
+        assertEquals(password, secrets.get("imap:$email"))
+        val view = accounts.addImap(request(), "changed-at-the-provider")
+        assertEquals("signed-in", view.state)
+        assertEquals("changed-at-the-provider", secrets.get("imap:$email"))
+        accounts.run(acct)!!.engine.run()
+        assertEquals(listOf("Hello"), store.threads(acct, Place.INBOX, 10, null).map { it.subject })
+        assertFalse(logged.any { "changed-at-the-provider" in it })
+    }
+
+    @Test
     fun `a server that isn't there is said so`() {
         val closed = ServerSocket(0).use { it.localPort }
         val e = assertFailsWith<ImapSignInException> { accounts.addImap(request().copy(imapPort = closed), password) }

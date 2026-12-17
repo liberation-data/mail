@@ -110,6 +110,8 @@ class AccountRun(
     private val log: (String) -> Unit,
     /** Run once its work has stopped: an IMAP account's connection closed. */
     private val onStop: () -> Unit = {},
+    /** Whether the provider turned its sign-in down: an IMAP server refusing the password Mail has. */
+    val refused: () -> Boolean = { false },
 ) {
     @Volatile var stopped = false
         private set
@@ -161,10 +163,19 @@ class AccountRun(
 data class SignInState(val state: String, val email: String? = null, val error: String? = null)
 
 /**
- * An account as the API shows it. `state`: signed-in, or signed-out (its sign-in is gone from the keyring).
- * `provider`: gmail or imap; `service`, for IMAP: zoho, icloud or other.
+ * An account as the API shows it. `state`: signed-in; signed-out (its sign-in is gone from the keyring); or refused
+ * (its IMAP server turned down the password Mail has: signing in again with a new one resumes it).
+ * `provider`: gmail or imap; `service`, for IMAP: zoho, icloud or other; `region`, for Zoho: its data centre.
  */
-data class AccountView(val id: String, val email: String, val name: String?, val state: String, val provider: String = "gmail", val service: String? = null)
+data class AccountView(
+    val id: String,
+    val email: String,
+    val name: String?,
+    val state: String,
+    val provider: String = "gmail",
+    val service: String? = null,
+    val region: String? = null,
+)
 
 /**
  * The accounts Mail is signed in to, and each one's work ([AccountRun]). Signing in adds one (keyring, list, store,
@@ -251,7 +262,7 @@ class Accounts(
         val syncNow = LinkedBlockingQueue<Unit>()
         var run: AccountRun? = null
         val own = OwnReplies(store, gmail, own = { list.all().map { it.email.trim().lowercase() }.toSet() }, enabled = { preferences.get().ownRepliesRead }, log = log)
-        val engine = SyncEngine(gmail, store, concurrency = concurrency, log = log, stop = { run?.stopped == true }, arrived = own::arrived)
+        val engine = SyncEngine(gmail, store, concurrency = concurrency, log = log, stop = { run?.stopped == true }, arrived = own::arrived, forget = ::forgetMessages)
         val content = ContentFetcher(gmail, store, files, index, concurrency = concurrency, log = log)
         val outbox = outboxFor(gmail, { syncNow.offer(Unit) }, ::nameOf)
         run = AccountRun(id, email, engine, content, outbox, ThreadChanges(store, gmail), syncNow, everyMillis, log)
@@ -267,17 +278,22 @@ class Accounts(
         val connection = ImapConnection(settings, { signIns.get(entry.secretName) })
         val syncNow = LinkedBlockingQueue<Unit>()
         var run: AccountRun? = null
-        val engine = ImapSync(connection, store, entry.email, log = log, stop = { run?.stopped == true })
+        val engine = ImapSync(connection, store, entry.email, log = log, stop = { run?.stopped == true }, forget = ::forgetMessages)
         // Two at a time: an IMAP server allows few connections, and each folder's fetches go one at a time anyway.
         val content = ContentFetcher(ImapContent(connection, store, id), store, files, index, concurrency = 2, log = log)
         val service = Presets.label(settings)
-        run = AccountRun(id, entry.email, engine, content, ImapOutbox(service), ImapChanges(service), syncNow, everyMillis, log, onStop = connection::close)
+        run = AccountRun(id, entry.email, engine, content, ImapOutbox(service), ImapChanges(service), syncNow, everyMillis, log, onStop = connection::close, refused = { connection.refused })
         runs[id] = run
         run.start(sync)
     }
 
     fun all(): List<AccountView> = list.all().map {
-        AccountView(it.id, it.email, it.name, if (signIns.get(it.secretName) != null) "signed-in" else "signed-out", it.provider, it.imap?.service)
+        val state = when {
+            signIns.get(it.secretName) == null -> "signed-out"
+            runs[it.id]?.refused?.invoke() == true -> "refused"
+            else -> "signed-in"
+        }
+        AccountView(it.id, it.email, it.name, state, it.provider, it.imap?.service, it.imap?.region)
     }
 
     /** The ids of the accounts whose mail is shown: every account in the list. */
@@ -375,6 +391,12 @@ class Accounts(
     private fun forget(id: String) {
         files.delete(store.removeAccount(id))
         index?.removeAccount(id)
+    }
+
+    /** Deleted messages' kept files and search entries gone too, as [forget] does for an account's. */
+    private fun forgetMessages(ids: Collection<String>, paths: List<String>) {
+        files.delete(paths)
+        index?.removeMessages(ids)
     }
 
     /** Sets the name [id] sends as; blank for none (Gmail's own, or the address alone). */

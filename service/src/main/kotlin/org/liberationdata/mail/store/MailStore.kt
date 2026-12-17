@@ -494,17 +494,34 @@ class MailStore(file: Path) : AutoCloseable {
     }
 
     /**
-     * Deletes messages (node ids) and their relationships; a thread left with none goes too, and so do Message-IDs
-     * no message left holds or points at ([dropUnheldMessageIds]).
+     * Deletes messages (node ids) with their bodies, files' records and relationships; a thread left with none goes
+     * too, and so do Message-IDs no message left holds or points at ([dropUnheldMessageIds]). Gives the paths of their
+     * kept files (bodies' HTML, fetched files), for [ContentFiles] to delete, as [removeAccount] does; the caller also
+     * takes them out of the search index ([org.liberationdata.mail.search.SearchIndex.removeMessages]).
      */
-    fun deleteMessages(ids: Collection<String>) {
-        if (ids.isEmpty()) return
-        transaction {
+    fun deleteMessages(ids: Collection<String>): List<String> {
+        if (ids.isEmpty()) return emptyList()
+        return transaction {
+            val list = ids.toList()
             val threads = threadsOfMessages(ids)
-            val linked = messageIdsOf(ids.toList())
-            exec("UNWIND \$ids AS id MATCH (m:Message {id: id}) DETACH DELETE m", mapOf("ids" to ids.toList()))
+            val linked = messageIdsOf(list)
+            val paths = list.chunked(500).flatMap { batch ->
+                pm.query(
+                    QuerySpecification.withStatement("UNWIND \$ids AS id MATCH (b:Body {id: id}) WHERE b.htmlFile IS NOT NULL RETURN b.htmlFile")
+                        .bind(mapOf("ids" to batch)).transform(String::class.java),
+                ) + pm.query(
+                    QuerySpecification.withStatement("UNWIND \$ids AS id MATCH (f:Attachment {messageId: id}) WHERE f.localPath IS NOT NULL RETURN f.localPath")
+                        .bind(mapOf("ids" to batch)).transform(String::class.java),
+                )
+            }
+            for (batch in list.chunked(500)) {
+                exec("UNWIND \$ids AS id MATCH (f:Attachment {messageId: id}) DETACH DELETE f", mapOf("ids" to batch))
+                exec("UNWIND \$ids AS id MATCH (b:Body {id: id}) DETACH DELETE b", mapOf("ids" to batch))
+                exec("UNWIND \$ids AS id MATCH (m:Message {id: id}) DETACH DELETE m", mapOf("ids" to batch))
+            }
             dropUnheldMessageIds(linked)
             refreshThreads(threads)
+            paths
         }
     }
 

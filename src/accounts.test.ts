@@ -227,3 +227,30 @@ describe('adding an IMAP account', () => {
     expect(providerName({ provider: 'imap', service: null })).toBe('IMAP')
   })
 })
+
+describe('an IMAP account whose password was refused', () => {
+  const refused = { id: 'imap:ada@example.org', email: 'ada@example.org', name: null, state: 'refused', provider: 'imap', service: 'zoho', region: 'eu' } as const
+
+  it('says what happened and what to do on its row, and nothing for one signed in', async () => {
+    const { signInProblem } = await import('./accounts')
+    expect(signInProblem(refused)).toBe('Zoho Mail turned down Mail’s password, so no new mail comes in. Sign in again with a new app password.')
+    expect(signInProblem({ ...refused, service: 'other' })).toContain('with a new password.')
+    expect(signInProblem({ ...refused, state: 'signed-out' })).toBe('Mail isn’t signed in to this account, so no new mail comes in.')
+    expect(signInProblem({ ...refused, state: 'signed-in' })).toBeNull()
+  })
+
+  it('signs in again with its address, service and data centre filled in, and the password empty', async () => {
+    const { signInAgainForm } = await import('./accounts')
+    const form = signInAgainForm(refused)
+    expect(form).toMatchObject({ service: 'zoho', email: 'ada@example.org', region: 'eu', password: '' })
+    expect(signInAgainForm({ ...refused, region: 'nowhere' }).region).toBe('com')
+    expect(signInAgainForm({ ...refused, service: null }).service).toBe('other')
+  })
+
+  it('still has its mail: it counts as signed in for the window', async () => {
+    const { hasSignIn } = await import('./accounts')
+    expect(hasSignIn(refused)).toBe(true)
+    expect(hasSignIn({ state: 'signed-in' })).toBe(true)
+    expect(hasSignIn({ state: 'signed-out' })).toBe(false)
+  })
+})

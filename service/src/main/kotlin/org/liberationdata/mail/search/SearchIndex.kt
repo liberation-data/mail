@@ -51,6 +51,8 @@ class SearchIndex(file: Path) : Search, AutoCloseable {
             )
             // Files: a name like "Invoice_2026-03.pdf" is split at _ - . so each part is a word.
             st.execute("CREATE TABLE IF NOT EXISTS fdoc (rowid INTEGER PRIMARY KEY, aid TEXT NOT NULL UNIQUE, mid TEXT NOT NULL, tid TEXT NOT NULL)")
+            // Files are forgotten by their message when it is deleted.
+            st.execute("CREATE INDEX IF NOT EXISTS fdoc_mid ON fdoc (mid)")
             st.execute(
                 "CREATE VIRTUAL TABLE IF NOT EXISTS file USING fts5(name, subject, sender, tokenize = \"unicode61 remove_diacritics 2 separators '_-.'\")",
             )
@@ -69,6 +71,31 @@ class SearchIndex(file: Path) : Search, AutoCloseable {
             conn.prepareStatement("DELETE FROM doc WHERE substr(mid, 1, ?) = ?").use { it.setInt(1, prefix.length); it.setString(2, prefix); it.executeUpdate() }
             conn.prepareStatement("DELETE FROM file WHERE rowid IN (SELECT rowid FROM fdoc WHERE substr(mid, 1, ?) = ?)").use { it.setInt(1, prefix.length); it.setString(2, prefix); it.executeUpdate() }
             conn.prepareStatement("DELETE FROM fdoc WHERE substr(mid, 1, ?) = ?").use { it.setInt(1, prefix.length); it.setString(2, prefix); it.executeUpdate() }
+            conn.commit()
+        } catch (e: Exception) {
+            conn.rollback()
+            throw e
+        } finally {
+            conn.autoCommit = true
+        }
+    }
+
+    /** Forgets messages (deleted): their text and their files, by the messages' ids. */
+    @Synchronized
+    fun removeMessages(ids: Collection<String>) {
+        if (ids.isEmpty()) return
+        conn.autoCommit = false
+        try {
+            for ((table, docs) in listOf("body" to "doc", "file" to "fdoc")) {
+                conn.prepareStatement("DELETE FROM $table WHERE rowid IN (SELECT rowid FROM $docs WHERE mid = ?)").use { drop ->
+                    conn.prepareStatement("DELETE FROM $docs WHERE mid = ?").use { forget ->
+                        for (id in ids) {
+                            drop.setString(1, id); drop.executeUpdate()
+                            forget.setString(1, id); forget.executeUpdate()
+                        }
+                    }
+                }
+            }
             conn.commit()
         } catch (e: Exception) {
             conn.rollback()

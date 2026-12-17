@@ -9,12 +9,21 @@ export interface AccountJson {
   readonly id: string
   readonly email: string
   readonly name: string | null
-  readonly state: 'signed-in' | 'signed-out'
+  /** refused: the IMAP server turned down the password Mail has, so no new mail comes in until it is signed in to again. */
+  readonly state: 'signed-in' | 'signed-out' | 'refused'
   /** gmail, or imap (Zoho Mail, iCloud Mail, another server); a service from before IMAP gives none: Gmail. */
   readonly provider?: 'gmail' | 'imap'
   /** For IMAP: whose servers. */
   readonly service?: ImapService | null
+  /** For Zoho Mail: its data centre. */
+  readonly region?: string | null
 }
+
+/**
+ * An account Mail has a sign-in for, whether or not its server takes it now: its mail is shown, and it is listed in
+ * the sidebar. A refused one has its mail, and is signed in to again from Settings.
+ */
+export const hasSignIn = (a: Pick<AccountJson, 'state'>): boolean => a.state !== 'signed-out'
 export interface SignInJson {
   readonly state: 'waiting' | 'signed-in' | 'failed'
   readonly email?: string | null
@@ -71,7 +80,7 @@ export function useAccounts(): AccountsJson | null {
 }
 
 /** Signed in to at least one account (or the made-up mail, which needs none). */
-export const signedIn = (a: AccountsJson | null): boolean => SOURCE !== 'service' || Boolean(a?.accounts.some(x => x.state === 'signed-in'))
+export const signedIn = (a: AccountsJson | null): boolean => SOURCE !== 'service' || Boolean(a?.accounts.some(hasSignIn))
 
 /** After a sign-in or sign-out: the mail shown again from every account now signed in, and the app told. */
 async function changed(fetcher: typeof fetch) {
@@ -284,6 +293,21 @@ export const IMAP_SERVICES: Record<ImapService, { readonly name: string; readonl
 /** What an account is, in a word or two: Gmail, Zoho Mail, iCloud Mail, IMAP. */
 export const providerName = (a: Pick<AccountJson, 'provider' | 'service'>): string =>
   a.provider === 'imap' ? IMAP_SERVICES[a.service ?? 'other'].name : 'Gmail'
+
+/** What is wrong with an account's sign-in, said on its row in Settings, with what to do; null when nothing is. */
+export function signInProblem(a: AccountJson): string | null {
+  if (a.state === 'signed-out') return 'Mail isn’t signed in to this account, so no new mail comes in.'
+  if (a.state === 'refused')
+    return `${providerName(a)} turned down Mail’s password, so no new mail comes in. Sign in again with a new ${a.service === 'other' ? 'password' : 'app password'}.`
+  return null
+}
+
+/** The IMAP sheet for signing in to [a] again: its service, address and (for Zoho Mail) data centre filled in. */
+export function signInAgainForm(a: AccountJson): ImapForm {
+  const service = a.service ?? 'other'
+  const region = ZOHO_REGIONS.find(r => r.value === a.region)?.value ?? 'com'
+  return { ...emptyImapForm(service), email: a.email, region }
+}
 
 /** A field of the sheet the error is about, to show it beside that field; null: the sheet's own. */
 export type ImapField = 'email' | 'password' | 'imapHost' | 'imapPort' | 'smtpHost' | 'smtpPort' | null

@@ -5,7 +5,7 @@
 import { useRef, useState } from 'react'
 import { ActionSheet, Alert, Button, PopUpButton, Section, SegmentedControl, Sheet, TextField, Toggle } from '@liberation-data/desk/react'
 import { Icon } from './icons'
-import { addImapAccount, emptyImapForm, IMAP_SERVICES, providerName, renameAccount, signIn, signOut, useAccounts, usePreferences, ZOHO_REGIONS } from './accounts'
+import { addImapAccount, emptyImapForm, IMAP_SERVICES, providerName, renameAccount, signIn, signInAgainForm, signInProblem, signOut, useAccounts, usePreferences, ZOHO_REGIONS } from './accounts'
 import type { AccountJson, ImapField, ImapForm, ImapService, Security } from './accounts'
 
 /** Signing in, as one button: waiting on the browser, and what went wrong. Shared by first run and Add account. */
@@ -95,10 +95,12 @@ function OtherAccountChoice({ onGoogle, label, disabled = false }: { readonly on
 
 /**
  * Adding an IMAP account: the address and app password, Zoho's data centre, or another server's names. Add signs in
- * once to check them; what went wrong is said beside its field, or under the fields.
+ * once to check them; what went wrong is said beside its field, or under the fields. With [again], signing in to an
+ * account Mail has, its address and service filled in: the new password replaces the one kept.
  */
-export function ImapSheet({ service, email = '', onDone }: { readonly service: ImapService; readonly email?: string; readonly onDone: () => void }) {
-  const [form, setForm] = useState<ImapForm>({ ...emptyImapForm(service), email })
+export function ImapSheet({ service, again, onDone }: { readonly service: ImapService; readonly again?: AccountJson; readonly onDone: () => void }) {
+  const email = again?.email ?? ''
+  const [form, setForm] = useState<ImapForm>(again ? signInAgainForm(again) : emptyImapForm(service))
   const [error, setError] = useState<{ field: ImapField; text: string } | null>(null)
   const [busy, setBusy] = useState(false)
   const set = <K extends keyof ImapForm>(key: K) => (value: ImapForm[K]) => {
@@ -132,13 +134,13 @@ export function ImapSheet({ service, email = '', onDone }: { readonly service: I
     <Sheet
       open
       onDismiss={() => !busy && onDone()}
-      title={info.title}
+      title={again ? `Sign in to ${again.email} again` : info.title}
       description="Mail reads this account’s mail for now. Changing it and sending from it come in the next update."
       actions={
         <>
           <Button onClick={onDone} disabled={busy}>Cancel</Button>
           <Button intent="default" type="submit" form="imap-add" disabled={busy}>
-            {busy ? 'Signing in…' : 'Add account'}
+            {busy ? 'Signing in…' : again ? 'Sign in' : 'Add account'}
           </Button>
         </>
       }
@@ -206,6 +208,7 @@ function AccountRow({ account, onNotice }: { readonly account: AccountJson; read
   const imap = account.provider === 'imap'
   const [reentering, setReentering] = useState(false)
   const kind = providerName(account)
+  const problem = signInProblem(account)
   const save = async () => {
     if ((account.name ?? '') === name.trim()) return
     setError(await renameAccount(account.id, name))
@@ -231,10 +234,10 @@ function AccountRow({ account, onNotice }: { readonly account: AccountJson; read
             {kind}. Mail reads this account&rsquo;s mail for now; changing it and sending from it come in the next update.
           </p>
         )}
-        {account.state === 'signed-out' && <p className="signin-status bad">Mail isn&rsquo;t signed in to this account, so no new mail comes in.</p>}
+        {problem && <p className="signin-status bad">{problem}</p>}
         <SignInStatus phase={again.phase} onCancel={again.cancel} />
         <div className="account-actions">
-          {account.state === 'signed-out' && (
+          {problem && (
             <Button onClick={() => (imap ? setReentering(true) : void again.start())} disabled={again.phase.k === 'waiting'}>
               {again.phase.k === 'waiting' ? 'Waiting for Google…' : 'Sign in again…'}
             </Button>
@@ -265,7 +268,7 @@ function AccountRow({ account, onNotice }: { readonly account: AccountJson; read
           onNotice(notice)
         }}
       />
-      {reentering && <ImapSheet service={account.service ?? 'other'} email={account.email} onDone={() => setReentering(false)} />}
+      {reentering && <ImapSheet service={account.service ?? 'other'} again={account} onDone={() => setReentering(false)} />}
     </Section>
   )
 }

@@ -34,7 +34,10 @@ class ImapConnection(
 ) : AutoCloseable {
     private var store: IMAPStore? = null
     /** A hash of the password the server last turned down, if it did. */
-    private var refusedPassword: Int? = null
+    @Volatile private var refusedPassword: Int? = null
+
+    /** The server turned down the password Mail has: nothing more comes in until the account is signed in to again. */
+    val refused: Boolean get() = refusedPassword != null
     /** Folders kept open for bodies and files, least recently used first. */
     private val open = LinkedHashMap<String, IMAPFolder>(4, 0.75f, true)
     private val uses = java.util.IdentityHashMap<IMAPFolder, Int>()

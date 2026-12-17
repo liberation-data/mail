@@ -124,7 +124,8 @@ async function readAccounts() {
   try {
     const res = await fetch(`${service.url}/api/accounts`, { signal: AbortSignal.timeout(5000) });
     const { accounts } = await res.json();
-    const any = Array.isArray(accounts) && accounts.some(a => a?.state === 'signed-in');
+    // An IMAP account whose password was refused still has its mail; Settings asks for a new password.
+    const any = Array.isArray(accounts) && accounts.some(a => a?.state === 'signed-in' || a?.state === 'refused');
     if (signIn.state !== 'expired' || !any) setSignIn(any ? { state: 'signed-in', reason: null } : { state: 'signed-out', reason: 'Mail isn’t signed in to any account.' });
   } catch (error) {
     log('Could not read the accounts:', error.message);

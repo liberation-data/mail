@@ -26,6 +26,17 @@ interface MailSync {
     fun run()
 }
 
+/**
+ * Takes deleted messages' content off this computer beyond the store: their kept files (the paths
+ * [MailStore.deleteMessages] gave) and their search index entries. Accounts gives the real one; none in tests.
+ */
+typealias ForgetMessages = (messageIds: Collection<String>, files: List<String>) -> Unit
+
+/** Deletes [ids] from [this] store and hands what is left of them to [forget]. */
+fun MailStore.deleteMessages(ids: Collection<String>, forget: ForgetMessages) {
+    if (ids.isNotEmpty()) forget(ids, deleteMessages(ids))
+}
+
 /** What the sync is doing now, for `GET /api/sync/status`. */
 data class Progress(
     @Volatile var running: Boolean = false,
@@ -64,6 +75,8 @@ class SyncEngine(
      * [readThreading]): a cap, so new mail never waits long behind it; the rest come in later runs.
      */
     private val threadingPerRun: Int = 1000,
+    /** Deleted messages' files and search entries taken away: see [ForgetMessages]. */
+    private val forget: ForgetMessages = { _, _ -> },
 ) : MailSync {
     override val progress = Progress()
 
@@ -168,7 +181,7 @@ class SyncEngine(
                 // A resync: what is stored and no longer listed is gone from the mailbox.
                 val gone = store.unlisted(account, run)
                 if (gone.isNotEmpty()) log("${gone.size} stored messages are no longer in the mailbox: deleting them")
-                store.deleteMessages(gone)
+                store.deleteMessages(gone, forget)
             }
             progress.listed.set(when (state) { is SyncState.Listing -> state.listed; is SyncState.Fetching -> state.listed; else -> 0 })
             // The token is saved after the page's stubs, so a page is never skipped (at worst listed twice).
@@ -201,7 +214,7 @@ class SyncEngine(
                 pending?.get()
                 pending = writer.submit {
                     store.saveFetched(account, parsed)
-                    if (gone.isNotEmpty()) store.deleteMessages(gone)
+                    if (gone.isNotEmpty()) store.deleteMessages(gone, forget)
                     if (refused.isNotEmpty()) store.markUnfetchable(refused)
                 }
                 val n = progress.fetchedThisRun.addAndGet(stubs.size.toLong())
@@ -297,7 +310,7 @@ class SyncEngine(
     }
 
     private fun apply(account: String, plan: HistoryPlan, stored: Map<String, Set<String>>) {
-        if (plan.delete.isNotEmpty()) store.deleteMessages(plan.delete.map { Ids.message(account, it) })
+        if (plan.delete.isNotEmpty()) store.deleteMessages(plan.delete.map { Ids.message(account, it) }, forget)
         if (plan.labels.isNotEmpty()) {
             store.setLabels(account, plan.labels.mapKeys { Ids.message(account, it.key) }.mapValues { (id, edits) ->
                 History.applyLabels(stored[id].orEmpty(), edits)
@@ -315,7 +328,7 @@ class SyncEngine(
                     arrived(account, parsed)
                     // Listed in history and gone by now: deleted since.
                     val gone = results.filterValues { it is Fetch.Gone }.keys.map { Ids.message(account, it) }
-                    if (gone.isNotEmpty()) store.deleteMessages(gone)
+                    if (gone.isNotEmpty()) store.deleteMessages(gone, forget)
                 }
             } finally {
                 pool.shutdownNow()
