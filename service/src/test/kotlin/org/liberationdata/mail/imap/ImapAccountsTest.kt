@@ -99,7 +99,8 @@ class ImapAccountsTest {
     @Test
     fun `signing in checks the password, keeps it in the keyring only, and syncs the account`() {
         val view = accounts.addImap(request(), password)
-        assertEquals(AccountView(acct, email, null, "signed-in", "imap", "other"), view)
+        assertEquals(AccountView(acct, email, null, "signed-in", "imap", "other"), view.copy(server = null))
+        assertEquals("127.0.0.1", view.server?.imapHost)
         assertEquals(password, secrets.get("imap:$email"))
         // Never under the address alone, where a Gmail sign-in is kept.
         assertNull(secrets.get(email))
@@ -143,6 +144,9 @@ class ImapAccountsTest {
         user.setPassword("changed-at-the-provider")
         assertFailsWith<ImapSignInException> { accounts.run(acct)!!.engine.run() }
         assertEquals("refused", accounts.all().single().state)
+        // Another server's names come with it, so signing in again asks only for the password.
+        val names = accounts.all().single().server!!
+        assertEquals(listOf("127.0.0.1", green.imap.port.toString(), Security.NONE, "ada@example.org"), listOf(names.imapHost, names.imapPort.toString(), names.imapSecurity, names.username))
         // The old password is turned down again, and changes nothing.
         assertFailsWith<ImapSignInException> { accounts.addImap(request(), password) }
         assertEquals(password, secrets.get("imap:$email"))
@@ -208,6 +212,10 @@ class ImapAccountsTest {
         val (_, listed) = call("GET", "/api/accounts", withSecret = false)
         @Suppress("UNCHECKED_CAST") val list = listed["accounts"] as List<Map<String, Any?>>
         assertEquals(listOf("imap"), list.map { it["provider"] })
+        // Another server's names, for Sign in again; never its password.
+        @Suppress("UNCHECKED_CAST") val names = list.single()["server"] as Map<String, Any?>
+        assertEquals("127.0.0.1", names["imapHost"])
+        assertFalse(password in json.writeValueAsString(listed))
 
         val (_, inbox) = call("GET", "/api/threads?place=inbox")
         @Suppress("UNCHECKED_CAST") val threads = inbox["threads"] as List<Map<String, Any?>>

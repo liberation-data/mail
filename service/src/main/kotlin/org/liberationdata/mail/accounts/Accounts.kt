@@ -165,7 +165,8 @@ data class SignInState(val state: String, val email: String? = null, val error: 
 /**
  * An account as the API shows it. `state`: signed-in; signed-out (its sign-in is gone from the keyring); or refused
  * (its IMAP server turned down the password Mail has: signing in again with a new one resumes it).
- * `provider`: gmail or imap; `service`, for IMAP: zoho, icloud or other; `region`, for Zoho: its data centre.
+ * `provider`: gmail or imap; `service`, for IMAP: zoho, icloud or other; `region`, for Zoho: its data centre;
+ * `server`, for another server: its names, ports, security and username, so signing in again needn't ask for them.
  */
 data class AccountView(
     val id: String,
@@ -175,6 +176,7 @@ data class AccountView(
     val provider: String = "gmail",
     val service: String? = null,
     val region: String? = null,
+    val server: ImapSettings? = null,
 )
 
 /**
@@ -293,7 +295,7 @@ class Accounts(
             runs[it.id]?.refused?.invoke() == true -> "refused"
             else -> "signed-in"
         }
-        AccountView(it.id, it.email, it.name, state, it.provider, it.imap?.service, it.imap?.region)
+        AccountView(it.id, it.email, it.name, state, it.provider, it.imap?.service, it.imap?.region, it.imap?.takeIf { s -> s.service == Presets.OTHER })
     }
 
     /** The ids of the accounts whose mail is shown: every account in the list. */

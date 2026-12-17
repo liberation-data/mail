@@ -17,6 +17,16 @@ export interface AccountJson {
   readonly service?: ImapService | null
   /** For Zoho Mail: its data centre. */
   readonly region?: string | null
+  /** For another server: its names, ports, security and username (never its password), for Sign in again. */
+  readonly server?: {
+    readonly imapHost: string
+    readonly imapPort: number
+    readonly imapSecurity: string
+    readonly smtpHost?: string | null
+    readonly smtpPort?: number | null
+    readonly smtpSecurity?: string | null
+    readonly username: string
+  } | null
 }
 
 /**
@@ -302,11 +312,27 @@ export function signInProblem(a: AccountJson): string | null {
   return null
 }
 
-/** The IMAP sheet for signing in to [a] again: its service, address and (for Zoho Mail) data centre filled in. */
+/**
+ * The IMAP sheet for signing in to [a] again: its service, address, and Zoho Mail's data centre or another server's
+ * names filled in, so only the password is asked for.
+ */
 export function signInAgainForm(a: AccountJson): ImapForm {
   const service = a.service ?? 'other'
   const region = ZOHO_REGIONS.find(r => r.value === a.region)?.value ?? 'com'
-  return { ...emptyImapForm(service), email: a.email, region }
+  const form = { ...emptyImapForm(service), email: a.email, region }
+  const s = a.server
+  if (service !== 'other' || !s) return form
+  const security = (v: string | null | undefined): Security => (v === 'starttls' ? 'starttls' : 'ssl')
+  return {
+    ...form,
+    imapHost: s.imapHost,
+    imapPort: String(s.imapPort),
+    imapSecurity: security(s.imapSecurity),
+    smtpHost: s.smtpHost ?? '',
+    smtpPort: s.smtpPort == null ? '' : String(s.smtpPort),
+    smtpSecurity: security(s.smtpSecurity),
+    username: s.username === a.email ? '' : s.username,
+  }
 }
 
 /** A field of the sheet the error is about, to show it beside that field; null: the sheet's own. */

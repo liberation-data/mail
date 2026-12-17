@@ -247,6 +247,18 @@ describe('an IMAP account whose password was refused', () => {
     expect(signInAgainForm({ ...refused, service: null }).service).toBe('other')
   })
 
+  it('of another server, signs in again with its names filled in, so only the password is asked for', async () => {
+    const { signInAgainForm, checkImapForm, imapRequestBody } = await import('./accounts')
+    const server = { imapHost: 'imap.example.org', imapPort: 143, imapSecurity: 'starttls', smtpHost: 'smtp.example.org', smtpPort: 465, smtpSecurity: 'ssl', username: 'ada' }
+    const form = signInAgainForm({ ...refused, service: 'other', region: null, server })
+    expect(form).toMatchObject({ imapHost: 'imap.example.org', imapPort: '143', imapSecurity: 'starttls', smtpHost: 'smtp.example.org', smtpPort: '465', smtpSecurity: 'ssl', username: 'ada', password: '' })
+    expect(checkImapForm({ ...form, password: 'new' })).toBeNull()
+    expect(imapRequestBody({ ...form, password: 'new' })).toMatchObject({ provider: 'other', imapHost: 'imap.example.org', imapPort: 143, username: 'ada' })
+    // The address as username is left empty, as Add account leaves it; no SMTP server, no SMTP fields.
+    const plain = signInAgainForm({ ...refused, service: 'other', server: { imapHost: 'imap.example.org', imapPort: 993, imapSecurity: 'ssl', username: 'ada@example.org' } })
+    expect(plain).toMatchObject({ username: '', smtpHost: '', smtpPort: '' })
+  })
+
   it('still has its mail: it counts as signed in for the window', async () => {
     const { hasSignIn } = await import('./accounts')
     expect(hasSignIn(refused)).toBe(true)
