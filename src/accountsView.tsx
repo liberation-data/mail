@@ -158,7 +158,7 @@ export function ImapSheet({ service, again, onDone }: { readonly service: ImapSe
       open
       onDismiss={() => !busy && onDone()}
       title={again ? `Sign in to ${again.email} again` : info.title}
-      description="Mail reads this account’s mail for now. Changing it and sending from it come in the next update."
+      description="Mail reads and changes this account’s mail. Sending from it comes in the next update."
       actions={
         <>
           <Button onClick={onDone} disabled={busy}>Cancel</Button>
@@ -288,7 +288,7 @@ function AccountRow({ account, oneName, onNotice }: { readonly account: AccountJ
     <Section title={account.email}>
       <div className="settings-rows">
         <p className="desk-text-small desk-text-muted account-kind">
-          {imap ? `${kind}. Mail reads this account’s mail for now; changing it and sending from it come in the next update.` : kind}
+          {imap ? `${kind}. Sending from this account comes in the next update.` : kind}
         </p>
         <Toggle
           checked={own}

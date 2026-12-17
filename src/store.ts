@@ -69,6 +69,14 @@ export const setChangeSink = (s: ChangeSink | null, reloadThreads: ((ids: readon
   sink = s
   reload = reloadThreads
 }
+/**
+ * Where a thread's changes are made, in words, by the address of its account: "in Gmail", "in Zoho Mail"… (accounts.ts
+ * sets it, as it knows each account's service). Null: not known, and the toast names no place.
+ */
+let changePlace: (account: string | undefined) => string | null = () => null
+export const setChangePlace = (f: (account: string | undefined) => string | null) => {
+  changePlace = f
+}
 const failureListeners = new Set<(message: string) => void>()
 /** Told, in words, when changes couldn't be saved and were put back: for a toast. */
 export const onChangeFailed = (l: (message: string) => void) => {
@@ -145,7 +153,8 @@ function save(steps: readonly { readonly from: Thread; readonly to: Thread }[]) 
           }
           set({ ...state, threads: state.threads.map(restore) })
           const n = failed.length
-          const said = `${n === 1 ? 'A conversation' : `${n} conversations`} couldn’t be changed in Gmail, so ${n === 1 ? 'it is' : 'they are'} back as ${n === 1 ? 'it was' : 'they were'}: ${failed[0]!.error}`
+          const where = changePlace(from.find(t => t.id === failed[0]!.id)?.account)
+          const said = `${n === 1 ? 'A conversation' : `${n} conversations`} couldn’t be changed${where ? ` ${where}` : ''}, so ${n === 1 ? 'it is' : 'they are'} back as ${n === 1 ? 'it was' : 'they were'}: ${failed[0]!.error}`
           for (const l of failureListeners) l(said)
         }
         const settled = ids.filter(id => inFlight.get(id) === done)

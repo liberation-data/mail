@@ -341,6 +341,9 @@ describe('saving changes to Gmail', () => {
 
   it('puts back what Gmail refused, in only what the change touched, and says why', async () => {
     sink(({ ids }) => ids.filter(id => id === 't-falls').map(id => ({ id, error: 'Gmail didn’t make the change (HTTP 400).' })))
+    // The place is the failed thread's account's (accounts.ts names it by service).
+    const asked: (string | undefined)[] = []
+    store.setChangePlace(a => (asked.push(a), 'in Gmail'))
     const said: string[] = []
     store.onChangeFailed(m => said.push(m))
     store.setUnread(['t-falls'], true)
@@ -349,6 +352,7 @@ describe('saving changes to Gmail', () => {
     expect(get('t-falls').mailbox).toBe('inbox')
     expect(get('t-ride').mailbox).toBe('trash')
     expect(said[0]).toBe('A conversation couldn’t be changed in Gmail, so it is back as it was: Gmail didn’t make the change (HTTP 400).')
+    expect(asked).toEqual([get('t-falls').account])
   })
 
   it('sends a thread’s changes in order, each once the one before is answered', async () => {
@@ -437,7 +441,8 @@ describe('saving changes to Gmail', () => {
     store.moveTo(['t-falls', 't-ride'], 'archive')
     await settle()
     expect([get('t-falls').mailbox, get('t-ride').mailbox]).toEqual(['inbox', 'inbox'])
-    expect(said[0]).toMatch(/^2 conversations couldn’t be changed in Gmail, so they are back as they were: Mail couldn’t reach its service\.$/)
+    // No place known for their account: none is named.
+    expect(said[0]).toMatch(/^2 conversations couldn’t be changed, so they are back as they were: Mail couldn’t reach its service\.$/)
   })
 
   it('loads threads again once their changes are settled, as Gmail may hold them otherwise', async () => {

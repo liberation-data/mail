@@ -4,6 +4,7 @@
  */
 import { useEffect, useState, useSyncExternalStore } from 'react'
 import { loadFromService, SOURCE } from './source'
+import { setChangePlace } from './store'
 
 export interface AccountJson {
   readonly id: string
@@ -346,6 +347,17 @@ export function appPasswordPage(service: ImapService, region: ZohoRegion): strin
 /** What an account is, in a word or two: Gmail, Zoho Mail, iCloud Mail, IMAP. */
 export const providerName = (a: Pick<AccountJson, 'provider' | 'service'>): string =>
   a.provider === 'imap' ? IMAP_SERVICES[a.service ?? 'other'].name : 'Gmail'
+
+/** Where an account's changes are made, for "couldn’t be changed …": in Gmail, in Zoho Mail, in iCloud Mail, or on another server. */
+export const changePlace = (a: Pick<AccountJson, 'provider' | 'service'>): string =>
+  a.provider === 'imap' ? (a.service === 'zoho' || a.service === 'icloud' ? `in ${providerName(a)}` : 'on the mail server') : 'in Gmail'
+
+/** [changePlace] of the account with the address [email], as last listed; null for one not listed. */
+export const changePlaceOf = (email: string | undefined): string | null => {
+  const a = email ? known?.accounts.find(x => x.email.toLowerCase() === email.toLowerCase()) : undefined
+  return a ? changePlace(a) : null
+}
+setChangePlace(changePlaceOf)
 
 /** What is wrong with an account's sign-in, said on its row in Settings, with what to do; null when nothing is. */
 export function signInProblem(a: AccountJson): string | null {

@@ -226,6 +226,30 @@ describe('adding an IMAP account', () => {
     expect(providerName({ provider: 'imap', service: 'icloud' })).toBe('iCloud Mail')
     expect(providerName({ provider: 'imap', service: null })).toBe('IMAP')
   })
+
+  it('says where a change failed by the account’s service, in the toast the window shows', async () => {
+    const { changePlace, refreshAccounts } = await import('./accounts')
+    expect(changePlace({ provider: 'gmail' })).toBe('in Gmail')
+    expect(changePlace({})).toBe('in Gmail')
+    expect(changePlace({ provider: 'imap', service: 'zoho' })).toBe('in Zoho Mail')
+    expect(changePlace({ provider: 'imap', service: 'icloud' })).toBe('in iCloud Mail')
+    expect(changePlace({ provider: 'imap', service: 'other' })).toBe('on the mail server')
+
+    const gmail = { id: 'gmail:ada@example.org', email: 'ada@example.org', name: null, state: 'signed-in' }
+    const zoho = { id: 'imap:bo@example.org', email: 'bo@example.org', name: null, state: 'signed-in', provider: 'imap', service: 'zoho' }
+    const listed = new Response(JSON.stringify({ accounts: [gmail, zoho], canSignIn: true, signIn: null }), { headers: { 'content-type': 'application/json' } })
+    await refreshAccounts((async () => listed) as unknown as typeof fetch)
+    const store = await import('./store')
+    const { THREADS } = await import('./data')
+    const t = THREADS.find(x => x.mailbox === 'inbox')!
+    store.replaceThreads([{ ...t, account: 'Bo@example.org' }])
+    store.setChangeSink(async ids => ids.map(id => ({ id, error: 'Zoho Mail has no Archive folder.' })))
+    const said: string[] = []
+    store.onChangeFailed(m => said.push(m))
+    store.moveTo([t.id], 'archive')
+    await vi.waitFor(() => expect(said).toHaveLength(1))
+    expect(said[0]).toBe('A conversation couldn’t be changed in Zoho Mail, so it is back as it was: Zoho Mail has no Archive folder.')
+  })
 })
 
 describe('an IMAP account whose password was refused', () => {
