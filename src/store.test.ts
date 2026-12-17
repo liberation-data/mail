@@ -488,9 +488,12 @@ describe('conversations', () => {
     expect(store.conversationById('nothing')).toBeUndefined()
   })
 
-  it('an action on a row reaches every thread of it, in every account, and Undo puts each back', () => {
-    store.replaceThreads([home, work, reply, other])
-    store.moveTo(['h'], 'archive')
+  it('an action on a row reaches the threads it stands for, not copies elsewhere, and Undo puts each back', () => {
+    store.replaceThreads([home, work, reply, other, thread('t', { account: 'me@work.example', conversation: 'h', mailbox: 'trash', messages: [msg('t-1', '2026-11-30T00:00:00Z', 'z@x')] })])
+    const row = store.asConversations(store.threadsIn([home, work, reply, other], 'inbox')).find(r => r.id === 'h')!
+    expect([...store.rowThreads(row)].sort()).toEqual(['h', 'r', 'w'])
+    store.moveTo(store.rowThreads(row), 'archive')
+    expect(get('t').mailbox).toBe('trash')
     expect(['h', 'w', 'r', 'o'].map(id => get(id).mailbox)).toEqual(['archive', 'archive', 'archive', 'inbox'])
     store.undo()
     expect(['h', 'w', 'r'].map(id => get(id).mailbox)).toEqual(['inbox', 'inbox', 'inbox'])
@@ -500,5 +503,47 @@ describe('conversations', () => {
     store.replaceThreads([home, work, reply, other])
     store.markRead('h')
     expect(get('w').unread).toBe(false)
+  })
+
+  it('opens a row by the id it was asked for, so the list and the reader agree on what is selected', () => {
+    store.replaceThreads([home, work, reply, other])
+    // A search lists threads, not conversations: its hit 'w' reads as the whole conversation, still as 'w'.
+    expect(store.conversationById('w')!.id).toBe('w')
+  })
+
+  it('reads a row in its own place, though a thread of its conversation is elsewhere', () => {
+    // The newest thread of the conversation is in the Trash; the Inbox's row is not.
+    const trashed = { ...reply, mailbox: 'trash' as const }
+    store.replaceThreads([home, work, trashed, other])
+    const row = store.asConversations(store.threadsIn([home, work, trashed, other], 'inbox')).find(r => r.id === 'h')!
+    const read = store.readerThread(row, null)!
+    expect(read.mailbox).toBe('inbox')
+    // It reads as the whole conversation, the reply in the Trash too, but acts on the Inbox's threads only.
+    expect(read.messages.map(m => m.messageId)).toEqual(['a@x', 'b@x'])
+    expect(read.members).toEqual(['h', 'w'])
+  })
+
+  it('finds the row holding a thread, or a conversation a row stood for before more threads joined it', () => {
+    store.replaceThreads([home, work, reply, other])
+    const rows = store.asConversations([home, work, reply, other])
+    expect(store.rowHolding(rows, 'w')).toBe('h')
+    expect(store.rowHolding(rows, 'o')).toBe('o')
+    expect(store.rowHolding(rows, 'nothing')).toBeUndefined()
+    // The row was 'x' (a conversation of its own), until its thread joined 'h'.
+    const joined = { ...work, id: 'x', conversation: 'h' }
+    expect(store.rowHolding(store.asConversations([home, joined]), 'x')).toBe('h')
+    // In the work account's mailbox the row was 'h' (home's thread, not listed there), until 'h' joined 'a'.
+    const moved = [{ ...home, conversation: 'a' }, { ...work, conversation: 'a' }]
+    expect(store.rowHolding(store.asConversations([moved[1]!]), 'h', moved)).toBe('a')
+  })
+
+  it('a reply goes from the account of the message it answers, whichever thread of the conversation holds it', () => {
+    // Ada's message is only in the home account; my later one, from work, makes the work thread the newest.
+    const theirs = thread('a', { account: 'me@home.example', messages: [{ ...msg('a-1', '2026-12-01T00:00:00Z', 'p@x'), from: 'ada' }] })
+    const mine = thread('b', { account: 'me@work.example', conversation: 'a', messages: [{ ...msg('b-1', '2026-12-02T00:00:00Z', 'q@x'), from: 'me' }] })
+    store.replaceThreads([theirs, mine])
+    const c = store.conversationById('a')!
+    expect(c.account).toBe('me@work.example')
+    expect(store.accountHolding('a-1')).toBe('me@home.example')
   })
 })

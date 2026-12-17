@@ -87,7 +87,7 @@ export interface Thread {
    * message (in two accounts) or answer one another. A list shows one row for all of them (`asConversations`).
    */
   readonly conversation?: string
-  /** A row that stands for several threads: their ids. Actions reach every one of them. */
+  /** A row that stands for several threads: their ids, those in its list. An action on the row reaches every one (`rowThreads`). */
   readonly members?: readonly string[]
 }
 

@@ -24,7 +24,7 @@ import type { Found, MediaKind } from './others'
 import { Reader } from './reader'
 import { ANSWERS, chips, isQuestion, literal, marks, search, understand } from './search'
 import type { Filters, Hit } from './search'
-import { asConversations, backToInbox, conversationById, conversationOf, markRead, moveTo, onChangeFailed, placeOf, setFlagged, setUnread, threadById, threadsIn, undo, useThreads } from './store'
+import { asConversations, backToInbox, conversationById, conversationOf, markRead, moveTo, onChangeFailed, placeOf, readerThread, rowHolding, rowThreads, setFlagged, setUnread, threadById, threadsIn, undo, useThreads } from './store'
 import type { ViewId } from './store'
 import { Commands, isEditing, MODELS, ModelNote, peekPendingThread, SHOW_THREAD, takePendingThread, when } from './ui'
 import { loadMore, searchService, SOURCE, usePlaceTotal } from './source'
@@ -191,7 +191,15 @@ export function MailWindow({
   const showGrid = mediaPlace && !reading
 
   const listName = listKey(placeId(view, account), query, scope, unreadOnly)
-  const selected = useMemo(() => selectedIn(listed.map(t => t.id), anchor, listName), [listed, anchor, listName])
+  /**
+   * The anchor on the row now holding what it names: a thread chosen in Media's grid is one of a row's, and a row's
+   * id changes when another thread joins its conversation.
+   */
+  const placed = (a: Anchor): Anchor => {
+    const id = a.id && !listed.some(t => t.id === a.id) ? rowHolding(listed, a.id) : undefined
+    return id ? { ...a, id } : a
+  }
+  const selected = useMemo(() => selectedIn(listed.map(t => t.id), placed(anchor), listName), [listed, anchor, listName])
   // The Outbox is a place in the sidebar only while it holds something, as in Apple Mail.
   const queued = useOutbox()
   const [inOutbox, setInOutbox] = useState(false)
@@ -201,7 +209,7 @@ export function MailWindow({
   const showOutbox = inOutbox && !filters
   // In the Outbox no conversation is shown, so none is acted on (Delete, Archive, Reply…); nor on Media's grid, which
   // has no list beside it.
-  const thread = showOutbox || (mediaBrowse && showGrid) ? undefined : conversationById(selected, hits ? null : account)
+  const thread = showOutbox || (mediaBrowse && showGrid) ? undefined : readerThread(listed.find(t => t.id === selected), hits ? null : account)
   const placeTotal = usePlaceTotal(view, account)
   // Real mail: the place's count is the service's, until every thread of it is here.
   const shownCount = placeTotal != null && !unreadOnly && listed.length < placeTotal ? placeTotal : listed.length
@@ -226,7 +234,7 @@ export function MailWindow({
   /** Chooses a conversation in the list as it is now. */
   const choose = (id: string | null) => setAnchor(anchorOn(listed.map(t => t.id), id, listName))
   /** Before a change takes `t` out of the list: if it is selected, the one below it is selected next. */
-  const leaving = (t: Thread) => t.id === selected && setAnchor(a => anchorAtSelection(listed.map(x => x.id), a, listName))
+  const leaving = (t: Thread) => t.id === selected && setAnchor(a => anchorAtSelection(listed.map(x => x.id), placed(a), listName))
 
   // Reading marks read, in one place: when a conversation is what the reader shows, not the Media grid.
   // One that was unread stays in an unread list until the selection moves (`kept`).
@@ -283,13 +291,13 @@ export function MailWindow({
   /** Moves a thread out of the list, with Undo; the selection moves to the next. */
   const move = (t: Thread, to: Parameters<typeof moveTo>[1]) => {
     leaving(t)
-    announce(moveTo([t.id], to))
+    announce(moveTo(rowThreads(t), to))
   }
   const trash = (t: Thread) => move(t, 'trash')
   const archive = (t: Thread) => move(t, 'archive')
   const flag = (t: Thread) => {
     leaving(t)
-    announce(setFlagged([t.id], !t.flagged) === 'Flag' ? 'Flagged' : 'Unflagged')
+    announce(setFlagged(rowThreads(t), !t.flagged) === 'Flag' ? 'Flagged' : 'Unflagged')
   }
 
   const actions = (t: Thread): { leading: RowAction; trailing: RowAction } => ({
@@ -315,7 +323,7 @@ export function MailWindow({
   useCommand(Commands.trash, () => thread && trash(thread), { enabled: Boolean(thread && thread.mailbox !== 'trash') })
   useCommand(Commands.archive, () => thread && archive(thread), { enabled: Boolean(thread && thread.mailbox !== 'archive') })
   useCommand(Commands.flag, () => thread && flag(thread), { enabled: Boolean(thread) })
-  useCommand(Commands.toggleRead, () => thread && announce(setUnread([thread.id], !thread.unread)), { enabled: Boolean(thread) })
+  useCommand(Commands.toggleRead, () => thread && announce(setUnread(rowThreads(thread), !thread.unread)), { enabled: Boolean(thread) })
   useCommand(Commands.unreadOnly, () => setUnreadOnly(u => !u))
   // Media's grid has no mail search beside it: Find searches Media.
   useCommand(Commands.findInMail, () => {
@@ -336,10 +344,12 @@ export function MailWindow({
 
   const step = (by: number) => {
     // In Media's grid, the messages its files came in, as the grid shows them; the list is hidden.
-    const order = mediaBrowse ? threadsOf(files) : listed
-    const i = order.findIndex(t => t.id === thread?.id)
+    // A row of the grid's is its conversation's, once: copies of a file in two accounts aren't stepped through twice.
+    const rowOf = new Map(listed.flatMap(r => (r.members ?? [r.id]).map(m => [m, r.id] as const)))
+    const order = mediaBrowse ? [...new Set(threadsOf(files).map(t => rowOf.get(t.id) ?? t.id))] : listed.map(t => t.id)
+    const i = thread ? order.indexOf(thread.id) : -1
     const next = order[Math.max(0, Math.min(order.length - 1, i + by))]
-    if (next) open(next.id)
+    if (next) open(next)
   }
 
   /** Choosing a row: in a media place, the grid gives way to the message. */
@@ -567,7 +577,7 @@ export function MailWindow({
                 onClick={e => {
                   e.stopPropagation()
                   leaving(t)
-                  announce(backToInbox([t.id]))
+                  announce(backToInbox(rowThreads(t)))
                 }}
               >
                 Move to Inbox

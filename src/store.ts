@@ -198,7 +198,8 @@ export function setBodies(threadId: string, bodies: ReadonlyMap<string, Partial<
 
 /** Changes the threads named, remembering the step for Undo. Returns the step's label. */
 function change(label: string, rows: readonly string[], patch: (t: Thread) => Thread, unread = false): string {
-  const ids = withConversations(rows)
+  // A thread's id reaches that thread; a conversation's id (a row no loaded thread is) reaches its threads.
+  const ids = [...new Set(rows.flatMap(id => (state.threads.some(t => t.id === id) ? [id] : withConversations([id]))))]
   for (const id of ids) touched.add(id)
   const before = state.threads.filter(t => ids.includes(t.id))
   const after = new Map(before.map(t => [t.id, patch(t)]))
@@ -245,7 +246,8 @@ export const setUnread = (ids: readonly string[], unread: boolean) =>
 
 /** Reading a message marks it read, quietly: not a step anyone would undo. */
 export const markRead = (id: string) => {
-  const unread = state.threads.filter(t => t.unread && withConversations([id]).includes(t.id))
+  const reached = new Set(withConversations([id]))
+  const unread = state.threads.filter(t => t.unread && reached.has(t.id))
   if (unread.length === 0) return
   for (const t of unread) touched.add(t.id)
   const ids = new Set(unread.map(t => t.id))
@@ -279,7 +281,7 @@ export const conversationOf = (t: Thread): string => t.conversation ?? t.id
 
 /**
  * [rows] (thread ids, or the ids of rows standing for a conversation) as the loaded threads they reach: every thread in
- * the same conversation as one named, in every account. What an action on a row changes.
+ * the same conversation as one named, in every account. What reading a row marks read; an action changes `rowThreads`.
  */
 export function withConversations(rows: readonly string[], threads: readonly Thread[] = state.threads): string[] {
   const wanted = new Set(rows)
@@ -326,13 +328,42 @@ export function asConversations(threads: readonly Thread[]): Thread[] {
 
 /**
  * The row [id] names (a thread's id, or a conversation's) as one thread: every loaded thread of its conversation, in
- * [account] only when one is given (an account's own mailboxes). What the reader shows and a reply answers.
+ * [account] only when one is given (an account's own mailboxes). What the reader shows and a reply answers. It keeps
+ * [id], so it is the row selected even where a list shows threads (a search's hits).
  */
 export function conversationById(id: string | null, account: string | null = null, threads: readonly Thread[] = state.threads): Thread | undefined {
   if (!id) return undefined
-  const members = threads.filter(t => withConversations([id], threads).includes(t.id) && (!account || t.account === account))
-  return members.length ? asOne(members) : undefined
+  const reached = new Set(withConversations([id], threads))
+  const members = threads.filter(t => reached.has(t.id) && (!account || t.account === account))
+  return members.length ? { ...asOne(members), id } : undefined
 }
+
+/**
+ * What the reader shows for a list's [row]: its conversation ([conversationById]) in the row's place, as the list
+ * shows it, so Trash and Archive act as they would there though a thread of the conversation is elsewhere.
+ */
+export function readerThread(row: Thread | undefined, account: string | null, threads: readonly Thread[] = state.threads): Thread | undefined {
+  const c = row && conversationById(row.id, account, threads)
+  // Read as the whole conversation, acted on as the row: its threads in this list (`members`), not copies elsewhere.
+  return c && row && { ...c, mailbox: row.mailbox, also: row.also, quiet: row.quiet, unread: row.unread, flagged: row.flagged, members: row.members ?? [row.id] }
+}
+
+/**
+ * The id of the row of [rows] holding [id]: a thread of it (a file's, in Media), or a conversation it stood for before
+ * more threads joined it under another id.
+ */
+export function rowHolding(rows: readonly Thread[], id: string, threads: readonly Thread[] = state.threads): string | undefined {
+  const direct = rows.find(r => r.id === id || r.members?.includes(id))
+  if (direct) return direct.id
+  const reached = new Set(withConversations([id], threads))
+  return rows.find(r => (r.members ?? [r.id]).some(m => reached.has(m)))?.id
+}
+
+/** The account of the loaded thread holding message [id]: a conversation's messages come from threads of several. */
+export const accountHolding = (id: string): string | undefined => state.threads.find(t => t.messages.some(m => m.id === id))?.account
+
+/** The threads an action on row [t] changes: those it stands for in its list, or itself. */
+export const rowThreads = (t: Thread): readonly string[] => t.members ?? [t.id]
 
 /** When the thread last had a message, as ISO time: what lists sort by. */
 export const latest = (t: Thread): string => t.messages.at(-1)!.at

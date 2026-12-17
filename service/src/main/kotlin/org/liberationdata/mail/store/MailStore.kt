@@ -199,7 +199,7 @@ class MailStore(file: Path) : AutoCloseable {
      * Joins the conversation of each of [nodes]' threads with those of every thread holding a message related to it:
      * the same Message-ID, one it answers or refers to, or one that answers or refers to it. The joined conversation
      * takes the smallest id of those it joins. Conversations are never split again: a message deleted later leaves
-     * its threads joined. Call in a transaction, after the links are made.
+     * its threads joined. The threads moved are published as changed. Call in a transaction, after the links are made.
      */
     private fun joinConversations(nodes: List<MessageNode>) {
         val related = HashMap<String, MutableSet<String>>()  // message's thread -> related Message-IDs
@@ -230,10 +230,16 @@ class MailStore(file: Path) : AutoCloseable {
             for (c in cs.drop(1)) parent[c] = cs.first()
         }
         val moves = parent.keys.map { it to find(it) }.filter { it.first != it.second }
-        if (moves.isNotEmpty()) exec(
+        if (moves.isEmpty()) return
+        // The threads moved are published as changed, so the app loads them again in their new conversation.
+        val moved = moves.map { it.first }.chunked(500).flatMap { batch ->
+            ids("UNWIND \$ids AS id MATCH (t:Thread) WHERE t.conversation = id OR (t.conversation IS NULL AND t.id = id) RETURN t.id", batch)
+        }
+        exec(
             "UNWIND \$rows AS r MATCH (t:Thread) WHERE t.conversation = r.from OR (t.conversation IS NULL AND t.id = r.from) SET t.conversation = r.to",
             mapOf("rows" to moves.map { mapOf("from" to it.first, "to" to it.second) }),
         )
+        changed(Changes.Kind.MAIL, moved)
     }
 
     /**

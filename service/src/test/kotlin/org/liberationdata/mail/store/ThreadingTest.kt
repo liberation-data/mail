@@ -286,4 +286,32 @@ class ThreadingTest {
         assertEquals(joined, conv(home, "ht"))
         assertEquals(joined, conv(work, "wt"))
     }
+
+    @Test
+    fun `a joined thread keeps its conversation when more of its mail arrives`() {
+        store.saveFetched(home, listOf(Mapping.parse(home, gm("h1", "ht", mapOf("message-id" to "<shared@x>")))))
+        store.saveFetched(work, listOf(Mapping.parse(work, gm("w1", "wt", mapOf("message-id" to "<shared@x>")))))
+        val joined = conv(home, "ht")
+        // A message of its own in the work thread, related to nothing: the thread is saved again, and stays joined.
+        store.saveFetched(work, listOf(Mapping.parse(work, gm("w2", "wt", mapOf("message-id" to "<alone@x>")))))
+        assertEquals(joined, conv(work, "wt"))
+        assertEquals(joined, conv(home, "ht"))
+    }
+
+    @Test
+    fun `threads a join moves to another conversation are published as changed, so the app loads them again`() {
+        // b-thread holds the original; a reply arrives in a-thread, whose id is smaller: b-thread's conversation moves.
+        store.saveFetched(home, listOf(Mapping.parse(home, gm("h1", "b-thread", mapOf("message-id" to "<o@x>")))))
+        val events = mutableListOf<Set<String>>()
+        store.changes.listen { _, ids -> events += ids }.use {
+            store.saveFetched(home, listOf(Mapping.parse(home, gm("h2", "a-thread", mapOf("message-id" to "<r@x>", "in-reply-to" to "<o@x>")))))
+        }
+        assertEquals(Ids.thread(home, "a-thread"), conv(home, "b-thread"))
+        assertTrue(events.flatten().contains(Ids.thread(home, "b-thread")), events.toString())
+        // Headers read again, and the pass over stored mail, publish what they join too.
+        events.clear()
+        store.clearConversationsForTest()
+        store.changes.listen { _, ids -> events += ids }.use { store.joinStoredConversations(home) }
+        assertTrue(events.flatten().contains(Ids.thread(home, "b-thread")), events.toString())
+    }
 }

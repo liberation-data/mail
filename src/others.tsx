@@ -4,7 +4,7 @@ import { Button, PopUpButton, TextField, useDesk, usePublish, useToast, useWindo
 import { PEOPLE, person } from './data'
 import type { Attachment, Thread } from './data'
 import { Icon } from './icons'
-import { conversationById, latest, newestFirst, threadById, useThreads } from './store'
+import { accountHolding, conversationById, latest, newestFirst, threadById, useThreads } from './store'
 import { Editor } from '@liberation-data/desk/editor'
 import { answeredMessage, appendOriginal, replySubject, composeRoute, fromAccount, quotedOriginal, replyRecipients, startingBody } from './compose'
 import { loadBodies, SOURCE } from './source'
@@ -282,7 +282,10 @@ export function Compose() {
   const senders = SOURCE === 'service' ? (accounts?.accounts.filter(a => a.state === 'signed-in') ?? []) : []
   const replying = mode === 'reply' || mode === 'replyAll'
   const [chosen, setChosen] = useState<string | null>(() => restored?.message.account ?? null)
-  const from = fromAccount({ replying, threadAccount: thread?.account, chosen, startFrom, senders: senders.map(a => a.email) })
+  // A reply's own thread is the one holding the message it answers: a conversation's newest may be another account's.
+  const answering = replying ? answeredMessage(thread) : undefined
+  const threadAccount = (answering && accountHolding(answering.id)) ?? thread?.account
+  const from = fromAccount({ replying, threadAccount, chosen, startFrom, senders: senders.map(a => a.email) })
   const fromLabel = (email: string) => {
     const name = senders.find(a => a.email === email)?.name
     return name ? `${name} <${email}>` : email
