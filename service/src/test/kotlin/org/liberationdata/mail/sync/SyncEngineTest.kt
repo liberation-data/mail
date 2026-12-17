@@ -6,6 +6,7 @@ import com.sun.net.httpserver.HttpServer
 import org.liberationdata.mail.gmail.GmailClient
 import org.liberationdata.mail.gmail.Ids
 import org.liberationdata.mail.gmail.OAuthToken
+import org.liberationdata.mail.gmail.ParsedMessage
 import org.liberationdata.mail.gmail.RateLimiter
 import org.liberationdata.mail.store.AccountNode
 import org.liberationdata.mail.store.MailStore
@@ -130,14 +131,9 @@ class SyncEngineTest {
     fun `messages stored before Mail kept threading headers have them read again, a capped number a run`() {
         MailStore(dir.resolve("mail.db")).use { store ->
             // Messages as an older Mail stored them: fetched, no threading headers read; the account is in step.
-            store.saveAccount(AccountNode(id = acct, provider = "gmail", email = "me@example.com", phase = "ready", historyId = historyId.toString()))
-            val old = mailbox.keys.filter { it != "m7" }.mapIndexed { i, id ->
-                MessageNode(id = Ids.message(acct, id), account = acct, providerId = id, threadId = Ids.thread(acct, mailbox[id]!!.first), fetched = true, listOrder = i.toLong())
-            }
-            store.saveStubs(acct, old)
-            store.saveThreading(old)
+            val old = storeAsBefore(store)
             assertEquals(old.size.toLong(), store.threadingUnreadCount(acct))
-            // Gmail's message 3 is gone since: it is marked read, so it isn't asked for again.
+            // Gmail's message 3 is gone since, and it refuses message 7: each is marked read, so it isn't asked for again.
             mailbox.remove("m3")
             engine(store, threadingPerRun = 12).run()
             assertEquals(old.size - 12L, store.threadingUnreadCount(acct), "a run reads at most its cap")
@@ -145,12 +141,38 @@ class SyncEngineTest {
             assertEquals(0L, store.threadingUnreadCount(acct))
             assertEquals("m1@example.org", store.answers("m2@example.org"))
             assertEquals(emptyList(), store.copiesOf("m3@example.org"))
+            assertEquals(emptyList(), store.copiesOf("m7@example.org"))
+            assertEquals(1, gets["m7"]!!.get())
             assertEquals(setOf("GET"), methods, "read-only")
             // Once every message has them, a run asks Gmail for none.
             val before = gets.values.sumOf { it.get() }
             engine(store).run()
             assertEquals(before, gets.values.sumOf { it.get() })
         }
+    }
+
+    @Test
+    fun `a run stopped while reading threading headers keeps the batches it wrote, and the next run carries on`() {
+        MailStore(dir.resolve("mail.db")).use { store ->
+            val old = storeAsBefore(store)
+            // Stopped once the second batch of five is asked for: the first is written, the second is not.
+            assertFailsWith<SyncStoppedException> { engine(store, stop = { gets.size > 5 }).run() }
+            assertEquals(old.size - 5L, store.threadingUnreadCount(acct))
+            engine(store).run()
+            assertEquals(0L, store.threadingUnreadCount(acct))
+            assertTrue(gets.values.all { it.get() <= 2 }, "asked again: $gets")
+        }
+    }
+
+    /** Every message in the mailbox as an older Mail stored it: fetched, no threading headers read; the account in step. */
+    private fun storeAsBefore(store: MailStore): List<MessageNode> {
+        store.saveAccount(AccountNode(id = acct, provider = "gmail", email = "me@example.com", phase = "ready", historyId = historyId.toString()))
+        val old = mailbox.entries.mapIndexed { i, (id, m) ->
+            MessageNode(id = Ids.message(acct, id), account = acct, providerId = id, threadId = Ids.thread(acct, m.first), fetched = true, listOrder = i.toLong(), at = m.third, labelIds = m.second, subject = "Thread ${m.first}")
+        }
+        store.saveStubs(acct, old)
+        store.saveFetched(acct, old.map { ParsedMessage(it, null, emptyList(), emptyList()) })
+        return old
     }
 
     @Test
@@ -222,6 +244,9 @@ class SyncEngineTest {
             assertEquals(22, store.counts(acct).fetched)
             // Only the incremental sync's new message was told of, never the first sync's, nor a label change.
             assertEquals(listOf("m24"), arrived)
+            // Incremental sync keeps the threading headers too.
+            assertEquals(listOf(Ids.message(acct, "m24")), store.copiesOf("m24@example.org"))
+            assertEquals("m23@example.org", store.answers("m24@example.org"))
 
             // Gmail's history too old: everything again, matched to what is stored, nothing added twice, and what
             // is no longer in the mailbox (m23, gone with no history to say so) is gone from the store too.

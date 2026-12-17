@@ -215,16 +215,9 @@ class SyncEngine(
                 check()
                 val nodes = store.threadingUnread(account, minOf(batchSize, threadingPerRun - done))
                 if (nodes.isEmpty()) break
-                val got = nodes.map { n ->
-                    n to pool.submit(Callable {
-                        try {
-                            gmail.threadingHeaders(n.providerId)
-                        } catch (e: GmailException) {
-                            if (e.status != 400) throw e
-                            null
-                        }
-                    })
-                }.map { (n, f) -> f.get()?.let { n.withThreading(it.headers) } ?: n.copy(idsRead = true) }
+                val results = fetch(pool, nodes.map { it.providerId }, gmail::threadingHeaders)
+                // Gone or refused: marked read with none, so it isn't asked for again.
+                val got = nodes.map { n -> (results[n.providerId] as? Fetch.Got)?.let { n.withThreading(it.message.headers) } ?: n.copy(idsRead = true) }
                 check()
                 store.saveThreading(got)
                 done += nodes.size
@@ -245,11 +238,12 @@ class SyncEngine(
         data object Refused : Fetch
     }
 
-    private fun fetch(pool: java.util.concurrent.ExecutorService, ids: List<String>): Map<String, Fetch> =
+    /** Gets [ids] [concurrency] at a time, by [get] (a message's metadata unless told otherwise; null when gone). */
+    private fun fetch(pool: java.util.concurrent.ExecutorService, ids: List<String>, get: (String) -> GmailMessage? = gmail::message): Map<String, Fetch> =
         ids.map { id ->
             id to pool.submit(Callable {
                 try {
-                    gmail.message(id)?.let { Fetch.Got(it) } ?: Fetch.Gone
+                    get(id)?.let { Fetch.Got(it) } ?: Fetch.Gone
                 } catch (e: GmailException) {
                     if (e.status != 400) throw e
                     log("Gmail refuses one message (${e.message?.substringAfter(": ")}): skipped")

@@ -4,6 +4,7 @@ import org.liberationdata.mail.gmail.GmailMessage
 import org.liberationdata.mail.gmail.Headers
 import org.liberationdata.mail.gmail.Ids
 import org.liberationdata.mail.gmail.Mapping
+import org.liberationdata.mail.gmail.ParsedMessage
 import org.liberationdata.mail.gmail.withThreading
 import java.nio.file.Files
 import java.nio.file.Path
@@ -93,9 +94,7 @@ class ThreadingTest {
 
     @Test
     fun `messages stored before Mail kept the headers are listed, and are done once read`() {
-        val old = MessageNode(id = Ids.message(home, "h9"), account = home, providerId = "h9", threadId = Ids.thread(home, "ht"), fetched = true, listOrder = 0)
-        store.saveStubs(home, listOf(old))
-        store.saveThreading(listOf(old.copy(fetched = true)))  // A stub saved as fetched, as before this change.
+        val old = storedBefore("h9", 0)
         assertEquals(1L, store.threadingUnreadCount(home))
         val unread = store.threadingUnread(home, 10)
         assertEquals(listOf("h9"), unread.map { it.providerId })
@@ -103,5 +102,49 @@ class ThreadingTest {
         assertEquals(0L, store.threadingUnreadCount(home))
         assertEquals(listOf(old.id), store.copiesOf("old@x"))
         assertTrue(store.threadingUnread(home, 10).isEmpty())
+    }
+
+    @Test
+    fun `headers read again leave a message's other changes meanwhile alone, and bring back none deleted meanwhile`() {
+        storedBefore("h1", 0)
+        storedBefore("h2", 1)
+        val unread = store.threadingUnread(home, 10)
+        assertEquals(2, unread.size)
+        // While Gmail is asked, h1 is archived and h2 deleted (by the user, or by Gmail's history).
+        store.setLabels(home, mapOf(Ids.message(home, "h1") to emptySet()))
+        store.deleteMessages(listOf(Ids.message(home, "h2")))
+        store.saveThreading(unread.map { it.withThreading(mapOf("message-id" to "<${it.providerId}@x>")) })
+        assertEquals(mapOf(Ids.message(home, "h1") to emptySet<String>()), store.labelsOf(listOf(Ids.message(home, "h1"), Ids.message(home, "h2"))))
+        assertEquals(listOf(Ids.message(home, "h1")), store.copiesOf("h1@x"))
+        assertEquals(emptyList(), store.copiesOf("h2@x"))
+        assertEquals(0L, store.threadingUnreadCount(home))
+    }
+
+    /** A message as Mail stored it before it kept threading headers: fetched, its headers never read. */
+    private fun storedBefore(providerId: String, order: Long): MessageNode {
+        val node = MessageNode(
+            id = Ids.message(home, providerId), account = home, providerId = providerId, threadId = Ids.thread(home, "ht"),
+            fetched = true, listOrder = order, at = 1000 + order, labelIds = listOf("INBOX"), subject = "Hi",
+        )
+        store.saveStubs(home, listOf(node))
+        store.saveFetched(home, listOf(ParsedMessage(node, null, emptyList(), emptyList())))
+        return node
+    }
+
+    @Test
+    fun `removing an account removes its Message-IDs, keeping those another account still holds or points at`() {
+        // home: only@x answers gone@x; shared@x answers kept@x, which only work's copy points at too.
+        store.saveFetched(home, listOf(
+            Mapping.parse(home, gm("h1", "ht", mapOf("message-id" to "<only@x>", "in-reply-to" to "<gone@x>"))),
+            Mapping.parse(home, gm("h2", "ht", mapOf("message-id" to "<shared@x>", "in-reply-to" to "<kept@x>"))),
+        ))
+        store.saveFetched(work, listOf(Mapping.parse(work, gm("w1", "wt", mapOf("message-id" to "<shared@x>", "in-reply-to" to "<kept@x>")))))
+        store.saveFetched(work, listOf(Mapping.parse(work, gm("w2", "wt", mapOf("message-id" to "<mine@x>")))))
+        store.removeAccount(home)
+        assertEquals(listOf("kept@x", "mine@x", "shared@x"), store.messageIdNodes())
+        assertEquals(listOf(Ids.message(work, "w1")), store.copiesOf("shared@x"))
+        assertEquals("kept@x", store.answers("shared@x"))
+        store.removeAccount(work)
+        assertEquals(emptyList(), store.messageIdNodes())
     }
 }

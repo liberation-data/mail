@@ -98,9 +98,22 @@ class MailStore(file: Path) : AutoCloseable {
                     .bind(mapOf("ids" to batch)).transform(String::class.java),
             )
         }
+        // Message-IDs this account's messages are or point at: shared with other accounts, so removed below only
+        // where no message left still is one, or points at one.
+        val linked = HashSet<String>()
+        for (batch in messages.chunked(500)) {
+            linked += ids("UNWIND \$ids AS id MATCH (:Message {id: id})-[:IS]->(i:MessageId) RETURN i.id", batch)
+            for (rel in listOf("REPLIES_TO", "REFERS_TO")) linked += ids("UNWIND \$ids AS id MATCH (:Message {id: id})-[:IS]->(:MessageId)-[:$rel]->(p:MessageId) RETURN p.id", batch)
+        }
         for (batch in messages.chunked(500)) exec("UNWIND \$ids AS id MATCH (f:Attachment {messageId: id}) DETACH DELETE f", mapOf("ids" to batch))
         for (label in listOf("Message", "Thread", "Label", "Body", "Attachment")) exec("MATCH (n:$label) WHERE n.account = \$a DETACH DELETE n", mapOf("a" to id))
         exec("MATCH (a:Account {id: \$a}) DETACH DELETE a", mapOf("a" to id))
+        for (batch in linked.chunked(500)) {
+            val kept = HashSet(ids("UNWIND \$ids AS id MATCH (:Message)-[:IS]->(i:MessageId {id: id}) RETURN i.id", batch))
+            for (rel in listOf("REPLIES_TO", "REFERS_TO")) kept += ids("UNWIND \$ids AS id MATCH (:Message)-[:IS]->(:MessageId)-[:$rel]->(p:MessageId {id: id}) RETURN p.id", batch)
+            val gone = batch.filter { it !in kept }
+            if (gone.isNotEmpty()) exec("UNWIND \$ids AS id MATCH (i:MessageId {id: id}) DETACH DELETE i", mapOf("ids" to gone))
+        }
         bodyFiles + files
     }
 
@@ -192,6 +205,13 @@ class MailStore(file: Path) : AutoCloseable {
         )
     }
 
+    private fun ids(cypher: String, batch: List<String>): List<String> =
+        pm.query(QuerySpecification.withStatement(cypher).bind(mapOf("ids" to batch)).transform(String::class.java))
+
+    /** Every Message-ID node held, for tests: none should outlive the accounts whose messages named it. */
+    internal fun messageIdNodes(): List<String> =
+        pm.query(QuerySpecification.withStatement("MATCH (i:MessageId) RETURN i.id ORDER BY i.id").transform(String::class.java))
+
     /** Every stored copy of the message whose Message-ID is [messageId] (node ids, one per account that holds it). */
     fun copiesOf(messageId: String): List<String> = pm.query(
         QuerySpecification.withStatement("MATCH (m:Message)-[:IS]->(:MessageId {id: \$id}) RETURN m.id ORDER BY m.id")
@@ -214,11 +234,21 @@ class MailStore(file: Path) : AutoCloseable {
         ).bind(mapOf("account" to account, "limit" to limit)).transform(MessageNode::class.java),
     )
 
-    /** Stores threading headers read again for messages already held ([threadingUnread]), and links them. */
+    /**
+     * Stores threading headers read again for messages already held ([threadingUnread]), and links them. Sets only
+     * those properties, on messages still held: [nodes] were read before Gmail was asked, and saving them whole would
+     * undo a relabel meanwhile, or bring back a message deleted meanwhile.
+     */
     fun saveThreading(nodes: List<MessageNode>) {
         if (nodes.isEmpty()) return
         transaction {
-            gom.saveAll(nodes)
+            exec(
+                """
+                UNWIND ${'$'}rows AS r MATCH (m:Message {id: r.m})
+                SET m.messageId = r.messageId, m.inReplyTo = r.inReplyTo, m.references = r.references, m.idsRead = true
+                """,
+                mapOf("rows" to nodes.map { mapOf("m" to it.id, "messageId" to it.messageId, "inReplyTo" to it.inReplyTo, "references" to it.references) }),
+            )
             linkThreading(nodes)
         }
     }
