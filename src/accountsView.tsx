@@ -119,16 +119,20 @@ export function ImapSheet({ service, again, onDone }: { readonly service: ImapSe
     if (done.error) setError({ field: done.field ?? null, text: done.error })
     else onDone()
   }
+  // Under a label of its own, as the port beside it is (HIG §6: every field has a visible label).
   const security = (label: string, value: Security, onChange: (v: Security) => void) => (
-    <SegmentedControl
-      label={label}
-      value={value}
-      onChange={onChange}
-      options={[
-        { value: 'ssl', label: 'SSL/TLS' },
-        { value: 'starttls', label: 'STARTTLS' },
-      ]}
-    />
+    <div className="desk-field">
+      <span className="desk-label" aria-hidden="true">{label}</span>
+      <SegmentedControl
+        label={label}
+        value={value}
+        onChange={onChange}
+        options={[
+          { value: 'ssl', label: 'SSL/TLS' },
+          { value: 'starttls', label: 'STARTTLS' },
+        ]}
+      />
+    </div>
   )
   return (
     <Sheet
@@ -147,25 +151,32 @@ export function ImapSheet({ service, again, onDone }: { readonly service: ImapSe
     >
       <form
         id="imap-add"
-        className="imap-form"
+        className="imap-form desk-fields"
         noValidate
         onSubmit={e => {
           e.preventDefault()
           void submit()
         }}
       >
-        {/* Signing in again keeps the address: another one would add a second account, not replace this one's password. */}
-        <TextField
-          label="Email address"
-          type="email"
-          autoComplete="off"
-          spellCheck={false}
-          value={form.email}
-          readOnly={Boolean(again)}
-          onChange={on('email')}
-          error={fieldError('email')}
-          autoFocus={!email}
-        />
+        {/* Signing in again keeps the address: another one would add a second account, not replace this one's password.
+            Fixed, so shown as text rather than a field that looks as if it could be typed in, and the password is the first stop. */}
+        {again ? (
+          <div className="desk-field" role="group" aria-label="Email address">
+            <span className="desk-label" aria-hidden="true">Email address</span>
+            <span>{form.email}</span>
+          </div>
+        ) : (
+          <TextField
+            label="Email address"
+            type="email"
+            autoComplete="off"
+            spellCheck={false}
+            value={form.email}
+            onChange={on('email')}
+            error={fieldError('email')}
+            autoFocus={!email}
+          />
+        )}
         <TextField
           label={service === 'other' ? 'Password' : 'App password'}
           type="password"
