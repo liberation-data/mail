@@ -23,6 +23,15 @@ export function policy(origin: string, images: boolean): string {
 export const withRemoteImages = (html: string): string => html.replace(/ data-remote-src="(https?:[^"]*)"/gi, ' src="$1"')
 
 /**
+ * Where the quoted history of a reply starts, as the mail programs most people use mark it: Gmail's quote (its
+ * outermost only), Thunderbird's "wrote:" line, Apple Mail's cited quote, Outlook's reply header. A faint line above
+ * it sets the new message apart from what it answers; the history itself is muted, with a bar for each level. Apple
+ * Mail's quote is the bar itself, so its line is drawn above the bar rather than meeting it.
+ */
+const APPLE_QUOTE_START = 'blockquote[type="cite"]:not(blockquote *):not(.moz-cite-prefix + blockquote)'
+export const QUOTE_START = ['.gmail_quote:not(.gmail_quote .gmail_quote)', '.moz-cite-prefix', APPLE_QUOTE_START, '#divRplyFwdMsg'].join(', ')
+
+/**
  * The look a message gets before its own styles: the reader's type, pictures no wider than the pane. Long words
  * break with `break-word`, never `anywhere`: `anywhere` lets a table column shrink to one letter (a "Status" header
  * stood on end, a letter per line, in GitHub's mail).
@@ -37,7 +46,14 @@ const BASE = `
   table { max-width: 100%; }
   pre { white-space: pre-wrap; }
   a { color: #0a63d1; }
-  blockquote { margin: 0 0 0 0.5em; padding-left: 0.8em; border-left: 2px solid #c8c8cc; color: #444; }
+  blockquote { margin: 0 0 0 0.5em; padding-left: 0.8em; border-left: 2px solid #0a63d1; color: #6e6e73; }
+  blockquote blockquote { border-left-color: #1f8a4c; }
+  blockquote blockquote blockquote { border-left-color: #b8660b; }
+  ${QUOTE_START} { border-top: 1px solid #d2d2d7; margin-top: 16px; padding-top: 12px; }
+  ${APPLE_QUOTE_START} { border-top: 0; padding-top: 0; margin-top: 28px; position: relative; }
+  ${APPLE_QUOTE_START}::before { content: ""; position: absolute; top: -14px; left: calc(-0.5em - 2px); right: 0;
+    border-top: 1px solid #d2d2d7; }
+  .gmail_attr, .moz-cite-prefix { color: #6e6e73; }
 `
 
 export function srcdoc(html: string, opts: { readonly origin: string; readonly images: boolean }): string {

@@ -601,6 +601,33 @@ textarea {
   border-inline-start-color: var(--desk-warn);
 }
 
+/* Where a reply's quoted history starts (quotes.ts): a faint line sets the new message apart, as in HTML mail. */
+.message-text .quote-start {
+  margin-block-start: var(--desk-space-4);
+  padding-block-start: var(--desk-space-3);
+  border-block-start: 1px solid var(--desk-rule);
+}
+
+p.quote-start {
+  color: var(--desk-muted);
+}
+
+/* A quote with nothing above it is the bar itself: its line sits above the bar rather than meeting it. */
+.message-text blockquote.quote-start {
+  position: relative;
+  margin-block-start: calc(var(--desk-space-4) + var(--desk-space-3));
+  padding-block-start: 0;
+  border-block-start: 0;
+}
+
+.message-text blockquote.quote-start::before {
+  content: '';
+  position: absolute;
+  inset-block-start: calc(-1 * var(--desk-space-3));
+  inset-inline: -2px 0;
+  border-block-start: 1px solid var(--desk-rule);
+}
+
 .mail-quote > :last-child {
   margin-block-end: 0;
 }

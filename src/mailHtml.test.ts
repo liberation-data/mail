@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { policy, SANDBOX, srcdoc, withRemoteImages } from './mailHtml'
+import { policy, QUOTE_START, SANDBOX, srcdoc, withRemoteImages } from './mailHtml'
 
 const html = '<p>Hi</p><img data-remote-src="https://track.example/p.gif" width="1"><img src="/api/attachments/a1/content">'
 
@@ -26,5 +26,13 @@ describe('HTML mail in its frame', () => {
     expect(doc).toContain('<img src="https://track.example/p.gif" width="1">')
     expect(policy('http://localhost:5199', true)).toContain('img-src data: http://localhost:5199 https: http:')
     expect(withRemoteImages('<img data-remote-src="javascript:alert(1)">')).toBe('<img data-remote-src="javascript:alert(1)">')
+  })
+
+  it('sets a reply apart from the history it quotes: a faint line where the quote starts, the history muted', () => {
+    const doc = srcdoc('<p>Thanks</p>', { origin: 'http://localhost', images: false })
+    expect(doc).toContain(`${QUOTE_START} { border-top: 1px solid`)
+    // Gmail's outermost quote only: a quote inside it gets no second line.
+    expect(QUOTE_START).toContain('.gmail_quote:not(.gmail_quote .gmail_quote)')
+    expect(doc).toMatch(/blockquote \{[^}]*color: #6e6e73/)
   })
 })

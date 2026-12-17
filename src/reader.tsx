@@ -4,6 +4,7 @@ import { person, ME } from './data'
 import type { Attachment, Message, Thread } from './data'
 import { Icon } from './icons'
 import { SANDBOX, srcdoc } from './mailHtml'
+import { historyStart } from './quotes'
 import { parsePlain } from '@liberation-data/desk/editor'
 import type { Block } from '@liberation-data/desk/editor'
 import { loadBodies, SOURCE } from './source'
@@ -70,12 +71,12 @@ function MailHtml({ html, remote }: { readonly html: string; readonly remote: bo
 }
 
 /** Plain text as its writer laid it out: paragraphs, lists, and quotes with a bar for each level (Desk's parsePlain). */
-function Blocks({ blocks }: { readonly blocks: readonly Block[] }) {
+function Blocks({ blocks, start = -1 }: { readonly blocks: readonly Block[]; readonly start?: number }) {
   return blocks.map((b, i) => {
-    if (b.kind === 'para') return <p key={i}>{b.text}</p>
+    if (b.kind === 'para') return <p key={i} className={i === start ? 'quote-start' : undefined}>{b.text}</p>
     if (b.kind === 'quote')
       return (
-        <blockquote key={i} className="mail-quote">
+        <blockquote key={i} className={i === start ? 'mail-quote quote-start' : 'mail-quote'}>
           <Blocks blocks={b.blocks} />
         </blockquote>
       )
@@ -95,7 +96,7 @@ function Body({ m }: { readonly m: Message }) {
   if (m.html) return <MailHtml html={m.html} remote={Boolean(m.remoteImages)} />
   return (
     <div className={m.loaded === false ? 'message-text loading' : 'message-text'} aria-busy={m.loaded === false || undefined}>
-      <Blocks blocks={blocks} />
+      <Blocks blocks={blocks} start={historyStart(blocks)} />
     </div>
   )
 }
