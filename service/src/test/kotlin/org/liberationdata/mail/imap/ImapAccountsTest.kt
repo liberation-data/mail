@@ -194,7 +194,7 @@ class ImapAccountsTest {
     }
 
     @Test
-    fun `the API adds an IMAP account behind the secret, and refuses changes and sends with what to do`() {
+    fun `the API adds an IMAP account behind the secret, makes changes on its server, and refuses sends with what to do`() {
         val body = mapOf("email" to email, "password" to password, "provider" to "other", "imapHost" to "127.0.0.1", "imapPort" to green.imap.port, "imapSecurity" to "none")
         assertEquals(403, call("POST", "/api/accounts/imap", body, withSecret = false).first)
         val (bad, badBody) = call("POST", "/api/accounts/imap", body + ("password" to "wrong-one"))
@@ -224,8 +224,11 @@ class ImapAccountsTest {
         val thread = threads.single()
         assertEquals(email, thread["account"])
         val (_, changed) = call("POST", "/api/threads/change", mapOf("threads" to listOf(thread["id"]), "unread" to false))
-        @Suppress("UNCHECKED_CAST") val failed = changed["failed"] as List<Map<String, Any?>>
-        assertTrue("next update" in failed.single()["error"].toString())
+        assertEquals(emptyList<Any>(), changed["failed"])
+        // Made on the server: the message is \Seen there, and the thread read here.
+        assertTrue(green.managers.imapHostManager.getInbox(green.managers.userManager.getUser(email)).messages.single().isSet(jakarta.mail.Flags.Flag.SEEN))
+        val (_, after) = call("GET", "/api/threads/${java.net.URLEncoder.encode(thread["id"] as String, Charsets.UTF_8)}")
+        assertEquals(false, after["unread"])
 
         val (sent, sentBody) = call("POST", "/api/send", mapOf("to" to "tess@example.com", "subject" to "Hi", "text" to "Hi", "html" to "<p>Hi</p>", "sendId" to "a".repeat(20), "account" to email))
         assertEquals(400, sent)

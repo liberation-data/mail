@@ -65,13 +65,14 @@ class ImapSync(
             progress.phase = "folders"
             val chosen = ImapFolders.choose(listFolders())
             val states = store.imapFolders(account).associateBy { it.role }
+            // Counted before what is stored is read: a change made after it makes each folder read the store again.
+            val changesSeen = connection.changesMade.get()
             val held = store.held(account).mapNotNull { h -> ImapFolders.parse(h.providerId)?.let { h to it } }.groupBy({ it.second.first }, { it.first })
             // A folder Mail synced that is gone from the server (or no longer marked): its messages go too.
             for (role in Role.entries) if (role !in chosen && (states[role.id] != null || held[role] != null)) {
                 store.deleteMessages(held[role].orEmpty().map { it.id }, forget)
                 states[role.id]?.let { store.deleteImapFolder(it.id) }
             }
-            val changesSeen = connection.changesMade.get()
             var total = 0L
             var complete = true
             for ((role, name) in chosen.entries.sortedBy { it.key.ordinal }) {
