@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { editorState, fromPlainText, toHTML } from '@liberation-data/desk/editor'
-import { answeredMessage, appendOriginal, replySubject, replyRecipients, composeRoute, fromAccount, newMessageRoute, quotedOriginal, startingBody } from './compose'
+import { answeredMessage, answerRoute, appendOriginal, replySubject, replyRecipients, composeRoute, fromAccount, newMessageRoute, quotedOriginal, startingBody } from './compose'
 import { addPeople } from './data'
 import type { Thread } from './data'
 
@@ -185,5 +185,14 @@ describe('fromAccount', () => {
     expect(fromAccount({ ...base, startFrom: 'b@y.org', chosen: 'a@x.org' })).toBe('a@x.org')
     expect(fromAccount({ ...base, replying: true, threadAccount: 'a@x.org', chosen: 'b@y.org' })).toBe('a@x.org')
     expect(fromAccount({ ...base, threadAccount: 'a@x.org', startFrom: 'b@y.org' })).toBe('a@x.org')
+  })
+})
+
+describe('a reply from one account\u2019s own mailbox', () => {
+  it('names the account in its route, and reads back a thread id with colons whole', () => {
+    expect(answerRoute('reply', 'gmail:a@x.example:t:1', 'a@x.example')).toBe('reply@a@x.example:gmail:a@x.example:t:1')
+    expect(composeRoute('reply@a@x.example:gmail:a@x.example:t:1')).toEqual({ mode: 'reply', threadId: 'gmail:a@x.example:t:1', account: 'a@x.example' })
+    expect(composeRoute(answerRoute('forward', 'gmail:a@x.example:t:1', null))).toEqual({ mode: 'forward', threadId: 'gmail:a@x.example:t:1', account: null })
+    expect(composeRoute('new:a@x.example')).toEqual({ mode: 'new', threadId: null, account: 'a@x.example' })
   })
 })

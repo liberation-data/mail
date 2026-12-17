@@ -57,9 +57,20 @@ export function composeRoute(route: string): { mode: ComposeMode; threadId: stri
   const at = route.indexOf(':')
   const named = at < 0 ? route : route.slice(0, at)
   const rest = at < 0 ? null : route.slice(at + 1) || null
-  const mode: ComposeMode = named === 'reply' || named === 'replyAll' || named === 'forward' ? named : 'new'
-  return mode === 'new' ? { mode, threadId: null, account: named === 'new' ? rest : null } : { mode, threadId: rest, account: null }
+  // A reply's route may name the account whose mailbox it was written from: `reply@<address>:<thread>`.
+  const by = named.indexOf('@')
+  const kind = by < 0 ? named : named.slice(0, by)
+  const scope = by < 0 ? null : named.slice(by + 1) || null
+  const mode: ComposeMode = kind === 'reply' || kind === 'replyAll' || kind === 'forward' ? kind : 'new'
+  return mode === 'new' ? { mode, threadId: null, account: named === 'new' ? rest : null } : { mode, threadId: rest, account: scope }
 }
+
+/**
+ * A reply's or forward's route to the conversation [threadId], from [account]'s own mailbox when one is showing: there
+ * the reply answers what that mailbox showed, that account's threads of the conversation only.
+ */
+export const answerRoute = (mode: Exclude<ComposeMode, 'new'>, threadId: string, account: string | null): string =>
+  account ? `${mode}@${account}:${threadId}` : `${mode}:${threadId}`
 
 /** A new message's route, starting from [account] when one's mailbox is showing. */
 export const newMessageRoute = (account: string | null): string => (account ? `new:${account}` : 'new')

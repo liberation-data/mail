@@ -223,7 +223,7 @@ export function Compose() {
   // Re-rendered as the store changes, so the original's body is quoted once it has loaded.
   useThreads()
   // The conversation as the reader showed it: a reply answers its newest message, whichever thread holds it.
-  const thread = conversationById(threadId ?? null)
+  const thread = conversationById(threadId ?? null, mode === 'new' ? null : startFrom)
   const [to, setTo] = useState(() => restored?.message.to ?? replyRecipients(mode, thread))
   const [subject, setSubject] = useState(() => restored?.message.subject ?? replySubject(mode, thread))
   // A Compose window restored at launch opens before the mail has loaded: fill To and Subject once its thread
@@ -247,7 +247,7 @@ export function Compose() {
 
   // Replying before the original's body has loaded (real mail): load it, and quote it below what is there once it comes.
   useEffect(() => {
-    if (threadId && SOURCE === 'service') for (const id of conversationById(threadId)?.members ?? [threadId]) void loadBodies(id)
+    if (threadId && SOURCE === 'service') for (const id of conversationById(threadId, mode === 'new' ? null : startFrom)?.members ?? [threadId]) void loadBodies(id)
   }, [threadId])
   const quoted = useRef(original !== '' || Boolean(restored))
   useEffect(() => {
