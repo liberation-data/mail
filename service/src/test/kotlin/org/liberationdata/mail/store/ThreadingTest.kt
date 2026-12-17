@@ -173,6 +173,24 @@ class ThreadingTest {
     }
 
     @Test
+    fun `deleting messages removes their Message-IDs, keeping those another message still holds or points at`() {
+        // Gmail deleting mail for good (history, Trash emptied) leaves none of its headers behind.
+        store.saveFetched(home, listOf(
+            Mapping.parse(home, gm("h1", "ht", mapOf("message-id" to "<only@x>", "in-reply-to" to "<gone@x>"))),
+            Mapping.parse(home, gm("h2", "ht", mapOf("message-id" to "<shared@x>", "in-reply-to" to "<kept@x>"))),
+            Mapping.parse(home, gm("h3", "ht", mapOf("message-id" to "<stays@x>", "references" to "<only@x>"))),
+        ))
+        store.saveFetched(work, listOf(Mapping.parse(work, gm("w1", "wt", mapOf("message-id" to "<shared@x>", "in-reply-to" to "<kept@x>")))))
+        store.deleteMessages(listOf(Ids.message(home, "h1"), Ids.message(home, "h2")))
+        // only@x stays as a placeholder h3 refers to, without its own link to gone@x.
+        assertEquals(listOf("kept@x", "only@x", "shared@x", "stays@x"), store.messageIdNodes())
+        assertNull(store.answers("only@x"))
+        assertEquals("kept@x", store.answers("shared@x"))
+        store.deleteMessages(listOf(Ids.message(home, "h3"), Ids.message(work, "w1")))
+        assertEquals(emptyList(), store.messageIdNodes())
+    }
+
+    @Test
     fun `odd Message-ID characters are stored and linked as written`() {
         val odd = "a'b\"c\\d\$e{f}%g@x.example"
         store.saveFetched(home, listOf(Mapping.parse(home, gm("h1", "ht", mapOf("message-id" to "<$odd>", "in-reply-to" to "<it's@x>")))))

@@ -81,7 +81,7 @@ class MailStore(file: Path) : AutoCloseable {
 
     /**
      * Everything of one account gone (signing out): its messages, threads, labels, bodies, files' records and the
-     * account itself. People stay, as other accounts share them. Gives the paths of its kept files (bodies' HTML,
+     * account itself, and Message-IDs no other account's message holds or points at ([dropUnheldMessageIds]). People stay, as other accounts share them. Gives the paths of its kept files (bodies' HTML,
      * fetched files), for [ContentFiles] to delete.
      */
     fun removeAccount(id: String): List<String> = transaction {
@@ -98,35 +98,11 @@ class MailStore(file: Path) : AutoCloseable {
                     .bind(mapOf("ids" to batch)).transform(String::class.java),
             )
         }
-        // Message-IDs this account's messages are or point at: shared with other accounts, so removed below only
-        // where no message left still is one, or points at one.
-        val linked = HashSet<String>()
-        for (batch in messages.chunked(500)) {
-            linked += ids("UNWIND \$ids AS id MATCH (:Message {id: id})-[:IS]->(i:MessageId) RETURN i.id", batch)
-            for (rel in listOf("REPLIES_TO", "REFERS_TO")) linked += ids("UNWIND \$ids AS id MATCH (:Message {id: id})-[:IS]->(:MessageId)-[:$rel]->(p:MessageId) RETURN p.id", batch)
-        }
+        val linked = messageIdsOf(messages)
         for (batch in messages.chunked(500)) exec("UNWIND \$ids AS id MATCH (f:Attachment {messageId: id}) DETACH DELETE f", mapOf("ids" to batch))
         for (label in listOf("Message", "Thread", "Label", "Body", "Attachment")) exec("MATCH (n:$label) WHERE n.account = \$a DETACH DELETE n", mapOf("a" to id))
         exec("MATCH (a:Account {id: \$a}) DETACH DELETE a", mapOf("a" to id))
-        // A Message-ID's own links come from the headers of a message that IS it, so one no message is any more keeps
-        // none (they come back if such a message arrives). Then one goes when nothing points at it either: a
-        // placeholder never points anywhere, so one pass leaves no chain or cycle behind.
-        val linkedIds = linked.toList()
-        val unheld = ArrayList<String>()
-        for (batch in linkedIds.chunked(500)) {
-            val held = HashSet(ids("UNWIND \$ids AS id MATCH (:Message)-[:IS]->(i:MessageId {id: id}) RETURN i.id", batch))
-            unheld += batch.filter { it !in held }
-        }
-        for (batch in unheld.chunked(500)) exec(
-            "UNWIND \$ids AS id MATCH (:MessageId {id: id})-[e]->(:MessageId) WHERE type(e) IN ['REPLIES_TO', 'REFERS_TO'] DELETE e",
-            mapOf("ids" to batch),
-        )
-        for (batch in unheld.chunked(500)) {
-            val pointedAt = HashSet<String>()
-            for (rel in listOf("REPLIES_TO", "REFERS_TO")) pointedAt += ids("UNWIND \$ids AS id MATCH (:MessageId)-[:$rel]->(p:MessageId {id: id}) RETURN p.id", batch)
-            val gone = batch.filter { it !in pointedAt }
-            if (gone.isNotEmpty()) exec("UNWIND \$ids AS id MATCH (i:MessageId {id: id}) DETACH DELETE i", mapOf("ids" to gone))
-        }
+        dropUnheldMessageIds(linked)
         bodyFiles + files
     }
 
@@ -216,6 +192,41 @@ class MailStore(file: Path) : AutoCloseable {
             "UNWIND \$rows AS r MATCH (i:MessageId {id: r.i}) MATCH (p:MessageId {id: r.r}) MERGE (i)-[:REFERS_TO]->(p)",
             mapOf("rows" to refs),
         )
+    }
+
+    /**
+     * The Message-IDs [messages] (node ids) are or point at, read before they are deleted, for
+     * [dropUnheldMessageIds] after: shared with other accounts and messages, so removed only where none is left.
+     */
+    private fun messageIdsOf(messages: List<String>): Set<String> {
+        val linked = HashSet<String>()
+        for (batch in messages.chunked(500)) {
+            linked += ids("UNWIND \$ids AS id MATCH (:Message {id: id})-[:IS]->(i:MessageId) RETURN i.id", batch)
+            for (rel in listOf("REPLIES_TO", "REFERS_TO")) linked += ids("UNWIND \$ids AS id MATCH (:Message {id: id})-[:IS]->(:MessageId)-[:$rel]->(p:MessageId) RETURN p.id", batch)
+        }
+        return linked
+    }
+
+    /** Of [linked] ([messageIdsOf] messages since deleted), drops what no message left still holds. Call in a transaction. */
+    private fun dropUnheldMessageIds(linked: Set<String>) {
+        // A Message-ID's own links come from the headers of a message that IS it, so one no message is any more keeps
+        // none (they come back if such a message arrives). Then one goes when nothing points at it either: a
+        // placeholder never points anywhere, so one pass leaves no chain or cycle behind.
+        val unheld = ArrayList<String>()
+        for (batch in linked.chunked(500)) {
+            val held = HashSet(ids("UNWIND \$ids AS id MATCH (:Message)-[:IS]->(i:MessageId {id: id}) RETURN i.id", batch))
+            unheld += batch.filter { it !in held }
+        }
+        for (batch in unheld.chunked(500)) exec(
+            "UNWIND \$ids AS id MATCH (:MessageId {id: id})-[e]->(:MessageId) WHERE type(e) IN ['REPLIES_TO', 'REFERS_TO'] DELETE e",
+            mapOf("ids" to batch),
+        )
+        for (batch in unheld.chunked(500)) {
+            val pointedAt = HashSet<String>()
+            for (rel in listOf("REPLIES_TO", "REFERS_TO")) pointedAt += ids("UNWIND \$ids AS id MATCH (:MessageId)-[:$rel]->(p:MessageId {id: id}) RETURN p.id", batch)
+            val gone = batch.filter { it !in pointedAt }
+            if (gone.isNotEmpty()) exec("UNWIND \$ids AS id MATCH (i:MessageId {id: id}) DETACH DELETE i", mapOf("ids" to gone))
+        }
     }
 
     private fun ids(cypher: String, batch: List<String>): List<String> =
@@ -376,12 +387,17 @@ class MailStore(file: Path) : AutoCloseable {
         }
     }
 
-    /** Deletes messages (node ids) and their relationships; a thread left with none goes too. */
+    /**
+     * Deletes messages (node ids) and their relationships; a thread left with none goes too, and so do Message-IDs
+     * no message left holds or points at ([dropUnheldMessageIds]).
+     */
     fun deleteMessages(ids: Collection<String>) {
         if (ids.isEmpty()) return
         transaction {
             val threads = threadsOfMessages(ids)
+            val linked = messageIdsOf(ids.toList())
             exec("UNWIND \$ids AS id MATCH (m:Message {id: id}) DETACH DELETE m", mapOf("ids" to ids.toList()))
+            dropUnheldMessageIds(linked)
             refreshThreads(threads)
         }
     }
