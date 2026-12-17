@@ -192,7 +192,74 @@ class MailStore(file: Path) : AutoCloseable {
             "UNWIND \$rows AS r MATCH (i:MessageId {id: r.i}) MATCH (p:MessageId {id: r.r}) MERGE (i)-[:REFERS_TO]->(p)",
             mapOf("rows" to refs),
         )
+        joinConversations(withId)
     }
+
+    /**
+     * Joins the conversation of each of [nodes]' threads with those of every thread holding a message related to it:
+     * the same Message-ID, one it answers or refers to, or one that answers or refers to it. The joined conversation
+     * takes the smallest id of those it joins. Conversations are never split again: a message deleted later leaves
+     * its threads joined. Call in a transaction, after the links are made.
+     */
+    private fun joinConversations(nodes: List<MessageNode>) {
+        val related = HashMap<String, MutableSet<String>>()  // message's thread -> related Message-IDs
+        for (n in nodes) related.getOrPut(n.threadId) { HashSet() } += listOfNotNull(n.messageId, n.inReplyTo) + n.references.orEmpty()
+        val own = nodes.mapNotNull { it.messageId }.distinct()
+        val pointing = HashMap<String, MutableSet<String>>()  // Message-ID -> Message-IDs that answer or refer to it
+        for (batch in own.chunked(500)) for (row in pairs(
+            "UNWIND \$ids AS id MATCH (i:MessageId)-[e]->(:MessageId {id: id}) WHERE type(e) IN ['REPLIES_TO', 'REFERS_TO'] RETURN {a: id, b: i.id}", batch,
+        )) pointing.getOrPut(row.first) { HashSet() } += row.second
+        for (n in nodes) n.messageId?.let { pointing[it] }?.let { related.getValue(n.threadId) += it }
+        val ids = related.values.flatten().distinct()
+        val threadsOf = HashMap<String, MutableSet<String>>()  // Message-ID -> threads of messages that are it
+        for (batch in ids.chunked(500)) for (row in pairs(
+            "UNWIND \$ids AS id MATCH (m:Message)-[:IS]->(:MessageId {id: id}) RETURN {a: id, b: m.threadId}", batch,
+        )) threadsOf.getOrPut(row.first) { HashSet() } += row.second
+        val groups = related.map { (t, rel) -> rel.flatMap { threadsOf[it].orEmpty() }.toSet() + t }.filter { it.size > 1 }
+        if (groups.isEmpty()) return
+        val threads = groups.flatten().distinct()
+        val conv = HashMap<String, String>()
+        for (batch in threads.chunked(500)) for (row in pairs(
+            "UNWIND \$ids AS id MATCH (t:Thread {id: id}) RETURN {a: t.id, b: coalesce(t.conversation, t.id)}", batch,
+        )) conv[row.first] = row.second
+        // Union-find over conversation ids: each group's conversations become one, under the smallest id.
+        val parent = HashMap<String, String>()
+        fun find(x: String): String { var r = x; while (parent[r] != null && parent[r] != r) r = parent[r]!!; return r }
+        for (g in groups) {
+            val cs = g.mapNotNull { conv[it] }.map(::find).distinct().sorted()
+            for (c in cs.drop(1)) parent[c] = cs.first()
+        }
+        val moves = parent.keys.map { it to find(it) }.filter { it.first != it.second }
+        if (moves.isNotEmpty()) exec(
+            "UNWIND \$rows AS r MATCH (t:Thread) WHERE t.conversation = r.from OR (t.conversation IS NULL AND t.id = r.from) SET t.conversation = r.to",
+            mapOf("rows" to moves.map { mapOf("from" to it.first, "to" to it.second) }),
+        )
+    }
+
+    /**
+     * Joins the conversations of every stored message of [account] that has a Message-ID, [batch] at a time, each
+     * batch in its own transaction: once per account, for mail linked before conversations were kept. Gives the count.
+     */
+    fun joinStoredConversations(account: String, batch: Int = 500): Int {
+        var after = ""
+        var n = 0
+        while (true) {
+            val nodes = pm.query(
+                QuerySpecification.withStatement(
+                    "MATCH (m:Message) WHERE m.account = \$a AND m.messageId IS NOT NULL AND m.id > \$after RETURN properties(m) ORDER BY m.id LIMIT \$n",
+                ).bind(mapOf("a" to account, "after" to after, "n" to batch)).transform(MessageNode::class.java),
+            )
+            if (nodes.isEmpty()) return n
+            transaction { joinConversations(nodes) }
+            n += nodes.size
+            after = nodes.last().id
+        }
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun pairs(cypher: String, batch: List<String>): List<Pair<String, String>> =
+        pm.query(QuerySpecification.withStatement(cypher).bind(mapOf("ids" to batch)).transform(Map::class.java))
+            .map { (it["a"] as String) to (it["b"] as String) }
 
     /**
      * The Message-IDs [messages] (node ids) are or point at, read before they are deleted, for
@@ -231,6 +298,9 @@ class MailStore(file: Path) : AutoCloseable {
 
     private fun ids(cypher: String, batch: List<String>): List<String> =
         pm.query(QuerySpecification.withStatement(cypher).bind(mapOf("ids" to batch)).transform(String::class.java))
+
+    /** Forgets every conversation, for tests of [joinStoredConversations]. */
+    internal fun clearConversationsForTest() = transaction { exec("MATCH (t:Thread) WHERE t.conversation IS NOT NULL SET t.conversation = null", emptyMap()) }
 
     /** Every Message-ID node held, for tests: none should outlive the accounts whose messages named it. */
     internal fun messageIdNodes(): List<String> =
@@ -304,8 +374,8 @@ class MailStore(file: Path) : AutoCloseable {
             gom.saveAll(people.values.toList())
             gom.saveAll(labelIds.map { LabelNode(id = labelId(account, it), account = account, providerId = it) })
             gom.saveAll(messages.map { it.node })
-            linkThreading(messages.map { it.node })
             gom.saveAll(messages.map { it.node.threadId }.distinct().map { ThreadNode(id = it, account = account, providerId = it.substringAfterLast(":t:")) })
+            linkThreading(messages.map { it.node })
             val ids = messages.map { it.node.id }
             exec(
                 """
@@ -422,6 +492,10 @@ class MailStore(file: Path) : AutoCloseable {
         if (threadIds.isEmpty()) return
         val byThread = messagesOf(threadIds).groupBy { it.threadId }
         val empty = threadIds.filter { byThread[it].isNullOrEmpty() && !hasStubs(it) }
+        // Saved with NullPolicy.CLEAR, so what isn't worked out from the messages is carried over.
+        val conversations = byThread.keys.chunked(500).flatMap { batch ->
+            pairs("UNWIND \$ids AS id MATCH (t:Thread {id: id}) WHERE t.conversation IS NOT NULL RETURN {a: t.id, b: t.conversation}", batch)
+        }.toMap()
         val summaries = byThread.mapNotNull { (tid, ms) ->
             val s = summarise(ms.map { it.facts() }) ?: return@mapNotNull null
             val first = ms.first()
@@ -444,6 +518,7 @@ class MailStore(file: Path) : AutoCloseable {
                 latestFromName = s.latest.fromName,
                 latestToEmails = s.latest.toEmails,
                 latestSnippet = s.latest.snippet,
+                conversation = conversations[tid],
             )
         }
         if (summaries.isNotEmpty()) gom.saveAll(summaries, nullPolicy = NullPolicy.CLEAR)

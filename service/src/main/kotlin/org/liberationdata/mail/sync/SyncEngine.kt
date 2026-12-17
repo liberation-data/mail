@@ -105,6 +105,11 @@ class SyncEngine(
                         }
                         acct = save(acct.copy(lastSyncAt = System.currentTimeMillis()), next)
                         if (next is SyncState.Ready) {
+                            if (acct.conversationsJoined != true) {
+                                check()
+                                log("Joined the conversations of ${store.joinStoredConversations(id)} stored messages")
+                                acct = acct.copy(conversationsJoined = true).also(store::saveAccount)
+                            }
                             readThreading(id)
                             break
                         }

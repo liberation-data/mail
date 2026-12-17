@@ -51,6 +51,11 @@ data class AccountNode(
     val firstSyncStartedAt: Long? = null,
     val firstSyncFinishedAt: Long? = null,
     val lastSyncAt: Long? = null,
+    /**
+     * Its stored messages' conversations have been joined once ([MailStore.joinStoredConversations]): for mail whose
+     * threading headers were kept before conversations were.
+     */
+    val conversationsJoined: Boolean? = null,
 )
 
 /**
@@ -134,7 +139,16 @@ data class ThreadNode(
     val latestFromName: String? = null,
     val latestToEmails: List<String>? = null,
     val latestSnippet: String? = null,
+    /**
+     * The conversation it is part of: the smallest thread id among the threads whose messages share a Message-ID
+     * (the same message in two accounts) or answer or refer to one another (README, "Threads from headers"). Null
+     * means a conversation of its own, by its own id ([conversationOf]).
+     */
+    @RangeIndex val conversation: String? = null,
 )
+
+/** The conversation [this] thread is part of: see [ThreadNode.conversation]. */
+val ThreadNode.conversationOf: String get() = conversation ?: id
 
 /** Someone mail is from or to, by email address (lowercased). */
 @NodeFragment(labels = ["Person"])

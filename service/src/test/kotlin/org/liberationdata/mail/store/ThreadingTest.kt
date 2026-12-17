@@ -222,4 +222,68 @@ class ThreadingTest {
         assertEquals(listOf(Ids.message(home, "h1")), store.copiesOf("twice@x"))
         assertEquals("p@x", store.answers("twice@x"))
     }
+
+    private fun conv(account: String, thread: String) = store.thread(Ids.thread(account, thread))!!.conversationOf
+
+    @Test
+    fun `a message held by two accounts joins their threads into one conversation, under the smaller id`() {
+        store.saveFetched(home, listOf(Mapping.parse(home, gm("h1", "ht", mapOf("message-id" to "<shared@x>")))))
+        store.saveFetched(work, listOf(Mapping.parse(work, gm("w1", "wt", mapOf("message-id" to "<shared@x>")))))
+        val expected = listOf(Ids.thread(home, "ht"), Ids.thread(work, "wt")).min()
+        assertEquals(expected, conv(home, "ht"))
+        assertEquals(expected, conv(work, "wt"))
+        // A later change to a thread (a relabel works its summary out again) keeps its conversation.
+        store.setLabels(work, mapOf(Ids.message(work, "w1") to setOf("INBOX", "STARRED")))
+        assertEquals(expected, conv(work, "wt"))
+    }
+
+    @Test
+    fun `a reply Gmail put in another thread joins, whichever arrives first, and a third thread joins both`() {
+        // The reply first: its original isn't held yet, so nothing joins until it arrives.
+        store.saveFetched(home, listOf(Mapping.parse(home, gm("h2", "t-reply", mapOf("message-id" to "<r@x>", "in-reply-to" to "<o@x>")))))
+        assertEquals(Ids.thread(home, "t-reply"), conv(home, "t-reply"))
+        store.saveFetched(home, listOf(Mapping.parse(home, gm("h1", "t-orig", mapOf("message-id" to "<o@x>")))))
+        val joined = listOf(Ids.thread(home, "t-reply"), Ids.thread(home, "t-orig")).min()
+        assertEquals(joined, conv(home, "t-reply"))
+        assertEquals(joined, conv(home, "t-orig"))
+        // A later reply that only refers to the first message, in a third thread, brings all three together.
+        store.saveFetched(home, listOf(Mapping.parse(home, gm("h3", "a-third", mapOf("message-id" to "<z@x>", "references" to "<o@x>")))))
+        val all = listOf(Ids.thread(home, "t-reply"), Ids.thread(home, "t-orig"), Ids.thread(home, "a-third")).min()
+        for (t in listOf("t-reply", "t-orig", "a-third")) assertEquals(all, conv(home, t), t)
+    }
+
+    @Test
+    fun `unrelated threads stay conversations of their own`() {
+        store.saveFetched(home, listOf(
+            Mapping.parse(home, gm("h1", "t1", mapOf("message-id" to "<a@x>"))),
+            Mapping.parse(home, gm("h2", "t2", mapOf("message-id" to "<b@x>", "in-reply-to" to "<elsewhere@x>"))),
+        ))
+        assertEquals(Ids.thread(home, "t1"), conv(home, "t1"))
+        assertEquals(Ids.thread(home, "t2"), conv(home, "t2"))
+    }
+
+    @Test
+    fun `headers read again for mail stored before join conversations too`() {
+        val a = MessageNode(id = Ids.message(home, "h1"), account = home, providerId = "h1", threadId = Ids.thread(home, "t1"), fetched = true, listOrder = 0)
+        val b = MessageNode(id = Ids.message(work, "w1"), account = work, providerId = "w1", threadId = Ids.thread(work, "t9"), fetched = true, listOrder = 0)
+        store.saveFetched(home, listOf(Mapping.parse(home, gm("h1", "t1", emptyMap())).let { it.copy(node = it.node.copy(messageId = null, idsRead = null)) }))
+        store.saveFetched(work, listOf(Mapping.parse(work, gm("w1", "t9", emptyMap())).let { it.copy(node = it.node.copy(messageId = null, idsRead = null)) }))
+        store.saveThreading(listOf(a.withThreading(mapOf("message-id" to "<same@x>"))))
+        store.saveThreading(listOf(b.withThreading(mapOf("message-id" to "<same@x>"))))
+        assertEquals(conv(home, "t1"), conv(work, "t9"))
+    }
+
+    @Test
+    fun `stored messages linked before conversations were kept are joined by one pass`() {
+        // As step one stored them: linked by Message-ID, threads not joined (conversation cleared on both).
+        store.saveFetched(home, listOf(Mapping.parse(home, gm("h1", "ht", mapOf("message-id" to "<same@x>")))))
+        store.saveFetched(work, listOf(Mapping.parse(work, gm("w1", "wt", mapOf("message-id" to "<same@x>")))))
+        val joined = conv(home, "ht")
+        assertEquals(joined, conv(work, "wt"))
+        store.clearConversationsForTest()
+        assertTrue(conv(home, "ht") != conv(work, "wt"))
+        assertEquals(1, store.joinStoredConversations(work, batch = 1))
+        assertEquals(joined, conv(home, "ht"))
+        assertEquals(joined, conv(work, "wt"))
+    }
 }
