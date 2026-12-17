@@ -20,8 +20,14 @@ dependencies {
     implementation("org.jsoup:jsoup:1.22.2")
     // Each account's sign-in in the system keyring: Secret Service (Linux), Keychain (Mac), Credential Manager (Windows).
     implementation("com.github.javakeyring:java-keyring:1.0.4")
+    // IMAP (Zoho Mail, iCloud Mail, any IMAP server) and MIME parsing: Eclipse Angus Mail, Jakarta Mail's implementation.
+    implementation("org.eclipse.angus:angus-mail:2.0.5")
     runtimeOnly("org.slf4j:slf4j-simple:2.0.17")
     testImplementation(kotlin("test-junit5"))
+    // An IMAP server inside the tests: never a real mailbox. Its own copy of Angus is left out (angus-mail has the same classes).
+    testImplementation("com.icegreen:greenmail:2.1.18") {
+        exclude(group = "org.eclipse.angus", module = "jakarta.mail")
+    }
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
 }
 

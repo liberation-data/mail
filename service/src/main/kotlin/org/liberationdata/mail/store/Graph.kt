@@ -223,6 +223,28 @@ data class BodyNode(
     val fetchedAt: Long? = null,
 )
 
+/**
+ * An IMAP folder Mail syncs, and where its sync has got to: its UIDVALIDITY (a change means its UIDs mean other
+ * messages now, so its messages are dropped and read again) and the highest UID stored.
+ */
+@NodeFragment(labels = ["ImapFolder"])
+data class ImapFolderNode(
+    /** `<account>:f:<role>`. */
+    @NodeId @Unique val id: String,
+    val account: String,
+    /** inbox, sent, drafts, archive, trash or junk. */
+    val role: String,
+    /** The folder's name on the server. */
+    val name: String,
+    val uidValidity: Long,
+    val lastUid: Long? = null,
+    /** How many messages the folder held at the last sync. */
+    val messages: Long? = null,
+    /** Every message the folder held was stored once: the first sync of it is done. */
+    val complete: Boolean? = null,
+    val lastSyncAt: Long? = null,
+)
+
 object Attachments {
     /** A picture shown in the body this big or more is a photo (as phones send them), listed too; smaller is a logo. */
     const val INLINE_PHOTO_BYTES = 100_000L

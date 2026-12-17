@@ -117,7 +117,7 @@ object Mime {
         return out
     }
 
-    private fun defaultName(mime: String): String = when {
+    internal fun defaultName(mime: String): String = when {
         mime.startsWith("image/") -> "image." + mime.substringAfter('/').substringBefore('+').ifBlank { "img" }
         mime == "message/rfc822" -> "message.eml"
         mime == "text/calendar" -> "invite.ics"

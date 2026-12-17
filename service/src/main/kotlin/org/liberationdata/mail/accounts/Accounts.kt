@@ -9,12 +9,25 @@ import org.liberationdata.mail.gmail.OwnReplies
 import org.liberationdata.mail.gmail.Ids
 import org.liberationdata.mail.gmail.OnceOutbox
 import org.liberationdata.mail.gmail.Outbox
+import org.liberationdata.mail.gmail.ThreadChanger
+import org.liberationdata.mail.gmail.ThreadChanges
 import org.liberationdata.mail.gmail.TokenStore
+import org.liberationdata.mail.imap.ImapChanges
+import org.liberationdata.mail.imap.ImapConnection
+import org.liberationdata.mail.imap.ImapContent
+import org.liberationdata.mail.imap.ImapOutbox
+import org.liberationdata.mail.imap.ImapRequest
+import org.liberationdata.mail.imap.ImapSettings
+import org.liberationdata.mail.imap.ImapSettingsException
+import org.liberationdata.mail.imap.ImapSync
+import org.liberationdata.mail.imap.Presets
 import org.liberationdata.mail.search.SearchIndex
 import org.liberationdata.mail.store.AccountNode
 import org.liberationdata.mail.store.ContentFiles
 import org.liberationdata.mail.store.MailStore
 import org.liberationdata.mail.sync.ContentFetcher
+import org.liberationdata.mail.sync.GmailContent
+import org.liberationdata.mail.sync.MailSync
 import org.liberationdata.mail.sync.SyncEngine
 import org.liberationdata.mail.sync.SyncStoppedException
 import java.nio.file.Files
@@ -26,8 +39,27 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 
-/** An account as Mail keeps it, apart from its mail: its address, and the name it sends as. */
-data class AccountEntry(val email: String, val name: String? = null)
+/**
+ * An account as Mail keeps it, apart from its mail: its address, the name it sends as, and whose it is: Gmail's API,
+ * or an IMAP server with its settings. A list written before IMAP has no provider: those are Gmail's.
+ */
+data class AccountEntry(
+    val email: String,
+    val name: String? = null,
+    /** gmail or imap. */
+    val provider: String = "gmail",
+    /** An IMAP account's servers and username; null for Gmail. */
+    val imap: ImapSettings? = null,
+)
+
+/** The account's id in the store: `gmail:<address>` or `imap:<address>`. */
+val AccountEntry.id: String get() = Ids.account(email, provider)
+
+/**
+ * The keyring entry holding the account's sign-in: a Gmail account's under its address (as always), an IMAP account's
+ * password under `imap:<address>`, so neither is ever read as the other.
+ */
+val AccountEntry.secretName: String get() = if (provider == "gmail") email else "imap:$email"
 
 /**
  * The accounts Mail is signed in to, in order, with their names: `accounts.json` beside the store, owner-only. The
@@ -61,17 +93,23 @@ internal fun writeOwnerOnly(file: Path, bytes: ByteArray) {
     }
 }
 
-/** One signed-in account at work: its Gmail client, sync, content fetch and outbox, each on a thread of its own. */
+/**
+ * One signed-in account at work: its sync, content fetch, outbox and changes, the sync and fetch each on a thread of
+ * its own. Gmail's are [SyncEngine], [GmailContent], [GmailOutbox] and [ThreadChanges]; an IMAP account's are
+ * [ImapSync] and [ImapContent], read-only for now ([ImapOutbox], [ImapChanges]).
+ */
 class AccountRun(
     val id: String,
     val email: String,
-    val gmail: GmailClient,
-    val engine: SyncEngine,
+    val engine: MailSync,
     val content: ContentFetcher,
     val outbox: Outbox,
+    val changes: ThreadChanger,
     private val syncNow: LinkedBlockingQueue<Unit>,
     private val everyMillis: Long,
     private val log: (String) -> Unit,
+    /** Run once its work has stopped: an IMAP account's connection closed. */
+    private val onStop: () -> Unit = {},
 ) {
     @Volatile var stopped = false
         private set
@@ -111,6 +149,7 @@ class AccountRun(
         val until = System.currentTimeMillis() + wait
         for (t in threads) t.join(maxOf(1, until - System.currentTimeMillis()))
         content.close()
+        runCatching(onStop)
         return threads.none(Thread::isAlive)
     }
 
@@ -121,8 +160,11 @@ class AccountRun(
 /** The latest sign-in, for the app to follow: waiting for the browser, signed in (as [email]), or failed ([error]). */
 data class SignInState(val state: String, val email: String? = null, val error: String? = null)
 
-/** An account as the API shows it. `state`: signed-in, or signed-out (its sign-in is gone from the keyring). */
-data class AccountView(val id: String, val email: String, val name: String?, val state: String)
+/**
+ * An account as the API shows it. `state`: signed-in, or signed-out (its sign-in is gone from the keyring).
+ * `provider`: gmail or imap; `service`, for IMAP: zoho, icloud or other.
+ */
+data class AccountView(val id: String, val email: String, val name: String?, val state: String, val provider: String = "gmail", val service: String? = null)
 
 /**
  * The accounts Mail is signed in to, and each one's work ([AccountRun]). Signing in adds one (keyring, list, store,
@@ -194,14 +236,16 @@ class Accounts(
     @Synchronized
     fun startAll() {
         for (e in list.all()) try {
-            if (signIns.get(e.email) != null) start(e.email)
+            if (signIns.get(e.secretName) != null) start(e)
         } catch (x: Exception) {
             log("Couldn't start ${e.email}: its sign-in can't be read (${x.javaClass.simpleName}). Sign in to it again.")
         }
     }
 
-    private fun start(email: String) {
-        val id = Ids.account(email)
+    private fun start(entry: AccountEntry) {
+        if (entry.provider == "imap") return startImap(entry)
+        val email = entry.email
+        val id = entry.id
         runs.remove(id)?.stop()
         val gmail = gmailFor(signIns.holder(email))
         val syncNow = LinkedBlockingQueue<Unit>()
@@ -210,17 +254,37 @@ class Accounts(
         val engine = SyncEngine(gmail, store, concurrency = concurrency, log = log, stop = { run?.stopped == true }, arrived = own::arrived)
         val content = ContentFetcher(gmail, store, files, index, concurrency = concurrency, log = log)
         val outbox = outboxFor(gmail, { syncNow.offer(Unit) }, ::nameOf)
-        run = AccountRun(id, email, gmail, engine, content, outbox, syncNow, everyMillis, log)
+        run = AccountRun(id, email, engine, content, outbox, ThreadChanges(store, gmail), syncNow, everyMillis, log)
+        runs[id] = run
+        run.start(sync)
+    }
+
+    /** An IMAP account's run: its connection (the password read from the keyring as it connects), sync and bodies. */
+    private fun startImap(entry: AccountEntry) {
+        val settings = entry.imap ?: throw IllegalStateException("No servers are kept for ${entry.email}")
+        val id = entry.id
+        runs.remove(id)?.stop()
+        val connection = ImapConnection(settings, { signIns.get(entry.secretName) })
+        val syncNow = LinkedBlockingQueue<Unit>()
+        var run: AccountRun? = null
+        val engine = ImapSync(connection, store, entry.email, log = log, stop = { run?.stopped == true })
+        // Two at a time: an IMAP server allows few connections, and each folder's fetches go one at a time anyway.
+        val content = ContentFetcher(ImapContent(connection, store, id), store, files, index, concurrency = 2, log = log)
+        val service = Presets.label(settings)
+        run = AccountRun(id, entry.email, engine, content, ImapOutbox(service), ImapChanges(service), syncNow, everyMillis, log, onStop = connection::close)
         runs[id] = run
         run.start(sync)
     }
 
     fun all(): List<AccountView> = list.all().map {
-        AccountView(Ids.account(it.email), it.email, it.name, if (signIns.get(it.email) != null) "signed-in" else "signed-out")
+        AccountView(it.id, it.email, it.name, if (signIns.get(it.secretName) != null) "signed-in" else "signed-out", it.provider, it.imap?.service)
     }
 
     /** The ids of the accounts whose mail is shown: every account in the list. */
-    fun ids(): List<String> = list.all().map { Ids.account(it.email) }
+    fun ids(): List<String> = list.all().map { it.id }
+
+    /** The id of the account with the address [email], whatever its provider; null when Mail has none. */
+    fun idOf(email: String): String? = list.all().firstOrNull { it.email == email.trim().lowercase() }?.id
 
     fun run(id: String): AccountRun? = runs[id]
 
@@ -256,15 +320,56 @@ class Accounts(
         // A sign-out of this address still withdrawing its access at Google finishes first: GoogleRevoke gives up within
         // about 15 s, so 30 s is ample. Past that the sign-in goes ahead anyway (a revoke still running might then end it).
         withdrawing[email]?.await(30, TimeUnit.SECONDS)
+        list.all().firstOrNull { it.email == email && it.provider != "gmail" }?.let {
+            throw SignInFailed("Mail already has $email from ${it.imap?.let(Presets::label) ?: "another server"}. Sign out of it first to add it as Gmail.")
+        }
         // The old run stopped first; a refresh it still has in flight can't replace the new sign-in (SignIns).
         runs.remove(Ids.account(email))?.stop()
         signIns.put(email, signed.token.toString())
         list.update { now -> if (now.any { it.email == email }) now else now + AccountEntry(email) }
         val id = Ids.account(email)
         if (store.account(id) == null) store.saveAccount(AccountNode(id = id, provider = "gmail", email = email))
-        start(email)
+        start(list.all().first { it.email == email })
         log("Signed in as $email")
         return all().first { it.id == id }
+    }
+
+    /**
+     * Signs in to an IMAP account (Zoho Mail, iCloud Mail, another server): logs in once with [password] to check it,
+     * trying each of the provider's ways in turn ([Presets.candidates]), then keeps the password in the keyring, the
+     * account and the settings that worked in the list, makes it in the store, and starts its sync. Signing in again
+     * to one Mail has (a new app password) replaces its password and keeps its name and mail.
+     *
+     * Throws [ImapSettingsException] for a request that can't be tried as it is, [ImapSignInException] when the server
+     * turns the sign-in down or can't be reached; neither ever holds the password.
+     */
+    fun addImap(request: ImapRequest, password: String): AccountView {
+        val email = Presets.checkEmail(request.email)
+        val candidates = Presets.candidates(request)
+        if (password.isEmpty()) throw ImapSettingsException("Enter the password Mail should sign in with.")
+        refuseOtherProvider(email)
+        // Outside the lock: a server can take seconds to answer, and other accounts' changes needn't wait.
+        val settings = ImapConnection.check(candidates, password)
+        return addCheckedImap(email, settings, password)
+    }
+
+    private fun refuseOtherProvider(email: String) {
+        list.all().firstOrNull { it.email == email && it.provider != "imap" }?.let {
+            throw ImapSettingsException("Mail already has $email as a Gmail account. Sign out of it first to add it this way.")
+        }
+    }
+
+    @Synchronized
+    private fun addCheckedImap(email: String, settings: ImapSettings, password: String): AccountView {
+        refuseOtherProvider(email)
+        val entry = AccountEntry(email, provider = "imap", imap = settings)
+        runs.remove(entry.id)?.stop()
+        signIns.put(entry.secretName, password)
+        list.update { now -> if (now.any { it.email == email }) now.map { if (it.email == email) it.copy(imap = settings) else it } else now + entry }
+        if (store.account(entry.id) == null) store.saveAccount(AccountNode(id = entry.id, provider = "imap", email = email))
+        start(list.all().first { it.email == email })
+        log("Signed in as $email (${Presets.label(settings)})")
+        return all().first { it.id == entry.id }
     }
 
     private fun forget(id: String) {
@@ -276,7 +381,7 @@ class Accounts(
     fun rename(id: String, name: String?): AccountView? {
         val clean = name?.replace(Regex("\\s+"), " ")?.trim()?.take(200)?.ifEmpty { null }
         var found = false
-        list.update { now -> now.map { if (Ids.account(it.email) == id) it.copy(name = clean).also { found = true } else it } }
+        list.update { now -> now.map { if (it.id == id) it.copy(name = clean).also { found = true } else it } }
         return if (found) all().firstOrNull { it.id == id } else null
     }
 
@@ -311,14 +416,15 @@ class Accounts(
 
     @Synchronized
     private fun forgetAccount(id: String): Forgotten? {
-        val entry = list.all().firstOrNull { Ids.account(it.email) == id } ?: return null
+        val entry = list.all().firstOrNull { it.id == id } ?: return null
         // Read and marked in the lock: a sign-in to this address just before is the one signed out, and one after waits.
-        // One that can't be read (a damaged entry) still signs out; there is just nothing to revoke with.
-        val token = runCatching { signIns.get(entry.email) }.getOrNull()
+        // One that can't be read (a damaged entry) still signs out; there is just nothing to revoke with. An IMAP
+        // account's password is never revoked anywhere: it is only forgotten here.
+        val token = if (entry.provider == "gmail") runCatching { signIns.get(entry.secretName) }.getOrNull() else null
         val run = runs.remove(id)
         val ended = run?.stop() ?: true
         // A refresh still in flight can't put the sign-in back after (SignIns).
-        signIns.delete(entry.email)
+        signIns.delete(entry.secretName)
         list.update { now -> now.filterNot { it.email == entry.email } }
         forget(id)
         // A sync or fetch still in a Gmail call when the wait ran out may write once more as it ends: removed again then,

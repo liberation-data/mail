@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode
 import org.liberationdata.mail.gmail.GmailClient
 import org.liberationdata.mail.gmail.GmailException
 import org.liberationdata.mail.gmail.Mime
+import org.liberationdata.mail.gmail.MessageContent
 import org.liberationdata.mail.gmail.MimeAttachment
 import org.liberationdata.mail.html.HtmlSafety
 import org.liberationdata.mail.search.FileDoc
@@ -47,16 +48,77 @@ class ContentProgress {
 }
 
 /**
- * Bodies and attachments from Gmail, read-only (messages.get format=full and messages.attachments.get, both GETs).
+ * Where a message's body and files come from: Gmail's API ([GmailContent]) or an IMAP server
+ * ([org.liberationdata.mail.imap.ImapContent]). [ContentFetcher] stores what either gives the same way.
+ */
+interface ContentSource {
+    /**
+     * [m]'s body and files from its MIME tree, as [Mime.walk] gives Gmail's (with no [MessageContent.pending] left:
+     * every text part read), inline pictures marked. A file may come without its data, to fetch by [download]. Null
+     * when the provider no longer has the message; a [ContentRefusedException] when it won't give this one.
+     */
+    fun fetch(m: MessageNode, urgent: Boolean): MessageContent?
+
+    /** The bytes of [a], a file on [m]; null when the provider no longer has it. */
+    fun download(m: MessageNode, a: AttachmentNode, urgent: Boolean): ByteArray?
+
+    /** A word on the pace for the log, if the source has one. */
+    fun pace(): String? = null
+}
+
+/** The provider won't give this one message's content (Gmail's 400): skipped, never asked for again. */
+class ContentRefusedException(message: String) : RuntimeException(message)
+
+/** Bodies and files from Gmail (messages.get format=full and messages.attachments.get, both GETs). */
+class GmailContent(private val gmail: GmailClient) : ContentSource {
+    override fun fetch(m: MessageNode, urgent: Boolean): MessageContent? {
+        val full = gmail.messageFull(m.providerId, urgent) ?: return null
+        return content(m, full, urgent)
+    }
+
+    /** A format=full answer with its large body parts fetched. */
+    internal fun content(m: MessageNode, full: JsonNode, urgent: Boolean): MessageContent {
+        val walked = Mime.walk(full.path("payload"))
+        if (walked.pending.isEmpty()) return walked
+        val texts = mutableListOf<String>().apply { walked.text?.let(::add) }
+        val htmls = mutableListOf<String>().apply { walked.html?.let(::add) }
+        for (p in walked.pending) {
+            val bytes = gmail.attachment(m.providerId, p.attachmentId, urgent) ?: continue
+            (if (p.html) htmls else texts) += Mime.decodeText(bytes, p.charset)
+        }
+        val html = htmls.takeIf { it.isNotEmpty() }?.joinToString("\n")
+        return MessageContent(
+            text = texts.takeIf { it.isNotEmpty() }?.joinToString("\n\n"),
+            html = html,
+            attachments = Mime.markInline(walked.attachments, html),
+        )
+    }
+
+    /**
+     * Gmail's attachmentIds are not stable between fetches of a message; when the stored one no longer works, the
+     * message is read again for a fresh one (by part id).
+     */
+    override fun download(m: MessageNode, a: AttachmentNode, urgent: Boolean): ByteArray? {
+        a.providerAttachmentId?.let { id -> gmail.attachment(m.providerId, id, urgent)?.let { return it } }
+        val full = gmail.messageFull(m.providerId, urgent) ?: return null
+        val part = Mime.walk(full.path("payload")).attachments.firstOrNull { it.partId == a.partId } ?: return null
+        return part.data ?: part.attachmentId?.let { gmail.attachment(m.providerId, it, urgent) }
+    }
+
+    override fun pace() = "quota rate ${gmail.limiter.rate.toInt()} units/s"
+}
+
+/**
+ * Bodies and attachments from the account's provider ([ContentSource]: Gmail or IMAP), read-only.
  *
  * In the background ([run]) it takes every message whose body isn't stored, newest first, [batch] at a time with
  * [concurrency] requests at once, so the mail you look at first is ready first and a stopped run carries on where it
  * was; then it fetches ahead the files of the last 14 days ([Preload]). Someone waiting goes first: [bodiesNow] (a
- * thread opened) and [fileNow] (a file opened) take the quota ahead of the background ([GmailClient]'s `urgent`),
+ * thread opened) and [fileNow] (a file opened) go ahead of the background (on Gmail, [GmailClient]'s `urgent`),
  * and a message the background is already fetching is waited for rather than fetched twice.
  */
 class ContentFetcher(
-    private val gmail: GmailClient,
+    private val source: ContentSource,
     private val store: MailStore,
     private val files: ContentFiles,
     private val index: SearchIndex?,
@@ -65,6 +127,18 @@ class ContentFetcher(
     private val log: (String) -> Unit = ::println,
     private val clock: () -> Long = System::currentTimeMillis,
 ) : AutoCloseable {
+    /** Gmail's, as before sources. */
+    constructor(
+        gmail: GmailClient,
+        store: MailStore,
+        files: ContentFiles,
+        index: SearchIndex?,
+        concurrency: Int = 4,
+        batch: Int = 40,
+        log: (String) -> Unit = ::println,
+        clock: () -> Long = System::currentTimeMillis,
+    ) : this(GmailContent(gmail), store, files, index, concurrency, batch, log, clock)
+
     val progress = ContentProgress()
     private val pool: ExecutorService = Executors.newFixedThreadPool(concurrency)
     /** Someone's waiting: their own threads, so they never queue behind a background batch. */
@@ -131,7 +205,7 @@ class ContentFetcher(
         val n = progress.bodiesThisRun.addAndGet(messages.size.toLong())
         if (n % 1000 < batch) {
             val secs = maxOf(1L, (clock() - (progress.startedAt ?: clock())) / 1000)
-            log("Bodies: $n this run (%.1f/s, quota rate %d units/s)".format(n.toDouble() / secs, gmail.limiter.rate.toInt()))
+            log("Bodies: $n this run (%.1f/s${source.pace()?.let { ", $it" } ?: ""})".format(n.toDouble() / secs))
         }
         return messages.size
     }
@@ -168,9 +242,9 @@ class ContentFetcher(
                 f.get()
             } catch (e: java.util.concurrent.ExecutionException) {
                 val cause = e.cause
-                // Gmail refusing one message (400) is that message's problem, not the run's.
-                if (cause is GmailException && cause.status == 400) {
-                    log("Gmail refuses one message's body: skipped")
+                // The provider refusing one message (Gmail's 400) is that message's problem, not the run's.
+                if ((cause is GmailException && cause.status == 400) || cause is ContentRefusedException) {
+                    log("The mail server refuses one message's body: skipped")
                     store.markBodyless(listOf(m.id))
                     null
                 } else throw cause ?: e
@@ -187,25 +261,14 @@ class ContentFetcher(
         index?.indexFiles(got.flatMap(::fileDocs))
     }
 
-    /** One message's body and attachments; null when Gmail no longer has it. */
-    internal fun fetch(m: MessageNode, urgent: Boolean): MailStore.Content? {
-        val full = gmail.messageFull(m.providerId, urgent) ?: return null
-        return content(m, full, urgent)
-    }
+    /** One message's body and attachments; null when the provider no longer has it. */
+    internal fun fetch(m: MessageNode, urgent: Boolean): MailStore.Content? = source.fetch(m, urgent)?.let { content(m, it) }
 
-    /** The store's view of a format=full answer: large body parts fetched, the HTML and small files on disk. */
-    internal fun content(m: MessageNode, full: JsonNode, urgent: Boolean): MailStore.Content {
-        val walked = Mime.walk(full.path("payload"))
-        val texts = mutableListOf<String>().apply { walked.text?.let(::add) }
-        val htmls = mutableListOf<String>().apply { walked.html?.let(::add) }
-        for (p in walked.pending) {
-            val bytes = gmail.attachment(m.providerId, p.attachmentId, urgent) ?: continue
-            (if (p.html) htmls else texts) += Mime.decodeText(bytes, p.charset)
-        }
-        val html = htmls.takeIf { it.isNotEmpty() }?.joinToString("\n")
-        val text = texts.takeIf { it.isNotEmpty() }?.joinToString("\n\n")
-        val attachments = (if (walked.pending.isEmpty()) walked.attachments else Mime.markInline(walked.attachments, html))
-            .map { attachmentNode(m, it) }
+    /** The store's view of a walked message: the HTML and the files that came with it on disk. */
+    internal fun content(m: MessageNode, walked: MessageContent): MailStore.Content {
+        val html = walked.html
+        val text = walked.text
+        val attachments = walked.attachments.map { attachmentNode(m, it) }
         val now = clock()
         val body = if (text == null && html == null) null else BodyNode(
             id = m.id,
@@ -219,12 +282,14 @@ class ContentFetcher(
             htmlFile = html?.let { files.saveHtml(m.id, it) },
             fetchedAt = now,
         )
-        return MailStore.Content(m.id, m.threadId, body, attachments)
+        // A message listed without a snippet (IMAP gives none) gets one from its body, as Gmail's are made.
+        val snippet = if (m.snippet == null) body?.text?.let(::snippetOf) else null
+        return MailStore.Content(m.id, m.threadId, body, attachments, snippet)
     }
 
     private fun attachmentNode(m: MessageNode, a: MimeAttachment): AttachmentNode {
         val id = "${m.id}:a:${a.partId}"
-        // A small file Gmail sent in the message is kept now: there is nothing more to fetch.
+        // A file that came in the message (a small one, from Gmail) is kept now: there is nothing more to fetch.
         val path = a.data?.let { files.saveFile(id, it) }
         return AttachmentNode(
             id = id,
@@ -272,7 +337,7 @@ class ContentFetcher(
             val current = store.attachment(a.id) ?: return null
             current.localPath?.let(files::file)?.let { return it }
             val m = store.messages(listOf(a.messageId)).firstOrNull() ?: return null
-            val bytes = download(m, current, urgent)
+            val bytes = source.download(m, current, urgent)
             if (bytes == null) {
                 store.markFileFailed(a.id)
                 return null
@@ -283,17 +348,6 @@ class ContentFetcher(
         } finally {
             fileLocks.remove(a.id)
         }
-    }
-
-    /**
-     * The bytes of [a]. Gmail's attachmentIds are not stable between fetches of a message; when the stored one no
-     * longer works, the message is read again for a fresh one (by part id).
-     */
-    private fun download(m: MessageNode, a: AttachmentNode, urgent: Boolean): ByteArray? {
-        a.providerAttachmentId?.let { id -> gmail.attachment(m.providerId, id, urgent)?.let { return it } }
-        val full = gmail.messageFull(m.providerId, urgent) ?: return null
-        val part = Mime.walk(full.path("payload")).attachments.firstOrNull { it.partId == a.partId } ?: return null
-        return part.data ?: part.attachmentId?.let { gmail.attachment(m.providerId, it, urgent) }
     }
 
     /** The search index is built again from the Body nodes when it is new (deleted, or from before it existed). */
@@ -334,6 +388,13 @@ class ContentFetcher(
         internal fun fileDocs(c: MailStore.Content): List<FileDoc> = c.attachments
             .filter { it.listed == true && !it.name.isNullOrBlank() }
             .map { FileDoc(it.id, c.messageId, c.threadId, it.name!!, c.body?.subject, c.body?.sender) }
+
+        /** The start of a body's text, on one line, as the list shows under the subject. */
+        internal fun snippetOf(text: String): String? =
+            text.lineSequence().filterNot { it.trimStart().startsWith(">") }.joinToString(" ")
+                .replace(Regex("\\s+"), " ").trim().take(SNIPPET).ifEmpty { null }
+
+        const val SNIPPET = 200
 
         /** The most text kept per body for search and the plain reader. */
         const val MAX_TEXT = 100_000

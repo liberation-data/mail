@@ -30,7 +30,7 @@ class MailStore(file: Path) : AutoCloseable {
 
     init {
         val catalog = SchemaCatalog.fromFragments(
-            AccountNode::class, MessageNode::class, MessageIdNode::class, ThreadNode::class, PersonNode::class, LabelNode::class, AttachmentNode::class, BodyNode::class,
+            AccountNode::class, MessageNode::class, MessageIdNode::class, ThreadNode::class, PersonNode::class, LabelNode::class, AttachmentNode::class, BodyNode::class, ImapFolderNode::class,
         ).forDatabase(DB)
         SchemaManager(drivine.persistenceManagerFactory, drivine.databaseRegistry, listOf(catalog)).enforce()
     }
@@ -100,11 +100,37 @@ class MailStore(file: Path) : AutoCloseable {
         }
         val linked = messageIdsOf(messages)
         for (batch in messages.chunked(500)) exec("UNWIND \$ids AS id MATCH (f:Attachment {messageId: id}) DETACH DELETE f", mapOf("ids" to batch))
-        for (label in listOf("Message", "Thread", "Label", "Body", "Attachment")) exec("MATCH (n:$label) WHERE n.account = \$a DETACH DELETE n", mapOf("a" to id))
+        for (label in listOf("Message", "Thread", "Label", "Body", "Attachment", "ImapFolder")) exec("MATCH (n:$label) WHERE n.account = \$a DETACH DELETE n", mapOf("a" to id))
         exec("MATCH (a:Account {id: \$a}) DETACH DELETE a", mapOf("a" to id))
         dropUnheldMessageIds(linked)
         bodyFiles + files
     }
+
+    // ---- IMAP folders ---------------------------------------------------------------------------------------------
+
+    fun imapFolders(account: String): List<ImapFolderNode> = pm.query(
+        QuerySpecification.withStatement("MATCH (f:ImapFolder) WHERE f.account = \$a RETURN properties(f)")
+            .bind(mapOf("a" to account)).transform(ImapFolderNode::class.java),
+    )
+
+    /** The whole folder node as given: a null field clears what was there. */
+    fun saveImapFolder(f: ImapFolderNode) {
+        transaction { gom.save(f, nullPolicy = NullPolicy.CLEAR) }
+    }
+
+    fun deleteImapFolder(id: String) {
+        transaction { exec("MATCH (f:ImapFolder {id: \$id}) DETACH DELETE f", mapOf("id" to id)) }
+    }
+
+    /** One stored message's id, provider id and labels: what an IMAP sync compares with the server. */
+    data class Held(val id: String, val providerId: String, val labelIds: Set<String>)
+
+    /** Every message of [account] stored, as [Held]. */
+    @Suppress("UNCHECKED_CAST")
+    fun held(account: String): List<Held> = pm.query(
+        QuerySpecification.withStatement("MATCH (m:Message) WHERE m.account = \$a RETURN {id: m.id, p: m.providerId, l: m.labelIds}")
+            .bind(mapOf("a" to account)).transform(Map::class.java),
+    ).map { r -> Held(r["id"] as String, r["p"] as String, (r["l"] as? Collection<*>).orEmpty().map { it.toString() }.toSet()) }
 
     fun saveLabels(labels: Collection<LabelNode>) {
         if (labels.isNotEmpty()) transaction { gom.saveAll(labels) }
@@ -603,7 +629,14 @@ class MailStore(file: Path) : AutoCloseable {
     // ---- bodies and attachments ------------------------------------------------------------------------------------
 
     /** A message's content as fetched: its body (null when it has none), its attachments, and whether any is listed. */
-    data class Content(val messageId: String, val threadId: String, val body: BodyNode?, val attachments: List<AttachmentNode>)
+    data class Content(
+        val messageId: String,
+        val threadId: String,
+        val body: BodyNode?,
+        val attachments: List<AttachmentNode>,
+        /** A snippet made from the body, for a message that came without one (IMAP's): null leaves it as it is. */
+        val snippet: String? = null,
+    )
 
     /** Fetched messages whose bodies are not, newest first: what the background fetch takes next. */
     fun unbodied(account: String, limit: Int): List<MessageNode> = pm.query(
@@ -646,6 +679,11 @@ class MailStore(file: Path) : AutoCloseable {
             exec(
                 "UNWIND \$rows AS r MATCH (m:Message {id: r.m}) SET m.bodyFetched = true, m.hasAttachments = r.files",
                 mapOf("rows" to contents.map { c -> mapOf("m" to c.messageId, "files" to c.attachments.any { it.listed == true }) }),
+            )
+            val snippets = contents.filter { it.snippet != null }
+            if (snippets.isNotEmpty()) exec(
+                "UNWIND \$rows AS r MATCH (m:Message {id: r.m}) SET m.snippet = r.s",
+                mapOf("rows" to snippets.map { mapOf("m" to it.messageId, "s" to it.snippet) }),
             )
             refreshThreads(contents.map { it.threadId }.toSet(), Changes.Kind.CONTENT)
         }

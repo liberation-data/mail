@@ -36,19 +36,24 @@ data class ThreadChange(
 /** A change Gmail wouldn't make: its message says why, in words. */
 class ChangeFailedException(message: String) : RuntimeException(message)
 
+/** Makes [ThreadChange]s at an account's provider; a refusal is a [ChangeFailedException] saying why, in words. */
+interface ThreadChanger {
+    fun apply(threadId: String, change: ThreadChange, deadline: Long? = null)
+}
+
 /**
  * Makes [ThreadChange]s in Gmail, then stores the thread's labels as Gmail has them afterwards, so what Mail shows is
  * what Gmail holds (and the next sync agrees). Every call is a label change, safe to repeat: a retry or a second
  * click does no harm.
  */
-class ThreadChanges(private val store: MailStore, private val gmail: GmailClient) {
+class ThreadChanges(private val store: MailStore, private val gmail: GmailClient) : ThreadChanger {
 
     /**
      * Makes [change] in the thread's Gmail. [deadline] (System.nanoTime) is when the app stops waiting: no call to
      * Gmail starts after it, so none can land after the window has put the thread back (and after a later change
      * of it); the labels are still read back for [READ_BACK] more, so a write that went through shows.
      */
-    fun apply(threadId: String, change: ThreadChange, deadline: Long? = null) {
+    override fun apply(threadId: String, change: ThreadChange, deadline: Long?) {
         if (change.isEmpty) return
         val thread = store.thread(threadId) ?: throw ChangeFailedException("That conversation is gone.")
         val messages = store.messagesOf(listOf(threadId)).sortedWith(compareBy({ it.at ?: 0 }, { it.id }))

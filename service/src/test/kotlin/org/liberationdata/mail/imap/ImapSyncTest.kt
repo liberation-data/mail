@@ -1,0 +1,250 @@
+package org.liberationdata.mail.imap
+
+import com.icegreen.greenmail.user.GreenMailUser
+import com.icegreen.greenmail.util.GreenMail
+import com.icegreen.greenmail.util.ServerSetup
+import jakarta.activation.DataHandler
+import jakarta.mail.Flags
+import jakarta.mail.Message
+import jakarta.mail.Session
+import jakarta.mail.internet.InternetAddress
+import jakarta.mail.internet.MimeBodyPart
+import jakarta.mail.internet.MimeMessage
+import jakarta.mail.internet.MimeMultipart
+import jakarta.mail.util.ByteArrayDataSource
+import org.liberationdata.mail.gmail.Ids
+import org.liberationdata.mail.store.ContentFiles
+import org.liberationdata.mail.store.MailStore
+import org.liberationdata.mail.store.Place
+import org.liberationdata.mail.sync.ContentFetcher
+import java.nio.file.Files
+import java.util.Date
+import java.util.Properties
+import kotlin.io.path.deleteRecursively
+import kotlin.test.AfterTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotEquals
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+/** An IMAP account synced from GreenMail, an IMAP server inside the test: never a real mailbox. */
+class ImapSyncTest {
+    private val green = GreenMail(ServerSetup(0, "127.0.0.1", ServerSetup.PROTOCOL_IMAP).dynamicPort()).apply { start() }
+    private val email = "ada@example.org"
+    private val password = "made-up-app-password"
+    private val user: GreenMailUser = green.setUser(email, email, password)
+    private val dir = Files.createTempDirectory("imap-sync-test")
+    private val store = MailStore(dir.resolve("mail.db"))
+    private val acct = Ids.account(email, "imap")
+    private val settings = ImapSettings(Presets.OTHER, null, "127.0.0.1", green.imap.port, Security.NONE, username = email)
+    private val connection = ImapConnection(settings, { password })
+    private val session = Session.getInstance(Properties())
+    private val hosts get() = green.managers.imapHostManager
+
+    @OptIn(kotlin.io.path.ExperimentalPathApi::class)
+    @AfterTest
+    fun stop() {
+        connection.close()
+        green.stop()
+        store.close()
+        dir.deleteRecursively()
+    }
+
+    private fun sync() = ImapSync(connection, store, email, batchSize = 2, log = {}).run()
+
+    private fun message(subject: String, from: String = "Tess <tess@example.com>", to: String = email, id: String? = null, inReplyTo: String? = null, at: Long = 1_700_000_000_000): MimeMessage =
+        MimeMessage(session).apply {
+            setFrom(InternetAddress(from))
+            setRecipients(Message.RecipientType.TO, to)
+            setSubject(subject)
+            sentDate = Date(at)
+            setText("The words of $subject.\nMore of them.")
+            if (inReplyTo != null) setHeader("In-Reply-To", "<$inReplyTo>")
+            saveChanges()
+            if (id != null) setHeader("Message-ID", "<$id>")
+        }
+
+    private fun folder(name: String) = if (name == "INBOX") hosts.getInbox(user) else (hosts.getFolder(user, name) ?: hosts.createMailbox(user, name))
+
+    private fun append(name: String, m: MimeMessage, vararg flags: Flags.Flag, at: Long = 1_700_000_000_000): Long =
+        folder(name).appendMessage(m, Flags().apply { flags.forEach(::add) }, Date(at))
+
+    private fun inbox(place: Place = Place.INBOX) = store.threads(acct, place, 100, null)
+
+    @Test
+    fun `a first sync stores every folder's mail as Gmail's is, flags as labels, replies joined by Message-ID`() {
+        append("INBOX", message("Lunch", id = "lunch@example.com"), at = 1_700_000_000_000)
+        append("INBOX", message("Seen and flagged", id = "flag@example.com"), Flags.Flag.SEEN, Flags.Flag.FLAGGED, at = 1_700_000_100_000)
+        append("INBOX", message("Third", id = "third@example.com"), at = 1_700_000_200_000)
+        append("Sent", message("Re: Lunch", from = email, to = "tess@example.com", id = "reply@example.org", inReplyTo = "lunch@example.com"), Flags.Flag.SEEN, at = 1_700_000_300_000)
+        append("Trash", message("Old"), Flags.Flag.SEEN)
+        append("Junk", message("Buy now"))
+        sync()
+
+        val threads = inbox()
+        assertEquals(listOf("Third", "Seen and flagged", "Lunch"), threads.map { it.subject })
+        assertEquals(listOf(true, false, true), threads.map { it.unread })
+        assertEquals(listOf(false, true, false), threads.map { it.flagged })
+        assertEquals("tess@example.com", threads.first().latestFromEmail)
+        assertEquals(1, inbox(Place.SENT).size)
+        assertEquals(1, inbox(Place.TRASH).size)
+        assertEquals(1, inbox(Place.FLAGGED).size)
+        // Junk is kept, as Gmail's Spam is, and listed nowhere.
+        assertEquals(1, store.held(acct).count { it.providerId.startsWith("junk.") })
+        assertTrue(threads.none { it.subject == "Buy now" })
+        // The reply in Sent and the message it answers are one conversation.
+        val lunch = threads.first { it.subject == "Lunch" }
+        val reply = inbox(Place.SENT).single()
+        assertEquals(store.thread(lunch.id)!!.conversation ?: lunch.id, store.thread(reply.id)!!.conversation ?: reply.id)
+        // Each folder's place is kept: its UIDVALIDITY and the highest UID stored.
+        val folders = store.imapFolders(acct).associateBy { it.role }
+        assertEquals(setOf("inbox", "sent", "trash", "junk"), folders.keys)
+        assertEquals(3L, folders["inbox"]!!.messages)
+        assertEquals(folder("INBOX").uidValidity, folders["inbox"]!!.uidValidity)
+        assertEquals(folder("INBOX").messageUids.max(), folders["inbox"]!!.lastUid)
+        assertEquals("ready", store.account(acct)!!.phase)
+        assertEquals(6L, store.account(acct)!!.messagesTotal)
+        // Read-only: nothing on the server was marked read.
+        assertEquals(2, folder("INBOX").unseenCount)
+    }
+
+    @Test
+    fun `an incremental sync brings new mail, flag changes and removals`() {
+        val first = append("INBOX", message("One"))
+        append("INBOX", message("Two"), at = 1_700_000_100_000)
+        sync()
+        assertEquals(2, inbox().size)
+
+        append("INBOX", message("Three"), at = 1_700_000_200_000)
+        folder("INBOX").setFlags(Flags(Flags.Flag.SEEN), true, first, null, false)
+        folder("INBOX").setFlags(Flags(Flags.Flag.FLAGGED), true, first, null, false)
+        sync()
+        val threads = inbox().associateBy { it.subject }
+        assertEquals(setOf("One", "Two", "Three"), threads.keys)
+        assertFalse(threads["One"]!!.unread!!)
+        assertTrue(threads["One"]!!.flagged!!)
+        assertTrue(threads["Three"]!!.unread!!)
+
+        // Marked \Deleted (on its way out), then expunged: gone either way.
+        folder("INBOX").setFlags(Flags(Flags.Flag.DELETED), true, first, null, false)
+        sync()
+        assertEquals(setOf("Two", "Three"), inbox().map { it.subject }.toSet())
+        folder("INBOX").expunge()
+        sync()
+        assertEquals(setOf("Two", "Three"), inbox().map { it.subject }.toSet())
+        assertEquals(2, store.held(acct).size)
+    }
+
+    @Test
+    fun `a folder whose UIDVALIDITY changed has its mail dropped and read again`() {
+        append("Sent", message("Before", from = email, to = "tess@example.com", id = "before@example.org"), Flags.Flag.SEEN)
+        sync()
+        val before = store.imapFolders(acct).single { it.role == "sent" }.uidValidity
+        assertEquals(listOf("Before"), inbox(Place.SENT).map { it.subject })
+
+        hosts.deleteMailbox(user, "Sent")
+        // GreenMail's UIDVALIDITY is the time in seconds: the folder made again a second later has a new one.
+        Thread.sleep(1100)
+        append("Sent", message("After", from = email, to = "tess@example.com", id = "after@example.org"), Flags.Flag.SEEN)
+        assertNotEquals(before, folder("Sent").uidValidity)
+        sync()
+        assertEquals(listOf("After"), inbox(Place.SENT).map { it.subject })
+        assertEquals(folder("Sent").uidValidity, store.imapFolders(acct).single { it.role == "sent" }.uidValidity)
+        // The Message-ID of the message gone is gone too.
+        assertTrue(store.copiesOf("before@example.org").isEmpty())
+    }
+
+    @Test
+    fun `a stopped first sync carries on where it was`() {
+        for (i in 1..5) append("INBOX", message("M$i"), at = 1_700_000_000_000 + i * 1000L)
+        // Stopped once the first batch is stored.
+        val stopping = ImapSync(connection, store, email, batchSize = 2, log = {}, stop = { store.held(acct).isNotEmpty() })
+        runCatching { stopping.run() }
+        val partial = inbox().size
+        assertEquals(2, partial)
+        // Newest first: what was stored is the newest.
+        assertEquals("M5", inbox().first().subject)
+        sync()
+        assertEquals(5, inbox().size)
+    }
+
+    @Test
+    fun `bodies and files come from the server as Gmail's do, without marking anything read`() {
+        val pdf = ByteArray(3000) { (it % 251).toByte() }
+        val logo = byteArrayOf(1, 2, 3, 4)
+        val m = MimeMessage(session).apply {
+            setFrom(InternetAddress("Tess <tess@example.com>"))
+            setRecipients(Message.RecipientType.TO, email)
+            subject = "Invoice"
+            sentDate = Date(1_700_000_000_000)
+            val alternative = MimeMultipart("alternative").apply {
+                addBodyPart(MimeBodyPart().apply { setText("Here is the invoice.\n\n> quoted", "UTF-8") })
+                addBodyPart(MimeBodyPart().apply { setContent("<p>Here is the <b>invoice</b>.<img src=\"cid:logo@x\"></p>", "text/html; charset=UTF-8") })
+            }
+            val related = MimeMultipart("related").apply {
+                addBodyPart(MimeBodyPart().apply { setContent(alternative) })
+                addBodyPart(MimeBodyPart().apply {
+                    dataHandler = DataHandler(ByteArrayDataSource(logo, "image/png"))
+                    setHeader("Content-ID", "<logo@x>")
+                    disposition = "inline"
+                })
+            }
+            setContent(MimeMultipart("mixed").apply {
+                addBodyPart(MimeBodyPart().apply { setContent(related) })
+                addBodyPart(MimeBodyPart().apply {
+                    dataHandler = DataHandler(ByteArrayDataSource(pdf, "application/pdf"))
+                    fileName = "Invoice 0412.pdf"
+                    disposition = "attachment"
+                })
+            })
+            saveChanges()
+        }
+        append("INBOX", m)
+        sync()
+        val files = ContentFiles(dir.resolve("data"))
+        val now = 1_700_000_000_000 + 86_400_000L
+        ContentFetcher(ImapContent(connection, store, acct), store, files, null, concurrency = 2, log = {}, clock = { now }).use { it.runOnce(acct) }
+
+        val message = store.held(acct).single()
+        val body = store.bodies(listOf(message.id)).values.single()
+        assertTrue(body.text!!.startsWith("Here is the invoice."))
+        assertTrue(files.html(body.htmlFile!!)!!.contains("<b>invoice</b>"))
+        val atts = store.attachmentsOf(listOf(message.id)).values.single()
+        val file = atts.single { it.name == "Invoice 0412.pdf" }
+        assertEquals("application/pdf", file.mimeType)
+        assertEquals(true, file.listed)
+        // The server gives the encoded size; the decoded one is worked out from it, near enough.
+        assertTrue(kotlin.math.abs(pdf.size - file.size!!) < pdf.size / 20, "size ${file.size}")
+        val inline = atts.single { it.contentId == "logo@x" }
+        assertEquals(true, inline.inline)
+        assertEquals(false, inline.listed)
+        // Within 14 days: the files were fetched ahead, the same bytes.
+        assertTrue(pdf.contentEquals(Files.readAllBytes(files.file(store.attachment(file.id)!!.localPath!!)!!)))
+        assertTrue(logo.contentEquals(Files.readAllBytes(files.file(store.attachment(inline.id)!!.localPath!!)!!)))
+        // The list's snippet comes from the body, quotes left out; the thread shows it has a file.
+        val thread = inbox().single()
+        assertEquals("Here is the invoice.", thread.latestSnippet)
+        assertEquals(true, thread.hasAttachments)
+        // Nothing was marked read on the server.
+        assertEquals(1, folder("INBOX").unseenCount)
+        assertTrue(thread.unread!!)
+    }
+
+    @Test
+    fun `a message gone from the server gives no body, and the next sync drops it`() {
+        val uid = append("INBOX", message("Soon gone"))
+        sync()
+        folder("INBOX").setFlags(Flags(Flags.Flag.DELETED), true, uid, null, false)
+        folder("INBOX").expunge()
+        val files = ContentFiles(dir.resolve("data"))
+        ContentFetcher(ImapContent(connection, store, acct), store, files, null, concurrency = 1, log = {}).use { it.runOnce(acct) }
+        assertEquals(false, store.messages(store.held(acct).map { it.id }).single().bodyFetched)
+        sync()
+        assertTrue(store.held(acct).isEmpty())
+        assertNull(inbox().firstOrNull())
+        assertNotNull(store.account(acct))
+    }
+}

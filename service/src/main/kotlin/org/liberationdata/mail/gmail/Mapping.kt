@@ -4,11 +4,20 @@ import org.liberationdata.mail.store.MessageNode
 
 /** Ids in the store: the provider's own, namespaced by account, as docs/ARCHITECTURE.md says. */
 object Ids {
-    fun account(email: String) = "gmail:${email.lowercase()}"
+    /** The providers an account id can name: Gmail's API, or an IMAP server (Zoho Mail, iCloud Mail, any other). */
+    val PROVIDERS = setOf("gmail", "imap")
+
+    /** An account's id: `<provider>:<address>`, so `gmail:ada@example.org` or `imap:ada@example.org`. */
+    fun account(email: String, provider: String = "gmail"): String {
+        require(provider in PROVIDERS) { "Unknown provider" }
+        return "$provider:${email.lowercase()}"
+    }
     /** The address of an account id ([account]'s reverse). */
     fun emailOf(account: String) = account.substringAfter(':')
+    /** The provider of an account id: `gmail` or `imap`. */
+    fun providerOf(account: String) = account.substringBefore(':')
     /** The account a message, thread or file id belongs to: everything before its `:m:`, `:t:` or `:l:`. */
-    fun accountOf(id: String): String? = Regex("^(gmail:[^:]+):[mtl]:").find(id)?.groupValues?.get(1)
+    fun accountOf(id: String): String? = Regex("^((?:gmail|imap):[^:]+):[mtl]:").find(id)?.groupValues?.get(1)
     fun message(account: String, providerId: String) = "$account:m:$providerId"
     fun thread(account: String, providerId: String) = "$account:t:$providerId"
     fun label(account: String, providerId: String) = "$account:l:$providerId"

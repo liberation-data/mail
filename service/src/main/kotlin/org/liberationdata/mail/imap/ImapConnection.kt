@@ -1,0 +1,197 @@
+package org.liberationdata.mail.imap
+
+import jakarta.mail.AuthenticationFailedException
+import jakarta.mail.Folder
+import jakarta.mail.FolderClosedException
+import jakarta.mail.MessagingException
+import jakarta.mail.Session
+import jakarta.mail.StoreClosedException
+import org.eclipse.angus.mail.imap.IMAPFolder
+import org.eclipse.angus.mail.imap.IMAPStore
+import org.eclipse.angus.mail.util.MailConnectException
+import java.net.ConnectException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
+import java.util.Properties
+import javax.net.ssl.SSLException
+
+/** A sign-in the server turned down, or couldn't be reached for: the message says what to do, and never holds the password. */
+class ImapSignInException(message: String, val refused: Boolean) : Exception(message)
+
+/**
+ * One account's IMAP server, read-only: a connection made on first use and made again when the server drops it.
+ * Folders are opened READ_ONLY (EXAMINE) and bodies fetched with PEEK, so reading never marks mail read on the server.
+ *
+ * The sync opens one folder at a time ([folder], closed after). Bodies and files ([withFolder]) keep a few folders
+ * open between fetches, one command at a time on each, so opening a thread doesn't wait for a new connection.
+ */
+class ImapConnection(
+    val settings: ImapSettings,
+    /** Gives the password when a connection is made; it is kept nowhere else here. */
+    private val password: () -> String?,
+    private val connectTimeoutMillis: Int = 20_000,
+    private val readTimeoutMillis: Int = 60_000,
+) : AutoCloseable {
+    private var store: IMAPStore? = null
+    /** Folders kept open for bodies and files, least recently used first. */
+    private val open = LinkedHashMap<String, IMAPFolder>(4, 0.75f, true)
+    private val uses = java.util.IdentityHashMap<IMAPFolder, Int>()
+
+    private val protocol = if (settings.imapSecurity == Security.SSL) "imaps" else "imap"
+
+    private fun session(): Session {
+        val p = Properties()
+        val k = "mail.$protocol"
+        p["mail.store.protocol"] = protocol
+        p["$k.host"] = settings.imapHost
+        p["$k.port"] = settings.imapPort.toString()
+        p["$k.connectiontimeout"] = connectTimeoutMillis.toString()
+        p["$k.timeout"] = readTimeoutMillis.toString()
+        // Reading never sets \Seen: bodies are fetched with BODY.PEEK.
+        p["$k.peek"] = "true"
+        if (settings.imapSecurity == Security.SSL) p["$k.ssl.checkserveridentity"] = "true"
+        if (settings.imapSecurity == Security.STARTTLS) {
+            p["$k.starttls.enable"] = "true"
+            p["$k.starttls.required"] = "true"
+            p["$k.ssl.checkserveridentity"] = "true"
+        }
+        return Session.getInstance(p)
+    }
+
+    /** The store, connected: made now if there is none or the server dropped it. */
+    @Synchronized
+    fun store(): IMAPStore {
+        store?.takeIf { it.isConnected }?.let { return it }
+        closeQuietly()
+        val s = session().getStore(protocol) as IMAPStore
+        val pw = password() ?: throw ImapSignInException("Mail has no password for ${settings.username}. Sign in to it again in Settings › Accounts.", refused = true)
+        try {
+            s.connect(settings.imapHost, settings.imapPort, settings.username, pw)
+        } catch (e: MessagingException) {
+            throw explain(e, settings)
+        }
+        store = s
+        return s
+    }
+
+    /** [name] opened read-only for [block], then closed. */
+    fun <T> folder(name: String, block: (IMAPFolder) -> T): T {
+        val f = store().getFolder(name) as IMAPFolder
+        f.open(Folder.READ_ONLY)
+        try {
+            return block(f)
+        } finally {
+            runCatching { if (f.isOpen) f.close(false) }
+        }
+    }
+
+    /**
+     * [block] on [name] kept open between calls (one at a time on it); a folder dropped by the server is opened
+     * again and [block] tried once more.
+     */
+    fun <T> withFolder(name: String, block: (IMAPFolder) -> T): T {
+        for (attempt in 0..1) {
+            val f = openFolder(name)
+            try {
+                return synchronized(f) { block(f) }.also { used(name, f) }
+            } catch (e: MessagingException) {
+                if (attempt == 1 || !(e is FolderClosedException || e is StoreClosedException || !f.isOpen)) throw e
+                synchronized(this) { if (open[name] === f) open.remove(name) }
+            }
+        }
+        error("unreachable")
+    }
+
+    /**
+     * Counts a use of a kept folder, and closes it after [REOPEN_AFTER]: an open folder keeps every message read in
+     * it, so one opened again now and then holds no more than that.
+     */
+    @Synchronized
+    private fun used(name: String, f: IMAPFolder) {
+        val n = (uses[f] ?: 0) + 1
+        if (n < REOPEN_AFTER) {
+            uses[f] = n
+            return
+        }
+        uses.remove(f)
+        if (open[name] === f) open.remove(name)
+        synchronized(f) { runCatching { f.close(false) } }
+    }
+
+    @Synchronized
+    private fun openFolder(name: String): IMAPFolder {
+        open[name]?.takeIf { it.isOpen }?.let { return it }
+        open.remove(name)
+        val f = store().getFolder(name) as IMAPFolder
+        f.open(Folder.READ_ONLY)
+        open[name] = f
+        // At most two kept open: servers limit connections, and the sync needs one of its own.
+        while (open.size > 2) {
+            val (oldest, folder) = open.entries.first()
+            open.remove(oldest)
+            uses.remove(folder)
+            runCatching { folder.close(false) }
+        }
+        return f
+    }
+
+    @Synchronized
+    private fun closeQuietly() {
+        open.values.forEach { runCatching { it.close(false) } }
+        open.clear()
+        uses.clear()
+        runCatching { store?.close() }
+        store = null
+    }
+
+    override fun close() = closeQuietly()
+
+    companion object {
+        const val REOPEN_AFTER = 500
+
+        /**
+         * Logs in with the first of [candidates] that works, and logs out: the settings that worked. A refusal of
+         * every one says what to do (an app password, the address, IMAP access); never with the password, nor the
+         * server's own words, which can quote what was sent.
+         */
+        fun check(candidates: List<ImapSettings>, password: String, timeoutMillis: Int = 20_000): ImapSettings {
+            var last: ImapSignInException? = null
+            for (s in candidates) {
+                val c = ImapConnection(s, { password }, timeoutMillis, timeoutMillis)
+                try {
+                    c.store()
+                    return s
+                } catch (e: ImapSignInException) {
+                    // A refusal may be the other username or server; a server that can't be reached is said at once,
+                    // unless another candidate (Zoho's other server) is left to try.
+                    if (last == null || e.refused) last = e
+                } finally {
+                    c.close()
+                }
+            }
+            throw last ?: ImapSignInException("Mail couldn't sign in.", refused = false)
+        }
+
+        /** A login's failure in words for the person, by its kind only. */
+        fun explain(e: Exception, s: ImapSettings): ImapSignInException {
+            val causes = generateSequence<Throwable>(e) { it.cause }.take(6).toList()
+            val who = Presets.label(s)
+            return when {
+                e is AuthenticationFailedException -> ImapSignInException(
+                    when (s.service) {
+                        Presets.ICLOUD -> "iCloud Mail turned down the address and password. Use an app-specific password made at account.apple.com (Sign-In and Security › App-Specific Passwords), not your Apple Account password, and check the address."
+                        Presets.ZOHO -> "Zoho Mail turned down the address and password. Check that IMAP access is on in Zoho Mail's settings (Mail Accounts › IMAP), and with two-factor authentication use an app password from accounts.zoho.${s.region ?: "com"} (Security › App Passwords). Check the address and data centre too."
+                        else -> "$who turned down the username and password. Check them; if the account uses two-factor authentication, make an app password for Mail."
+                    },
+                    refused = true,
+                )
+                causes.any { it is UnknownHostException } -> ImapSignInException("Mail couldn't find the server ${s.imapHost}. Check its name and your internet connection.", refused = false)
+                causes.any { it is SSLException } -> ImapSignInException("Mail couldn't make a secure connection to ${s.imapHost}. Check the server's name and port, and how it is secured.", refused = false)
+                causes.any { it is SocketTimeoutException } -> ImapSignInException("${s.imapHost} didn't answer in time. Check your internet connection and try again.", refused = false)
+                e is MailConnectException || causes.any { it is ConnectException } ->
+                    ImapSignInException("Mail couldn't connect to ${s.imapHost} on port ${s.imapPort}. Check the server's name and port, and your internet connection.", refused = false)
+                else -> ImapSignInException("$who didn't let Mail sign in (${e.javaClass.simpleName}). Check the settings and try again.", refused = false)
+            }
+        }
+    }
+}

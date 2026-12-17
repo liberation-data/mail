@@ -1,0 +1,203 @@
+package org.liberationdata.mail.imap
+
+import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
+import com.fasterxml.jackson.module.kotlin.readValue
+import com.icegreen.greenmail.util.GreenMail
+import com.icegreen.greenmail.util.ServerSetup
+import jakarta.mail.Flags
+import jakarta.mail.Message
+import jakarta.mail.Session
+import jakarta.mail.internet.InternetAddress
+import jakarta.mail.internet.MimeMessage
+import org.liberationdata.mail.accounts.AccountList
+import org.liberationdata.mail.accounts.AccountView
+import org.liberationdata.mail.accounts.Accounts
+import org.liberationdata.mail.accounts.MemorySecrets
+import org.liberationdata.mail.accounts.SignInFailed
+import org.liberationdata.mail.accounts.SignedIn
+import org.liberationdata.mail.api.ApiServer
+import org.liberationdata.mail.gmail.GmailClient
+import org.liberationdata.mail.gmail.Ids
+import org.liberationdata.mail.gmail.OAuthToken
+import org.liberationdata.mail.store.ContentFiles
+import org.liberationdata.mail.store.MailStore
+import org.liberationdata.mail.store.Place
+import java.net.ServerSocket
+import java.net.URI
+import java.net.http.HttpClient
+import java.net.http.HttpRequest
+import java.net.http.HttpResponse
+import java.nio.file.Files
+import java.util.Date
+import java.util.Properties
+import kotlin.io.path.deleteRecursively
+import kotlin.test.AfterTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+/** Signing in and out of an IMAP account, and the API over it, against GreenMail: never a real mailbox or keyring. */
+class ImapAccountsTest {
+    private val green = GreenMail(ServerSetup(0, "127.0.0.1", ServerSetup.PROTOCOL_IMAP).dynamicPort()).apply { start() }
+    private val email = "ada@example.org"
+    private val password = "made-up-app-password"
+    private val user = green.setUser(email, email, password)
+    private val dir = Files.createTempDirectory("imap-accounts-test")
+    private val store = MailStore(dir.resolve("mail.db"))
+    private val secrets = MemorySecrets()
+    private val logged = mutableListOf<String>()
+    private val accounts = Accounts(
+        store, secrets, AccountList(dir.resolve("accounts.json")), ContentFiles(dir), null,
+        gmailFor = { GmailClient(OAuthToken(it)) }, signIn = null, sync = false, log = { logged += it },
+    )
+    private val acct = Ids.account(email, "imap")
+    private val json = jacksonObjectMapper()
+    private val secret = "s".repeat(64)
+    private val port = ServerSocket(0).use { it.localPort }
+    private val server = ApiServer(store, null, port, secret = secret, accounts = accounts)
+    private val http = HttpClient.newHttpClient()
+
+    init {
+        accounts.migrate(dir.resolve("no-token.json"))
+        server.start()
+        val m = MimeMessage(Session.getInstance(Properties())).apply {
+            setFrom(InternetAddress("Tess <tess@example.com>"))
+            setRecipients(Message.RecipientType.TO, email)
+            subject = "Hello"
+            sentDate = Date(1_700_000_000_000)
+            setText("Hi Ada.")
+            saveChanges()
+        }
+        green.managers.imapHostManager.getInbox(user).appendMessage(m, Flags(), Date(1_700_000_000_000))
+    }
+
+    @OptIn(kotlin.io.path.ExperimentalPathApi::class)
+    @AfterTest
+    fun stop() {
+        server.stop()
+        accounts.runs().forEach { it.stop() }
+        green.stop()
+        store.close()
+        dir.deleteRecursively()
+    }
+
+    private fun request() = ImapRequest(email = "Ada@Example.org", service = Presets.OTHER, imapHost = "127.0.0.1", imapPort = green.imap.port, imapSecurity = Security.NONE)
+
+    private fun call(method: String, path: String, body: Any? = null, withSecret: Boolean = true): Pair<Int, Map<String, Any?>> {
+        val req = HttpRequest.newBuilder(URI.create("http://127.0.0.1:$port$path"))
+            .method(method, body?.let { HttpRequest.BodyPublishers.ofString(json.writeValueAsString(it)) } ?: HttpRequest.BodyPublishers.noBody())
+        if (body != null) req.header("Content-Type", "application/json")
+        if (withSecret) req.header("X-Mail-Secret", secret)
+        val res = http.send(req.build(), HttpResponse.BodyHandlers.ofString())
+        return res.statusCode() to json.readValue(res.body())
+    }
+
+    @Test
+    fun `signing in checks the password, keeps it in the keyring only, and syncs the account`() {
+        val view = accounts.addImap(request(), password)
+        assertEquals(AccountView(acct, email, null, "signed-in", "imap", "other"), view)
+        assertEquals(password, secrets.get("imap:$email"))
+        // Never under the address alone, where a Gmail sign-in is kept.
+        assertNull(secrets.get(email))
+        val file = Files.readString(dir.resolve("accounts.json"))
+        assertFalse(password in file)
+        assertTrue("\"provider\" : \"imap\"" in file)
+        assertFalse(logged.any { password in it })
+        accounts.run(acct)!!.engine.run()
+        assertEquals(listOf("Hello"), store.threads(acct, Place.INBOX, 10, null).map { it.subject })
+        assertEquals(listOf(acct), accounts.ids())
+        assertEquals(acct, accounts.idOf("ADA@example.org"))
+    }
+
+    @Test
+    fun `a wrong password is turned down with what to do, and nothing is kept`() {
+        val e = assertFailsWith<ImapSignInException> { accounts.addImap(request(), "not-the-password") }
+        assertTrue(e.refused)
+        assertFalse("not-the-password" in e.message!!)
+        assertTrue("app password" in e.message!!)
+        assertTrue(accounts.all().isEmpty())
+        assertNull(secrets.get("imap:$email"))
+        assertNull(store.account(acct))
+    }
+
+    @Test
+    fun `a server that isn't there is said so`() {
+        val closed = ServerSocket(0).use { it.localPort }
+        val e = assertFailsWith<ImapSignInException> { accounts.addImap(request().copy(imapPort = closed), password) }
+        assertFalse(e.refused)
+        assertTrue("couldn't connect to 127.0.0.1" in e.message!!, e.message)
+    }
+
+    @Test
+    fun `signing out removes its mail, its files' records, its folders and its password`() {
+        accounts.addImap(request(), password)
+        accounts.run(acct)!!.engine.run()
+        assertTrue(store.held(acct).isNotEmpty())
+        assertEquals(false, accounts.signOut(acct)!!.revoked)
+        assertTrue(store.held(acct).isEmpty())
+        assertTrue(store.imapFolders(acct).isEmpty())
+        assertNull(store.account(acct))
+        assertNull(secrets.get("imap:$email"))
+        assertTrue(accounts.all().isEmpty())
+    }
+
+    @Test
+    fun `one address is one account, never both Gmail and IMAP`() {
+        accounts.addImap(request(), password)
+        assertFailsWith<SignInFailed> { accounts.add(SignedIn(email, json.createObjectNode().put("refresh_token", "rt"))) }
+        val other = Accounts(
+            store, MemorySecrets(), AccountList(dir.resolve("other.json")), ContentFiles(dir), null,
+            gmailFor = { GmailClient(OAuthToken(it)) }, signIn = null, sync = false, log = {},
+        )
+        other.migrate(dir.resolve("no-token.json"))
+        other.add(SignedIn("bob@example.org", json.createObjectNode().put("refresh_token", "rt")))
+        assertFailsWith<ImapSettingsException> { other.addImap(request().copy(email = "bob@example.org"), password) }
+    }
+
+    @Test
+    fun `the API adds an IMAP account behind the secret, and refuses changes and sends with what to do`() {
+        val body = mapOf("email" to email, "password" to password, "provider" to "other", "imapHost" to "127.0.0.1", "imapPort" to green.imap.port, "imapSecurity" to "none")
+        assertEquals(403, call("POST", "/api/accounts/imap", body, withSecret = false).first)
+        val (bad, badBody) = call("POST", "/api/accounts/imap", body + ("password" to "wrong-one"))
+        assertEquals(401, bad)
+        assertFalse("wrong-one" in badBody["error"].toString())
+        val (noTls, noTlsBody) = call("POST", "/api/accounts/imap", body + ("imapHost" to "mail.example.com"))
+        assertEquals(400, noTls)
+        assertTrue("SSL/TLS" in noTlsBody["error"].toString())
+        val (ok, added) = call("POST", "/api/accounts/imap", body)
+        assertEquals(200, ok)
+        assertEquals(acct, added["id"])
+        assertEquals("imap", added["provider"])
+        accounts.run(acct)!!.engine.run()
+
+        val (_, listed) = call("GET", "/api/accounts", withSecret = false)
+        @Suppress("UNCHECKED_CAST") val list = listed["accounts"] as List<Map<String, Any?>>
+        assertEquals(listOf("imap"), list.map { it["provider"] })
+
+        val (_, inbox) = call("GET", "/api/threads?place=inbox")
+        @Suppress("UNCHECKED_CAST") val threads = inbox["threads"] as List<Map<String, Any?>>
+        val thread = threads.single()
+        assertEquals(email, thread["account"])
+        val (_, changed) = call("POST", "/api/threads/change", mapOf("threads" to listOf(thread["id"]), "unread" to false))
+        @Suppress("UNCHECKED_CAST") val failed = changed["failed"] as List<Map<String, Any?>>
+        assertTrue("next update" in failed.single()["error"].toString())
+
+        val (sent, sentBody) = call("POST", "/api/send", mapOf("to" to "tess@example.com", "subject" to "Hi", "text" to "Hi", "html" to "<p>Hi</p>", "sendId" to "a".repeat(20), "account" to email))
+        assertEquals(400, sent)
+        assertTrue("Nothing was sent" in sentBody["error"].toString())
+
+        // Bodies come from the server when a thread is opened.
+        val (_, bodies) = call("GET", "/api/threads/${java.net.URLEncoder.encode(thread["id"] as String, Charsets.UTF_8)}/bodies")
+        @Suppress("UNCHECKED_CAST") val messages = bodies["messages"] as List<Map<String, Any?>>
+        assertEquals("Hi Ada.", messages.single()["text"].toString().trim())
+
+        val (out, _) = call("DELETE", "/api/accounts/${java.net.URLEncoder.encode(acct, Charsets.UTF_8)}")
+        assertEquals(200, out)
+        assertNotNull(accounts.all())
+        assertTrue(accounts.all().isEmpty())
+    }
+}

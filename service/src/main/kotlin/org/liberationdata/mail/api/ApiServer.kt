@@ -9,7 +9,11 @@ import org.liberationdata.mail.accounts.Accounts
 import org.liberationdata.mail.gmail.ChangeFailedException
 import org.liberationdata.mail.gmail.GmailException
 import org.liberationdata.mail.gmail.ThreadChange
+import org.liberationdata.mail.gmail.ThreadChanger
 import org.liberationdata.mail.gmail.ThreadChanges
+import org.liberationdata.mail.imap.ImapRequest
+import org.liberationdata.mail.imap.ImapSettingsException
+import org.liberationdata.mail.imap.ImapSignInException
 import org.liberationdata.mail.gmail.Ids
 import org.liberationdata.mail.gmail.Outbox
 import org.liberationdata.mail.gmail.SendRefusedException
@@ -27,7 +31,7 @@ import org.liberationdata.mail.store.MessageNode
 import org.liberationdata.mail.store.Place
 import org.liberationdata.mail.store.ThreadNode
 import org.liberationdata.mail.sync.ContentFetcher
-import org.liberationdata.mail.sync.SyncEngine
+import org.liberationdata.mail.sync.MailSync
 import java.io.IOException
 import java.net.InetSocketAddress
 import java.net.URI
@@ -118,7 +122,7 @@ data class HitJson(
 
 class ApiServer(
     private val store: MailStore,
-    private val sync: SyncEngine?,
+    private val sync: MailSync?,
     private val port: Int,
     private val content: ContentFetcher? = null,
     private val files: ContentFiles? = null,
@@ -133,7 +137,7 @@ class ApiServer(
     /** The accounts signed in, each with its sync, content fetch and outbox; null: the one in [sync], [content], [outbox]. */
     private val accounts: Accounts? = null,
     /** Makes Mail's changes (read, flag, archive, trash, Quiet) in an account's Gmail; null: none for it. */
-    private val changesOf: (account: String) -> ThreadChanges? = { a -> accounts?.run(a)?.let { ThreadChanges(store, it.gmail) } },
+    private val changesOf: (account: String) -> ThreadChanger? = { a -> accounts?.run(a)?.changes },
     /**
      * How long a change request may take Gmail, well inside the app's 60 s (with [ThreadChanges.READ_BACK] after):
      * threads not reached by then fail untouched, so nothing changes in Gmail after the window has put it back.
@@ -144,7 +148,7 @@ class ApiServer(
     private fun shown(): Set<String> = accounts?.ids()?.toSet() ?: setOfNotNull(sync?.account ?: store.accounts().firstOrNull()?.id)
     private fun contentOf(account: String?): ContentFetcher? = if (accounts != null) account?.let { accounts.run(it)?.content } else content
     private fun outboxOf(account: String): Outbox? = if (accounts != null) accounts.run(account)?.outbox else outbox
-    private fun engineOf(account: String?): SyncEngine? = if (accounts != null) account?.let { accounts.run(it)?.engine } else sync
+    private fun engineOf(account: String?): MailSync? = if (accounts != null) account?.let { accounts.run(it)?.engine } else sync
     /** The addresses of the accounts shown: each is "me". */
     private fun mine(ids: Set<String>): List<String> = ids.map(Ids::emailOf)
 
@@ -255,6 +259,9 @@ class ApiServer(
     /**
      * The account writes, each needing the secret:
      *   POST /api/accounts/sign-in      starts a sign-in; gives {url}, Google's page, for the app to open in the browser
+     *   POST /api/accounts/imap         JSON {email, password, provider: zoho|icloud|other, region?, imapHost?,
+     *                                   imapPort?, imapSecurity?, smtpHost?, smtpPort?, smtpSecurity?, username?}:
+     *                                   logs in to check, then adds the account; gives it, or {error} saying what to do
      *   PUT /api/accounts/<id>          JSON {name}: the name it sends as
      *   DELETE /api/accounts/<id>       signs out: its sign-in and its mail on this computer gone
      */
@@ -267,6 +274,7 @@ class ApiServer(
                 if (!accounts.canSignIn) return send(ex, 503, mapOf("error" to "Mail has no Google sign-in set up (client_secret.json)."))
                 send(ex, 200, mapOf("url" to accounts.signIn()))
             }
+            ex.requestMethod == "POST" && rest == "imap" -> addImap(ex, accounts)
             ex.requestMethod == "PUT" && '/' !in rest -> {
                 if (!jsonBody(ex)) return send(ex, 415, mapOf("error" to "JSON only"))
                 val body = runCatching { json.readTree(ex.requestBody.readNBytes(4096)) }.getOrNull()
@@ -278,6 +286,45 @@ class ApiServer(
             ex.requestMethod == "DELETE" && '/' !in rest ->
                 accounts.signOut(rest)?.let { send(ex, 200, mapOf("removed" to rest, "revoked" to it.revoked)) } ?: send(ex, 404, mapOf("error" to "no such account"))
             else -> send(ex, 404, mapOf("error" to "not found"))
+        }
+    }
+
+    /**
+     * POST /api/accounts/imap: an IMAP account signed in to. The password is read from the body, handed to the
+     * keyring, and never logged or put in an answer: a refusal says only what to do.
+     */
+    private fun addImap(ex: HttpExchange, accounts: Accounts) {
+        if (!jsonBody(ex)) return send(ex, 415, mapOf("error" to "JSON only"))
+        val body = runCatching { json.readTree(ex.requestBody.readNBytes(16 * 1024)) }.getOrNull()
+            ?: return send(ex, 400, mapOf("error" to "Not something Mail understands."))
+        fun text(name: String) = body.path(name).takeIf { it.isTextual }?.asText()?.trim()?.ifEmpty { null }
+        fun port(name: String): Int? {
+            val v = body.path(name)
+            return when {
+                v.isInt -> v.asInt()
+                v.isTextual && v.asText().isNotBlank() -> v.asText().trim().toIntOrNull() ?: -1
+                else -> null
+            }
+        }
+        val password = body.path("password").takeIf { it.isTextual }?.asText().orEmpty()
+        val request = ImapRequest(
+            email = text("email").orEmpty(),
+            service = text("provider") ?: "",
+            region = text("region"),
+            imapHost = text("imapHost"),
+            imapPort = port("imapPort"),
+            imapSecurity = text("imapSecurity"),
+            smtpHost = text("smtpHost"),
+            smtpPort = port("smtpPort"),
+            smtpSecurity = text("smtpSecurity"),
+            username = text("username"),
+        )
+        try {
+            send(ex, 200, accounts.addImap(request, password))
+        } catch (e: ImapSettingsException) {
+            send(ex, 400, mapOf("error" to e.message))
+        } catch (e: ImapSignInException) {
+            send(ex, if (e.refused) 401 else 502, mapOf("error" to e.message))
         }
     }
 
@@ -346,7 +393,7 @@ class ApiServer(
         }
         // From the account asked for; a reply from the account its message is in; else the first.
         val shown = shown()
-        val account = request.account?.let { Ids.account(it) }
+        val account = request.account?.let { accounts?.idOf(it) ?: Ids.account(it) }
             ?: request.inReplyTo?.let(Ids::accountOf)
             ?: shown.firstOrNull()
             ?: return send(ex, 503, mapOf("error" to "Mail isn't signed in to any account."))

@@ -17,6 +17,15 @@ import java.util.concurrent.Executors
 import java.util.concurrent.Future
 import java.util.concurrent.atomic.AtomicLong
 
+/** An account's sync, whatever its provider: one round per [run], what it is doing in [progress]. */
+interface MailSync {
+    val progress: Progress
+    /** The account's id, once a run has found it. */
+    val account: String?
+    /** One round: a first sync (carried on where it stopped) or an incremental one. Throws [SyncStoppedException] when stopped. */
+    fun run()
+}
+
 /** What the sync is doing now, for `GET /api/sync/status`. */
 data class Progress(
     @Volatile var running: Boolean = false,
@@ -55,17 +64,17 @@ class SyncEngine(
      * [readThreading]): a cap, so new mail never waits long behind it; the rest come in later runs.
      */
     private val threadingPerRun: Int = 1000,
-) {
-    val progress = Progress()
+) : MailSync {
+    override val progress = Progress()
 
     /** Ends a run between pages or batches, before anything more is written. */
     private fun check() {
         if (stop()) throw SyncStoppedException()
     }
-    @Volatile var account: String? = null
+    @Volatile override var account: String? = null
         private set
 
-    fun run() {
+    override fun run() {
         progress.running = true
         progress.runStartedAt = System.currentTimeMillis()
         progress.lastError = null
