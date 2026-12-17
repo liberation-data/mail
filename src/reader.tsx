@@ -138,8 +138,10 @@ export function Reader({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [thread?.id])
   useEffect(() => {
+    // Once the thread's own messages are open (on a first mount this runs before setOpen has drawn them, when the
+    // list is still all collapsed and too short to scroll to its end), and once only: expanding and collapsing don't.
     const id = scrollTo.current
-    if (!id) return
+    if (!id || !open.has(id)) return
     scrollTo.current = null
     const item = [...(list.current?.children ?? [])].find(e => (e as HTMLElement).dataset.message === id)
     item?.scrollIntoView({ block: 'start' })

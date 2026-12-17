@@ -204,7 +204,8 @@ export function ImapSheet({ service, again, onDone }: { readonly service: ImapSe
           onChange={on('password')}
           error={fieldError('password')}
           autoFocus={Boolean(email)}
-          aria-describedby={helpId}
+          // Desk's own description of the field (its error) gives way to ours only while there is no error.
+          {...(fieldError('password') ? {} : { 'aria-describedby': helpId })}
         />
         {/* How to make one, in the provider's own words: few people know app passwords exist. */}
         <div className="app-password-help" id={helpId}>
