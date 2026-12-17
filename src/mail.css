@@ -522,6 +522,8 @@ textarea {
 }
 
 .message {
+  /* Scrolled to on opening (reader.tsx): clear of the sticky Reply bar above it. */
+  scroll-margin-block-start: calc(var(--desk-space-7) + var(--desk-space-3));
   border: 1px solid var(--desk-rule);
   border-radius: var(--desk-radius);
   background: var(--desk-surface);

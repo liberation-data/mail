@@ -4,7 +4,7 @@ import { person, ME } from './data'
 import type { Attachment, Message, Thread } from './data'
 import { Icon } from './icons'
 import { SANDBOX, srcdoc } from './mailHtml'
-import { historyStart } from './quotes'
+import { historyStart, opensWith } from './quotes'
 import { parsePlain } from '@liberation-data/desk/editor'
 import type { Block } from '@liberation-data/desk/editor'
 import { loadBodies, SOURCE } from './source'
@@ -125,14 +125,25 @@ export function Reader({
     if (showing && SOURCE === 'service') for (const id of showing.split('\n')) void loadBodies(id)
   }, [showing])
 
-  // A new thread opens its newest message, and any that were unread.
+  // A new thread opens its newest message, or what is new since your last reply (opensWith), and a long thread
+  // scrolls to the first of those, so the new message is in sight rather than below a page of older ones.
+  const scrollTo = useRef<string | null>(null)
+  const list = useRef<HTMLOListElement>(null)
   useEffect(() => {
     if (!thread) return
-    const last = thread.messages.at(-1)!
-    setOpen(new Set(thread.unread || wasUnread ? thread.messages.slice(-2).map(m => m.id) : [last.id]))
+    const ids = opensWith(thread.messages, Boolean(thread.unread || wasUnread), ME)
+    setOpen(new Set(ids))
+    scrollTo.current = thread.messages.length > 1 ? (ids[0] ?? null) : null
     // Only when the thread changes, not as it is marked read.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [thread?.id])
+  useEffect(() => {
+    const id = scrollTo.current
+    if (!id) return
+    scrollTo.current = null
+    const item = [...(list.current?.children ?? [])].find(e => (e as HTMLElement).dataset.message === id)
+    item?.scrollIntoView({ block: 'start' })
+  }, [open])
 
   useCommand(Commands.expandAll, () => setOpen(new Set(thread?.messages.map(m => m.id))), { enabled: Boolean(thread && thread.messages.length > 1) })
   useCommand(Commands.collapseAll, () => setOpen(new Set(thread ? [thread.messages.at(-1)!.id] : [])), { enabled: Boolean(thread && thread.messages.length > 1) })
@@ -187,11 +198,11 @@ export function Reader({
           <ModelNote model={MODELS.summary} what="Summarised" />
         </aside>
       )}
-      <ol className="messages">
+      <ol className="messages" ref={list}>
         {thread.messages.map(m => {
           const isOpen = open.has(m.id)
           return (
-            <li key={m.id} className="message" data-open={isOpen || undefined}>
+            <li key={m.id} className="message" data-message={m.id} data-open={isOpen || undefined}>
               <button type="button" className="message-head" aria-expanded={isOpen} onClick={() => toggle(m.id)}>
                 <Avatar id={m.from} size={36} {...(m.fromName ? { name: m.fromName } : {})} />
                 <span className="message-who">
