@@ -123,7 +123,7 @@ class AccountsTest {
     }
 
     @Test
-    fun `the same name on every named account becomes the one name, and each account still sends as before`() {
+    fun `the same name on every named account becomes the one name, which accounts without a name now send as too`() {
         val (accounts, prefs) = named("Robin Example", null, "Robin Example")
         accounts.adoptOneName()
         assertEquals("Robin Example", prefs.get().name)
