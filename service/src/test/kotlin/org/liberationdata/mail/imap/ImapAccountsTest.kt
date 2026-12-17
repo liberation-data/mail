@@ -125,6 +125,18 @@ class ImapAccountsTest {
     }
 
     @Test
+    fun `a password the server stops taking isn't tried again each round`() {
+        accounts.addImap(request(), password)
+        user.setPassword("changed-at-the-provider")
+        val engine = accounts.run(acct)!!.engine
+        val first = assertFailsWith<ImapSignInException> { engine.run() }
+        assertTrue("turned down" in first.message!!)
+        val again = assertFailsWith<ImapSignInException> { engine.run() }
+        assertTrue("Sign in to it again" in again.message!!)
+        assertEquals(again.message, engine.progress.lastError?.substringAfter(": "))
+    }
+
+    @Test
     fun `a server that isn't there is said so`() {
         val closed = ServerSocket(0).use { it.localPort }
         val e = assertFailsWith<ImapSignInException> { accounts.addImap(request().copy(imapPort = closed), password) }

@@ -33,6 +33,8 @@ class ImapConnection(
     private val readTimeoutMillis: Int = 60_000,
 ) : AutoCloseable {
     private var store: IMAPStore? = null
+    /** A hash of the password the server last turned down, if it did. */
+    private var refusedPassword: Int? = null
     /** Folders kept open for bodies and files, least recently used first. */
     private val open = LinkedHashMap<String, IMAPFolder>(4, 0.75f, true)
     private val uses = java.util.IdentityHashMap<IMAPFolder, Int>()
@@ -65,10 +67,16 @@ class ImapConnection(
         closeQuietly()
         val s = session().getStore(protocol) as IMAPStore
         val pw = password() ?: throw ImapSignInException("Mail has no password for ${settings.username}. Sign in to it again in Settings › Accounts.", refused = true)
+        // A password the server turned down isn't tried again every round (servers lock accounts that keep failing):
+        // only a new one, from signing in again.
+        val tried = pw.hashCode()
+        refusedPassword?.let { if (it == tried) throw ImapSignInException(REFUSED_AGAIN.format(Presets.label(settings)), refused = true) }
         try {
             s.connect(settings.imapHost, settings.imapPort, settings.username, pw)
         } catch (e: MessagingException) {
-            throw explain(e, settings)
+            val why = explain(e, settings)
+            if (e is AuthenticationFailedException) refusedPassword = tried
+            throw why
         }
         store = s
         return s
@@ -148,6 +156,7 @@ class ImapConnection(
 
     companion object {
         const val REOPEN_AFTER = 500
+        const val REFUSED_AGAIN = "%s turned down Mail's password for this account. Sign in to it again in Settings › Accounts with a new app password."
 
         /**
          * Logs in with the first of [candidates] that works, and logs out: the settings that worked. A refusal of
