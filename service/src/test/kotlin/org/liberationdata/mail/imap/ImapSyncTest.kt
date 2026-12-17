@@ -158,6 +158,57 @@ class ImapSyncTest {
     }
 
     @Test
+    fun `a message moved is in its new folder only, and a folder gone from the server takes its mail with it`() {
+        val uid = append("INBOX", message("Moving", id = "moving@example.com"))
+        append("Archive", message("Kept", id = "kept@example.com"), Flags.Flag.SEEN)
+        sync()
+        assertEquals(listOf("Moving"), inbox().map { it.subject })
+        assertEquals(listOf("Kept"), inbox(Place.ARCHIVE).map { it.subject })
+
+        // Moved as a server does it: a copy in Archive (a new UID there), the one in INBOX expunged.
+        append("Archive", message("Moving", id = "moving@example.com"), Flags.Flag.SEEN, at = 1_700_000_100_000)
+        folder("INBOX").setFlags(Flags(Flags.Flag.DELETED), true, uid, null, false)
+        folder("INBOX").expunge()
+        sync()
+        assertTrue(inbox().isEmpty())
+        assertEquals(setOf("Moving", "Kept"), inbox(Place.ARCHIVE).map { it.subject }.toSet())
+        assertEquals(1, store.copiesOf("moving@example.com").size)
+
+        hosts.deleteMailbox(user, "Archive")
+        sync()
+        assertTrue(inbox(Place.ARCHIVE).isEmpty())
+        assertTrue(store.held(acct).none { it.providerId.startsWith("archive.") })
+        assertEquals(setOf("inbox"), store.imapFolders(acct).map { it.role }.toSet())
+    }
+
+    @Test
+    fun `a connection dropped mid-round is made again, and the next round carries on`() {
+        for (i in 1..5) append("INBOX", message("M$i"), at = 1_700_000_000_000 + i * 1000L)
+        // The server drops the connection after the first batch is stored.
+        var dropped = false
+        val dropping = ImapSync(connection, store, email, batchSize = 2, log = {}, stop = {
+            if (!dropped && store.held(acct).isNotEmpty()) {
+                dropped = true
+                connection.store().close()
+            }
+            false
+        })
+        assertTrue(runCatching { dropping.run() }.isFailure)
+        assertEquals(2, inbox().size)
+        sync()
+        assertEquals(5, inbox().size)
+
+        // Bodies too: a folder kept open for them, dropped, is opened again.
+        val files = ContentFiles(dir.resolve("data"))
+        val content = ImapContent(connection, store, acct)
+        val first = store.messages(store.held(acct).map { it.id }).first()
+        assertNotNull(content.fetch(first, urgent = false))
+        connection.store().close()
+        ContentFetcher(content, store, files, null, concurrency = 1, log = {}).use { it.runOnce(acct) }
+        assertTrue(store.messages(store.held(acct).map { it.id }).all { it.bodyFetched == true })
+    }
+
+    @Test
     fun `a stopped first sync carries on where it was`() {
         for (i in 1..5) append("INBOX", message("M$i"), at = 1_700_000_000_000 + i * 1000L)
         // Stopped once the first batch is stored.

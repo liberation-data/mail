@@ -106,6 +106,10 @@ object Presets {
                 val smtpHost = r.smtpHost?.trim()?.ifEmpty { null }?.let { checkHost(it, "SMTP server") }
                 val smtpSecurity = r.smtpSecurity ?: Security.SSL
                 if (smtpSecurity !in Security.ALL) throw ImapSettingsException("Choose how the SMTP server is secured: SSL/TLS or STARTTLS.")
+                // Kept for sending, which will sign in with the same password: never in the clear beyond this computer either.
+                if (smtpHost != null && smtpSecurity == Security.NONE && !local(smtpHost)) {
+                    throw ImapSettingsException("Mail only sends over SSL/TLS or STARTTLS, so your password is never sent in the clear. Choose one for the SMTP server.")
+                }
                 val smtpPort = r.smtpPort ?: if (smtpSecurity == Security.SSL) 465 else 587
                 checkPort(smtpPort, "SMTP")
                 listOf(

@@ -52,6 +52,11 @@ class ImapSettingsTest {
         assertEquals(143, Presets.candidates(ImapRequest("ada@example.org", Presets.OTHER, imapHost = "mail.example.org", imapSecurity = Security.STARTTLS)).single().imapPort)
         assertFailsWith<ImapSettingsException> { Presets.candidates(ImapRequest("ada@example.org", Presets.OTHER, imapHost = "mail.example.org", imapSecurity = Security.NONE)) }
         assertEquals(Security.NONE, Presets.candidates(ImapRequest("ada@example.org", Presets.OTHER, imapHost = "localhost", imapPort = 1143, imapSecurity = Security.NONE)).single().imapSecurity)
+        // SMTP is kept for sending with the same password: no TLS only on this computer too.
+        assertFailsWith<ImapSettingsException> {
+            Presets.candidates(ImapRequest("ada@example.org", Presets.OTHER, imapHost = "mail.example.org", smtpHost = "smtp.example.org", smtpSecurity = Security.NONE))
+        }
+        assertEquals(Security.NONE, Presets.candidates(ImapRequest("ada@example.org", Presets.OTHER, imapHost = "mail.example.org", smtpHost = "localhost", smtpSecurity = Security.NONE)).single().smtpSecurity)
         assertFailsWith<ImapSettingsException> { Presets.candidates(ImapRequest("ada@example.org", Presets.OTHER)) }
         assertFailsWith<ImapSettingsException> { Presets.candidates(ImapRequest("ada@example.org", Presets.OTHER, imapHost = "mail example")) }
         assertFailsWith<ImapSettingsException> { Presets.candidates(ImapRequest("ada@example.org", Presets.OTHER, imapHost = "mail.example.org", imapPort = 70000)) }
