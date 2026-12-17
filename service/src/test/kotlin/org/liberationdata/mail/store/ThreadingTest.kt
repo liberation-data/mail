@@ -147,4 +147,44 @@ class ThreadingTest {
         store.removeAccount(work)
         assertEquals(emptyList(), store.messageIdNodes())
     }
+
+    @Test
+    fun `removing an account keeps a Message-ID another account points at, but none of the links it brought`() {
+        // home holds a@x (answers b@x) and b@x (answers c@x); only work's d@x refers to a@x. a@x stays as a
+        // placeholder for d@x, but b@x and c@x came only from home's headers, so they go, as does a@x's link to b@x.
+        store.saveFetched(home, listOf(
+            Mapping.parse(home, gm("h1", "ht", mapOf("message-id" to "<a@x>", "in-reply-to" to "<b@x>"))),
+            Mapping.parse(home, gm("h2", "ht", mapOf("message-id" to "<b@x>", "in-reply-to" to "<c@x>"))),
+            Mapping.parse(home, gm("h3", "ht", mapOf("message-id" to "<lonely@x>", "in-reply-to" to "<nobody@x>"))),
+            // A loop of answers: freed in one pass all the same.
+            Mapping.parse(home, gm("h4", "ht", mapOf("message-id" to "<p@x>", "in-reply-to" to "<q@x>"))),
+            Mapping.parse(home, gm("h5", "ht", mapOf("message-id" to "<q@x>", "in-reply-to" to "<p@x>"))),
+        ))
+        store.saveFetched(work, listOf(Mapping.parse(work, gm("w1", "wt", mapOf("message-id" to "<d@x>", "references" to "<a@x>")))))
+        store.removeAccount(home)
+        assertEquals(listOf("a@x", "d@x"), store.messageIdNodes())
+        assertNull(store.answers("a@x"))
+        assertEquals("a@x", store.answers("d@x"))
+        // a@x arriving again (in work, say) brings its link back.
+        store.saveFetched(work, listOf(Mapping.parse(work, gm("w2", "wt", mapOf("message-id" to "<a@x>", "in-reply-to" to "<b@x>")))))
+        assertEquals("b@x", store.answers("a@x"))
+        store.removeAccount(work)
+        assertEquals(emptyList(), store.messageIdNodes())
+    }
+
+    @Test
+    fun `odd Message-ID characters are stored and linked as written`() {
+        val odd = "a'b\"c\\d\$e{f}%g@x.example"
+        store.saveFetched(home, listOf(Mapping.parse(home, gm("h1", "ht", mapOf("message-id" to "<$odd>", "in-reply-to" to "<it's@x>")))))
+        assertEquals(listOf(Ids.message(home, "h1")), store.copiesOf(odd))
+        assertEquals("it's@x", store.answers(odd))
+    }
+
+    @Test
+    fun `the same message twice in one batch links once`() {
+        val m = Mapping.parse(home, gm("h1", "ht", mapOf("message-id" to "<twice@x>", "in-reply-to" to "<p@x>", "references" to "<p@x>")))
+        store.saveFetched(home, listOf(m, m))
+        assertEquals(listOf(Ids.message(home, "h1")), store.copiesOf("twice@x"))
+        assertEquals("p@x", store.answers("twice@x"))
+    }
 }

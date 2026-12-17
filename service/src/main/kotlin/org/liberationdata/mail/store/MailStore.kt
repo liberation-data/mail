@@ -108,10 +108,23 @@ class MailStore(file: Path) : AutoCloseable {
         for (batch in messages.chunked(500)) exec("UNWIND \$ids AS id MATCH (f:Attachment {messageId: id}) DETACH DELETE f", mapOf("ids" to batch))
         for (label in listOf("Message", "Thread", "Label", "Body", "Attachment")) exec("MATCH (n:$label) WHERE n.account = \$a DETACH DELETE n", mapOf("a" to id))
         exec("MATCH (a:Account {id: \$a}) DETACH DELETE a", mapOf("a" to id))
-        for (batch in linked.chunked(500)) {
-            val kept = HashSet(ids("UNWIND \$ids AS id MATCH (:Message)-[:IS]->(i:MessageId {id: id}) RETURN i.id", batch))
-            for (rel in listOf("REPLIES_TO", "REFERS_TO")) kept += ids("UNWIND \$ids AS id MATCH (:Message)-[:IS]->(:MessageId)-[:$rel]->(p:MessageId {id: id}) RETURN p.id", batch)
-            val gone = batch.filter { it !in kept }
+        // A Message-ID's own links come from the headers of a message that IS it, so one no message is any more keeps
+        // none (they come back if such a message arrives). Then one goes when nothing points at it either: a
+        // placeholder never points anywhere, so one pass leaves no chain or cycle behind.
+        val linkedIds = linked.toList()
+        val unheld = ArrayList<String>()
+        for (batch in linkedIds.chunked(500)) {
+            val held = HashSet(ids("UNWIND \$ids AS id MATCH (:Message)-[:IS]->(i:MessageId {id: id}) RETURN i.id", batch))
+            unheld += batch.filter { it !in held }
+        }
+        for (batch in unheld.chunked(500)) exec(
+            "UNWIND \$ids AS id MATCH (:MessageId {id: id})-[e]->(:MessageId) WHERE type(e) IN ['REPLIES_TO', 'REFERS_TO'] DELETE e",
+            mapOf("ids" to batch),
+        )
+        for (batch in unheld.chunked(500)) {
+            val pointedAt = HashSet<String>()
+            for (rel in listOf("REPLIES_TO", "REFERS_TO")) pointedAt += ids("UNWIND \$ids AS id MATCH (:MessageId)-[:$rel]->(p:MessageId {id: id}) RETURN p.id", batch)
+            val gone = batch.filter { it !in pointedAt }
             if (gone.isNotEmpty()) exec("UNWIND \$ids AS id MATCH (i:MessageId {id: id}) DETACH DELETE i", mapOf("ids" to gone))
         }
         bodyFiles + files
