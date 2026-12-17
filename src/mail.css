@@ -1086,3 +1086,5 @@ img.photo {
 .imap-form-row { display: flex; gap: var(--desk-space-3); align-items: flex-end; }
 .imap-form-row > :last-child { flex: 1; }
 .imap-form p { margin: 0; }
+/* Sign in again: the address shown, not a field to change. */
+.imap-form .desk-input:read-only { border-color: transparent; background: transparent; padding-inline: 0; }

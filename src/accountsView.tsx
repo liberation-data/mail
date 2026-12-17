@@ -154,7 +154,18 @@ export function ImapSheet({ service, again, onDone }: { readonly service: ImapSe
           void submit()
         }}
       >
-        <TextField label="Email address" type="email" autoComplete="off" spellCheck={false} value={form.email} onChange={on('email')} error={fieldError('email')} autoFocus={!email} />
+        {/* Signing in again keeps the address: another one would add a second account, not replace this one's password. */}
+        <TextField
+          label="Email address"
+          type="email"
+          autoComplete="off"
+          spellCheck={false}
+          value={form.email}
+          readOnly={Boolean(again)}
+          onChange={on('email')}
+          error={fieldError('email')}
+          autoFocus={!email}
+        />
         <TextField
           label={service === 'other' ? 'Password' : 'App password'}
           type="password"

@@ -207,6 +207,8 @@ class ImapAccountsTest {
         assertEquals(200, ok)
         assertEquals(acct, added["id"])
         assertEquals("imap", added["provider"])
+        // The answer to the add, as the list after it, never carries the password.
+        assertFalse(password in json.writeValueAsString(added))
         accounts.run(acct)!!.engine.run()
 
         val (_, listed) = call("GET", "/api/accounts", withSecret = false)
