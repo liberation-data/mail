@@ -388,7 +388,10 @@ class Accounts(
     /** Signs out of [id] (see [signOut]); false when there's no such account. */
     fun remove(id: String): Boolean = signOut(id) != null
 
-    /** What signing out did: [revoked] whether Mail's access at Google was withdrawn (false: the user removes it there). */
+    /**
+     * What signing out did: [revoked] whether Mail's access at Google was withdrawn (false: the user removes it there).
+     * Always true for an IMAP account, which has none to withdraw.
+     */
     data class SignedOut(val revoked: Boolean)
 
     /**
@@ -397,7 +400,9 @@ class Accounts(
      * in again; a failure (offline, say) still signs out. Null when there's no such account.
      */
     fun signOut(id: String): SignedOut? {
-        val (email, token, latch) = forgetAccount(id) ?: return null
+        val (email, token, latch, gmail) = forgetAccount(id) ?: return null
+        // An IMAP account's password is only forgotten: there is no access at the provider to withdraw, so nothing failed.
+        if (!gmail) return SignedOut(revoked = true)
         // Outside the lock: Google may take seconds to answer, and other accounts' changes needn't wait for it.
         val revoked = try {
             revoke != null && token != null && revoke.invoke(token)
@@ -412,7 +417,7 @@ class Accounts(
     }
 
     /** What [forgetAccount] took away: the address, its sign-in, and the latch a sign-in to it waits on (see [withdrawing]). */
-    private data class Forgotten(val email: String, val token: String?, val latch: CountDownLatch?)
+    private data class Forgotten(val email: String, val token: String?, val latch: CountDownLatch?, val gmail: Boolean)
 
     @Synchronized
     private fun forgetAccount(id: String): Forgotten? {
@@ -437,6 +442,6 @@ class Accounts(
         // Marked last, still in the lock: a sign-out that failed above leaves no mark for signOut to clear, and so no
         // sign-in to the address waiting on it.
         val latch = if (revoke != null && token != null) CountDownLatch(1).also { withdrawing[entry.email] = it } else null
-        return Forgotten(entry.email, token, latch)
+        return Forgotten(entry.email, token, latch, entry.provider == "gmail")
     }
 }
