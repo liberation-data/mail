@@ -145,7 +145,7 @@ async function write(fetcher: typeof fetch, method: 'POST' | 'PUT' | 'DELETE', p
 
 const accountPath = (id: string) => `/api/accounts/${encodeURIComponent(id)}`
 
-/** Sets the name an account's mail is sent under; empty for none. Gives an error in words, or null. */
+/** Sets the name an account's mail is sent under, over the one name for every account; empty for none. Gives an error in words, or null. */
 export async function renameAccount(id: string, name: string, fetcher: typeof fetch = fetch): Promise<string | null> {
   const res = await write(fetcher, 'PUT', accountPath(id), { name: name.trim() || null })
   if (typeof res === 'string') return res
@@ -171,6 +171,20 @@ export const NOT_REVOKED =
 export interface Preferences {
   /** Mark my own replies from my other accounts as read. */
   readonly ownRepliesRead: boolean
+  /** Who the user's mail says it's from, on every account without a name of its own; null: each service's own name, or the address alone. A service from before gives none. */
+  readonly name?: string | null
+}
+
+/** A name field left: the name to save (empty for none), or null when it is what is kept already. */
+export function nameChange(kept: string | null | undefined, typed: string): string | null {
+  const clean = typed.replace(/\s+/g, ' ').trim()
+  return clean === (kept ?? '') ? null : clean
+}
+
+/** Under an account's "Use a different name" switch, while it is off: what its mail says it's from. */
+export function sentAs(a: Pick<AccountJson, 'provider'>, oneName: string | null | undefined): string {
+  if (oneName) return `Sent as ${oneName}, your name above.`
+  return a.provider === 'imap' ? 'Sent with the address alone.' : 'Sent with Gmail’s name for you, or the address alone.'
 }
 
 /** The service's settings, or null while it is asked (or has none); and a setter that saves, giving an error in words. */
@@ -280,24 +294,53 @@ export const emptyImapForm = (service: ImapService): ImapForm => ({
   username: '',
 })
 
-/** How each service is named, and where its app password is made: said in the sheet, beside the password. */
-export const IMAP_SERVICES: Record<ImapService, { readonly name: string; readonly title: string; readonly password: string }> = {
+/**
+ * How each service is named, and how its app password is made, in the providers' own words: numbered steps, then
+ * notes, under the password field, with a button to the page where it is made. Few people know app passwords exist.
+ */
+export const IMAP_SERVICES: Record<
+  ImapService,
+  { readonly name: string; readonly title: string; readonly steps: readonly string[]; readonly notes: readonly string[]; readonly open: string | null }
+> = {
   zoho: {
     name: 'Zoho Mail',
     title: 'Add a Zoho Mail account',
-    password:
-      'With two-factor authentication on, make an app password at accounts.zoho.com (or your data centre’s), under Security › App passwords. Turn on IMAP access first, in Zoho Mail’s Settings › Mail accounts › IMAP.',
+    steps: [
+      'Open Zoho Accounts and go to Security › App passwords.',
+      'Choose Generate new password, name it Liberation Mail, and choose Generate.',
+      'Copy the password (Zoho shows it only once) and paste it here.',
+    ],
+    notes: [
+      'Without two-factor authentication, use your Zoho password.',
+      'Turn on IMAP first: in Zoho Mail, Settings › Mail accounts › your address › IMAP › IMAP access, then Save. Work accounts: your administrator may need to allow it.',
+    ],
+    open: 'Open Zoho Accounts',
   },
   icloud: {
     name: 'iCloud Mail',
     title: 'Add an iCloud Mail account',
-    password: 'An app-specific password, not your Apple Account password: make one at account.apple.com, under Sign-In and Security › App-Specific Passwords.',
+    steps: [
+      'Sign in at account.apple.com.',
+      'In Sign-In and Security, choose App-Specific Passwords.',
+      'Choose Generate an app-specific password, name it Liberation Mail, and paste the password here.',
+    ],
+    notes: ['Your Apple Account needs two-factor authentication.'],
+    open: 'Open Apple Account',
   },
   other: {
     name: 'IMAP',
     title: 'Add an IMAP account',
-    password: 'The password your mail provider gives mail apps. If the account uses two-factor authentication, make an app password there.',
+    steps: [],
+    notes: ['The password your mail provider gives mail apps. If the account uses two-factor authentication, make an app password there.'],
+    open: null,
   },
+}
+
+/** The page where [service]'s app password is made, opened in the browser; Zoho's at the chosen data centre. Null: none known. */
+export function appPasswordPage(service: ImapService, region: ZohoRegion): string | null {
+  if (service === 'zoho') return `https://accounts.zoho.${ZOHO_REGIONS.some(r => r.value === region) ? region : 'com'}/home#security/app_password`
+  if (service === 'icloud') return 'https://account.apple.com/'
+  return null
 }
 
 /** What an account is, in a word or two: Gmail, Zoho Mail, iCloud Mail, IMAP. */

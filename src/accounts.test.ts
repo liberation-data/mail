@@ -266,3 +266,55 @@ describe('an IMAP account whose password was refused', () => {
     expect(hasSignIn({ state: 'signed-out' })).toBe(false)
   })
 })
+
+describe('one name for every account', () => {
+  it('saves a name field only when it changed, on one line, empty for none', async () => {
+    const { nameChange } = await import('./accounts')
+    expect(nameChange(null, '')).toBeNull()
+    expect(nameChange(undefined, '   ')).toBeNull()
+    expect(nameChange('Robin Example', ' Robin  Example ')).toBeNull()
+    expect(nameChange(null, ' Robin\n Example ')).toBe('Robin Example')
+    expect(nameChange('Robin Example', '  ')).toBe('')
+  })
+
+  it('says what an account without its own name sends as', async () => {
+    const { sentAs } = await import('./accounts')
+    expect(sentAs({ provider: 'gmail' }, 'Robin Example')).toBe('Sent as Robin Example, your name above.')
+    expect(sentAs({ provider: 'imap' }, 'Robin Example')).toBe('Sent as Robin Example, your name above.')
+    expect(sentAs({}, null)).toBe('Sent with Gmail’s name for you, or the address alone.')
+    expect(sentAs({ provider: 'imap' }, '')).toBe('Sent with the address alone.')
+  })
+
+  it('sets the one name with the service’s settings', async () => {
+    const { savePreferences } = await import('./accounts')
+    const sent: unknown[] = []
+    const fetcher = (async (_path: string, init?: RequestInit) => {
+      sent.push(JSON.parse(String(init?.body)))
+      return new Response(JSON.stringify({ ownRepliesRead: true, name: 'Robin Example' }), { status: 200 })
+    }) as typeof fetch
+    expect(await savePreferences({ name: 'Robin Example' }, fetcher)).toEqual({ ownRepliesRead: true, name: 'Robin Example' })
+    expect(sent).toEqual([{ name: 'Robin Example' }])
+  })
+})
+
+describe('making an app password', () => {
+  it('opens the provider’s page: Zoho’s at the data centre chosen, Apple’s, none for another server', async () => {
+    const { appPasswordPage } = await import('./accounts')
+    expect(appPasswordPage('zoho', 'com')).toBe('https://accounts.zoho.com/home#security/app_password')
+    expect(appPasswordPage('zoho', 'com.au')).toBe('https://accounts.zoho.com.au/home#security/app_password')
+    expect(appPasswordPage('zoho', 'evil.example/' as never)).toBe('https://accounts.zoho.com/home#security/app_password')
+    expect(appPasswordPage('icloud', 'com')).toBe('https://account.apple.com/')
+    expect(appPasswordPage('other', 'com')).toBeNull()
+  })
+
+  it('gives steps and a button for Zoho Mail and iCloud Mail, and a line for another server', async () => {
+    const { IMAP_SERVICES } = await import('./accounts')
+    for (const s of ['zoho', 'icloud'] as const) {
+      expect(IMAP_SERVICES[s].steps).toHaveLength(3)
+      expect(IMAP_SERVICES[s].open).toMatch(/^Open /)
+    }
+    expect(IMAP_SERVICES.other.steps).toEqual([])
+    expect(IMAP_SERVICES.other.notes).toHaveLength(1)
+    expect(IMAP_SERVICES.other.open).toBeNull()
+  })
+})

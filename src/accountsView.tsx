@@ -1,12 +1,29 @@
 /*
  * Accounts as people see them: the first-run screen that signs in (HIG §8: one question, then hand over), and
- * Settings › Accounts, the one home for each account's name, signing out, and adding another.
+ * Settings › Accounts, the one home for your name (one for every account, or a different one on an account), signing
+ * out, and adding another.
  */
-import { useRef, useState } from 'react'
+import { useId, useRef, useState } from 'react'
 import { ActionSheet, Alert, Button, PopUpButton, Section, SegmentedControl, Sheet, TextField, Toggle } from '@liberation-data/desk/react'
 import { Icon } from './icons'
-import { addImapAccount, emptyImapForm, IMAP_SERVICES, providerName, renameAccount, signIn, signInAgainForm, signInProblem, signOut, useAccounts, usePreferences, ZOHO_REGIONS } from './accounts'
-import type { AccountJson, ImapField, ImapForm, ImapService, Security } from './accounts'
+import {
+  addImapAccount,
+  appPasswordPage,
+  emptyImapForm,
+  IMAP_SERVICES,
+  nameChange,
+  providerName,
+  renameAccount,
+  sentAs,
+  signIn,
+  signInAgainForm,
+  signInProblem,
+  signOut,
+  useAccounts,
+  usePreferences,
+  ZOHO_REGIONS,
+} from './accounts'
+import type { AccountJson, ImapField, ImapForm, ImapService, Preferences, Security } from './accounts'
 
 /** Signing in, as one button: waiting on the browser, and what went wrong. Shared by first run and Add account. */
 function useSignIn() {
@@ -111,6 +128,8 @@ export function ImapSheet({ service, again, onDone }: { readonly service: ImapSe
   const on = (key: 'email' | 'password' | 'imapHost' | 'imapPort' | 'smtpHost' | 'smtpPort' | 'username') => (e: { target: { value: string } }) => set(key)(e.target.value)
   const fieldError = (f: ImapField) => (error && error.field === f ? error.text : undefined)
   const info = IMAP_SERVICES[service]
+  const helpId = useId()
+  const page = appPasswordPage(service, form.region)
   const submit = async () => {
     if (busy) return
     setBusy(true)
@@ -183,10 +202,28 @@ export function ImapSheet({ service, again, onDone }: { readonly service: ImapSe
           autoComplete="off"
           value={form.password}
           onChange={on('password')}
-          help={info.password}
           error={fieldError('password')}
           autoFocus={Boolean(email)}
+          aria-describedby={helpId}
         />
+        {/* How to make one, in the provider's own words: few people know app passwords exist. */}
+        <div className="app-password-help" id={helpId}>
+          {info.steps.length > 0 && (
+            <ol className="desk-help">
+              {info.steps.map(step => (
+                <li key={step}>{step}</li>
+              ))}
+            </ol>
+          )}
+          {info.notes.map(note => (
+            <p key={note} className="desk-help">{note}</p>
+          ))}
+          {page && info.open && (
+            <div>
+              <Button size="small" onClick={() => window.open(page, '_blank', 'noopener,noreferrer')}>{info.open}</Button>
+            </div>
+          )}
+        </div>
         {service === 'zoho' && (
           <PopUpButton
             label="Data centre"
@@ -220,7 +257,10 @@ export function ImapSheet({ service, again, onDone }: { readonly service: ImapSe
   )
 }
 
-function AccountRow({ account, onNotice }: { readonly account: AccountJson; readonly onNotice: (notice: string | null) => void }) {
+function AccountRow({ account, oneName, onNotice }: { readonly account: AccountJson; readonly oneName: string | null; readonly onNotice: (notice: string | null) => void }) {
+  // On: this account sends as a name of its own, over the one name. Kept here too, so turning it on with nothing to
+  // prefill (no one name yet) shows the field until a name is typed.
+  const [own, setOwn] = useState(account.name != null)
   const [name, setName] = useState(account.name ?? '')
   const [error, setError] = useState<string | null>(null)
   const [asking, setAsking] = useState(false)
@@ -232,30 +272,41 @@ function AccountRow({ account, onNotice }: { readonly account: AccountJson; read
   const kind = providerName(account)
   const problem = signInProblem(account)
   const save = async () => {
-    if ((account.name ?? '') === name.trim()) return
-    setError(await renameAccount(account.id, name))
+    const change = nameChange(account.name, name)
+    if (change !== null) setError(await renameAccount(account.id, change))
+  }
+  const switchOwn = async (on: boolean) => {
+    setOwn(on)
+    setError(null)
+    // On: the one name to start from, kept at once so it stays this account's; off: its own name cleared.
+    const start = on ? (oneName ?? '') : ''
+    setName(start)
+    if ((account.name ?? '') !== start) setError(await renameAccount(account.id, start))
   }
   return (
     <Section title={account.email}>
       <div className="settings-rows">
-        <TextField
-          label="Your name"
-          value={name}
-          help={
-            imap
-              ? `Who your mail from ${account.email} will say it’s from. Left empty, your address alone.`
-              : `Who your mail from ${account.email} says it’s from. Left empty, it’s Gmail’s name for you, or your address alone.`
-          }
-          error={error ?? undefined}
-          onChange={e => setName(e.target.value)}
-          onBlur={() => void save()}
-          onKeyDown={e => e.key === 'Enter' && void save()}
+        <p className="desk-text-small desk-text-muted account-kind">
+          {imap ? `${kind}. Mail reads this account’s mail for now; changing it and sending from it come in the next update.` : kind}
+        </p>
+        <Toggle
+          checked={own}
+          onChange={(on: boolean) => void switchOwn(on)}
+          label="Use a different name for this account"
+          description={own ? undefined : sentAs(account, oneName)}
         />
-        {imap && (
-          <p className="desk-text-small desk-text-muted">
-            {kind}. Mail reads this account&rsquo;s mail for now; changing it and sending from it come in the next update.
-          </p>
+        {own && (
+          <TextField
+            label="Name for this account"
+            value={name}
+            help={`Who your mail from ${account.email} says it’s from.`}
+            error={error ?? undefined}
+            onChange={e => setName(e.target.value)}
+            onBlur={() => void save()}
+            onKeyDown={e => e.key === 'Enter' && void save()}
+          />
         )}
+        {!own && error && <p className="signin-status bad" role="alert">{error}</p>}
         {problem && <p className="signin-status bad">{problem}</p>}
         <SignInStatus phase={again.phase} onCancel={again.cancel} />
         <div className="account-actions">
@@ -264,7 +315,8 @@ function AccountRow({ account, onNotice }: { readonly account: AccountJson; read
               {again.phase.k === 'waiting' ? 'Waiting for Google…' : 'Sign in again…'}
             </Button>
           )}
-          <Button intent="destructive" disabled={leaving} onClick={() => setAsking(true)}>
+          {/* Plain, not destructive: the mail stays at the provider. The Alert keeps Return on Cancel. */}
+          <Button disabled={leaving} onClick={() => setAsking(true)}>
             {leaving ? 'Signing out…' : 'Sign out…'}
           </Button>
         </div>
@@ -298,15 +350,18 @@ function AccountRow({ account, onNotice }: { readonly account: AccountJson; read
 /** Settings › Accounts with real mail: each account, and Add account. */
 export function ServiceAccountsSettings() {
   const accounts = useAccounts()
+  const preferences = usePreferences()
   const { phase, start, cancel } = useSignIn()
   // Said after a sign-out, which outlives the account's own row.
   const [notice, setNotice] = useState<string | null>(null)
   if (!accounts) return <p className="desk-text-muted">Asking the Mail service…</p>
+  const oneName = preferences[0]?.name ?? null
   return (
     <div className="accounts-list">
       {notice && <p className="signin-status" role="status">{notice}</p>}
+      {accounts.accounts.length > 0 && <OneNameSetting preferences={preferences} />}
       {accounts.accounts.map(a => (
-        <AccountRow key={a.id} account={a} onNotice={setNotice} />
+        <AccountRow key={a.id} account={a} oneName={oneName} onNotice={setNotice} />
       ))}
       <div className="account-add">
         <div>
@@ -319,14 +374,44 @@ export function ServiceAccountsSettings() {
         <SignInStatus phase={phase} onCancel={cancel} />
         <p className="desk-text-small desk-text-muted">Gmail, Zoho Mail, iCloud Mail and other IMAP accounts. Microsoft accounts come later.</p>
       </div>
-      {accounts.accounts.length > 1 && <OwnRepliesSetting />}
+      {accounts.accounts.length > 1 && <OwnRepliesSetting preferences={preferences} />}
+    </div>
+  )
+}
+
+/** The service's settings and their setter, asked for once for the page (usePreferences). */
+type PreferencesState = ReturnType<typeof usePreferences>
+
+/** Your name: who your mail says it's from, on every account without a different one of its own. */
+function OneNameSetting({ preferences: [prefs, save] }: { readonly preferences: PreferencesState }) {
+  // Shown once the service has answered, so the field starts from the name kept.
+  return prefs ? <OneNameField prefs={prefs} save={save} /> : null
+}
+
+function OneNameField({ prefs, save }: { readonly prefs: Preferences; readonly save: PreferencesState[1] }) {
+  const [name, setName] = useState(prefs.name ?? '')
+  const [error, setError] = useState<string | null>(null)
+  const commit = async () => {
+    const change = nameChange(prefs.name, name)
+    if (change !== null) setError(await save({ name: change || null }))
+  }
+  return (
+    <div className="desk-fields">
+      <TextField
+        label="Your name"
+        value={name}
+        help="Who your mail says it’s from, on every account. Left empty, each service’s own name for you, or the address alone."
+        error={error ?? undefined}
+        onChange={e => setName(e.target.value)}
+        onBlur={() => void commit()}
+        onKeyDown={e => e.key === 'Enter' && void commit()}
+      />
     </div>
   )
 }
 
 /** Mark my own replies from my other accounts as read: the service does it as mail arrives. */
-function OwnRepliesSetting() {
-  const [prefs, save] = usePreferences()
+function OwnRepliesSetting({ preferences: [prefs, save] }: { readonly preferences: PreferencesState }) {
   const [error, setError] = useState<string | null>(null)
   if (!prefs) return null
   return (

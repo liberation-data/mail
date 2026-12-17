@@ -1112,3 +1112,7 @@ img.photo {
 .imap-form-row { display: flex; gap: var(--desk-space-3); align-items: flex-start; }
 .imap-form-row > :last-child { flex: 1; }
 .imap-form p { margin: 0; }
+/* How to make an app password: the steps, the notes, then the button to the provider's page, close under the field. */
+.app-password-help { display: flex; flex-direction: column; gap: var(--desk-space-2); margin-top: calc(-1 * var(--desk-space-3)); }
+.app-password-help ol { margin: 0; padding-left: var(--desk-space-5); }
+.account-kind { margin: 0; }
