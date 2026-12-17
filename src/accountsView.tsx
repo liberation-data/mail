@@ -3,10 +3,10 @@
  * Settings › Accounts, the one home for each account's name, signing out, and adding another.
  */
 import { useRef, useState } from 'react'
-import { Alert, Button, Section, TextField, Toggle } from '@liberation-data/desk/react'
+import { ActionSheet, Alert, Button, PopUpButton, Section, SegmentedControl, Sheet, TextField, Toggle } from '@liberation-data/desk/react'
 import { Icon } from './icons'
-import { renameAccount, signIn, signOut, useAccounts, usePreferences } from './accounts'
-import type { AccountJson } from './accounts'
+import { addImapAccount, emptyImapForm, IMAP_SERVICES, providerName, renameAccount, signIn, signOut, useAccounts, usePreferences, ZOHO_REGIONS } from './accounts'
+import type { AccountJson, ImapField, ImapForm, ImapService, Security } from './accounts'
 
 /** Signing in, as one button: waiting on the browser, and what went wrong. Shared by first run and Add account. */
 function useSignIn() {
@@ -62,7 +62,137 @@ export function Welcome() {
       )}
       <SignInStatus phase={phase} onCancel={cancel} />
       <p className="welcome-note">Mail asks Google to read, send and organise your mail. It can&rsquo;t delete mail for good or change your Gmail settings.</p>
+      <OtherAccountChoice onGoogle={null} label="Use Zoho Mail, iCloud Mail or another server…" />
     </div>
+  )
+}
+
+/**
+ * Add account: Google, or an IMAP account (Zoho Mail, iCloud Mail, another server), chosen in an action sheet
+ * beside the button (HIG §7: one thing done several ways), then the IMAP sheet. [onGoogle] null leaves Google out.
+ */
+function OtherAccountChoice({ onGoogle, label, disabled = false }: { readonly onGoogle: (() => void) | null; readonly label: string; readonly disabled?: boolean }) {
+  const anchor = useRef<HTMLButtonElement>(null)
+  const [choosing, setChoosing] = useState(false)
+  const [adding, setAdding] = useState<ImapService | null>(null)
+  const imap = (service: ImapService) => ({ label: service === 'other' ? 'Another IMAP server' : IMAP_SERVICES[service].name, onSelect: () => setAdding(service) })
+  return (
+    <>
+      <Button ref={anchor} intent={onGoogle ? undefined : 'quiet'} disabled={disabled} onClick={() => setChoosing(true)}>
+        {label}
+      </Button>
+      <ActionSheet
+        open={choosing}
+        anchor={anchor}
+        title="Add an account"
+        onDismiss={() => setChoosing(false)}
+        actions={[...(onGoogle ? [{ label: 'Google', onSelect: onGoogle }] : []), imap('zoho'), imap('icloud'), imap('other')]}
+      />
+      {adding && <ImapSheet service={adding} onDone={() => setAdding(null)} />}
+    </>
+  )
+}
+
+/**
+ * Adding an IMAP account: the address and app password, Zoho's data centre, or another server's names. Add signs in
+ * once to check them; what went wrong is said beside its field, or under the fields.
+ */
+export function ImapSheet({ service, email = '', onDone }: { readonly service: ImapService; readonly email?: string; readonly onDone: () => void }) {
+  const [form, setForm] = useState<ImapForm>({ ...emptyImapForm(service), email })
+  const [error, setError] = useState<{ field: ImapField; text: string } | null>(null)
+  const [busy, setBusy] = useState(false)
+  const set = <K extends keyof ImapForm>(key: K) => (value: ImapForm[K]) => {
+    setForm(f => ({ ...f, [key]: value }))
+    // An error lifts as the field it is about is fixed.
+    if (error && error.field === key) setError(null)
+  }
+  const on = (key: 'email' | 'password' | 'imapHost' | 'imapPort' | 'smtpHost' | 'smtpPort' | 'username') => (e: { target: { value: string } }) => set(key)(e.target.value)
+  const fieldError = (f: ImapField) => (error && error.field === f ? error.text : undefined)
+  const info = IMAP_SERVICES[service]
+  const submit = async () => {
+    if (busy) return
+    setBusy(true)
+    const done = await addImapAccount(form)
+    setBusy(false)
+    if (done.error) setError({ field: done.field ?? null, text: done.error })
+    else onDone()
+  }
+  const security = (label: string, value: Security, onChange: (v: Security) => void) => (
+    <SegmentedControl
+      label={label}
+      value={value}
+      onChange={onChange}
+      options={[
+        { value: 'ssl', label: 'SSL/TLS' },
+        { value: 'starttls', label: 'STARTTLS' },
+      ]}
+    />
+  )
+  return (
+    <Sheet
+      open
+      onDismiss={() => !busy && onDone()}
+      title={info.title}
+      description="Mail reads this account’s mail for now. Changing it and sending from it come in the next update."
+      actions={
+        <>
+          <Button onClick={onDone} disabled={busy}>Cancel</Button>
+          <Button intent="default" type="submit" form="imap-add" disabled={busy}>
+            {busy ? 'Signing in…' : 'Add account'}
+          </Button>
+        </>
+      }
+    >
+      <form
+        id="imap-add"
+        className="imap-form"
+        noValidate
+        onSubmit={e => {
+          e.preventDefault()
+          void submit()
+        }}
+      >
+        <TextField label="Email address" type="email" autoComplete="off" spellCheck={false} value={form.email} onChange={on('email')} error={fieldError('email')} autoFocus={!email} />
+        <TextField
+          label={service === 'other' ? 'Password' : 'App password'}
+          type="password"
+          autoComplete="off"
+          value={form.password}
+          onChange={on('password')}
+          help={info.password}
+          error={fieldError('password')}
+          autoFocus={Boolean(email)}
+        />
+        {service === 'zoho' && (
+          <PopUpButton
+            label="Data centre"
+            value={form.region}
+            onChange={set('region')}
+            options={ZOHO_REGIONS.map(r => ({ value: r.value, label: r.label, description: r.description }))}
+          />
+        )}
+        {service === 'other' && (
+          <>
+            <TextField label="IMAP server" placeholder="imap.example.com" spellCheck={false} value={form.imapHost} onChange={on('imapHost')} error={fieldError('imapHost')} />
+            <div className="imap-form-row">
+              {security('IMAP security', form.imapSecurity, set('imapSecurity'))}
+              <TextField label="IMAP port" inputMode="numeric" placeholder={form.imapSecurity === 'ssl' ? '993' : '143'} value={form.imapPort} onChange={on('imapPort')} error={fieldError('imapPort')} />
+            </div>
+            <TextField label="Username" spellCheck={false} value={form.username} onChange={on('username')} help="Left empty, your email address." />
+            <TextField label="SMTP server" placeholder="smtp.example.com" spellCheck={false} value={form.smtpHost} onChange={on('smtpHost')} help="For sending, which comes in the next update." error={fieldError('smtpHost')} />
+            <div className="imap-form-row">
+              {security('SMTP security', form.smtpSecurity, set('smtpSecurity'))}
+              <TextField label="SMTP port" inputMode="numeric" placeholder={form.smtpSecurity === 'ssl' ? '465' : '587'} value={form.smtpPort} onChange={on('smtpPort')} error={fieldError('smtpPort')} />
+            </div>
+          </>
+        )}
+        {error && error.field === null && (
+          <p className="signin-status bad" role="alert">
+            {error.text}
+          </p>
+        )}
+      </form>
+    </Sheet>
   )
 }
 
@@ -71,8 +201,11 @@ function AccountRow({ account, onNotice }: { readonly account: AccountJson; read
   const [error, setError] = useState<string | null>(null)
   const [asking, setAsking] = useState(false)
   const [leaving, setLeaving] = useState(false)
-  // A signed-out account signs in again the same way as a new one: Google's page, choosing this account.
+  // A signed-out account signs in again the same way as a new one: Google's page, or the IMAP sheet with a new password.
   const again = useSignIn()
+  const imap = account.provider === 'imap'
+  const [reentering, setReentering] = useState(false)
+  const kind = providerName(account)
   const save = async () => {
     if ((account.name ?? '') === name.trim()) return
     setError(await renameAccount(account.id, name))
@@ -83,17 +216,26 @@ function AccountRow({ account, onNotice }: { readonly account: AccountJson; read
         <TextField
           label="Your name"
           value={name}
-          help={`Who your mail from ${account.email} says it’s from. Left empty, it’s Gmail’s name for you, or your address alone.`}
+          help={
+            imap
+              ? `Who your mail from ${account.email} will say it’s from. Left empty, your address alone.`
+              : `Who your mail from ${account.email} says it’s from. Left empty, it’s Gmail’s name for you, or your address alone.`
+          }
           error={error ?? undefined}
           onChange={e => setName(e.target.value)}
           onBlur={() => void save()}
           onKeyDown={e => e.key === 'Enter' && void save()}
         />
+        {imap && (
+          <p className="desk-text-small desk-text-muted">
+            {kind}. Mail reads this account&rsquo;s mail for now; changing it and sending from it come in the next update.
+          </p>
+        )}
         {account.state === 'signed-out' && <p className="signin-status bad">Mail isn&rsquo;t signed in to this account, so no new mail comes in.</p>}
         <SignInStatus phase={again.phase} onCancel={again.cancel} />
         <div className="account-actions">
           {account.state === 'signed-out' && (
-            <Button onClick={() => void again.start()} disabled={again.phase.k === 'waiting'}>
+            <Button onClick={() => (imap ? setReentering(true) : void again.start())} disabled={again.phase.k === 'waiting'}>
               {again.phase.k === 'waiting' ? 'Waiting for Google…' : 'Sign in again…'}
             </Button>
           )}
@@ -105,7 +247,11 @@ function AccountRow({ account, onNotice }: { readonly account: AccountJson; read
       <Alert
         open={asking}
         title={`Sign out of ${account.email}?`}
-        message="Its mail on this computer is removed, and Mail’s access to the account ends. The mail stays in Gmail, and comes back if you sign in again."
+        message={
+          imap
+            ? `Its mail on this computer is removed, and Mail forgets its password. The mail stays in ${kind}, and comes back if you add the account again.`
+            : 'Its mail on this computer is removed, and Mail’s access to the account ends. The mail stays in Gmail, and comes back if you sign in again.'
+        }
         confirmLabel="Sign out"
         destructive
         onCancel={() => setAsking(false)}
@@ -119,6 +265,7 @@ function AccountRow({ account, onNotice }: { readonly account: AccountJson; read
           onNotice(notice)
         }}
       />
+      {reentering && <ImapSheet service={account.service ?? 'other'} email={account.email} onDone={() => setReentering(false)} />}
     </Section>
   )
 }
@@ -138,12 +285,14 @@ export function ServiceAccountsSettings() {
       ))}
       <div className="account-add">
         <div>
-          <Button onClick={() => void start()} disabled={phase.k === 'waiting' || !accounts.canSignIn}>
-            {phase.k === 'waiting' ? 'Waiting for Google…' : 'Add account…'}
-          </Button>
+          <OtherAccountChoice
+            onGoogle={accounts.canSignIn ? () => void start() : null}
+            label={phase.k === 'waiting' ? 'Waiting for Google…' : 'Add account…'}
+            disabled={phase.k === 'waiting'}
+          />
         </div>
         <SignInStatus phase={phase} onCancel={cancel} />
-        <p className="desk-text-small desk-text-muted">Gmail accounts only for now. Microsoft and other IMAP accounts come later.</p>
+        <p className="desk-text-small desk-text-muted">Gmail, Zoho Mail, iCloud Mail and other IMAP accounts. Microsoft accounts come later.</p>
       </div>
       {accounts.accounts.length > 1 && <OwnRepliesSetting />}
     </div>

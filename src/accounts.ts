@@ -10,6 +10,10 @@ export interface AccountJson {
   readonly email: string
   readonly name: string | null
   readonly state: 'signed-in' | 'signed-out'
+  /** gmail, or imap (Zoho Mail, iCloud Mail, another server); a service from before IMAP gives none: Gmail. */
+  readonly provider?: 'gmail' | 'imap'
+  /** For IMAP: whose servers. */
+  readonly service?: ImapService | null
 }
 export interface SignInJson {
   readonly state: 'waiting' | 'signed-in' | 'failed'
@@ -106,7 +110,7 @@ export async function signIn(
 }
 
 /** A change the service makes: its answer, or an error in words. */
-async function write(fetcher: typeof fetch, method: 'PUT' | 'DELETE', path: string, body?: unknown): Promise<Response | string> {
+async function write(fetcher: typeof fetch, method: 'POST' | 'PUT' | 'DELETE', path: string, body?: unknown): Promise<Response | string> {
   try {
     const res = await fetcher(path, {
       method,
@@ -212,4 +216,140 @@ export function accountLabels(emails: readonly string[]): ReadonlyMap<string, st
   const named = emails.map((e, i) => (shared(bases[i]!) ? `${bases[i]} · ${e.slice(0, e.lastIndexOf('@'))}` : bases[i]!))
   const still = tally(named)
   return new Map(emails.map((e, i) => [e, still(named[i]!) ? e : named[i]!]))
+}
+
+/** The IMAP accounts Mail can add: Zoho Mail and iCloud Mail with their servers filled in, or any other by its names. */
+export type ImapService = 'zoho' | 'icloud' | 'other'
+
+/** Zoho's data centres, by the ending of their server names (the account's own: zoho.eu for an account made in Europe). */
+export const ZOHO_REGIONS = [
+  { value: 'com', label: 'zoho.com', description: 'United States and most countries' },
+  { value: 'eu', label: 'zoho.eu', description: 'Europe' },
+  { value: 'in', label: 'zoho.in', description: 'India' },
+  { value: 'com.au', label: 'zoho.com.au', description: 'Australia' },
+] as const
+export type ZohoRegion = (typeof ZOHO_REGIONS)[number]['value']
+
+export type Security = 'ssl' | 'starttls'
+
+/** What the Add account sheet asks for an IMAP account. */
+export interface ImapForm {
+  readonly service: ImapService
+  readonly email: string
+  readonly password: string
+  readonly region: ZohoRegion
+  readonly imapHost: string
+  readonly imapPort: string
+  readonly imapSecurity: Security
+  readonly smtpHost: string
+  readonly smtpPort: string
+  readonly smtpSecurity: Security
+  readonly username: string
+}
+
+export const emptyImapForm = (service: ImapService): ImapForm => ({
+  service,
+  email: '',
+  password: '',
+  region: 'com',
+  imapHost: '',
+  imapPort: '',
+  imapSecurity: 'ssl',
+  smtpHost: '',
+  smtpPort: '',
+  smtpSecurity: 'ssl',
+  username: '',
+})
+
+/** How each service is named, and where its app password is made: said in the sheet, beside the password. */
+export const IMAP_SERVICES: Record<ImapService, { readonly name: string; readonly title: string; readonly password: string }> = {
+  zoho: {
+    name: 'Zoho Mail',
+    title: 'Add a Zoho Mail account',
+    password:
+      'With two-factor authentication on, make an app password at accounts.zoho.com (or your data centre’s), under Security › App passwords. Turn on IMAP access first, in Zoho Mail’s Settings › Mail accounts › IMAP.',
+  },
+  icloud: {
+    name: 'iCloud Mail',
+    title: 'Add an iCloud Mail account',
+    password: 'An app-specific password, not your Apple Account password: make one at account.apple.com, under Sign-In and Security › App-Specific Passwords.',
+  },
+  other: {
+    name: 'IMAP',
+    title: 'Add an IMAP account',
+    password: 'The password your mail provider gives mail apps. If the account uses two-factor authentication, make an app password there.',
+  },
+}
+
+/** What an account is, in a word or two: Gmail, Zoho Mail, iCloud Mail, IMAP. */
+export const providerName = (a: Pick<AccountJson, 'provider' | 'service'>): string =>
+  a.provider === 'imap' ? IMAP_SERVICES[a.service ?? 'other'].name : 'Gmail'
+
+/** A field of the sheet the error is about, to show it beside that field; null: the sheet's own. */
+export type ImapField = 'email' | 'password' | 'imapHost' | 'imapPort' | 'smtpHost' | 'smtpPort' | null
+
+const ADDRESS = /^[^@\s]+@[^@\s]+\.[^@\s]+$/
+const portOk = (p: string) => p.trim() === '' || (/^\d+$/.test(p.trim()) && Number(p) >= 1 && Number(p) <= 65535)
+
+/** What must be fixed before Mail tries to sign in, said beside its field; null when it can try. */
+export function checkImapForm(f: ImapForm): { readonly field: ImapField; readonly error: string } | null {
+  if (!ADDRESS.test(f.email.trim())) return { field: 'email', error: 'Enter your whole email address, such as name@example.com.' }
+  if (f.password === '') return { field: 'password', error: 'Enter the app password.' }
+  if (f.service !== 'other') return null
+  if (f.imapHost.trim() === '') return { field: 'imapHost', error: 'Enter the IMAP server’s name, such as imap.example.com.' }
+  if (!portOk(f.imapPort)) return { field: 'imapPort', error: 'A port is a number from 1 to 65535.' }
+  if (!portOk(f.smtpPort)) return { field: 'smtpPort', error: 'A port is a number from 1 to 65535.' }
+  return null
+}
+
+/** The body of POST /api/accounts/imap: only what the service applies to, trimmed; empty ports left to the service. */
+export function imapRequestBody(f: ImapForm): Record<string, unknown> {
+  const body: Record<string, unknown> = { provider: f.service, email: f.email.trim(), password: f.password }
+  if (f.service === 'zoho') body.region = f.region
+  if (f.service === 'other') {
+    body.imapHost = f.imapHost.trim()
+    body.imapSecurity = f.imapSecurity
+    if (f.imapPort.trim()) body.imapPort = Number(f.imapPort)
+    if (f.smtpHost.trim()) {
+      body.smtpHost = f.smtpHost.trim()
+      body.smtpSecurity = f.smtpSecurity
+      if (f.smtpPort.trim()) body.smtpPort = Number(f.smtpPort)
+    }
+    if (f.username.trim()) body.username = f.username.trim()
+  }
+  return body
+}
+
+/** Which field the service's refusal is about, by what it says; null: the sheet's own. */
+function fieldOf(status: number, error: string): ImapField {
+  if (status === 401) return 'password'
+  if (status !== 400) return null
+  if (/email address/i.test(error)) return 'email'
+  if (/IMAP server|server name/i.test(error)) return 'imapHost'
+  return null
+}
+
+/**
+ * Adds an IMAP account: the service logs in once to check the password, then keeps it in the keyring and starts the
+ * account's sync. Gives the account, or an error in words and the field it is about.
+ */
+export async function addImapAccount(
+  form: ImapForm,
+  fetcher: typeof fetch = fetch,
+): Promise<{ readonly account?: AccountJson; readonly error?: string; readonly field?: ImapField }> {
+  const invalid = checkImapForm(form)
+  if (invalid) return invalid
+  let res: Response
+  try {
+    res = await fetcher('/api/accounts/imap', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(imapRequestBody(form)) })
+  } catch {
+    return { error: 'Mail couldn’t reach its service.', field: null }
+  }
+  const said = (await res.json().catch(() => null)) as (AccountJson & { error?: string }) | null
+  if (!res.ok) {
+    const error = said?.error ?? `The Mail service said no (HTTP ${res.status}).`
+    return { error, field: fieldOf(res.status, error) }
+  }
+  await changed(fetcher)
+  return { account: said ?? undefined }
 }

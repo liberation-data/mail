@@ -1081,3 +1081,8 @@ img.photo {
 .account-own-replies {
   padding-top: var(--desk-space-16);
 }
+/* Adding an IMAP account: the sheet's fields in a column, security beside its port. */
+.imap-form { display: flex; flex-direction: column; gap: var(--desk-space-3); min-width: min(420px, 80vw); }
+.imap-form-row { display: flex; gap: var(--desk-space-3); align-items: flex-end; }
+.imap-form-row > :last-child { flex: 1; }
+.imap-form p { margin: 0; }

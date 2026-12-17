@@ -106,15 +106,18 @@ describe('appHandler', () => {
     const id = encodeURIComponent('gmail:ada@example.org')
     expect((await handle(new Request(`${ORIGIN}/api/accounts/${id}`, { method: 'PUT', body: '{"name":"Ada"}', headers: { 'content-type': 'application/json' } }))).status).toBe(200)
     expect((await handle(new Request(`${ORIGIN}/api/accounts/${id}`, { method: 'DELETE' }))).status).toBe(200)
+    // An IMAP account is added from the page: its address and app password go to the service, with the secret.
+    expect((await handle(new Request(`${ORIGIN}/api/accounts/imap`, { method: 'POST', body: '{"email":"ada@example.org"}', headers: { 'content-type': 'application/json' } }))).status).toBe(200)
     for (const [, init] of fetcher.mock.calls) expect(init.headers['x-mail-secret']).toBe('the-secret')
     expect(fetcher.mock.calls.map(([url, init]) => `${init.method} ${url}`)).toEqual([
       `PUT http://127.0.0.1:6123/api/accounts/${id}`,
       `DELETE http://127.0.0.1:6123/api/accounts/${id}`,
+      'POST http://127.0.0.1:6123/api/accounts/imap',
     ])
-    for (const [path, method] of [['/api/accounts/sign-in', 'POST'], [`/api/accounts/${id}/x`, 'PUT'], ['/api/accounts', 'DELETE'], [`/api/accounts/${id}`, 'POST']]) {
+    for (const [path, method] of [['/api/accounts/sign-in', 'POST'], [`/api/accounts/${id}/x`, 'PUT'], ['/api/accounts', 'DELETE'], [`/api/accounts/${id}`, 'POST'], ['/api/accounts/imap/x', 'POST']]) {
       expect((await handle(new Request(`${ORIGIN}${path}`, { method, body: method === 'DELETE' ? null : '{}' }))).status).toBe(405)
     }
-    expect(fetcher).toHaveBeenCalledTimes(2)
+    expect(fetcher).toHaveBeenCalledTimes(3)
   })
 
   it('says a send whose answer was lost may have gone, so it is not simply sent again', async () => {

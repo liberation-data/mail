@@ -160,3 +160,70 @@ describe('signing out at Google', () => {
     expect((await signOut('gmail:ada@example.org', answer(undefined))).notice).toBeNull()
   })
 })
+
+describe('adding an IMAP account', () => {
+  const form = async (service: 'zoho' | 'icloud' | 'other', change: Record<string, string> = {}) => {
+    const { emptyImapForm } = await import('./accounts')
+    return { ...emptyImapForm(service), email: ' Ada@Example.org ', password: 'made-up-app-password', ...change }
+  }
+
+  it('says what to fix beside its field before asking the service', async () => {
+    const { checkImapForm } = await import('./accounts')
+    expect(checkImapForm(await form('zoho', { email: 'ada' }))?.field).toBe('email')
+    expect(checkImapForm(await form('icloud', { password: '' }))?.field).toBe('password')
+    expect(checkImapForm(await form('icloud'))).toBeNull()
+    expect(checkImapForm(await form('other'))?.field).toBe('imapHost')
+    expect(checkImapForm(await form('other', { imapHost: 'imap.example.org', imapPort: '99999' }))?.field).toBe('imapPort')
+    expect(checkImapForm(await form('other', { imapHost: 'imap.example.org', smtpPort: 'x' }))?.field).toBe('smtpPort')
+    expect(checkImapForm(await form('other', { imapHost: 'imap.example.org', imapPort: '993' }))).toBeNull()
+  })
+
+  it('sends only what the service applies to: Zoho its data centre, another server its names', async () => {
+    const { imapRequestBody } = await import('./accounts')
+    expect(imapRequestBody(await form('zoho', { region: 'eu', imapHost: 'ignored' }))).toEqual({
+      provider: 'zoho',
+      email: 'Ada@Example.org',
+      password: 'made-up-app-password',
+      region: 'eu',
+    })
+    expect(imapRequestBody(await form('icloud'))).toEqual({ provider: 'icloud', email: 'Ada@Example.org', password: 'made-up-app-password' })
+    expect(imapRequestBody(await form('other', { imapHost: ' imap.example.org ', imapPort: '993', smtpHost: 'smtp.example.org', smtpSecurity: 'starttls', username: ' ada ' }))).toEqual({
+      provider: 'other',
+      email: 'Ada@Example.org',
+      password: 'made-up-app-password',
+      imapHost: 'imap.example.org',
+      imapSecurity: 'ssl',
+      imapPort: 993,
+      smtpHost: 'smtp.example.org',
+      smtpSecurity: 'starttls',
+      username: 'ada',
+    })
+  })
+
+  it('posts to the service, and puts a refusal beside the password', async () => {
+    const { addImapAccount } = await import('./accounts')
+    const calls: string[] = []
+    const fetcher = (status: number, body: unknown) =>
+      (async (url: string, init?: RequestInit) => {
+        calls.push(`${init?.method ?? 'GET'} ${url}`)
+        const reply = url === '/api/accounts/imap' ? body : url.startsWith('/api/accounts') ? { accounts: [], canSignIn: true, signIn: null } : { threads: [], next: null }
+        return new Response(JSON.stringify(reply), { status: url === '/api/accounts/imap' ? status : 200, headers: { 'content-type': 'application/json' } })
+      }) as unknown as typeof fetch
+    const refused = await addImapAccount(await form('icloud'), fetcher(401, { error: 'iCloud Mail turned down the address and password.' }))
+    expect(refused).toEqual({ error: 'iCloud Mail turned down the address and password.', field: 'password' })
+    const unreachable = await addImapAccount(await form('icloud'), fetcher(502, { error: 'Mail couldn’t find the server imap.mail.me.com.' }))
+    expect(unreachable.field).toBeNull()
+    const ada = { id: 'imap:ada@example.org', email: 'ada@example.org', name: null, state: 'signed-in', provider: 'imap', service: 'icloud' }
+    expect((await addImapAccount(await form('icloud'), fetcher(200, ada))).account).toEqual(ada)
+    expect(calls).toContain('POST /api/accounts/imap')
+  })
+
+  it('names each account by its provider', async () => {
+    const { providerName } = await import('./accounts')
+    expect(providerName({})).toBe('Gmail')
+    expect(providerName({ provider: 'gmail' })).toBe('Gmail')
+    expect(providerName({ provider: 'imap', service: 'zoho' })).toBe('Zoho Mail')
+    expect(providerName({ provider: 'imap', service: 'icloud' })).toBe('iCloud Mail')
+    expect(providerName({ provider: 'imap', service: null })).toBe('IMAP')
+  })
+})
