@@ -117,6 +117,7 @@ class ThreadingTest {
         assertEquals(mapOf(Ids.message(home, "h1") to emptySet<String>()), store.labelsOf(listOf(Ids.message(home, "h1"), Ids.message(home, "h2"))))
         assertEquals(listOf(Ids.message(home, "h1")), store.copiesOf("h1@x"))
         assertEquals(emptyList(), store.copiesOf("h2@x"))
+        assertEquals(listOf("h1@x"), store.messageIdNodes(), "a message deleted meanwhile leaves no Message-ID behind")
         assertEquals(0L, store.threadingUnreadCount(home))
     }
 

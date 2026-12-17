@@ -572,8 +572,8 @@ class ApiServer(
             "firstSyncFinishedAt" to iso(a?.firstSyncFinishedAt),
             "lastSyncAt" to iso(a?.lastSyncAt),
             "lastError" to p?.lastError,
-            /** Messages stored before Mail kept threading headers, still to have them read (see SyncEngine). */
-            "threadingToRead" to account?.let(store::threadingUnreadCount),
+            /** Messages stored before Mail kept threading headers, still to have them read; null until a run counts. */
+            "threadingToRead" to p?.threadingLeft,
             "content" to mapOf(
                 "stored" to account?.let(store::contentCounts),
                 "activity" to c?.phase,

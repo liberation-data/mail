@@ -26,6 +26,11 @@ data class Progress(
     @Volatile var runStartedAt: Long? = null,
     @Volatile var lastError: String? = null,
     @Volatile var lastIncrementalAt: Long? = null,
+    /**
+     * Messages stored before Mail kept threading headers, still to have them read, as the last run counted; null
+     * until a run has. Kept here so the status needn't count on every request, and once 0 a run needn't count again.
+     */
+    @Volatile var threadingLeft: Long? = null,
 )
 
 /**
@@ -205,7 +210,9 @@ class SyncEngine(
      */
     private fun readThreading(account: String) {
         if (threadingPerRun <= 0) return
+        if (progress.threadingLeft == 0L) return
         var left = store.threadingUnreadCount(account)
+        progress.threadingLeft = left
         if (left == 0L) return
         progress.phase = "reading threading headers"
         val pool = Executors.newFixedThreadPool(concurrency)
@@ -222,6 +229,7 @@ class SyncEngine(
                 store.saveThreading(got)
                 done += nodes.size
                 left -= nodes.size
+                progress.threadingLeft = maxOf(0, left)
             }
             log("Read threading headers of $done messages; ${maxOf(0, left)} to go")
         } finally {

@@ -273,7 +273,9 @@ class MailStore(file: Path) : AutoCloseable {
                 """,
                 mapOf("rows" to nodes.map { mapOf("m" to it.id, "messageId" to it.messageId, "inReplyTo" to it.inReplyTo, "references" to it.references) }),
             )
-            linkThreading(nodes)
+            // Linked only for messages still held: a deleted one's headers would leave a Message-ID no message is, with links.
+            val held = nodes.chunked(500).flatMap { b -> ids("UNWIND \$ids AS id MATCH (m:Message {id: id}) RETURN m.id", b.map { it.id }) }.toHashSet()
+            linkThreading(nodes.filter { it.id in held })
         }
     }
 
