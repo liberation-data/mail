@@ -49,15 +49,22 @@ export const MODELS = {
   draft: 'Qwen3 4B',
 } as const
 
+/**
+ * Up to two initials for an avatar: the first character of each word that starts with a capital letter (any script)
+ * or a digit ("Rose Mary" RM, "2Apply" 2, "Émile Zola" ÉZ); with none, the first letter or digit of the name, made
+ * upper case ("hello" H, "王芳" 王).
+ */
+export function initialsOf(name: string): string {
+  const words = name.split(/\s+/).map(w => w.replace(/^[^\p{L}\p{N}]+/u, '')).filter(Boolean)
+  const marked = words.filter(w => /^[\p{Lu}\p{Lt}\p{N}]/u.test(w))
+  const firsts = (marked.length ? marked : words.slice(0, 1)).slice(0, 2).map(w => Array.from(w)[0]!.toUpperCase())
+  return firsts.join('')
+}
+
 /** A person's initials on their colour. `name`: the name this message gives them, when it isn't their usual one. */
 export function Avatar({ id, size = 32, name }: { readonly id: string; readonly size?: number; readonly name?: string }) {
   const p = person(id)
-  const initials = (name ?? p.name)
-    .split(/\s+/)
-    .filter(w => /^[A-Z]/.test(w))
-    .slice(0, 2)
-    .map(w => w[0])
-    .join('')
+  const initials = initialsOf(name ?? p.name)
   return (
     <span className="avatar" aria-hidden="true" style={{ width: size, height: size, fontSize: size * 0.4, ['--hue' as string]: p.hue }}>
       {initials}
