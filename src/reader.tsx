@@ -1,0 +1,255 @@
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { Button, Sheet, useDesk } from '@liberation-data/desk/react'
+import { person, ME } from './data'
+import type { Attachment, Message, Thread } from './data'
+import { Icon } from './icons'
+import { SANDBOX, srcdoc } from './mailHtml'
+import { parsePlain } from '@liberation-data/desk/editor'
+import type { Block } from '@liberation-data/desk/editor'
+import { loadBodies, SOURCE } from './source'
+import { Avatar, Commands, FileThumb, fullDate, MODELS, ModelNote, openFile, snippet, when } from './ui'
+import { useCommand } from '@liberation-data/desk/react'
+
+/*
+ * One conversation, read top to bottom. Earlier messages fold to a line each; the newest, and any unread,
+ * open. A long thread starts with a summary, and says which model wrote it. Real mail's bodies come from the
+ * service as the thread opens (the snippet shows meanwhile); HTML mail is shown in a sandboxed frame (MailHtml).
+ */
+
+/**
+ * A message's HTML, in a frame that runs nothing and loads nothing from the web (see mailHtml.ts). Pictures from the
+ * web wait for Load images, as Apple Mail's privacy default does. The frame grows to fit what it shows.
+ */
+function MailHtml({ html, remote }: { readonly html: string; readonly remote: boolean }) {
+  const [images, setImages] = useState(false)
+  const [height, setHeight] = useState(80)
+  const frame = useRef<HTMLIFrameElement>(null)
+  const doc = useMemo(() => srcdoc(html, { origin: location.origin, images }), [html, images])
+  const observer = useRef<ResizeObserver | null>(null)
+  useEffect(() => () => observer.current?.disconnect(), [])
+  const fit = () => {
+    const d = frame.current?.contentDocument
+    if (d?.body) setHeight(Math.max(40, Math.ceil(d.body.getBoundingClientRect().height)))
+  }
+  const loaded = () => {
+    fit()
+    const d = frame.current?.contentDocument
+    if (!d?.body) return
+    // Pictures arrive after the frame loads; each one may make it taller.
+    for (const img of d.images) img.addEventListener('load', fit)
+    observer.current?.disconnect()
+    try {
+      observer.current = new ResizeObserver(fit)
+      observer.current.observe(d.body)
+    } catch {
+      observer.current = null
+    }
+  }
+  return (
+    <>
+      {remote && !images && (
+        <div className="remote-bar" role="note">
+          <Icon name="photo" size={14} />
+          <span>Pictures from the web are not loaded, so the sender can’t tell when you read this.</span>
+          <Button size="small" onClick={() => setImages(true)}>Load images</Button>
+        </div>
+      )}
+      <iframe
+        ref={frame}
+        className="mail-html"
+        title="Message"
+        sandbox={SANDBOX}
+        referrerPolicy="no-referrer"
+        srcDoc={doc}
+        style={{ blockSize: height }}
+        onLoad={loaded}
+      />
+    </>
+  )
+}
+
+/** Plain text as its writer laid it out: paragraphs, lists, and quotes with a bar for each level (Desk's parsePlain). */
+function Blocks({ blocks }: { readonly blocks: readonly Block[] }) {
+  return blocks.map((b, i) => {
+    if (b.kind === 'para') return <p key={i}>{b.text}</p>
+    if (b.kind === 'quote')
+      return (
+        <blockquote key={i} className="mail-quote">
+          <Blocks blocks={b.blocks} />
+        </blockquote>
+      )
+    const items = b.items.map((item, j) => <li key={j}>{item}</li>)
+    return b.ordered ? (
+      <ol key={i} start={b.start}>
+        {items}
+      </ol>
+    ) : (
+      <ul key={i}>{items}</ul>
+    )
+  })
+}
+
+function Body({ m }: { readonly m: Message }) {
+  const blocks = useMemo(() => (m.html ? [] : parsePlain(m.body)), [m.html, m.body])
+  if (m.html) return <MailHtml html={m.html} remote={Boolean(m.remoteImages)} />
+  return (
+    <div className={m.loaded === false ? 'message-text loading' : 'message-text'} aria-busy={m.loaded === false || undefined}>
+      <Blocks blocks={blocks} />
+    </div>
+  )
+}
+
+export function Reader({
+  thread,
+  wasUnread,
+  onReply,
+  back,
+}: {
+  readonly thread: Thread | undefined
+  /** Unread when it was chosen: choosing marks it read before it gets here. */
+  readonly wasUnread?: boolean
+  readonly onReply: (mode: 'reply' | 'replyAll' | 'forward') => void
+  /** Opened from the media grid: a way back to it. */
+  readonly back?: { readonly label: string; readonly onBack: () => void }
+}) {
+  const [open, setOpen] = useState<ReadonlySet<string>>(new Set())
+  const [viewing, setViewing] = useState<Attachment | null>(null)
+  const desk = useDesk()
+
+  // Real mail: its bodies, fetched now if the service hasn't yet.
+  useEffect(() => {
+    if (thread && SOURCE === 'service') void loadBodies(thread.id)
+  }, [thread?.id])
+
+  // A new thread opens its newest message, and any that were unread.
+  useEffect(() => {
+    if (!thread) return
+    const last = thread.messages.at(-1)!
+    setOpen(new Set(thread.unread || wasUnread ? thread.messages.slice(-2).map(m => m.id) : [last.id]))
+    // Only when the thread changes, not as it is marked read.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [thread?.id])
+
+  useCommand(Commands.expandAll, () => setOpen(new Set(thread?.messages.map(m => m.id))), { enabled: Boolean(thread && thread.messages.length > 1) })
+  useCommand(Commands.collapseAll, () => setOpen(new Set(thread ? [thread.messages.at(-1)!.id] : [])), { enabled: Boolean(thread && thread.messages.length > 1) })
+
+  if (!thread) {
+    return (
+      <div className="reader-empty">
+        <Icon name="inbox" size={40} />
+        <p>No message selected</p>
+      </div>
+    )
+  }
+
+  const people = [...new Set(thread.messages.flatMap(m => [m.from, ...m.to]))].filter(id => id !== ME)
+  const showPerson = (id: string) => desk.open('person', { route: id })
+  const toggle = (id: string) =>
+    setOpen(prev => {
+      const next = new Set(prev)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
+
+  return (
+    <article className="reader" aria-label={thread.subject}>
+      <div className="reader-tools" role="toolbar" aria-label="Message">
+        {back && (
+          <>
+            <Button intent="quiet" size="small" onClick={back.onBack} aria-label={`Back to ${back.label}`}>‹ {back.label}</Button>
+            <span className="tools-rule" aria-hidden="true" />
+          </>
+        )}
+        <Button intent="quiet" size="small" icon={<Icon name="reply" />} onClick={() => onReply('reply')}>Reply</Button>
+        <Button intent="quiet" size="small" icon={<Icon name="replyAll" />} onClick={() => onReply('replyAll')}>Reply all</Button>
+        <Button intent="quiet" size="small" icon={<Icon name="forward" />} onClick={() => onReply('forward')}>Forward</Button>
+      </div>
+      <header className="reader-head">
+        <h1>{thread.subject}</h1>
+        <p className="reader-people">
+          {people.map((id, i) => (
+            <span key={id}>
+              {i > 0 && ', '}
+              <button type="button" className="link" onClick={() => showPerson(id)}>{person(id).name}</button>
+            </span>
+          ))}
+          {thread.messages.length > 1 && <span className="reader-count"> · {thread.messages.length} messages</span>}
+        </p>
+      </header>
+      {thread.summary && (
+        <aside className="summary" aria-label="Summary">
+          <p>{thread.summary}</p>
+          <ModelNote model={MODELS.summary} what="Summarised" />
+        </aside>
+      )}
+      <ol className="messages">
+        {thread.messages.map(m => {
+          const isOpen = open.has(m.id)
+          return (
+            <li key={m.id} className="message" data-open={isOpen || undefined}>
+              <button type="button" className="message-head" aria-expanded={isOpen} onClick={() => toggle(m.id)}>
+                <Avatar id={m.from} size={36} {...(m.fromName ? { name: m.fromName } : {})} />
+                <span className="message-who">
+                  <strong>{m.fromName ?? person(m.from).name}</strong>
+                  {isOpen ? (
+                    <span className="message-to">To: {m.to.map(id => (id === ME ? 'Me' : person(id).name)).join(', ')}</span>
+                  ) : (
+                    <span className="message-snippet">{snippet(m)}</span>
+                  )}
+                </span>
+                <time dateTime={m.at} title={fullDate(m.at)}>{when(m.at)}</time>
+              </button>
+              {isOpen && (
+                <div className="message-body">
+                  <Body m={m} />
+                  {m.attachments && m.attachments.length > 0 && (
+                    <div className="files">
+                      {m.attachments.map(a => (
+                        <figure key={a.id} className="file">
+                          <button
+                            type="button"
+                            className="file-open"
+                            onClick={() => (a.url && a.kind !== 'photo' ? openFile(a) : setViewing(a))}
+                            aria-label={`Open ${a.name}`}
+                          >
+                            <FileThumb file={a} className="file-picture" />
+                          </button>
+                          <figcaption>
+                            <span className="file-name">{a.name}</span>
+                            <span className="file-meta">{a.size}</span>
+                            {a.caption && a.kind === 'photo' && <span className="file-caption">{a.caption}</span>}
+                          </figcaption>
+                        </figure>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+            </li>
+          )
+        })}
+      </ol>
+      {thread.messages.some(m => m.attachments?.some(a => a.kind === 'photo')) && (
+        <p className="reader-foot">
+          <ModelNote model={MODELS.vision} what="Pictures described" />
+        </p>
+      )}
+      <Sheet
+        open={viewing !== null}
+        onDismiss={() => setViewing(null)}
+        title={viewing?.name ?? ''}
+        description={viewing?.caption}
+        actions={<Button intent="default" onClick={() => setViewing(null)}>Done</Button>}
+      >
+        {viewing && (viewing.scene || viewing.url) && viewing.kind === 'photo' && <FileThumb file={viewing} className="viewer-picture" large />}
+        {viewing && !viewing.scene && viewing.kind !== 'photo' && (
+          <div className="viewer-doc">
+            <Icon name="doc" size={48} />
+            <p>{viewing.name} · {viewing.size}</p>
+          </div>
+        )}
+      </Sheet>
+    </article>
+  )
+}

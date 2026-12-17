@@ -1,0 +1,190 @@
+package org.liberationdata.mail.sync
+
+import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
+import com.sun.net.httpserver.HttpExchange
+import com.sun.net.httpserver.HttpServer
+import org.liberationdata.mail.gmail.GmailClient
+import org.liberationdata.mail.gmail.GmailMessage
+import org.liberationdata.mail.gmail.Ids
+import org.liberationdata.mail.gmail.Mapping
+import org.liberationdata.mail.gmail.OAuthToken
+import org.liberationdata.mail.gmail.Parts
+import org.liberationdata.mail.gmail.RateLimiter
+import org.liberationdata.mail.search.SearchIndex
+import org.liberationdata.mail.store.AccountNode
+import org.liberationdata.mail.store.ContentFiles
+import org.liberationdata.mail.store.MailStore
+import org.liberationdata.mail.store.Place
+import java.net.InetSocketAddress
+import java.nio.file.Files
+import java.nio.file.Path
+import java.util.Collections
+import java.util.concurrent.ConcurrentHashMap
+import kotlin.io.path.deleteRecursively
+import kotlin.test.AfterTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+/** Bodies and files from a made-up Gmail on localhost, which answers only GETs, as the real client only sends them. */
+class ContentFetcherTest {
+    private val json = jacksonObjectMapper()
+    private val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+    private val dir: Path = Files.createTempDirectory("content-fetch-test")
+    private val methods = ConcurrentHashMap.newKeySet<String>()
+    /** The message ids asked for in full, in order. */
+    private val fullGets = Collections.synchronizedList(mutableListOf<String>())
+    private val attachmentGets = Collections.synchronizedList(mutableListOf<String>())
+    private val day = 86_400_000L
+    private val now = 100 * day
+    private val acct = Ids.account("me@example.com")
+    /** id to days ago; m1 the oldest. */
+    private val ages = linkedMapOf("m1" to 40L, "m2" to 20L, "m3" to 10L, "m4" to 2L, "m5" to 1L, "m6" to 0L)
+
+    init {
+        server.createContext("/gmail") { ex -> ex.use { handle(it) } }
+        server.start()
+    }
+
+    @OptIn(kotlin.io.path.ExperimentalPathApi::class)
+    @AfterTest
+    fun stop() {
+        server.stop(0)
+        dir.deleteRecursively()
+    }
+
+    private fun payload(id: String): Map<String, Any?> = Parts.part(
+        "", "multipart/mixed",
+        parts = listOf(
+            Parts.part("0", "multipart/alternative", parts = listOf(
+                Parts.part("0.0", "text/plain", data = "Words of $id"),
+                Parts.part("0.1", "text/html", data = "<p>Words of <b>$id</b><img src=\"https://x.example/t.gif\"></p>"),
+            )),
+            Parts.part("1", "application/pdf", filename = "$id.pdf", headers = mapOf("Content-Disposition" to "attachment"), attachmentId = "att-$id", size = 3),
+        ),
+    )
+
+    private fun handle(ex: HttpExchange) {
+        methods += ex.requestMethod
+        val path = ex.requestURI.path.removePrefix("/gmail")
+        val parts = path.split('/').filter { it.isNotEmpty() }
+        when {
+            parts.size == 2 && parts[0] == "messages" -> {
+                val id = parts[1]
+                fullGets += id
+                if (id !in ages) return reply(ex, 404, mapOf("error" to mapOf("code" to 404)))
+                // m3's attachmentId changes between fetches, as Gmail's do: the first one handed out stops working.
+                val p = payload(id).let { if (id == "m3" && fullGets.count { it == "m3" } > 1) json.readValue(json.writeValueAsString(it).replace("att-m3", "att-m3-new"), Map::class.java) else it }
+                reply(ex, 200, mapOf("id" to id, "threadId" to "t$id", "payload" to p))
+            }
+            parts.size == 4 && parts[2] == "attachments" -> {
+                attachmentGets += "${parts[1]}/${parts[3]}"
+                if (parts[3] == "att-m3") return reply(ex, 400, mapOf("error" to mapOf("code" to 400, "errors" to listOf(mapOf("reason" to "invalidArgument")))))
+                reply(ex, 200, mapOf("size" to 3, "data" to Parts.b64("PDF")))
+            }
+            else -> reply(ex, 404, null)
+        }
+    }
+
+    private fun reply(ex: HttpExchange, status: Int, body: Any?) {
+        val bytes = json.writeValueAsBytes(body)
+        ex.sendResponseHeaders(status, bytes.size.toLong())
+        ex.responseBody.use { it.write(bytes) }
+    }
+
+    private fun fetcher(store: MailStore, index: SearchIndex? = null, batch: Int = 2): ContentFetcher {
+        val token = dir.resolve("token.json")
+        if (!Files.exists(token)) Files.writeString(token, """{"token":"t","refresh_token":"r","token_uri":"http://127.0.0.1:1/none","client_id":"c","client_secret":"s","expiry":"2999-01-01T00:00:00Z"}""")
+        val gmail = GmailClient(OAuthToken(token), RateLimiter(1e6, burst = 1e6), base = "http://127.0.0.1:${server.address.port}/gmail")
+        return ContentFetcher(gmail, store, ContentFiles(dir.resolve("data")), index, concurrency = 2, batch = batch, log = {}, clock = { now })
+    }
+
+    private fun seed(store: MailStore) {
+        store.saveAccount(AccountNode(id = acct, provider = "gmail", email = "me@example.com"))
+        store.saveFetched(acct, ages.map { (id, ago) ->
+            Mapping.parse(acct, GmailMessage(id, "t$id", listOf("INBOX"), "snippet", now - ago * day, 100, "multipart/mixed", mapOf("from" to "Ada <ada@example.org>", "subject" to "S $id")))
+        } + Mapping.parse(acct, GmailMessage("gone", "tgone", listOf("INBOX"), "s", now, 100, "text/plain", mapOf("from" to "a@example.org"))))
+    }
+
+    @Test
+    fun `bodies newest first, resumable, someone waiting first, and the last 14 days' files ahead`() {
+        MailStore(dir.resolve("mail.db")).use { store ->
+            seed(store)
+            SearchIndex(dir.resolve("search.db")).use { index ->
+                fetcher(store, index).use { f ->
+                    // One batch, then stopped: the newest two, and a run again carries on from there.
+                    assertEquals(2, f.backfill(acct))
+                    assertEquals(setOf("gone", "m6"), fullGets.toSet())
+                    assertEquals(listOf("m5", "m4", "m3", "m2", "m1"), store.unbodied(acct, 10).map { it.providerId })
+
+                    // Opening m1, the oldest: fetched now, not after the rest.
+                    f.bodiesNow(listOf(Ids.message(acct, "m1")))
+                    assertEquals("m1", fullGets.last())
+                    assertEquals(listOf("m5", "m4", "m3", "m2"), store.unbodied(acct, 10).map { it.providerId })
+
+                    f.runOnce(acct)
+                    assertTrue(store.unbodied(acct, 10).isEmpty())
+                    assertEquals(listOf("gone", "m6", "m1", "m5", "m4", "m3", "m2").toSet(), fullGets.take(7).toSet())
+                    assertEquals(7, fullGets.distinct().size)
+                    // Gmail no longer has one: never asked again.
+                    assertEquals(false, store.messages(listOf(Ids.message(acct, "gone"))).single().bodyFetched)
+
+                    // Bodies: text, HTML on disk, attachments' names for every message, found by search.
+                    val m2 = Ids.message(acct, "m2")
+                    val body = store.bodies(listOf(m2))[m2]!!
+                    assertEquals("Words of m2", body.text)
+                    assertEquals(true, body.plain)
+                    assertTrue(ContentFiles(dir.resolve("data")).html(body.htmlFile!!)!!.contains("<b>m2</b>"))
+                    assertEquals(listOf("m2.pdf"), store.attachmentsOf(listOf(m2))[m2]!!.map { it.name })
+                    assertEquals(listOf(Ids.message(acct, "m4")), index.search("m4", 5).map { it.messageId })
+                    assertEquals(6, store.threads(acct, Place.MEDIA, 10, null).size)
+
+                    // Files ahead: those of the last 14 days (m3 to m6), not m1's or m2's. m3's first attachmentId had
+                    // stopped working, so its message was read again for a fresh one.
+                    val files = store.contentCounts(acct).files
+                    assertEquals(4, files)
+                    for (id in listOf("m3", "m4", "m5", "m6")) assertNotNull(store.attachment("${Ids.message(acct, id)}:a:1")!!.localPath, id)
+                    for (id in listOf("m1", "m2")) assertNull(store.attachment("${Ids.message(acct, id)}:a:1")!!.localPath, id)
+                    assertTrue("m3/att-m3-new" in attachmentGets)
+
+                    // An older file, opened: fetched then, and kept.
+                    val (a, path) = f.fileNow("${Ids.message(acct, "m1")}:a:1")!!
+                    assertEquals("m1.pdf", a.name)
+                    assertEquals("PDF", Files.readString(path))
+                    val asked = attachmentGets.size
+                    f.fileNow("${Ids.message(acct, "m1")}:a:1")
+                    assertEquals(asked, attachmentGets.size)
+                }
+            }
+        }
+        assertEquals(setOf("GET"), methods)
+    }
+
+    @Test
+    fun `a stop ends the files ahead between files, as on signing out`() {
+        MailStore(dir.resolve("mail.db")).use { store ->
+            seed(store)
+            fetcher(store, batch = 10).use { f ->
+                while (f.backfill(acct) > 0) Unit
+                attachmentGets.clear()
+                f.preload(acct, stop = { attachmentGets.isNotEmpty() })
+                assertEquals(1, attachmentGets.size)
+            }
+        }
+    }
+
+    @Test
+    fun `the search index is built again from the graph when it is missing`() {
+        MailStore(dir.resolve("mail.db")).use { store ->
+            seed(store)
+            fetcher(store, null, batch = 10).use { it.runOnce(acct) }
+            SearchIndex(dir.resolve("fresh.db")).use { index ->
+                assertEquals(0, index.count())
+                fetcher(store, index).use { it.runOnce(acct) }
+                assertEquals(6, index.count())
+            }
+        }
+    }
+}

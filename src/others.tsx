@@ -1,0 +1,362 @@
+import { useEffect, useRef, useState } from 'react'
+import type { ReactNode } from 'react'
+import { Button, PopUpButton, TextField, useDesk, usePublish, useToast, useWindowId, useWindowRoute } from '@liberation-data/desk/react'
+import { PEOPLE, person } from './data'
+import type { Attachment, Thread } from './data'
+import { Icon } from './icons'
+import { latest, newestFirst, threadById, useThreads } from './store'
+import { Editor } from '@liberation-data/desk/editor'
+import { answeredMessage, appendOriginal, replySubject, composeRoute, fromAccount, quotedOriginal, replyRecipients, startingBody } from './compose'
+import { loadBodies, SOURCE } from './source'
+import { originalRoute, outbox, takenBack } from './outbox'
+import { useAccounts } from './accounts'
+import type { EditorHandle } from '@liberation-data/desk/editor'
+import { askForThread, Avatar, FileThumb, fullDate, MODELS, ModelNote, SHOW_THREAD, when } from './ui'
+
+/* Beside the mail: a new message, one person's page, and the Media grid the mail window shows. */
+
+/** A file with where it came from, so the Media grid can open its message. */
+export interface Found {
+  readonly file: Attachment
+  readonly thread: Thread
+  readonly from: string
+  readonly at: string
+}
+
+/** Every file in these threads, with who sent it and when, newest first. */
+export const filesIn = (threads: readonly Thread[], only?: ReadonlySet<string>): Found[] =>
+  threads
+    .filter(t => t.mailbox !== 'trash')
+    .flatMap(t => t.messages.flatMap(m => (m.attachments ?? []).map(file => ({ file, thread: t, from: m.from, at: m.at }))))
+    .filter(f => !only || only.has(f.file.id))
+    .sort((a, b) => b.at.localeCompare(a.at))
+
+/** Media's kinds of file: photos, documents (PDFs), and every other file. */
+export type MediaKind = 'all' | 'photo' | 'document' | 'file'
+
+/** Documents by their name's ending: PDFs, and office, text and spreadsheet files. */
+const DOCUMENT = /\.(pdf|docx?|xlsx?|pptx?|od[tsp]|rtf|txt|csv|pages|numbers|key|md)$/i
+
+/** A file's kind in Media: a photo, a document (not just PDFs), or any other file. */
+export const mediaKindOf = (file: Attachment): Exclude<MediaKind, 'all'> =>
+  file.kind === 'photo' ? 'photo' : file.kind === 'pdf' || DOCUMENT.test(file.name) ? 'document' : 'file'
+
+/**
+ * Media's own search: the files of [kind] whose name, message subject, sender, or (made-up mail's) caption and
+ * tags hold every word typed, case aside. Real mail's pictures have no caption until the vision model describes them
+ *, so there it finds names, subjects ("Photos from the falls" for IMG_4471.jpg) and senders.
+ */
+export function filesMatching(items: readonly Found[], kind: MediaKind, query: string): Found[] {
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean)
+  return items.filter(f => {
+    if (kind !== 'all' && mediaKindOf(f.file) !== kind) return false
+    if (!words.length) return true
+    const text = [f.file.name, f.thread.subject, person(f.from).name, f.file.caption ?? '', ...(f.file.tags ?? [])].join(' ').toLowerCase()
+    return words.every(w => text.includes(w))
+  })
+}
+
+/** The messages files came in, each once, in the files' order: Media's Next and Previous message. */
+export const threadsOf = (items: readonly Found[]): Thread[] => [...new Set(items.map(f => f.thread))]
+
+/**
+ * Real mail, Media narrowed to a kind or a search: a grid too short to scroll never asks for more, so more is
+ * asked for while some of Media is not here yet and fewer than a screenful of files show. It ends when all of Media
+ * is here, or 50 files show; `loadMore` itself is once at a time and does nothing past the last page.
+ */
+export const mediaWantsMore = (narrowed: boolean, loaded: number, total: number | null | undefined, shown: number): boolean =>
+  narrowed && total != null && loaded < total && shown < 50
+
+/** What Media's grid says when it is empty: what goes here, or how to find more. */
+export function mediaEmpty(kind: MediaKind, query: string): string {
+  const typed = Boolean(query.trim())
+  if (!typed && kind === 'all') return 'No pictures or files yet. Those in mail you get or send show here.'
+  return `No pictures or files match. Try ${typed && kind !== 'all' ? 'fewer words, or All' : typed ? 'fewer words' : 'All'}.`
+}
+
+
+/** Pictures and files as a grid; choosing one opens the message it came in. */
+export function MediaGrid({
+  items,
+  onOpen,
+  label,
+  onEndReached,
+  head,
+  empty = 'No pictures or files match.',
+}: {
+  readonly items: readonly Found[]
+  readonly onOpen: (f: Found) => void
+  readonly label: string
+  /** Said when nothing is in the grid. */
+  readonly empty?: string
+  /** Above the grid, staying put as it scrolls: Media's kind and search. */
+  readonly head?: ReactNode
+  /** Scrolled near the end: real mail loads more of Media. */
+  readonly onEndReached?: () => void
+}) {
+  return (
+    <div
+      className="gallery"
+      onScroll={e => {
+        const el = e.currentTarget
+        if (onEndReached && el.scrollTop + el.clientHeight > el.scrollHeight - Math.max(800, el.clientHeight * 3)) onEndReached()
+      }}
+    >
+      {head && <div className="gallery-head">{head}</div>}
+      {items.length ? (
+        <ul className="gallery-grid" aria-label={label}>
+          {items.map(f => (
+            <li key={f.file.id}>
+              <button type="button" className="tile" onClick={() => onOpen(f)} title={f.file.caption}>
+                {f.file.scene || f.file.kind === 'photo' ? <FileThumb file={f.file} className="tile-picture" /> : <span className="tile-doc"><Icon name="doc" size={32} /></span>}
+                <span className="tile-name">{f.file.name}</span>
+                <span className="tile-meta">{person(f.from).name} · {when(f.at)}</span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p className="list-empty">{empty}</p>
+      )}
+      {/* Only made-up pictures are described yet: real ones wait for the vision model. */}
+      {items.some(f => f.file.caption) && (
+        <p className="gallery-foot">
+          <ModelNote model={MODELS.vision} what="Pictures described" />
+        </p>
+      )}
+    </div>
+  )
+}
+
+export function PersonPage() {
+  const [route] = useWindowRoute()
+  const threads = useThreads()
+  const publish = usePublish()
+  /** Shows a conversation in Mail, opening Mail first if it was closed. */
+  const showThread = (id: string) => {
+    askForThread(id)
+    desk.open('mail')
+    publish(SHOW_THREAD, { id })
+  }
+  const p = person(route || 'tess')
+  const theirs = threads
+    .filter(t => t.mailbox !== 'trash' && t.messages.some(m => m.from === p.id || m.to.includes(p.id)))
+    .sort(newestFirst)
+  const files = filesIn(theirs).filter(f => f.from === p.id)
+  const colleagues = p.org ? PEOPLE.filter(q => q.org === p.org && q.id !== p.id) : []
+  const desk = useDesk()
+
+  return (
+    <div className="person">
+      <header className="person-head">
+        <Avatar id={p.id} size={64} />
+        <div>
+          <h1>{p.name}</h1>
+          <p>{[p.role, p.org].filter(Boolean).join(' · ')}</p>
+          <p className="person-email">{p.email}</p>
+        </div>
+      </header>
+      <section>
+        <h2>Conversations</h2>
+        <ul className="person-threads">
+          {theirs.map(t => (
+            <li key={t.id}>
+              <button type="button" onClick={() => showThread(t.id)}>
+                <span>{t.subject}</span>
+                <time>{when(latest(t))}</time>
+              </button>
+            </li>
+          ))}
+        </ul>
+      </section>
+      {files.length > 0 && (
+        <section>
+          <h2>Files from {p.name.split(' ')[0]}</h2>
+          <ul className="gallery-grid small">
+            {files.map(f => (
+              <li key={f.file.id}>
+                <button type="button" className="tile" onClick={() => showThread(f.thread.id)} title={f.file.caption}>
+                  {f.file.scene || f.file.kind === 'photo' ? <FileThumb file={f.file} className="tile-picture" /> : <span className="tile-doc"><Icon name="doc" size={28} /></span>}
+                  <span className="tile-name">{f.file.name}</span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+      {colleagues.length > 0 && (
+        <section>
+          <h2>Also at {p.org}</h2>
+          <ul className="person-colleagues">
+            {colleagues.map(c => (
+              <li key={c.id}>
+                <button type="button" onClick={() => desk.open('person', { route: c.id })}>
+                  <Avatar id={c.id} size={24} />
+                  {c.name}
+                </button>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+    </div>
+  )
+}
+
+/** Replies the draft button writes. Stand-ins for Qwen3 4B, which would read the thread. */
+const DRAFTS: Record<string, string> = {
+  't-agent':
+    'Hi Noah, Priya,\n\nHappy with retries in the runtime, and with per-run caps living next to the budget settings. Three tries and 60 s total sounds right to start; let us log every retry so we can tune it.\n\nGo ahead with the PR.\n\nAlex',
+  't-banksia': 'Hi Tess,\n\nThank you! I will send the approved-occupant forms for each adult tonight. See you Saturday at 10:15.\n\nKind regards,\nAlex',
+  't-ride': 'Count me in, Kai. Sam, a lift at 5:15 would be great, thanks!\n\nAlex',
+  't-tax': 'Hi Ada,\n\nI will have the December invoices and the laptop receipt to you by Friday.\n\nThanks,\nAlex',
+}
+
+export function Compose() {
+  const [route] = useWindowRoute()
+  const id = useWindowId()
+  const desk = useDesk()
+  const toast = useToast()
+  // Reopened from the Outbox (Undo Send, or Edit on one not sent): the message as it was, with its sendId and tries.
+  const [restored] = useState(() => (route.startsWith('outbox:') ? takenBack.get(route.slice(7)) : undefined))
+  const { mode, threadId, account: startFrom } = composeRoute(restored?.route ?? originalRoute(route))
+  // Re-rendered as the store changes, so the original's body is quoted once it has loaded.
+  useThreads()
+  const thread = threadById(threadId ?? null)
+  const [to, setTo] = useState(() => restored?.message.to ?? replyRecipients(mode, thread))
+  const [subject, setSubject] = useState(() => restored?.message.subject ?? replySubject(mode, thread))
+  // A Compose window restored at launch opens before the mail has loaded: fill To and Subject once its thread
+  // comes, leaving anything already typed in them.
+  const filled = useRef(Boolean(thread || restored))
+  useEffect(() => {
+    if (!thread || filled.current) return
+    filled.current = true
+    setTo(now => now || replyRecipients(mode, thread))
+    setSubject(now => now || replySubject(mode, thread))
+  }, [thread, mode])
+  const [drafting, setDrafting] = useState(false)
+  const [drafted, setDrafted] = useState(false)
+  const body = useRef<EditorHandle>(null)
+
+  const original = quotedOriginal(mode, thread, fullDate)
+  // Read when used, so a draft still streaming in keeps a quote that arrived after it started.
+  const originalNow = useRef(original)
+  originalNow.current = original
+  const start = (written: string) => startingBody(written, originalNow.current)
+
+  // Replying before the original's body has loaded (real mail): load it, and quote it below what is there once it comes.
+  useEffect(() => {
+    if (threadId && SOURCE === 'service') void loadBodies(threadId)
+  }, [threadId])
+  const quoted = useRef(original !== '' || Boolean(restored))
+  useEffect(() => {
+    const editor = body.current
+    if (!original || quoted.current || !editor) return
+    quoted.current = true
+    editor.view.dispatch(appendOriginal(editor.view.state, original))
+  }, [original])
+
+  const draft = () => {
+    setDrafting(true)
+    const answered = answeredMessage(thread)
+    // A pause like a small local model's: the draft streams in, above the quote.
+    const text = (thread && DRAFTS[thread.id]) ?? `Hi ${answered ? person(answered.from).name.split(' ')[0] : 'there'},\n\nThanks for your note. I will get back to you shortly.\n\nAlex`
+    let i = 0
+    const timer = window.setInterval(() => {
+      i += 6
+      body.current?.setContent(start(text.slice(0, i)))
+      if (i >= text.length) {
+        window.clearInterval(timer)
+        setDrafting(false)
+        setDrafted(true)
+      }
+    }, 16)
+  }
+
+  /*
+   * From: with more than one account, a new message or a forward chooses one; a reply goes from the account its
+   * conversation is in (its headers come from that mailbox), shown but fixed.
+   */
+  const accounts = useAccounts()
+  const senders = SOURCE === 'service' ? (accounts?.accounts.filter(a => a.state === 'signed-in') ?? []) : []
+  const replying = mode === 'reply' || mode === 'replyAll'
+  const [chosen, setChosen] = useState<string | null>(() => restored?.message.account ?? null)
+  const from = fromAccount({ replying, threadAccount: thread?.account, chosen, startFrom, senders: senders.map(a => a.email) })
+  const fromLabel = (email: string) => {
+    const name = senders.find(a => a.email === email)?.name
+    return name ? `${name} <${email}>` : email
+  }
+
+  // This message's send id, kept through Undo and every retry, so the service sends it once (OnceOutbox).
+  const sendId = useRef(restored?.message.sendId ?? crypto.randomUUID())
+
+  /*
+   * Send closes the window: the message waits in the Outbox, with Undo, and goes from there (outbox.ts), so
+   * nothing holds this window open while it is sent. Undo, or Edit on one not sent, reopens it here as it was.
+   */
+  const send = () => {
+    if (!to.trim()) {
+      toast.show({ message: 'Add someone to send this to.', tone: 'bad' })
+      return
+    }
+    const editor = body.current
+    const answered = mode === 'reply' || mode === 'replyAll' ? answeredMessage(thread) : undefined
+    takenBack.delete(sendId.current)
+    outbox.add({
+      message: {
+        to,
+        subject,
+        text: editor?.text() ?? '',
+        html: editor?.html() ?? '',
+        sendId: sendId.current,
+        ...(answered ? { inReplyTo: answered.id } : {}),
+        ...(from ? { account: from } : {}),
+      },
+      route: restored?.route ?? originalRoute(route),
+      toShown: to,
+      tries: restored?.tries ?? 0,
+    })
+    if (id) desk.close(id)
+  }
+
+  return (
+    <form
+      className="compose"
+      onSubmit={e => {
+        e.preventDefault()
+        send()
+      }}
+    >
+      <div className="compose-fields">
+        {senders.length > 1 && from && (
+          replying ? (
+            // Fixed, so shown as text rather than a field that looks as if it could be typed in.
+            <div className="desk-field" role="group" aria-label="From">
+              <span className="desk-label" aria-hidden="true">From</span>
+              <span>{fromLabel(from)}</span>
+              <span className="desk-help">A reply goes from the account its conversation is in.</span>
+            </div>
+          ) : (
+            <PopUpButton label="From" value={from} onChange={setChosen} options={senders.map(a => ({ value: a.email, label: fromLabel(a.email) }))} />
+          )
+        )}
+        <TextField label="To" value={to} onChange={e => setTo(e.target.value)} placeholder="name@example.com" />
+        <TextField label="Subject" value={subject} onChange={e => setSubject(e.target.value)} />
+      </div>
+      <Editor ref={body} labelHidden label="Message" placeholder="Write your message" initial={restored ? { html: restored.message.html } : start('')} autoFocus={Boolean(thread || restored)} className="compose-body" />
+      <div className="compose-foot">
+        {thread && mode !== 'forward' && (
+          <span className="compose-ai">
+            <Button size="small" intent="quiet" icon={<Icon name="sparkle" />} onClick={draft} disabled={drafting}>
+              {drafting ? 'Drafting…' : drafted ? 'Draft again' : 'Draft a reply'}
+            </Button>
+            {(drafting || drafted) && <ModelNote model={MODELS.draft} what={drafting ? 'Writing' : 'Drafted'} />}
+          </span>
+        )}
+        <span className="grow" />
+        <Button onClick={() => id && desk.close(id)}>Discard</Button>
+        <Button intent="default" type="submit" icon={<Icon name="sent" />}>Send</Button>
+      </div>
+    </form>
+  )
+}

@@ -1,0 +1,242 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { ME } from './data'
+import { SOURCE, toThreads } from './source'
+import type { HitJson, ThreadJson, ThreadsJson } from './source'
+
+// A made-up page as the Mail service answers /api/threads.
+const thread = (over: Partial<ThreadJson>): ThreadJson => ({
+  id: 'gmail:me@example.com:t:1',
+  subject: 'Plans',
+  mailbox: 'inbox',
+  quiet: null,
+  unread: true,
+  flagged: false,
+  hasAttachments: false,
+  messageCount: 2,
+  latest: { id: 'm2', from: { email: 'ada@example.org', name: 'Ada Lindqvist' }, to: [{ email: 'me@example.com', name: null }], at: '2026-12-15T09:00:00Z', snippet: 'See you then' },
+  messages: [
+    { id: 'm1', from: { email: 'Me@Example.com', name: 'Me' }, to: [{ email: 'ada@example.org', name: null }], cc: [{ email: 'bo@example.net', name: 'Bo' }], at: '2026-12-15T08:00:00Z', snippet: 'Saturday?', subject: 'Plans', hasAttachments: false },
+    { id: 'm2', from: { email: 'ada@example.org', name: 'Ada Lindqvist' }, to: [{ email: 'me@example.com', name: null }], cc: [], at: '2026-12-15T09:00:00Z', snippet: 'See you then', subject: 'Re: Plans', hasAttachments: false },
+  ],
+  ...over,
+})
+
+describe('the Mail service as a source', () => {
+  it('is the made-up mailbox unless asked for', () => {
+    expect(SOURCE).toBe('fake')
+  })
+
+  it("gives the UI's threads: the account is ME, people by address, bodies are snippets", () => {
+    const { threads, people } = toThreads([{ me: 'me@example.com', threads: [thread({})], next: null }])
+    expect(threads).toHaveLength(1)
+    const t = threads[0]!
+    expect(t).toMatchObject({ id: 'gmail:me@example.com:t:1', subject: 'Plans', mailbox: 'inbox', unread: true, flagged: false, quiet: undefined })
+    expect(t.messages.map(m => [m.from, m.to, m.body])).toEqual([
+      [ME, ['ada@example.org', 'bo@example.net'], 'Saturday?'],
+      ['ada@example.org', [ME], 'See you then'],
+    ])
+    // A name seen once is kept.
+    expect(people.find(p => p.id === 'ada@example.org')?.name).toBe('Ada Lindqvist')
+    expect(people.find(p => p.id === 'bo@example.net')?.name).toBe('Bo')
+  })
+
+  it('takes each thread once across places, and leaves out what no list shows', () => {
+    const page = { me: 'me@example.com', threads: [thread({}), thread({ id: 'spam', mailbox: 'spam' })], next: null }
+    const { threads } = toThreads([page, { ...page, threads: [thread({ flagged: true })] }])
+    expect(threads.map(t => t.id)).toEqual(['gmail:me@example.com:t:1'])
+  })
+
+  it('a thread without its messages shows its latest; a missing sender or recipient still names someone', () => {
+    const { threads, people } = toThreads([
+      { me: null, threads: [thread({ messages: [], latest: { id: null, from: null, to: [], at: null, snippet: null }, quiet: 'newsletter' })], next: null },
+    ])
+    const m = threads[0]!.messages[0]!
+    expect(threads[0]!.quiet).toBe('newsletter')
+    expect(m.from).toBe('unknown')
+    expect(m.to).toEqual([ME])
+    expect(people.find(p => p.id === 'unknown')?.name).toBe('Unknown sender')
+  })
+})
+
+describe('files, places and bodies from the service', () => {
+  it('a message lists its files, and a sent thread with a reply is in Sent as well', () => {
+    const files = [
+      { id: 'a1', name: 'Report.pdf', mimeType: 'application/pdf', size: 48_000, inline: false, local: true },
+      { id: 'gmail:me@example.com:m:2:a:1', name: 'IMG_1.jpg', mimeType: 'image/jpeg', size: 2_400_000, inline: true, local: false },
+      { id: 'a3', name: 'data.csv', mimeType: 'text/csv', size: 900, inline: false, local: false },
+    ]
+    const t = thread({ inSent: true, messages: [{ ...thread({}).messages[1]!, attachments: files }] })
+    const [got] = toThreads([{ me: 'me@example.com', threads: [t], next: null }]).threads
+    expect(got!.also).toEqual(['sent'])
+    expect(got!.messages[0]!.loaded).toBe(false)
+    expect(got!.messages[0]!.attachments!.map(a => [a.kind, a.size, a.url])).toEqual([
+      ['pdf', '47 KB', '/api/attachments/a1/content'],
+      ['photo', '2.3 MB', '/api/attachments/gmail%3Ame%40example.com%3Am%3A2%3Aa%3A1/content'],
+      ['file', '900 B', '/api/attachments/a3/content'],
+    ])
+    // A thread whose mailbox is Sent isn't "also" in it.
+    expect(toThreads([{ me: null, threads: [thread({ mailbox: 'sent', inSent: true })], next: null }]).threads[0]!.also).toBeUndefined()
+  })
+})
+
+/** A fetch that answers from a table of path prefixes, recording what was asked. */
+const fakeFetch = (routes: Record<string, (url: string) => unknown>) => {
+  const asked: string[] = []
+  const f = (async (input: RequestInfo | URL) => {
+    const url = String(input)
+    asked.push(url)
+    const route = Object.keys(routes).find(k => url.startsWith(k))
+    if (!route) return new Response('{}', { status: 404 })
+    return new Response(JSON.stringify(routes[route]!(url)), { status: 200 })
+  }) as typeof fetch
+  return { f, asked }
+}
+
+const page = (ids: string[], next: number | null, over: Partial<ThreadJson> = {}): ThreadsJson => ({
+  me: 'me@example.com',
+  threads: ids.map(id => thread({ id, ...over, messages: thread({}).messages.map(m => ({ ...m, id: `${id}-${m.id}` })) })),
+  next,
+  total: 250,
+})
+
+describe('the service, live', () => {
+  let source: typeof import('./source')
+  let store: typeof import('./store')
+  beforeEach(async () => {
+    vi.resetModules()
+    source = await import('./source')
+    store = await import('./store')
+  })
+
+  it('loads the first page of each place, then the next as a list is scrolled, once at a time', async () => {
+    const { f, asked } = fakeFetch({
+      '/api/threads?place=inbox&limit=100&before=1000': () => page(['old1', 'old2'], null),
+      '/api/threads?place=inbox': () => page(['new1'], 1000),
+      '/api/threads?place=': () => page([], null),
+    })
+    expect(await source.loadFromService(f)).toBe(true)
+    expect(store.threadById('new1')).toBeDefined()
+    expect(source.placeState('inbox')).toMatchObject({ next: 1000, total: 250 })
+    // Scrolling fires often: one request, however many times it is asked while one runs.
+    await Promise.all([source.loadMore('inbox', f), source.loadMore('inbox', f)])
+    expect(asked.filter(u => u.includes('before=')).length).toBe(1)
+    expect(['new1', 'old1', 'old2'].every(id => store.threadById(id))).toBe(true)
+    // The end: no more pages to ask for.
+    await source.loadMore('inbox', f)
+    expect(asked.filter(u => u.includes('before=')).length).toBe(1)
+    expect(asked.some(u => u.startsWith('/api/threads?place=media'))).toBe(true)
+  })
+
+  it('keeps each account’s count of a place, for its mailboxes under it in the sidebar', async () => {
+    const { f } = fakeFetch({
+      '/api/threads?place=inbox&limit=100&before=1000': () => ({ ...page(['old1'], null), totals: { 'ada@example.org': 3, 'bob@example.org': 2 } }),
+      '/api/threads?place=inbox': () => ({ ...page(['new1'], 1000), totals: { 'ada@example.org': 2, 'bob@example.org': 1 } }),
+      '/api/threads?place=': () => page([], null),
+    })
+    await source.loadFromService(f)
+    expect(source.placeState('inbox')?.totals).toEqual({ 'ada@example.org': 2, 'bob@example.org': 1 })
+    await source.loadMore('inbox', f)
+    expect(source.placeState('inbox')?.totals).toEqual({ 'ada@example.org': 3, 'bob@example.org': 2 })
+  })
+
+  it('takes changes as the service sends them: new mail always, content only for threads it has', async () => {
+    const { f, asked } = fakeFetch({
+      '/api/threads?ids=': url => {
+        const ids = decodeURIComponent(url.split('ids=')[1]!).split(',')
+        return { ...page(ids.filter(id => id !== 'gone'), null), missing: ids.filter(id => id === 'gone') }
+      },
+      '/api/threads?place=': () => page(['t1'], null),
+    })
+    await source.loadFromService(f)
+    const listeners: Record<string, (e: unknown) => void> = {}
+    const es = { addEventListener: (k: string, l: (e: unknown) => void) => (listeners[k] = l), close: vi.fn() }
+    const stop = source.connectEvents(f, () => es as unknown as EventSource)
+    listeners.threads!({ data: JSON.stringify({ kind: 'mail', ids: ['t9'] }) })
+    listeners.threads!({ data: JSON.stringify({ kind: 'content', ids: ['t1', 'elsewhere'] }) })
+    await vi.waitFor(() => expect(store.threadById('t9')).toBeDefined())
+    await vi.waitFor(() => expect(asked).toContain('/api/threads?ids=t1'))
+    expect(asked.some(u => u.includes('elsewhere'))).toBe(false)
+    // A thread the service says is gone leaves the list.
+    listeners.threads!({ data: JSON.stringify({ kind: 'mail', ids: ['t1', 'gone'] }) })
+    await vi.waitFor(() => expect(asked).toContain('/api/threads?ids=t1,gone'))
+    // The stream dropped and came back: the first pages again, for what changed meanwhile.
+    const before = asked.filter(u => u.startsWith('/api/threads?place=inbox')).length
+    listeners.error!({})
+    listeners.open!({})
+    await vi.waitFor(() => expect(asked.filter(u => u.startsWith('/api/threads?place=inbox')).length).toBe(before + 1))
+    stop()
+    expect(es.close).toHaveBeenCalled()
+  })
+
+  it("a thread's bodies come when it is opened, once", async () => {
+    const { f, asked } = fakeFetch({
+      '/api/threads?place=': () => page(['t1'], null),
+      '/api/threads/t1/bodies': () => ({
+        thread: 't1',
+        messages: [
+          { id: 't1-m1', text: 'Saturday works.\n\nSee you', html: null, remoteImages: false, fetched: true },
+          { id: 't1-m2', text: 'words', html: '<p>words</p>', remoteImages: true, fetched: true },
+        ],
+      }),
+    })
+    await source.loadFromService(f)
+    await Promise.all([source.loadBodies('t1', f), source.loadBodies('t1', f)])
+    expect(asked.filter(u => u.endsWith('/bodies')).length).toBe(1)
+    const [m1, m2] = store.threadById('t1')!.messages
+    expect(m1).toMatchObject({ body: 'Saturday works.\n\nSee you', loaded: true })
+    expect(m1!.html).toBeUndefined()
+    expect(m2).toMatchObject({ html: '<p>words</p>', remoteImages: true, loaded: true })
+    await source.loadBodies('t1', f)
+    expect(asked.filter(u => u.endsWith('/bodies')).length).toBe(1)
+  })
+
+  it('searches every body on the service, narrowed here by what it does not filter', async () => {
+    const hit = (id: string, over: Partial<ThreadJson> = {}): HitJson => ({
+      thread: thread({ id, ...over }),
+      score: 3,
+      messageId: `${id}-m2`,
+      passage: 'the kiwi plan',
+      from: { email: 'ada@example.org', name: 'Ada' },
+      at: '2026-12-15T09:00:00Z',
+    })
+    const { f, asked } = fakeFetch({ '/api/search': () => ({ hits: [hit('h1'), hit('h2', { unread: false }), hit('h3', { mailbox: 'spam' })] }) })
+    const found = await source.searchService({ topic: ['kiwi', 'plan'] }, undefined, f)
+    expect(asked).toEqual(['/api/search?q=kiwi%20plan&limit=60'])
+    expect(found.map(h => h.thread.id)).toEqual(['h1', 'h2'])
+    expect(found[0]!.passage).toEqual({ text: 'the kiwi plan', from: 'ada@example.org', at: '2026-12-15T09:00:00Z' })
+    // The threads found can be opened like any other.
+    expect(store.threadById('h1')).toBeDefined()
+    const unread = await source.searchService({ topic: ['kiwi'], unread: true }, new Set(['h2']), f)
+    expect(unread.map(h => h.thread.id)).toEqual(['h1', 'h2'])
+    expect((await source.searchService({ topic: ['kiwi'], has: 'pdf' }, undefined, f)).length).toBe(0)
+  })
+})
+
+describe('changes saved through the service', () => {
+  it('sends a change CHANGE_CHUNK threads at a time, and names what failed, with why', async () => {
+    const { sendChanges, CHANGE_CHUNK } = await import('./source')
+    const ids = Array.from({ length: CHANGE_CHUNK * 2 + 1 }, (_, i) => `t${i}`)
+    const bodies: { threads: string[]; mailbox: string }[] = []
+    let call = 0
+    const f = (async (_: RequestInfo | URL, init?: RequestInit) => {
+      const body = JSON.parse(String(init!.body)) as { threads: string[]; mailbox: string }
+      bodies.push(body)
+      call++
+      if (call === 1) return new Response(JSON.stringify({ failed: [{ id: 't3', error: 'That conversation is gone.' }] }), { status: 200 })
+      if (call === 2) return new Response(JSON.stringify({ error: 'Only the Mail app can change mail.' }), { status: 403 })
+      throw new TypeError('fetch failed')
+    }) as typeof fetch
+    const failed = await sendChanges(ids, { mailbox: 'archive' }, f)
+    expect(bodies.map(b => b.threads.length)).toEqual([CHANGE_CHUNK, CHANGE_CHUNK, 1])
+    expect(bodies[0]!.mailbox).toBe('archive')
+    expect(failed[0]).toEqual({ id: 't3', error: 'That conversation is gone.' })
+    expect(failed.filter(x => x.error === 'Only the Mail app can change mail.').length).toBe(CHANGE_CHUNK)
+    expect(failed.at(-1)).toEqual({ id: `t${CHANGE_CHUNK * 2}`, error: 'Mail couldn’t reach its service.' })
+  })
+
+  it('a refusal without words still says what the service answered', async () => {
+    const { sendChanges } = await import('./source')
+    const f = (async () => new Response('not json', { status: 502 })) as typeof fetch
+    expect(await sendChanges(['t1'], { unread: false }, f)).toEqual([{ id: 't1', error: 'The Mail service said no (HTTP 502).' }])
+  })
+})

@@ -1,0 +1,36 @@
+import { describe, expect, it, vi } from 'vitest'
+import { sendMessage } from './source'
+
+const message = { to: 'tess@example.org', subject: 'Hi', text: 'Hello', html: '<p>Hello</p>', inReplyTo: 'gmail:me@example.com:m:1', sendId: '0b5b1a52-6c6e-4c1f-9f0e-2d8b1c3a4e5f' }
+const answer = (status: number, body: unknown) => vi.fn(async () => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } }))
+
+describe('sendMessage', () => {
+  it('posts the message as JSON to the service and gives the sent id', async () => {
+    const fetcher = answer(200, { id: 'sent1' })
+    expect(await sendMessage(message, fetcher)).toEqual({ sent: true, id: 'sent1' })
+    const [url, init] = fetcher.mock.calls[0] as unknown as [string, RequestInit]
+    expect(url).toBe('/api/send')
+    expect(init.method).toBe('POST')
+    expect(init.headers).toEqual({ 'Content-Type': 'application/json' })
+    expect(JSON.parse(init.body as string)).toEqual(message)
+  })
+
+  it("gives the service's reason when it isn't sent", async () => {
+    expect(await sendMessage(message, answer(400, { error: 'Add someone to send this to.' }))).toEqual({ sent: false, error: 'Add someone to send this to.', uncertain: false })
+  })
+
+  it("says when Gmail may have sent it, so it isn't simply sent again", async () => {
+    const result = await sendMessage(message, answer(502, { error: "Gmail didn't confirm…", uncertain: true }))
+    expect(result).toEqual({ sent: false, error: "Gmail didn't confirm…", uncertain: true })
+  })
+
+  it('treats a lost connection or a server error with no reason as uncertain, and other answers with no reason plainly', async () => {
+    const lost = await sendMessage(message, vi.fn(async () => { throw new TypeError('fetch failed') }))
+    expect(lost).toMatchObject({ sent: false, uncertain: true })
+    // A server error with no reason (a proxy's, say) may have come after the send: uncertain too.
+    const odd = await sendMessage(message, vi.fn(async () => new Response('not json', { status: 500 })))
+    expect(odd).toMatchObject({ sent: false, uncertain: true })
+    const plain = await sendMessage(message, vi.fn(async () => new Response('not json', { status: 404 })))
+    expect(plain).toEqual({ sent: false, error: "The Mail service didn't send it (HTTP 404).", uncertain: false })
+  })
+})

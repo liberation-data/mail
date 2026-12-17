@@ -1,0 +1,174 @@
+package org.liberationdata.mail.gmail
+
+import java.time.Duration
+import java.util.Collections
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+
+/** Each message sent once, however often, and whenever, it is asked for. */
+class OnceOutboxTest {
+    private val request = SendRequest(to = "tess@example.org", subject = "Hi", text = "Hello", html = "<p>Hello</p>", sendId = "0b5b1a52-6c6e-4c1f")
+    private val sends = Collections.synchronizedList(mutableListOf<SendRequest>())
+
+    /** An inner outbox that answers from [outcomes] in turn (an exception is thrown), "sent1" once they run out. */
+    private fun inner(vararg outcomes: Any, gate: CountDownLatch? = null) = object : Outbox {
+        val left = outcomes.toMutableList()
+        override fun send(account: String, request: SendRequest): String {
+            sends += request
+            gate?.await(5, TimeUnit.SECONDS)
+            val next = synchronized(left) { if (left.isEmpty()) "sent1" else left.removeAt(0) }
+            if (next is Exception) throw next
+            return next as String
+        }
+    }
+
+    @Test
+    fun `a retry after it was sent gives the same message, and sends nothing`() {
+        val once = OnceOutbox(inner(), find = { _, _ -> error("not needed") })
+        assertEquals("sent1", once.send("a", request))
+        assertEquals("sent1", once.send("a", request.copy(text = "Edited")))
+        assertEquals(1, sends.size)
+    }
+
+    @Test
+    fun `a retry while it is still being sent waits for that send, and doesn't send`() {
+        val gate = CountDownLatch(1)
+        val once = OnceOutbox(inner(gate = gate), find = { _, _ -> error("not needed") })
+        val pool = Executors.newFixedThreadPool(2)
+        val first = pool.submit<String> { once.send("a", request) }
+        while (sends.isEmpty()) Thread.sleep(5)
+        val retry = pool.submit<String> { once.send("a", request) }
+        Thread.sleep(100)
+        gate.countDown()
+        assertEquals("sent1", first.get(5, TimeUnit.SECONDS))
+        assertEquals("sent1", retry.get(5, TimeUnit.SECONDS))
+        assertEquals(1, sends.size)
+        pool.shutdown()
+    }
+
+    @Test
+    fun `a retry that waits too long for the first is uncertain, and still doesn't send`() {
+        val gate = CountDownLatch(1)
+        val once = OnceOutbox(inner(gate = gate), find = { _, _ -> error("not needed") }, wait = Duration.ofMillis(50))
+        val pool = Executors.newSingleThreadExecutor()
+        val first = pool.submit<String> { once.send("a", request) }
+        while (sends.isEmpty()) Thread.sleep(5)
+        assertFailsWith<SendUncertainException> { once.send("a", request) }
+        gate.countDown()
+        first.get(5, TimeUnit.SECONDS)
+        assertEquals(1, sends.size)
+        pool.shutdown()
+    }
+
+    @Test
+    fun `after a send that surely failed, it may be sent again`() {
+        val once = OnceOutbox(inner(SendRefusedException("Add someone to send this to."), SendTooSlowException()), find = { _, _ -> error("not needed") })
+        assertFailsWith<SendRefusedException> { once.send("a", request) }
+        assertFailsWith<SendTooSlowException> { once.send("a", request) }
+        assertEquals("sent1", once.send("a", request))
+        assertEquals(3, sends.size)
+    }
+
+    @Test
+    fun `after a lost answer it is looked for in Gmail, never sent blind`() {
+        val looked = mutableListOf<Pair<String, String>>()
+        var found: String? = null
+        val once = OnceOutbox(inner(SendUncertainException("lost")), find = { account, id -> looked += account to id; found })
+        assertFailsWith<SendUncertainException> { once.send("a", request) }
+        // Not in Gmail (yet): still uncertain, and not sent again.
+        assertFailsWith<SendUncertainException> { once.send("a", request) }
+        assertEquals(1, sends.size)
+        // Gmail has it: it was sent.
+        found = "gm42"
+        assertEquals("gm42", once.send("a", request))
+        assertEquals(1, sends.size)
+        assertEquals(listOf("a" to "0b5b1a52-6c6e-4c1f", "a" to "0b5b1a52-6c6e-4c1f"), looked)
+    }
+
+    @Test
+    fun `a lookup that fails after a lost answer is still uncertain, never a sure failure`() {
+        val once = OnceOutbox(inner(SendUncertainException("lost")), find = { _, _ -> throw java.io.IOException("Gmail unreachable") })
+        assertFailsWith<SendUncertainException> { once.send("a", request) }
+        assertFailsWith<SendUncertainException> { once.send("a", request) }
+        assertEquals(1, sends.size)
+    }
+
+    @Test
+    fun `a retry this service has no outcome for (a restart, or a day later) is looked for before it is sent`() {
+        var found: String? = "gm42"
+        val once = OnceOutbox(inner(), find = { _, _ -> found })
+        assertEquals("gm42", once.send("a", request.copy(retry = true)))
+        assertEquals(0, sends.size)
+        // Not in Gmail: the earlier try didn't go, so this one sends; a first try isn't looked for.
+        found = null
+        assertEquals("sent1", once.send("a", request.copy(sendId = "7c1d2e3f-0a9b-4c8d", retry = true)))
+        assertEquals(1, sends.size)
+        val first = OnceOutbox(inner(), find = { _, _ -> error("a first try isn't looked for") })
+        assertEquals("sent1", first.send("a", request))
+    }
+
+    @Test
+    fun `a retry whose lookup failed is looked for again, and sent when Gmail hasn't it`() {
+        var lookup: () -> String? = { throw java.io.IOException("Gmail unreachable") }
+        val once = OnceOutbox(inner(), find = { _, _ -> lookup() })
+        assertFailsWith<SendUncertainException> { once.send("a", request.copy(retry = true)) }
+        assertEquals(0, sends.size)
+        // Nothing was sent by that try: the next retry is where it was before, a retry with no outcome kept.
+        lookup = { null }
+        assertEquals("sent1", once.send("a", request.copy(retry = true)))
+        assertEquals(1, sends.size)
+    }
+
+    @Test
+    fun `a send that can't start soon after it was asked for isn't started, so it can't go after the app gave up`() {
+        var now = 0L
+        // The lookup is slow (Gmail backing off): by its end the app's wait is mostly gone.
+        val once = OnceOutbox(inner(), find = { _, _ -> now += 20_000; null }, clock = { now })
+        assertFailsWith<SendTooSlowException> { once.send("a", request.copy(retry = true)) }
+        assertEquals(0, sends.size)
+        // A sure failure: the next retry may send.
+        assertEquals("sent1", OnceOutbox(inner(), find = { _, _ -> null }, clock = { now }).send("a", request.copy(retry = true)))
+        assertEquals(1, sends.size)
+    }
+
+    @Test
+    fun `a retry that waited out a first send that failed doesn't start late`() {
+        val gate = CountDownLatch(1)
+        val now = java.util.concurrent.atomic.AtomicLong()
+        val once = OnceOutbox(inner(SendTooSlowException(), gate = gate), find = { _, _ -> null }, clock = { now.get() })
+        val pool = Executors.newSingleThreadExecutor()
+        val first = pool.submit<String> { once.send("a", request) }
+        while (sends.isEmpty()) Thread.sleep(5)
+        val retry = Executors.newSingleThreadExecutor().submit<String> { once.send("a", request.copy(retry = true)) }
+        Thread.sleep(100)
+        now.addAndGet(40_000)
+        gate.countDown()
+        assertFailsWith<java.util.concurrent.ExecutionException> { first.get(5, TimeUnit.SECONDS) }
+        val e = assertFailsWith<java.util.concurrent.ExecutionException> { retry.get(5, TimeUnit.SECONDS) }
+        assertEquals(SendTooSlowException::class, e.cause!!::class)
+        assertEquals(1, sends.size)
+        pool.shutdown()
+    }
+
+    @Test
+    fun `messages are told apart by their send id and account, and are forgotten after a day`() {
+        var now = 0L
+        val once = OnceOutbox(inner("s1", "s2", "s3", "s4"), find = { _, _ -> null }, clock = { now })
+        assertEquals("s1", once.send("a", request))
+        assertEquals("s2", once.send("a", request.copy(sendId = "7c1d2e3f-0a9b-4c8d")))
+        assertEquals("s3", once.send("b", request))
+        now += Duration.ofDays(1).toMillis() + 1
+        assertEquals("s4", once.send("a", request))
+    }
+
+    @Test
+    fun `a request with no send id isn't guarded`() {
+        val once = OnceOutbox(inner("s1", "s2"), find = { _, _ -> null })
+        assertEquals("s1", once.send("a", request.copy(sendId = null)))
+        assertEquals("s2", once.send("a", request.copy(sendId = null)))
+    }
+}

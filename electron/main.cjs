@@ -1,0 +1,500 @@
+// main.cjs: Mail's desktop app. It starts the Mail service (service/, a JVM on 127.0.0.1) on a free port, or uses the
+// one already running on the same database, and opens a window on the built UI (electron/ui), whose /api/* it passes
+// on to the service (app-protocol.cjs). In development (ELECTRON_DEV=1) the window loads a Vite dev server instead,
+// started here and pointed at the same service. The service is stopped when the app quits, and stops by itself if the
+// app is killed (MailParentWatch.java).
+//
+// The house pattern, from Drivine Studio (main.cjs, native-menus.cjs: single instance, log file, menus, keys off a Mac,
+// guarded window) and Fornax4j Studio (main.cjs, server-start.cjs: a JVM backend told the app's pid, waited for,
+// SIGTERM at quit; build-jre.sh: a jlinked runtime).
+const { app, BrowserWindow, Menu, dialog, ipcMain, protocol, shell } = require('electron');
+const { createOutboxGuard } = require('./outbox-guard.cjs');
+const { spawn } = require('child_process');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { ORIGIN, PRIVILEGES, SCHEME, appHandler, guardWindow, ownPage } = require('./app-protocol.cjs');
+const { menuTemplate, offMacKey, pageItems, rebuildsBar, runKey, showsSublabels, windowTitle } = require('./native-menus.cjs');
+const svc = require('./service.cjs');
+
+const isDev = process.env.ELECTRON_DEV === '1';
+// Made up each run, known only to this process and the service it starts: a send must carry it (app-protocol.cjs).
+const SECRET = require('node:crypto').randomBytes(32).toString('hex');
+const E2E = process.env.MAIL_E2E || null;
+const ROOT = path.join(__dirname, '..');
+const ICON = path.join(__dirname, 'build', 'icon.png');
+
+// The scheme the built UI is served on: before the app is ready, as Electron requires.
+protocol.registerSchemesAsPrivileged([{ scheme: SCHEME, privileges: PRIVILEGES }]);
+
+// Before the app is ready, so the menu, the dock and the window carry it. The settings folder is fixed (liberation-mail),
+// never "Mail": on a Mac ~/Library/Application Support/Mail is Apple Mail's, and on Linux ~/.config/mail is the
+// service's sign-in.
+app.setName('Liberation Mail');
+// An end-to-end run keeps its profile beside its result: never the person's, and never blocked by their running Mail
+// (Electron's one-copy lock belongs to the profile).
+app.setPath('userData', process.env.MAIL_E2E ? path.join(path.dirname(process.env.MAIL_E2E), 'user-data') : path.join(app.getPath('appData'), 'liberation-mail'));
+
+// A log file, since a packaged app has no terminal to write to; only its owner can read it.
+const logPath = path.join(os.tmpdir(), `liberation-mail-${os.userInfo().username}.log`);
+const logStream = fs.createWriteStream(logPath, { flags: 'a', mode: 0o600 });
+const write = (level, args) => {
+  const line = args.map(a => (a instanceof Error ? a.stack ?? a.message : String(a))).join(' ');
+  if (logStream.writable) logStream.write(`[${new Date().toISOString()}] ${level === 'error' ? 'ERROR: ' : ''}${line}\n`);
+  (level === 'error' ? console.error : console.log)(line);
+};
+const log = (...args) => write('info', args);
+const logError = (...args) => write('error', args);
+
+log('==================== Mail starting ====================');
+log('App path:', app.getAppPath(), isDev ? '(dev)' : '');
+
+// A second launch brings this one forward: two apps would mean two services on one database.
+if (!app.requestSingleInstanceLock()) {
+  log('Already running; leaving it to that instance');
+  app.exit(0);
+}
+app.on('second-instance', () => {
+  const win = BrowserWindow.getAllWindows()[0];
+  if (!win) return;
+  if (win.isMinimized()) win.restore();
+  win.focus();
+});
+
+process.on('uncaughtException', error => logError('Uncaught exception:', error));
+process.on('unhandledRejection', error => logError('Unhandled rejection:', error));
+
+/** The service the window reads: its URL, the process when this app started it, and whether it syncs. */
+const service = { url: null, child: null, pid: null, owned: false, sync: false };
+let signIn = { state: 'unknown', reason: null };
+let devServer = null;
+let page = `${ORIGIN}/`;
+let quitting = false;
+let mainWindow = null;
+
+/** Where the service's files are: the app's resources when packaged, else this checkout (staged, then installDist). */
+const roots = () => (app.isPackaged ? [process.resourcesPath] : [__dirname, ROOT]);
+
+/** The service's output, a line at a time, in the log; a line that says the sign-in failed changes the state. */
+function listen(child, source) {
+  for (const stream of [child.stdout, child.stderr]) {
+    let rest = '';
+    stream.setEncoding('utf8');
+    stream.on('data', chunk => {
+      const lines = (rest + chunk).split(/\r?\n/);
+      rest = lines.pop();
+      for (const line of lines) {
+        if (!line.trim()) continue;
+        log(`[${source}]`, line);
+        const said = svc.signInFromError(line);
+        if (said) setSignIn(said);
+      }
+    });
+  }
+}
+
+function setSignIn(next) {
+  if (next.state === signIn.state && next.reason === signIn.reason) return;
+  signIn = next;
+  log('Sign-in:', next.state, next.reason ?? '');
+  for (const win of BrowserWindow.getAllWindows()) win.webContents.send('mail:sign-in', signIn);
+  tellSignIn();
+}
+
+/**
+ * Says once, in a dialog that doesn't hold the app up, when Gmail stopped taking a sign-in: the window shows the mail
+ * already stored, so without this a person would just see no new mail. (With no account signed in, the window itself
+ * asks to sign in.)
+ */
+let told = null;
+function tellSignIn() {
+  if (!mainWindow || E2E || signIn.state !== 'expired' || told === signIn.state) return;
+  told = signIn.state;
+  void dialog.showMessageBox(mainWindow, {
+    type: 'info',
+    message: 'Gmail needs you to sign in again',
+    detail: `${signIn.reason}\n\nThe mail already on this computer is shown. To get new mail, open Settings, choose Accounts, click Add account, and sign in to this account again.`,
+    buttons: ['OK'],
+  });
+}
+
+/** Signed in or out, as the service's accounts say: signed in when any account is. */
+async function readAccounts() {
+  if (!service.url) return;
+  try {
+    const res = await fetch(`${service.url}/api/accounts`, { signal: AbortSignal.timeout(5000) });
+    const { accounts } = await res.json();
+    const any = Array.isArray(accounts) && accounts.some(a => a?.state === 'signed-in');
+    if (signIn.state !== 'expired' || !any) setSignIn(any ? { state: 'signed-in', reason: null } : { state: 'signed-out', reason: 'Mail isn’t signed in to any account.' });
+  } catch (error) {
+    log('Could not read the accounts:', error.message);
+  }
+}
+
+/**
+ * A sign-in from the page: the service starts it and gives Google's page, which opens in the person's own browser
+ * (Google asks desktop apps to sign in there, not in a window of their own). Only a Google sign-in page is opened.
+ */
+async function startSignIn() {
+  if (!service.url) return { error: 'The Mail service is starting. Try again in a moment.' };
+  try {
+    const res = await fetch(`${service.url}/api/accounts/sign-in`, { method: 'POST', headers: { 'x-mail-secret': SECRET }, signal: AbortSignal.timeout(10000) });
+    const body = await res.json();
+    if (!res.ok) return { error: body?.error ?? `The Mail service said no (HTTP ${res.status}).` };
+    const url = new URL(body.url);
+    if (url.protocol !== 'https:' || url.hostname !== 'accounts.google.com') return { error: 'The sign-in page isn’t Google’s, so Mail didn’t open it.' };
+    await shell.openExternal(url.toString());
+    return { ok: true };
+  } catch (error) {
+    return { error: `Mail couldn't start the sign-in (${error.message}).` };
+  }
+}
+
+/**
+ * The Mail service: the one already serving this database (left running at quit: it isn't this app's), else one
+ * started here on a free port, under MailParentWatch so it stops with the app. It syncs each account signed in (none
+ * until the window signs in); it starts with --no-sync, the API alone, while another Mail command (a sync in a
+ * terminal) writes the database, so only one of them syncs.
+ */
+async function startService() {
+  const { db } = svc.paths();
+  const found = await svc.findRunning(db);
+  if (found.reuse) {
+    Object.assign(service, { url: found.reuse.url, pid: found.reuse.pid, owned: false });
+    log('Using the Mail service already running on', db, 'at', found.reuse.url, `(pid ${found.reuse.pid})`);
+    const said = svc.signInFromError(found.reuse.status.lastError);
+    if (said) setSignIn(said);
+    await readAccounts();
+    return;
+  }
+  // Each signed-in account syncs; with none, the service waits for a sign-in.
+  const sync = !found.busy;
+  if (found.busy) log(`Another Mail command (${found.busy.command}, pid ${found.busy.pid}) is writing ${db}: starting the service without its sync`);
+  const fixed = Number(process.env.MAIL_SERVICE_PORT) || null;
+  let lastError = null;
+  for (let attempt = 1; attempt <= (fixed ? 1 : 2); attempt++) {
+    const port = fixed ?? (await svc.freePort());
+    const { command, args, env } = svc.serviceCommand({ roots: roots(), port, parentPid: process.pid, sync, secret: SECRET });
+    log('Starting the Mail service:', command, args.join(' '));
+    const child = spawn(command, args, { env, stdio: ['ignore', 'pipe', 'pipe'] });
+    listen(child, 'service');
+    let exited = null;
+    child.on('error', error => {
+      exited = `The Mail service could not start (${command}): ${error.message}. It needs Java 21 or later: set JAVA_HOME or MAIL_JAVA.`;
+    });
+    child.on('exit', (code, signal) => {
+      exited ??= `The Mail service exited (${signal ?? `code ${code}`}) before it answered on port ${port}`;
+      (quitting ? log : logError)('The Mail service exited:', signal ?? `code ${code}`);
+      if (service.child === child) serviceGone(code, signal);
+    });
+    const url = `http://127.0.0.1:${port}`;
+    try {
+      await svc.waitForService(url, { stopped: () => exited });
+      Object.assign(service, { url, child, pid: child.pid, owned: true, sync });
+      log('The Mail service answers at', url, sync ? '(syncing)' : '(--no-sync)');
+      await readAccounts();
+      return;
+    } catch (error) {
+      lastError = error;
+      logError(error.message);
+      await svc.stopChild(child);
+    }
+  }
+  throw lastError;
+}
+
+/** The service this app started has stopped while the app runs: say so, and offer to start it again. */
+async function serviceGone(code, signal) {
+  Object.assign(service, { url: null, child: null, pid: null });
+  if (quitting || !mainWindow) return;
+  const { response } = await dialog.showMessageBox(mainWindow, {
+    type: 'warning',
+    message: 'The Mail service stopped',
+    detail: `It exited (${signal ?? `code ${code}`}) while Mail was open. The log is at ${logPath}.`,
+    buttons: ['Start again', 'Quit'],
+    defaultId: 0,
+    cancelId: 1,
+  });
+  if (response !== 0) return app.quit();
+  try {
+    await startService();
+    // The page's requests already go to the new service (app-protocol.cjs reads its address each time): the reload
+    // only refreshes what it shows, so it waits out an Outbox that would be lost with the page.
+    if (!outboxGuard.waiting()) mainWindow?.webContents.reload();
+  } catch (error) {
+    dialog.showErrorBox('Mail could not start its service', `${error.message}\n\nThe log is at ${logPath}.`);
+  }
+}
+
+/**
+ * The sign-in as the service's sync says it, every 30 s: Gmail can stop taking a token at any time (revoked, or a
+ * testing project's 7 days up). A failed refresh marks it expired; a sync finished since marks it signed in again.
+ */
+let expiredAt = null;
+function watchSignIn() {
+  const timer = setInterval(async () => {
+    if (!service.url) return;
+    const status = await svc.serviceStatus(service.url);
+    if (!status) return;
+    const said = svc.signInFromError(status.lastError);
+    if (said) {
+      expiredAt ??= Date.now();
+      setSignIn(said);
+    } else if (signIn.state === 'expired' && status.lastSyncAt && Date.parse(status.lastSyncAt) > expiredAt) {
+      expiredAt = null;
+      setSignIn({ state: 'signed-in', reason: null });
+    }
+  }, 30000);
+  timer.unref();
+}
+
+/** In development: Vite's dev server on a free port, in service mode, its /api proxy pointed at the service. */
+async function startDevServer() {
+  if (process.env.MAIL_DEV_URL) return process.env.MAIL_DEV_URL;
+  const port = await svc.freePort();
+  const vite = path.join(ROOT, 'node_modules', 'vite', 'bin', 'vite.js');
+  log('Starting Vite on port', port);
+  devServer = spawn(process.execPath, [vite, '--port', String(port), '--strictPort'], {
+    cwd: ROOT,
+    env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', VITE_MAIL_SOURCE: 'service', MAIL_SERVICE_URL: service.url, MAIL_SERVICE_SECRET: SECRET },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  listen(devServer, 'vite');
+  let exited = null;
+  devServer.on('exit', code => {
+    exited = `Vite exited with code ${code}`;
+  });
+  const url = `http://localhost:${port}/`;
+  const deadline = Date.now() + 30000;
+  while (Date.now() < deadline) {
+    if (exited) throw new Error(exited);
+    try {
+      await fetch(url, { signal: AbortSignal.timeout(1000) });
+      return url;
+    } catch {
+      await new Promise(resolve => setTimeout(resolve, 200));
+    }
+  }
+  throw new Error(`Vite did not answer at ${url}`);
+}
+
+function createWindow() {
+  const win = new BrowserWindow({
+    show: false,
+    // The page names the window for what it shows (Desk's useDocumentTitle); until it has, the app's name.
+    title: 'Liberation Mail',
+    icon: ICON,
+    width: 1280,
+    height: 820,
+    minWidth: 760,
+    minHeight: 480,
+    // On Linux no title bar of the system's (desk issue): the page's menu bar is the frame, dragging the window and
+    // drawing its controls through mailNative.window, and the system keeps the shadow, corners and resizing edges.
+    // A Mac keeps its own title bar and traffic lights, the menus are in the system's menu bar, and the page draws
+    // neither (desk issue is for a toolbar sharing the title bar's row, as Apple Mail's does). Windows waits on desk issue.
+    ...(process.platform === 'linux' ? { titleBarStyle: 'hidden' } : {}),
+    webPreferences: { contextIsolation: true, sandbox: true, preload: path.join(__dirname, 'preload.cjs') },
+  });
+  mainWindow = win;
+  outboxGuard.reset();
+  // Its Outbox lives in its page: closing it with messages waiting asks first.
+  win.on('close', event => {
+    if (!outboxGuard.mayLeave(quitting ? 'quit' : 'close')) event.preventDefault();
+  });
+  // The window's state, for the controls the page draws: told on each change.
+  const tell = () => !win.isDestroyed() && win.webContents.send('mail:window-state', windowState(win));
+  for (const change of ['focus', 'blur', 'maximize', 'unmaximize', 'enter-full-screen', 'leave-full-screen']) win.on(change, tell);
+  win.on('closed', () => {
+    if (mainWindow === win) mainWindow = null;
+  });
+
+  // A link out of Mail, or a new window, opens in the browser: the window stays on Mail's own page.
+  guardWindow(win.webContents, page, url => shell.openExternal(url));
+
+  // Off a Mac the page draws Desk's menu bar: the keys the native bar's roles answered are answered here.
+  if (process.platform !== 'darwin') {
+    win.webContents.on('before-input-event', (event, input) => {
+      const action = offMacKey(input);
+      if (!action) return;
+      event.preventDefault();
+      runKey(win, action, () => app.quit());
+    });
+  }
+  // The page's title names the app as a browser tab needs; the window names only what it shows (HIG).
+  win.on('page-title-updated', (event, title) => {
+    event.preventDefault();
+    win.setTitle(windowTitle(title, app.getName()));
+  });
+  win.webContents.on('did-fail-load', (_e, code, desc, url) => logError('did-fail-load:', JSON.stringify({ code, desc, url })));
+  win.webContents.on('render-process-gone', (_e, details) => logError('The page stopped:', JSON.stringify(details)));
+  win.webContents.on('did-finish-load', () => tellSignIn());
+
+  // MAIL_DEBUG_SWIPE=1: the page logs each swipe's wheel steps, and they land in the app's log, to tune by.
+  if (process.env.MAIL_DEBUG_SWIPE) {
+    win.webContents.on('did-finish-load', () => void win.webContents.executeJavaScript("localStorage.setItem('mail.debugSwipe', '1'); console.debug('[swipe] logging on')"));
+    win.webContents.on('console-message', (event, _level, legacy) => {
+      const message = String(event?.message ?? legacy ?? '');
+      if (message.startsWith('[swipe]')) log(message);
+    });
+  }
+
+  // Tests keep their windows off the person's screen: under xvfb-run on Linux, in the background elsewhere.
+  if (process.env.MAIL_TEST_WINDOWS === 'background') win.showInactive();
+  else {
+    win.maximize();
+    win.show();
+  }
+  log('Loading', page);
+  win.loadURL(page);
+  if (process.env.ELECTRON_DEVTOOLS === '1') win.webContents.openDevTools({ mode: 'detach' });
+  if (E2E) void runE2E(win);
+}
+
+/*
+ * The app's menu bar: on a Mac, the page's menus (Desk's MenuHost, preload.cjs) among the app's own. Off a Mac none: the
+ * page draws Desk's menu bar, with its app menu (About Liberation Mail, Settings… Ctrl+,), as in a browser tab.
+ */
+const sublabels = showsSublabels(process.platform, process.getSystemVersion?.() ?? '');
+function setMenu(win = null, menus = []) {
+  if (process.platform !== 'darwin') {
+    Menu.setApplicationMenu(null);
+    return;
+  }
+  const items = list => pageItems(list, id => { if (win && !win.isDestroyed()) win.webContents.send('mail:menu', id); }, { sublabels });
+  Menu.setApplicationMenu(Menu.buildFromTemplate(menuTemplate({ name: app.getName(), menus, items, showLog: () => shell.showItemInFolder(logPath) })));
+}
+
+const fromPage = event => ownPage(event.senderFrame?.url, page);
+
+// Messages still in the page's Outbox: closing the window or quitting asks first (outbox-guard.cjs).
+const outboxGuard = createOutboxGuard(options => dialog.showMessageBoxSync(mainWindow ?? undefined, options));
+ipcMain.on('mail:outbox', (event, count) => {
+  if (fromPage(event)) outboxGuard.report(count);
+});
+
+let drawn = { win: null, bar: null };
+ipcMain.on('mail:menus', (event, menus) => {
+  const win = BrowserWindow.fromWebContents(event.sender);
+  if (process.platform !== 'darwin' || !win || !fromPage(event) || !Array.isArray(menus)) return;
+  const next = { win, bar: JSON.stringify(menus) };
+  if (rebuildsBar(drawn, next)) setMenu(win, menus);
+  drawn = next;
+});
+/** What the page's window controls show: the HostWindowState Desk's menu bar reads. */
+function windowState(win) {
+  return { focused: win.isFocused(), zoomed: win.isMaximized(), fullScreen: win.isFullScreen() };
+}
+
+// The page's own controls for its window (desk issue): only from Mail's page, only on the window it is in.
+ipcMain.on('mail:window', (event, act) => {
+  const win = BrowserWindow.fromWebContents(event.sender);
+  if (!win || !fromPage(event)) return;
+  if (act === 'minimize') win.minimize();
+  else if (act === 'zoom') win.isMaximized() ? win.unmaximize() : win.maximize();
+  else if (act === 'close') win.close();
+});
+ipcMain.on('mail:window-state', event => {
+  const win = BrowserWindow.fromWebContents(event.sender);
+  event.returnValue = win && fromPage(event) ? windowState(win) : null;
+});
+
+ipcMain.handle('mail:sign-in', event => (fromPage(event) ? signIn : null));
+ipcMain.handle('mail:start-sign-in', async event => {
+  if (!fromPage(event)) return null;
+  const result = await startSignIn();
+  if (result.error) log('Sign-in:', result.error);
+  return result;
+});
+// The page says the accounts changed (a sign-in finished, or a sign-out): the app's sign-in state follows.
+ipcMain.on('mail:accounts-changed', event => {
+  if (fromPage(event)) void readAccounts();
+});
+ipcMain.handle('mail:service', event => {
+  if (!fromPage(event)) return null;
+  return { port: service.url ? Number(new URL(service.url).port) : null, reused: !service.owned && !!service.url, syncing: service.owned ? service.sync : null };
+});
+ipcMain.on('mail:show-log', event => {
+  if (fromPage(event)) shell.showItemInFolder(logPath);
+});
+
+/**
+ * For electron/e2e.mjs: once the page has loaded and asked the service for its threads, what the app shows, as JSON
+ * in MAIL_E2E, and a picture in MAIL_E2E_SHOT; then quit, as a person would.
+ */
+async function runE2E(win) {
+  const result = { ok: false };
+  try {
+    await new Promise(resolve => (win.webContents.isLoading() ? win.webContents.once('did-finish-load', resolve) : resolve()));
+    await new Promise(resolve => setTimeout(resolve, Number(process.env.MAIL_E2E_SETTLE_MS || 3000)));
+    const fromPageResult = await win.webContents.executeJavaScript(`(async () => {
+      const res = await fetch('/api/sync/status');
+      return { status: res.status, body: await res.json(), title: document.title, native: typeof window.mailNative,
+        signIn: await window.mailNative?.signIn(), service: await window.mailNative?.service(),
+        menubar: !!document.querySelector('[role="menubar"]') };
+    })()`);
+    Object.assign(result, fromPageResult, { windowTitle: win.getTitle(), servicePid: service.pid, owned: service.owned, page, ok: true });
+    if (process.env.MAIL_E2E_SHOT) fs.writeFileSync(process.env.MAIL_E2E_SHOT, (await win.webContents.capturePage()).toPNG());
+  } catch (error) {
+    result.error = String(error?.stack ?? error);
+  }
+  fs.writeFileSync(E2E, JSON.stringify(result, null, 2));
+  app.quit();
+}
+
+app.whenReady().then(async () => {
+  try {
+    await startService();
+    watchSignIn();
+    const ui = path.join(__dirname, 'ui');
+    protocol.handle(SCHEME, appHandler({ root: ui, service: () => service.url, secret: SECRET }));
+    if (isDev) page = await startDevServer();
+    else if (!fs.existsSync(path.join(ui, 'index.html'))) throw new Error(`Mail's page is not built: run npm run build:electron (no ${ui}/index.html)`);
+  } catch (error) {
+    logError('Failed to start:', error);
+    if (E2E) fs.writeFileSync(E2E, JSON.stringify({ ok: false, error: String(error?.message ?? error) }));
+    else dialog.showErrorBox('Mail could not start', `${error.message}\n\nThe log is at ${logPath}.`);
+    app.quit();
+    return;
+  }
+  if (process.platform === 'darwin' && !app.isPackaged && fs.existsSync(ICON)) app.dock.setIcon(ICON);
+  setMenu();
+  createWindow();
+});
+
+app.on('window-all-closed', () => {
+  if (process.platform !== 'darwin') app.quit();
+});
+
+app.on('activate', () => {
+  if (service.url && BrowserWindow.getAllWindows().length === 0) createWindow();
+});
+
+/*
+ * Quitting stops what this app started, and waits for the service to have exited (SIGTERM, then SIGKILL after 5 s), so
+ * no JVM is left on the database. A service this app found running is left as it was.
+ */
+let stopped = false;
+app.on('before-quit', event => {
+  if (stopped) return;
+  // Asked before anything stops, so Cancel leaves Mail as it was.
+  if (!outboxGuard.mayLeave('quit')) return event.preventDefault();
+  quitting = true;
+  event.preventDefault();
+  log('Quitting');
+  devServer?.kill('SIGTERM');
+  const child = service.owned ? service.child : null;
+  if (child) log('Stopping the Mail service', `(pid ${child.pid})`);
+  svc.stopChild(child).finally(() => {
+    stopped = true;
+    log('Mail quit');
+    logStream.end();
+    app.quit();
+  });
+});
+
+// Last resort, as the process goes: nothing this app started outlives it.
+process.on('exit', () => {
+  for (const child of [service.owned ? service.child : null, devServer]) {
+    if (child && child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+  }
+});

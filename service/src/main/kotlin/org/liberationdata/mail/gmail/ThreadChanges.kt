@@ -1,0 +1,104 @@
+package org.liberationdata.mail.gmail
+
+import org.liberationdata.mail.store.Gmail
+import org.liberationdata.mail.store.MailStore
+
+/**
+ * What Mail asks of a thread: each field left null leaves that alone. Undo is the same request with the old values.
+ *
+ * - [unread]: false marks every message read; true marks the latest unread (not a draft), as Gmail's own Mark as
+ *   Unread does.
+ * - [flagged]: true stars the latest message (not a draft); false unstars every one.
+ * - [mailbox]: `inbox`, `archive` or `trash`. Out of the Trash, the thread gets back the labels it had, then goes
+ *   where asked.
+ * - [quiet]: `none` takes it out of Quiet (Gmail's Primary category); `newsletter` or `notification` puts it back
+ *   (Promotions, or Updates).
+ */
+data class ThreadChange(
+    val unread: Boolean? = null,
+    val flagged: Boolean? = null,
+    val mailbox: String? = null,
+    val quiet: String? = null,
+) {
+    init {
+        require(mailbox == null || mailbox in MAILBOXES) { "mailbox must be one of $MAILBOXES" }
+        require(quiet == null || quiet in QUIET) { "quiet must be one of $QUIET" }
+    }
+
+    val isEmpty: Boolean get() = unread == null && flagged == null && mailbox == null && quiet == null
+
+    companion object {
+        val MAILBOXES = setOf("inbox", "archive", "trash")
+        val QUIET = setOf("none", "newsletter", "notification")
+    }
+}
+
+/** A change Gmail wouldn't make: its message says why, in words. */
+class ChangeFailedException(message: String) : RuntimeException(message)
+
+/**
+ * Makes [ThreadChange]s in Gmail, then stores the thread's labels as Gmail has them afterwards, so what Mail shows is
+ * what Gmail holds (and the next sync agrees). Every call is a label change, safe to repeat: a retry or a second
+ * click does no harm.
+ */
+class ThreadChanges(private val store: MailStore, private val gmail: GmailClient) {
+
+    /**
+     * Makes [change] in the thread's Gmail. [deadline] (System.nanoTime) is when the app stops waiting: no call to
+     * Gmail starts after it, so none can land after the window has put the thread back (and after a later change
+     * of it); the labels are still read back for [READ_BACK] more, so a write that went through shows.
+     */
+    fun apply(threadId: String, change: ThreadChange, deadline: Long? = null) {
+        if (change.isEmpty) return
+        val thread = store.thread(threadId) ?: throw ChangeFailedException("That conversation is gone.")
+        val messages = store.messagesOf(listOf(threadId)).sortedWith(compareBy({ it.at ?: 0 }, { it.id }))
+        val live = messages.filter { m -> m.labelIds.orEmpty().none { it == Gmail.TRASH || it == Gmail.SPAM } }
+        // Not a draft where there is mail: a draft's labels go with it when it is sent or discarded.
+        val latest = (live.filter { Gmail.DRAFT !in it.labelIds.orEmpty() }.ifEmpty { live }.ifEmpty { messages }).lastOrNull()
+        val t = thread.providerId
+        try {
+            when (change.mailbox) {
+                "trash" -> gmail.trashThread(t, deadline)
+                "inbox", "archive" -> {
+                    if (thread.mailbox == "trash") gmail.untrashThread(t, deadline)
+                    if (change.mailbox == "inbox") gmail.modifyThread(t, add = listOf(Gmail.INBOX), deadline = deadline)
+                    else gmail.modifyThread(t, remove = listOf(Gmail.INBOX), deadline = deadline)
+                }
+            }
+            when (change.unread) {
+                true -> latest?.let { gmail.modifyMessage(it.providerId, add = listOf(Gmail.UNREAD), deadline = deadline) }
+                false -> gmail.modifyThread(t, remove = listOf(Gmail.UNREAD), deadline = deadline)
+                null -> {}
+            }
+            when (change.flagged) {
+                true -> latest?.let { gmail.modifyMessage(it.providerId, add = listOf(Gmail.STARRED), deadline = deadline) }
+                false -> gmail.modifyThread(t, remove = listOf(Gmail.STARRED), deadline = deadline)
+                null -> {}
+            }
+            when (change.quiet) {
+                "none" -> gmail.modifyThread(t, add = listOf(Gmail.PERSONAL), remove = QUIET_CATEGORIES, deadline = deadline)
+                "newsletter" -> gmail.modifyThread(t, add = listOf(Gmail.PROMOTIONS), remove = QUIET_CATEGORIES + Gmail.PERSONAL - Gmail.PROMOTIONS, deadline = deadline)
+                "notification" -> gmail.modifyThread(t, add = listOf(Gmail.UPDATES), remove = QUIET_CATEGORIES + Gmail.PERSONAL - Gmail.UPDATES, deadline = deadline)
+            }
+        } catch (e: GmailException) {
+            throw ChangeFailedException(if (e.status == 404) "That conversation is gone from Gmail." else "Gmail didn't make the change (HTTP ${e.status}).")
+        } catch (e: SendTooSlowException) {
+            throw ChangeFailedException(TOO_SLOW)
+        } finally {
+            // What Gmail holds now, whatever went through: a change half made shows as half made.
+            runCatching { gmail.threadLabels(t, deadline?.let { it + READ_BACK.toNanos() }) }.getOrNull()?.let { now ->
+                store.setLabels(thread.account, now.mapKeys { (id, _) -> Ids.message(thread.account, id) }.filterKeys { id -> messages.any { it.id == id } })
+            }
+        }
+    }
+
+    companion object {
+        private val QUIET_CATEGORIES = listOf(Gmail.PROMOTIONS) + Gmail.NOTIFICATIONS
+
+        /** How long past the deadline Gmail's labels are still read back, for the window to load the thread as it is. */
+        val READ_BACK: java.time.Duration = java.time.Duration.ofSeconds(8)
+
+        /** Why a thread failed when Gmail answered too slowly to change it in time. */
+        const val TOO_SLOW = "Gmail was too slow to answer just now."
+    }
+}

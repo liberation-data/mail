@@ -1,0 +1,336 @@
+package org.liberationdata.mail.accounts
+
+import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
+import com.fasterxml.jackson.module.kotlin.readValue
+import org.liberationdata.mail.gmail.FileTokenStore
+import org.liberationdata.mail.gmail.GmailClient
+import org.liberationdata.mail.gmail.GmailOutbox
+import org.liberationdata.mail.gmail.OwnReplies
+import org.liberationdata.mail.gmail.Ids
+import org.liberationdata.mail.gmail.OnceOutbox
+import org.liberationdata.mail.gmail.Outbox
+import org.liberationdata.mail.gmail.TokenStore
+import org.liberationdata.mail.search.SearchIndex
+import org.liberationdata.mail.store.AccountNode
+import org.liberationdata.mail.store.ContentFiles
+import org.liberationdata.mail.store.MailStore
+import org.liberationdata.mail.sync.ContentFetcher
+import org.liberationdata.mail.sync.SyncEngine
+import org.liberationdata.mail.sync.SyncStoppedException
+import java.nio.file.Files
+import java.nio.file.Path
+import java.nio.file.StandardCopyOption
+import java.nio.file.attribute.PosixFilePermissions
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
+
+/** An account as Mail keeps it, apart from its mail: its address, and the name it sends as. */
+data class AccountEntry(val email: String, val name: String? = null)
+
+/**
+ * The accounts Mail is signed in to, in order, with their names: `accounts.json` beside the store, owner-only. The
+ * keyring holds each one's sign-in but can't list them, so this is the list. Names live here, not on the store's
+ * account, which the sync rewrites as it runs.
+ */
+class AccountList(private val file: Path) {
+    private val json = jacksonObjectMapper()
+
+    @Synchronized
+    fun all(): List<AccountEntry> = if (Files.isRegularFile(file)) json.readValue(file.toFile()) else emptyList()
+
+    fun exists() = Files.isRegularFile(file)
+
+    @Synchronized
+    fun save(entries: List<AccountEntry>) = writeOwnerOnly(file, json.writerWithDefaultPrettyPrinter().writeValueAsBytes(entries))
+
+    @Synchronized
+    fun update(change: (List<AccountEntry>) -> List<AccountEntry>) = save(change(all()))
+}
+
+/** Writes [bytes] to [file] whole or not at all (a temporary file beside it, moved over it), readable only by the user. */
+internal fun writeOwnerOnly(file: Path, bytes: ByteArray) {
+    val owner = PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------"))
+    val tmp = Files.createTempFile(file.toAbsolutePath().parent, ".${file.fileName.toString().substringBefore('.')}-", ".tmp", owner)
+    try {
+        Files.write(tmp, bytes)
+        Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+    } finally {
+        Files.deleteIfExists(tmp)
+    }
+}
+
+/** One signed-in account at work: its Gmail client, sync, content fetch and outbox, each on a thread of its own. */
+class AccountRun(
+    val id: String,
+    val email: String,
+    val gmail: GmailClient,
+    val engine: SyncEngine,
+    val content: ContentFetcher,
+    val outbox: Outbox,
+    private val syncNow: LinkedBlockingQueue<Unit>,
+    private val everyMillis: Long,
+    private val log: (String) -> Unit,
+) {
+    @Volatile var stopped = false
+        private set
+    private val threads = mutableListOf<Thread>()
+
+    /** Starts its sync and content fetch; with [sync] false, neither (the API alone: its outbox still sends). */
+    fun start(sync: Boolean) {
+        if (!sync) return
+        threads += Thread({
+            while (!stopped) {
+                try {
+                    engine.run()
+                } catch (_: SyncStoppedException) {
+                    break
+                } catch (e: Exception) {
+                    log("Sync failed for $email: ${e.javaClass.simpleName}: ${e.message}")
+                }
+                syncNow.poll(everyMillis, TimeUnit.MILLISECONDS)
+                syncNow.clear()
+            }
+        }, "sync $email").apply { isDaemon = true }
+        threads += Thread({ content.run({ if (stopped) null else id }, stop = { stopped }) }, "content $email").apply { isDaemon = true }
+        threads.forEach(Thread::start)
+    }
+
+    /** Syncs now, not at the next round: after a send, so it shows in its thread. */
+    fun syncSoon() = syncNow.offer(Unit)
+
+    /**
+     * Stops its sync and fetch, and waits up to [wait] for them to end, so nothing more of it is written; then ends the
+     * content fetch's pools. Returns whether they ended in time.
+     */
+    fun stop(wait: Long = 30_000): Boolean {
+        stopped = true
+        syncNow.offer(Unit)
+        content.wake()
+        val until = System.currentTimeMillis() + wait
+        for (t in threads) t.join(maxOf(1, until - System.currentTimeMillis()))
+        content.close()
+        return threads.none(Thread::isAlive)
+    }
+
+    /** Waits for its threads to end, however long that takes. */
+    fun join() = threads.forEach(Thread::join)
+}
+
+/** The latest sign-in, for the app to follow: waiting for the browser, signed in (as [email]), or failed ([error]). */
+data class SignInState(val state: String, val email: String? = null, val error: String? = null)
+
+/** An account as the API shows it. `state`: signed-in, or signed-out (its sign-in is gone from the keyring). */
+data class AccountView(val id: String, val email: String, val name: String?, val state: String)
+
+/**
+ * The accounts Mail is signed in to, and each one's work ([AccountRun]). Signing in adds one (keyring, list, store,
+ * then its sync); signing out stops its work first, then removes its sign-in and everything of it on this computer.
+ */
+class Accounts(
+    private val store: MailStore,
+    private val secrets: Secrets,
+    private val list: AccountList,
+    private val files: ContentFiles,
+    private val index: SearchIndex?,
+    private val gmailFor: (TokenStore) -> GmailClient,
+    private val signIn: GoogleSignIn?,
+    private val concurrency: Int = 4,
+    private val everyMillis: Long = 120_000,
+    private val sync: Boolean = true,
+    private val log: (String) -> Unit = ::println,
+    /** Each account's outbox: Gmail's, sending each message once under the name set in Mail. Tests give their own. */
+    private val outboxFor: (gmail: GmailClient, sent: () -> Unit, nameFor: (String) -> String?) -> Outbox = { gmail, sent, nameFor ->
+        val g = GmailOutbox(gmail, store, sent = sent, nameFor = nameFor)
+        OnceOutbox(g, g::findSent)
+    },
+    /** The user's settings that the service acts on. */
+    val preferences: Preferences = Preferences(null),
+    /**
+     * Withdraws Mail's access at Google on signing out, given the saved token ([GoogleRevoke]); true when done. Null:
+     * none (tests, which never reach Google). Main gives the real one.
+     */
+    private val revoke: ((String) -> Boolean)? = null,
+) {
+    private val runs = ConcurrentHashMap<String, AccountRun>()
+
+    /**
+     * The addresses whose access at Google a sign-out is withdrawing. Google's revoke ends the whole grant, so a
+     * sign-in to one of them waits for it to finish (up to 30 s, [add]); otherwise the revoke could end the new sign-in too.
+     */
+    private val withdrawing = ConcurrentHashMap<String, CountDownLatch>()
+
+    /** Every account's sign-in, and the one owner of its changes (see [SignIns]). */
+    internal val signIns = SignIns(secrets)
+
+    /** The latest sign-in's progress; null before any. */
+    @Volatile var signInState: SignInState? = null
+        private set
+    @Volatile private var latest: Any? = null
+
+    /** Whether Mail can sign in from the app: it needs its OAuth client. */
+    val canSignIn get() = signIn != null
+
+    /**
+     * Before any account exists in the list: the accounts the store has, and a `token.json` from before the app could
+     * sign in moved into the keyring (the file is left where it is). Runs once.
+     */
+    fun migrate(tokenFile: Path) {
+        if (list.exists()) return
+        val stored = store.accounts().map { it.email }
+        val old = FileTokenStore(tokenFile).takeIf { Files.isRegularFile(tokenFile) }?.read()
+        val oldEmail = old?.path("account")?.asText("")?.ifEmpty { null } ?: stored.singleOrNull()
+        if (old != null && oldEmail != null && old.hasNonNull("refresh_token") && signIns.putIfAbsent(oldEmail.lowercase(), old.toString())) {
+            log("Moved the sign-in for $oldEmail from $tokenFile into the keyring")
+        }
+        list.save((stored + listOfNotNull(oldEmail)).map { it.lowercase() }.distinct().map { AccountEntry(it) })
+    }
+
+    /**
+     * Starts the work of every account signed in. Never at the same time as [add] or [remove]. One that can't start (its
+     * keyring entry damaged) doesn't stop the rest; only the error's kind is logged, as its message may quote the entry.
+     */
+    @Synchronized
+    fun startAll() {
+        for (e in list.all()) try {
+            if (signIns.get(e.email) != null) start(e.email)
+        } catch (x: Exception) {
+            log("Couldn't start ${e.email}: its sign-in can't be read (${x.javaClass.simpleName}). Sign in to it again.")
+        }
+    }
+
+    private fun start(email: String) {
+        val id = Ids.account(email)
+        runs.remove(id)?.stop()
+        val gmail = gmailFor(signIns.holder(email))
+        val syncNow = LinkedBlockingQueue<Unit>()
+        var run: AccountRun? = null
+        val own = OwnReplies(store, gmail, own = { list.all().map { it.email.trim().lowercase() }.toSet() }, enabled = { preferences.get().ownRepliesRead }, log = log)
+        val engine = SyncEngine(gmail, store, concurrency = concurrency, log = log, stop = { run?.stopped == true }, arrived = own::arrived)
+        val content = ContentFetcher(gmail, store, files, index, concurrency = concurrency, log = log)
+        val outbox = outboxFor(gmail, { syncNow.offer(Unit) }, ::nameOf)
+        run = AccountRun(id, email, gmail, engine, content, outbox, syncNow, everyMillis, log)
+        runs[id] = run
+        run.start(sync)
+    }
+
+    fun all(): List<AccountView> = list.all().map {
+        AccountView(Ids.account(it.email), it.email, it.name, if (signIns.get(it.email) != null) "signed-in" else "signed-out")
+    }
+
+    /** The ids of the accounts whose mail is shown: every account in the list. */
+    fun ids(): List<String> = list.all().map { Ids.account(it.email) }
+
+    fun run(id: String): AccountRun? = runs[id]
+
+    fun runs(): Collection<AccountRun> = runs.values
+
+    /** The name [email]'s mail goes out under: the one set in Mail, if any. */
+    fun nameOf(email: String): String? = list.all().firstOrNull { it.email == email.lowercase() }?.name
+
+    /** Starts a sign-in; gives the address of Google's page. [done] hears the account signed in, or why not. */
+    fun signIn(done: (Result<AccountView>) -> Unit = {}): String {
+        val google = signIn ?: throw IllegalStateException("Mail has no OAuth client to sign in with")
+        // Only the latest sign-in says how it went: the one it ends ("a newer sign-in took its place") doesn't.
+        val attempt = Any()
+        latest = attempt
+        signInState = SignInState("waiting")
+        return google.start { result ->
+            val added = result.mapCatching { add(it) }
+            if (latest === attempt) signInState = added.fold(
+                { SignInState("signed-in", email = it.email) },
+                { SignInState("failed", error = (it as? SignInFailed)?.message ?: "Mail couldn't finish signing in (${it.javaClass.simpleName}).") },
+            )
+            done(added)
+        }
+    }
+
+    /**
+     * A finished sign-in: its token in the keyring, the account in the list and the store, and its sync started. Never
+     * at the same time as [remove], so signing in again to an account being signed out leaves it signed in.
+     */
+    @Synchronized
+    fun add(signed: SignedIn): AccountView {
+        val email = signed.email.lowercase()
+        // A sign-out of this address still withdrawing its access at Google finishes first: GoogleRevoke gives up within
+        // about 15 s, so 30 s is ample. Past that the sign-in goes ahead anyway (a revoke still running might then end it).
+        withdrawing[email]?.await(30, TimeUnit.SECONDS)
+        // The old run stopped first; a refresh it still has in flight can't replace the new sign-in (SignIns).
+        runs.remove(Ids.account(email))?.stop()
+        signIns.put(email, signed.token.toString())
+        list.update { now -> if (now.any { it.email == email }) now else now + AccountEntry(email) }
+        val id = Ids.account(email)
+        if (store.account(id) == null) store.saveAccount(AccountNode(id = id, provider = "gmail", email = email))
+        start(email)
+        log("Signed in as $email")
+        return all().first { it.id == id }
+    }
+
+    private fun forget(id: String) {
+        files.delete(store.removeAccount(id))
+        index?.removeAccount(id)
+    }
+
+    /** Sets the name [id] sends as; blank for none (Gmail's own, or the address alone). */
+    fun rename(id: String, name: String?): AccountView? {
+        val clean = name?.replace(Regex("\\s+"), " ")?.trim()?.take(200)?.ifEmpty { null }
+        var found = false
+        list.update { now -> now.map { if (Ids.account(it.email) == id) it.copy(name = clean).also { found = true } else it } }
+        return if (found) all().firstOrNull { it.id == id } else null
+    }
+
+    /** Signs out of [id] (see [signOut]); false when there's no such account. */
+    fun remove(id: String): Boolean = signOut(id) != null
+
+    /** What signing out did: [revoked] whether Mail's access at Google was withdrawn (false: the user removes it there). */
+    data class SignedOut(val revoked: Boolean)
+
+    /**
+     * Signs out of [id]: its work stopped, its sign-in and its mail on this computer gone, then Mail's access at Google
+     * withdrawn with the sign-in it had. Last, so no sync still running sees its sign-in refused and asks to sign
+     * in again; a failure (offline, say) still signs out. Null when there's no such account.
+     */
+    fun signOut(id: String): SignedOut? {
+        val (email, token, latch) = forgetAccount(id) ?: return null
+        // Outside the lock: Google may take seconds to answer, and other accounts' changes needn't wait for it.
+        val revoked = try {
+            revoke != null && token != null && revoke.invoke(token)
+        } finally {
+            if (latch != null) {
+                withdrawing.remove(email, latch)
+                latch.countDown()
+            }
+        }
+        if (revoke != null) log(if (revoked) "Withdrew Mail's access to $email at Google" else "Couldn't withdraw Mail's access to $email at Google")
+        return SignedOut(revoked)
+    }
+
+    /** What [forgetAccount] took away: the address, its sign-in, and the latch a sign-in to it waits on (see [withdrawing]). */
+    private data class Forgotten(val email: String, val token: String?, val latch: CountDownLatch?)
+
+    @Synchronized
+    private fun forgetAccount(id: String): Forgotten? {
+        val entry = list.all().firstOrNull { Ids.account(it.email) == id } ?: return null
+        // Read and marked in the lock: a sign-in to this address just before is the one signed out, and one after waits.
+        // One that can't be read (a damaged entry) still signs out; there is just nothing to revoke with.
+        val token = runCatching { signIns.get(entry.email) }.getOrNull()
+        val run = runs.remove(id)
+        val ended = run?.stop() ?: true
+        // A refresh still in flight can't put the sign-in back after (SignIns).
+        signIns.delete(entry.email)
+        list.update { now -> now.filterNot { it.email == entry.email } }
+        forget(id)
+        // A sync or fetch still in a Gmail call when the wait ran out may write once more as it ends: removed again then,
+        // unless the account was signed in again meanwhile.
+        if (!ended) Thread({
+            run?.join()
+            synchronized(this) { if (list.all().none { it.email == entry.email }) forget(id) }
+        }, "signed out $id").apply { isDaemon = true }.start()
+        log("Signed out of ${entry.email}")
+        // Marked last, still in the lock: a sign-out that failed above leaves no mark for signOut to clear, and so no
+        // sign-in to the address waiting on it.
+        val latch = if (revoke != null && token != null) CountDownLatch(1).also { withdrawing[entry.email] = it } else null
+        return Forgotten(entry.email, token, latch)
+    }
+}

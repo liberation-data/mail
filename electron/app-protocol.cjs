@@ -1,0 +1,178 @@
+// app-protocol.cjs: how the desktop app serves Mail's page. The built UI (electron/ui) is served on a scheme of the
+// app's own, mail-app://mail/, and the page's /api/* goes on to the Mail service, as Vite's /api proxy does in
+// development: the page fetches /api/threads the same in a browser tab and here, and needs no port. No web page in a
+// browser can reach this scheme, and no port is opened for the UI. Apart from main.cjs, which needs Electron, so a test
+// can drive it (app-protocol.test.mjs).
+'use strict';
+
+const fs = require('fs');
+const path = require('path');
+
+const SCHEME = 'mail-app';
+const HOST = 'mail';
+const ORIGIN = `${SCHEME}://${HOST}`;
+
+/** Electron's privileges for the scheme: a standard, secure origin (storage, fetch, modules), as https is. */
+const PRIVILEGES = { standard: true, secure: true, supportFetchAPI: true, corsEnabled: false, stream: true, codeCache: true };
+
+const TYPES = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.mjs': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.ico': 'image/x-icon',
+  '.woff': 'font/woff',
+  '.woff2': 'font/woff2',
+  '.txt': 'text/plain; charset=utf-8',
+  '.map': 'application/json; charset=utf-8',
+};
+
+/**
+ * Only the app's own page and the service: in development, eval too, for Vite's hot reload. The inline script is
+ * Desk's colour scheme, set before the page paints (vite.config.ts).
+ */
+function contentSecurityPolicy({ dev = false } = {}) {
+  return [
+    `default-src 'self'`,
+    `script-src 'self' 'unsafe-inline'${dev ? " 'unsafe-eval'" : ''}`,
+    `style-src 'self' 'unsafe-inline'`,
+    `img-src 'self' data: blob:`,
+    `connect-src 'self'${dev ? ' ws: http://localhost:* http://127.0.0.1:*' : ''}`,
+    `font-src 'self' data:`,
+    `object-src 'none'`,
+    `base-uri 'none'`,
+  ].join('; ');
+}
+
+/**
+ * The file under root a path asks for, or null when it would leave root. A path with no file extension that names no
+ * file is the page (index.html), as a single-page app's routes are.
+ */
+function assetPath(root, pathname, exists = fs.existsSync) {
+  let decoded;
+  try {
+    decoded = decodeURIComponent(pathname);
+  } catch {
+    return null;
+  }
+  if (decoded.includes('\0')) return null;
+  const file = path.resolve(root, `.${path.posix.normalize(`/${decoded}`)}`);
+  if (file !== path.resolve(root) && !file.startsWith(path.resolve(root) + path.sep)) return null;
+  if (decoded === '/' || decoded === '') return path.join(root, 'index.html');
+  if (exists(file)) return file;
+  return path.extname(decoded) ? null : path.join(root, 'index.html');
+}
+
+/**
+ * The changes Mail's page may ask of the service, each sent on with the app's secret: sending a message, and naming or
+ * signing out of an account. Any other write is refused here. (A sign-in starts in the app itself, main.cjs, which
+ * opens Google's page in the browser.)
+ */
+function pageWrite(method, pathname) {
+  if (method === 'POST' && (pathname === '/api/send' || pathname === '/api/threads/change')) return true;
+  if (method === 'PUT' && pathname === '/api/preferences') return true;
+  return (method === 'PUT' || method === 'DELETE') && /^\/api\/accounts\/[^/]+$/.test(pathname);
+}
+
+/**
+ * The handler for protocol.handle: a Request in, a Response out. /api/* goes to service() (the service's URL now, or
+ * null while there is none: the page gets 503, as from a service that is starting); everything else is a file of root.
+ * Reads are GET and HEAD. The writes are those [pageWrite] allows, which go on with this run's [secret] in
+ * X-Mail-Secret: the service changes nothing without it, and only this handler has it, so only Mail's own page can.
+ */
+function appHandler({ root, service, secret = null, fetcher = fetch, readFile = fs.promises.readFile, exists = fs.existsSync, dev = false }) {
+  const csp = contentSecurityPolicy({ dev });
+  return async request => {
+    const url = new URL(request.url);
+    if (url.host !== HOST) return new Response('Not found', { status: 404 });
+    if (url.pathname === '/api' || url.pathname.startsWith('/api/')) {
+      const read = request.method === 'GET' || request.method === 'HEAD';
+      const write = pageWrite(request.method, url.pathname);
+      const send = write && url.pathname === '/api/send';
+      if (!read && !write) return json(405, { error: 'Mail makes no such change' });
+      const base = service();
+      if (!base) return json(503, { error: 'The Mail service is starting' });
+      try {
+        // Only what the page asked: no cookies or origin of the app's scheme go to the service.
+        const res = await fetcher(`${base}${url.pathname}${url.search}`, {
+          method: request.method,
+          headers: {
+            accept: request.headers.get('accept') ?? 'application/json',
+            ...(write ? { 'content-type': request.headers.get('content-type') ?? '', ...(secret ? { 'x-mail-secret': secret } : {}) } : {}),
+          },
+          ...(read ? {} : { body: await request.arrayBuffer() }),
+          signal: AbortSignal.timeout(60000),
+        });
+        const headers = new Headers();
+        for (const name of ['content-type', 'cache-control']) {
+          const value = res.headers.get(name);
+          if (value) headers.set(name, value);
+        }
+        return new Response(res.body, { status: res.status, headers });
+      } catch (error) {
+        // A send may have reached the service, and Gmail, before its answer was lost (or the 60 s ran out).
+        if (send) return json(502, { error: `The Mail service did not answer (${error.name}). Look in Sent; Send again won't send it twice.`, uncertain: true });
+        return json(502, { error: `The Mail service did not answer (${error.name})` });
+      }
+    }
+    if (request.method !== 'GET' && request.method !== 'HEAD') return new Response('GET only', { status: 405 });
+    const file = assetPath(root, url.pathname, exists);
+    if (!file) return new Response('Not found', { status: 404 });
+    try {
+      const body = await readFile(file);
+      const type = TYPES[path.extname(file).toLowerCase()] ?? 'application/octet-stream';
+      // The page and its scripts are never cached past a reload: an update of the app shows at once.
+      return new Response(request.method === 'HEAD' ? null : body, {
+        status: 200,
+        headers: { 'content-type': type, 'content-security-policy': csp, 'cache-control': 'no-cache' },
+      });
+    } catch {
+      return new Response('Not found', { status: 404 });
+    }
+  };
+}
+
+const json = (status, body) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json; charset=utf-8' } });
+
+/**
+ * Whether a page's URL is the app's own: the same scheme, host and port as the page it loads, compared parsed, never
+ * as a prefix (Drivine Studio's ownPage, drivine-studio#205). A custom scheme's URL has no origin in WHATWG terms
+ * ('null'), so protocol and host are compared instead.
+ */
+function ownPage(url, page) {
+  try {
+    const a = new URL(url);
+    const b = new URL(page);
+    return a.protocol === b.protocol && a.host === b.host && a.host !== '';
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Keeps the window on the app's own page (Drivine Studio's guardWindow): a link to anything else, or a new window,
+ * opens in the browser instead. Only a web page or a mail address is handed to the system: a file: or another scheme
+ * could start a program, so it isn't opened at all.
+ */
+function guardWindow(contents, page, openExternal) {
+  const outside = url => {
+    if (/^(https?|mailto):/i.test(url)) openExternal(url);
+  };
+  contents.setWindowOpenHandler(({ url }) => {
+    outside(url);
+    return { action: 'deny' };
+  });
+  contents.on('will-navigate', event => {
+    if (ownPage(event.url, page)) return;
+    event.preventDefault();
+    outside(event.url);
+  });
+}
+
+module.exports = { HOST, ORIGIN, PRIVILEGES, SCHEME, appHandler, assetPath, contentSecurityPolicy, guardWindow, ownPage, pageWrite };

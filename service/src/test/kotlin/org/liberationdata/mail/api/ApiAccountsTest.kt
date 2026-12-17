@@ -1,0 +1,148 @@
+package org.liberationdata.mail.api
+
+import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
+import com.fasterxml.jackson.module.kotlin.readValue
+import org.liberationdata.mail.accounts.AccountList
+import org.liberationdata.mail.accounts.Accounts
+import org.liberationdata.mail.accounts.MemorySecrets
+import org.liberationdata.mail.accounts.SignedIn
+import org.liberationdata.mail.gmail.GmailClient
+import org.liberationdata.mail.gmail.GmailMessage
+import org.liberationdata.mail.gmail.Ids
+import org.liberationdata.mail.gmail.Mapping
+import org.liberationdata.mail.gmail.OAuthToken
+import org.liberationdata.mail.gmail.Outbox
+import org.liberationdata.mail.gmail.SendRequest
+import org.liberationdata.mail.store.ContentFiles
+import org.liberationdata.mail.store.MailStore
+import java.net.ServerSocket
+import java.net.URI
+import java.net.http.HttpClient
+import java.net.http.HttpRequest
+import java.net.http.HttpResponse
+import java.nio.file.Files
+import java.util.Collections
+import kotlin.io.path.deleteRecursively
+import kotlin.test.AfterTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+/** The API over two accounts: every account's mail together, the account writes behind the secret, sends from the right one. */
+class ApiAccountsTest {
+    private val dir = Files.createTempDirectory("api-accounts-test")
+    private val store = MailStore(dir.resolve("mail.db"))
+    private val secret = "s".repeat(64)
+    private val json = jacksonObjectMapper()
+    private val http = HttpClient.newHttpClient()
+    private val sent = Collections.synchronizedList(mutableListOf<Pair<String, SendRequest>>())
+    private val accounts = Accounts(
+        store, MemorySecrets(), AccountList(dir.resolve("accounts.json")), ContentFiles(dir), null,
+        gmailFor = { GmailClient(OAuthToken(it)) }, signIn = null, sync = false, log = {},
+        outboxFor = { _, _, _ -> Outbox { account, request -> sent += account to request; "sent1" } },
+    )
+    private val ada = Ids.account("ada@example.org")
+    private val bob = Ids.account("bob@example.org")
+    private val port = ServerSocket(0).use { it.localPort }
+    private val server = ApiServer(store, null, port, secret = secret, accounts = accounts)
+
+    init {
+        accounts.migrate(dir.resolve("no-token.json"))
+        for ((acct, email, at) in listOf(Triple(ada, "ada@example.org", 1000L), Triple(bob, "bob@example.org", 2000L))) {
+            accounts.add(SignedIn(email, json.createObjectNode().put("refresh_token", "rt").put("token", "at")))
+            store.saveFetched(acct, listOf(Mapping.parse(acct, GmailMessage("m1", "t1", listOf("INBOX"), "hi", at, 100, "text/plain", mapOf("from" to "Tess <tess@example.com>", "to" to email, "subject" to "To $email")))))
+        }
+        server.start()
+    }
+
+    @OptIn(kotlin.io.path.ExperimentalPathApi::class)
+    @AfterTest
+    fun stop() {
+        server.stop()
+        store.close()
+        dir.deleteRecursively()
+    }
+
+    private fun call(method: String, path: String, body: String? = null, withSecret: Boolean = true): Pair<Int, Map<String, Any?>> {
+        val req = HttpRequest.newBuilder(URI.create("http://127.0.0.1:$port$path"))
+            .method(method, body?.let { HttpRequest.BodyPublishers.ofString(it) } ?: HttpRequest.BodyPublishers.noBody())
+        if (body != null) req.header("Content-Type", "application/json")
+        if (withSecret) req.header("X-Mail-Secret", secret)
+        val res = http.send(req.build(), HttpResponse.BodyHandlers.ofString())
+        return res.statusCode() to json.readValue(res.body())
+    }
+
+    @Test
+    fun `the lists hold every account's mail, newest first, each thread naming its account`() {
+        val (status, body) = call("GET", "/api/threads?place=inbox")
+        assertEquals(200, status)
+        @Suppress("UNCHECKED_CAST") val threads = body["threads"] as List<Map<String, Any?>>
+        assertEquals(listOf("bob@example.org", "ada@example.org"), threads.map { it["account"] })
+        assertEquals(listOf("ada@example.org", "bob@example.org"), body["mine"])
+        assertEquals(2, body["total"])
+        assertEquals(mapOf("ada@example.org" to 1, "bob@example.org" to 1), body["totals"])
+        assertEquals(200, call("GET", "/api/threads/${Ids.thread(ada, "t1")}").first)
+    }
+
+    @Test
+    fun `lists the accounts, and says it can't sign in without a client`() {
+        val (status, body) = call("GET", "/api/accounts", withSecret = false)
+        assertEquals(200, status)
+        @Suppress("UNCHECKED_CAST") val list = body["accounts"] as List<Map<String, Any?>>
+        assertEquals(listOf("ada@example.org", "bob@example.org"), list.map { it["email"] })
+        assertEquals(false, body["canSignIn"])
+        assertEquals(503, call("POST", "/api/accounts/sign-in").first)
+    }
+
+    @Test
+    fun `changing accounts needs the app's secret`() {
+        assertEquals(403, call("POST", "/api/accounts/sign-in", withSecret = false).first)
+        assertEquals(403, call("PUT", "/api/accounts/$ada", """{"name":"Ada"}""", withSecret = false).first)
+        assertEquals(403, call("DELETE", "/api/accounts/$ada", withSecret = false).first)
+        assertEquals(2, accounts.all().size)
+        assertNull(accounts.nameOf("ada@example.org"))
+    }
+
+    @Test
+    fun `names an account, and signs out of one, whose mail then goes from the lists`() {
+        val (status, renamed) = call("PUT", "/api/accounts/$ada", """{"name":"Ada Lovelace"}""")
+        assertEquals(200, status)
+        assertEquals("Ada Lovelace", renamed["name"])
+        assertEquals(415, call("PUT", "/api/accounts/$ada", null).first)
+        assertEquals(404, call("PUT", "/api/accounts/gmail:nobody@example.org", """{"name":"X"}""").first)
+
+        // No revoke in tests: the answer says Mail's access at Google wasn't withdrawn, and gives nothing of the sign-in.
+        assertEquals(200 to mapOf("removed" to ada, "revoked" to false), call("DELETE", "/api/accounts/$ada"))
+        assertEquals(404, call("DELETE", "/api/accounts/$ada").first)
+        @Suppress("UNCHECKED_CAST") val threads = call("GET", "/api/threads?place=inbox").second["threads"] as List<Map<String, Any?>>
+        assertEquals(listOf("bob@example.org"), threads.map { it["account"] })
+        assertEquals(404, call("GET", "/api/threads/${Ids.thread(ada, "t1")}").first)
+    }
+
+    @Test
+    fun `sends from the account asked for, a reply from its message's account, and refuses one not signed in`() {
+        val message = """{"to":"tess@example.com","subject":"Hi","text":"Hi","html":"<p>Hi</p>","sendId":"0b5b1a52-6c6e-4c1f"""
+        assertEquals(200, call("POST", "/api/send", "$message\",\"account\":\"bob@example.org\"}").first)
+        assertEquals(bob, sent.last().first)
+        assertEquals(200, call("POST", "/api/send", "$message\",\"inReplyTo\":\"${Ids.message(ada, "m1")}\"}").first)
+        assertEquals(ada, sent.last().first)
+        val (status, body) = call("POST", "/api/send", "$message\",\"account\":\"eve@example.org\"}")
+        assertEquals(400, status)
+        assertTrue("isn't signed in to eve@example.org" in body["error"] as String)
+        assertEquals(2, sent.size)
+    }
+
+    @Test
+    fun `the settings - anyone on this machine reads them, only the app changes them, and only to true or false`() {
+        assertEquals(200 to mapOf<String, Any?>("ownRepliesRead" to true), call("GET", "/api/preferences", withSecret = false))
+        assertEquals(403, call("PUT", "/api/preferences", """{"ownRepliesRead":false}""", withSecret = false).first)
+        for (bad in listOf("""{"ownRepliesRead":"false"}""", """{"ownRepliesRead":null}""", "{oops")) {
+            assertEquals(400, call("PUT", "/api/preferences", bad).first, bad)
+        }
+        assertEquals(true, accounts.preferences.get().ownRepliesRead)
+        assertEquals(200 to mapOf<String, Any?>("ownRepliesRead" to false), call("PUT", "/api/preferences", """{"ownRepliesRead":false}"""))
+        assertEquals(200 to mapOf<String, Any?>("ownRepliesRead" to false), call("PUT", "/api/preferences", "{}"))
+        assertEquals(false, accounts.preferences.get().ownRepliesRead)
+    }
+}

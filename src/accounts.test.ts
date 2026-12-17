@@ -1,0 +1,162 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+/** The accounts module with real mail (SOURCE 'service'), against a made-up service and desktop app. */
+describe('accounts', () => {
+  beforeEach(() => {
+    vi.resetModules()
+    vi.stubEnv('VITE_MAIL_SOURCE', 'service')
+  })
+  afterEach(() => {
+    vi.unstubAllEnvs()
+    delete (globalThis as { mailNative?: unknown }).mailNative
+  })
+
+  const ada = { id: 'gmail:ada@example.org', email: 'ada@example.org', name: null, state: 'signed-in' as const }
+  const answer = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
+  /** A service whose sign-in finishes after [after] asks; then lists Ada. */
+  const service = (after = 2, outcome: 'signed-in' | 'failed' = 'signed-in') => {
+    let asks = 0
+    const calls: string[] = []
+    const fetcher = vi.fn(async (url: string, init?: RequestInit) => {
+      calls.push(`${init?.method ?? 'GET'} ${url}`)
+      if (url.startsWith('/api/accounts') && (init?.method ?? 'GET') === 'GET') {
+        asks++
+        const done = asks > after
+        return answer({
+          accounts: done && outcome === 'signed-in' ? [ada] : [],
+          canSignIn: true,
+          signIn: done ? (outcome === 'signed-in' ? { state: 'signed-in', email: 'ada@example.org' } : { state: 'failed', error: 'Google wasn’t given permission.' }) : { state: 'waiting' },
+        })
+      }
+      if (url.startsWith('/api/threads')) return answer({ me: 'ada@example.org', mine: ['ada@example.org'], threads: [], next: null, total: 0 })
+      return answer({})
+    })
+    return { fetcher: fetcher as unknown as typeof fetch, calls }
+  }
+  const noWait = () => Promise.resolve()
+
+  it('opens the sign-in through the app, waits for the service, then shows the new account’s mail', async () => {
+    const accountsChanged = vi.fn()
+    ;(globalThis as { mailNative?: unknown }).mailNative = { startSignIn: async () => ({ ok: true }), accountsChanged }
+    const { signIn } = await import('./accounts')
+    const { fetcher, calls } = service()
+    expect(await signIn(fetcher, noWait)).toEqual({ email: 'ada@example.org' })
+    expect(calls.filter(c => c.startsWith('GET /api/threads')).length).toBeGreaterThan(0)
+    expect(accountsChanged).toHaveBeenCalled()
+  })
+
+  it('says why a sign-in failed, and what the app said when it couldn’t start one', async () => {
+    ;(globalThis as { mailNative?: unknown }).mailNative = { startSignIn: async () => ({ ok: true }) }
+    const { signIn } = await import('./accounts')
+    expect(await signIn(service(1, 'failed').fetcher, noWait)).toEqual({ error: 'Google wasn’t given permission.' })
+    ;(globalThis as { mailNative?: unknown }).mailNative = { startSignIn: async () => ({ error: 'The sign-in page isn’t Google’s, so Mail didn’t open it.' }) }
+    expect((await signIn(service().fetcher, noWait)).error).toContain('isn’t Google’s')
+  })
+
+  it('a sign-in after a failed one waits for the service, even when an ask gets no answer', async () => {
+    ;(globalThis as { mailNative?: unknown }).mailNative = { startSignIn: async () => ({ ok: true }) }
+    const { signIn } = await import('./accounts')
+    expect((await signIn(service(0, 'failed').fetcher, noWait)).error).toBeDefined()
+    // The service doesn't answer the first ask: the earlier failure isn't taken for this sign-in's.
+    const { fetcher } = service(1)
+    let first = true
+    const flaky = (async (url: string, init?: RequestInit) => {
+      if (first && url.startsWith('/api/accounts')) {
+        first = false
+        throw new TypeError('fetch failed')
+      }
+      return fetcher(url, init)
+    }) as unknown as typeof fetch
+    expect(await signIn(flaky, noWait)).toEqual({ email: 'ada@example.org' })
+  })
+
+  it('counts as signed in only with an account signed in', async () => {
+    const { signedIn } = await import('./accounts')
+    expect(signedIn({ accounts: [], canSignIn: true, signIn: null })).toBe(false)
+    expect(signedIn({ accounts: [{ ...ada, state: 'signed-out' }], canSignIn: true, signIn: null })).toBe(false)
+    expect(signedIn({ accounts: [{ ...ada, state: 'signed-out' }, { ...ada, id: 'gmail:b@example.org', email: 'b@example.org' }], canSignIn: true, signIn: null })).toBe(true)
+  })
+
+  it('in a browser tab, says to sign in from the app', async () => {
+    const { signIn } = await import('./accounts')
+    expect((await signIn(service().fetcher, noWait)).error).toContain('Sign in from the Mail app')
+  })
+
+  it('names an account, sending a blank name as none, and gives the service’s refusal in words', async () => {
+    const { renameAccount } = await import('./accounts')
+    const sent: RequestInit[] = []
+    const ok = vi.fn(async (_url: string, init?: RequestInit) => {
+      if (init) sent.push(init)
+      return answer({ accounts: [ada], canSignIn: true, signIn: null })
+    }) as unknown as typeof fetch
+    expect(await renameAccount(ada.id, '   ', ok)).toBeNull()
+    expect(JSON.parse(sent[0]!.body as string)).toEqual({ name: null })
+    expect(sent[0]!.method).toBe('PUT')
+    const no = (async () => answer({ error: 'no such account' }, 404)) as unknown as typeof fetch
+    expect(await renameAccount(ada.id, 'Ada', no)).toBe('no such account')
+  })
+
+  it('signs out, then shows the mail again without that account', async () => {
+    const { signOut } = await import('./accounts')
+    const { fetcher, calls } = service(0)
+    expect(await signOut(ada.id, fetcher)).toEqual({ error: null, notice: null })
+    expect(calls[0]).toBe(`DELETE /api/accounts/${encodeURIComponent(ada.id)}`)
+    expect(calls.some(c => c.startsWith('GET /api/threads'))).toBe(true)
+  })
+
+  it('stops waiting when cancelled, without asking the service again', async () => {
+    ;(globalThis as { mailNative?: unknown }).mailNative = { startSignIn: async () => ({ ok: true }) }
+    const { signIn } = await import('./accounts')
+    const { fetcher, calls } = service(1000)
+    let asks = 0
+    const done = await signIn(fetcher, async () => { asks++ }, () => asks >= 3)
+    expect(done).toEqual({ cancelled: true })
+    expect(calls.filter(c => c.startsWith('GET /api/accounts')).length).toBe(2)
+  })
+})
+
+describe('accountLabels', () => {
+  it('names an account by its domain, as Apple Mail does, and tells apart two that would share a name', async () => {
+    const { accountLabels } = await import('./accounts')
+    const l = accountLabels(['ada.lovelace@gmail.com', 'ada@northwind.example', 'ada@summit.example'])
+    expect([...l.values()]).toEqual(['Gmail', 'Northwind', 'Summit'])
+    const two = accountLabels(['ada@gmail.com', 'ada.work@googlemail.com', 'ada@example.org'])
+    expect([...two.values()]).toEqual(['Gmail · ada', 'Gmail · ada.work', 'Example'])
+  })
+
+  it('falls back to the whole address when the name and its own part would still be shared, or there is no domain', async () => {
+    const { accountLabels } = await import('./accounts')
+    const l = accountLabels(['ada@northwind.example', 'ada@northwind.test', 'local', 'Ada@EXAMPLE.org'])
+    expect([...l.values()]).toEqual(['ada@northwind.example', 'ada@northwind.test', 'local', 'Example'])
+  })
+})
+
+describe('savePreferences', () => {
+  const answer = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
+  it('sends the change and gives every setting as the service now has it, or why not', async () => {
+    const { savePreferences } = await import('./accounts')
+    let sent: RequestInit | undefined
+    const ok = (async (_url: string, init?: RequestInit) => ((sent = init), answer({ ownRepliesRead: false }))) as unknown as typeof fetch
+    expect(await savePreferences({ ownRepliesRead: false }, ok)).toEqual({ ownRepliesRead: false })
+    expect(sent?.method).toBe('PUT')
+    expect(JSON.parse(String(sent?.body))).toEqual({ ownRepliesRead: false })
+    const refused = (async () => answer({ error: 'Only the Mail app can change settings.' }, 403)) as unknown as typeof fetch
+    expect(await savePreferences({ ownRepliesRead: true }, refused)).toBe('Only the Mail app can change settings.')
+    const down = (async () => {
+      throw new TypeError('fetch failed')
+    }) as unknown as typeof fetch
+    expect(await savePreferences({ ownRepliesRead: true }, down)).toBe('Mail couldn’t reach its service.')
+  })
+})
+
+describe('signing out at Google', () => {
+  it('says where to remove access when Mail couldn’t withdraw it', async () => {
+    const { signOut, NOT_REVOKED } = await import('./accounts')
+    const answer = (revoked: boolean | undefined) =>
+      (async (_: string, init?: RequestInit) =>
+        new Response(init?.method === 'DELETE' ? JSON.stringify(revoked === undefined ? { removed: 'x' } : { removed: 'x', revoked }) : '{"accounts":[],"canSignIn":true,"signIn":null}', { status: 200, headers: { 'content-type': 'application/json' } })) as unknown as typeof fetch
+    expect((await signOut('gmail:ada@example.org', answer(false))).notice).toBe(NOT_REVOKED)
+    expect((await signOut('gmail:ada@example.org', answer(true))).notice).toBeNull()
+    expect((await signOut('gmail:ada@example.org', answer(undefined))).notice).toBeNull()
+  })
+})

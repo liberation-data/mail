@@ -1,0 +1,277 @@
+import { useSyncExternalStore } from 'react'
+import { THREADS } from './data'
+import type { MailboxId, Message, Thread } from './data'
+
+/*
+ * The mail, held in memory. Every change goes through `change`, which keeps what came before so Undo
+ * (the toast's button, the Edit menu, ⌘Z) can put it back. With the Mail service each change, and each Undo, is saved to
+ * Gmail (`save`); the made-up mail keeps nothing between visits.
+ */
+
+/** A place in the sidebar: a real mailbox, or a view over them (Flagged, Quiet, Media) that moves nothing. */
+export type ViewId = MailboxId | 'flagged' | 'quiet' | 'media'
+
+interface State {
+  readonly threads: readonly Thread[]
+  /** Each step keeps only the threads it changed, as they were, so undoing it leaves later quiet changes (markRead) alone; `unread` says the step is itself about read state. */
+  readonly undo: readonly { readonly label: string; readonly before: readonly Thread[]; readonly unread: boolean }[]
+}
+
+let state: State = { threads: THREADS, undo: [] }
+const listeners = new Set<() => void>()
+
+const set = (next: State) => {
+  state = next
+  for (const l of listeners) l()
+}
+
+export const subscribe = (l: () => void) => {
+  listeners.add(l)
+  return () => listeners.delete(l)
+}
+
+/** Every thread, re-rendering on each change: the one way components read the store. */
+export const useThreads = (): readonly Thread[] => useSyncExternalStore(subscribe, () => state.threads)
+/** The label of the step Undo would take back ("Move to Trash"), or null: for the Edit menu's item. */
+export const useCanUndo = (): string | null => useSyncExternalStore(subscribe, () => state.undo.at(-1)?.label ?? null)
+export const threadById = (id: string | null): Thread | undefined => state.threads.find(t => t.id === id)
+
+/** Every thread replaced, as the Mail service loads them (source.ts): not a step, and it clears Undo. */
+export const replaceThreads = (threads: readonly Thread[]) => {
+  touched.clear()
+  set({ threads, undo: [] })
+}
+
+/**
+ * Threads changed in this window (moved, flagged, read) whose change hasn't been settled: when the service sends one
+ * of them meanwhile, what was done here stays. With the Mail service, a thread leaves once its change is saved (the
+ * service then sends it as Gmail holds it); with the made-up mail, which saves nothing, it stays.
+ */
+const touched = new Set<string>()
+
+/** A thread's state as Gmail keeps it: what a change sends to the service (its ThreadChange). */
+export interface Change {
+  readonly unread?: boolean
+  readonly flagged?: boolean
+  readonly mailbox?: 'inbox' | 'archive' | 'trash'
+  readonly quiet?: 'none' | 'newsletter' | 'notification'
+}
+/** Saves a change of threads; answers those that failed, each with why. */
+export type ChangeSink = (ids: readonly string[], change: Change) => Promise<readonly { readonly id: string; readonly error: string }[]>
+let sink: ChangeSink | null = null
+/** Loads threads again as the service has them, once their changes are settled. */
+let reload: ((ids: readonly string[]) => void) | null = null
+/**
+ * With the Mail service, changes are saved to Gmail through it (source.ts), and threads are loaded again once their
+ * changes are settled; without, they stay in this window.
+ */
+export const setChangeSink = (s: ChangeSink | null, reloadThreads: ((ids: readonly string[]) => void) | null = null) => {
+  sink = s
+  reload = reloadThreads
+}
+const failureListeners = new Set<(message: string) => void>()
+/** Told, in words, when changes couldn't be saved and were put back: for a toast. */
+export const onChangeFailed = (l: (message: string) => void) => {
+  failureListeners.add(l)
+  return () => {
+    failureListeners.delete(l)
+  }
+}
+/**
+ * The latest change of each thread still being saved. The next change of a thread waits for it, so Gmail gets a
+ * thread's changes in the order they were made (Flag, Unflag, Flag ends flagged), and a thread stays `touched` until
+ * the last is answered.
+ */
+const inFlight = new Map<string, Promise<void>>()
+
+/**
+ * What changed from one state of a thread to another, as Gmail keeps it. Quiet only when it changed within the Inbox:
+ * leaving the Inbox clears it here, but Gmail keeps the category, so coming back (Undo of Archive) sends none. Out of
+ * the Trash back to Sent or Drafts (Undo) is sent as Archive: out of the Trash with no Inbox, so Gmail shows it in
+ * Sent or Drafts again.
+ */
+export function diff(from: Thread, to: Thread): Change {
+  const kept = to.mailbox === 'inbox' || to.mailbox === 'archive' || to.mailbox === 'trash' ? to.mailbox : from.mailbox === 'trash' ? 'archive' : undefined
+  const mailbox = to.mailbox !== from.mailbox ? kept : undefined
+  const quiet = from.mailbox === 'inbox' && to.mailbox === 'inbox' && (to.quiet ?? null) !== (from.quiet ?? null) ? (to.quiet ?? 'none') : undefined
+  return {
+    ...(to.unread !== from.unread ? { unread: to.unread } : {}),
+    ...(to.flagged !== from.flagged ? { flagged: to.flagged } : {}),
+    ...(mailbox ? { mailbox } : {}),
+    ...(quiet ? { quiet } : {}),
+  }
+}
+
+/**
+ * Saves what changed, grouped by change (one request for many threads archived together), each thread's after its
+ * change before (see `inFlight`). Those that fail are put back as they were, in what the change touched and still
+ * shows (a later change stays), and the failure said. A thread whose step changed nothing in Gmail is settled at once.
+ */
+function save(steps: readonly { readonly from: Thread; readonly to: Thread }[]) {
+  const send = sink
+  if (!send) return
+  const groups = new Map<string, { change: Change; from: Thread[]; to: Map<string, Thread> }>()
+  for (const { from, to } of steps) {
+    const change = diff(from, to)
+    if (Object.keys(change).length === 0) {
+      if (!inFlight.has(from.id)) touched.delete(from.id)
+      continue
+    }
+    const key = JSON.stringify(change)
+    const g = groups.get(key) ?? { change, from: [], to: new Map<string, Thread>() }
+    g.from.push(from)
+    g.to.set(from.id, to)
+    groups.set(key, g)
+  }
+  for (const { change, from, to } of groups.values()) {
+    const ids = from.map(t => t.id)
+    const done: Promise<void> = Promise.all(ids.map(id => inFlight.get(id)))
+      .then(() => send(ids, change))
+      .catch(() => ids.map(id => ({ id, error: 'Mail couldn’t reach its service.' })))
+      .then(failed => {
+        if (failed.length > 0) {
+          const back = new Map(from.filter(t => failed.some(f => f.id === t.id)).map(t => [t.id, t]))
+          const restore = (t: Thread): Thread => {
+            const b = back.get(t.id)
+            if (!b) return t
+            return {
+              ...t,
+              ...('unread' in change && t.unread === change.unread ? { unread: b.unread } : {}),
+              ...('flagged' in change && t.flagged === change.flagged ? { flagged: b.flagged } : {}),
+              // Where the step put it: Undo of Trash to Sent is sent as Archive but shows as Sent.
+              ...('mailbox' in change && t.mailbox === to.get(t.id)!.mailbox ? { mailbox: b.mailbox, also: b.also, quiet: b.quiet } : {}),
+              ...('quiet' in change && (t.quiet ?? 'none') === change.quiet ? { quiet: b.quiet } : {}),
+            }
+          }
+          set({ ...state, threads: state.threads.map(restore) })
+          const n = failed.length
+          const said = `${n === 1 ? 'A conversation' : `${n} conversations`} couldn’t be changed in Gmail, so ${n === 1 ? 'it is' : 'they are'} back as ${n === 1 ? 'it was' : 'they were'}: ${failed[0]!.error}`
+          for (const l of failureListeners) l(said)
+        }
+        const settled = ids.filter(id => inFlight.get(id) === done)
+        for (const id of settled) {
+          inFlight.delete(id)
+          touched.delete(id)
+        }
+        // Each settled thread is loaded again, as Gmail now holds it: a change that failed part-way (out of the Trash,
+        // then not into the Inbox), or one Gmail made differently (an archived Promotions thread back to the Inbox
+        // lands in Quiet), whose event the window may have passed over while the thread was still `touched`.
+        if (settled.length > 0) reload?.(settled)
+      })
+    for (const id of ids) inFlight.set(id, done)
+  }
+}
+
+/**
+ * Threads from the service merged in, as more pages, changes and search results come: new ones are added, known ones
+ * replaced, but a body already shown stays, and so does what this window changed (see `touched`). `removed` are gone.
+ * Not a step: Undo is untouched.
+ */
+export function mergeThreads(incoming: readonly Thread[], removed: readonly string[] = []) {
+  if (!incoming.length && !removed.length) return
+  const byId = new Map(state.threads.map(t => [t.id, t]))
+  const gone = new Set(removed)
+  for (const t of incoming) {
+    const old = byId.get(t.id)
+    byId.set(t.id, old ? keepLocal(old, t) : t)
+  }
+  set({ ...state, threads: [...byId.values()].filter(t => !gone.has(t.id)) })
+}
+
+function keepLocal(old: Thread, next: Thread): Thread {
+  const bodies = new Map(old.messages.filter(m => m.loaded !== false).map(m => [m.id, m]))
+  const messages = next.messages.map(m => {
+    const had = bodies.get(m.id)
+    return had && m.loaded === false ? { ...m, body: had.body, html: had.html, remoteImages: had.remoteImages, loaded: had.loaded } : m
+  })
+  const local = touched.has(old.id) ? { mailbox: old.mailbox, flagged: old.flagged, unread: old.unread, quiet: old.quiet, also: old.also } : {}
+  return { ...next, ...local, messages }
+}
+
+/** Bodies (and the files of each message) come for a thread's messages: not a step. */
+export function setBodies(threadId: string, bodies: ReadonlyMap<string, Partial<Message>>) {
+  const t = threadById(threadId)
+  if (!t) return
+  const messages = t.messages.map(m => (bodies.has(m.id) ? { ...m, ...bodies.get(m.id) } : m))
+  set({ ...state, threads: state.threads.map(x => (x.id === threadId ? { ...x, messages } : x)) })
+}
+
+/** Changes the threads named, remembering the step for Undo. Returns the step's label. */
+function change(label: string, ids: readonly string[], patch: (t: Thread) => Thread, unread = false): string {
+  for (const id of ids) touched.add(id)
+  const before = state.threads.filter(t => ids.includes(t.id))
+  const after = new Map(before.map(t => [t.id, patch(t)]))
+  set({
+    threads: state.threads.map(t => after.get(t.id) ?? t),
+    // At most 50 steps: the oldest goes.
+    undo: [...state.undo.slice(-49), { label, before, unread }],
+  })
+  save(before.map(from => ({ from, to: after.get(from.id)! })))
+  return label
+}
+
+/** Takes back the last step and returns its label, or null when there is none. */
+export const undo = (): string | null => {
+  const last = state.undo.at(-1)
+  if (!last) return null
+  // Only a read/unread step takes back the read state: otherwise a thread read since stays read.
+  const restore = (t: Thread): Thread => {
+    const b = last.before.find(x => x.id === t.id)
+    // No step changes messages: those here now (bodies come in later) stay.
+    return b ? { ...b, messages: t.messages, unread: last.unread ? b.unread : t.unread } : t
+  }
+  const now = state.threads
+  set({ threads: now.map(restore), undo: state.undo.slice(0, -1) })
+  for (const t of last.before) touched.add(t.id)
+  // Taken back in Gmail too: each thread from how it is to how it was.
+  save(now.filter(t => last.before.some(b => b.id === t.id)).map(t => ({ from: t, to: restore(t) })))
+  return last.label
+}
+
+// To the Trash, a thread leaves every place; elsewhere it stays in Sent as well, as its sent messages do.
+export const moveTo = (ids: readonly string[], mailbox: MailboxId) =>
+  change(mailbox === 'trash' ? 'Move to Trash' : mailbox === 'archive' ? 'Archive' : `Move to ${mailbox[0]!.toUpperCase()}${mailbox.slice(1)}`, ids, t => ({
+    ...t,
+    mailbox,
+    quiet: mailbox === 'inbox' ? t.quiet : undefined,
+    also: mailbox === 'trash' ? undefined : t.also,
+  }))
+
+export const setFlagged = (ids: readonly string[], flagged: boolean) => change(flagged ? 'Flag' : 'Unflag', ids, t => ({ ...t, flagged }))
+
+export const setUnread = (ids: readonly string[], unread: boolean) =>
+  change(unread ? 'Mark as unread' : 'Mark as read', ids, t => ({ ...t, unread }), true)
+
+/** Reading a message marks it read, quietly: not a step anyone would undo. */
+export const markRead = (id: string) => {
+  const t = threadById(id)
+  if (!t?.unread) return
+  touched.add(id)
+  set({ ...state, threads: state.threads.map(x => (x.id === id ? { ...x, unread: false } : x)) })
+  save([{ from: t, to: { ...t, unread: false } }])
+}
+
+export const backToInbox = (ids: readonly string[]) => change('Move to Inbox', ids, t => ({ ...t, quiet: undefined }))
+
+/** The sidebar place a thread is shown in: Quiet for quiet mail in the Inbox, else its mailbox. */
+export const placeOf = (t: Thread): ViewId => (t.quiet && t.mailbox === 'inbox' ? 'quiet' : t.mailbox)
+
+/** The threads a mailbox in the sidebar shows, newest first. */
+export function threadsIn(threads: readonly Thread[], view: ViewId): Thread[] {
+  const shown = threads.filter(t => {
+    switch (view) {
+      case 'inbox': return t.mailbox === 'inbox' && !t.quiet
+      case 'quiet': return t.mailbox === 'inbox' && Boolean(t.quiet)
+      case 'flagged': return t.flagged && t.mailbox !== 'trash'
+      case 'media': return t.mailbox !== 'trash' && t.messages.some(m => m.attachments?.length)
+      default: return t.mailbox === view || Boolean(t.also?.includes(view))
+    }
+  })
+  return shown.sort(newestFirst)
+}
+
+/** When the thread last had a message, as ISO time: what lists sort by. */
+export const latest = (t: Thread): string => t.messages.at(-1)!.at
+
+/** Newest first, by `latest`: the order of every list. */
+export const newestFirst = (a: Thread, b: Thread): number => latest(b).localeCompare(latest(a))

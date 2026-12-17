@@ -1,0 +1,439 @@
+import { useSyncExternalStore } from 'react'
+import { addPeople, ME } from './data'
+import type { Attachment, MailboxId, Message, Person, Thread } from './data'
+import { mergeThreads, replaceThreads, setBodies, setChangeSink, threadById } from './store'
+import type { Change, ViewId } from './store'
+import type { Filters, Hit } from './search'
+import { inSpan } from './search'
+
+/*
+ * Where the mail comes from. By default the made-up mailbox in data.ts, as the screenshots and tests use. With
+ * VITE_MAIL_SOURCE=service the threads come from the Mail service (service/, on 127.0.0.1:5198, reached through
+ * Vite's /api proxy): the first page of each place at start, more as a list is scrolled (`loadMore`), changes as
+ * they happen (`connectEvents`, Server-Sent Events), a thread's bodies when it is opened (`loadBodies`), and search
+ * over every body (`searchService`). Nothing is sent back yet: reading, flagging and moving change only this
+ * window's copy.
+ */
+
+export const SOURCE: 'fake' | 'service' = import.meta.env?.VITE_MAIL_SOURCE === 'service' ? 'service' : 'fake'
+
+/** The places loaded at start, and how many threads each page holds. */
+const PLACES = ['inbox', 'quiet', 'flagged', 'sent', 'drafts', 'archive', 'trash', 'media'] as const
+export const PAGE = 100
+
+interface PersonJson {
+  readonly email: string
+  readonly name: string | null
+}
+interface AttachmentJson {
+  readonly id: string
+  readonly name: string | null
+  readonly mimeType: string | null
+  readonly size: number | null
+  readonly inline: boolean
+  readonly local: boolean
+}
+interface MessageJson {
+  readonly id: string
+  readonly from: PersonJson | null
+  readonly to: readonly PersonJson[]
+  readonly cc: readonly PersonJson[]
+  readonly at: string | null
+  readonly snippet: string | null
+  readonly subject: string | null
+  readonly hasAttachments: boolean
+  readonly attachments?: readonly AttachmentJson[]
+}
+export interface ThreadJson {
+  readonly id: string
+  readonly subject: string | null
+  readonly mailbox: string | null
+  readonly inSent?: boolean
+  readonly inDrafts?: boolean
+  readonly quiet: 'newsletter' | 'notification' | null
+  readonly unread: boolean
+  readonly flagged: boolean
+  readonly hasAttachments: boolean
+  readonly messageCount: number
+  readonly latest: { readonly id: string | null; readonly from: PersonJson | null; readonly to: readonly PersonJson[]; readonly at: string | null; readonly snippet: string | null }
+  readonly messages: readonly MessageJson[]
+  /** The address of the account it is in. */
+  readonly account?: string | null
+}
+export interface ThreadsJson {
+  readonly me: string | null
+  /** Every signed-in account's address: each is "me". */
+  readonly mine?: readonly string[]
+  readonly threads: readonly ThreadJson[]
+  readonly next: number | null
+  readonly total?: number
+  /** Each account's own count of the place, by address. */
+  readonly totals?: Readonly<Record<string, number>>
+  readonly missing?: readonly string[]
+}
+export interface BodyJson {
+  readonly id: string
+  readonly text: string | null
+  readonly html: string | null
+  readonly remoteImages: boolean
+  readonly fetched: boolean
+}
+export interface HitJson {
+  readonly thread: ThreadJson
+  readonly score: number
+  readonly messageId: string
+  readonly passage: string | null
+  readonly from: PersonJson | null
+  readonly at: string | null
+  /** A file search's hit: the ids of the thread's files it found. */
+  readonly files?: readonly string[]
+}
+
+const UNKNOWN = 'unknown'
+const MAILBOXES: readonly MailboxId[] = ['inbox', 'drafts', 'sent', 'archive', 'trash']
+
+/** A hue for someone's initials, the same for an address every time. */
+const hueOf = (email: string): number => [...email].reduce((h, c) => (h * 31 + c.charCodeAt(0)) % 360, 7)
+
+/** The account's own address, from the first page that named it. */
+let me: string | null = null
+/** Every signed-in account's address, as the service last said: mail from any of them is from ME. */
+let mine: ReadonlySet<string> = new Set()
+
+/** "48 KB", "1.2 MB". */
+export function size(bytes: number | null | undefined): string {
+  if (bytes == null) return ''
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`
+  return `${(bytes / 1024 / 1024).toFixed(1)} MB`
+}
+
+/** Where the service serves a file. */
+export const fileUrl = (id: string) => `/api/attachments/${encodeURIComponent(id)}/content`
+
+export function toAttachment(a: AttachmentJson): Attachment {
+  const mime = (a.mimeType ?? '').toLowerCase()
+  return {
+    id: a.id,
+    name: a.name || 'Attachment',
+    kind: mime.startsWith('image/') ? 'photo' : mime === 'application/pdf' ? 'pdf' : 'file',
+    size: size(a.size),
+    url: fileUrl(a.id),
+    mimeType: a.mimeType ?? undefined,
+    tags: [],
+  }
+}
+
+/**
+ * The service's threads as the UI's: people become ids (the account's own address is ME), each message's body is
+ * its snippet until its body is loaded (`loaded` false), and its listed files are attachments. A thread whose
+ * messages the page left out keeps its latest.
+ */
+export function toThreads(pages: readonly ThreadsJson[]): { threads: Thread[]; people: Person[] } {
+  me = pages.find(p => p.me)?.me?.toLowerCase() ?? me
+  const said = pages.find(p => p.mine)?.mine
+  if (said) mine = new Set(said.map(e => e.toLowerCase()))
+  const people = new Map<string, Person>()
+  const idOf = (p: PersonJson | null): string => {
+    if (!p) {
+      people.set(UNKNOWN, { id: UNKNOWN, name: 'Unknown sender', email: '', hue: 0 })
+      return UNKNOWN
+    }
+    const email = p.email.toLowerCase()
+    if (email === me || mine.has(email)) return ME
+    const known = people.get(email)
+    if (!known || (!known.name.includes(' ') && p.name)) people.set(email, { id: email, name: p.name || email, email, hue: hueOf(email) })
+    return email
+  }
+  const seen = new Set<string>()
+  const threads: Thread[] = []
+  for (const page of pages) {
+    for (const t of page.threads) {
+      if (seen.has(t.id) || !MAILBOXES.includes(t.mailbox as MailboxId)) continue
+      seen.add(t.id)
+      const at = (iso: string | null) => iso ?? t.latest.at ?? new Date(0).toISOString()
+      // The list names the first recipient of a sent message: give one even when the header had none.
+      const message = (id: string, from: PersonJson | null, to: readonly PersonJson[], when: string | null, body: string | null, files?: readonly AttachmentJson[]): Message => {
+        const ids = to.map(idOf)
+        const attachments = files?.length ? files.map(toAttachment) : undefined
+        const fromName = from?.name?.trim() || undefined
+        return { id, from: idOf(from), ...(fromName ? { fromName } : {}), to: ids.length ? ids : [ME], at: at(when), body: body ?? '', loaded: false, ...(attachments ? { attachments } : {}) }
+      }
+      const messages: Message[] = t.messages.length
+        ? t.messages.map(m => message(m.id, m.from, [...m.to, ...m.cc], m.at, m.snippet, m.attachments))
+        : [message(t.latest.id ?? `${t.id}:latest`, t.latest.from, t.latest.to, t.latest.at, t.latest.snippet)]
+      const also = [...(t.inSent && t.mailbox !== 'sent' ? ['sent' as const] : []), ...(t.inDrafts && t.mailbox !== 'drafts' ? ['drafts' as const] : [])]
+      threads.push({
+        id: t.id,
+        subject: t.subject || '(no subject)',
+        mailbox: t.mailbox as MailboxId,
+        unread: t.unread,
+        flagged: t.flagged,
+        quiet: t.quiet ?? undefined,
+        ...(also.length ? { also } : {}),
+        ...(t.account ? { account: t.account.toLowerCase() } : {}),
+        messages,
+      })
+    }
+  }
+  return { threads, people: [...people.values()] }
+}
+
+// ---- each place's paging: where its next page starts, and how many it has ------------------------------------
+
+interface PlaceState {
+  readonly next: number | null
+  readonly total: number | null
+  readonly totals?: Readonly<Record<string, number>>
+  readonly loading: boolean
+}
+let places: Readonly<Record<string, PlaceState>> = {}
+const placeListeners = new Set<() => void>()
+const setPlace = (place: string, s: Partial<PlaceState>) => {
+  places = { ...places, [place]: { next: null, total: null, loading: false, ...places[place], ...s } }
+  for (const l of placeListeners) l()
+}
+const subscribePlaces = (l: () => void) => {
+  placeListeners.add(l)
+  return () => placeListeners.delete(l)
+}
+/** How many threads the service says a place has (null when unknown, as for the made-up mailbox). */
+export const usePlaceTotal = (place: ViewId, account?: string | null): number | null =>
+  useSyncExternalStore(subscribePlaces, () => (account ? places[place]?.totals?.[account] : places[place]?.total) ?? null)
+export const placeState = (place: string): PlaceState | undefined => places[place]
+
+async function getJson<T>(fetcher: typeof fetch, url: string): Promise<T> {
+  const res = await fetcher(url)
+  if (!res.ok) throw new Error(`${url.split('?')[0]}: HTTP ${res.status}`)
+  return (await res.json()) as T
+}
+
+const take = (pages: readonly ThreadsJson[], merge: boolean, removed: readonly string[] = []) => {
+  const { threads, people } = toThreads(pages)
+  addPeople(people)
+  if (merge) mergeThreads(threads, removed)
+  else replaceThreads(threads)
+  return threads
+}
+
+/** Loads the first page of every place into the store. Resolves false when the service can't be reached. */
+export async function loadFromService(fetcher: typeof fetch = fetch, merge = false): Promise<boolean> {
+  try {
+    const pages = await Promise.all(
+      PLACES.map(async place => {
+        const page = await getJson<ThreadsJson>(fetcher, `/api/threads?place=${place}&limit=${PAGE}`)
+        setPlace(place, { next: page.next, total: page.total ?? null, totals: page.totals, loading: false })
+        return page
+      }),
+    )
+    take(pages, merge)
+    return true
+  } catch (e) {
+    console.warn('Mail service unavailable; trying again shortly.', e)
+    return false
+  }
+}
+
+/** The next page of a place, older than what it has, as its list is scrolled to the end. Once at a time. */
+export async function loadMore(place: ViewId, fetcher: typeof fetch = fetch): Promise<void> {
+  const s = places[place]
+  if (!s || s.loading || s.next == null) return
+  setPlace(place, { loading: true })
+  try {
+    const page = await getJson<ThreadsJson>(fetcher, `/api/threads?place=${place}&limit=${PAGE}&before=${s.next}`)
+    take([page], true)
+    setPlace(place, { next: page.next, total: page.total ?? s.total, totals: page.totals ?? s.totals, loading: false })
+  } catch (e) {
+    console.warn(`More of ${place} could not be loaded.`, e)
+    setPlace(place, { loading: false })
+  }
+}
+
+/** Threads fetched again by id, as the service says they changed; those gone (or now in no list) leave the store. */
+export async function refreshThreads(ids: readonly string[], fetcher: typeof fetch = fetch): Promise<void> {
+  for (let i = 0; i < ids.length; i += 100) {
+    const chunk = ids.slice(i, i + 100)
+    const page = await getJson<ThreadsJson>(fetcher, `/api/threads?ids=${chunk.map(encodeURIComponent).join(',')}`)
+    const shown = new Set(toThreads([page]).threads.map(t => t.id))
+    take([page], true, chunk.filter(id => !shown.has(id)))
+  }
+}
+
+/**
+ * Live changes from the service. New mail, mail gone and labels changed (`mail`) are fetched whatever they are;
+ * bodies and files filled in (`content`) only for threads this window has. After the stream drops and comes back,
+ * the first pages are loaded again, for what changed meanwhile.
+ */
+export function connectEvents(
+  fetcher: typeof fetch = fetch,
+  open: (url: string) => EventSource = url => new EventSource(url),
+): () => void {
+  const es = open('/api/events')
+  let dropped = false
+  es.addEventListener('threads', e => {
+    const { kind, ids } = JSON.parse((e as MessageEvent<string>).data) as { kind: 'mail' | 'content'; ids: string[] }
+    const wanted = kind === 'mail' ? ids : ids.filter(id => threadById(id))
+    if (wanted.length) refreshThreads(wanted, fetcher).catch(err => console.warn('Changed threads could not be loaded.', err))
+  })
+  es.addEventListener('error', () => {
+    dropped = true
+  })
+  es.addEventListener('open', () => {
+    if (dropped) void loadFromService(fetcher, true)
+    dropped = false
+  })
+  return () => es.close()
+}
+
+// ---- bodies ----------------------------------------------------------------------------------------------------
+
+const bodiesLoading = new Map<string, Promise<void>>()
+
+/** The bodies of a thread's messages, once: the service fetches any it hasn't yet, ahead of its background work. */
+export function loadBodies(threadId: string, fetcher: typeof fetch = fetch): Promise<void> {
+  const t = threadById(threadId)
+  if (!t || t.messages.every(m => m.loaded !== false)) return Promise.resolve()
+  const running = bodiesLoading.get(threadId)
+  if (running) return running
+  const p = getJson<{ messages: readonly BodyJson[] }>(fetcher, `/api/threads/${encodeURIComponent(threadId)}/bodies`)
+    .then(({ messages }) => setBodies(threadId, bodyPatches(messages)))
+    .catch(e => console.warn('Bodies could not be loaded.', e))
+    .finally(() => bodiesLoading.delete(threadId))
+  bodiesLoading.set(threadId, p)
+  return p
+}
+
+/** What each message gets from its body: the text (the snippet stays when there is none) and the safe HTML. */
+export function bodyPatches(messages: readonly BodyJson[]): Map<string, Partial<Message>> {
+  return new Map(
+    messages.map(b => [
+      b.id,
+      {
+        ...(b.text ? { body: b.text } : {}),
+        ...(b.html ? { html: b.html, remoteImages: b.remoteImages } : {}),
+        loaded: true,
+      },
+    ]),
+  )
+}
+
+// ---- search ----------------------------------------------------------------------------------------------------
+
+/**
+ * A search over every body, subject and sender (the service's full-text index), for the topic's words; the other
+ * filters (who from, unread, flagged, since, kind of file) narrow the hits here. The threads found join the store, so
+ * they can be opened like any other.
+ */
+export async function searchService(filters: Filters, keep: ReadonlySet<string> | undefined, fetcher: typeof fetch = fetch, signal?: AbortSignal): Promise<Hit[]> {
+  const q = filters.topic.join(' ')
+  // Looking for files: the service finds them by name too, not only by the words of their messages.
+  const files = filters.has ? '&files=1' : ''
+  // Filters narrow the hits here, after the service ranks them: ask for more when they will.
+  const limit = filters.since || filters.from ? 200 : 60
+  const res = await fetcher(`/api/search?q=${encodeURIComponent(q)}&limit=${limit}${files}`, signal ? { signal } : undefined)
+  if (!res.ok) throw new Error(`/api/search: HTTP ${res.status}`)
+  const { hits } = (await res.json()) as { hits: readonly HitJson[] }
+  take([{ me, threads: hits.map(h => h.thread), next: null }], true)
+  return toHits(hits, filters, keep)
+}
+
+/** The service's hits as the UI's, narrowed by the filters a full-text search doesn't apply. */
+export function toHits(hits: readonly HitJson[], filters: Filters, keep?: ReadonlySet<string>): Hit[] {
+  const out: Hit[] = []
+  for (const h of hits) {
+    const thread = threadById(h.thread.id) ?? toThreads([{ me, threads: [h.thread], next: null }]).threads[0]
+    if (!thread || thread.mailbox === 'trash') continue
+    if (filters.unread && !thread.unread && !keep?.has(thread.id)) continue
+    if (filters.flagged && !thread.flagged) continue
+    const from = h.from ? ((h.from.email.toLowerCase() === me || mine.has(h.from.email.toLowerCase())) ? ME : h.from.email.toLowerCase()) : UNKNOWN
+    if (filters.from && !thread.messages.some(m => filters.from!.ids.includes(m.from))) continue
+    if (filters.since && !thread.messages.some(m => inSpan(new Date(m.at), filters.since!))) continue
+    const found = h.files ? new Set(h.files) : null
+    const files = thread.messages
+      .flatMap(m => m.attachments ?? [])
+      .filter(a => !found || found.has(a.id))
+      .filter(a => !filters.has || filters.has === 'attachment' || a.kind === filters.has)
+    if (filters.has && !files.length) continue
+    out.push({
+      thread,
+      score: h.score,
+      matched: filters.has ? files : [],
+      passage: h.passage ? { text: h.passage, from, at: h.at ?? thread.messages.at(-1)!.at } : null,
+    })
+  }
+  return out
+}
+
+// ---- sending ------------------------------------------------------------------------------------------------------
+
+/** What Compose sends: the fields as typed and the body in both forms. `inReplyTo`: the answered message's id. */
+export interface Outgoing {
+  readonly to: string
+  readonly subject: string
+  readonly text: string
+  readonly html: string
+  readonly inReplyTo?: string
+  /** The address to send from; none: the reply's own account, else the first. */
+  readonly account?: string
+  /** Made when Send is first pressed, the same for every retry of this message: the service sends it once. */
+  readonly sendId: string
+  /** Sent before (a retry): a service that has forgotten that try looks for it in Gmail before sending. */
+  readonly retry?: boolean
+}
+
+/**
+ * The outcome of a send. Not sent: `error` says why, for the person. `uncertain`: Gmail may have sent it before its
+ * answer was lost, so it shouldn't simply be sent again.
+ */
+export type SendResult = { readonly sent: true; readonly id: string } | { readonly sent: false; readonly error: string; readonly uncertain: boolean }
+
+/** Sends through the Mail service (POST /api/send). Never throws: a failure is a result Compose shows. */
+export async function sendMessage(message: Outgoing, fetcher: typeof fetch = fetch): Promise<SendResult> {
+  let res: Response
+  try {
+    res = await fetcher('/api/send', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(message) })
+  } catch {
+    // The request may have reached the service before the connection went.
+    return { sent: false, error: "Mail lost touch with its service while sending. Look in Sent; Send again won't send it twice.", uncertain: true }
+  }
+  const body = (await res.json().catch(() => ({}))) as { id?: string; error?: string; uncertain?: boolean }
+  if (res.ok && body.id) return { sent: true, id: body.id }
+  // A server error with no reason of the service's (a proxy's, a crash's) may have come after Gmail took it.
+  if (body.error === undefined && res.status >= 500) {
+    return { sent: false, error: `The Mail service didn't confirm it was sent (HTTP ${res.status}). Look in Sent; Send again won't send it twice.`, uncertain: true }
+  }
+  return { sent: false, error: body.error ?? `The Mail service didn't send it (HTTP ${res.status}).`, uncertain: body.uncertain === true }
+}
+
+/**
+ * Threads a change request names at most. The service changes them one at a time, each a label write and a read-back
+ * (20 to 40 quota units) at Gmail's ~35 units a second, and the app gives a request 60 s: 25 end well inside that,
+ * where the service's own limit, 500, would take minutes and be put back here while Gmail still made them.
+ */
+export const CHANGE_CHUNK = 25
+
+/**
+ * Saves a change of threads in Gmail through the Mail service (POST /api/threads/change), CHANGE_CHUNK at a time.
+ * Never throws: answers the threads that failed, each with why, for the store to put them back.
+ */
+export async function sendChanges(ids: readonly string[], change: Change, fetcher: typeof fetch = fetch): Promise<{ id: string; error: string }[]> {
+  const failed: { id: string; error: string }[] = []
+  for (let i = 0; i < ids.length; i += CHANGE_CHUNK) {
+    const chunk = ids.slice(i, i + CHANGE_CHUNK)
+    try {
+      const res = await fetcher('/api/threads/change', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ threads: chunk, ...change }) })
+      if (!res.ok) {
+        const said = (await res.json().catch(() => null)) as { error?: string } | null
+        failed.push(...chunk.map(id => ({ id, error: said?.error ?? `The Mail service said no (HTTP ${res.status}).` })))
+        continue
+      }
+      failed.push(...(((await res.json()) as { failed?: { id: string; error: string }[] }).failed ?? []))
+    } catch {
+      failed.push(...chunk.map(id => ({ id, error: 'Mail couldn’t reach its service.' })))
+    }
+  }
+  return failed
+}
+
+// With real mail, what this window changes is saved to Gmail.
+if (SOURCE === 'service') setChangeSink((ids, change) => sendChanges(ids, change), ids => void refreshThreads(ids).catch(() => {}))

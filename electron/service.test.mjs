@@ -1,0 +1,205 @@
+import { spawn } from 'node:child_process'
+import { mkdtempSync, mkdirSync, openSync, closeSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:http'
+import { tmpdir } from 'node:os'
+import { delimiter, join } from 'node:path'
+import { afterEach, describe, expect, it } from 'vitest'
+import svc from './service.cjs'
+
+const { findRunning, freePort, holders, installDistJars, mailCommand, paths, serviceCommand, serviceStatus, signInFromError, stopChild, waitForService } = svc
+
+const scratch = () => mkdtempSync(join(tmpdir(), 'mail-electron-'))
+
+let server = null
+afterEach(async () => {
+  server?.closeAllConnections()
+  if (server) await new Promise(resolve => server.close(resolve))
+  server = null
+})
+const listen = handler =>
+  new Promise(resolve => {
+    server = createServer(handler)
+    server.listen(0, '127.0.0.1', () => resolve(`http://127.0.0.1:${server.address().port}`))
+  })
+const STATUS = { account: null, running: false, stored: null, lastError: null }
+const mailService = (status = STATUS) => (req, res) => {
+  if (req.url === '/api/sync/status') {
+    res.setHeader('content-type', 'application/json')
+    res.end(JSON.stringify(status))
+  } else {
+    res.statusCode = 404
+    res.end()
+  }
+}
+
+describe('paths', () => {
+  it('are the service’s defaults, or MAIL_DB and MAIL_TOKEN', () => {
+    expect(paths({}, '/home/me')).toEqual({ db: '/home/me/.local/share/mail/mail.db', token: '/home/me/.config/mail/token.json' })
+    expect(paths({ MAIL_DB: '/x/m.db', MAIL_TOKEN: '/y/t.json' }, '/home/me')).toEqual({ db: '/x/m.db', token: '/y/t.json' })
+  })
+})
+
+describe('signInFromError', () => {
+  it('reads a refused refresh or a 401 as expired, and anything else as nothing to say', () => {
+    expect(signInFromError('IllegalStateException: Refreshing the OAuth token failed: HTTP 400 invalid_grant').state).toBe('expired')
+    expect(signInFromError('09:00:01 Sync failed: GmailException: HTTP 401 on /profile').state).toBe('expired')
+    expect(signInFromError('Sync failed: IOException: Connection reset')).toBeNull()
+    expect(signInFromError(null)).toBeNull()
+  })
+})
+
+describe('mailCommand', () => {
+  it('reads serve and its port from the service’s command lines, as the app, installDist or a terminal start it', () => {
+    expect(mailCommand(['java', '-cp', 'x', 'org.liberationdata.mail.MainKt', 'serve', '--port', '5300'])).toEqual({ command: 'serve', port: 5300 })
+    expect(mailCommand(['java', '-cp', 'x', 'MailParentWatch', 'serve', '--port', '5301', '--no-sync'])).toEqual({ command: 'serve', port: 5301 })
+    expect(mailCommand(['java', 'org.liberationdata.mail.MainKt'])).toEqual({ command: 'serve', port: 5198 })
+    expect(mailCommand(['/bin/sh', '/home/me/mail/service/build/install/mail-service/bin/mail-service', 'sync'])).toEqual({ command: 'sync', port: null })
+    expect(mailCommand(['sqlite3', 'mail.db'])).toBeNull()
+    expect(mailCommand(null)).toBeNull()
+  })
+})
+
+describe('installDistJars', () => {
+  it('are the launcher’s CLASSPATH, in order', () => {
+    const script = '#!/bin/sh\nCLASSPATH=$APP_HOME/lib/mail-service.jar:$APP_HOME/lib/drivine4j-12.0.0.jar\nexec java\n'
+    expect(installDistJars(script)).toEqual(['mail-service.jar', 'drivine4j-12.0.0.jar'])
+  })
+})
+
+describe('serviceCommand', () => {
+  it('runs the staged service under MailParentWatch with the app’s own Java, told the app’s pid, on 127.0.0.1:port', () => {
+    const root = scratch()
+    mkdirSync(join(root, 'service', 'lib'), { recursive: true })
+    mkdirSync(join(root, 'service', 'jre', 'bin'), { recursive: true })
+    writeFileSync(join(root, 'service', 'classpath.txt'), 'mail-service.jar\ndrivine4j.jar\n')
+    writeFileSync(join(root, 'service', 'jre', 'bin', 'java'), '')
+    const { command, args, env } = serviceCommand({ env: { MAIL_DB: '/x.db' }, roots: [root], port: 6000, parentPid: 42 })
+    expect(command).toBe(join(root, 'service', 'jre', 'bin', 'java'))
+    const cp = args[args.indexOf('-cp') + 1].split(delimiter)
+    expect(cp).toEqual([join(root, 'service', 'lib', 'mail-service.jar'), join(root, 'service', 'lib', 'drivine4j.jar'), join(root, 'service', 'parent-watch.jar')])
+    expect(args.slice(args.indexOf('-cp') + 2)).toEqual(['MailParentWatch', 'serve', '--port', '6000'])
+    expect(env).toMatchObject({ MAIL_DB: '/x.db', MAIL_PARENT_PID: '42' })
+    expect(env.MAIL_SERVICE_SECRET).toBeUndefined()
+    // The run's secret goes to the service it starts, for its sends.
+    expect(serviceCommand({ env: {}, roots: [root], port: 6000, parentPid: 42, secret: 'abc' }).env.MAIL_SERVICE_SECRET).toBe('abc')
+  })
+
+  it('runs the service from source with MailParentWatch as a source file, --no-sync when asked, and MAIL_JAVA first', () => {
+    const root = scratch()
+    const dist = join(root, 'service', 'build', 'install', 'mail-service')
+    mkdirSync(join(dist, 'bin'), { recursive: true })
+    mkdirSync(join(root, 'electron'))
+    writeFileSync(join(dist, 'bin', 'mail-service'), 'CLASSPATH=$APP_HOME/lib/a.jar:$APP_HOME/lib/b.jar\n')
+    writeFileSync(join(root, 'electron', 'MailParentWatch.java'), '')
+    const { command, args } = serviceCommand({ env: { MAIL_JAVA: '/opt/jdk/bin/java', JAVA_HOME: '/jdk' }, roots: [root], port: 6001, parentPid: 7, sync: false })
+    expect(command).toBe('/opt/jdk/bin/java')
+    expect(args[args.indexOf('-cp') + 1]).toBe([join(dist, 'lib', 'a.jar'), join(dist, 'lib', 'b.jar')].join(delimiter))
+    expect(args.slice(-5)).toEqual([join(root, 'electron', 'MailParentWatch.java'), 'serve', '--port', '6001', '--no-sync'])
+  })
+
+  it('says how to build the service when there is none', () => {
+    expect(() => serviceCommand({ env: {}, roots: [scratch()], port: 1, parentPid: 1 })).toThrow(/service:build/)
+  })
+})
+
+describe('freePort', () => {
+  it('is a port something can listen on', async () => {
+    const port = await freePort()
+    expect(port).toBeGreaterThan(0)
+    const s = createServer()
+    await new Promise((resolve, reject) => s.listen(port, '127.0.0.1', resolve).on('error', reject))
+    await new Promise(resolve => s.close(resolve))
+  })
+})
+
+describe('serviceStatus and waitForService', () => {
+  it('know a Mail service by its status, and nothing else that answers', async () => {
+    expect(await serviceStatus(await listen(mailService()))).toMatchObject({ running: false })
+    await new Promise(resolve => { server.close(resolve) })
+    server = null
+    expect(await serviceStatus(await listen((_, res) => res.end('<html>')))).toBeNull()
+  })
+
+  it('is null, not a wait for ever, when something holds the port and never answers', async () => {
+    const url = await listen(() => {})
+    const started = Date.now()
+    expect(await serviceStatus(url, 100)).toBeNull()
+    expect(Date.now() - started).toBeLessThan(1000)
+  })
+
+  it('waits for the service, and fails at once when it has stopped', async () => {
+    expect(await waitForService(await listen(mailService()), { timeoutMs: 1000, intervalMs: 10 })).toMatchObject({ running: false })
+    const port = await freePort()
+    await expect(waitForService(`http://127.0.0.1:${port}`, { timeoutMs: 100, intervalMs: 10 })).rejects.toThrow(/did not answer/)
+    const started = Date.now()
+    await expect(waitForService(`http://127.0.0.1:${port}`, { timeoutMs: 5000, stopped: () => 'it exited' })).rejects.toThrow('it exited')
+    expect(Date.now() - started).toBeLessThan(1000)
+  })
+})
+
+describe.runIf(process.platform === 'linux')('holders', () => {
+  it('finds this process holding a file open, and nobody for a file nobody has open or that isn’t there', async () => {
+    const dir = scratch()
+    const file = join(dir, 'mail.db')
+    writeFileSync(file, '')
+    expect(await holders(file)).not.toContain(process.pid)
+    const fd = openSync(file, 'r')
+    try {
+      expect(await holders(file)).toContain(process.pid)
+    } finally {
+      closeSync(fd)
+    }
+    expect(await holders(join(dir, 'missing.db'))).toEqual([])
+  })
+})
+
+describe('findRunning', () => {
+  const lines = { 10: ['sqlite3', 'mail.db'], 11: ['java', 'org.liberationdata.mail.MainKt', 'sync'] }
+
+  it('reuses a serve that answers on the database', async () => {
+    const url = await listen(mailService({ ...STATUS, lastError: null }))
+    const port = Number(new URL(url).port)
+    const found = await findRunning('/x/mail.db', {
+      find: async () => [10, 12],
+      argsOf: async pid => (pid === 12 ? ['java', 'org.liberationdata.mail.MainKt', 'serve', '--port', String(port)] : lines[pid]),
+    })
+    expect(found.reuse).toMatchObject({ pid: 12, url })
+  })
+
+  it('says busy for a sync (or a serve that doesn’t answer), so the app’s own service doesn’t sync too', async () => {
+    const port = await freePort()
+    expect(await findRunning('/x/mail.db', { find: async () => [10, 11], argsOf: async pid => lines[pid] })).toEqual({ busy: { pid: 11, command: 'sync' } })
+    expect(await findRunning('/x/mail.db', { find: async () => [13], argsOf: async () => ['java', 'org.liberationdata.mail.MainKt', 'serve', '--port', String(port)] }))
+      .toEqual({ busy: { pid: 13, command: 'serve' } })
+  })
+
+  it('is nothing when only other programs, or this one, have the file', async () => {
+    expect(await findRunning('/x/mail.db', { find: async () => [10, process.pid], argsOf: async pid => lines[pid] ?? ['java', 'org.liberationdata.mail.MainKt'] })).toEqual({})
+  })
+})
+
+describe('stopChild', () => {
+  const child = script => {
+    const c = spawn(process.execPath, ['-e', script], { stdio: ['ignore', 'pipe', 'inherit'] })
+    return new Promise(resolve => c.stdout.once('data', () => resolve(c)))
+  }
+
+  it('stops a process with SIGTERM', async () => {
+    const c = await child("process.stdout.write('up'); setInterval(() => {}, 1000)")
+    await stopChild(c, { graceMs: 2000 })
+    expect(c.signalCode).toBe('SIGTERM')
+  })
+
+  it('kills one that ignores SIGTERM once the grace is up', async () => {
+    const c = await child("process.on('SIGTERM', () => {}); process.stdout.write('up'); setInterval(() => {}, 1000)")
+    await stopChild(c, { graceMs: 200 })
+    expect(c.signalCode).toBe('SIGKILL')
+  })
+
+  it('is done at once for no process, or one that has exited', async () => {
+    await stopChild(null)
+    const c = await child("process.stdout.write('up')")
+    await new Promise(resolve => c.once('exit', resolve))
+    await stopChild(c)
+  })
+})

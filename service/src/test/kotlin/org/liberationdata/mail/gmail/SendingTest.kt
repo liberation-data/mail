@@ -1,0 +1,216 @@
+package org.liberationdata.mail.gmail
+
+import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
+import com.fasterxml.jackson.module.kotlin.readValue
+import com.sun.net.httpserver.HttpExchange
+import com.sun.net.httpserver.HttpServer
+import org.liberationdata.mail.store.AccountNode
+import org.liberationdata.mail.store.MailStore
+import java.net.InetSocketAddress
+import java.nio.file.Files
+import java.util.Base64
+import java.util.Collections
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.test.AfterTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertTrue
+
+/** Sending through a made-up Gmail on localhost, which records every request. */
+class SendingTest {
+    private val json = jacksonObjectMapper()
+    private val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+    private val dir = Files.createTempDirectory("sending-test")
+    private val store = MailStore(dir.resolve("mail.db"))
+    private val acct = Ids.account("me@example.com")
+    private val other = Ids.account("someone@example.com")
+    /** "METHOD /path" for every request. */
+    private val requests = Collections.synchronizedList(mutableListOf<String>())
+    private val sends = Collections.synchronizedList(mutableListOf<Map<String, Any?>>())
+    /** The statuses messages.send answers with, in turn; 200 once they run out. */
+    private val sendAnswers = Collections.synchronizedList(mutableListOf<Int>())
+    private val woken = AtomicInteger()
+    private val searches = Collections.synchronizedList(mutableListOf<String>())
+    /** What a successful messages.send answers, when not Gmail's usual JSON. */
+    @Volatile private var sentBody: String? = null
+    /** How long the made-up Gmail takes to answer a read of the answered message. */
+    @Volatile private var readDelayMillis = 0L
+    /** Told when the made-up Gmail is asked for the send-as name (the last read before a new message goes). */
+    @Volatile private var onSendAs: () -> Unit = {}
+
+    init {
+        server.createContext("/gmail") { ex -> ex.use { handle(it) } }
+        server.start()
+        store.saveAccount(AccountNode(id = acct, provider = "gmail", email = "me@example.com"))
+        store.saveAccount(AccountNode(id = other, provider = "gmail", email = "someone@example.com"))
+        fun gm(account: String, id: String) = GmailMessage(id, "gt1", listOf("INBOX"), "s", 1000, 100, "text/plain", mapOf("from" to "Tess <tess@example.org>", "to" to "me@example.com", "subject" to "Saturday"))
+        store.saveFetched(acct, listOf(Mapping.parse(acct, gm(acct, "gm1"))))
+        store.saveFetched(other, listOf(Mapping.parse(other, gm(other, "gm9"))))
+    }
+
+    @AfterTest
+    fun stop() {
+        server.stop(0)
+        store.close()
+    }
+
+    private fun handle(ex: HttpExchange) {
+        val path = ex.requestURI.path.removePrefix("/gmail")
+        requests += "${ex.requestMethod} $path"
+        val (status, body) = when ("${ex.requestMethod} $path") {
+            "GET /messages" -> {
+                searches += ex.requestURI.query
+                200 to mapOf("messages" to listOf(mapOf("id" to "found1")))
+            }
+            "GET /settings/sendAs" -> onSendAs().let { 200 } to mapOf("sendAs" to listOf(
+                mapOf("sendAsEmail" to "alias@example.com", "displayName" to "Alias"),
+                mapOf("sendAsEmail" to "me@example.com", "displayName" to "Alex Morgan", "isPrimary" to true),
+            ))
+            "GET /messages/gm1" -> Thread.sleep(readDelayMillis).let { 200 } to mapOf("id" to "gm1", "threadId" to "gt1", "payload" to mapOf("headers" to listOf(
+                mapOf("name" to "Message-ID", "value" to "<c@mail.example.org>"),
+                mapOf("name" to "References", "value" to "<a@x.example>\r\n <b@x.example>"),
+            )))
+            "POST /messages/send" -> {
+                sends += json.readValue<Map<String, Any?>>(ex.requestBody.readAllBytes())
+                val status = if (sendAnswers.isEmpty()) 200 else sendAnswers.removeAt(0)
+                status to if (status == 200) mapOf("id" to "sent1", "threadId" to "gt1") else mapOf("error" to mapOf("code" to status))
+            }
+            else -> 404 to mapOf("error" to "no")
+        }
+        val bytes = if (path == "/messages/send" && status == 200 && sentBody != null) sentBody!!.toByteArray() else json.writeValueAsBytes(body)
+        ex.sendResponseHeaders(status, bytes.size.toLong())
+        ex.responseBody.use { it.write(bytes) }
+    }
+
+    private fun outbox(within: java.time.Duration = java.time.Duration.ofSeconds(45)): GmailOutbox {
+        val token = dir.resolve("token.json")
+        Files.writeString(token, """{"token":"t","refresh_token":"r","token_uri":"http://127.0.0.1:1/none","client_id":"c","client_secret":"s","expiry":"2999-01-01T00:00:00Z"}""")
+        val gmail = GmailClient(OAuthToken(token), RateLimiter(1e6, burst = 1e6), base = "http://127.0.0.1:${server.address.port}/gmail")
+        return GmailOutbox(gmail, store, sent = { woken.incrementAndGet() }, within = within)
+    }
+
+    private fun sentMessage(i: Int = 0) = String(Base64.getUrlDecoder().decode(sends[i]["raw"] as String))
+
+    private fun reply() = SendRequest(
+        to = "Tess Calder <tess@example.org>",
+        subject = "Re: Saturday",
+        text = "Yes!",
+        html = "<p>Yes!</p>",
+        inReplyTo = Ids.message(acct, "gm1"),
+    )
+
+    @Test
+    fun `a reply goes in the thread, answering the message by its Message-ID, from the account's name`() {
+        assertEquals("sent1", outbox().send(acct, reply()))
+        val raw = sentMessage()
+        assertEquals("gt1", sends.single()["threadId"])
+        assertTrue(raw.startsWith("From: \"Alex Morgan\" <me@example.com>\r\nTo: \"Tess Calder\" <tess@example.org>\r\n"))
+        assertTrue("\r\nIn-Reply-To: <c@mail.example.org>\r\n" in raw)
+        assertTrue("\r\nReferences: <a@x.example> <b@x.example> <c@mail.example.org>\r\n" in raw.replace("\r\n ", " "))
+        assertEquals(1, woken.get())
+    }
+
+    @Test
+    fun `a message carries its own Message-ID from its send id, and is found by it`() {
+        outbox().send(acct, reply().copy(sendId = "0b5b1a52-6c6e-4c1f"))
+        assertTrue("\r\nMessage-ID: <0b5b1a52-6c6e-4c1f.mail@example.com>\r\n" in sentMessage())
+        assertEquals("found1", outbox().findSent(acct, "0b5b1a52-6c6e-4c1f"))
+        assertTrue(searches.single().contains("rfc822msgid:0b5b1a52-6c6e-4c1f.mail@example.com"))
+    }
+
+    @Test
+    fun `a new message goes in no thread`() {
+        outbox().send(acct, reply().copy(inReplyTo = null, subject = "Hello"))
+        assertEquals(null, sends.single()["threadId"])
+        assertTrue("In-Reply-To" !in sentMessage())
+    }
+
+    @Test
+    fun `sending makes one write, messages send`() {
+        outbox().send(acct, reply())
+        outbox().send(acct, reply().copy(inReplyTo = null))
+        val writes = requests.filter { !it.startsWith("GET ") }.toSet()
+        assertEquals(setOf("POST /messages/send"), writes)
+        assertTrue(writes.all { w -> GmailClient.WRITES.any { it.matches(w) } })
+    }
+
+    @Test
+    fun `a send whose answer is a server error is not sent again`() {
+        sendAnswers += 500
+        assertFailsWith<SendUncertainException> { outbox().send(acct, reply()) }
+        assertEquals(1, sends.size)
+        assertEquals(0, woken.get())
+    }
+
+    @Test
+    fun `a send Gmail took but whose answer can't be read is uncertain, not a failure to send again`() {
+        for (answer in listOf("<html>not json</html>", "{}")) {
+            sentBody = answer
+            assertFailsWith<SendUncertainException> { outbox().send(acct, reply()) }
+        }
+        assertEquals(2, sends.size)
+    }
+
+    @Test
+    fun `a send Gmail turns away for the rate is tried again`() {
+        sendAnswers += 429
+        assertEquals("sent1", outbox().send(acct, reply()))
+        assertEquals(2, sends.size)
+    }
+
+    @Test
+    fun `a send Gmail keeps turning away gives up within seconds, so it is never still trying after the app gave up`() {
+        repeat(8) { sendAnswers += 429 }
+        val started = System.nanoTime()
+        assertEquals(429, assertFailsWith<GmailException> { outbox().send(acct, reply()) }.status)
+        assertEquals(1 + GmailClient.MAX_WRITE_RETRIES, sends.size)
+        assertTrue((System.nanoTime() - started) / 1_000_000 < 15_000)
+        assertEquals(0, woken.get())
+    }
+
+    @Test
+    fun `a send whose reads ran past its time is not sent, so it can't go after the app has stopped waiting`() {
+        readDelayMillis = 400
+        assertFailsWith<SendTooSlowException> { outbox(within = java.time.Duration.ofMillis(200)).send(acct, reply()) }
+        assertEquals(0, sends.size)
+        assertEquals(0, woken.get())
+    }
+
+    @Test
+    fun `a send whose sign-in refresh ran past its time is not sent, so it can't go after the app has stopped waiting`() {
+        // The access token expires just as the send goes (after the reads), and refreshing it is slow.
+        val later = java.util.concurrent.atomic.AtomicBoolean(false)
+        server.createContext("/token") { ex ->
+            ex.use {
+                Thread.sleep(400)
+                val bytes = json.writeValueAsBytes(mapOf("access_token" to "t2", "expires_in" to 3600))
+                it.sendResponseHeaders(200, bytes.size.toLong())
+                it.responseBody.use { out -> out.write(bytes) }
+            }
+        }
+        val token = dir.resolve("token.json")
+        Files.writeString(token, """{"token":"t","refresh_token":"r","token_uri":"http://127.0.0.1:${server.address.port}/token","client_id":"c","client_secret":"s","expiry":"2030-01-01T00:00:00Z"}""")
+        val clock = { if (later.get()) java.time.Instant.parse("2031-01-01T00:00:00Z") else java.time.Instant.parse("2029-01-01T00:00:00Z") }
+        val gmail = GmailClient(OAuthToken(token, clock = clock), RateLimiter(1e6, burst = 1e6), base = "http://127.0.0.1:${server.address.port}/gmail")
+        val box = GmailOutbox(gmail, store, sent = { woken.incrementAndGet() }, within = java.time.Duration.ofMillis(300))
+        onSendAs = { later.set(true) }
+        assertFailsWith<SendTooSlowException> { box.send(acct, reply().copy(inReplyTo = null)) }
+        assertEquals(0, sends.size)
+        assertEquals(0, woken.get())
+    }
+
+    @Test
+    fun `what can't be sent says why, and sends nothing`() {
+        val box = outbox()
+        assertEquals(
+            "To has something that isn't an email address: Bo Smith",
+            assertFailsWith<SendRefusedException> { box.send(acct, reply().copy(to = "tess@example.org, Bo Smith")) }.message,
+        )
+        assertEquals("Add someone to send this to.", assertFailsWith<SendRefusedException> { box.send(acct, reply().copy(to = " ")) }.message)
+        // A message of another account's can't be answered from this one.
+        assertFailsWith<SendRefusedException> { box.send(acct, reply().copy(inReplyTo = Ids.message(other, "gm9"))) }
+        assertFailsWith<SendRefusedException> { box.send(acct, reply().copy(inReplyTo = Ids.message(acct, "nope"))) }
+        assertEquals(0, sends.size)
+    }
+}

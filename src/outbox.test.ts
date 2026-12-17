@@ -1,0 +1,152 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { createOutbox, originalRoute, reopen, setComposeOpener, takenBack } from './outbox'
+import type { OutboxEvent } from './outbox'
+import type { Outgoing, SendResult } from './source'
+
+const message = (sendId = 'id-0000000000000001') => ({ to: 'tess@example.org', subject: 'Hi', text: 'Hello', html: '<p>Hello</p>', sendId })
+const item = (sendId?: string) => ({ message: message(sendId), route: 'reply:t1', toShown: 'Tess Calder' })
+
+describe('the Outbox', () => {
+  beforeEach(() => vi.useFakeTimers())
+  afterEach(() => vi.useRealTimers())
+
+  const make = (...answers: SendResult[]) => {
+    const sent: Outgoing[] = []
+    const events: OutboxEvent[] = []
+    const send = vi.fn(async (m: Outgoing) => {
+      sent.push(m)
+      return answers.shift() ?? { sent: true as const, id: 'gm1' }
+    })
+    const box = createOutbox({ send, now: () => Date.now(), undoSeconds: 10 })
+    box.watch(e => events.push(e))
+    return { box, sent, events }
+  }
+
+  it('holds a message for Undo, then sends it and lets it go', async () => {
+    const { box, sent, events } = make()
+    box.add(item())
+    expect(box.items).toHaveLength(1)
+    expect(box.items[0]!.state).toEqual({ k: 'waiting', until: Date.now() + 10_000 })
+    await vi.advanceTimersByTimeAsync(9_999)
+    expect(sent).toHaveLength(0)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(sent).toEqual([message()])
+    expect(box.items).toHaveLength(0)
+    expect(events.map(e => e.kind)).toEqual(['added', 'sent'])
+  })
+
+  it('gives a message back on Undo, and never sends it', async () => {
+    const { box, sent } = make()
+    box.add(item())
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(box.takeBack(message().sendId)?.message).toEqual(message())
+    await vi.advanceTimersByTimeAsync(20_000)
+    expect(sent).toHaveLength(0)
+    expect(box.items).toHaveLength(0)
+  })
+
+  it("won't give back a message that is going", async () => {
+    let answer: (r: SendResult) => void = () => {}
+    const box = createOutbox({ send: () => new Promise(r => (answer = r)), undoSeconds: 0 })
+    box.add(item())
+    await vi.advanceTimersByTimeAsync(0)
+    expect(box.items[0]!.state.k).toBe('sending')
+    expect(box.takeBack(message().sendId)).toBeUndefined()
+    answer({ sent: true, id: 'gm1' })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(box.items).toHaveLength(0)
+  })
+
+  it("keeps a message that wasn't sent, with the reason, and tries it again as a retry", async () => {
+    const { box, sent, events } = make({ sent: false, error: "Can't tell yet whether it went.", uncertain: true })
+    box.add(item())
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(box.items[0]!.state).toEqual({ k: 'failed', error: "Can't tell yet whether it went.", uncertain: true })
+    expect(events.map(e => e.kind)).toEqual(['added', 'failed'])
+    box.retry(message().sendId)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(sent).toEqual([message(), { ...message(), retry: true }])
+    expect(box.items).toHaveLength(0)
+  })
+
+  it("keeps a message whose send threw as not sent, uncertain, so it isn't stuck going and can be tried again", async () => {
+    const send = vi.fn(async () => {
+      throw new TypeError('body is null')
+    })
+    const box = createOutbox({ send, undoSeconds: 0 })
+    box.add(item())
+    await vi.advanceTimersByTimeAsync(0)
+    expect(box.items[0]!.state).toMatchObject({ k: 'failed', uncertain: true })
+    expect(box.items[0]!.tries).toBe(1)
+  })
+
+  it('gives back a message that failed with its tries, so editing and sending it again is still a retry of it', async () => {
+    const { box } = make({ sent: false, error: 'Gmail was slow.', uncertain: false })
+    box.add(item())
+    await vi.advanceTimersByTimeAsync(10_000)
+    const back = box.takeBack(message().sendId)!
+    expect(back.tries).toBe(1)
+    expect(back.message.sendId).toBe(message().sendId)
+  })
+
+  it('keeps each message apart, and a message once', async () => {
+    const { box, sent } = make()
+    box.add(item('id-a000000000000001'))
+    box.add(item('id-a000000000000001'))
+    box.add(item('id-b000000000000002'))
+    expect(box.items).toHaveLength(2)
+    box.takeBack('id-a000000000000001')
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(sent.map(m => m.sendId)).toEqual(['id-b000000000000002'])
+  })
+
+  it('says when a message is taken back, so its toast can go', async () => {
+    const { box, events } = make()
+    box.add(item())
+    box.takeBack(message().sendId)
+    expect(events.map(e => e.kind)).toEqual(['added', 'taken'])
+  })
+
+  it('tells those who listen when it changes', () => {
+    const { box } = make()
+    const listener = vi.fn()
+    const stop = box.subscribe(listener)
+    box.add(item())
+    expect(listener).toHaveBeenCalled()
+    stop()
+  })
+
+  it('reopens a message taken back in a Compose window of its own, titled and filled from where it came', async () => {
+    const opened: string[] = []
+    setComposeOpener(route => opened.push(route))
+    const { box } = make()
+    box.add(item())
+    expect(reopen(message().sendId, box)).toBe(true)
+    expect(opened).toEqual([`outbox:${message().sendId}`])
+    expect(takenBack.get(message().sendId)?.message).toEqual(message())
+    expect(originalRoute(`outbox:${message().sendId}`)).toBe('reply:t1')
+    expect(originalRoute('outbox:id-unknown')).toBe('new')
+    expect(originalRoute('forward:t2')).toBe('forward:t2')
+    takenBack.clear()
+  })
+
+  it('a new message taken back keeps the account it started from', () => {
+    setComposeOpener(() => {})
+    const { box } = make()
+    box.add({ ...item(), route: 'new:ada@example.org' })
+    expect(reopen(message().sendId, box)).toBe(true)
+    expect(originalRoute(`outbox:${message().sendId}`)).toBe('new:ada@example.org')
+    takenBack.clear()
+  })
+
+  it("doesn't reopen a message that is going", async () => {
+    const opened: string[] = []
+    setComposeOpener(route => opened.push(route))
+    const box = createOutbox({ send: () => new Promise<SendResult>(() => {}), undoSeconds: 0 })
+    box.add(item())
+    await vi.advanceTimersByTimeAsync(0)
+    expect(reopen(message().sendId, box)).toBe(false)
+    expect(opened).toEqual([])
+    expect(takenBack.size).toBe(0)
+  })
+})

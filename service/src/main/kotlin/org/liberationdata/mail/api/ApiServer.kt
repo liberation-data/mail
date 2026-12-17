@@ -1,0 +1,607 @@
+package org.liberationdata.mail.api
+
+import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
+import com.sun.net.httpserver.HttpExchange
+import com.sun.net.httpserver.HttpServer
+import com.fasterxml.jackson.module.kotlin.readValue
+import org.liberationdata.mail.accounts.AccountView
+import org.liberationdata.mail.accounts.Accounts
+import org.liberationdata.mail.gmail.ChangeFailedException
+import org.liberationdata.mail.gmail.GmailException
+import org.liberationdata.mail.gmail.ThreadChange
+import org.liberationdata.mail.gmail.ThreadChanges
+import org.liberationdata.mail.gmail.Ids
+import org.liberationdata.mail.gmail.Outbox
+import org.liberationdata.mail.gmail.SendRefusedException
+import org.liberationdata.mail.gmail.SendRequest
+import org.liberationdata.mail.gmail.SendTooSlowException
+import org.liberationdata.mail.gmail.SendUncertainException
+import org.liberationdata.mail.html.HtmlSafety
+import org.liberationdata.mail.search.Search
+import org.liberationdata.mail.store.AttachmentNode
+import org.liberationdata.mail.store.Changes
+import org.liberationdata.mail.store.ContentFiles
+import org.liberationdata.mail.store.MailStore
+import org.liberationdata.mail.store.MessageNode
+import org.liberationdata.mail.store.Place
+import org.liberationdata.mail.store.ThreadNode
+import org.liberationdata.mail.sync.ContentFetcher
+import org.liberationdata.mail.sync.SyncEngine
+import java.io.IOException
+import java.net.InetSocketAddress
+import java.net.URI
+import java.net.URLDecoder
+import java.net.URLEncoder
+import java.nio.charset.StandardCharsets
+import java.nio.file.Files
+import java.security.MessageDigest
+import java.time.Duration
+import java.time.Instant
+import java.util.concurrent.Executors
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
+
+/*
+ * The thin API between the UI and the service, on 127.0.0.1 only, GET only:
+ *
+ *   GET /api/threads?place=inbox|quiet|flagged|sent|drafts|archive|trash|media&limit=100&before=<epoch ms>
+ *       { me, mine, threads: [ThreadJson], next: <before for the next page> | null, total: <threads in the place>,
+ *         totals: { <account address>: <its threads in the place> } }
+ *   GET /api/threads?ids=<id>,<id>…     those threads, wherever they are; `missing` names the ids that are gone
+ *   GET /api/threads/<id>               one thread, every message's headers, snippet and files
+ *   GET /api/threads/<id>/bodies        its messages' bodies: text, and HTML made safe (HtmlSafety); those not
+ *                                       fetched yet are fetched now, ahead of the background
+ *   GET /api/attachments/<id>/content   a file: from disk, or fetched from Gmail now and kept
+ *   GET /api/search?q=<words>&limit=30  threads whose messages hold the words (bodies, subjects, senders), best first
+ *   GET /api/search?q=<words>&files=1   threads with files found: by the file's name first, then files on messages
+ *                                       that hold the words; each hit names its files
+ *   GET /api/events                     Server-Sent Events: `threads` {kind: mail|content, ids} as threads change
+ *   GET /api/sync/status                counts, progress, the last historyId
+ *   POST /api/send                      sends a message (JSON: to, cc, subject, text, html, inReplyTo); gives {id}
+ *   GET /api/preferences                the settings the service acts on ({ownRepliesRead}); PUT changes them
+ *   POST /api/threads/change            JSON {threads: [ids], unread?, flagged?, mailbox?, quiet?}: makes it so in
+ *                                       Gmail (see ThreadChange); gives {failed: [{id, error}]}
+ *
+ * A request whose Host is not this machine is refused, so a web page can't reach the API by DNS rebinding. Every
+ * write (a send, a change to threads, an account change) also needs the secret the Mail app made for this run, in X-Mail-Secret, and a JSON body: a
+ * web page can send neither to another origin without a CORS preflight, which this server never allows, and it
+ * can't know the secret. A service started without a secret sends nothing.
+ */
+
+data class PersonJson(val email: String, val name: String?)
+data class AttachmentJson(val id: String, val name: String?, val mimeType: String?, val size: Long?, val inline: Boolean, val local: Boolean)
+data class MessageJson(
+    val id: String,
+    val from: PersonJson?,
+    val to: List<PersonJson>,
+    val cc: List<PersonJson>,
+    val at: String?,
+    val snippet: String?,
+    val subject: String?,
+    val hasAttachments: Boolean,
+    val attachments: List<AttachmentJson> = emptyList(),
+    val bodyFetched: Boolean = false,
+)
+data class LatestJson(val id: String?, val from: PersonJson?, val to: List<PersonJson>, val at: String?, val snippet: String?)
+data class ThreadJson(
+    val id: String,
+    val subject: String?,
+    val mailbox: String?,
+    val inSent: Boolean,
+    val inDrafts: Boolean,
+    val quiet: String?,
+    val unread: Boolean,
+    val flagged: Boolean,
+    val hasAttachments: Boolean,
+    val messageCount: Long,
+    val latest: LatestJson,
+    val messages: List<MessageJson>,
+    /** The address of the account it is in. */
+    val account: String? = null,
+)
+data class BodyJson(val id: String, val text: String?, val html: String?, val remoteImages: Boolean, val fetched: Boolean)
+/** A search's hit. For a file search, `files` are the ids of the thread's files it found. */
+data class HitJson(
+    val thread: ThreadJson,
+    val score: Double,
+    val messageId: String,
+    val passage: String?,
+    val from: PersonJson?,
+    val at: String?,
+    val files: List<String>? = null,
+)
+
+class ApiServer(
+    private val store: MailStore,
+    private val sync: SyncEngine?,
+    private val port: Int,
+    private val content: ContentFetcher? = null,
+    private val files: ContentFiles? = null,
+    private val search: Search? = null,
+    /** How long an events stream stays quiet before a keep-alive comment, and how long it gathers a burst. */
+    private val heartbeatMillis: Long = 25_000,
+    private val coalesceMillis: Long = 300,
+    /** Sends mail; null when this service has no Gmail (no sync). */
+    private val outbox: Outbox? = null,
+    /** The Mail app's secret for this run, which every write must carry; null: no writes. */
+    private val secret: String? = null,
+    /** The accounts signed in, each with its sync, content fetch and outbox; null: the one in [sync], [content], [outbox]. */
+    private val accounts: Accounts? = null,
+    /** Makes Mail's changes (read, flag, archive, trash, Quiet) in an account's Gmail; null: none for it. */
+    private val changesOf: (account: String) -> ThreadChanges? = { a -> accounts?.run(a)?.let { ThreadChanges(store, it.gmail) } },
+    /**
+     * How long a change request may take Gmail, well inside the app's 60 s (with [ThreadChanges.READ_BACK] after):
+     * threads not reached by then fail untouched, so nothing changes in Gmail after the window has put it back.
+     */
+    private val changeWithin: Duration = Duration.ofSeconds(45),
+) {
+    /** The accounts whose mail is shown. */
+    private fun shown(): Set<String> = accounts?.ids()?.toSet() ?: setOfNotNull(sync?.account ?: store.accounts().firstOrNull()?.id)
+    private fun contentOf(account: String?): ContentFetcher? = if (accounts != null) account?.let { accounts.run(it)?.content } else content
+    private fun outboxOf(account: String): Outbox? = if (accounts != null) accounts.run(account)?.outbox else outbox
+    private fun engineOf(account: String?): SyncEngine? = if (accounts != null) account?.let { accounts.run(it)?.engine } else sync
+    /** The addresses of the accounts shown: each is "me". */
+    private fun mine(ids: Set<String>): List<String> = ids.map(Ids::emailOf)
+
+
+    private val json = jacksonObjectMapper()
+    private lateinit var server: HttpServer
+
+    fun start() {
+        server = HttpServer.create(InetSocketAddress("127.0.0.1", port), 0)
+        // A thread each: an events stream holds its request open for as long as the window is.
+        server.executor = Executors.newVirtualThreadPerTaskExecutor()
+        server.createContext("/api/") { ex ->
+            try {
+                handle(ex)
+            } catch (_: IOException) {
+                // The window went away mid-answer.
+            } catch (e: Exception) {
+                runCatching { send(ex, 500, mapOf("error" to (e.javaClass.simpleName))) }
+            } finally {
+                ex.close()
+            }
+        }
+        server.start()
+    }
+
+    fun stop() = server.stop(0)
+
+    private fun handle(ex: HttpExchange) {
+        val host = ex.requestHeaders.getFirst("Host")?.substringBefore(':')
+        if (host !in setOf("127.0.0.1", "localhost", "[::1]")) return send(ex, 403, mapOf("error" to "not this machine"))
+        if (ex.requestMethod == "POST" && ex.requestURI.rawPath == "/api/send") return sendMail(ex)
+        if (ex.requestMethod == "POST" && ex.requestURI.rawPath == "/api/threads/change") return changeThreads(ex)
+        if (ex.requestMethod == "PUT" && ex.requestURI.rawPath == "/api/preferences") return putPreferences(ex)
+        if (ex.requestURI.rawPath.startsWith("/api/accounts/") && ex.requestMethod in setOf("POST", "PUT", "DELETE")) return accountWrite(ex)
+        if (ex.requestMethod != "GET") return send(ex, 405, mapOf("error" to "GET only"))
+        // The raw path, decoded once a segment: an id may hold '+' or '@' (an account's address).
+        val segments = ex.requestURI.rawPath.split('/').filter { it.isNotEmpty() }.map { URLDecoder.decode(it.replace("+", "%2B"), StandardCharsets.UTF_8) }
+        val q = params(ex.requestURI)
+        val shown = shown()
+        if (segments == listOf("api", "sync", "status")) return send(ex, 200, status(shown.firstOrNull(), shown))
+        if (segments == listOf("api", "events")) return events(ex)
+        if (segments == listOf("api", "accounts")) return send(ex, 200, accountsJson())
+        if (segments == listOf("api", "preferences")) {
+            return accounts?.let { send(ex, 200, it.preferences.get()) } ?: send(ex, 404, mapOf("error" to "This Mail service has no settings."))
+        }
+        if (shown.isEmpty()) return send(ex, 503, mapOf("error" to "no account synced yet"))
+        when {
+            segments == listOf("api", "threads") && q["ids"] != null -> {
+                val ids = q["ids"]!!.split(',').filter { it.isNotBlank() }.take(500)
+                val found = store.threadsById(ids).filter { it.account in shown && it.mailbox != null }
+                send(ex, 200, mapOf(
+                    "me" to mine(shown).firstOrNull(),
+                    "mine" to mine(shown),
+                    "threads" to render(found),
+                    "next" to null,
+                    "missing" to ids.toSet() - found.map { it.id }.toSet(),
+                ))
+            }
+            segments == listOf("api", "threads") -> {
+                val place = Place.of(q["place"] ?: "inbox") ?: return send(ex, 400, mapOf("error" to "unknown place"))
+                val limit = (q["limit"]?.toIntOrNull() ?: 100).coerceIn(1, 500)
+                val before = q["before"]?.toLongOrNull()
+                // Every account's, newest first: each account's newest [limit], merged.
+                val threads = shown.flatMap { store.threads(it, place, limit, before) }.sortedByDescending { it.lastAt ?: 0 }.take(limit)
+                // Each account's own count too, by address, for its mailboxes in the sidebar (Inbox under each account).
+                val totals = shown.associate { Ids.emailOf(it) to store.placeCount(it, place) }
+                send(ex, 200, mapOf(
+                    "me" to mine(shown).firstOrNull(),
+                    "mine" to mine(shown),
+                    "threads" to render(threads),
+                    "next" to if (threads.size == limit) threads.last().lastAt else null,
+                    "total" to totals.values.sum(),
+                    "totals" to totals,
+                ))
+            }
+            segments.size == 3 && segments[1] == "threads" -> {
+                val t = shownThread(segments[2], shown) ?: return send(ex, 404, mapOf("error" to "no such thread"))
+                send(ex, 200, render(listOf(t), perThread = 500).single())
+            }
+            segments.size == 4 && segments[1] == "threads" && segments[3] == "bodies" -> {
+                val t = shownThread(segments[2], shown) ?: return send(ex, 404, mapOf("error" to "no such thread"))
+                send(ex, 200, mapOf("thread" to t.id, "messages" to bodies(t)))
+            }
+            segments.size == 4 && segments[1] == "attachments" && segments[3] == "content" -> file(ex, segments[2], shown)
+            segments == listOf("api", "search") -> {
+                val limit = (q["limit"]?.toIntOrNull() ?: 30).coerceIn(1, 200)
+                val hits = if (q["files"] == "1") searchFiles(shown, q["q"].orEmpty(), limit) else search(shown, q["q"].orEmpty(), limit)
+                send(ex, 200, mapOf("query" to q["q"], "hits" to hits))
+            }
+            else -> send(ex, 404, mapOf("error" to "not found"))
+        }
+    }
+
+    /** Whether [ex] carries this run's secret: every write needs it. Compared in constant time. */
+    private fun authorized(ex: HttpExchange): Boolean {
+        val given = ex.requestHeaders.getFirst("X-Mail-Secret")
+        return secret != null && given != null && MessageDigest.isEqual(secret.toByteArray(), given.toByteArray())
+    }
+
+    private fun jsonBody(ex: HttpExchange): Boolean = ex.requestHeaders.getFirst("Content-Type")?.substringBefore(';')?.trim()?.lowercase() == "application/json"
+
+    /** GET /api/accounts: each account, whether Mail can sign in from the app, and the latest sign-in's progress. */
+    private fun accountsJson(): Map<String, Any?> {
+        val list = accounts?.all() ?: shown().map { AccountView(it, Ids.emailOf(it), null, "signed-in") }
+        return mapOf("accounts" to list, "canSignIn" to (accounts?.canSignIn == true), "signIn" to accounts?.signInState)
+    }
+
+    /**
+     * The account writes, each needing the secret:
+     *   POST /api/accounts/sign-in      starts a sign-in; gives {url}, Google's page, for the app to open in the browser
+     *   PUT /api/accounts/<id>          JSON {name}: the name it sends as
+     *   DELETE /api/accounts/<id>       signs out: its sign-in and its mail on this computer gone
+     */
+    private fun accountWrite(ex: HttpExchange) {
+        if (!authorized(ex)) return send(ex, 403, mapOf("error" to "Only the Mail app can change accounts."))
+        val accounts = accounts ?: return send(ex, 503, mapOf("error" to "This Mail service doesn't manage accounts."))
+        val rest = URLDecoder.decode(ex.requestURI.rawPath.removePrefix("/api/accounts/").replace("+", "%2B"), StandardCharsets.UTF_8)
+        when {
+            ex.requestMethod == "POST" && rest == "sign-in" -> {
+                if (!accounts.canSignIn) return send(ex, 503, mapOf("error" to "Mail has no Google sign-in set up (client_secret.json)."))
+                send(ex, 200, mapOf("url" to accounts.signIn()))
+            }
+            ex.requestMethod == "PUT" && '/' !in rest -> {
+                if (!jsonBody(ex)) return send(ex, 415, mapOf("error" to "JSON only"))
+                val body = runCatching { json.readTree(ex.requestBody.readNBytes(4096)) }.getOrNull()
+                    ?: return send(ex, 400, mapOf("error" to "Not something Mail understands."))
+                val name = body.path("name").takeIf { it.isTextual || it.isNull }?.asText(null)
+                val done = accounts.rename(rest, name) ?: return send(ex, 404, mapOf("error" to "no such account"))
+                send(ex, 200, done)
+            }
+            ex.requestMethod == "DELETE" && '/' !in rest ->
+                accounts.signOut(rest)?.let { send(ex, 200, mapOf("removed" to rest, "revoked" to it.revoked)) } ?: send(ex, 404, mapOf("error" to "no such account"))
+            else -> send(ex, 404, mapOf("error" to "not found"))
+        }
+    }
+
+    /** PUT /api/preferences: JSON with any of [PreferenceValues]' fields; gives them all. Needs the secret. */
+    private fun putPreferences(ex: HttpExchange) {
+        if (!authorized(ex)) return send(ex, 403, mapOf("error" to "Only the Mail app can change settings."))
+        val accounts = accounts ?: return send(ex, 503, mapOf("error" to "This Mail service has no settings."))
+        if (!jsonBody(ex)) return send(ex, 415, mapOf("error" to "JSON only"))
+        val body = runCatching { json.readTree(ex.requestBody.readNBytes(4096)) }.getOrNull()
+            ?: return send(ex, 400, mapOf("error" to "Not something Mail understands."))
+        val own = body.path("ownRepliesRead")
+        if (!own.isMissingNode && !own.isBoolean) return send(ex, 400, mapOf("error" to "ownRepliesRead is true or false."))
+        send(ex, 200, accounts.preferences.update { p -> if (own.isBoolean) p.copy(ownRepliesRead = own.asBoolean()) else p })
+    }
+
+    /**
+     * POST /api/threads/change: the secret, the body, then each thread's change in its account's Gmail, one at a time.
+     * A thread that fails is named with why, for the window to put it back and say so; the rest go ahead.
+     */
+    private fun changeThreads(ex: HttpExchange) {
+        if (!authorized(ex)) return send(ex, 403, mapOf("error" to "Only the Mail app can change mail."))
+        if (!jsonBody(ex)) return send(ex, 415, mapOf("error" to "JSON only"))
+        val body = runCatching { json.readTree(ex.requestBody.readNBytes(64 * 1024)) }.getOrNull()
+            ?: return send(ex, 400, mapOf("error" to "Not something Mail understands."))
+        val ids = body.path("threads").takeIf { it.isArray }?.map { it.asText() }?.distinct()
+        if (ids == null || ids.isEmpty() || ids.size > 500) return send(ex, 400, mapOf("error" to "Name 1 to 500 threads."))
+        fun bool(name: String) = body.path(name).takeIf { it.isBoolean }?.asBoolean()
+        fun text(name: String) = body.path(name).takeIf { it.isTextual }?.asText()
+        val change = runCatching { ThreadChange(bool("unread"), bool("flagged"), text("mailbox"), text("quiet")) }.getOrNull()
+            ?: return send(ex, 400, mapOf("error" to "Not a change Mail can make."))
+        val shown = shown()
+        val deadline = System.nanoTime() + changeWithin.toNanos()
+        val failed = ids.mapNotNull { id ->
+            if (System.nanoTime() >= deadline) return@mapNotNull mapOf("id" to id, "error" to ThreadChanges.TOO_SLOW)
+            val thread = store.thread(id)?.takeIf { it.account in shown } ?: return@mapNotNull mapOf("id" to id, "error" to "That conversation is gone.")
+            val changes = changesOf(thread.account) ?: return@mapNotNull mapOf("id" to id, "error" to "Mail isn't signed in to ${Ids.emailOf(thread.account)}.")
+            try {
+                changes.apply(id, change, deadline)
+                null
+            } catch (e: ChangeFailedException) {
+                mapOf("id" to id, "error" to e.message)
+            } catch (e: Exception) {
+                // Never a token or a body: the class only.
+                mapOf("id" to id, "error" to "Gmail didn't make the change (${e.javaClass.simpleName}).")
+            }
+        }
+        send(ex, 200, mapOf("failed" to failed))
+    }
+
+    /** POST /api/send: the secret first, then the body, then Gmail. Refusals say what to do, for Compose to show. */
+    private fun sendMail(ex: HttpExchange) {
+        if (!authorized(ex)) {
+            return send(ex, 403, mapOf("error" to "Sending needs the Mail app's own service. Quit any other Mail service and open Mail again."))
+        }
+        if (!jsonBody(ex)) return send(ex, 415, mapOf("error" to "JSON only"))
+        val bytes = ex.requestBody.readNBytes(MAX_SEND_BYTES + 1)
+        if (bytes.size > MAX_SEND_BYTES) return send(ex, 413, mapOf("error" to "This message is too large to send."))
+        val request = try {
+            json.readValue<SendRequest>(bytes)
+        } catch (_: Exception) {
+            return send(ex, 400, mapOf("error" to "Not a message Mail can send."))
+        }
+        // Every send names itself, so a retry of it can't send it twice (OnceOutbox).
+        if (request.sendId == null || !Regex("[A-Za-z0-9-]{16,64}").matches(request.sendId)) {
+            return send(ex, 400, mapOf("error" to "Not a message Mail can send."))
+        }
+        // From the account asked for; a reply from the account its message is in; else the first.
+        val shown = shown()
+        val account = request.account?.let { Ids.account(it) }
+            ?: request.inReplyTo?.let(Ids::accountOf)
+            ?: shown.firstOrNull()
+            ?: return send(ex, 503, mapOf("error" to "Mail isn't signed in to any account."))
+        if (account !in shown) return send(ex, 400, mapOf("error" to "Mail isn't signed in to ${Ids.emailOf(account)}."))
+        val outbox = outboxOf(account) ?: return send(ex, 503, mapOf("error" to "Mail isn't connected to Gmail for ${Ids.emailOf(account)}. Sign in again in Settings."))
+        try {
+            send(ex, 200, mapOf("id" to outbox.send(account, request)))
+        } catch (e: SendRefusedException) {
+            send(ex, 400, mapOf("error" to e.message))
+        } catch (e: SendUncertainException) {
+            send(ex, 502, mapOf("error" to "Mail can't tell yet whether it went (${e.message}). Look in Sent; Send again won't send it twice.", "uncertain" to true))
+        } catch (_: SendTooSlowException) {
+            send(ex, 503, mapOf("error" to "Gmail was too slow to take it just now. Nothing was sent; try again in a moment."))
+        } catch (e: GmailException) {
+            // 401 after a refresh, or 403 (not a rate limit: that is retried): the sign-in can't send, so waiting won't help.
+            val why = if (e.status == 401 || e.status == 403) "Mail's sign-in to Gmail may not allow sending; sign in again." else "Try again in a moment."
+            send(ex, 502, mapOf("error" to "Gmail didn't send it (HTTP ${e.status}). $why"))
+        } catch (e: IOException) {
+            send(ex, 502, mapOf("error" to "Mail couldn't reach Gmail (${e.javaClass.simpleName}). Nothing was sent; try again."))
+        } catch (_: IllegalStateException) {
+            // OAuthToken's refresh, refused by Google (a revoked sign-in): before anything was sent.
+            send(ex, 502, mapOf("error" to "Google turned down Mail's sign-in, so nothing was sent. Sign in again."))
+        }
+    }
+
+    private fun shownThread(id: String, shown: Set<String>): ThreadNode? = store.thread(id)?.takeIf { it.account in shown && it.mailbox != null }
+
+    /** Threads with their messages' headers, snippets and files, the newest [perThread] of each. */
+    internal fun render(threads: List<ThreadNode>, perThread: Int = 30): List<ThreadJson> {
+        val messages = store.messagesOf(threads.map { it.id }).groupBy { it.threadId }
+        val emails = threads.flatMap { it.latestToEmails.orEmpty() + listOfNotNull(it.latestFromEmail) } +
+            messages.values.flatten().flatMap { it.toEmails.orEmpty() + it.ccEmails.orEmpty() + listOfNotNull(it.fromEmail) }
+        val people = store.people(emails.toSet())
+        fun person(email: String?, name: String? = null): PersonJson? = email?.let { PersonJson(it, name ?: people[it]?.name) }
+        val shown = threads.associate { t -> t.id to messages[t.id].orEmpty().filter { shownIn(it, t) }.takeLast(perThread) }
+        // Only messages known to have files are looked up: most have none.
+        val atts = store.attachmentsOf(shown.values.flatten().filter { it.bodyFetched == true && it.hasAttachments == true }.map { it.id })
+        return threads.map { t ->
+            val ms = shown[t.id].orEmpty()
+            ThreadJson(
+                id = t.id,
+                account = Ids.emailOf(t.account),
+                subject = t.subject,
+                mailbox = t.mailbox,
+                inSent = t.inSent == true,
+                inDrafts = t.inDrafts == true,
+                quiet = t.quiet,
+                unread = t.unread == true,
+                flagged = t.flagged == true,
+                hasAttachments = t.hasAttachments == true,
+                messageCount = t.messageCount ?: ms.size.toLong(),
+                latest = LatestJson(t.latestMessageId, person(t.latestFromEmail, t.latestFromName), t.latestToEmails.orEmpty().mapNotNull { person(it) }, iso(t.lastAt), t.latestSnippet),
+                messages = ms.map { m ->
+                    MessageJson(
+                        m.id, person(m.fromEmail, m.fromName), m.toEmails.orEmpty().mapNotNull { person(it) }, m.ccEmails.orEmpty().mapNotNull { person(it) },
+                        iso(m.at), m.snippet, m.subject, m.hasAttachments == true,
+                        attachments = atts[m.id].orEmpty().filter { it.listed == true }.map(::attachmentJson),
+                        bodyFetched = m.bodyFetched == true,
+                    )
+                },
+            )
+        }
+    }
+
+    private fun attachmentJson(a: AttachmentNode) = AttachmentJson(a.id, a.name, a.mimeType, a.size, a.inline == true, a.localPath != null)
+
+    /** A thread's messages as it is shown: in the Trash, all of them; elsewhere those not in the Trash or Spam. */
+    private fun shownIn(m: MessageNode, t: ThreadNode): Boolean {
+        val labels = m.labelIds.orEmpty()
+        return t.mailbox == "trash" || t.mailbox == "spam" || ("TRASH" !in labels && "SPAM" !in labels)
+    }
+
+    /** The bodies of a thread's shown messages, fetching those not stored yet; HTML made safe, `cid:` pictures served here. */
+    private fun bodies(t: ThreadNode): List<BodyJson> {
+        val ms = store.messagesOf(listOf(t.id)).filter { shownIn(it, t) }.takeLast(500)
+        runCatching { contentOf(t.account)?.bodiesNow(ms.map { it.id }) }
+        val bodies = store.bodies(ms.map { it.id })
+        val fetched = store.messages(ms.map { it.id }).associate { it.id to it.bodyFetched }
+        val atts = store.attachmentsOf(ms.map { it.id })
+        return ms.map { m ->
+            val b = bodies[m.id]
+            val byCid = atts[m.id].orEmpty().filter { it.contentId != null }.associateBy { it.contentId!!.lowercase() }
+            val safe = b?.htmlFile?.let { files?.html(it) }
+                ?.let { html -> HtmlSafety.sanitize(html) { cid -> byCid[cid.lowercase()]?.let { contentUrl(it.id) } } }
+            BodyJson(m.id, b?.text, safe?.html, safe?.remoteImages == true, fetched[m.id] != null)
+        }
+    }
+
+    private fun contentUrl(attachmentId: String) = "/api/attachments/${URLEncoder.encode(attachmentId, StandardCharsets.UTF_8)}/content"
+
+    /**
+     * A file, served so it can do no harm on this origin: its own type only where that is a well-formed one, never
+     * sniffed, and in a sandbox (no scripts, an origin of its own) unless it is a PDF, which the browser's viewer
+     * shows. Pictures, PDFs and plain text open in place; anything else downloads under its name.
+     */
+    private fun file(ex: HttpExchange, id: String, shown: Set<String>) {
+        val owner = Ids.accountOf(id)
+        val a = store.attachment(id)?.takeIf { (it.account ?: owner) in shown } ?: return send(ex, 404, mapOf("error" to "no such file"))
+        val content = contentOf(a.account ?: owner)
+        val path = a.localPath?.let { files?.file(it) }
+            ?: try {
+                content?.fileNow(id)?.second
+            } catch (e: IOException) {
+                return send(ex, 502, mapOf("error" to "Gmail did not answer"))
+            }
+            ?: return send(ex, 404, mapOf("error" to if (content == null) "not fetched" else "gone from Gmail"))
+        val type = a.mimeType?.lowercase()?.takeIf { Regex("""^[a-z0-9.+-]+/[a-z0-9.+-]+$""").matches(it) } ?: "application/octet-stream"
+        val inline = (type.startsWith("image/") && type != "image/svg+xml") || type == "application/pdf" || type == "text/plain"
+        val name = (a.name ?: "attachment").replace(Regex("""[\p{Cntrl}"\\]"""), "_")
+        ex.responseHeaders.set("Content-Type", if (type == "text/plain") "text/plain; charset=utf-8" else type)
+        ex.responseHeaders.set("X-Content-Type-Options", "nosniff")
+        ex.responseHeaders.set("Cache-Control", "private, max-age=86400")
+        if (type != "application/pdf") ex.responseHeaders.set("Content-Security-Policy", "sandbox; default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'")
+        ex.responseHeaders.set(
+            "Content-Disposition",
+            "${if (inline) "inline" else "attachment"}; filename=\"${name.filter { it.code in 32..126 }}\"; filename*=UTF-8''${URLEncoder.encode(name, StandardCharsets.UTF_8).replace("+", "%20")}",
+        )
+        ex.sendResponseHeaders(200, Files.size(path))
+        ex.responseBody.use { Files.copy(path, it) }
+    }
+
+    /** Threads for [query], best first: each thread once, scored by its best message, with that message's passage. */
+    private fun search(shown: Set<String>, query: String, limit: Int): List<HitJson> {
+        val s = search ?: return emptyList()
+        val hits = s.search(query, limit * 5).groupBy { it.threadId }.mapValues { (_, v) -> v.maxBy { it.score } }
+        val threads = store.threadsById(hits.keys).filter { it.account in shown && it.mailbox != null && it.mailbox != "spam" }.associateBy { it.id }
+        val best = hits.values.filter { it.threadId in threads }.sortedByDescending { it.score }.take(limit)
+        val rendered = render(best.map { threads[it.threadId]!! }).associateBy { it.id }
+        val messages = store.messages(best.map { it.messageId }).associateBy { it.id }
+        val people = store.people(messages.values.mapNotNull { it.fromEmail }.toSet())
+        return best.map { h ->
+            val m = messages[h.messageId]
+            HitJson(rendered[h.threadId]!!, h.score, h.messageId, h.passage, m?.fromEmail?.let { PersonJson(it, m.fromName ?: people[it]?.name) }, iso(m?.at))
+        }
+    }
+
+    /**
+     * Threads with files for [query], best first. A file whose name holds the words counts fully; the files on a
+     * message whose text holds them count half, so "invoices" finds Invoice_0412.pdf before a PDF on a message that
+     * mentions invoices.
+     */
+    private fun searchFiles(shown: Set<String>, query: String, limit: Int): List<HitJson> {
+        val s = search ?: return emptyList()
+        data class Found(var score: Double, val files: LinkedHashSet<String>, var messageId: String, var passage: String?)
+        val found = LinkedHashMap<String, Found>()
+        fun add(threadId: String, messageId: String, score: Double, files: Collection<String>, passage: String?) {
+            if (files.isEmpty()) return
+            val f = found.getOrPut(threadId) { Found(score, LinkedHashSet(), messageId, passage) }
+            if (score > f.score) {
+                f.score = score; f.messageId = messageId; f.passage = passage
+            }
+            f.files += files
+        }
+        for (h in s.searchFiles(query, limit * 3)) add(h.threadId, h.messageId, h.score, listOf(h.attachmentId), null)
+        val byText = s.search(query, limit * 3)
+        val listed = store.attachmentsOf(byText.map { it.messageId }.distinct())
+        for (h in byText) add(h.threadId, h.messageId, h.score * 0.5, listed[h.messageId].orEmpty().filter { it.listed == true }.map { it.id }, h.passage)
+        val threads = store.threadsById(found.keys).filter { it.account in shown && it.mailbox != null && it.mailbox != "spam" }.associateBy { it.id }
+        val best = found.entries.filter { it.key in threads }.sortedByDescending { it.value.score }.take(limit)
+        val rendered = render(best.map { threads[it.key]!! }).associateBy { it.id }
+        val messages = store.messages(best.map { it.value.messageId }).associateBy { it.id }
+        val people = store.people(messages.values.mapNotNull { it.fromEmail }.toSet())
+        return best.map { (tid, f) ->
+            val m = messages[f.messageId]
+            HitJson(rendered[tid]!!, f.score, f.messageId, f.passage, m?.fromEmail?.let { PersonJson(it, m.fromName ?: people[it]?.name) }, iso(m?.at), f.files.toList())
+        }
+    }
+
+    /**
+     * Server-Sent Events: a `threads` event names threads that changed, as each write commits (a burst is gathered
+     * for [coalesceMillis] into one), and a comment every [heartbeatMillis] keeps the stream open.
+     */
+    private fun events(ex: HttpExchange) {
+        ex.responseHeaders.set("Content-Type", "text/event-stream; charset=utf-8")
+        ex.responseHeaders.set("Cache-Control", "no-store")
+        ex.responseHeaders.set("X-Accel-Buffering", "no")
+        ex.sendResponseHeaders(200, 0)
+        val queue = LinkedBlockingQueue<Pair<Changes.Kind, Set<String>>>()
+        store.changes.listen { kind, ids -> queue.offer(kind to ids) }.use {
+            val out = ex.responseBody
+            fun write(s: String) {
+                out.write(s.toByteArray(StandardCharsets.UTF_8))
+                out.flush()
+            }
+            write("retry: 3000\n: connected\n\n")
+            while (true) {
+                val first = queue.poll(heartbeatMillis, TimeUnit.MILLISECONDS)
+                if (first == null) {
+                    write(": ping\n\n")
+                    continue
+                }
+                if (coalesceMillis > 0) Thread.sleep(coalesceMillis)
+                val burst = mutableListOf(first)
+                queue.drainTo(burst)
+                val byKind = burst.groupBy({ it.first }, { it.second }).mapValues { (_, v) -> v.flatten().toSortedSet() }
+                for ((kind, ids) in byKind) for (chunk in ids.chunked(200)) {
+                    write("event: threads\ndata: ${json.writeValueAsString(mapOf("kind" to kind.name.lowercase(), "ids" to chunk))}\n\n")
+                }
+            }
+        }
+    }
+
+    /** The first account's status as before, and every account's under `accounts`. */
+    /** The first account's status at the top, and every account's under `accounts`: each worked out once (counts are slow). */
+    private fun status(account: String?, shown: Set<String>): Map<String, Any?> {
+        val each = shown.associateWith(::accountStatus)
+        return (each[account] ?: accountStatus(account)) + mapOf("accounts" to shown.map { each.getValue(it) })
+    }
+
+    private fun accountStatus(account: String?): Map<String, Any?> {
+        val a = account?.let(store::account)
+        val counts = account?.let(store::counts)
+        val p = engineOf(account)?.progress
+        val c = contentOf(account)?.progress
+        return mapOf(
+            "account" to a?.email,
+            "phase" to a?.phase,
+            "running" to (p?.running ?: false),
+            "activity" to p?.phase,
+            "historyId" to a?.historyId,
+            "startHistoryId" to a?.startHistoryId,
+            "mailbox" to mapOf("messagesTotal" to a?.messagesTotal, "threadsTotal" to a?.threadsTotal),
+            "stored" to counts,
+            "places" to account?.let(store::placeCounts),
+            "listed" to a?.listed,
+            "fetchedThisRun" to p?.fetchedThisRun?.get(),
+            "firstSyncStartedAt" to iso(a?.firstSyncStartedAt),
+            "firstSyncFinishedAt" to iso(a?.firstSyncFinishedAt),
+            "lastSyncAt" to iso(a?.lastSyncAt),
+            "lastError" to p?.lastError,
+            "content" to mapOf(
+                "stored" to account?.let(store::contentCounts),
+                "activity" to c?.phase,
+                "bodiesThisRun" to c?.bodiesThisRun?.get(),
+                "filesThisRun" to c?.filesThisRun?.get(),
+                "onDemand" to c?.onDemand?.get(),
+                "startedAt" to iso(c?.startedAt),
+                "lastError" to c?.lastError,
+            ),
+        )
+    }
+
+    private fun iso(ms: Long?): String? = ms?.let { Instant.ofEpochMilli(it).toString() }
+
+    private fun params(uri: URI): Map<String, String> = uri.rawQuery.orEmpty().split('&').filter { it.isNotEmpty() }.associate {
+        val k = it.substringBefore('=')
+        val v = it.substringAfter('=', "")
+        URLDecoder.decode(k, StandardCharsets.UTF_8) to URLDecoder.decode(v, StandardCharsets.UTF_8)
+    }
+
+    private companion object {
+        /** A message's text and HTML together; files aren't sent yet. */
+        const val MAX_SEND_BYTES = 10 * 1024 * 1024
+    }
+
+    private fun send(ex: HttpExchange, status: Int, body: Any?) {
+        val bytes = json.writeValueAsBytes(body)
+        ex.responseHeaders.set("Content-Type", "application/json; charset=utf-8")
+        ex.responseHeaders.set("Cache-Control", "no-store")
+        ex.sendResponseHeaders(status, bytes.size.toLong())
+        ex.responseBody.use { it.write(bytes) }
+    }
+}

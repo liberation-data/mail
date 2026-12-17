@@ -1,0 +1,30 @@
+import { describe, expect, it } from 'vitest'
+import { policy, SANDBOX, srcdoc, withRemoteImages } from './mailHtml'
+
+const html = '<p>Hi</p><img data-remote-src="https://track.example/p.gif" width="1"><img src="/api/attachments/a1/content">'
+
+describe('HTML mail in its frame', () => {
+  it('runs nothing: the sandbox has no scripts', () => {
+    expect(SANDBOX.split(' ')).not.toContain('allow-scripts')
+    expect(SANDBOX.split(' ')).toContain('allow-popups')
+  })
+
+  it('loads nothing from the web until pictures are asked for', () => {
+    const doc = srcdoc(html, { origin: 'http://localhost:5199', images: false })
+    expect(doc).toContain(`content="${policy('http://localhost:5199', false)}"`)
+    expect(policy('http://localhost:5199', false)).toBe(
+      "default-src 'none'; style-src 'unsafe-inline'; font-src data:; img-src data: http://localhost:5199; base-uri 'none'; form-action 'none'",
+    )
+    expect(doc).not.toMatch(/\ssrc="https:/)
+    // The policy comes before anything of the message's.
+    expect(doc.indexOf('Content-Security-Policy')).toBeLessThan(doc.indexOf('<p>Hi</p>'))
+    expect(doc).toContain('<base target="_blank">')
+  })
+
+  it('Load images lets web pictures in, and only web addresses', () => {
+    const doc = srcdoc(html, { origin: 'http://localhost:5199', images: true })
+    expect(doc).toContain('<img src="https://track.example/p.gif" width="1">')
+    expect(policy('http://localhost:5199', true)).toContain('img-src data: http://localhost:5199 https: http:')
+    expect(withRemoteImages('<img data-remote-src="javascript:alert(1)">')).toBe('<img data-remote-src="javascript:alert(1)">')
+  })
+})

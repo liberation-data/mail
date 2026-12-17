@@ -1,0 +1,201 @@
+package org.liberationdata.mail.store
+
+import org.drivine.annotation.FullTextIndex
+import org.drivine.annotation.NodeFragment
+import org.drivine.annotation.NodeId
+import org.drivine.annotation.RangeIndex
+import org.drivine.annotation.Unique
+
+/*
+ * The mail graph, as docs/ARCHITECTURE.md draws it:
+ *
+ *   (:Account)-[:OWNS]->(:Thread)<-[:IN_THREAD]-(:Message)-[:HAS_ATTACHMENT]->(:Attachment)
+ *   (:Person)-[:SENT]->(:Message)-[:TO|CC]->(:Person)
+ *   (:Message)-[:LABELLED]->(:Label)
+ *   (:Message)-[:HAS_BODY]->(:Body)
+ *
+ * Every id is the provider's own, namespaced by account (`gmail:<account>:<id>`), so a resync matches what is there
+ * rather than adding to it. A few values are kept on the nodes as well as in the edges (a message's sender and
+ * recipients' addresses, its thread's id, its label ids, and a thread's summary), so the message list is one read of
+ * the Thread nodes, and a thread's summary is worked out from its messages without walking edges.
+ */
+
+object Rel {
+    const val OWNS = "OWNS"
+    const val IN_THREAD = "IN_THREAD"
+    const val SENT = "SENT"
+    const val TO = "TO"
+    const val CC = "CC"
+    const val LABELLED = "LABELLED"
+    const val HAS_ATTACHMENT = "HAS_ATTACHMENT"
+    const val HAS_BODY = "HAS_BODY"
+}
+
+/** One mailbox at one provider, and where its sync has got to. */
+@NodeFragment(labels = ["Account"])
+data class AccountNode(
+    @NodeId @Unique val id: String,
+    val provider: String,
+    val email: String,
+    /** The sync's progress, as [org.liberationdata.mail.sync.SyncState] is stored: see there. */
+    val phase: String? = null,
+    val listPageToken: String? = null,
+    val listed: Long? = null,
+    /** The mailbox's historyId when the first sync began: incremental sync starts from it. */
+    val startHistoryId: String? = null,
+    /** The last historyId every change up to has been applied: where the next incremental sync starts. */
+    val historyId: String? = null,
+    val messagesTotal: Long? = null,
+    val threadsTotal: Long? = null,
+    val firstSyncStartedAt: Long? = null,
+    val firstSyncFinishedAt: Long? = null,
+    val lastSyncAt: Long? = null,
+)
+
+/**
+ * A message. Listing makes it as a stub (`fetched` null, `listOrder` its place in the list, newest first); fetching its
+ * metadata fills in the rest and sets `fetched`. A stub saved again leaves what was fetched alone, since a null field
+ * is not written.
+ */
+@NodeFragment(labels = ["Message"])
+data class MessageNode(
+    @NodeId @Unique val id: String,
+    val account: String,
+    val providerId: String,
+    @RangeIndex val threadId: String,
+    val fetched: Boolean? = null,
+    @RangeIndex val listOrder: Long? = null,
+    /** The listing that last saw it (the startHistoryId of that sync): after a resync, one not seen is gone. */
+    val listedIn: String? = null,
+    /** Gmail's internalDate: when it arrived, in epoch millis. What lists sort by. */
+    val at: Long? = null,
+    /** The Date header as written, and as an instant where it parses. */
+    val dateHeader: String? = null,
+    val sentAt: Long? = null,
+    val subject: String? = null,
+    val snippet: String? = null,
+    val sizeEstimate: Long? = null,
+    val labelIds: List<String>? = null,
+    val fromEmail: String? = null,
+    val fromName: String? = null,
+    val toEmails: List<String>? = null,
+    val ccEmails: List<String>? = null,
+    /** The top MIME type. */
+    val mimeType: String? = null,
+    /**
+     * Whether it has a file to list ([Attachments.listed]). Until its body is fetched this is a guess from the top
+     * MIME type (`multipart/mixed`); after, it is what the MIME tree holds.
+     */
+    val hasAttachments: Boolean? = null,
+    /** Its body and attachments' names are stored (a Body node, Attachment nodes); false when Gmail refuses them. */
+    val bodyFetched: Boolean? = null,
+)
+
+/** A conversation, with the summary the message list shows, worked out from its messages by [ThreadSummary]. */
+@NodeFragment(labels = ["Thread"])
+@RangeIndex(properties = ["account", "mailbox", "lastAt"])
+data class ThreadNode(
+    @NodeId @Unique val id: String,
+    val account: String,
+    val providerId: String,
+    val subject: String? = null,
+    /** inbox, sent, drafts, archive or trash; spam for a thread only in Spam, which no list shows. */
+    val mailbox: String? = null,
+    /** Listed in Sent and Drafts as well when any live message is: a sent thread with a reply is in both. */
+    val inSent: Boolean? = null,
+    val inDrafts: Boolean? = null,
+    /** newsletter or notification: Gmail's categories, for an inbox thread the UI keeps in Quiet. */
+    val quiet: String? = null,
+    val unread: Boolean? = null,
+    val flagged: Boolean? = null,
+    val hasAttachments: Boolean? = null,
+    val messageCount: Long? = null,
+    val lastAt: Long? = null,
+    val latestMessageId: String? = null,
+    val latestFromEmail: String? = null,
+    val latestFromName: String? = null,
+    val latestToEmails: List<String>? = null,
+    val latestSnippet: String? = null,
+)
+
+/** Someone mail is from or to, by email address (lowercased). */
+@NodeFragment(labels = ["Person"])
+data class PersonNode(
+    @NodeId @Unique val id: String,
+    val email: String,
+    /** The display name last seen with the address. */
+    val name: String? = null,
+)
+
+/** A provider label: Gmail's system labels (INBOX, TRASH, CATEGORY_…) and the user's own. */
+@NodeFragment(labels = ["Label"])
+data class LabelNode(
+    @NodeId @Unique val id: String,
+    val account: String,
+    val providerId: String,
+    val name: String? = null,
+    /** system or user, as Gmail says. */
+    val type: String? = null,
+)
+
+/**
+ * A file on a message: name and size for every one, from the MIME tree. The file itself is kept for messages of the
+ * last 14 days (fetched ahead) and fetched when opened for older ones; `localPath` is where, relative to the data
+ * directory ([ContentFiles]).
+ */
+@NodeFragment(labels = ["Attachment"])
+data class AttachmentNode(
+    @NodeId @Unique val id: String,
+    @RangeIndex val messageId: String,
+    val account: String? = null,
+    val threadId: String? = null,
+    /** The message's time, epoch millis: what the 14-day preload and the Media grid go by. */
+    @RangeIndex val at: Long? = null,
+    /** The MIME part, and Gmail's attachmentId to fetch it by. */
+    val partId: String? = null,
+    val providerAttachmentId: String? = null,
+    val name: String? = null,
+    val mimeType: String? = null,
+    val size: Long? = null,
+    val contentId: String? = null,
+    /** Shown in the HTML body by its Content-ID, rather than attached. */
+    val inline: Boolean? = null,
+    /** Listed as a file: the paperclip, the reader's files and Media ([Attachments.listed]). */
+    val listed: Boolean? = null,
+    /** Where the file is kept on disk once fetched; null until then. */
+    val localPath: String? = null,
+    val fetchedAt: Long? = null,
+    /** Gmail would not give the file: not asked for again in the background. */
+    val failed: Boolean? = null,
+)
+
+/**
+ * A message's body as text, for search and for a reader with no HTML: the text/plain part, or the words of the HTML.
+ * The HTML itself is on disk ([ContentFiles], `htmlFile`), cleaned when it is shown. Subject and sender are here too,
+ * so one full-text index finds a message by any of them.
+ */
+@NodeFragment(labels = ["Body"])
+@FullTextIndex(properties = ["subject", "sender", "text"])
+data class BodyNode(
+    @NodeId @Unique val id: String,
+    @RangeIndex val threadId: String,
+    val account: String,
+    val at: Long? = null,
+    val subject: String? = null,
+    /** The sender's name and address. */
+    val sender: String? = null,
+    val text: String? = null,
+    /** The text is from a text/plain part (else it is the HTML's words). */
+    val plain: Boolean? = null,
+    val htmlFile: String? = null,
+    val fetchedAt: Long? = null,
+)
+
+object Attachments {
+    /** A picture shown in the body this big or more is a photo (as phones send them), listed too; smaller is a logo. */
+    const val INLINE_PHOTO_BYTES = 100_000L
+
+    /** Whether a file is listed: anything attached, and pictures in the body big enough to be photos. */
+    fun listed(inline: Boolean, mimeType: String, size: Long): Boolean =
+        !inline || (mimeType.startsWith("image/") && size >= INLINE_PHOTO_BYTES)
+}

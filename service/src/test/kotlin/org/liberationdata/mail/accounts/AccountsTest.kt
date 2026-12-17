@@ -1,0 +1,302 @@
+package org.liberationdata.mail.accounts
+
+import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
+import org.liberationdata.mail.gmail.GmailClient
+import org.liberationdata.mail.gmail.Ids
+import org.liberationdata.mail.gmail.OAuthToken
+import org.liberationdata.mail.store.AccountNode
+import org.liberationdata.mail.store.ContentFiles
+import org.liberationdata.mail.store.MailStore
+import java.nio.file.Files
+import kotlin.io.path.deleteRecursively
+import kotlin.test.AfterTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+/** Accounts signed in and out, with made-up sign-ins: nothing here reaches Google or the real keyring. */
+class AccountsTest {
+    private val dir = Files.createTempDirectory("accounts-test")
+    private val store = MailStore(dir.resolve("mail.db"))
+    private val secrets = MemorySecrets()
+    private val json = jacksonObjectMapper()
+    private val logged = mutableListOf<String>()
+
+    private fun accounts() = Accounts(
+        store, secrets, AccountList(dir.resolve("accounts.json")), ContentFiles(dir), null,
+        gmailFor = { GmailClient(OAuthToken(it)) }, signIn = null, sync = false, log = { logged += it },
+    )
+
+    private fun token(email: String) = json.createObjectNode().put("refresh_token", "rt-$email").put("token", "at").put("account", email)
+
+    @OptIn(kotlin.io.path.ExperimentalPathApi::class)
+    @AfterTest
+    fun close() {
+        store.close()
+        dir.deleteRecursively()
+    }
+
+    @Test
+    fun `a sign-in from before moves into the keyring once, the file left, and the list starts from the store`() {
+        store.saveAccount(AccountNode(Ids.account("me@example.com"), "gmail", "me@example.com"))
+        val file = dir.resolve("token.json")
+        Files.writeString(file, json.writeValueAsString(token("Me@Example.com")))
+        val accounts = accounts()
+        accounts.migrate(file)
+        assertEquals("rt-Me@Example.com", json.readTree(secrets.get("me@example.com")).path("refresh_token").asText())
+        assertTrue(Files.exists(file))
+        assertEquals(listOf(AccountView(Ids.account("me@example.com"), "me@example.com", null, "signed-in")), accounts.all())
+        // Once: a later run with a different file changes nothing.
+        Files.writeString(file, json.writeValueAsString(token("other@example.com")))
+        accounts.migrate(file)
+        assertEquals(1, accounts.all().size)
+        assertNull(secrets.get("other@example.com"))
+    }
+
+    @Test
+    fun `with no sign-in kept, an account from the store shows as signed out`() {
+        store.saveAccount(AccountNode(Ids.account("me@example.com"), "gmail", "me@example.com"))
+        val accounts = accounts()
+        accounts.migrate(dir.resolve("no-token.json"))
+        assertEquals("signed-out", accounts.all().single().state)
+    }
+
+    @Test
+    fun `signing in keeps the sign-in, lists the account, makes it in the store, and gives it an outbox`() {
+        val accounts = accounts()
+        accounts.migrate(dir.resolve("no-token.json"))
+        val view = accounts.add(SignedIn("Ada@Example.org", token("ada@example.org")))
+        assertEquals(AccountView(Ids.account("ada@example.org"), "ada@example.org", null, "signed-in"), view)
+        assertNotNull(secrets.get("ada@example.org"))
+        assertNotNull(store.account(Ids.account("ada@example.org")))
+        assertNotNull(accounts.run(Ids.account("ada@example.org"))?.outbox)
+        // Signing in again as the same account doesn't list it twice.
+        accounts.add(SignedIn("ada@example.org", token("ada@example.org")))
+        assertEquals(1, accounts.all().size)
+    }
+
+    @Test
+    fun `a name is kept on one line, and blank clears it`() {
+        val accounts = accounts()
+        accounts.migrate(dir.resolve("no-token.json"))
+        val id = accounts.add(SignedIn("ada@example.org", token("ada@example.org"))).id
+        assertEquals("Ada Lovelace Bcc: x", accounts.rename(id, "  Ada Lovelace\r\nBcc: x ")?.name)
+        assertEquals("Ada Lovelace Bcc: x", accounts.nameOf("ADA@example.org"))
+        assertNull(accounts.rename(id, "   ")?.name)
+        assertNull(accounts.rename("gmail:nobody@example.org", "X"))
+    }
+
+    @Test
+    fun `signing out stops its work, and its sign-in and mail go, while another account stays`() {
+        val accounts = accounts()
+        accounts.migrate(dir.resolve("no-token.json"))
+        val ada = accounts.add(SignedIn("ada@example.org", token("ada@example.org"))).id
+        val bob = accounts.add(SignedIn("bob@example.org", token("bob@example.org"))).id
+        assertTrue(accounts.remove(ada))
+        assertNull(secrets.get("ada@example.org"))
+        assertNull(store.account(ada))
+        assertNull(accounts.run(ada))
+        assertEquals(listOf(bob), accounts.ids())
+        assertFalse(accounts.remove(ada))
+    }
+
+    @Test
+    fun `a token refreshed after signing out doesn't bring its sign-in back`() {
+        val accounts = accounts()
+        accounts.migrate(dir.resolve("no-token.json"))
+        val ada = accounts.add(SignedIn("ada@example.org", token("ada@example.org"))).id
+        // What a refresh still running in a stopped account's Gmail client writes.
+        val running = accounts.signIns.holder("ada@example.org")
+        assertTrue(accounts.remove(ada))
+        running.write(token("ada@example.org"))
+        assertNull(secrets.get("ada@example.org"))
+    }
+
+    /** [MemorySecrets] that holds up a chosen call: it says it has started, then waits for [go]. */
+    private class HeldSecrets(private val hold: (call: String) -> Boolean) : Secrets {
+        val inner = MemorySecrets()
+        val entered = java.util.concurrent.CountDownLatch(1)
+        val go = java.util.concurrent.CountDownLatch(1)
+        private fun maybeHold(call: String) {
+            if (hold(call)) {
+                entered.countDown()
+                go.await(5, java.util.concurrent.TimeUnit.SECONDS)
+            }
+        }
+        override fun get(name: String): String? = inner.get(name).also { maybeHold("get") }
+        override fun put(name: String, value: String) = inner.put(name, value)
+        override fun delete(name: String) {
+            maybeHold("delete")
+            inner.delete(name)
+        }
+    }
+
+    @Test
+    fun `a refresh written as the account is signed out doesn't bring its sign-in back`() {
+        val refresher = "refresh-test"
+        val held = HeldSecrets { it == "get" && Thread.currentThread().name == refresher }
+        val accounts = Accounts(
+            store, held, AccountList(dir.resolve("accounts.json")), ContentFiles(dir), null,
+            gmailFor = { GmailClient(OAuthToken(it)) }, signIn = null, sync = false, log = { logged += it },
+        )
+        accounts.migrate(dir.resolve("no-token.json"))
+        val ada = accounts.add(SignedIn("ada@example.org", token("ada@example.org"))).id
+        // The refresh has seen the sign-in there and is about to put the new token when the sign-out comes.
+        val holder = accounts.signIns.holder("ada@example.org")
+        val refresh = Thread({ holder.write(token("ada@example.org")) }, refresher).apply { start() }
+        assertTrue(held.entered.await(5, java.util.concurrent.TimeUnit.SECONDS))
+        val out = Thread { accounts.remove(ada) }.apply { start() }
+        Thread.sleep(200)
+        held.go.countDown()
+        refresh.join(5000)
+        out.join(5000)
+        assertNull(held.inner.get("ada@example.org"))
+    }
+
+    @Test
+    fun `an old run's refresh doesn't overwrite a fresh sign-in to the same account`() {
+        val signIns = SignIns(MemorySecrets())
+        signIns.put("ada@example.org", """{"token":"old"}""")
+        val oldRun = signIns.holder("ada@example.org")
+        signIns.put("ada@example.org", """{"token":"fresh"}""") // signed in again meanwhile
+        oldRun.write(token("ada@example.org"))
+        assertEquals("""{"token":"fresh"}""", signIns.get("ada@example.org"))
+        // The new run's holder refreshes it as usual, again and again.
+        val newRun = signIns.holder("ada@example.org")
+        newRun.write(token("ada@example.org").put("token", "r1"))
+        newRun.write(token("ada@example.org").put("token", "r2"))
+        assertEquals("r2", newRun.read()?.path("token")?.asText())
+    }
+
+    @Test
+    fun `signing in again while an old run's refresh is being written leaves the fresh sign-in`() {
+        val refresher = "refresh-test"
+        val held = HeldSecrets { it == "get" && Thread.currentThread().name == refresher }
+        val accounts = Accounts(
+            store, held, AccountList(dir.resolve("accounts.json")), ContentFiles(dir), null,
+            gmailFor = { GmailClient(OAuthToken(it)) }, signIn = null, sync = false, log = { logged += it },
+        )
+        accounts.migrate(dir.resolve("no-token.json"))
+        accounts.add(SignedIn("ada@example.org", token("ada@example.org")))
+        // An old run (its stop timed out) has checked the sign-in is the one it read, and is about to put its refresh.
+        val oldRun = accounts.signIns.holder("ada@example.org")
+        val refresh = Thread({ oldRun.write(token("ada@example.org").put("token", "refreshed")) }, refresher).apply { start() }
+        assertTrue(held.entered.await(5, java.util.concurrent.TimeUnit.SECONDS))
+        val fresh = token("ada@example.org").put("token", "fresh")
+        val signIn = Thread { accounts.add(SignedIn("ada@example.org", fresh)) }.apply { start() }
+        Thread.sleep(200)
+        held.go.countDown()
+        refresh.join(5000)
+        signIn.join(5000)
+        assertEquals(fresh.toString(), held.inner.get("ada@example.org"))
+    }
+
+    @Test
+    fun `signing in again while the account is being signed out leaves it signed in`() {
+        val held = HeldSecrets { it == "delete" }
+        val accounts = Accounts(
+            store, held, AccountList(dir.resolve("accounts.json")), ContentFiles(dir), null,
+            gmailFor = { GmailClient(OAuthToken(it)) }, signIn = null, sync = false, log = { logged += it },
+        )
+        accounts.migrate(dir.resolve("no-token.json"))
+        val ada = accounts.add(SignedIn("ada@example.org", token("ada@example.org"))).id
+        val out = Thread { accounts.remove(ada) }.apply { start() }
+        assertTrue(held.entered.await(5, java.util.concurrent.TimeUnit.SECONDS))
+        val again = Thread { accounts.add(SignedIn("ada@example.org", token("ada@example.org"))) }.apply { start() }
+        Thread.sleep(200)
+        held.go.countDown()
+        out.join(5000)
+        again.join(5000)
+        assertEquals(listOf(AccountView(ada, "ada@example.org", null, "signed-in")), accounts.all())
+        assertNotNull(store.account(ada))
+        assertNotNull(accounts.run(ada))
+    }
+
+    @Test
+    fun `signing out while the accounts start leaves no run of it, and the others start`() {
+        val starter = "start-all-test"
+        val held = HeldSecrets { it == "get" && Thread.currentThread().name == starter }
+        val accounts = Accounts(
+            store, held, AccountList(dir.resolve("accounts.json")), ContentFiles(dir), null,
+            gmailFor = { GmailClient(OAuthToken(it)) }, signIn = null, sync = false, log = { logged += it },
+        )
+        accounts.migrate(dir.resolve("no-token.json"))
+        val ada = accounts.add(SignedIn("ada@example.org", token("ada@example.org"))).id
+        val bob = accounts.add(SignedIn("bob@example.org", token("bob@example.org"))).id
+        accounts.runs().toList().forEach { it.stop() }
+        // startAll has seen Ada signed in, and is about to start her run, when she signs out.
+        var failed: Throwable? = null
+        val start = Thread({ runCatching { accounts.startAll() }.onFailure { failed = it } }, starter).apply { start() }
+        assertTrue(held.entered.await(5, java.util.concurrent.TimeUnit.SECONDS))
+        val out = Thread { accounts.remove(ada) }.apply { start() }
+        Thread.sleep(200)
+        held.go.countDown()
+        start.join(5000)
+        out.join(5000)
+        assertNull(failed)
+        assertNull(accounts.run(ada))
+        assertNull(held.inner.get("ada@example.org"))
+        assertNotNull(accounts.run(bob))
+    }
+
+    @Test
+    fun `one damaged sign-in doesn't stop the other accounts starting, and its contents aren't logged`() {
+        val accounts = accounts()
+        accounts.migrate(dir.resolve("no-token.json"))
+        val ada = accounts.add(SignedIn("ada@example.org", token("ada@example.org"))).id
+        val bob = accounts.add(SignedIn("bob@example.org", token("bob@example.org"))).id
+        accounts.runs().toList().forEach { it.stop() }
+        // Ada's keyring entry, edited by hand into something that isn't a sign-in.
+        secrets.put("ada@example.org", "ya29-secret-fragment")
+        accounts.startAll()
+        assertNull(accounts.run(ada))
+        assertNotNull(accounts.run(bob))
+        assertTrue(logged.any { "ada@example.org" in it })
+        assertTrue(logged.none { "ya29" in it })
+    }
+
+    @Test
+    fun `a run's holder taken before a new sign-in doesn't read it`() {
+        val signIns = SignIns(MemorySecrets())
+        signIns.put("ada@example.org", """{"token":"old"}""")
+        val oldRun = signIns.holder("ada@example.org")
+        signIns.put("ada@example.org", """{"token":"fresh"}""")
+        assertNull(oldRun.read())
+        assertEquals("fresh", signIns.holder("ada@example.org").read()?.path("token")?.asText())
+    }
+
+    @Test
+    fun `a sign-in that replaces an earlier one is waiting, not failed by the one it ended`() {
+        val google = GoogleSignIn(OAuthClient("client-1", "secret-1", authUri = "http://127.0.0.1:1/auth", tokenUri = "http://127.0.0.1:1/token"))
+        val accounts = Accounts(
+            store, secrets, AccountList(dir.resolve("accounts.json")), ContentFiles(dir), null,
+            gmailFor = { GmailClient(OAuthToken(it)) }, signIn = google, sync = false, log = { logged += it },
+        )
+        val ended = mutableListOf<Result<AccountView>>()
+        accounts.signIn { ended += it }
+        accounts.signIn()
+        assertTrue(ended.single().isFailure)
+        assertEquals(SignInState("waiting"), accounts.signInState)
+    }
+
+    @Test
+    fun `can't start a sign-in without an OAuth client`() {
+        val accounts = accounts()
+        assertFalse(accounts.canSignIn)
+        assertFailsWith<IllegalStateException> { accounts.signIn() }
+    }
+
+    @Test
+    fun `secrets in a file are the owner's alone, and survive a new reader`() {
+        val file = dir.resolve("sign-ins.json")
+        FileSecrets(file).put("ada@example.org", "x")
+        assertEquals("x", FileSecrets(file).get("ada@example.org"))
+        assertEquals("rw-------", java.nio.file.attribute.PosixFilePermissions.toString(Files.getPosixFilePermissions(file)))
+        FileSecrets(file).delete("ada@example.org")
+        assertNull(FileSecrets(file).get("ada@example.org"))
+    }
+}

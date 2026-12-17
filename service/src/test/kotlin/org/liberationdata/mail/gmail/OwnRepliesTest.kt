@@ -1,0 +1,150 @@
+package org.liberationdata.mail.gmail
+
+import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
+import com.fasterxml.jackson.module.kotlin.readValue
+import com.sun.net.httpserver.HttpServer
+import org.liberationdata.mail.store.AccountNode
+import org.liberationdata.mail.store.MailStore
+import java.net.InetSocketAddress
+import java.nio.file.Files
+import java.util.Collections
+import kotlin.test.AfterTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertTrue
+
+/** Which arriving messages count as the user's own replies, against a made-up Gmail that records each mark-read. */
+class OwnRepliesTest {
+    private val json = jacksonObjectMapper()
+    private val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+    private val dir = Files.createTempDirectory("own-replies-test")
+    private val store = MailStore(dir.resolve("mail.db"))
+    private val work = Ids.account("me@work.example")
+    private val own = setOf("me@work.example", "me@home.example")
+    /** "id: removed labels" for every messages.modify. */
+    private val marked = Collections.synchronizedList(mutableListOf<String>())
+    private var enabled = true
+    private var ownAddresses: () -> Set<String> = { own }
+    /** Ids Gmail answers 404 for (gone since). */
+    private val failing = mutableSetOf<String>()
+    private val logged = Collections.synchronizedList(mutableListOf<String>())
+
+    init {
+        server.createContext("/gmail") { ex ->
+            ex.use {
+                val id = ex.requestURI.path.split('/')[3]
+                if (id in failing) {
+                    ex.sendResponseHeaders(404, 2)
+                    ex.responseBody.use { it.write("{}".toByteArray()) }
+                    return@use
+                }
+                marked += "$id: " + json.readValue<Map<String, List<String>>>(ex.requestBody.readAllBytes())["removeLabelIds"].orEmpty().joinToString()
+                ex.sendResponseHeaders(200, 2)
+                ex.responseBody.use { it.write("{}".toByteArray()) }
+            }
+        }
+        server.start()
+        store.saveAccount(AccountNode(id = work, provider = "gmail", email = "me@work.example"))
+    }
+
+    @AfterTest
+    fun stop() {
+        server.stop(0)
+        store.close()
+    }
+
+    private fun msg(id: String, thread: String, at: Long, from: String, to: String, cc: String? = null, labels: List<String> = listOf("INBOX", "UNREAD")) =
+        Mapping.parse(work, GmailMessage(id, thread, labels, "s", at, 100, "text/plain", listOfNotNull("from" to from, "to" to to, cc?.let { "cc" to it }).toMap() + ("subject" to "Saturday")))
+
+    /** Stores [earlier] as already there, then [arriving] as the sync would, and tells the rule. */
+    private fun arrive(earlier: List<ParsedMessage>, arriving: List<ParsedMessage>) {
+        if (earlier.isNotEmpty()) store.saveFetched(work, earlier)
+        store.saveFetched(work, arriving)
+        val token = dir.resolve("token.json")
+        Files.writeString(token, """{"token":"t","refresh_token":"r","token_uri":"http://127.0.0.1:1/none","client_id":"c","client_secret":"s","expiry":"2999-01-01T00:00:00Z"}""")
+        val gmail = GmailClient(OAuthToken(token), RateLimiter(1e6, burst = 1e6), base = "http://127.0.0.1:${server.address.port}/gmail")
+        OwnReplies(store, gmail, own = ownAddresses, enabled = { enabled }, log = { logged += it }).arrived(work, arriving)
+    }
+
+    private val rosemary = "Rosemary <rosemary@example.org>"
+
+    @Test
+    fun `my reply from my other account, with someone else on it, arrives read, in Gmail and in Mail`() {
+        arrive(
+            listOf(msg("g1", "t1", 1000, rosemary, "me@work.example", labels = listOf("INBOX"))),
+            listOf(msg("g2", "t1", 2000, "Me <me@home.example>", rosemary, cc = "me@work.example")),
+        )
+        assertEquals(listOf("g2: UNREAD"), marked)
+        assertTrue("UNREAD" !in store.labelsOf(listOf(Ids.message(work, "g2"))).values.single())
+        assertEquals(false, store.thread(Ids.thread(work, "t1"))!!.unread)
+    }
+
+    @Test
+    fun `a note to myself stays unread, and so does my reply to it`() {
+        arrive(emptyList(), listOf(msg("n1", "t2", 1000, "me@home.example", "me@work.example")))
+        arrive(emptyList(), listOf(msg("n2", "t2", 2000, "me@home.example", "me@work.example", cc = "ME@HOME.EXAMPLE")))
+        assertEquals(emptyList(), marked)
+    }
+
+    @Test
+    fun `a first message from me to someone else stays unread, as it is not a reply`() {
+        arrive(emptyList(), listOf(msg("f1", "t3", 1000, "me@home.example", "me@work.example", cc = rosemary)))
+        assertEquals(emptyList(), marked)
+    }
+
+    @Test
+    fun `mail from anyone else stays unread, and mail already read is left alone`() {
+        arrive(
+            listOf(msg("g1", "t1", 1000, "me@home.example", rosemary)),
+            listOf(
+                msg("g2", "t1", 2000, rosemary, "me@home.example"),
+                msg("g3", "t1", 3000, "me@home.example", rosemary, labels = listOf("INBOX")),
+            ),
+        )
+        assertEquals(emptyList(), marked)
+    }
+
+    @Test
+    fun `with the setting off, nothing is marked`() {
+        enabled = false
+        arrive(
+            listOf(msg("g1", "t1", 1000, rosemary, "me@work.example")),
+            listOf(msg("g2", "t1", 2000, "me@home.example", rosemary)),
+        )
+        assertEquals(emptyList(), marked)
+    }
+
+    @Test
+    fun `a reply that arrives with the message it answers still counts`() {
+        arrive(emptyList(), listOf(msg("g1", "t1", 1000, rosemary, "me@work.example"), msg("g2", "t1", 2000, "me@home.example", rosemary)))
+        assertEquals(listOf("g2: UNREAD"), marked)
+    }
+
+    @Test
+    fun `a reply from me that Gmail put in Spam or Trash is left alone, as a spoof of my address would be there`() {
+        arrive(
+            listOf(msg("g1", "t1", 1000, rosemary, "me@work.example", labels = listOf("INBOX"))),
+            listOf(
+                msg("g2", "t1", 2000, "me@home.example", rosemary, labels = listOf("SPAM", "UNREAD")),
+                msg("g3", "t1", 3000, "me@home.example", rosemary, labels = listOf("TRASH", "UNREAD")),
+            ),
+        )
+        assertEquals(emptyList(), marked)
+    }
+
+    @Test
+    fun `a mark-read Gmail refuses is left unread and not counted, and a failure never reaches the sync`() {
+        failing += "g2"
+        arrive(
+            listOf(msg("g1", "t1", 1000, rosemary, "me@work.example", labels = listOf("INBOX"))),
+            listOf(msg("g2", "t1", 2000, "me@home.example", rosemary), msg("g3", "t1", 3000, "me@home.example", rosemary)),
+        )
+        assertTrue("UNREAD" in store.labelsOf(listOf(Ids.message(work, "g2"))).values.single())
+        assertTrue("UNREAD" !in store.labelsOf(listOf(Ids.message(work, "g3"))).values.single())
+        assertEquals("Marked 1 own reply read in me@work.example", logged.last())
+
+        ownAddresses = { throw IllegalStateException("accounts.json damaged") }
+        arrive(emptyList(), listOf(msg("g4", "t1", 4000, "me@home.example", rosemary)))
+        assertTrue(logged.last().startsWith("Couldn't look for own replies"), logged.last())
+    }
+}

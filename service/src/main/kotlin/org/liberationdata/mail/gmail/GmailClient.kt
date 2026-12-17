@@ -1,0 +1,395 @@
+package org.liberationdata.mail.gmail
+
+import com.fasterxml.jackson.core.JsonProcessingException
+import com.fasterxml.jackson.databind.JsonNode
+import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
+import org.liberationdata.mail.sync.HistoryChange
+import java.io.IOException
+import java.net.URI
+import java.net.URLEncoder
+import java.net.http.HttpClient
+import java.net.http.HttpRequest
+import java.net.http.HttpResponse
+import java.nio.charset.StandardCharsets
+import java.time.Duration
+import java.util.concurrent.ThreadLocalRandom
+
+/** The mailbox's profile: its address, totals and current historyId. */
+data class Profile(val email: String, val messagesTotal: Long, val threadsTotal: Long, val historyId: String)
+
+data class GmailLabel(val id: String, val name: String, val type: String?)
+
+data class IdPage(val ids: List<Pair<String, String>>, val nextPageToken: String?)
+
+data class HistoryPage(val changes: List<HistoryChange>, val historyId: String, val nextPageToken: String?)
+
+/** What format=metadata gives of a message, headers as Gmail sent them. */
+data class GmailMessage(
+    val id: String,
+    val threadId: String,
+    val labelIds: List<String>,
+    val snippet: String?,
+    val internalDate: Long?,
+    val sizeEstimate: Long?,
+    val mimeType: String?,
+    val headers: Map<String, String>,
+)
+
+/** Gmail said the history id is too old to list from: a full sync is needed. */
+class HistoryExpiredException : RuntimeException("Gmail has no history from that id")
+
+class GmailException(val status: Int, message: String) : IOException(message)
+
+/** A send whose answer was lost: Gmail may or may not have sent it, so it isn't sent again. */
+class SendUncertainException(message: String) : IOException(message)
+
+/** A send that ran out of time before it went to Gmail (it would still have been going after the app stopped waiting): nothing was sent. */
+class SendTooSlowException : IOException("Gmail was too slow to take it just now")
+
+/** What a reply to a message needs from it: its Message-ID and References, and Gmail's thread. */
+data class ReplyHeaders(val messageId: String?, val references: List<String>, val threadId: String)
+
+/**
+ * Gmail's REST API. Reads are GETs (profile, labels, messages.list, messages.get with format=metadata or format=full,
+ * messages.attachments.get, history.list, threads.get with format=minimal). The writes are [send] (messages.send) and the label changes Mail's actions
+ * make ([modifyThread], [modifyMessage], [trashThread], [untrashThread]): nothing here deletes, whatever scope the
+ * token has, and [WRITES] lists every write it may make, which a test holds it to. A label change can be made twice
+ * to no harm, so it is retried after a dropped connection or a 5xx as well; a send is not (see [request]).
+ * Calls take their quota from [limiter], and a 429, a rate-limit 403 or a 5xx is retried with exponential backoff and
+ * jitter, the whole pool paused meanwhile; a 401 refreshes the token once.
+ */
+class GmailClient(
+    private val token: OAuthToken,
+    val limiter: RateLimiter = RateLimiter(unitsPerSecond = DEFAULT_UNITS_PER_SECOND, burst = 25.0),
+    private val http: HttpClient = HttpClient.newBuilder().version(HttpClient.Version.HTTP_2).connectTimeout(Duration.ofSeconds(20)).build(),
+    private val base: String = "https://gmail.googleapis.com/gmail/v1/users/me",
+    private val log: (String) -> Unit = {},
+) {
+    private val json = jacksonObjectMapper()
+
+    fun profile(): Profile {
+        val n = get("/profile", 1)
+        return Profile(n.path("emailAddress").asText(), n.path("messagesTotal").asLong(), n.path("threadsTotal").asLong(), n.path("historyId").asText())
+    }
+
+    fun labels(): List<GmailLabel> =
+        get("/labels", 1).path("labels").map { GmailLabel(it.path("id").asText(), it.path("name").asText(), it.path("type").asText(null)) }
+
+    /** One page of every message id, Spam and Trash included, newest first. */
+    fun listMessages(pageToken: String?, pageSize: Int = 500): IdPage {
+        val q = query("maxResults" to pageSize.toString(), "includeSpamTrash" to "true", "pageToken" to pageToken, "fields" to "messages(id,threadId),nextPageToken")
+        val n = get("/messages$q", 5)
+        return IdPage(n.path("messages").map { it.path("id").asText() to it.path("threadId").asText() }, n.path("nextPageToken").asText(null))
+    }
+
+    /** A message's metadata, or null when it is gone (deleted since it was listed). */
+    fun message(id: String): GmailMessage? {
+        val q = query(
+            "format" to "metadata",
+            "metadataHeaders" to METADATA_HEADERS,
+            "fields" to "id,threadId,labelIds,snippet,internalDate,sizeEstimate,payload(mimeType,headers)",
+        )
+        val n = try {
+            get("/messages/${enc(id)}$q", 5)
+        } catch (e: GmailException) {
+            if (e.status == 404) return null
+            throw e
+        }
+        return parseMessage(n)
+    }
+
+    /**
+     * A message's whole MIME tree (format=full): the body parts' data and every attachment's name, size and id, for
+     * the same 5 units as its metadata. Null when it is gone. [urgent]: someone is waiting for it.
+     */
+    fun messageFull(id: String, urgent: Boolean = false): JsonNode? {
+        val q = query("format" to "full", "fields" to "id,threadId,payload")
+        return try {
+            get("/messages/${enc(id)}$q", 5, urgent)
+        } catch (e: GmailException) {
+            if (e.status == 404) return null
+            throw e
+        }
+    }
+
+    /** An attachment's (or a large body part's) bytes, by the attachmentId the message gave; null when gone. */
+    fun attachment(messageId: String, attachmentId: String, urgent: Boolean = false): ByteArray? {
+        val n = try {
+            get("/messages/${enc(messageId)}/attachments/${enc(attachmentId)}", 5, urgent)
+        } catch (e: GmailException) {
+            if (e.status == 404 || e.status == 400) return null
+            throw e
+        }
+        return n.path("data").asText(null)?.let(Mime::decodeBase64Url)
+    }
+
+    /** The display name Gmail sends as for [email] (settings.sendAs, a read), or null when it has none. */
+    fun sendAsName(email: String): String? =
+        get("/settings/sendAs", 1).path("sendAs")
+            .firstOrNull { it.path("sendAsEmail").asText().equals(email, ignoreCase = true) }
+            ?.path("displayName")?.asText(null)?.takeIf { it.isNotBlank() }
+
+    /** The id of the message whose Message-ID header is [messageId] (a search, a read), or null when none is found. */
+    fun findByMessageId(messageId: String): String? {
+        val q = query("q" to "rfc822msgid:${messageId.removePrefix("<").removeSuffix(">")}", "includeSpamTrash" to "true", "maxResults" to "1", "fields" to "messages(id)")
+        return get("/messages$q", 5, urgent = true).path("messages").firstOrNull()?.path("id")?.asText()
+    }
+
+    /** A message's Message-ID and References headers, for a reply to it; null when it is gone. */
+    fun replyHeaders(id: String): ReplyHeaders? {
+        val q = query("format" to "metadata", "metadataHeaders" to "Message-ID,References", "fields" to "id,threadId,payload(headers)")
+        val n = try {
+            get("/messages/${enc(id)}$q", 5, urgent = true)
+        } catch (e: GmailException) {
+            if (e.status == 404) return null
+            throw e
+        }
+        val m = parseMessage(n)
+        return ReplyHeaders(
+            messageId = m.headers["message-id"],
+            references = m.headers["references"]?.split(Regex("\\s+"))?.filter { it.isNotBlank() }.orEmpty(),
+            threadId = m.threadId,
+        )
+    }
+
+    /**
+     * Sends [raw] (an RFC 5322 message, base64url: [Outgoing.raw]) as the account, in Gmail's thread [threadId] when
+     * it is a reply. Gives Gmail's id for the sent message.
+     *
+     * Never retried once it may have gone: a network failure or a 5xx throws [SendUncertainException], since Gmail
+     * may have sent it before the answer was lost, and sending again would send it twice. Only an answer that says
+     * it wasn't taken (429, a rate-limit 403, an expired token's 401) is tried again.
+     *
+     * [deadline] (System.nanoTime) is when the app stops waiting for the answer: no try starts after it
+     * ([SendTooSlowException], nothing sent), and a try's answer is waited for only until then (uncertain once it
+     * has gone), so the message can't go after the app has said it may not have.
+     */
+    fun send(raw: String, threadId: String?, deadline: Long? = null): String {
+        val body = json.writeValueAsString(buildMap { put("raw", raw); threadId?.let { put("threadId", it) } })
+        // Gmail took it (HTTP 200): an answer that can't be read doesn't mean it wasn't sent.
+        val answer = try {
+            request("POST", "/messages/send", SEND_UNITS, urgent = true, body = body, deadline = deadline)
+        } catch (e: JsonProcessingException) {
+            throw SendUncertainException("Gmail's answer couldn't be read")
+        }
+        return answer.path("id").asText().ifBlank { throw SendUncertainException("Gmail's answer had no message id") }
+    }
+
+    /** One page of history from [startHistoryId]; throws [HistoryExpiredException] when Gmail no longer has it. */
+    fun history(startHistoryId: String, pageToken: String?): HistoryPage {
+        val q = query("startHistoryId" to startHistoryId, "maxResults" to "500", "pageToken" to pageToken)
+        val n = try {
+            get("/history$q", 2)
+        } catch (e: GmailException) {
+            if (e.status == 404) throw HistoryExpiredException()
+            throw e
+        }
+        return parseHistory(n)
+    }
+
+    /**
+     * Each message of a thread and its labels, as Gmail has them now (threads.get, minimal); null when it is gone.
+     * Here and in the label changes below, [deadline] (System.nanoTime) is as for [send]: no try starts after it
+     * ([SendTooSlowException]), so nothing is still being changed after the app has stopped waiting and put it back.
+     */
+    fun threadLabels(id: String, deadline: Long? = null): Map<String, Set<String>>? {
+        val n = try {
+            request("GET", "/threads/${enc(id)}${query("format" to "minimal", "fields" to "messages(id,labelIds)")}", 10, urgent = true, deadline = deadline)
+        } catch (e: GmailException) {
+            if (e.status == 404) return null
+            throw e
+        }
+        return n.path("messages").associate { m -> m.path("id").asText() to m.path("labelIds").map { it.asText() }.toSet() }
+    }
+
+    /** Adds and removes labels on every message of a thread (threads.modify). */
+    fun modifyThread(id: String, add: Collection<String> = emptyList(), remove: Collection<String> = emptyList(), deadline: Long? = null) {
+        labelWrite("/threads/${enc(id)}/modify", add, remove, deadline)
+    }
+
+    /** Adds and removes labels on one message (messages.modify): Mark as Unread and Flag act on the latest only. */
+    fun modifyMessage(id: String, add: Collection<String> = emptyList(), remove: Collection<String> = emptyList(), deadline: Long? = null) {
+        labelWrite("/messages/${enc(id)}/modify", add, remove, deadline)
+    }
+
+    /** Moves a thread to the Trash (threads.trash): Gmail empties it after 30 days, as it does any Trash. */
+    fun trashThread(id: String, deadline: Long? = null) {
+        request("POST", "/threads/${enc(id)}/trash", MODIFY_UNITS, urgent = true, body = "", deadline = deadline, idempotent = true)
+    }
+
+    /** Takes a thread out of the Trash (threads.untrash), back to the labels it had. */
+    fun untrashThread(id: String, deadline: Long? = null) {
+        request("POST", "/threads/${enc(id)}/untrash", MODIFY_UNITS, urgent = true, body = "", deadline = deadline, idempotent = true)
+    }
+
+    private fun labelWrite(path: String, add: Collection<String>, remove: Collection<String>, deadline: Long?) {
+        if (add.isEmpty() && remove.isEmpty()) return
+        val body = json.writeValueAsString(mapOf("addLabelIds" to add.toList(), "removeLabelIds" to remove.toList()))
+        request("POST", path, MODIFY_UNITS, urgent = true, body = body, deadline = deadline, idempotent = true)
+    }
+
+    private fun get(path: String, cost: Int, urgent: Boolean = false): JsonNode = request("GET", path, cost, urgent)
+
+    /**
+     * One call to Gmail. A GET, or an [idempotent] write (a label change), is retried on a dropped connection, a 429
+     * or a 5xx; any other write (a send) is never retried once it may have reached Gmail.
+     */
+    private fun request(
+        method: String, path: String, cost: Int, urgent: Boolean = false, body: String? = null, deadline: Long? = null,
+        idempotent: Boolean = false,
+    ): JsonNode {
+        require(method == "GET" || WRITES.any { it.matches("$method ${path.substringBefore('?')}") }) { "not a write this client makes: $method $path" }
+        val write = method != "GET" && !idempotent
+        // A write stops trying long before the app stops waiting for it (60 s): a send can't still go after the app
+        // has said it may not have (Compose would show "check Sent", find nothing, and it would be sent twice), and a
+        // label change isn't still pending after Mail has put it back and said it failed.
+        val retries = if (method != "GET") MAX_WRITE_RETRIES else MAX_ATTEMPTS
+        var attempt = 0
+        var refreshed = false
+        while (true) {
+            limiter.acquire(cost, urgent)
+            // The token before the time left: refreshing it (up to 30 s) mustn't let a send go after its deadline.
+            val bearer = token.accessToken()
+            val left = deadline?.let { Duration.ofNanos(it - System.nanoTime()) }
+            if (left != null && left.toMillis() < 1) throw SendTooSlowException()
+            val req = HttpRequest.newBuilder(URI.create(base + path))
+                .timeout(minOf(Duration.ofSeconds(60), left ?: Duration.ofSeconds(60)))
+                .header("Authorization", "Bearer $bearer")
+                .header("Accept", "application/json")
+                .apply {
+                    when {
+                        body == null -> GET()
+                        // threads.trash and untrash take an empty body, as Gmail's reference says.
+                        body.isEmpty() -> method(method, HttpRequest.BodyPublishers.noBody())
+                        else -> header("Content-Type", "application/json").method(method, HttpRequest.BodyPublishers.ofString(body))
+                    }
+                }
+                .build()
+            val res = try {
+                http.send(req, HttpResponse.BodyHandlers.ofString())
+            } catch (e: IOException) {
+                if (write) throw SendUncertainException("the connection to Gmail failed (${e.javaClass.simpleName})")
+                if (++attempt > retries) throw e
+                backoff(attempt, "network: ${e.javaClass.simpleName}", deadline)
+                continue
+            }
+            val status = res.statusCode()
+            when {
+                status == 200 -> {
+                    limiter.speedUp()
+                    return json.readTree(res.body())
+                }
+                status == 401 && !refreshed -> { refreshed = true; token.accessToken(force = true) }
+                write && status >= 500 -> throw SendUncertainException("Gmail answered HTTP $status")
+                status == 429 || status >= 500 || (status == 403 && rateLimited(res.body())) -> {
+                    if (++attempt > retries) throw GmailException(status, "Gmail HTTP $status ${reason(res.body())} after $retries attempts")
+                    if (status != 500 && status != 503) { limiter.slowDown(); explainOnce(res.body()) }
+                    backoff(attempt, "HTTP $status ${reason(res.body())}", deadline)
+                }
+                else -> throw GmailException(status, "Gmail HTTP $status: ${reason(res.body())}")
+            }
+        }
+    }
+
+    /**
+     * The pool pauses briefly together; this request then waits its own exponential backoff (1 s, 2 s … 64 s, with
+     * jitter) before trying again, so one unlucky request doesn't hold up the rest for long. A wait never goes past
+     * the request's [deadline]: the next try then stops at once.
+     */
+    private fun backoff(attempt: Int, why: String, deadline: Long?) {
+        val millis = minOf(64_000L, 1000L shl (attempt - 1)) + ThreadLocalRandom.current().nextLong(1000)
+        if (attempt >= 3) log("Gmail $why: retrying in ${millis / 1000}s (attempt $attempt, rate ${limiter.rate.toInt()} units/s)")
+        limiter.pause(1000)
+        Thread.sleep(deadline?.let { minOf(millis, maxOf(0L, (it - System.nanoTime()) / 1_000_000)) } ?: millis)
+    }
+
+    @Volatile private var explained = false
+
+    /** Gmail's message for a rate-limit answer names which quota, once a run; numbers (a project's) are left out. */
+    private fun explainOnce(body: String) {
+        if (explained) return
+        explained = true
+        val msg = runCatching { json.readTree(body).path("error").path("message").asText() }.getOrDefault("")
+        log("Gmail says: " + msg.replace(Regex("\\d{4,}"), "…").take(300))
+    }
+
+    private fun rateLimited(body: String): Boolean = reason(body).let { it == "rateLimitExceeded" || it == "userRateLimitExceeded" }
+
+    private fun reason(body: String): String = runCatching {
+        val e = json.readTree(body).path("error")
+        e.path("errors").firstOrNull()?.path("reason")?.asText() ?: e.path("status").asText()
+    }.getOrDefault("")
+
+    companion object {
+        const val MAX_ATTEMPTS = 8
+
+        /** A write's tries again when Gmail turns it away for the rate: its waits, about 1 s and 2 s, end well inside 60 s. */
+        const val MAX_WRITE_RETRIES = 2
+
+        /**
+         * Gmail's documented limit is 250 units a second (15,000 a minute) per user, but this mailbox's project was
+         * turned away ("Units per minute per user") at anything much over ~35 a second, ~7 messages.get a second,
+         * even with two requests at a time. Rate-limited answers count against the quota too, so the default stays
+         * below that; MAIL_GMAIL_UNITS raises it where a project allows more.
+         */
+        val DEFAULT_UNITS_PER_SECOND: Double = System.getenv("MAIL_GMAIL_UNITS")?.toDoubleOrNull() ?: 35.0
+        const val METADATA_HEADERS = "From,To,Cc,Subject,Date"
+
+        /**
+         * Every write this client may make, as "METHOD /path" patterns: a test fails on any other. An id is letters
+         * and digits only, as Gmail's are, so no `.`, `..` or escape in one can make the path name another call.
+         */
+        val WRITES: List<Regex> = listOf(
+            Regex("POST /messages/send"),
+            Regex("POST /threads/[A-Za-z0-9]+/(modify|trash|untrash)"),
+            Regex("POST /messages/[A-Za-z0-9]+/modify"),
+        )
+
+        /** threads.modify, threads.trash and threads.untrash cost 10 units; messages.modify 5: the larger for all. */
+        const val MODIFY_UNITS = 10
+
+        /** messages.send's quota cost. */
+        const val SEND_UNITS = 100
+
+        private fun enc(s: String) = URLEncoder.encode(s, StandardCharsets.UTF_8)
+
+        /** `?a=1&b=2`; a value that is a comma list of headers becomes one parameter per header, as Gmail wants. */
+        internal fun query(vararg params: Pair<String, String?>): String {
+            val parts = params.filter { it.second != null }.flatMap { (k, v) ->
+                if (k == "metadataHeaders") v!!.split(',').map { "$k=${enc(it)}" } else listOf("$k=${enc(v!!)}")
+            }
+            return if (parts.isEmpty()) "" else "?" + parts.joinToString("&")
+        }
+
+        fun parseMessage(n: JsonNode): GmailMessage {
+            val headers = LinkedHashMap<String, String>()
+            for (h in n.path("payload").path("headers")) {
+                val name = h.path("name").asText().lowercase()
+                // A repeated header (two To lines) is one list.
+                headers.merge(name, h.path("value").asText()) { a, b -> "$a, $b" }
+            }
+            return GmailMessage(
+                id = n.path("id").asText(),
+                threadId = n.path("threadId").asText(),
+                labelIds = n.path("labelIds").map { it.asText() },
+                snippet = n.path("snippet").asText(null),
+                internalDate = n.path("internalDate").asText(null)?.toLongOrNull(),
+                sizeEstimate = n.path("sizeEstimate").takeIf { !it.isMissingNode }?.asLong(),
+                mimeType = n.path("payload").path("mimeType").asText(null),
+                headers = headers,
+            )
+        }
+
+        fun parseHistory(n: JsonNode): HistoryPage {
+            val changes = mutableListOf<HistoryChange>()
+            for (record in n.path("history")) {
+                fun msg(e: JsonNode) = e.path("message").let { it.path("id").asText() to it.path("threadId").asText() }
+                for (e in record.path("messagesAdded")) msg(e).let { (id, t) -> changes += HistoryChange.Added(id, t) }
+                for (e in record.path("messagesDeleted")) msg(e).let { (id, t) -> changes += HistoryChange.Deleted(id, t) }
+                for (e in record.path("labelsAdded")) msg(e).let { (id, t) -> changes += HistoryChange.LabelsAdded(id, t, e.path("labelIds").map { it.asText() }.toSet()) }
+                for (e in record.path("labelsRemoved")) msg(e).let { (id, t) -> changes += HistoryChange.LabelsRemoved(id, t, e.path("labelIds").map { it.asText() }.toSet()) }
+            }
+            return HistoryPage(changes, n.path("historyId").asText(), n.path("nextPageToken").asText(null))
+        }
+    }
+}

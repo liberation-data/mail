@@ -1,0 +1,168 @@
+import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { EventEmitter } from 'node:events'
+import { describe, expect, it, vi } from 'vitest'
+import { ORIGIN, appHandler, assetPath, contentSecurityPolicy, guardWindow, ownPage } from './app-protocol.cjs'
+
+const ui = () => {
+  const root = mkdtempSync(join(tmpdir(), 'mail-ui-'))
+  mkdirSync(join(root, 'assets'))
+  writeFileSync(join(root, 'index.html'), '<!doctype html><title>Mail</title>')
+  writeFileSync(join(root, 'assets', 'app.js'), 'console.log(1)')
+  writeFileSync(join(root, 'favicon.svg'), '<svg/>')
+  return root
+}
+
+describe('assetPath', () => {
+  const root = ui()
+
+  it('is the file asked for, and the page for the root or a route', () => {
+    expect(assetPath(root, '/')).toBe(join(root, 'index.html'))
+    expect(assetPath(root, '/assets/app.js')).toBe(join(root, 'assets', 'app.js'))
+    expect(assetPath(root, '/inbox')).toBe(join(root, 'index.html'))
+  })
+
+  it('is nothing for a missing file, or one outside the UI, however it is spelled', () => {
+    expect(assetPath(root, '/assets/missing.js')).toBeNull()
+    for (const p of ['/../package.json', '/%2e%2e/package.json', '/assets/../../x.js', '/%00', '/%E0%A4%A']) {
+      const found = assetPath(root, p)
+      expect(found === null || found.startsWith(root)).toBe(true)
+    }
+    // Dot segments are taken out before the path is joined to root: /../../etc/passwd is root's own etc/passwd.
+    expect(assetPath(root, '/%2e%2e/%2e%2e/etc/passwd')).toBe(join(root, 'index.html'))
+    expect(assetPath(root, '/%2e%2e/%2e%2e/etc/passwd.txt')).toBeNull()
+  })
+})
+
+describe('appHandler', () => {
+  const root = ui()
+
+  it('serves the page with its type and a policy that keeps it to its own files', async () => {
+    const handle = appHandler({ root, service: () => null })
+    const res = await handle(new Request(`${ORIGIN}/`))
+    expect(res.status).toBe(200)
+    expect(res.headers.get('content-type')).toMatch(/text\/html/)
+    expect(res.headers.get('content-security-policy')).toContain("default-src 'self'")
+    expect(await res.text()).toContain('<title>Mail</title>')
+    expect((await handle(new Request(`${ORIGIN}/assets/app.js`))).headers.get('content-type')).toMatch(/javascript/)
+    expect((await handle(new Request(`${ORIGIN}/nope.js`))).status).toBe(404)
+    expect((await handle(new Request('mail-app://elsewhere/'))).status).toBe(404)
+  })
+
+  it('passes /api/* on to the service, path and query, with only the type of answer asked for', async () => {
+    const fetcher = vi.fn(async () => new Response('{"threads":[]}', { status: 200, headers: { 'content-type': 'application/json', 'set-cookie': 'x=1' } }))
+    const handle = appHandler({ root, service: () => 'http://127.0.0.1:6123', fetcher })
+    const res = await handle(new Request(`${ORIGIN}/api/threads?place=inbox&limit=5`, { headers: { cookie: 'secret=1', accept: 'application/json' } }))
+    expect(fetcher).toHaveBeenCalledTimes(1)
+    const [url, init] = fetcher.mock.calls[0]
+    expect(url).toBe('http://127.0.0.1:6123/api/threads?place=inbox&limit=5')
+    expect(init.headers).toEqual({ accept: 'application/json' })
+    expect(res.status).toBe(200)
+    expect(res.headers.get('set-cookie')).toBeNull()
+    expect(await res.json()).toEqual({ threads: [] })
+  })
+
+  it('sends with this run’s secret, which the page never gives or sees, and makes no other change', async () => {
+    const fetcher = vi.fn(async () => new Response('{"id":"sent1"}', { status: 200, headers: { 'content-type': 'application/json' } }))
+    const handle = appHandler({ root, service: () => 'http://127.0.0.1:6123', secret: 'the-secret', fetcher })
+    const body = JSON.stringify({ to: 'tess@example.org', subject: 'Hi', text: 'Hello', html: '<p>Hello</p>' })
+    const res = await handle(new Request(`${ORIGIN}/api/send`, { method: 'POST', body, headers: { 'content-type': 'application/json', 'x-mail-secret': 'from-the-page' } }))
+    expect(res.status).toBe(200)
+    const [url, init] = fetcher.mock.calls[0]
+    expect(url).toBe('http://127.0.0.1:6123/api/send')
+    expect(init.method).toBe('POST')
+    expect(init.headers).toEqual({ accept: 'application/json', 'content-type': 'application/json', 'x-mail-secret': 'the-secret' })
+    expect(new TextDecoder().decode(init.body)).toBe(body)
+    // Reads never carry it.
+    await handle(new Request(`${ORIGIN}/api/threads`))
+    expect(fetcher.mock.calls[1][1].headers).toEqual({ accept: 'application/json' })
+    // Any other write is refused here, before the service.
+    for (const [path, method] of [['/api/threads', 'POST'], ['/api/send', 'PUT'], ['/api/send', 'DELETE'], ['/index.html', 'POST']]) {
+      expect((await handle(new Request(`${ORIGIN}${path}`, { method, body: method === 'DELETE' ? null : '{}' }))).status).toBe(405)
+    }
+    expect(fetcher).toHaveBeenCalledTimes(2)
+  })
+
+  it('changes threads with the secret (POST /api/threads/change), and nothing else under /api/threads', async () => {
+    const fetcher = vi.fn(async () => new Response('{"failed":[]}', { status: 200, headers: { 'content-type': 'application/json' } }))
+    const handle = appHandler({ root, service: () => 'http://127.0.0.1:6123', secret: 'the-secret', fetcher })
+    const body = JSON.stringify({ threads: ['gmail:a@example.org:t:1'], unread: false })
+    expect((await handle(new Request(`${ORIGIN}/api/threads/change`, { method: 'POST', body, headers: { 'content-type': 'application/json' } }))).status).toBe(200)
+    const [url, init] = fetcher.mock.calls[0]
+    expect(`${init.method} ${url}`).toBe('POST http://127.0.0.1:6123/api/threads/change')
+    expect(init.headers['x-mail-secret']).toBe('the-secret')
+    expect((await handle(new Request(`${ORIGIN}/api/preferences`, { method: 'PUT', body: '{"ownRepliesRead":false}', headers: { 'content-type': 'application/json' } }))).status).toBe(200)
+    expect(fetcher.mock.calls[1][1].headers['x-mail-secret']).toBe('the-secret')
+    for (const [path, method] of [['/api/threads/change', 'PUT'], ['/api/threads/change/x', 'POST'], ['/api/threads/x', 'POST'], ['/api/preferences', 'POST'], ['/api/preferences', 'DELETE']]) {
+      expect((await handle(new Request(`${ORIGIN}${path}`, { method, body: method === 'DELETE' ? null : '{}' }))).status).toBe(405)
+    }
+    expect(fetcher).toHaveBeenCalledTimes(2)
+  })
+
+  it('names or signs out of an account with the secret; a sign-in starts only in the app, never from the page', async () => {
+    const fetcher = vi.fn(async () => new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } }))
+    const handle = appHandler({ root, service: () => 'http://127.0.0.1:6123', secret: 'the-secret', fetcher })
+    const id = encodeURIComponent('gmail:ada@example.org')
+    expect((await handle(new Request(`${ORIGIN}/api/accounts/${id}`, { method: 'PUT', body: '{"name":"Ada"}', headers: { 'content-type': 'application/json' } }))).status).toBe(200)
+    expect((await handle(new Request(`${ORIGIN}/api/accounts/${id}`, { method: 'DELETE' }))).status).toBe(200)
+    for (const [, init] of fetcher.mock.calls) expect(init.headers['x-mail-secret']).toBe('the-secret')
+    expect(fetcher.mock.calls.map(([url, init]) => `${init.method} ${url}`)).toEqual([
+      `PUT http://127.0.0.1:6123/api/accounts/${id}`,
+      `DELETE http://127.0.0.1:6123/api/accounts/${id}`,
+    ])
+    for (const [path, method] of [['/api/accounts/sign-in', 'POST'], [`/api/accounts/${id}/x`, 'PUT'], ['/api/accounts', 'DELETE'], [`/api/accounts/${id}`, 'POST']]) {
+      expect((await handle(new Request(`${ORIGIN}${path}`, { method, body: method === 'DELETE' ? null : '{}' }))).status).toBe(405)
+    }
+    expect(fetcher).toHaveBeenCalledTimes(2)
+  })
+
+  it('says a send whose answer was lost may have gone, so it is not simply sent again', async () => {
+    const handle = appHandler({ root, service: () => 'http://127.0.0.1:1', secret: 'the-secret', fetcher: async () => { throw new DOMException('timed out', 'TimeoutError') } })
+    const res = await handle(new Request(`${ORIGIN}/api/send`, { method: 'POST', body: '{}', headers: { 'content-type': 'application/json' } }))
+    expect(res.status).toBe(502)
+    expect(await res.json()).toMatchObject({ uncertain: true })
+  })
+
+  it('answers 503 while there is no service, and 502 when it does not answer', async () => {
+    expect((await appHandler({ root, service: () => null })(new Request(`${ORIGIN}/api/sync/status`))).status).toBe(503)
+    const down = appHandler({ root, service: () => 'http://127.0.0.1:1', fetcher: async () => { throw new TypeError('fetch failed') } })
+    expect((await down(new Request(`${ORIGIN}/api/sync/status`))).status).toBe(502)
+  })
+
+  it('lets the dev policy run Vite’s hot reload, and the built one not', () => {
+    expect(contentSecurityPolicy({ dev: true })).toContain("'unsafe-eval'")
+    expect(contentSecurityPolicy()).not.toContain("'unsafe-eval'")
+  })
+})
+
+describe('ownPage', () => {
+  it('is the app’s scheme and host, or the dev server’s origin, and nothing that only starts like them', () => {
+    expect(ownPage(`${ORIGIN}/inbox`, `${ORIGIN}/`)).toBe(true)
+    expect(ownPage('mail-app://mail.example.com/', `${ORIGIN}/`)).toBe(false)
+    expect(ownPage('https://mail/', `${ORIGIN}/`)).toBe(false)
+    expect(ownPage('http://localhost:5301/x', 'http://localhost:5301/')).toBe(true)
+    expect(ownPage('http://localhost:53010/', 'http://localhost:5301/')).toBe(false)
+    expect(ownPage('about:blank', 'about:blank')).toBe(false)
+    expect(ownPage(undefined, `${ORIGIN}/`)).toBe(false)
+  })
+})
+
+describe('guardWindow', () => {
+  it('opens web pages and mail addresses outside, and nothing else', () => {
+    const contents = new EventEmitter()
+    let opener
+    contents.setWindowOpenHandler = fn => { opener = fn }
+    const open = vi.fn()
+    guardWindow(contents, `${ORIGIN}/`, open)
+    expect(opener({ url: 'https://example.com/' })).toEqual({ action: 'deny' })
+    opener({ url: 'file:///etc/passwd' })
+    const stay = { url: `${ORIGIN}/x`, preventDefault: vi.fn() }
+    contents.emit('will-navigate', stay)
+    const leave = { url: 'mailto:someone@example.com', preventDefault: vi.fn() }
+    contents.emit('will-navigate', leave)
+    expect(stay.preventDefault).not.toHaveBeenCalled()
+    expect(leave.preventDefault).toHaveBeenCalled()
+    expect(open.mock.calls).toEqual([['https://example.com/'], ['mailto:someone@example.com']])
+  })
+})

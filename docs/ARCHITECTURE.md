@@ -1,0 +1,134 @@
+# Mail: what the real app needs behind this UI
+
+The prototype fakes everything below the React components. This is what replaces each fake. The sketches are shapes to start from, not settled APIs; **Open:** marks what nobody has decided yet.
+
+```
+ Desk UI (browser tab or Electron)          Mail service (local JVM)              fornax-server (own process)
+ ─────────────────────────────────          ─────────────────────────────          ───────────────────────────
+ React components                            MailProvider (Gmail, Graph, IMAP)     models by role, load/unload/pin
+ MailClient  ── HTTP + WebSocket ─────────▶  Store on Drivine (graph + vectors) ◀─ shared by Studio, Worlds, Mail
+ (thin: views, commands, optimistic UI)      Search, Models port  ─── HTTP ──────▶
+```
+
+## Where things run
+
+The UI stays a Desk app: it renders, keeps the selection, and sends commands. Everything that touches mail, the graph or a model runs in a **local JVM service** (Drivine and Fornax4j are Java), reached on `localhost` over one thin API: HTTP for queries and commands, a WebSocket for changes pushed to every open window (new mail, a step done or undone elsewhere).
+
+```ts
+interface MailClient {
+  threads(view: ViewId, opts?: { unreadOnly?: boolean; cursor?: string }): Promise<Page<ThreadSummary>>
+  thread(id: ThreadId): Promise<Thread>
+  search(query: string, scope: 'all' | 'messages' | 'media'): Promise<SearchResult>
+  apply(op: Operation): Promise<{ stepId: string }>   // move, flag, read… (see Store)
+  undo(stepId: string): Promise<void>
+  send(draft: Draft): Promise<void>
+  draft(threadId: ThreadId): AsyncIterable<string>    // streamed, as the prototype fakes
+  models(): Promise<ModelsStatus>
+  changes(): WebSocket                                 // ThreadChanged, StepDone, ModelsChanged
+}
+```
+
+Fakes today: `src/store.ts` (in-memory state + `useSyncExternalStore`), `src/search.ts`, `src/data.ts`. The component code should only need `useThreads()` and friends swapped for hooks over `MailClient`. The desktop app starts the service itself, or uses one already running on the same database (see [DESKTOP.md](DESKTOP.md)). **Open:** how a browser-tab UI authenticates to it (a local token, as for fornax-server?).
+
+## MailProvider
+
+```ts
+interface MailProvider {
+  readonly kind: 'gmail' | 'graph' | 'imap' | 'jmap'
+  /** First run: pages of everything, newest first. Then only what changed since the cursor. */
+  sync(account: AccountId, cursor: SyncCursor | null): AsyncIterable<SyncBatch>   // { upserts, deletes, labels, next: SyncCursor }
+  fetchMessage(id: ProviderMessageId): Promise<RawMessage>                       // RFC 822 or provider JSON
+  fetchAttachment(message: ProviderMessageId, part: string): Promise<Blob>
+  modify(ids: ProviderMessageId[], change: { addLabels?: string[]; removeLabels?: string[]; read?: boolean; flagged?: boolean; mailbox?: MailboxId }): Promise<void>
+  send(message: OutgoingMessage): Promise<ProviderMessageId>
+}
+```
+
+One adapter per provider, in order: **Gmail** (REST API; `history.list` from the last `historyId` for incremental sync, a full resync when Gmail says the id is too old), then **Microsoft Graph** (delta queries), then **IMAP** (UIDVALIDITY + UID, CONDSTORE/QRESYNC where offered) and **JMAP** (`Email/changes`). Every id the store keeps is the provider's own stable id, namespaced by account (`gmail:<account>:<messageId>`), so a resync matches rather than duplicates. Mailboxes map onto each provider's model: Gmail labels (INBOX, TRASH, STARRED…), Graph folders and flags, IMAP folders and `\Flagged`/`\Seen`. On Gmail, Quiet is Gmail's own categories (Promotions; Social, Updates, Forums), out of Quiet is Primary, and Archive removes INBOX. **Open:** OAuth flow and token storage on each OS; what Archive and Quiet are on IMAP (a configured folder; a local label).
+
+## Local store on Drivine
+
+```
+(:Account)-[:OWNS]->(:Thread)<-[:IN_THREAD]-(:Message)-[:HAS_ATTACHMENT]->(:Attachment)
+(:Person)-[:SENT]->(:Message)-[:TO|CC]->(:Person)
+(:Thread|:Message)-[:LABELLED]->(:Label)      // INBOX, TRASH, quiet:newsletter, user labels
+```
+
+```ts
+type Operation =
+  | { op: 'move'; ids: ThreadId[]; to: MailboxId }
+  | { op: 'flag'; ids: ThreadId[]; flagged: boolean }
+  | { op: 'read'; ids: ThreadId[]; read: boolean; undoable: boolean }
+  | { op: 'quiet'; ids: ThreadId[]; quiet: QuietReason | null }
+
+interface Store {
+  apply(op: Operation): Step                 // { id, label, inverse: Operation }
+  undo(stepId: string): void                 // applies step.inverse
+  threadsIn(view: ViewId, opts): Page<ThreadSummary>
+  thread(id: ThreadId): Thread
+}
+```
+
+The prototype's `store.ts` is the shape: one `change(label, ids, patch)` per user step, an undo stack capped at 50, `markRead` outside the stack. In the real store each step is written to the graph at once (the UI is optimistic: it shows the change before the provider has it), its **inverse** operation is kept as the undo entry, and the forward operation goes on a per-account **outbox** queue that the `MailProvider` drains. Undo applies the inverse locally and queues it too; if the forward op has not left yet, the two cancel in the queue. The prototype already keeps only the changed threads per step, so undo never reverts a later unrelated change (a message read since); inverse operations keep that property. Sync results merge under local pending ops (pending wins until the provider confirms). Views (Inbox, Flagged, Quiet, Media) are graph queries, not stored lists, as `threadsIn` is today. Today there is no outbox: the window sends each step to the service (`POST /api/threads/change`) at once, a thread's steps in order, Undo as the step back; a change Gmail refuses is put back in the window, said in a toast, and the thread loaded again as Gmail holds it. **Open:** whether the undo stack lives in the service (shared by windows, survives a reload) or per window.
+
+## Search
+
+```ts
+interface Filters {                          // as in src/search.ts
+  from?: { label: string; ids: PersonId[] }
+  has?: 'photo' | 'pdf' | 'attachment'
+  unread?: boolean; flagged?: boolean
+  since?: { label: string; at: Date }
+  topic: string[]
+}
+interface Hit { thread: ThreadSummary; score: number; matched: Attachment[]; passage: { text: string; from: PersonId; at: string } | null }
+
+interface Search {
+  understand(query: string): Promise<Filters>                       // rules first; the understand model only for what rules leave
+  run(filters: Filters, scope: Scope, keep?: Set<ThreadId>): Promise<Hit[]>
+  answer?(query: string, best: Hit[]): AsyncIterable<string>        // question → answer card
+}
+```
+
+`understand` turns plain words into `Filters`: the prototype's rules stay as the first pass (instant, no model), and a small local model held to a JSON schema fills the rest. `run` becomes one graph query for the structured filters (sender, mailbox, flags, dates, attachment kind) joined with **vector similarity** for the topic: embeddings of message text (per passage, so the best passage comes back with the hit) and of picture captions (written by the vision model as mail arrives). The `Hit` shape is unchanged, so the UI is too. Fakes today: `understand`, `search`, `marks` and the `NEAR` table in `src/search.ts`; `ANSWERS` stands in for `answer`. **Basic search works with no model at all:** rules + words (full-text), no meaning-matching, no answers. **Open:** Drivine's vector index (native in the graph store vs a side index); passage chunking size.
+
+## Models
+
+```ts
+type Role = 'understand' | 'embed' | 'vision' | 'summary' | 'draft'
+interface Models {
+  status(): Promise<Record<Role, { model: string; sizeGb: number; loaded: boolean; mode: 'interactive' | 'background' } | null>>
+  run(role: Role, input: RoleInput, opts: { priority: 'interactive' | 'batch' }): Promise<RoleOutput>
+  choose(role: Role, model: string | 'auto'): Promise<void>    // Settings › On-device AI
+}
+```
+
+**Everything runs on this computer, on Fornax4j. There is no cloud model and no bring-your-own-key.** `Models` asks fornax-server by **role**, not by model file ("summary, largest that fits"). The model per role is picked automatically from usable GPU memory (unified memory on Apple Silicon / Strix Halo, VRAM elsewhere), shown with its size and memory in **Settings › On-device AI**, and can be changed per role there. Starting points to measure, not decisions:
+
+| Machine | understand / summary / draft | vision | embed |
+|---|---|---|---|
+| CPU only | Qwen3 0.6B–1.7B for understanding (rules first); Qwen3 1.7B in the background | a small image-embedding model | Qwen3-Embedding 0.6B |
+| 16–32 GB | Qwen3 8B | Qwen3-VL 8B | Qwen3-Embedding 4B |
+| 128 GB | Qwen3 30B-A3B or 32B | Qwen3-VL 32B | Qwen3-Embedding 8B |
+
+On a CPU-only machine the slow work happens **in the background**: embeddings, picture descriptions and summaries are computed as mail arrives (the first index overnight), and interactive steps use the small models. The docs and Settings say plainly that on a weak machine this is slow. Models load on demand and unload when idle. Changing a role's model re-runs its background work (re-index for `embed`, re-describe for `vision`). Every "by MODEL, on this computer" note in the UI reads `status()`, never a constant: today it is the `MODELS` table in `src/ui.tsx` (also listed in `ModelsSettings` in `src/app.tsx`).
+
+**Mail is always a client of a separate fornax-server process, never Fornax4j in-process.** On start the Mail service looks for a running server; if there is none it launches fornax-server as its own process, so Fornax4j Studio and Worlds started later reuse it. One server means one copy of each model in memory (several model-loading apps can OOM even a 128 GB unified-memory machine), the server owns load/unload/pin, and models stay where they already are, in the default Hugging Face cache. If the server is too old, Settings › On-device AI says so, and basic search still works.
+
+**Fornax4j-side work (filed 2026-12-15, neutral wording):**
+- Discovery and version handshake: fornax4j issue.
+- Per-client tokens: fornax4j issue.
+- Requests by role and size, in the client library: fornax4j issue.
+- CPU allowed for small models: fornax4j issue, (it refines the GPU-first rule).
+- Request priority already exists: the GPU gate orders LIVE > INTERACTIVE > BATCH (#917, Fornax4j 0.4.4). Mail sends indexing, describing and summarising as BATCH, and a person's question as INTERACTIVE.
+- Open: sharing a model Studio already has loaded, and how a role request is matched to it.
+
+## Mapping
+
+| Interface | Faked today in |
+|---|---|
+| `MailClient` (UI ↔ service API) | direct imports of `src/store.ts`, `src/search.ts` |
+| `MailProvider` | `THREADS`, `PEOPLE` in `src/data.ts` |
+| `Store` (Drivine) | `src/store.ts`: `change`/`undo`, `moveTo`, `setFlagged`, `setUnread`, `markRead`, `backToInbox`, `threadsIn`, `placeOf` |
+| `Search` | `src/search.ts`: `understand`, `search`, `marks`, `NEAR`, `ANSWERS` |
+| `Models` | `MODELS` in `src/ui.tsx`; captions/summaries pre-written in `src/data.ts`; `DRAFTS` in `src/others.tsx` |

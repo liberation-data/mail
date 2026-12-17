@@ -1,0 +1,206 @@
+package org.liberationdata.mail.sync
+
+import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
+import com.sun.net.httpserver.HttpExchange
+import com.sun.net.httpserver.HttpServer
+import org.liberationdata.mail.gmail.GmailClient
+import org.liberationdata.mail.gmail.Ids
+import org.liberationdata.mail.gmail.OAuthToken
+import org.liberationdata.mail.gmail.RateLimiter
+import org.liberationdata.mail.store.MailStore
+import org.liberationdata.mail.store.Place
+import java.net.InetSocketAddress
+import java.net.URLDecoder
+import java.nio.file.Files
+import java.nio.file.Path
+import java.util.Collections
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.io.path.deleteRecursively
+import kotlin.test.AfterTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertTrue
+
+/**
+ * The sync against a made-up Gmail on localhost: a first sync, one stopped partway and run again, and incremental
+ * sync from history. The fake answers only GETs, as the real client only sends them.
+ */
+class SyncEngineTest {
+    private val json = jacksonObjectMapper()
+    private val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+    private val dir: Path = Files.createTempDirectory("sync-test")
+    private val methods = ConcurrentHashMap.newKeySet<String>()
+    private val gets = ConcurrentHashMap<String, AtomicInteger>()
+
+    /** The mailbox: id to (thread, labels, internalDate). */
+    private val mailbox = LinkedHashMap<String, Triple<String, List<String>, Long>>()
+    private var historyId = 500L
+    private var history: List<Map<String, Any>> = emptyList()
+    private var failOn: String? = null
+    /** Gmail keeps history from here on; an older startHistoryId is answered 404. */
+    private var historyFloor = 0L
+
+    init {
+        for (i in 1..23) mailbox["m$i"] = Triple("t${(i + 1) / 2}", listOf("INBOX") + if (i % 3 == 0) listOf("UNREAD") else emptyList(), i * 1000L)
+        server.createContext("/gmail") { ex -> ex.use { handle(it) } }
+        server.start()
+    }
+
+    @OptIn(kotlin.io.path.ExperimentalPathApi::class)
+    @AfterTest
+    fun stop() {
+        server.stop(0)
+        dir.deleteRecursively()
+    }
+
+    private fun handle(ex: HttpExchange) {
+        methods += ex.requestMethod
+        val path = ex.requestURI.path.removePrefix("/gmail")
+        val q = ex.requestURI.rawQuery.orEmpty().split('&').filter { it.isNotEmpty() }
+            .associate { it.substringBefore('=') to URLDecoder.decode(it.substringAfter('='), Charsets.UTF_8) }
+        val body: Any? = when {
+            path == "/profile" -> mapOf("emailAddress" to "me@example.com", "messagesTotal" to mailbox.size, "threadsTotal" to mailbox.values.map { it.first }.toSet().size, "historyId" to historyId.toString())
+            path == "/labels" -> mapOf("labels" to listOf(mapOf("id" to "INBOX", "name" to "INBOX", "type" to "system"), mapOf("id" to "Label_1", "name" to "Receipts", "type" to "user")))
+            path == "/messages" -> {
+                val ids = mailbox.entries.sortedByDescending { it.value.third }.map { it.key }
+                val from = q["pageToken"]?.toInt() ?: 0
+                val size = q["maxResults"]!!.toInt()
+                val page = ids.drop(from).take(size)
+                mapOf("messages" to page.map { mapOf("id" to it, "threadId" to mailbox[it]!!.first) }) +
+                    if (from + size < ids.size) mapOf("nextPageToken" to (from + size).toString()) else emptyMap()
+            }
+            path.startsWith("/messages/") -> {
+                val id = path.removePrefix("/messages/")
+                gets.getOrPut(id) { AtomicInteger() }.incrementAndGet()
+                if (id == failOn) return reply(ex, 403, mapOf("error" to mapOf("code" to 403, "errors" to listOf(mapOf("reason" to "forbidden")))))
+                if (id == "m7") return reply(ex, 400, mapOf("error" to mapOf("code" to 400, "errors" to listOf(mapOf("reason" to "failedPrecondition")))))
+                val (thread, labels, at) = mailbox[id] ?: return reply(ex, 404, mapOf("error" to mapOf("code" to 404)))
+                mapOf(
+                    "id" to id, "threadId" to thread, "labelIds" to labels, "snippet" to "snippet $id", "internalDate" to at.toString(), "sizeEstimate" to 100,
+                    "payload" to mapOf("mimeType" to "text/plain", "headers" to listOf(
+                        mapOf("name" to "From", "value" to "Sender ${id.drop(1).toInt() % 4} <s${id.drop(1).toInt() % 4}@example.org>"),
+                        mapOf("name" to "To", "value" to "me@example.com"),
+                        mapOf("name" to "Subject", "value" to "Thread $thread"),
+                    )),
+                )
+            }
+            path == "/history" -> {
+                if (q["startHistoryId"]!!.toLong() < historyFloor) return reply(ex, 404, mapOf("error" to mapOf("code" to 404)))
+                mapOf("history" to history, "historyId" to historyId.toString())
+            }
+            else -> return reply(ex, 404, null)
+        }
+        reply(ex, 200, body)
+    }
+
+    private fun reply(ex: HttpExchange, status: Int, body: Any?) {
+        val bytes = json.writeValueAsBytes(body)
+        ex.sendResponseHeaders(status, bytes.size.toLong())
+        ex.responseBody.use { it.write(bytes) }
+    }
+
+    /** Every message the engine said arrived, in the order told. */
+    private val arrived = Collections.synchronizedList(mutableListOf<String>())
+
+    private fun engine(store: MailStore, stop: () -> Boolean = { false }): SyncEngine {
+        val token = dir.resolve("token.json")
+        if (!Files.exists(token)) Files.writeString(token, """{"token":"t","refresh_token":"r","token_uri":"http://127.0.0.1:1/none","client_id":"c","client_secret":"s","expiry":"2999-01-01T00:00:00Z"}""")
+        val gmail = GmailClient(OAuthToken(token), RateLimiter(1e6, burst = 1e6), base = "http://127.0.0.1:${server.address.port}/gmail")
+        return SyncEngine(gmail, store, concurrency = 3, batchSize = 5, log = {}, pageSize = 4, stop = stop, arrived = { _, ms -> arrived += ms.map { it.node.providerId } })
+    }
+
+    private val acct = Ids.account("me@example.com")
+
+    @Test
+    fun `a stop (signing out) ends the run between pages, writing no more and recording no error`() {
+        MailStore(dir.resolve("mail.db")).use { store ->
+            // Stopped once the first page of 4 is listed: the next page isn't asked for, and nothing is fetched.
+            val engine = engine(store, stop = { store.counts(acct).messages >= 4 })
+            assertFailsWith<SyncStoppedException> { engine.run() }
+            assertEquals(4, store.counts(acct).messages)
+            assertEquals(0, store.counts(acct).fetched)
+            assertEquals(null, engine.progress.lastError)
+            assertTrue(gets.isEmpty(), "no message fetched: $gets")
+            // Run again without the stop: it carries on to the whole mailbox.
+            engine(store).run()
+            assertEquals(23, store.counts(acct).messages)
+        }
+    }
+
+    @Test
+    fun `first sync, stopped partway and run again, then incremental`() {
+        MailStore(dir.resolve("mail.db")).use { store ->
+            // Stopped partway: one message fails to fetch, after some batches were written.
+            failOn = "m4"
+            assertFailsWith<Exception> { engine(store).run() }
+            val partial = store.counts(acct)
+            assertEquals(23, partial.messages)
+            assertTrue(partial.fetched in 1..22, "some fetched: ${partial.fetched}")
+            assertEquals("fetching", store.account(acct)!!.phase)
+
+            // Run again: it carries on, and fetches nothing twice but the batch that failed.
+            failOn = null
+            engine(store).run()
+            val c = store.counts(acct)
+            assertEquals(23, c.messages)
+            // m7, which Gmail refuses for good, is skipped and kept as a stub, not asked for again.
+            assertEquals(22, c.fetched)
+            assertEquals(1, c.unfetchable)
+            assertEquals(12, c.threads)
+            assertTrue(gets.filterKeys { it != "m4" }.values.all { it.get() <= 2 }, "refetched: $gets")
+            val a = store.account(acct)!!
+            assertEquals("ready", a.phase)
+            assertEquals("500", a.historyId)
+
+            val inbox = store.threads(acct, Place.INBOX, 100, null)
+            assertEquals(12, inbox.size)
+            assertEquals("t12", inbox.first().providerId) // newest first
+            assertEquals(1, inbox.first().messageCount) // m23 alone
+            assertEquals(2, inbox.last().messageCount)
+
+            // Incremental: a new message, one archived, one deleted, one read.
+            mailbox["m24"] = Triple("t1", listOf("INBOX", "UNREAD"), 24_000L)
+            mailbox["m22"] = mailbox["m22"]!!.copy(second = emptyList())
+            mailbox.remove("m1")
+            historyId = 600
+            history = listOf(
+                mapOf("id" to "501", "messagesAdded" to listOf(mapOf("message" to mapOf("id" to "m24", "threadId" to "t1")))),
+                mapOf("id" to "502", "labelsRemoved" to listOf(mapOf("message" to mapOf("id" to "m22", "threadId" to "t11"), "labelIds" to listOf("INBOX")))),
+                mapOf("id" to "503", "messagesDeleted" to listOf(mapOf("message" to mapOf("id" to "m1", "threadId" to "t1")))),
+                mapOf("id" to "504", "labelsRemoved" to listOf(mapOf("message" to mapOf("id" to "m21", "threadId" to "t11"), "labelIds" to listOf("UNREAD", "INBOX")))),
+            )
+            engine(store).run()
+            assertEquals("600", store.account(acct)!!.historyId)
+            val after = store.threads(acct, Place.INBOX, 100, null).associateBy { it.providerId }
+            assertEquals(listOf("t1"), after.keys.take(1)) // m24 is the newest now
+            assertEquals(2, after["t1"]!!.messageCount) // m1 gone, m2 and m24
+            assertEquals(true, after["t1"]!!.unread)
+            assertTrue("t11" !in after) // both its messages left the inbox
+            assertEquals(listOf("t11"), store.threads(acct, Place.ARCHIVE, 100, null).map { it.providerId })
+            assertEquals(22, store.counts(acct).fetched)
+            // Only the incremental sync's new message was told of, never the first sync's, nor a label change.
+            assertEquals(listOf("m24"), arrived)
+
+            // Gmail's history too old: everything again, matched to what is stored, nothing added twice, and what
+            // is no longer in the mailbox (m23, gone with no history to say so) is gone from the store too.
+            mailbox.remove("m23")
+            historyId = 700
+            historyFloor = 700
+            history = emptyList()
+            val before = gets.values.sumOf { it.get() }
+            engine(store).run()
+            assertEquals("ready", store.account(acct)!!.phase)
+            assertEquals(22, store.counts(acct).messages)
+            assertEquals(21, store.counts(acct).fetched)
+            assertTrue(store.threads(acct, Place.INBOX, 100, null).none { it.providerId == "t12" } || store.thread(Ids.thread(acct, "t12")) == null)
+            // Fetched messages are not fetched again by a resync: their labels come from history from then on.
+            assertEquals(before, gets.values.sumOf { it.get() })
+            assertEquals("700", store.account(acct)!!.historyId)
+            assertEquals(listOf("m24"), arrived) // a resync is a first sync again
+        }
+        // Only ever GETs.
+        assertEquals(setOf("GET"), methods)
+    }
+}

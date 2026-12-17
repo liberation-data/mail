@@ -1,0 +1,214 @@
+package org.liberationdata.mail.api
+
+import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
+import org.liberationdata.mail.gmail.GmailMessage
+import org.liberationdata.mail.gmail.Ids
+import org.liberationdata.mail.gmail.Mapping
+import org.liberationdata.mail.search.SearchIndex
+import org.liberationdata.mail.store.AccountNode
+import org.liberationdata.mail.store.AttachmentNode
+import org.liberationdata.mail.store.BodyNode
+import org.liberationdata.mail.store.ContentFiles
+import org.liberationdata.mail.store.MailStore
+import java.net.ServerSocket
+import java.net.URI
+import java.net.http.HttpClient
+import java.net.http.HttpRequest
+import java.net.http.HttpResponse
+import java.nio.file.Files
+import kotlin.test.AfterTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
+
+/** The API over a temp store of made-up mail. */
+class ApiServerTest {
+    private val dir = Files.createTempDirectory("api-test")
+    private val store = MailStore(dir.resolve("mail.db"))
+    private val acct = Ids.account("me@example.com")
+    private val port = ServerSocket(0).use { it.localPort }
+    private val files = ContentFiles(dir.resolve("data"))
+    private val index = SearchIndex(dir.resolve("search.db"))
+    private val server = ApiServer(store, null, port, files = files, search = index, heartbeatMillis = 200, coalesceMillis = 50)
+    private val http = HttpClient.newHttpClient()
+    private val json = jacksonObjectMapper()
+
+    init {
+        store.saveAccount(AccountNode(id = acct, provider = "gmail", email = "me@example.com", phase = "ready", historyId = "42"))
+        fun gm(id: String, thread: String, at: Long, labels: List<String>, from: String) =
+            GmailMessage(id, thread, labels, "snippet $id", at, 100, "text/plain", mapOf("from" to from, "to" to "Me <me@example.com>", "subject" to "About $thread"))
+        store.saveFetched(acct, listOf(
+            Mapping.parse(acct, gm("m1", "t1", 1000, listOf("INBOX"), "Ada <ada@example.org>")),
+            Mapping.parse(acct, gm("m2", "t1", 3000, listOf("INBOX", "UNREAD"), "me@example.com")),
+            Mapping.parse(acct, gm("m3", "t2", 2000, listOf("INBOX", "CATEGORY_PROMOTIONS"), "News <news@example.com>")),
+            Mapping.parse(acct, gm("m4", "t3", 500, listOf("INBOX"), "Bo <bo@example.net>")),
+        ))
+        // m2 has its body: HTML with a remote picture and one of its own, and a PDF on disk.
+        val m2 = Ids.message(acct, "m2")
+        val t1 = Ids.thread(acct, "t1")
+        val body = BodyNode(m2, t1, acct, 3000, "About t1", "Me", "The kiwi plan, in words.", true, files.saveHtml(m2, """<p onclick="x()">The <b>kiwi</b> plan<img src="https://x.example/t.gif"><img src="cid:pic"></p><script>alert(1)</script>"""))
+        store.saveContent(listOf(MailStore.Content(m2, t1, body, listOf(
+            AttachmentNode("$m2:a:1", m2, acct, t1, 3000, "1", null, "Plan + notes.pdf", "application/pdf", 3, inline = false, listed = true, localPath = files.saveFile("$m2:a:1", "PDF".toByteArray())),
+            AttachmentNode("$m2:a:2", m2, acct, t1, 3000, "2", null, "pic.png", "image/png", 3, contentId = "pic", inline = true, listed = false, localPath = files.saveFile("$m2:a:2", "PNG".toByteArray())),
+            AttachmentNode("$m2:a:3", m2, acct, t1, 3000, "3", null, "page.html", "text/html", 3, inline = false, listed = true, localPath = files.saveFile("$m2:a:3", "<script>alert(1)</script>".toByteArray())),
+        ))))
+        index.index(listOf(body))
+        server.start()
+    }
+
+    @AfterTest
+    fun stop() {
+        server.stop()
+        index.close()
+        store.close()
+    }
+
+    private fun raw(path: String): HttpResponse<ByteArray> =
+        http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:$port$path")).build(), HttpResponse.BodyHandlers.ofByteArray())
+
+    private fun enc(s: String) = java.net.URLEncoder.encode(s, Charsets.UTF_8)
+
+    private fun get(path: String): Pair<Int, Map<String, Any?>> {
+        val res = http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:$port$path")).build(), HttpResponse.BodyHandlers.ofString())
+        @Suppress("UNCHECKED_CAST")
+        return res.statusCode() to json.readValue(res.body(), Map::class.java) as Map<String, Any?>
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    @Test
+    fun `threads by place, newest first, with their messages`() {
+        val (status, body) = get("/api/threads?place=inbox&limit=1")
+        assertEquals(200, status)
+        assertEquals("me@example.com", body["me"])
+        val threads = body["threads"] as List<Map<String, Any?>>
+        val t = threads.single()
+        assertEquals(Ids.thread(acct, "t1"), t["id"])
+        assertEquals("About t1", t["subject"])
+        assertEquals(true, t["unread"])
+        assertEquals(2, t["messageCount"])
+        val messages = t["messages"] as List<Map<String, Any?>>
+        assertEquals(listOf("snippet m1", "snippet m2"), messages.map { it["snippet"] })
+        assertEquals(mapOf("email" to "ada@example.org", "name" to "Ada"), messages[0]["from"])
+        // A recipient's name comes from the Person node.
+        assertEquals(listOf(mapOf("email" to "me@example.com", "name" to "Me")), messages[0]["to"])
+        assertEquals("1970-01-01T00:00:03Z", (t["latest"] as Map<String, Any?>)["at"])
+        assertEquals(3000, body["next"])
+        assertEquals(2, body["total"])
+
+        val page2 = get("/api/threads?place=inbox&limit=1&before=3000").second["threads"] as List<Map<String, Any?>>
+        assertEquals(listOf(Ids.thread(acct, "t3")), page2.map { it["id"] })
+        val quiet = get("/api/threads?place=quiet").second["threads"] as List<Map<String, Any?>>
+        assertEquals(listOf("newsletter"), quiet.map { it["quiet"] })
+
+        val (one, thread) = get("/api/threads/" + java.net.URLEncoder.encode(Ids.thread(acct, "t2"), Charsets.UTF_8))
+        assertEquals(200, one)
+        assertEquals("About t2", thread["subject"])
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    @Test
+    fun `status, and what is refused`() {
+        val (status, body) = get("/api/sync/status")
+        assertEquals(200, status)
+        assertEquals("42", body["historyId"])
+        assertEquals(3, (body["stored"] as Map<String, Any?>)["threads"])
+        assertEquals(mapOf("inbox" to 2, "quiet" to 1, "flagged" to 0, "sent" to 0, "drafts" to 0, "archive" to 0, "trash" to 0, "media" to 1), body["places"])
+        assertEquals(1, ((body["content"] as Map<String, Any?>)["stored"] as Map<String, Any?>)["bodies"])
+        assertEquals(400, get("/api/threads?place=spam").first)
+        assertEquals(404, get("/api/threads/nope").first)
+        assertEquals(404, get("/api/nothing").first)
+        // A page on another site that resolves its name to this machine is not answered.
+        java.net.Socket("127.0.0.1", port).use { sock ->
+            sock.getOutputStream().write("GET /api/sync/status HTTP/1.1\r\nHost: evil.example\r\nConnection: close\r\n\r\n".toByteArray())
+            assertEquals("HTTP/1.1 403", sock.getInputStream().bufferedReader().readLine().take(12))
+        }
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    @Test
+    fun `threads by id, for what changed, and the files each message lists`() {
+        val t1 = Ids.thread(acct, "t1")
+        val (status, body) = get("/api/threads?ids=${enc(t1)},${enc(Ids.thread(acct, "gone"))}")
+        assertEquals(200, status)
+        val t = (body["threads"] as List<Map<String, Any?>>).single()
+        assertEquals(t1, t["id"])
+        assertEquals(listOf(Ids.thread(acct, "gone")), body["missing"])
+        val files = (t["messages"] as List<Map<String, Any?>>).last()["attachments"] as List<Map<String, Any?>>
+        // Listed files only: the picture shown in the body is not one.
+        assertEquals(listOf("Plan + notes.pdf", "page.html"), files.map { it["name"] })
+        assertEquals(listOf(t1), (get("/api/threads?place=media").second["threads"] as List<Map<String, Any?>>).map { it["id"] })
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    @Test
+    fun `bodies come made safe, with pictures of its own served here`() {
+        val (status, body) = get("/api/threads/${enc(Ids.thread(acct, "t1"))}/bodies")
+        assertEquals(200, status)
+        val messages = body["messages"] as List<Map<String, Any?>>
+        assertEquals(listOf(Ids.message(acct, "m1"), Ids.message(acct, "m2")), messages.map { it["id"] })
+        val m1 = messages[0]
+        assertEquals(null, m1["html"])
+        assertEquals(false, m1["fetched"])
+        val m2 = messages[1]
+        val html = m2["html"] as String
+        assertEquals(true, m2["remoteImages"])
+        assertEquals("The kiwi plan, in words.", m2["text"])
+        assertTrue("<b>kiwi</b>" in html)
+        assertFalse("script" in html || "onclick" in html)
+        assertTrue("""data-remote-src="https://x.example/t.gif"""" in html)
+        assertTrue("""src="/api/attachments/${enc("${Ids.message(acct, "m2")}:a:2")}/content"""" in html, html)
+    }
+
+    @Test
+    fun `files are served so they can do no harm here`() {
+        val m2 = Ids.message(acct, "m2")
+        val pdf = raw("/api/attachments/${enc("$m2:a:1")}/content")
+        assertEquals(200, pdf.statusCode())
+        assertEquals("PDF", String(pdf.body()))
+        assertEquals("application/pdf", pdf.headers().firstValue("Content-Type").get())
+        assertEquals("nosniff", pdf.headers().firstValue("X-Content-Type-Options").get())
+        assertTrue(pdf.headers().firstValue("Content-Disposition").get().startsWith("inline; filename=\"Plan + notes.pdf\"; filename*=UTF-8''Plan%20%2B%20notes.pdf"))
+        // HTML someone sent downloads, and even opened is sandboxed.
+        val page = raw("/api/attachments/${enc("$m2:a:3")}/content")
+        assertTrue(page.headers().firstValue("Content-Disposition").get().startsWith("attachment;"))
+        assertTrue(page.headers().firstValue("Content-Security-Policy").get().startsWith("sandbox"))
+        assertEquals("image/png", raw("/api/attachments/${enc("$m2:a:2")}/content").headers().firstValue("Content-Type").get())
+        assertEquals(404, raw("/api/attachments/nope/content").statusCode())
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    @Test
+    fun `search finds threads by their bodies, with the passage and who wrote it`() {
+        val (status, body) = get("/api/search?q=${enc("kiwi pl")}")
+        assertEquals(200, status)
+        val hit = (body["hits"] as List<Map<String, Any?>>).single()
+        assertEquals(Ids.thread(acct, "t1"), (hit["thread"] as Map<String, Any?>)["id"])
+        assertEquals(Ids.message(acct, "m2"), hit["messageId"])
+        assertTrue((hit["passage"] as String).contains("kiwi"))
+        assertEquals("me@example.com", (hit["from"] as Map<String, Any?>)["email"])
+        assertEquals(emptyList<Any>(), get("/api/search?q=nothing").second["hits"])
+        assertEquals(emptyList<Any>(), get("/api/search?q=").second["hits"])
+    }
+
+    @Test
+    fun `events name the threads that changed, as they change`() {
+        val lines = http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:$port/api/events")).build(), HttpResponse.BodyHandlers.ofLines())
+        assertEquals(200, lines.statusCode())
+        assertEquals("text/event-stream; charset=utf-8", lines.headers().firstValue("Content-Type").get())
+        val it = lines.body().iterator()
+        // Connected, then quiet: a keep-alive.
+        assertEquals("retry: 3000", it.next())
+        while (it.next() != ": ping") Unit
+        // New mail in one thread, a relabel in another: one burst, one event.
+        store.saveFetched(acct, listOf(Mapping.parse(acct, GmailMessage("m9", "t9", listOf("INBOX"), "s", 9000, 1, "text/plain", mapOf("from" to "a@example.org")))))
+        store.setLabels(acct, mapOf(Ids.message(acct, "m4") to setOf("INBOX", "UNREAD")))
+        var line = it.next()
+        while (!line.startsWith("event:")) line = it.next()
+        assertEquals("event: threads", line)
+        val data = json.readValue(it.next().removePrefix("data: "), Map::class.java)
+        assertEquals("mail", data["kind"])
+        assertEquals(listOf(Ids.thread(acct, "t3"), Ids.thread(acct, "t9")), data["ids"])
+        lines.body().close()
+    }
+}

@@ -1,0 +1,219 @@
+package org.liberationdata.mail.gmail
+
+import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
+import com.fasterxml.jackson.module.kotlin.readValue
+import com.sun.net.httpserver.HttpExchange
+import com.sun.net.httpserver.HttpServer
+import org.liberationdata.mail.store.AccountNode
+import org.liberationdata.mail.store.MailStore
+import java.net.InetSocketAddress
+import java.nio.file.Files
+import java.util.Collections
+import kotlin.test.AfterTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+/**
+ * Mail's changes against a made-up Gmail on localhost that keeps each message's labels as Gmail would: every test
+ * checks what Gmail holds afterwards and what Mail then shows, not only which calls went.
+ */
+class ThreadChangesTest {
+    private val json = jacksonObjectMapper()
+    private val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+    private val dir = Files.createTempDirectory("changes-test")
+    private val store = MailStore(dir.resolve("mail.db"))
+    private val acct = Ids.account("me@example.com")
+    private val thread = Ids.thread(acct, "gt1")
+    /** Gmail's labels: message id to its labels. Thread gt1 holds gm1 (older) and gm2. */
+    private val gmail = Collections.synchronizedMap(linkedMapOf(
+        "gm1" to mutableSetOf("INBOX", "CATEGORY_PROMOTIONS"),
+        "gm2" to mutableSetOf("INBOX", "UNREAD", "CATEGORY_PROMOTIONS"),
+    ))
+    private val requests = Collections.synchronizedList(mutableListOf<String>())
+    /** An answer to give instead, for "METHOD /path". */
+    private val refuse = Collections.synchronizedMap(mutableMapOf<String, Int>())
+    /** Calls Gmail holds unanswered until the test ends. */
+    private val hang = Collections.synchronizedSet(mutableSetOf<String>())
+    /** Calls whose connection drops, unanswered, the first time they come. */
+    private val drop = Collections.synchronizedSet(mutableSetOf<String>())
+    private val ended = java.util.concurrent.CountDownLatch(1)
+
+    init {
+        server.createContext("/gmail") { ex -> ex.use { handle(it) } }
+        server.executor = java.util.concurrent.Executors.newCachedThreadPool()
+        server.start()
+        store.saveAccount(AccountNode(id = acct, provider = "gmail", email = "me@example.com"))
+        fun gm(id: String, at: Long) = GmailMessage(id, "gt1", gmail.getValue(id).toList(), "s", at, 100, "text/plain", mapOf("from" to "Tess <tess@example.org>", "to" to "me@example.com", "subject" to "Saturday"))
+        store.saveFetched(acct, listOf(Mapping.parse(acct, gm("gm1", 1000)), Mapping.parse(acct, gm("gm2", 2000))))
+    }
+
+    @AfterTest
+    fun stop() {
+        ended.countDown()
+        server.stop(0)
+        store.close()
+    }
+
+    private fun handle(ex: HttpExchange) {
+        val path = ex.requestURI.path.removePrefix("/gmail")
+        val call = "${ex.requestMethod} $path"
+        requests += call
+        refuse[call]?.let { return answer(ex, it, mapOf("error" to mapOf("code" to it))) }
+        // Closed with no answer: the client sees the connection go.
+        if (drop.remove(call)) return
+        if (call in hang) ended.await(30, java.util.concurrent.TimeUnit.SECONDS)
+        fun edit(ids: Collection<String>) {
+            val body = json.readValue<Map<String, List<String>>>(ex.requestBody.readAllBytes())
+            for (id in ids) gmail.getValue(id).apply { addAll(body["addLabelIds"].orEmpty()); removeAll(body["removeLabelIds"].orEmpty().toSet()) }
+        }
+        when {
+            call == "GET /threads/gt1" -> answer(ex, 200, mapOf("messages" to gmail.map { (id, ls) -> mapOf("id" to id, "labelIds" to ls.toList()) }))
+            call == "POST /threads/gt1/modify" -> edit(gmail.keys).also { answer(ex, 200, mapOf("id" to "gt1")) }
+            call.startsWith("POST /messages/") && call.endsWith("/modify") -> edit(listOf(path.split('/')[2])).also { answer(ex, 200, mapOf<String, Any>()) }
+            // As Gmail's reference has it: trash and untrash take an empty body.
+            (call == "POST /threads/gt1/trash" || call == "POST /threads/gt1/untrash") && ex.requestBody.readAllBytes().isNotEmpty() ->
+                answer(ex, 400, mapOf("error" to "body"))
+            call == "POST /threads/gt1/trash" -> gmail.values.forEach { it.add("TRASH") }.also { answer(ex, 200, mapOf<String, Any>()) }
+            call == "POST /threads/gt1/untrash" -> gmail.values.forEach { it.remove("TRASH") }.also { answer(ex, 200, mapOf<String, Any>()) }
+            else -> answer(ex, 404, mapOf("error" to "no"))
+        }
+    }
+
+    private fun answer(ex: HttpExchange, status: Int, body: Any) {
+        val bytes = json.writeValueAsBytes(body)
+        ex.sendResponseHeaders(status, bytes.size.toLong())
+        ex.responseBody.use { it.write(bytes) }
+    }
+
+    private fun changes(): ThreadChanges {
+        val token = dir.resolve("token.json")
+        Files.writeString(token, """{"token":"t","refresh_token":"r","token_uri":"http://127.0.0.1:1/none","client_id":"c","client_secret":"s","expiry":"2999-01-01T00:00:00Z"}""")
+        return ThreadChanges(store, GmailClient(OAuthToken(token), RateLimiter(1e6, burst = 1e6), base = "http://127.0.0.1:${server.address.port}/gmail"))
+    }
+
+    private fun shown() = store.thread(thread)!!
+
+    @Test
+    fun `read marks every message read, unread only the latest, in Gmail and then in Mail`() {
+        assertTrue(shown().unread == true)
+        changes().apply(thread, ThreadChange(unread = false))
+        assertTrue(gmail.values.none { "UNREAD" in it })
+        assertFalse(shown().unread == true)
+        changes().apply(thread, ThreadChange(unread = true))
+        assertEquals(setOf("gm2"), gmail.filterValues { "UNREAD" in it }.keys)
+        assertTrue(shown().unread == true)
+    }
+
+    @Test
+    fun `a flag stars the latest message, and unflagging unstars every one`() {
+        gmail.getValue("gm1").add("STARRED")
+        changes().apply(thread, ThreadChange(flagged = true))
+        assertEquals(setOf("gm1", "gm2"), gmail.filterValues { "STARRED" in it }.keys)
+        changes().apply(thread, ThreadChange(flagged = false))
+        assertTrue(gmail.values.none { "STARRED" in it })
+        assertFalse(shown().flagged == true)
+    }
+
+    @Test
+    fun `unread and a flag go on the latest message received or sent, not a draft, which goes when it is sent or discarded`() {
+        gmail["gm3"] = mutableSetOf("DRAFT")
+        store.saveFetched(acct, listOf(Mapping.parse(acct, GmailMessage("gm3", "gt1", listOf("DRAFT"), "s", 3000, 100, "text/plain", mapOf("from" to "me@example.com", "to" to "tess@example.org", "subject" to "Re: Saturday")))))
+        changes().apply(thread, ThreadChange(unread = true, flagged = true))
+        assertEquals(setOf("gm2"), gmail.filterValues { "STARRED" in it }.keys)
+        assertTrue("UNREAD" !in gmail.getValue("gm3"))
+    }
+
+    @Test
+    fun `archive, trash and back to the Inbox`() {
+        changes().apply(thread, ThreadChange(mailbox = "archive"))
+        assertTrue(gmail.values.none { "INBOX" in it })
+        assertEquals("archive", shown().mailbox)
+        changes().apply(thread, ThreadChange(mailbox = "trash"))
+        assertEquals("trash", shown().mailbox)
+        changes().apply(thread, ThreadChange(mailbox = "inbox"))
+        assertTrue(gmail.values.all { "INBOX" in it && "TRASH" !in it })
+        assertEquals("inbox", shown().mailbox)
+        assertEquals(listOf("POST /threads/gt1/untrash", "POST /threads/gt1/modify"), requests.filter { it.startsWith("POST") }.drop(2))
+    }
+
+    @Test
+    fun `out of Quiet into Primary, and back as a newsletter`() {
+        assertEquals("newsletter", shown().quiet)
+        changes().apply(thread, ThreadChange(quiet = "none"))
+        assertTrue(gmail.values.all { "CATEGORY_PERSONAL" in it && "CATEGORY_PROMOTIONS" !in it })
+        assertNull(shown().quiet)
+        changes().apply(thread, ThreadChange(quiet = "newsletter"))
+        assertTrue(gmail.values.all { "CATEGORY_PROMOTIONS" in it && "CATEGORY_PERSONAL" !in it })
+        assertEquals("newsletter", shown().quiet)
+    }
+
+    @Test
+    fun `a change Gmail refuses says so, and Mail shows what Gmail holds`() {
+        refuse["POST /threads/gt1/modify"] = 400
+        val e = assertFailsWith<ChangeFailedException> { changes().apply(thread, ThreadChange(mailbox = "archive")) }
+        assertTrue("HTTP 400" in e.message!!)
+        assertEquals("inbox", shown().mailbox)
+        refuse["POST /threads/gt1/trash"] = 404
+        assertEquals("That conversation is gone from Gmail.", assertFailsWith<ChangeFailedException> { changes().apply(thread, ThreadChange(mailbox = "trash")) }.message)
+    }
+
+    @Test
+    fun `a server error is tried again, as a label change can be made twice`() {
+        var first = true
+        refuse["POST /threads/gt1/modify"] = 503
+        Thread { Thread.sleep(300); refuse.remove("POST /threads/gt1/modify"); first = false }.start()
+        changes().apply(thread, ThreadChange(mailbox = "archive"))
+        assertFalse(first)
+        assertEquals("archive", shown().mailbox)
+    }
+
+    @Test
+    fun `a dropped connection is tried again, as a label change can be made twice`() {
+        drop += "POST /threads/gt1/modify"
+        changes().apply(thread, ThreadChange(mailbox = "archive"))
+        assertEquals(2, requests.count { it == "POST /threads/gt1/modify" })
+        assertTrue(gmail.values.none { "INBOX" in it })
+        assertEquals("archive", shown().mailbox)
+    }
+
+    @Test
+    fun `no call to Gmail goes on past the deadline, so none lands after the window put the thread back`() {
+        hang += "POST /threads/gt1/modify"
+        val started = System.nanoTime()
+        val e = assertFailsWith<ChangeFailedException> {
+            changes().apply(thread, ThreadChange(mailbox = "archive", unread = false), deadline = started + 300_000_000L)
+        }
+        assertEquals(ThreadChanges.TOO_SLOW, e.message)
+        // Each try waits for its answer only until the deadline, and a backoff never past it: no 60 s timeouts.
+        assertTrue(System.nanoTime() - started < 5_000_000_000L)
+        // The labels are still read back: Mail shows what Gmail holds.
+        assertEquals("GET /threads/gt1", requests.last())
+        assertEquals("inbox", shown().mailbox)
+        assertEquals(1, requests.count { it == "POST /threads/gt1/modify" })
+    }
+
+    @Test
+    fun `every write it makes is one the client lists, and none deletes`() {
+        val c = changes()
+        c.apply(thread, ThreadChange(unread = false, flagged = true, mailbox = "trash"))
+        c.apply(thread, ThreadChange(unread = true, flagged = false, mailbox = "inbox", quiet = "none"))
+        val writes = requests.filter { !it.startsWith("GET ") }.toSet()
+        assertEquals(setOf("POST /threads/gt1/modify", "POST /messages/gm2/modify", "POST /threads/gt1/trash", "POST /threads/gt1/untrash"), writes)
+        assertTrue(writes.all { w -> GmailClient.WRITES.any { it.matches(w) } })
+        assertTrue(requests.none { it.startsWith("DELETE") || "/delete" in it || "batchDelete" in it })
+    }
+
+    @Test
+    fun `no id can make a write's path name another call`() {
+        fun allowed(w: String) = GmailClient.WRITES.any { it.matches(w) }
+        assertTrue(allowed("POST /threads/18c2f0a9b/modify") && allowed("POST /messages/18c2f0a9b/modify"))
+        for (w in listOf(
+            "POST /threads/../modify", "POST /messages/./modify", "POST /threads/%2E%2E/trash", "POST /messages/a%2Fb/modify",
+            "POST /threads/x/modify/../../messages/send", "POST /messages/x/send", "POST /threads/x/delete", "POST /messages/x/trash",
+        )) assertFalse(allowed(w), w)
+    }
+}

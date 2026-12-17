@@ -1,0 +1,122 @@
+#!/usr/bin/env node
+// The desktop app end to end, with its windows never on the person's screen: on Linux under xvfb-run (X11, never the
+// Wayland session it was started from), and refused without it; elsewhere in the background (MAIL_TEST_WINDOWS).
+// Never the real mailbox: a database, token and OAuth client path in a temp folder, so no account is signed in and
+// nothing goes to Gmail.
+//
+//   1. the app starts its own service, the page loads in service mode and reaches it through mail-app://mail/api, the
+//      window is titled by the page, and quitting leaves no JVM;
+//   2. with a Mail service already serving that database, the app uses it, and leaves it running at quit.
+//
+//   npm run electron:test                 (needs npm run build:electron and npm run service:build first)
+//   MAIL_E2E_SHOTS=<dir>                  also keeps a picture of each run's window there
+import { spawn, spawnSync } from 'node:child_process'
+import { existsSync, mkdtempSync, readFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import assert from 'node:assert/strict'
+
+const require = createRequire(import.meta.url)
+const svc = require('./service.cjs')
+const root = join(import.meta.dirname, '..')
+const electron = require('electron')
+
+if (!existsSync(join(root, 'electron', 'ui', 'index.html'))) throw new Error('No electron/ui: run npm run build:electron first')
+const linux = process.platform === 'linux'
+if (linux && spawnSync('which', ['xvfb-run']).status !== 0) {
+  throw new Error('xvfb-run is needed, so the app’s window never opens on the screen (dnf install xorg-x11-server-Xvfb)')
+}
+
+const alive = pid => {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch {
+    return false
+  }
+}
+
+/** Runs the app once, to its own quit, and answers what it reported (main.cjs runE2E). */
+async function runApp(dir, name, extraEnv = {}) {
+  const result = join(dir, `${name}.json`)
+  const env = {
+    ...process.env,
+    MAIL_DB: join(dir, 'mail.db'),
+    MAIL_TOKEN: join(dir, 'token.json'),
+    MAIL_OAUTH_CLIENT: join(dir, 'client_secret.json'),
+    MAIL_SECRETS: 'file',
+    MAIL_E2E: result,
+    ...(process.env.MAIL_E2E_SHOTS ? { MAIL_E2E_SHOT: join(process.env.MAIL_E2E_SHOTS, `electron-${name}.png`) } : {}),
+    MAIL_TEST_WINDOWS: 'background',
+    ...extraEnv,
+  }
+  delete env.ELECTRON_DEV
+  let command = electron
+  let args = [root]
+  if (linux) {
+    delete env.WAYLAND_DISPLAY
+    env.ELECTRON_OZONE_PLATFORM_HINT = 'x11'
+    command = 'xvfb-run'
+    args = ['-a', '-s', '-screen 0 1600x1000x24', electron, root, '--ozone-platform=x11']
+  }
+  const app = spawn(command, args, { env, stdio: ['ignore', 'pipe', 'pipe'] })
+  let output = ''
+  app.stdout.on('data', d => (output += d))
+  app.stderr.on('data', d => (output += d))
+  const code = await new Promise(resolve => {
+    const timer = setTimeout(() => app.kill('SIGKILL'), 120000)
+    app.on('exit', c => {
+      clearTimeout(timer)
+      resolve(c)
+    })
+  })
+  if (!existsSync(result)) throw new Error(`The app (exit ${code}) wrote no result:\n${output}`)
+  const json = JSON.parse(readFileSync(result, 'utf8'))
+  if (!json.ok) throw new Error(`The app failed: ${json.error}\n${output}`)
+  return json
+}
+
+async function owned() {
+  const dir = mkdtempSync(join(tmpdir(), 'mail-e2e-'))
+  const r = await runApp(dir, 'own-service')
+  assert.equal(r.owned, true, 'the app started its own service')
+  assert.equal(r.status, 200, 'the page reached the service through mail-app://mail/api')
+  assert.ok(r.page.startsWith('mail-app://mail/'), r.page)
+  assert.equal(r.native, 'object', 'the page has window.mailNative')
+  assert.equal(r.signIn.state, 'signed-out', 'with no account signed in the app says so, rather than crash')
+  assert.equal(r.service.syncing, true, 'and its service syncs each account signed in (none yet)')
+  assert.ok(r.title.endsWith(' — Liberation Mail'), `the page names the window and the app, as a browser tab needs: ${r.title}`)
+  assert.equal(r.windowTitle, r.title.replace(/ — Liberation Mail$/, ''), 'the window names only the thing shown (HIG)')
+  assert.ok(r.menubar, 'off a Mac the page draws Desk’s menu bar')
+  const deadline = Date.now() + 10000
+  while (alive(r.servicePid) && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 200))
+  assert.equal(alive(r.servicePid), false, `the service (pid ${r.servicePid}) stopped when the app quit`)
+  console.log(`ok - own service: started on port ${r.service.port}, window "${r.windowTitle}" (page "${r.title}"), stopped at quit`)
+}
+
+async function reused() {
+  const dir = mkdtempSync(join(tmpdir(), 'mail-e2e-'))
+  const port = await svc.freePort()
+  // A service started in a terminal, as `mail-service serve --no-sync` would be: no MailParentWatch pid, so it outlives
+  // whatever started it.
+  const { command, args, env } = svc.serviceCommand({ roots: [join(root, 'electron')], port, parentPid: '', sync: false,
+    env: { ...process.env, MAIL_DB: join(dir, 'mail.db'), MAIL_TOKEN: join(dir, 'token.json'), MAIL_OAUTH_CLIENT: join(dir, 'client_secret.json'), MAIL_SECRETS: 'file' } })
+  const service = spawn(command, args, { env, stdio: 'ignore' })
+  try {
+    await svc.waitForService(`http://127.0.0.1:${port}`, { stopped: () => (service.exitCode !== null ? 'the service exited' : null) })
+    const r = await runApp(dir, 'reused-service')
+    assert.equal(r.owned, false, 'the app used the service already on the database')
+    assert.equal(r.service.port, port)
+    assert.equal(r.service.reused, true)
+    assert.equal(r.status, 200)
+    assert.equal(service.exitCode, null, 'and left it running at quit')
+    assert.ok(await svc.serviceStatus(`http://127.0.0.1:${port}`), 'it still answers')
+    console.log(`ok - reused service: the app used port ${port} and left it running`)
+  } finally {
+    await svc.stopChild(service)
+  }
+}
+
+await owned()
+await reused()

@@ -1,0 +1,136 @@
+import { useLayoutEffect, useRef } from 'react'
+import type { KeyboardEvent, ReactNode } from 'react'
+import { person } from './data'
+import type { Attachment, Thread } from './data'
+import { Picture } from './art'
+import { Icon } from './icons'
+import { latest } from './store'
+import { SwipeRow } from './swipe'
+import type { RowAction } from './swipe'
+import { Avatar, snippet, when } from './ui'
+
+/*
+ * The message list. Rows swipe as Apple Mail's do, in two steps: a short swipe opens a button, and a swipe
+ * past about 60% of the row commits. How fast the swipe was never decides: a flick that stops short only opens the
+ * button. Toward the left is Trash, toward the right is Flag. A trackpad's two-finger sideways scroll swipes,
+ * and so do touch and pen; a mouse drag does not, so selecting text and dragging still work.
+ */
+
+
+/** `actions` gives each row its swipes; `onDelete` is Backspace/Delete on the selected row. */
+export interface ListProps {
+  readonly threads: readonly Thread[]
+  readonly selected: string | null
+  readonly onSelect: (id: string) => void
+  readonly actions: (t: Thread) => { leading: RowAction; trailing: RowAction }
+  /** Pictures or files to show under a row, as search results do. */
+  readonly extra?: (t: Thread) => readonly Attachment[] | undefined
+  readonly badge?: (t: Thread) => ReactNode
+  /** In place of the snippet: a search result's matching passage. */
+  readonly detail?: (t: Thread) => ReactNode
+  readonly empty: ReactNode
+  readonly label: string
+  readonly onDelete: () => void
+  /** Scrolled near the end: real mail loads its next page. */
+  readonly onEndReached?: () => void
+}
+
+export function MessageList({ threads, selected, onSelect, actions, extra, badge, detail, empty, label, onDelete, onEndReached }: ListProps) {
+  const list = useRef<HTMLDivElement>(null)
+
+  // Keep the chosen row in view as the arrow keys move.
+  useLayoutEffect(() => {
+    list.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' })
+  }, [selected])
+
+  if (!threads.length) return <div className="list-empty">{empty}</div>
+
+  const index = threads.findIndex(t => t.id === selected)
+  const onKeyDown = (e: KeyboardEvent) => {
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault()
+      const next = Math.max(0, Math.min(threads.length - 1, index + (e.key === 'ArrowDown' ? 1 : -1)))
+      onSelect(threads[next]!.id)
+    } else if (e.key === 'Home' || e.key === 'End') {
+      e.preventDefault()
+      onSelect(threads[e.key === 'Home' ? 0 : threads.length - 1]!.id)
+    } else if ((e.key === 'Backspace' || e.key === 'Delete') && selected) {
+      e.preventDefault()
+      onDelete()
+    }
+  }
+
+  return (
+    <div
+      ref={list}
+      className="list"
+      role="listbox"
+      aria-label={label}
+      tabIndex={0}
+      aria-activedescendant={selected ? `row-${selected}` : undefined}
+      onKeyDown={onKeyDown}
+      // The next page is asked for three screens ahead, so a fling runs on into it rather than into the end.
+      onScroll={e => {
+        const el = e.currentTarget
+        if (onEndReached && el.scrollTop + el.clientHeight > el.scrollHeight - Math.max(800, el.clientHeight * 3)) onEndReached()
+      }}
+    >
+      {threads.map(t => {
+        const last = t.messages.at(-1)!
+        // The other side of the conversation: a thread I answered last is still theirs.
+        const senders = [...new Set(t.messages.map(m => m.from))].filter(id => id !== 'me')
+        if (!senders.length) senders.push(last.to[0]!)
+        const outgoing = t.mailbox === 'sent' || t.mailbox === 'drafts'
+        // The name the sender's latest message gives, which can differ by message on one address (GitHub's).
+        const senderName = [...t.messages].reverse().find(m => m.from === senders.at(-1))?.fromName
+        const fromName = outgoing ? `To ${person(last.to[0]!).name}` : senderName ?? person(senders.at(-1)!).name
+        const files = t.messages.flatMap(m => m.attachments ?? [])
+        const shown = extra?.(t)
+        const a = actions(t)
+        return (
+          <div key={t.id} id={`row-${t.id}`} role="option" aria-selected={t.id === selected} className="row" data-unread={t.unread || undefined} onClick={() => onSelect(t.id)}>
+            <SwipeRow leading={a.leading} trailing={a.trailing}>
+              <div className="row-inner">
+                <div className="row-gutter">
+                  {t.unread && <span className="dot" title="Unread" />}
+                  {t.flagged && <span className="flag-mark" title="Flagged"><Icon name="flag" size={12} /></span>}
+                </div>
+                <Avatar id={outgoing ? last.to[0]! : senders.at(-1)!} size={34} {...(!outgoing && senderName ? { name: senderName } : {})} />
+                <div className="row-text">
+                  <div className="row-top">
+                    <span className="row-from">
+                      {fromName}
+                      {t.messages.length > 1 && <span className="row-count">{t.messages.length}</span>}
+                    </span>
+                    <span className="row-when">
+                      {files.length > 0 && <Icon name="paperclip" size={12} />}
+                      {when(latest(t))}
+                    </span>
+                  </div>
+                  <div className="row-subject">
+                    {t.subject}
+                    {badge?.(t)}
+                  </div>
+                  {detail?.(t) ?? <div className="row-snippet">{t.mailbox === 'drafts' ? <em>Draft: </em> : null}{snippet(last)}</div>}
+                  {shown && shown.length > 0 && (
+                    <div className="row-files">
+                      {shown.map(f =>
+                        f.scene ? (
+                          <Picture key={f.id} scene={f.scene} className="row-thumb" label={f.caption} />
+                        ) : f.url && f.kind === 'photo' ? (
+                          <img key={f.id} src={f.url} className="row-thumb photo" alt={f.name} loading="lazy" decoding="async" />
+                        ) : (
+                          <span key={f.id} className="row-file"><Icon name="doc" size={12} />{f.name}</span>
+                        ),
+                      )}
+                    </div>
+                  )}
+                </div>
+              </div>
+            </SwipeRow>
+          </div>
+        )
+      })}
+    </div>
+  )
+}

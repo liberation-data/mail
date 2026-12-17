@@ -1,0 +1,151 @@
+package org.liberationdata.mail
+
+import org.liberationdata.mail.accounts.openSecrets
+
+import org.liberationdata.mail.accounts.oauthClientAt
+
+import org.liberationdata.mail.accounts.GoogleSignIn
+
+import org.liberationdata.mail.accounts.Accounts
+
+import org.liberationdata.mail.accounts.AccountList
+import org.liberationdata.mail.accounts.Preferences
+import org.liberationdata.mail.accounts.GoogleRevoke
+
+import org.liberationdata.mail.api.ApiServer
+import org.liberationdata.mail.gmail.GmailClient
+import org.liberationdata.mail.gmail.GmailOutbox
+import org.liberationdata.mail.gmail.OnceOutbox
+import org.liberationdata.mail.gmail.OAuthToken
+import org.liberationdata.mail.search.DrivineSearch
+import org.liberationdata.mail.search.Search
+import org.liberationdata.mail.search.SearchIndex
+import org.liberationdata.mail.store.Changes
+import org.liberationdata.mail.store.ContentFiles
+import org.liberationdata.mail.store.MailStore
+import org.liberationdata.mail.sync.ContentFetcher
+import org.liberationdata.mail.sync.SyncEngine
+import java.nio.file.Files
+import java.nio.file.Path
+import java.nio.file.attribute.PosixFilePermissions
+import java.time.LocalTime
+import java.time.format.DateTimeFormatter
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
+import kotlin.system.exitProcess
+
+/*
+ * The Mail service.
+ *
+ *   mail-service sync                     sync once (the first sync, carried on if stopped, or incremental) and exit
+ *   mail-service bodies                   fetch bodies and attachments' names (newest first), and the last 14 days'
+ *                                         files, until none are left, and exit
+ *   mail-service serve [--port 5198]      the API on 127.0.0.1, syncing at start and every --every seconds (120),
+ *                                         fetching bodies and files in the background
+ *                      [--no-sync]        the API alone, over what is stored
+ *   mail-service status                   counts in the store
+ *
+ * The database is ~/.local/share/mail/mail.db (MAIL_DB to change it), in a directory only its owner can read; HTML
+ * bodies and files are beside it (bodies/, files/), and the search index (search.db). The OAuth token is
+ * ~/.config/mail/token.json (MAIL_TOKEN), refreshed in place. MAIL_GMAIL_UNITS (quota units a second, 35) and
+ * MAIL_GMAIL_CONCURRENCY (requests at once, 4) set how hard the sync pulls; MAIL_SEARCH=drivine searches with
+ * Drivine's own full-text index instead of the FTS5 one (see search/SearchIndex.kt).
+ */
+
+private val home: Path = Path.of(System.getProperty("user.home"))
+private val dbFile: Path = System.getenv("MAIL_DB")?.let(Path::of) ?: home.resolve(".local/share/mail/mail.db")
+private val tokenFile: Path = System.getenv("MAIL_TOKEN")?.let(Path::of) ?: home.resolve(".config/mail/token.json")
+/** Mail's OAuth client with Google, for signing in from the app: Google's client_secret.json for a desktop client. */
+private val clientFile: Path = System.getenv("MAIL_OAUTH_CLIENT")?.let(Path::of) ?: home.resolve(".config/mail/client_secret.json")
+
+private val dataDir: Path get() = dbFile.toAbsolutePath().parent
+private val concurrency: Int get() = System.getenv("MAIL_GMAIL_CONCURRENCY")?.toInt() ?: 4
+
+private fun say(msg: String) = println("${LocalTime.now().format(DateTimeFormatter.ofPattern("HH:mm:ss"))} $msg")
+
+fun main(args: Array<String>) {
+    val command = args.firstOrNull() ?: "serve"
+    val opts = args.drop(1)
+    fun opt(name: String): String? = opts.indexOf(name).takeIf { it >= 0 }?.let { opts.getOrNull(it + 1) }
+    when (command) {
+        "sync" -> openStore().use { store ->
+            val engine = SyncEngine(gmail(), store, concurrency = concurrency, log = ::say)
+            val started = System.currentTimeMillis()
+            engine.run()
+            say("Sync done in ${(System.currentTimeMillis() - started) / 1000}s")
+            printCounts(store, engine.account)
+        }
+        "bodies" -> openStore().use { store ->
+            val account = store.accounts().firstOrNull()?.id ?: return say("No account synced yet: run sync first")
+            SearchIndex(dataDir.resolve("search.db")).use { index ->
+                ContentFetcher(gmail(), store, ContentFiles(dataDir), index, concurrency = concurrency, log = ::say).use { content ->
+                    store.resummarise(account).takeIf { it > 0 }?.let { say("Summarised $it threads again") }
+                    val started = System.currentTimeMillis()
+                    content.runOnce(account)
+                    say("Bodies done in ${(System.currentTimeMillis() - started) / 1000}s")
+                }
+            }
+            printCounts(store, account)
+        }
+        "serve" -> {
+            val store = openStore()
+            val port = opt("--port")?.toInt() ?: 5198
+            val every = (opt("--every")?.toLong() ?: 120L) * 1000
+            val files = ContentFiles(dataDir)
+            val index = SearchIndex(dataDir.resolve("search.db"))
+            val search: Search = if (System.getenv("MAIL_SEARCH") == "drivine") DrivineSearch(store) else index
+            // Each account's sign-in in the system keyring; the accounts and their names beside the store.
+            val accounts = Accounts(
+                store = store,
+                secrets = openSecrets(dataDir.resolve("sign-ins.json"), ::say),
+                list = AccountList(dataDir.resolve("accounts.json")),
+                preferences = Preferences(dataDir.resolve("preferences.json")),
+                revoke = GoogleRevoke(),
+                files = files,
+                index = index,
+                gmailFor = { GmailClient(OAuthToken(it), log = ::say) },
+                signIn = oauthClientAt(clientFile, ::say)?.let { GoogleSignIn(it) },
+                concurrency = concurrency,
+                everyMillis = every,
+                sync = "--no-sync" !in opts,
+                log = ::say,
+            )
+            // A sign-in from before the app could sign in (token.json) moves into the keyring, once.
+            accounts.migrate(tokenFile)
+            // The app's secret for this run: without one, this service changes nothing (ApiServer).
+            val secret = System.getenv("MAIL_SERVICE_SECRET")?.takeIf { it.length >= 32 }
+            store.accounts().forEach { a -> store.resummarise(a.id).takeIf { it > 0 }?.let { say("Summarised $it threads again") } }
+            ApiServer(store, null, port, files = files, search = search, secret = secret, accounts = accounts).start()
+            say("Mail service on http://127.0.0.1:$port/api/")
+            accounts.startAll()
+            // New mail wakes each account's content fetch, so a body is there by the time it is opened.
+            store.changes.listen { kind, _ -> if (kind == Changes.Kind.MAIL) accounts.runs().forEach { it.content.wake() } }
+        }
+        "status" -> openStore().use { store -> printCounts(store, store.accounts().firstOrNull()?.id) }
+        else -> {
+            System.err.println("Usage: mail-service sync | bodies | serve [--port 5198] [--every 120] [--no-sync] | status")
+            exitProcess(2)
+        }
+    }
+}
+
+private fun openStore(): MailStore {
+    val dir = dbFile.toAbsolutePath().parent
+    if (!Files.isDirectory(dir)) Files.createDirectories(dir, PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")))
+    Files.setPosixFilePermissions(dir, PosixFilePermissions.fromString("rwx------"))
+    return MailStore(dbFile)
+}
+
+private fun gmail() = GmailClient(OAuthToken(tokenFile), log = ::say)
+
+private fun printCounts(store: MailStore, account: String?) {
+    if (account == null) return say("No account synced yet")
+    val a = store.account(account)
+    val c = store.counts(account)
+    say("Mailbox: ${a?.messagesTotal} messages, ${a?.threadsTotal} threads; phase ${a?.phase}, historyId ${a?.historyId}")
+    say("Stored: ${c.messages} messages (${c.fetched} fetched), ${c.threads} threads, ${c.people} people, ${c.labels} labels, ${c.edges} relationships")
+    say("Places: ${store.placeCounts(account)}")
+    val cc = store.contentCounts(account)
+    say("Bodies: ${cc.bodies} stored, ${cc.waiting} to fetch, ${cc.bodyless} with none; attachments: ${cc.attachments} (${cc.listed} listed), ${cc.files} files on disk")
+    say("Database: ${Files.size(dbFile) / 1024 / 1024} MB (+ WAL ${dbFile.resolveSibling(dbFile.fileName.toString() + "-wal").let { if (Files.exists(it)) Files.size(it) / 1024 / 1024 else 0 }} MB)")
+}

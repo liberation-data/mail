@@ -1,0 +1,1083 @@
+/* Mail's own look, on Desk's tokens. Every colour, space and size reads a --desk-* token. */
+
+:root {
+  --desk-accent: #2f7ff0;
+  --mail-flag: #f29a1f;
+  --mail-unread: var(--desk-accent);
+  --mail-selected: color-mix(in srgb, var(--desk-accent) 30%, var(--desk-surface));
+  --mail-selected-focus: var(--desk-accent);
+  --mail-side: color-mix(in srgb, var(--desk-ground) 55%, var(--desk-surface));
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  background: var(--desk-ground);
+  color: var(--desk-ink);
+  font-family: var(--desk-font);
+  font-size: var(--desk-text-body);
+  line-height: 1.45;
+}
+
+button,
+input,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+
+.app {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+}
+
+.screen {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  background:
+    radial-gradient(80ch 60ch at 20% 0%, color-mix(in srgb, var(--desk-accent) 18%, transparent), transparent 70%),
+    radial-gradient(70ch 50ch at 90% 100%, color-mix(in srgb, #10b981 14%, transparent), transparent 70%),
+    var(--desk-ground);
+}
+
+.screen .desk-stage {
+  background: none;
+}
+
+.empty {
+  position: absolute;
+  inset: 40% auto auto 50%;
+  transform: translateX(-50%);
+}
+
+.app-icon {
+  display: grid;
+  place-items: center;
+  inline-size: 56px;
+  block-size: 56px;
+  border-radius: 14px;
+  color: white;
+  background: linear-gradient(160deg, #5aa2ff, #1f5fd1);
+}
+
+/* ---- Sidebar ---- */
+
+.mail-side {
+  block-size: 100%;
+  background: var(--mail-side);
+  display: flex;
+  flex-direction: column;
+}
+
+.mail-side > * {
+  flex: 1;
+  min-block-size: 0;
+}
+
+/* ---- List ---- */
+
+.list-pane {
+  block-size: 100%;
+  display: flex;
+  flex-direction: column;
+  min-inline-size: 0;
+  border-inline-end: 1px solid var(--desk-rule);
+}
+
+.list-head {
+  display: flex;
+  flex-direction: column;
+  gap: var(--desk-space-2);
+  padding: var(--desk-space-3) var(--desk-space-3) var(--desk-space-2);
+  border-block-end: 1px solid var(--desk-rule);
+}
+
+.search {
+  display: flex;
+  align-items: center;
+  gap: var(--desk-space-2);
+  padding: 0 var(--desk-space-2);
+  block-size: var(--desk-control-height);
+  border-radius: var(--desk-control-radius);
+  background: color-mix(in srgb, var(--desk-ink) 6%, transparent);
+  color: var(--desk-muted);
+}
+
+.search:focus-within {
+  outline: 2px solid var(--desk-accent);
+  outline-offset: 0;
+}
+
+.search input {
+  flex: 1;
+  min-inline-size: 0;
+  border: 0;
+  background: none;
+  outline: none;
+  color: var(--desk-ink);
+}
+
+.search input::placeholder {
+  color: var(--desk-muted);
+}
+
+.list-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--desk-space-2);
+}
+
+.list-title h2 {
+  margin: 0;
+  font-size: var(--desk-text-title);
+  font-weight: 700;
+}
+
+.list-count {
+  margin-inline-start: var(--desk-space-2);
+  font-size: var(--desk-text-small);
+  font-weight: 400;
+  color: var(--desk-muted);
+}
+
+.understood {
+  display: flex;
+  flex-direction: column;
+  gap: var(--desk-space-1);
+}
+
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--desk-space-1);
+}
+
+.chip {
+  padding: 2px var(--desk-space-2);
+  border-radius: 999px;
+  font-size: var(--desk-text-small);
+  background: color-mix(in srgb, var(--desk-accent) 14%, transparent);
+  color: var(--desk-ink);
+}
+
+.understood-foot {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--desk-space-2);
+  font-size: var(--desk-text-caption);
+  color: var(--desk-muted);
+}
+
+.model-note {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: var(--desk-text-caption);
+  color: var(--desk-muted);
+}
+
+.quiet-banner {
+  display: flex;
+  align-items: center;
+  gap: var(--desk-space-2);
+  font-size: var(--desk-text-small);
+  color: var(--desk-muted);
+}
+
+.link {
+  border: 0;
+  padding: 0;
+  background: none;
+  color: var(--desk-accent);
+  cursor: pointer;
+  text-align: start;
+}
+
+.link:hover {
+  text-decoration: underline;
+}
+
+.list {
+  flex: 1;
+  min-block-size: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  outline: none;
+  overscroll-behavior-x: none;
+}
+
+.list-empty {
+  padding: var(--desk-space-6) var(--desk-space-4);
+  text-align: center;
+  color: var(--desk-muted);
+}
+
+.row {
+  cursor: default;
+  /* Rows out of sight are skipped in layout and paint: a long list scrolls as smoothly as a short one. */
+  content-visibility: auto;
+  contain-intrinsic-size: auto 96px;
+  border-block-end: 1px solid color-mix(in srgb, var(--desk-rule) 60%, transparent);
+}
+
+.swipe {
+  position: relative;
+  overflow: hidden;
+  /* The browser keeps vertical scrolling; a sideways touch is ours, not a pointercancel mid-swipe. */
+  touch-action: pan-y;
+  transition: block-size 200ms var(--desk-ease);
+}
+
+.swipe-content {
+  position: relative;
+  background: var(--desk-surface);
+  will-change: transform;
+}
+
+.row[aria-selected="true"] .swipe-content {
+  background: var(--mail-selected);
+}
+
+.list:focus-visible .row[aria-selected="true"] .swipe-content {
+  background: var(--mail-selected-focus);
+  color: var(--desk-on-accent);
+}
+
+.list:focus-visible .row[aria-selected="true"] :is(.row-when, .row-snippet, .row-count) {
+  color: color-mix(in srgb, var(--desk-on-accent) 80%, transparent);
+}
+
+.list:focus-visible .row[aria-selected="true"] .dot {
+  background: var(--desk-on-accent);
+}
+
+.swipe-actions {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  color: white;
+}
+
+.swipe-actions[data-side="trailing"] {
+  justify-content: flex-end;
+}
+
+.swipe-actions[data-tone="bad"] {
+  background: var(--desk-bad-fill, #d92d20);
+}
+
+.swipe-actions[data-tone="flag"] {
+  background: #c2410c; /* the flag's orange, dark enough for white words at 5.2:1 */
+}
+
+.swipe-actions[data-tone="neutral"] {
+  background: #2470dc; /* the accent, dark enough for white words at 4.7:1 */
+}
+
+.swipe-button {
+  position: relative;
+  min-inline-size: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  cursor: pointer;
+  overflow: hidden;
+}
+
+/*
+ * The label sits in the button's outer 84px while a short swipe holds it open. Latched, it snaps across to
+ * ride the row's edge, so letting go is plainly a commit.
+ */
+.swipe-label {
+  position: absolute;
+  inset-block: 0;
+  inline-size: 84px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  font-size: var(--desk-text-caption);
+  font-weight: 600;
+  transition: inset-inline-start 180ms var(--desk-ease), inset-inline-end 180ms var(--desk-ease);
+}
+
+.swipe-actions[data-side="trailing"] .swipe-label {
+  inset-inline-end: 0;
+}
+
+.swipe-actions[data-side="leading"] .swipe-label {
+  inset-inline-start: 0;
+}
+
+.swipe[data-latched] .swipe-actions[data-side="trailing"] .swipe-label {
+  inset-inline-end: calc(100% - 84px);
+}
+
+.swipe[data-latched] .swipe-actions[data-side="leading"] .swipe-label {
+  inset-inline-start: calc(100% - 84px);
+}
+
+.row-inner {
+  display: grid;
+  grid-template-columns: 14px auto 1fr;
+  align-items: start;
+  gap: var(--desk-space-2);
+  padding: var(--desk-space-2) var(--desk-space-3) var(--desk-space-2) var(--desk-space-1);
+}
+
+.row-gutter {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding-block-start: 6px;
+}
+
+.dot {
+  inline-size: 9px;
+  block-size: 9px;
+  border-radius: 50%;
+  background: var(--mail-unread);
+}
+
+.flag-mark {
+  color: var(--mail-flag);
+  line-height: 0;
+}
+
+.row-text {
+  min-inline-size: 0;
+}
+
+.row-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: var(--desk-space-2);
+}
+
+.row-from {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.row-count {
+  margin-inline-start: 6px;
+  font-weight: 400;
+  font-size: var(--desk-text-caption);
+  color: var(--desk-muted);
+}
+
+.row-when {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  font-size: var(--desk-text-caption);
+  color: var(--desk-muted);
+}
+
+.row-subject {
+  font-size: var(--desk-text-small);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.row[data-unread] .row-subject {
+  font-weight: 600;
+}
+
+.row-snippet {
+  font-size: var(--desk-text-small);
+  color: var(--desk-muted);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.row-files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--desk-space-1);
+  margin-block-start: var(--desk-space-1);
+}
+
+.row-thumb {
+  inline-size: 72px;
+  block-size: 54px;
+  border-radius: 6px;
+}
+
+.row-file {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: var(--desk-text-caption);
+  padding: 2px 6px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--desk-ink) 6%, transparent);
+}
+
+.reason {
+  display: inline-flex;
+  gap: var(--desk-space-2);
+  margin-inline-start: var(--desk-space-2);
+  font-size: var(--desk-text-caption);
+  font-weight: 400;
+  color: var(--desk-muted);
+}
+
+/* ---- Avatars ---- */
+
+.avatar {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  border-radius: 50%;
+  font-weight: 600;
+  color: white;
+  background: linear-gradient(160deg, hsl(var(--hue) 55% 62%), hsl(var(--hue) 50% 45%));
+}
+
+/* ---- Reader ---- */
+
+.reader,
+.reader-empty {
+  block-size: 100%;
+  overflow-y: auto;
+  background: var(--desk-page, var(--desk-surface));
+}
+
+.reader-empty {
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  color: var(--desk-muted);
+}
+
+.reader-tools {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 1;
+  display: flex;
+  gap: var(--desk-space-1);
+  padding: var(--desk-space-2) var(--desk-space-4);
+  background: color-mix(in srgb, var(--desk-page, var(--desk-surface)) 85%, transparent);
+  backdrop-filter: blur(12px);
+  border-block-end: 1px solid var(--desk-rule);
+}
+
+/* As Apple Mail: the message uses the pane, with a window's own margin; only prose keeps to the measure. */
+.reader-head,
+.summary,
+.messages,
+.reader-foot {
+  padding-inline: var(--desk-space-4);
+}
+
+.reader-head h1 {
+  margin: var(--desk-space-5) 0 var(--desk-space-1);
+  font-size: var(--desk-text-display);
+  line-height: 1.2;
+}
+
+.reader-people {
+  margin: 0;
+  color: var(--desk-muted);
+  font-size: var(--desk-text-small);
+}
+
+.summary {
+  margin-block: var(--desk-space-4);
+}
+
+.summary p {
+  margin: 0 0 var(--desk-space-1);
+  padding: var(--desk-space-3) var(--desk-space-4);
+  border-radius: var(--desk-radius);
+  background: color-mix(in srgb, var(--desk-accent) 9%, transparent);
+  border-inline-start: 3px solid var(--desk-accent);
+}
+
+.messages {
+  list-style: none;
+  margin-block: var(--desk-space-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--desk-space-2);
+}
+
+.message {
+  border: 1px solid var(--desk-rule);
+  border-radius: var(--desk-radius);
+  background: var(--desk-surface);
+}
+
+.message-head {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: center;
+  gap: var(--desk-space-3);
+  inline-size: 100%;
+  padding: var(--desk-space-3);
+  border: 0;
+  background: none;
+  text-align: start;
+  cursor: pointer;
+}
+
+.message-who {
+  display: flex;
+  flex-direction: column;
+  min-inline-size: 0;
+}
+
+.message-to,
+.message-snippet {
+  font-size: var(--desk-text-small);
+  color: var(--desk-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.message-head time {
+  font-size: var(--desk-text-caption);
+  color: var(--desk-muted);
+}
+
+.message-body {
+  padding: 0 var(--desk-space-4) var(--desk-space-4);
+}
+
+/* Plain text reads at the measure; HTML mail and pictures take the width the sender designed for. */
+.message-body p {
+  max-inline-size: var(--desk-measure);
+  margin: 0 0 var(--desk-space-3);
+  white-space: pre-line;
+}
+
+/* Lists in plain text, at the measure like its paragraphs. */
+.message-text :is(ul, ol) {
+  max-inline-size: var(--desk-measure);
+  margin: 0 0 var(--desk-space-3);
+  padding-inline-start: var(--desk-space-6);
+}
+
+.message-text li + li {
+  margin-block-start: var(--desk-space-1);
+}
+
+/*
+ * Quoted text, as Apple Mail draws it: a bar in the accent, muted text, and each deeper level its own bar.
+ * Space before and after sets a quote apart from the reply around it.
+ */
+.mail-quote {
+  margin: 0 0 var(--desk-space-3);
+  padding-inline-start: var(--desk-space-3);
+  border-inline-start: 2px solid var(--desk-accent);
+  color: var(--desk-muted);
+}
+
+.mail-quote .mail-quote {
+  border-inline-start-color: var(--desk-info);
+}
+
+.mail-quote .mail-quote .mail-quote {
+  border-inline-start-color: var(--desk-warn);
+}
+
+.mail-quote > :last-child {
+  margin-block-end: 0;
+}
+
+/* Real mail: the snippet, muted, until the body comes. */
+.message-text.loading p {
+  color: var(--desk-muted);
+}
+
+/* HTML mail: a sandboxed frame on white, as senders design it, sized to what it shows. */
+.mail-html {
+  display: block;
+  inline-size: 100%;
+  border: 0;
+  border-radius: var(--desk-radius-small, 6px);
+  background: #fff;
+  margin-block-end: var(--desk-space-3);
+}
+
+/* Pictures from the web held back: a quiet note above the message, as Apple Mail's. */
+.remote-bar {
+  display: flex;
+  align-items: center;
+  gap: var(--desk-space-2);
+  margin-block-end: var(--desk-space-3);
+  padding: var(--desk-space-2) var(--desk-space-3);
+  border: 1px solid var(--desk-rule);
+  border-radius: var(--desk-radius-small, 6px);
+  font-size: var(--desk-text-small);
+  color: var(--desk-muted);
+}
+
+.remote-bar span {
+  flex: 1;
+}
+
+/* A real picture fills its tile as the drawn ones do. */
+img.photo {
+  display: block;
+  object-fit: cover;
+  background: color-mix(in srgb, var(--desk-ink) 5%, transparent);
+}
+
+.viewer-picture.photo {
+  object-fit: contain;
+  aspect-ratio: auto;
+  max-block-size: 70vh;
+}
+
+.files {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+  gap: var(--desk-space-3);
+}
+
+.file {
+  margin: 0;
+}
+
+.file-open {
+  display: block;
+  inline-size: 100%;
+  padding: 0;
+  border: 1px solid var(--desk-rule);
+  border-radius: 8px;
+  overflow: hidden;
+  background: none;
+  cursor: zoom-in;
+}
+
+.file-picture {
+  display: block;
+  inline-size: 100%;
+  aspect-ratio: 4 / 3;
+}
+
+.file-doc,
+.tile-doc {
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  aspect-ratio: 4 / 3;
+  color: var(--desk-muted);
+  background: color-mix(in srgb, var(--desk-ink) 5%, transparent);
+}
+
+.file figcaption {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-block-start: var(--desk-space-1);
+}
+
+.file-name {
+  font-size: var(--desk-text-small);
+  font-weight: 600;
+}
+
+.file-meta,
+.file-caption {
+  font-size: var(--desk-text-caption);
+  color: var(--desk-muted);
+}
+
+.reader-foot {
+  padding-block-end: var(--desk-space-6);
+}
+
+.viewer-picture {
+  display: block;
+  inline-size: min(640px, 80vw);
+  aspect-ratio: 4 / 3;
+  border-radius: 8px;
+}
+
+.viewer-doc {
+  display: grid;
+  justify-items: center;
+  padding: var(--desk-space-5);
+  color: var(--desk-muted);
+}
+
+/* ---- Attachments and people ---- */
+
+.gallery,
+.person {
+  block-size: 100%;
+  overflow-y: auto;
+  background: var(--desk-page, var(--desk-surface));
+}
+
+.gallery-head {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 1;
+  display: flex;
+  gap: var(--desk-space-3);
+  align-items: center;
+  padding: var(--desk-space-3) var(--desk-space-4);
+  background: color-mix(in srgb, var(--desk-page, var(--desk-surface)) 85%, transparent);
+  backdrop-filter: blur(12px);
+  border-block-end: 1px solid var(--desk-rule);
+}
+
+.gallery-head .search {
+  flex: 1;
+}
+
+.gallery-grid {
+  list-style: none;
+  margin: 0;
+  padding: var(--desk-space-4);
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
+  gap: var(--desk-space-4);
+}
+
+.gallery-grid.small {
+  padding: 0;
+  grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
+  gap: var(--desk-space-3);
+}
+
+.tile {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  inline-size: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  text-align: start;
+  cursor: pointer;
+}
+
+.tile-picture {
+  inline-size: 100%;
+  aspect-ratio: 4 / 3;
+  border-radius: 8px;
+  margin-block-end: var(--desk-space-1);
+}
+
+.tile-doc {
+  border-radius: 8px;
+  margin-block-end: var(--desk-space-1);
+}
+
+.tile:hover .tile-picture,
+.tile:focus-visible .tile-picture {
+  outline: 3px solid var(--desk-accent);
+}
+
+.tile-name {
+  font-size: var(--desk-text-small);
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tile-meta {
+  font-size: var(--desk-text-caption);
+  color: var(--desk-muted);
+}
+
+.gallery-foot {
+  padding: 0 var(--desk-space-4) var(--desk-space-5);
+}
+
+.person {
+  padding: var(--desk-space-5);
+  box-sizing: border-box;
+}
+
+.person-head {
+  display: flex;
+  gap: var(--desk-space-4);
+  align-items: center;
+  margin-block-end: var(--desk-space-5);
+}
+
+.person-head h1 {
+  margin: 0;
+  font-size: var(--desk-text-display);
+}
+
+.person-head p {
+  margin: 0;
+  color: var(--desk-muted);
+}
+
+.person h2 {
+  font-size: var(--desk-text-lead);
+  margin: var(--desk-space-5) 0 var(--desk-space-2);
+}
+
+.person-threads,
+.person-colleagues {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.person-threads button,
+.person-colleagues button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--desk-space-2);
+  inline-size: 100%;
+  padding: var(--desk-space-2) 0;
+  border: 0;
+  border-block-end: 1px solid var(--desk-rule);
+  background: none;
+  text-align: start;
+  cursor: pointer;
+}
+
+.person-colleagues button {
+  justify-content: flex-start;
+}
+
+.person-threads time {
+  font-size: var(--desk-text-caption);
+  color: var(--desk-muted);
+  flex: none;
+}
+
+/* ---- Compose ---- */
+
+.compose {
+  block-size: 100%;
+  display: flex;
+  flex-direction: column;
+  background: var(--desk-surface);
+}
+
+.compose-fields {
+  display: flex;
+  flex-direction: column;
+  gap: var(--desk-space-2);
+  padding: var(--desk-space-4) var(--desk-space-4) var(--desk-space-2);
+}
+
+.compose-body {
+  margin: 0 var(--desk-space-4);
+  overflow: auto;
+}
+
+.compose-foot {
+  display: flex;
+  align-items: center;
+  gap: var(--desk-space-2);
+  padding: var(--desk-space-3) var(--desk-space-4);
+}
+
+.compose-ai {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--desk-space-2);
+}
+
+.grow {
+  flex: 1;
+}
+
+/* ---- Settings ---- */
+
+.settings-rows {
+  display: flex;
+  flex-direction: column;
+  gap: var(--desk-space-4);
+}
+
+.models {
+  margin: 0;
+  display: grid;
+  gap: var(--desk-space-2);
+}
+
+.models > div {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--desk-space-3);
+  padding-block-end: var(--desk-space-2);
+  border-block-end: 1px solid var(--desk-rule);
+}
+
+.models dt {
+  color: var(--desk-muted);
+}
+
+.models dd {
+  margin: 0;
+  font-weight: 600;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .swipe,
+  .swipe-label {
+    transition: none;
+  }
+}
+
+/* ---- Search in place ---- */
+
+.found {
+  margin-inline-start: auto;
+  font-size: var(--desk-text-caption);
+  color: var(--desk-muted);
+}
+
+.passage mark {
+  background: color-mix(in srgb, var(--mail-flag) 30%, transparent);
+  color: inherit;
+  border-radius: 2px;
+  padding-inline: 1px;
+}
+
+.answer {
+  margin: var(--desk-space-3) var(--desk-space-3) var(--desk-space-1);
+  padding: var(--desk-space-3);
+  border-radius: var(--desk-radius);
+  background: var(--desk-page);
+  border: 1px solid var(--desk-rule);
+}
+
+.answer p {
+  margin: 0 0 var(--desk-space-2);
+  font-size: var(--desk-text-lead);
+  line-height: 1.35;
+}
+
+.answer-foot {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: var(--desk-space-1) var(--desk-space-3);
+  font-size: var(--desk-text-small);
+}
+
+.tools-rule {
+  inline-size: 1px;
+  margin-inline: var(--desk-space-1);
+  background: var(--desk-rule);
+}
+
+.icon-button {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  inline-size: 26px;
+  block-size: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--desk-radius-small, 6px);
+  background: none;
+  color: var(--desk-muted);
+  cursor: pointer;
+}
+
+.icon-button:hover {
+  background: var(--desk-hover, color-mix(in srgb, currentColor 10%, transparent));
+  color: var(--desk-text);
+}
+
+.icon-button::after {
+  content: "";
+  position: absolute;
+  inset: calc((100% - 44px) / 2);
+}
+
+.icon-button:focus-visible {
+  outline: 2px solid var(--desk-accent);
+  outline-offset: 2px;
+}
+
+.list-tools {
+  display: flex;
+  align-items: center;
+  gap: var(--desk-space-2);
+}
+
+.list-tools .search {
+  flex: 1;
+  min-inline-size: 0; /* the field gives way, so the labelled button stays whole at the list's narrowest */
+}
+
+.list-tools > button {
+  flex: none;
+}
+
+/* The Outbox: messages waiting to go, or not sent. */
+.outbox-list { list-style: none; margin: 0; padding: 0; overflow: auto; flex: 1; }
+.outbox-empty { margin: var(--desk-space-4); color: var(--desk-muted); }
+.outbox-row { display: flex; align-items: center; gap: var(--desk-space-3); padding: var(--desk-space-3) var(--desk-space-4); border-bottom: 1px solid var(--desk-rule); }
+.outbox-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: var(--desk-space-1); }
+.outbox-to { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.outbox-subject { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.outbox-status { color: var(--desk-muted); font-variant-numeric: tabular-nums; }
+.outbox-status.bad { color: var(--desk-bad); }
+.outbox-actions { display: flex; gap: var(--desk-space-2); flex: none; }
+
+/* First run: no account yet. One thing to do (HIG §8). */
+.welcome {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--desk-space-4);
+  height: 100%;
+  padding: var(--desk-space-6);
+  text-align: center;
+  color: var(--desk-ink);
+}
+.welcome > svg { color: var(--desk-accent); }
+.welcome h1 { margin: 0; font-size: var(--desk-text-display); }
+.welcome p { margin: 0; max-width: var(--desk-measure); }
+.welcome-note { color: var(--desk-muted); font-size: var(--desk-text-small); }
+.signin-status { margin: 0; color: var(--desk-muted); }
+.signin-status.bad { color: var(--desk-bad); }
+.account-actions { display: flex; gap: var(--desk-space-2); flex-wrap: wrap; }
+/* Each account is a group; Add account and its note sit apart from them, and together. */
+.accounts-list { display: flex; flex-direction: column; gap: var(--desk-space-5); }
+.account-add { display: flex; flex-direction: column; gap: var(--desk-space-2); }
+.account-add p { margin: 0; }
+.signin-waiting { display: flex; align-items: center; justify-content: center; gap: var(--desk-space-3); flex-wrap: wrap; }
+.settings-rows .signin-waiting, .account-add .signin-waiting { justify-content: flex-start; }
+
+/* A section heading that is still too long (an account's name) ends in an ellipsis rather than scrolling the
+   sidebar sideways. */
+.mail-side .desk-sidebar-heading {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.account-own-replies {
+  padding-top: var(--desk-space-16);
+}

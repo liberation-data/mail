@@ -1,0 +1,48 @@
+// preload.cjs: what the desktop app lends Mail's page, as window.mailNative. Nothing else crosses.
+//
+//   platform        process.platform
+//   service()       the Mail service the app uses: { port, reused, syncing }. The page needs no port: its /api/* goes
+//                   to the service through the app (app-protocol.cjs), as through Vite's proxy in development
+//   signIn()        { state: 'signed-in' | 'signed-out' | 'expired' | 'unknown', reason }: whether new mail can come in
+//   onSignIn(fn)    told of each change; returns an unsubscribe
+//   menus           a Desk MenuHost ({ publish, onSelect }), for <MenuBar host={…}> on a Mac, where the app's menu bar
+//                   is the system's (native-menus.cjs). Off a Mac the page draws Desk's own and needs none
+//   showLog()       shows the app's log file in the file manager
+//   window          a Desk HostWindow ({ minimize, zoom, close, state, onState }) for <MenuBar frame={…}>: the window
+//                   has no system title bar (desk issue), so the page's menu bar drags it and draws its controls
+const { contextBridge, ipcRenderer } = require('electron');
+
+// What the app sends, alone: the event that carries it carries ipcRenderer.
+function hear(channel, listener) {
+  const heard = (_event, what) => listener(what);
+  ipcRenderer.on(channel, heard);
+  return () => ipcRenderer.removeListener(channel, heard);
+}
+
+let windowState = ipcRenderer.sendSync('mail:window-state') ?? { focused: true, zoomed: false, fullScreen: false };
+ipcRenderer.on('mail:window-state', (_event, state) => (windowState = state));
+
+contextBridge.exposeInMainWorld('mailNative', {
+  platform: process.platform,
+  service: () => ipcRenderer.invoke('mail:service'),
+  signIn: () => ipcRenderer.invoke('mail:sign-in'),
+  // Opens Google's sign-in page in the browser; gives {ok} or {error}.
+  startSignIn: () => ipcRenderer.invoke('mail:start-sign-in'),
+  accountsChanged: () => ipcRenderer.send('mail:accounts-changed'),
+  onSignIn: listener => hear('mail:sign-in', listener),
+  menus: {
+    publish: menus => ipcRenderer.send('mail:menus', menus),
+    onSelect: listener => hear('mail:menu', listener),
+  },
+  showLog: () => ipcRenderer.send('mail:show-log'),
+  // How many messages wait in the Outbox, so closing or quitting asks first.
+  outbox: count => ipcRenderer.send('mail:outbox', count),
+  window: {
+    minimize: () => ipcRenderer.send('mail:window', 'minimize'),
+    zoom: () => ipcRenderer.send('mail:window', 'zoom'),
+    close: () => ipcRenderer.send('mail:window', 'close'),
+    // Asked once, then kept up to date by the app: the controls read it on every render.
+    state: () => windowState,
+    onState: listener => hear('mail:window-state', listener),
+  },
+});

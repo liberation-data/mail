@@ -1,0 +1,451 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { THREADS } from './data'
+import type { Thread } from './data'
+import type { ViewId } from './store'
+
+// The store is one module-wide state: each test starts from a fresh copy.
+let store: typeof import('./store')
+beforeEach(async () => {
+  vi.resetModules()
+  store = await import('./store')
+})
+
+const get = (id: string) => store.threadById(id)!
+const all = (): readonly Thread[] => THREADS.map(t => get(t.id))
+
+describe('changes and undo', () => {
+  it('moves, and Undo puts it back', () => {
+    expect(store.moveTo(['t-falls'], 'trash')).toBe('Move to Trash')
+    expect(get('t-falls').mailbox).toBe('trash')
+    expect(store.undo()).toBe('Move to Trash')
+    expect(get('t-falls').mailbox).toBe('inbox')
+    expect(store.undo()).toBeNull()
+  })
+
+  it('names each step', () => {
+    expect(store.moveTo(['t-falls'], 'archive')).toBe('Archive')
+    expect(store.moveTo(['t-falls'], 'inbox')).toBe('Move to Inbox')
+    expect(store.setFlagged(['t-falls'], true)).toBe('Flag')
+    expect(store.setFlagged(['t-falls'], false)).toBe('Unflag')
+    expect(store.setUnread(['t-falls'], true)).toBe('Mark as unread')
+    expect(store.setUnread(['t-falls'], false)).toBe('Mark as read')
+  })
+
+  it('clears Quiet when a thread leaves the Inbox, and keeps it within', () => {
+    store.moveTo(['t-rail'], 'inbox')
+    expect(get('t-rail').quiet).toBe('newsletter')
+    store.moveTo(['t-rail'], 'trash')
+    expect(get('t-rail').quiet).toBeUndefined()
+  })
+
+  it('sets flags and unread', () => {
+    store.setFlagged(['t-falls', 't-ride'], true)
+    expect(get('t-falls').flagged && get('t-ride').flagged).toBe(true)
+    store.setUnread(['t-ride'], true)
+    expect(get('t-ride').unread).toBe(true)
+    store.undo()
+    expect(get('t-ride').unread).toBe(false)
+  })
+
+  it('undoes a step on several threads, and only those', () => {
+    store.setFlagged(['t-falls', 't-ride'], true)
+    store.setFlagged(['t-beach'], true)
+    store.undo()
+    expect(get('t-beach').flagged).toBeFalsy()
+    expect(get('t-falls').flagged).toBe(true)
+    store.undo()
+    expect(get('t-falls').flagged).toBeFalsy()
+    expect(get('t-ride').flagged).toBeFalsy()
+  })
+
+  it('puts a thread moved out of Quiet back in Quiet on Undo', () => {
+    store.moveTo(['t-rail'], 'archive')
+    expect(store.threadsIn(all(), 'quiet').map(t => t.id)).not.toContain('t-rail')
+    store.undo()
+    expect(get('t-rail').quiet).toBe('newsletter')
+    expect(store.threadsIn(all(), 'quiet').map(t => t.id)).toContain('t-rail')
+  })
+
+  it('undoes a Mark as read of several threads back to each one\'s own read state', () => {
+    expect(get('t-banksia').unread).toBe(true)
+    expect(get('t-ride').unread).toBe(false)
+    store.setUnread(['t-banksia', 't-ride'], false)
+    store.undo()
+    expect(get('t-banksia').unread).toBe(true)
+    expect(get('t-ride').unread).toBe(false)
+  })
+
+  it('names a move to any other mailbox', () => {
+    expect(store.moveTo(['t-falls'], 'drafts')).toBe('Move to Drafts')
+  })
+
+  it('moves Quiet mail back to the Inbox', () => {
+    expect(store.backToInbox(['t-rail'])).toBe('Move to Inbox')
+    expect(get('t-rail').quiet).toBeUndefined()
+    expect(get('t-rail').mailbox).toBe('inbox')
+    store.undo()
+    expect(get('t-rail').quiet).toBe('newsletter')
+  })
+
+  it('keeps the last 50 steps', () => {
+    // Step i flags on odd i: t-falls starts unflagged, and step 9 (the last one kept from undo) leaves it flagged.
+    expect(get('t-falls').flagged).toBe(false)
+    for (let i = 0; i < 60; i++) store.setFlagged(['t-falls'], i % 2 === 1)
+    let n = 0
+    while (store.undo()) n++
+    expect(n).toBe(50)
+    // The oldest ten are gone: it ends where step 9 left it, not where it began.
+    expect(get('t-falls').flagged).toBe(true)
+  })
+
+  it('undoes a move of several threads back to where each one was', () => {
+    expect(get('t-old').mailbox).toBe('trash')
+    store.moveTo(['t-falls', 't-old'], 'archive')
+    expect(store.undo()).toBe('Archive')
+    expect(get('t-falls').mailbox).toBe('inbox')
+    expect(get('t-old').mailbox).toBe('trash')
+  })
+
+  it('takes back the steps last first, naming each', () => {
+    store.setFlagged(['t-falls'], true)
+    store.moveTo(['t-falls'], 'trash')
+    expect(store.undo()).toBe('Move to Trash')
+    expect(store.undo()).toBe('Flag')
+    expect(get('t-falls')).toEqual(THREADS.find(t => t.id === 't-falls'))
+  })
+
+  it('tells subscribers', () => {
+    const heard = vi.fn()
+    const stop = store.subscribe(heard)
+    store.setFlagged(['t-falls'], true)
+    stop()
+    store.setFlagged(['t-falls'], false)
+    expect(heard).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('markRead', () => {
+  it('marks read without an Undo step', () => {
+    store.markRead('t-banksia')
+    expect(get('t-banksia').unread).toBe(false)
+    expect(store.undo()).toBeNull()
+  })
+
+  it('is not undone by undoing a later change', () => {
+    store.moveTo(['t-falls'], 'trash')
+    store.markRead('t-banksia')
+    store.undo()
+    expect(get('t-falls').mailbox).toBe('inbox')
+    expect(get('t-banksia').unread).toBe(false)
+  })
+
+  it('is not undone by undoing an earlier step on the same thread', () => {
+    expect(get('t-banksia').flagged).toBe(true)
+    store.setFlagged(['t-banksia'], false)
+    store.markRead('t-banksia')
+    store.undo()
+    expect(get('t-banksia').flagged).toBe(true)
+    expect(get('t-banksia').unread).toBe(false)
+  })
+
+  it('still undoes an explicit Mark as read', () => {
+    store.setUnread(['t-banksia'], false)
+    store.undo()
+    expect(get('t-banksia').unread).toBe(true)
+  })
+
+  it('keeps a Mark as unread when a later step on the same thread is undone', () => {
+    store.setUnread(['t-ride'], true)
+    store.moveTo(['t-ride'], 'archive')
+    store.undo()
+    expect(get('t-ride').mailbox).toBe('inbox')
+    expect(get('t-ride').unread).toBe(true)
+    store.undo()
+    expect(get('t-ride').unread).toBe(false)
+  })
+
+  it('takes a Mark as unread back even after the thread was read since', () => {
+    store.setUnread(['t-ride'], true)
+    store.markRead('t-ride')
+    store.setFlagged(['t-ride'], true)
+    store.undo()
+    expect(get('t-ride').flagged).toBe(false)
+    expect(get('t-ride').unread).toBe(false)
+    expect(store.undo()).toBe('Mark as unread')
+    expect(get('t-ride').unread).toBe(false)
+  })
+
+  it('does nothing for no thread or an unknown one', () => {
+    expect(store.threadById(null)).toBeUndefined()
+    expect(() => store.markRead('nope')).not.toThrow()
+  })
+
+  it('does nothing to a read thread', () => {
+    const heard = vi.fn()
+    store.subscribe(heard)
+    store.markRead('t-ride')
+    expect(heard).not.toHaveBeenCalled()
+  })
+})
+
+describe('threadsIn', () => {
+  const views: Record<ViewId, (t: Thread) => boolean> = {
+    inbox: t => t.mailbox === 'inbox' && !t.quiet,
+    quiet: t => t.mailbox === 'inbox' && Boolean(t.quiet),
+    flagged: t => t.flagged && t.mailbox !== 'trash',
+    media: t => t.mailbox !== 'trash' && t.messages.some(m => m.attachments?.length),
+    drafts: t => t.mailbox === 'drafts',
+    sent: t => t.mailbox === 'sent',
+    archive: t => t.mailbox === 'archive',
+    trash: t => t.mailbox === 'trash',
+  }
+  for (const [view, holds] of Object.entries(views) as [ViewId, (t: Thread) => boolean][]) {
+    it(`shows ${view}, newest first`, () => {
+      const threads = all()
+      const shown = store.threadsIn(threads, view)
+      expect(shown.length).toBeGreaterThan(0)
+      expect(shown.map(t => t.id).sort()).toEqual(threads.filter(holds).map(t => t.id).sort())
+      for (let i = 1; i < shown.length; i++) expect(store.latest(shown[i - 1]!) >= store.latest(shown[i]!)).toBe(true)
+    })
+  }
+
+  it('leaves the Trash out of Media and Flagged', () => {
+    store.setFlagged(['t-falls'], true)
+    store.moveTo(['t-falls'], 'trash')
+    expect(store.threadsIn(all(), 'media').map(t => t.id)).not.toContain('t-falls')
+    expect(store.threadsIn(all(), 'flagged').map(t => t.id)).not.toContain('t-falls')
+  })
+
+  it('does not reorder what it is given', () => {
+    const threads = all()
+    const before = threads.map(t => t.id)
+    store.threadsIn(threads, 'inbox')
+    expect(threads.map(t => t.id)).toEqual(before)
+  })
+})
+
+describe('placeOf', () => {
+  it('names a place that lists the thread, for every thread', () => {
+    const threads = all()
+    for (const t of threads) expect(store.threadsIn(threads, store.placeOf(t)).map(x => x.id)).toContain(t.id)
+  })
+
+  it('names Quiet for quiet mail in the Inbox, and the mailbox once it leaves', () => {
+    const quiet = THREADS.find(t => t.quiet && t.mailbox === 'inbox')!
+    expect(store.placeOf(get(quiet.id))).toBe('quiet')
+    store.moveTo([quiet.id], 'archive')
+    expect(store.placeOf(get(quiet.id))).toBe('archive')
+    store.undo()
+    store.backToInbox([quiet.id])
+    expect(store.placeOf(get(quiet.id))).toBe('inbox')
+  })
+})
+
+describe('threads from the service', () => {
+  const real = (over: Partial<Thread> = {}): Thread => ({
+    id: 'g1',
+    subject: 'Plans',
+    mailbox: 'inbox',
+    unread: true,
+    flagged: false,
+    messages: [{ id: 'gm1', from: 'ada@example.org', to: ['me'], at: '2026-12-15T08:00:00Z', body: 'snippet', loaded: false }],
+    ...over,
+  })
+
+  it('a thread in its mailbox and in Sent is listed in both', () => {
+    store.replaceThreads([real({ also: ['sent'] })])
+    expect(store.threadsIn([get('g1')], 'inbox').map(t => t.id)).toEqual(['g1'])
+    expect(store.threadsIn([get('g1')], 'sent').map(t => t.id)).toEqual(['g1'])
+    expect(store.threadsIn([get('g1')], 'archive')).toEqual([])
+    // To the Trash, it leaves Sent too; Undo brings both back.
+    store.moveTo(['g1'], 'trash')
+    expect(store.threadsIn([get('g1')], 'sent')).toEqual([])
+    store.undo()
+    expect(store.threadsIn([get('g1')], 'sent').map(t => t.id)).toEqual(['g1'])
+  })
+
+  it('merges in new and changed threads, keeping bodies shown and what this window changed', () => {
+    store.replaceThreads([real(), real({ id: 'g2', unread: false })])
+    store.setBodies('g1', new Map([['gm1', { body: 'The whole body', html: '<p>The whole body</p>', loaded: true }]]))
+    store.markRead('g2')
+    store.setFlagged(['g2'], true)
+    store.mergeThreads(
+      [
+        real({ subject: 'Plans (2)', unread: false }),
+        real({ id: 'g2', unread: true, flagged: false }),
+        real({ id: 'g3' }),
+      ],
+      [],
+    )
+    expect(get('g1').subject).toBe('Plans (2)')
+    expect(get('g1').unread).toBe(false)
+    expect(get('g1').messages[0]).toMatchObject({ body: 'The whole body', html: '<p>The whole body</p>', loaded: true })
+    // Flagged and read here: the service's copy, which doesn't know yet, doesn't undo that.
+    expect(get('g2')).toMatchObject({ flagged: true })
+    expect(get('g3').id).toBe('g3')
+    store.mergeThreads([], ['g3'])
+    expect(store.threadById('g3')).toBeUndefined()
+    // Undo after bodies came keeps the bodies.
+    store.undo()
+    expect(get('g2').flagged).toBe(false)
+    store.setBodies('g2', new Map([['gm1', { body: 'Body two', loaded: true }]]))
+    store.setFlagged(['g2'], true)
+    store.undo()
+    expect(get('g2').messages[0]!.body).toBe('Body two')
+  })
+})
+
+describe('saving changes to Gmail', () => {
+  type Sent = { ids: readonly string[]; change: import('./store').Change }
+  const sink = (answer: (s: Sent) => readonly { id: string; error: string }[] = () => []) => {
+    const sent: Sent[] = []
+    store.setChangeSink(async (ids, change) => {
+      sent.push({ ids, change })
+      return answer({ ids, change })
+    })
+    return sent
+  }
+  const settle = () => new Promise(r => setTimeout(r, 0))
+
+  it('sends what changed, one request for threads changed together, and Undo sends it back', async () => {
+    const sent = sink()
+    store.moveTo(['t-falls', 't-ride'], 'archive')
+    store.setFlagged(['t-falls'], true)
+    store.undo()
+    await settle()
+    expect(sent).toEqual([
+      { ids: ['t-falls', 't-ride'], change: { mailbox: 'archive' } },
+      { ids: ['t-falls'], change: { flagged: true } },
+      { ids: ['t-falls'], change: { flagged: false } },
+    ])
+  })
+
+  it('marks read on opening, and sends nothing when nothing changed', async () => {
+    const sent = sink()
+    const unread = THREADS.find(t => t.unread)!
+    store.markRead(unread.id)
+    store.markRead(unread.id)
+    store.setFlagged([unread.id], get(unread.id).flagged ?? false)
+    await settle()
+    expect(sent).toEqual([{ ids: [unread.id], change: { unread: false } }])
+  })
+
+  it('out of Quiet is Primary in Gmail; Quiet is only sent for mail in the Inbox', async () => {
+    const sent = sink()
+    const quiet = THREADS.find(t => t.quiet && t.mailbox === 'inbox')!
+    store.backToInbox([quiet.id])
+    await settle()
+    expect(sent).toEqual([{ ids: [quiet.id], change: { quiet: 'none' } }])
+    expect(store.diff({ ...quiet, mailbox: 'archive' }, { ...quiet, mailbox: 'archive', quiet: undefined })).toEqual({})
+  })
+
+  it('puts back what Gmail refused, in only what the change touched, and says why', async () => {
+    sink(({ ids }) => ids.filter(id => id === 't-falls').map(id => ({ id, error: 'Gmail didn’t make the change (HTTP 400).' })))
+    const said: string[] = []
+    store.onChangeFailed(m => said.push(m))
+    store.setUnread(['t-falls'], true)
+    store.moveTo(['t-falls', 't-ride'], 'trash')
+    await settle()
+    expect(get('t-falls').mailbox).toBe('inbox')
+    expect(get('t-ride').mailbox).toBe('trash')
+    expect(said[0]).toBe('A conversation couldn’t be changed in Gmail, so it is back as it was: Gmail didn’t make the change (HTTP 400).')
+  })
+
+  it('sends a thread’s changes in order, each once the one before is answered', async () => {
+    const answers: (() => void)[] = []
+    const sent: import('./store').Change[] = []
+    store.setChangeSink(
+      (_, change) =>
+        new Promise(r => {
+          sent.push(change)
+          answers.push(() => r([]))
+        }),
+    )
+    store.setFlagged(['t-falls'], true)
+    store.setFlagged(['t-falls'], false)
+    store.setFlagged(['t-falls'], true)
+    await settle()
+    expect(sent).toEqual([{ flagged: true }])
+    answers[0]!()
+    await settle()
+    expect(sent).toEqual([{ flagged: true }, { flagged: false }])
+    answers[1]!()
+    await settle()
+    answers[2]!()
+    await settle()
+    expect(sent).toEqual([{ flagged: true }, { flagged: false }, { flagged: true }])
+  })
+
+  it('puts back only what still shows the failed change: a later change stays', async () => {
+    let fail: (() => void) | undefined
+    store.setChangeSink((ids, change) =>
+      'mailbox' in change && change.mailbox === 'archive'
+        ? new Promise(r => (fail = () => r(ids.map(id => ({ id, error: 'no' })))))
+        : Promise.resolve([]),
+    )
+    store.moveTo(['t-falls'], 'archive')
+    store.moveTo(['t-falls'], 'trash')
+    await settle()
+    fail!()
+    await settle()
+    await settle()
+    expect(get('t-falls').mailbox).toBe('trash')
+  })
+
+  it('a step that changes nothing in Gmail leaves the thread to what the service sends', async () => {
+    sink()
+    const t = get('t-falls')
+    store.setFlagged([t.id], t.flagged ?? false)
+    store.mergeThreads([{ ...t, flagged: !t.flagged }])
+    expect(get(t.id).flagged).toBe(!t.flagged)
+  })
+
+  it('Undo of an Archive sends the Inbox back, not a Quiet category Gmail still has', async () => {
+    const sent = sink()
+    store.moveTo(['t-rail'], 'archive')
+    store.undo()
+    await settle()
+    expect(sent.map(s => s.change)).toEqual([{ mailbox: 'archive' }, { mailbox: 'inbox' }])
+    expect(get('t-rail').quiet).toBe('newsletter')
+  })
+
+  it('Undo of Move to Trash for mail in Sent or Drafts takes it out of the Trash in Gmail', async () => {
+    const sent = sink()
+    const ids = THREADS.filter(t => t.mailbox === 'sent' || t.mailbox === 'drafts').map(t => t.id)
+    store.moveTo(ids, 'trash')
+    store.undo()
+    await settle()
+    expect(sent.map(s => s.change)).toEqual([{ mailbox: 'trash' }, { mailbox: 'archive' }])
+  })
+
+  it('a failed Undo of Move to Trash for mail in Sent or Drafts puts it back in the Trash', async () => {
+    sink(({ ids, change }) => (change.mailbox === 'archive' ? ids.map(id => ({ id, error: 'no' })) : []))
+    const ids = THREADS.filter(t => t.mailbox === 'sent' || t.mailbox === 'drafts').map(t => t.id)
+    store.moveTo(ids, 'trash')
+    store.undo()
+    await settle()
+    await settle()
+    expect(ids.map(id => get(id).mailbox)).toEqual(ids.map(() => 'trash'))
+  })
+
+  it('a service that can’t be reached puts everything back', async () => {
+    store.setChangeSink(async () => {
+      throw new Error('down')
+    })
+    const said: string[] = []
+    store.onChangeFailed(m => said.push(m))
+    store.moveTo(['t-falls', 't-ride'], 'archive')
+    await settle()
+    expect([get('t-falls').mailbox, get('t-ride').mailbox]).toEqual(['inbox', 'inbox'])
+    expect(said[0]).toMatch(/^2 conversations couldn’t be changed in Gmail, so they are back as they were: Mail couldn’t reach its service\.$/)
+  })
+
+  it('loads threads again once their changes are settled, as Gmail may hold them otherwise', async () => {
+    const reloaded: (readonly string[])[] = []
+    store.setChangeSink(async ids => ids.filter(id => id === 't-falls').map(id => ({ id, error: 'no' })), ids => reloaded.push(ids))
+    store.moveTo(['t-falls', 't-ride'], 'archive')
+    await settle()
+    await settle()
+    expect(reloaded).toEqual([['t-falls', 't-ride']])
+  })
+})

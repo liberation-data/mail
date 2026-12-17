@@ -1,0 +1,154 @@
+package org.liberationdata.mail.api
+
+import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
+import com.fasterxml.jackson.module.kotlin.readValue
+import org.liberationdata.mail.gmail.Ids
+import org.liberationdata.mail.gmail.Outbox
+import org.liberationdata.mail.gmail.SendRefusedException
+import org.liberationdata.mail.gmail.SendRequest
+import org.liberationdata.mail.gmail.SendUncertainException
+import org.liberationdata.mail.store.AccountNode
+import org.liberationdata.mail.store.MailStore
+import java.net.ServerSocket
+import java.net.URI
+import java.net.http.HttpClient
+import java.net.http.HttpRequest
+import java.net.http.HttpResponse
+import java.nio.file.Files
+import java.util.Collections
+import kotlin.test.AfterTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertTrue
+
+/** POST /api/send: only with the app's secret and a JSON body, and Gmail's answers told plainly. */
+class ApiSendTest {
+    private val dir = Files.createTempDirectory("api-send-test")
+    private val store = MailStore(dir.resolve("mail.db"))
+    private val acct = Ids.account("me@example.com")
+    private val secret = "s".repeat(64)
+    private val sent = Collections.synchronizedList(mutableListOf<Pair<String, SendRequest>>())
+    /** What the fake outbox does next: null sends. */
+    @Volatile private var fails: Exception? = null
+    private val outbox = Outbox { account, request ->
+        fails?.let { throw it }
+        sent += account to request
+        "sent1"
+    }
+    private val servers = mutableListOf<ApiServer>()
+    private val http = HttpClient.newHttpClient()
+    private val json = jacksonObjectMapper()
+    private val message = """{"to":"tess@example.org","subject":"Hi","text":"Hello","html":"<p>Hello</p>","sendId":"0b5b1a52-6c6e-4c1f"}"""
+
+    init {
+        store.saveAccount(AccountNode(id = acct, provider = "gmail", email = "me@example.com"))
+    }
+
+    @AfterTest
+    fun stop() {
+        servers.forEach { it.stop() }
+        store.close()
+    }
+
+    private fun serve(secret: String? = this.secret, outbox: Outbox? = this.outbox): Int {
+        val port = ServerSocket(0).use { it.localPort }
+        servers += ApiServer(store, null, port, outbox = outbox, secret = secret).also { it.start() }
+        return port
+    }
+
+    private fun post(port: Int, body: String = message, path: String = "/api/send", headers: Map<String, String> = mapOf("X-Mail-Secret" to secret, "Content-Type" to "application/json")): Pair<Int, Map<String, Any?>> {
+        val req = HttpRequest.newBuilder(URI.create("http://127.0.0.1:$port$path")).POST(HttpRequest.BodyPublishers.ofString(body))
+        headers.forEach { (k, v) -> req.header(k, v) }
+        val res = http.send(req.build(), HttpResponse.BodyHandlers.ofString())
+        return res.statusCode() to json.readValue(res.body())
+    }
+
+    @Test
+    fun `sends with the secret, as the account`() {
+        val port = serve()
+        assertEquals(200 to mapOf<String, Any?>("id" to "sent1"), post(port))
+        val (account, request) = sent.single()
+        assertEquals(acct, account)
+        assertEquals(SendRequest(to = "tess@example.org", subject = "Hi", text = "Hello", html = "<p>Hello</p>", sendId = "0b5b1a52-6c6e-4c1f"), request)
+        // A retry says so, for the outbox to look in Gmail before it sends.
+        assertEquals(200, post(port, body = message.replace("}", ""","retry":true}""")).first)
+        assertEquals(true, sent.last().second.retry)
+    }
+
+    @Test
+    fun `without the secret, or with another, nothing is sent`() {
+        val port = serve()
+        assertEquals(403, post(port, headers = mapOf("Content-Type" to "application/json")).first)
+        assertEquals(403, post(port, headers = mapOf("X-Mail-Secret" to "t".repeat(64), "Content-Type" to "application/json")).first)
+        assertEquals(403, post(port, headers = mapOf("X-Mail-Secret" to secret.take(10), "Content-Type" to "application/json")).first)
+        assertTrue(sent.isEmpty())
+    }
+
+    @Test
+    fun `a service started without a secret sends nothing, whatever is given`() {
+        val port = serve(secret = null)
+        val (status, body) = post(port)
+        assertEquals(403, status)
+        assertTrue((body["error"] as String).startsWith("Sending needs the Mail app's own service"))
+        assertTrue(sent.isEmpty())
+    }
+
+    @Test
+    fun `only JSON, as a page on another site can't send that here without asking first`() {
+        val port = serve()
+        assertEquals(415, post(port, headers = mapOf("X-Mail-Secret" to secret, "Content-Type" to "text/plain")).first)
+        assertTrue(sent.isEmpty())
+    }
+
+    @Test
+    fun `no other write, and the reads stay reads`() {
+        val port = serve()
+        assertEquals(405, post(port, path = "/api/threads").first)
+        val req = HttpRequest.newBuilder(URI.create("http://127.0.0.1:$port/api/send")).GET().build()
+        assertEquals(404, http.send(req, HttpResponse.BodyHandlers.ofString()).statusCode())
+    }
+
+    @Test
+    fun `what isn't a message is refused`() {
+        val port = serve()
+        assertEquals(400, post(port, body = "{").first)
+        assertEquals(400, post(port, body = """{"to":"x@example.org"}""").first)
+        // Every send names itself, so it can't go twice.
+        assertEquals(400, post(port, body = message.replace(""","sendId":"0b5b1a52-6c6e-4c1f"""", "")).first)
+        assertEquals(400, post(port, body = message.replace("0b5b1a52-6c6e-4c1f", "short")).first)
+        assertEquals(413, post(port, body = """{"to":"x@example.org","subject":"","text":"${"a".repeat(11 * 1024 * 1024)}","html":""}""").first)
+        assertTrue(sent.isEmpty())
+    }
+
+    @Test
+    fun `refusals and Gmail's failures are told plainly`() {
+        val port = serve()
+        fails = SendRefusedException("Add someone to send this to.")
+        assertEquals(400 to mapOf<String, Any?>("error" to "Add someone to send this to."), post(port))
+        fails = SendUncertainException("Gmail answered HTTP 503")
+        val (status, body) = post(port)
+        assertEquals(502, status)
+        assertEquals(true, body["uncertain"])
+        assertTrue((body["error"] as String).contains("Look in Sent; Send again won't send it twice"))
+        fails = org.liberationdata.mail.gmail.SendTooSlowException()
+        val (slowStatus, slow) = post(port)
+        assertEquals(503, slowStatus)
+        assertTrue((slow["error"] as String).contains("Nothing was sent"))
+        assertTrue("uncertain" !in slow)
+    }
+
+    @Test
+    fun `Gmail refusing the sign-in says so, not to try again in a moment`() {
+        val port = serve()
+        fails = org.liberationdata.mail.gmail.GmailException(403, "Gmail HTTP 403: insufficientPermissions")
+        val (status, body) = post(port)
+        assertEquals(502, status)
+        assertTrue((body["error"] as String).contains("sign-in"), body["error"] as String)
+        assertTrue("uncertain" !in body)
+    }
+
+    @Test
+    fun `a service with no Gmail can't send`() {
+        assertEquals(503, post(serve(outbox = null)).first)
+    }
+}

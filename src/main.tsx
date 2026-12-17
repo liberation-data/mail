@@ -1,0 +1,37 @@
+import { StrictMode } from 'react'
+import { createRoot } from 'react-dom/client'
+import type { Root } from 'react-dom/client'
+import '@liberation-data/desk/desk.css'
+import '@liberation-data/desk/css/editor.css'
+import './mail.css'
+import { App } from './app'
+import { connectEvents, loadFromService, SOURCE } from './source'
+import { replaceThreads } from './store'
+
+// Hot reload re-runs this module: reuse the root rather than make a second one on the same container.
+const container = document.getElementById('root') as (HTMLElement & { reactRoot?: Root }) | null
+// Real mail from the Mail service when asked for (VITE_MAIL_SOURCE=service); the list fills in once it answers, and
+// changes come in live from then on.
+// Hot reload re-runs this module: the stream it opened before is closed first.
+const live = globalThis as { mailEvents?: () => void }
+// Never the made-up mailbox in service mode: it would pass for real mail. The lists stay empty until the service
+// answers, and it is asked again every few seconds (it may still be starting, or have no account synced yet).
+if (SOURCE === 'service') {
+  live.mailEvents?.()
+  replaceThreads([])
+  const attempt = () =>
+    void loadFromService().then(ok => {
+      if (ok) live.mailEvents = connectEvents()
+      else live.mailEvents = (t => () => window.clearTimeout(t))(window.setTimeout(attempt, 5000))
+    })
+  attempt()
+}
+
+if (container) {
+  container.reactRoot ??= createRoot(container)
+  container.reactRoot.render(
+    <StrictMode>
+      <App />
+    </StrictMode>,
+  )
+}

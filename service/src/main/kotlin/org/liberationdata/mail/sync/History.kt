@@ -1,0 +1,77 @@
+package org.liberationdata.mail.sync
+
+/*
+ * Gmail's history, from the last historyId on, as what to do to the store. Records come oldest first; each holds any
+ * of messagesAdded, messagesDeleted, labelsAdded and labelsRemoved. The plan is the net effect: a message added and
+ * deleted since is only deleted, a label change to a message that will be fetched anyway is left to the fetch (which
+ * reads its labels as they are now), and label changes to a stored message are kept in order, to apply to the labels
+ * the store holds.
+ */
+
+/** One change to a message, as a history record names it. */
+sealed interface HistoryChange {
+    val messageId: String
+    val threadId: String
+
+    data class Added(override val messageId: String, override val threadId: String) : HistoryChange
+    data class Deleted(override val messageId: String, override val threadId: String) : HistoryChange
+    data class LabelsAdded(override val messageId: String, override val threadId: String, val labelIds: Set<String>) : HistoryChange
+    data class LabelsRemoved(override val messageId: String, override val threadId: String, val labelIds: Set<String>) : HistoryChange
+}
+
+data class LabelEdit(val add: Set<String>, val remove: Set<String>)
+
+data class HistoryPlan(
+    /** Messages to fetch (new, or changed and not stored), by provider id. */
+    val fetch: Set<String>,
+    /** Messages to delete from the store. */
+    val delete: Set<String>,
+    /** Label changes to apply, in order, to messages the store holds. */
+    val labels: Map<String, List<LabelEdit>>,
+    /** Every thread a change touched (provider ids), whose summary is to be worked out again. */
+    val threads: Set<String>,
+) {
+    val isEmpty: Boolean get() = fetch.isEmpty() && delete.isEmpty() && labels.isEmpty()
+}
+
+object History {
+
+    /** The plan for [changes], oldest first; [stored] says whether the store holds a message (by provider id). */
+    fun plan(changes: List<HistoryChange>, stored: (String) -> Boolean): HistoryPlan {
+        val fetch = LinkedHashSet<String>()
+        val delete = LinkedHashSet<String>()
+        val labels = LinkedHashMap<String, MutableList<LabelEdit>>()
+        val threads = LinkedHashSet<String>()
+        for (c in changes) {
+            threads += c.threadId
+            val id = c.messageId
+            when (c) {
+                is HistoryChange.Added -> {
+                    delete -= id
+                    labels -= id
+                    fetch += id
+                }
+                is HistoryChange.Deleted -> {
+                    fetch -= id
+                    labels -= id
+                    delete += id
+                }
+                is HistoryChange.LabelsAdded, is HistoryChange.LabelsRemoved -> {
+                    if (id in delete || id in fetch) continue
+                    if (!stored(id)) {
+                        fetch += id
+                        continue
+                    }
+                    val edit = if (c is HistoryChange.LabelsAdded) LabelEdit(c.labelIds, emptySet())
+                    else LabelEdit(emptySet(), (c as HistoryChange.LabelsRemoved).labelIds)
+                    labels.getOrPut(id) { mutableListOf() } += edit
+                }
+            }
+        }
+        return HistoryPlan(fetch, delete, labels, threads)
+    }
+
+    /** [current] with [edits] applied in order. */
+    fun applyLabels(current: Set<String>, edits: List<LabelEdit>): Set<String> =
+        edits.fold(current) { acc, e -> (acc + e.add) - e.remove }
+}

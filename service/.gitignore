@@ -1,0 +1,11 @@
+.gradle/
+build/
+.kotlin/
+# Local data and credentials never belong in the repo.
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+token*.json
+client_secret*.json
+*.token

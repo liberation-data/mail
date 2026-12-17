@@ -1,0 +1,51 @@
+import react from '@vitejs/plugin-react'
+import { defineConfig, loadEnv } from 'vite'
+import { colorSchemeScript } from '@liberation-data/desk'
+// The changes the page may ask of the service, the same as in the desktop app.
+import protocol from './electron/app-protocol.cjs'
+
+export default defineConfig(({ mode }) => {
+  const env = loadEnv(mode, '.', 'MAIL_')
+  return {
+    plugins: [
+      react(),
+      {
+        // The remembered scheme on the page before it paints, so a dark desk never flashes light.
+        name: 'mail-color-scheme',
+        transformIndexHtml: () => [{ tag: 'script', children: colorSchemeScript('system'), injectTo: 'head-prepend' }],
+      },
+    ],
+    server: {
+      port: 5199,
+      strictPort: true,
+      // The Mail service (service/), for VITE_MAIL_SOURCE=service: see src/source.ts. The desktop app's dev mode
+      // (npm run electron:dev) runs its own Vite, pointed at the service it started (MAIL_SERVICE_URL).
+      proxy: {
+        '/api': {
+          target: env.MAIL_SERVICE_URL || 'http://127.0.0.1:5198',
+          changeOrigin: true,
+          // A change the page may ask (a send, naming or signing out of an account: pageWrite) carries the app's secret
+          // (MAIL_SERVICE_SECRET, from npm run electron:dev), and only one from this page: another site's page that
+          // asks here has another Origin and goes on without it, so is refused.
+          configure: proxy => {
+            proxy.on('proxyReq', (proxyReq, req) => {
+              const own = (() => {
+                try {
+                  return new URL(req.headers.origin ?? '').host === req.headers.host
+                } catch {
+                  return false // no Origin, or "null" from a sandboxed page
+                }
+              })()
+              const pathname = (req.url ?? '').split('?')[0] ?? ''
+              if (env.MAIL_SERVICE_SECRET && protocol.pageWrite(req.method ?? '', pathname) && own) {
+                proxyReq.setHeader('X-Mail-Secret', env.MAIL_SERVICE_SECRET)
+              } else {
+                proxyReq.removeHeader('X-Mail-Secret')
+              }
+            })
+          },
+        },
+      },
+    },
+  }
+})

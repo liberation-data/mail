@@ -1,0 +1,153 @@
+package org.liberationdata.mail.api
+
+import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
+import com.fasterxml.jackson.module.kotlin.readValue
+import com.sun.net.httpserver.HttpServer
+import org.liberationdata.mail.accounts.AccountList
+import org.liberationdata.mail.accounts.Accounts
+import org.liberationdata.mail.accounts.MemorySecrets
+import org.liberationdata.mail.accounts.SignedIn
+import org.liberationdata.mail.gmail.GmailClient
+import org.liberationdata.mail.gmail.GmailMessage
+import org.liberationdata.mail.gmail.Ids
+import org.liberationdata.mail.gmail.Mapping
+import org.liberationdata.mail.gmail.OAuthToken
+import org.liberationdata.mail.gmail.RateLimiter
+import org.liberationdata.mail.gmail.ThreadChanges
+import org.liberationdata.mail.store.ContentFiles
+import org.liberationdata.mail.store.MailStore
+import java.net.InetSocketAddress
+import java.net.ServerSocket
+import java.net.URI
+import java.net.http.HttpClient
+import java.net.http.HttpRequest
+import java.net.http.HttpResponse
+import java.nio.file.Files
+import java.util.Collections
+import kotlin.io.path.deleteRecursively
+import kotlin.test.AfterTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
+
+/**
+ * POST /api/threads/change: behind the secret, each thread changed in its own account's Gmail (a made-up one on
+ * localhost), and every thread that couldn't be named with why, never with what Gmail answered.
+ */
+class ApiChangesTest {
+    private val dir = Files.createTempDirectory("api-changes-test")
+    private val store = MailStore(dir.resolve("mail.db"))
+    private val secret = "s".repeat(64)
+    private val json = jacksonObjectMapper()
+    private val http = HttpClient.newHttpClient()
+    private val accounts = Accounts(
+        store, MemorySecrets(), AccountList(dir.resolve("accounts.json")), ContentFiles(dir), null,
+        gmailFor = { GmailClient(OAuthToken(it)) }, signIn = null, sync = false, log = {},
+    )
+    private val ada = Ids.account("ada@example.org")
+    private val bob = Ids.account("bob@example.org")
+    private val eve = Ids.account("eve@example.org")
+    private val gmail = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+    private val calls = Collections.synchronizedList(mutableListOf<String>())
+    private val port = ServerSocket(0).use { it.localPort }
+    private val server = ApiServer(
+        store, null, port, secret = secret, accounts = accounts,
+        // Ada's changes go to the made-up Gmail; Bob is signed in, but has no Gmail to change.
+        changesOf = { a -> if (a == ada) ThreadChanges(store, adaGmail()) else null },
+    )
+
+    private fun adaGmail(): GmailClient {
+        val token = dir.resolve("token.json")
+        Files.writeString(token, """{"token":"t","refresh_token":"r","token_uri":"http://127.0.0.1:1/none","client_id":"c","client_secret":"s","expiry":"2999-01-01T00:00:00Z"}""")
+        return GmailClient(OAuthToken(token), RateLimiter(1e6, burst = 1e6), base = "http://127.0.0.1:${gmail.address.port}/gmail")
+    }
+
+    init {
+        gmail.createContext("/gmail") { ex ->
+            ex.use {
+                val call = "${it.requestMethod} ${it.requestURI.path.removePrefix("/gmail")}"
+                calls += call
+                // t2's answer isn't JSON, and holds what an error must never repeat.
+                val body = if (call == "POST /threads/t2/modify") "token=at-secret Dear Ada" else "{}"
+                val bytes = body.toByteArray()
+                it.sendResponseHeaders(200, bytes.size.toLong())
+                it.responseBody.write(bytes)
+            }
+        }
+        gmail.start()
+        accounts.migrate(dir.resolve("no-token.json"))
+        for (email in listOf("ada@example.org", "bob@example.org")) {
+            accounts.add(SignedIn(email, json.createObjectNode().put("refresh_token", "rt").put("token", "at")))
+        }
+        for ((acct, t) in listOf(ada to "t1", ada to "t2", bob to "t1", eve to "t1")) {
+            store.saveFetched(acct, listOf(Mapping.parse(acct, GmailMessage("m$t", t, listOf("INBOX", "UNREAD"), "hi", 1000, 100, "text/plain", mapOf("from" to "Tess <tess@example.com>", "to" to Ids.emailOf(acct), "subject" to "Hi")))))
+        }
+        server.start()
+    }
+
+    @OptIn(kotlin.io.path.ExperimentalPathApi::class)
+    @AfterTest
+    fun stop() {
+        server.stop()
+        gmail.stop(0)
+        store.close()
+        dir.deleteRecursively()
+    }
+
+    private fun change(body: String, withSecret: Boolean = true, type: String = "application/json", at: Int = port): Pair<Int, Map<String, Any?>> {
+        val req = HttpRequest.newBuilder(URI.create("http://127.0.0.1:$at/api/threads/change"))
+            .POST(HttpRequest.BodyPublishers.ofString(body)).header("Content-Type", type)
+        if (withSecret) req.header("X-Mail-Secret", secret)
+        val res = http.send(req.build(), HttpResponse.BodyHandlers.ofString())
+        return res.statusCode() to json.readValue(res.body())
+    }
+
+    @Test
+    fun `only the app changes mail, with JSON that names 1 to 500 threads and a change Mail can make`() {
+        val one = """{"threads":["${Ids.thread(ada, "t1")}"],"unread":false}"""
+        assertEquals(403, change(one, withSecret = false).first)
+        assertEquals(415, change(one, type = "text/plain").first)
+        assertEquals(400, change("not json").first)
+        assertEquals(400, change("""{"threads":[],"unread":false}""").first)
+        assertEquals(400, change("""{"threads":${(1..501).map { "\"x$it\"" }},"unread":false}""").first)
+        assertEquals(400, change("""{"threads":["${Ids.thread(ada, "t1")}"],"mailbox":"spam"}""").first)
+        assertTrue(calls.isEmpty())
+    }
+
+    @Test
+    fun `changes each thread in its account's Gmail, and names those it couldn't, with why`() {
+        val ids = listOf(Ids.thread(ada, "t1"), Ids.thread(ada, "t2"), Ids.thread(bob, "t1"), Ids.thread(eve, "t1"), "gmail:nobody")
+        val (status, body) = change(json.writeValueAsString(mapOf("threads" to ids, "unread" to false)))
+        assertEquals(200, status)
+        assertTrue("POST /threads/t1/modify" in calls)
+        @Suppress("UNCHECKED_CAST") val failed = (body["failed"] as List<Map<String, String>>).associate { it["id"] to it["error"] }
+        assertEquals<Map<String?, String?>>(
+            mapOf(
+                ids[1] to "Gmail didn't make the change (JsonParseException).",
+                ids[2] to "Mail isn't signed in to bob@example.org.",
+                // Eve's mail isn't shown (no account): as good as gone.
+                ids[3] to "That conversation is gone.",
+                ids[4] to "That conversation is gone.",
+            ),
+            failed,
+        )
+        assertFalse(failed.values.any { "secret" in it!! || "Dear" in it })
+    }
+
+    @Test
+    fun `threads not reached in time fail untouched, so nothing changes after the window has put them back`() {
+        val late = ServerSocket(0).use { it.localPort }
+        val slow = ApiServer(store, null, late, secret = secret, accounts = accounts, changesOf = { ThreadChanges(store, adaGmail()) }, changeWithin = java.time.Duration.ZERO)
+        slow.start()
+        try {
+            val ids = listOf(Ids.thread(ada, "t1"), Ids.thread(ada, "t2"))
+            val (status, body) = change(json.writeValueAsString(mapOf("threads" to ids, "mailbox" to "archive")), at = late)
+            assertEquals(200, status)
+            assertEquals(listOf(ids[0] to ThreadChanges.TOO_SLOW, ids[1] to ThreadChanges.TOO_SLOW), (body["failed"] as List<*>).map { (it as Map<*, *>)["id"] to it["error"] })
+            assertTrue(calls.isEmpty())
+        } finally {
+            slow.stop()
+        }
+    }
+}

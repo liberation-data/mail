@@ -1,0 +1,138 @@
+/*
+ * The Outbox as people see it: a place in the sidebar while it holds something, its list, and the toasts that
+ * say what became of each message after its Compose window closed.
+ */
+import { useEffect, useState } from 'react'
+import { Button, useToast } from '@liberation-data/desk/react'
+import { Icon } from './icons'
+import { outbox, reopen, UNDO_SECONDS, useOutbox } from './outbox'
+import { SOURCE } from './source'
+import type { Queued } from './outbox'
+
+const toastId = (item: Queued) => `outbox:${item.message.sendId}`
+
+/**
+ * Tells what happens to each message: going (with Undo), sent, or not sent (with Edit). One for the app, inside its
+ * DeskShell, so it is heard whichever window is in front and after the Compose window has gone.
+ */
+export function OutboxToasts() {
+  const toast = useToast()
+  useEffect(
+    () =>
+      outbox.watch(({ kind, item }) => {
+        const id = toastId(item)
+        if (kind === 'added') {
+          toast.show({
+            id,
+            message: `Sending to ${item.toShown}…`,
+            action: { label: 'Undo', onSelect: () => undo(item) },
+            duration: UNDO_SECONDS * 1000,
+          })
+        } else if (kind === 'taken') {
+          // Taken back from the Outbox's list: its Sending toast's Undo has nothing left to undo.
+          toast.dismiss(id)
+        } else if (kind === 'sent') {
+          const prototype = SOURCE === 'service' ? '' : ' (a prototype: nothing left this computer)'
+          toast.show({ id, message: `Sent to ${item.toShown}${prototype}`, tone: 'ok', duration: 3000 })
+        } else if (item.state.k === 'failed') {
+          toast.show({
+            id,
+            message: `Not sent to ${item.toShown}. ${item.state.error}`,
+            tone: 'bad',
+            action: { label: 'Edit', onSelect: () => void reopen(item.message.sendId) },
+            // One Mail can't be sure about stays until it is read.
+            duration: item.state.uncertain ? 0 : 10_000,
+          })
+        }
+      }),
+    [toast],
+  )
+
+  // The desktop app asks before closing or quitting while messages wait (electron/outbox-guard.cjs).
+  useEffect(() => {
+    const native = (globalThis as { mailNative?: { outbox?: (count: number) => void } }).mailNative
+    if (!native?.outbox) return
+    const tell = () => native.outbox?.(outbox.items.length)
+    tell()
+    return outbox.subscribe(tell)
+  }, [])
+
+  const undo = (item: Queued) => {
+    if (!reopen(item.message.sendId)) toast.show({ id: toastId(item), message: 'Too late to undo: it is already on its way.' })
+  }
+  return null
+}
+
+/** What a message in the Outbox is doing, in words. */
+export function outboxStatus(item: Queued, now: number): string {
+  switch (item.state.k) {
+    case 'waiting': {
+      // Never more than the wait itself, though `now` is a moment old.
+      const s = Math.min(UNDO_SECONDS, Math.max(0, Math.ceil((item.state.until - now) / 1000)))
+      return s > 0 ? `Sending in ${s} s` : 'Sending…'
+    }
+    case 'sending':
+      return 'Sending…'
+    case 'failed':
+      return `Not sent. ${item.state.error}`
+  }
+}
+
+/** The Outbox's list: each message with what it is doing, and Undo, Edit or Send again. */
+export function OutboxList() {
+  const items = useOutbox()
+  const [now, setNow] = useState(() => Date.now())
+  const counting = items.some(i => i.state.k === 'waiting')
+  useEffect(() => {
+    if (!counting) return
+    // From now, not from when the last countdown stopped: a new one doesn't start at "Sending in 300 s".
+    setNow(Date.now())
+    const tick = window.setInterval(() => setNow(Date.now()), 250)
+    return () => window.clearInterval(tick)
+  }, [counting])
+
+  if (items.length === 0) {
+    return (
+      <div className="outbox-list">
+        <p className="outbox-empty">Outbox is empty.</p>
+      </div>
+    )
+  }
+  return (
+    <ul className="outbox-list" aria-label="Outbox">
+      {items.map(item => {
+        const id = item.message.sendId
+        const failed = item.state.k === 'failed'
+        return (
+          <li key={id} className="outbox-row">
+            <div className="outbox-text">
+              <div className="outbox-to">{item.toShown}</div>
+              <div className="outbox-subject">{item.message.subject || 'No subject'}</div>
+              {/* Not a live region: its countdown would be read out each second; the toasts say what happens. */}
+              <div className={failed ? 'outbox-status bad' : 'outbox-status'}>
+                {outboxStatus(item, now)}
+              </div>
+            </div>
+            <div className="outbox-actions">
+              {item.state.k === 'waiting' && (
+                <Button size="small" aria-label={`Undo: ${item.message.subject || 'No subject'}, to ${item.toShown}`} onClick={() => reopen(id)}>
+                  Undo
+                </Button>
+              )}
+              {failed && (
+                <>
+                  <Button size="small" aria-label={`Edit: ${item.message.subject || 'No subject'}, to ${item.toShown}`} onClick={() => reopen(id)}>
+                    Edit
+                  </Button>
+                  <Button size="small" icon={<Icon name="sent" />} aria-label={`Send again: ${item.message.subject || 'No subject'}, to ${item.toShown}`} onClick={() => outbox.retry(id)}>
+                    Send again
+                  </Button>
+                </>
+              )}
+            </div>
+          </li>
+        )
+      })}
+    </ul>
+  )
+}

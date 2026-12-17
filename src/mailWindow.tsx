@@ -1,0 +1,668 @@
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { flushSync } from 'react-dom'
+import type { ReactNode } from 'react'
+import {
+  Button,
+  InfoTip,
+  SegmentedControl,
+  Sidebar,
+  Split,
+  useCommand,
+  useDesk,
+  useDeskEvent,
+  useToast,
+  useWindowNote,
+  useWindowRoute,
+} from '@liberation-data/desk/react'
+import { person } from './data'
+import type { Thread } from './data'
+import { Icon } from './icons'
+import { MessageList } from './list'
+import type { RowAction } from './swipe'
+import { filesIn, filesMatching, MediaGrid, mediaEmpty, mediaWantsMore, threadsOf } from './others'
+import type { Found, MediaKind } from './others'
+import { Reader } from './reader'
+import { ANSWERS, chips, isQuestion, literal, marks, search, understand } from './search'
+import type { Filters, Hit } from './search'
+import { backToInbox, markRead, moveTo, onChangeFailed, placeOf, setFlagged, setUnread, threadById, threadsIn, undo, useThreads } from './store'
+import type { ViewId } from './store'
+import { Commands, isEditing, MODELS, ModelNote, peekPendingThread, SHOW_THREAD, takePendingThread, when } from './ui'
+import { loadMore, searchService, SOURCE, usePlaceTotal } from './source'
+import { anchorAtSelection, anchorOn, listKey, placeId, placeOfId, selectedIn } from './selection'
+import { useOutbox } from './outbox'
+import { newMessageRoute } from './compose'
+import { OutboxList } from './outboxView'
+import { accountLabels, useAccounts } from './accounts'
+import type { Anchor } from './selection'
+
+/*
+ * The one window. Search lives in it, in one field above the list, and changes the window in place: the
+ * list becomes results, All | Messages | Media chooses what kind, and Media fills the reading pane with
+ * the pictures and files that match. A question gets an answer above the results. Escape goes back.
+ * Media is also a place in the sidebar, for browsing every picture and file without searching.
+ */
+
+const VIEWS: Record<ViewId, string> = {
+  inbox: 'Inbox',
+  flagged: 'Flagged',
+  quiet: 'Quiet',
+  media: 'Media',
+  drafts: 'Drafts',
+  sent: 'Sent',
+  archive: 'Archive',
+  trash: 'Trash',
+}
+
+/** An account's own mailboxes, under it in the sidebar. */
+const ACCOUNT_MAILBOXES = ['inbox', 'drafts', 'sent', 'archive', 'trash'] as const
+/** The threads of one account (by address), or all of them. */
+const inAccount = (threads: readonly Thread[], account: string | null): readonly Thread[] =>
+  account ? threads.filter(t => t.account === account) : threads
+
+const ICONS: Record<ViewId, Parameters<typeof Icon>[0]['name']> = {
+  inbox: 'inbox',
+  flagged: 'flag',
+  quiet: 'quiet',
+  media: 'photo',
+  drafts: 'draft',
+  sent: 'sent',
+  archive: 'archive',
+  trash: 'trash',
+}
+
+type Scope = 'all' | 'messages' | 'media'
+
+/** The words of a passage, with the ones that matched marked. */
+function Marked({ text, words }: { readonly text: string; readonly words: readonly string[] }) {
+  if (!words.length) return <>{text}</>
+  const re = new RegExp(`(${words.map(literal).join('|')})`, 'gi')
+  return (
+    <>
+      {text.split(re).map((part, i) => (i % 2 ? <mark key={i}>{part}</mark> : part))}
+    </>
+  )
+}
+
+export function MailWindow({
+  onCompose,
+  onSearchWindow,
+}: {
+  readonly onCompose: (route: string) => void
+  /** Opens this search in a Mail window of its own. */
+  readonly onSearchWindow: (query: string) => void
+}) {
+  const [route] = useWindowRoute()
+  // A window opened for a search starts on it; the first Mail window has no route.
+  const opened = route?.startsWith('search:') ? route.slice(7) : ''
+  const threads = useThreads()
+  const accounts = useAccounts()
+  const signedIn = (accounts?.accounts ?? []).filter(a => a.state === 'signed-in').map(a => a.email)
+  const desk = useDesk()
+  const toast = useToast()
+  const labels = useMemo(() => accountLabels(signedIn), [signedIn.join(',')])
+  // A change Gmail refused is already back as it was: say so.
+  useEffect(() => onChangeFailed(message => toast.show({ message, tone: 'bad' })), [toast])
+  const [view, setView] = useState<ViewId>(() => {
+    const t = opened ? undefined : threadById(peekPendingThread())
+    return t ? placeOf(t) : 'inbox'
+  })
+  // One account's mailbox (its address), chosen under that account in the sidebar; null: every account's together.
+  const [account, setAccount] = useState<string | null>(null)
+  // Its section goes when it signs out, or when it is the only one left: back to every account's.
+  const accountShown = account !== null && signedIn.length > 1 && signedIn.includes(account)
+  useEffect(() => {
+    if (account !== null && accounts && !accountShown) setAccount(null)
+  }, [account, accounts, accountShown])
+  const [unreadOnly, setUnreadOnly] = useState(false)
+  const [query, setQuery] = useState(opened)
+  const [scope, setScope] = useState<Scope>('all')
+  // Which conversation is chosen; the selection itself is worked out from the list (see selection.ts).
+  // A person's page may have asked for one before this window opened.
+  /** An anchor on a thread in its own place, where it sits there: Trash then selects the one below it. */
+  const anchorInPlace = (t: Thread): Anchor => anchorOn(threadsIn(threads, placeOf(t)).map(x => x.id), t.id, listKey(placeOf(t), '', 'all', false))
+  const [anchor, setAnchor] = useState<Anchor>(() => {
+    const asked = opened ? null : takePendingThread()
+    const t = asked ? threadById(asked) : undefined
+    if (t) return anchorInPlace(t)
+    if (opened) return { id: null, index: 0, list: listKey('inbox', opened, 'all', false) }
+    return anchorOn(threadsIn(threads, 'inbox').map(x => x.id), 't-banksia', listKey('inbox', '', 'all', false))
+  })
+  // In a media place, the reading pane shows the grid until a message is opened from it.
+  const [reading, setReading] = useState(false)
+  // A row read while the unread filter is on stays until the selection moves, as Apple Mail's do.
+  const [kept, setKept] = useState<ReadonlySet<string>>(new Set())
+  const searchField = useRef<HTMLInputElement>(null)
+  const mediaSearch = useRef<HTMLInputElement>(null)
+
+  const filters = useMemo(() => (query.trim() ? understand(query) : null), [query])
+  // Memoised: a new object each render would re-run the search, and the effect below, on every render.
+  const searchFilters: Filters | null = useMemo(
+    () => (filters && scope === 'media' ? { ...filters, has: filters.has ?? 'attachment' } : filters),
+    [filters, scope],
+  )
+  // `kept`: in an unread search, the result being read stays, or reading it would empty the list one by one.
+  const localHits = useMemo(() => (searchFilters ? search(threads, searchFilters, kept) : null), [threads, searchFilters, kept])
+  // Real mail: the topic's words are searched in every body by the service, a moment after typing stops; the
+  // threads already here are searched meanwhile.
+  const [remote, setRemote] = useState<{ readonly filters: Filters; readonly hits: readonly Hit[] } | null>(null)
+  const searchesService = SOURCE === 'service' && Boolean(searchFilters?.topic.length)
+  useEffect(() => {
+    if (!searchesService || !searchFilters) return
+    const abort = new AbortController()
+    const timer = setTimeout(() => {
+      searchService(searchFilters, kept, fetch, abort.signal)
+        .then(found => setRemote({ filters: searchFilters, hits: found }))
+        .catch(e => abort.signal.aborted || console.warn('Search failed.', e))
+    }, 180)
+    return () => {
+      clearTimeout(timer)
+      abort.abort()
+    }
+    // `kept` changes as results are read; the search need not run again for it.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchesService, searchFilters])
+  const hits = useMemo(() => {
+    if (!searchesService || remote?.filters !== searchFilters) return localHits
+    // The threads as they are now (read since, flagged since), not as they were found.
+    return remote.hits.map(h => ({ ...h, thread: threads.find(t => t.id === h.thread.id) ?? h.thread }))
+  }, [searchesService, remote, searchFilters, localHits, threads])
+  const hitOf = (t: Thread): Hit | undefined => hits?.find(h => h.thread.id === t.id)
+
+  const listed: readonly Thread[] = useMemo(() => {
+    if (hits) return hits.map(h => h.thread)
+    const inView = inAccount(threadsIn(threads, view), account)
+    return unreadOnly ? inView.filter(t => t.unread || kept.has(t.id)) : inView
+  }, [hits, threads, view, account, unreadOnly, kept])
+
+  const mediaPlace = filters ? scope === 'media' : view === 'media'
+  // Media chosen in the sidebar, not a mail search's Media: the grid takes the list's place, with its own kind and
+  // search above it.
+  const [mediaKind, setMediaKind] = useState<MediaKind>('all')
+  const [mediaQuery, setMediaQuery] = useState('')
+  const mediaBrowse = mediaPlace && !filters
+  const files: Found[] = useMemo(() => {
+    if (!mediaPlace) return []
+    if (!hits) return filesMatching(filesIn(threadsIn(threads, 'media')), mediaKind, mediaQuery)
+    // The files that matched; a search with no topic matched every file of its kind.
+    return filesIn(hits.map(h => h.thread), new Set(hits.flatMap(h => h.matched.map(a => a.id))))
+  }, [mediaPlace, hits, threads, mediaKind, mediaQuery])
+  const showGrid = mediaPlace && !reading
+
+  const listName = listKey(placeId(view, account), query, scope, unreadOnly)
+  const selected = useMemo(() => selectedIn(listed.map(t => t.id), anchor, listName), [listed, anchor, listName])
+  // The Outbox is a place in the sidebar only while it holds something, as in Apple Mail.
+  const queued = useOutbox()
+  const [inOutbox, setInOutbox] = useState(false)
+  useEffect(() => {
+    if (queued.length === 0) setInOutbox(false)
+  }, [queued.length])
+  const showOutbox = inOutbox && !filters
+  // In the Outbox no conversation is shown, so none is acted on (Delete, Archive, Reply…); nor on Media's grid, which
+  // has no list beside it.
+  const thread = showOutbox || (mediaBrowse && showGrid) ? undefined : threadById(selected)
+  const placeTotal = usePlaceTotal(view, account)
+  // Real mail: the place's count is the service's, until every thread of it is here.
+  const shownCount = placeTotal != null && !unreadOnly && listed.length < placeTotal ? placeTotal : listed.length
+  /** Real mail: the next page of a place, as its list nears the end. */
+  const more = SOURCE === 'service' && !filters ? () => void loadMore(view) : undefined
+  // One account's mailbox is the pages of all accounts', filtered: a list too short to scroll would never ask for
+  // more, so it is filled until it holds a screenful or all that account has there.
+  const accountShort = SOURCE === 'service' && account !== null && !filters && !unreadOnly && placeTotal != null && listed.length < Math.min(placeTotal, 50)
+  // So is Media narrowed to a kind or a search, until it shows a screenful or all of Media is here.
+  const mediaShort =
+    SOURCE === 'service' && mediaBrowse && mediaWantsMore(mediaKind !== 'all' || Boolean(mediaQuery.trim()), threadsIn(threads, 'media').length, placeTotal, files.length)
+  useEffect(() => {
+    if (accountShort || mediaShort) void loadMore(view)
+  }, [accountShort, mediaShort, view, threads.length])
+  const quietTotal = usePlaceTotal('quiet')
+  const quietCount = Math.max(quietTotal ?? 0, threadsIn(threads, 'quiet').length)
+  const quietUnread = threadsIn(threads, 'quiet').filter(t => t.unread).length
+  const question = filters && scope === 'all' && isQuestion(query) ? hits?.[0] : undefined
+
+  useWindowNote(filters ? 'Search' : showOutbox ? 'Outbox' : account ? `${VIEWS[view]} — ${labels.get(account) ?? account}` : VIEWS[view])
+
+  /** Chooses a conversation in the list as it is now. */
+  const choose = (id: string | null) => setAnchor(anchorOn(listed.map(t => t.id), id, listName))
+  /** Before a change takes `t` out of the list: if it is selected, the one below it is selected next. */
+  const leaving = (t: Thread) => t.id === selected && setAnchor(a => anchorAtSelection(listed.map(x => x.id), a, listName))
+
+  // Reading marks read, in one place: when a conversation is what the reader shows, not the Media grid.
+  // One that was unread stays in an unread list until the selection moves (`kept`).
+  useEffect(() => {
+    if (!selected || showGrid) return
+    if (threadById(selected)?.unread) {
+      setKept(new Set([selected]))
+      markRead(selected)
+    } else if (!kept.has(selected)) setKept(new Set())
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selected, showGrid])
+
+  // Leaving the list lets go of it: back in Unread, or in another place, a conversation read here is gone, as in
+  // Apple Mail. And coming back to a list is not a removal from it: the selection doesn't slide onto the next
+  // conversation (which, in Unread, would mark it read unasked), so the anchor no longer counts as chosen here.
+  const listChanges = useRef(0)
+  useEffect(() => {
+    if (listChanges.current++ === 0) return
+    setKept(new Set())
+    setAnchor(a => ({ ...a, list: '' }))
+  }, [unreadOnly, view, account])
+
+  // A new search, kind or place starts on its grid again.
+  useEffect(() => setReading(false), [query, scope, view])
+
+  /** Leaves the search; the next one starts on All. */
+  const clearSearch = () => {
+    setQuery('')
+    setScope('all')
+  }
+
+  // A person's page asks to show a thread here.
+  useDeskEvent<{ id: string }>(SHOW_THREAD, e => {
+    const t = threadById(e.payload.id)
+    // Only the first Mail window answers: a search window keeps its search.
+    if (!t || opened) return
+    takePendingThread()
+    clearSearch()
+    setView(placeOf(t))
+    setAccount(null)
+    setUnreadOnly(false)
+    setAnchor(anchorInPlace(t))
+    desk.focus('mail')
+  })
+
+  const announce = (label: string) =>
+    toast.show({
+      id: 'undo',
+      message: label === 'Move to Trash' ? 'Moved to Trash' : label === 'Archive' ? 'Archived' : label,
+      action: { label: 'Undo', onSelect: () => undo() },
+      duration: 7000,
+    })
+
+  /** Moves a thread out of the list, with Undo; the selection moves to the next. */
+  const move = (t: Thread, to: Parameters<typeof moveTo>[1]) => {
+    leaving(t)
+    announce(moveTo([t.id], to))
+  }
+  const trash = (t: Thread) => move(t, 'trash')
+  const archive = (t: Thread) => move(t, 'archive')
+  const flag = (t: Thread) => {
+    leaving(t)
+    announce(setFlagged([t.id], !t.flagged) === 'Flag' ? 'Flagged' : 'Unflagged')
+  }
+
+  const actions = (t: Thread): { leading: RowAction; trailing: RowAction } => ({
+    leading: { label: t.flagged ? 'Unflag' : 'Flag', icon: <Icon name="flag" size={18} />, tone: 'flag', removes: false, run: () => flag(t) },
+    trailing:
+      t.mailbox === 'trash'
+        ? { label: 'Inbox', icon: <Icon name="inbox" size={18} />, tone: 'neutral', removes: true, run: () => move(t, 'inbox') }
+        : { label: 'Trash', icon: <Icon name="trash" size={18} />, tone: 'bad', removes: true, run: () => trash(t) },
+  })
+
+  const goTo = (v: ViewId, acct: string | null = null) => {
+    clearSearch()
+    setInOutbox(false)
+    setView(v)
+    setAccount(acct)
+    // Choosing Media again, while reading a message from it, goes back to the grid; like the mail search, Media's own
+    // starts afresh.
+    setReading(false)
+    setMediaKind('all')
+    setMediaQuery('')
+  }
+
+  useCommand(Commands.trash, () => thread && trash(thread), { enabled: Boolean(thread && thread.mailbox !== 'trash') })
+  useCommand(Commands.archive, () => thread && archive(thread), { enabled: Boolean(thread && thread.mailbox !== 'archive') })
+  useCommand(Commands.flag, () => thread && flag(thread), { enabled: Boolean(thread) })
+  useCommand(Commands.toggleRead, () => thread && announce(setUnread([thread.id], !thread.unread)), { enabled: Boolean(thread) })
+  useCommand(Commands.unreadOnly, () => setUnreadOnly(u => !u))
+  // Media's grid has no mail search beside it: Find searches Media.
+  useCommand(Commands.findInMail, () => {
+    if (!mediaBrowse) return searchField.current?.focus()
+    flushSync(() => setReading(false))
+    mediaSearch.current?.focus()
+  })
+  useCommand(Commands.showMedia, () => goTo('media'))
+  // New message, the button or File › New message with this window in front, starts from the account it shows.
+  const newMessage = () => onCompose(newMessageRoute(accountShown ? account : null))
+  useCommand(Commands.compose, newMessage)
+  useCommand(Commands.reply, () => thread && onCompose(`reply:${thread.id}`), { enabled: Boolean(thread) })
+  useCommand(Commands.replyAll, () => thread && onCompose(`replyAll:${thread.id}`), { enabled: Boolean(thread) })
+  useCommand(Commands.forward, () => thread && onCompose(`forward:${thread.id}`), { enabled: Boolean(thread) })
+  useCommand(Commands.next, () => step(1), { enabled: (mediaBrowse ? files : listed).length > 0 && !showOutbox })
+  useCommand(Commands.previous, () => step(-1), { enabled: (mediaBrowse ? files : listed).length > 0 && !showOutbox })
+  useCommand(Commands.undo, () => undo(), { enabled: () => !isEditing() })
+
+  const step = (by: number) => {
+    // In Media's grid, the messages its files came in, as the grid shows them; the list is hidden.
+    const order = mediaBrowse ? threadsOf(files) : listed
+    const i = order.findIndex(t => t.id === thread?.id)
+    const next = order[Math.max(0, Math.min(order.length - 1, i + by))]
+    if (next) open(next.id)
+  }
+
+  /** Choosing a row: in a media place, the grid gives way to the message. */
+  const open = (id: string) => {
+    choose(id)
+    if (mediaPlace) setReading(true)
+  }
+
+  const count = (v: ViewId, acct: string | null = null) => {
+    const list = inAccount(threadsIn(threads, v), acct)
+    const n = v === 'drafts' ? list.length : list.filter(t => t.unread).length
+    return n > 0 ? n : undefined
+  }
+
+  const sidebar = (
+    <div className="mail-side">
+      <Sidebar
+        label="Mailboxes"
+        value={showOutbox ? 'outbox' : filters ? '' : placeId(view, account)}
+        onChange={id => {
+          if (id !== 'outbox') {
+            const { view: v, account: acct } = placeOfId(id)
+            return goTo(v as ViewId, acct)
+          }
+          clearSearch()
+          setInOutbox(true)
+        }}
+        sections={[
+          {
+            id: 'mailboxes',
+            label: 'Mailboxes',
+            items: [
+              ...(['inbox', 'flagged', 'drafts'] as const).map(v => ({ id: v, label: VIEWS[v], icon: <Icon name={ICONS[v]} />, badge: count(v) })),
+              ...(queued.length > 0 ? [{ id: 'outbox', label: 'Outbox', icon: <Icon name="sent" />, badge: queued.length }] : []),
+              ...(['sent', 'archive', 'trash'] as const).map(v => ({ id: v, label: VIEWS[v], icon: <Icon name={ICONS[v]} />, badge: count(v) })),
+            ],
+          },
+          // With more than one account, each has its own mailboxes under it, as in Apple Mail; those above hold all.
+          ...(signedIn.length > 1
+            ? signedIn.map(email => ({
+                id: `account:${email}`,
+                label: labels.get(email) ?? email,
+                items: ACCOUNT_MAILBOXES.map(v => ({ id: placeId(v, email), label: VIEWS[v], icon: <Icon name={ICONS[v]} />, badge: count(v, email) })),
+              }))
+            : []),
+          {
+            id: 'smart',
+            label: 'Sorted for you',
+            items: (['quiet', 'media'] as const).map(v => ({ id: v, label: VIEWS[v], icon: <Icon name={ICONS[v]} />, badge: v === 'quiet' ? count(v) : undefined })),
+          },
+        ]}
+      />
+    </div>
+  )
+
+  const header = (
+    <div className="list-head">
+      <div className="list-tools">
+        <div className="search">
+          <Icon name="search" />
+          <input
+            ref={searchField}
+            type="search"
+            aria-label="Search mail"
+            placeholder={SOURCE === 'service' ? 'Search' : 'Search in plain words'}
+            value={query}
+            onChange={e => {
+              setQuery(e.target.value)
+              // A new search starts on All.
+              if (!e.target.value.trim()) setScope('all')
+            }}
+            onKeyDown={e => {
+              // A search window has no Open in window: it is one already.
+              if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && query.trim() && !opened) {
+                e.preventDefault()
+                onSearchWindow(query.trim())
+                clearSearch()
+                return
+              }
+              if (e.key === 'ArrowDown') {
+                e.preventDefault()
+                ;(e.currentTarget.closest('.list-pane')?.querySelector('[role="listbox"]') as HTMLElement | null)?.focus()
+              }
+            }}
+          />
+        </div>
+        <Button intent="quiet" size="small" icon={<Icon name="compose" />} onClick={newMessage}>
+          New message
+        </Button>
+      </div>
+      {filters ? (
+        <div className="understood" aria-live="polite">
+          <div className="chips">
+            {chips(filters).map(c => (
+              <span key={c} className="chip">{c}</span>
+            ))}
+          </div>
+          <div className="list-title">
+            <SegmentedControl
+              size="small"
+              label="Show"
+              value={scope}
+              onChange={setScope}
+              options={[
+                { value: 'all', label: 'All' },
+                { value: 'messages', label: 'Messages' },
+                { value: 'media', label: 'Media' },
+              ]}
+            />
+            <span className="found">{scope === 'media' ? `${files.length} files` : `${hits?.length ?? 0} found`}</span>
+            {!opened && (
+              <Button
+                intent="quiet"
+                size="small"
+                title="Ctrl+Enter in the search field does this too"
+                onClick={() => {
+                  onSearchWindow(query.trim())
+                  clearSearch()
+                }}
+              >
+                Open in window
+              </Button>
+            )}
+          </div>
+          <ModelNote model={MODELS.understand} what="Understood" />
+        </div>
+      ) : showOutbox ? (
+        <div className="list-title">
+          <h2>
+            Outbox
+            <span className="list-count">{queued.length}</span>
+          </h2>
+        </div>
+      ) : (
+        <div className="list-title">
+          <h2>
+            {VIEWS[view]}
+            <span className="list-count">{view === 'media' ? `${files.length} files` : shownCount}</span>
+          </h2>
+          {view !== 'media' && (
+            <SegmentedControl
+              size="small"
+              label="Show"
+              value={unreadOnly ? 'unread' : 'all'}
+              onChange={v => setUnreadOnly(v === 'unread')}
+              options={[
+                { value: 'all', label: 'All' },
+                { value: 'unread', label: 'Unread' },
+              ]}
+            />
+          )}
+        </div>
+      )}
+      {!filters && !showOutbox && view === 'inbox' && quietCount > 0 && (
+        <div className="quiet-banner">
+          <Icon name="quiet" />
+          <button type="button" className="link" onClick={() => goTo('quiet')}>
+            {quietCount} newsletters and notifications in Quiet{quietUnread ? `, ${quietUnread} unread` : ''}
+          </button>
+          <InfoTip label="Why are these in Quiet?" align="end">
+            {MODELS.understand}, on this computer, moves mail that a sender sends to many people (newsletters, receipts, alerts) out of the
+            Inbox, so the Inbox is people writing to you. Nothing is hidden or deleted: Quiet keeps them, and Move to Inbox brings one
+            back.
+          </InfoTip>
+        </div>
+      )}
+    </div>
+  )
+
+  const answer = question && (
+    <aside className="answer" aria-label="Answer">
+      <p>{ANSWERS[question.thread.id] ?? question.passage?.text}</p>
+      <div className="answer-foot">
+        <button type="button" className="link" onClick={() => open(question.thread.id)}>
+          From {person(question.passage?.from ?? question.thread.messages.at(-1)!.from).name}, {when(question.passage?.at ?? question.thread.messages.at(-1)!.at)}
+        </button>
+        <ModelNote model={MODELS.understand} what="Answered" />
+      </div>
+    </aside>
+  )
+
+  const detail = (t: Thread): ReactNode => {
+    const h = hitOf(t)
+    if (!h || !filters?.topic.length) return null
+    // Looking for pictures: say what is in the one that matched, not a sentence of the mail.
+    const picture = searchFilters?.has ? h.matched.find(a => a.caption) : undefined
+    if (picture?.caption) {
+      return (
+        <div className="row-snippet passage">
+          <Icon name="photo" size={12} /> <Marked text={picture.caption} words={marks(picture.caption, filters.topic)} />
+        </div>
+      )
+    }
+    if (!h.passage) return null
+    return (
+      <div className="row-snippet passage">
+        {h.passage.from !== t.messages.at(-1)!.from && <strong>{person(h.passage.from).name.split(' ')[0]}: </strong>}
+        “<Marked text={h.passage.text} words={marks(h.passage.text, filters.topic)} />”
+      </div>
+    )
+  }
+
+  const list = (
+    // Escape leaves the search from the field or the results.
+    <div className="list-pane" onKeyDown={e => e.key === 'Escape' && clearSearch()}>
+      {header}
+      {answer}
+      <MessageList
+        label={filters ? 'Search results' : VIEWS[view]}
+        threads={listed}
+        selected={selected}
+        onSelect={open}
+        actions={actions}
+        onDelete={() => thread && thread.mailbox !== 'trash' && trash(thread)}
+        onEndReached={more}
+        detail={filters ? detail : undefined}
+        extra={hits ? (scope !== 'messages' ? t => hitOf(t)?.matched : undefined) : view === 'media' ? t => t.messages.flatMap(m => m.attachments ?? []) : undefined}
+        badge={t =>
+          view === 'quiet' && !filters && t.quiet ? (
+            <span className="reason">
+              {t.quiet === 'newsletter' ? 'Newsletter' : 'Notification'}
+              <button
+                type="button"
+                className="link"
+                onClick={e => {
+                  e.stopPropagation()
+                  leaving(t)
+                  announce(backToInbox([t.id]))
+                }}
+              >
+                Move to Inbox
+              </button>
+            </span>
+          ) : null
+        }
+        empty={
+          filters ? (
+            <p>Nothing matches. Try fewer words.</p>
+          ) : unreadOnly ? (
+            <p>No unread mail in {VIEWS[view]}.</p>
+          ) : (
+            <p>{VIEWS[view]} is empty.</p>
+          )
+        }
+      />
+    </div>
+  )
+
+  const outboxList = (
+    <div className="list-pane">
+      {header}
+      <OutboxList />
+    </div>
+  )
+
+  const right = showOutbox ? (
+    <div className="reader-empty">
+      <Icon name="sent" size={40} />
+      <p>Messages wait here a few seconds, so you can undo them, and then they are sent.</p>
+    </div>
+  ) : showGrid ? (
+    <MediaGrid
+      label={filters || mediaQuery.trim() || mediaKind !== 'all' ? 'Matching pictures and files' : 'Pictures and files'}
+      head={
+        mediaBrowse ? (
+          <>
+            <SegmentedControl
+              size="small"
+              label="Kind"
+              value={mediaKind}
+              onChange={setMediaKind}
+              options={[
+                { value: 'all', label: 'All' },
+                { value: 'photo', label: 'Photos' },
+                { value: 'document', label: 'Documents' },
+                { value: 'file', label: 'Other' },
+              ]}
+            />
+            <div className="search">
+              <Icon name="search" />
+              <input
+                ref={mediaSearch}
+                type="search"
+                aria-label="Search Media"
+                placeholder="Search Media"
+                value={mediaQuery}
+                onChange={e => setMediaQuery(e.target.value)}
+                onKeyDown={e => {
+                  if (e.key === 'Escape' && mediaQuery) {
+                    e.preventDefault()
+                    setMediaQuery('')
+                  }
+                }}
+              />
+            </div>
+          </>
+        ) : undefined
+      }
+      items={files}
+      empty={mediaBrowse ? mediaEmpty(mediaKind, mediaQuery) : undefined}
+      onEndReached={more}
+      onOpen={f => {
+        choose(f.thread.id)
+        setReading(true)
+      }}
+    />
+  ) : (
+    <Reader
+      thread={thread}
+      wasUnread={Boolean(thread && (thread.unread || kept.has(thread.id)))}
+      onReply={mode => thread && onCompose(`${mode}:${thread.id}`)}
+      back={mediaPlace ? { label: filters ? 'Matching Media' : 'Media', onBack: () => setReading(false) } : undefined}
+    />
+  )
+
+  return (
+    <Split side={sidebar} size={210} min={160} max="30%" remember="mail.sidebar" label="Resize mailboxes">
+      {/* Media fills the window beside the sidebar, as Photos does: the list column is for mail. */}
+      {mediaBrowse && !showOutbox ? (
+        right
+      ) : (
+        <Split side={showOutbox ? outboxList : list} size={380} min={280} max="55%" remember="mail.list" label="Resize message list">
+          {right}
+        </Split>
+      )}
+    </Split>
+  )
+}

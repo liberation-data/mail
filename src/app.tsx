@@ -1,0 +1,336 @@
+import { useCallback, useState } from 'react'
+import type { ReactNode } from 'react'
+import { createDesk, DeskCommands, isHostWindow, isInstalledApp, localLayoutStore, windowType, WINDOW_SIZES } from '@liberation-data/desk'
+import type { HostWindow } from '@liberation-data/desk'
+import type { WindowLimits } from '@liberation-data/desk'
+import { EditorCommands } from '@liberation-data/desk/editor'
+import {
+  Button,
+  appWindowTitle,
+  Desktop,
+  DeskShell,
+  MenuBar,
+  menuAction,
+  menuCommand,
+  menuSeparator,
+  Toggle,
+  useCommand,
+  useDeskApp,
+  useDeskState,
+  useDocumentTitle,
+  useLook,
+  windowMenuItems,
+} from '@liberation-data/desk/react'
+import type { DeskApp, Menu, MenuHost } from '@liberation-data/desk/react'
+import { person } from './data'
+import { Icon } from './icons'
+import { MailWindow } from './mailWindow'
+import { Compose, PersonPage } from './others'
+import { useCanUndo } from './store'
+import { Commands, MODELS } from './ui'
+import { originalRoute, setComposeOpener } from './outbox'
+import { OutboxToasts } from './outboxView'
+import { signedIn, useAccounts } from './accounts'
+import { SOURCE } from './source'
+import { ServiceAccountsSettings, Welcome } from './accountsView'
+
+// Each kind of window opens where it was last left (Compose where the last message was written), kept in this browser.
+export const desk = createDesk({ storageScope: 'mail', layouts: localLayoutStore('mail', 'mail') })
+
+type Kind = 'mail' | 'compose' | 'person'
+
+const LIMITS: Record<Kind, WindowLimits | null> = {
+  mail: { minWidth: 760, minHeight: 420 },
+  compose: { ...WINDOW_SIZES.form, minWidth: 420, minHeight: 360 },
+  person: { ...WINDOW_SIZES.form, minWidth: 380 },
+}
+
+const compose = (route: string) => {
+  // A second message is a second window.
+  const id = desk.openInstance('compose', { route })
+  desk.setRoute(id, route)
+}
+// Undo Send, or Edit on a message that wasn't sent, reopens it in a Compose window.
+setComposeOpener(compose)
+
+/** A search in a Mail window of its own, beside the first. */
+const searchWindow = (query: string) => {
+  const route = `search:${query}`
+  const id = desk.openInstance('mail', { route })
+  desk.setRoute(id, route)
+}
+
+function title(id: string): string {
+  switch (windowType(id) as Kind) {
+    case 'mail': {
+      const route = desk.getState().routes?.[id] ?? ''
+      return route.startsWith('search:') ? `“${route.slice(7)}”` : 'Liberation Mail'
+    }
+    case 'person': return person(desk.getState().routes?.[id] ?? '').name
+    case 'compose': {
+      // A message reopened from the Outbox keeps its title: Reply, Forward or New Message (a window's name, in title case).
+      const route = originalRoute(desk.getState().routes?.[id] ?? '')
+      return route.startsWith('reply') ? 'Reply' : route.startsWith('forward') ? 'Forward' : 'New Message'
+    }
+    default: return id
+  }
+}
+
+/** The mail; or, with real mail and no account signed in, the first-run sign-in. */
+function MailOrWelcome() {
+  const accounts = useAccounts()
+  if (accounts && !signedIn(accounts)) return <Welcome />
+  return <MailWindow onCompose={compose} onSearchWindow={searchWindow} />
+}
+
+const renderWindow = (id: string): ReactNode => {
+  switch (windowType(id) as Kind) {
+    case 'mail': return <MailOrWelcome />
+    case 'compose': return <Compose />
+    case 'person': return <PersonPage />
+    default: return null
+  }
+}
+
+const AppCommands = { compose: Commands.compose, showMail: 'mail.showMail' } as const
+
+/**
+ * The desktop app's real window, when it has no title bar of the system's (desk issue): on Linux the menu bar is its
+ * frame, dragging it and drawing its controls, and the main window inside has no frame of its own. A Mac keeps its
+ * system menu bar, and in a browser tab there is no such window.
+ */
+const nativeWindow: HostWindow | null = (() => {
+  const native = (globalThis as { mailNative?: { platform?: unknown; window?: unknown } }).mailNative
+  return native?.platform === 'linux' && isHostWindow(native.window) ? native.window : null
+})()
+
+/**
+ * On a Mac, the desktop app's menu bar is the system's: the page publishes its menus there (native-menus.cjs) and
+ * draws none. In a browser tab, and off a Mac, the page draws Desk's.
+ */
+const nativeMenus: MenuHost | null = (() => {
+  const native = (globalThis as { mailNative?: { platform?: unknown; menus?: MenuHost } }).mailNative
+  return native?.platform === 'darwin' && native.menus ? native.menus : null
+})()
+
+/** The main window: the one Mail opens with, drawn bare in the desktop app's own window, whose frame is enough. */
+const isMainWindow = (id: string) => id === 'mail'
+const bareMain = Boolean(nativeWindow || nativeMenus)
+
+function MailMenuBar() {
+  useCommand(AppCommands.showMail, () => desk.open('mail'), { at: 'app' })
+  // A Mail window in front answers first, starting from the account it shows; anywhere else, a plain new message.
+  useCommand(AppCommands.compose, () => compose('new'), { at: 'app' })
+  const state = useDeskState()
+  const look = useLook()
+  const app = useDeskApp()
+  const canUndo = useCanUndo()
+  // ⌘N and ⌘R belong to the browser in a tab; an installed app takes them, as Apple Mail does.
+  const installed = isInstalledApp()
+  const menus: Menu[] = [
+    { id: 'app', label: 'Liberation Mail', emphasis: true, items: [] },
+    {
+      id: 'file',
+      label: 'File',
+      items: [
+        // In a browser tab ⌘N is the browser's (a new window), so the tab uses a key no browser takes.
+        menuCommand('New message', AppCommands.compose, { shortcut: installed ? 'mod+n' : 'mod+alt+n' }),
+        menuSeparator(),
+        menuCommand('Close window', DeskCommands.closeWindow, { shortcut: installed ? 'mod+w' : 'alt+w' }),
+      ],
+    },
+    {
+      id: 'edit',
+      label: 'Edit',
+      items: [
+        menuCommand(canUndo ? `Undo ${canUndo}` : 'Undo', Commands.undo, { shortcut: 'mod+z' }),
+        menuSeparator(),
+        // The editor's, answered while a message's body has focus (desk/editor).
+        menuCommand('Paste and match style', EditorCommands.pasteAndMatchStyle, { shortcut: 'mod+alt+shift+v' }),
+        menuCommand('Paste as quotation', EditorCommands.pasteAsQuotation, { shortcut: 'mod+shift+v' }),
+        menuSeparator(),
+        menuCommand('Find in mail…', Commands.findInMail, { shortcut: 'mod+alt+f' }),
+      ],
+    },
+    {
+      id: 'view',
+      label: 'View',
+      items: [
+        menuCommand('Show unread only', Commands.unreadOnly, { shortcut: 'mod+shift+u' }),
+        menuCommand('Media', Commands.showMedia, { shortcut: 'mod+alt+t' }),
+        menuSeparator(),
+        menuCommand('Expand all messages', Commands.expandAll, { shortcut: 'mod+alt+arrowright' }),
+        menuCommand('Collapse all messages', Commands.collapseAll, { shortcut: 'mod+alt+arrowleft' }),
+      ],
+    },
+    {
+      // As Apple Mail's: what a message's body can be made, answered by the editor while it has focus.
+      id: 'format',
+      label: 'Format',
+      items: [
+        menuCommand('Bold', EditorCommands.bold, { shortcut: 'mod+b' }),
+        menuCommand('Italic', EditorCommands.italic, { shortcut: 'mod+i' }),
+        menuSeparator(),
+        menuCommand('Bulleted list', EditorCommands.bulletList),
+        menuCommand('Numbered list', EditorCommands.numberedList),
+        menuSeparator(),
+        menuCommand('Increase quote level', EditorCommands.quoteMore, { shortcut: "mod+'" }),
+        menuCommand('Decrease quote level', EditorCommands.quoteLess, { shortcut: "mod+alt+'" }),
+      ],
+    },
+    {
+      id: 'message',
+      label: 'Message',
+      items: [
+        menuCommand('Reply', Commands.reply, installed ? { shortcut: 'mod+r' } : {}),
+        menuCommand('Reply all', Commands.replyAll, { shortcut: 'mod+shift+r' }),
+        menuCommand('Forward', Commands.forward, { shortcut: 'mod+shift+f' }),
+        menuSeparator(),
+        menuCommand('Next message', Commands.next, { shortcut: 'mod+alt+arrowdown' }),
+        menuCommand('Previous message', Commands.previous, { shortcut: 'mod+alt+arrowup' }),
+        menuSeparator(),
+        menuCommand('Flag', Commands.flag, { shortcut: 'mod+shift+l' }),
+        menuCommand('Mark as read or unread', Commands.toggleRead, { shortcut: 'mod+shift+m' }),
+        menuCommand('Archive', Commands.archive, { shortcut: 'mod+ctrl+a' }),
+        menuCommand('Move to Trash', Commands.trash, { shortcut: 'mod+backspace' }),
+      ],
+    },
+    {
+      id: 'window',
+      label: 'Window',
+      items: () => [
+        // The bare main window is the app's window itself: minimizing or maximizing it is the real window's.
+        ...(nativeWindow && isMainWindow(state.stack.at(-1) ?? '')
+          ? [menuAction('Minimize', () => nativeWindow.minimize(), { shortcut: 'mod+m' }), menuAction('Maximize', () => nativeWindow.zoom())]
+          : [
+              menuCommand('Minimize', DeskCommands.minimizeWindow, { shortcut: 'mod+m' }),
+              menuCommand(look === 'mac' ? 'Zoom' : 'Maximize', DeskCommands.zoomWindow),
+            ]),
+        menuCommand('Arrange', DeskCommands.arrange, { shortcut: 'mod+alt+a' }),
+        menuSeparator(),
+        // With no dock, this is how the main window comes back once closed, as in Apple Mail.
+        menuCommand('Liberation Mail', AppCommands.showMail, { shortcut: 'mod+alt+0' }),
+        menuSeparator(),
+        ...windowMenuItems(state, id => desk.focus(id), id => appWindowTitle(app, id) ?? title(id)),
+      ],
+    },
+  ]
+  return <MenuBar menus={menus} {...(nativeMenus ? { host: nativeMenus } : nativeWindow ? { frame: nativeWindow } : {})} />
+}
+
+function BrowserTitle() {
+  useDocumentTitle(title, { app: 'Liberation Mail' })
+  return null
+}
+
+function ReadingSettings() {
+  const [threads, setThreads] = useState(true)
+  const [markRead, setMarkRead] = useState(true)
+  const [summaries, setSummaries] = useState(true)
+  return (
+    <div className="settings-rows">
+      <Toggle checked={threads} onChange={setThreads} label="Group messages into conversations" description="Replies show under the message they answer." />
+      <Toggle checked={markRead} onChange={setMarkRead} label="Mark as read when shown" />
+      <Toggle checked={summaries} onChange={setSummaries} label="Summarise long conversations" description={`Written by ${MODELS.summary}, on this computer.`} />
+    </div>
+  )
+}
+
+function QuietSettings() {
+  const [on, setOn] = useState(true)
+  return (
+    <div className="settings-rows">
+      <Toggle
+        checked={on}
+        onChange={setOn}
+        label="Move newsletters and notifications to Quiet"
+        description={`${MODELS.understand}, on this computer, decides from the sender and the message. Nothing is deleted.`}
+      />
+    </div>
+  )
+}
+
+function ModelsSettings() {
+  const rows: [string, string][] = [
+    ['Understanding searches', MODELS.understand],
+    ['Matching by meaning', MODELS.embed],
+    ['Describing pictures', MODELS.vision],
+    ['Summaries and drafts', MODELS.summary],
+  ]
+  return (
+    <div className="settings-rows">
+      <p className="desk-text-small desk-text-muted">
+        Every model runs on this computer through Fornax4j. Your mail is never sent anywhere to be read. In this prototype the models are
+        simulated.
+      </p>
+      <dl className="models">
+        {rows.map(([what, model]) => (
+          <div key={what}>
+            <dt>{what}</dt>
+            <dd>{model}</dd>
+          </div>
+        ))}
+      </dl>
+    </div>
+  )
+}
+
+function AccountsSettings() {
+  return (
+    <div className="settings-rows">
+      <dl className="models">
+        <div>
+          <dt>Gmail</dt>
+          <dd>alex@example.com · Connected</dd>
+        </div>
+      </dl>
+      <p className="desk-text-small desk-text-muted">Microsoft and other IMAP accounts come later.</p>
+    </div>
+  )
+}
+
+const APP: DeskApp = {
+  name: 'Liberation Mail',
+  icon: <span className="app-icon"><Icon name="inbox" size={28} /></span>,
+  version: '0.0.1 (prototype)',
+  description: 'Mail that stays on your computer, with search that understands you.',
+  note: 'A prototype: all mail here is made up, and the AI is simulated.',
+  settings: {
+    layout: 'sidebar',
+    appearance: { scheme: true, look: true },
+    sections: [
+      { id: 'accounts', title: 'Accounts', group: 'Liberation Mail', icon: <Icon name="person" />, content: SOURCE === 'service' ? <ServiceAccountsSettings /> : <AccountsSettings /> },
+      { id: 'reading', title: 'Reading', group: 'Liberation Mail', icon: <Icon name="inbox" />, content: <ReadingSettings /> },
+      { id: 'quiet', title: 'Quiet', group: 'Liberation Mail', icon: <Icon name="quiet" />, content: <QuietSettings /> },
+      { id: 'models', title: 'On-device AI', group: 'Liberation Mail', icon: <Icon name="sparkle" />, content: <ModelsSettings /> },
+    ],
+  },
+}
+
+desk.open('mail')
+
+export function App() {
+  const limits = useCallback((id: string) => LIMITS[windowType(id) as Kind] ?? null, [])
+  return (
+    <DeskShell desk={desk} app={APP}>
+      <div className="app">
+        <BrowserTitle />
+        <MailMenuBar />
+        <OutboxToasts />
+        <main className="screen">
+          <Desktop
+            title={title}
+            limits={limits}
+            {...(bareMain ? { bare: isMainWindow } : {})}
+            renderWindow={renderWindow}
+            empty={
+              <div className="desk-on-wallpaper empty">
+                <Button onClick={() => desk.open('mail')}>Open Liberation Mail</Button>
+              </div>
+            }
+          />
+        </main>
+      </div>
+    </DeskShell>
+  )
+}

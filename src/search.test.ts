@@ -1,0 +1,268 @@
+import { describe, expect, it } from 'vitest'
+import { NOW, THREADS } from './data'
+import type { Thread } from './data'
+import { chips, isQuestion, marks, search, understand } from './search'
+
+const ids = (q: string, threads: readonly Thread[] = THREADS) => search(threads, understand(q)).map(h => h.thread.id)
+
+describe('understand', () => {
+  it('reads a sender, a kind of file and a topic', () => {
+    const f = understand('photos of nature from Lena')
+    expect(f.from).toEqual({ label: 'Lena Vos', ids: ['lena'] })
+    expect(f.has).toBe('photo')
+    expect(f.topic).toEqual(['nature'])
+  })
+
+  it('keeps the word after a one-word sender as topic', () => {
+    const f = understand('from marco about brakes')
+    expect(f.from?.ids).toEqual(['marco'])
+    expect(f.topic).toEqual(['brakes'])
+  })
+
+  it('reads a time after a one-word sender ("from Tess this week")', () => {
+    const f = understand('from Tess this week')
+    expect(f.from?.ids).toEqual(['tess'])
+    expect(f.since?.label).toBe('Last 7 days')
+    expect(f.topic).toEqual([])
+  })
+
+  it('reads the sender after an article ("from a friend", "from my brother")', () => {
+    expect(understand('photos from a friend').from?.ids).toEqual(['lena'])
+    expect(understand('from my brother').from?.ids).toEqual(['sam'])
+    expect(understand('from the bank').from?.ids).toEqual(['bank'])
+  })
+
+  it('names a sender shared by several people by the word typed', () => {
+    expect(understand('from northwind').from).toEqual({ label: 'Northwind', ids: ['noah', 'priya'] })
+  })
+
+  it('puts back an unknown sender as topic words', () => {
+    expect(understand('from zebra').from).toBeUndefined()
+    expect(understand('from zebra').topic).toEqual(['zebra'])
+  })
+
+  it('reads unread, flagged, pdfs and attachments', () => {
+    expect(understand('unread invoices')).toMatchObject({ unread: true, topic: ['invoices'] })
+    expect(understand('flagged')).toMatchObject({ flagged: true, topic: [] })
+    expect(understand('pdfs about tax').has).toBe('pdf')
+    expect(understand('files').has).toBe('attachment')
+  })
+
+  it('reads times', () => {
+    expect(understand('today').since?.label).toBe('Today')
+    expect(understand('yesterday').since?.label).toBe('Since yesterday')
+    expect(understand('last month').since?.label).toBe('Last 30 days')
+    // A month after this one is last year's.
+    const dec = understand('since december').since!
+    expect(dec.at.getTime()).toBe(Date.UTC(NOW.getUTCFullYear(), 11, 1))
+    expect(understand('in march').since!.at.getUTCFullYear()).toBe(NOW.getUTCFullYear())
+    expect(understand('after june').since?.label).toBe('Since June')
+    expect(understand('past week').since?.label).toBe('Last 7 days')
+    // "may" alone is a word, not a month.
+    expect(understand('may').since).toBeUndefined()
+  })
+
+  it('drops stop words and punctuation', () => {
+    expect(understand('Where is the ride?').topic).toEqual(['ride'])
+  })
+})
+
+describe('isQuestion', () => {
+  it('knows a question by its mark or first word', () => {
+    expect(isQuestion('ride time?')).toBe(true)
+    expect(isQuestion('when is the ride')).toBe(true)
+    expect(isQuestion('dogs')).toBe(false)
+    expect(isQuestion('photos of nature')).toBe(false)
+  })
+})
+
+describe('chips', () => {
+  it('says every filter in words', () => {
+    expect(chips(understand('unread flagged photos of nature from Lena this week'))).toEqual([
+      'From: Lena Vos',
+      'Has photos',
+      'Unread',
+      'Flagged',
+      'Last 7 days',
+      'About: nature',
+    ])
+    expect(chips({ topic: [] })).toEqual([])
+    expect(chips({ has: 'pdf', topic: [] })).toEqual(['Has PDFs'])
+    expect(chips({ has: 'attachment', topic: [] })).toEqual(['Has attachments'])
+  })
+})
+
+describe('search', () => {
+  it('finds pictures by what is in them', () => {
+    const hits = search(THREADS, understand('photos of nature'))
+    expect(hits.map(h => h.thread.id)).toContain('t-falls')
+    expect(hits.every(h => h.matched.length > 0 && h.matched.every(a => a.kind === 'photo'))).toBe(true)
+  })
+
+  it('never shows the Trash', () => {
+    expect(ids('summit')).not.toContain('t-old')
+  })
+
+  it('keeps unread and flagged to their kind', () => {
+    const unread = search(THREADS, { unread: true, topic: [] })
+    expect(unread.length).toBeGreaterThan(0)
+    expect(unread.every(h => h.thread.unread)).toBe(true)
+    expect(search(THREADS, { flagged: true, topic: [] }).every(h => h.thread.flagged)).toBe(true)
+  })
+
+  it('keeps a thread read while it was shown, so an unread search does not empty itself', () => {
+    const read = THREADS.map(t => (t.id === 't-banksia' ? { ...t, unread: false } : t))
+    expect(search(read, { unread: true, topic: [] }).map(h => h.thread.id)).not.toContain('t-banksia')
+    expect(search(read, { unread: true, topic: [] }, new Set(['t-banksia'])).map(h => h.thread.id)).toContain('t-banksia')
+  })
+
+  it('never brings a thread in the Trash back, even one kept as shown', () => {
+    const trashed = THREADS.map(t => (t.id === 't-trip' ? { ...t, mailbox: 'trash' as const } : t))
+    expect(search(trashed, { unread: true, topic: [] }, new Set(['t-trip'])).map(h => h.thread.id)).not.toContain('t-trip')
+  })
+
+  it('counts only the files in messages the time allows', () => {
+    // Narrowing by time first: an older message's pictures do not count for a recent search.
+    // t-beach: its pictures came 120 hours ago, a reply 118: since 119 hours, the reply counts and the pictures do not.
+    const recent = { since: { label: 'x', at: new Date(NOW.getTime() - 3_600_000 * 119) }, has: 'attachment' as const, topic: [] }
+    const hits = search(THREADS, recent)
+    expect(hits.length).toBeGreaterThan(0)
+    expect(hits.map(h => h.thread.id)).not.toContain('t-beach')
+    expect(search(THREADS, { ...recent, has: undefined }).map(h => h.thread.id)).toContain('t-beach')
+    for (const h of hits) {
+      expect(h.thread.messages.some(m => new Date(m.at) >= recent.since.at && m.attachments?.length)).toBe(true)
+    }
+  })
+
+  it('matches by near words when the word itself is absent', () => {
+    expect(ids('holiday')).toContain('t-beach')
+  })
+
+  it('treats a plural the same as its singular, near words included', () => {
+    expect(ids('holidays')).toEqual(ids('holiday'))
+  })
+
+  it('finds near words for a plural however it is spelled (bikes, houses, invoices)', () => {
+    for (const [plural, one] of [['bikes', 'bike'], ['houses', 'house'], ['invoices', 'invoice'], ['rides', 'ride']] as const) {
+      expect(ids(plural), plural).toEqual(ids(one))
+    }
+    expect(marks('A walk on the trail', ['bikes'])).toEqual(marks('A walk on the trail', ['bike']))
+  })
+
+  it('narrows by sender, by time and by kind of file', () => {
+    const lena = search(THREADS, { from: { label: 'Lena Vos', ids: ['lena'] }, topic: [] })
+    expect(lena.length).toBeGreaterThan(0)
+    expect(lena.every(h => h.thread.messages.some(m => m.from === 'lena'))).toBe(true)
+    // Nothing is newer than the far future.
+    expect(search(THREADS, { since: { label: 'x', at: new Date(NOW.getTime() + 86_400_000) }, topic: [] })).toEqual([])
+    const pdfs = search(THREADS, { has: 'pdf', topic: [] })
+    expect(pdfs.length).toBeGreaterThan(0)
+    expect(pdfs.every(h => h.matched.length > 0 && h.matched.every(a => a.kind === 'pdf'))).toBe(true)
+    expect(search(THREADS, { has: 'attachment', topic: [] }).every(h => h.matched.length > 0)).toBe(true)
+  })
+
+  it('needs every topic word', () => {
+    expect(ids('bike zebra')).toEqual([])
+  })
+
+  it('ranks by score, then newest', () => {
+    const hits = search(THREADS, understand('bike'))
+    for (let i = 1; i < hits.length; i++) expect(hits[i - 1]!.score).toBeGreaterThanOrEqual(hits[i]!.score)
+    const all = search(THREADS, { topic: [] })
+    for (let i = 1; i < all.length; i++) expect(all[i - 1]!.thread.messages.at(-1)!.at >= all[i]!.thread.messages.at(-1)!.at).toBe(true)
+  })
+
+  it('leaves out a thread whose files do not match the topic, when asked for files', () => {
+    expect(ids('photos of zebra')).toEqual([])
+    expect(search(THREADS, { has: 'photo', topic: ['receipt'] }).every(h => h.matched.every(a => a.kind === 'photo'))).toBe(true)
+  })
+
+  it('gives the passage that answers, not the greeting', () => {
+    const hit = search(THREADS, understand('approved-occupant form')).find(h => h.thread.id === 't-banksia')!
+    expect(hit.passage?.text).toMatch(/approved-occupant form/)
+    expect(hit.passage?.from).toBe('tess')
+  })
+
+  it('falls back to the last message when there is no topic', () => {
+    const hit = search(THREADS, understand('from tess')).find(h => h.thread.id === 't-banksia')!
+    expect(hit.passage?.text.startsWith('Hi')).toBe(false)
+  })
+
+  it('takes the passage only from the messages that matched the sender', () => {
+    const hit = search(THREADS, { from: { label: 'Me', ids: ['me'] }, topic: [] }).find(h => h.thread.id === 't-banksia')!
+    expect(hit.passage?.from).toBe('me')
+  })
+
+  it('in Media, matches the files by the topic and lists only those', () => {
+    const hits = search(THREADS, { has: 'attachment', topic: ['nature'] })
+    expect(hits.length).toBeGreaterThan(0)
+    for (const h of hits) expect(h.matched.length).toBeGreaterThan(0)
+    expect(hits.flatMap(h => h.matched).every(a => a.kind === 'photo')).toBe(true)
+  })
+
+  it('does not throw on regex characters in the words', () => {
+    expect(() => ids('c++ (draft) [x] $')).not.toThrow()
+  })
+})
+
+describe('word forms', () => {
+  it('keeps the ending of short words, -ss words and short -ing words', () => {
+    // Stripped, these were ba, ty, mis, com, spr: found inside back, city, mistake, .com, spread.
+    expect(marks('Back at the bank', ['bas'])).toEqual([])
+    expect(marks('A city party', ['ties'])).toEqual([])
+    expect(marks('A small mistake', ['miss'])).toEqual([])
+    expect(marks('Write to tess@harbourside.com', ['coming'])).toEqual([])
+    expect(marks('Spread the word', ['spring'])).toEqual([])
+    expect(marks('BAS for the quarter', ['bas'])).toEqual(['bas'])
+  })
+
+  it('finds a -y word and its -ies plural either way, and not the bare stem', () => {
+    expect(marks('Two retries, then one retry', ['retries'])).toEqual(['retry', 'retries'])
+    expect(marks('Both cities', ['city'])).toEqual(['cities'])
+    expect(marks('New movies out', ['movies'])).toEqual(['movies'])
+    // "party" is not "part".
+    expect(marks('Part of the apartment', ['party'])).toEqual([])
+  })
+
+  it('still strips -ing from a long word and -es after x', () => {
+    expect(marks('We camp by the creek', ['camping'])).toEqual(['camp'])
+    expect(marks('The tax is due', ['taxes'])).toEqual(['tax'])
+  })
+})
+
+describe('marks', () => {
+  it('marks whole words', () => {
+    expect(marks('A walk in the rainforest', ['forest'])).toEqual(['rainforest'])
+  })
+
+  it('marks the near word that stood in', () => {
+    expect(marks('We went to the beach', ['holiday'])).toEqual(['beach'])
+  })
+
+  it('takes a near word literally, not as a pattern ("$" for money)', () => {
+    expect(marks('Total $312.50 paid in full', ['money'])).toEqual(['total', '$312'])
+  })
+
+  it('takes a topic word literally', () => {
+    expect(marks('we use c++ here', ['c++'])).toEqual(['c++'])
+  })
+})
+
+describe('months', () => {
+  it('"for June" is the month of June', async () => {
+    const { understand } = await import('./search')
+    const f = understand('invoice for june')
+    expect(f.since?.label).toBe('June')
+    expect(f.since?.until).toBeDefined()
+    expect(f.topic).toEqual(['invoice'])
+  })
+  it('"since June" runs on', async () => {
+    const { understand } = await import('./search')
+    expect(understand('invoice since june').since?.until).toBeUndefined()
+  })
+  it('a bare "may" stays a word', async () => {
+    const { understand } = await import('./search')
+    expect(understand('may i ask').since).toBeUndefined()
+    expect(understand('receipts in may').since?.label).toBe('May')
+  })
+})

@@ -1,0 +1,151 @@
+{
+  "name": "mail",
+  "productName": "Liberation Mail",
+  "desktopName": "liberation-mail.desktop",
+  "version": "0.0.1",
+  "description": "A Mac-like mail app on Desk, Drivine and Fornax4j. Prototype: made-up mail, simulated AI.",
+  "main": "electron/main.cjs",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc && vite build",
+    "typecheck": "tsc",
+    "preview": "vite preview",
+    "test": "vitest run",
+    "build:electron": "tsc && VITE_MAIL_SOURCE=service vite build --outDir electron/ui --emptyOutDir",
+    "service:build": "electron/build-service.sh",
+    "electron": "npm run build:electron && electron .",
+    "electron:dev": "ELECTRON_DEV=1 electron .",
+    "electron:test": "node electron/e2e.mjs",
+    "test:electron": "vitest run electron",
+    "package:linux": "npm run build:electron && npm run service:build && electron-builder --linux --dir",
+    "package:linux:installers": "npm run build:electron && npm run service:build && electron-builder --linux",
+    "package:mac": "npm run build:electron && npm run service:build && electron-builder --mac --dir",
+    "package:win": "npm run build:electron && npm run service:build && electron-builder --win --dir"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/liberation-data/mail.git"
+  },
+  "license": "Apache-2.0",
+  "type": "module",
+  "bugs": {
+    "url": "https://github.com/liberation-data/mail/issues"
+  },
+  "homepage": "https://github.com/liberation-data/mail#readme",
+  "dependencies": {
+    "@liberation-data/desk": "^0.75.0",
+    "prosemirror-commands": "^1.7.2",
+    "prosemirror-history": "^1.5.3",
+    "prosemirror-inputrules": "^1.7.0",
+    "prosemirror-keymap": "^1.2.3",
+    "prosemirror-model": "^1.25.13",
+    "prosemirror-schema-list": "^1.6.1",
+    "prosemirror-state": "^1.4.4",
+    "prosemirror-view": "^1.44.4",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "electron": "^45.7.0",
+    "electron-builder": "^26.18.0",
+    "puppeteer-core": "^26.1.0",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.3",
+    "vitest": "^5.1.2"
+  },
+  "private": true,
+  "mailService": {
+    "jre": {
+      "modules": [
+        "java.base",
+        "java.compiler",
+        "java.desktop",
+        "java.logging",
+        "java.management",
+        "java.naming",
+        "java.net.http",
+        "java.security.jgss",
+        "java.sql",
+        "java.xml",
+        "jdk.httpserver",
+        "jdk.net",
+        "jdk.security.auth",
+        "jdk.unsupported"
+      ]
+    }
+  },
+  "build": {
+    "appId": "org.liberationdata.mail",
+    "productName": "Liberation Mail",
+    "icon": "electron/build/icon.png",
+    "npmRebuild": false,
+    "buildDependenciesFromSource": false,
+    "asar": false,
+    "directories": {
+      "output": "release",
+      "buildResources": "electron/build"
+    },
+    "files": [
+      "electron/*.cjs",
+      "electron/ui/**/*",
+      "electron/build/icon.png",
+      "package.json",
+      "!node_modules/**/*"
+    ],
+    "extraResources": [
+      {
+        "from": "electron/service",
+        "to": "service",
+        "filter": [
+          "lib/**/*",
+          "jre/**/*",
+          "classpath.txt",
+          "parent-watch.jar"
+        ]
+      }
+    ],
+    "linux": {
+      "target": [
+        "rpm",
+        "AppImage"
+      ],
+      "category": "Network;Email",
+      "icon": "electron/build/icons",
+      "executableName": "liberation-mail",
+      "artifactName": "liberation-mail-linux-${arch}.${ext}",
+      "maintainer": "Jasper Blues <jasper@liberation-data.com>",
+      "syncDesktopName": true,
+      "desktop": {
+        "entry": {
+          "Name": "Liberation Mail",
+          "GenericName": "Mail Client",
+          "Comment": "Your mail, on this computer"
+        }
+      }
+    },
+    "rpm": {
+      "packageName": "liberation-mail",
+      "fpm": [
+        "--rpm-rpmbuild-define",
+        "_build_id_links none"
+      ]
+    },
+    "mac": {
+      "category": "public.app-category.productivity",
+      "artifactName": "liberation-mail-mac-${arch}.${ext}",
+      "target": [
+        "dmg",
+        "zip"
+      ]
+    },
+    "win": {
+      "target": [
+        "nsis"
+      ],
+      "artifactName": "liberation-mail-win-${arch}.${ext}"
+    }
+  }
+}

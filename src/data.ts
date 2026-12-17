@@ -1,0 +1,547 @@
+/*
+ * A made-up mailbox for the prototype. Every person, company and message here is invented. The image
+ * captions and tags stand in for what Qwen3-VL 4B would write when the mail arrives; the summaries for
+ * what Qwen3 4B would write. Nothing here is real mail.
+ */
+
+export type MailboxId = 'inbox' | 'drafts' | 'sent' | 'archive' | 'trash'
+
+export type Scene =
+  | 'falls'
+  | 'forest-trail'
+  | 'ridge-sunrise'
+  | 'beach'
+  | 'dogs-park'
+  | 'skyline'
+  | 'receipt'
+  | 'whiteboard'
+  | 'kitchen'
+  | 'floorplan'
+
+export interface Person {
+  readonly id: string
+  readonly name: string
+  readonly email: string
+  readonly org?: string
+  readonly role?: string
+  /** A hue for the initials. */
+  readonly hue: number
+}
+
+export interface Attachment {
+  readonly id: string
+  readonly name: string
+  /** A picture, a PDF, or any other file (real mail has every kind). */
+  readonly kind: 'photo' | 'pdf' | 'file'
+  readonly size: string
+  /** Real mail: where the service serves the file (fetched from Gmail on first open when older than 14 days). */
+  readonly url?: string
+  readonly mimeType?: string
+  /** Photos: the picture drawn for it. */
+  readonly scene?: Scene
+  /** What the vision model said, shown under the picture and searched. */
+  readonly caption?: string
+  readonly tags: readonly string[]
+}
+
+export interface Message {
+  readonly id: string
+  readonly from: string
+  /**
+   * The sender's name as this message gives it, when it differs by message: one address can carry many names
+   * (GitHub sends as "<whoever acted> <notifications@github.com>"), so the person's one name would be wrong.
+   */
+  readonly fromName?: string
+  readonly to: readonly string[]
+  /** ISO time. */
+  readonly at: string
+  /** The text: the whole body, or for real mail its snippet until the body has come (`loaded` false). */
+  readonly body: string
+  /** Real mail: the body as HTML, already made safe by the service (no scripts, remote pictures held back). */
+  readonly html?: string
+  /** The HTML has pictures from the web, not loaded until asked. */
+  readonly remoteImages?: boolean
+  /** Real mail only: false until its body has come from the service (`body` is the snippet till then). */
+  readonly loaded?: boolean
+  readonly attachments?: readonly Attachment[]
+}
+
+export interface Thread {
+  readonly id: string
+  readonly subject: string
+  readonly mailbox: MailboxId
+  readonly unread: boolean
+  readonly flagged: boolean
+  /** Moved out of the way of the inbox, and why. */
+  readonly quiet?: 'newsletter' | 'notification'
+  /** Other places it is listed in as well as its mailbox: a sent thread with a reply is in Sent and the Inbox. */
+  readonly also?: readonly MailboxId[]
+  readonly summary?: string
+  readonly messages: readonly Message[]
+  /** Real mail: the address of the account it is in, which a reply is sent from. */
+  readonly account?: string
+}
+
+export const ME = 'me'
+
+export const PEOPLE: readonly Person[] = [
+  { id: ME, name: 'Alex Morgan', email: 'alex@example.com', hue: 210 },
+  { id: 'tess', name: 'Tess Calder', email: 'tess@harbourside.example', org: 'Harbourside Realty', role: 'Property manager', hue: 18 },
+  { id: 'noah', name: 'Noah Okafor', email: 'noah@northwind.example', org: 'Northwind Labs', role: 'Engineering lead', hue: 160 },
+  { id: 'priya', name: 'Priya Raman', email: 'priya@northwind.example', org: 'Northwind Labs', role: 'Product', hue: 280 },
+  { id: 'lena', name: 'Lena Vos', email: 'lena.vos@example.net', role: 'Friend', hue: 330 },
+  { id: 'marco', name: 'Marco Ferri', email: 'marco@ferricycles.example', org: 'Ferri Cycles', role: 'Workshop', hue: 40 },
+  { id: 'ada', name: 'Ada Lindqvist', email: 'ada@lindqvist.example', role: 'Accountant', hue: 120 },
+  { id: 'sam', name: 'Sam Whitlock', email: 'sam.whitlock@example.org', role: 'Brother-in-law', hue: 0 },
+  { id: 'ruth', name: 'Ruth Moreno', email: 'ruth@example.com', role: 'Neighbour', hue: 250 },
+  { id: 'kai', name: 'Kai Nakamura', email: 'kai@trailclub.example', org: 'Ridgeline Trail Club', role: 'Ride captain', hue: 95 },
+  { id: 'openrail', name: 'OpenRail Weekly', email: 'news@openrail.example', org: 'OpenRail', hue: 200 },
+  { id: 'gitforge', name: 'GitForge', email: 'noreply@gitforge.example', org: 'GitForge', hue: 230 },
+  { id: 'bank', name: 'Harbour Bank', email: 'alerts@harbourbank.example', org: 'Harbour Bank', hue: 140 },
+  { id: 'airline', name: 'Southern Air', email: 'trips@southernair.example', org: 'Southern Air', hue: 190 },
+  { id: 'grocer', name: 'Fresh Lane Grocer', email: 'hello@freshlane.example', org: 'Fresh Lane', hue: 60 },
+  { id: 'gear', name: 'Summit Gear Co.', email: 'deals@summitgear.example', org: 'Summit Gear', hue: 15 },
+]
+
+/** People the Mail service named (see source.ts), by id: their address. */
+const OTHERS = new Map<string, Person>()
+export const addPeople = (people: readonly Person[]) => {
+  for (const p of people) OTHERS.set(p.id, p)
+}
+/** Everyone a search can name: the service's people once it has named any, else the made-up ones. */
+export const knownPeople = (): readonly Person[] => (OTHERS.size ? [PEOPLE[0]!, ...OTHERS.values()] : PEOPLE)
+
+export const person = (id: string): Person => PEOPLE.find(p => p.id === id) ?? OTHERS.get(id) ?? PEOPLE[0]!
+
+/** Hours before "now" (Tue 15 Dec 2026, 7:30 pm), as an ISO time. */
+const ago = (hours: number): string => new Date(Date.UTC(2026, 11, 15, 9, 30) - hours * 3_600_000).toISOString()
+/** "Now" for the made-up mailbox is fixed, so its "2 hours ago" stays true; real mail from the service uses the clock. */
+export const NOW = import.meta.env?.VITE_MAIL_SOURCE === 'service' ? new Date() : new Date(Date.UTC(2026, 11, 15, 9, 30))
+
+const photo = (id: string, name: string, scene: Scene, caption: string, tags: string[]): Attachment => ({
+  id,
+  name,
+  kind: 'photo',
+  size: `${(1.8 + (id.length % 5) * 0.7).toFixed(1)} MB`,
+  scene,
+  caption,
+  tags,
+})
+const pdf = (id: string, name: string, size: string, caption: string, tags: string[]): Attachment => ({
+  id,
+  name,
+  kind: 'pdf',
+  size,
+  caption,
+  tags,
+})
+
+export const THREADS: readonly Thread[] = [
+  {
+    id: 't-banksia',
+    subject: 'Your application for 14 Banksia Street',
+    mailbox: 'inbox',
+    unread: true,
+    flagged: true,
+    summary: 'Tess has your application and needs one approved-occupant form for each adult who will live there. Viewing confirmed for Saturday 10:15.',
+    messages: [
+      {
+        id: 'm-banksia-1',
+        from: ME,
+        to: ['tess'],
+        at: ago(30),
+        body: 'Hi Tess,\n\nWe have just submitted our application for 14 Banksia Street. Happy to send anything else you need.\n\nKind regards,\nAlex',
+      },
+      {
+        id: 'm-banksia-2',
+        from: 'tess',
+        to: [ME],
+        at: ago(2),
+        body: 'Hi Alex,\n\nThanks for your application, it is all in. Could you send an approved-occupant form for each adult who will live there? The blank form is attached.\n\nI have also confirmed your viewing for Saturday at 10:15.\n\nWarm regards,\nTess Calder\nHarbourside Realty',
+        attachments: [
+          pdf('a-occupant', 'Approved Occupant Application.pdf', '48 KB', 'Rental form: approved occupant details, rental history, referees', ['form', 'rental', 'document']),
+          photo('a-banksia-kitchen', 'Kitchen.jpg', 'kitchen', 'A bright open-plan kitchen with timber benches and a window onto trees', ['house', 'kitchen', 'interior', 'trees']),
+        ],
+      },
+    ],
+  },
+  {
+    id: 't-falls',
+    subject: 'Photos from the falls 🌿',
+    mailbox: 'inbox',
+    unread: true,
+    flagged: false,
+    messages: [
+      {
+        id: 'm-falls-1',
+        from: 'lena',
+        to: [ME],
+        at: ago(5),
+        body: 'The walk to the falls was worth every step. Sending a few photos, the light through the ferns was unreal.\n\nWe should all go back in autumn when the creek is fuller.\n\nLena',
+        attachments: [
+          photo('a-falls', 'IMG_4471.jpg', 'falls', 'A waterfall dropping into a rock pool, surrounded by ferns and rainforest', ['nature', 'waterfall', 'water', 'forest', 'outdoors']),
+          photo('a-trail', 'IMG_4480.jpg', 'forest-trail', 'A narrow walking track winding between tall gum trees in morning light', ['nature', 'trail', 'forest', 'trees', 'outdoors']),
+        ],
+      },
+    ],
+  },
+  {
+    id: 't-ride',
+    subject: 'Saturday dawn ride: meeting at the summit car park',
+    mailbox: 'inbox',
+    unread: false,
+    flagged: false,
+    summary: 'Kai is leading a 6 am loop from the summit car park, about 25 km of blue trails. Bring lights; coffee after at the kiosk.',
+    messages: [
+      {
+        id: 'm-ride-1',
+        from: 'kai',
+        to: [ME, 'sam'],
+        at: ago(26),
+        body: 'Morning crew,\n\nDawn loop this Saturday. Meet at the summit car park at 5:45 for a 6:00 roll-out. Around 25 km, mostly blue trails, one optional black descent.\n\nBring lights, it is still dark on the first climb.\n\nKai',
+      },
+      {
+        id: 'm-ride-2',
+        from: 'sam',
+        to: ['kai', ME],
+        at: ago(24),
+        body: 'I am in. Alex, want a lift? I can grab you at 5:15.',
+      },
+      {
+        id: 'm-ride-3',
+        from: 'kai',
+        to: [ME, 'sam'],
+        at: ago(20),
+        body: 'Here is the view from last week at the top, for motivation. Coffee after at the kiosk.',
+        attachments: [
+          photo('a-ridge', 'summit-sunrise.jpg', 'ridge-sunrise', 'Sunrise over forested hills seen from a ridge, a mountain bike leaning on a rail', ['nature', 'sunrise', 'mountains', 'bike', 'outdoors']),
+        ],
+      },
+    ],
+  },
+  {
+    id: 't-agent',
+    subject: 'Re: Agent runtime: tool-call retries',
+    mailbox: 'inbox',
+    unread: true,
+    flagged: false,
+    summary: 'Noah wants retries with backoff in the runtime, not in each tool. Priya agrees but asks for a cap per run so a stuck tool cannot burn the budget. Waiting on your view.',
+    messages: [
+      {
+        id: 'm-agent-1',
+        from: 'noah',
+        to: [ME, 'priya'],
+        at: ago(28),
+        body: 'I think retries belong in the runtime: one policy, exponential backoff, and the tool never knows. Each tool rolling its own has already bitten us twice.',
+      },
+      {
+        id: 'm-agent-2',
+        from: 'priya',
+        to: ['noah', ME],
+        at: ago(27),
+        body: 'Agree on the runtime. But we need a cap per run, otherwise a stuck tool burns the whole budget before anyone notices. Something like 3 tries and a total of 60 s.',
+      },
+      {
+        id: 'm-agent-3',
+        from: 'noah',
+        to: [ME, 'priya'],
+        at: ago(3),
+        body: 'Fair. Alex, are you happy with per-run caps living next to the budget settings? If so I will put up a PR tomorrow.',
+      },
+    ],
+  },
+  {
+    id: 't-service',
+    subject: 'Your bike is ready: service receipt',
+    mailbox: 'inbox',
+    unread: false,
+    flagged: false,
+    messages: [
+      {
+        id: 'm-service-1',
+        from: 'marco',
+        to: [ME],
+        at: ago(50),
+        body: 'Hi Alex,\n\nYour bike is ready for pick-up. New chain and cassette, rear brake bled, and I trued the back wheel. Receipt attached.\n\nMarco\nFerri Cycles',
+        attachments: [
+          photo('a-receipt', 'receipt-1182.jpg', 'receipt', 'A printed receipt from Ferri Cycles: chain, cassette, brake bleed, wheel true, total $312.50', ['receipt', 'invoice', 'bike', 'document']),
+        ],
+      },
+    ],
+  },
+  {
+    id: 't-tax',
+    subject: 'Quarterly BAS: a few things I need',
+    mailbox: 'inbox',
+    unread: false,
+    flagged: true,
+    summary: 'Ada needs the December invoices and the new laptop receipt by Friday to lodge the quarter.',
+    messages: [
+      {
+        id: 'm-tax-1',
+        from: 'ada',
+        to: [ME],
+        at: ago(70),
+        body: 'Hi Alex,\n\nTo lodge the quarter I need your December invoices and the receipt for the new laptop. Friday would be ideal.\n\nAda',
+      },
+    ],
+  },
+  {
+    id: 't-dogs',
+    subject: 'The dogs met the neighbourhood',
+    mailbox: 'inbox',
+    unread: false,
+    flagged: false,
+    messages: [
+      {
+        id: 'm-dogs-1',
+        from: 'ruth',
+        to: [ME],
+        at: ago(80),
+        body: 'Your two were the stars of the park this morning. Thought you would like these.\n\nRuth',
+        attachments: [
+          photo('a-dogs', 'park.jpg', 'dogs-park', 'Two dogs running across a grassy park under big shade trees', ['nature', 'dogs', 'park', 'grass', 'outdoors']),
+        ],
+      },
+    ],
+  },
+  {
+    id: 't-launch',
+    subject: 'Launch plan: whiteboard from today',
+    mailbox: 'inbox',
+    unread: false,
+    flagged: false,
+    messages: [
+      {
+        id: 'm-launch-1',
+        from: 'priya',
+        to: [ME, 'noah'],
+        at: ago(98),
+        body: 'Photo of the whiteboard before it gets wiped. Three milestones, the beta list, and who owns what.',
+        attachments: [
+          photo('a-board', 'whiteboard.jpg', 'whiteboard', 'A whiteboard with a timeline of three milestones, a beta list and owners', ['whiteboard', 'plan', 'office', 'document']),
+        ],
+      },
+    ],
+  },
+  {
+    id: 't-beach',
+    subject: 'Beach house for the long weekend?',
+    mailbox: 'inbox',
+    unread: false,
+    flagged: false,
+    summary: 'Sam has the beach house free for the long weekend in January and asks if you want two nights. Dogs welcome.',
+    messages: [
+      {
+        id: 'm-beach-1',
+        from: 'sam',
+        to: [ME],
+        at: ago(120),
+        body: 'The beach house is free for the long weekend in January. Want two nights? Dogs welcome, the yard is fenced now.',
+        attachments: [
+          photo('a-beach', 'from-the-deck.jpg', 'beach', 'An empty beach with gentle waves and dunes, seen from a timber deck', ['nature', 'beach', 'ocean', 'outdoors']),
+        ],
+      },
+      {
+        id: 'm-beach-2',
+        from: ME,
+        to: ['sam'],
+        at: ago(118),
+        body: 'Yes please! Saturday and Sunday nights if they are still free.',
+      },
+    ],
+  },
+  {
+    id: 't-trip',
+    subject: 'Your trip to Melbourne: check in now',
+    mailbox: 'inbox',
+    unread: true,
+    flagged: false,
+    quiet: 'notification',
+    messages: [
+      {
+        id: 'm-trip-1',
+        from: 'airline',
+        to: [ME],
+        at: ago(8),
+        body: 'Check-in is open for SA 412, Sydney to Melbourne, Thursday 17 December at 7:05 am. Choose your seat now.',
+      },
+    ],
+  },
+  {
+    id: 't-bank',
+    subject: 'A payment of $900.00 was made',
+    mailbox: 'inbox',
+    unread: true,
+    flagged: false,
+    quiet: 'notification',
+    messages: [
+      {
+        id: 'm-bank-1',
+        from: 'bank',
+        to: [ME],
+        at: ago(11),
+        body: 'A payment of $900.00 to HARBOURSIDE REALTY was made from your Everyday account.',
+      },
+    ],
+  },
+  {
+    id: 't-pr',
+    subject: '[northwind/runtime] Retry policy for tool calls',
+    mailbox: 'inbox',
+    unread: true,
+    flagged: false,
+    quiet: 'notification',
+    messages: [
+      {
+        id: 'm-pr-1',
+        from: 'gitforge',
+        to: [ME],
+        at: ago(4),
+        body: 'noah-okafor requested your review on #412: Retry policy for tool calls.',
+      },
+    ],
+  },
+  {
+    id: 't-rail',
+    subject: 'OpenRail Weekly: the case for boring infrastructure',
+    mailbox: 'inbox',
+    unread: true,
+    flagged: false,
+    quiet: 'newsletter',
+    messages: [
+      {
+        id: 'm-rail-1',
+        from: 'openrail',
+        to: [ME],
+        at: ago(14),
+        body: 'This week: why boring infrastructure wins, a tour of three tiny databases, and the reader mailbag.',
+        // HTML mail as the service sends it: cleaned, its web picture held back (data-remote-src) until Load images.
+        html:
+          '<div class="mail-body"><table width="100%" cellpadding="0" cellspacing="0" style="max-width:560px;margin:0 auto;font-family:Georgia,serif">' +
+          '<tr><td><img data-remote-src="https://openrail.example/banner.png" width="560" height="120" alt="OpenRail Weekly"></td></tr>' +
+          '<tr><td style="padding:16px 0"><h2 style="margin:0 0 8px;font-size:22px">The case for boring infrastructure</h2>' +
+          '<p style="color:#333">This week: why boring infrastructure wins, a tour of three tiny databases, and the reader mailbag.</p>' +
+          '<p><a href="https://openrail.example/issues/112" target="_blank" rel="noopener noreferrer" style="background:#1c6b48;color:#fff;padding:8px 14px;border-radius:4px;text-decoration:none">Read the issue</a></p>' +
+          '</td></tr><tr><td style="font-size:12px;color:#888;border-top:1px solid #ddd;padding-top:8px">You get this because you subscribed at openrail.example.</td></tr></table></div>',
+        remoteImages: true,
+      },
+    ],
+  },
+  {
+    id: 't-grocer',
+    subject: 'This week at Fresh Lane: stone fruit is back',
+    mailbox: 'inbox',
+    unread: true,
+    flagged: false,
+    quiet: 'newsletter',
+    messages: [
+      {
+        id: 'm-grocer-1',
+        from: 'grocer',
+        to: [ME],
+        at: ago(36),
+        body: 'Peaches, nectarines and apricots are back. Plus: our Christmas order form is open.',
+      },
+    ],
+  },
+  {
+    id: 't-gear',
+    subject: '30% off trail shoes, this weekend only',
+    mailbox: 'inbox',
+    unread: false,
+    flagged: false,
+    quiet: 'newsletter',
+    messages: [
+      {
+        id: 'm-gear-1',
+        from: 'gear',
+        to: [ME],
+        at: ago(60),
+        body: 'Our summer sale is on: 30% off trail shoes and packs until Sunday.',
+        attachments: [
+          photo('a-gear', 'summer-sale.jpg', 'ridge-sunrise', 'A promotional photo of hills at sunrise with trail shoes', ['nature', 'advert', 'shoes', 'mountains']),
+        ],
+      },
+    ],
+  },
+  {
+    id: 't-city',
+    subject: 'Dinner Friday? New place in the city',
+    mailbox: 'inbox',
+    unread: false,
+    flagged: false,
+    messages: [
+      {
+        id: 'm-city-1',
+        from: 'lena',
+        to: [ME],
+        at: ago(140),
+        body: 'There is a new rooftop place with this view. Friday at 7?',
+        attachments: [
+          photo('a-skyline', 'rooftop.jpg', 'skyline', 'A city skyline at dusk seen from a rooftop bar', ['city', 'skyline', 'night', 'buildings']),
+        ],
+      },
+    ],
+  },
+  {
+    id: 't-floorplan',
+    subject: 'Floor plan for the Banksia Street place',
+    mailbox: 'archive',
+    unread: false,
+    flagged: false,
+    messages: [
+      {
+        id: 'm-floorplan-1',
+        from: 'tess',
+        to: [ME],
+        at: ago(200),
+        body: 'As promised, the floor plan. Four bedrooms, the study is off the living room.',
+        attachments: [
+          photo('a-plan', 'floorplan.png', 'floorplan', 'A floor plan: four bedrooms, a study off the living room, a double garage', ['floor plan', 'house', 'document']),
+        ],
+      },
+    ],
+  },
+  {
+    id: 't-invoice',
+    subject: 'Invoice 2026-11 from Alex Blues',
+    mailbox: 'sent',
+    unread: false,
+    flagged: false,
+    messages: [
+      {
+        id: 'm-invoice-1',
+        from: ME,
+        to: ['noah'],
+        at: ago(330),
+        body: 'Hi Noah,\n\nInvoice for November attached. Thanks!\n\nAlex',
+        attachments: [pdf('a-invoice', 'Invoice 2026-11.pdf', '82 KB', 'Invoice for November: 12 days of consulting', ['invoice', 'document'])],
+      },
+    ],
+  },
+  {
+    id: 't-draft',
+    subject: 'Re: Quarterly BAS: a few things I need',
+    mailbox: 'drafts',
+    unread: false,
+    flagged: false,
+    messages: [
+      {
+        id: 'm-draft-1',
+        from: ME,
+        to: ['ada'],
+        at: ago(6),
+        body: 'Hi Ada,\n\nAttached are the December invoices. The laptop receipt is',
+      },
+    ],
+  },
+  {
+    id: 't-old',
+    subject: 'Your free trial ends tomorrow',
+    mailbox: 'trash',
+    unread: false,
+    flagged: false,
+    messages: [{ id: 'm-old-1', from: 'gear', to: [ME], at: ago(400), body: 'Your free trial of Summit+ ends tomorrow.' }],
+  },
+]

@@ -1,0 +1,113 @@
+import { describe, expect, it } from 'vitest'
+import { isGlide } from './swipe'
+
+describe('isGlide', () => {
+  it('sees a steady decay as momentum', () => {
+    const glide = [30, 28, 26.5, 25, 23.6, 22.3]
+    expect(isGlide(glide)).toBe(true)
+  })
+  it('leaves wobbling fingers alone', () => {
+    expect(isGlide([8, 12, 9, 14, 11, 10])).toBe(false)
+  })
+  it('needs enough steps', () => {
+    expect(isGlide([20, 18, 16])).toBe(false)
+  })
+  it('a speeding-up swipe is fingers', () => {
+    expect(isGlide([5, 7, 10, 14, 19])).toBe(false)
+  })
+  it('a sudden stop is not a glide', () => {
+    expect(isGlide([20, 19, 18, 17, 2])).toBe(false)
+  })
+  it('reads either direction', () => {
+    expect(isGlide([-30, -28, -26.5, -25, -23.6])).toBe(true)
+  })
+})
+
+import { lockAxis, newGesture } from './swipe'
+
+describe('lockAxis', () => {
+  const row = {}
+  it('a vertical scroll that starts with a sideways blip stays a scroll (the Magic Mouse hair trigger)', () => {
+    const g = newGesture()
+    expect(lockAxis(g, 48, 0, 0, row)).toBeNull()
+    expect(lockAxis(g, 0, -290, 0, row)).toBe('y')
+    expect(lockAxis(g, 144, -721, 30, row)).toBe('y')
+  })
+  it('two clearly sideways steps are a swipe, and the first step counts', () => {
+    const g = newGesture()
+    expect(lockAxis(g, 48, 0, 0, row)).toBeNull()
+    expect(lockAxis(g, 48, 0, 11, row)).toBe('x')
+    expect(g.dx).toBe(96)
+  })
+  it('a pause starts a new gesture', () => {
+    const g = newGesture()
+    lockAxis(g, 0, -100, 0, row)
+    expect(lockAxis(g, 30, 0, 500, row)).toBeNull()
+    expect(lockAxis(g, 30, 0, 510, row)).toBe('x')
+  })
+  it('small trackpad steps decide once they add up', () => {
+    const g = newGesture()
+    expect(lockAxis(g, 4, 0, 0, row)).toBeNull()
+    expect(lockAxis(g, 5, 1, 8, row)).toBeNull()
+    expect(lockAxis(g, 8, 0, 16, row)).toBe('x')
+  })
+})
+
+import { latchTravel, wheelStep } from './swipe'
+
+describe('wheelStep', () => {
+  // Steps from the MAIL_DEBUG_SWIPE log, on a 364 px list.
+  const travel = (steps: number[]) => Math.abs(steps.reduce((a, d) => a + wheelStep(d, 1), 0))
+  it('a laptop trackpad flick of a few huge steps only opens the button', () => {
+    expect(travel([232.9, 44.3, 108.1, 89])).toBeLessThan(latchTravel(364))
+    expect(travel([138.2, 94.8, 32.5, 9.6])).toBeLessThan(latchTravel(364))
+  })
+  it('a short quick push opens the button: 9 steps in 120 ms on the laptop deleted before', () => {
+    expect(travel([108, 130, 86, 71, 71, 37, 51, 37, 76])).toBeLessThan(latchTravel(364))
+  })
+  it('a long, sustained push still commits, from a trackpad or a Magic Mouse; the push that used to be enough is not', () => {
+    expect(travel(Array(20).fill(36))).toBeGreaterThan(latchTravel(364))
+    expect(travel(Array(18).fill(48))).toBeGreaterThan(latchTravel(364))
+    expect(travel(Array(14).fill(36))).toBeLessThan(latchTravel(364))
+  })
+  it('leaves ordinary steps alone, and counts lines', () => {
+    expect(wheelStep(-23.6, 1)).toBe(-23.6)
+    expect(wheelStep(2, 16)).toBe(32)
+    expect(wheelStep(-500, 1)).toBe(-40)
+  })
+})
+
+import { clickCommits } from './swipe'
+describe('clickCommits', () => {
+  it('Trash commits from a click once its button has stopped moving, however it got there', () => {
+    expect(clickCommits(true, 'open', -1, 1000, -1)).toBe(true) // settled by its spring, or at once under reduced motion
+    expect(clickCommits(true, 'open', -1, Infinity, -1)).toBe(false) // still sliding to the button
+    expect(clickCommits(true, 'open', 1, 1000, -1)).toBe(false) // the side remembered is Flag's
+  })
+  it('a closing row (pressed elsewhere) commits nothing; Flag commits from any open button', () => {
+    expect(clickCommits(true, 'rest', -1, 1000, -1)).toBe(false)
+    expect(clickCommits(false, 'open', 1, Infinity, 1)).toBe(true)
+    expect(clickCommits(false, 'moving', 1, 1000, 1)).toBe(false)
+  })
+})
+
+import { resist, unresist } from './swipe'
+describe('resist / unresist', () => {
+  it('are exact inverses across the button, the detent and the long push, both sides', () => {
+    for (let raw = -1500; raw <= 1500; raw += 0.5) expect(unresist(resist(raw))).toBeCloseTo(raw, 6)
+    for (let shown = -400; shown <= 400; shown += 0.25) expect(resist(unresist(shown))).toBeCloseTo(shown, 6)
+  })
+  it('is continuous and rising, and the latched snap only changes the row past the detent', () => {
+    let last = 0
+    for (let raw = 0; raw <= 1500; raw += 1) {
+      const x = resist(raw)
+      expect(x).toBeGreaterThanOrEqual(last)
+      expect(x - last).toBeLessThanOrEqual(1)
+      last = x
+    }
+    expect(resist(84 + 100, 1)).toBe(resist(84 + 100, 0)) // still inside the detent (160 px of travel)
+    expect(resist(84 + 300, 0.5)).toBeGreaterThan(resist(84 + 300, 0))
+    expect(resist(84 + 300, 0.5)).toBeLessThan(resist(84 + 300, 1))
+    expect(resist(84 + 300, 1) - resist(84 + 300, 0)).toBeCloseTo((0.42 - 0.35) * (300 - 160), 6)
+  })
+})

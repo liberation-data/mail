@@ -1,0 +1,561 @@
+package org.liberationdata.mail.store
+
+import org.drivine.Drivine
+import org.drivine.connection.ConnectionProperties
+import org.drivine.connection.DataSourceMap
+import org.drivine.connection.DatabaseType
+import org.drivine.manager.NullPolicy
+import org.drivine.query.QuerySpecification
+import org.drivine.schema.SchemaCatalog
+import org.drivine.schema.SchemaManager
+import org.liberationdata.mail.gmail.ParsedMessage
+import java.nio.file.Path
+import java.util.EnumMap
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
+
+/**
+ * The mail graph on Drivine, in one SQLite file. Nodes are saved with the object manager (`saveAll`, batched);
+ * relationships and reads are Cypher, which Drivine compiles to SQL over its node and edge tables.
+ *
+ * Writes come from the sync and the background content fetch, one at a time (a lock in [transaction]); the HTTP
+ * API reads alongside, outside any transaction, which on SQLite's write-ahead log never waits for a writer. Each
+ * write's changed threads are published on [changes] once it commits.
+ */
+class MailStore(file: Path) : AutoCloseable {
+
+    private val drivine = Drivine(DataSourceMap(mapOf(DB to ConnectionProperties(type = DatabaseType.SQLITE, databaseName = file.toString()))))
+    private val gom = drivine.graphObjectManager(DB)
+    private val pm = drivine.persistenceManager(DB)
+
+    init {
+        val catalog = SchemaCatalog.fromFragments(
+            AccountNode::class, MessageNode::class, ThreadNode::class, PersonNode::class, LabelNode::class, AttachmentNode::class, BodyNode::class,
+        ).forDatabase(DB)
+        SchemaManager(drivine.persistenceManagerFactory, drivine.databaseRegistry, listOf(catalog)).enforce()
+    }
+
+    override fun close() = drivine.close()
+
+    val changes = Changes()
+    private val lock = ReentrantLock()
+    private val pending = ThreadLocal<EnumMap<Changes.Kind, MutableSet<String>>>()
+
+    /**
+     * One write at a time, in one transaction; the threads it changed are published once it commits. A transaction
+     * inside another is part of it.
+     */
+    fun <T> transaction(block: () -> T): T = lock.withLock {
+        if (pending.get() != null) return block()
+        val changed = EnumMap<Changes.Kind, MutableSet<String>>(Changes.Kind::class.java)
+        pending.set(changed)
+        val result = try {
+            drivine.transaction { block() }
+        } finally {
+            pending.remove()
+        }
+        for ((kind, ids) in changed) changes.publish(kind, ids)
+        result
+    }
+
+    private fun changed(kind: Changes.Kind, threads: Collection<String>) {
+        val p = pending.get()
+        if (p != null) p.getOrPut(kind) { HashSet() } += threads else changes.publish(kind, threads.toSet())
+    }
+
+    // ---- accounts -------------------------------------------------------------------------------------------------
+
+    fun account(id: String): AccountNode? = pm.query(
+        QuerySpecification.withStatement("MATCH (a:Account {id: \$id}) RETURN properties(a)")
+            .bind(mapOf("id" to id)).transform(AccountNode::class.java),
+    ).firstOrNull()
+
+    fun accounts(): List<AccountNode> = pm.query(
+        QuerySpecification.withStatement("MATCH (a:Account) RETURN properties(a)").transform(AccountNode::class.java),
+    )
+
+    /** The whole account node as given: a null field clears what was there (the sync state is one value). */
+    fun saveAccount(a: AccountNode) {
+        transaction { gom.save(a, nullPolicy = NullPolicy.CLEAR) }
+    }
+
+    /**
+     * Everything of one account gone (signing out): its messages, threads, labels, bodies, files' records and the
+     * account itself. People stay, as other accounts share them. Gives the paths of its kept files (bodies' HTML,
+     * fetched files), for [ContentFiles] to delete.
+     */
+    fun removeAccount(id: String): List<String> = transaction {
+        val messages = pm.query(
+            QuerySpecification.withStatement("MATCH (m:Message) WHERE m.account = \$a RETURN m.id").bind(mapOf("a" to id)).transform(String::class.java),
+        )
+        val bodyFiles = pm.query(
+            QuerySpecification.withStatement("MATCH (b:Body) WHERE b.account = \$a AND b.htmlFile IS NOT NULL RETURN b.htmlFile").bind(mapOf("a" to id)).transform(String::class.java),
+        )
+        // Files saved before attachments named their account are found by their message.
+        val files = messages.chunked(500).flatMap { batch ->
+            pm.query(
+                QuerySpecification.withStatement("UNWIND \$ids AS id MATCH (f:Attachment {messageId: id}) WHERE f.localPath IS NOT NULL RETURN f.localPath")
+                    .bind(mapOf("ids" to batch)).transform(String::class.java),
+            )
+        }
+        for (batch in messages.chunked(500)) exec("UNWIND \$ids AS id MATCH (f:Attachment {messageId: id}) DETACH DELETE f", mapOf("ids" to batch))
+        for (label in listOf("Message", "Thread", "Label", "Body", "Attachment")) exec("MATCH (n:$label) WHERE n.account = \$a DETACH DELETE n", mapOf("a" to id))
+        exec("MATCH (a:Account {id: \$a}) DETACH DELETE a", mapOf("a" to id))
+        bodyFiles + files
+    }
+
+    fun saveLabels(labels: Collection<LabelNode>) {
+        if (labels.isNotEmpty()) transaction { gom.saveAll(labels) }
+    }
+
+    // ---- listing --------------------------------------------------------------------------------------------------
+
+    /**
+     * Stubs for listed messages, and their threads, owned by [account]. A stub carries no fetched fields, so listing
+     * again (after an interrupted sync, or a full resync) leaves what was fetched as it was.
+     */
+    fun saveStubs(account: String, stubs: List<MessageNode>) {
+        if (stubs.isEmpty()) return
+        val threads = stubs.map { it.threadId }.distinct()
+        transaction {
+            gom.saveAll(stubs)
+            gom.saveAll(threads.map { ThreadNode(id = it, account = account, providerId = it.substringAfterLast(":t:")) })
+            exec(
+                """
+                MATCH (a:Account {id: ${'$'}account})
+                UNWIND ${'$'}threads AS tid
+                MATCH (t:Thread {id: tid})
+                MERGE (a)-[:OWNS]->(t)
+                """,
+                mapOf("account" to account, "threads" to threads),
+            )
+            exec(
+                """
+                UNWIND ${'$'}rows AS r
+                MATCH (m:Message {id: r.m})
+                MATCH (t:Thread {id: r.t})
+                MERGE (m)-[:IN_THREAD]->(t)
+                """,
+                mapOf("rows" to stubs.map { mapOf("m" to it.id, "t" to it.threadId) }),
+            )
+        }
+    }
+
+    /** Listed messages not yet fetched, newest first. */
+    fun unfetched(account: String, limit: Int): List<MessageNode> = pm.query(
+        QuerySpecification.withStatement(
+            """
+            MATCH (m:Message) WHERE m.account = ${'$'}account AND m.fetched IS NULL
+            RETURN properties(m) ORDER BY m.listOrder LIMIT ${'$'}limit
+            """.trimIndent(),
+        ).bind(mapOf("account" to account, "limit" to limit)).transform(MessageNode::class.java),
+    )
+
+    /** Messages of [account] the listing [run] didn't see (node ids). */
+    fun unlisted(account: String, run: String): List<String> = pm.query(
+        QuerySpecification.withStatement(
+            "MATCH (m:Message) WHERE m.account = \$account AND (m.listedIn IS NULL OR m.listedIn <> \$run) RETURN m.id",
+        ).bind(mapOf("account" to account, "run" to run)).transform(String::class.java),
+    )
+
+    /** Stubs Gmail refuses to give (fetched = false): not asked for again, and counted in the status. */
+    fun markUnfetchable(stubs: List<MessageNode>) {
+        if (stubs.isNotEmpty()) transaction { gom.saveAll(stubs.map { it.copy(fetched = false) }) }
+    }
+
+    // ---- fetched messages -----------------------------------------------------------------------------------------
+
+    /**
+     * Fetched messages: the nodes, the people, and their SENT, TO, CC and LABELLED relationships (those a message had
+     * before are replaced), and the summaries of their threads, in one transaction.
+     */
+    fun saveFetched(account: String, messages: List<ParsedMessage>) {
+        if (messages.isEmpty()) return
+        val people = LinkedHashMap<String, PersonNode>()
+        for (a in messages.flatMap { it.people }) {
+            // The display name last seen wins; one with a name beats one without.
+            val prev = people[a.email]
+            if (prev == null || a.name != null) people[a.email] = PersonNode(id = a.email, email = a.email, name = a.name ?: prev?.name)
+        }
+        val labelIds = messages.flatMap { it.node.labelIds.orEmpty() }.toSet()
+        transaction {
+            gom.saveAll(people.values.toList())
+            gom.saveAll(labelIds.map { LabelNode(id = labelId(account, it), account = account, providerId = it) })
+            gom.saveAll(messages.map { it.node })
+            gom.saveAll(messages.map { it.node.threadId }.distinct().map { ThreadNode(id = it, account = account, providerId = it.substringAfterLast(":t:")) })
+            val ids = messages.map { it.node.id }
+            exec(
+                """
+                UNWIND ${'$'}ids AS id
+                MATCH (m:Message {id: id})-[e]-()
+                WHERE type(e) IN ['SENT', 'TO', 'CC', 'LABELLED']
+                DELETE e
+                """,
+                mapOf("ids" to ids),
+            )
+            exec(
+                """
+                UNWIND ${'$'}rows AS r
+                MATCH (m:Message {id: r.m})
+                MATCH (t:Thread {id: r.t})
+                MERGE (m)-[:IN_THREAD]->(t)
+                """,
+                mapOf("rows" to messages.map { mapOf("m" to it.node.id, "t" to it.node.threadId) }),
+            )
+            exec(
+                """
+                MATCH (a:Account {id: ${'$'}account})
+                UNWIND ${'$'}threads AS tid
+                MATCH (t:Thread {id: tid})
+                MERGE (a)-[:OWNS]->(t)
+                """,
+                mapOf("account" to account, "threads" to messages.map { it.node.threadId }.distinct()),
+            )
+            val sent = messages.mapNotNull { m -> m.from?.let { mapOf("m" to m.node.id, "p" to it.email) } }
+            if (sent.isNotEmpty()) exec(
+                "UNWIND \$rows AS r MATCH (p:Person {id: r.p}) MATCH (m:Message {id: r.m}) CREATE (p)-[:SENT]->(m)",
+                mapOf("rows" to sent),
+            )
+            for ((type, rows) in listOf(
+                Rel.TO to messages.flatMap { m -> m.to.map { mapOf("m" to m.node.id, "p" to it.email) } },
+                Rel.CC to messages.flatMap { m -> m.cc.map { mapOf("m" to m.node.id, "p" to it.email) } },
+            )) {
+                if (rows.isNotEmpty()) exec(
+                    "UNWIND \$rows AS r MATCH (m:Message {id: r.m}) MATCH (p:Person {id: r.p}) CREATE (m)-[:$type]->(p)",
+                    mapOf("rows" to rows),
+                )
+            }
+            relateLabels(account, messages.associate { it.node.id to it.node.labelIds.orEmpty() })
+            refreshThreads(messages.map { it.node.threadId }.toSet())
+        }
+    }
+
+    private fun relateLabels(account: String, labels: Map<String, List<String>>) {
+        val rows = labels.flatMap { (m, ls) -> ls.map { mapOf("m" to m, "l" to labelId(account, it)) } }
+        if (rows.isNotEmpty()) exec(
+            "UNWIND \$rows AS r MATCH (m:Message {id: r.m}) MATCH (l:Label {id: r.l}) CREATE (m)-[:LABELLED]->(l)",
+            mapOf("rows" to rows),
+        )
+    }
+
+    /** The label ids each of [ids] (message node ids) holds; a message the store hasn't fetched is left out. */
+    fun labelsOf(ids: Collection<String>): Map<String, Set<String>> {
+        if (ids.isEmpty()) return emptyMap()
+        return pm.query(
+            QuerySpecification.withStatement(
+                "UNWIND \$ids AS id MATCH (m:Message {id: id}) WHERE m.fetched = true RETURN properties(m)",
+            ).bind(mapOf("ids" to ids.toList())).transform(MessageNode::class.java),
+        ).associate { it.id to it.labelIds.orEmpty().toSet() }
+    }
+
+    /** Sets the labels of stored messages (node id to label ids), and works out their threads again. */
+    fun setLabels(account: String, labels: Map<String, Set<String>>) {
+        if (labels.isEmpty()) return
+        transaction {
+            gom.saveAll(labels.values.flatten().toSet().map { LabelNode(id = labelId(account, it), account = account, providerId = it) })
+            exec(
+                "UNWIND \$rows AS r MATCH (m:Message {id: r.m}) SET m.labelIds = r.labels",
+                mapOf("rows" to labels.map { (m, ls) -> mapOf("m" to m, "labels" to ls.sorted()) }),
+            )
+            exec(
+                "UNWIND \$ids AS id MATCH (m:Message {id: id})-[e:LABELLED]->() DELETE e",
+                mapOf("ids" to labels.keys.toList()),
+            )
+            relateLabels(account, labels.mapValues { it.value.toList() })
+            refreshThreads(threadsOfMessages(labels.keys))
+        }
+    }
+
+    /** Deletes messages (node ids) and their relationships; a thread left with none goes too. */
+    fun deleteMessages(ids: Collection<String>) {
+        if (ids.isEmpty()) return
+        transaction {
+            val threads = threadsOfMessages(ids)
+            exec("UNWIND \$ids AS id MATCH (m:Message {id: id}) DETACH DELETE m", mapOf("ids" to ids.toList()))
+            refreshThreads(threads)
+        }
+    }
+
+    // A note on the reads here: on SQLite, Drivine finds `MATCH (n:L {key: x})` by the key's index, but compiles
+    // `WHERE n.key IN $list` to a scan of every node of the label. So a lookup by many keys is an UNWIND.
+
+    private fun threadsOfMessages(ids: Collection<String>): Set<String> = pm.query(
+        QuerySpecification.withStatement("UNWIND \$ids AS id MATCH (m:Message {id: id}) RETURN m.threadId")
+            .bind(mapOf("ids" to ids.toList())).transform(String::class.java),
+    ).toSet()
+
+    /** Works the summaries of [threadIds] out again from their fetched messages; a thread with none is deleted. */
+    fun refreshThreads(threadIds: Set<String>, kind: Changes.Kind = Changes.Kind.MAIL) = transaction {
+        refresh(threadIds)
+        changed(kind, threadIds)
+    }
+
+    private fun refresh(threadIds: Set<String>) {
+        if (threadIds.isEmpty()) return
+        val byThread = messagesOf(threadIds).groupBy { it.threadId }
+        val empty = threadIds.filter { byThread[it].isNullOrEmpty() && !hasStubs(it) }
+        val summaries = byThread.mapNotNull { (tid, ms) ->
+            val s = summarise(ms.map { it.facts() }) ?: return@mapNotNull null
+            val first = ms.first()
+            ThreadNode(
+                id = tid,
+                account = first.account,
+                providerId = tid.substringAfterLast(":t:"),
+                subject = s.subject,
+                mailbox = s.mailbox,
+                inSent = s.inSent,
+                inDrafts = s.inDrafts,
+                quiet = s.quiet,
+                unread = s.unread,
+                flagged = s.flagged,
+                hasAttachments = s.hasAttachments,
+                messageCount = s.messageCount.toLong(),
+                lastAt = s.lastAt,
+                latestMessageId = s.latest.id,
+                latestFromEmail = s.latest.fromEmail,
+                latestFromName = s.latest.fromName,
+                latestToEmails = s.latest.toEmails,
+                latestSnippet = s.latest.snippet,
+            )
+        }
+        if (summaries.isNotEmpty()) gom.saveAll(summaries, nullPolicy = NullPolicy.CLEAR)
+        if (empty.isNotEmpty()) exec("UNWIND \$ids AS id MATCH (t:Thread {id: id}) DETACH DELETE t", mapOf("ids" to empty))
+    }
+
+    private fun hasStubs(threadId: String): Boolean = count("MATCH (m:Message) WHERE m.threadId = \$t RETURN count(m)", mapOf("t" to threadId)) > 0
+
+    // ---- reads for the API ----------------------------------------------------------------------------------------
+
+    /** The threads a place lists, newest first, before [before] (epoch millis) when given. */
+    fun threads(account: String, place: Place, limit: Int, before: Long?): List<ThreadNode> {
+        val where = placeWhere(place)
+        return pm.query(
+            QuerySpecification.withStatement(
+                """
+                MATCH (t:Thread) WHERE t.account = ${'$'}account AND $where AND t.lastAt < ${'$'}before
+                RETURN properties(t) ORDER BY t.lastAt DESC LIMIT ${'$'}limit
+                """.trimIndent(),
+            ).bind(mapOf("account" to account, "before" to (before ?: Long.MAX_VALUE), "limit" to limit)).transform(ThreadNode::class.java),
+        )
+    }
+
+    fun thread(id: String): ThreadNode? = pm.query(
+        QuerySpecification.withStatement("MATCH (t:Thread {id: \$id}) RETURN properties(t)")
+            .bind(mapOf("id" to id)).transform(ThreadNode::class.java),
+    ).firstOrNull()
+
+    /** Threads by id, those that exist, in no order. */
+    fun threadsById(ids: Collection<String>): List<ThreadNode> {
+        if (ids.isEmpty()) return emptyList()
+        return pm.query(
+            QuerySpecification.withStatement("UNWIND \$ids AS id MATCH (t:Thread {id: id}) RETURN properties(t)")
+                .bind(mapOf("ids" to ids.toList())).transform(ThreadNode::class.java),
+        )
+    }
+
+    /** The fetched messages of [threadIds], oldest first. */
+    fun messagesOf(threadIds: Collection<String>): List<MessageNode> {
+        if (threadIds.isEmpty()) return emptyList()
+        return pm.query(
+            QuerySpecification.withStatement(
+                "UNWIND \$ids AS tid MATCH (m:Message {threadId: tid}) WHERE m.fetched = true RETURN properties(m) ORDER BY m.at",
+            ).bind(mapOf("ids" to threadIds.toList())).transform(MessageNode::class.java),
+        )
+    }
+
+    fun people(emails: Collection<String>): Map<String, PersonNode> {
+        if (emails.isEmpty()) return emptyMap()
+        return pm.query(
+            QuerySpecification.withStatement("UNWIND \$ids AS id MATCH (p:Person {id: id}) RETURN properties(p)")
+                .bind(mapOf("ids" to emails.toList())).transform(PersonNode::class.java),
+        ).associateBy { it.id }
+    }
+
+    /**
+     * Threads summarised before a summary had `inSent` (milestone 1's) are summarised again, [batch] at a time:
+     * returns how many. Safe to run at every start: once done it finds none.
+     */
+    fun resummarise(account: String, batch: Int = 500): Int {
+        var n = 0
+        while (true) {
+            val ids = pm.query(
+                QuerySpecification.withStatement(
+                    "MATCH (t:Thread) WHERE t.account = \$a AND t.mailbox IS NOT NULL AND t.inSent IS NULL RETURN t.id LIMIT \$n",
+                ).bind(mapOf("a" to account, "n" to batch)).transform(String::class.java),
+            )
+            if (ids.isEmpty()) return n
+            refreshThreads(ids.toSet())
+            n += ids.size
+        }
+    }
+
+    // ---- bodies and attachments ------------------------------------------------------------------------------------
+
+    /** A message's content as fetched: its body (null when it has none), its attachments, and whether any is listed. */
+    data class Content(val messageId: String, val threadId: String, val body: BodyNode?, val attachments: List<AttachmentNode>)
+
+    /** Fetched messages whose bodies are not, newest first: what the background fetch takes next. */
+    fun unbodied(account: String, limit: Int): List<MessageNode> = pm.query(
+        QuerySpecification.withStatement(
+            """
+            MATCH (m:Message) WHERE m.account = ${'$'}account AND m.fetched = true AND m.bodyFetched IS NULL
+            RETURN properties(m) ORDER BY m.at DESC LIMIT ${'$'}limit
+            """.trimIndent(),
+        ).bind(mapOf("account" to account, "limit" to limit)).transform(MessageNode::class.java),
+    )
+
+    fun messages(ids: Collection<String>): List<MessageNode> {
+        if (ids.isEmpty()) return emptyList()
+        return pm.query(
+            QuerySpecification.withStatement("UNWIND \$ids AS id MATCH (m:Message {id: id}) RETURN properties(m)")
+                .bind(mapOf("ids" to ids.toList())).transform(MessageNode::class.java),
+        )
+    }
+
+    /**
+     * Bodies and attachments of messages, with HAS_BODY and HAS_ATTACHMENT, in one transaction: each message is then
+     * `bodyFetched`, its `hasAttachments` is what its MIME tree holds, and its thread is summarised again. An
+     * attachment saved again keeps the file already fetched for it.
+     */
+    fun saveContent(contents: List<Content>) {
+        if (contents.isEmpty()) return
+        transaction {
+            val bodies = contents.mapNotNull { it.body }
+            if (bodies.isNotEmpty()) gom.saveAll(bodies)
+            val files = contents.flatMap { it.attachments }
+            if (files.isNotEmpty()) gom.saveAll(files)
+            if (bodies.isNotEmpty()) exec(
+                "UNWIND \$ids AS id MATCH (m:Message {id: id}) MATCH (b:Body {id: id}) MERGE (m)-[:HAS_BODY]->(b)",
+                mapOf("ids" to bodies.map { it.id }),
+            )
+            if (files.isNotEmpty()) exec(
+                "UNWIND \$rows AS r MATCH (m:Message {id: r.m}) MATCH (a:Attachment {id: r.a}) MERGE (m)-[:HAS_ATTACHMENT]->(a)",
+                mapOf("rows" to files.map { mapOf("m" to it.messageId, "a" to it.id) }),
+            )
+            exec(
+                "UNWIND \$rows AS r MATCH (m:Message {id: r.m}) SET m.bodyFetched = true, m.hasAttachments = r.files",
+                mapOf("rows" to contents.map { c -> mapOf("m" to c.messageId, "files" to c.attachments.any { it.listed == true }) }),
+            )
+            refreshThreads(contents.map { it.threadId }.toSet(), Changes.Kind.CONTENT)
+        }
+    }
+
+    /** Messages Gmail gives no body for (deleted since, or refused): not asked for again in the background. */
+    fun markBodyless(ids: Collection<String>) {
+        if (ids.isNotEmpty()) transaction {
+            exec("UNWIND \$ids AS id MATCH (m:Message {id: id}) SET m.bodyFetched = false", mapOf("ids" to ids.toList()))
+        }
+    }
+
+    fun bodies(messageIds: Collection<String>): Map<String, BodyNode> {
+        if (messageIds.isEmpty()) return emptyMap()
+        return pm.query(
+            QuerySpecification.withStatement("UNWIND \$ids AS id MATCH (b:Body {id: id}) RETURN properties(b)")
+                .bind(mapOf("ids" to messageIds.toList())).transform(BodyNode::class.java),
+        ).associateBy { it.id }
+    }
+
+    /** Every body, [limit] at a time after [after] (a body id), by id: for building the search index again. */
+    fun bodiesAfter(after: String?, limit: Int): List<BodyNode> = pm.query(
+        QuerySpecification.withStatement(
+            "MATCH (b:Body) WHERE b.id > \$after RETURN properties(b) ORDER BY b.id LIMIT \$n",
+        ).bind(mapOf("after" to (after ?: ""), "n" to limit)).transform(BodyNode::class.java),
+    )
+
+    /** The attachments of [messageIds], by message, in MIME order. */
+    fun attachmentsOf(messageIds: Collection<String>): Map<String, List<AttachmentNode>> {
+        if (messageIds.isEmpty()) return emptyMap()
+        return pm.query(
+            QuerySpecification.withStatement("UNWIND \$ids AS id MATCH (a:Attachment {messageId: id}) RETURN properties(a)")
+                .bind(mapOf("ids" to messageIds.toList())).transform(AttachmentNode::class.java),
+        ).groupBy { it.messageId }.mapValues { (_, v) -> v.sortedWith(compareBy(PART_ORDER) { it.partId ?: "" }) }
+    }
+
+    fun attachment(id: String): AttachmentNode? = pm.query(
+        QuerySpecification.withStatement("MATCH (a:Attachment {id: \$id}) RETURN properties(a)")
+            .bind(mapOf("id" to id)).transform(AttachmentNode::class.java),
+    ).firstOrNull()
+
+    /** The file of an attachment is on disk at [path] (relative to the data directory). */
+    fun setFile(id: String, path: String, at: Long = System.currentTimeMillis()) = transaction {
+        exec("MATCH (a:Attachment {id: \$id}) SET a.localPath = \$p, a.fetchedAt = \$at, a.failed = null", mapOf("id" to id, "p" to path, "at" to at))
+    }
+
+    fun markFileFailed(id: String) = transaction {
+        exec("MATCH (a:Attachment {id: \$id}) SET a.failed = true", mapOf("id" to id))
+    }
+
+    /** Attachments of messages since [since] (epoch millis) with no file yet, newest first: what to fetch ahead. */
+    fun filesToPreload(account: String, since: Long, limit: Int): List<AttachmentNode> = pm.query(
+        QuerySpecification.withStatement(
+            """
+            MATCH (a:Attachment) WHERE a.account = ${'$'}a AND a.at >= ${'$'}since AND a.localPath IS NULL AND a.failed IS NULL
+            RETURN properties(a) ORDER BY a.at DESC LIMIT ${'$'}n
+            """.trimIndent(),
+        ).bind(mapOf("a" to account, "since" to since, "n" to limit)).transform(AttachmentNode::class.java),
+    )
+
+    data class ContentCounts(val bodies: Long, val bodyless: Long, val waiting: Long, val attachments: Long, val listed: Long, val files: Long)
+
+    fun contentCounts(account: String): ContentCounts = ContentCounts(
+        bodies = count("MATCH (m:Message) WHERE m.account = \$a AND m.bodyFetched = true RETURN count(m)", mapOf("a" to account)),
+        bodyless = count("MATCH (m:Message) WHERE m.account = \$a AND m.bodyFetched = false RETURN count(m)", mapOf("a" to account)),
+        waiting = count("MATCH (m:Message) WHERE m.account = \$a AND m.fetched = true AND m.bodyFetched IS NULL RETURN count(m)", mapOf("a" to account)),
+        attachments = count("MATCH (a:Attachment) WHERE a.account = \$a RETURN count(a)", mapOf("a" to account)),
+        listed = count("MATCH (a:Attachment) WHERE a.account = \$a AND a.listed = true RETURN count(a)", mapOf("a" to account)),
+        files = count("MATCH (a:Attachment) WHERE a.account = \$a AND a.localPath IS NOT NULL RETURN count(a)", mapOf("a" to account)),
+    )
+
+    /** Bodies matching [query] by Drivine's full-text index (BM25), best first, scores in [0, 1]. */
+    fun matching(query: String, topK: Int): List<Pair<BodyNode, Double>> =
+        gom.loadMatching(BodyNode::class.java, query, topK).map { it.value to it.score }
+
+    data class Counts(val messages: Long, val fetched: Long, val unfetchable: Long, val threads: Long, val people: Long, val labels: Long, val edges: Long)
+
+    fun counts(account: String): Counts = Counts(
+        messages = count("MATCH (m:Message) WHERE m.account = \$a RETURN count(m)", mapOf("a" to account)),
+        fetched = count("MATCH (m:Message) WHERE m.account = \$a AND m.fetched = true RETURN count(m)", mapOf("a" to account)),
+        unfetchable = count("MATCH (m:Message) WHERE m.account = \$a AND m.fetched = false RETURN count(m)", mapOf("a" to account)),
+        threads = count("MATCH (t:Thread) WHERE t.account = \$a AND t.mailbox IS NOT NULL RETURN count(t)", mapOf("a" to account)),
+        people = count("MATCH (p:Person) RETURN count(p)", emptyMap()),
+        labels = count("MATCH (l:Label) WHERE l.account = \$a RETURN count(l)", mapOf("a" to account)),
+        edges = count("MATCH ()-[e]->() RETURN count(e)", emptyMap()),
+    )
+
+    /** How many threads each place lists. */
+    fun placeCounts(account: String): Map<String, Long> = Place.entries.associate { p -> p.id to placeCount(account, p) }
+
+    fun placeCount(account: String, place: Place): Long =
+        count("MATCH (t:Thread) WHERE t.account = \$a AND ${placeWhere(place)} RETURN count(t)", mapOf("a" to account))
+
+    private fun count(cypher: String, params: Map<String, Any?>): Long =
+        pm.query(QuerySpecification.withStatement(cypher).bind(params).transform(Long::class.javaObjectType)).firstOrNull() ?: 0
+
+    private fun exec(cypher: String, params: Map<String, Any?>) =
+        pm.execute(QuerySpecification.withStatement(cypher.trimIndent()).bind(params))
+
+    companion object {
+        const val DB = "mail"
+
+        /** MIME part ids (`0`, `0.1`, `0.10`) in tree order, not as strings sort. */
+        val PART_ORDER: Comparator<String> = Comparator { a, b ->
+            val x = a.split('.').map { it.toIntOrNull() ?: 0 }
+            val y = b.split('.').map { it.toIntOrNull() ?: 0 }
+            for (i in 0 until minOf(x.size, y.size)) if (x[i] != y[i]) return@Comparator x[i].compareTo(y[i])
+            x.size.compareTo(y.size)
+        }
+        fun labelId(account: String, providerId: String) = "$account:l:$providerId"
+    }
+}
+
+fun MessageNode.facts() = MessageFacts(
+    id = id,
+    at = at ?: 0,
+    labelIds = labelIds.orEmpty().toSet(),
+    subject = subject,
+    fromEmail = fromEmail,
+    fromName = fromName,
+    toEmails = toEmails.orEmpty(),
+    snippet = snippet,
+    hasAttachments = hasAttachments == true,
+)
