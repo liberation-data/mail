@@ -285,7 +285,7 @@ function AccountRow({ account, oneName, onNotice }: { readonly account: AccountJ
     if ((account.name ?? '') !== start) setError(await renameAccount(account.id, start))
   }
   return (
-    <Section title={account.email}>
+    <Section title={account.email} className="account">
       <div className="settings-rows">
         <p className="desk-text-small desk-text-muted account-kind">
           {imap ? `${kind}. Mail reads this account’s mail for now; changing it and sending from it come in the next update.` : kind}
