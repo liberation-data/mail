@@ -31,7 +31,7 @@ import { QuickLook, quickLookTitle } from './quickLook'
 import { DOWNLOAD_CHOICES, setDownloadChoice, useDownloadChoice } from './attachments'
 import type { DownloadChoice } from './attachments'
 import { useCanUndo } from './store'
-import { Commands, MODELS } from './ui'
+import { Commands, MODELS, setPictureLookups } from './ui'
 import { originalRoute, setComposeOpener } from './outbox'
 import { OutboxToasts } from './outboxView'
 import { signedIn, useAccounts, usePreferences } from './accounts'
@@ -204,6 +204,9 @@ function MailMenuBar() {
         menuCommand('Mark as read or unread', Commands.toggleRead, { shortcut: 'mod+shift+m' }),
         menuCommand('Archive', Commands.archive, { shortcut: 'mod+ctrl+a' }),
         menuCommand('Move to Trash', Commands.trash, { shortcut: 'mod+backspace' }),
+        menuSeparator(),
+        menuCommand('Move to a new conversation', Commands.splitOff),
+        menuCommand('Move back to the original conversation', Commands.moveBack),
       ],
     },
     {
@@ -300,6 +303,49 @@ function ServiceDownloads() {
   )
 }
 
+/** What Look up sender pictures does, said under the switch. */
+const PICTURE_LOOKUPS_HELP =
+  'Shows a company’s verified logo on mail that proves it’s from them. Logos are looked up as mail arrives, never when you open it, so no one can tell when you read it. Turning it off deletes saved logos.'
+
+function PrivacySettings() {
+  const [demo, setDemo] = useState(true)
+  return (
+    <div className="settings-rows">
+      {SOURCE === 'service' ? <ServicePictureLookups /> : <Toggle checked={demo} onChange={setDemo} label="Look up sender pictures" description={PICTURE_LOOKUPS_HELP} />}
+    </div>
+  )
+}
+
+/** The real switch, kept by the Mail service, which does the lookups. */
+function ServicePictureLookups() {
+  const [prefs, save] = usePreferences()
+  const [error, setError] = useState<string | null>(null)
+  const kept = prefs?.pictureLookups
+  useEffect(() => {
+    if (kept !== undefined) setPictureLookups(kept)
+  }, [kept])
+  // A service from before the setting has none to change.
+  if (!prefs || kept === undefined) return null
+  return (
+    <>
+      <Toggle
+        checked={kept}
+        onChange={(on: boolean) => {
+          // Turned off, the avatars stop drawing pictures at once: none is asked for, even of the service, from then on.
+          setPictureLookups(on)
+          void save({ pictureLookups: on }).then(e => {
+            setError(e)
+            if (e) setPictureLookups(kept)
+          })
+        }}
+        label="Look up sender pictures"
+        description={PICTURE_LOOKUPS_HELP}
+      />
+      {error && <p className="signin-status bad" role="alert">{error}</p>}
+    </>
+  )
+}
+
 function QuietSettings() {
   const [on, setOn] = useState(true)
   return (
@@ -353,10 +399,13 @@ function AccountsSettings() {
   )
 }
 
+/** package.json's version, put in by vite.config.ts: a release build's is its tag's. */
+declare const __MAIL_VERSION__: string
+
 const APP: DeskApp = {
   name: 'Liberation Mail',
   icon: <img className="about-icon" src={appIcon} alt="" />,
-  version: '0.0.1',
+  version: __MAIL_VERSION__,
   description: 'Mail that stays on your computer, with search that understands you.',
   links: [
     { label: 'Website', url: 'https://liberation-data.com/mail/' },
@@ -378,6 +427,7 @@ const APP: DeskApp = {
       { id: 'reading', title: 'Reading', group: 'Liberation Mail', icon: <Icon name="inbox" />, content: <ReadingSettings /> },
       { id: 'quiet', title: 'Quiet', group: 'Liberation Mail', icon: <Icon name="quiet" />, content: <QuietSettings /> },
       { id: 'models', title: 'On-device AI', group: 'Liberation Mail', icon: <Icon name="sparkle" />, content: SOURCE === 'service' ? <ServiceModelsSettings /> : <ModelsSettings /> },
+      { id: 'privacy', title: 'Privacy', group: 'Liberation Mail', icon: <Icon name="lock" />, content: <PrivacySettings /> },
     ],
   },
 }

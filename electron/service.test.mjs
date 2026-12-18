@@ -89,6 +89,16 @@ describe('serviceCommand', () => {
     expect(serviceCommand({ env: {}, roots: [root], port: 6000, parentPid: 42, secret: 'abc' }).env.MAIL_SERVICE_SECRET).toBe('abc')
   })
 
+  it('keeps an installed app’s sign-ins in the keyring: MAIL_SECRETS=file only from source or in an end-to-end run', () => {
+    const root = scratch()
+    mkdirSync(join(root, 'service', 'lib'), { recursive: true })
+    writeFileSync(join(root, 'service', 'classpath.txt'), 'mail-service.jar\n')
+    const secrets = (env, packaged) => serviceCommand({ env, roots: [root], port: 6000, parentPid: 42, packaged, version: () => 25 }).env.MAIL_SECRETS
+    expect(secrets({ MAIL_SECRETS: 'file' }, true)).toBeUndefined()
+    expect(secrets({ MAIL_SECRETS: 'file', MAIL_E2E: '/tmp/r.json' }, true)).toBe('file')
+    expect(secrets({ MAIL_SECRETS: 'file' }, false)).toBe('file')
+  })
+
   it('runs the service from source with MailParentWatch as a source file, --no-sync when asked, and MAIL_JAVA first', () => {
     const root = scratch()
     const dist = join(root, 'service', 'build', 'install', 'mail-service')

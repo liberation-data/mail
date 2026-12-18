@@ -70,8 +70,10 @@
         "java.xml",
         "jdk.httpserver",
         "jdk.net",
-        "jdk.security.auth",
-        "jdk.unsupported"
+        "jdk.security.auth"
+      ],
+      "runtimeModules": [
+        "jdk.naming.dns"
       ]
     },
     "jvm": {
@@ -117,6 +119,7 @@
     "linux": {
       "target": [
         "rpm",
+        "deb",
         "AppImage"
       ],
       "category": "Network;Email",
@@ -132,6 +135,9 @@
           "Comment": "Your mail, on this computer"
         }
       }
+    },
+    "deb": {
+      "packageName": "liberation-mail"
     },
     "rpm": {
       "packageName": "liberation-mail",

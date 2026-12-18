@@ -11,10 +11,19 @@ import type { MailboxId, Message, Thread } from './data'
 /** A place in the sidebar: a real mailbox, or a view over them (Flagged, Quiet, Media) that moves nothing. */
 export type ViewId = MailboxId | 'flagged' | 'quiet' | 'media'
 
+interface Step {
+  readonly label: string
+  /** Each step keeps only the threads it changed, as they were, so undoing it leaves later quiet changes (markRead) alone. */
+  readonly before: readonly Thread[]
+  /** The step is itself about read state. */
+  readonly unread: boolean
+  /** A step that changes how threads are grouped (Move to a new conversation) takes itself back: no `before` to put back. */
+  readonly revert?: () => void
+}
+
 interface State {
   readonly threads: readonly Thread[]
-  /** Each step keeps only the threads it changed, as they were, so undoing it leaves later quiet changes (markRead) alone; `unread` says the step is itself about read state. */
-  readonly undo: readonly { readonly label: string; readonly before: readonly Thread[]; readonly unread: boolean }[]
+  readonly undo: readonly Step[]
 }
 
 let state: State = { threads: THREADS, undo: [] }
@@ -227,6 +236,11 @@ function change(label: string, ids: readonly string[], patch: (t: Thread) => Thr
 export const undo = (): string | null => {
   const last = state.undo.at(-1)
   if (!last) return null
+  if (last.revert) {
+    set({ ...state, undo: state.undo.slice(0, -1) })
+    last.revert()
+    return last.label
+  }
   // Only a read/unread step takes back the read state: otherwise a thread read since stays read.
   const restore = (t: Thread): Thread => {
     const b = last.before.find(x => x.id === t.id)
@@ -239,6 +253,107 @@ export const undo = (): string | null => {
   // Taken back in Gmail too: each thread from how it is to how it was.
   save(now.filter(t => last.before.some(b => b.id === t.id)).map(t => ({ from: t, to: restore(t) })))
   return last.label
+}
+
+// ---- Move to a new conversation ----------------------------------------------------------------------------------
+
+/** The label of a split, as the Edit menu's Undo and the toast name it. */
+export const SPLIT_LABEL = 'Move to a new conversation'
+
+/**
+ * Moves a message out of its conversation and back again, with the Mail service (source.ts): there the message and
+ * those that answer it by their headers go, and stay split however mail is threaded later. Without it, the made-up
+ * mail moves the one message.
+ */
+export interface Splitter {
+  readonly split: (message: string) => Promise<{ readonly split: string } | { readonly error: string }>
+  readonly rejoin: (split: string) => Promise<{ readonly error: string } | null>
+}
+let splitter: Splitter | null = null
+export const setSplitter = (s: Splitter | null) => {
+  splitter = s
+}
+
+/**
+ * Whether message [id] of the conversation [t] (as the reader shows it) can be moved to a new conversation: there is
+ * more than one message, and it isn't the first of its account's in it, which would leave nothing behind (or be the
+ * same as moving the rest). With the Mail service, the first is the one it marks (`first`), as it would refuse it,
+ * and while a message's mark is unknown (a list page leaves it out; the reader loads it) it isn't offered; the
+ * made-up mail's is the oldest. Splits are per account, as the service keeps them.
+ */
+export function canSplit(t: Thread, id: string): boolean {
+  if (t.messages.length < 2) return false
+  const m = t.messages.find(x => x.id === id)
+  if (!m) return false
+  if (splitter) return m.first === false
+  const account = accountHolding(id)
+  const first = t.messages.find(x => accountHolding(x.id) === account)
+  return Boolean(first && first.id !== id && (!m.messageId || first.messageId !== m.messageId))
+}
+
+/** Tells the window, in words, that something couldn't be done: as a change that failed is told. */
+const tellFailed = (message: string) => {
+  for (const l of failureListeners) l(message)
+}
+
+/**
+ * Move to a new conversation: message [id] leaves its conversation for one of its own, as a step Undo takes back.
+ * Answers the step's label, or why it couldn't be done.
+ */
+export async function splitOff(id: string): Promise<{ readonly label: string } | { readonly error: string }> {
+  const push = (revert: () => void) => pushRevert(SPLIT_LABEL, revert)
+  if (splitter) {
+    const s = splitter
+    const done = await s.split(id)
+    if ('error' in done) return done
+    push(() => {
+      void s.rejoin(done.split).then(failed => failed && tellFailed(`The conversation couldn’t be joined again: ${failed.error}`))
+    })
+    return { label: SPLIT_LABEL }
+  }
+  const holder = threadHolding(id)
+  const m = holder?.messages.find(x => x.id === id)
+  if (!holder || !m || holder.messages.length < 2) return { error: 'It is the only message in its conversation.' }
+  const fresh: Thread = { ...holder, id: `${holder.id}~${id}`, unread: false, flagged: false, messages: [m], conversation: undefined, members: undefined, summary: undefined }
+  set({ ...state, threads: [...state.threads.map(t => (t.id === holder.id ? { ...t, messages: t.messages.filter(x => x.id !== id) } : t)), fresh] })
+  push(() => {
+    const back = state.threads.find(t => t.id === fresh.id)?.messages ?? [m]
+    set({
+      ...state,
+      threads: state.threads
+        .filter(t => t.id !== fresh.id)
+        .map(t => (t.id === holder.id ? { ...t, messages: [...t.messages, ...back].sort((a, b) => a.at.localeCompare(b.at)) } : t)),
+    })
+  })
+  return { label: SPLIT_LABEL }
+}
+
+/** A step that takes itself back ([Step.revert]). */
+const pushRevert = (label: string, revert: () => void) => set({ ...state, undo: [...state.undo.slice(-49), { label, before: [], unread: false, revert }] })
+
+/** Move back to the original conversation, as the menus, the toast's Undo and Edit › Undo name it: a split undone after a reload. */
+export const MOVE_BACK_LABEL = 'Move back to the original conversation'
+
+/** The split message [id]'s loaded thread is the part of, while the service keeps splits: made-up mail keeps none. */
+const splitHolding = (id: string): string | undefined => (splitter ? threadHolding(id)?.split : undefined)
+
+/** Whether message [id] is in a conversation split off another, which Move back to the original conversation joins again. */
+export const canMoveBack = (id: string): boolean => Boolean(splitHolding(id))
+
+/**
+ * Move back to the original conversation: the split whose part holds message [id] is undone, as Undo of the split
+ * does, and Undo of this makes it again (a split is named by its message). Answers the step's label, or why not.
+ */
+export async function moveBack(id: string): Promise<{ readonly label: string } | { readonly error: string }> {
+  const split = splitHolding(id)
+  const s = splitter
+  if (!split || !s) return { error: 'This message wasn’t moved from another conversation.' }
+  const failed = await s.rejoin(split)
+  if (failed) return failed
+  pushRevert(MOVE_BACK_LABEL, () => {
+    void s.split(split).then(done => 'error' in done && tellFailed(`The conversation couldn’t be split again: ${done.error}`))
+  })
+  return { label: MOVE_BACK_LABEL }
 }
 
 // To the Trash, a thread leaves every place; elsewhere it stays in Sent as well, as its sent messages do.

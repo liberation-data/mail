@@ -29,9 +29,14 @@ data class PreferenceValues(
      * `{"summary": "qwen3-8b"}`. Set in the file for now; Settings › On-device AI shows what is used.
      */
     val models: Map<String, String> = emptyMap(),
+    /**
+     * Settings › Privacy › Look up sender pictures: senders' logos (BIMI) looked up as mail syncs
+     * ([org.liberationdata.mail.pictures.SenderPictures]). Off: no lookups at all, and those kept are forgotten.
+     */
+    val pictureLookups: Boolean = true,
 ) {
     /** What the API shows and the app sets: not the service's own bookkeeping. */
-    fun shown(): Map<String, Any?> = mapOf("ownRepliesRead" to ownRepliesRead, "name" to name, "downloadAttachments" to download().json)
+    fun shown(): Map<String, Any?> = mapOf("ownRepliesRead" to ownRepliesRead, "name" to name, "downloadAttachments" to download().json, "pictureLookups" to pictureLookups)
 
     /** The download choice, the default for a value this version doesn't know. */
     fun download(): Download = Download.of(downloadAttachments) ?: Download.DEFAULT

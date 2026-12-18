@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from 'react'
 import { addPeople, knownPeople, ME } from './data'
 import type { Attachment, MailboxId, Message, Person, Thread } from './data'
-import { allThreads, mergeThreads, replaceThreads, setBodies, setChangeSink, threadById } from './store'
+import { allThreads, mergeThreads, replaceThreads, setBodies, setChangeSink, setSplitter, threadById } from './store'
 import type { Change, ViewId } from './store'
 import type { Filters, Hit } from './search'
 import type { MediaKind } from './others'
@@ -54,6 +54,13 @@ interface MessageJson {
   readonly attachments?: readonly AttachmentJson[]
   /** Its Message-ID header: copies in two accounts share it. */
   readonly messageId?: string | null
+  /** Its sender's picture, by hash (GET /api/pictures/<hash>): only on mail that passed DMARC. */
+  readonly picture?: string | null
+  /**
+   * It starts its conversation in its account: the service won't move it to a new conversation. Only in threads
+   * fetched by id (`ids`) or alone; list pages, search and Media leave it out (unknown: see loadStarts).
+   */
+  readonly first?: boolean
 }
 export interface ThreadJson {
   readonly id: string
@@ -72,6 +79,8 @@ export interface ThreadJson {
   readonly account?: string | null
   /** The conversation it is part of: one row in a list for all its threads. */
   readonly conversation?: string | null
+  /** The split it is the part of (Move to a new conversation): null for a thread that wasn't moved. */
+  readonly split?: string | null
 }
 export interface ThreadsJson {
   readonly me: string | null
@@ -120,6 +129,9 @@ export function size(bytes: number | null | undefined): string {
   if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`
   return `${(bytes / 1024 / 1024).toFixed(1)} MB`
 }
+
+/** Where the service serves a sender's picture, by its hash (only ever drawn as an <img>). */
+export const senderPictureUrl = (hash: string) => `/api/pictures/${encodeURIComponent(hash)}`
 
 /** Where the service serves a file. */
 export const fileUrl = (id: string) => `/api/attachments/${encodeURIComponent(id)}/content`
@@ -174,15 +186,15 @@ export function toThreads(pages: readonly ThreadsJson[]): { threads: Thread[]; p
       const at = (iso: string | null) => iso ?? t.latest.at ?? new Date(0).toISOString()
       // The list names the first recipient of a sent message: give one even when the header had none.
       // `to` is everyone it went to, To and Cc together (as replies and lists use it); `cc` says which were Cc.
-      const message = (id: string, from: PersonJson | null, to: readonly PersonJson[], when: string | null, body: string | null, files?: readonly AttachmentJson[], messageId?: string | null, copied: readonly PersonJson[] = []): Message => {
+      const message = (id: string, from: PersonJson | null, to: readonly PersonJson[], when: string | null, body: string | null, files?: readonly AttachmentJson[], messageId?: string | null, copied: readonly PersonJson[] = [], picture?: string | null): Message => {
         const cc = copied.map(idOf)
         const ids = [...new Set([...to.map(idOf), ...cc])]
         const attachments = files?.length ? files.map(toAttachment) : undefined
         const fromName = shownName(from?.name ?? '').trim() || undefined
-        return { id, from: idOf(from), ...(fromName ? { fromName } : {}), to: ids.length ? ids : [ME], ...(cc.length ? { cc } : {}), at: at(when), body: body ?? '', loaded: false, ...(attachments ? { attachments } : {}), ...(messageId ? { messageId } : {}) }
+        return { id, from: idOf(from), ...(fromName ? { fromName } : {}), to: ids.length ? ids : [ME], ...(cc.length ? { cc } : {}), at: at(when), body: body ?? '', loaded: false, ...(attachments ? { attachments } : {}), ...(messageId ? { messageId } : {}), ...(picture && /^[0-9a-f]{64}$/.test(picture) ? { picture: senderPictureUrl(picture) } : {}) }
       }
       const messages: Message[] = t.messages.length
-        ? t.messages.map(m => message(m.id, m.from, m.to, m.at, m.snippet, m.attachments, m.messageId, m.cc))
+        ? t.messages.map(m => ({ ...message(m.id, m.from, m.to, m.at, m.snippet, m.attachments, m.messageId, m.cc, m.picture), ...(typeof m.first === 'boolean' ? { first: m.first } : {}) }))
         : [message(t.latest.id ?? `${t.id}:latest`, t.latest.from, t.latest.to, t.latest.at, t.latest.snippet)]
       const also = [...(t.inSent && t.mailbox !== 'sent' ? ['sent' as const] : []), ...(t.inDrafts && t.mailbox !== 'drafts' ? ['drafts' as const] : [])]
       threads.push({
@@ -195,6 +207,7 @@ export function toThreads(pages: readonly ThreadsJson[]): { threads: Thread[]; p
         ...(also.length ? { also } : {}),
         ...(t.account ? { account: t.account.toLowerCase() } : {}),
         ...(t.conversation && t.conversation !== t.id ? { conversation: t.conversation } : {}),
+        ...(t.split ? { split: t.split } : {}),
         messages,
       })
     }
@@ -280,6 +293,20 @@ export async function refreshThreads(ids: readonly string[], fetcher: typeof fet
     const shown = new Set(toThreads([page]).threads.map(t => t.id))
     take([page], true, chunk.filter(id => !shown.has(id)))
   }
+}
+
+/**
+ * The `first` marks of an opened conversation's threads [ids], which list pages leave out (they cost the service a
+ * look at whole conversations): its threads loaded again by id, which carry them. Once at a time for the same threads.
+ */
+const startsLoading = new Map<string, Promise<void>>()
+export function loadStarts(ids: readonly string[], fetcher: typeof fetch = fetch): Promise<void> {
+  const key = ids.join('\n')
+  const now = startsLoading.get(key)
+  if (now) return now
+  const p = refreshThreads(ids, fetcher).catch(() => {}).finally(() => startsLoading.delete(key))
+  startsLoading.set(key, p)
+  return p
 }
 
 /** How often, at most, mail seen is told (ms): a big sync's stream of changes asks Media again now and then, not on each. */
@@ -569,5 +596,47 @@ export async function sendChanges(ids: readonly string[], change: Change, fetche
   return failed
 }
 
+/** A write's refusal in words: the service's own, or what went wrong reaching it. */
+async function refusal(res: Response): Promise<string> {
+  const said = (await res.json().catch(() => null)) as { error?: string } | null
+  return said?.error ?? `The Mail service said no (HTTP ${res.status}).`
+}
+
+const postJson = (fetcher: typeof fetch, url: string, body: unknown) =>
+  fetcher(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+
+/**
+ * Move to a new conversation through the Mail service (POST /api/conversations/split): the message and those that
+ * answer it go, here only (Gmail's own thread isn't changed). The threads it changed are loaded again before it
+ * answers, so the reader and the list show the split. Never throws.
+ */
+export async function splitConversation(message: string, fetcher: typeof fetch = fetch): Promise<{ split: string } | { error: string }> {
+  try {
+    const res = await postJson(fetcher, '/api/conversations/split', { message })
+    if (!res.ok) return { error: await refusal(res) }
+    const { split, threads } = (await res.json()) as { split: string; threads: string[] }
+    await refreshThreads(threads, fetcher)
+    return { split }
+  } catch {
+    return { error: 'Mail couldn’t reach its service.' }
+  }
+}
+
+/** Undo of [splitConversation] (POST /api/conversations/rejoin), the threads it changed loaded again. Null when done. */
+export async function rejoinConversation(split: string, fetcher: typeof fetch = fetch): Promise<{ error: string } | null> {
+  try {
+    const res = await postJson(fetcher, '/api/conversations/rejoin', { split })
+    if (!res.ok) return { error: await refusal(res) }
+    const { threads } = (await res.json()) as { threads: string[] }
+    await refreshThreads(threads, fetcher)
+    return null
+  } catch {
+    return { error: 'Mail couldn’t reach its service.' }
+  }
+}
+
 // With real mail, what this window changes is saved to Gmail.
-if (SOURCE === 'service') setChangeSink((ids, change) => sendChanges(ids, change), ids => void refreshThreads(ids).catch(() => {}))
+if (SOURCE === 'service') {
+  setChangeSink((ids, change) => sendChanges(ids, change), ids => void refreshThreads(ids).catch(() => {}))
+  setSplitter({ split: id => splitConversation(id), rejoin: id => rejoinConversation(id) })
+}

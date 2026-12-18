@@ -589,3 +589,78 @@ describe('conversations', () => {
     expect(store.accountHolding('a-1')).toBe('me@home.example')
   })
 })
+
+describe('Move to a new conversation', () => {
+  it('moves the message into a conversation of its own, and Undo joins it again', async () => {
+    const ride = get('t-ride')
+    expect(store.canSplit(ride, 'm-ride-2')).toBe(true)
+    expect(await store.splitOff('m-ride-2')).toEqual({ label: 'Move to a new conversation' })
+    expect(get('t-ride').messages.map(m => m.id)).toEqual(['m-ride-1', 'm-ride-3'])
+    const fresh = store.allThreads().find(t => t.messages.some(m => m.id === 'm-ride-2'))!
+    expect(fresh.id).not.toBe('t-ride')
+    expect(fresh.subject).toBe(ride.subject)
+    // Its own row in the list, as the reader shows it.
+    expect(store.asConversations(store.threadsIn(store.allThreads(), ride.mailbox)).some(r => r.id === fresh.id)).toBe(true)
+    expect(store.conversationById('t-ride')!.messages).toHaveLength(2)
+    expect(store.undo()).toBe('Move to a new conversation')
+    expect(get('t-ride').messages.map(m => m.id)).toEqual(['m-ride-1', 'm-ride-2', 'm-ride-3'])
+    expect(store.threadById(fresh.id)).toBeUndefined()
+  })
+
+  it('is not offered for the first message, nor in a conversation of one', () => {
+    expect(store.canSplit(get('t-ride'), 'm-ride-1')).toBe(false)
+    expect(store.canSplit(get('t-falls'), 'm-falls-1')).toBe(false)
+  })
+
+  it('with the Mail service, follows its mark of the first message, not the dates', () => {
+    // A reply whose clock ran slow is dated first; the service marks the message that answers nothing.
+    const [one, two, three] = get('t-ride').messages
+    const skewed: Thread = { ...get('t-ride'), messages: [{ ...two!, at: '2000-01-01T00:00:00Z', first: false }, { ...one!, first: true }, { ...three!, first: false }] }
+    store.setSplitter({ split: async () => ({ split: 's1' }), rejoin: async () => null })
+    expect(store.canSplit(skewed, one!.id)).toBe(false)
+    expect(store.canSplit(skewed, two!.id)).toBe(true)
+    // The first not shown (older than those loaded): every one shown can go.
+    const later: Thread = { ...get('t-ride'), messages: [{ ...two!, first: false }, { ...three!, first: false }] }
+    expect(store.canSplit(later, two!.id)).toBe(true)
+  })
+
+  it('with the Mail service, isn\'t offered while the mark is unknown (a list page leaves it out)', () => {
+    store.setSplitter({ split: async () => ({ split: 's1' }), rejoin: async () => null })
+    expect(store.canSplit(get('t-ride'), 'm-ride-1')).toBe(false)
+    expect(store.canSplit(get('t-ride'), 'm-ride-2')).toBe(false)
+  })
+
+  it('with the Mail service, asks it, and Undo asks it to join them again', async () => {
+    const calls: string[] = []
+    store.setSplitter({
+      split: async id => (calls.push(`split ${id}`), { split: 's1' }),
+      rejoin: async id => (calls.push(`rejoin ${id}`), null),
+    })
+    expect(await store.splitOff('m-ride-2')).toEqual({ label: 'Move to a new conversation' })
+    expect(get('t-ride').messages).toHaveLength(3)
+    store.undo()
+    expect(calls).toEqual(['split m-ride-2', 'rejoin s1'])
+    store.setSplitter({ split: async () => ({ error: 'That message is gone.' }), rejoin: async () => null })
+    expect(await store.splitOff('m-ride-3')).toEqual({ error: 'That message is gone.' })
+  })
+})
+
+describe('Move back to the original conversation', () => {
+  it('is offered only on a split-off part the service keeps, and asks it to rejoin; Undo splits it again', async () => {
+    const calls: string[] = []
+    const part: Thread = { ...get('t-ride'), id: 't-ride:s:m-ride-2', split: 's1', messages: get('t-ride').messages.slice(1, 2) }
+    store.mergeThreads([{ ...get('t-ride'), messages: get('t-ride').messages.filter(m => m.id !== 'm-ride-2') }, part])
+    // Made-up mail keeps no splits past a reload: nothing to move back.
+    expect(store.canMoveBack('m-ride-2')).toBe(false)
+    store.setSplitter({
+      split: async id => (calls.push(`split ${id}`), { split: id }),
+      rejoin: async id => (calls.push(`rejoin ${id}`), null),
+    })
+    expect(store.canMoveBack('m-ride-2')).toBe(true)
+    expect(store.canMoveBack('m-ride-1')).toBe(false)
+    expect(await store.moveBack('m-ride-1')).toHaveProperty('error')
+    expect(await store.moveBack('m-ride-2')).toEqual({ label: 'Move back to the original conversation' })
+    expect(store.undo()).toBe('Move back to the original conversation')
+    expect(calls).toEqual(['rejoin s1', 'split s1'])
+  })
+})

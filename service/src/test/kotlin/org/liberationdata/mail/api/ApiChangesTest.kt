@@ -16,6 +16,7 @@ import org.liberationdata.mail.gmail.RateLimiter
 import org.liberationdata.mail.gmail.ThreadChanges
 import org.liberationdata.mail.store.ContentFiles
 import org.liberationdata.mail.store.MailStore
+import org.liberationdata.mail.store.Splits
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.URI
@@ -113,6 +114,68 @@ class ApiChangesTest {
         assertEquals(400, change("""{"threads":${(1..501).map { "\"x$it\"" }},"unread":false}""").first)
         assertEquals(400, change("""{"threads":["${Ids.thread(ada, "t1")}"],"mailbox":"spam"}""").first)
         assertTrue(calls.isEmpty())
+    }
+
+    private fun post(path: String, body: String, withSecret: Boolean = true): Pair<Int, Map<String, Any?>> {
+        val req = HttpRequest.newBuilder(URI.create("http://127.0.0.1:$port$path"))
+            .POST(HttpRequest.BodyPublishers.ofString(body)).header("Content-Type", "application/json")
+        if (withSecret) req.header("X-Mail-Secret", secret)
+        val res = http.send(req.build(), HttpResponse.BodyHandlers.ofString())
+        return res.statusCode() to json.readValue(res.body())
+    }
+
+    @Test
+    fun `Move to a new conversation and its Undo, only by the app, only for the accounts shown, and nothing at Gmail`() {
+        for ((acct, id, at) in listOf(Triple(ada, "a1", 1000L), Triple(ada, "a2", 2000L), Triple(eve, "e1", 1000L), Triple(eve, "e2", 2000L))) {
+            store.saveFetched(acct, listOf(Mapping.parse(acct, GmailMessage(id, "t3", listOf("INBOX"), "hi", at, 100, "text/plain", mapOf("from" to "Tess <tess@example.com>", "to" to Ids.emailOf(acct), "subject" to "Hi")))))
+        }
+        val a2 = """{"message":"${Ids.message(ada, "a2")}"}"""
+        assertEquals(403, post("/api/conversations/split", a2, withSecret = false).first)
+        assertEquals(400, post("/api/conversations/split", """{"message":7}""").first)
+        // Eve's mail isn't shown (no account): neither split nor joined from here.
+        assertEquals(404, post("/api/conversations/split", """{"message":"${Ids.message(eve, "e2")}"}""").first)
+        assertTrue(store.splitsOf(listOf(eve)).isEmpty())
+        assertEquals(409, post("/api/conversations/split", """{"message":"${Ids.message(ada, "a1")}"}""").first)
+        val (status, done) = post("/api/conversations/split", a2)
+        assertEquals(200, status)
+        assertEquals(Ids.message(ada, "a2"), done["split"])
+        // The split-off part says so, for the window to offer Move back after it loads again; the rest doesn't.
+        val parts = server.render(store.threadsById((done["threads"] as List<*>).map { it as String }.toSet()))
+        assertEquals(mapOf(Ids.thread(ada, "t3") to null, Splits.part(Ids.thread(ada, "t3"), Ids.message(ada, "a2")) to Ids.message(ada, "a2")), parts.associate { it.id to it.split })
+        assertEquals(403, post("/api/conversations/rejoin", """{"split":"${done["split"]}"}""", withSecret = false).first)
+        assertEquals(1, store.splitsOf(listOf(ada)).size)
+        assertEquals(200, post("/api/conversations/rejoin", """{"split":"${done["split"]}"}""").first)
+        assertTrue(store.splitsOf(listOf(ada)).isEmpty())
+        assertTrue(calls.isEmpty(), "nothing at Gmail: $calls")
+    }
+
+    @Test
+    fun `a thread's JSON marks the message that starts its conversation, by the reply graph, not the date`() {
+        // The reply's clock ran slow: it is dated before the message it answers.
+        val headers = mapOf("from" to "Tess <tess@example.com>", "to" to "ada@example.org", "subject" to "Hi", "message-id" to "<r@x>")
+        store.saveFetched(ada, listOf(Mapping.parse(ada, GmailMessage("r", "t4", listOf("INBOX"), "hi", 5000L, 100, "text/plain", headers))))
+        store.saveFetched(ada, listOf(Mapping.parse(ada, GmailMessage("k", "t4", listOf("INBOX"), "re", 1000L, 100, "text/plain",
+            headers + mapOf("subject" to "Re: Hi", "message-id" to "<k@x>", "in-reply-to" to "<r@x>", "references" to "<r@x>")))))
+        val rendered = server.render(store.threadsById(setOf(Ids.thread(ada, "t4"))), starts = true).single()
+        assertEquals(mapOf(Ids.message(ada, "k") to false, Ids.message(ada, "r") to true), rendered.messages.associate { it.id to it.first })
+        assertEquals(409, post("/api/conversations/split", """{"message":"${Ids.message(ada, "r")}"}""").first)
+    }
+
+    @Test
+    fun `the mark is worked out only for threads fetched by id or alone, not for list pages, which leave it out`() {
+        val headers = mapOf("from" to "Tess <tess@example.com>", "to" to "ada@example.org", "subject" to "Hi", "message-id" to "<r@x>")
+        store.saveFetched(ada, listOf(Mapping.parse(ada, GmailMessage("r", "t4", listOf("INBOX"), "hi", 1000L, 100, "text/plain", headers))))
+        store.saveFetched(ada, listOf(Mapping.parse(ada, GmailMessage("k", "t4", listOf("INBOX"), "re", 2000L, 100, "text/plain",
+            headers + mapOf("subject" to "Re: Hi", "message-id" to "<k@x>", "in-reply-to" to "<r@x>", "references" to "<r@x>")))))
+        fun get(path: String): Map<String, Any?> = json.readValue(http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:$port$path")).GET().build(), HttpResponse.BodyHandlers.ofString()).body())
+        @Suppress("UNCHECKED_CAST")
+        fun marks(thread: Map<String, Any?>) = (thread["messages"] as List<Map<String, Any?>>).associate { it["id"] to if ("first" in it) it["first"] else "absent" }
+        @Suppress("UNCHECKED_CAST")
+        fun threads(page: Map<String, Any?>) = (page["threads"] as List<Map<String, Any?>>).filter { it["id"] == Ids.thread(ada, "t4") }
+        val (r, k) = Ids.message(ada, "r") to Ids.message(ada, "k")
+        assertEquals<Map<Any?, Any?>>(mapOf(r to "absent", k to "absent"), marks(threads(get("/api/threads?place=inbox")).single()))
+        assertEquals<Map<Any?, Any?>>(mapOf(r to true, k to false), marks(threads(get("/api/threads?ids=${Ids.thread(ada, "t4")}")).single()))
+        assertEquals<Map<Any?, Any?>>(mapOf(r to true, k to false), marks(get("/api/threads/${Ids.thread(ada, "t4")}")))
     }
 
     @Test

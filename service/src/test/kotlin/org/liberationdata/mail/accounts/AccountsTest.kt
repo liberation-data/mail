@@ -41,6 +41,22 @@ class AccountsTest {
     }
 
     @Test
+    fun `a sender-picture lookup that throws, an Error included, is logged and never ends the sync round`() {
+        val accounts = Accounts(
+            store, secrets, AccountList(dir.resolve("accounts.json")), ContentFiles(dir), null,
+            gmailFor = { GmailClient(OAuthToken(it)) }, signIn = null, sync = false, log = { logged += it },
+            pictureDns = { throw NoClassDefFoundError("made up") }, pictureMarks = { error("never fetched") }, pictureCrls = { error("never fetched") },
+        )
+        accounts.migrate(dir.resolve("no-token.json"))
+        accounts.add(SignedIn("ada@example.org", token("ada@example.org")))
+        val ada = Ids.account("ada@example.org")
+        val m = org.liberationdata.mail.gmail.GmailMessage("p1", "t1", listOf("INBOX"), "s", 5000, 1, "text/plain", mapOf("from" to "News <news@example.com>", "to" to "ada@example.org", "subject" to "Hi"), authResults = "mx.google.com; dmarc=pass header.from=example.com")
+        store.saveFetched(ada, listOf(org.liberationdata.mail.gmail.Mapping.parse(ada, m)))
+        accounts.run(ada)!!.afterSync!!.invoke { false }
+        assertTrue(logged.any { it.startsWith("Sender pictures failed for $ada") }, logged.toString())
+    }
+
+    @Test
     fun `a sign-in from before moves into the keyring once, the file left, and the list starts from the store`() {
         store.saveAccount(AccountNode(Ids.account("me@example.com"), "gmail", "me@example.com"))
         val file = dir.resolve("token.json")

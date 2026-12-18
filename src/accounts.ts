@@ -186,6 +186,8 @@ export interface Preferences {
   readonly name?: string | null
   /** Settings › Reading › Download attachments: which files the service fetches before they are opened. A service from before gives none. */
   readonly downloadAttachments?: DownloadChoice
+  /** Settings › Privacy › Look up sender pictures: brands' logos (BIMI) looked up as mail syncs. A service from before gives none. */
+  readonly pictureLookups?: boolean
 }
 
 /** A name field left: the name to save (empty for none), or null when it is what is kept already. */

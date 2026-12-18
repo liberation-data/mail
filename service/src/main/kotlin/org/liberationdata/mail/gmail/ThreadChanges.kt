@@ -61,29 +61,36 @@ class ThreadChanges(private val store: MailStore, private val gmail: GmailClient
         // Not a draft where there is mail: a draft's labels go with it when it is sent or discarded.
         val latest = (live.filter { Gmail.DRAFT !in it.labelIds.orEmpty() }.ifEmpty { live }.ifEmpty { messages }).lastOrNull()
         val t = thread.providerId
+        // A Gmail thread split here ([org.liberationdata.mail.store.Splits]) is changed a message at a time, so a change
+        // reaches only the messages this conversation shows: Gmail's own thread stays as it is.
+        val split = store.sharesProviderThread(thread)
+        fun modify(add: List<String> = emptyList(), remove: List<String> = emptyList()) =
+            if (split) messages.forEach { gmail.modifyMessage(it.providerId, add, remove, deadline) } else gmail.modifyThread(t, add, remove, deadline)
         try {
             when (change.mailbox) {
-                "trash" -> gmail.trashThread(t, deadline)
+                "trash" -> if (split) messages.forEach { gmail.trashMessage(it.providerId, deadline) } else gmail.trashThread(t, deadline)
                 "inbox", "archive" -> {
-                    if (thread.mailbox == "trash") gmail.untrashThread(t, deadline)
-                    if (change.mailbox == "inbox") gmail.modifyThread(t, add = listOf(Gmail.INBOX), deadline = deadline)
-                    else gmail.modifyThread(t, remove = listOf(Gmail.INBOX), deadline = deadline)
+                    if (thread.mailbox == "trash") {
+                        if (split) messages.filter { Gmail.TRASH in it.labelIds.orEmpty() }.forEach { gmail.untrashMessage(it.providerId, deadline) }
+                        else gmail.untrashThread(t, deadline)
+                    }
+                    if (change.mailbox == "inbox") modify(add = listOf(Gmail.INBOX)) else modify(remove = listOf(Gmail.INBOX))
                 }
             }
             when (change.unread) {
                 true -> latest?.let { gmail.modifyMessage(it.providerId, add = listOf(Gmail.UNREAD), deadline = deadline) }
-                false -> gmail.modifyThread(t, remove = listOf(Gmail.UNREAD), deadline = deadline)
+                false -> modify(remove = listOf(Gmail.UNREAD))
                 null -> {}
             }
             when (change.flagged) {
                 true -> latest?.let { gmail.modifyMessage(it.providerId, add = listOf(Gmail.STARRED), deadline = deadline) }
-                false -> gmail.modifyThread(t, remove = listOf(Gmail.STARRED), deadline = deadline)
+                false -> modify(remove = listOf(Gmail.STARRED))
                 null -> {}
             }
             when (change.quiet) {
-                "none" -> gmail.modifyThread(t, add = listOf(Gmail.PERSONAL), remove = QUIET_CATEGORIES, deadline = deadline)
-                "newsletter" -> gmail.modifyThread(t, add = listOf(Gmail.PROMOTIONS), remove = QUIET_CATEGORIES + Gmail.PERSONAL - Gmail.PROMOTIONS, deadline = deadline)
-                "notification" -> gmail.modifyThread(t, add = listOf(Gmail.UPDATES), remove = QUIET_CATEGORIES + Gmail.PERSONAL - Gmail.UPDATES, deadline = deadline)
+                "none" -> modify(add = listOf(Gmail.PERSONAL), remove = QUIET_CATEGORIES)
+                "newsletter" -> modify(add = listOf(Gmail.PROMOTIONS), remove = QUIET_CATEGORIES + Gmail.PERSONAL - Gmail.PROMOTIONS)
+                "notification" -> modify(add = listOf(Gmail.UPDATES), remove = QUIET_CATEGORIES + Gmail.PERSONAL - Gmail.UPDATES)
             }
         } catch (e: GmailException) {
             throw ChangeFailedException(if (e.status == 404) "That conversation is gone from Gmail." else "Gmail didn't make the change (HTTP ${e.status}).")

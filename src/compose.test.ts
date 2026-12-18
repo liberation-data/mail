@@ -88,7 +88,7 @@ describe('Edit ▸ Paste as quotation (the editor answers it: app.tsx binds it t
     const state = editorState(fromPlainText('Agreed:'))
     const at = state.apply(state.tr.setSelection(TextSelection.atEnd(state.doc)))
     let next = at
-    insertQuotation('Bring lights.\n> Is it dark at 6?\n- pump\n- snacks')(at, tr => (next = at.apply(tr)))
+    insertQuotation('Bring lights.\n> Is it dark at 6?\n- pump\n- snacks')(at, (tr: Transaction) => (next = at.apply(tr)))
     expect(toHTML(next.doc)).toBe(
       '<p>Agreed:</p><blockquote><p>Bring lights.</p><blockquote><p>Is it dark at 6?</p></blockquote>' +
         '<ul><li><p>pump</p></li><li><p>snacks</p></li></ul></blockquote>',

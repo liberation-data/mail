@@ -33,6 +33,11 @@ data class GmailMessage(
     val sizeEstimate: Long?,
     val mimeType: String?,
     val headers: Map<String, String>,
+    /**
+     * The topmost Authentication-Results header alone: the one the receiving provider added as it took the message
+     * (any lower down came with it). See [org.liberationdata.mail.pictures.AuthResults].
+     */
+    val authResults: String? = null,
 )
 
 /** Gmail said the history id is too old to list from: a full sync is needed. */
@@ -52,7 +57,8 @@ data class ReplyHeaders(val messageId: String?, val references: List<String>, va
 /**
  * Gmail's REST API. Reads are GETs (profile, labels, messages.list, messages.get with format=metadata or format=full,
  * messages.attachments.get, history.list, threads.get with format=minimal). The writes are [send] (messages.send) and the label changes Mail's actions
- * make ([modifyThread], [modifyMessage], [trashThread], [untrashThread]): nothing here deletes, whatever scope the
+ * make ([modifyThread], [modifyMessage], [trashThread], [untrashThread], and [trashMessage], [untrashMessage] for a
+ * thread split here): nothing here deletes, whatever scope the
  * token has, and [WRITES] lists every write it may make, which a test holds it to. A label change can be made twice
  * to no harm, so it is retried after a dropped connection or a 5xx as well; a send is not (see [request]).
  * Calls take their quota from [limiter], and a 429, a rate-limit 403 or a 5xx is retried with exponential backoff and
@@ -237,6 +243,16 @@ class GmailClient(
         request("POST", "/threads/${enc(id)}/untrash", MODIFY_UNITS, urgent = true, body = "", deadline = deadline, idempotent = true)
     }
 
+    /** Moves one message to the Trash (messages.trash): for a thread split here ([org.liberationdata.mail.store.Splits]). */
+    fun trashMessage(id: String, deadline: Long? = null) {
+        request("POST", "/messages/${enc(id)}/trash", MODIFY_UNITS, urgent = true, body = "", deadline = deadline, idempotent = true)
+    }
+
+    /** Takes one message out of the Trash (messages.untrash). */
+    fun untrashMessage(id: String, deadline: Long? = null) {
+        request("POST", "/messages/${enc(id)}/untrash", MODIFY_UNITS, urgent = true, body = "", deadline = deadline, idempotent = true)
+    }
+
     private fun labelWrite(path: String, add: Collection<String>, remove: Collection<String>, deadline: Long?) {
         if (add.isEmpty() && remove.isEmpty()) return
         val body = json.writeValueAsString(mapOf("addLabelIds" to add.toList(), "removeLabelIds" to remove.toList()))
@@ -348,7 +364,7 @@ class GmailClient(
          * below that; MAIL_GMAIL_UNITS raises it where a project allows more.
          */
         val DEFAULT_UNITS_PER_SECOND: Double = System.getenv("MAIL_GMAIL_UNITS")?.toDoubleOrNull() ?: 35.0
-        const val METADATA_HEADERS = "From,To,Cc,Subject,Date,Message-ID,In-Reply-To,References"
+        const val METADATA_HEADERS = "From,To,Cc,Subject,Date,Message-ID,In-Reply-To,References,Authentication-Results"
 
         /**
          * Every write this client may make, as "METHOD /path" patterns: a test fails on any other. An id is letters
@@ -357,10 +373,10 @@ class GmailClient(
         val WRITES: List<Regex> = listOf(
             Regex("POST /messages/send"),
             Regex("POST /threads/[A-Za-z0-9]+/(modify|trash|untrash)"),
-            Regex("POST /messages/[A-Za-z0-9]+/modify"),
+            Regex("POST /messages/[A-Za-z0-9]+/(modify|trash|untrash)"),
         )
 
-        /** threads.modify, threads.trash and threads.untrash cost 10 units; messages.modify 5: the larger for all. */
+        /** threads.modify, threads.trash and threads.untrash cost 10 units; messages.modify, .trash and .untrash 5: the larger for all. */
         const val MODIFY_UNITS = 10
 
         /** messages.send's quota cost. */
@@ -378,8 +394,14 @@ class GmailClient(
 
         fun parseMessage(n: JsonNode): GmailMessage {
             val headers = LinkedHashMap<String, String>()
+            var authResults: String? = null
             for (h in n.path("payload").path("headers")) {
                 val name = h.path("name").asText().lowercase()
+                // Gmail gives headers in the message's order, so the first is the topmost: Gmail's own.
+                if (name == "authentication-results") {
+                    if (authResults == null) authResults = h.path("value").asText()
+                    continue
+                }
                 // A repeated header (two To lines) is one list.
                 headers.merge(name, h.path("value").asText()) { a, b -> "$a, $b" }
             }
@@ -392,6 +414,7 @@ class GmailClient(
                 sizeEstimate = n.path("sizeEstimate").takeIf { !it.isMissingNode }?.asLong(),
                 mimeType = n.path("payload").path("mimeType").asText(null),
                 headers = headers,
+                authResults = authResults,
             )
         }
 

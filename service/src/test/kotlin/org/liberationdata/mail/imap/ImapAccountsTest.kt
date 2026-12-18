@@ -112,6 +112,8 @@ class ImapAccountsTest {
         assertEquals(listOf("Hello"), store.threads(acct, Place.INBOX, 10, null).map { it.subject })
         assertEquals(listOf(acct), accounts.ids())
         assertEquals(acct, accounts.idOf("ADA@example.org"))
+        // IMAP mail never has a DMARC domain, so its rounds never ask the store for any to look up.
+        assertNull(accounts.run(acct)!!.afterSync)
     }
 
     @Test

@@ -22,6 +22,7 @@ import org.liberationdata.mail.gmail.SendRequest
 import org.liberationdata.mail.gmail.SendTooSlowException
 import org.liberationdata.mail.gmail.SendUncertainException
 import org.liberationdata.mail.html.HtmlSafety
+import org.liberationdata.mail.pictures.SvgSafety
 import org.liberationdata.mail.search.MediaCursor
 import org.liberationdata.mail.search.MediaKind
 import org.liberationdata.mail.search.MediaSearch
@@ -86,7 +87,10 @@ import java.util.concurrent.TimeUnit
  *   GET /api/models[?check=1]           Mail's local models: whether Fornax4j runs on this computer (state, version) and
  *                                       each role's model (id, title, available, loaded); check=1 looks again first.
  *                                       Never the server's token or URL.
- *   GET /api/preferences                the settings the service acts on ({ownRepliesRead, name, downloadAttachments}); PUT changes them
+ *   GET /api/pictures/<hash>            a sender's picture (a BIMI logo, made safe: SvgSafety) as image/svg+xml, under a
+ *                                       CSP that allows no script and no fetch; a message names its own by `picture`
+ *   GET /api/preferences                the settings the service acts on ({ownRepliesRead, name, downloadAttachments,
+ *                                       pictureLookups}); PUT changes them
  *   POST /api/threads/change            JSON {threads: [ids], unread?, flagged?, mailbox?, quiet?}: makes it so in
  *                                       each thread's Gmail or IMAP server (see ThreadChange); gives {failed: [{id, error}]}
  *
@@ -115,6 +119,18 @@ data class MessageJson(
     val bodyFetched: Boolean = false,
     /** Its Message-ID header: copies of one message in two accounts share it, so a conversation shows it once. */
     val messageId: String? = null,
+    /**
+     * Its sender's picture (a BIMI logo), by hash, for GET /api/pictures/<hash>: only on mail that passed DMARC for
+     * its From domain, when that domain has one kept. Null: initials.
+     */
+    val picture: String? = null,
+    /**
+     * It starts its conversation in its account (MailStore.conversationStarts): Move to a new conversation isn't
+     * offered for it, as the service would refuse. Only on threads fetched by id or alone (it costs a look at their
+     * whole conversations); left out of list pages, search and Media, where the app takes it as unknown.
+     */
+    @get:com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    val first: Boolean? = null,
 )
 data class LatestJson(val id: String?, val from: PersonJson?, val to: List<PersonJson>, val at: String?, val snippet: String?)
 data class ThreadJson(
@@ -134,6 +150,8 @@ data class ThreadJson(
     val account: String? = null,
     /** The conversation it is part of (the store's ThreadNode.conversation, or its own id): the app shows one row for each. */
     val conversation: String? = null,
+    /** The split it is the part of (Move to a new conversation), for Move back to the original conversation; null: none. */
+    val split: String? = null,
 )
 data class BodyJson(val id: String, val text: String?, val html: String?, val remoteImages: Boolean, val fetched: Boolean)
 /** A search's hit. For a file search, `files` are the ids of the thread's files it found. */
@@ -213,6 +231,8 @@ class ApiServer(
         if (ex.requestMethod == "GET" && ex.requestURI.rawPath == "/api/ready") return send(ex, 200, mapOf("service" to "mail", "ready" to true))
         if (ex.requestMethod == "POST" && ex.requestURI.rawPath == "/api/send") return sendMail(ex)
         if (ex.requestMethod == "POST" && ex.requestURI.rawPath == "/api/threads/change") return changeThreads(ex)
+        if (ex.requestMethod == "POST" && ex.requestURI.rawPath == "/api/conversations/split") return splitConversation(ex)
+        if (ex.requestMethod == "POST" && ex.requestURI.rawPath == "/api/conversations/rejoin") return rejoinConversation(ex)
         if (ex.requestMethod == "PUT" && ex.requestURI.rawPath == "/api/preferences") return putPreferences(ex)
         if (ex.requestURI.rawPath.startsWith("/api/accounts/") && ex.requestMethod in setOf("POST", "PUT", "DELETE")) return accountWrite(ex)
         if (ex.requestMethod != "GET") return send(ex, 405, mapOf("error" to "GET only"))
@@ -238,7 +258,7 @@ class ApiServer(
                 send(ex, 200, mapOf(
                     "me" to mine(shown).firstOrNull(),
                     "mine" to mine(shown),
-                    "threads" to render(found),
+                    "threads" to render(found, starts = true),
                     "next" to null,
                     "missing" to ids.toSet() - found.map { it.id }.toSet(),
                 ))
@@ -262,12 +282,13 @@ class ApiServer(
             }
             segments.size == 3 && segments[1] == "threads" -> {
                 val t = shownThread(segments[2], shown) ?: return send(ex, 404, mapOf("error" to "no such thread"))
-                send(ex, 200, render(listOf(t), perThread = 500).single())
+                send(ex, 200, render(listOf(t), perThread = 500, starts = true).single())
             }
             segments.size == 4 && segments[1] == "threads" && segments[3] == "bodies" -> {
                 val t = shownThread(segments[2], shown) ?: return send(ex, 404, mapOf("error" to "no such thread"))
                 send(ex, 200, mapOf("thread" to t.id, "messages" to bodies(t)))
             }
+            segments.size == 3 && segments[1] == "pictures" -> picture(ex, segments[2], shown)
             segments.size == 4 && segments[1] == "attachments" && segments[3] == "content" -> file(ex, segments[2], shown)
             segments.size == 4 && segments[1] == "attachments" && segments[3] == "thumb" -> thumb(ex, segments[2], shown)
             segments.size == 4 && segments[1] == "attachments" && segments[3] == "pages" -> pageCount(ex, segments[2], shown)
@@ -408,7 +429,10 @@ class ApiServer(
         val download = body.path("downloadAttachments")
         val choice = if (download.isMissingNode) null else Download.of(download.takeIf { it.isTextual }?.asText())
             ?: return send(ex, 400, mapOf("error" to "downloadAttachments is all, recent or opened."))
+        val pictures = body.path("pictureLookups")
+        if (!pictures.isMissingNode && !pictures.isBoolean) return send(ex, 400, mapOf("error" to "pictureLookups is true or false."))
         if (own.isBoolean) accounts.preferences.update { it.copy(ownRepliesRead = own.asBoolean()) }
+        if (pictures.isBoolean) accounts.setPictureLookups(pictures.asBoolean())
         if (!name.isMissingNode) accounts.setName(name.takeIf { it.isTextual }?.asText())
         if (choice != null) {
             accounts.preferences.update { it.copy(downloadAttachments = choice.json) }
@@ -449,6 +473,37 @@ class ApiServer(
             }
         }
         send(ex, 200, mapOf("failed" to failed))
+    }
+
+    /** A write's JSON body after the secret, or null with the refusal sent. */
+    private fun writeBody(ex: HttpExchange): com.fasterxml.jackson.databind.JsonNode? {
+        if (!authorized(ex)) return null.also { send(ex, 403, mapOf("error" to "Only the Mail app can change mail.")) }
+        if (!jsonBody(ex)) return null.also { send(ex, 415, mapOf("error" to "JSON only")) }
+        return runCatching { json.readTree(ex.requestBody.readNBytes(64 * 1024)) }.getOrNull()
+            ?: null.also { send(ex, 400, mapOf("error" to "Not something Mail understands.")) }
+    }
+
+    /**
+     * POST /api/conversations/split `{message}`: Move to a new conversation ([MailStore.splitOff]), here only (the
+     * provider's own thread isn't changed). Answers the split's id, for Undo, and the threads changed, for the window
+     * to load again; a refusal says why, in words.
+     */
+    private fun splitConversation(ex: HttpExchange) {
+        val body = writeBody(ex) ?: return
+        val id = body.path("message").takeIf { it.isTextual }?.asText() ?: return send(ex, 400, mapOf("error" to "Name a message."))
+        if (Ids.accountOf(id) !in shown()) return send(ex, 404, mapOf("error" to "That message is gone."))
+        when (val r = store.splitOff(id)) {
+            is MailStore.SplitResult.Done -> send(ex, 200, mapOf("split" to r.split, "threads" to r.threads))
+            is MailStore.SplitResult.Refused -> send(ex, 409, mapOf("error" to r.why))
+        }
+    }
+
+    /** POST /api/conversations/rejoin `{split}`: Undo of a split ([MailStore.rejoin]). Answers the threads changed. */
+    private fun rejoinConversation(ex: HttpExchange) {
+        val body = writeBody(ex) ?: return
+        val id = body.path("split").takeIf { it.isTextual }?.asText() ?: return send(ex, 400, mapOf("error" to "Name a split."))
+        if (Ids.accountOf(id) !in shown()) return send(ex, 404, mapOf("error" to "That conversation is gone."))
+        send(ex, 200, mapOf("threads" to (store.rejoin(id) ?: emptySet())))
     }
 
     /** POST /api/send: the secret first, then the body, then Gmail. Refusals say what to do, for Compose to show. */
@@ -504,9 +559,9 @@ class ApiServer(
 
     /**
      * Threads with their messages' headers, snippets and files, the newest [perThread] of each, and those of [keep]
-     * however far back (a file's message, for Media).
+     * however far back (a file's message, for Media); with [starts], each message's `first` mark.
      */
-    internal fun render(threads: List<ThreadNode>, perThread: Int = 30, keep: Set<String> = emptySet()): List<ThreadJson> {
+    internal fun render(threads: List<ThreadNode>, perThread: Int = 30, keep: Set<String> = emptySet(), starts: Boolean = false): List<ThreadJson> {
         val messages = store.messagesOf(threads.map { it.id }).groupBy { it.threadId }
         val emails = threads.flatMap { it.latestToEmails.orEmpty() + listOfNotNull(it.latestFromEmail) } +
             messages.values.flatten().flatMap { it.toEmails.orEmpty() + it.ccEmails.orEmpty() + listOfNotNull(it.fromEmail) }
@@ -517,14 +572,17 @@ class ApiServer(
             val newest = all.takeLast(perThread)
             t.id to if (keep.isEmpty() || all.size == newest.size) newest else newest.mapTo(HashSet()) { it.id }.let { n -> all.filter { it.id in n || it.id in keep } }
         }
+        val pictures = pictureHashes(threads.map { it.account }.toSet())
         // Only messages known to have files are looked up: most have none.
         val atts = store.attachmentsOf(shown.values.flatten().filter { it.bodyFetched == true && it.hasAttachments == true }.map { it.id })
+        val firsts = if (starts) store.conversationStarts(threads) else null
         return threads.map { t ->
             val ms = shown[t.id].orEmpty()
             ThreadJson(
                 id = t.id,
                 account = Ids.emailOf(t.account),
                 conversation = t.conversationOf,
+                split = t.split,
                 subject = t.subject,
                 mailbox = t.mailbox,
                 inSent = t.inSent == true,
@@ -542,10 +600,36 @@ class ApiServer(
                         attachments = atts[m.id].orEmpty().filter { it.listed == true }.map(::attachmentJson),
                         bodyFetched = m.bodyFetched == true,
                         messageId = m.messageId,
+                        picture = m.dmarcDomain?.let { pictures[m.account to it] },
+                        first = firsts?.let { m.id in it },
                     )
                 },
             )
         }
+    }
+
+    /** Each account's kept logos by domain, while picture lookups are on: `(account, domain)` to hash. */
+    private fun pictureHashes(accounts: Set<String>): Map<Pair<String, String>, String> {
+        if (this.accounts?.preferences?.get()?.pictureLookups == false) return emptyMap()
+        return accounts.flatMap { a -> store.pictures(a).mapNotNull { p -> p.hash?.let { (a to p.domain) to it } } }.toMap()
+    }
+
+    /**
+     * A sender's picture, served so it can do nothing but be drawn: made safe again as it is read ([SvgSafety]), as
+     * image/svg+xml, never sniffed, under a CSP with no scripts and no fetches, in a sandbox. The app draws it with
+     * `<img>`, which runs no script in an SVG anyway. Named by its hash, so it never changes: cached a week.
+     */
+    private fun picture(ex: HttpExchange, hash: String, shown: Set<String>) {
+        if (!Regex("^[0-9a-f]{64}$").matches(hash) || this.accounts?.preferences?.get()?.pictureLookups == false) return send(ex, 404, mapOf("error" to "no such picture"))
+        val p = store.pictureByHash(hash, shown) ?: return send(ex, 404, mapOf("error" to "no such picture"))
+        val bytes = p.file?.let { files?.file(it) }?.let { Files.readAllBytes(it) }?.let(SvgSafety::sanitise)
+            ?: return send(ex, 404, mapOf("error" to "no such picture"))
+        ex.responseHeaders.set("Content-Type", "image/svg+xml")
+        ex.responseHeaders.set("X-Content-Type-Options", "nosniff")
+        ex.responseHeaders.set("Cache-Control", "private, max-age=604800, immutable")
+        ex.responseHeaders.set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; sandbox")
+        ex.sendResponseHeaders(200, bytes.size.toLong())
+        ex.responseBody.use { it.write(bytes) }
     }
 
     private fun attachmentJson(a: AttachmentNode) = AttachmentJson(a.id, a.name, a.mimeType, a.size, a.inline == true, a.localPath != null, a.thumbPath != null, FileKind.of(a.mimeType, a.name).json)
@@ -668,7 +752,9 @@ class ApiServer(
     /** Threads for [query], best first: each thread once, scored by its best message, with that message's passage. */
     private fun search(shown: Set<String>, query: String, limit: Int): List<HitJson> {
         val s = search ?: return emptyList()
-        val hits = s.search(query, limit * 5).groupBy { it.threadId }.mapValues { (_, v) -> v.maxBy { it.score } }
+        // Each hit in its message's thread now: a split moves messages to another thread, which the index doesn't know.
+        val found = s.search(query, limit * 5).let { hs -> val now = store.messages(hs.map { it.messageId }).associate { it.id to it.threadId }; hs.map { it.copy(threadId = now[it.messageId] ?: it.threadId) } }
+        val hits = found.groupBy { it.threadId }.mapValues { (_, v) -> v.maxBy { it.score } }
         val threads = store.threadsById(hits.keys).filter { it.account in shown && it.mailbox != null && it.mailbox != "spam" }.associateBy { it.id }
         val best = hits.values.filter { it.threadId in threads }.sortedByDescending { it.score }.take(limit)
         val rendered = render(best.map { threads[it.threadId]!! }).associateBy { it.id }
@@ -713,10 +799,13 @@ class ApiServer(
             }
             f.files += files
         }
-        for (h in s.searchFiles(query, limit * 3)) add(h.threadId, h.messageId, h.score, listOf(h.attachmentId), null)
+        val fileHits = s.searchFiles(query, limit * 3)
         val byText = s.search(query, limit * 3)
+        // Each in its message's thread now, as in [search].
+        val now = store.messages((fileHits.map { it.messageId } + byText.map { it.messageId }).distinct()).associate { it.id to it.threadId }
+        for (h in fileHits) add(now[h.messageId] ?: h.threadId, h.messageId, h.score, listOf(h.attachmentId), null)
         val listed = store.attachmentsOf(byText.map { it.messageId }.distinct())
-        for (h in byText) add(h.threadId, h.messageId, h.score * 0.5, listed[h.messageId].orEmpty().filter { it.listed == true }.map { it.id }, h.passage)
+        for (h in byText) add(now[h.messageId] ?: h.threadId, h.messageId, h.score * 0.5, listed[h.messageId].orEmpty().filter { it.listed == true }.map { it.id }, h.passage)
         val threads = store.threadsById(found.keys).filter { it.account in shown && it.mailbox != null && it.mailbox != "spam" }.associateBy { it.id }
         val best = found.entries.filter { it.key in threads }.sortedByDescending { it.value.score }.take(limit)
         val rendered = render(best.map { threads[it.key]!! }).associateBy { it.id }

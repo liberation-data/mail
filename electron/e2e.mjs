@@ -10,6 +10,10 @@
 //
 //   npm run electron:test                 (needs npm run build:electron and npm run service:build first)
 //   MAIL_E2E_SHOTS=<dir>                  also keeps a picture of each run's window there
+//   MAIL_E2E_APP=<executable>             a packaged app instead (release/linux-unpacked/liberation-mail, …/MacOS/Liberation
+//                                         Mail, win-unpacked/Liberation Mail.exe): its own service and runtime, run 1 only
+//   MAIL_E2E_VERSION=<x.y.z>              and the version it must say it is (a release build's tag)
+//   MAIL_E2E_TIMEOUT_MS=<ms>              how long a run may take before it is killed, with all it started (120000)
 import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
@@ -20,12 +24,29 @@ import assert from 'node:assert/strict'
 const require = createRequire(import.meta.url)
 const svc = require('./service.cjs')
 const root = join(import.meta.dirname, '..')
-const electron = require('electron')
+const packaged = process.env.MAIL_E2E_APP || null
+const electron = packaged ?? require('electron')
 
-if (!existsSync(join(root, 'electron', 'ui', 'index.html'))) throw new Error('No electron/ui: run npm run build:electron first')
+if (packaged && !existsSync(packaged)) throw new Error(`No packaged app at ${packaged}`)
+if (!packaged && !existsSync(join(root, 'electron', 'ui', 'index.html'))) throw new Error('No electron/ui: run npm run build:electron first')
 const linux = process.platform === 'linux'
 if (linux && spawnSync('which', ['xvfb-run']).status !== 0) {
   throw new Error('xvfb-run is needed, so the app’s window never opens on the screen (dnf install xorg-x11-server-Xvfb)')
+}
+
+const windows = process.platform === 'win32'
+
+/** SIGKILLs a run's whole process group (spawned detached); on Windows its process tree. Quiet once it's gone. */
+function killTree(child) {
+  if (windows) {
+    if (child.exitCode === null && child.signalCode === null) spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore' })
+    return
+  }
+  try {
+    process.kill(-child.pid, 'SIGKILL')
+  } catch {
+    // The group is gone already.
+  }
 }
 
 const alive = pid => {
@@ -53,21 +74,41 @@ async function runApp(dir, name, extraEnv = {}) {
   }
   delete env.ELECTRON_DEV
   let command = electron
-  let args = [root]
+  // A packaged app is its own folder; an unpacked Linux one has no setuid chrome-sandbox (an installed package sets it
+  // up), so it runs without Chromium's sandbox, as Fornax4j Studio's packaged check does.
+  const appArgs = packaged ? (linux ? ['--no-sandbox'] : []) : [root]
+  let args = appArgs
   if (linux) {
     delete env.WAYLAND_DISPLAY
     env.ELECTRON_OZONE_PLATFORM_HINT = 'x11'
     command = 'xvfb-run'
-    args = ['-a', '-s', '-screen 0 1600x1000x24', electron, root, '--ozone-platform=x11']
+    args = ['-a', '-s', '-screen 0 1600x1000x24', electron, ...appArgs, '--ozone-platform=x11']
   }
-  const app = spawn(command, args, { env, stdio: ['ignore', 'pipe', 'pipe'] })
+  // A process group of its own (off Windows), so a run that hangs is killed whole: xvfb-run, Xvfb, Electron, its
+  // helpers and the service, none left behind. Windows has no groups: taskkill /T takes the tree.
+  const app = spawn(command, args, { env, stdio: ['ignore', 'pipe', 'pipe'], detached: !windows })
   let output = ''
   app.stdout.on('data', d => (output += d))
   app.stderr.on('data', d => (output += d))
+  const killAll = () => killTree(app)
+  // Ctrl-C or a CI cancel reaches this script, not the app's own group: it takes the app with it.
+  const signals = ['SIGINT', 'SIGTERM'].map(signal => {
+    const on = () => {
+      killAll()
+      process.exit(128 + (signal === 'SIGINT' ? 2 : 15))
+    }
+    process.once(signal, on)
+    return [signal, on]
+  })
   const code = await new Promise(resolve => {
-    const timer = setTimeout(() => app.kill('SIGKILL'), 120000)
+    const timer = setTimeout(() => {
+      output += '\n(e2e.mjs: no exit in time, killed with everything it started)\n'
+      killAll()
+    }, Number(process.env.MAIL_E2E_TIMEOUT_MS || 120000))
     app.on('exit', c => {
       clearTimeout(timer)
+      for (const [signal, on] of signals) process.off(signal, on)
+      // Not killed on a clean exit: the test checks the app's quit stops the service by itself.
       resolve(c)
     })
   })
@@ -88,11 +129,13 @@ async function owned() {
   assert.equal(r.service.syncing, true, 'and its service syncs each account signed in (none yet)')
   assert.ok(r.title.endsWith(' — Liberation Mail'), `the page names the window and the app, as a browser tab needs: ${r.title}`)
   assert.equal(r.windowTitle, r.title.replace(/ — Liberation Mail$/, ''), 'the window names only the thing shown (HIG)')
-  assert.ok(r.menubar, 'off a Mac the page draws Desk’s menu bar')
+  if (process.platform !== 'darwin') assert.ok(r.menubar, 'off a Mac the page draws Desk’s menu bar')
+  assert.equal(r.packaged, !!packaged, packaged ? 'the packaged app runs as packaged' : 'the app runs from source')
+  if (process.env.MAIL_E2E_VERSION) assert.equal(r.version, process.env.MAIL_E2E_VERSION, 'the app says the version it was built as')
   const deadline = Date.now() + 10000
   while (alive(r.servicePid) && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 200))
   assert.equal(alive(r.servicePid), false, `the service (pid ${r.servicePid}) stopped when the app quit`)
-  console.log(`ok - own service: started on port ${r.service.port}, window "${r.windowTitle}" (page "${r.title}"), stopped at quit`)
+  console.log(`ok - ${packaged ? `packaged app ${r.version}` : 'own service'}: started on port ${r.service.port}, window "${r.windowTitle}" (page "${r.title}"), stopped at quit`)
 }
 
 async function reused() {
@@ -119,4 +162,5 @@ async function reused() {
 }
 
 await owned()
-await reused()
+// The packaged run checks the app's own service and runtime; reusing one started in a terminal is the same code.
+if (!packaged) await reused()

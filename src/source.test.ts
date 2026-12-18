@@ -1002,3 +1002,70 @@ describe('changes saved through the service', () => {
     expect(threads[2]!.messages[0]).not.toHaveProperty('messageId')
   })
 })
+
+describe('the first message of a conversation', () => {
+  it('is the one the service marks, as it would refuse to move it', () => {
+    const m = thread({}).messages[0]!
+    const t = thread({ messages: [{ ...m, first: true }, { ...m, id: 'x2', first: false }, { ...m, id: 'x3' }] })
+    const { threads } = toThreads([{ me: 'me@example.com', threads: [t], next: null }])
+    expect(threads[0]!.messages.map(x => x.first)).toEqual([true, false, undefined])
+  })
+
+  it('list pages leave the mark out: an opened conversation without it loads its threads again, once at a time', async () => {
+    const { loadStarts } = await import('./source')
+    const asked: string[] = []
+    let answer: () => void = () => {}
+    const f = ((url: RequestInfo | URL) => {
+      asked.push(String(url))
+      return new Promise<Response>(resolve => {
+        answer = () => resolve(new Response(JSON.stringify({ me: 'me@example.com', threads: [], next: null, missing: [] }), { status: 200 }))
+      })
+    }) as typeof fetch
+    const first = loadStarts(['t1', 't2'], f)
+    void loadStarts(['t1', 't2'], f)
+    answer()
+    await first
+    expect(asked).toEqual(['/api/threads?ids=t1,t2'])
+  })
+})
+
+describe('sender pictures', () => {
+  it('a message names its sender\'s picture by the service\'s URL, only for a hash the service could have made', () => {
+    const hash = 'a'.repeat(64)
+    const m = thread({}).messages[0]!
+    const t = thread({ messages: [{ ...m, picture: hash }, { ...m, id: 'x2', picture: '../../api/send' }, { ...m, id: 'x3', picture: null }] })
+    const { threads } = toThreads([{ me: 'me@example.com', threads: [t], next: null }])
+    expect(threads[0]!.messages.map(x => x.picture)).toEqual([`/api/pictures/${hash}`, undefined, undefined])
+  })
+})
+
+describe('Move to a new conversation through the service', () => {
+  it('posts the message, then loads the threads it changed; Undo posts the split', async () => {
+    const { splitConversation, rejoinConversation } = await import('./source')
+    const asked: string[] = []
+    const f = (async (url: RequestInfo | URL, init?: RequestInit) => {
+      asked.push(`${init?.method ?? 'GET'} ${String(url)}${init?.body ? ` ${String(init.body)}` : ''}`)
+      if (String(url) === '/api/conversations/split') return new Response(JSON.stringify({ split: 's1', threads: ['t1', 't1:s:m2'] }), { status: 200 })
+      if (String(url) === '/api/conversations/rejoin') return new Response(JSON.stringify({ threads: ['t1'] }), { status: 200 })
+      return new Response(JSON.stringify({ me: 'me@example.com', threads: [], next: null, missing: [] }), { status: 200 })
+    }) as typeof fetch
+    expect(await splitConversation('m2', f)).toEqual({ split: 's1' })
+    expect(await rejoinConversation('s1', f)).toBeNull()
+    expect(asked).toEqual([
+      'POST /api/conversations/split {"message":"m2"}',
+      'GET /api/threads?ids=t1,t1%3As%3Am2',
+      'POST /api/conversations/rejoin {"split":"s1"}',
+      'GET /api/threads?ids=t1',
+    ])
+  })
+
+  it('says why, in the service\'s words, when it is refused', async () => {
+    const { splitConversation } = await import('./source')
+    const f = (async () => new Response(JSON.stringify({ error: 'It is the only message in its conversation.' }), { status: 409 })) as typeof fetch
+    expect(await splitConversation('m1', f)).toEqual({ error: 'It is the only message in its conversation.' })
+    const down = (async () => {
+      throw new TypeError('fetch failed')
+    }) as typeof fetch
+    expect(await splitConversation('m1', down)).toEqual({ error: 'Mail couldn’t reach its service.' })
+  })
+})

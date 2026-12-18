@@ -10,7 +10,7 @@ import java.util.zip.GZIPOutputStream
 
 /**
  * Message HTML and attachment files on disk, beside the database in its owner-only directory: `bodies/` (each HTML
- * body gzipped) and `files/` (attachments as Gmail gives them). A file's name is a hash of its node id, never anything
+ * body gzipped) and `files/` (attachments as Gmail gives them) and `pictures/` (senders' logos, made safe). A file's name is a hash of its node id, never anything
  * from the mail, so no name a sender chose becomes a path. A file's thumbnail ([Thumbs]) sits beside it, its name and
  * `.thumb.jpg`. Directories are 0700 and files 0600; a file is written to a
  * temp name and moved into place, so a reader never sees half of one. Paths kept in the graph are relative to [root].
@@ -45,6 +45,16 @@ class ContentFiles(val root: Path) {
     fun saveThumb(attachmentId: String, jpeg: ByteArray): String {
         val rel = "$FILES/${name(attachmentId)}.thumb.jpg"
         write(rel) { it.write(jpeg) }
+        return rel
+    }
+
+    /**
+     * A sender picture ([PictureNode]): an SVG already made safe, named by a hash of its account and domain, so each
+     * account's is its own and goes with it.
+     */
+    fun savePicture(account: String, domain: String, svg: ByteArray): String {
+        val rel = "$PICTURES/${name("$account|$domain")}.svg"
+        write(rel) { it.write(svg) }
         return rel
     }
 
@@ -87,5 +97,6 @@ class ContentFiles(val root: Path) {
     companion object {
         const val BODIES = "bodies"
         const val FILES = "files"
+        const val PICTURES = "pictures"
     }
 }

@@ -8,6 +8,7 @@ import org.drivine.manager.NullPolicy
 import org.drivine.query.QuerySpecification
 import org.drivine.schema.SchemaCatalog
 import org.drivine.schema.SchemaManager
+import org.liberationdata.mail.gmail.Ids
 import org.liberationdata.mail.gmail.ParsedMessage
 import java.nio.file.Path
 import java.util.EnumMap
@@ -31,7 +32,7 @@ class MailStore(file: Path) : AutoCloseable {
 
     init {
         val catalog = SchemaCatalog.fromFragments(
-            AccountNode::class, MessageNode::class, MessageIdNode::class, ThreadNode::class, PersonNode::class, LabelNode::class, AttachmentNode::class, BodyNode::class, ImapFolderNode::class,
+            AccountNode::class, MessageNode::class, MessageIdNode::class, ThreadNode::class, PersonNode::class, LabelNode::class, AttachmentNode::class, BodyNode::class, ImapFolderNode::class, PictureNode::class, SplitNode::class,
         ).forDatabase(DB)
         SchemaManager(drivine.persistenceManagerFactory, drivine.databaseRegistry, listOf(catalog)).enforce()
     }
@@ -102,12 +103,58 @@ class MailStore(file: Path) : AutoCloseable {
                     .bind(mapOf("ids" to batch)).transform(String::class.java),
             )
         }
+        val pictureFiles = pictures(id).mapNotNull { it.file }
         val linked = messageIdsOf(messages)
         for (batch in messages.chunked(500)) exec("UNWIND \$ids AS id MATCH (f:Attachment {messageId: id}) DETACH DELETE f", mapOf("ids" to batch))
-        for (label in listOf("Message", "Thread", "Label", "Body", "Attachment", "ImapFolder")) exec("MATCH (n:$label) WHERE n.account = \$a DETACH DELETE n", mapOf("a" to id))
+        for (label in listOf("Message", "Thread", "Label", "Body", "Attachment", "ImapFolder", "Picture", "Split")) exec("MATCH (n:$label) WHERE n.account = \$a DETACH DELETE n", mapOf("a" to id))
         exec("MATCH (a:Account {id: \$a}) DETACH DELETE a", mapOf("a" to id))
         dropUnheldMessageIds(linked)
-        bodyFiles + files
+        bodyFiles + files + pictureFiles
+    }
+
+    // ---- sender pictures (BIMI logos) -----------------------------------------------------------------------------
+
+    /** The domains an account's mail passed DMARC for ([MessageNode.dmarcDomain]), each once. */
+    fun dmarcDomains(account: String): List<String> = pm.query(
+        QuerySpecification.withStatement("MATCH (m:Message {account: \$a}) WHERE m.dmarcDomain IS NOT NULL RETURN DISTINCT m.dmarcDomain")
+            .bind(mapOf("a" to account)).transform(String::class.java),
+    )
+
+    /** An account's pictures looked up, with a logo or not. */
+    fun pictures(account: String): List<PictureNode> = pm.query(
+        QuerySpecification.withStatement("MATCH (p:Picture {account: \$a}) RETURN properties(p)")
+            .bind(mapOf("a" to account)).transform(PictureNode::class.java),
+    )
+
+    /** Every account's lookups of [domain]: another account's fresh one is used rather than looked up again. */
+    fun picturesOf(domain: String): List<PictureNode> = pm.query(
+        QuerySpecification.withStatement("MATCH (p:Picture) WHERE p.domain = \$d RETURN properties(p)")
+            .bind(mapOf("d" to domain)).transform(PictureNode::class.java),
+    )
+
+    /** A logo by its hash, if one of [accounts] has it. */
+    fun pictureByHash(hash: String, accounts: Collection<String>): PictureNode? = pm.query(
+        QuerySpecification.withStatement("MATCH (p:Picture {hash: \$h}) RETURN properties(p)")
+            .bind(mapOf("h" to hash)).transform(PictureNode::class.java),
+    ).firstOrNull { it.account in accounts && it.file != null }
+
+    /** Keeps [p], replacing what was kept for its account and domain. Gives the file it replaced, if any, to delete. */
+    fun savePicture(p: PictureNode): String? = transaction {
+        val before = pm.query(
+            QuerySpecification.withStatement("MATCH (p:Picture {id: \$id}) RETURN properties(p)").bind(mapOf("id" to p.id)).transform(PictureNode::class.java),
+        ).firstOrNull()
+        exec("MATCH (p:Picture {id: \$id}) DETACH DELETE p", mapOf("id" to p.id))
+        gom.saveAll(listOf(p))
+        before?.file?.takeIf { it != p.file }
+    }
+
+    /** Forgets every picture (lookups turned off): gives their files, to delete. */
+    fun removePictures(): List<String> = transaction {
+        val files = pm.query(
+            QuerySpecification.withStatement("MATCH (p:Picture) WHERE p.file IS NOT NULL RETURN p.file").transform(String::class.java),
+        )
+        exec("MATCH (p:Picture) DETACH DELETE p", emptyMap())
+        files
     }
 
     // ---- IMAP folders ---------------------------------------------------------------------------------------------
@@ -146,12 +193,17 @@ class MailStore(file: Path) : AutoCloseable {
      * Stubs for listed messages, and their threads, owned by [account]. A stub carries no fetched fields, so listing
      * again (after an interrupted sync, or a full resync) leaves what was fetched as it was.
      */
-    fun saveStubs(account: String, stubs: List<MessageNode>) {
-        if (stubs.isEmpty()) return
-        val threads = stubs.map { it.threadId }.distinct()
+    fun saveStubs(account: String, given: List<MessageNode>) {
+        if (given.isEmpty()) return
         transaction {
+            // A message held in a part of its provider thread ([Splits]) stays there: listing knows only the provider's thread.
+            val stubs = if (splitsOf(listOf(account)).isEmpty()) given else {
+                val held = storedThreads(given.map { it.id })
+                given.map { m -> held[m.id]?.takeIf { Splits.base(it) == m.threadId }?.let { m.copy(threadId = it) } ?: m }
+            }
+            val threads = stubs.map { it.threadId }.distinct()
             gom.saveAll(stubs)
-            gom.saveAll(threads.map { ThreadNode(id = it, account = account, providerId = it.substringAfterLast(":t:")) })
+            gom.saveAll(threads.map(::threadNode))
             exec(
                 """
                 MATCH (a:Account {id: ${'$'}account})
@@ -228,7 +280,7 @@ class MailStore(file: Path) : AutoCloseable {
     /**
      * Joins the conversation of each of [nodes]' threads with those of every thread holding a message related to it:
      * the same Message-ID, one it answers or refers to, or one that answers or refers to it. The joined conversation
-     * takes the smallest id of those it joins. Conversations are never split again: a message deleted later leaves
+     * takes the smallest id of those it joins. Conversations are split only by the person ([splitOff]): a message deleted later leaves
      * its threads joined. The threads moved are published as changed ([Changes.Kind.CONTENT]). Call in a transaction, after the links are made.
      */
     private fun joinConversations(nodes: List<MessageNode>) {
@@ -245,7 +297,8 @@ class MailStore(file: Path) : AutoCloseable {
         for (batch in ids.chunked(500)) for (row in pairs(
             "UNWIND \$ids AS id MATCH (m:Message)-[:IS]->(:MessageId {id: id}) RETURN {a: id, b: m.threadId}", batch,
         )) threadsOf.getOrPut(row.first) { HashSet() } += row.second
-        mergeThreads(related.map { (t, rel) -> rel.flatMap { threadsOf[it].orEmpty() }.toSet() + t })
+        // Never across a split ([Splits]): a reply to a split-off message names the messages before it too.
+        mergeThreads(related.map { (t, rel) -> rel.flatMap { threadsOf[it].orEmpty() }.filter { Splits.sideOf(it) == Splits.sideOf(t) }.toSet() + t })
     }
 
     /**
@@ -338,7 +391,9 @@ class MailStore(file: Path) : AutoCloseable {
                     // A copy of the reply itself (in another folder) is not what it answers.
                     .firstOrNull { it.account == reply.account && !(reply.messageId != null && it.messageId == reply.messageId) && Subjects.between(it, reply, own) }
                     ?: continue
-                if ((reply.id in fresh || answered.id in fresh) && reply.threadId != answered.threadId) groups += setOf(reply.threadId, answered.threadId)
+                if ((reply.id in fresh || answered.id in fresh) && reply.threadId != answered.threadId && Splits.sideOf(reply.threadId) == Splits.sideOf(answered.threadId)) {
+                    groups += setOf(reply.threadId, answered.threadId)
+                }
             }
         }
         mergeThreads(groups)
@@ -522,10 +577,204 @@ class MailStore(file: Path) : AutoCloseable {
             )
             // Linked only for messages still held: a deleted one's headers would leave a Message-ID no message is, with links.
             val held = nodes.chunked(500).flatMap { b -> ids("UNWIND \$ids AS id MATCH (m:Message {id: id}) RETURN m.id", b.map { it.id }) }.toHashSet()
-            val linked = nodes.filter { it.id in held }
+            val read = nodes.filter { it.id in held }
+            // Headers read now may put a message under a split ([place]).
+            val linked = place(read)
+            val left = if (linked === read) emptySet() else rehome(linked)
             linkThreading(linked)
             joinBySubject(linked)
+            if (left.isNotEmpty()) refreshThreads(left + linked.map { it.threadId })
         }
+    }
+
+    // ---- splitting a conversation ------------------------------------------------------------------------------
+
+    /** What [splitOff] did: the split made and the threads it changed, or why it made none, in words. */
+    sealed interface SplitResult {
+        data class Done(val split: String, val threads: Set<String>) : SplitResult
+        data class Refused(val why: String) : SplitResult
+    }
+
+    /**
+     * Move to a new conversation: message [id] (a node id) and the messages of its account that answer it by their
+     * headers, however deep, leave their conversation for one of their own, and stay there ([SplitNode], [Splits]).
+     * A message joined only by its subject goes on its own. Refused for a conversation's first message in its
+     * account (moving it would leave nothing behind, or be the same as moving the rest) and for the only one.
+     * Every thread the conversation had is worked out again, and those changed are published.
+     */
+    fun splitOff(id: String, at: Long = System.currentTimeMillis()): SplitResult = transaction {
+        val m = messages(listOf(id)).firstOrNull { it.fetched == true } ?: return@transaction SplitResult.Refused("That message is gone.")
+        val members = conversationThreads(m.threadId)
+        val mine = messagesOf(members).filter { it.account == m.account }
+        if (mine.distinctBy { it.messageId ?: it.id }.size < 2) return@transaction SplitResult.Refused("It is the only message in its conversation.")
+        if (startsOf(mine).any { it.id == m.id }) {
+            return@transaction SplitResult.Refused("The conversation starts with this message. Move a later message to a new conversation instead.")
+        }
+        gom.saveAll(listOf(SplitNode(id = m.id, account = m.account, messageId = m.messageId, at = at)))
+        exec("MATCH (s:Split {id: ${'$'}id}) MATCH (m:Message {id: ${'$'}id}) MERGE (s)-[:${Rel.SPLITS}]->(m)", mapOf("id" to m.id))
+        SplitResult.Done(m.id, regroup(members))
+    }
+
+    /**
+     * The messages that start a conversation in one account, of [mine] (its messages there), which [splitOff] won't
+     * move: the first by the reply graph, one that answers none of the others, the oldest of those (undated last); and
+     * its copies (one Message-ID, as IMAP keeps one in each folder).
+     */
+    private fun startsOf(mine: List<MessageNode>): List<MessageNode> {
+        if (mine.isEmpty()) return mine
+        val held = mine.mapNotNullTo(HashSet()) { it.messageId }
+        val first = mine.filter { r -> ancestorsOf(r).none { it in held } }.ifEmpty { mine }
+            .minWith(compareBy({ it.at == null }, { it.at ?: 0L }, { it.id }))
+        return mine.filter { it.id == first.id || (it.messageId != null && it.messageId == first.messageId) }
+    }
+
+    /**
+     * Node ids of the messages that start the conversations of [threads] in their accounts ([startsOf]): those
+     * [splitOff] refuses to move, for the app to offer Move to a new conversation only where it can be done.
+     */
+    fun conversationStarts(threads: Collection<ThreadNode>): Set<String> {
+        if (threads.isEmpty()) return emptySet()
+        val convs = threads.map { it.conversationOf }.distinct()
+        // Each thread of each conversation, to its conversation: the threads given, and their conversations' others.
+        val conversationOf = HashMap<String, String>()
+        for (t in threads) conversationOf[t.id] = t.conversationOf
+        for (batch in convs.chunked(500)) for ((c, t) in pairs(MEMBERS_BY_CONVERSATION, batch) + pairs(MEMBERS_BY_ID, batch)) conversationOf[t] = c
+        return messagesOf(conversationOf.keys).groupBy { conversationOf.getValue(it.threadId) to it.account }.values
+            .flatMap(::startsOf).mapTo(HashSet()) { it.id }
+    }
+
+    /**
+     * Undo of [splitOff]: the split [id] is forgotten and its messages go back where threading puts them, joining
+     * the conversation they left. Gives the threads changed, or null when there is no such split (undone already).
+     */
+    fun rejoin(id: String): Set<String>? = transaction { forget(id) }
+
+    /** [rejoin]'s work, also for a split whose message is deleted ([deleteMessages]). Call in a transaction. */
+    private fun forget(id: String): Set<String>? {
+        if (count("MATCH (s:Split {id: ${'$'}id}) RETURN count(s)", mapOf("id" to id)) == 0L) return null
+        val parts = pm.query(
+            QuerySpecification.withStatement("MATCH (t:Thread {split: ${'$'}id}) RETURN t.id").bind(mapOf("id" to id)).transform(String::class.java),
+        )
+        val members = parts.flatMap { conversationThreads(it) }.toSet() + parts
+        exec("MATCH (s:Split {id: ${'$'}id}) DETACH DELETE s", mapOf("id" to id))
+        return regroup(members)
+    }
+
+    /** The splits of [accounts]: few, as each is a person's choice. */
+    fun splitsOf(accounts: Collection<String>): List<SplitNode> = accounts.flatMap { a ->
+        pm.query(QuerySpecification.withStatement("MATCH (s:Split {account: ${'$'}a}) RETURN properties(s)").bind(mapOf("a" to a)).transform(SplitNode::class.java))
+    }
+
+    /** Whether [thread]'s provider thread is held in more than one thread here (split: [Splits]): it is then changed a message at a time. */
+    fun sharesProviderThread(thread: ThreadNode): Boolean =
+        count("MATCH (t:Thread {providerId: ${'$'}p}) WHERE t.account = ${'$'}a RETURN count(t)", mapOf("p" to thread.providerId, "a" to thread.account)) > 1
+
+    /** Every thread of the conversation [threadId] is in, itself included. */
+    private fun conversationThreads(threadId: String): Set<String> {
+        val c = thread(threadId)?.conversationOf ?: return setOf(threadId)
+        return (pairs(MEMBERS_BY_CONVERSATION, listOf(c)) + pairs(MEMBERS_BY_ID, listOf(c))).map { it.second }.toSet() + threadId
+    }
+
+    /** The thread a stored message is in, by its node id, for those held. */
+    private fun storedThreads(ids: Collection<String>): Map<String, String> =
+        ids.toList().chunked(500).flatMap { pairs("UNWIND ${'$'}ids AS id MATCH (m:Message {id: id}) RETURN {a: m.id, b: m.threadId}", it) }.toMap()
+
+    /** A thread node as listing and fetching make it: its summary is worked out later ([refresh]). */
+    private fun threadNode(id: String) = ThreadNode(
+        id = id, account = Ids.accountOf(id) ?: id.substringBefore(":t:"), providerId = Splits.providerThread(id), split = Splits.sideOf(id),
+    )
+
+    private fun ancestorsOf(m: MessageNode): List<String> =
+        (listOfNotNull(m.inReplyTo) + m.references.orEmpty().asReversed()).distinct().filter { it != m.messageId }
+
+    /**
+     * [nodes] (fetched messages), each with the thread it belongs in under its account's splits ([Splits]): the part
+     * of its provider thread for a split of it (by node id, or a copy of it by Message-ID, as IMAP keeps one in each
+     * folder), else the side of the nearest message it answers or refers to that its account holds, so a reply
+     * follows what it answers; else its provider's thread. [nodes] itself when their accounts have no split. Call in
+     * a transaction, before they are saved.
+     */
+    @Suppress("UNCHECKED_CAST")
+    private fun place(nodes: List<MessageNode>): List<MessageNode> {
+        if (nodes.isEmpty()) return nodes
+        val splits = splitsOf(nodes.map { it.account }.distinct())
+        // With none, every message is in its provider's thread: those of a split just undone go back there.
+        if (splits.isEmpty()) return if (nodes.none { Splits.sideOf(it.threadId) != null }) nodes else nodes.map { it.copy(threadId = Splits.base(it.threadId)) }
+        val ids = splits.mapTo(HashSet()) { it.id }
+        val byMessageId = splits.filter { it.messageId != null }.associate { (it.account to it.messageId!!) to it.id }
+        val named = nodes.flatMap(::ancestorsOf).distinct()
+        val held = HashMap<Pair<String, String>, String>()  // (account, Message-ID) -> the thread its copy is in
+        for (batch in named.chunked(500)) for (r in pm.query(
+            QuerySpecification.withStatement("UNWIND ${'$'}ids AS id MATCH (m:Message {messageId: id}) WHERE m.fetched = true RETURN {a: m.account, i: id, t: m.threadId}")
+                .bind(mapOf("ids" to batch)).transform(Map::class.java),
+        )) held[(r["a"] as String) to (r["i"] as String)] = r["t"] as String
+        val out = HashMap<String, MessageNode>()
+        // Oldest first, so a reply in the same batch usually finds what it answers placed already; again until nothing
+        // moves, so one dated before what it answers (a skewed clock) follows the reply graph, not the dates. Each
+        // pass settles at least one more link of a chain, so it ends within as many passes as the batch has messages.
+        val order = nodes.sortedWith(compareBy({ it.at ?: Long.MAX_VALUE }, { it.id }))
+        var passes = 0
+        do {
+            var moved = false
+            for (n in order) {
+                val side = when {
+                    n.id in ids -> n.id
+                    n.messageId != null && (n.account to n.messageId) in byMessageId -> byMessageId.getValue(n.account to n.messageId)
+                    else -> ancestorsOf(n).firstOrNull { (n.account to it) in held }?.let { Splits.sideOf(held.getValue(n.account to it)) }
+                }
+                val placed = n.copy(threadId = side?.let { Splits.part(n.threadId, it) } ?: Splits.base(n.threadId))
+                if (out.put(n.id, placed)?.threadId != placed.threadId) moved = true
+                placed.messageId?.let { held[n.account to it] = placed.threadId }
+            }
+        } while (moved && ++passes < order.size)
+        return nodes.map { out.getValue(it.id) }
+    }
+
+    /**
+     * Stored messages of [placed] whose thread [place] changed are moved there, with their bodies and files; the
+     * threads they go to are made. Gives the threads they left, for [refresh]. Call in a transaction.
+     */
+    private fun rehome(placed: List<MessageNode>): Set<String> {
+        val stored = storedThreads(placed.map { it.id })
+        val moved = placed.filter { stored[it.id] != null && stored[it.id] != it.threadId }
+        if (moved.isEmpty()) return emptySet()
+        for (batch in moved.map { mapOf("m" to it.id, "t" to it.threadId) }.chunked(500)) {
+            val rows = mapOf("rows" to batch)
+            exec("UNWIND ${'$'}rows AS r MATCH (m:Message {id: r.m})-[e:IN_THREAD]->() DELETE e", rows)
+            exec("UNWIND ${'$'}rows AS r MATCH (m:Message {id: r.m}) SET m.threadId = r.t", rows)
+            exec("UNWIND ${'$'}rows AS r MATCH (b:Body {id: r.m}) SET b.threadId = r.t", rows)
+            exec("UNWIND ${'$'}rows AS r MATCH (f:Attachment {messageId: r.m}) SET f.threadId = r.t", rows)
+        }
+        val threads = moved.map { it.threadId }.distinct()
+        gom.saveAll(threads.map(::threadNode))
+        exec(
+            "UNWIND ${'$'}ids AS tid MATCH (t:Thread {id: tid}) MATCH (a:Account {id: t.account}) MERGE (a)-[:OWNS]->(t)",
+            mapOf("ids" to threads),
+        )
+        exec(
+            "UNWIND ${'$'}rows AS r MATCH (m:Message {id: r.m}) MATCH (t:Thread {id: r.t}) MERGE (m)-[:IN_THREAD]->(t)",
+            mapOf("rows" to moved.map { mapOf("m" to it.id, "t" to it.threadId) }),
+        )
+        return moved.mapTo(HashSet()) { stored.getValue(it.id) }
+    }
+
+    /**
+     * Works out again the threads and conversations of every message in [threads], after a split is made or undone:
+     * each message placed ([place]), the threads' conversations forgotten and joined again from headers and subjects,
+     * their summaries made again (a thread left empty goes). Gives every thread touched, published. Call in a transaction.
+     */
+    private fun regroup(threads: Set<String>): Set<String> {
+        val placed = place(messagesOf(threads))
+        val left = rehome(placed)
+        val all = threads + left + placed.map { it.threadId }
+        // Only [threads] forget their conversation: each of their messages is joined again below. A thread they move
+        // to from outside (the rest, on Undo) keeps its own, which links of messages not placed here may hold.
+        for (batch in threads.chunked(500)) exec("UNWIND ${'$'}ids AS id MATCH (t:Thread {id: id}) SET t.conversation = null", mapOf("ids" to batch))
+        joinConversations(placed.filter { it.messageId != null })
+        joinBySubject(placed)
+        refresh(all)
+        changed(Changes.Kind.MAIL, all)
+        return all
     }
 
     /** How many fetched messages of [account] still wait for their threading headers. */
@@ -540,8 +789,17 @@ class MailStore(file: Path) : AutoCloseable {
      * Fetched messages: the nodes, the people, and their SENT, TO, CC and LABELLED relationships (those a message had
      * before are replaced), and the summaries of their threads, in one transaction.
      */
-    fun saveFetched(account: String, messages: List<ParsedMessage>) {
-        if (messages.isEmpty()) return
+    fun saveFetched(account: String, fetched: List<ParsedMessage>) {
+        if (fetched.isEmpty()) return
+        transaction { saveFetchedIn(account, fetched) }
+    }
+
+    private fun saveFetchedIn(account: String, fetched: List<ParsedMessage>) {
+        // Each in the thread it belongs in: a part of its provider thread under a split ([place]).
+        val nodes = fetched.map { it.node }
+        val placed = place(nodes)
+        val messages = if (placed === nodes) fetched else placed.associateBy { it.id }.let { byId -> fetched.map { it.copy(node = byId.getValue(it.node.id)) } }
+        val left = if (messages === fetched) emptySet() else rehome(placed)
         val people = LinkedHashMap<String, PersonNode>()
         for (a in messages.flatMap { it.people }) {
             // The display name last seen wins; one with a name beats one without.
@@ -549,11 +807,11 @@ class MailStore(file: Path) : AutoCloseable {
             if (prev == null || a.name != null) people[a.email] = PersonNode(id = a.email, email = a.email, name = a.name ?: prev?.name)
         }
         val labelIds = messages.flatMap { it.node.labelIds.orEmpty() }.toSet()
-        transaction {
+        run {
             gom.saveAll(people.values.toList())
             gom.saveAll(labelIds.map { LabelNode(id = labelId(account, it), account = account, providerId = it) })
             gom.saveAll(messages.map { it.node })
-            gom.saveAll(messages.map { it.node.threadId }.distinct().map { ThreadNode(id = it, account = account, providerId = it.substringAfterLast(":t:")) })
+            gom.saveAll(messages.map { it.node.threadId }.distinct().map(::threadNode))
             linkThreading(messages.map { it.node })
             joinBySubject(messages.map { it.node })
             val ids = messages.map { it.node.id }
@@ -599,7 +857,7 @@ class MailStore(file: Path) : AutoCloseable {
                 )
             }
             relateLabels(account, messages.associate { it.node.id to it.node.labelIds.orEmpty() })
-            refreshThreads(messages.map { it.node.threadId }.toSet())
+            refreshThreads(messages.map { it.node.threadId }.toSet() + left)
         }
     }
 
@@ -684,7 +942,10 @@ class MailStore(file: Path) : AutoCloseable {
                 exec("UNWIND \$ids AS id MATCH (m:Message {id: id}) DETACH DELETE m", mapOf("ids" to batch))
             }
             dropUnheldMessageIds(linked)
-            refreshThreads(threads)
+            // A split whose message is gone goes too: the rest of its part goes back where threading puts it.
+            val splits = list.chunked(500).flatMap { ids("UNWIND \$ids AS id MATCH (s:Split {id: id}) RETURN s.id", it) }
+            val regrouped = splits.flatMap { forget(it).orEmpty() }.toSet()
+            refreshThreads(threads - regrouped)
             paths
         }
     }
@@ -718,7 +979,7 @@ class MailStore(file: Path) : AutoCloseable {
             ThreadNode(
                 id = tid,
                 account = first.account,
-                providerId = tid.substringAfterLast(":t:"),
+                providerId = Splits.providerThread(tid),
                 subject = s.subject,
                 mailbox = s.mailbox,
                 inSent = s.inSent,
@@ -735,6 +996,7 @@ class MailStore(file: Path) : AutoCloseable {
                 latestToEmails = s.latest.toEmails,
                 latestSnippet = s.latest.snippet,
                 conversation = conversations[tid],
+                split = Splits.sideOf(tid),
             )
         }
         if (summaries.isNotEmpty()) gom.saveAll(summaries, nullPolicy = NullPolicy.CLEAR)

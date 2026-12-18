@@ -14,6 +14,7 @@ import org.drivine.annotation.Unique
  *   (:Message)-[:LABELLED]->(:Label)
  *   (:Message)-[:HAS_BODY]->(:Body)
  *   (:Message)-[:IS]->(:MessageId)-[:REPLIES_TO|REFERS_TO]->(:MessageId)   // threads from headers
+ *   (:Split)-[:SPLITS]->(:Message)                                         // Move to a new conversation ([SplitNode])
  *
  * Every id is the provider's own, namespaced by account (`gmail:<account>:<id>`), so a resync matches what is there
  * rather than adding to it. A few values are kept on the nodes as well as in the edges (a message's sender and
@@ -22,6 +23,7 @@ import org.drivine.annotation.Unique
  */
 
 object Rel {
+    const val SPLITS = "SPLITS"
     const val OWNS = "OWNS"
     const val IN_THREAD = "IN_THREAD"
     const val SENT = "SENT"
@@ -113,6 +115,12 @@ data class MessageNode(
      * common to join messages by.
      */
     @RangeIndex val subjectKey: String? = null,
+    /**
+     * The From domain DMARC passed for, as the receiving provider's own Authentication-Results said
+     * ([org.liberationdata.mail.pictures.AuthResults]): the only mail a sender picture (a BIMI logo) is shown on. Null:
+     * no pass, or not known (mail stored before Mail read the header, IMAP mail).
+     */
+    @RangeIndex val dmarcDomain: String? = null,
 )
 
 /**
@@ -131,7 +139,8 @@ data class MessageIdNode(
 data class ThreadNode(
     @NodeId @Unique val id: String,
     val account: String,
-    val providerId: String,
+    /** The provider's thread: a part split off one ([Splits]) has the same, so its changes reach its messages one by one. */
+    @RangeIndex val providerId: String,
     val subject: String? = null,
     /** inbox, sent, drafts, archive or trash; spam for a thread only in Spam, which no list shows. */
     val mailbox: String? = null,
@@ -156,10 +165,33 @@ data class ThreadNode(
      * means a conversation of its own, by its own id ([conversationOf]).
      */
     @RangeIndex val conversation: String? = null,
+    /**
+     * The split ([SplitNode], by its id) whose part of a provider thread this is ([Splits.part]); null for the
+     * provider's thread itself.
+     */
+    @RangeIndex val split: String? = null,
 )
 
 /** The conversation [this] thread is part of: see [ThreadNode.conversation]. */
 val ThreadNode.conversationOf: String get() = conversation ?: id
+
+/**
+ * A message moved to a new conversation by the person (Move to a new conversation): the user's decision, kept so that
+ * every later threading run honours it ([MailStore.splitOff], [Splits]). The message and the messages that answer it
+ * by their headers are put in a part of their provider threads of their own, which joins nothing outside it. Per
+ * account; the provider's own thread (Gmail's threadId) is never changed on the server. Undo deletes it
+ * ([MailStore.rejoin]).
+ */
+@NodeFragment(labels = ["Split"])
+data class SplitNode(
+    /** The message's node id, which stays the same through a resync (and an IMAP move). */
+    @NodeId @Unique val id: String,
+    @RangeIndex val account: String,
+    /** The message's Message-ID header, for reading the graph; the split goes by [id]. */
+    val messageId: String? = null,
+    /** When it was made, epoch millis. */
+    val at: Long,
+)
 
 /** Someone mail is from or to, by email address (lowercased). */
 @NodeFragment(labels = ["Person"])
@@ -259,6 +291,25 @@ data class ImapFolderNode(
     /** Every message the folder held was stored once: the first sync of it is done. */
     val complete: Boolean? = null,
     val lastSyncAt: Long? = null,
+)
+
+/**
+ * A sender picture looked up for one account: a domain's BIMI logo, made safe ([org.liberationdata.mail.pictures.SvgSafety])
+ * and kept in `pictures/` beside the store ([ContentFiles]), or that it has none. Looked up again once [expiresAt] has
+ * passed. Removed with the account, and all of them when picture lookups are turned off.
+ */
+@NodeFragment(labels = ["Picture"])
+data class PictureNode(
+    /** `<account>|<domain>`. */
+    @NodeId @Unique val id: String,
+    @RangeIndex val account: String,
+    val domain: String,
+    /** The logo's SHA-256 (hex): what the app asks for it by. Null: the domain has none. */
+    @RangeIndex val hash: String? = null,
+    /** Where it is on disk, relative to the data directory; null with no logo. */
+    val file: String? = null,
+    val checkedAt: Long,
+    val expiresAt: Long,
 )
 
 object Attachments {

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Button, useDesk } from '@liberation-data/desk/react'
+import { Button, menuAction, useContextMenu, useDesk } from '@liberation-data/desk/react'
+import type { MenuItem } from '@liberation-data/desk/react'
 import { person, ME } from './data'
 import type { Message, Thread } from './data'
 import { Icon } from './icons'
@@ -7,8 +8,8 @@ import { SANDBOX, srcdoc } from './mailHtml'
 import { opensWith } from './quotes'
 import { PlainBody } from './plainView'
 import { inReadingOrder, useLoadImages, useNewestFirst } from './readingPrefs'
-import { loadBodies, SOURCE } from './source'
-import { accountHolding, threadsShowing } from './store'
+import { loadBodies, loadStarts, SOURCE } from './source'
+import { accountHolding, canMoveBack, canSplit, MOVE_BACK_LABEL, SPLIT_LABEL, threadsShowing } from './store'
 import { Avatar, Commands, FileThumb, fullDate, MODELS, ModelNote, snippet, when } from './ui'
 import { openQuickLook } from './quickLook'
 import { SenderName, SentFrom, useBrands, useSenderClaim } from './senderCard'
@@ -95,13 +96,77 @@ function Body({ m }: { readonly m: Message }) {
   )
 }
 
+/**
+ * A message's own menu (its ⋯ button), for conversation [t] as the reader shows it: Move to a new conversation, there
+ * only when the conversation has more than one message, and unavailable for the first; Move back to the original
+ * conversation, there only for a message in a conversation split off another (by the service, so after a reload too).
+ * None when it has nothing.
+ */
+export function messageMenu(
+  t: Thread,
+  id: string,
+  onSplit: (id: string) => void,
+  onMoveBack?: (id: string) => void,
+  movedBackable: (id: string) => boolean = canMoveBack,
+): MenuItem[] {
+  return [
+    ...(t.messages.length > 1 ? [menuAction(SPLIT_LABEL, () => onSplit(id), { disabled: !canSplit(t, id) })] : []),
+    ...(onMoveBack && movedBackable(id) ? [menuAction(MOVE_BACK_LABEL, () => onMoveBack(id))] : []),
+  ]
+}
+
+/**
+ * The message a Message menu command acts on in conversation [t]: [last], the one last clicked or focused in the
+ * reader, while [t] shows it; else the newest.
+ */
+export function messageTarget(t: Thread, last: string | null): string | null {
+  return last && t.messages.some(m => m.id === last) ? last : (t.messages.at(-1)?.id ?? null)
+}
+
+/**
+ * A message's ⋯ button: its own menu, opened by a click, Return, Space, the Menu key or Shift+F10, focus back on it
+ * after. From the keyboard the menu opens on its first item, as the Menu key opens it, so the focus is seen (HIG §2).
+ */
+function MessageMore({ items, from }: { readonly items: () => readonly MenuItem[]; readonly from: string }) {
+  const context = useContextMenu({ items, label: `Actions for the message from ${from}` })
+  return (
+    <>
+      <Button
+        intent="quiet"
+        size="small"
+        className="message-more"
+        aria-haspopup="menu"
+        aria-expanded={context.open}
+        aria-label={`More actions for the message from ${from}`}
+        {...context.target}
+        onKeyDown={e => {
+          const opens = (e.key === 'Enter' || e.key === ' ') && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey
+          if (!opens) return context.target.onKeyDown(e)
+          // As the Menu key: its preventDefault keeps the button's own click from opening it again.
+          context.target.onKeyDown({ key: 'ContextMenu', shiftKey: false, currentTarget: e.currentTarget, preventDefault: () => e.preventDefault() } as typeof e)
+        }}
+        onClick={e => {
+          // As a right-click on it, the menu under the button.
+          const box = e.currentTarget.getBoundingClientRect()
+          e.currentTarget.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: box.left, clientY: box.bottom }))
+        }}
+      >
+        ⋯
+      </Button>
+      {context.menu}
+    </>
+  )
+}
+
 /** A message's head: who it is from (with their address beside the name when the name misleads), to whom, when. */
-function MessageHead({ m, isOpen, toggle, actions, brands }: {
+function MessageHead({ m, isOpen, toggle, actions, brands, menu }: {
   readonly m: Message
   readonly isOpen: boolean
   readonly toggle: () => void
   readonly actions: CardActions
   readonly brands: Brands
+  /** Its own menu's items, built as it opens; none: no ⋯ button. */
+  readonly menu?: () => readonly MenuItem[]
 }) {
   const claim = useSenderClaim(m, brands)
   // New message goes from the account this message came to, in a conversation that spans two.
@@ -121,7 +186,7 @@ function MessageHead({ m, isOpen, toggle, actions, brands }: {
     <div className="message-head" data-open={isOpen || undefined}>
       {/* The whole head opens and folds the message; the names on it open their cards, above it. */}
       <button type="button" className="message-toggle" aria-expanded={isOpen} aria-label={`${fromName}, ${fullDate(m.at)}`} onClick={toggle} />
-      <Avatar id={m.from} size={36} {...(m.fromName ? { name: m.fromName } : {})} />
+      <Avatar id={m.from} size={36} {...(m.fromName ? { name: m.fromName } : {})} picture={m.picture} />
       <span className="message-who">
         <span className="message-from">
           {isOpen ? <strong><SenderName id={m.from} name={fromName} actions={here} claim={claim} /></strong> : <strong>{fromName}</strong>}
@@ -138,6 +203,7 @@ function MessageHead({ m, isOpen, toggle, actions, brands }: {
         )}
       </span>
       <time dateTime={m.at} title={fullDate(m.at)}>{when(m.at)}</time>
+      {menu && <MessageMore items={menu} from={fromName} />}
     </div>
   )
 }
@@ -146,6 +212,8 @@ export function Reader({
   thread,
   wasUnread,
   onReply,
+  onSplit,
+  onMoveBack,
   actions,
   back,
 }: {
@@ -153,6 +221,10 @@ export function Reader({
   /** Unread when it was chosen: choosing marks it read before it gets here. */
   readonly wasUnread?: boolean
   readonly onReply: (mode: 'reply' | 'replyAll' | 'forward') => void
+  /** Move to a new conversation, for a message: none, and the reader offers it nowhere. */
+  readonly onSplit?: (id: string) => void
+  /** Move back to the original conversation, for a message in a conversation split off another. */
+  readonly onMoveBack?: (id: string) => void
   /** What a sender card's New message and Show mail from this sender do. */
   readonly actions: CardActions
   /** Opened from the media grid: a way back to it. */
@@ -168,6 +240,12 @@ export function Reader({
   useEffect(() => {
     if (showing && SOURCE === 'service') for (const id of showing.split('\n')) void loadBodies(id)
   }, [showing])
+  // Real mail: which message starts the conversation (`first`, for Move to a new conversation), which list pages
+  // leave out: its threads loaded again by id once, and again only if a later page replaces them without it.
+  const unmarked = Boolean(thread && thread.messages.length > 1 && thread.messages.some(m => m.first === undefined))
+  useEffect(() => {
+    if (showing && unmarked && SOURCE === 'service') void loadStarts(showing.split('\n'))
+  }, [showing, unmarked])
 
   // A new thread opens its newest message, or what is new since your last reply (opensWith). Newest first (the
   // default, readingPrefs.ts), those are at the top and the reader opens at the subject; oldest first, a long thread
@@ -199,6 +277,28 @@ export function Reader({
   }, [open])
 
   useCommand(Commands.expandAll, () => setOpen(new Set(thread?.messages.map(m => m.id))), { enabled: Boolean(thread && thread.messages.length > 1) })
+  // Message › Move to a new conversation, Move back to the original conversation: the message last clicked or
+  // focused in the reader, else the newest.
+  const touched = useRef<string | null>(null)
+  useEffect(() => {
+    touched.current = null
+  }, [thread?.id])
+  const splitTarget = (): string | null => {
+    const id = thread && onSplit ? messageTarget(thread, touched.current) : null
+    return id && canSplit(thread!, id) ? id : null
+  }
+  useCommand(Commands.splitOff, () => {
+    const id = splitTarget()
+    if (id) onSplit?.(id)
+  }, { enabled: () => splitTarget() !== null })
+  const backTarget = (): string | null => {
+    const id = thread && onMoveBack ? messageTarget(thread, touched.current) : null
+    return id && canMoveBack(id) ? id : null
+  }
+  useCommand(Commands.moveBack, () => {
+    const id = backTarget()
+    if (id) onMoveBack?.(id)
+  }, { enabled: () => backTarget() !== null })
   useCommand(Commands.collapseAll, () => setOpen(new Set(thread ? [thread.messages.at(-1)!.id] : [])), { enabled: Boolean(thread && thread.messages.length > 1) })
 
   if (!thread) {
@@ -254,8 +354,22 @@ export function Reader({
         {inReadingOrder(thread.messages, newest).map(m => {
           const isOpen = open.has(m.id)
           return (
-            <li key={m.id} className="message" data-message={m.id} data-open={isOpen || undefined}>
-              <MessageHead m={m} isOpen={isOpen} toggle={() => toggle(m.id)} actions={actions} brands={brands} />
+            <li
+              key={m.id}
+              className="message"
+              data-message={m.id}
+              data-open={isOpen || undefined}
+              onFocus={() => (touched.current = m.id)}
+              onPointerDown={() => (touched.current = m.id)}
+            >
+              <MessageHead
+                m={m}
+                isOpen={isOpen}
+                toggle={() => toggle(m.id)}
+                actions={actions}
+                brands={brands}
+                {...(onSplit && messageMenu(thread, m.id, onSplit, onMoveBack).length ? { menu: () => messageMenu(thread, m.id, onSplit, onMoveBack) } : {})}
+              />
               {isOpen && (
                 <div className="message-body">
                   <Body m={m} />

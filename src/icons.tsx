@@ -21,6 +21,7 @@ const PATHS = {
   chevron: 'M9 6l6 6-6 6',
   expand: 'M7 10l5 5 5-5',
   unread: 'M12 12m-4 0a4 4 0 1 0 8 0 4 4 0 1 0-8 0',
+  lock: 'M6 11h12v10H6zM8 11V7a4 4 0 0 1 8 0v4',
   warning: 'M10.3 4.2 2.5 18a2 2 0 0 0 1.7 3h15.6a2 2 0 0 0 1.7-3L13.7 4.2a2 2 0 0 0-3.4 0zM12 9v4M12 17h.01',
 } as const
 

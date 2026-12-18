@@ -76,6 +76,17 @@ export interface Message {
   readonly attachments?: readonly Attachment[]
   /** Real mail: its Message-ID header. Copies of one message in two accounts share it, and a conversation shows it once. */
   readonly messageId?: string
+  /**
+   * Real mail: where the service serves its sender's picture (a brand's logo, by BIMI), when it passed DMARC for its
+   * From domain and the domain has one. Shown in the avatar's circle instead of the initials.
+   */
+  readonly picture?: string
+  /**
+   * Real mail: it starts its conversation in its account, as the service works it out (by what answers what, not by
+   * dates), so it can't be moved to a new conversation. False: it can; absent: not known yet (made-up mail, or a
+   * list page's thread before the reader loads the mark).
+   */
+  readonly first?: boolean
 }
 
 export interface Thread {
@@ -99,6 +110,8 @@ export interface Thread {
   readonly conversation?: string
   /** A row that stands for several threads: their ids, those in its list. An action on the row reaches every one (`rowThreads`). */
   readonly members?: readonly string[]
+  /** Real mail: the split it is the part of, moved to a new conversation (Move back to the original conversation undoes it). */
+  readonly split?: string
 }
 
 export const ME = 'me'
@@ -156,6 +169,21 @@ const pdf = (id: string, name: string, size: string, caption: string, tags: stri
   caption,
   tags,
 })
+
+/** A made-up brand's logo as the service would serve one (BIMI: square, its own background), for the demo's brands. */
+const logo = (background: string, drawing: string) =>
+  `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" fill="${background}"/>${drawing}</svg>`)}`
+
+/**
+ * The made-up brands that publish a logo (and whose mail passed DMARC): the lookalike Harbour Bank has none, as a
+ * real lookalike's mail wouldn't pass for the bank's domain.
+ */
+const LOGOS = {
+  bank: logo('#1f6f4a', '<path d="M14 44h36v6H14zM18 26h6v16h-6zM29 26h6v16h-6zM40 26h6v16h-6zM12 24l20-12 20 12z" fill="#fff"/>'),
+  gitforge: logo('#24292f', '<path d="M16 22h32l-6 10H30v6h8v6H22V32h-6z" fill="#f0f3f6"/>'),
+  openrail: logo('#1c6b48', '<path d="M22 12h4v40h-4zM38 12h4v40h-4zM16 20h32v4H16zM16 30h32v4H16zM16 40h32v4H16z" fill="#e9f5ee"/>'),
+  airline: logo('#0b5394', '<path d="M10 36l44-16-8 10 8 8-14-2-6 12-4-12z" fill="#fff"/>'),
+} as const
 
 export const THREADS: readonly Thread[] = [
   {
@@ -423,6 +451,7 @@ export const THREADS: readonly Thread[] = [
       {
         id: 'm-trip-1',
         from: 'airline',
+        picture: LOGOS.airline,
         to: [ME],
         at: ago(8),
         body: 'Check-in is open for SA 412, Sydney to Melbourne, Thursday 17 December at 7:05 am. Choose your seat now.',
@@ -440,6 +469,7 @@ export const THREADS: readonly Thread[] = [
       {
         id: 'm-bank-1',
         from: 'bank',
+        picture: LOGOS.bank,
         to: [ME],
         at: ago(11),
         body: 'A payment of $900.00 to HARBOURSIDE REALTY was made from your Everyday account.',
@@ -474,6 +504,7 @@ export const THREADS: readonly Thread[] = [
       {
         id: 'm-pr-1',
         from: 'gitforge',
+        picture: LOGOS.gitforge,
         to: [ME],
         at: ago(4),
         body: 'noah-okafor requested your review on #412: Retry policy for tool calls.',
@@ -491,6 +522,7 @@ export const THREADS: readonly Thread[] = [
       {
         id: 'm-rail-1',
         from: 'openrail',
+        picture: LOGOS.openrail,
         to: [ME],
         at: ago(14),
         body: 'This week: why boring infrastructure wins, a tour of three tiny databases, and the reader mailbag.',

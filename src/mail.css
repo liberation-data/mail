@@ -447,6 +447,28 @@ textarea {
   font-weight: 600;
   color: white;
   background: linear-gradient(160deg, hsl(var(--hue) 55% 62%), hsl(var(--hue) 50% 45%));
+  position: relative;
+  overflow: hidden;
+}
+
+/* A sender's picture: in the same circle, over the initials once it has loaded (they show until then). BIMI logos are
+   drawn for a circle, on a background of their own; white behind any that leave it out. */
+.avatar-picture {
+  position: absolute;
+  inset: 0;
+  inline-size: 100%;
+  block-size: 100%;
+  border-radius: 50%;
+  object-fit: cover;
+  background: white;
+  opacity: 0;
+}
+
+.avatar-picture[data-loaded] {
+  opacity: 1;
+  /* A hairline keeps a white-backed logo a circle on a white row; it also covers the initials' colour at the edge. */
+  outline: 1px solid var(--desk-rule);
+  outline-offset: -1px;
 }
 
 /* ---- Reader ---- */
@@ -564,6 +586,16 @@ textarea {
 
 .message-head .sender-name {
   pointer-events: auto;
+}
+
+/* A message's ⋯ button, its own menu, after the time: above the head's button, as the names are. */
+.message-head:has(.message-more) {
+  grid-template-columns: auto 1fr auto auto;
+}
+
+.message-head > .message-more {
+  pointer-events: auto;
+  margin-block: calc(-1 * var(--desk-space-2));
 }
 
 .message-who {
