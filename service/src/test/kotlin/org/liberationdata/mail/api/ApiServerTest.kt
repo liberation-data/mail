@@ -261,5 +261,8 @@ class ApiServerTest {
         assertEquals("image/jpeg", again.headers().firstValue("Content-Type").get())
         // "PDF" in three bytes: can't be shown, said in words.
         assertEquals(422, raw("/api/attachments/${enc("$m2:a:1")}/pages").statusCode())
+        // A kept page is served only while its file is: its message gone, so is the page.
+        store.deleteMessages(listOf(m2))
+        assertEquals(404, raw("/api/attachments/${enc("$m2:a:5")}/pages/1").statusCode())
     }
 }

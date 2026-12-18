@@ -126,7 +126,7 @@ const PICTURE_ENDINGS = new Set(['jpg', 'jpeg', 'jfif', 'png', 'gif', 'webp', 'b
 
 /** A file's kind: by its type, or by its name's ending when the type says nothing (none, or application/octet-stream). */
 function kindOf(mimeType: string | null, name: string | null): Attachment['kind'] {
-  const mime = (mimeType ?? '').toLowerCase()
+  const mime = (mimeType ?? '').trim().toLowerCase()
   if (mime === '' || mime === 'application/octet-stream') {
     const ending = /\.([^.]+)$/.exec(name ?? '')?.[1]?.toLowerCase() ?? ''
     return ending === 'pdf' ? 'pdf' : PICTURE_ENDINGS.has(ending) ? 'photo' : 'file'

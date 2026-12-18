@@ -86,9 +86,10 @@ describe('files, places and bodies from the service', () => {
       { id: 'b2', name: 'IMG_2.jpeg', mimeType: null, size: 1, inline: false, local: true },
       { id: 'b3', name: 'notes.pdf', mimeType: 'text/plain', size: 1, inline: false, local: true },
       { id: 'b4', name: 'drawing.svg', mimeType: 'application/octet-stream', size: 1, inline: false, local: true },
+      { id: 'b5', name: 'Deck.pdf', mimeType: ' ', size: 1, inline: false, local: true },
     ]
     const [l] = toThreads([{ me: null, threads: [thread({ messages: [{ ...thread({}).messages[1]!, attachments: loose }] })], next: null }]).threads
-    expect(l!.messages[0]!.attachments!.map(a => a.kind)).toEqual(['pdf', 'photo', 'file', 'file'])
+    expect(l!.messages[0]!.attachments!.map(a => a.kind)).toEqual(['pdf', 'photo', 'file', 'file', 'pdf'])
     // A thread whose mailbox is Sent isn't "also" in it.
     expect(toThreads([{ me: null, threads: [thread({ mailbox: 'sent', inSent: true })], next: null }]).threads[0]!.also).toBeUndefined()
   })
