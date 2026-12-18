@@ -117,3 +117,19 @@ export function replyRecipients(mode: ComposeMode, thread: Thread | null | undef
   const emails = ids.filter(id => id !== ME).map(id => person(id).email).filter(Boolean)
   return [...new Set(emails)].join(', ')
 }
+
+/** The first name in a display name, or null when it isn't one (empty, or an address or a handle with no letters). */
+export function firstName(name: string | null | undefined): string | null {
+  const word = name?.trim().split(/\s+/)[0]?.replace(/[,"']/g, '')
+  return word && !word.includes('@') && /\p{L}/u.test(word) ? word : null
+}
+
+/**
+ * The stand-in for Draft a Reply until a local model writes it (#15): greets the sender by their own first name and
+ * signs with the account's, leaving the name off rather than inventing one.
+ */
+export function standInDraft(theirName: string | null | undefined, myName: string | null | undefined): string {
+  const them = firstName(theirName)
+  const me = firstName(myName)
+  return `Hi ${them ?? 'there'},\n\nThanks for your note. I will get back to you shortly.${me ? `\n\n${me}` : ''}`
+}

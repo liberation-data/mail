@@ -205,3 +205,15 @@ describe('a reply from one account\u2019s own mailbox', () => {
     expect(composeRoute('junk@a@x.example:t-1')).toEqual({ mode: 'new', threadId: null, account: null })
   })
 })
+
+import { firstName, standInDraft } from './compose'
+
+describe('the stand-in Draft a Reply', () => {
+  it('greets by first name and signs with the account’s', () =>
+    expect(standInDraft('Rose Mary Smith', 'Jasper Blues')).toBe('Hi Rose,\n\nThanks for your note. I will get back to you shortly.\n\nJasper'))
+  it('says "there" for a sender whose name is an address or a handle', () => {
+    expect(standInDraft('workdd@example.com', 'Jasper')).toMatch(/^Hi there,/)
+    expect(firstName('12345')).toBeNull()
+  })
+  it('signs with no name rather than inventing one', () => expect(standInDraft('Rose', null)).toMatch(/shortly\.$/))
+})

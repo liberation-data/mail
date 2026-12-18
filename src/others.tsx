@@ -6,7 +6,7 @@ import type { Attachment, Thread } from './data'
 import { Icon } from './icons'
 import { accountHolding, conversationById, latest, newestFirst, threadById, useThreads } from './store'
 import { Editor } from '@liberation-data/desk/editor'
-import { answeredMessage, appendOriginal, replySubject, composeRoute, fromAccount, quotedOriginal, replyRecipients, startingBody } from './compose'
+import { answeredMessage, appendOriginal, standInDraft, replySubject, composeRoute, fromAccount, quotedOriginal, replyRecipients, startingBody } from './compose'
 import { loadBodies, SOURCE } from './source'
 import { originalRoute, outbox, takenBack } from './outbox'
 import { useAccounts } from './accounts'
@@ -263,7 +263,10 @@ export function Compose() {
     setDrafting(true)
     const answered = answeredMessage(thread)
     // A pause like a small local model's: the draft streams in, above the quote.
-    const text = (thread && DRAFTS[thread.id]) ?? `Hi ${answered ? person(answered.from).name.split(' ')[0] : 'there'},\n\nThanks for your note. I will get back to you shortly.\n\nAlex`
+    // The prototype's own threads have written drafts; real mail gets the stand-in, in the account's own name.
+    const text =
+      (SOURCE === 'fake' && thread && DRAFTS[thread.id]) ||
+      standInDraft(answered ? (SOURCE === 'fake' ? person(answered.from).name : answered.fromName) : null, SOURCE === 'fake' ? 'Alex' : senders.find(a => a.email === from)?.name)
     let i = 0
     const timer = window.setInterval(() => {
       i += 6
