@@ -218,8 +218,8 @@ export function MailWindow({
   }
   const placeTotal = usePlaceTotal(view, account)
   // The list's rows are still to come: with real mail, a place's first page (an empty place the service counts none in
-  // is empty). No first row is picked meanwhile, and none read: see `settled` below. A search picks none at all.
-  const rowsPending = !filters && SOURCE === 'service' && listed.length === 0 && placeTotal !== 0
+  // is empty; an unread list, which never picks a first row, never waits). No first row is picked meanwhile, and none read: see `settled` below. A search picks none at all.
+  const rowsPending = !filters && !unreadOnly && SOURCE === 'service' && listed.length === 0 && placeTotal !== 0
   const selected = useMemo(
     () => selectedIn(listed.map(t => t.id), placed(anchor), listName, rowsPending),
     // eslint-disable-next-line react-hooks/exhaustive-deps

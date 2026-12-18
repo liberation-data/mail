@@ -171,6 +171,12 @@ describe('the window starting (issue #36)', () => {
     expect(selectedIn(['a', 'b'], anchor, unread)).toBeNull()
     expect(selectedIn(['a', 'b', 'c'], anchor, inbox)).toBeNull()
   })
+
+  it('picks nothing when Unread Only, turned on in another place with no unread mail, is turned off', () => {
+    const unread = listKey('inbox', '', 'all', true)
+    const anchor = settled([], anchorOn('x', listKey('trash', '', 'all', false)), unread)
+    expect(selectedIn(['a', 'b'], anchor, inbox)).toBeNull()
+  })
 })
 
 describe('switchedTo: a list the window went to on its own (an account signing out)', () => {
