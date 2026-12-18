@@ -11,6 +11,9 @@ const os = require('os');
 const path = require('path');
 const { execFile } = require('child_process');
 
+/** The service JVM's memory flags (jvmOptions), shared with the terminal launcher. */
+const MEMORY_FLAGS = require('../package.json').mailService.jvm.memory;
+
 const MAIN_CLASS = 'org.liberationdata.mail.MainKt';
 const WATCH_CLASS = 'MailParentWatch';
 const DEFAULT_PORT = 5198;
@@ -270,16 +273,76 @@ function installDistJars(script) {
 }
 
 /**
+ * The Java runtime's feature version (25 for 25.0.3), from the `release` file of the runtime java is in (a bare
+ * `java` looked for on PATH); null when it can't be read.
+ */
+function javaVersion(java, { env = process.env, readFile = fs.readFileSync, realpath = fs.realpathSync } = {}) {
+  const candidates = java.includes(path.sep) ? [java] : (env.PATH || '').split(path.delimiter).filter(Boolean).map(dir => path.join(dir, java));
+  for (const candidate of candidates) {
+    let home;
+    try {
+      home = path.dirname(path.dirname(realpath(candidate)));
+    } catch {
+      continue; // No java here.
+    }
+    try {
+      const m = /^JAVA_VERSION="(\d+)/m.exec(readFile(path.join(home, 'release'), 'utf8'));
+      return m ? Number(m[1]) : null;
+    } catch {
+      return null; // The java that runs, with no release file.
+    }
+  }
+  return null;
+}
+
+/**
+ * The service JVM's memory flags, measured on a made-up 120,000-message store (docs/DESKTOP.md, "The service's
+ * memory"). Left alone, a JVM on a 128 GB machine may grow its heap to 32 GB and gives none back: there, the service
+ * stayed at about 1 GB once a window had used it. With these it takes what it needs and is back near 300 MB within
+ * two minutes of going idle.
+ *
+ *   -Xms64m -Xmx2g                  a ceiling, not a target: building the store's 120,000 messages and their bodies
+ *                                   (what a sync writes) never kept more than 45 MB live, and the window's requests
+ *                                   took the heap to 334 MB at most. A small first heap, as G1 shrinks no lower.
+ *   -XX:+UseG1GC                    G1, which when idle for 60 s collects and gives unused heap back to the system,
+ *   -XX:G1PeriodicGCInterval=60000  in one step; ZGC (with ZUncommit and SoftMaxHeapSize) gave as much back, but over
+ *                                   five minutes and from a higher peak
+ *   -XX:MaxHeapFreeRatio=30         keeping at most 30% of the heap free after a collection (G1's default: 70%)
+ *   -XX:MinHeapFreeRatio=10
+ *   -XX:+UseCompactObjectHeaders    8-byte object headers rather than 12: a product flag from Java 25 (JEP 519),
+ *                                   so given only to a runtime known to be 25 or later
+ *
+ * MAIL_JAVA_OPTS adds flags after these (split on spaces), and so overrides them: -Xmx4g, -XX:-UseCompactObjectHeaders.
+ * One that chooses a collector (-XX:+UseZGC) replaces G1 rather than clash with it.
+ *
+ * All but the collector and compact headers are package.json's mailService.jvm.memory, which the terminal launcher
+ * (service/build.gradle.kts, applicationDefaultJvmArgs) is given too: one list for both.
+ */
+function jvmOptions({ env = process.env, version = null } = {}) {
+  const extra = (env.MAIL_JAVA_OPTS || '').split(/\s+/).filter(Boolean);
+  const collector = extra.some(flag => /^-XX:\+Use\w+GC$/.test(flag));
+  return [
+    ...(collector ? [] : ['-XX:+UseG1GC']),
+    ...MEMORY_FLAGS,
+    ...(version !== null && version >= 25 ? ['-XX:+UseCompactObjectHeaders'] : []),
+    ...extra,
+  ];
+}
+
+/**
  * The command that starts the service: `serve` on 127.0.0.1:port, under MailParentWatch, which is told this app's pid and
  * stops the service once the app has gone, even if it was killed rather than quit (as Fornax4j Studio's backend is
  * told FORNAX_STUDIO_PARENT_PID). sync false starts it with --no-sync: the API alone, over what is stored.
  *
- *   MAIL_JAVA   the java to run it with (21 or later); else the app's own (electron/service/jre), else $JAVA_HOME/bin/java,
- *               else java on the PATH
+ *   MAIL_JAVA        the java to run it with (21 or later); else the app's own (electron/service/jre), else
+ *                    $JAVA_HOME/bin/java, else java on the PATH
+ *   MAIL_JAVA_OPTS   JVM flags after the memory flags (jvmOptions), overriding them
  *
- * The rest of the environment passes on: MAIL_DB, MAIL_TOKEN, MAIL_GMAIL_UNITS, MAIL_GMAIL_CONCURRENCY.
+ * The rest of the environment passes on: MAIL_DB, MAIL_TOKEN, MAIL_GMAIL_UNITS, MAIL_GMAIL_CONCURRENCY. On Linux
+ * MALLOC_ARENA_MAX=2, unless set already: glibc's malloc otherwise keeps an arena of up to 64 MB per thread that
+ * mallocs (SQLite's, the JVM's own), most of it never given back.
  */
-function serviceCommand({ env = process.env, roots, port, parentPid, sync = true, secret = null, exists = fs.existsSync, readFile = fs.readFileSync }) {
+function serviceCommand({ env = process.env, roots, port, parentPid, sync = true, secret = null, exists = fs.existsSync, readFile = fs.readFileSync, platform = process.platform, version = javaVersion }) {
   const files = serviceFiles({ roots, exists, readFile });
   if (!files) {
     throw new Error('The Mail service is not built. Run `npm run service:build` (or `cd service && ./gradlew installDist`).');
@@ -289,6 +352,7 @@ function serviceCommand({ env = process.env, roots, port, parentPid, sync = true
   return {
     command: java,
     args: [
+      ...jvmOptions({ env, version: version(java, { env, readFile }) }),
       '--enable-native-access=ALL-UNNAMED',
       '-Djava.awt.headless=true',
       '-cp', files.classpath.join(path.delimiter),
@@ -296,7 +360,7 @@ function serviceCommand({ env = process.env, roots, port, parentPid, sync = true
       'serve', '--port', String(port), ...(sync ? [] : ['--no-sync']),
     ],
     // The secret this run's sends carry (app-protocol.cjs adds it): the service sends nothing without it.
-    env: { ...env, MAIL_PARENT_PID: String(parentPid), ...(secret ? { MAIL_SERVICE_SECRET: secret } : {}) },
+    env: { ...(platform === 'linux' ? { MALLOC_ARENA_MAX: '2' } : {}), ...env, MAIL_PARENT_PID: String(parentPid), ...(secret ? { MAIL_SERVICE_SECRET: secret } : {}) },
   };
 }
 
@@ -337,6 +401,8 @@ module.exports = {
   freePort,
   holders,
   installDistJars,
+  javaVersion,
+  jvmOptions,
   mailCommand,
   paths,
   serviceCommand,
