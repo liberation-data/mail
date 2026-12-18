@@ -6,7 +6,11 @@ import java.net.URI
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.Path
-import java.nio.file.attribute.PosixFileAttributeView
+import java.io.IOException
+import java.nio.file.AccessDeniedException
+import java.nio.file.FileSystemException
+import java.nio.file.NoSuchFileException
+import java.nio.file.attribute.BasicFileAttributes
 import java.nio.file.attribute.PosixFilePermission
 import java.nio.channels.SeekableByteChannel
 import java.nio.file.StandardOpenOption
@@ -33,25 +37,23 @@ import java.util.concurrent.TimeoutException
  *     normalised ([normalizeHost]); one that can't be read at all is no server (never `localhost`, never HOSTNAME).
  *   - Only "format": 1 is read. A newer format is a Fornax4j this Mail can't read ("Mail needs an update"); a missing
  *     file, another format or a damaged one is no server. Fields this reader doesn't know are ignored.
- *   - Other users on this computer are kept out the way OpenSSH's StrictModes keeps them out of ~/.ssh ([foldersSafe]):
- *     before anything is read, every folder from the <host> folder's real path up to and including the home folder (up
- *     to / when the data directory is outside it) has to be the user's or root's and writable by no one else, group
- *     included; a root-owned sticky folder (as /tmp) is allowed above the <host> folder, as there only an entry's owner
- *     can rename it. A link on the way that another user owns is refused too, in a link's target as well; and so is any
- *     folder the path as named, or a link's target, passes through on the way (a link's own folder, one a `..` climbs
- *     out of) that fails the same rule, home's parents aside. A relative data directory is refused (what it is relative
- *     to can't be checked). Then no other user can rename, replace or
- *     add anything on the path, so a file or folder swapped in after the checks (a FIFO, or their own server.json, put
- *     back after) can't happen, rather than being raced. A folder that fails is named, with its fix ("… can be written
- *     by others: run chmod go-w …"). There are no group-membership heuristics: a group-writable folder (umask 002) is
- *     refused, as ssh refuses it.
- *   - It is then read from its folder's real path, never through a link, at most 64 KiB, on one worker thread and within
- *     2 s ([READ_TIMEOUT_MS]; the folder checks run there too): a hung network mount, or a FIFO the user left there,
- *     would otherwise block forever. One that takes longer is no server ("could not be read in time"), and while it is
- *     still stuck no other read is started (the same reason), so at most one thread is ever stuck; once it ends,
- *     discovery goes on as before.
- *   - A file is believed only when it is this user's alone (POSIX: not a link, no group or other permissions; the
- *     server writes it 0600), and its url is http on a literal loopback address with a port that matches `port`. Then the stale check: a
+ *   - Other users on this computer are kept out as OpenSSH's StrictModes keeps them out of ~/.ssh, by the rule fornax-api's
+ *     own reader holds to (its shared StrictModes; fornax4j#1039): the <host> folder's path is resolved name by name as
+ *     the kernel resolves it, and every folder a name is looked up in, from / down, and every link followed (in a link's
+ *     target too), has to be the user's or root's and writable by neither its group nor others; a sticky folder (as
+ *     /tmp) is passed through, as there only an entry's owner can rename it, and that entry is checked next ([walk]).
+ *     The <host> folder itself has to be the user's (not root's) and writable by neither group nor others, sticky or
+ *     not ([ownFolder]). Then no other user can rename, replace or add anything on the path. A refusal names the folder
+ *     or link and, where a chmod fixes it, the chmod ("… that group can write: …; chmod g-w …"). A group-writable folder
+ *     (umask 002) is refused, as ssh refuses it: no group-membership heuristics. A relative data directory is taken from
+ *     the working folder, and walked like any other.
+ *   - It is then read through the <host> folder's real path, opened without following a link, at most 64 KiB, on one
+ *     worker thread and within 2 s ([READ_TIMEOUT_MS]; the folder checks run there too): a hung network mount, or a FIFO
+ *     left there, would otherwise block forever. One that takes longer is no server ("could not be read in time"), and
+ *     while it is still stuck no other read is started (the same reason), so at most one thread is ever stuck; once it
+ *     ends, discovery goes on as before.
+ *   - A file is believed only when it is a regular file of this user's that neither group nor others may read or write
+ *     (the server writes it 0600), the same file (file key and modification time) before and after the read, and its url is http on a literal loopback address with a port that matches `port`. Then the stale check: a
  *     dead pid is stale, with no call; otherwise the process at the url has to prove it holds the key ([Attestation]),
  *     within 2 s, before the key is ever sent, and again before every request that carries it. `pidStarted` is informational (start times move with wall-clock steps and
  *     differ across pid namespaces): read for the log, never compared; one that isn't an ISO-8601 instant is a damaged
@@ -61,8 +63,9 @@ import java.util.concurrent.TimeoutException
  * [FornaxModels] sends it, as the Bearer header, to the loopback URL the file names, once that server has attested.
  * Which key is used is [ServerCredentials]' choice (the file's token today; Mail's own key with fornax4j#940).
  *
- * To be replaced by fornax-api's ServerDiscovery reader once it is on Maven Central (fornax-api 0.4.4, the latest
- * there, has none yet).
+ * To be replaced by fornax-api's ServerDiscovery reader, and its StrictModes checks, once a fornax-api with them is on
+ * Maven Central (fornax-api 0.4.4, the latest there, has neither; https://github.com/liberation-data/fornax4j/issues/1039).
+ * Until then [walk] and [ownFolder] follow fornax-api's StrictModes.walk and StrictModes.ownFolder, refusals worded alike.
  */
 
 /** A Fornax4j server found running on this computer. [key] is a secret: never logged, never sent to the app. */
@@ -73,6 +76,9 @@ class FornaxServer(
 ) {
     override fun toString() = "Fornax4j ${version ?: "(version unknown)"} (pid $pid, port $port${pidStarted?.let { ", process started $it" } ?: ""})"
 }
+
+/** Who owns a file, folder or link: [uid] is what is checked, [name] what a refusal says. */
+data class Owner(val uid: Int, val name: String)
 
 /** What discovery found. */
 sealed interface Found {
@@ -87,8 +93,8 @@ class ServerDiscovery(
     private val env: (String) -> String? = System::getenv,
     private val osName: String = System.getProperty("os.name") ?: "",
     private val home: String = System.getProperty("user.home"),
-    /** This user's name: server.json must be theirs alone (POSIX). */
-    private val user: String = System.getProperty("user.name"),
+    /** This process's user, as the kernel has it ([processUid]); -1 where it can't be found, and then only root is trusted. */
+    private val uid: Int = processUid(),
     /** This machine's host name, as gethostname() gives it, before [normalizeHost] (replaced in tests). */
     private val hostName: () -> String? = { osHostName(osName) },
     /** Whether a process is alive (ProcessHandle; replaced in tests). */
@@ -100,8 +106,8 @@ class ServerDiscovery(
     private val log: (String) -> Unit = {},
     /** Reads up to [MAX_BYTES] + 1 bytes of server.json from what `open` opens ([readCapped]; replaced in tests). */
     private val read: (open: () -> SeekableByteChannel) -> ByteArray = { readCapped(it()) },
-    /** Who owns a folder or link, not following a link ([Files.getOwner]; replaced in tests, which can't chown). */
-    private val ownerOf: (Path) -> String = { Files.getOwner(it, LinkOption.NOFOLLOW_LINKS).name },
+    /** Who owns a file, folder or link, not following a link ([unixOwner]; replaced in tests, which can't chown). */
+    private val ownerOf: (Path) -> Owner = ::unixOwner,
 ) {
     private val json = jacksonObjectMapper()
 
@@ -173,16 +179,12 @@ class ServerDiscovery(
         return Found.Running(server)
     }
 
-    /**
-     * When [file] is a plain file of this user's (not a link) that no one else may read or write: its file key (the same
-     * file has the same key), else null. Not checked where there are no POSIX permissions (Windows): there, a key of [Unit].
-     */
-    private fun ownersAlone(file: Path): Any? {
-        val view = Files.getFileAttributeView(file, PosixFileAttributeView::class.java, LinkOption.NOFOLLOW_LINKS) ?: return Unit
-        val attrs = runCatching { view.readAttributes() }.getOrNull() ?: return null
-        val alone = attrs.isRegularFile && attrs.owner().name == user &&
-            attrs.permissions().none { it.name.startsWith("GROUP_") || it.name.startsWith("OTHERS_") }
-        return if (alone) attrs.fileKey() ?: Unit else null
+    /** Whether [file] is this user's, and neither its group nor others may read or write it (fornax-api's ownerOnly). */
+    private fun ownerOnly(file: Path): Boolean {
+        if (ownerOf(file).uid != uid) return false
+        val mode = Files.getPosixFilePermissions(file, LinkOption.NOFOLLOW_LINKS)
+        return PosixFilePermission.GROUP_READ !in mode && PosixFilePermission.GROUP_WRITE !in mode &&
+            PosixFilePermission.OTHERS_READ !in mode && PosixFilePermission.OTHERS_WRITE !in mode
     }
 
     /** Why server.json isn't believed, found as it is read ([readChecked]): for the log, never the key. */
@@ -210,84 +212,106 @@ class ServerDiscovery(
     }
 
     /**
-     * server.json's bytes, from its folder's real path (links followed once), once [foldersSafe] says no other user can
-     * change anything on the way: opened without following a link, and believed only when it is this user's alone
-     * ([ownersAlone]; the server writes it 0600) before and after the read, the same file.
+     * server.json's bytes, as fornax-api's reader takes them: through the <host> folder's real path once [ownFolder] says
+     * no other user can change anything on the way; a regular file of this user's alone ([ownerOnly]), opened without
+     * following a link, and the same file, with the same modification time and still this user's alone, after the read.
+     * Off POSIX (no `unix` attributes) the path isn't walked.
      */
     private fun readChecked(named: Path): ByteArray {
-        val lexical = named.parent
-        // Relative to the working folder, which the checks below can't follow: as fornax-cli would resolve it isn't known either.
-        if (!lexical.isAbsolute) throw NotBelieved("the data directory ${lexical.parent} isn't an absolute path, so server.json under it isn't read")
-        val folder = runCatching { lexical.toRealPath() }.getOrNull()?.takeIf { Files.isDirectory(it, LinkOption.NOFOLLOW_LINKS) }
-            ?: throw NotBelieved("no server.json")
-        foldersSafe(lexical, folder)?.let { throw NotBelieved(it) }
-        val file = folder.resolve("server.json")
-        if (!Files.isRegularFile(file)) throw NotBelieved("no server.json")
-        val before = ownersAlone(file) ?: throw NotBelieved("server.json is a link, another user's, or others may read it")
+        val abs = named.toAbsolutePath()
+        val folder = abs.parent
+        val file = try {
+            if ("unix" in abs.fileSystem.supportedFileAttributeViews()) ownFolder(folder).resolve(abs.fileName) else abs
+        } catch (e: Unsafe) {
+            throw NotBelieved("the discovery folder $folder ${e.message}")
+        } catch (e: AccessDeniedException) {
+            throw NotBelieved("the discovery folder $folder can't be checked: ${e.file} can't be looked in")
+        } catch (_: IOException) {
+            throw NotBelieved(NO_FILE) // not there, not a folder, or links that loop (as the kernel's ELOOP)
+        }
+        val before = try { Files.readAttributes(file, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS) }
+            catch (_: NoSuchFileException) { throw NotBelieved(NO_FILE) }
+        if (!before.isRegularFile) throw NotBelieved("server.json isn't a regular file (a link, a folder or a FIFO)")
+        if (!ownerOnly(file)) throw NotBelieved("server.json is another user's, or its group or others may read or write it")
         val bytes = read { Files.newByteChannel(file, StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS) }
         if (bytes.size > MAX_BYTES) throw NotBelieved("server.json unreadable")
-        if (ownersAlone(file) != before) throw NotBelieved("server.json changed while it was read")
+        val after = Files.readAttributes(file, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
+        if (!after.isRegularFile || before.fileKey() != after.fileKey() || before.lastModifiedTime() != after.lastModifiedTime() || !ownerOnly(file))
+            throw NotBelieved("server.json changed while it was read")
         return bytes
     }
 
+    /** Why a folder or link on the way isn't safe, as a phrase after the folder's name (fornax-api's refusals' words). */
+    private class Unsafe(why: String) : Exception(why, null, false, false)
+
     /**
-     * Why another user could change what is read through [folder] (the <host> folder's real path; [lexical] is how it
-     * was named), or null when none can, as OpenSSH's StrictModes asks of ~/.ssh:
-     *  - every folder from [folder] up to and including the home folder's real path (up to / when [folder] isn't in
-     *    it) is this user's or root's, and neither group- nor other-writable; except that a root-owned sticky folder
-     *    (as /tmp) is fine above [folder], since there only an entry's owner can rename or remove it;
-     *  - no link on [lexical]'s way to it, nor in a link's target, is owned by another user (it could be pointed elsewhere at any time);
-     *  - every folder [lexical] names on the way, and each link's target names, passes the same rule (a root-owned sticky
-     *    one included), but for home's own parents (as above): a link's own folder, or one a `..` climbs out of, is
-     *    looked in as the path is resolved, so its owner could swap what is found there even when the real path is safe.
-     * No group-membership heuristics: group-writable is refused. Not checked where there are no POSIX permissions.
+     * fornax-api's StrictModes.walk: [path] resolved as the kernel resolves it, name by name, and every folder a name is
+     * looked up in, and every link followed, checked as sshd's StrictModes does ([unsafeDirectory]; a link: root's or
+     * this user's). Whoever else could write a folder on the path could rename what is in it and put their own folder,
+     * holding their own file, in its place; whoever owns one could make it writable; whoever owns a link could point it
+     * elsewhere. At most [MAX_LINKS] links are followed, as the kernel gives up past 40. Returns the real path.
      */
-    private fun foldersSafe(lexical: Path, folder: Path): String? {
-        if (Files.getFileAttributeView(folder, PosixFileAttributeView::class.java, LinkOption.NOFOLLOW_LINKS) == null) return null
-        fun ours(owner: String) = owner == user || owner == "root"
-        val home = runCatching { Path.of(this.home).toRealPath() }.getOrElse { Path.of(this.home).toAbsolutePath().normalize() }
-        val homeNamed = Path.of(this.home).toAbsolutePath()
-        /** Why another user could change [dir] (rename or add what is in it), or null; a root-owned sticky one only when [stickyOk]. */
-        fun unsafe(dir: Path, stickyOk: Boolean): String? {
-            val attrs = runCatching { Files.readAttributes(dir, java.nio.file.attribute.PosixFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS) }.getOrNull()
-                ?: return "$dir can't be checked, so server.json under it isn't read"
-            val owner = runCatching { ownerOf(dir) }.getOrNull() ?: return "the owner of $dir can't be read, so server.json under it isn't read"
-            if (!ours(owner)) return "$dir belongs to another user ($owner), so server.json under it isn't read"
-            val perms = attrs.permissions()
-            val writable = PosixFilePermission.GROUP_WRITE in perms || PosixFilePermission.OTHERS_WRITE in perms
-            val stickyRoot = stickyOk && owner == "root" &&
-                runCatching { (Files.getAttribute(dir, "unix:mode", LinkOption.NOFOLLOW_LINKS) as Int) and STICKY != 0 }.getOrDefault(false)
-            return if (writable && !stickyRoot) "$dir can be written by others: run chmod go-w $dir" else null
+    private fun walk(path: Path): Path {
+        val abs = path.toAbsolutePath()
+        var at: Path = abs.root
+        val names = ArrayDeque<String>().apply { abs.forEach { addLast(it.toString()) } }
+        val checked = HashSet<Path>()
+        var links = 0
+        while (names.isNotEmpty()) {
+            val n = names.removeFirst()
+            if (n == ".") continue
+            if (n == "..") { at.parent?.let { at = it }; continue } // at is real: no link
+            if (checked.add(at)) unsafeDirectory(at)?.let { throw Unsafe(it) }
+            val next = at.resolve(n)
+            if (!Files.readAttributes(next, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS).isSymbolicLink) { at = next; continue }
+            if (++links > MAX_LINKS) throw FileSystemException(abs.toString(), null, "too many levels of symbolic links")
+            val owner = ownerOf(next)
+            if (!trusted(owner.uid))
+                throw Unsafe("has a symbolic link on its path, $next, that belongs to ${owner.name}, ${notTrusted()}: ${owner.name} could point it anywhere")
+            val target = Files.readSymbolicLink(next)
+            target.toList().asReversed().forEach { names.addFirst(it.toString()) }
+            if (target.isAbsolute) at = target.root
         }
-        // Every link the resolution meets, in a link's target too (relative ones from their folder's real path).
-        fun links(path: Path, depth: Int): String? {
-            if (depth > MAX_LINKS) return "$path has too many links on the way, so server.json reached through it isn't read"
-            val root = path.root ?: return null
-            for (i in 0 until path.nameCount) {
-                val step = root.resolve(path.subpath(0, i + 1))
-                if (!Files.isSymbolicLink(step)) {
-                    // A folder looked in on the way (home's parents aside, as for the real path); the <host> folder itself is checked strictly below.
-                    if (!(home.startsWith(step) && step != home) && !(homeNamed.startsWith(step) && step != homeNamed)) unsafe(step, stickyOk = true)?.let { return it }
-                    continue
-                }
-                val owner = runCatching { ownerOf(step) }.getOrNull() ?: return "the owner of $step can't be read, so server.json reached through it isn't read"
-                if (!ours(owner)) return "$step is a link owned by another user ($owner), so server.json reached through it isn't read"
-                val target = runCatching { step.parent.toRealPath().resolve(Files.readSymbolicLink(step)) }.getOrNull()
-                    ?: return "$step can't be checked, so server.json reached through it isn't read"
-                links(target, depth + 1)?.let { return it }
-            }
-            return null
-        }
-        // From the real path up first, so a folder that fails is named as it really is.
-        val top = if (folder.startsWith(home)) home else folder.root
-        var dir: Path? = folder
-        while (dir != null) {
-            unsafe(dir, stickyOk = dir != folder)?.let { return it }
-            if (dir == top) break
-            dir = dir.parent
-        }
-        return links(lexical, 0)
+        return at
     }
+
+    /**
+     * fornax-api's StrictModes.ownFolder: the real path of [dir], the <host> folder, once it is reached by a safe path
+     * ([walk]), is this user's (not root's), and neither its group nor others may write it, sticky or not.
+     */
+    private fun ownFolder(dir: Path): Path {
+        val real = walk(dir)
+        val owner = ownerOf(real)
+        if (uid < 0 || owner.uid != uid)
+            throw Unsafe("belongs to ${owner.name}, not ${System.getProperty("user.name")}: ${owner.name} could put $FOLDER_FILE of their own in it")
+        val mode = mode(real)
+        who(mode and GROUP_W != 0, mode and OTHERS_W != 0)?.let {
+            throw Unsafe("can be written by $it, who could put $FOLDER_FILE of their own in it: chmod 700 $real")
+        }
+        return real
+    }
+
+    /**
+     * fornax-api's StrictModes.unsafeDirectory: why a folder on the path ([walk]) isn't safe, or null when it is: root's
+     * or this user's, and writable by neither group nor others unless sticky.
+     */
+    private fun unsafeDirectory(dir: Path): String? {
+        val owner = ownerOf(dir)
+        if (!trusted(owner.uid))
+            return "has a directory on its path, $dir, that belongs to ${owner.name}, ${notTrusted()}: ${owner.name} could put a directory or file of their own in its place"
+        val mode = mode(dir)
+        val who = who(mode and GROUP_W != 0, mode and OTHERS_W != 0) ?: return null
+        if (mode and STICKY != 0) return null
+        return "has a directory on its path, $dir, that $who can write: they could put a directory or file of their own in its place; " +
+            "chmod ${chmodWho(who)}-w $dir, or keep $FOLDER_FILE elsewhere"
+    }
+
+    /** Whether a folder or link owned by [owner] is trusted: root's, or this user's when known. */
+    private fun trusted(owner: Int) = owner == 0 || (uid >= 0 && owner == uid)
+
+    /** Who else is trusted, for a refusal. */
+    private fun notTrusted() = if (uid < 0) "not root (this process's user can't be found here, so root alone is trusted)"
+        else "not root or ${System.getProperty("user.name")}"
 
     /**
      * Whether [server], found earlier, is still the one found: its process alive, and what answers at its url proves
@@ -309,10 +333,17 @@ class ServerDiscovery(
         const val READ_TIMEOUT_MS = 2_000L
         /** Why no server is found when server.json's read didn't end in time, or an earlier one still hasn't. */
         const val NOT_READ_IN_TIME = "server.json could not be read in time (is it a FIFO or on a hung file system?)"
-        /** The sticky bit of unix:mode: in such a folder only an entry's owner (or the folder's) can rename or remove it. */
+        /** The sticky bit of unix:mode (01000): in such a folder only an entry's owner (or the folder's) can rename or remove it. */
         private const val STICKY = 0x200
-        /** The most links followed one inside another's target while checking their owners (Linux's own limit is 40). */
+        /** unix:mode's group-write (020) and others-write (02) bits. */
+        private const val GROUP_W = 0x10
+        private const val OTHERS_W = 0x2
+        /** The most links followed resolving the path (Linux's own limit is 40). */
         private const val MAX_LINKS = 40
+        /** What a refusal of the discovery folder calls a file in it (fornax-api's words). */
+        private const val FOLDER_FILE = "a discovery file"
+        /** Why no server is found when there is no discovery file (or no folder for it). */
+        const val NO_FILE = "no server.json"
         /**
          * Loopback addresses, as literals only: a name such as `localhost` is resolved (hosts file, maybe DNS) once for
          * the attestation and again for each request, and could reach a different listener at the same port each time.
@@ -367,8 +398,28 @@ class ServerDiscovery(
         /** Up to [MAX_BYTES] + 1 bytes of [channel], closed after. */
         internal fun readCapped(channel: SeekableByteChannel): ByteArray = channel.use { java.nio.channels.Channels.newInputStream(it).readNBytes(MAX_BYTES + 1) }
 
-        /** Up to [MAX_BYTES] + 1 bytes of [file], opened without following a link. */
-        internal fun readCapped(file: Path): ByteArray = readCapped(Files.newByteChannel(file, StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS))
+        /**
+         * This process's user, as the kernel has it (getuid), or -1 where it can't be found: asked of the kernel rather
+         * than found from a name, which another account could share on some systems (fornax-api's processUid).
+         */
+        fun processUid(): Int = try { com.sun.security.auth.module.UnixSystem().uid.toInt() }
+            catch (_: LinkageError) { -1 } catch (_: RuntimeException) { -1 }
+
+        /** Who owns [p], not following a link: its uid and, for a refusal, its name. */
+        fun unixOwner(p: Path): Owner {
+            val a = Files.readAttributes(p, "unix:uid,owner", LinkOption.NOFOLLOW_LINKS)
+            return Owner(a["uid"] as Int, (a["owner"] as java.nio.file.attribute.UserPrincipal).name)
+        }
+
+        /** [path]'s unix:mode, not following a link. */
+        private fun mode(path: Path): Int = Files.getAttribute(path, "unix:mode", LinkOption.NOFOLLOW_LINKS) as Int
+
+        /** "group", "others" or "group and others"; null for neither. */
+        private fun who(group: Boolean, others: Boolean): String? =
+            if (group && others) "group and others" else if (group) "group" else if (others) "others" else null
+
+        /** chmod's letters for [who]'s words. */
+        private fun chmodWho(who: String) = when (who) { "group" -> "g"; "others" -> "o"; else -> "go" }
 
         /** [file]'s first line, ASCII whitespace stripped ("" for an empty file); null when it can't be read. */
         private fun firstLineOf(file: Path): String? = runCatching { (Files.newBufferedReader(file).use { it.readLine() } ?: "").stripAsciiWhitespace() }.getOrNull()
