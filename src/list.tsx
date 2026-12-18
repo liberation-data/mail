@@ -34,6 +34,12 @@ export function listEmpty({ loaded, failed = false, searching, place, empty }: {
 }
 
 /**
+ * A place's count beside its name: only once its own first page has come (none while it failed). Before then the rows
+ * are only those other places' pages brought (Flagged's, Media's), and any count of them would be wrong (issue #37).
+ */
+export const listCount = (loaded: boolean, count: ReactNode): ReactNode => (loaded ? <span className="list-count">{count}</span> : null)
+
+/**
  * A list's first page on its way: nothing for the first [after] ms (blank, not "empty"), then Desk's Loading, which
  * says what is taking the time once the wait passes a few seconds.
  */

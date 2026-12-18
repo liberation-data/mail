@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { listEmpty, ListLoading, MessageList } from './list'
+import { listCount, listEmpty, ListLoading, MessageList } from './list'
 
 /* Issue #37: at start a place's list is empty until its first page comes, and must not read as "no mail" meanwhile. */
 
@@ -49,5 +49,11 @@ describe('an empty list: loading or empty', () => {
 
   it('a search says what it found at once: its own wait is the search’s', () => {
     expect(list(false, true)).toContain('Inbox is empty.')
+  })
+
+  it('a place’s count waits for its own first page: rows other places brought never make one (nor a failed page)', () => {
+    // Flagged's page brought one Inbox conversation before the Inbox's own page came: no "1".
+    expect(renderToStaticMarkup(<>{listCount(false, 1)}</>)).toBe('')
+    expect(renderToStaticMarkup(<>{listCount(true, 1)}</>)).toContain('class="list-count"')
   })
 })

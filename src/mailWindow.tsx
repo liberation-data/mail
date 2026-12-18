@@ -20,7 +20,7 @@ import type { MenuItem } from '@liberation-data/desk/react'
 import { person } from './data'
 import type { Thread } from './data'
 import { Icon } from './icons'
-import { listEmpty, MessageList } from './list'
+import { listCount, listEmpty, MessageList } from './list'
 import type { RowAction } from './swipe'
 import { filesIn, filesMatching, foundIn, MediaGrid, mediaEmpty, threadsOf } from './others'
 import type { Found, MediaKind } from './others'
@@ -578,8 +578,7 @@ export function MailWindow({
         <div className="list-title">
           <h2>
             {VIEWS[view]}
-            {/* No count before the place's first page: a 0 then would say it is empty. */}
-            {(placeLoaded || listed.length > 0) && <span className="list-count">{view === 'media' ? `${files.length} files` : shownCount}</span>}
+            {listCount(placeLoaded, view === 'media' ? `${files.length} files` : shownCount)}
           </h2>
           {view !== 'media' && (
             <SegmentedControl
