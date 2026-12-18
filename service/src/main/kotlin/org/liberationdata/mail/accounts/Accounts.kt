@@ -15,6 +15,7 @@ import org.liberationdata.mail.gmail.TokenStore
 import org.liberationdata.mail.imap.ImapChanges
 import org.liberationdata.mail.imap.ImapConnection
 import org.liberationdata.mail.imap.ImapContent
+import org.liberationdata.mail.imap.ImapIdle
 import org.liberationdata.mail.imap.ImapOutbox
 import org.liberationdata.mail.imap.ImapRequest
 import org.liberationdata.mail.imap.ImapSettings
@@ -118,6 +119,8 @@ class AccountRun(
     val refused: () -> Boolean = { false },
     /** Whether the provider turned its sign-in down for sending only: an SMTP server refusing the password Mail has. */
     val sendRefused: () -> Boolean = { false },
+    /** An IMAP account's push: IDLE on the Inbox, waking the sync at once ([ImapIdle]); null for Gmail. */
+    internal val idle: ImapIdle? = null,
 ) {
     @Volatile var stopped = false
         private set
@@ -141,6 +144,7 @@ class AccountRun(
         }, "sync $email").apply { isDaemon = true }
         threads += Thread({ content.run({ if (stopped) null else id }, stop = { stopped }) }, "content $email").apply { isDaemon = true }
         threads.forEach(Thread::start)
+        idle?.start()
     }
 
     /** Syncs now, not at the next round: after a send, so it shows in its thread. */
@@ -152,10 +156,13 @@ class AccountRun(
      */
     fun stop(wait: Long = 30_000): Boolean {
         stopped = true
+        idle?.stop()
         syncNow.offer(Unit)
         content.wake()
         val until = System.currentTimeMillis() + wait
         for (t in threads) t.join(maxOf(1, until - System.currentTimeMillis()))
+        // Not counted in what this returns: it writes nothing, and its thread is a daemon's, so it never keeps Mail running.
+        idle?.join(minOf(2_000, maxOf(1, until - System.currentTimeMillis())))
         content.close()
         runCatching(onStop)
         return threads.none(Thread::isAlive)
@@ -202,6 +209,8 @@ class Accounts(
     private val concurrency: Int = 4,
     private val everyMillis: Long = 120_000,
     private val sync: Boolean = true,
+    /** How often an IMAP account's IDLE is renewed ([ImapIdle.RENEW_MILLIS]); tests make it short. */
+    private val idleRenewMillis: Long = ImapIdle.RENEW_MILLIS,
     private val log: (String) -> Unit = ::println,
     /** Each account's outbox: Gmail's, sending each message once under the name set in Mail. Tests give their own. */
     private val outboxFor: (gmail: GmailClient, sent: () -> Unit, nameFor: (String) -> String?) -> Outbox = { gmail, sent, nameFor ->
@@ -298,7 +307,10 @@ class Accounts(
         // Sent over SMTP, its copy kept in Sent; each message once, as Gmail's (a lost answer looked for in Sent).
         val imapOutbox = ImapOutbox(connection, store, id, nameFor = ::nameOf, log = log, syncSoon = { syncNow.offer(Unit) })
         val outbox = OnceOutbox(imapOutbox, imapOutbox::findSent, service = service)
-        run = AccountRun(id, entry.email, engine, content, outbox, ImapChanges(connection, store, id, log, syncSoon = { syncNow.offer(Unit) }), syncNow, everyMillis, log, onStop = connection::close, refused = { connection.refused }, sendRefused = { imapOutbox.refused })
+        // Push: a second connection of its own, waiting in IDLE on the Inbox, that wakes the sync when mail comes.
+        val idleConnection = ImapConnection(settings, { signIns.get(entry.secretName) }, readTimeoutMillis = ImapIdle.readTimeout(idleRenewMillis))
+        val idle = ImapIdle(idleConnection, wake = { syncNow.offer(Unit) }, log = log, renewMillis = idleRenewMillis)
+        run = AccountRun(id, entry.email, engine, content, outbox, ImapChanges(connection, store, id, log, syncSoon = { syncNow.offer(Unit) }), syncNow, everyMillis, log, onStop = connection::close, refused = { connection.refused }, sendRefused = { imapOutbox.refused }, idle = idle)
         runs[id] = run
         run.start(sync)
     }
