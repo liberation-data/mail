@@ -167,13 +167,13 @@ Center); older guides call it the OAuth consent screen.
    is an Owner or Editor of the Cloud project.
 2. **Branding**:
    - App name: `Liberation Mail`
-   - User support email: the address the privacy policy gives
-   - App logo: optional; adding one makes Google review the branding too. If used, a 120×120 PNG made from the app's icon.
+   - User support email: the address the privacy policy gives (the same one for the developer contact)
+   - App logo: `docs/google/logo-120.png`, the app's icon at 120×120. A logo adds Google's brand review (a few days), alongside the scope review.
    - App homepage: `https://liberation-data.com/mail/`
    - Privacy policy: `https://liberation-data.com/mail/privacy/`
    - Terms of service: optional (none yet)
    - Authorised domains: `liberation-data.com`
-   - Developer contact email: the maintainer's address
+   - Developer contact email: the address the privacy policy gives
 3. **Data Access**: add `https://www.googleapis.com/auth/gmail.modify` and no other scope; paste section 2 as its
    justification.
 4. **Clients**: one OAuth client of type Desktop app; its `client_secret.json` is the file the app reads. Check no
@@ -186,3 +186,7 @@ Center); older guides call it the OAuth consent screen.
 8. **Verification Center**: submit, with section 1 as the description, section 2 as the justification, the video
    link, and section 3 where the form asks about data handling and the security assessment. Answer Google's emails
    from the developer contact address; they often ask for a changed video or wording.
+
+## Reviewer access
+
+Reviewers install the latest GitHub pre-release of Liberation Mail (https://github.com/liberation-data/mail/releases) and sign in with a Google account of their own; the app's sign-in uses the submitted client.
