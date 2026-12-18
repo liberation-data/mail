@@ -25,13 +25,14 @@ const KEYS = {
 
 /**
  * A Desk shortcut ('mod+shift+v', 'mod+alt+arrowright') as an Electron accelerator ('CmdOrCtrl+Shift+V',
- * 'CmdOrCtrl+Alt+Right'); undefined for a key Electron has no name for, which then gets none rather than a wrong one.
+ * 'CmdOrCtrl+Alt+Right'); undefined for a key Electron has no name for (any outside ASCII: accelerator_util.cc refuses
+ * them), which then gets none rather than a wrong one.
  */
 function accelerator(shortcut) {
   const parts = String(shortcut).toLowerCase().split('+');
   // 'mod++' is mod and the + key.
   const key = parts.at(-1) === '' && parts.at(-2) === '' ? (parts.splice(-2), '+') : parts.pop();
-  const name = KEYS[key] ?? (/^f([1-9]|1[0-9]|2[0-4])$/.test(key) ? key.toUpperCase() : key.length === 1 ? key.toUpperCase() : undefined);
+  const name = KEYS[key] ?? (/^f([1-9]|1[0-9]|2[0-4])$/.test(key) ? key.toUpperCase() : /^[!-~]$/.test(key) ? key.toUpperCase() : undefined);
   if (!name) return undefined;
   const mods = [
     parts.includes('mod') || parts.includes('super') ? 'CmdOrCtrl' : '',
@@ -45,8 +46,9 @@ function accelerator(shortcut) {
 /**
  * The page's items as an Electron menu template. An item's detail goes under its label where the Mac shows a sublabel,
  * and after it where it doesn't. Its shortcut is its accelerator: Desk leaves keys with ⌘ to the host (MenuHost), so the
- * native bar is what answers them; one the page answers itself (showOnly) is only drawn. choose(id) is told the id of
- * the item chosen.
+ * native bar is what answers them. An action's (showOnly) is marked registerAccelerator: false, which Electron honours
+ * only on Linux and Windows: on a Mac it is a key equivalent all the same, and choosing it runs the action, which Desk
+ * binds to no key of its own. choose(id) is told the id of the item chosen.
  */
 function pageItems(items, choose, { sublabels = true } = {}) {
   return items.map(item => {
@@ -106,6 +108,41 @@ function keyName(acc) {
 /** An item's key as keyName gives it, a role's included, or null. */
 const itemKey = item => keyName(item.accelerator ?? (item.role ? ROLES[item.role]?.accelerator : undefined));
 
+/*
+ * Focus in a text field: Electron gives the page each key first and the menu only one it leaves unhandled (Chromium's
+ * RenderWidgetHostViewCocoa performKeyEquivalent: sends ⌘ keys to the page; Electron's PlatformHandleKeyboardEvent,
+ * electron_api_web_contents_mac.mm, hands what comes back unhandled to the main menu's performKeyEquivalent). So a key
+ * the field doesn't take (⌃⌘A, ⇧⌘L) reaches the bar and acts on the selected message while the person types, and on a
+ * Mac Blink binds no ⌘A, ⌘Z, ⌘X/C/V (editing_behavior.cc): the field has those only through the Edit menu's roles.
+ * While a field has focus, then, the menus that act on the selection lose their keys, every page item loses a key a
+ * field uses, and no page item stands in for an editing role; all stay shown, enabled, to click.
+ */
+const ACTS_ON_SELECTION = new Set(['Message']);
+const EDITING_KEYS = new Set(['BACKSPACE', 'DELETE', 'LEFT', 'RIGHT', 'UP', 'DOWN', 'HOME', 'END', 'PAGEUP', 'PAGEDOWN', 'RETURN', 'ENTER', 'TAB', 'SPACE']);
+/** Whether a text field uses this key: any without ⌘ (typing, ⌥ and ⌃ editing), ⌘ with an editing key, ⌘A/X/C/V, ⌘Z, ⇧⌘Z. */
+function typingKey(acc) {
+  const parts = keyName(acc)?.split('+');
+  if (!parts) return false;
+  const key = parts.pop();
+  if (!parts.includes('cmd')) return true;
+  const others = parts.filter(m => m !== 'cmd' && m !== 'shift');
+  const shift = parts.includes('shift');
+  // ⇧ with an editing key extends the selection; ⇧⌘Z is Redo, while ⇧⌘V is no field's.
+  return !others.length && (EDITING_KEYS.has(key) || key === 'Z' || (!shift && ['A', 'X', 'C', 'V'].includes(key)));
+}
+
+/** The bar as it stands while a text field has focus (above): the same items, some without their keys. */
+function leaveFieldKeys(bar) {
+  return bar.map(menu => ({
+    ...menu,
+    submenu: menu.submenu.map(item => {
+      if (item.role || !item.accelerator || !(ACTS_ON_SELECTION.has(menu.label) || typingKey(item.accelerator))) return item;
+      const { accelerator: _, registerAccelerator: __, ...keyless } = item;
+      return keyless;
+    }),
+  }));
+}
+
 /** Whether a page item does what a role does: the same key, or, with no key, the same name ('Zoom'). */
 function sameAsRole(item, role) {
   const known = ROLES[role];
@@ -128,11 +165,11 @@ const joined = list => list.filter(group => group.length).flatMap((group, i) => 
  * One menu from the app's own (Edit's roles) and the page's menu of the same name, so the bar has one of each. A page
  * item that does what a role does takes the role's place while the page can do it, which then goes to whatever in the
  * page is responsible (Mail's Undo Archive; the editor's Paste and match style); while it can't, the role stays and
- * goes to the focused field, as Electron's roles do (a message's body takes the role's Undo too: prosemirror-history
+ * goes to the focused field, as Electron's roles do, and in a text field it always does for a key the field uses (a message's body takes the role's Undo too: prosemirror-history
  * answers the historyUndo it fires). The rest of that item's group follows it (Paste as quotation after Paste and match
  * style), and a group with no such item goes before the app's items (pageFirst) or after them.
  */
-function merge(own, page, { pageFirst = false } = {}) {
+function merge(own, page, { pageFirst = false, inTextField = false } = {}) {
   const slots = own.map(item => ({ item, after: [] }));
   const rest = [];
   for (const group of groups(page)) {
@@ -145,7 +182,7 @@ function merge(own, page, { pageFirst = false } = {}) {
         continue;
       }
       slot.taken = true;
-      if (item.enabled !== false) slot.item = item;
+      if (item.enabled !== false && !(inTextField && typingKey(item.accelerator))) slot.item = item;
       last = slot;
     }
     if (last) last.after.push(...left);
@@ -183,9 +220,10 @@ function uniqueKeys(bar) {
  * app, File leads Edit and View, and the rest stand between them and Window. The page's Edit and View are merged into the
  * app's own (merge), so the bar has one of each (#29); a Window menu of the page's leads the app's own Window menu.
  * Only a Mac has it: off a Mac (any other platform) it is null, and the page draws Desk's menu bar, the only one, as
- * Drivine Studio does. View has no Reload: ⌘R and ⇧⌘R are the page's Reply and Reply all.
+ * Drivine Studio does. View has no Reload: ⌘R and ⇧⌘R are the page's Reply and Reply all. inTextField: focus is in a
+ * text field (preload.cjs), whose keys the bar then leaves to it (leaveFieldKeys).
  */
-function menuTemplate({ platform = 'darwin', name, menus, items, showLog }) {
+function menuTemplate({ platform = 'darwin', name, menus, items, showLog, inTextField = false }) {
   if (platform !== 'darwin') return null;
   const pageMenus = menus.filter(menu => !menu.status);
   const appMenu = pageMenus.find(menu => menu.primary || menu.app);
@@ -193,7 +231,7 @@ function menuTemplate({ platform = 'darwin', name, menus, items, showLog }) {
   const [fileMenu, editMenu, viewMenu, pageWindow] = ['File', 'Edit', 'View', 'Window'].map(named);
   const others = pageMenus.filter(menu => ![appMenu, fileMenu, editMenu, viewMenu, pageWindow].includes(menu));
   const roles = list => list.map(role => (role === '|' ? { type: 'separator' } : { role }));
-  return uniqueKeys([
+  const bar = uniqueKeys([
     {
       label: name,
       submenu: [
@@ -208,11 +246,11 @@ function menuTemplate({ platform = 'darwin', name, menus, items, showLog }) {
     ...(fileMenu ? [{ label: 'File', submenu: items(fileMenu.items) }] : []),
     {
       label: 'Edit',
-      submenu: merge(roles(['undo', 'redo', '|', 'cut', 'copy', 'paste', 'pasteAndMatchStyle', 'delete', 'selectAll']), editMenu ? items(editMenu.items) : []),
+      submenu: merge(roles(['undo', 'redo', '|', 'cut', 'copy', 'paste', 'pasteAndMatchStyle', 'delete', 'selectAll']), editMenu ? items(editMenu.items) : [], { inTextField }),
     },
     {
       label: 'View',
-      submenu: merge(roles(['toggleDevTools', '|', 'resetZoom', 'zoomIn', 'zoomOut', '|', 'togglefullscreen']), viewMenu ? items(viewMenu.items) : [], { pageFirst: true }),
+      submenu: merge(roles(['toggleDevTools', '|', 'resetZoom', 'zoomIn', 'zoomOut', '|', 'togglefullscreen']), viewMenu ? items(viewMenu.items) : [], { pageFirst: true, inTextField }),
     },
     ...others.map(menu => ({ label: plain(menu.label), submenu: items(menu.items) })),
     {
@@ -223,14 +261,15 @@ function menuTemplate({ platform = 'darwin', name, menus, items, showLog }) {
       ],
     },
   ]);
+  return inTextField ? leaveFieldKeys(bar) : bar;
 }
 
 /*
  * Whether menus the page sent call for the Mac's menu bar to be built again: not when they are the ones drawn, since
- * building the bar again would close a menu open in it. drawn and next are { win, bar }: the window, and its menus as
- * JSON.
+ * building the bar again would close a menu open in it. drawn and next are { win, bar, inTextField }: the window, its
+ * menus as JSON, and whether focus is in a text field. Focus moving between other things builds nothing.
  */
-const rebuildsBar = (drawn, next) => next.win !== drawn.win || next.bar !== drawn.bar;
+const rebuildsBar = (drawn, next) => next.win !== drawn.win || next.bar !== drawn.bar || Boolean(next.inTextField) !== Boolean(drawn.inTextField);
 
 /*
  * Which key a press was, as the native bar's accelerators read it on any layout (drivine-studio#188): its name where it has one

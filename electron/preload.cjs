@@ -21,6 +21,25 @@ function hear(channel, listener) {
   return () => ipcRenderer.removeListener(channel, heard);
 }
 
+/*
+ * The menus last published, sent with whether focus is in a text field: the Mac's bar then leaves the field the keys
+ * it uses (native-menus.cjs). Desk publishes again on focusin only when an item changed, and focus dropping to nothing
+ * (a field removed, a click on no control) has no focusin at all, so this says itself when that changes.
+ */
+const TEXT_FIELD = 'textarea, [contenteditable]:not([contenteditable="false" i]), input:not([type=checkbox], [type=radio], [type=button], [type=submit], [type=reset], [type=range], [type=color], [type=file], [type=image], [type=hidden])';
+const inTextField = () => document.activeElement instanceof Element && document.activeElement.closest(TEXT_FIELD) !== null;
+let published = null;
+let typing = false;
+const sendMenus = () => ipcRenderer.send('mail:menus', published, typing);
+function focusMoved() {
+  if (published === null || inTextField() === typing) return;
+  typing = !typing;
+  sendMenus();
+}
+window.addEventListener('focusin', focusMoved);
+// Once focus has gone where it is going: during focusout it is nowhere yet.
+window.addEventListener('focusout', () => setTimeout(focusMoved));
+
 let windowState = ipcRenderer.sendSync('mail:window-state') ?? { focused: true, zoomed: false, fullScreen: false };
 ipcRenderer.on('mail:window-state', (_event, state) => (windowState = state));
 
@@ -33,7 +52,11 @@ contextBridge.exposeInMainWorld('mailNative', {
   accountsChanged: () => ipcRenderer.send('mail:accounts-changed'),
   onSignIn: listener => hear('mail:sign-in', listener),
   menus: {
-    publish: menus => ipcRenderer.send('mail:menus', menus),
+    publish: menus => {
+      published = menus;
+      typing = inTextField();
+      sendMenus();
+    },
     onSelect: listener => hear('mail:menu', listener),
   },
   showLog: () => ipcRenderer.send('mail:show-log'),

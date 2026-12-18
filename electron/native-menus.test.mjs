@@ -91,6 +91,11 @@ describe('accelerator', () => {
     expect(accelerator('f11')).toBe('F11')
     expect(accelerator('mod+scrollwheel')).toBeUndefined()
   })
+
+  it('gives none for a key outside ASCII, which Electron refuses', () => {
+    expect(accelerator('mod+é')).toBeUndefined()
+    expect(accelerator('mod+ß')).toBeUndefined()
+  })
 })
 
 /*
@@ -196,6 +201,52 @@ describe('the menu bar on each platform (#29: one Edit, one View)', () => {
   }
 })
 
+/*
+ * Focus in a text field (search, a compose field, a message's body). Electron gives the page a key first and the menu
+ * only what the page leaves unhandled (render_widget_host_view_cocoa.mm performKeyEquivalent:, then
+ * electron_api_web_contents_mac.mm PlatformHandleKeyboardEvent): a key the field doesn't take reaches the bar.
+ */
+describe('the menu bar while typing in a text field', () => {
+  const bar = (menus, inTextField = true) => menuTemplate({ platform: 'darwin', name: 'Liberation Mail', menus, items: list => pageItems(list, () => {}), showLog: () => {}, inTextField })
+  const all = b => b.flatMap(m => m.submenu.map(item => ({ menu: m.label, item })))
+  const TEXT_KEYS = ['Cmd+A', 'Cmd+Z', 'Shift+Cmd+Z', 'Cmd+X', 'Cmd+C', 'Cmd+V', 'Cmd+Backspace', 'Alt+Backspace', 'Cmd+Left', 'Cmd+Right', 'Alt+Left', 'Alt+Right', 'Return', 'Delete', 'Backspace']
+  const norm = acc => acc.split('+').map(p => p.toLowerCase().replace(/^(cmdorctrl|command)$/, 'cmd')).sort().join('+')
+
+  for (const editing of [false, true]) {
+    it(`leaves no item acting on messages a key, and no page item a key the field uses (${editing ? 'body' : 'search'})`, () => {
+      const items = all(bar(mailMenus(editing)))
+      for (const { menu, item } of items.filter(({ menu }) => menu === 'Message')) {
+        expect(item.accelerator, item.label).toBeUndefined()
+        expect(item.enabled, item.label).toBe(true)
+      }
+      const pageKeys = items.filter(({ item }) => !item.role && item.accelerator).map(({ item }) => norm(item.accelerator))
+      for (const key of TEXT_KEYS) expect(pageKeys, key).not.toContain(norm(key))
+      // The field keeps the system's own: the roles still have theirs.
+      expect(items.find(({ item }) => item.role === 'undo')).toBeDefined()
+      expect(items.find(({ item }) => item.role === 'selectAll')).toBeDefined()
+    })
+  }
+
+  it('keeps the keys of items that act on the field or the app (Bold, Paste as quotation, Settings…)', () => {
+    const items = all(bar(mailMenus(true))).map(({ item }) => item)
+    expect(items.find(i => i.label === 'Bold').accelerator).toBe('CmdOrCtrl+B')
+    expect(items.find(i => i.label === 'Paste as quotation').accelerator).toBe('CmdOrCtrl+Shift+V')
+    expect(items.find(i => i.label === 'Settings…').accelerator).toBe('CmdOrCtrl+,')
+  })
+
+  it('never lets a page item take an editing role’s key from the field, even one left enabled', () => {
+    const menus = mailMenus(false) // Undo Archive enabled, as if the page forgot the field
+    const edit = all(bar(menus)).filter(({ menu }) => menu === 'Edit').map(({ item }) => item.role ?? item.label)
+    expect(edit[0]).toBe('undo')
+  })
+
+  it('gives the items their keys back outside a field', () => {
+    const items = all(bar(mailMenus(false), false)).map(({ item }) => item)
+    expect(items.find(i => i.label === 'Move to Trash').accelerator).toBe('CmdOrCtrl+Backspace')
+    expect(items.find(i => i.label === 'Archive').accelerator).toBe('CmdOrCtrl+Ctrl+A')
+  })
+})
+
 describe('rebuildsBar', () => {
   it('builds the bar again only when the window or its menus change', () => {
     const win = {}
@@ -203,6 +254,14 @@ describe('rebuildsBar', () => {
     expect(rebuildsBar(drawn, { win: {}, bar: '[bar]' })).toBe(true)
     expect(rebuildsBar(drawn, { win, bar: '[other]' })).toBe(true)
     expect(rebuildsBar(drawn, { win, bar: '[bar]' })).toBe(false)
+  })
+
+  it('builds it again when focus moves into or out of a text field, and only then', () => {
+    const win = {}
+    const drawn = { win, bar: '[bar]', inTextField: false }
+    expect(rebuildsBar(drawn, { win, bar: '[bar]', inTextField: true })).toBe(true)
+    expect(rebuildsBar({ ...drawn, inTextField: true }, { win, bar: '[bar]', inTextField: false })).toBe(true)
+    expect(rebuildsBar(drawn, { win, bar: '[bar]', inTextField: false })).toBe(false)
   })
 })
 

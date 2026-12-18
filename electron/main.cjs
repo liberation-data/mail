@@ -358,9 +358,9 @@ function createWindow() {
  * page draws Desk's menu bar, with its app menu (About Liberation Mail, Settings… Ctrl+,), as in a browser tab.
  */
 const sublabels = showsSublabels(process.platform, process.getSystemVersion?.() ?? '');
-function setMenu(win = null, menus = []) {
+function setMenu(win = null, menus = [], inTextField = false) {
   const items = list => pageItems(list, id => { if (win && !win.isDestroyed()) win.webContents.send('mail:menu', id); }, { sublabels });
-  const template = menuTemplate({ platform: process.platform, name: app.getName(), menus, items, showLog: () => shell.showItemInFolder(logPath) });
+  const template = menuTemplate({ platform: process.platform, name: app.getName(), menus, items, showLog: () => shell.showItemInFolder(logPath), inTextField });
   Menu.setApplicationMenu(template ? Menu.buildFromTemplate(template) : null);
 }
 
@@ -372,12 +372,13 @@ ipcMain.on('mail:outbox', (event, count) => {
   if (fromPage(event)) outboxGuard.report(count);
 });
 
-let drawn = { win: null, bar: null };
-ipcMain.on('mail:menus', (event, menus) => {
+let drawn = { win: null, bar: null, inTextField: false };
+// inTextField: focus is in a text field, which then keeps its keys (native-menus.cjs); the preload says when it changes.
+ipcMain.on('mail:menus', (event, menus, inTextField) => {
   const win = BrowserWindow.fromWebContents(event.sender);
   if (process.platform !== 'darwin' || !win || !fromPage(event) || !Array.isArray(menus)) return;
-  const next = { win, bar: JSON.stringify(menus) };
-  if (rebuildsBar(drawn, next)) setMenu(win, menus);
+  const next = { win, bar: JSON.stringify(menus), inTextField: inTextField === true };
+  if (rebuildsBar(drawn, next)) setMenu(win, menus, next.inTextField);
   drawn = next;
 });
 /** What the page's window controls show: the HostWindowState Desk's menu bar reads. */
