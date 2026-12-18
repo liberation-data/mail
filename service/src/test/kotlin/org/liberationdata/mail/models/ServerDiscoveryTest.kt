@@ -184,6 +184,35 @@ class ServerDiscoveryTest {
     }
 
     @Test
+    fun `a folder others may write to is not read, as they could swap in a FIFO that blocks the read forever`() {
+        write(file())
+        for (folder in listOf(hostDir, dir)) {
+            Files.setPosixFilePermissions(folder, PosixFilePermissions.fromString("rwxrwxrwx"))
+            assertIs<Found.NotRunning>(discovery().find(), folder.toString())
+            Files.setPosixFilePermissions(folder, PosixFilePermissions.fromString("rwx------"))
+        }
+        assertTrue(attestAsked.isEmpty())
+        // A FIFO as the file is no server, and doesn't block.
+        Files.delete(hostDir.resolve("server.json"))
+        ProcessBuilder("mkfifo", hostDir.resolve("server.json").toString()).start().waitFor()
+        assertIs<Found.NotRunning>(discovery().find())
+    }
+
+    @Test
+    fun `a folder only the user's own private group may write to (umask 002), or a sticky shared data directory, is read`() {
+        write(file())
+        val group = Files.readAttributes(hostDir, java.nio.file.attribute.PosixFileAttributes::class.java).group().name
+        if (group == System.getProperty("user.name")) {
+            for (folder in listOf(hostDir, dir)) Files.setPosixFilePermissions(folder, PosixFilePermissions.fromString("rwxrwxr-x"))
+            assertIs<Found.Running>(discovery().find())
+        }
+        // A data directory every user may write to, but sticky (as /tmp is): only its owner can move this user's folder.
+        ProcessBuilder("chmod", "1777", dir.toString()).start().waitFor()
+        Files.setPosixFilePermissions(hostDir, PosixFilePermissions.fromString("rwxr-xr-x"))
+        assertIs<Found.Running>(discovery().find())
+    }
+
+    @Test
     fun `the file is never deleted or changed, whatever is found`() {
         val text = file()
         write(text)

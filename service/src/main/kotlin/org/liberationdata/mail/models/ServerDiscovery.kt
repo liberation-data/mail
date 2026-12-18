@@ -7,6 +7,7 @@ import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.Path
 import java.nio.file.attribute.PosixFileAttributeView
+import java.nio.file.attribute.PosixFilePermission
 import java.nio.file.StandardOpenOption
 import java.time.Instant
 import java.util.Locale
@@ -24,6 +25,8 @@ import java.util.Locale
  *     normalised ([normalizeHost]).
  *   - Only "format": 1 is read. A newer format is a Fornax4j this Mail can't read ("Mail needs an update"); a missing
  *     file, another format or a damaged one is no server. Fields this reader doesn't know are ignored.
+ *   - Its folder and the data directory must be ones no other user can write to ([othersCannotSwap]: else a FIFO
+ *     swapped in would block the read forever).
  *   - A file is believed only when it is this user's alone (POSIX: not a link, no group or other permissions; the
  *     server writes it 0600), and its url is http on a literal loopback address with a port that matches `port`. Then the stale check: a
  *     dead pid is stale, with no call; otherwise the process at the url has to prove it holds the key ([Attestation]),
@@ -98,6 +101,8 @@ class ServerDiscovery(
         if (osName.lowercase(Locale.ROOT).startsWith("windows")) return Found.NotRunning(WINDOWS_UNSUPPORTED)
         val file = file()
         if (!Files.isRegularFile(file)) return Found.NotRunning("no server.json")
+        // Another user who could write to either folder could swap in a FIFO after the checks below, and the read would block forever.
+        if (!othersCannotSwap(file.parent) || !othersCannotSwap(file.parent.parent)) return Found.NotRunning("another user may write to the folder server.json is in")
         // The server writes it owner-only (0600): one another user could have written or read is not believed.
         val before = ownersAlone(file) ?: return Found.NotRunning("server.json is a link, another user's, or others may read it")
         // Read without following a link, and believed only if the same file is still there, checked again, after.
@@ -148,6 +153,21 @@ class ServerDiscovery(
     }
 
     /**
+     * When no other user can replace what is in [dir] (POSIX): it is this user's, and only they (or their own private
+     * group, named for them, as umask 002 leaves it) may write to it; or it is sticky (as /tmp), this user's or root's.
+     * Links are followed: the folder they name is checked. Not checked where there are no POSIX permissions.
+     */
+    private fun othersCannotSwap(dir: Path): Boolean {
+        val view = Files.getFileAttributeView(dir, PosixFileAttributeView::class.java) ?: return true
+        val attrs = runCatching { view.readAttributes() }.getOrNull()?.takeIf { it.isDirectory } ?: return false
+        val owner = attrs.owner().name
+        val sticky = runCatching { (Files.getAttribute(dir, "unix:mode") as Int) and STICKY != 0 }.getOrDefault(false)
+        if (sticky) return owner == user || owner == "root"
+        val perms = attrs.permissions()
+        return owner == user && PosixFilePermission.OTHERS_WRITE !in perms && (PosixFilePermission.GROUP_WRITE !in perms || attrs.group().name == user)
+    }
+
+    /**
      * Whether [server], found earlier, is still the one found: its process alive, and what answers at its url proves
      * again, to a fresh nonce, that it holds the key. Asked before every request that carries the key, so a server that
      * died, its pid gone to another process and its port to another program between two requests, is never sent it.
@@ -163,6 +183,7 @@ class ServerDiscovery(
         const val FORMAT = 1
         /** The most of the file read: far more than a discovery file takes (fornax-api's limit too). */
         const val MAX_BYTES = 64 shl 10
+        private const val STICKY = 0x200
         /**
          * Loopback addresses, as literals only: a name such as `localhost` is resolved (hosts file, maybe DNS) once for
          * the attestation and again for each request, and could reach a different listener at the same port each time.
