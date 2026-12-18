@@ -83,7 +83,8 @@ export interface Message {
   readonly picture?: string
   /**
    * Real mail: it starts its conversation in its account, as the service works it out (by what answers what, not by
-   * dates), so it can't be moved to a new conversation.
+   * dates), so it can't be moved to a new conversation. False: it can; absent: not known yet (made-up mail, or a
+   * list page's thread before the reader loads the mark).
    */
   readonly first?: boolean
 }

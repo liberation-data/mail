@@ -8,7 +8,7 @@ import { SANDBOX, srcdoc } from './mailHtml'
 import { opensWith } from './quotes'
 import { PlainBody } from './plainView'
 import { inReadingOrder, useLoadImages, useNewestFirst } from './readingPrefs'
-import { loadBodies, SOURCE } from './source'
+import { loadBodies, loadStarts, SOURCE } from './source'
 import { accountHolding, canMoveBack, canSplit, MOVE_BACK_LABEL, SPLIT_LABEL, threadsShowing } from './store'
 import { Avatar, Commands, FileThumb, fullDate, MODELS, ModelNote, snippet, when } from './ui'
 import { openQuickLook } from './quickLook'
@@ -230,6 +230,12 @@ export function Reader({
   useEffect(() => {
     if (showing && SOURCE === 'service') for (const id of showing.split('\n')) void loadBodies(id)
   }, [showing])
+  // Real mail: which message starts the conversation (`first`, for Move to a new conversation), which list pages
+  // leave out: its threads loaded again by id once, and again only if a later page replaces them without it.
+  const unmarked = Boolean(thread && thread.messages.length > 1 && thread.messages.some(m => m.first === undefined))
+  useEffect(() => {
+    if (showing && unmarked && SOURCE === 'service') void loadStarts(showing.split('\n'))
+  }, [showing, unmarked])
 
   // A new thread opens its newest message, or what is new since your last reply (opensWith). Newest first (the
   // default, readingPrefs.ts), those are at the top and the reader opens at the subject; oldest first, a long thread

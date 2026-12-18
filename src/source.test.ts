@@ -1008,7 +1008,24 @@ describe('the first message of a conversation', () => {
     const m = thread({}).messages[0]!
     const t = thread({ messages: [{ ...m, first: true }, { ...m, id: 'x2', first: false }, { ...m, id: 'x3' }] })
     const { threads } = toThreads([{ me: 'me@example.com', threads: [t], next: null }])
-    expect(threads[0]!.messages.map(x => x.first)).toEqual([true, undefined, undefined])
+    expect(threads[0]!.messages.map(x => x.first)).toEqual([true, false, undefined])
+  })
+
+  it('list pages leave the mark out: an opened conversation without it loads its threads again, once at a time', async () => {
+    const { loadStarts } = await import('./source')
+    const asked: string[] = []
+    let answer: () => void = () => {}
+    const f = ((url: RequestInfo | URL) => {
+      asked.push(String(url))
+      return new Promise<Response>(resolve => {
+        answer = () => resolve(new Response(JSON.stringify({ me: 'me@example.com', threads: [], next: null, missing: [] }), { status: 200 }))
+      })
+    }) as typeof fetch
+    const first = loadStarts(['t1', 't2'], f)
+    void loadStarts(['t1', 't2'], f)
+    answer()
+    await first
+    expect(asked).toEqual(['/api/threads?ids=t1,t2'])
   })
 })
 

@@ -56,7 +56,10 @@ interface MessageJson {
   readonly messageId?: string | null
   /** Its sender's picture, by hash (GET /api/pictures/<hash>): only on mail that passed DMARC. */
   readonly picture?: string | null
-  /** It starts its conversation in its account: the service won't move it to a new conversation. */
+  /**
+   * It starts its conversation in its account: the service won't move it to a new conversation. Only in threads
+   * fetched by id (`ids`) or alone; list pages, search and Media leave it out (unknown: see loadStarts).
+   */
   readonly first?: boolean
 }
 export interface ThreadJson {
@@ -191,7 +194,7 @@ export function toThreads(pages: readonly ThreadsJson[]): { threads: Thread[]; p
         return { id, from: idOf(from), ...(fromName ? { fromName } : {}), to: ids.length ? ids : [ME], ...(cc.length ? { cc } : {}), at: at(when), body: body ?? '', loaded: false, ...(attachments ? { attachments } : {}), ...(messageId ? { messageId } : {}), ...(picture && /^[0-9a-f]{64}$/.test(picture) ? { picture: senderPictureUrl(picture) } : {}) }
       }
       const messages: Message[] = t.messages.length
-        ? t.messages.map(m => ({ ...message(m.id, m.from, m.to, m.at, m.snippet, m.attachments, m.messageId, m.cc, m.picture), ...(m.first ? { first: true } : {}) }))
+        ? t.messages.map(m => ({ ...message(m.id, m.from, m.to, m.at, m.snippet, m.attachments, m.messageId, m.cc, m.picture), ...(typeof m.first === 'boolean' ? { first: m.first } : {}) }))
         : [message(t.latest.id ?? `${t.id}:latest`, t.latest.from, t.latest.to, t.latest.at, t.latest.snippet)]
       const also = [...(t.inSent && t.mailbox !== 'sent' ? ['sent' as const] : []), ...(t.inDrafts && t.mailbox !== 'drafts' ? ['drafts' as const] : [])]
       threads.push({
@@ -290,6 +293,20 @@ export async function refreshThreads(ids: readonly string[], fetcher: typeof fet
     const shown = new Set(toThreads([page]).threads.map(t => t.id))
     take([page], true, chunk.filter(id => !shown.has(id)))
   }
+}
+
+/**
+ * The `first` marks of an opened conversation's threads [ids], which list pages leave out (they cost the service a
+ * look at whole conversations): its threads loaded again by id, which carry them. Once at a time for the same threads.
+ */
+const startsLoading = new Map<string, Promise<void>>()
+export function loadStarts(ids: readonly string[], fetcher: typeof fetch = fetch): Promise<void> {
+  const key = ids.join('\n')
+  const now = startsLoading.get(key)
+  if (now) return now
+  const p = refreshThreads(ids, fetcher).catch(() => {}).finally(() => startsLoading.delete(key))
+  startsLoading.set(key, p)
+  return p
 }
 
 /** How often, at most, mail seen is told (ms): a big sync's stream of changes asks Media again now and then, not on each. */

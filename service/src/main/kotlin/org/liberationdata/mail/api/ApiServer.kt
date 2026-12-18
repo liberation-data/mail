@@ -126,9 +126,11 @@ data class MessageJson(
     val picture: String? = null,
     /**
      * It starts its conversation in its account (MailStore.conversationStarts): Move to a new conversation isn't
-     * offered for it, as the service would refuse.
+     * offered for it, as the service would refuse. Only on threads fetched by id or alone (it costs a look at their
+     * whole conversations); left out of list pages, search and Media, where the app takes it as unknown.
      */
-    val first: Boolean = false,
+    @get:com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    val first: Boolean? = null,
 )
 data class LatestJson(val id: String?, val from: PersonJson?, val to: List<PersonJson>, val at: String?, val snippet: String?)
 data class ThreadJson(
@@ -256,7 +258,7 @@ class ApiServer(
                 send(ex, 200, mapOf(
                     "me" to mine(shown).firstOrNull(),
                     "mine" to mine(shown),
-                    "threads" to render(found),
+                    "threads" to render(found, starts = true),
                     "next" to null,
                     "missing" to ids.toSet() - found.map { it.id }.toSet(),
                 ))
@@ -280,7 +282,7 @@ class ApiServer(
             }
             segments.size == 3 && segments[1] == "threads" -> {
                 val t = shownThread(segments[2], shown) ?: return send(ex, 404, mapOf("error" to "no such thread"))
-                send(ex, 200, render(listOf(t), perThread = 500).single())
+                send(ex, 200, render(listOf(t), perThread = 500, starts = true).single())
             }
             segments.size == 4 && segments[1] == "threads" && segments[3] == "bodies" -> {
                 val t = shownThread(segments[2], shown) ?: return send(ex, 404, mapOf("error" to "no such thread"))
@@ -557,9 +559,9 @@ class ApiServer(
 
     /**
      * Threads with their messages' headers, snippets and files, the newest [perThread] of each, and those of [keep]
-     * however far back (a file's message, for Media).
+     * however far back (a file's message, for Media); with [starts], each message's `first` mark.
      */
-    internal fun render(threads: List<ThreadNode>, perThread: Int = 30, keep: Set<String> = emptySet()): List<ThreadJson> {
+    internal fun render(threads: List<ThreadNode>, perThread: Int = 30, keep: Set<String> = emptySet(), starts: Boolean = false): List<ThreadJson> {
         val messages = store.messagesOf(threads.map { it.id }).groupBy { it.threadId }
         val emails = threads.flatMap { it.latestToEmails.orEmpty() + listOfNotNull(it.latestFromEmail) } +
             messages.values.flatten().flatMap { it.toEmails.orEmpty() + it.ccEmails.orEmpty() + listOfNotNull(it.fromEmail) }
@@ -573,7 +575,7 @@ class ApiServer(
         val pictures = pictureHashes(threads.map { it.account }.toSet())
         // Only messages known to have files are looked up: most have none.
         val atts = store.attachmentsOf(shown.values.flatten().filter { it.bodyFetched == true && it.hasAttachments == true }.map { it.id })
-        val starts = store.conversationStarts(threads)
+        val firsts = if (starts) store.conversationStarts(threads) else null
         return threads.map { t ->
             val ms = shown[t.id].orEmpty()
             ThreadJson(
@@ -599,7 +601,7 @@ class ApiServer(
                         bodyFetched = m.bodyFetched == true,
                         messageId = m.messageId,
                         picture = m.dmarcDomain?.let { pictures[m.account to it] },
-                        first = m.id in starts,
+                        first = firsts?.let { m.id in it },
                     )
                 },
             )

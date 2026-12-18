@@ -156,9 +156,26 @@ class ApiChangesTest {
         store.saveFetched(ada, listOf(Mapping.parse(ada, GmailMessage("r", "t4", listOf("INBOX"), "hi", 5000L, 100, "text/plain", headers))))
         store.saveFetched(ada, listOf(Mapping.parse(ada, GmailMessage("k", "t4", listOf("INBOX"), "re", 1000L, 100, "text/plain",
             headers + mapOf("subject" to "Re: Hi", "message-id" to "<k@x>", "in-reply-to" to "<r@x>", "references" to "<r@x>")))))
-        val rendered = server.render(store.threadsById(setOf(Ids.thread(ada, "t4")))).single()
+        val rendered = server.render(store.threadsById(setOf(Ids.thread(ada, "t4"))), starts = true).single()
         assertEquals(mapOf(Ids.message(ada, "k") to false, Ids.message(ada, "r") to true), rendered.messages.associate { it.id to it.first })
         assertEquals(409, post("/api/conversations/split", """{"message":"${Ids.message(ada, "r")}"}""").first)
+    }
+
+    @Test
+    fun `the mark is worked out only for threads fetched by id or alone, not for list pages, which leave it out`() {
+        val headers = mapOf("from" to "Tess <tess@example.com>", "to" to "ada@example.org", "subject" to "Hi", "message-id" to "<r@x>")
+        store.saveFetched(ada, listOf(Mapping.parse(ada, GmailMessage("r", "t4", listOf("INBOX"), "hi", 1000L, 100, "text/plain", headers))))
+        store.saveFetched(ada, listOf(Mapping.parse(ada, GmailMessage("k", "t4", listOf("INBOX"), "re", 2000L, 100, "text/plain",
+            headers + mapOf("subject" to "Re: Hi", "message-id" to "<k@x>", "in-reply-to" to "<r@x>", "references" to "<r@x>")))))
+        fun get(path: String): Map<String, Any?> = json.readValue(http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:$port$path")).GET().build(), HttpResponse.BodyHandlers.ofString()).body())
+        @Suppress("UNCHECKED_CAST")
+        fun marks(thread: Map<String, Any?>) = (thread["messages"] as List<Map<String, Any?>>).associate { it["id"] to if ("first" in it) it["first"] else "absent" }
+        @Suppress("UNCHECKED_CAST")
+        fun threads(page: Map<String, Any?>) = (page["threads"] as List<Map<String, Any?>>).filter { it["id"] == Ids.thread(ada, "t4") }
+        val (r, k) = Ids.message(ada, "r") to Ids.message(ada, "k")
+        assertEquals<Map<Any?, Any?>>(mapOf(r to "absent", k to "absent"), marks(threads(get("/api/threads?place=inbox")).single()))
+        assertEquals<Map<Any?, Any?>>(mapOf(r to true, k to false), marks(threads(get("/api/threads?ids=${Ids.thread(ada, "t4")}")).single()))
+        assertEquals<Map<Any?, Any?>>(mapOf(r to true, k to false), marks(get("/api/threads/${Ids.thread(ada, "t4")}")))
     }
 
     @Test

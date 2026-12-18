@@ -615,13 +615,19 @@ describe('Move to a new conversation', () => {
   it('with the Mail service, follows its mark of the first message, not the dates', () => {
     // A reply whose clock ran slow is dated first; the service marks the message that answers nothing.
     const [one, two, three] = get('t-ride').messages
-    const skewed: Thread = { ...get('t-ride'), messages: [{ ...two!, at: '2000-01-01T00:00:00Z' }, { ...one!, first: true }, three!] }
+    const skewed: Thread = { ...get('t-ride'), messages: [{ ...two!, at: '2000-01-01T00:00:00Z', first: false }, { ...one!, first: true }, { ...three!, first: false }] }
     store.setSplitter({ split: async () => ({ split: 's1' }), rejoin: async () => null })
     expect(store.canSplit(skewed, one!.id)).toBe(false)
     expect(store.canSplit(skewed, two!.id)).toBe(true)
     // The first not shown (older than those loaded): every one shown can go.
-    const later: Thread = { ...get('t-ride'), messages: [two!, three!] }
+    const later: Thread = { ...get('t-ride'), messages: [{ ...two!, first: false }, { ...three!, first: false }] }
     expect(store.canSplit(later, two!.id)).toBe(true)
+  })
+
+  it('with the Mail service, isn\'t offered while the mark is unknown (a list page leaves it out)', () => {
+    store.setSplitter({ split: async () => ({ split: 's1' }), rejoin: async () => null })
+    expect(store.canSplit(get('t-ride'), 'm-ride-1')).toBe(false)
+    expect(store.canSplit(get('t-ride'), 'm-ride-2')).toBe(false)
   })
 
   it('with the Mail service, asks it, and Undo asks it to join them again', async () => {
