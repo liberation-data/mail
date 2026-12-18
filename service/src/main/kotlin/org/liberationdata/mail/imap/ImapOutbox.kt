@@ -9,6 +9,7 @@ import jakarta.mail.internet.InternetAddress
 import jakarta.mail.internet.MimeMessage
 import jakarta.mail.search.HeaderTerm
 import org.eclipse.angus.mail.imap.IMAPFolder
+import org.eclipse.angus.mail.smtp.SMTPAddressFailedException
 import org.eclipse.angus.mail.smtp.SMTPSendFailedException
 import org.eclipse.angus.mail.smtp.SMTPTransport
 import org.liberationdata.mail.gmail.Address
@@ -129,11 +130,18 @@ class ImapOutbox(
                 transport.sendMessage(mime, to)
             } catch (e: SendFailedException) {
                 // Turned down before it was taken (an address, the sender, or the message at its end): it didn't go.
+                // Only a 4xx or 5xx reply says so: a connection closed with no reply (Angus's code -1, also after the
+                // message's end) may have sent it.
+                val chain = generateSequence<Exception>(e) { (it as? MessagingException)?.nextException }.toList()
+                val codes = chain.mapNotNull { (it as? SMTPSendFailedException)?.returnCode ?: (it as? SMTPAddressFailedException)?.returnCode } +
+                    listOfNotNull(transport.lastReturnCode.takeIf { chain.none { c -> c is SMTPSendFailedException || c is SMTPAddressFailedException } })
+                if (codes.isEmpty() || codes.any { it !in 400..599 }) {
+                    throw SendUncertainException("the connection to $service was lost while sending (no reply)")
+                }
                 val bad = e.invalidAddresses.orEmpty().map { (it as? InternetAddress)?.address ?: it.toString() }
-                val code = generateSequence<Exception>(e) { (it as? MessagingException)?.nextException }.filterIsInstance<SMTPSendFailedException>().firstOrNull()?.returnCode
-                    ?: transport.lastReturnCode.takeIf { it >= 400 }
+                val code = codes.first()
                 throw if (bad.isNotEmpty()) SendRefusedException("$service wouldn't send to ${bad.joinToString(", ")}. Check the address; nothing was sent.")
-                else NotSentException("$service turned the message down${code?.let { " (SMTP $it)" } ?: ""}, so nothing was sent. Try again later, or send it from $service itself.")
+                else NotSentException("$service turned the message down (SMTP $code), so nothing was sent. Try again later, or send it from $service itself.")
             } catch (e: MessagingException) {
                 // The connection went while the message was being handed over: it may have gone.
                 throw SendUncertainException("the connection to $service was lost while sending (${(e.cause ?: e).javaClass.simpleName})")

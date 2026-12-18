@@ -23,6 +23,7 @@ import org.liberationdata.mail.gmail.Outbox
 import org.liberationdata.mail.gmail.Outgoing
 import org.liberationdata.mail.gmail.SendRefusedException
 import org.liberationdata.mail.gmail.SendRequest
+import org.liberationdata.mail.gmail.SendUncertainException
 import org.liberationdata.mail.store.ContentFiles
 import org.liberationdata.mail.store.MailStore
 import org.liberationdata.mail.store.Place
@@ -213,6 +214,80 @@ class ImapOutboxTest {
         // Surely not sent: a retry is a new try, not an uncertain one.
         assertFailsWith<NotSentException> { once.send(acct, request.copy(retry = true)) }
         assertEquals(2, tries)
+    }
+
+    /**
+     * A made-up SMTP server on this computer that takes the message and then, after its end, answers [afterData]
+     * (null: closes the connection without a word, as a lost one would). Counts the messages handed over.
+     */
+    private fun smtpServer(afterData: String?, rcpt: String = "250 ok"): Pair<Int, java.util.concurrent.atomic.AtomicInteger> {
+        val socket = ServerSocket(0)
+        val handed = java.util.concurrent.atomic.AtomicInteger()
+        Thread {
+            socket.use { server ->
+                while (true) {
+                    val c = runCatching { server.accept() }.getOrNull() ?: break
+                    c.use {
+                        val input = c.getInputStream().bufferedReader(Charsets.US_ASCII)
+                        val out = c.getOutputStream().writer(Charsets.US_ASCII)
+                        fun say(line: String) { out.write(line + "\r\n"); out.flush() }
+                        say("220 fake ESMTP")
+                        while (true) {
+                            val line = input.readLine() ?: break
+                            when {
+                                line.startsWith("EHLO") -> { say("250-fake"); say("250 8BITMIME") }
+                                line.startsWith("DATA") -> {
+                                    say("354 go ahead")
+                                    while (input.readLine().let { it != null && it != "." }) Unit
+                                    handed.incrementAndGet()
+                                    if (afterData == null) break else say(afterData)
+                                }
+                                line.startsWith("RCPT") -> say(rcpt)
+                                line.startsWith("QUIT") -> { say("221 bye"); break }
+                                else -> say("250 ok")
+                            }
+                        }
+                    }
+                }
+            }
+        }.apply { isDaemon = true; start() }
+        closers += { socket.close() }
+        return socket.localPort to handed
+    }
+
+    private val closers = mutableListOf<() -> Unit>()
+
+    @AfterTest
+    fun closeServers() = closers.forEach { it() }
+
+    @Test
+    fun `a connection lost after the message was handed over is uncertain, and a retry never sends it again`() {
+        folder("Sent")
+        val (port, handed) = smtpServer(afterData = null)
+        val inner = outbox(connection(settings.copy(smtpPort = port)))
+        val once = OnceOutbox(inner, inner::findSent, service = "the server")
+        val request = SendRequest(to = "tess@example.com", subject = "Hello", text = "Hi.", html = "<p>Hi.</p>", sendId = "send-id-lost-answer")
+        // The server may have taken it: never told as surely not sent.
+        assertFailsWith<SendUncertainException> { once.send(acct, request) }
+        assertFailsWith<SendUncertainException> { once.send(acct, request.copy(retry = true)) }
+        assertEquals(1, handed.get())
+    }
+
+    @Test
+    fun `a message the server turns down at its end sent nothing, and says so`() {
+        val (port, handed) = smtpServer(afterData = "554 5.7.1 rejected: spam")
+        val e = assertFailsWith<NotSentException> { outbox(connection(settings.copy(smtpPort = port))).send(acct, SendRequest(to = "tess@example.com", subject = "Hello", text = "Hi.", html = "<p>Hi.</p>", sendId = "send-id-turned-down")) }
+        assertContains(e.message!!, "SMTP 554")
+        assertFalse("spam" in e.message!!)
+        assertEquals(1, handed.get())
+    }
+
+    @Test
+    fun `an address the server turns down sent nothing, and is named`() {
+        val (port, handed) = smtpServer(afterData = "250 ok", rcpt = "550 5.1.1 no such user")
+        val e = assertFailsWith<SendRefusedException> { outbox(connection(settings.copy(smtpPort = port))).send(acct, SendRequest(to = "nobody@example.com", subject = "Hello", text = "Hi.", html = "<p>Hi.</p>", sendId = "send-id-no-such-user")) }
+        assertContains(e.message!!, "wouldn't send to nobody@example.com")
+        assertEquals(0, handed.get())
     }
 
     @Test
