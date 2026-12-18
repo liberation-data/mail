@@ -86,10 +86,22 @@ describe('wheelStep', () => {
     expect(travel(Array(18).fill(48))).toBeGreaterThan(latchTravel(364))
     expect(travel(Array(14).fill(36))).toBeLessThan(latchTravel(364))
   })
+  // From the log on a 347 px list, 2026-12-18: full swipes meant on the laptop trackpad, each a flick of a few huge steps.
+  it('a trackpad flick of a few huge steps, meant as a full swipe, commits', () => {
+    const flicks = [
+      [78.9, 359.3, 515.2, 278.3, 560.7, 148.9],
+      [321.8, 454, 797.4, 578.3, 805.4, 728.3, 627.7, 503.3, 102.7, 313.4, 19.6],
+      [554.6, 1099.4, 986.9, 1312.6, 1093.5, 173.5, 393.4],
+    ]
+    for (const f of flicks) expect(travel(f)).toBeGreaterThan(latchTravel(347))
+  })
+  it('a Magic Mouse swipe meant to open the button only opens it', () => {
+    expect(travel([48, 240])).toBeLessThan(latchTravel(347))
+  })
   it('leaves ordinary steps alone, and counts lines', () => {
     expect(wheelStep(-23.6, 1)).toBe(-23.6)
     expect(wheelStep(2, 16)).toBe(32)
-    expect(wheelStep(-500, 1)).toBe(-40)
+    expect(wheelStep(-500, 1)).toBe(-(40 + 460 * 0.25))
   })
 })
 
