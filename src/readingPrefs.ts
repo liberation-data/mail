@@ -44,3 +44,38 @@ export function useNewestFirst(): boolean {
 export function inReadingOrder<T>(messages: readonly T[], newest: boolean): readonly T[] {
   return newest ? [...messages].reverse() : messages
 }
+
+/**
+ * Load pictures from the web in every message, as Apple Mail's "Load remote content": off by default, as a sender
+ * can tell when a picture of theirs is fetched. Kept on this computer.
+ */
+const IMAGES_KEY = 'mail.loadImages'
+const imagesListeners = new Set<() => void>()
+
+function imagesStored(): boolean {
+  try {
+    return localStorage.getItem(IMAGES_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+
+export function setLoadImages(on: boolean): void {
+  try {
+    localStorage.setItem(IMAGES_KEY, on ? '1' : '0')
+  } catch {
+    // Storage refused: the choice lasts until the page closes.
+  }
+  for (const l of imagesListeners) l()
+}
+
+export function useLoadImages(): boolean {
+  return useSyncExternalStore(
+    l => {
+      imagesListeners.add(l)
+      return () => imagesListeners.delete(l)
+    },
+    imagesStored,
+    () => false,
+  )
+}

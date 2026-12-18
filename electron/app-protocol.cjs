@@ -42,7 +42,9 @@ function contentSecurityPolicy({ dev = false } = {}) {
     `default-src 'self'`,
     `script-src 'self' 'unsafe-inline'${dev ? " 'unsafe-eval'" : ''}`,
     `style-src 'self' 'unsafe-inline'`,
-    `img-src 'self' data: blob:`,
+    // Web pictures too: a message's HTML is drawn in a frame made from this page (srcdoc), which keeps this page's
+    // policy as well as its own. The frame's own policy (src/mailHtml.ts) still holds them back until Load images.
+    `img-src 'self' data: blob: https: http:`,
     `connect-src 'self'${dev ? ' ws: http://localhost:* http://127.0.0.1:*' : ''}`,
     `font-src 'self' data:`,
     `object-src 'none'`,

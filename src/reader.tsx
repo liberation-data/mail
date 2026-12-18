@@ -5,7 +5,7 @@ import type { Attachment, Message, Thread } from './data'
 import { Icon } from './icons'
 import { SANDBOX, srcdoc } from './mailHtml'
 import { historyStart, opensWith } from './quotes'
-import { inReadingOrder, useNewestFirst } from './readingPrefs'
+import { inReadingOrder, useLoadImages, useNewestFirst } from './readingPrefs'
 import { parsePlain } from '@liberation-data/desk/editor'
 import type { Block } from '@liberation-data/desk/editor'
 import { loadBodies, SOURCE } from './source'
@@ -24,7 +24,9 @@ import { useCommand } from '@liberation-data/desk/react'
  * web wait for Load images, as Apple Mail's privacy default does. The frame grows to fit what it shows.
  */
 function MailHtml({ html, remote }: { readonly html: string; readonly remote: boolean }) {
-  const [images, setImages] = useState(false)
+  const always = useLoadImages()
+  const [asked, setImages] = useState(false)
+  const images = always || asked
   const [height, setHeight] = useState(80)
   const frame = useRef<HTMLIFrameElement>(null)
   const doc = useMemo(() => srcdoc(html, { origin: location.origin, images }), [html, images])

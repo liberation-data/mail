@@ -33,7 +33,7 @@ import { OutboxToasts } from './outboxView'
 import { signedIn, useAccounts } from './accounts'
 import { SOURCE } from './source'
 import { ServiceAccountsSettings, Welcome } from './accountsView'
-import { setNewestFirst, useNewestFirst } from './readingPrefs'
+import { setLoadImages, setNewestFirst, useLoadImages, useNewestFirst } from './readingPrefs'
 import appIcon from './app-icon.png'
 
 // Each kind of window opens where it was last left (Compose where the last message was written), kept in this browser.
@@ -227,6 +227,7 @@ function BrowserTitle() {
 
 function ReadingSettings() {
   const newestFirst = useNewestFirst()
+  const loadImages = useLoadImages()
   const [threads, setThreads] = useState(true)
   const [markRead, setMarkRead] = useState(true)
   const [summaries, setSummaries] = useState(true)
@@ -240,6 +241,12 @@ function ReadingSettings() {
         description="The latest message in a conversation comes right under the subject. When this is off, messages read from the first, and the reader scrolls to what’s new."
       />
       <Toggle checked={markRead} onChange={setMarkRead} label="Mark as read when shown" />
+      <Toggle
+        checked={loadImages}
+        onChange={setLoadImages}
+        label="Load pictures from the web"
+        description="In every message, without asking. Senders can tell when you open their mail, from their pictures being fetched."
+      />
       <Toggle checked={summaries} onChange={setSummaries} label="Summarise long conversations" description={`Written by ${MODELS.summary}, on this computer.`} />
     </div>
   )
