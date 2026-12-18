@@ -423,4 +423,32 @@ describe('Draft a Reply (streamDraft) writes only its own draft (#5)', () => {
     draft(t, 'Yes.')
     expect(html(t)).toBe('<p>Yes.</p><p>On Monday, Tess wrote:</p><blockquote><p>Are you in?</p></blockquote>')
   })
+  it('writes a draft of blank lines and HTML-like text as text, not markup', () => {
+    const t = editor()
+    draft(t, 'Hi <b>Tess</b> & co,\n\n\n\n<script>x</script>')
+    expect(html(t)).toContain('&lt;b&gt;Tess&lt;/b&gt; &amp; co,')
+    expect(html(t)).toContain('&lt;script&gt;')
+    expect(html(t)).not.toContain('<script>')
+    expect(html(t)).toContain('<blockquote><p>Are you in?</p></blockquote>')
+  })
+
+  it('writes a draft of no text, and one Undo brings back the empty line', () => {
+    const t = editor()
+    const start = html(t)
+    draft(t, '')
+    expect(html(t)).toContain('<blockquote><p>Are you in?</p></blockquote>')
+    undoOnce(t)
+    expect(html(t)).toBe(start)
+  })
+
+  it('drafts into a reply with no quote (Reply All / Forward before the original loads)', () => {
+    const empty = fromPlainText('')
+    let state: EditorState = editorState(empty)
+    const t = { get state() { return state }, dispatch: (tr: Transaction) => void (state = state.apply(tr)), updateState: (s: EditorState) => void (state = s) }
+    type(t, 1, 'Typed')
+    draft(t, 'Yes.')
+    expect(html(t)).toBe('<p>Typed</p><p>Yes.</p>')
+    draft(t, 'No.')
+    expect(html(t)).toBe('<p>Typed</p><p>No.</p>')
+  })
 })
