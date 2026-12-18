@@ -10,8 +10,7 @@ import java.net.http.HttpResponse
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.nio.file.Path
-import java.nio.file.StandardCopyOption
-import java.nio.file.attribute.PosixFilePermissions
+import org.liberationdata.mail.store.OwnerOnly
 import java.time.Duration
 import java.time.Instant
 import java.time.format.DateTimeFormatter
@@ -32,16 +31,7 @@ class FileTokenStore(private val file: Path) : TokenStore {
     override fun read(): ObjectNode? = if (Files.isRegularFile(file)) json.readTree(file.toFile()) as? ObjectNode else null
 
     override fun write(node: ObjectNode) {
-        val dir = file.toAbsolutePath().parent
-        val owner = PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------"))
-        val tmp = Files.createTempFile(dir, ".token-", ".tmp", owner)
-        try {
-            Files.write(tmp, json.writerWithDefaultPrettyPrinter().writeValueAsBytes(node))
-            Files.setPosixFilePermissions(tmp, PosixFilePermissions.fromString("rw-------"))
-            Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
-        } finally {
-            Files.deleteIfExists(tmp)
-        }
+        OwnerOnly.write(file, json.writerWithDefaultPrettyPrinter().writeValueAsBytes(node))
     }
 
     override fun describe() = "the OAuth token at $file"

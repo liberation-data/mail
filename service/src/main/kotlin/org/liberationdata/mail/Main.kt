@@ -36,11 +36,11 @@ import org.liberationdata.mail.store.ContentFiles
 import org.liberationdata.mail.store.SnippetRepair
 import org.liberationdata.mail.store.Thumbs
 import org.liberationdata.mail.store.MailStore
+import org.liberationdata.mail.store.OwnerOnly
 import org.liberationdata.mail.sync.ContentFetcher
 import org.liberationdata.mail.sync.SyncEngine
 import java.nio.file.Files
 import java.nio.file.Path
-import java.nio.file.attribute.PosixFilePermissions
 import java.time.LocalTime
 import java.time.format.DateTimeFormatter
 import java.util.concurrent.LinkedBlockingQueue
@@ -194,8 +194,7 @@ fun main(args: Array<String>) {
 
 private fun openStore(): MailStore {
     val dir = dbFile.toAbsolutePath().parent
-    if (!Files.isDirectory(dir)) Files.createDirectories(dir, PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")))
-    Files.setPosixFilePermissions(dir, PosixFilePermissions.fromString("rwx------"))
+    OwnerOnly.dir(dir)
     return MailStore(dbFile)
 }
 

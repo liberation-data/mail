@@ -76,21 +76,27 @@ let mainWindow = null;
 /** Where the service's files are: the app's resources when packaged, else this checkout (staged, then installDist). */
 const roots = () => (app.isPackaged ? [process.resourcesPath] : [__dirname, ROOT]);
 
-/** The service's output, a line at a time, in the log; a line that says the sign-in failed changes the state. */
-function listen(child, source) {
+/**
+ * The service's output, a line at a time, in the log and in tail (svc.outputTail, for the error if it stops before it
+ * answers); a line that says the sign-in failed changes the state.
+ */
+function listen(child, source, tail = null) {
+  const line = text => {
+    if (!text.trim()) return;
+    log(`[${source}]`, text);
+    tail?.add(text);
+    const said = svc.signInFromError(text);
+    if (said) setSignIn(said);
+  };
   for (const stream of [child.stdout, child.stderr]) {
     let rest = '';
     stream.setEncoding('utf8');
     stream.on('data', chunk => {
       const lines = (rest + chunk).split(/\r?\n/);
       rest = lines.pop();
-      for (const line of lines) {
-        if (!line.trim()) continue;
-        log(`[${source}]`, line);
-        const said = svc.signInFromError(line);
-        if (said) setSignIn(said);
-      }
+      lines.forEach(line);
     });
+    stream.on('end', () => line(rest));
   }
 }
 
@@ -179,19 +185,25 @@ async function startService() {
     const { command, args, env } = svc.serviceCommand({ roots: roots(), port, parentPid: process.pid, sync, secret: SECRET, packaged: app.isPackaged });
     log('Starting the Mail service:', command, args.join(' '));
     const child = spawn(command, args, { env, stdio: ['ignore', 'pipe', 'pipe'] });
-    listen(child, 'service');
+    const tail = svc.outputTail();
+    listen(child, 'service', tail);
     let exited = null;
+    let ended = null; // { code, signal } once it has exited; its last output may still be on its way until 'close'
+    let drained = false;
     child.on('error', error => {
       exited = `The Mail service could not start (${command}): ${error.message}. It needs Java 21 or later: set JAVA_HOME or MAIL_JAVA.`;
     });
     child.on('exit', (code, signal) => {
-      exited ??= `The Mail service exited (${signal ?? `code ${code}`}) before it answered on port ${port}`;
+      ended = { code, signal };
+      setTimeout(() => (drained = true), 1000).unref(); // In case its output never closes.
       (quitting ? log : logError)('The Mail service exited:', signal ?? `code ${code}`);
       if (service.child === child) serviceGone(code, signal);
     });
+    child.on('close', () => (drained = true));
+    const stopped = () => exited ?? (ended && drained ? svc.exitedBeforeAnswer({ ...ended, port, output: tail.text() }) : null);
     const url = `http://127.0.0.1:${port}`;
     try {
-      await svc.waitForService(url, { stopped: () => exited });
+      await svc.waitForService(url, { stopped });
       Object.assign(service, { url, child, pid: child.pid, owned: true, sync });
       log('The Mail service answers at', url, sync ? '(syncing)' : '(--no-sync)');
       await readAccounts();

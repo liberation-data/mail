@@ -3,7 +3,6 @@ package org.liberationdata.mail.store
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
-import java.nio.file.attribute.PosixFilePermissions
 import java.security.MessageDigest
 import java.util.zip.GZIPInputStream
 import java.util.zip.GZIPOutputStream
@@ -12,13 +11,10 @@ import java.util.zip.GZIPOutputStream
  * Message HTML and attachment files on disk, beside the database in its owner-only directory: `bodies/` (each HTML
  * body gzipped) and `files/` (attachments as Gmail gives them) and `pictures/` (senders' logos, made safe). A file's name is a hash of its node id, never anything
  * from the mail, so no name a sender chose becomes a path. A file's thumbnail ([Thumbs]) sits beside it, its name and
- * `.thumb.jpg`. Directories are 0700 and files 0600; a file is written to a
+ * `.thumb.jpg`. Directories are 0700 and files 0600 ([OwnerOnly]); a file is written to a
  * temp name and moved into place, so a reader never sees half of one. Paths kept in the graph are relative to [root].
  */
 class ContentFiles(val root: Path) {
-    private val dirPerms = PosixFilePermissions.fromString("rwx------")
-    private val filePerms = PosixFilePermissions.fromString("rw-------")
-
     init {
         for (d in listOf(root, root.resolve(BODIES), root.resolve(FILES))) dir(d)
     }
@@ -74,7 +70,7 @@ class ContentFiles(val root: Path) {
     private fun write(rel: String, body: (java.io.OutputStream) -> Unit) {
         val target = resolve(rel)!!
         dir(target.parent)
-        val tmp = Files.createTempFile(target.parent, ".tmp-", "", PosixFilePermissions.asFileAttribute(filePerms))
+        val tmp = OwnerOnly.tempFile(target.parent, ".tmp-", "")
         try {
             Files.newOutputStream(tmp).use(body)
             Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
@@ -83,10 +79,7 @@ class ContentFiles(val root: Path) {
         }
     }
 
-    private fun dir(d: Path) {
-        if (!Files.isDirectory(d)) Files.createDirectories(d, PosixFilePermissions.asFileAttribute(dirPerms))
-        Files.setPosixFilePermissions(d, dirPerms)
-    }
+    private fun dir(d: Path) = OwnerOnly.dir(d)
 
     /** Two levels by hash (`ab/abcdef…`), so no directory holds tens of thousands of files. */
     private fun name(id: String): String {

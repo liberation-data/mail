@@ -6,7 +6,7 @@ import { delimiter, join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import svc from './service.cjs'
 
-const { findRunning, freePort, holders, installDistJars, javaVersion, jvmOptions, mailCommand, paths, serviceCommand, serviceReady, serviceStatus, signInFromError, stopChild, waitForService } = svc
+const { exitedBeforeAnswer, findRunning, freePort, holders, installDistJars, javaVersion, jvmOptions, mailCommand, outputTail, paths, serviceCommand, serviceReady, serviceStatus, signInFromError, stopChild, waitForService } = svc
 
 const scratch = () => mkdtempSync(join(tmpdir(), 'mail-electron-'))
 
@@ -272,6 +272,43 @@ describe.runIf(process.platform === 'linux')('holders', () => {
       closeSync(fd)
     }
     expect(await holders(join(dir, 'missing.db'))).toEqual([])
+  })
+})
+
+describe('outputTail and exitedBeforeAnswer', () => {
+  it('keeps the last 40 lines, each at most 500 characters', () => {
+    const tail = outputTail()
+    for (let i = 1; i <= 45; i++) tail.add(`line ${i}`)
+    tail.add('x'.repeat(600))
+    const lines = tail.text().split('\n')
+    expect(lines).toHaveLength(40)
+    expect(lines[0]).toBe('line 7')
+    expect(lines.at(-1)).toBe(`${'x'.repeat(500)}…`)
+  })
+
+  it('says why the service stopped before it answered, with what it last said, or without when it said nothing', () => {
+    expect(exitedBeforeAnswer({ code: 1, signal: null, port: 6000, output: 'Exception in thread "main" java.lang.UnsupportedOperationException' }))
+      .toBe('The Mail service exited (code 1) before it answered on port 6000. It said:\nException in thread "main" java.lang.UnsupportedOperationException')
+    expect(exitedBeforeAnswer({ code: null, signal: 'SIGKILL', port: 6000, output: '' })).toBe('The Mail service exited (SIGKILL) before it answered on port 6000')
+  })
+
+  it('puts a service’s last output in the error the wait fails with, as main.cjs wires them', async () => {
+    const port = await freePort()
+    const child = spawn(process.execPath, ['-e', 'console.log("Starting"); console.error("Exception in thread \\"main\\" java.lang.UnsupportedOperationException\\n\\tat java.base/java.nio.file.Files.setPosixFilePermissions(Unknown Source)"); process.exit(1)'], { stdio: ['ignore', 'pipe', 'pipe'] })
+    const tail = outputTail()
+    for (const stream of [child.stdout, child.stderr]) {
+      stream.setEncoding('utf8')
+      stream.on('data', chunk => chunk.split(/\r?\n/).filter(Boolean).forEach(tail.add))
+    }
+    let ended = null
+    let closed = false
+    child.on('exit', (code, signal) => (ended = { code, signal }))
+    child.on('close', () => (closed = true))
+    const stopped = () => (ended && closed ? exitedBeforeAnswer({ ...ended, port, output: tail.text() }) : null)
+    const error = await waitForService(`http://127.0.0.1:${port}`, { timeoutMs: 10000, intervalMs: 10, stopped }).catch(e => e)
+    expect(error.message).toMatch(/^The Mail service exited \(code 1\) before it answered on port \d+\. It said:\n/)
+    expect(error.message).toContain('Starting')
+    expect(error.message).toContain('at java.base/java.nio.file.Files.setPosixFilePermissions')
   })
 })
 

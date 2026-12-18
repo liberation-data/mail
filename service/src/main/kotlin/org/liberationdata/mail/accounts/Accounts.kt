@@ -32,6 +32,7 @@ import org.liberationdata.mail.search.SearchIndex
 import org.liberationdata.mail.store.AccountNode
 import org.liberationdata.mail.store.ContentFiles
 import org.liberationdata.mail.store.MailStore
+import org.liberationdata.mail.store.OwnerOnly
 import org.liberationdata.mail.sync.ContentFetcher
 import org.liberationdata.mail.sync.GmailContent
 import org.liberationdata.mail.sync.MailSync
@@ -39,8 +40,6 @@ import org.liberationdata.mail.sync.SyncEngine
 import org.liberationdata.mail.sync.SyncStoppedException
 import java.nio.file.Files
 import java.nio.file.Path
-import java.nio.file.StandardCopyOption
-import java.nio.file.attribute.PosixFilePermissions
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.LinkedBlockingQueue
@@ -93,16 +92,7 @@ class AccountList(private val file: Path) {
 internal fun oneLineName(name: String?): String? = name?.replace(Regex("\\s+"), " ")?.trim()?.take(200)?.ifEmpty { null }
 
 /** Writes [bytes] to [file] whole or not at all (a temporary file beside it, moved over it), readable only by the user. */
-internal fun writeOwnerOnly(file: Path, bytes: ByteArray) {
-    val owner = PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------"))
-    val tmp = Files.createTempFile(file.toAbsolutePath().parent, ".${file.fileName.toString().substringBefore('.')}-", ".tmp", owner)
-    try {
-        Files.write(tmp, bytes)
-        Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
-    } finally {
-        Files.deleteIfExists(tmp)
-    }
-}
+internal fun writeOwnerOnly(file: Path, bytes: ByteArray) = OwnerOnly.write(file, bytes)
 
 /**
  * One signed-in account at work: its sync, content fetch, outbox and changes, the sync and fetch each on a thread of

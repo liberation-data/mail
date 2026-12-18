@@ -117,6 +117,29 @@ async function waitForService(url, { timeoutMs = 60000, intervalMs = 250, stoppe
 }
 
 /**
+ * The last `max` lines a process printed (stdout and stderr together, in the order they came), each cut to `width`
+ * characters: what the error says when the service stops before it answers (exitedBeforeAnswer), so the reason (a
+ * Java exception, say) is in the message itself and not only in the log. The service prints no secrets: it logs where
+ * a token is kept and HTTP statuses, never a token or a password.
+ */
+function outputTail({ max = 40, width = 500 } = {}) {
+  const lines = [];
+  return {
+    add(line) {
+      lines.push(line.length > width ? `${line.slice(0, width)}…` : line);
+      if (lines.length > max) lines.shift();
+    },
+    text: () => lines.join('\n'),
+  };
+}
+
+/** Why the service is no use: it exited (code, or the signal that stopped it) before it answered, and what it last said. */
+function exitedBeforeAnswer({ code, signal, port, output = '' }) {
+  const why = `The Mail service exited (${signal ?? `code ${code}`}) before it answered on port ${port}`;
+  return output ? `${why}. It said:\n${output}` : why;
+}
+
+/**
  * The pids of this user's processes that have file open, on Linux from /proc (a process another user runs can't be
  * read, and can't be writing this user's mail either); on a Mac with lsof; elsewhere none.
  */
@@ -408,6 +431,7 @@ module.exports = {
   MAIN_CLASS,
   WATCH_CLASS,
   commandLine,
+  exitedBeforeAnswer,
   findRunning,
   freePort,
   holders,
@@ -415,6 +439,7 @@ module.exports = {
   javaVersion,
   jvmOptions,
   mailCommand,
+  outputTail,
   paths,
   serviceCommand,
   serviceFiles,

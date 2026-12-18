@@ -56,16 +56,7 @@ class FileSecrets(private val file: java.nio.file.Path) : Secrets {
         else LinkedHashMap()
 
     @Synchronized
-    private fun save(map: Map<String, String>) {
-        val owner = java.nio.file.attribute.PosixFilePermissions.asFileAttribute(java.nio.file.attribute.PosixFilePermissions.fromString("rw-------"))
-        val tmp = java.nio.file.Files.createTempFile(file.toAbsolutePath().parent, ".secrets-", ".tmp", owner)
-        try {
-            java.nio.file.Files.write(tmp, json.writeValueAsBytes(map))
-            java.nio.file.Files.move(tmp, file, java.nio.file.StandardCopyOption.REPLACE_EXISTING, java.nio.file.StandardCopyOption.ATOMIC_MOVE)
-        } finally {
-            java.nio.file.Files.deleteIfExists(tmp)
-        }
-    }
+    private fun save(map: Map<String, String>) = writeOwnerOnly(file, json.writeValueAsBytes(map))
 
     override fun get(name: String): String? = all()[name]
     @Synchronized override fun put(name: String, value: String) = save(all().also { it[name] = value })
