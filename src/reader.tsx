@@ -123,7 +123,10 @@ export function messageTarget(t: Thread, last: string | null): string | null {
   return last && t.messages.some(m => m.id === last) ? last : (t.messages.at(-1)?.id ?? null)
 }
 
-/** A message's ⋯ button: its own menu, opened by a click, the Menu key or Shift+F10, focus back on it after. */
+/**
+ * A message's ⋯ button: its own menu, opened by a click, Return, Space, the Menu key or Shift+F10, focus back on it
+ * after. From the keyboard the menu opens on its first item, as the Menu key opens it, so the focus is seen (HIG §2).
+ */
 function MessageMore({ items, from }: { readonly items: () => readonly MenuItem[]; readonly from: string }) {
   const context = useContextMenu({ items, label: `Actions for the message from ${from}` })
   return (
@@ -133,8 +136,15 @@ function MessageMore({ items, from }: { readonly items: () => readonly MenuItem[
         size="small"
         className="message-more"
         aria-haspopup="menu"
+        aria-expanded={context.open}
         aria-label={`More actions for the message from ${from}`}
         {...context.target}
+        onKeyDown={e => {
+          const opens = (e.key === 'Enter' || e.key === ' ') && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey
+          if (!opens) return context.target.onKeyDown(e)
+          // As the Menu key: its preventDefault keeps the button's own click from opening it again.
+          context.target.onKeyDown({ key: 'ContextMenu', shiftKey: false, currentTarget: e.currentTarget, preventDefault: () => e.preventDefault() } as typeof e)
+        }}
         onClick={e => {
           // As a right-click on it, the menu under the button.
           const box = e.currentTarget.getBoundingClientRect()
