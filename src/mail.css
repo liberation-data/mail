@@ -57,14 +57,10 @@ textarea {
   transform: translateX(-50%);
 }
 
-.app-icon {
-  display: grid;
-  place-items: center;
-  inline-size: 56px;
-  block-size: 56px;
-  border-radius: 14px;
-  color: white;
-  background: linear-gradient(160deg, #5aa2ff, #1f5fd1);
+.about-icon {
+  /* The app's own icon, which draws its rounded square and margin. */
+  inline-size: 96px;
+  block-size: 96px;
 }
 
 /* ---- Sidebar ---- */

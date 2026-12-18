@@ -34,6 +34,7 @@ import { signedIn, useAccounts } from './accounts'
 import { SOURCE } from './source'
 import { ServiceAccountsSettings, Welcome } from './accountsView'
 import { setNewestFirst, useNewestFirst } from './readingPrefs'
+import appIcon from './app-icon.png'
 
 // Each kind of window opens where it was last left (Compose where the last message was written), kept in this browser.
 export const desk = createDesk({ storageScope: 'mail', layouts: localLayoutStore('mail', 'mail') })
@@ -299,10 +300,21 @@ function AccountsSettings() {
 
 const APP: DeskApp = {
   name: 'Liberation Mail',
-  icon: <span className="app-icon"><Icon name="inbox" size={28} /></span>,
-  version: '0.0.1 (prototype)',
+  icon: <img className="about-icon" src={appIcon} alt="" />,
+  version: '0.0.1',
   description: 'Mail that stays on your computer, with search that understands you.',
-  note: 'A prototype: all mail here is made up, and the AI is simulated.',
+  links: [
+    { label: 'Website', url: 'https://liberation-data.com/mail/' },
+    { label: 'Source code', url: 'https://github.com/liberation-data/mail' },
+  ],
+  legal: (
+    <>
+      Made by Jasper Blues, with Claude as AI assistant.
+      <br />
+      Open source under the Apache License 2.0. © 2026 Liberation Data.
+    </>
+  ),
+  note: SOURCE === 'service' ? 'An early build: sending from Zoho and iCloud, and the local models, are still to come.' : 'A demo with made-up mail: the AI is simulated.',
   settings: {
     layout: 'sidebar',
     appearance: { scheme: true, look: true },

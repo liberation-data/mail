@@ -111,3 +111,18 @@ describe('resist / unresist', () => {
     expect(resist(84 + 300, 1) - resist(84 + 300, 0)).toBeCloseTo((0.42 - 0.35) * (300 - 160), 6)
   })
 })
+
+import { chaseLimit } from './swipe'
+
+describe('how fast a wheel swipe may move the row', () => {
+  it('is slow up to the open button and through its detent, so a flick stops there', () => {
+    expect(chaseLimit(0)).toBe(chaseLimit(84))
+    expect(chaseLimit(-200)).toBe(chaseLimit(0))
+  })
+  it('is faster past the detent, on the way to Trash', () => {
+    const past = 600
+    expect(resist(past)).toBeGreaterThan(84 + 24)
+    expect(chaseLimit(past)).toBeGreaterThan(chaseLimit(0))
+    expect(chaseLimit(-past)).toBe(chaseLimit(past))
+  })
+})

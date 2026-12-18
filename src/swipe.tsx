@@ -47,7 +47,14 @@ const WHEEL_END_MS = 120 // a trackpad swipe ends when its wheel events stop thi
 const GLIDE_STEPS = 4 // this many steps in a row, each a steady fraction of the last, are a glide, not fingers
 const LINE_PX = 16 // a wheel that counts in lines (a tilt wheel): px per line
 const MAX_STEP = 40 // px: the most one wheel step counts
-const MAX_SPEED = 1500 // px/s of finger travel: a wheel swipe's row chases the fingers no faster, so a big flick moves, not jumps
+const MAX_SPEED = 1500 // px/s of finger travel: up to the open button, a wheel swipe's row chases the fingers no faster, so a big flick stops at the button
+const FULL_SPEED = 3500 // px/s past the button's detent: a swipe on to Trash is meant, and the resistance and the latch still guard it
+
+/**
+ * How fast a wheel swipe's row may chase the fingers, by where it is (finger travel): slow to the open button and
+ * through its detent, where a flick should stop; faster beyond, where only a long, intended swipe gets.
+ */
+export const chaseLimit = (raw: number) => (Math.abs(raw) < OPEN + DETENT / DETENT_RESIST ? MAX_SPEED : FULL_SPEED)
 
 /**
  * One wheel step across, in px, at most MAX_STEP. A laptop trackpad under Linux sends a quick flick as a few
@@ -310,7 +317,7 @@ export function SwipeRow({ leading, trailing, children }: { readonly leading: Ro
   }
 
   /**
-   * A wheel swipe: the fingers are at `target`, and the row chases them at MAX_SPEED at most. What is drawn is
+   * A wheel swipe: the fingers are at `target`, and the row chases them at chaseLimit at most. What is drawn is
    * what counts, so a flick that the row hasn't caught up with when the fingers stop ends where it is seen.
    */
   const chase = (target: number) => {
@@ -322,7 +329,7 @@ export function SwipeRow({ leading, trailing, children }: { readonly leading: Ro
       const dt = Math.max(0, Math.min(0.032, (now - last) / 1000))
       last = now
       const gap = l.target - l.raw
-      const most = MAX_SPEED * dt
+      const most = chaseLimit(l.raw) * dt
       follow(l.raw + Math.max(-most, Math.min(most, gap)))
       l.chaseFrame = Math.abs(l.target - l.raw) < 0.5 ? 0 : requestAnimationFrame(step)
     }
