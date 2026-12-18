@@ -57,7 +57,10 @@ class ImapChanges(
     private val store: MailStore,
     private val account: String,
     private val log: (String) -> Unit = ::println,
-    /** Asks the account's sync to run now: after a move whose new UID isn't known, or mail not where it was. */
+    /**
+     * Asks the account's sync to run now: after a move whose new UID isn't known, mail not where it was, or a change
+     * cut off by the connection (it may be half made on the server).
+     */
     private val syncSoon: () -> Unit = {},
     /** Extensions Mail acts as if the server lacked (MOVE, UIDPLUS): for tests of the paths taken without them. */
     private val lacking: Set<String> = emptySet(),
@@ -83,12 +86,21 @@ class ImapChanges(
         } catch (e: ChangeFailedException) {
             throw e
         } catch (e: ImapSignInException) {
+            // A connection lost and not made again may have come after a move was sent: the sync puts the store right.
+            if (!e.refused) syncSoon()
             // Already in words, without the password.
             throw ChangeFailedException(e.message ?: "Mail couldn't sign in to $service.")
         } catch (e: FolderNotFoundException) {
             syncSoon()
             throw ChangeFailedException("A folder Mail uses is gone from $service. Mail is reading its folders again; try again in a moment.")
         } catch (e: MessagingException) {
+            // The server may have made part of it (a MOVE whose answer was lost, a COPY before \Deleted): the sync
+            // brings the store to what the server holds now, not at the next round.
+            syncSoon()
+            throw ChangeFailedException("$service didn't make the change (${e.javaClass.simpleName}). Try again in a moment.")
+        } catch (e: IllegalStateException) {
+            // Angus's "not allowed on a closed folder", when the server drops a folder mid-change: as above.
+            syncSoon()
             throw ChangeFailedException("$service didn't make the change (${e.javaClass.simpleName}). Try again in a moment.")
         } finally {
             // Counted once the store is written, still under the lock: a sync round that read the store while this

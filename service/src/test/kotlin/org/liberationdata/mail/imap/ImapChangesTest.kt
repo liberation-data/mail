@@ -419,6 +419,24 @@ class ImapChangesTest {
     }
 
     @Test
+    fun `a change cut off after the COPY asks for a sync at once, and says so in words`() {
+        folder("Archive")
+        append("INBOX", message("Cut"))
+        append("INBOX", message("Theirs"), Flags.Flag.DELETED)
+        sync()
+        val t = thread("Cut")
+        // The server goes away once the message is copied and marked deleted, before its new UID is looked for.
+        val e = assertFailsWith<ChangeFailedException> {
+            ImapChanges(connection, store, acct, log = { green.stop() }, syncSoon = { syncAsked++ }, lacking = setOf("MOVE", "UIDPLUS"))
+                .apply(t.id, ThreadChange(mailbox = "archive"))
+        }
+        assertEquals(1, syncAsked, "the store is put right by the sync now, not at the next round")
+        assertContains(e.message!!, "127.0.0.1")
+        assertFalse(password in e.message!!)
+        assertTrue(connection.changing.tryLock().also { if (it) connection.changing.unlock() }, "the lock is let go")
+    }
+
+    @Test
     fun `a server that turns the password down is said in words, never with the password`() {
         append("INBOX", message("Hi"))
         sync()
