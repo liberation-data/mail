@@ -39,7 +39,7 @@ With no flags the heap grew to 1 GB committed (207 MB used) and none came back. 
 The service keeps the accounts (README, "Signing in"); the app asks it, `GET /api/accounts`, after the service starts and whenever the page says they changed (`mailNative.accountsChanged()`):
 
 - **signed-out** (no account signed in): the window shows the first-run screen, Sign in with Google, instead of the mail. An account whose sign-in is gone from the keyring shows as signed out in Settings › Accounts, with Sign in again.
-- **expired**: Gmail refused a refresh (`invalid_grant`, or a 401), as the service's log or `/api/sync/status`'s `lastError` says; checked every 30 s. A dialog says so once and points to Settings › Accounts; a later successful sync puts it back to signed-in.
+- **expired**: Gmail refused a refresh (`invalid_grant`, or a 401), as the service's log or the light `/api/sync/status?light=1`'s `lastError` says; checked every 30 s. A dialog says so once and points to Settings › Accounts; a later successful sync puts it back to signed-in.
 
 A sign-in starts in the app, not the page: `mailNative.startSignIn()` asks main.cjs, which asks the service (`POST /api/accounts/sign-in`, with the run's secret) for Google's page and opens it in the system browser, only if it is `https://accounts.google.com/`. The page then asks the service every second how it went. Naming an account and signing out go through the page's `/api/accounts/<id>` (PUT, DELETE), which app-protocol.cjs passes on with the secret (`pageWrite`), as it does a send.
 

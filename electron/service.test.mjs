@@ -22,8 +22,10 @@ const listen = handler =>
     server.listen(0, '127.0.0.1', () => resolve(`http://127.0.0.1:${server.address().port}`))
   })
 const STATUS = { account: null, running: false, stored: null, lastError: null }
+const asked = []
 const mailService = (status = STATUS) => (req, res) => {
-  if (req.url === '/api/sync/status') {
+  asked.push(req.url)
+  if (req.url.split('?')[0] === '/api/sync/status') {
     res.setHeader('content-type', 'application/json')
     res.end(JSON.stringify(status))
   } else if (req.url === '/api/ready') {
@@ -181,7 +183,7 @@ describe('freePort', () => {
 describe('serviceStatus and waitForService', () => {
   it('waits on the ready check, not the status: a status that counts slowly does not hold the start up', async () => {
     const slow = (req, res) => {
-      if (req.url === '/api/sync/status') return void setTimeout(() => res.end(JSON.stringify(STATUS)), 3000)
+      if (req.url.startsWith('/api/sync/status')) return void setTimeout(() => res.end(JSON.stringify(STATUS)), 3000)
       mailService()(req, res)
     }
     const started = Date.now()
@@ -201,6 +203,14 @@ describe('serviceStatus and waitForService', () => {
     await new Promise(resolve => { server.close(resolve) })
     server = null
     expect(await serviceStatus(await listen((_, res) => res.end('<html>')))).toBeNull()
+  })
+
+  it('asks for the light status, without counts, when told: what the sign-in check reads', async () => {
+    asked.length = 0
+    const url = await listen(mailService({ ...STATUS, lastSyncAt: '2026-12-18T00:00:00Z' }))
+    expect(await serviceStatus(url, 1000, { light: true })).toMatchObject({ running: false, lastSyncAt: '2026-12-18T00:00:00Z' })
+    expect(await serviceStatus(url)).toMatchObject({ running: false })
+    expect(asked).toEqual(['/api/sync/status?light=1', '/api/sync/status'])
   })
 
   it('is null, not a wait for ever, when something holds the port and never answers', async () => {
@@ -251,7 +261,7 @@ describe('findRunning', () => {
 
   it('reuses a serve whose status counts slowly, by its ready check; and an older serve with no ready check, by its status', async () => {
     const slow = (req, res) => {
-      if (req.url === '/api/sync/status') return // counts for longer than any ask waits
+      if (req.url.startsWith('/api/sync/status')) return // counts for longer than any ask waits
       mailService()(req, res)
     }
     const serve = port => async () => ['java', 'org.liberationdata.mail.MainKt', 'serve', '--port', String(port)]
@@ -270,8 +280,11 @@ describe('findRunning', () => {
     const lastError = 'Refreshing the OAuth token failed: HTTP 400 invalid_grant'
     const url = await listen(mailService({ ...STATUS, lastError }))
     const serve = async () => ['java', 'org.liberationdata.mail.MainKt', 'serve', '--port', String(new URL(url).port)]
+    asked.length = 0
     const found = await findRunning('/x/mail.db', { find: async () => [12], argsOf: serve })
     expect(found.reuse.status.lastError).toBe(lastError)
+    // The light status: lastError without the counts.
+    expect(asked).toEqual(['/api/ready', '/api/sync/status?light=1'])
   })
 
   it('refuses a process that is not Mail, whether it answers /api/ready with 404 or with another shape', async () => {

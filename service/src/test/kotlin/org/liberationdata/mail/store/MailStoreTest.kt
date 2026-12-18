@@ -122,4 +122,90 @@ class MailStoreTest {
         assertEquals(6, c.edges)
         assertEquals(false, store.thread(Ids.thread(acct, "t1"))!!.unread)
     }
+
+    @Test
+    fun `the status's counts agree with the lists and leave other accounts out`() {
+        store.saveFetched(acct, listOf(
+            Mapping.parse(acct, gm("m1", "t1", 1000, listOf("INBOX", "STARRED"))),
+            Mapping.parse(acct, gm("m2", "t2", 2000, listOf("INBOX", "CATEGORY_PROMOTIONS"))),
+            Mapping.parse(acct, gm("m3", "t3", 3000, listOf("SENT"), from = "me@example.com")),
+            Mapping.parse(acct, gm("m4", "t4", 4000, listOf("TRASH", "STARRED"))),
+            Mapping.parse(acct, gm("m5", "t5", 5000, listOf("CATEGORY_PERSONAL"))),
+        ))
+        store.saveStubs(acct, listOf(stub("m6", "t6", 1)))
+        val (m1, t1) = Ids.message(acct, "m1") to Ids.thread(acct, "t1")
+        store.saveContent(listOf(MailStore.Content(m1, t1, BodyNode(m1, t1, acct, 1000, "Hello", "Ada", "Hi", true), listOf(
+            AttachmentNode("$m1:a:1", m1, acct, t1, 1000, "1", null, "a.pdf", "application/pdf", 3, inline = false, listed = true, localPath = "files/a"),
+            AttachmentNode("$m1:a:2", m1, acct, t1, 1000, "2", null, "b.png", "image/png", 3, inline = true, listed = false),
+        ))))
+        store.markBodyless(listOf(Ids.message(acct, "m2")))
+        val other = Ids.account("other@example.com")
+        store.saveAccount(AccountNode(id = other, provider = "gmail", email = "other@example.com"))
+        store.saveFetched(other, listOf(Mapping.parse(other, gm("o1", "u1", 1000, listOf("INBOX")))))
+
+        val shared = store.sharedCounts()
+        val s = store.stored(acct, shared)
+        assertEquals(Place.entries.associate { it.id to store.threads(acct, it, 100, null).size.toLong() }, s.places)
+        assertEquals(Place.entries.associate { it.id to store.placeCount(acct, it) }, s.places)
+        assertEquals(mapOf("inbox" to 1L, "quiet" to 1L, "flagged" to 1L, "sent" to 1L, "drafts" to 0L, "archive" to 1L, "trash" to 1L, "media" to 1L), s.places)
+        assertEquals(MailStore.Counts(messages = 6, fetched = 5, unfetchable = 0, threads = 5, people = shared.people, labels = 6, edges = shared.edges), s.counts)
+        assertEquals(MailStore.ContentCounts(bodies = 1, bodyless = 1, waiting = 3, attachments = 2, listed = 1, files = 1), s.content)
+        assertEquals(s.counts, store.counts(acct))
+        assertEquals(s.content, store.contentCounts(acct))
+        assertEquals(s.places, store.placeCounts(acct))
+        assertEquals(1, store.stored(other, shared).counts.messages)
+        // An account with nothing stored: none of each, not a missing row.
+        assertEquals(0, store.stored(Ids.account("nobody@example.com"), shared).places.values.sum())
+    }
+
+    @Test
+    fun `the status's counts find an account's nodes by index, never by a scan of every node of the label`() {
+        // Each was a scan of every message, thread or file once: 21 of them an account took seconds every 30 on a
+        // mailbox of 20,000 threads. SQLite says SEARCH for a lookup by an index; SCAN (other than of the result) is a scan.
+        for (q in listOf(MailStore.MESSAGE_GROUPS, MailStore.ATTACHMENT_GROUPS, MailStore.THREAD_COUNT) + Place.entries.map(MailStore::placeCountCypher)) {
+            val plan = store.planOf(q, mapOf("a" to acct))
+            assertTrue(plan.any { it.trim().startsWith("SEARCH") && "USING INDEX" in it }, "$q\n${plan.joinToString("\n")}")
+            assertTrue(plan.none { it.trim().startsWith("SCAN n") }, "$q\n${plan.joinToString("\n")}")
+        }
+    }
+
+    @Test
+    fun `the status's grouped counts equal a count a query, as before, on every mix of fetched, body and file states`() {
+        val other = Ids.account("other@example.com")
+        store.saveAccount(AccountNode(id = other, provider = "gmail", email = "other@example.com"))
+        for (a in listOf(acct, other)) {
+            fun id(p: String) = Ids.message(a, p)
+            fun tid(p: String) = Ids.thread(a, p)
+            store.saveFetched(a, (1..6).map { Mapping.parse(a, gm("f$it", "t$it", it * 1000L, listOf("INBOX"))) })
+            store.saveStubs(a, (1..4).map { MessageNode(id = id("s$it"), account = a, providerId = "s$it", threadId = tid("s$it"), listOrder = it.toLong()) })
+            store.markUnfetchable(listOf(MessageNode(id = id("s1"), account = a, providerId = "s1", threadId = tid("s1"))))
+            store.markUnfetchable(listOf(MessageNode(id = id("s2"), account = a, providerId = "s2", threadId = tid("s2"))))
+            store.markBodyless(listOf(id("f1"), id("s2"), id("s3")))
+            var k = 0
+            fun file(m: String, account: String?, listed: Boolean?, path: String?) =
+                AttachmentNode("$m:a:${++k}", m, account, null, 1000, "$k", null, "x", "image/png", 3, inline = false, listed = listed, localPath = path)
+            store.saveContent(listOf(
+                MailStore.Content(id("f2"), tid("t2"), null, listOf(file(id("f2"), a, true, "p"), file(id("f2"), a, true, null), file(id("f2"), a, false, "p"), file(id("f2"), a, null, null))),
+                MailStore.Content(id("f3"), tid("t3"), null, listOf(file(id("f3"), a, null, "p"), file(id("f3"), null, true, "p"), file(id("f3"), a, false, null))),
+                MailStore.Content(id("s4"), tid("s4"), null, emptyList()),
+            ))
+        }
+        for (a in listOf(acct, other, Ids.account("nobody@example.com"))) {
+            fun c(where: String, label: String = "Message", v: String = "m") = store.count("MATCH ($v:$label) WHERE $v.account = ${'$'}a$where RETURN count($v)", mapOf("a" to a))
+            val s = store.stored(a)
+            assertEquals(MailStore.Counts(
+                messages = c(""), fetched = c(" AND m.fetched = true"), unfetchable = c(" AND m.fetched = false"),
+                threads = c(" AND t.mailbox IS NOT NULL", "Thread", "t"), people = store.count("MATCH (p:Person) RETURN count(p)", emptyMap()),
+                labels = c("", "Label", "l"), edges = store.count("MATCH ()-[e]->() RETURN count(e)", emptyMap()),
+            ), s.counts)
+            assertEquals(MailStore.ContentCounts(
+                bodies = c(" AND m.bodyFetched = true"), bodyless = c(" AND m.bodyFetched = false"), waiting = c(" AND m.fetched = true AND m.bodyFetched IS NULL"),
+                attachments = c("", "Attachment", "x"), listed = c(" AND x.listed = true", "Attachment", "x"), files = c(" AND x.localPath IS NOT NULL", "Attachment", "x"),
+            ), s.content)
+            assertEquals(Place.entries.associate { p -> p.id to store.count("MATCH (t:Thread) WHERE t.account = ${'$'}a AND ${placeWhere(p)} RETURN count(t)", mapOf("a" to a)) }, s.places)
+        }
+        // Not all zero: the mixes are there.
+        val s = store.stored(acct).content
+        assertEquals(listOf(3L, 3L, 3L, 6L, 2L, 3L), listOf(s.bodies, s.bodyless, s.waiting, s.attachments, s.listed, s.files))
+    }
 }
