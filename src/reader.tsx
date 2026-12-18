@@ -5,6 +5,7 @@ import type { Attachment, Message, Thread } from './data'
 import { Icon } from './icons'
 import { SANDBOX, srcdoc } from './mailHtml'
 import { historyStart, opensWith } from './quotes'
+import { inReadingOrder, useNewestFirst } from './readingPrefs'
 import { parsePlain } from '@liberation-data/desk/editor'
 import type { Block } from '@liberation-data/desk/editor'
 import { loadBodies, SOURCE } from './source'
@@ -70,6 +71,15 @@ function MailHtml({ html, remote }: { readonly html: string; readonly remote: bo
   )
 }
 
+/** The nearest ancestor that scrolls: the reader's pane. */
+function scrollerOf(el: HTMLElement | null): HTMLElement | null {
+  for (let e = el?.parentElement ?? null; e; e = e.parentElement) {
+    const y = getComputedStyle(e).overflowY
+    if ((y === 'auto' || y === 'scroll') && e.scrollHeight > e.clientHeight) return e
+  }
+  return null
+}
+
 /** Plain text as its writer laid it out: paragraphs, lists, and quotes with a bar for each level (Desk's parsePlain). */
 function Blocks({ blocks, start = -1 }: { readonly blocks: readonly Block[]; readonly start?: number }) {
   return blocks.map((b, i) => {
@@ -125,15 +135,17 @@ export function Reader({
     if (showing && SOURCE === 'service') for (const id of showing.split('\n')) void loadBodies(id)
   }, [showing])
 
-  // A new thread opens its newest message, or what is new since your last reply (opensWith), and a long thread
-  // scrolls to the first of those, so the new message is in sight rather than below a page of older ones.
+  // A new thread opens its newest message, or what is new since your last reply (opensWith). Newest first (the
+  // default, readingPrefs.ts), those are at the top and the reader opens at the subject; oldest first, a long thread
+  // scrolls to the first of them, so the new message is in sight rather than below a page of older ones.
+  const newest = useNewestFirst()
   const scrollTo = useRef<string | null>(null)
   const list = useRef<HTMLOListElement>(null)
   useEffect(() => {
     if (!thread) return
     const ids = opensWith(thread.messages, Boolean(thread.unread || wasUnread), ME)
     setOpen(new Set(ids))
-    scrollTo.current = thread.messages.length > 1 ? (ids[0] ?? null) : null
+    scrollTo.current = thread.messages.length > 1 ? ((newest ? ids.at(-1) : ids[0]) ?? null) : null
     // Only when the thread changes, not as it is marked read.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [thread?.id])
@@ -143,6 +155,11 @@ export function Reader({
     const id = scrollTo.current
     if (!id || !open.has(id)) return
     scrollTo.current = null
+    if (newest) {
+      // At the top already: the pane only has to be back at its start, where the subject is.
+      scrollerOf(list.current)?.scrollTo({ top: 0 })
+      return
+    }
     const item = [...(list.current?.children ?? [])].find(e => (e as HTMLElement).dataset.message === id)
     item?.scrollIntoView({ block: 'start' })
   }, [open])
@@ -201,7 +218,7 @@ export function Reader({
         </aside>
       )}
       <ol className="messages" ref={list}>
-        {thread.messages.map(m => {
+        {inReadingOrder(thread.messages, newest).map(m => {
           const isOpen = open.has(m.id)
           return (
             <li key={m.id} className="message" data-message={m.id} data-open={isOpen || undefined}>
