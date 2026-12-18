@@ -44,6 +44,9 @@ class SyncEngineTest {
     private var failOn: String? = null
     /** Gmail keeps history from here on; an older startHistoryId is answered 404. */
     private var historyFloor = 0L
+    /** A message's own From, and its Authentication-Results headers topmost first, where a test gives them. */
+    private val fromOf = HashMap<String, String>()
+    private val authOf = HashMap<String, List<String>>()
 
     init {
         for (i in 1..23) mailbox["m$i"] = Triple("t${(i + 1) / 2}", listOf("INBOX") + if (i % 3 == 0) listOf("UNREAD") else emptyList(), i * 1000L)
@@ -82,8 +85,8 @@ class SyncEngineTest {
                 val (thread, labels, at) = mailbox[id] ?: return reply(ex, 404, mapOf("error" to mapOf("code" to 404)))
                 mapOf(
                     "id" to id, "threadId" to thread, "labelIds" to labels, "snippet" to "snippet $id", "internalDate" to at.toString(), "sizeEstimate" to 100,
-                    "payload" to mapOf("mimeType" to "text/plain", "headers" to listOf(
-                        mapOf("name" to "From", "value" to "Sender ${id.drop(1).toInt() % 4} <s${id.drop(1).toInt() % 4}@example.org>"),
+                    "payload" to mapOf("mimeType" to "text/plain", "headers" to authOf[id].orEmpty().map { mapOf("name" to "Authentication-Results", "value" to it) } + listOf(
+                        mapOf("name" to "From", "value" to (fromOf[id] ?: "Sender ${id.drop(1).toInt() % 4} <s${id.drop(1).toInt() % 4}@example.org>")),
                         mapOf("name" to "To", "value" to "me@example.com"),
                         mapOf("name" to "Subject", "value" to "Thread $thread"),
                         mapOf("name" to "Message-ID", "value" to "<$id@example.org>"),
@@ -193,6 +196,47 @@ class SyncEngineTest {
             assertEquals(1, lines.count { "by their subjects" in it })
             engine(store, log = lines::add).run()
             assertEquals(1, lines.count { "by their subjects" in it }, "once")
+        }
+    }
+
+    @Test
+    fun `a sync round of mixed mail - only domains Gmail's own header passed are looked up, at most 25 a round`() {
+        // m1 passed; m2 failed; m3 has no header; m4 failed at Gmail with a forged pass below it; m5 passed for
+        // another domain than its From; m6 is a pass from a header that isn't Gmail's; m8 the user sent.
+        val gmail = { d: String, r: String -> "mx.google.com; dkim=pass header.i=@$d; dmarc=$r (p=REJECT) header.from=$d" }
+        fromOf += mapOf("m1" to "a@pass.example", "m2" to "b@fail.example", "m3" to "c@none.example", "m4" to "d@spoof.example", "m5" to "e@from.example", "m6" to "f@other.example", "m8" to "g@sent.example")
+        authOf += mapOf(
+            "m1" to listOf(gmail("pass.example", "pass")),
+            "m2" to listOf(gmail("fail.example", "fail")),
+            "m4" to listOf(gmail("spoof.example", "fail"), gmail("spoof.example", "pass")),
+            "m5" to listOf(gmail("elsewhere.example", "pass")),
+            "m6" to listOf("mx.example.net; dmarc=pass header.from=other.example"),
+            "m8" to listOf(gmail("sent.example", "pass")),
+        )
+        mailbox["m8"] = mailbox["m8"]!!.copy(second = listOf("SENT"))
+        // Thirty more that passed, each its own domain: more than one round looks up.
+        for (i in 30 until 60) {
+            mailbox["m$i"] = Triple("t$i", listOf("INBOX"), i * 1000L)
+            fromOf["m$i"] = "news@brand$i.example"
+            authOf["m$i"] = listOf(gmail("brand$i.example", "pass"))
+        }
+        MailStore(dir.resolve("mail.db")).use { store ->
+            engine(store).run()
+            val asked = Collections.synchronizedList(mutableListOf<String>())
+            val files = org.liberationdata.mail.store.ContentFiles(dir)
+            val ca = org.liberationdata.mail.pictures.TestMarks()
+            val pictures = org.liberationdata.mail.pictures.SenderPictures(
+                store, files, enabled = { true },
+                dns = { name -> asked += name; org.liberationdata.mail.pictures.TxtAnswer.None },
+                marks = { error("never fetched: no policy") },
+                certificates = org.liberationdata.mail.pictures.MarkCertificates(ca.anchors, ca.crls()), log = {},
+            )
+            val domains = (30 until 60).map { "brand$it.example" } + "pass.example"
+            assertEquals(domains.sorted(), store.dmarcDomains(acct).sorted())
+            assertEquals(25, pictures.refresh(acct))
+            assertEquals(6, pictures.refresh(acct))
+            assertEquals(0, pictures.refresh(acct))
+            assertEquals(domains.map { "_dmarc.$it" }.sorted(), asked.sorted())
         }
     }
 

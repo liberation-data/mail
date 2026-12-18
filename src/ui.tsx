@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useState, useSyncExternalStore } from 'react'
 import type { ReactNode } from 'react'
 import { NOW, person } from './data'
 import type { Attachment, Message } from './data'
@@ -74,6 +74,27 @@ export function initialsOf(name: string): string {
 /** The initials an avatar shows: the name's, else the address's (before the @), else none (a person drawn instead). */
 export const avatarInitials = (name: string, email: string): string => initialsOf(name) || initialsOf(email.split('@')[0] ?? '')
 
+let pictureLookups = true
+const pictureListeners = new Set<() => void>()
+const pictureLookupsOn = () => pictureLookups
+
+/**
+ * Settings › Privacy › Look up sender pictures, as the app last set it: turned off, avatars draw no picture at once,
+ * not even one a thread loaded before names, so nothing is asked for afterwards (the service forgets them as well).
+ */
+export function setPictureLookups(on: boolean): void {
+  if (on === pictureLookups) return
+  pictureLookups = on
+  for (const l of pictureListeners) l()
+}
+
+const subscribePictureLookups = (l: () => void) => {
+  pictureListeners.add(l)
+  return () => {
+    pictureListeners.delete(l)
+  }
+}
+
 /**
  * A person's initials on their colour, or their picture (a sender's logo, from the service) in the same circle once it
  * has loaded: the initials stay until then, and if it never loads. The picture is only ever an <img>, which draws an SVG
@@ -83,18 +104,20 @@ export function Avatar({ id, size = 32, name, picture }: { readonly id: string; 
   const p = person(id)
   const initials = avatarInitials(name ?? p.name, p.email)
   const [loaded, setLoaded] = useState<string | null>(null)
+  const lookups = useSyncExternalStore(subscribePictureLookups, pictureLookupsOn, pictureLookupsOn)
+  const shown = lookups ? picture : undefined
   return (
     <span className="avatar" aria-hidden="true" style={{ width: size, height: size, fontSize: size * 0.4, ['--hue' as string]: p.hue }}>
       {initials || <Icon name="person" size={Math.round(size * 0.6)} />}
-      {picture && (
+      {shown && (
         <img
-          key={picture}
+          key={shown}
           className="avatar-picture"
-          src={picture}
+          src={shown}
           alt=""
           draggable={false}
-          data-loaded={loaded === picture || undefined}
-          onLoad={() => setLoaded(picture)}
+          data-loaded={loaded === shown || undefined}
+          onLoad={() => setLoaded(shown)}
           onError={() => setLoaded(null)}
         />
       )}

@@ -31,7 +31,7 @@ import { QuickLook, quickLookTitle } from './quickLook'
 import { DOWNLOAD_CHOICES, setDownloadChoice, useDownloadChoice } from './attachments'
 import type { DownloadChoice } from './attachments'
 import { useCanUndo } from './store'
-import { Commands, MODELS } from './ui'
+import { Commands, MODELS, setPictureLookups } from './ui'
 import { originalRoute, setComposeOpener } from './outbox'
 import { OutboxToasts } from './outboxView'
 import { signedIn, useAccounts, usePreferences } from './accounts'
@@ -317,13 +317,24 @@ function PrivacySettings() {
 function ServicePictureLookups() {
   const [prefs, save] = usePreferences()
   const [error, setError] = useState<string | null>(null)
+  const kept = prefs?.pictureLookups
+  useEffect(() => {
+    if (kept !== undefined) setPictureLookups(kept)
+  }, [kept])
   // A service from before the setting has none to change.
-  if (!prefs || prefs.pictureLookups === undefined) return null
+  if (!prefs || kept === undefined) return null
   return (
     <>
       <Toggle
-        checked={prefs.pictureLookups}
-        onChange={(on: boolean) => void save({ pictureLookups: on }).then(setError)}
+        checked={kept}
+        onChange={(on: boolean) => {
+          // Turned off, the avatars stop drawing pictures at once: none is asked for, even of the service, from then on.
+          setPictureLookups(on)
+          void save({ pictureLookups: on }).then(e => {
+            setError(e)
+            if (e) setPictureLookups(kept)
+          })
+        }}
         label="Look up sender pictures"
         description={PICTURE_LOOKUPS_HELP}
       />
