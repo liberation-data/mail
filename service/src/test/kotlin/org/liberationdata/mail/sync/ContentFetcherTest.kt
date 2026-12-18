@@ -38,10 +38,12 @@ class ContentFetcherTest {
     private val fullGets = Collections.synchronizedList(mutableListOf<String>())
     private val attachmentGets = Collections.synchronizedList(mutableListOf<String>())
     private val day = 86_400_000L
-    private val now = 100 * day
+    private val now = 1000 * day
     private val acct = Ids.account("me@example.com")
     /** id to days ago; m1 the oldest. */
-    private val ages = linkedMapOf("m1" to 40L, "m2" to 20L, "m3" to 10L, "m4" to 2L, "m5" to 1L, "m6" to 0L)
+    /** A message's file, when it isn't the 3 bytes "PDF" (not a PDF that draws). */
+    private val fileBytes = ConcurrentHashMap<String, ByteArray>()
+    private val ages = linkedMapOf("m1" to 200L, "m2" to 120L, "m3" to 10L, "m4" to 2L, "m5" to 1L, "m6" to 0L)
 
     init {
         server.createContext("/gmail") { ex -> ex.use { handle(it) } }
@@ -62,7 +64,9 @@ class ContentFetcherTest {
                 Parts.part("0.0", "text/plain", data = "Words of $id"),
                 Parts.part("0.1", "text/html", data = "<p>Words of <b>$id</b><img src=\"https://x.example/t.gif\"></p>"),
             )),
-            Parts.part("1", "application/pdf", filename = "$id.pdf", headers = mapOf("Content-Disposition" to "attachment"), attachmentId = "att-$id", size = 3),
+            // m6 is a picture when the test gives it one.
+            if (id == "m6" && fileBytes.containsKey("m6")) Parts.part("1", "image/jpeg", filename = "$id.jpg", headers = mapOf("Content-Disposition" to "attachment"), attachmentId = "att-$id", size = 3)
+            else Parts.part("1", "application/pdf", filename = "$id.pdf", headers = mapOf("Content-Disposition" to "attachment"), attachmentId = "att-$id", size = 3),
         ),
     )
 
@@ -82,7 +86,8 @@ class ContentFetcherTest {
             parts.size == 4 && parts[2] == "attachments" -> {
                 attachmentGets += "${parts[1]}/${parts[3]}"
                 if (parts[3] == "att-m3") return reply(ex, 400, mapOf("error" to mapOf("code" to 400, "errors" to listOf(mapOf("reason" to "invalidArgument")))))
-                reply(ex, 200, mapOf("size" to 3, "data" to Parts.b64("PDF")))
+                val bytes = fileBytes[parts[1]] ?: "PDF".toByteArray()
+                reply(ex, 200, mapOf("size" to bytes.size, "data" to Parts.b64(bytes)))
             }
             else -> reply(ex, 404, null)
         }
@@ -94,11 +99,11 @@ class ContentFetcherTest {
         ex.responseBody.use { it.write(bytes) }
     }
 
-    private fun fetcher(store: MailStore, index: SearchIndex? = null, batch: Int = 2): ContentFetcher {
+    private fun fetcher(store: MailStore, index: SearchIndex? = null, batch: Int = 2, download: () -> Download = { Download.DEFAULT }, free: Long = Long.MAX_VALUE): ContentFetcher {
         val token = dir.resolve("token.json")
         if (!Files.exists(token)) Files.writeString(token, """{"token":"t","refresh_token":"r","token_uri":"http://127.0.0.1:1/none","client_id":"c","client_secret":"s","expiry":"2999-01-01T00:00:00Z"}""")
         val gmail = GmailClient(OAuthToken(token), RateLimiter(1e6, burst = 1e6), base = "http://127.0.0.1:${server.address.port}/gmail")
-        return ContentFetcher(gmail, store, ContentFiles(dir.resolve("data")), index, concurrency = 2, batch = batch, log = {}, clock = { now })
+        return ContentFetcher(GmailContent(gmail), store, ContentFiles(dir.resolve("data")), index, concurrency = 2, batch = batch, log = {}, clock = { now }, download = download, freeSpace = { free })
     }
 
     private fun seed(store: MailStore) {
@@ -109,7 +114,7 @@ class ContentFetcherTest {
     }
 
     @Test
-    fun `bodies newest first, resumable, someone waiting first, and the last 14 days' files ahead`() {
+    fun `bodies newest first, resumable, someone waiting first, and the last three months' files ahead`() {
         MailStore(dir.resolve("mail.db")).use { store ->
             seed(store)
             SearchIndex(dir.resolve("search.db")).use { index ->
@@ -141,7 +146,7 @@ class ContentFetcherTest {
                     assertEquals(listOf(Ids.message(acct, "m4")), index.search("m4", 5).map { it.messageId })
                     assertEquals(6, store.threads(acct, Place.MEDIA, 10, null).size)
 
-                    // Files ahead: those of the last 14 days (m3 to m6), not m1's or m2's. m3's first attachmentId had
+                    // Files ahead: those of the last three months (m3 to m6), not m1's or m2's. m3's first attachmentId had
                     // stopped working, so its message was read again for a fresh one.
                     val files = store.contentCounts(acct).files
                     assertEquals(4, files)
@@ -184,6 +189,65 @@ class ContentFetcherTest {
                 assertEquals(0, index.count())
                 fetcher(store, index).use { it.runOnce(acct) }
                 assertEquals(6, index.count())
+            }
+        }
+    }
+
+    private fun fileOf(store: MailStore, id: String) = store.attachment("${Ids.message(acct, id)}:a:1")!!
+
+    @Test
+    fun `Download all fetches every file ahead, only when opened none`() {
+        MailStore(dir.resolve("mail.db")).use { store ->
+            seed(store)
+            var choice = Download.OPENED
+            fetcher(store, batch = 10, download = { choice }).use { f ->
+                f.runOnce(acct)
+                assertTrue(store.unbodied(acct, 10).isEmpty())
+                assertTrue(attachmentGets.isEmpty())
+                assertEquals(0, store.contentCounts(acct).files)
+
+                choice = Download.ALL
+                f.runOnce(acct)
+                assertEquals(6, store.contentCounts(acct).files)
+                // Newest first.
+                assertEquals(listOf("m6", "m5", "m4", "m3", "m2", "m1"), attachmentGets.map { it.substringBefore('/') }.distinct())
+            }
+        }
+    }
+
+    @Test
+    fun `nothing is fetched ahead while the disk is nearly full`() {
+        MailStore(dir.resolve("mail.db")).use { store ->
+            seed(store)
+            fetcher(store, batch = 10, download = { Download.ALL }, free = Preload.FREE_FLOOR_BYTES - 1).use { f ->
+                f.runOnce(acct)
+                assertTrue(attachmentGets.isEmpty())
+                // Opened, it is still fetched.
+                assertNotNull(f.fileNow(fileOf(store, "m6").id))
+            }
+        }
+    }
+
+    @Test
+    fun `files fetched ahead get their thumbnails, and with only when opened a file gets its own when first opened`() {
+        fileBytes["m6"] = org.liberationdata.mail.store.Samples.picture(800, 600)
+        fileBytes["m1"] = org.liberationdata.mail.store.Samples.pdf()
+        MailStore(dir.resolve("mail.db")).use { store ->
+            seed(store)
+            fetcher(store, batch = 10).use { it.runOnce(acct) }
+            // m6's picture: fetched ahead, with a thumbnail. m5's "PDF" won't draw: marked, not tried again.
+            assertNotNull(fileOf(store, "m6").thumbPath)
+            assertEquals(true, fileOf(store, "m5").noThumb)
+            assertNull(fileOf(store, "m1").localPath)
+
+            fetcher(store, batch = 10, download = { Download.OPENED }).use { f ->
+                f.runOnce(acct)
+                assertNull(fileOf(store, "m1").thumbPath)
+                assertNotNull(f.fileNow(fileOf(store, "m1").id))
+                // Made just after the file is given.
+                val until = System.currentTimeMillis() + 15_000
+                while (fileOf(store, "m1").thumbPath == null && System.currentTimeMillis() < until) Thread.sleep(20)
+                assertNotNull(fileOf(store, "m1").thumbPath)
             }
         }
     }

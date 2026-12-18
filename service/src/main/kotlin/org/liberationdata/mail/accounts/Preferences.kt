@@ -3,6 +3,7 @@ package org.liberationdata.mail.accounts
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import com.fasterxml.jackson.module.kotlin.readValue
+import org.liberationdata.mail.sync.Download
 import java.nio.file.Files
 import java.nio.file.Path
 
@@ -16,11 +17,19 @@ data class PreferenceValues(
      * each service's own name for them, or the address alone.
      */
     val name: String? = null,
+    /**
+     * Settings › Reading › Download attachments ([org.liberationdata.mail.sync.Download]): `all`, `recent` (the last
+     * three months, the default) or `opened`. Anything else reads as the default.
+     */
+    val downloadAttachments: String = Download.DEFAULT.json,
     /** Whether the names set on each account before there was one name have been looked at ([Accounts.adoptOneName]). */
     val oneNameAdopted: Boolean = false,
 ) {
     /** What the API shows and the app sets: not the service's own bookkeeping. */
-    fun shown(): Map<String, Any?> = mapOf("ownRepliesRead" to ownRepliesRead, "name" to name)
+    fun shown(): Map<String, Any?> = mapOf("ownRepliesRead" to ownRepliesRead, "name" to name, "downloadAttachments" to download().json)
+
+    /** The download choice, the default for a value this version doesn't know. */
+    fun download(): Download = Download.of(downloadAttachments) ?: Download.DEFAULT
 }
 
 /** [PreferenceValues] in a file beside accounts.json (null: kept in memory only, as in tests); a damaged file reads as defaults. */

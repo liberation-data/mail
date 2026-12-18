@@ -15,6 +15,8 @@ import org.liberationdata.mail.store.BodyNode
 import org.liberationdata.mail.store.ContentFiles
 import org.liberationdata.mail.store.MailStore
 import org.liberationdata.mail.store.MessageNode
+import org.liberationdata.mail.store.Thumbnailer
+import org.liberationdata.mail.store.Thumbs
 import java.nio.file.Path
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
@@ -24,17 +26,44 @@ import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 
-/** Which attachment files are fetched ahead, before anyone opens them. */
+/**
+ * Settings › Reading › Download attachments: which files are fetched ahead, before anyone opens them. Every file is
+ * fetched when it is opened, whatever this says.
+ */
+enum class Download(val json: String) {
+    /** Every file, newest first. */
+    ALL("all"),
+    /** The files of the last [Preload.RECENT_DAYS] days: the default. */
+    RECENT("recent"),
+    /** None: each file only when it is opened (with its thumbnail then). */
+    OPENED("opened");
+
+    companion object {
+        val DEFAULT = RECENT
+        fun of(json: String?): Download? = entries.firstOrNull { it.json == json }
+    }
+}
+
+/** Which attachment files are fetched ahead, before anyone opens them, by the [Download] choice. */
 object Preload {
-    const val DAYS = 14L
+    /** "Recent": about three months. */
+    const val RECENT_DAYS = 90L
     private const val DAY = 86_400_000L
+    /** Nothing more is fetched ahead while the disk holding the files has less free than this. */
+    const val FREE_FLOOR_BYTES = 5L * 1024 * 1024 * 1024
 
-    /** The earliest message time whose files are fetched ahead. */
-    fun since(now: Long): Long = now - DAYS * DAY
+    /** The earliest message time whose files are fetched ahead; null for none at all. */
+    fun since(now: Long, choice: Download = Download.DEFAULT): Long? = when (choice) {
+        Download.ALL -> Long.MIN_VALUE
+        Download.RECENT -> now - RECENT_DAYS * DAY
+        Download.OPENED -> null
+    }
 
-    /** A file is fetched ahead when its message is from the last [DAYS] days and it isn't on disk or refused. */
-    fun wanted(a: AttachmentNode, now: Long): Boolean =
-        a.localPath == null && a.failed != true && a.at != null && a.at >= since(now)
+    /** A file is fetched ahead when its message is from the time [choice] covers and it isn't on disk or refused. */
+    fun wanted(a: AttachmentNode, now: Long, choice: Download = Download.DEFAULT): Boolean {
+        val since = since(now, choice) ?: return false
+        return a.localPath == null && a.failed != true && a.at != null && a.at >= since
+    }
 }
 
 /** What the content fetch is doing, for `GET /api/sync/status`. */
@@ -113,9 +142,11 @@ class GmailContent(private val gmail: GmailClient) : ContentSource {
  *
  * In the background ([run]) it takes every message whose body isn't stored, newest first, [batch] at a time with
  * [concurrency] requests at once, so the mail you look at first is ready first and a stopped run carries on where it
- * was; then it fetches ahead the files of the last 14 days ([Preload]). Someone waiting goes first: [bodiesNow] (a
- * thread opened) and [fileNow] (a file opened) go ahead of the background (on Gmail, [GmailClient]'s `urgent`),
- * and a message the background is already fetching is waited for rather than fetched twice.
+ * was; then it fetches ahead the files [download] asks for ([Preload]: the last three months by default), each with
+ * its thumbnail ([Thumbs]). Someone waiting goes first: [bodiesNow] (a thread opened) and [fileNow] (a file opened) go
+ * ahead of the background (on Gmail, [GmailClient]'s `urgent`), and a message the background is already fetching is
+ * waited for rather than fetched twice. A file fetched because it was opened gets its thumbnail just after, on a
+ * thread of its own, so the person waiting for it isn't kept.
  */
 class ContentFetcher(
     private val source: ContentSource,
@@ -126,6 +157,10 @@ class ContentFetcher(
     private val batch: Int = 40,
     private val log: (String) -> Unit = ::println,
     private val clock: () -> Long = System::currentTimeMillis,
+    /** Settings › Reading › Download attachments, read at each pass. */
+    private val download: () -> Download = { Download.DEFAULT },
+    /** Free bytes on the disk the files are kept on: no fetching ahead under [Preload.FREE_FLOOR_BYTES]. */
+    private val freeSpace: () -> Long = { runCatching { java.nio.file.Files.getFileStore(files.root).usableSpace }.getOrDefault(Long.MAX_VALUE) },
 ) : AutoCloseable {
     /** Gmail's, as before sources. */
     constructor(
@@ -137,7 +172,12 @@ class ContentFetcher(
         batch: Int = 40,
         log: (String) -> Unit = ::println,
         clock: () -> Long = System::currentTimeMillis,
-    ) : this(GmailContent(gmail), store, files, index, concurrency, batch, log, clock)
+        download: () -> Download = { Download.DEFAULT },
+    ) : this(GmailContent(gmail), store, files, index, concurrency, batch, log, clock, download)
+
+    private val thumbs = Thumbs(store, files, log)
+    /** Thumbnails of files someone opened: made after the file is given to them. */
+    private val thumbPool: ExecutorService = Executors.newSingleThreadExecutor { r -> Thread(r, "thumbnails-opened").apply { isDaemon = true } }
 
     val progress = ContentProgress()
     private val pool: ExecutorService = Executors.newFixedThreadPool(concurrency)
@@ -152,6 +192,7 @@ class ContentFetcher(
     override fun close() {
         pool.shutdownNow()
         urgentPool.shutdownNow()
+        thumbPool.shutdownNow()
     }
 
     /** Wakes the background loop now (new mail came in) rather than at its next look. */
@@ -175,14 +216,15 @@ class ContentFetcher(
         }
     }
 
-    /** Every body not stored yet, newest first, then the last 14 days' files; then returns. */
+    /** Every body not stored yet, newest first, then the files [download] asks for; then returns. */
     fun runOnce(account: String, stop: () -> Boolean = { false }) {
         try {
             reindexIfEmpty()
-            // Newest first: once the bodies reach past the 14 days, those days' files are fetched before the rest.
+            // Newest first: once the bodies reach past the recent months, those months' files are fetched before the rest.
             var preloaded = false
             while (!stop() && backfill(account) > 0) {
-                if (!preloaded && (oldestTaken ?: Long.MAX_VALUE) < Preload.since(clock())) {
+                val since = Preload.since(clock(), download())
+                if (!preloaded && since != null && (oldestTaken ?: Long.MAX_VALUE) < since) {
                     preload(account, stop)
                     preloaded = true
                 }
@@ -289,8 +331,10 @@ class ContentFetcher(
 
     private fun attachmentNode(m: MessageNode, a: MimeAttachment): AttachmentNode {
         val id = "${m.id}:a:${a.partId}"
-        // A file that came in the message (a small one, from Gmail) is kept now: there is nothing more to fetch.
+        // A file that came in the message (a small one, from Gmail) is kept now, whatever Download says: it is here
+        // already, and there is nothing more to fetch. Its thumbnail is made now too.
         val path = a.data?.let { files.saveFile(id, it) }
+        val (thumb, noThumb) = if (path != null) thumbs.forNew(id, a.mimeType, a.name, files.file(path)) else null to null
         return AttachmentNode(
             id = id,
             messageId = m.id,
@@ -307,18 +351,31 @@ class ContentFetcher(
             listed = Attachments.listed(a.inline, a.mimeType, a.size),
             localPath = path,
             fetchedAt = path?.let { clock() },
+            thumbPath = thumb,
+            noThumb = noThumb,
         )
     }
 
-    /** Fetches ahead the files of the last 14 days, newest first; [stop] (signing out) ends it between files. */
+    /**
+     * Fetches ahead the files [download] asks for, newest first, each with its thumbnail; [stop] (signing out) ends it
+     * between files, and so does a disk with less than [Preload.FREE_FLOOR_BYTES] free.
+     */
     fun preload(account: String, stop: () -> Boolean = { false }) {
         progress.phase = "files"
+        var lowSaid = false
         while (true) {
             val now = clock()
-            val wanted = store.filesToPreload(account, Preload.since(now), 20).filter { Preload.wanted(it, now) }
+            val choice = download()
+            val since = Preload.since(now, choice) ?: return
+            val wanted = store.filesToPreload(account, since, 20).filter { Preload.wanted(it, now, choice) }
             if (wanted.isEmpty()) return
             for (a in wanted) {
                 if (stop()) return
+                if (freeSpace() < Preload.FREE_FLOOR_BYTES) {
+                    if (!lowSaid) log("Files aren't fetched ahead: the disk has under ${Preload.FREE_FLOOR_BYTES shr 30} GB free. Each is fetched when opened.")
+                    lowSaid = true
+                    return
+                }
                 if (fileOf(a, urgent = false) != null) progress.filesThisRun.incrementAndGet()
             }
         }
@@ -344,7 +401,12 @@ class ContentFetcher(
             }
             val rel = files.saveFile(a.id, bytes)
             store.setFile(a.id, rel, clock())
-            files.file(rel)
+            val path = files.file(rel)
+            if (path != null && current.thumbPath == null && current.noThumb == null && Thumbnailer.drawable(current.mimeType, current.name)) {
+                // Background: the thumbnail now, as this one fetch's work. Opened: just after, so the file isn't held up.
+                if (urgent) runCatching { thumbPool.submit { runCatching { thumbs.make(current, path) } } } else thumbs.make(current, path)
+            }
+            path
         } finally {
             fileLocks.remove(a.id)
         }

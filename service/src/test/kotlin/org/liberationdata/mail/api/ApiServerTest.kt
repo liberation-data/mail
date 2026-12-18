@@ -10,6 +10,7 @@ import org.liberationdata.mail.store.AttachmentNode
 import org.liberationdata.mail.store.BodyNode
 import org.liberationdata.mail.store.ContentFiles
 import org.liberationdata.mail.store.MailStore
+import org.liberationdata.mail.store.Samples
 import java.net.ServerSocket
 import java.net.URI
 import java.net.http.HttpClient
@@ -52,6 +53,16 @@ class ApiServerTest {
             AttachmentNode("$m2:a:1", m2, acct, t1, 3000, "1", null, "Plan + notes.pdf", "application/pdf", 3, inline = false, listed = true, localPath = files.saveFile("$m2:a:1", "PDF".toByteArray())),
             AttachmentNode("$m2:a:2", m2, acct, t1, 3000, "2", null, "pic.png", "image/png", 3, contentId = "pic", inline = true, listed = false, localPath = files.saveFile("$m2:a:2", "PNG".toByteArray())),
             AttachmentNode("$m2:a:3", m2, acct, t1, 3000, "3", null, "page.html", "text/html", 3, inline = false, listed = true, localPath = files.saveFile("$m2:a:3", "<script>alert(1)</script>".toByteArray())),
+            AttachmentNode("$m2:a:4", m2, acct, t1, 3000, "4", null, "photo.jpg", "image/jpeg", 3, inline = false, listed = true, localPath = files.saveFile("$m2:a:4", Samples.picture(600, 400)),
+                thumbPath = files.saveThumb("$m2:a:4", Samples.picture(256, 171))),
+            AttachmentNode("$m2:a:5", m2, acct, t1, 3000, "5", null, "deck.pdf", "application/pdf", 3, inline = false, listed = true, localPath = files.saveFile("$m2:a:5", Samples.pdf(pages = 2))),
+        ))))
+        // Another account's file, not signed in here: never served.
+        val other = Ids.account("other@example.com")
+        val om = Ids.message(other, "o1")
+        store.saveContent(listOf(MailStore.Content(om, Ids.thread(other, "t9"), null, listOf(
+            AttachmentNode("$om:a:1", om, other, Ids.thread(other, "t9"), 3000, "1", null, "x.jpg", "image/jpeg", 3, inline = false, listed = true,
+                localPath = files.saveFile("$om:a:1", Samples.picture(10, 10)), thumbPath = files.saveThumb("$om:a:1", Samples.picture(10, 10))),
         ))))
         index.index(listOf(body))
         server.start()
@@ -136,7 +147,9 @@ class ApiServerTest {
         assertEquals(listOf(Ids.thread(acct, "gone")), body["missing"])
         val files = (t["messages"] as List<Map<String, Any?>>).last()["attachments"] as List<Map<String, Any?>>
         // Listed files only: the picture shown in the body is not one.
-        assertEquals(listOf("Plan + notes.pdf", "page.html"), files.map { it["name"] })
+        assertEquals(listOf("Plan + notes.pdf", "page.html", "photo.jpg", "deck.pdf"), files.map { it["name"] })
+        // Which have a thumbnail to load.
+        assertEquals(listOf(false, false, true, false), files.map { it["thumb"] })
         assertEquals(listOf(t1), (get("/api/threads?place=media").second["threads"] as List<Map<String, Any?>>).map { it["id"] })
     }
 
@@ -210,5 +223,37 @@ class ApiServerTest {
         assertEquals("mail", data["kind"])
         assertEquals(listOf(Ids.thread(acct, "t3"), Ids.thread(acct, "t9")), data["ids"])
         lines.body().close()
+    }
+
+    @Test
+    fun `thumbnails are served as files are, JPEG only, and only an account's own`() {
+        val m2 = Ids.message(acct, "m2")
+        val t = raw("/api/attachments/${enc("$m2:a:4")}/thumb")
+        assertEquals(200, t.statusCode())
+        assertEquals("image/jpeg", t.headers().firstValue("Content-Type").get())
+        assertEquals("nosniff", t.headers().firstValue("X-Content-Type-Options").get())
+        assertTrue(t.headers().firstValue("Content-Security-Policy").get().startsWith("sandbox"))
+        assertEquals(256, javax.imageio.ImageIO.read(t.body().inputStream()).width)
+        // None made: 404, never the file itself.
+        assertEquals(404, raw("/api/attachments/${enc("$m2:a:1")}/thumb").statusCode())
+        assertEquals(404, raw("/api/attachments/nope/thumb").statusCode())
+        assertEquals(404, raw("/api/attachments/${enc("${Ids.message(Ids.account("other@example.com"), "o1")}:a:1")}/thumb").statusCode())
+        assertEquals(404, raw("/api/attachments/${enc("${Ids.message(Ids.account("other@example.com"), "o1")}:a:1")}/content").statusCode())
+    }
+
+    @Test
+    fun `Quick Look's pages of a PDF, and nothing for what isn't one`() {
+        val m2 = Ids.message(acct, "m2")
+        assertEquals(200 to mapOf<String, Any?>("count" to 2, "of" to 2), get("/api/attachments/${enc("$m2:a:5")}/pages"))
+        val page = raw("/api/attachments/${enc("$m2:a:5")}/pages/1")
+        assertEquals(200, page.statusCode())
+        assertEquals("image/jpeg", page.headers().firstValue("Content-Type").get())
+        assertEquals(1600, javax.imageio.ImageIO.read(page.body().inputStream()).height)
+        assertEquals(404, raw("/api/attachments/${enc("$m2:a:5")}/pages/2").statusCode())
+        assertEquals(404, raw("/api/attachments/${enc("$m2:a:5")}/pages/-1").statusCode())
+        assertEquals(404, raw("/api/attachments/${enc("$m2:a:5")}/pages/x").statusCode())
+        assertEquals(404, raw("/api/attachments/${enc("$m2:a:4")}/pages").statusCode())
+        // "PDF" in three bytes: can't be shown, said in words.
+        assertEquals(422, raw("/api/attachments/${enc("$m2:a:1")}/pages").statusCode())
     }
 }

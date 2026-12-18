@@ -31,6 +31,9 @@ import org.liberationdata.mail.store.MailStore
 import org.liberationdata.mail.store.MessageNode
 import org.liberationdata.mail.store.Place
 import org.liberationdata.mail.store.ThreadNode
+import org.liberationdata.mail.store.Drawn
+import org.liberationdata.mail.store.Thumbnailer
+import org.liberationdata.mail.sync.Download
 import org.liberationdata.mail.sync.ContentFetcher
 import org.liberationdata.mail.sync.MailSync
 import java.io.IOException
@@ -58,13 +61,16 @@ import java.util.concurrent.TimeUnit
  *   GET /api/threads/<id>/bodies        its messages' bodies: text, and HTML made safe (HtmlSafety); those not
  *                                       fetched yet are fetched now, ahead of the background
  *   GET /api/attachments/<id>/content   a file: from disk, or fetched from Gmail now and kept
+ *   GET /api/attachments/<id>/thumb     its thumbnail (JPEG, 256 px), for a picture or a PDF; 404 when it has none (yet)
+ *   GET /api/attachments/<id>/pages     a PDF's pages for Quick Look: {count, of} (the first 20 shown, of how many)
+ *   GET /api/attachments/<id>/pages/<n> page n (from 0) of a PDF, drawn as a JPEG 1600 px on its longest side
  *   GET /api/search?q=<words>&limit=30  threads whose messages hold the words (bodies, subjects, senders), best first
  *   GET /api/search?q=<words>&files=1   threads with files found: by the file's name first, then files on messages
  *                                       that hold the words; each hit names its files
  *   GET /api/events                     Server-Sent Events: `threads` {kind: mail|content, ids} as threads change
  *   GET /api/sync/status                counts, progress, the last historyId
  *   POST /api/send                      sends a message (JSON: to, cc, subject, text, html, inReplyTo): through Gmail, or an IMAP account's SMTP; gives {id}
- *   GET /api/preferences                the settings the service acts on ({ownRepliesRead, name}); PUT changes them
+ *   GET /api/preferences                the settings the service acts on ({ownRepliesRead, name, downloadAttachments}); PUT changes them
  *   POST /api/threads/change            JSON {threads: [ids], unread?, flagged?, mailbox?, quiet?}: makes it so in
  *                                       each thread's Gmail or IMAP server (see ThreadChange); gives {failed: [{id, error}]}
  *
@@ -75,7 +81,8 @@ import java.util.concurrent.TimeUnit
  */
 
 data class PersonJson(val email: String, val name: String?)
-data class AttachmentJson(val id: String, val name: String?, val mimeType: String?, val size: Long?, val inline: Boolean, val local: Boolean)
+/** A file: `local` when it is on this computer; `thumb` when it has a thumbnail (GET …/thumb). */
+data class AttachmentJson(val id: String, val name: String?, val mimeType: String?, val size: Long?, val inline: Boolean, val local: Boolean, val thumb: Boolean = false)
 data class MessageJson(
     val id: String,
     val from: PersonJson?,
@@ -234,6 +241,9 @@ class ApiServer(
                 send(ex, 200, mapOf("thread" to t.id, "messages" to bodies(t)))
             }
             segments.size == 4 && segments[1] == "attachments" && segments[3] == "content" -> file(ex, segments[2], shown)
+            segments.size == 4 && segments[1] == "attachments" && segments[3] == "thumb" -> thumb(ex, segments[2], shown)
+            segments.size == 4 && segments[1] == "attachments" && segments[3] == "pages" -> pageCount(ex, segments[2], shown)
+            segments.size == 5 && segments[1] == "attachments" && segments[3] == "pages" -> page(ex, segments[2], segments[4], shown)
             segments == listOf("api", "search") -> {
                 val limit = (q["limit"]?.toIntOrNull() ?: 30).coerceIn(1, 200)
                 val hits = if (q["files"] == "1") searchFiles(shown, q["q"].orEmpty(), limit) else search(shown, q["q"].orEmpty(), limit)
@@ -329,7 +339,10 @@ class ApiServer(
         }
     }
 
-    /** PUT /api/preferences: JSON with ownRepliesRead and/or name (text, or null for none); gives them all. Needs the secret. */
+    /**
+     * PUT /api/preferences: JSON with ownRepliesRead, name (text, or null for none) and/or downloadAttachments (all,
+     * recent or opened); gives them all. Needs the secret. A new download choice wakes each account's content fetch.
+     */
     private fun putPreferences(ex: HttpExchange) {
         if (!authorized(ex)) return send(ex, 403, mapOf("error" to "Only the Mail app can change settings."))
         val accounts = accounts ?: return send(ex, 503, mapOf("error" to "This Mail service has no settings."))
@@ -340,8 +353,15 @@ class ApiServer(
         if (!own.isMissingNode && !own.isBoolean) return send(ex, 400, mapOf("error" to "ownRepliesRead is true or false."))
         val name = body.path("name")
         if (!name.isMissingNode && !name.isTextual && !name.isNull) return send(ex, 400, mapOf("error" to "name is text, or null for none."))
+        val download = body.path("downloadAttachments")
+        val choice = if (download.isMissingNode) null else Download.of(download.takeIf { it.isTextual }?.asText())
+            ?: return send(ex, 400, mapOf("error" to "downloadAttachments is all, recent or opened."))
         if (own.isBoolean) accounts.preferences.update { it.copy(ownRepliesRead = own.asBoolean()) }
         if (!name.isMissingNode) accounts.setName(name.takeIf { it.isTextual }?.asText())
+        if (choice != null) {
+            accounts.preferences.update { it.copy(downloadAttachments = choice.json) }
+            for (run in accounts.runs()) run.content.wake()
+        }
         send(ex, 200, accounts.preferences.get().shown())
     }
 
@@ -469,7 +489,7 @@ class ApiServer(
         }
     }
 
-    private fun attachmentJson(a: AttachmentNode) = AttachmentJson(a.id, a.name, a.mimeType, a.size, a.inline == true, a.localPath != null)
+    private fun attachmentJson(a: AttachmentNode) = AttachmentJson(a.id, a.name, a.mimeType, a.size, a.inline == true, a.localPath != null, a.thumbPath != null)
 
     /** A thread's messages as it is shown: in the Trash, all of them; elsewhere those not in the Trash or Spam. */
     private fun shownIn(m: MessageNode, t: ThreadNode): Boolean {
@@ -501,16 +521,7 @@ class ApiServer(
      * shows. Pictures, PDFs and plain text open in place; anything else downloads under its name.
      */
     private fun file(ex: HttpExchange, id: String, shown: Set<String>) {
-        val owner = Ids.accountOf(id)
-        val a = store.attachment(id)?.takeIf { (it.account ?: owner) in shown } ?: return send(ex, 404, mapOf("error" to "no such file"))
-        val content = contentOf(a.account ?: owner)
-        val path = a.localPath?.let { files?.file(it) }
-            ?: try {
-                content?.fileNow(id)?.second
-            } catch (e: IOException) {
-                return send(ex, 502, mapOf("error" to "Gmail did not answer"))
-            }
-            ?: return send(ex, 404, mapOf("error" to if (content == null) "not fetched" else "gone from Gmail"))
+        val (a, path) = localFile(ex, id, shown) ?: return
         val type = a.mimeType?.lowercase()?.takeIf { Regex("""^[a-z0-9.+-]+/[a-z0-9.+-]+$""").matches(it) } ?: "application/octet-stream"
         val inline = (type.startsWith("image/") && type != "image/svg+xml") || type == "application/pdf" || type == "text/plain"
         val name = (a.name ?: "attachment").replace(Regex("""[\p{Cntrl}"\\]"""), "_")
@@ -524,6 +535,67 @@ class ApiServer(
         )
         ex.sendResponseHeaders(200, Files.size(path))
         ex.responseBody.use { Files.copy(path, it) }
+    }
+
+    /** An attachment of an account shown, if there is one. */
+    private fun shownAttachment(id: String, shown: Set<String>): AttachmentNode? {
+        val owner = Ids.accountOf(id)
+        return store.attachment(id)?.takeIf { (it.account ?: owner) in shown }
+    }
+
+    /** An attachment of an account shown and its file: from disk, or fetched now and kept. Null once it has answered [ex]. */
+    private fun localFile(ex: HttpExchange, id: String, shown: Set<String>): Pair<AttachmentNode, java.nio.file.Path>? {
+        val a = shownAttachment(id, shown) ?: return null.also { send(ex, 404, mapOf("error" to "no such file")) }
+        val content = contentOf(a.account ?: Ids.accountOf(id))
+        val path = a.localPath?.let { files?.file(it) }
+            ?: try {
+                content?.fileNow(id)?.second
+            } catch (e: IOException) {
+                return null.also { send(ex, 502, mapOf("error" to "Gmail did not answer")) }
+            }
+            ?: return null.also { send(ex, 404, mapOf("error" to if (content == null) "not fetched" else "gone from Gmail")) }
+        return a to path
+    }
+
+    /** A file's thumbnail, served as [file] serves a picture: JPEG only, never sniffed, in a sandbox. 404 with none. */
+    private fun thumb(ex: HttpExchange, id: String, shown: Set<String>) {
+        val a = shownAttachment(id, shown) ?: return send(ex, 404, mapOf("error" to "no such file"))
+        val path = a.thumbPath?.let { files?.file(it) } ?: return send(ex, 404, mapOf("error" to "no thumbnail"))
+        sendJpeg(ex, Files.readAllBytes(path), "private, max-age=86400")
+    }
+
+    /** A PDF's pages for Quick Look: how many are shown (the first [Thumbnailer.PAGES]) and how many it has. */
+    private fun pageCount(ex: HttpExchange, id: String, shown: Set<String>) {
+        val a = shownAttachment(id, shown) ?: return send(ex, 404, mapOf("error" to "no such file"))
+        if (!Thumbnailer.isPdf(a.mimeType, a.name)) return send(ex, 404, mapOf("error" to "not a PDF"))
+        val (_, path) = localFile(ex, id, shown) ?: return
+        when (val n = Thumbnailer.pageCount(path)) {
+            is Drawn.Made -> send(ex, 200, mapOf("count" to n.value.first, "of" to n.value.second))
+            Drawn.None -> send(ex, 422, mapOf("error" to "This PDF can’t be shown here. Open it in another app."))
+            Drawn.Busy -> send(ex, 503, mapOf("error" to "Mail is busy drawing other files. Try again in a moment."))
+        }
+    }
+
+    /** Page n of a PDF, drawn for Quick Look. */
+    private fun page(ex: HttpExchange, id: String, n: String, shown: Set<String>) {
+        val a = shownAttachment(id, shown) ?: return send(ex, 404, mapOf("error" to "no such file"))
+        if (!Thumbnailer.isPdf(a.mimeType, a.name)) return send(ex, 404, mapOf("error" to "not a PDF"))
+        val index = n.toIntOrNull()?.takeIf { it in 0 until Thumbnailer.PAGES } ?: return send(ex, 404, mapOf("error" to "no such page"))
+        val (_, path) = localFile(ex, id, shown) ?: return
+        when (val page = Thumbnailer.page(path, index)) {
+            is Drawn.Made -> sendJpeg(ex, page.value, "private, max-age=3600")
+            Drawn.None -> send(ex, 404, mapOf("error" to "no such page"))
+            Drawn.Busy -> send(ex, 503, mapOf("error" to "Mail is busy drawing other files. Try again in a moment."))
+        }
+    }
+
+    private fun sendJpeg(ex: HttpExchange, bytes: ByteArray, cache: String) {
+        ex.responseHeaders.set("Content-Type", "image/jpeg")
+        ex.responseHeaders.set("X-Content-Type-Options", "nosniff")
+        ex.responseHeaders.set("Cache-Control", cache)
+        ex.responseHeaders.set("Content-Security-Policy", "sandbox; default-src 'none'")
+        ex.sendResponseHeaders(200, bytes.size.toLong())
+        ex.responseBody.use { it.write(bytes) }
     }
 
     /** Threads for [query], best first: each thread once, scored by its best message, with that message's passage. */

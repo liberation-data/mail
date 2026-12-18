@@ -22,6 +22,7 @@ import org.liberationdata.mail.search.Search
 import org.liberationdata.mail.search.SearchIndex
 import org.liberationdata.mail.store.Changes
 import org.liberationdata.mail.store.ContentFiles
+import org.liberationdata.mail.store.Thumbs
 import org.liberationdata.mail.store.MailStore
 import org.liberationdata.mail.sync.ContentFetcher
 import org.liberationdata.mail.sync.SyncEngine
@@ -125,6 +126,14 @@ fun main(args: Array<String>) {
             accounts.startAll()
             // New mail wakes each account's content fetch, so a body is there by the time it is opened.
             store.changes.listen { kind, _ -> if (kind == Changes.Kind.MAIL) accounts.runs().forEach { it.content.wake() } }
+            // Thumbnails for the files kept before they were made: once, newest first, in small batches, a minute after
+            // the start so the first sync goes first.
+            Thread.ofPlatform().daemon().name("thumbnail-backlog").priority(Thread.MIN_PRIORITY).start {
+                runCatching {
+                    Thread.sleep(60_000)
+                    Thumbs(store, files, ::say).backlog()
+                }.onFailure { say("Thumbnails for files kept before stopped: ${it.javaClass.simpleName}") }
+            }
         }
         "status" -> openStore().use { store -> printCounts(store, store.accounts().firstOrNull()?.id) }
         else -> {

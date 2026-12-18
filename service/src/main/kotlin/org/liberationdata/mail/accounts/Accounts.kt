@@ -282,7 +282,7 @@ class Accounts(
         var run: AccountRun? = null
         val own = OwnReplies(store, gmail, own = { list.all().map { it.email.trim().lowercase() }.toSet() }, enabled = { preferences.get().ownRepliesRead }, log = log)
         val engine = SyncEngine(gmail, store, concurrency = concurrency, log = log, stop = { run?.stopped == true }, arrived = own::arrived, forget = ::forgetMessages)
-        val content = ContentFetcher(gmail, store, files, index, concurrency = concurrency, log = log)
+        val content = ContentFetcher(gmail, store, files, index, concurrency = concurrency, log = log, download = { preferences.get().download() })
         val outbox = outboxFor(gmail, { syncNow.offer(Unit) }, ::nameOf)
         run = AccountRun(id, email, engine, content, outbox, ThreadChanges(store, gmail), syncNow, everyMillis, log)
         runs[id] = run
@@ -302,7 +302,7 @@ class Accounts(
         // is marked again, and the sync drops it.
         store.retryBodyless(id).takeIf { it > 0 }?.let { log("$it message bodies to fetch again") }
         // Two at a time: an IMAP server allows few connections, and each folder's fetches go one at a time anyway.
-        val content = ContentFetcher(ImapContent(connection, store, id), store, files, index, concurrency = 2, log = log)
+        val content = ContentFetcher(ImapContent(connection, store, id), store, files, index, concurrency = 2, log = log, download = { preferences.get().download() })
         val service = Presets.label(settings)
         // Sent over SMTP, its copy kept in Sent; each message once, as Gmail's (a lost answer looked for in Sent).
         val imapOutbox = ImapOutbox(connection, store, id, nameFor = ::nameOf, log = log, syncSoon = { syncNow.offer(Unit) })

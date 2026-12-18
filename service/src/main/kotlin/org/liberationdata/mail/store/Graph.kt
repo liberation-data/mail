@@ -199,6 +199,10 @@ data class AttachmentNode(
     val fetchedAt: Long? = null,
     /** Gmail would not give the file: not asked for again in the background. */
     val failed: Boolean? = null,
+    /** Its thumbnail on disk ([Thumbs]): a small JPEG of a picture or a PDF's first page, beside the file; null: none yet. */
+    val thumbPath: String? = null,
+    /** A thumbnail was tried and none can be made (not a picture or PDF, or one that won't decode): not tried again. */
+    val noThumb: Boolean? = null,
 )
 
 /**

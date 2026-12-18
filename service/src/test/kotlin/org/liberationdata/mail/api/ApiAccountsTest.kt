@@ -135,14 +135,14 @@ class ApiAccountsTest {
 
     @Test
     fun `the settings - anyone on this machine reads them, only the app changes them, and only to true or false`() {
-        assertEquals(200 to mapOf<String, Any?>("ownRepliesRead" to true, "name" to null), call("GET", "/api/preferences", withSecret = false))
+        assertEquals(200 to mapOf<String, Any?>("ownRepliesRead" to true, "name" to null, "downloadAttachments" to "recent"), call("GET", "/api/preferences", withSecret = false))
         assertEquals(403, call("PUT", "/api/preferences", """{"ownRepliesRead":false}""", withSecret = false).first)
         for (bad in listOf("""{"ownRepliesRead":"false"}""", """{"ownRepliesRead":null}""", "{oops")) {
             assertEquals(400, call("PUT", "/api/preferences", bad).first, bad)
         }
         assertEquals(true, accounts.preferences.get().ownRepliesRead)
-        assertEquals(200 to mapOf<String, Any?>("ownRepliesRead" to false, "name" to null), call("PUT", "/api/preferences", """{"ownRepliesRead":false}"""))
-        assertEquals(200 to mapOf<String, Any?>("ownRepliesRead" to false, "name" to null), call("PUT", "/api/preferences", "{}"))
+        assertEquals(200 to mapOf<String, Any?>("ownRepliesRead" to false, "name" to null, "downloadAttachments" to "recent"), call("PUT", "/api/preferences", """{"ownRepliesRead":false}"""))
+        assertEquals(200 to mapOf<String, Any?>("ownRepliesRead" to false, "name" to null, "downloadAttachments" to "recent"), call("PUT", "/api/preferences", "{}"))
         assertEquals(false, accounts.preferences.get().ownRepliesRead)
     }
 
@@ -151,7 +151,7 @@ class ApiAccountsTest {
         assertEquals(403, call("PUT", "/api/preferences", """{"name":"Robin"}""", withSecret = false).first)
         for (bad in listOf("""{"name":1}""", """{"name":["Robin"]}""")) assertEquals(400, call("PUT", "/api/preferences", bad).first, bad)
         assertNull(accounts.nameOf("ada@example.org"))
-        assertEquals(200 to mapOf<String, Any?>("ownRepliesRead" to true, "name" to "Robin Example"), call("PUT", "/api/preferences", """{"name":" Robin\r\nExample "}"""))
+        assertEquals(200 to mapOf<String, Any?>("ownRepliesRead" to true, "name" to "Robin Example", "downloadAttachments" to "recent"), call("PUT", "/api/preferences", """{"name":" Robin\r\nExample "}"""))
         assertEquals("Robin Example", call("GET", "/api/preferences", withSecret = false).second["name"])
         call("PUT", "/api/accounts/$ada", """{"name":"Robin at work"}""")
         assertEquals("Robin at work", accounts.nameOf("ada@example.org"))
@@ -159,7 +159,20 @@ class ApiAccountsTest {
         // The account list shows each account's own name only.
         @Suppress("UNCHECKED_CAST") val list = call("GET", "/api/accounts").second["accounts"] as List<Map<String, Any?>>
         assertEquals(listOf("Robin at work", null), list.map { it["name"] })
-        assertEquals(200 to mapOf<String, Any?>("ownRepliesRead" to true, "name" to null), call("PUT", "/api/preferences", """{"name":null}"""))
+        assertEquals(200 to mapOf<String, Any?>("ownRepliesRead" to true, "name" to null, "downloadAttachments" to "recent"), call("PUT", "/api/preferences", """{"name":null}"""))
         assertNull(accounts.nameOf("bob@example.org"))
+    }
+
+    @Test
+    fun `Download attachments - all, recent or only when opened, set by the app alone, kept, and read by each account's fetch`() {
+        assertEquals("recent", call("GET", "/api/preferences", withSecret = false).second["downloadAttachments"])
+        assertEquals(403, call("PUT", "/api/preferences", """{"downloadAttachments":"all"}""", withSecret = false).first)
+        for (bad in listOf("""{"downloadAttachments":"everything"}""", """{"downloadAttachments":null}""", """{"downloadAttachments":1}""")) {
+            assertEquals(400, call("PUT", "/api/preferences", bad).first, bad)
+        }
+        assertEquals("opened", call("PUT", "/api/preferences", """{"downloadAttachments":"opened"}""").second["downloadAttachments"])
+        assertEquals(org.liberationdata.mail.sync.Download.OPENED, accounts.preferences.get().download())
+        assertEquals("all", call("PUT", "/api/preferences", """{"downloadAttachments":"all"}""").second["downloadAttachments"])
+        assertEquals("all", call("GET", "/api/preferences", withSecret = false).second["downloadAttachments"])
     }
 }

@@ -22,6 +22,11 @@ dependencies {
     implementation("com.github.javakeyring:java-keyring:1.0.4")
     // IMAP (Zoho Mail, iCloud Mail, any IMAP server) and MIME parsing: Eclipse Angus Mail, Jakarta Mail's implementation.
     implementation("org.eclipse.angus:angus-mail:2.0.5")
+    // Thumbnails and Quick Look pages of PDFs: the first page drawn small (Thumbs.kt).
+    implementation("org.apache.pdfbox:pdfbox:3.0.8")
+    // Pictures javax.imageio doesn't read itself: WebP, and the CMYK JPEGs scanners make. Pure Java.
+    implementation("com.twelvemonkeys.imageio:imageio-webp:3.15.3")
+    implementation("com.twelvemonkeys.imageio:imageio-jpeg:3.15.3")
     runtimeOnly("org.slf4j:slf4j-simple:2.0.17")
     testImplementation(kotlin("test-junit5"))
     // An IMAP server inside the tests: never a real mailbox. Its own copy of Angus is left out (angus-mail has the same classes).
@@ -47,11 +52,12 @@ tasks.withType<Test> {
     jvmArgs("--enable-native-access=ALL-UNNAMED")
     // Never the real mailbox, token or database: tests use fixtures and temp files.
     systemProperty("mail.test", "true")
+    systemProperty("java.awt.headless", "true")
 }
 
 application {
     mainClass.set("org.liberationdata.mail.MainKt")
-    applicationDefaultJvmArgs = listOf("--enable-native-access=ALL-UNNAMED")
+    applicationDefaultJvmArgs = listOf("--enable-native-access=ALL-UNNAMED", "-Djava.awt.headless=true")
 }
 
 tasks.named<JavaExec>("run") {

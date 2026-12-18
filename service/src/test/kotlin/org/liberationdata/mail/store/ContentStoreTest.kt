@@ -5,6 +5,7 @@ import org.liberationdata.mail.gmail.Ids
 import org.liberationdata.mail.gmail.Mapping
 import org.liberationdata.mail.search.DrivineSearch
 import org.liberationdata.mail.search.SearchIndex
+import org.liberationdata.mail.sync.Download
 import org.liberationdata.mail.sync.Preload
 import java.nio.file.Files
 import java.nio.file.Path
@@ -83,7 +84,7 @@ class ContentStoreTest {
         // each, however often saved.
         assertEquals(14, store.counts(acct).edges)
 
-        // The 14 days' files to fetch ahead: only the one without a file, in the window.
+        // The recent files to fetch ahead: only the one without a file, in the window.
         assertEquals(listOf("${mid("m1")}:a:0.1"), store.filesToPreload(acct, since = 0, limit = 10).map { it.id })
         assertTrue(store.filesToPreload(acct, since = 1001, limit = 10).isEmpty())
         store.markFileFailed("${mid("m1")}:a:0.1")
@@ -151,14 +152,22 @@ class ContentStoreTest {
     }
 
     @Test
-    fun `files are fetched ahead for the last 14 days only`() {
-        val now = 100L * 86_400_000
-        val a = AttachmentNode("a", "m", at = now - 3 * 86_400_000)
+    fun `files are fetched ahead as Download says - recent is the last 90 days, all every one, opened none`() {
+        val day = 86_400_000L
+        val now = 1000L * day
+        val a = AttachmentNode("a", "m", at = now - 3 * day)
         assertTrue(Preload.wanted(a, now))
-        assertTrue(Preload.wanted(a.copy(at = now - 14 * 86_400_000), now))
-        assertFalse(Preload.wanted(a.copy(at = now - 14 * 86_400_000 - 1), now))
+        assertTrue(Preload.wanted(a.copy(at = now - 90 * day), now))
+        assertFalse(Preload.wanted(a.copy(at = now - 90 * day - 1), now))
         assertFalse(Preload.wanted(a.copy(localPath = "files/x"), now))
         assertFalse(Preload.wanted(a.copy(failed = true), now))
         assertFalse(Preload.wanted(a.copy(at = null), now))
+        assertTrue(Preload.wanted(a.copy(at = now - 900 * day), now, Download.ALL))
+        assertFalse(Preload.wanted(a.copy(at = null), now, Download.ALL))
+        assertFalse(Preload.wanted(a, now, Download.OPENED))
+        assertNull(Preload.since(now, Download.OPENED))
+        assertEquals(Download.RECENT, Download.DEFAULT)
+        assertEquals(Download.ALL, Download.of("all"))
+        assertNull(Download.of("everything"))
     }
 }

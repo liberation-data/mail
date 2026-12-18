@@ -96,6 +96,9 @@ class MailStore(file: Path) : AutoCloseable {
             pm.query(
                 QuerySpecification.withStatement("UNWIND \$ids AS id MATCH (f:Attachment {messageId: id}) WHERE f.localPath IS NOT NULL RETURN f.localPath")
                     .bind(mapOf("ids" to batch)).transform(String::class.java),
+            ) + pm.query(
+                QuerySpecification.withStatement("UNWIND \$ids AS id MATCH (f:Attachment {messageId: id}) WHERE f.thumbPath IS NOT NULL RETURN f.thumbPath")
+                    .bind(mapOf("ids" to batch)).transform(String::class.java),
             )
         }
         val linked = messageIdsOf(messages)
@@ -531,6 +534,9 @@ class MailStore(file: Path) : AutoCloseable {
                 ) + pm.query(
                     QuerySpecification.withStatement("UNWIND \$ids AS id MATCH (f:Attachment {messageId: id}) WHERE f.localPath IS NOT NULL RETURN f.localPath")
                         .bind(mapOf("ids" to batch)).transform(String::class.java),
+                ) + pm.query(
+                    QuerySpecification.withStatement("UNWIND \$ids AS id MATCH (f:Attachment {messageId: id}) WHERE f.thumbPath IS NOT NULL RETURN f.thumbPath")
+                        .bind(mapOf("ids" to batch)).transform(String::class.java),
                 )
             }
             for (batch in list.chunked(500)) {
@@ -780,6 +786,29 @@ class MailStore(file: Path) : AutoCloseable {
     fun markFileFailed(id: String) = transaction {
         exec("MATCH (a:Attachment {id: \$id}) SET a.failed = true", mapOf("id" to id))
     }
+
+    /** An attachment's thumbnail is on disk at [path] (relative to the data directory). */
+    fun setThumb(id: String, path: String) = transaction {
+        exec("MATCH (a:Attachment {id: \$id}) SET a.thumbPath = \$p, a.noThumb = null", mapOf("id" to id, "p" to path))
+    }
+
+    /** No thumbnail can be made for this attachment: not tried again. */
+    fun markNoThumb(id: String) = transaction {
+        exec("MATCH (a:Attachment {id: \$id}) SET a.noThumb = true", mapOf("id" to id))
+    }
+
+    /**
+     * Files on disk with no thumbnail tried yet, newest first: the thumbnail backlog ([Thumbs.backlog]), for files
+     * kept before thumbnails were made. Every kind of file, so the backlog passes those that can have none too.
+     */
+    fun thumbsToMake(limit: Int): List<AttachmentNode> = pm.query(
+        QuerySpecification.withStatement(
+            """
+            MATCH (a:Attachment) WHERE a.localPath IS NOT NULL AND a.thumbPath IS NULL AND a.noThumb IS NULL
+            RETURN properties(a) ORDER BY a.at DESC LIMIT ${'$'}n
+            """.trimIndent(),
+        ).bind(mapOf("n" to limit)).transform(AttachmentNode::class.java),
+    )
 
     /** Attachments of messages since [since] (epoch millis) with no file yet, newest first: what to fetch ahead. */
     fun filesToPreload(account: String, since: Long, limit: Int): List<AttachmentNode> = pm.query(

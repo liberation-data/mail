@@ -11,7 +11,8 @@ import java.util.zip.GZIPOutputStream
 /**
  * Message HTML and attachment files on disk, beside the database in its owner-only directory: `bodies/` (each HTML
  * body gzipped) and `files/` (attachments as Gmail gives them). A file's name is a hash of its node id, never anything
- * from the mail, so no name a sender chose becomes a path. Directories are 0700 and files 0600; a file is written to a
+ * from the mail, so no name a sender chose becomes a path. A file's thumbnail ([Thumbs]) sits beside it, its name and
+ * `.thumb.jpg`. Directories are 0700 and files 0600; a file is written to a
  * temp name and moved into place, so a reader never sees half of one. Paths kept in the graph are relative to [root].
  */
 class ContentFiles(val root: Path) {
@@ -37,6 +38,13 @@ class ContentFiles(val root: Path) {
     fun saveFile(attachmentId: String, bytes: ByteArray): String {
         val rel = "$FILES/${name(attachmentId)}"
         write(rel) { it.write(bytes) }
+        return rel
+    }
+
+    /** A thumbnail (JPEG) for an attachment, beside its file: written as files are. */
+    fun saveThumb(attachmentId: String, jpeg: ByteArray): String {
+        val rel = "$FILES/${name(attachmentId)}.thumb.jpg"
+        write(rel) { it.write(jpeg) }
         return rel
     }
 
