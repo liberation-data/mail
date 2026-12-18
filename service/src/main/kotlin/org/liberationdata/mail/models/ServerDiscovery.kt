@@ -25,8 +25,8 @@ import java.util.Locale
  *     normalised ([normalizeHost]).
  *   - Only "format": 1 is read. A newer format is a Fornax4j this Mail can't read ("Mail needs an update"); a missing
  *     file, another format or a damaged one is no server. Fields this reader doesn't know are ignored.
- *   - Its folder and the data directory must be ones no other user can write to ([othersCannotSwap]: else a FIFO
- *     swapped in would block the read forever).
+ *   - Its folder (its real path) and every folder above it must be ones no other user can write to
+ *     ([othersCannotSwap]: else a FIFO swapped in would block the read forever).
  *   - A file is believed only when it is this user's alone (POSIX: not a link, no group or other permissions; the
  *     server writes it 0600), and its url is http on a literal loopback address with a port that matches `port`. Then the stale check: a
  *     dead pid is stale, with no call; otherwise the process at the url has to prove it holds the key ([Attestation]),
@@ -75,6 +75,8 @@ class ServerDiscovery(
     /** Whether the process at the url proves it holds the key, within 2 s ([Attestation.attests]; replaced in tests). */
     private val attest: (URI, FornaxKey) -> Boolean = { url, key -> Attestation.attests(url, key) },
     private val log: (String) -> Unit = {},
+    /** Where the accounts are listed (`group`, `passwd`): read on Linux to tell a private group (replaced in tests). */
+    private val etc: Path = Path.of("/etc"),
 ) {
     private val json = jacksonObjectMapper()
 
@@ -99,10 +101,14 @@ class ServerDiscovery(
     /** Reads the file and checks the server it names is the one answering. Never writes or deletes anything. */
     fun find(): Found {
         if (osName.lowercase(Locale.ROOT).startsWith("windows")) return Found.NotRunning(WINDOWS_UNSUPPORTED)
-        val file = file()
-        if (!Files.isRegularFile(file)) return Found.NotRunning("no server.json")
-        // Another user who could write to either folder could swap in a FIFO after the checks below, and the read would block forever.
-        if (!othersCannotSwap(file.parent) || !othersCannotSwap(file.parent.parent)) return Found.NotRunning("another user may write to the folder server.json is in")
+        if (!Files.isRegularFile(file())) return Found.NotRunning("no server.json")
+        // Where its folder really is, links followed once: read from there, so a link swapped later leads nowhere new.
+        val folder = runCatching { file().parent.toRealPath() }.getOrNull() ?: return Found.NotRunning("no server.json")
+        // Another user who could write to that folder or any above it could swap in a FIFO after the checks below, and the read would block forever.
+        generateSequence(folder) { it.parent }.firstOrNull { !othersCannotSwap(it) }?.let {
+            return Found.NotRunning("another user may write to $it, so server.json in it isn't read: make it yours and writable only by you (chmod go-w)")
+        }
+        val file = folder.resolve("server.json")
         // The server writes it owner-only (0600): one another user could have written or read is not believed.
         val before = ownersAlone(file) ?: return Found.NotRunning("server.json is a link, another user's, or others may read it")
         // Read without following a link, and believed only if the same file is still there, checked again, after.
@@ -153,18 +159,34 @@ class ServerDiscovery(
     }
 
     /**
-     * When no other user can replace what is in [dir] (POSIX): it is this user's, and only they (or their own private
-     * group, named for them, as umask 002 leaves it) may write to it; or it is sticky (as /tmp), this user's or root's.
-     * Links are followed: the folder they name is checked. Not checked where there are no POSIX permissions.
+     * When no other user can replace what is in [dir], a folder of a real path (POSIX): it is this user's or root's, and
+     * sticky (as /tmp: only an entry's owner can move it), or else writable by no one else: not by others, and by its
+     * group only when that group is this user's alone ([privateGroup]). Not checked where there are no POSIX permissions.
      */
     private fun othersCannotSwap(dir: Path): Boolean {
-        val view = Files.getFileAttributeView(dir, PosixFileAttributeView::class.java) ?: return true
+        val view = Files.getFileAttributeView(dir, PosixFileAttributeView::class.java, LinkOption.NOFOLLOW_LINKS) ?: return true
         val attrs = runCatching { view.readAttributes() }.getOrNull()?.takeIf { it.isDirectory } ?: return false
-        val owner = attrs.owner().name
-        val sticky = runCatching { (Files.getAttribute(dir, "unix:mode") as Int) and STICKY != 0 }.getOrDefault(false)
-        if (sticky) return owner == user || owner == "root"
+        if (attrs.owner().name != user && attrs.owner().name != "root") return false
+        val sticky = runCatching { (Files.getAttribute(dir, "unix:mode", LinkOption.NOFOLLOW_LINKS) as Int) and STICKY != 0 }.getOrDefault(false)
+        if (sticky) return true
         val perms = attrs.permissions()
-        return owner == user && PosixFilePermission.OTHERS_WRITE !in perms && (PosixFilePermission.GROUP_WRITE !in perms || attrs.group().name == user)
+        return PosixFilePermission.OTHERS_WRITE !in perms && (PosixFilePermission.GROUP_WRITE !in perms ||
+            runCatching { privateGroup(Files.getAttribute(dir, "unix:gid", LinkOption.NOFOLLOW_LINKS) as Int, attrs.group().name) }.getOrDefault(false))
+    }
+
+    /**
+     * Whether group [gid] is this user's alone, as umask 002 systems give each user (Linux only, where the files in [etc]
+     * list the accounts; macOS's /etc/group leaves out who is in a group): named exactly for the user, listed, with no
+     * other member in any group of that gid, and no other account's primary group. Groups only a directory service
+     * (LDAP, sssd) knows aren't listed there, so such a group-writable folder is not read.
+     */
+    private fun privateGroup(gid: Int, name: String): Boolean {
+        if (name != user || !osName.lowercase(Locale.ROOT).startsWith("linux")) return false
+        fun entries(file: String) = Files.readAllLines(etc.resolve(file)).map { it.split(':') }
+        val groups = entries("group").filter { it.size >= 4 && it[2] == gid.toString() }
+        val members = groups.flatMap { it[3].split(',') }.map { it.trim() }.filter { it.isNotEmpty() }
+        val primaryOf = entries("passwd").filter { it.size >= 4 && it[3] == gid.toString() }.map { it[0] }
+        return groups.any { it[0] == user } && (members + primaryOf).all { it == user }
     }
 
     /**
@@ -232,9 +254,11 @@ class ServerDiscovery(
             if (os.startsWith("linux")) name = firstLine(Path.of("/proc/sys/kernel/hostname"))
             else if (os.startsWith("mac")) name = command("/bin/hostname")
             else if (os.startsWith("windows")) return null // TODO(fornax4j#1029): GetComputerNameExW, once Mail targets Java 22+.
-            if (name.isNullOrBlank()) name = command("/bin/hostname")
-            if (name.isNullOrBlank()) name = env("HOSTNAME")
-            return name?.takeIf { it.isNotBlank() }
+            // Only ASCII whitespace makes it no name: one of other white space (U+3000) is a name, its folder "-" (fornax#939).
+            fun none(n: String?) = n == null || n.stripAsciiWhitespace().isEmpty()
+            if (none(name)) name = command("/bin/hostname")
+            if (none(name)) name = env("HOSTNAME")
+            return name?.takeUnless { none(it) }
         }
 
         private fun firstLineOf(file: Path): String? = runCatching { Files.newBufferedReader(file).use { it.readLine() }?.stripAsciiWhitespace() }.getOrNull()

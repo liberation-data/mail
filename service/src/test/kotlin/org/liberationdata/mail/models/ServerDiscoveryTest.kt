@@ -27,7 +27,8 @@ class ServerDiscoveryTest {
     private var alive = true
 
     private fun discovery(env: Map<String, String> = mapOf("FORNAX_DATA_DIR" to dir.toString()), os: String = "Linux", home: String = "/home/ada",
-                          user: String = System.getProperty("user.name"), host: String? = "Test-Box.local", credentials: ServerCredentials = ServerCredentials.DISCOVERY_TOKEN) =
+                          user: String = System.getProperty("user.name"), host: String? = "Test-Box.local", credentials: ServerCredentials = ServerCredentials.DISCOVERY_TOKEN,
+                          etc: Path = Path.of("/nonexistent-etc")) =
         ServerDiscovery(
             env = env::get,
             osName = os,
@@ -38,11 +39,13 @@ class ServerDiscoveryTest {
             credentials = credentials,
             attest = { url, k -> attestAsked += url to k.bearer(); attests },
             log = { logs += it },
+            etc = etc,
         )
 
     /** As the server writes it: owner-only (0600), in this machine's folder. */
     private fun write(text: String, perms: String = "rw-------", folder: Path = hostDir): Path =
-        Files.writeString(Files.createDirectories(folder).resolve("server.json"), text).also { Files.setPosixFilePermissions(it, PosixFilePermissions.fromString(perms)) }
+        Files.writeString(Files.createDirectories(folder).also { Files.setPosixFilePermissions(it, PosixFilePermissions.fromString("rwx------")) }.resolve("server.json"), text)
+            .also { Files.setPosixFilePermissions(it, PosixFilePermissions.fromString(perms)) }
 
     private fun file(format: Any = 1, url: String = "http://127.0.0.1:54154", extra: String = "") = """
         {"format": $format, "url": "$url", "port": 54154, "pid": 41237, "version": "0.4.5",
@@ -199,17 +202,58 @@ class ServerDiscoveryTest {
     }
 
     @Test
-    fun `a folder only the user's own private group may write to (umask 002), or a sticky shared data directory, is read`() {
+    fun `a group-writable folder is read only when that group is the user's alone, by the accounts list (Linux)`() {
         write(file())
-        val group = Files.readAttributes(hostDir, java.nio.file.attribute.PosixFileAttributes::class.java).group().name
-        if (group == System.getProperty("user.name")) {
-            for (folder in listOf(hostDir, dir)) Files.setPosixFilePermissions(folder, PosixFilePermissions.fromString("rwxrwxr-x"))
-            assertIs<Found.Running>(discovery().find())
+        val user = System.getProperty("user.name")
+        val gid = Files.getAttribute(hostDir, "unix:gid") as Int
+        val group = (Files.getAttribute(hostDir, "unix:group") as java.nio.file.attribute.GroupPrincipal).name
+        // The group's name has to be the user's too: only where the tests run as a user with a private group (umask 002).
+        org.junit.jupiter.api.Assumptions.assumeTrue(group == user, "the temp folder's group is not named for the user")
+        Files.setPosixFilePermissions(hostDir, PosixFilePermissions.fromString("rwxrwx---"))
+        val self = "$user:x:4242:$gid::/home/$user:/bin/sh\n"
+        fun etc(groups: String, passwd: String = self) = Files.createTempDirectory("fornax-etc").also {
+            Files.writeString(it.resolve("group"), groups); Files.writeString(it.resolve("passwd"), passwd)
         }
+        assertIs<Found.Running>(discovery(etc = etc("$group:x:$gid:\n")).find())
+        assertIs<Found.Running>(discovery(etc = etc("$group:x:$gid:$user\n")).find())
+        // Named for the user, but another user is in it, listed or as their own primary group, or it isn't listed at all.
+        for (other in listOf(etc("$group:x:$gid:$user,mallory\n"), etc("$group:x:$gid:\nshared:x:$gid:mallory\n"),
+                             etc("$group:x:$gid:\n", self + "mallory:x:4243:$gid::/home/mallory:/bin/sh\n"), etc(""))) {
+            assertIs<Found.NotRunning>(discovery(etc = other).find(), Files.readString(other.resolve("group")))
+        }
+        // Where the accounts list isn't the whole story (macOS), a group-writable folder is not read.
+        assertIs<Found.NotRunning>(discovery(etc = etc("$group:x:$gid:\n"), os = "Mac OS X").find())
+        val why = (discovery(etc = etc("")).find() as Found.NotRunning).why
+        assertTrue("chmod go-w" in why && hostDir.toRealPath().toString() in why, why)
+    }
+
+    @Test
+    fun `a sticky shared data directory is read`() {
+        write(file())
         // A data directory every user may write to, but sticky (as /tmp is): only its owner can move this user's folder.
         ProcessBuilder("chmod", "1777", dir.toString()).start().waitFor()
         Files.setPosixFilePermissions(hostDir, PosixFilePermissions.fromString("rwxr-xr-x"))
         assertIs<Found.Running>(discovery().find())
+    }
+
+    @Test
+    fun `a folder above the data directory that others may write to is not read, nor one a link leads into`() {
+        val above = Files.createTempDirectory("fornax-above")
+        val data = above.resolve("data")
+        write(file(), folder = data.resolve("test-box"))
+        Files.setPosixFilePermissions(data, PosixFilePermissions.fromString("rwx------"))
+        assertIs<Found.Running>(discovery(mapOf("FORNAX_DATA_DIR" to data.toString())).find())
+        attestAsked.clear()
+        // Another user could move data/ aside and put their own in its place, with a FIFO for server.json.
+        Files.setPosixFilePermissions(above, PosixFilePermissions.fromString("rwxrwxrwx"))
+        assertIs<Found.NotRunning>(discovery(mapOf("FORNAX_DATA_DIR" to data.toString())).find())
+        // The same through a link that is itself in a safe folder: where it leads is what is checked.
+        val link = Files.createSymbolicLink(dir.resolve("link"), data)
+        assertIs<Found.NotRunning>(discovery(mapOf("FORNAX_DATA_DIR" to link.toString())).find())
+        // And this machine's folder as a link into it.
+        Files.createSymbolicLink(hostDir, data.resolve("test-box"))
+        assertIs<Found.NotRunning>(discovery().find())
+        assertTrue(attestAsked.isEmpty())
     }
 
     @Test
@@ -357,6 +401,31 @@ class ServerDiscoveryTest {
             val n = ServerDiscovery.normalizeHost(raw)
             assertTrue(n != "." && n != ".." && '/' !in n && '\\' !in n && '.' !in n, "$raw -> $n")
         }
+    }
+
+    @Test
+    fun `host names give the folders in fornax#939's final vector table`() {
+        // The contract's table as Fornax4j finalised it (checked there by the Java reference and in Python), verbatim.
+        val vectors = listOf(
+            " Host-A.local \n" to "host-a",
+            "\t\u000B\u000Chost\r\n" to "host",
+            "\u3000ws" to "-ws",                 // ideographic space, kept
+            "\u3000ws\u3000" to "-ws-",
+            "\u00A0ws\u00A0" to "-ws-",          // no-break space, kept
+            "\u0085ws" to "-ws",                 // NEL, kept
+            "\u001Cws" to "-ws",                 // file separator, kept
+            "Café-Box.lan" to "caf--box",
+            "工作站-1" to "----1",
+            "DESKTOP-7Q2X" to "desktop-7q2x",
+            "\uD83D\uDE42pc" to "-pc",          // 🙂, one code point
+            "" to "localhost",
+            "." to "localhost",
+            " \t\n" to "localhost",
+        )
+        for ((raw, want) in vectors) assertEquals(want, ServerDiscovery.normalizeHost(raw), raw)
+        // A name the OS gives that is only Unicode white space is that name (rule 1 strips ASCII only), not "no name".
+        assertEquals("\u3000", ServerDiscovery.osHostName("Linux", { "envbox" }, { "\u3000" }, { "cmdbox" }))
+        assertEquals("-", ServerDiscovery.normalizeHost(ServerDiscovery.osHostName("Linux", { "envbox" }, { "\u3000" }, { "cmdbox" })))
     }
 
     @Test
