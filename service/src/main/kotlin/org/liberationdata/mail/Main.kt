@@ -16,6 +16,7 @@ import org.liberationdata.mail.accounts.Preferences
 import org.liberationdata.mail.accounts.GoogleRevoke
 
 import org.liberationdata.mail.api.ApiServer
+import org.liberationdata.mail.api.FirstPages
 import org.liberationdata.mail.models.FornaxModels
 import org.liberationdata.mail.models.ModelWork
 import org.liberationdata.mail.models.Models
@@ -118,6 +119,9 @@ fun main(args: Array<String>) {
             // background queue for model work nobody waits for.
             val models = models(preferences)
             val modelWork = ModelWork(models, log = ::say).start()
+            // The window's first pages before the start's own work: each account's first sync round and content fetch,
+            // and the passes below, wait until they are out (issue #37).
+            val firstPages = FirstPages()
             // Each account's sign-in in the system keyring; the accounts and their names beside the store.
             val accounts = Accounts(
                 store = store,
@@ -138,6 +142,7 @@ fun main(args: Array<String>) {
                 everyMillis = every,
                 sync = "--no-sync" !in opts,
                 log = ::say,
+                firstPages = firstPages,
             )
             // A sign-in from before the app could sign in (token.json) moves into the keyring, once.
             accounts.migrate(tokenFile)
@@ -146,14 +151,20 @@ fun main(args: Array<String>) {
             // The app's secret for this run: without one, this service changes nothing (ApiServer).
             val secret = System.getenv("MAIL_SERVICE_SECRET")?.takeIf { it.length >= 32 }
             store.accounts().forEach { a -> store.resummarise(a.id).takeIf { it > 0 }?.let { say("Summarised $it threads again") } }
-            ApiServer(store, null, port, files = files, search = search, secret = secret, accounts = accounts, models = models).start()
+            val api = ApiServer(store, null, port, files = files, search = search, secret = secret, accounts = accounts, models = models, firstPages = firstPages)
+            api.start()
             say("Mail service on http://127.0.0.1:$port/api/")
+            // While the app opens its window: the Inbox's first page read once, so the window's own isn't the first.
+            Thread.ofPlatform().daemon().name("warm").start { api.warm() }
             accounts.startAll()
             // New mail wakes each account's content fetch, so a body is there by the time it is opened.
             store.changes.listen { kind, _ -> if (kind == Changes.Kind.MAIL) accounts.runs().forEach { it.content.wake() } }
             // Snippets kept from before they were made without markup (#27): made again once, in the background.
             Thread.ofPlatform().daemon().name("snippet-repair").priority(Thread.MIN_PRIORITY).start {
-                runCatching { SnippetRepair(store, files, index, ::say).run() }
+                runCatching {
+                    firstPages.await()
+                    SnippetRepair(store, files, index, ::say).run()
+                }
                     .onFailure { say("Making old snippets again stopped: ${it.javaClass.simpleName}") }
             }
             // Thumbnails for the files kept before they were made: once, newest first, in small batches, a minute after

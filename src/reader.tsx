@@ -208,6 +208,18 @@ function MessageHead({ m, isOpen, toggle, actions, brands, menu }: {
   )
 }
 
+/** The reader with no conversation: blank while the list's first row is on its way (`waiting`). */
+export const ReaderEmpty = ({ waiting }: { waiting: boolean }) => (
+  <div className="reader-empty">
+    {!waiting && (
+      <>
+        <Icon name="inbox" size={40} />
+        <p>No message selected</p>
+      </>
+    )}
+  </div>
+)
+
 export function Reader({
   thread,
   wasUnread,
@@ -216,6 +228,7 @@ export function Reader({
   onMoveBack,
   actions,
   back,
+  waiting = false,
 }: {
   readonly thread: Thread | undefined
   /** Unread when it was chosen: choosing marks it read before it gets here. */
@@ -229,6 +242,11 @@ export function Reader({
   readonly actions: CardActions
   /** Opened from the media grid: a way back to it. */
   readonly back?: { readonly label: string; readonly onBack: () => void }
+  /**
+   * The list's rows are still on their way, and its first row will be shown once they come: blank, not "No message
+   * selected", which would claim a state the window is about to leave (the list beside it says it is loading).
+   */
+  readonly waiting?: boolean
 }) {
   const [open, setOpen] = useState<ReadonlySet<string>>(new Set())
   const desk = useDesk()
@@ -301,14 +319,7 @@ export function Reader({
   }, { enabled: () => backTarget() !== null })
   useCommand(Commands.collapseAll, () => setOpen(new Set(thread ? [thread.messages.at(-1)!.id] : [])), { enabled: Boolean(thread && thread.messages.length > 1) })
 
-  if (!thread) {
-    return (
-      <div className="reader-empty">
-        <Icon name="inbox" size={40} />
-        <p>No message selected</p>
-      </div>
-    )
-  }
+  if (!thread) return <ReaderEmpty waiting={waiting} />
 
   const people = [...new Set(thread.messages.flatMap(m => [m.from, ...m.to]))].filter(id => id !== ME)
   const toggle = (id: string) =>

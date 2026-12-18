@@ -10,7 +10,7 @@
  */
 import { describe, expect, it } from 'vitest'
 import type { Anchor } from './selection'
-import { anchorLeaving, anchorOn, listKey, opening, placeId, selectedIn, settled, unchosen } from './selection'
+import { anchorLeaving, anchorOn, listKey, opening, placeId, rowsPending, selectedIn, settled, unchosen } from './selection'
 
 type Base = 'inbox' | 'trash'
 
@@ -51,7 +51,8 @@ class Sim {
     const rows = this.mail[this.view].filter(id => this.account === null || id.startsWith('ada'))
     return this.unreadOnly ? rows.filter(id => this.unread.has(id)) : rows
   }
-  pending = () => !this.query && !this.unreadOnly && this.loading.has(this.view) && this.ids().length === 0
+  pending = () =>
+    rowsPending({ loaded: !this.loading.has(this.view), rows: this.ids().length, total: this.ids().length, searching: Boolean(this.query), unreadOnly: this.unreadOnly })
   private changeKey = () => `${this.unreadOnly}|${this.view}|${this.account}`
 
   /** A render and its effects, until nothing changes, checking the invariant at each render. */
@@ -149,7 +150,12 @@ class Sim {
     const page = this.loading.get(base)
     if (!page) return
     this.loading.delete(base)
-    this.mail[base] = [...this.mail[base], ...page]
+    this.mail[base] = [...this.mail[base].filter(id => !page.includes(id)), ...page]
+    this.render()
+  }
+  /** Another place's first page (Flagged, Media) answers first, holding one of this place's conversations. */
+  otherPage(id: string, base: Base = 'inbox') {
+    this.mail[base] = [...this.mail[base], id]
     this.render()
   }
   /** Archived on another device: gone from every list. */
@@ -231,7 +237,8 @@ describe('the selection over sequences of events (issue #36)', () => {
     [['chosen archived elsewhere', 'type a search', 'Escape', 'mail arrives in Inbox'], null],
     [['chosen archived elsewhere', 'open Trash', 'open Inbox'], 'ada1'],
     [['open Trash', 'Trash first page'], 't1'],
-    [['open Trash', 'mail arrives in Trash'], 'tn'],
+    [['open Trash', 'mail arrives in Trash'], null],
+    [['open Trash', 'mail arrives in Trash', 'Trash first page'], 'tn'],
     [['open Trash', 'type a search', 'Trash first page', 'Escape'], null],
     [['toggle Unread Only', 'chosen read elsewhere', 'toggle Unread Only'], 'a1'],
     [['click 2nd row', 'chosen archived elsewhere', 'toggle Unread Only', 'toggle Unread Only'], null],
@@ -247,6 +254,15 @@ describe('the selection over sequences of events (issue #36)', () => {
     const s = run(sequence, ['trash'])
     if (expected === 'n' || expected === 'tn') expect(s.selected?.startsWith(expected)).toBe(true)
     else expect(s.selected).toBe(expected)
+  })
+
+  it('rows another place’s first page brings before this list’s own page are not its first row (issue #37)', () => {
+    const s = new Sim(['inbox'])
+    // Flagged's page answers first, and holds an older Inbox conversation.
+    s.otherPage('a2')
+    expect(s.selected).toBeNull()
+    s.firstPage('inbox')
+    expect(s.selected).toBe('a1')
   })
 
   it('the window starting with its first page still to come picks its first row once it comes, then keeps it', () => {

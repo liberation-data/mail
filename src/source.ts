@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from 'react'
 import { addPeople, knownPeople, ME } from './data'
 import type { Attachment, MailboxId, Message, Person, Thread } from './data'
-import { allThreads, mergeThreads, replaceThreads, setBodies, setChangeSink, setSplitter, threadById } from './store'
+import { allThreads, dropThreadsExcept, mergeThreads, setBodies, setChangeSink, setSplitter, threadById } from './store'
 import type { Change, ViewId } from './store'
 import type { Filters, Hit } from './search'
 import type { MediaKind } from './others'
@@ -222,6 +222,8 @@ interface PlaceState {
   readonly total: number | null
   readonly totals?: Readonly<Record<string, number>>
   readonly loading: boolean
+  /** Its first page failed when the service answered (an error, not a service still starting): said, not "Loading". */
+  readonly failed?: boolean
 }
 let places: Readonly<Record<string, PlaceState>> = {}
 const placeListeners = new Set<() => void>()
@@ -237,6 +239,15 @@ const subscribePlaces = (l: () => void) => {
 export const usePlaceTotal = (place: ViewId, account?: string | null): number | null =>
   useSyncExternalStore(subscribePlaces, () => (account ? places[place]?.totals?.[account] : places[place]?.total) ?? null)
 export const placeState = (place: string): PlaceState | undefined => places[place]
+/**
+ * Whether a place's first page has come from the service since the window opened: until it has, an empty list is
+ * mail still on its way, not an empty mailbox (issue #37). Always true for the made-up mailbox, which has no wait.
+ */
+export const usePlaceLoaded = (place: ViewId): boolean =>
+  useSyncExternalStore(subscribePlaces, () => SOURCE !== 'service' || (places[place] !== undefined && !places[place]!.failed))
+/** Whether a place's first page failed and none has come since: the list says so, and Mail tries again. */
+export const placeFailed = (place: string): boolean => places[place]?.failed === true
+export const usePlaceFailed = (place: ViewId): boolean => useSyncExternalStore(subscribePlaces, () => placeFailed(place))
 
 async function getJson<T>(fetcher: typeof fetch, url: string): Promise<T> {
   const res = await fetcher(url)
@@ -244,29 +255,49 @@ async function getJson<T>(fetcher: typeof fetch, url: string): Promise<T> {
   return (await res.json()) as T
 }
 
-const take = (pages: readonly ThreadsJson[], merge: boolean, removed: readonly string[] = []) => {
+/** For each fresh load of the first pages in flight, every thread taken meanwhile: none of them leaves when it ends. */
+const loads = new Set<Set<string>>()
+
+/** The threads of [pages] into the store, beside those it has; [removed] leave it. */
+const take = (pages: readonly ThreadsJson[], removed: readonly string[] = []) => {
   const { threads, people } = toThreads(pages)
   addPeople(people)
-  if (merge) mergeThreads(threads, removed)
-  else replaceThreads(threads)
+  for (const taken of loads) for (const t of threads) taken.add(t.id)
+  mergeThreads(threads, removed)
   return threads
 }
 
-/** Loads the first page of every place into the store. Resolves false when the service can't be reached. */
+/**
+ * Loads the first page of every place into the store, each shown as soon as it answers: the Inbox never waits for
+ * Trash (issue #37). Unless [merge], what no first page holds then leaves (an account signed out of). Resolves false
+ * when the service can't be reached.
+ */
 export async function loadFromService(fetcher: typeof fetch = fetch, merge = false): Promise<boolean> {
+  // What the first pages hold, and whatever else the window takes while they come (more of a place already shown, a
+  // search, changed threads): only what was here before and none of that holds leaves.
+  const taken = new Set<string>()
+  if (!merge) loads.add(taken)
   try {
-    const pages = await Promise.all(
+    await Promise.all(
       PLACES.map(async place => {
-        const page = await getJson<ThreadsJson>(fetcher, `/api/threads?place=${place}&limit=${PAGE}`)
-        setPlace(place, { next: page.next, total: page.total ?? null, totals: page.totals, loading: false })
-        return page
+        try {
+          const page = await getJson<ThreadsJson>(fetcher, `/api/threads?place=${place}&limit=${PAGE}`)
+          take([page])
+          setPlace(place, { next: page.next, total: page.total ?? null, totals: page.totals, loading: false, failed: false })
+        } catch (e) {
+          // The service answered with an error (fetch itself throws a TypeError when it can't be reached: still starting).
+          if (!(e instanceof TypeError) && !places[place]) setPlace(place, { failed: true })
+          throw e
+        }
       }),
     )
-    take(pages, merge)
+    if (!merge) dropThreadsExcept(taken)
     return true
   } catch (e) {
     console.warn('Mail service unavailable; trying again shortly.', e)
     return false
+  } finally {
+    loads.delete(taken)
   }
 }
 
@@ -277,7 +308,7 @@ export async function loadMore(place: ViewId, fetcher: typeof fetch = fetch): Pr
   setPlace(place, { loading: true })
   try {
     const page = await getJson<ThreadsJson>(fetcher, `/api/threads?place=${place}&limit=${PAGE}&before=${s.next}`)
-    take([page], true)
+    take([page])
     setPlace(place, { next: page.next, total: page.total ?? s.total, totals: page.totals ?? s.totals, loading: false })
   } catch (e) {
     console.warn(`More of ${place} could not be loaded.`, e)
@@ -291,7 +322,7 @@ export async function refreshThreads(ids: readonly string[], fetcher: typeof fet
     const chunk = ids.slice(i, i + 100)
     const page = await getJson<ThreadsJson>(fetcher, `/api/threads?ids=${chunk.map(encodeURIComponent).join(',')}`)
     const shown = new Set(toThreads([page]).threads.map(t => t.id))
-    take([page], true, chunk.filter(id => !shown.has(id)))
+    take([page], chunk.filter(id => !shown.has(id)))
   }
 }
 
@@ -418,7 +449,7 @@ export async function searchService(filters: Filters, keep: ReadonlySet<string> 
   const res = await fetcher(`/api/search?q=${encodeURIComponent(q)}&limit=${limit}${files}${from}`, signal ? { signal } : undefined)
   if (!res.ok) throw new Error(`/api/search: HTTP ${res.status}`)
   const { hits } = (await res.json()) as { hits: readonly HitJson[] }
-  take([{ me, threads: hits.map(h => h.thread), next: null }], true)
+  take([{ me, threads: hits.map(h => h.thread), next: null }])
   return toHits(hits, filters, keep)
 }
 
@@ -484,7 +515,7 @@ export async function mediaPage(fetcher: typeof fetch, url: string, signal?: Abo
   const page = (await res.json()) as MediaJson
   // Asked for no more (other words, Media left) by the time it came: nothing changes.
   if (signal?.aborted) throw new DOMException('Media search aborted.', 'AbortError')
-  take([{ me: page.me, mine: page.mine, threads: page.threads, next: null }], true)
+  take([{ me: page.me, mine: page.mine, threads: page.threads, next: null }])
   return page
 }
 

@@ -1,5 +1,5 @@
-import { useLayoutEffect, useRef } from 'react'
-import { useContextMenu } from '@liberation-data/desk/react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { Loading, useContextMenu } from '@liberation-data/desk/react'
 import type { MenuItem } from '@liberation-data/desk/react'
 import type { KeyboardEvent, ReactNode } from 'react'
 import { person } from './data'
@@ -19,6 +19,51 @@ import { pictureUrl, useDownloadChoice } from './attachments'
  * and so do touch and pen; a mouse drag does not, so selecting text and dragging still work.
  */
 
+
+/** How long a list's first page may take before it says it is loading: a quicker answer never flashes a spinner. */
+export const LOADING_AFTER_MS = 1000
+
+/**
+ * What an empty list shows: while its first page is on its way ([loaded] false), that mail is loading, never [empty]'s
+ * words, which would say there is no mail (HIG §7, issue #37). Searching shows [empty] at once: its wait is the search's.
+ */
+export function listEmpty({ loaded, failed = false, searching, place, empty }: { loaded: boolean; failed?: boolean; searching: boolean; place: string; empty: ReactNode }): ReactNode {
+  if (loaded || searching) return empty
+  // The service answered its first page with an error: said where the list would be, and asked again shortly.
+  return failed ? <p role="status">{place} couldn’t be loaded. Mail will try again shortly.</p> : <ListLoading place={place} />
+}
+
+/**
+ * A place's count beside its name: only once its own first page has come (none while it failed). Before then the rows
+ * are only those other places' pages brought (Flagged's, Media's), and any count of them would be wrong (issue #37).
+ */
+export const listCount = (loaded: boolean, count: ReactNode): ReactNode => (loaded ? <span className="list-count">{count}</span> : null)
+
+/**
+ * A list's first page on its way: nothing for the first [after] ms (blank, not "empty"), then Desk's Loading, which
+ * says what is taking the time once the wait passes a few seconds.
+ */
+export function ListLoading({ place, after = LOADING_AFTER_MS }: { place: string; after?: number }) {
+  const [shown, setShown] = useState(after <= 0)
+  useEffect(() => {
+    if (after <= 0) return
+    const timer = setTimeout(() => setShown(true), after)
+    return () => clearTimeout(timer)
+  }, [after])
+  return (
+    // Busy only while blank: once shown, Loading's own status speaks, and a busy ancestor would hold it back.
+    <div className="list-loading" aria-busy={shown ? undefined : true}>
+      {shown && (
+        <Loading
+          label={`Loading ${place}`}
+          size="regular"
+          slowAfterMs={2000}
+          slow="Mail is still reading the mail on this computer. A large mailbox takes longer just after Mail opens."
+        />
+      )}
+    </div>
+  )
+}
 
 /** `actions` gives each row its swipes; `onDelete` is Backspace/Delete on the selected row. */
 export interface ListProps {

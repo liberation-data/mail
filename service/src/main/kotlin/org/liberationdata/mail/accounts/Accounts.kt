@@ -2,6 +2,7 @@ package org.liberationdata.mail.accounts
 
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import com.fasterxml.jackson.module.kotlin.readValue
+import org.liberationdata.mail.api.FirstPages
 import org.liberationdata.mail.gmail.FileTokenStore
 import org.liberationdata.mail.gmail.GmailClient
 import org.liberationdata.mail.gmail.GmailOutbox
@@ -122,6 +123,11 @@ class AccountRun(
      * None for an IMAP account, whose mail never has a DMARC domain ([org.liberationdata.mail.store.MessageNode.dmarcDomain]).
      */
     internal val afterSync: ((stop: () -> Boolean) -> Unit)? = null,
+    /**
+     * Waited on by its sync and content fetch before their first round: at start, until the window's first pages are
+     * out ([FirstPages.await]), so they don't compete with them. Returns at once when the stop check says so.
+     */
+    private val startAfter: (stop: () -> Boolean) -> Unit = {},
 ) {
     @Volatile var stopped = false
         private set
@@ -131,6 +137,7 @@ class AccountRun(
     fun start(sync: Boolean) {
         if (!sync) return
         threads += Thread({
+            startAfter { stopped }
             while (!stopped) {
                 try {
                     engine.run()
@@ -144,7 +151,10 @@ class AccountRun(
                 syncNow.clear()
             }
         }, "sync $email").apply { isDaemon = true }
-        threads += Thread({ content.run({ if (stopped) null else id }, stop = { stopped }) }, "content $email").apply { isDaemon = true }
+        threads += Thread({
+            startAfter { stopped }
+            content.run({ if (stopped) null else id }, stop = { stopped })
+        }, "content $email").apply { isDaemon = true }
         threads.forEach(Thread::start)
         idle?.start()
     }
@@ -234,6 +244,8 @@ class Accounts(
     private val pictureDns: TxtResolver? = null,
     private val pictureMarks: MarkFetcher? = null,
     private val pictureCrls: CrlFetcher? = null,
+    /** What each account's sync and content fetch wait for before their first round: the window's first pages. */
+    private val firstPages: FirstPages = FirstPages.opened(),
 ) {
     private val runs = ConcurrentHashMap<String, AccountRun>()
 
@@ -327,7 +339,7 @@ class Accounts(
         val engine = SyncEngine(gmail, store, concurrency = concurrency, log = log, stop = { run?.stopped == true }, arrived = own::arrived, forget = ::forgetMessages)
         val content = ContentFetcher(gmail, store, files, index, concurrency = concurrency, log = log, download = { preferences.get().download() })
         val outbox = outboxFor(gmail, { syncNow.offer(Unit) }, ::nameOf)
-        run = AccountRun(id, email, engine, content, outbox, ThreadChanges(store, gmail), syncNow, everyMillis, log, afterSync = picturesAfterSync(id))
+        run = AccountRun(id, email, engine, content, outbox, ThreadChanges(store, gmail), syncNow, everyMillis, log, afterSync = picturesAfterSync(id), startAfter = { firstPages.await(it) })
         runs[id] = run
         run.start(sync)
     }
@@ -353,7 +365,7 @@ class Accounts(
         // Push: a second connection of its own, waiting in IDLE on the Inbox, that wakes the sync when mail comes.
         val idleConnection = ImapConnection(settings, { signIns.get(entry.secretName) }, readTimeoutMillis = ImapIdle.READ_TIMEOUT_MILLIS)
         val idle = ImapIdle(idleConnection, wake = { syncNow.offer(Unit) }, log = log, renewMillis = idleRenewMillis)
-        run = AccountRun(id, entry.email, engine, content, outbox, ImapChanges(connection, store, id, log, syncSoon = { syncNow.offer(Unit) }), syncNow, everyMillis, log, onStop = connection::close, refused = { connection.refused }, sendRefused = { imapOutbox.refused }, idle = idle)
+        run = AccountRun(id, entry.email, engine, content, outbox, ImapChanges(connection, store, id, log, syncSoon = { syncNow.offer(Unit) }), syncNow, everyMillis, log, onStop = connection::close, refused = { connection.refused }, sendRefused = { imapOutbox.refused }, idle = idle, startAfter = { firstPages.await(it) })
         runs[id] = run
         run.start(sync)
     }

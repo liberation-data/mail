@@ -216,6 +216,12 @@ textarea {
   color: var(--desk-muted);
 }
 
+/* A list's first page on its way: Desk's Loading fills the height it is given. */
+.list-loading {
+  height: 100%;
+  min-height: 12rem;
+}
+
 .row {
   cursor: default;
   /* Rows out of sight are skipped in layout and paint: a long list scrolls as smoothly as a short one. */
