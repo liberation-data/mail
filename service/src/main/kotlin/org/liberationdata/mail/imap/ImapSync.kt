@@ -29,7 +29,8 @@ import kotlin.concurrent.withLock
  *  - every UID and its flags are fetched (one FETCH 1:* (UID FLAGS)): messages stored and gone from the folder (or
  *    marked \Deleted) are deleted, and those whose flags changed get their labels again ([ImapFolders.labels]);
  *  - the messages not stored yet, newest first, have their headers, flags, size and arrival time fetched, [batchSize]
- *    at a time, and are stored as Gmail's are (each its own thread; conversations join them by their Message-IDs).
+ *    at a time, and are stored as Gmail's are (each its own thread; conversations join them by their Message-IDs,
+ *    or a reply with none by its subject).
  *
  * A first sync and a stopped one are the same round: what isn't stored is fetched, so a stopped sync carries on
  * where it was. [stop] is checked between batches. Nothing is ever written to the server: changes are [ImapChanges]'s,
@@ -60,7 +61,7 @@ class ImapSync(
         try {
             check()
             val started = clock()
-            var acct = store.account(account) ?: AccountNode(id = account, provider = "imap", email = email).also(store::saveAccount)
+            var acct = store.account(account) ?: AccountNode(id = account, provider = "imap", email = email, subjectsJoined = true).also(store::saveAccount)
             if (acct.firstSyncStartedAt == null) acct = acct.copy(firstSyncStartedAt = started).also(store::saveAccount)
             progress.phase = "folders"
             val chosen = ImapFolders.choose(listFolders())
@@ -88,6 +89,11 @@ class ImapSync(
                 firstSyncFinishedAt = acct.firstSyncFinishedAt ?: if (complete) clock() else null,
             )
             store.saveAccount(acct)
+            if (complete && acct.subjectsJoined != true) {
+                check()
+                log("${Presets.label(connection.settings)}: joined ${store.joinStoredSubjects(account)} stored replies without threading headers by their subjects")
+                store.saveAccount(acct.copy(subjectsJoined = true))
+            }
         } catch (e: SyncStoppedException) {
             throw e
         } catch (e: Exception) {

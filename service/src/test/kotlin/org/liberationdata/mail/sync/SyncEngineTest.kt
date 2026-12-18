@@ -108,11 +108,11 @@ class SyncEngineTest {
     /** Every message the engine said arrived, in the order told. */
     private val arrived = Collections.synchronizedList(mutableListOf<String>())
 
-    private fun engine(store: MailStore, stop: () -> Boolean = { false }, threadingPerRun: Int = 1000): SyncEngine {
+    private fun engine(store: MailStore, stop: () -> Boolean = { false }, threadingPerRun: Int = 1000, log: (String) -> Unit = {}): SyncEngine {
         val token = dir.resolve("token.json")
         if (!Files.exists(token)) Files.writeString(token, """{"token":"t","refresh_token":"r","token_uri":"http://127.0.0.1:1/none","client_id":"c","client_secret":"s","expiry":"2999-01-01T00:00:00Z"}""")
         val gmail = GmailClient(OAuthToken(token), RateLimiter(1e6, burst = 1e6), base = "http://127.0.0.1:${server.address.port}/gmail")
-        return SyncEngine(gmail, store, concurrency = 3, batchSize = 5, log = {}, pageSize = 4, stop = stop, arrived = { _, ms -> arrived += ms.map { it.node.providerId } }, threadingPerRun = threadingPerRun)
+        return SyncEngine(gmail, store, concurrency = 3, batchSize = 5, log = log, pageSize = 4, stop = stop, arrived = { _, ms -> arrived += ms.map { it.node.providerId } }, threadingPerRun = threadingPerRun)
     }
 
     private val acct = Ids.account("me@example.com")
@@ -165,6 +165,34 @@ class SyncEngineTest {
             engine(store).run()
             assertEquals(0L, store.threadingUnreadCount(acct))
             assertTrue(gets.values.all { it.get() <= 2 }, "asked again: $gets")
+        }
+    }
+
+    @Test
+    fun `once every message's headers are read, a run logs how conversations differ from Gmail's threads, counts only, once`() {
+        // m24 answers m23 from a thread of its own (Gmail split it off); m25 is in t1 and answers nothing there.
+        mailbox["m24"] = Triple("t99", listOf("INBOX"), 24_000L)
+        mailbox["m25"] = Triple("t1", listOf("INBOX"), 25_000L)
+        val lines = Collections.synchronizedList(mutableListOf<String>())
+        MailStore(dir.resolve("mail.db")).use { store ->
+            val engine = engine(store, log = lines::add)
+            engine.run()
+            engine.run()
+            val compared = lines.filter { "against Gmail's" in it }
+            assertEquals(listOf("Threads from headers against Gmail's: of 13 threads, 2 are joined with another of this account's, 1 hold messages no header links"), compared)
+        }
+    }
+
+    @Test
+    fun `an account stored before subjects were keyed has its replies joined by subject once`() {
+        MailStore(dir.resolve("mail.db")).use { store ->
+            storeAsBefore(store)
+            val lines = Collections.synchronizedList(mutableListOf<String>())
+            engine(store, log = lines::add).run()
+            assertEquals(true, store.account(acct)!!.subjectsJoined)
+            assertEquals(1, lines.count { "by their subjects" in it })
+            engine(store, log = lines::add).run()
+            assertEquals(1, lines.count { "by their subjects" in it }, "once")
         }
     }
 

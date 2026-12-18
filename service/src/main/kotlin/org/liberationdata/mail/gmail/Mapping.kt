@@ -2,6 +2,7 @@ package org.liberationdata.mail.gmail
 
 import org.liberationdata.mail.html.Snippets
 import org.liberationdata.mail.store.MessageNode
+import org.liberationdata.mail.store.Subjects
 
 /** Ids in the store: the provider's own, namespaced by account, as docs/ARCHITECTURE.md says. */
 object Ids {
@@ -64,14 +65,22 @@ object Mapping {
     }
 }
 
-/** [this] with its threading headers read from [headers] (lowercased names): see [MessageNode.messageId]. */
+/** The most References kept of a message: the first (the conversation's start) and the latest after it. */
+const val MAX_REFERENCES = 50
+
+/**
+ * [this] with its threading headers read from [headers] (lowercased names): see [MessageNode.messageId]. A long
+ * References keeps its first id and the latest ones, [MAX_REFERENCES] in all (as RFC 5322 suggests trimming it).
+ */
 fun MessageNode.withThreading(headers: Map<String, String>): MessageNode {
-    val references = Headers.messageIds(headers["references"])
-    val inReplyTo = Headers.messageIds(headers["in-reply-to"]).firstOrNull() ?: references.lastOrNull()
+    val all = Headers.messageIds(headers["references"])
+    val references = if (all.size > MAX_REFERENCES) listOf(all.first()) + all.takeLast(MAX_REFERENCES - 1) else all
+    val inReplyTo = Headers.messageIds(headers["in-reply-to"]).firstOrNull() ?: all.lastOrNull()
     return copy(
         messageId = Headers.messageIds(headers["message-id"]).firstOrNull(),
         inReplyTo = inReplyTo,
         references = references.ifEmpty { null },
         idsRead = true,
+        subjectKey = Subjects.key(subject),
     )
 }

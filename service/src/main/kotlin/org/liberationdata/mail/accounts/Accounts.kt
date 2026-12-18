@@ -402,7 +402,7 @@ class Accounts(
         signIns.put(email, signed.token.toString())
         list.update { now -> if (now.any { it.email == email }) now else now + AccountEntry(email) }
         val id = Ids.account(email)
-        if (store.account(id) == null) store.saveAccount(AccountNode(id = id, provider = "gmail", email = email))
+        if (store.account(id) == null) store.saveAccount(AccountNode(id = id, provider = "gmail", email = email, subjectsJoined = true))
         start(list.all().first { it.email == email })
         log("Signed in as $email")
         return all().first { it.id == id }
@@ -440,7 +440,7 @@ class Accounts(
         runs.remove(entry.id)?.stop()
         signIns.put(entry.secretName, password)
         list.update { now -> if (now.any { it.email == email }) now.map { if (it.email == email) it.copy(imap = settings) else it } else now + entry }
-        if (store.account(entry.id) == null) store.saveAccount(AccountNode(id = entry.id, provider = "imap", email = email))
+        if (store.account(entry.id) == null) store.saveAccount(AccountNode(id = entry.id, provider = "imap", email = email, subjectsJoined = true))
         start(list.all().first { it.email == email })
         log("Signed in as $email (${Presets.label(settings)})")
         return all().first { it.id == entry.id }

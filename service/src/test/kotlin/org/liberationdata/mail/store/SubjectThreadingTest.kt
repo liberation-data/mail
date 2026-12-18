@@ -1,0 +1,206 @@
+package org.liberationdata.mail.store
+
+import org.liberationdata.mail.gmail.GmailMessage
+import org.liberationdata.mail.gmail.Ids
+import org.liberationdata.mail.gmail.MAX_REFERENCES
+import org.liberationdata.mail.gmail.Mapping
+import org.liberationdata.mail.gmail.ParsedMessage
+import org.liberationdata.mail.gmail.withThreading
+import java.nio.file.Files
+import java.nio.file.Path
+import kotlin.io.path.deleteRecursively
+import kotlin.test.AfterTest
+import kotlin.test.BeforeTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotEquals
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+/**
+ * Threads from headers, the fallback: a reply whose mail app sent no In-Reply-To or References joins, by its subject,
+ * the conversation of what it answers, as JWZ's threading does; never on a common subject, between strangers, or
+ * long after. And the counts that compare conversations with Gmail's threads.
+ */
+class SubjectThreadingTest {
+    private lateinit var dir: Path
+    private lateinit var store: MailStore
+    private val home = Ids.account("me@example.com")
+    private val work = Ids.account("me@work.example", "imap")
+    private val day = 24L * 60 * 60 * 1000
+
+    @BeforeTest
+    fun open() {
+        dir = Files.createTempDirectory("subject-threading-test")
+        store = MailStore(dir.resolve("mail.db"))
+        store.saveAccount(AccountNode(id = home, provider = "gmail", email = "me@example.com"))
+        store.saveAccount(AccountNode(id = work, provider = "imap", email = "me@work.example"))
+    }
+
+    @OptIn(kotlin.io.path.ExperimentalPathApi::class)
+    @AfterTest
+    fun close() {
+        store.close()
+        dir.deleteRecursively()
+    }
+
+    private fun save(
+        account: String, id: String, thread: String, subject: String, at: Long,
+        from: String = "Ada <ada@example.org>", to: String = "me@example.com", headers: Map<String, String> = emptyMap(),
+    ) = store.saveFetched(account, listOf(Mapping.parse(account, GmailMessage(
+        id, thread, listOf("INBOX"), "s", at, 10, "text/plain",
+        mapOf("from" to from, "to" to to, "subject" to subject, "message-id" to "<$id@x>") + headers,
+    ))))
+
+    private fun conv(account: String, thread: String) = store.thread(Ids.thread(account, thread))!!.conversationOf
+
+    @Test
+    fun `a subject is matched without its reply and forward prefixes, list tags, case or spacing`() {
+        assertEquals("plans for friday", Subjects.key("Plans for Friday"))
+        assertEquals("plans for friday", Subjects.key("Re: Fwd: AW: [team] Re[2]: SV:  Plans   for FRIDAY "))
+        assertEquals("plans for friday", Subjects.key("RE(3)： plans for friday"))
+        assertEquals("regarding friday", Subjects.key("Regarding Friday"), "a word that starts like a prefix is no prefix")
+        for (generic in listOf(null, "", "   ", "Re:", "Re: Hi", "Fwd: (no subject)", "Re: ok", "Thanks!", "[list] Re: test", "Re: ???")) {
+            assertNull(Subjects.key(generic), "$generic")
+        }
+        assertTrue(Subjects.isReply("Re: Plans"))
+        assertTrue(Subjects.isReply("[team] Fwd: Plans"))
+        assertTrue(Subjects.isReply("aw: Plans"))
+        assertFalse(Subjects.isReply("Plans"))
+        assertFalse(Subjects.isReply("Regarding plans"))
+        assertFalse(Subjects.isReply(null))
+    }
+
+    @Test
+    fun `a long References keeps its first id and the latest, and the reply still answers the last`() {
+        val refs = (1..60).joinToString(" ") { "<r$it@x>" }
+        val m = MessageNode(id = "n", account = home, providerId = "p", threadId = "t", subject = "Re: Plans for Friday")
+            .withThreading(mapOf("message-id" to "<n@x>", "references" to refs))
+        assertEquals(MAX_REFERENCES, m.references!!.size)
+        assertEquals("r1@x", m.references!!.first())
+        assertEquals("r60@x", m.references!!.last())
+        assertEquals("r12@x", m.references!![1])
+        assertEquals("r60@x", m.inReplyTo)
+        assertEquals("plans for friday", m.subjectKey)
+    }
+
+    @Test
+    fun `a reply without threading headers joins what it answers by subject, across accounts`() {
+        save(home, "orig", "a", "Plans for Friday", 1000)
+        save(work, "reply", "b", "Re: Plans for Friday", 1000 + day, from = "me@work.example", to = "ada@example.org")
+        assertEquals(conv(home, "a"), conv(work, "b"))
+    }
+
+    @Test
+    fun `a reply held before what it answers joins it once it arrives`() {
+        // Mail arrives newest first, so the reply is often stored first.
+        save(home, "reply", "b", "Re: Plans for Friday", 1000 + day, from = "me@example.com", to = "ada@example.org")
+        save(home, "orig", "a", "Plans for Friday", 1000)
+        assertEquals(conv(home, "a"), conv(home, "b"))
+    }
+
+    @Test
+    fun `a reply joins the latest earlier message with its subject, not every one`() {
+        save(home, "old", "a", "Plans for Friday", 1000)
+        save(home, "newer", "c", "Plans for Friday", 1000 + 2 * day)
+        save(home, "reply", "b", "Re: Plans for Friday", 1000 + 3 * day, from = "me@example.com", to = "ada@example.org")
+        assertEquals(conv(home, "c"), conv(home, "b"))
+        assertNotEquals(conv(home, "a"), conv(home, "b"))
+    }
+
+    @Test
+    fun `no join by subject on a common subject, without a reply prefix, long after, or between strangers`() {
+        save(home, "o1", "a1", "Hi", 1000)
+        save(home, "r1", "b1", "Re: Hi", 2000, from = "me@example.com", to = "ada@example.org")
+        assertNotEquals(conv(home, "a1"), conv(home, "b1"), "too common")
+
+        save(home, "o2", "a2", "Weekly figures", 1000)
+        save(home, "r2", "b2", "Weekly figures", 2000)
+        assertNotEquals(conv(home, "a2"), conv(home, "b2"), "two messages alike, neither says it is a reply")
+
+        save(home, "o3", "a3", "Plans for the lake", 1000)
+        save(home, "r3", "b3", "Re: Plans for the lake", 1000 + Subjects.WINDOW_MS + 1, from = "me@example.com", to = "ada@example.org")
+        assertNotEquals(conv(home, "a3"), conv(home, "b3"), "too long after")
+
+        save(home, "o4", "a4", "Your weekly digest", 1000, from = "News <news@example.net>")
+        save(home, "r4", "b4", "Re: Your weekly digest", 2000, from = "Stranger <someone@example.com>", to = "list@example.net")
+        assertNotEquals(conv(home, "a4"), conv(home, "b4"), "not between the same people")
+    }
+
+    @Test
+    fun `a reply with threading headers is threaded by them alone, even when what they name isn't held`() {
+        save(home, "orig", "a", "Plans for Friday", 1000)
+        save(home, "reply", "b", "Re: Plans for Friday", 2000, from = "me@example.com", to = "ada@example.org", headers = mapOf("in-reply-to" to "<elsewhere@x>"))
+        assertNotEquals(conv(home, "a"), conv(home, "b"))
+    }
+
+    @Test
+    fun `a copy of the reply in another account is not what it answers`() {
+        // The same header-less reply in both accounts is one message (one Message-ID), joined by that, and each copy
+        // still joins the message it answers.
+        save(home, "orig", "a", "Plans for Friday", 1000)
+        save(home, "reply", "b", "Re: Plans for Friday", 2000, from = "me@example.com", to = "ada@example.org")
+        save(work, "reply", "c", "Re: Plans for Friday", 2000, from = "me@example.com", to = "ada@example.org")
+        assertEquals(conv(home, "a"), conv(home, "b"))
+        assertEquals(conv(home, "a"), conv(work, "c"))
+    }
+
+    @Test
+    fun `mail whose headers aren't read yet keeps Gmail's thread until they are`() {
+        save(home, "orig", "a", "Plans for Friday", 1000)
+        val old = MessageNode(
+            id = Ids.message(home, "old"), account = home, providerId = "old", threadId = Ids.thread(home, "b"), fetched = true,
+            at = 2000, labelIds = listOf("INBOX"), subject = "Re: Plans for Friday", fromEmail = "me@example.com", toEmails = listOf("ada@example.org"),
+        )
+        store.saveStubs(home, listOf(old))
+        store.saveFetched(home, listOf(ParsedMessage(old, null, emptyList(), emptyList())))
+        assertNotEquals(conv(home, "a"), conv(home, "b"))
+        // Read again: it has none, so its subject joins it.
+        store.saveThreading(store.threadingUnread(home, 10).map { it.withThreading(mapOf("message-id" to "<old@x>")) })
+        assertEquals(conv(home, "a"), conv(home, "b"))
+    }
+
+    @Test
+    fun `mail stored before subjects were keyed is joined by one pass`() {
+        // As an older Mail stored them: headers read, no subject key.
+        fun stored(id: String, thread: String, subject: String, at: Long, from: String, to: String) = MessageNode(
+            id = Ids.message(work, id), account = work, providerId = id, threadId = Ids.thread(work, thread), fetched = true, at = at,
+            labelIds = listOf("INBOX"), subject = subject, fromEmail = from, toEmails = listOf(to), messageId = "$id@x", idsRead = true,
+        )
+        val ms = listOf(
+            stored("reply", "b", "Re: Plans for Friday", 2000, "me@work.example", "ada@example.org"),
+            stored("orig", "a", "Plans for Friday", 1000, "ada@example.org", "me@work.example"),
+            stored("other", "c", "Re: Something else entirely", 3000, "me@work.example", "ada@example.org"),
+        )
+        store.saveStubs(work, ms)
+        store.saveFetched(work, ms.map { ParsedMessage(it, null, emptyList(), emptyList()) })
+        assertNotEquals(conv(work, "a"), conv(work, "b"))
+        assertEquals(2, store.joinStoredSubjects(work, batch = 1), "the two header-less replies looked at")
+        assertEquals(conv(work, "a"), conv(work, "b"))
+        assertEquals(Ids.thread(work, "c"), conv(work, "c"), "nothing to answer")
+    }
+
+    @Test
+    fun `messages are found by subject key by index, never by a scan of every message`() {
+        val plan = store.planOf(MailStore.BY_SUBJECT, mapOf("rows" to listOf(mapOf("k" to "plans", "lo" to 0L, "hi" to 1L))))
+        assertTrue(plan.any { it.trim().startsWith("SEARCH") && "USING INDEX" in it }, plan.joinToString("\n"))
+        assertTrue(plan.none { it.trim().startsWith("SCAN") && "VIRTUAL TABLE" !in it }, plan.joinToString("\n"))
+    }
+
+    @Test
+    fun `the comparison with Gmail's threads counts threads joined by headers and threads holding unlinked mail`() {
+        // a: a reply and what it answers, as Gmail threads them. b and c: a reply Gmail split off (two threads joined).
+        // d: two unrelated messages Gmail put in one thread. e: one message alone.
+        save(home, "a1", "a", "Lunch", 1000)
+        save(home, "a2", "a", "Re: Lunch", 2000, headers = mapOf("in-reply-to" to "<a1@x>"))
+        save(home, "b1", "b", "Budget", 1000)
+        save(home, "c1", "c", "New subject", 2000, headers = mapOf("references" to "<b1@x>"))
+        save(home, "d1", "d", "Report", 1000)
+        save(home, "d2", "d", "Report", 2000)
+        save(home, "e1", "e", "Alone", 1000)
+        // Another account's copy joins nothing of this account's.
+        save(work, "e1", "w", "Alone", 1000)
+        assertEquals(ThreadingComparison(threads = 5, joined = 2, unlinked = 1), store.threadingComparison(home))
+    }
+}

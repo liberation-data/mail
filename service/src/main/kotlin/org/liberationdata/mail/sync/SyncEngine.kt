@@ -96,7 +96,7 @@ class SyncEngine(
             check()
             val id = Ids.account(profile.email)
             account = id
-            var acct = store.account(id) ?: AccountNode(id = id, provider = "gmail", email = profile.email).also(store::saveAccount)
+            var acct = store.account(id) ?: AccountNode(id = id, provider = "gmail", email = profile.email, subjectsJoined = true).also(store::saveAccount)
             acct = acct.copy(messagesTotal = profile.messagesTotal, threadsTotal = profile.threadsTotal)
             store.saveAccount(acct)
             store.saveLabels(gmail.labels().map { LabelNode(id = MailStore.labelId(id, it.id), account = id, providerId = it.id, name = it.name, type = it.type) })
@@ -132,7 +132,13 @@ class SyncEngine(
                                 log("Joined the conversations of ${store.joinStoredConversations(id)} stored messages")
                                 acct = acct.copy(conversationsJoined = true).also(store::saveAccount)
                             }
+                            if (acct.subjectsJoined != true) {
+                                check()
+                                log("Joined ${store.joinStoredSubjects(id)} stored replies without threading headers by their subjects")
+                                acct = acct.copy(subjectsJoined = true).also(store::saveAccount)
+                            }
                             readThreading(id)
+                            compareThreading(id)
                             break
                         }
                         next
@@ -262,6 +268,20 @@ class SyncEngine(
         } finally {
             pool.shutdownNow()
         }
+    }
+
+    /** Whether this engine has logged [compareThreading]'s counts: once a start, as they change slowly. */
+    @Volatile private var compared = false
+
+    /**
+     * Logs, counts only, how the conversations from headers differ from Gmail's threads in [account]
+     * ([MailStore.threadingComparison]): once every stored message's headers are read, once a start.
+     */
+    private fun compareThreading(account: String) {
+        if (compared || progress.threadingLeft != 0L) return
+        compared = true
+        val c = store.threadingComparison(account)
+        log("Threads from headers against Gmail's: of ${c.threads} threads, ${c.joined} are joined with another of this account's, ${c.unlinked} hold messages no header links")
     }
 
     /** What fetching one message gave. */
