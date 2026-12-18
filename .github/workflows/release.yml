@@ -46,6 +46,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
+      # Every build leg runs service/gradlew, so its wrapper jar is checked against Gradle's published checksums here,
+      # before any leg starts. The distribution the wrapper downloads is pinned by distributionSha256Sum in
+      # service/gradle/wrapper/gradle-wrapper.properties.
+      - name: Validate the Gradle wrapper
+        uses: gradle/actions/wrapper-validation@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
       # A tag must be vX.Y.Z (patch numbers only go up: no v1.2.3.1, no suffixes) on a commit main has. A run by hand
       # builds package.json's version and releases nothing.
       - name: Plan
@@ -227,9 +233,13 @@ jobs:
       - name: Upload the installers
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: liberation-mail-${{ matrix.name }}
+          # installers-*, never liberation-mail-*: the checksums job gathers installers-*, and its own artifact is
+          # liberation-mail-<version>, so a re-run never sums an earlier attempt's sums.
+          name: installers-${{ matrix.name }}
           path: ${{ matrix.files }}
           if-no-files-found: error
+          # A re-run replaces its earlier attempt's files.
+          overwrite: true
           # A release keeps its own copy as assets.
           retention-days: 14
 
@@ -243,7 +253,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: liberation-mail-*
+          pattern: installers-*
           merge-multiple: true
           path: assets
       - name: Sum
@@ -268,6 +278,7 @@ jobs:
           name: liberation-mail-${{ needs.plan.outputs.version }}
           path: assets/*
           if-no-files-found: error
+          overwrite: true
           retention-days: 14
 
   # A DRAFT release on the tag, with every file. A job of its own, so the token that may write to the repo never shares

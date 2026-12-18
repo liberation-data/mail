@@ -176,7 +176,7 @@ async function startService() {
   let lastError = null;
   for (let attempt = 1; attempt <= (fixed ? 1 : 2); attempt++) {
     const port = fixed ?? (await svc.freePort());
-    const { command, args, env } = svc.serviceCommand({ roots: roots(), port, parentPid: process.pid, sync, secret: SECRET });
+    const { command, args, env } = svc.serviceCommand({ roots: roots(), port, parentPid: process.pid, sync, secret: SECRET, packaged: app.isPackaged });
     log('Starting the Mail service:', command, args.join(' '));
     const child = spawn(command, args, { env, stdio: ['ignore', 'pipe', 'pipe'] });
     listen(child, 'service');

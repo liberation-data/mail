@@ -13,6 +13,7 @@
 //   MAIL_E2E_APP=<executable>             a packaged app instead (release/linux-unpacked/liberation-mail, …/MacOS/Liberation
 //                                         Mail, win-unpacked/Liberation Mail.exe): its own service and runtime, run 1 only
 //   MAIL_E2E_VERSION=<x.y.z>              and the version it must say it is (a release build's tag)
+//   MAIL_E2E_TIMEOUT_MS=<ms>              how long a run may take before it is killed, with all it started (120000)
 import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
@@ -31,6 +32,21 @@ if (!packaged && !existsSync(join(root, 'electron', 'ui', 'index.html'))) throw 
 const linux = process.platform === 'linux'
 if (linux && spawnSync('which', ['xvfb-run']).status !== 0) {
   throw new Error('xvfb-run is needed, so the app’s window never opens on the screen (dnf install xorg-x11-server-Xvfb)')
+}
+
+const windows = process.platform === 'win32'
+
+/** SIGKILLs a run's whole process group (spawned detached); on Windows its process tree. Quiet once it's gone. */
+function killTree(child) {
+  if (windows) {
+    if (child.exitCode === null && child.signalCode === null) spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore' })
+    return
+  }
+  try {
+    process.kill(-child.pid, 'SIGKILL')
+  } catch {
+    // The group is gone already.
+  }
 }
 
 const alive = pid => {
@@ -68,14 +84,31 @@ async function runApp(dir, name, extraEnv = {}) {
     command = 'xvfb-run'
     args = ['-a', '-s', '-screen 0 1600x1000x24', electron, ...appArgs, '--ozone-platform=x11']
   }
-  const app = spawn(command, args, { env, stdio: ['ignore', 'pipe', 'pipe'] })
+  // A process group of its own (off Windows), so a run that hangs is killed whole: xvfb-run, Xvfb, Electron, its
+  // helpers and the service, none left behind. Windows has no groups: taskkill /T takes the tree.
+  const app = spawn(command, args, { env, stdio: ['ignore', 'pipe', 'pipe'], detached: !windows })
   let output = ''
   app.stdout.on('data', d => (output += d))
   app.stderr.on('data', d => (output += d))
+  const killAll = () => killTree(app)
+  // Ctrl-C or a CI cancel reaches this script, not the app's own group: it takes the app with it.
+  const signals = ['SIGINT', 'SIGTERM'].map(signal => {
+    const on = () => {
+      killAll()
+      process.exit(128 + (signal === 'SIGINT' ? 2 : 15))
+    }
+    process.once(signal, on)
+    return [signal, on]
+  })
   const code = await new Promise(resolve => {
-    const timer = setTimeout(() => app.kill('SIGKILL'), 120000)
+    const timer = setTimeout(() => {
+      output += '\n(e2e.mjs: no exit in time, killed with everything it started)\n'
+      killAll()
+    }, Number(process.env.MAIL_E2E_TIMEOUT_MS || 120000))
     app.on('exit', c => {
       clearTimeout(timer)
+      for (const [signal, on] of signals) process.off(signal, on)
+      // Not killed on a clean exit: the test checks the app's quit stops the service by itself.
       resolve(c)
     })
   })

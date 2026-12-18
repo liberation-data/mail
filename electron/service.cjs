@@ -341,8 +341,12 @@ function jvmOptions({ env = process.env, version = null } = {}) {
  * The rest of the environment passes on: MAIL_DB, MAIL_TOKEN, MAIL_GMAIL_UNITS, MAIL_GMAIL_CONCURRENCY. On Linux
  * MALLOC_ARENA_MAX=2, unless set already: glibc's malloc otherwise keeps an arena of up to 64 MB per thread that
  * mallocs (SQLite's, the JVM's own), most of it never given back.
+ *
+ * packaged true (an installed app) drops MAIL_SECRETS=file unless MAIL_E2E is set too: an installed app keeps its
+ * sign-ins in the system keyring, and a variable left in the environment never moves them into a file. The tests'
+ * own runs (e2e.mjs, which sets both) and a service started from source keep it.
  */
-function serviceCommand({ env = process.env, roots, port, parentPid, sync = true, secret = null, exists = fs.existsSync, readFile = fs.readFileSync, platform = process.platform, version = javaVersion }) {
+function serviceCommand({ env = process.env, roots, port, parentPid, sync = true, secret = null, packaged = false, exists = fs.existsSync, readFile = fs.readFileSync, platform = process.platform, version = javaVersion }) {
   const files = serviceFiles({ roots, exists, readFile });
   if (!files) {
     throw new Error('The Mail service is not built. Run `npm run service:build` (or `cd service && ./gradlew installDist`).');
@@ -360,8 +364,15 @@ function serviceCommand({ env = process.env, roots, port, parentPid, sync = true
       'serve', '--port', String(port), ...(sync ? [] : ['--no-sync']),
     ],
     // The secret this run's sends carry (app-protocol.cjs adds it): the service sends nothing without it.
-    env: { ...(platform === 'linux' ? { MALLOC_ARENA_MAX: '2' } : {}), ...env, MAIL_PARENT_PID: String(parentPid), ...(secret ? { MAIL_SERVICE_SECRET: secret } : {}) },
+    env: { ...(platform === 'linux' ? { MALLOC_ARENA_MAX: '2' } : {}), ...keyringOnly(env, packaged), MAIL_PARENT_PID: String(parentPid), ...(secret ? { MAIL_SERVICE_SECRET: secret } : {}) },
   };
+}
+
+/** env without MAIL_SECRETS=file, for an installed app outside an end-to-end run (serviceCommand). */
+function keyringOnly(env, packaged) {
+  if (!packaged || env.MAIL_E2E || env.MAIL_SECRETS !== 'file') return env;
+  const { MAIL_SECRETS: _, ...rest } = env;
+  return rest;
 }
 
 /**
