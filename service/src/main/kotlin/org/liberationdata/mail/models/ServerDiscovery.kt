@@ -10,7 +10,9 @@ import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.Path
 import java.nio.file.attribute.PosixFileAttributeView
+import java.nio.file.StandardOpenOption
 import java.time.Duration
+import java.time.Instant
 import java.util.Locale
 
 /*
@@ -36,7 +38,11 @@ import java.util.Locale
  */
 
 /** A Fornax4j server found running on this computer. [token] is a secret: never logged, never sent to the app. */
-class FornaxServer(val url: URI, val port: Int, val pid: Long, val version: String?, internal val token: String, val started: String?) {
+class FornaxServer(
+    val url: URI, val port: Int, val pid: Long, val version: String?, internal val token: String, val started: String?,
+    /** When the process [pid] started, as found (null where the OS doesn't say): a pid reused later starts later. */
+    internal val pidStarted: Instant? = null,
+) {
     override fun toString() = "Fornax4j ${version ?: "(version unknown)"} (pid $pid, port $port)"
 }
 
@@ -57,6 +63,8 @@ class ServerDiscovery(
     private val user: String = System.getProperty("user.name"),
     /** Whether a process is alive (ProcessHandle; replaced in tests). */
     private val pidAlive: (Long) -> Boolean = { pid -> ProcessHandle.of(pid).map { it.isAlive }.orElse(false) },
+    /** When a process started, or null when the OS doesn't say (ProcessHandle; replaced in tests). */
+    private val pidStarted: (Long) -> Instant? = { pid -> ProcessHandle.of(pid).flatMap { it.info().startInstant() }.orElse(null) },
     /** GET <url>/health with the token as its Bearer header: its status, or null when it gave none within [HEALTH_WITHIN]. */
     private val health: (URI, String) -> Int? = ::healthStatus,
     private val log: (String) -> Unit = {},
@@ -85,8 +93,12 @@ class ServerDiscovery(
         val file = file()
         if (!Files.isRegularFile(file)) return Found.NotRunning("no server.json")
         // The server writes it owner-only (0600): one another user could have written or read is not believed.
-        if (!ownersAlone(file)) return Found.NotRunning("server.json is a link, another user's, or others may read it")
-        val node: JsonNode = runCatching { json.readTree(file.toFile()) }.getOrNull()?.takeIf { it.isObject }
+        val before = ownersAlone(file) ?: return Found.NotRunning("server.json is a link, another user's, or others may read it")
+        // Read without following a link, and believed only if the same file is still there, checked again, after.
+        val bytes = runCatching { Files.newByteChannel(file, StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS).use { java.nio.channels.Channels.newInputStream(it).readAllBytes() } }.getOrNull()
+            ?: return Found.NotRunning("server.json unreadable")
+        if (ownersAlone(file) != before) return Found.NotRunning("server.json changed while it was read")
+        val node: JsonNode = runCatching { json.readTree(bytes) }.getOrNull()?.takeIf { it.isObject }
             ?: return Found.NotRunning("server.json unreadable")
         val format = node.get("format")
         if (format == null || !format.isIntegralNumber) return Found.NotRunning("server.json has no format")
@@ -106,6 +118,7 @@ class ServerDiscovery(
             version = node.get("version")?.takeIf { it.isTextual }?.asText(),
             token = token,
             started = node.get("started")?.takeIf { it.isTextual }?.asText(),
+            pidStarted = runCatching { pidStarted(pid) }.getOrNull(),
         )
         if (!pidAlive(pid)) return Found.NotRunning("stale server.json: pid $pid is gone")
         val status = runCatching { health(server.url, token) }.getOrNull()
@@ -113,13 +126,26 @@ class ServerDiscovery(
         return Found.Running(server)
     }
 
-    /** Whether [file] is a plain file of this user's that no one else may read or write. Not checked where there are no POSIX permissions (Windows). */
-    private fun ownersAlone(file: Path): Boolean {
-        val view = Files.getFileAttributeView(file, PosixFileAttributeView::class.java, LinkOption.NOFOLLOW_LINKS) ?: return true
-        val attrs = runCatching { view.readAttributes() }.getOrNull() ?: return false
-        return attrs.isRegularFile && attrs.owner().name == user &&
+    /**
+     * When [file] is a plain file of this user's that no one else may read or write: its file key (the same file has the
+     * same key), else null. Not checked where there are no POSIX permissions (Windows): there, a key of [Unit].
+     */
+    private fun ownersAlone(file: Path): Any? {
+        val view = Files.getFileAttributeView(file, PosixFileAttributeView::class.java, LinkOption.NOFOLLOW_LINKS) ?: return Unit
+        val attrs = runCatching { view.readAttributes() }.getOrNull() ?: return null
+        val alone = attrs.isRegularFile && attrs.owner().name == user &&
             attrs.permissions().none { it.name.startsWith("GROUP_") || it.name.startsWith("OTHERS_") }
+        return if (alone) attrs.fileKey() ?: Unit else null
     }
+
+    /**
+     * Whether [server], found earlier, is still the process that was found: its pid alive and, where the OS says when
+     * it started, started then (not a later process given the same pid). Cheap: no file read, no request. Asked before
+     * each request, so a port the server left, taken by another process, is never sent the token.
+     */
+    fun stillRunning(server: FornaxServer): Boolean = runCatching {
+        pidAlive(server.pid) && (server.pidStarted == null || pidStarted(server.pid) == server.pidStarted)
+    }.getOrDefault(false)
 
     /** [find], saying in the log when what is found changes. */
     fun findAndSay(before: Found?): Found = find().also { now -> if (before == null || words(now) != words(before)) log(words(now)) }

@@ -82,8 +82,12 @@ class FornaxModelsTest {
         """{"format": $format, "url": "http://127.0.0.1:$p", "port": $p, "pid": ${ProcessHandle.current().pid()}, "version": "0.4.5", "token": "$token", "started": "2026-12-18T05:12:09Z"}""")
         .also { Files.setPosixFilePermissions(it, java.nio.file.attribute.PosixFilePermissions.fromString("rw-------")) }
 
+    /** The found server's process, as the fake ProcessHandle seam gives it. */
+    @Volatile private var pidAlive = true
+    @Volatile private var pidStarted: java.time.Instant? = java.time.Instant.parse("2026-12-18T05:12:09Z")
+
     private fun models(roles: RoleModels = RoleModels.DEFAULT, within: Duration = Duration.ofSeconds(20)) = FornaxModels(
-        ServerDiscovery(env = mapOf("FORNAX_DATA_DIR" to dir.toString())::get, log = { logs += it }),
+        ServerDiscovery(env = mapOf("FORNAX_DATA_DIR" to dir.toString())::get, pidAlive = { pidAlive }, pidStarted = { pidStarted }, log = { logs += it }),
         roles = { roles }, interactiveWithin = within, backgroundWithin = within, log = { logs += it },
     )
 
@@ -210,6 +214,34 @@ class FornaxModelsTest {
         answer = { _, _ -> null }
         m.embed(listOf("x"))
         assertEquals(2, asked.count { it.path == "/health" }, "health asked again after the refusal")
+    }
+
+    @Test
+    fun `when the found server's process is gone or its pid reused, nothing is sent to its port and Mail looks again`() {
+        writeServerJson()
+        val m = models()
+        m.embed(listOf("x"))
+        // The server died and something else took its port: the token and text must not go there.
+        pidAlive = false
+        assertFailsWith<ModelsException.NoServer> { m.embed(listOf("x")) }
+        assertEquals(1, asked.count { it.path == "/v1/embeddings" })
+        pidAlive = true
+        m.status(check = true)
+        m.embed(listOf("x"))
+        // Its pid now belongs to another process, started later; whatever has the port isn't Fornax4j.
+        pidStarted = pidStarted!!.plusSeconds(60)
+        answer = { _, a -> if (a.path == "/health") 404 to "" else null }
+        assertFailsWith<ModelsException.NoServer> { m.chat(Role.SUMMARY, listOf(Message.user("x")), schema) }
+        assertEquals(0, asked.count { it.path == "/v1/chat/completions" })
+        assertEquals(2, asked.count { it.path == "/v1/embeddings" })
+    }
+
+    @Test
+    fun `a 404 with no model code is a route this Fornax4j lacks, not a missing model`() {
+        writeServerJson()
+        answer = { _, a -> if (a.path == "/v1/embeddings") 404 to """{"error": {"message": "no route", "type": "invalid_request_error", "param": null, "code": null}}""" else null }
+        val e = assertFailsWith<ModelsException.Failed> { models().embed(listOf("x")) }
+        assertFalse("isn’t on this computer" in e.message!!, e.message)
     }
 
     @Test

@@ -49,8 +49,8 @@ class FornaxModels(
     @Volatile private var found: Found? = null
     @Volatile private var last: ModelsStatus? = null
 
-    /** The server found last, or found now when none has been looked for yet. */
-    private fun server(): FornaxServer = when (val f = found ?: refind()) {
+    /** The server found last, or found now when none has been looked for yet, or the one found has gone. */
+    private fun server(): FornaxServer = when (val f = found.let { if (it == null || (it is Found.Running && !discovery.stillRunning(it.server))) refind() else it }) {
         is Found.Running -> f.server
         is Found.NeedsUpdate -> throw ModelsException.NeedsUpdate()
         is Found.NotRunning -> throw ModelsException.NoServer()
@@ -209,7 +209,9 @@ class FornaxModels(
         return when {
             // Not Mail's token any more: a new server started. Found again next time.
             status == 401 || status == 403 -> { found = null; ModelsException.NoServer("it no longer takes Mail’s key") }
-            status == 404 || code == "model_not_found" -> ModelsException.NotAvailable(model)
+            code == "model_not_found" -> ModelsException.NotAvailable(model)
+            // No such route: a Fornax4j without this part of the API.
+            status == 404 -> ModelsException.Failed("This Fornax4j can’t do what Mail asked; it may need an update.")
             code == "model_not_loaded" -> ModelsException.NotAvailable(model)
             code == "insufficient_memory" -> ModelsException.Busy("there isn’t enough memory free for $model now.")
             status == 429 || code == "server_busy" || (status == 503 && code != "model_failed") ->
