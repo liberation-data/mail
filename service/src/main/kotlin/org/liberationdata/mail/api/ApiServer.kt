@@ -23,6 +23,7 @@ import org.liberationdata.mail.gmail.SendTooSlowException
 import org.liberationdata.mail.gmail.SendUncertainException
 import org.liberationdata.mail.html.HtmlSafety
 import org.liberationdata.mail.search.Search
+import org.liberationdata.mail.models.Models
 import org.liberationdata.mail.store.conversationOf
 import org.liberationdata.mail.store.AttachmentNode
 import org.liberationdata.mail.store.Changes
@@ -72,6 +73,9 @@ import java.util.concurrent.TimeUnit
  *   GET /api/events                     Server-Sent Events: `threads` {kind: mail|content, ids} as threads change
  *   GET /api/sync/status                counts, progress, the last historyId
  *   POST /api/send                      sends a message (JSON: to, cc, subject, text, html, inReplyTo): through Gmail, or an IMAP account's SMTP; gives {id}
+ *   GET /api/models[?check=1]           Mail's local models: whether Fornax4j runs on this computer (state, version) and
+ *                                       each role's model (id, title, available, loaded); check=1 looks again first.
+ *                                       Never the server's token or URL.
  *   GET /api/preferences                the settings the service acts on ({ownRepliesRead, name, downloadAttachments}); PUT changes them
  *   POST /api/threads/change            JSON {threads: [ids], unread?, flagged?, mailbox?, quiet?}: makes it so in
  *                                       each thread's Gmail or IMAP server (see ThreadChange); gives {failed: [{id, error}]}
@@ -156,6 +160,8 @@ class ApiServer(
      * threads not reached by then fail untouched, so nothing changes in Gmail after the window has put it back.
      */
     private val changeWithin: Duration = Duration.ofSeconds(45),
+    /** Mail's local models, for GET /api/models; null: this service has none. */
+    private val models: Models? = null,
 ) {
     /** The accounts whose mail is shown. */
     private fun shown(): Set<String> = accounts?.ids()?.toSet() ?: setOfNotNull(sync?.account ?: store.accounts().firstOrNull()?.id)
@@ -204,6 +210,10 @@ class ApiServer(
         if (segments == listOf("api", "sync", "status")) return send(ex, 200, status(shown.firstOrNull(), shown))
         if (segments == listOf("api", "events")) return events(ex)
         if (segments == listOf("api", "accounts")) return send(ex, 200, accountsJson())
+        if (segments == listOf("api", "models")) {
+            val models = models ?: return send(ex, 404, mapOf("error" to "This Mail service has no models."))
+            return send(ex, 200, models.status(check = q["check"] == "1"))
+        }
         if (segments == listOf("api", "preferences")) {
             return accounts?.let { send(ex, 200, it.preferences.get().shown()) } ?: send(ex, 404, mapOf("error" to "This Mail service has no settings."))
         }

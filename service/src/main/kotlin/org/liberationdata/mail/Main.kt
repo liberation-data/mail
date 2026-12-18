@@ -13,6 +13,14 @@ import org.liberationdata.mail.accounts.Preferences
 import org.liberationdata.mail.accounts.GoogleRevoke
 
 import org.liberationdata.mail.api.ApiServer
+import org.liberationdata.mail.models.FornaxModels
+import org.liberationdata.mail.models.ModelWork
+import org.liberationdata.mail.models.Models
+import org.liberationdata.mail.models.ModelsStatus
+import org.liberationdata.mail.models.ModelsWatch
+import org.liberationdata.mail.models.RoleModels
+import org.liberationdata.mail.models.ServerDiscovery
+import org.liberationdata.mail.models.smokeTest
 import org.liberationdata.mail.gmail.GmailClient
 import org.liberationdata.mail.gmail.GmailOutbox
 import org.liberationdata.mail.gmail.OnceOutbox
@@ -46,12 +54,15 @@ import kotlin.system.exitProcess
  *                                         fetching bodies and files in the background
  *                      [--no-sync]        the API alone, over what is stored
  *   mail-service status                   counts in the store
+ *   mail-service models [--try]           whether Fornax4j runs on this computer, and each role's model; --try asks
+ *                                         the chat and embedding models one small thing each
  *
  * The database is ~/.local/share/mail/mail.db (MAIL_DB to change it), in a directory only its owner can read; HTML
  * bodies and files are beside it (bodies/, files/), and the search index (search.db). The OAuth token is
  * ~/.config/mail/token.json (MAIL_TOKEN), refreshed in place. MAIL_GMAIL_UNITS (quota units a second, 35) and
  * MAIL_GMAIL_CONCURRENCY (requests at once, 4) set how hard the sync pulls; MAIL_SEARCH=drivine searches with
- * Drivine's own full-text index instead of the FTS5 one (see search/SearchIndex.kt).
+ * Drivine's own full-text index instead of the FTS5 one (see search/SearchIndex.kt). The models run in a separate
+ * Fornax4j server on this computer, found by its discovery file (models/ServerDiscovery.kt; FORNAX_DATA_DIR moves it).
  */
 
 private val home: Path = Path.of(System.getProperty("user.home"))
@@ -99,12 +110,17 @@ fun main(args: Array<String>) {
             val files = ContentFiles(dataDir)
             val index = SearchIndex(dataDir.resolve("search.db"))
             val search: Search = if (System.getenv("MAIL_SEARCH") == "drivine") DrivineSearch(store) else index
+            val preferences = Preferences(dataDir.resolve("preferences.json"))
+            // The local models, on a Fornax4j server found on this computer (never started by Mail), and the
+            // background queue for model work nobody waits for.
+            val models = models(preferences)
+            val modelWork = ModelWork(models, log = ::say).start()
             // Each account's sign-in in the system keyring; the accounts and their names beside the store.
             val accounts = Accounts(
                 store = store,
                 secrets = openSecrets(dataDir.resolve("sign-ins.json"), ::say),
                 list = AccountList(dataDir.resolve("accounts.json")),
-                preferences = Preferences(dataDir.resolve("preferences.json")),
+                preferences = preferences,
                 revoke = GoogleRevoke(),
                 files = files,
                 index = index,
@@ -122,7 +138,7 @@ fun main(args: Array<String>) {
             // The app's secret for this run: without one, this service changes nothing (ApiServer).
             val secret = System.getenv("MAIL_SERVICE_SECRET")?.takeIf { it.length >= 32 }
             store.accounts().forEach { a -> store.resummarise(a.id).takeIf { it > 0 }?.let { say("Summarised $it threads again") } }
-            ApiServer(store, null, port, files = files, search = search, secret = secret, accounts = accounts).start()
+            ApiServer(store, null, port, files = files, search = search, secret = secret, accounts = accounts, models = models).start()
             say("Mail service on http://127.0.0.1:$port/api/")
             accounts.startAll()
             // New mail wakes each account's content fetch, so a body is there by the time it is opened.
@@ -140,10 +156,29 @@ fun main(args: Array<String>) {
                     Thumbs(store, files, ::say).backlog()
                 }.onFailure { say("Thumbnails for files kept before stopped: ${it.javaClass.simpleName}") }
             }
+            // Fornax4j looked for again every 30 s: work held back for want of it goes on once it is found.
+            val watch = ModelsWatch(models, found = modelWork::wake).start()
+            Runtime.getRuntime().addShutdownHook(Thread {
+                watch.close()
+                modelWork.close()
+            })
+        }
+        "models" -> {
+            val models = models(Preferences(dataDir.resolve("preferences.json")))
+            val status = models.status(check = true)
+            say(when (status.state) {
+                ModelsStatus.RUNNING -> "Fornax4j ${status.version ?: ""} is running on this computer"
+                ModelsStatus.NEEDS_UPDATE -> "Mail needs an update for this Fornax4j"
+                else -> "No Fornax4j running on this computer: open Fornax4j Studio (Settings › Other apps), or run fornax server"
+            })
+            status.roles.forEach { r ->
+                say("  ${r.role}: ${r.title ?: r.model} (${r.model})${when (r.available) { true -> if (r.loaded) ", loaded" else ", on this computer"; false -> ", not downloaded: fornax pull ${r.model}"; null -> "" }}")
+            }
+            if ("--try" in opts && status.state == ModelsStatus.RUNNING) smokeTest(models).forEach(::say)
         }
         "status" -> openStore().use { store -> printCounts(store, store.accounts().firstOrNull()?.id) }
         else -> {
-            System.err.println("Usage: mail-service sync | bodies | serve [--port 5198] [--every 120] [--no-sync] | status")
+            System.err.println("Usage: mail-service sync | bodies | serve [--port 5198] [--every 120] [--no-sync] | status | models [--try]")
             exitProcess(2)
         }
     }
@@ -155,6 +190,10 @@ private fun openStore(): MailStore {
     Files.setPosixFilePermissions(dir, PosixFilePermissions.fromString("rwx------"))
     return MailStore(dbFile)
 }
+
+/** The models on the Fornax4j server found on this computer, each role's model as preferences.json says, else the default. */
+private fun models(preferences: Preferences): FornaxModels =
+    FornaxModels(ServerDiscovery(log = ::say), roles = { RoleModels.withOverrides(preferences.get().models) }, log = ::say)
 
 private fun gmail() = GmailClient(OAuthToken(tokenFile), log = ::say)
 

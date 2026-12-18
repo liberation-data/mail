@@ -1,0 +1,243 @@
+package org.liberationdata.mail.models
+
+import com.fasterxml.jackson.databind.JsonNode
+import com.fasterxml.jackson.databind.node.JsonNodeFactory
+import com.fasterxml.jackson.databind.node.ObjectNode
+import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
+import java.io.IOException
+import java.net.ConnectException
+import java.net.http.HttpClient
+import java.net.http.HttpRequest
+import java.net.http.HttpResponse
+import java.net.http.HttpTimeoutException
+import java.time.Duration
+import java.util.Base64
+import java.util.concurrent.CancellationException
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.TimeUnit
+
+/*
+ * [Models] on a Fornax4j server running on this computer, found by [ServerDiscovery], over its OpenAI-shaped HTTP API
+ * (Fornax4j's "OpenAI-compatible server" guide):
+ *
+ *   POST /v1/chat/completions   chat, with response_format json_schema: the reply held to the schema by its grammar
+ *   POST /v1/embeddings         vectors, as floats
+ *   GET  /v1/models             what the server can run here: each model's id, title and state (for status())
+ *
+ * Every request carries `Authorization: Bearer <the discovery token>` and `X-Fornax-Priority` ([Priority]). Errors
+ * are OpenAI's ({"error": {"message", "type", "param", "code"}}) and become [ModelsException]s. A refused token or a
+ * server that stopped answering sends Mail to find the server again; so does [status] with check, which the app's
+ * Check Again and the service's timer call. Mail never starts a server: with none, the feature says so.
+ */
+class FornaxModels(
+    private val discovery: ServerDiscovery,
+    /** The model for each role, read on every call (preferences.json may change it). */
+    private val roles: () -> RoleModels = { RoleModels.DEFAULT },
+    /** How long a call may take, by priority: a first call may wait for its model to load. */
+    private val interactiveWithin: Duration = Duration.ofMinutes(3),
+    private val backgroundWithin: Duration = Duration.ofMinutes(15),
+    private val clock: () -> Long = System::currentTimeMillis,
+    private val log: (String) -> Unit = {},
+) : Models {
+    private val json = jacksonObjectMapper()
+    private val http: HttpClient = HttpClient.newBuilder()
+        .connectTimeout(Duration.ofSeconds(2))
+        .followRedirects(HttpClient.Redirect.NEVER)
+        .version(HttpClient.Version.HTTP_1_1)
+        .build()
+
+    @Volatile private var found: Found? = null
+    @Volatile private var last: ModelsStatus? = null
+
+    /** The server found last, or found now when none has been looked for yet, or the one found has gone. */
+    private fun server(): FornaxServer = when (val f = found.let { if (it == null || (it is Found.Running && !discovery.stillRunning(it.server))) refind() else it }) {
+        is Found.Running -> f.server
+        is Found.NeedsUpdate -> throw ModelsException.NeedsUpdate()
+        is Found.NotRunning -> throw ModelsException.NoServer()
+    }
+
+    @Synchronized
+    private fun refind(): Found = discovery.findAndSay(found).also { found = it }
+
+    override fun chat(role: Role, messages: List<Message>, schema: JsonNode, name: String, priority: Priority, maxTokens: Int?): Done<JsonNode> {
+        require(role != Role.EMBED) { "embed is not a chat role" }
+        val model = roles()[role]
+        val body = obj().put("model", model).put("stream", false)
+        body.putArray("messages").also { list -> messages.forEach { list.add(message(it)) } }
+        body.putObject("response_format").put("type", "json_schema").putObject("json_schema")
+            .put("name", name).put("strict", true).set<JsonNode>("schema", schema)
+        maxTokens?.let { body.put("max_tokens", it) }
+        val res = post("/v1/chat/completions", body, model, priority)
+        val choice = res.path("choices").path(0)
+        if (choice.path("finish_reason").asText() == "length") throw ModelsException.Failed("The answer from $model was cut off before it was complete.")
+        val content = choice.path("message").path("content").takeIf { it.isTextual }?.asText()
+            ?: throw ModelsException.Failed("$model gave no answer.")
+        val parsed = runCatching { json.readTree(content) }.getOrNull()
+            ?: throw ModelsException.Failed("The answer from $model wasn’t the JSON asked for.")
+        return Done(parsed, nameOf(res.path("model").asText(model)))
+    }
+
+    override fun embed(texts: List<String>, priority: Priority): Done<List<FloatArray>> {
+        val model = roles()[Role.EMBED]
+        if (texts.isEmpty()) return Done(emptyList(), nameOf(model))
+        require(texts.none { it.isEmpty() }) { "an empty text has no embedding" }
+        val vectors = ArrayList<FloatArray>(texts.size)
+        var answered = model
+        for (batch in texts.chunked(EMBED_BATCH)) {
+            val body = obj().put("model", model).put("encoding_format", "float")
+            body.putArray("input").also { a -> batch.forEach(a::add) }
+            val res = post("/v1/embeddings", body, model, priority)
+            val data = res.path("data").takeIf { it.isArray && it.size() == batch.size }
+                ?: throw ModelsException.Failed("$model gave ${res.path("data").size()} vectors for ${batch.size} texts.")
+            val byIndex = arrayOfNulls<FloatArray>(batch.size)
+            data.forEachIndexed { i, d ->
+                val at = d.path("index").takeIf { it.isInt }?.asInt() ?: i
+                val e = d.path("embedding")
+                if (at !in byIndex.indices || !e.isArray) throw ModelsException.Failed("$model gave a vector Mail couldn’t read.")
+                byIndex[at] = FloatArray(e.size()) { k -> e[k].floatValue() }
+            }
+            byIndex.forEach { vectors += it ?: throw ModelsException.Failed("$model left a text without a vector.") }
+            answered = res.path("model").asText(model)
+        }
+        return Done(vectors, nameOf(answered))
+    }
+
+    override fun status(check: Boolean): ModelsStatus {
+        if (!check) last?.let { return it }
+        val f = refind()
+        val roles = roles()
+        val listed: Map<String, JsonNode>? = (f as? Found.Running)?.let { running ->
+            runCatching { listModels(running.server) }.onFailure {
+                // Gone between its health and the list: found again on the next check.
+                if (it is ModelsException.NoServer) found = null
+            }.getOrNull()
+        }
+        val status = ModelsStatus(
+            state = when (f) {
+                is Found.Running -> if (found is Found.Running) ModelsStatus.RUNNING else ModelsStatus.NOT_RUNNING
+                is Found.NeedsUpdate -> ModelsStatus.NEEDS_UPDATE
+                is Found.NotRunning -> ModelsStatus.NOT_RUNNING
+            },
+            version = (f as? Found.Running)?.server?.version,
+            roles = Role.entries.map { role ->
+                val id = roles[role]
+                val entry = listed?.get(id.lowercase())
+                RoleStatus(
+                    role = role.json,
+                    model = id,
+                    title = entry?.path("title")?.takeIf { it.isTextual }?.asText() ?: titles[id.lowercase()] ?: RoleModels.KNOWN_TITLES[id.lowercase()],
+                    available = listed?.let { entry != null && entry.path("state").path("status").asText() != "downloading" },
+                    loaded = entry?.path("state")?.path("status")?.asText() == "loaded",
+                )
+            },
+            checked = clock(),
+        )
+        last = status
+        return status
+    }
+
+    /** Fornax4j's names for models, as GET /v1/models last gave them, by id in lower case. */
+    @Volatile private var titles: Map<String, String> = emptyMap()
+
+    private fun nameOf(id: String) = ModelName(id, titles[id.lowercase()] ?: RoleModels.KNOWN_TITLES[id.lowercase()])
+
+    /** GET /v1/models: every model the server can run here, by id in lower case (aliases are matched in any case). */
+    private fun listModels(server: FornaxServer): Map<String, JsonNode> {
+        val res = send(server, HttpRequest.newBuilder(server.url.resolve("/v1/models")).GET(), "models", Priority.INTERACTIVE, Duration.ofSeconds(10))
+        val all = res.path("data").filter { it.path("id").isTextual }.associateBy { it.path("id").asText().lowercase() }
+        titles = all.mapNotNull { (id, m) -> m.path("title").takeIf { it.isTextual }?.asText()?.let { id to it } }.toMap()
+        return all
+    }
+
+    private fun post(path: String, body: ObjectNode, model: String, priority: Priority): JsonNode {
+        val server = server()
+        val req = HttpRequest.newBuilder(server.url.resolve(path))
+            .header("Content-Type", "application/json")
+            .POST(HttpRequest.BodyPublishers.ofByteArray(json.writeValueAsBytes(body)))
+        return send(server, req, model, priority, if (priority == Priority.BACKGROUND) backgroundWithin else interactiveWithin)
+    }
+
+    /** Sends [req] to [server] with its token and [priority], within [within]; interrupting the thread cancels it. */
+    private fun send(server: FornaxServer, req: HttpRequest.Builder, model: String, priority: Priority, within: Duration): JsonNode {
+        val request = req.timeout(within)
+            .header("Authorization", "Bearer ${server.token}")
+            .header("X-Fornax-Priority", priority.header)
+            .header("Accept", "application/json")
+            .build()
+        val future = http.sendAsync(request, HttpResponse.BodyHandlers.ofByteArray())
+        val res = try {
+            future.get(within.toMillis() + 1_000, TimeUnit.MILLISECONDS)
+        } catch (e: InterruptedException) {
+            // Cancelled: the request is dropped, and Fornax4j stops the work (a streamed one at once).
+            future.cancel(true)
+            Thread.currentThread().interrupt()
+            throw e
+        } catch (e: java.util.concurrent.TimeoutException) {
+            future.cancel(true)
+            throw ModelsException.Busy("$model took too long.", timedOut = true)
+        } catch (e: CancellationException) {
+            throw ModelsException.Failed("The request to $model was cancelled.")
+        } catch (e: ExecutionException) {
+            throw failure(e.cause ?: e, model)
+        }
+        if (res.statusCode() == 200) {
+            return runCatching { json.readTree(res.body()) }.getOrNull() ?: throw ModelsException.Failed("Fornax4j gave an answer Mail couldn’t read.")
+        }
+        throw refused(res.statusCode(), res.body(), res.headers().firstValue("Retry-After").orElse(null), model)
+    }
+
+    private fun failure(e: Throwable, model: String): ModelsException = when (e) {
+        is HttpTimeoutException -> ModelsException.Busy("$model took too long.", timedOut = true)
+        is ConnectException -> {
+            // The server has gone: look for it again next time.
+            found = null
+            ModelsException.NoServer("it stopped answering")
+        }
+        is IOException -> {
+            found = null
+            ModelsException.NoServer("the connection was lost")
+        }
+        else -> ModelsException.Failed("Fornax4j couldn’t be asked (${e.javaClass.simpleName}).")
+    }
+
+    /** An error status, as a [ModelsException], by OpenAI's error shape. The server's own message goes to the log only. */
+    private fun refused(status: Int, body: ByteArray, retryAfter: String?, model: String): ModelsException {
+        val error = runCatching { json.readTree(body).path("error") }.getOrNull()
+        val code = error?.path("code")?.asText("").orEmpty()
+        val message = error?.path("message")?.asText("").orEmpty()
+        log("Models: $model refused, $status${if (code.isEmpty()) "" else " $code"}${if (message.isEmpty()) "" else ": ${message.take(300)}"}")
+        return when {
+            // Not Mail's token any more: a new server started. Found again next time.
+            status == 401 || status == 403 -> { found = null; ModelsException.NoServer("it no longer takes Mail’s key") }
+            code == "model_not_found" -> ModelsException.NotAvailable(model)
+            // No such route: a Fornax4j without this part of the API.
+            status == 404 -> ModelsException.Failed("This Fornax4j can’t do what Mail asked; it may need an update.")
+            code == "model_not_loaded" -> ModelsException.NotAvailable(model)
+            code == "insufficient_memory" -> ModelsException.Busy("there isn’t enough memory free for $model now.")
+            status == 429 || code == "server_busy" || (status == 503 && code != "model_failed") ->
+                ModelsException.Busy("it has too much to do now${if (retryAfter != null) "; try again in $retryAfter s" else ""}.")
+            code == "model_failed" -> ModelsException.Failed("$model failed while it worked.")
+            code == "context_length_exceeded" -> ModelsException.Failed("The text was too long for $model.")
+            else -> ModelsException.Failed("Fornax4j refused the request ($status).")
+        }
+    }
+
+    private fun obj(): ObjectNode = JsonNodeFactory.instance.objectNode()
+
+    private fun message(m: Message): ObjectNode {
+        val node = obj().put("role", m.role)
+        if (m.pictures.isEmpty()) return node.put("content", m.text)
+        val parts = node.putArray("content")
+        parts.addObject().put("type", "text").put("text", m.text)
+        m.pictures.forEach { p ->
+            parts.addObject().put("type", "image_url").putObject("image_url")
+                .put("url", "data:${p.mimeType};base64,${Base64.getEncoder().encodeToString(p.bytes)}")
+        }
+        return node
+    }
+
+    companion object {
+        /** Texts per embeddings request (Fornax4j takes up to 2048). */
+        const val EMBED_BATCH = 256
+    }
+}

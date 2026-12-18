@@ -1259,6 +1259,41 @@ img.quicklook-picture.photo {
   font-weight: 600;
 }
 
+/* Settings › On-device AI with real mail: each role's model and its state, and what to do when Fornax4j isn't running. */
+.models-status .models dd {
+  display: flex;
+  align-items: baseline;
+  gap: var(--desk-space-2);
+  text-align: end;
+}
+
+.models-state {
+  font-weight: 400;
+  color: var(--desk-muted);
+}
+
+.models-state.bad {
+  color: var(--desk-bad);
+}
+
+.models-absent {
+  display: grid;
+  gap: var(--desk-space-2);
+}
+
+.models-absent p {
+  margin: 0;
+}
+
+.models-absent-title {
+  font-weight: 600;
+}
+
+.models-check {
+  display: flex;
+  justify-content: flex-start;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .swipe,
   .swipe-label {

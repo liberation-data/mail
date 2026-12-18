@@ -1,0 +1,93 @@
+import { useCallback, useEffect, useState } from 'react'
+
+/*
+ * Mail's local models, as the Mail service finds them (GET /api/models): whether Fornax4j runs on this computer, and
+ * each role's model. The service finds the server itself and never gives the app its address or key.
+ */
+
+export type ModelsState = 'running' | 'not-running' | 'needs-update'
+
+export interface RoleStatus {
+  readonly role: string
+  /** The model's Fornax4j id: `qwen3-4b`. */
+  readonly model: string
+  /** Fornax4j's name for it, once it has listed it: "Qwen3 4B Instruct 2507". */
+  readonly title: string | null
+  /** On this computer for Fornax4j to run; null when not known (no server running). */
+  readonly available: boolean | null
+  readonly loaded: boolean
+}
+
+export interface ModelsStatus {
+  readonly state: ModelsState
+  readonly version: string | null
+  readonly roles: readonly RoleStatus[]
+  readonly checked: number
+}
+
+/** What each role does, in Settings' words, in the order shown. */
+export const ROLE_LABELS: readonly (readonly [string, string])[] = [
+  ['understand', 'Understanding searches'],
+  ['summary', 'Summaries'],
+  ['draft', 'Drafting replies'],
+  ['embed', 'Matching by meaning'],
+  ['vision', 'Describing pictures'],
+]
+
+/** The status, or null when the service can't say (not reachable, or a service from before models). */
+export async function fetchModels(check: boolean, fetcher: typeof fetch = fetch): Promise<ModelsStatus | null> {
+  try {
+    const res = await fetcher(check ? '/api/models?check=1' : '/api/models')
+    if (!res.ok) return null
+    return (await res.json()) as ModelsStatus
+  } catch {
+    return null
+  }
+}
+
+/**
+ * The status while shown, asked again every [everyMs] (the service looks for Fornax4j every 30 s), and a check that
+ * looks again now. `loaded` is false until the first answer.
+ */
+export function useModelsStatus(
+  fetcher: typeof fetch = fetch,
+  everyMs = 10_000,
+): { readonly status: ModelsStatus | null; readonly loaded: boolean; readonly checking: boolean; readonly check: () => void } {
+  const [status, setStatus] = useState<ModelsStatus | null>(null)
+  const [loaded, setLoaded] = useState(false)
+  const [checking, setChecking] = useState(false)
+  useEffect(() => {
+    let live = true
+    const ask = () =>
+      void fetchModels(false, fetcher).then(s => {
+        if (!live) return
+        setStatus(s)
+        setLoaded(true)
+      })
+    ask()
+    const timer = setInterval(ask, everyMs)
+    return () => {
+      live = false
+      clearInterval(timer)
+    }
+  }, [fetcher, everyMs])
+  const check = useCallback(() => {
+    setChecking(true)
+    void fetchModels(true, fetcher).then(s => {
+      setStatus(s)
+      setLoaded(true)
+      setChecking(false)
+    })
+  }, [fetcher])
+  return { status, loaded, checking, check }
+}
+
+/** A role's model as Settings names it: Fornax4j's name for it, else its id. */
+export const modelName = (r: Pick<RoleStatus, 'model' | 'title'>): string => r.title ?? r.model
+
+/** A role's model's state in words, or null when not known. */
+export function roleState(r: Pick<RoleStatus, 'available' | 'loaded'>): string | null {
+  if (r.available === null) return null
+  if (!r.available) return 'Not downloaded'
+  return r.loaded ? 'Loaded' : 'Ready'
+}

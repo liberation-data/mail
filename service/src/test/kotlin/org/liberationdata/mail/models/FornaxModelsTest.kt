@@ -1,0 +1,301 @@
+package org.liberationdata.mail.models
+
+import com.fasterxml.jackson.databind.JsonNode
+import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
+import com.sun.net.httpserver.HttpExchange
+import com.sun.net.httpserver.HttpServer
+import java.net.InetSocketAddress
+import java.nio.file.Files
+import java.nio.file.Path
+import java.time.Duration
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import kotlin.test.AfterTest
+import kotlin.test.Test
+import kotlin.test.assertContentEquals
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
+import kotlin.test.assertIs
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+/** FornaxModels against a made-up Fornax4j server: never a real model or server. */
+class FornaxModelsTest {
+    private val json = jacksonObjectMapper()
+    private val dir: Path = Files.createTempDirectory("fornax-models")
+    private val token = "tok_SECRET_never_logged_0123456789abcdefghijk"
+    private val logs = ConcurrentLinkedQueue<String>()
+
+    /** Each request the fake server took: method, path, Authorization, X-Fornax-Priority, body. */
+    data class Asked(val method: String, val path: String, val auth: String?, val priority: String?, val body: JsonNode?)
+    private val asked = ConcurrentLinkedQueue<Asked>()
+    /** The answer for a path; default answers below. */
+    @Volatile private var answer: (HttpExchange, Asked) -> Pair<Int, String>? = { _, _ -> null }
+
+    private val server: HttpServer = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
+        executor = Executors.newVirtualThreadPerTaskExecutor()
+        createContext("/") { ex ->
+            try {
+                val bytes = ex.requestBody.readAllBytes()
+                val a = Asked(ex.requestMethod, ex.requestURI.path, ex.requestHeaders.getFirst("Authorization"), ex.requestHeaders.getFirst("X-Fornax-Priority"),
+                    if (bytes.isEmpty()) null else json.readTree(bytes))
+                asked += a
+                val (status, body) = when {
+                    a.auth != "Bearer $token" -> 401 to """{"error": {"message": "a key is needed", "type": "invalid_request_error", "param": null, "code": "invalid_api_key"}}"""
+                    else -> answer(ex, a) ?: defaultAnswer(a)
+                }
+                val out = body.toByteArray()
+                ex.responseHeaders.add("Content-Type", "application/json")
+                ex.sendResponseHeaders(status, if (out.isEmpty()) -1 else out.size.toLong())
+                if (out.isNotEmpty()) ex.responseBody.write(out)
+            } catch (_: Exception) {
+            } finally {
+                ex.close()
+            }
+        }
+        start()
+    }
+    private val port = server.address.port
+
+    private fun defaultAnswer(a: Asked): Pair<Int, String> = when (a.path) {
+        "/health" -> 200 to """{"status": "ok"}"""
+        "/v1/models" -> 200 to """{"object": "list", "data": [
+            {"id": "qwen3-4b", "title": "Qwen3 4B Instruct 2507", "kind": "chat", "state": {"status": "loaded"}, "capabilities": ["chat"]},
+            {"id": "qwen3-embedding-0.6b", "title": "Qwen3 Embedding 0.6b", "kind": "embedding", "state": {"status": "not_loaded"}, "unknownField": 1},
+            {"id": "qwen3-vl-4b", "kind": "chat", "state": {"status": "downloading"}}]}"""
+        "/v1/chat/completions" -> 200 to json.writeValueAsString(mapOf(
+            "id" to "c1", "object" to "chat.completion", "model" to a.body!!.path("model").asText(),
+            "choices" to listOf(mapOf("index" to 0, "finish_reason" to "stop", "message" to mapOf("role" to "assistant", "content" to """{"subject": "Lunch moves to Friday"}""")))))
+        "/v1/embeddings" -> {
+            val input = a.body!!.path("input")
+            // Answered out of order, by index, as a server may.
+            val data = (0 until input.size()).reversed().map { i -> mapOf("object" to "embedding", "index" to i, "embedding" to listOf(i.toFloat(), input[i].asText().length.toFloat())) }
+            200 to json.writeValueAsString(mapOf("object" to "list", "model" to a.body.path("model").asText(), "data" to data))
+        }
+        else -> 404 to """{"error": {"message": "not found", "type": "invalid_request_error", "param": null, "code": null}}"""
+    }
+
+    private fun writeServerJson(format: Int = 1, p: Int = port) = Files.writeString(dir.resolve("server.json"),
+        """{"format": $format, "url": "http://127.0.0.1:$p", "port": $p, "pid": ${ProcessHandle.current().pid()}, "version": "0.4.5", "token": "$token", "started": "2026-12-18T05:12:09Z"}""")
+        .also { Files.setPosixFilePermissions(it, java.nio.file.attribute.PosixFilePermissions.fromString("rw-------")) }
+
+    /** The found server's process, as the fake ProcessHandle seam gives it. */
+    @Volatile private var pidAlive = true
+    @Volatile private var pidStarted: java.time.Instant? = java.time.Instant.parse("2026-12-18T05:12:09Z")
+
+    private fun models(roles: RoleModels = RoleModels.DEFAULT, within: Duration = Duration.ofSeconds(20)) = FornaxModels(
+        ServerDiscovery(env = mapOf("FORNAX_DATA_DIR" to dir.toString())::get, pidAlive = { pidAlive }, pidStarted = { pidStarted }, log = { logs += it }),
+        roles = { roles }, interactiveWithin = within, backgroundWithin = within, log = { logs += it },
+    )
+
+    private val schema = json.readTree("""{"type": "object", "properties": {"subject": {"type": "string"}}, "required": ["subject"]}""")
+
+    @AfterTest
+    fun stop() {
+        server.stop(0)
+        logs.forEach { assertFalse(token in it, "token in the log: $it") }
+    }
+
+    @Test
+    fun `chat sends the schema with the token and priority, and gives the parsed answer and its model`() {
+        writeServerJson()
+        val m = models()
+        m.status(check = true)
+        val done = m.chat(Role.SUMMARY, listOf(Message.system("Be brief."), Message.user("Lunch?")), schema, "subject", Priority.BACKGROUND, maxTokens = 64)
+        assertEquals("Lunch moves to Friday", done.value.path("subject").asText())
+        assertEquals(ModelName("qwen3-4b", "Qwen3 4B Instruct 2507"), done.model)
+        val sent = asked.last { it.path == "/v1/chat/completions" }
+        assertEquals("POST", sent.method)
+        assertEquals("Bearer $token", sent.auth)
+        assertEquals("background", sent.priority)
+        val body = sent.body!!
+        assertEquals("qwen3-4b", body.path("model").asText())
+        assertEquals(false, body.path("stream").asBoolean())
+        assertEquals(64, body.path("max_tokens").asInt())
+        assertEquals("json_schema", body.path("response_format").path("type").asText())
+        assertEquals("subject", body.path("response_format").path("json_schema").path("name").asText())
+        assertEquals(schema, body.path("response_format").path("json_schema").path("schema"))
+        assertEquals(listOf("system" to "Be brief.", "user" to "Lunch?"), body.path("messages").map { it.path("role").asText() to it.path("content").asText() })
+    }
+
+    @Test
+    fun `interactive is the default priority, and each role asks its own model`() {
+        writeServerJson()
+        val m = models(RoleModels.withOverrides(mapOf("understand" to "qwen3-8b", "draft" to " ", "nonsense" to "x")))
+        m.chat(Role.UNDERSTAND, listOf(Message.user("x")), schema)
+        m.chat(Role.DRAFT, listOf(Message.user("x")), schema)
+        val chats = asked.filter { it.path == "/v1/chat/completions" }
+        assertEquals(listOf("qwen3-8b", "qwen3-4b"), chats.map { it.body!!.path("model").asText() })
+        assertEquals(listOf("interactive", "interactive"), chats.map { it.priority })
+    }
+
+    @Test
+    fun `a vision question sends its pictures as data URIs`() {
+        writeServerJson()
+        val done = models().chat(Role.VISION, listOf(Message.user("What is this?", listOf(Picture(byteArrayOf(1, 2, 3), "image/png")))), schema)
+        assertEquals("qwen3-vl-4b", done.model.id)
+        val content = asked.last { it.path == "/v1/chat/completions" }.body!!.path("messages")[0].path("content")
+        assertEquals("text", content[0].path("type").asText())
+        assertEquals("data:image/png;base64,AQID", content[1].path("image_url").path("url").asText())
+    }
+
+    @Test
+    fun `embeddings come back in order, in batches, with the model`() {
+        writeServerJson()
+        val texts = (0 until 300).map { "t".repeat(it % 7 + 1) }
+        val done = models().embed(texts)
+        assertEquals(300, done.value.size)
+        assertEquals("qwen3-embedding-0.6b", done.model.id)
+        // Batch 2 starts again at index 0; each vector is [its index in the batch, its text's length].
+        assertContentEquals(floatArrayOf(5f, texts[5].length.toFloat()), done.value[5])
+        assertContentEquals(floatArrayOf(4f, texts[260].length.toFloat()), done.value[260])
+        val calls = asked.filter { it.path == "/v1/embeddings" }
+        assertEquals(listOf(256, 44), calls.map { it.body!!.path("input").size() })
+        assertTrue(calls.all { it.auth == "Bearer $token" && it.body!!.path("encoding_format").asText() == "float" })
+        assertTrue(models().embed(emptyList()).value.isEmpty())
+    }
+
+    @Test
+    fun `no server, a stale one or a newer one each say so`() {
+        assertFailsWith<ModelsException.NoServer> { models().embed(listOf("x")) }
+        writeServerJson(format = 2)
+        assertFailsWith<ModelsException.NeedsUpdate> { models().embed(listOf("x")) }
+        val gone = java.net.ServerSocket(0).use { it.localPort }
+        writeServerJson(p = gone)
+        assertFailsWith<ModelsException.NoServer> { models().chat(Role.SUMMARY, listOf(Message.user("x")), schema) }
+        assertTrue(Files.exists(dir.resolve("server.json")))
+    }
+
+    @Test
+    fun `errors in OpenAI's shape become Mail's`() {
+        writeServerJson()
+        val m = models()
+        fun refuse(status: Int, code: String?, retryAfter: String? = null) {
+            answer = { ex, a -> if (a.path.startsWith("/v1/")) { retryAfter?.let { ex.responseHeaders.add("Retry-After", it) }; status to """{"error": {"message": "why", "type": "x", "param": null, "code": ${code?.let { "\"$it\"" }}}}""" } else null }
+        }
+        refuse(404, "model_not_found")
+        val missing = assertFailsWith<ModelsException.NotAvailable> { m.chat(Role.SUMMARY, listOf(Message.user("x")), schema) }
+        assertEquals("qwen3-4b", missing.model)
+        assertTrue(missing.message!!.contains("fornax pull qwen3-4b"))
+        refuse(409, "model_not_loaded")
+        assertFailsWith<ModelsException.NotAvailable> { m.embed(listOf("x")) }
+        refuse(409, "insufficient_memory")
+        assertFalse(assertFailsWith<ModelsException.Busy> { m.embed(listOf("x")) }.timedOut)
+        refuse(503, "server_busy", "1")
+        assertTrue(assertFailsWith<ModelsException.Busy> { m.embed(listOf("x")) }.message!!.contains("1 s"))
+        refuse(429, null)
+        assertFailsWith<ModelsException.Busy> { m.embed(listOf("x")) }
+        refuse(503, "model_failed")
+        assertFailsWith<ModelsException.Failed> { m.embed(listOf("x")) }
+        refuse(400, "context_length_exceeded")
+        assertTrue(assertFailsWith<ModelsException.Failed> { m.embed(listOf("x")) }.message!!.contains("too long"))
+        refuse(500, null)
+        assertFailsWith<ModelsException.Failed> { m.embed(listOf("x")) }
+        // A reply that isn't the JSON asked for, or one cut off.
+        answer = { _, a -> if (a.path == "/v1/chat/completions") 200 to """{"model": "qwen3-4b", "choices": [{"finish_reason": "stop", "message": {"content": "not json {"}}]}""" else null }
+        assertFailsWith<ModelsException.Failed> { m.chat(Role.SUMMARY, listOf(Message.user("x")), schema) }
+        answer = { _, a -> if (a.path == "/v1/chat/completions") 200 to """{"model": "qwen3-4b", "choices": [{"finish_reason": "length", "message": {"content": "{\"subj"}}]}""" else null }
+        assertTrue(assertFailsWith<ModelsException.Failed> { m.chat(Role.SUMMARY, listOf(Message.user("x")), schema) }.message!!.contains("cut off"))
+        // The server's own message goes to the log, not into what the UI is given.
+        assertTrue(logs.any { "why" in it })
+    }
+
+    @Test
+    fun `a refused token sends Mail to find the server again, and the new one is used`() {
+        writeServerJson()
+        val m = models()
+        m.embed(listOf("x"))
+        // A new server started, with a new token: the old one is refused.
+        answer = { _, a -> if (a.path == "/v1/embeddings" && asked.count { it.path == "/v1/embeddings" } == 2) 401 to """{"error": {"message": "key", "type": "x", "param": null, "code": null}}""" else null }
+        assertFailsWith<ModelsException.NoServer> { m.embed(listOf("x")) }
+        answer = { _, _ -> null }
+        m.embed(listOf("x"))
+        assertEquals(2, asked.count { it.path == "/health" }, "health asked again after the refusal")
+    }
+
+    @Test
+    fun `when the found server's process is gone or its pid reused, nothing is sent to its port and Mail looks again`() {
+        writeServerJson()
+        val m = models()
+        m.embed(listOf("x"))
+        // The server died and something else took its port: the token and text must not go there.
+        pidAlive = false
+        assertFailsWith<ModelsException.NoServer> { m.embed(listOf("x")) }
+        assertEquals(1, asked.count { it.path == "/v1/embeddings" })
+        pidAlive = true
+        m.status(check = true)
+        m.embed(listOf("x"))
+        // Its pid now belongs to another process, started later; whatever has the port isn't Fornax4j.
+        pidStarted = pidStarted!!.plusSeconds(60)
+        answer = { _, a -> if (a.path == "/health") 404 to "" else null }
+        assertFailsWith<ModelsException.NoServer> { m.chat(Role.SUMMARY, listOf(Message.user("x")), schema) }
+        assertEquals(0, asked.count { it.path == "/v1/chat/completions" })
+        assertEquals(2, asked.count { it.path == "/v1/embeddings" })
+    }
+
+    @Test
+    fun `a 404 with no model code is a route this Fornax4j lacks, not a missing model`() {
+        writeServerJson()
+        answer = { _, a -> if (a.path == "/v1/embeddings") 404 to """{"error": {"message": "no route", "type": "invalid_request_error", "param": null, "code": null}}""" else null }
+        val e = assertFailsWith<ModelsException.Failed> { models().embed(listOf("x")) }
+        assertFalse("isn’t on this computer" in e.message!!, e.message)
+    }
+
+    @Test
+    fun `a call that takes too long is busy, and one interrupted is cancelled`() {
+        writeServerJson()
+        val release = CountDownLatch(1)
+        answer = { _, a -> if (a.path == "/v1/embeddings") { release.await(10, TimeUnit.SECONDS); null } else null }
+        val m = models(within = Duration.ofMillis(500))
+        assertTrue(assertFailsWith<ModelsException.Busy> { m.embed(listOf("x")) }.timedOut, "a timeout, for the queue to count")
+        var thrown: Throwable? = null
+        val caller = Thread.ofPlatform().start { thrown = runCatching { models().embed(listOf("x")) }.exceptionOrNull() }
+        Thread.sleep(300)
+        caller.interrupt()
+        caller.join(2_000)
+        assertFalse(caller.isAlive)
+        assertIs<InterruptedException>(thrown)
+        release.countDown()
+    }
+
+    @Test
+    fun `status says running, the version and each role's model, without the token or URL`() {
+        writeServerJson()
+        val status = models().status(check = true)
+        assertEquals(ModelsStatus.RUNNING, status.state)
+        assertEquals("0.4.5", status.version)
+        val byRole = status.roles.associateBy { it.role }
+        assertEquals(listOf("understand", "summary", "draft", "embed", "vision"), status.roles.map { it.role })
+        assertEquals(RoleStatus("summary", "qwen3-4b", "Qwen3 4B Instruct 2507", available = true, loaded = true), byRole["summary"])
+        assertEquals(RoleStatus("embed", "qwen3-embedding-0.6b", "Qwen3 Embedding 0.6b", available = true, loaded = false), byRole["embed"])
+        // Still downloading: not available yet.
+        assertEquals(false, byRole["vision"]!!.available)
+        val text = json.writeValueAsString(status)
+        assertFalse(token in text)
+        assertFalse("127.0.0.1" in text || "http" in text, text)
+        assertTrue(asked.filter { it.path == "/v1/models" }.all { it.auth == "Bearer $token" })
+    }
+
+    @Test
+    fun `a model not listed is not available, with no server nothing is known, and status is kept until checked`() {
+        writeServerJson()
+        val m = models(RoleModels.withOverrides(mapOf("summary" to "QWEN3-4B", "draft" to "someone/else:Q4")))
+        val status = m.status(check = true)
+        assertEquals(true, status.roles.single { it.role == "summary" }.available, "aliases match in any case")
+        assertEquals(false, status.roles.single { it.role == "draft" }.available)
+        Files.delete(dir.resolve("server.json"))
+        assertEquals(ModelsStatus.RUNNING, m.status().state, "what was found last, without looking")
+        val none = m.status(check = true)
+        assertEquals(ModelsStatus.NOT_RUNNING, none.state)
+        assertNull(none.version)
+        assertTrue(none.roles.all { it.available == null && !it.loaded })
+        // The default models are named even with no server to list them; another model by its id.
+        assertEquals("Qwen3 4B Instruct 2507", none.roles.single { it.role == "summary" }.title)
+        assertNull(none.roles.single { it.role == "draft" }.title)
+        writeServerJson(format = 2)
+        assertEquals(ModelsStatus.NEEDS_UPDATE, m.status(check = true).state)
+    }
+}
