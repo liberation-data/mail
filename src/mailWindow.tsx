@@ -214,16 +214,22 @@ export function MailWindow({
   const mailSeen = useMailSeen()
   const mediaOld = mediaStale(mediaServed)
   const mediaRefresh = useRef<AbortController | null>(null)
+  // The answer renders (and runs this effect) before its promise settles, while the refresh still looks in flight:
+  // done, it renders once more, so mail seen meanwhile (the last of a burst, say) is asked for, not left till more comes.
+  const [mediaRefreshed, setMediaRefreshed] = useState(0)
   useEffect(() => {
     if (!mediaOld || mediaRefresh.current) return
     const abort = new AbortController()
     mediaRefresh.current = abort
-    searchMedia(mediaKind, mediaWords, fetch, abort.signal)
-      .catch(e => abort.signal.aborted || console.warn('Media search failed.', e))
-      .finally(() => {
-        if (mediaRefresh.current === abort) mediaRefresh.current = null
-      })
-  }, [mediaOld, mediaServed?.seen, mailSeen, mediaKind, mediaWords])
+    const done = () => mediaRefresh.current === abort && ((mediaRefresh.current = null), true)
+    searchMedia(mediaKind, mediaWords, fetch, abort.signal).then(
+      () => done() && setMediaRefreshed(n => n + 1),
+      e => {
+        done()
+        if (!abort.signal.aborted) console.warn('Media search failed.', e)
+      },
+    )
+  }, [mediaOld, mediaServed?.seen, mailSeen, mediaKind, mediaWords, mediaRefreshed])
   useEffect(
     () => () => {
       mediaRefresh.current?.abort()
