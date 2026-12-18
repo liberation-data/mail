@@ -312,7 +312,8 @@ class MailStore(file: Path) : AutoCloseable {
      * mail in Spam or the Trash ([Subjects.binned]), on either side. Call in a transaction, after [nodes] are saved.
      */
     private fun joinBySubject(nodes: List<MessageNode>) {
-        val keyed = nodes.filter { it.subjectKey != null && it.at != null && !Subjects.binned(it) }
+        // Spam and the Trash by the stored labels, below: [nodes] may have been read before a move out of the Trash.
+        val keyed = nodes.filter { it.subjectKey != null && it.at != null }
         if (keyed.isEmpty()) return
         // Each key's messages around [nodes]' times, by the subject's index and then by time: one range a key.
         val ranges = keyed.groupBy { it.subjectKey!! }.map { (k, ms) ->

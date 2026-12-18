@@ -199,6 +199,22 @@ class SubjectThreadingTest {
     }
 
     @Test
+    fun `headers read again join by the stored labels, not those read before a move out of the Trash`() {
+        save(home, "orig", "a", "Plans for Friday", 1000)
+        val old = MessageNode(
+            id = Ids.message(home, "old"), account = home, providerId = "old", threadId = Ids.thread(home, "b"), fetched = true,
+            at = 2000, labelIds = listOf("TRASH"), subject = "Re: Plans for Friday", fromEmail = "me@example.com", toEmails = listOf("ada@example.org"),
+        )
+        store.saveStubs(home, listOf(old))
+        store.saveFetched(home, listOf(ParsedMessage(old, null, emptyList(), emptyList())))
+        val read = store.threadingUnread(home, 10)
+        // Moved out of the Trash while its headers were asked for.
+        store.saveFetched(home, listOf(ParsedMessage(old.copy(labelIds = listOf("INBOX")), null, emptyList(), emptyList())))
+        store.saveThreading(read.map { it.withThreading(mapOf("message-id" to "<old@x>")) })
+        assertEquals(conv(home, "a"), conv(home, "b"))
+    }
+
+    @Test
     fun `a reply with threading headers is threaded by them alone, even when what they name isn't held`() {
         save(home, "orig", "a", "Plans for Friday", 1000)
         save(home, "reply", "b", "Re: Plans for Friday", 2000, from = "me@example.com", to = "ada@example.org", headers = mapOf("in-reply-to" to "<elsewhere@x>"))
