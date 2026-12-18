@@ -605,9 +605,12 @@ class MailStore(file: Path) : AutoCloseable {
     fun splitOff(id: String, at: Long = System.currentTimeMillis()): SplitResult = transaction {
         val m = messages(listOf(id)).firstOrNull { it.fetched == true } ?: return@transaction SplitResult.Refused("That message is gone.")
         val members = conversationThreads(m.threadId)
-        val mine = messagesOf(members).filter { it.account == m.account }.sortedWith(compareBy({ it.at ?: 0L }, { it.id }))
+        val mine = messagesOf(members).filter { it.account == m.account }
         if (mine.distinctBy { it.messageId ?: it.id }.size < 2) return@transaction SplitResult.Refused("It is the only message in its conversation.")
-        val first = mine.first()
+        // The first by the reply graph: one that answers none of the others, the oldest of those (undated last).
+        val held = mine.mapNotNullTo(HashSet()) { it.messageId }
+        val first = mine.filter { r -> ancestorsOf(r).none { it in held } }.ifEmpty { mine }
+            .minWith(compareBy({ it.at == null }, { it.at ?: 0L }, { it.id }))
         if (first.id == m.id || (m.messageId != null && first.messageId == m.messageId)) {
             return@transaction SplitResult.Refused("The conversation starts with this message. Move a later message to a new conversation instead.")
         }

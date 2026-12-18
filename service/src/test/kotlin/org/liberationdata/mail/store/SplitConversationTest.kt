@@ -233,6 +233,31 @@ class SplitConversationTest {
     }
 
     @Test
+    fun `the first message is the one that answers nothing, not the oldest date`() {
+        // A reply with no date (a stub-like copy) and one whose clock ran slow: neither starts the conversation.
+        save(home, "a", "g1", 5 * day)
+        val undated = Mapping.parse(home, GmailMessage("u", "g1", listOf("INBOX"), "s", 0, 10, "text/plain",
+            mapOf("from" to "Ada <ada@example.org>", "to" to "me@example.com", "subject" to "Re: Plans for Friday", "message-id" to "<u@x>", "in-reply-to" to "<a@x>", "references" to "<a@x>")))
+        store.saveFetched(home, listOf(undated.copy(node = undated.node.copy(at = null))))
+        save(home, "k", "g1", 1 * day, "Re: Plans for Friday", listOf("a"))
+        assertEquals(conv(home, "a"), conv(home, "u"))
+        assertIs<MailStore.SplitResult.Refused>(store.splitOff(Ids.message(home, "a")), "a answers nothing: it starts the conversation")
+        assertIs<MailStore.SplitResult.Done>(store.splitOff(Ids.message(home, "k")), "dated first, but a reply")
+        assertIs<MailStore.SplitResult.Done>(store.splitOff(Ids.message(home, "u")), "undated, a reply")
+    }
+
+    @Test
+    fun `with no message answering nothing, an undated one is not the first`() {
+        // Each names one the account doesn't hold: all are roots, and the oldest dated starts the conversation.
+        save(home, "a", "g1", 2 * day, "Re: Plans for Friday", listOf("gone"))
+        val undated = Mapping.parse(home, GmailMessage("u", "g1", listOf("INBOX"), "s", 0, 10, "text/plain",
+            mapOf("from" to "Ada <ada@example.org>", "to" to "me@example.com", "subject" to "Re: Plans for Friday", "message-id" to "<u@x>", "in-reply-to" to "<gone@x>", "references" to "<gone@x>")))
+        store.saveFetched(home, listOf(undated.copy(node = undated.node.copy(at = null))))
+        assertIs<MailStore.SplitResult.Refused>(store.splitOff(Ids.message(home, "a")))
+        assertIs<MailStore.SplitResult.Done>(store.splitOff(Ids.message(home, "u")))
+    }
+
+    @Test
     fun `signing out forgets the account's splits`() {
         branch()
         store.splitOff(Ids.message(home, "b"))
