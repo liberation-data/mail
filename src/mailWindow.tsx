@@ -22,7 +22,7 @@ import type { Thread } from './data'
 import { Icon } from './icons'
 import { MessageList } from './list'
 import type { RowAction } from './swipe'
-import { filesIn, filesMatching, MediaGrid, mediaEmpty, mediaWantsMore, threadsOf } from './others'
+import { filesIn, filesMatching, foundIn, MediaGrid, mediaEmpty, threadsOf } from './others'
 import type { Found, MediaKind } from './others'
 import { Reader } from './reader'
 import type { CardActions } from './senderCard'
@@ -31,7 +31,7 @@ import type { Filters, Hit } from './search'
 import { asConversations, backToInbox, conversationById, conversationOf, markRead, moveTo, onChangeFailed, placeOf, readerThread, rowHolding, rowKept, rowThreads, setFlagged, setUnread, threadById, threadCount, threadsIn, undo, useThreads } from './store'
 import type { ViewId } from './store'
 import { Commands, isEditing, MODELS, ModelNote, peekPendingThread, SHOW_THREAD, takePendingThread, when } from './ui'
-import { loadMore, searchService, SOURCE, usePlaceTotal } from './source'
+import { loadMore, moreMedia, searchMedia, searchService, SOURCE, useMediaFound, usePlaceTotal } from './source'
 import { anchorAtSelection, anchorOn, listKey, placeId, placeOfId, selectedIn } from './selection'
 import { useOutbox } from './outbox'
 import { answerRoute, newMessageRoute } from './compose'
@@ -186,12 +186,30 @@ export function MailWindow({
   const [mediaKind, setMediaKind] = useState<MediaKind>('all')
   const [mediaQuery, setMediaQuery] = useState('')
   const mediaBrowse = mediaPlace && !filters
+  // Real mail, Media narrowed to a kind or words: the service finds the files, a page at a time, a moment after
+  // typing stops; the files already here are matched meanwhile, as the mail search does.
+  const mediaWords = mediaQuery.trim()
+  const mediaAsks = SOURCE === 'service' && mediaBrowse && (mediaKind !== 'all' || Boolean(mediaWords))
+  useEffect(() => {
+    if (!mediaAsks) return
+    const abort = new AbortController()
+    const timer = setTimeout(() => {
+      searchMedia(mediaKind, mediaWords, fetch, abort.signal).catch(e => abort.signal.aborted || console.warn('Media search failed.', e))
+    }, 180)
+    return () => {
+      clearTimeout(timer)
+      abort.abort()
+    }
+  }, [mediaAsks, mediaKind, mediaWords])
+  const mediaFound = useMediaFound()
+  const mediaServed = mediaAsks && mediaFound?.kind === mediaKind && mediaFound.query === mediaWords ? mediaFound : null
   const files: Found[] = useMemo(() => {
     if (!mediaPlace) return []
+    if (mediaServed) return foundIn(threads, mediaServed.ids)
     if (!hits) return filesMatching(filesIn(threadsIn(threads, 'media')), mediaKind, mediaQuery)
     // The files that matched; a search with no topic matched every file of its kind.
     return filesIn(hits.map(h => h.thread), new Set(hits.flatMap(h => h.matched.map(a => a.id))))
-  }, [mediaPlace, hits, threads, mediaKind, mediaQuery])
+  }, [mediaPlace, mediaServed, hits, threads, mediaKind, mediaQuery])
   const showGrid = mediaPlace && !reading
 
   const listName = listKey(placeId(view, account), query, scope, unreadOnly)
@@ -222,12 +240,9 @@ export function MailWindow({
   // One account's mailbox is the pages of all accounts', filtered: a list too short to scroll would never ask for
   // more, so it is filled until it holds a screenful or all that account has there.
   const accountShort = SOURCE === 'service' && account !== null && !filters && !unreadOnly && placeTotal != null && threadCount(listed) < placeTotal && listed.length < 50
-  // So is Media narrowed to a kind or a search, until it shows a screenful or all of Media is here.
-  const mediaShort =
-    SOURCE === 'service' && mediaBrowse && mediaWantsMore(mediaKind !== 'all' || Boolean(mediaQuery.trim()), threadsIn(threads, 'media').length, placeTotal, files.length)
   useEffect(() => {
-    if (accountShort || mediaShort) void loadMore(view)
-  }, [accountShort, mediaShort, view, threads.length])
+    if (accountShort) void loadMore(view)
+  }, [accountShort, view, threads.length])
   const quietTotal = usePlaceTotal('quiet')
   const quietCount = Math.max(quietTotal ?? 0, threadsIn(threads, 'quiet').length)
   const quietUnread = threadsIn(threads, 'quiet').filter(t => t.unread).length
@@ -680,7 +695,8 @@ export function MailWindow({
       }
       items={files}
       empty={mediaBrowse ? mediaEmpty(mediaKind, mediaQuery) : undefined}
-      onEndReached={more}
+      // Narrowed, real mail: the next page of what the service found (none until its first answer), not of Media.
+      onEndReached={mediaServed ? () => void moreMedia() : mediaAsks ? undefined : more}
       onOpen={f => {
         choose(f.thread.id)
         setReading(true)

@@ -4,6 +4,7 @@ import type { Attachment, MailboxId, Message, Person, Thread } from './data'
 import { allThreads, mergeThreads, replaceThreads, setBodies, setChangeSink, threadById } from './store'
 import type { Change, ViewId } from './store'
 import type { Filters, Hit } from './search'
+import type { MediaKind } from './others'
 import { inSpan } from './search'
 import { shownName } from './senderCheck'
 
@@ -386,6 +387,89 @@ export function toHits(hits: readonly HitJson[], filters: Filters, keep?: Readon
     })
   }
   return out
+}
+
+// ---- Media's own search ------------------------------------------------------------------------------------------
+
+/** A file of Media the service found, by id, with the thread and message it came in. */
+interface MediaFileJson {
+  readonly id: string
+  readonly thread: string
+  readonly message: string
+}
+/** A page of Media's search, as the service answers /api/media: the files' threads, each file's message among them. */
+export interface MediaJson {
+  readonly me: string | null
+  readonly mine?: readonly string[]
+  readonly threads: readonly ThreadJson[]
+  readonly files: readonly MediaFileJson[]
+  /** Where the next page starts; null: no more. */
+  readonly next: string | null
+}
+
+/** How many files a page of Media's search holds: more than a screenful. */
+export const MEDIA_PAGE = 60
+
+/** Media's search as the service last answered it: for which kind and words, the files found in order, and where the next page starts. */
+export interface MediaFound {
+  readonly kind: MediaKind
+  readonly query: string
+  readonly ids: readonly string[]
+  readonly next: string | null
+  readonly loading: boolean
+}
+let mediaFound: MediaFound | null = null
+const mediaListeners = new Set<() => void>()
+const setMediaFound = (found: MediaFound) => {
+  mediaFound = found
+  for (const l of mediaListeners) l()
+}
+const subscribeMedia = (l: () => void) => {
+  mediaListeners.add(l)
+  return () => mediaListeners.delete(l)
+}
+/** Media's search as the service last answered it, as it changes. */
+export const useMediaFound = (): MediaFound | null => useSyncExternalStore(subscribeMedia, () => mediaFound)
+export const mediaFoundNow = (): MediaFound | null => mediaFound
+
+/** The service's page of Media's files of a kind holding the words, after `before` when given. */
+export const mediaUrl = (kind: MediaKind, query: string, before: string | null = null): string =>
+  `/api/media?kind=${kind}&q=${encodeURIComponent(query.trim())}&limit=${MEDIA_PAGE}${before ? `&before=${encodeURIComponent(before)}` : ''}`
+
+async function mediaPage(fetcher: typeof fetch, url: string, signal?: AbortSignal): Promise<MediaJson> {
+  const res = await fetcher(url, signal ? { signal } : undefined)
+  if (!res.ok) throw new Error(`/api/media: HTTP ${res.status}`)
+  const page = (await res.json()) as MediaJson
+  // The threads join the store, so a file's message can be opened like any other.
+  take([{ me: page.me, mine: page.mine, threads: page.threads, next: null }], true)
+  return page
+}
+
+/**
+ * Media narrowed to a kind or words (real mail): the service finds the files, newest first, a page at a time, so a
+ * narrow search doesn't load all of Media to find them. Its first page; `moreMedia` asks for the next.
+ */
+export async function searchMedia(kind: MediaKind, query: string, fetcher: typeof fetch = fetch, signal?: AbortSignal): Promise<void> {
+  const page = await mediaPage(fetcher, mediaUrl(kind, query), signal)
+  if (signal?.aborted) return
+  setMediaFound({ kind, query: query.trim(), ids: page.files.map(f => f.id), next: page.next, loading: false })
+}
+
+/** The next page of Media's search, as its grid is scrolled to the end. Once at a time; nothing past the last page. */
+export async function moreMedia(fetcher: typeof fetch = fetch): Promise<void> {
+  const s = mediaFound
+  if (!s?.next || s.loading) return
+  const asking = { ...s, loading: true }
+  setMediaFound(asking)
+  try {
+    const page = await mediaPage(fetcher, mediaUrl(s.kind, s.query, s.next))
+    // Another search answered meanwhile: this page is of the one before.
+    if (mediaFound !== asking) return
+    setMediaFound({ ...s, ids: [...new Set([...s.ids, ...page.files.map(f => f.id)])], next: page.next, loading: false })
+  } catch (e) {
+    console.warn('More of Media could not be loaded.', e)
+    if (mediaFound === asking) setMediaFound(s)
+  }
 }
 
 // ---- senders ------------------------------------------------------------------------------------------------------

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { threadsIn } from './store'
 import { person, THREADS } from './data'
-import { filesIn, filesMatching, mediaKindOf, mediaEmpty, mediaWantsMore, threadsOf } from './others'
+import { filesIn, filesMatching, foundIn, mediaKindOf, mediaEmpty, threadsOf } from './others'
 
 // Media's own kind and search, over the made-up mail.
 describe('filesMatching', () => {
@@ -66,14 +66,20 @@ describe("Media's grid, its list hidden", () => {
   })
 })
 
-describe('mediaWantsMore: when narrowed Media asks the service for more', () => {
-  it('only while narrowed, some of Media is not here, and under a screenful shows', () => {
-    expect(mediaWantsMore(true, 100, 400, 3)).toBe(true)
-    expect(mediaWantsMore(false, 100, 400, 3)).toBe(false)
-    expect(mediaWantsMore(true, 400, 400, 3)).toBe(false)
-    expect(mediaWantsMore(true, 100, 400, 50)).toBe(false)
-    expect(mediaWantsMore(true, 100, null, 3)).toBe(false)
-    expect(mediaWantsMore(true, 100, undefined, 3)).toBe(false)
+describe('foundIn: the files the service found, as the grid shows them', () => {
+  const media = threadsIn(THREADS, 'media')
+  const all = filesIn(media)
+
+  it("in the service's order, each found once, by id", () => {
+    const ids = [all[2]!.file.id, all[0]!.file.id, 'not-here', all[1]!.file.id]
+    expect(foundIn(media, ids)).toEqual([all[2], all[0], all[1]])
+    expect(foundIn(media, [])).toEqual([])
+  })
+
+  it('leaves out a file whose thread has gone to the Trash since', () => {
+    const f = all[0]!
+    const moved = media.map(t => (t.id === f.thread.id ? { ...t, mailbox: 'trash' as const } : t))
+    expect(foundIn(moved, [f.file.id])).toEqual([])
   })
 })
 

@@ -325,4 +325,61 @@ class ApiServerTest {
         store.deleteMessages(listOf(m2))
         assertEquals(404, raw("/api/attachments/${enc("$m2:a:5")}/pages/1").statusCode())
     }
+
+    @Suppress("UNCHECKED_CAST")
+    @Test
+    fun `Media's files of a kind and words, a page at a time, with the threads to open them`() {
+        val m2 = Ids.message(acct, "m2")
+        val t1 = Ids.thread(acct, "t1")
+        fun files(body: Map<String, Any?>) = (body["files"] as List<Map<String, Any?>>)
+        val (status, docs) = get("/api/media?kind=document")
+        assertEquals(200, status)
+        assertEquals(setOf("$m2:a:1", "$m2:a:5"), files(docs).map { it["id"] }.toSet())
+        assertTrue(files(docs).all { it["thread"] == t1 && it["message"] == m2 })
+        val thread = (docs["threads"] as List<Map<String, Any?>>).single()
+        assertEquals(t1, thread["id"])
+        val shown = (thread["messages"] as List<Map<String, Any?>>).single { it["id"] == m2 }["attachments"] as List<Map<String, Any?>>
+        assertTrue(shown.map { it["id"] }.containsAll(listOf("$m2:a:1", "$m2:a:5")))
+        assertEquals(null, docs["next"])
+        assertEquals("me@example.com", docs["me"])
+        // Words: the file's name, its thread's subject, its sender.
+        assertEquals(listOf("$m2:a:5"), files(get("/api/media?q=${enc("DECK")}").second).map { it["id"] })
+        assertEquals(4, files(get("/api/media?q=${enc("about t1")}").second).size)
+        assertEquals(emptyList<Any>(), get("/api/media?kind=photo&q=deck").second["files"])
+        // The other account's picture is not this one's.
+        assertEquals(listOf("$m2:a:4"), files(get("/api/media?kind=photo").second).map { it["id"] })
+        // Pages: `next` is where the next one starts, until there are no more.
+        val seen = mutableListOf<Any?>()
+        var page = get("/api/media?limit=3").second
+        seen.addAll(files(page).map { it["id"] })
+        assertEquals(3, seen.size)
+        page = get("/api/media?limit=3&before=${enc(page["next"] as String)}").second
+        seen.addAll(files(page).map { it["id"] })
+        assertEquals(setOf("$m2:a:1", "$m2:a:3", "$m2:a:4", "$m2:a:5"), seen.toSet())
+        assertEquals(4, seen.size)
+        assertEquals(400, get("/api/media?kind=pdf").first)
+        assertEquals(400, get("/api/media?before=soon").first)
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    @Test
+    fun `a file far back in a long thread comes with its message`() {
+        fun gm(id: String, at: Long) = GmailMessage(id, "long", listOf("INBOX"), "snippet $id", at, 100, "text/plain", mapOf("from" to "Ada <ada@example.org>", "subject" to "A long one"))
+        store.saveFetched(acct, (0 until 35).map { Mapping.parse(acct, gm("l$it", 10_000L + it)) })
+        val first = Ids.message(acct, "l0")
+        val long = Ids.thread(acct, "long")
+        store.saveContent(listOf(MailStore.Content(first, long, null, listOf(
+            AttachmentNode("$first:a:1", first, acct, long, 10_000, "1", null, "minutes.pdf", "application/pdf", 3, inline = false, listed = true),
+        ))))
+        val body = get("/api/media?q=minutes").second
+        val thread = (body["threads"] as List<Map<String, Any?>>).single()
+        val messages = thread["messages"] as List<Map<String, Any?>>
+        // The newest 30, and the one with the file before them, oldest first.
+        assertEquals(31, messages.size)
+        assertEquals(first, messages.first()["id"])
+        assertEquals(listOf("$first:a:1"), (messages.first()["attachments"] as List<Map<String, Any?>>).map { it["id"] })
+        // A list's page of the same thread has the newest 30 only.
+        val listed = (get("/api/threads?ids=${enc(long)}").second["threads"] as List<Map<String, Any?>>).single()
+        assertEquals(30, (listed["messages"] as List<*>).size)
+    }
 }

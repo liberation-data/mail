@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { ME } from './data'
 import { SOURCE, toThreads } from './source'
-import type { HitJson, ThreadJson, ThreadsJson } from './source'
+import type { HitJson, MediaJson, ThreadJson, ThreadsJson } from './source'
 
 // A made-up page as the Mail service answers /api/threads.
 const thread = (over: Partial<ThreadJson>): ThreadJson => ({
@@ -245,8 +245,91 @@ describe('the service, live', () => {
   })
 })
 
+describe("Media's own search on the service", () => {
+  let source: typeof import('./source')
+  let store: typeof import('./store')
+  beforeEach(async () => {
+    vi.resetModules()
+    source = await import('./source')
+    store = await import('./store')
+  })
+
+  /** A page of /api/media: each file on its thread's second message. */
+  const media = (files: string[], next: string | null): MediaJson => ({
+    me: 'me@example.com',
+    threads: files.map(id => ({
+      ...page([`t-${id}`], null).threads[0]!,
+      hasAttachments: true,
+      messages: page([`t-${id}`], null).threads[0]!.messages.map((m, i) => (i === 1 ? { ...m, attachments: [{ id, name: `${id}.pdf`, mimeType: 'application/pdf', size: 3, inline: false, local: true, kind: 'pdf' }] } : m)),
+    })),
+    files: files.map(id => ({ id, thread: `t-${id}`, message: `t-${id}-m2` })),
+    next,
+  })
+
+  it('asks for a kind and words, then the next page as the grid scrolls, once at a time', async () => {
+    const { f, asked } = fakeFetch({
+      '/api/media?kind=document&q=lease%20deed&limit=60&before=c1': () => media(['f3', 'f2'], null),
+      '/api/media?kind=document&q=lease%20deed': () => media(['f1', 'f2'], 'c1'),
+    })
+    await source.searchMedia('document', '  lease deed ', f)
+    expect(asked).toEqual(['/api/media?kind=document&q=lease%20deed&limit=60'])
+    expect(source.mediaFoundNow()).toMatchObject({ kind: 'document', query: 'lease deed', ids: ['f1', 'f2'], next: 'c1', loading: false })
+    // The threads found can be opened like any other, each file on its message.
+    expect(store.threadById('t-f1')!.messages[1]!.attachments!.map(a => a.id)).toEqual(['f1'])
+    await Promise.all([source.moreMedia(f), source.moreMedia(f)])
+    expect(asked.filter(u => u.includes('before=')).length).toBe(1)
+    // Each file once, in the service's order.
+    expect(source.mediaFoundNow()).toMatchObject({ ids: ['f1', 'f2', 'f3'], next: null, loading: false })
+    // The end: nothing more to ask for.
+    await source.moreMedia(f)
+    expect(asked.length).toBe(2)
+  })
+
+  it('a page of the search before is dropped when another has answered meanwhile', async () => {
+    let release: () => void = () => {}
+    const held = new Promise<void>(r => (release = r))
+    const { f } = fakeFetch({
+      '/api/media?kind=photo&q=&limit=60&before=': () => media(['old2'], null),
+      '/api/media?kind=photo': () => media(['old1'], 'c1'),
+      '/api/media?kind=all&q=falls': () => media(['new1'], null),
+    })
+    const slow = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).includes('before=')) await held
+      return f(input, init)
+    }) as typeof fetch
+    await source.searchMedia('photo', '', f)
+    const more = source.moreMedia(slow)
+    await source.searchMedia('all', 'falls', f)
+    release()
+    await more
+    expect(source.mediaFoundNow()).toMatchObject({ kind: 'all', query: 'falls', ids: ['new1'] })
+  })
+
+  it('a page that fails leaves what was found, to be asked for again', async () => {
+    const { f } = fakeFetch({ '/api/media?kind=file&q=&limit=60&before=': () => media([], null), '/api/media?kind=file': () => media(['a'], 'c1') })
+    await source.searchMedia('file', '', f)
+    const failing = (async () => new Response('{}', { status: 500 })) as unknown as typeof fetch
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    await source.moreMedia(failing)
+    expect(source.mediaFoundNow()).toMatchObject({ ids: ['a'], next: 'c1', loading: false })
+    await expect(source.searchMedia('photo', '', failing)).rejects.toThrow('/api/media: HTTP 500')
+    expect(source.mediaFoundNow()).toMatchObject({ kind: 'file' })
+  })
+
+  it('an aborted search changes nothing', async () => {
+    const { f } = fakeFetch({ '/api/media': () => media(['x'], null) })
+    const abort = new AbortController()
+    const asked = source.searchMedia('photo', 'x', f, abort.signal)
+    abort.abort()
+    await asked
+    expect(source.mediaFoundNow()).toBeNull()
+  })
+})
+
 describe('earlier mail from a sender (first-time senders)', () => {
   it('counts the made-up mailbox’s own', async () => {
+    // Fresh modules: a test before may have named the service's people, which then stand for everyone.
+    vi.resetModules()
     const { earlierIn, earlierMail } = await import('./source')
     const { THREADS } = await import('./data')
     expect(earlierIn(THREADS, new Set(['noah']), '2100-01-01T00:00:00Z')).toBeGreaterThan(1)
