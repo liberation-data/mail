@@ -285,6 +285,37 @@ class ImapSyncTest {
     }
 
     @Test
+    fun `a snippet comes from the words, not the markup, of a text-plain part that is HTML or an HTML-only message`() {
+        // A sender that labels its HTML text/plain.
+        append("INBOX", MimeMessage(session).apply {
+            setFrom(InternetAddress("Shop <shop@example.com>"))
+            setRecipients(Message.RecipientType.TO, email)
+            subject = "Shipped"
+            sentDate = Date(1_700_000_000_000)
+            setText("""<div class="x-fragment is-locked" data-id="1"><p>Your order&nbsp;has shipped.</p></div>""", "UTF-8")
+            saveChanges()
+        }, at = 1_700_000_000_000)
+        // Only an HTML part, with a preheader hidden by CSS.
+        append("INBOX", MimeMessage(session).apply {
+            setFrom(InternetAddress("News <news@example.com>"))
+            setRecipients(Message.RecipientType.TO, email)
+            subject = "Weekly"
+            sentDate = Date(1_700_000_100_000)
+            setContent(
+                """<html><head><style>p{margin:0}</style></head><body><div style="display:none">Preheader&zwnj;&nbsp;</div><p>This week&#39;s news</p></body></html>""",
+                "text/html; charset=UTF-8",
+            )
+            saveChanges()
+        }, at = 1_700_000_100_000)
+        sync()
+        val files = ContentFiles(dir.resolve("data"))
+        ContentFetcher(ImapContent(connection, store, acct), store, files, null, concurrency = 1, log = {}).use { it.runOnce(acct) }
+        val snippets = inbox().associate { it.subject to it.latestSnippet }
+        assertEquals("Your order has shipped.", snippets["Shipped"])
+        assertEquals("This week's news", snippets["Weekly"])
+    }
+
+    @Test
     fun `mail that came after the folder was opened for bodies gets its body, and one marked bodyless is fetched again`() {
         append("INBOX", message("First"))
         sync()

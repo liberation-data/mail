@@ -22,6 +22,7 @@ import org.liberationdata.mail.search.Search
 import org.liberationdata.mail.search.SearchIndex
 import org.liberationdata.mail.store.Changes
 import org.liberationdata.mail.store.ContentFiles
+import org.liberationdata.mail.store.SnippetRepair
 import org.liberationdata.mail.store.Thumbs
 import org.liberationdata.mail.store.MailStore
 import org.liberationdata.mail.sync.ContentFetcher
@@ -126,6 +127,11 @@ fun main(args: Array<String>) {
             accounts.startAll()
             // New mail wakes each account's content fetch, so a body is there by the time it is opened.
             store.changes.listen { kind, _ -> if (kind == Changes.Kind.MAIL) accounts.runs().forEach { it.content.wake() } }
+            // Snippets kept from before they were made without markup (#27): made again once, in the background.
+            Thread.ofPlatform().daemon().name("snippet-repair").priority(Thread.MIN_PRIORITY).start {
+                runCatching { SnippetRepair(store, files, ::say).run() }
+                    .onFailure { say("Making old snippets again stopped: ${it.javaClass.simpleName}") }
+            }
             // Thumbnails for the files kept before they were made: once, newest first, in small batches, a minute after
             // the start so the first sync goes first.
             Thread.ofPlatform().daemon().name("thumbnail-backlog").priority(Thread.MIN_PRIORITY).start {

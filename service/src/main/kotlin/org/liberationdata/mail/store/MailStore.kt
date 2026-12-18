@@ -764,6 +764,25 @@ class MailStore(file: Path) : AutoCloseable {
         ).bind(mapOf("after" to (after ?: ""), "n" to limit)).transform(BodyNode::class.java),
     )
 
+    /** Messages whose snippet holds a `<`, [limit] at a time after [after] (a message id), by id: see [SnippetRepair]. */
+    fun snippetsWithBracket(after: String?, limit: Int): List<MessageNode> = pm.query(
+        QuerySpecification.withStatement(
+            "MATCH (m:Message) WHERE m.id > \$after AND m.snippet CONTAINS '<' RETURN properties(m) ORDER BY m.id LIMIT \$n",
+        ).bind(mapOf("after" to (after ?: ""), "n" to limit)).transform(MessageNode::class.java),
+    )
+
+    /** Messages' snippets set (message id to snippet, null for none), and their threads summarised again. */
+    fun setSnippets(snippets: Map<String, String?>) {
+        if (snippets.isEmpty()) return
+        transaction {
+            exec(
+                "UNWIND \$rows AS r MATCH (m:Message {id: r.m}) SET m.snippet = r.s",
+                mapOf("rows" to snippets.map { (m, s) -> mapOf("m" to m, "s" to s) }),
+            )
+            refreshThreads(messages(snippets.keys).map { it.threadId }.toSet(), Changes.Kind.CONTENT)
+        }
+    }
+
     /** The attachments of [messageIds], by message, in MIME order. */
     fun attachmentsOf(messageIds: Collection<String>): Map<String, List<AttachmentNode>> {
         if (messageIds.isEmpty()) return emptyMap()

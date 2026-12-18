@@ -1,0 +1,81 @@
+package org.liberationdata.mail.html
+
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+/** Snippets from made-up messages in the shapes that let markup into the list (#27). */
+class SnippetsTest {
+
+    @Test
+    fun `plain text keeps its words on one line, quotes left out`() {
+        assertEquals("Lunch at one? See you there.", Snippets.ofBody("Lunch at one?\n\nSee you there.\n\n> On Monday you wrote:\n> old words", null))
+        // Angle brackets that aren't markup stay: an address, a comparison, an arrow.
+        val plain = "Write to Ada <ada@example.org> if a < b -> yes, see <https://example.org/x>"
+        assertFalse(Snippets.hasMarkup(plain))
+        assertEquals(plain, Snippets.ofBody(plain, null))
+    }
+
+    @Test
+    fun `a text-plain part that is really HTML gives its words`() {
+        val text = """<div class="x-fragment is-locked" data-id="7"><p>Your order&nbsp;has shipped &amp; is on its way</p></div>"""
+        assertTrue(Snippets.hasMarkup(text))
+        assertEquals("Your order has shipped & is on its way", Snippets.ofBody(text, null))
+        // With an HTML part too, that is what the reader shows.
+        assertEquals("From the HTML part", Snippets.ofBody(text, "<p>From the HTML part</p>"))
+    }
+
+    @Test
+    fun `HTML only drops the head, styles, scripts and hidden preheaders`() {
+        val html = """
+            <!DOCTYPE html><html><head><title>Newsletter</title><style>p { color: red }</style></head>
+            <body><div style="display: none; max-height: 0">Hidden preheader text&zwnj;&nbsp;&zwnj;&nbsp;</div>
+            <span style="visibility:hidden">also hidden</span><div hidden>gone</div><!--[if mso]><p>mso</p><![endif]-->
+            <script>var x = 1;</script><h1>Winter&#39;s sale</h1><p>Everything   must go.</p></body></html>
+        """.trimIndent()
+        assertEquals("Winter's sale Everything must go.", Snippets.ofBody(null, html))
+    }
+
+    @Test
+    fun `invisible padding goes and the length is capped without a broken character`() {
+        assertEquals("Hi there", Snippets.ofHtml("<p>Hi\u200B\u200C\u034F&nbsp;&nbsp;there\uFEFF</p>"))
+        val long = "a".repeat(Snippets.LENGTH - 1) + "\uD83D\uDE00" + "more"
+        val s = Snippets.ofPlain(long)!!
+        assertEquals(Snippets.LENGTH - 1, s.length)
+        assertFalse(s.last().isHighSurrogate())
+        assertNull(Snippets.ofPlain("  \n> only a quote"))
+        assertNull(Snippets.ofBody(null, null))
+    }
+
+    @Test
+    fun `a Gmail snippet is unescaped, and markup in it, even cut off mid-tag, is taken out`() {
+        assertEquals("It's Tom & Jerry", Snippets.ofProvider("It&#39;s Tom &amp; Jerry"))
+        // Escaped markup that ends in the middle of a tag, as Gmail's 200 characters do.
+        assertEquals(
+            "Your receipt",
+            Snippets.ofProvider("&lt;p&gt;Your receipt&lt;/p&gt; &lt;div class=&quot;x-fragment is-locked&quot; data"),
+        )
+        // All markup: nothing visible, so none (the body gives one later).
+        assertNull(Snippets.ofProvider("&lt;div class=&quot;x-fragment is-locked&quot; data-a=&quot;1&quot;&gt;&lt;/div&gt;&lt;table"))
+        // Escaped angle brackets that aren't markup stay as they are.
+        assertEquals("Ada <ada@example.org> said 1 < 2", Snippets.ofProvider("Ada &lt;ada@example.org&gt; said 1 &lt; 2"))
+    }
+
+    @Test
+    fun `markup is told from text`() {
+        assertTrue(Snippets.hasMarkup("<br>"))
+        assertTrue(Snippets.hasMarkup("text <!-- a comment -->"))
+        assertTrue(Snippets.hasMarkup("<!doctype html>"))
+        assertTrue(Snippets.hasMarkup("ends inside <table"))
+        assertFalse(Snippets.hasMarkup("press <Enter2> or <foo>"))
+        assertFalse(Snippets.hasMarkup("x<y and y>z"))
+    }
+
+    @Test
+    fun `entities`() {
+        assertEquals("<a> \"b\" 'c' & é", Snippets.unescape("&lt;a&gt; &quot;b&quot; &#39;c&#39; &amp; &#xe9;"))
+        assertEquals("&bogus;", Snippets.unescape("&bogus;"))
+    }
+}

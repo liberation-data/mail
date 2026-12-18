@@ -1,5 +1,6 @@
 package org.liberationdata.mail.gmail
 
+import org.liberationdata.mail.html.Snippets
 import org.liberationdata.mail.store.MessageNode
 
 /** Ids in the store: the provider's own, namespaced by account, as docs/ARCHITECTURE.md says. */
@@ -49,7 +50,7 @@ object Mapping {
             dateHeader = m.headers["date"],
             sentAt = Headers.date(m.headers["date"]),
             subject = m.headers["subject"]?.let(Headers::decodeWords)?.trim(),
-            snippet = m.snippet?.let(::unescapeHtml),
+            snippet = m.snippet?.let { Snippets.ofProvider(it) },
             sizeEstimate = m.sizeEstimate,
             labelIds = m.labelIds,
             fromEmail = from?.email,
@@ -60,19 +61,6 @@ object Mapping {
             hasAttachments = m.mimeType.equals("multipart/mixed", ignoreCase = true),
         ).withThreading(m.headers)
         return ParsedMessage(node, from, to, cc)
-    }
-
-    private val entity = Regex("&(#\\d+|#x[0-9a-fA-F]+|amp|lt|gt|quot|apos|nbsp);")
-
-    /** Gmail's snippets are HTML-escaped (`&#39;`, `&amp;`). */
-    fun unescapeHtml(s: String): String = entity.replace(s) { m ->
-        when (val e = m.groupValues[1]) {
-            "amp" -> "&"; "lt" -> "<"; "gt" -> ">"; "quot" -> "\""; "apos" -> "'"; "nbsp" -> " "
-            else -> {
-                val code = if (e.startsWith("#x")) e.substring(2).toIntOrNull(16) else e.substring(1).toIntOrNull()
-                code?.takeIf { Character.isValidCodePoint(it) }?.let { String(Character.toChars(it)) } ?: m.value
-            }
-        }
     }
 }
 

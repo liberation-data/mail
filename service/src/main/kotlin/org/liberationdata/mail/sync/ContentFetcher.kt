@@ -7,6 +7,7 @@ import org.liberationdata.mail.gmail.Mime
 import org.liberationdata.mail.gmail.MessageContent
 import org.liberationdata.mail.gmail.MimeAttachment
 import org.liberationdata.mail.html.HtmlSafety
+import org.liberationdata.mail.html.Snippets
 import org.liberationdata.mail.search.FileDoc
 import org.liberationdata.mail.search.SearchIndex
 import org.liberationdata.mail.store.AttachmentNode
@@ -325,8 +326,8 @@ class ContentFetcher(
             htmlFile = html?.let { files.saveHtml(m.id, it) },
             fetchedAt = now,
         )
-        // A message listed without a snippet (IMAP gives none) gets one from its body, as Gmail's are made.
-        val snippet = if (m.snippet == null) body?.text?.let(::snippetOf) else null
+        // A message listed without a snippet (IMAP gives none, Gmail's may have been all markup) gets one from its body.
+        val snippet = if (m.snippet == null && body != null) Snippets.ofBody(text, html) else null
         return MailStore.Content(m.id, m.threadId, body, attachments, snippet)
     }
 
@@ -451,13 +452,6 @@ class ContentFetcher(
         internal fun fileDocs(c: MailStore.Content): List<FileDoc> = c.attachments
             .filter { it.listed == true && !it.name.isNullOrBlank() }
             .map { FileDoc(it.id, c.messageId, c.threadId, it.name!!, c.body?.subject, c.body?.sender) }
-
-        /** The start of a body's text, on one line, as the list shows under the subject. */
-        internal fun snippetOf(text: String): String? =
-            text.lineSequence().filterNot { it.trimStart().startsWith(">") }.joinToString(" ")
-                .replace(Regex("\\s+"), " ").trim().take(SNIPPET).ifEmpty { null }
-
-        const val SNIPPET = 200
 
         /** The most text kept per body for search and the plain reader. */
         const val MAX_TEXT = 100_000

@@ -44,9 +44,13 @@ class MappingTest {
     }
 
     @Test
-    fun `snippet entities`() {
-        assertEquals("<a> \"b\" 'c' & é", Mapping.unescapeHtml("&lt;a&gt; &quot;b&quot; &#39;c&#39; &amp; &#xe9;"))
-        assertEquals("&bogus;", Mapping.unescapeHtml("&bogus;"))
+    fun `a snippet of a message whose text was HTML is its words, not its markup`() {
+        fun snippet(raw: String) = Mapping.parse(acct, GmailClient.parseMessage(jacksonObjectMapper().readTree(
+            fixture.replace("\"It&#39;s ready &amp; waiting\"", jacksonObjectMapper().writeValueAsString(raw)),
+        ))).node.snippet
+        assertEquals("Your parcel is on its way", snippet("&lt;div class=&quot;a-fragment is-locked&quot;&gt;Your parcel is on its way&lt;/div&gt;&lt;div data"))
+        // Nothing but markup: none, so the body gives one when it comes.
+        assertEquals(null, snippet("&lt;div class=&quot;a-fragment is-locked&quot; data"))
     }
 
     @Test
