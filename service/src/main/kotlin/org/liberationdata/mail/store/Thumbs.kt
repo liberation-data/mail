@@ -71,9 +71,9 @@ object Thumbnailer {
 
     private val PICTURES = setOf(
         "image/jpeg", "image/jpg", "image/pjpeg", "image/png", "image/gif", "image/webp", "image/bmp", "image/x-ms-bmp",
-        "image/heic", "image/heif",
     )
-    private val PICTURE_ENDINGS = setOf("jpg", "jpeg", "jfif", "png", "gif", "webp", "bmp", "heic", "heif")
+    // Not HEIC/HEIF: Java has no reader for them, so they're files, as the app shows them.
+    private val PICTURE_ENDINGS = setOf("jpg", "jpeg", "jfif", "png", "gif", "webp", "bmp")
 
     init {
         // No window system is needed to draw, and none must be looked for.
@@ -83,14 +83,16 @@ object Thumbnailer {
     }
 
     private fun ending(name: String?) = name?.substringAfterLast('.', "")?.lowercase(Locale.ROOT).orEmpty()
-    private fun loose(mimeType: String?) = mimeType.isNullOrBlank() || mimeType.lowercase(Locale.ROOT) == "application/octet-stream"
+    /** A type as the app reads it: trimmed, lower case. */
+    private fun type(mimeType: String?) = mimeType?.trim()?.lowercase(Locale.ROOT).orEmpty()
+    private fun loose(mimeType: String?) = type(mimeType).let { it == "" || it == "application/octet-stream" }
 
     /** A PDF, by its type, or by its name when the type says nothing (application/octet-stream). */
     fun isPdf(mimeType: String?, name: String?): Boolean =
-        mimeType?.lowercase(Locale.ROOT) == "application/pdf" || (loose(mimeType) && ending(name) == "pdf")
+        type(mimeType) == "application/pdf" || (loose(mimeType) && ending(name) == "pdf")
 
     fun isPicture(mimeType: String?, name: String?): Boolean =
-        mimeType?.lowercase(Locale.ROOT) in PICTURES || (loose(mimeType) && ending(name) in PICTURE_ENDINGS)
+        type(mimeType) in PICTURES || (loose(mimeType) && ending(name) in PICTURE_ENDINGS)
 
     /** Whether a thumbnail is tried at all: pictures and PDFs. */
     fun drawable(mimeType: String?, name: String?): Boolean = isPicture(mimeType, name) || isPdf(mimeType, name)

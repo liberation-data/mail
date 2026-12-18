@@ -122,7 +122,9 @@ export const thumbUrl = (id: string) => `/api/attachments/${encodeURIComponent(i
 export const pagesUrl = (id: string, n?: number) => `/api/attachments/${encodeURIComponent(id)}/pages${n === undefined ? '' : `/${n}`}`
 
 /** The endings the service takes a file's kind from when its type says nothing (as its Thumbnailer does). */
-const PICTURE_ENDINGS = new Set(['jpg', 'jpeg', 'jfif', 'png', 'gif', 'webp', 'bmp', 'heic', 'heif'])
+const PICTURE_ENDINGS = new Set(['jpg', 'jpeg', 'jfif', 'png', 'gif', 'webp', 'bmp'])
+/** HEIC/HEIF: no browser here draws them and the service makes no thumbnail, so they are files (Save…, Open), not photos. */
+const UNDRAWABLE_PICTURES = new Set(['image/heic', 'image/heif'])
 
 /** A file's kind: by its type, or by its name's ending when the type says nothing (none, or application/octet-stream). */
 function kindOf(mimeType: string | null, name: string | null): Attachment['kind'] {
@@ -131,7 +133,7 @@ function kindOf(mimeType: string | null, name: string | null): Attachment['kind'
     const ending = /\.([^.]+)$/.exec(name ?? '')?.[1]?.toLowerCase() ?? ''
     return ending === 'pdf' ? 'pdf' : PICTURE_ENDINGS.has(ending) ? 'photo' : 'file'
   }
-  return mime.startsWith('image/') ? 'photo' : mime === 'application/pdf' ? 'pdf' : 'file'
+  return mime.startsWith('image/') && !UNDRAWABLE_PICTURES.has(mime) ? 'photo' : mime === 'application/pdf' ? 'pdf' : 'file'
 }
 
 export function toAttachment(a: AttachmentJson): Attachment {

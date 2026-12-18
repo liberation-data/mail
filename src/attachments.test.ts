@@ -81,6 +81,8 @@ describe('Quick Look', () => {
     // HTML someone sent is never drawn as a page, nor shown as text.
     expect(previewKind(file({ kind: 'file', name: 'page.html', url: '/e', mimeType: 'text/html' }))).toBe('none')
     expect(previewKind(file({ kind: 'file', name: 'x.zip', url: '/e', mimeType: 'application/zip' }))).toBe('none')
+    // A type with spaces round it reads as the service reads it.
+    expect(previewKind(file({ kind: 'file', name: 'readme', url: '/f', mimeType: ' Text/Plain ' }))).toBe('text')
     // Made-up mail: its drawn picture, or nothing to open.
     expect(previewKind(file({ scene: { kind: 'sunset' } as never }))).toBe('picture')
     expect(previewKind(file({ kind: 'pdf', name: 'x.pdf' }))).toBe('none')

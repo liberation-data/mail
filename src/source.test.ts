@@ -87,9 +87,15 @@ describe('files, places and bodies from the service', () => {
       { id: 'b3', name: 'notes.pdf', mimeType: 'text/plain', size: 1, inline: false, local: true },
       { id: 'b4', name: 'drawing.svg', mimeType: 'application/octet-stream', size: 1, inline: false, local: true },
       { id: 'b5', name: 'Deck.pdf', mimeType: ' ', size: 1, inline: false, local: true },
+      // HEIC/HEIF: no browser here draws them and the service makes no thumbnail, so a file, by type or by name.
+      { id: 'b6', name: 'IMG_6.HEIC', mimeType: 'image/heic', size: 1, inline: false, local: true },
+      { id: 'b7', name: 'IMG_7', mimeType: 'Image/HEIF', size: 1, inline: false, local: true },
+      { id: 'b8', name: 'IMG_8.heic', mimeType: 'application/octet-stream', size: 1, inline: false, local: true },
+      { id: 'b9', name: 'IMG_9.heif', mimeType: null, size: 1, inline: false, local: true },
+      { id: 'b10', name: 'IMG_10.heic', mimeType: 'image/jpeg', size: 1, inline: false, local: true },
     ]
     const [l] = toThreads([{ me: null, threads: [thread({ messages: [{ ...thread({}).messages[1]!, attachments: loose }] })], next: null }]).threads
-    expect(l!.messages[0]!.attachments!.map(a => a.kind)).toEqual(['pdf', 'photo', 'file', 'file', 'pdf'])
+    expect(l!.messages[0]!.attachments!.map(a => a.kind)).toEqual(['pdf', 'photo', 'file', 'file', 'pdf', 'file', 'file', 'file', 'file', 'photo'])
     // A thread whose mailbox is Sent isn't "also" in it.
     expect(toThreads([{ me: null, threads: [thread({ mailbox: 'sent', inSent: true })], next: null }]).threads[0]!.also).toBeUndefined()
   })

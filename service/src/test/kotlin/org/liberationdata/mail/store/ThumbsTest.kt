@@ -83,6 +83,19 @@ class ThumbsTest {
     }
 
     @Test
+    fun `kinds agree with the app - HEIC is no picture, a padded type is read trimmed`() {
+        // No reader for HEIC/HEIF, so not tried at all (the app shows them as files).
+        assertEquals(false, Thumbnailer.drawable("image/heic", "p.heic"))
+        assertEquals(false, Thumbnailer.drawable("image/HEIF", "p"))
+        assertEquals(false, Thumbnailer.drawable("application/octet-stream", "p.HEIC"))
+        assertEquals(false, Thumbnailer.drawable(null, "p.heif"))
+        // The app trims the type; so does the service, or a padded PDF would be the app's PDF and the service's file.
+        assertEquals(true, Thumbnailer.isPdf(" application/pdf ", "d"))
+        assertEquals(true, Thumbnailer.isPdf("application/octet-stream ", "d.pdf"))
+        assertEquals(true, Thumbnailer.isPicture(" image/png", "p"))
+    }
+
+    @Test
     fun `a PDF gives its first page`() {
         val t = made(Thumbnailer.thumbnail(file("a.pdf", Samples.pdf(pages = 3)), "application/pdf", "a.pdf"))
         // A4 is 595 by 842 points.
