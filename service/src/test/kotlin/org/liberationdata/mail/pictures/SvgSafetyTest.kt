@@ -69,6 +69,19 @@ class SvgSafetyTest {
     }
 
     @Test
+    fun `namespace and case tricks, xml base and character references don't get past it`() {
+        val out = clean(open(
+            """<s:script xmlns:s="http://www.w3.org/2000/svg">alert(1)</s:script><SCRIPT>alert(2)</SCRIPT><Use xlink:href="#a"/>""" +
+                """<x:circle xmlns:x="https://evil.example/ns" r="1"/><g xml:base="https://evil.example/"><use xlink:href="#a"/></g>""" +
+                """<use xmlns:l="http://www.w3.org/1999/xlink" l:href="https://evil.example/#a" s:fill="red" xmlns:s="http://www.w3.org/2000/svg"/>""" +
+                """<rect fill="&#117;&#x72;l(https://evil.example/p)" stroke="&#x5c;75rl(x)" width="1"/>""",
+            attrs = """ xml:base="https://evil.example/" xmlns:ev="http://www.w3.org/2001/xml-events" ev:onload="alert(3)"""",
+        ))!!
+        for (gone in listOf("alert", "evil", "xml:base", "SCRIPT", "Use", "circle", "url", "\\", "s:fill", "onload")) assertFalse(gone in out, "$gone in $out")
+        assertTrue("""<g><use xlink:href="#a"></use></g>""" in out, out)
+    }
+
+    @Test
     fun `style elements, classes and outside fonts are gone`() {
         val out = clean(open("""<style>@import url(https://evil.example/x.css); rect { fill: url(https://evil.example/p) }</style><rect class="a" width="1"/>"""))!!
         assertFalse("style" in out || "evil" in out || "class" in out, out)

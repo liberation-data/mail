@@ -53,7 +53,7 @@ class SenderPicturesTest {
     private val dns = TxtResolver { name -> asked += name; records[name] ?: TxtAnswer.None }
     private var serve: (URI) -> Fetched = { Fetched.Got(mark("example.com")) }
     private val marks = MarkFetcher { url -> fetched += url; serve(url) }
-    private val certificates = MarkCertificates(ca.anchors, clock = { now.get() })
+    private val certificates = MarkCertificates(ca.anchors, ca.crls(), clock = { now.get() })
     private val pictures = SenderPictures(store, files, enabled = { on.get() }, dns = dns, marks = marks, clock = { now.get() }, certificates = certificates, log = {})
 
     init {
@@ -254,5 +254,46 @@ class SenderPicturesTest {
         now.addAndGet(SenderPictures.FAILED_MILLIS + 1)
         pictures.refresh(ada)
         assertEquals(now.get() + SenderPictures.NONE_MILLIS, store.pictures(ada).single().expiresAt)
+    }
+
+    @Test
+    fun `turned off mid-lookup, nothing more is asked of the network`() {
+        mail(ada, "m1", "a@example.com", pass("example.com"))
+        val offing = SenderPictures(
+            store, files, enabled = { on.get() }, dns = { name -> asked += name; on.set(false); records[name] ?: TxtAnswer.None },
+            marks = marks, clock = { now.get() }, certificates = certificates, log = {},
+        )
+        offing.refresh(ada)
+        assertEquals(listOf("_dmarc.example.com"), asked)
+        assertTrue(fetched.isEmpty() && ca.crlsFetched.isEmpty())
+        assertTrue(store.pictures(ada).isEmpty())
+    }
+
+    @Test
+    fun `the mark certificate's and its CA's CRLs are checked - a CRL that can't be had is asked again within the hour`() {
+        mail(ada, "m1", "a@example.com", pass("example.com"))
+        ca.served[URI(TestMarks.INTER_CRL)] = Fetched.Failed
+        pictures.refresh(ada)
+        val p = store.pictures(ada).single()
+        assertNull(p.hash)
+        assertEquals(now.get() + SenderPictures.FAILED_MILLIS, p.expiresAt)
+        // Back: the logo, both CRLs checked.
+        ca.served[URI(TestMarks.INTER_CRL)] = Fetched.Got(ca.crl(ca.intermediate))
+        now.addAndGet(SenderPictures.FAILED_MILLIS + 1)
+        pictures.refresh(ada)
+        assertNotNull(store.pictures(ada).single().hash)
+        assertTrue(URI(TestMarks.ROOT_CRL) in ca.crlsFetched && URI(TestMarks.INTER_CRL) in ca.crlsFetched)
+    }
+
+    @Test
+    fun `a revoked mark certificate - no picture, asked again a day later`() {
+        mail(ada, "m1", "a@example.com", pass("example.com"))
+        val pem = mark("example.com")
+        serve = { Fetched.Got(pem) }
+        ca.served[URI(TestMarks.INTER_CRL)] = Fetched.Got(ca.crl(ca.intermediate, revoked = listOf(MarkCertificates.parse(pem)!!.first())))
+        pictures.refresh(ada)
+        val p = store.pictures(ada).single()
+        assertNull(p.hash)
+        assertEquals(now.get() + SenderPictures.NONE_MILLIS, p.expiresAt)
     }
 }

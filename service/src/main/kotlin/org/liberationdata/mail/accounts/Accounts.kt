@@ -22,6 +22,9 @@ import org.liberationdata.mail.imap.ImapSettings
 import org.liberationdata.mail.imap.ImapSettingsException
 import org.liberationdata.mail.imap.ImapSync
 import org.liberationdata.mail.imap.Presets
+import org.liberationdata.mail.pictures.CrlFetcher
+import org.liberationdata.mail.pictures.Crls
+import org.liberationdata.mail.pictures.MarkCertificates
 import org.liberationdata.mail.pictures.MarkFetcher
 import org.liberationdata.mail.pictures.SenderPictures
 import org.liberationdata.mail.pictures.TxtResolver
@@ -231,17 +234,22 @@ class Accounts(
      */
     private val revoke: ((String) -> Boolean)? = null,
     /**
-     * Where senders' pictures are looked up: the system's DNS and HTTPS ([SystemTxtResolver], [HttpsMarkFetcher]),
-     * which Main gives. Null: none looked up (tests, which never reach the network, give their own or none).
+     * Where senders' pictures are looked up: the system's DNS, HTTPS for mark certificates and http:// for their CAs'
+     * CRLs ([SystemTxtResolver], [HttpsMarkFetcher], [HttpCrlFetcher]), which Main gives. Null: none looked up (tests,
+     * which never reach the network, give their own or none).
      */
     private val pictureDns: TxtResolver? = null,
     private val pictureMarks: MarkFetcher? = null,
+    private val pictureCrls: CrlFetcher? = null,
 ) {
     private val runs = ConcurrentHashMap<String, AccountRun>()
 
     /** Senders' pictures (BIMI logos), looked up after each sync round while Settings › Privacy allows: see [SenderPictures]. */
-    val pictures: SenderPictures? = if (pictureDns != null && pictureMarks != null) {
-        SenderPictures(store, files, enabled = { preferences.get().pictureLookups }, dns = pictureDns, marks = pictureMarks, log = log)
+    val pictures: SenderPictures? = if (pictureDns != null && pictureMarks != null && pictureCrls != null) {
+        SenderPictures(
+            store, files, enabled = { preferences.get().pictureLookups }, dns = pictureDns, marks = pictureMarks,
+            certificates = MarkCertificates(crls = Crls(pictureCrls)), log = log,
+        )
     } else null
 
     /** Turns picture lookups on or off; off forgets every picture kept. */

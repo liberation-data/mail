@@ -19,7 +19,8 @@ import java.security.MessageDigest
  * `default._bimi.<organisational domain>`; and, as the mailbox providers do, only when that record's `a=` names a
  * mark certificate (a Verified or Common Mark Certificate) that verifies for the record's domain ([MarkCertificates]):
  * without one a logo is only the domain's own claim, and a lookalike domain can publish anyone's. The certificate is
- * fetched over HTTPS ([HttpsMarkFetcher]); its own logo, never the record's `l=`, is made safe ([SvgSafety]) and kept
+ * fetched over HTTPS ([HttpsMarkFetcher]), and checked not revoked by its CA's CRLs (when they can't be had: no
+ * picture, asked again after [FAILED_MILLIS]); its own logo, never the record's `l=`, is made safe ([SvgSafety]) and kept
  * with the account ([ContentFiles.savePicture]). No `a=`, or a certificate that doesn't verify: no picture, kept as
  * none for [NONE_MILLIS].
  */
@@ -31,8 +32,8 @@ class SenderPictures(
     private val marks: MarkFetcher,
     private val orgDomains: OrgDomains = OrgDomains(),
     private val clock: () -> Long = System::currentTimeMillis,
-    /** Checks mark certificates against the bundled roots; tests give their own test CA's. */
-    private val certificates: MarkCertificates = MarkCertificates(clock = clock),
+    /** Checks mark certificates against the bundled roots and their CRLs; tests give their own test CA's. */
+    private val certificates: MarkCertificates,
     /** The most domains one round looks up: the rest wait for the next, so a first sync's thousands never hold it up long. */
     private val perRound: Int = 25,
     private val log: (String) -> Unit = ::println,
@@ -105,11 +106,14 @@ class SenderPictures(
     /** [domain]'s logo, made safe: DMARC enforced, a BIMI record, its mark certificate verified, its logo sanitised. */
     fun lookup(domain: String): Outcome {
         val org = orgDomains.of(domain) ?: domain
+        // Each step asks the network: none once lookups are turned off, even mid-lookup (nothing is kept then anyway).
+        if (!enabled()) return Outcome.Failed
         val policy = when (val own = dns.txt("_dmarc.$domain")) {
             TxtAnswer.Failed -> return Outcome.Failed
             is TxtAnswer.Found -> Bimi.policy(own.records, subdomain = false)
             TxtAnswer.None -> null
         } ?: if (org != domain) {
+            if (!enabled()) return Outcome.Failed
             when (val up = dns.txt("_dmarc.$org")) {
                 TxtAnswer.Failed -> return Outcome.Failed
                 is TxtAnswer.Found -> Bimi.policy(up.records, subdomain = true)
@@ -117,12 +121,14 @@ class SenderPictures(
             }
         } else null
         if (policy != Bimi.Policy.ENFORCED) return Outcome.None
+        if (!enabled()) return Outcome.Failed
         // The record, and the domain it was found at: the one its mark certificate must name.
         val found = when (val own = dns.txt("default._bimi.$domain")) {
             TxtAnswer.Failed -> return Outcome.Failed
             is TxtAnswer.Found -> Bimi.record(own.records)?.let { it to domain }
             TxtAnswer.None -> null
         } ?: if (org != domain) {
+            if (!enabled()) return Outcome.Failed
             when (val up = dns.txt("default._bimi.$org")) {
                 TxtAnswer.Failed -> return Outcome.Failed
                 is TxtAnswer.Found -> Bimi.record(up.records)?.let { it to org }
@@ -131,14 +137,17 @@ class SenderPictures(
         } else null
         val (record, recordDomain) = found ?: return Outcome.None
         val evidence = (record as? Bimi.Record.Mark)?.evidence ?: return Outcome.None
+        if (!enabled()) return Outcome.Failed
         val pem = when (val got = marks.fetch(evidence)) {
             Fetched.Failed -> return Outcome.Failed
             Fetched.Refused -> return Outcome.None
             is Fetched.Got -> got.bytes
         }
+        if (!enabled()) return Outcome.Failed
         // Refused: no picture. Why isn't logged, as that would name a sender's domain.
         return when (val checked = certificates.verify(pem, recordDomain)) {
             is MarkCertificates.Result.Refused -> Outcome.None
+            is MarkCertificates.Result.Unchecked -> Outcome.Failed
             is MarkCertificates.Result.Verified -> SvgSafety.sanitise(checked.svg)?.let(Outcome::Logo) ?: Outcome.None
         }
     }

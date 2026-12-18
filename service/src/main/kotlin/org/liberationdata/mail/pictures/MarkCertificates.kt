@@ -35,12 +35,17 @@ import java.util.zip.GZIPInputStream
  *   directly as a `data:` URL of base64 gzipped SVG, at most [SvgSafety.MAX_BYTES] once unzipped. A record's `l=` is
  *   never fetched: the certificate's logo is the one its issuer checked.
  *
- * Not checked yet (step 2, #24): revocation, which the draft requires by CRL (the issuers' CRLs, and GlobalSign's
- * OCSP responder, are at http:// URLs only, which Mail's https-only fetcher won't fetch), and the Certificate
- * Transparency SCTs the draft asks receivers to check against logs they know.
+ * - Neither it nor its issuing CA (nor any CA between) is revoked, by CRL, as the draft requires: each certificate's
+ *   CRL, from a URL in its CRL Distribution Points ([Crls], over http://: [HttpCrlFetcher]), verified with its issuer's
+ *   key, current and covering it ([Crls.covers]); no OCSP, no other source. A certificate with no CRL Mail can fetch: refused. A CRL that can't be fetched, or doesn't verify:
+ *   [Result.Unchecked], no logo, asked again sooner. Checked last, so a certificate refused anyway costs no fetch.
+ *
+ * Not checked yet: the Certificate Transparency SCTs the draft asks receivers to check against logs they know.
  */
 class MarkCertificates(
     private val roots: Set<TrustAnchor> = bundledRootsOrNone(),
+    /** Where each certificate's CRL comes from; tests give their own CA's. */
+    private val crls: Crls,
     private val clock: () -> Long = System::currentTimeMillis,
 ) {
     /** What checking a mark certificate gave. */
@@ -49,6 +54,8 @@ class MarkCertificates(
         class Verified(val svg: ByteArray) : Result
         /** It doesn't: why, for the log and the tests. */
         data class Refused(val reason: String) : Result
+        /** Whether it is revoked couldn't be found (a CRL couldn't be fetched, or didn't verify): no logo, asked again sooner. */
+        data class Unchecked(val reason: String) : Result
     }
 
     /** Checks the mark certificate in [pem] for [domain], the domain whose BIMI record named it. */
@@ -80,7 +87,25 @@ class MarkCertificates(
         val names = leaf.subjectAlternativeNames.orEmpty().filter { it[0] == 2 }.mapNotNull { it[1] as? String }
         if (!covers(names, domain)) return Result.Refused("not for $domain: $names")
         val svg = logo(leaf) ?: return Result.Refused("no SVG logo in it")
-        return Result.Verified(svg)
+        return revoked(path, now) ?: Result.Verified(svg)
+    }
+
+    /**
+     * Null when no certificate in [path] is revoked, by each one's CRL; else why not (see the class comment). Checked
+     * here, never by the JDK's PKIX revocation checker, which fetches a CRL Distribution Point itself, by its own rules,
+     * when the CRLs given don't settle it.
+     */
+    private fun revoked(path: PKIXCertPathBuilderResult, now: Date): Result? {
+        val chain = path.certPath.certificates.map { it as X509Certificate }
+        val issuers = chain.drop(1) + path.trustAnchor.trustedCert
+        for ((cert, issuer) in chain.zip(issuers)) {
+            val urls = Crls.urls(cert).ifEmpty { return Result.Refused("no CRL for ${cert.subjectX500Principal.name}") }
+            val (url, crl) = urls.firstNotNullOfOrNull { u -> crls.get(u, issuer, now.time)?.let { u to it } }
+                ?: return Result.Unchecked("no current CRL from $urls")
+            if (!Crls.covers(crl, url, cert)) return Result.Unchecked("the CRL at $url doesn't cover ${cert.subjectX500Principal.name}")
+            if (crl.isRevoked(cert)) return Result.Refused("revoked: ${cert.subjectX500Principal.name}")
+        }
+        return null
     }
 
     companion object {

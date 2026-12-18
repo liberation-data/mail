@@ -1,6 +1,7 @@
 package org.liberationdata.mail.pictures
 
 import java.io.ByteArrayOutputStream
+import java.net.URI
 import java.math.BigInteger
 import java.security.KeyPair
 import java.security.KeyPairGenerator
@@ -13,20 +14,63 @@ import java.time.Instant
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.util.Base64
+import java.util.Collections
 import java.util.concurrent.atomic.AtomicLong
 import java.util.zip.GZIPOutputStream
 
 /**
  * A made-up mark certificate authority, made in the test: a root, an intermediate and mark certificates, written
  * with a small DER writer and signed with the JDK's own EC keys (no BouncyCastle on the test classpath). Every part
- * a check looks at can be made wrong.
+ * a check looks at can be made wrong. Its CRLs too: the intermediate's names [ROOT_CRL], each mark certificate
+ * [INTER_CRL], and [crls] serves them from [served] (good, empty ones to start with), never from the network.
  */
 class TestMarks(rootName: String = "Test Verified Mark Root CA") {
     private val rootKeys = keys()
     private val interKeys = keys()
     val root: X509Certificate = cert(rootName, rootName, rootKeys, rootKeys, ca = true)
-    val intermediate: X509Certificate = cert("Test Verified Mark CA 1", rootName, interKeys, rootKeys, ca = true, eku = listOf(MarkCertificates.BIMI_EKU))
+    val intermediate: X509Certificate = cert("Test Verified Mark CA 1", rootName, interKeys, rootKeys, ca = true, eku = listOf(MarkCertificates.BIMI_EKU), crl = ROOT_CRL)
     val anchors: Set<TrustAnchor> = setOf(TrustAnchor(root, null))
+
+    /** What each CRL URL gives: a test changes it. */
+    val served: MutableMap<URI, Fetched> = Collections.synchronizedMap(mutableMapOf<URI, Fetched>(
+        URI(ROOT_CRL) to Fetched.Got(crl(root)),
+        URI(INTER_CRL) to Fetched.Got(crl(intermediate)),
+    ))
+    /** Every CRL URL asked for, in order. */
+    val crlsFetched: MutableList<URI> = Collections.synchronizedList(mutableListOf())
+
+    /** This CA's CRLs, as [served]; anything else isn't there. */
+    fun crls(): Crls = Crls { url -> crlsFetched += url; served[url] ?: Fetched.Refused }
+
+    /**
+     * A CRL from [issuer] (the root or the intermediate) listing [revoked], signed with [issuer]'s key unless
+     * [signedByOther], current from [thisUpdate] to [nextUpdate].
+     */
+    fun crl(
+        issuer: X509Certificate,
+        revoked: List<X509Certificate> = emptyList(),
+        thisUpdate: Instant = NOT_BEFORE,
+        nextUpdate: Instant = NOT_AFTER,
+        signedByOther: Boolean = false,
+        /** An Issuing Distribution Point naming these URLs (critical, as real ones are), only for CA certificates if [onlyCaCerts]. */
+        idp: List<String>? = null,
+        onlyCaCerts: Boolean = false,
+    ): ByteArray {
+        val signer = if (signedByOther) keys() else if (issuer === root) rootKeys else interKeys
+        val alg = seq(oid("1.2.840.10045.4.3.2"))
+        val entries = revoked.map { seq(integer(it.serialNumber), time(thisUpdate)) }
+        val tbs = seq(
+            integer(BigInteger.ONE),
+            alg,
+            name(issuer.subjectX500Principal.name.substringAfter("CN=").substringBefore(',')),
+            time(thisUpdate),
+            time(nextUpdate),
+            *(if (entries.isEmpty()) emptyArray() else arrayOf(seq(*entries.toTypedArray()))),
+            *(if (idp == null) emptyArray() else arrayOf(tlv(0xa0, seq(issuingDistributionPoint(idp, onlyCaCerts))))),
+        )
+        val sig = Signature.getInstance("SHA256withECDSA").apply { initSign(signer.private); update(tbs) }.sign()
+        return seq(tbs, alg, tlv(0x03, byteArrayOf(0) + sig))
+    }
 
     /** A mark certificate and its chain, as a PEM file; the root left out unless [withRoot]. */
     fun pem(
@@ -37,11 +81,12 @@ class TestMarks(rootName: String = "Test Verified Mark Root CA") {
         notAfter: Instant = NOT_AFTER,
         issuer: X509Certificate = intermediate,
         withRoot: Boolean = false,
+        crl: String? = if (issuer === root) ROOT_CRL else INTER_CRL,
     ): ByteArray {
         val issuerKeys = if (issuer === root) rootKeys else interKeys
         val leaf = cert(
             "Example Brand", issuer.subjectX500Principal.name.substringAfter("CN=").substringBefore(','), keys(), issuerKeys,
-            ca = false, eku = eku, names = names, logotype = logotype, notBefore = notBefore, notAfter = notAfter,
+            ca = false, eku = eku, names = names, logotype = logotype, notBefore = notBefore, notAfter = notAfter, crl = crl,
         )
         return pemOf(listOfNotNull(leaf, issuer.takeIf { it !== root }, root.takeIf { withRoot }))
     }
@@ -57,6 +102,9 @@ class TestMarks(rootName: String = "Test Verified Mark Root CA") {
     companion object {
         val NOT_BEFORE: Instant = Instant.parse("2026-01-01T00:00:00Z")
         val NOT_AFTER: Instant = Instant.parse("2027-01-01T00:00:00Z")
+        const val ROOT_CRL = "http://crl.example.org/root.crl"
+        const val INTER_CRL = "http://crl.example.org/ca1.crl"
+
         /** A time all of the default certificates are valid at. */
         val NOW: Long = Instant.parse("2026-06-01T00:00:00Z").toEpochMilli()
 
@@ -87,6 +135,7 @@ class TestMarks(rootName: String = "Test Verified Mark Root CA") {
             subject: String, issuer: String, keys: KeyPair, signer: KeyPair, ca: Boolean,
             eku: List<String>? = null, names: List<String> = emptyList(), logotype: ByteArray? = null,
             notBefore: Instant = Instant.parse("2025-01-01T00:00:00Z"), notAfter: Instant = Instant.parse("2035-01-01T00:00:00Z"),
+            crl: String? = null,
         ): X509Certificate {
             val alg = seq(oid("1.2.840.10045.4.3.2"))
             val exts = buildList {
@@ -94,6 +143,8 @@ class TestMarks(rootName: String = "Test Verified Mark Root CA") {
                 eku?.let { add(ext("2.5.29.37", seq(*it.map(::oid).toTypedArray()))) }
                 if (names.isNotEmpty()) add(ext("2.5.29.17", seq(*names.map { tlv(0x82, it.toByteArray()) }.toTypedArray())))
                 logotype?.let { add(ext(MarkCertificates.LOGOTYPE, it)) }
+                // CRL Distribution Points: one point, its full name one URI.
+                crl?.let { add(ext(Crls.CRL_DISTRIBUTION_POINTS, seq(seq(tlv(0xa0, tlv(0xa0, tlv(0x86, it.toByteArray()))))))) }
             }
             val tbs = seq(
                 tlv(0xa0, integer(BigInteger.TWO)),
@@ -108,6 +159,12 @@ class TestMarks(rootName: String = "Test Verified Mark Root CA") {
             val sig = Signature.getInstance("SHA256withECDSA").apply { initSign(signer.private); update(tbs) }.sign()
             val der = seq(tbs, alg, tlv(0x03, byteArrayOf(0) + sig))
             return CertificateFactory.getInstance("X.509").generateCertificate(der.inputStream()) as X509Certificate
+        }
+
+        private fun issuingDistributionPoint(urls: List<String>, onlyCaCerts: Boolean): ByteArray {
+            val names = tlv(0xa0, tlv(0xa0, urls.fold(ByteArray(0)) { a, u -> a + tlv(0x86, u.toByteArray()) }))
+            val value = if (onlyCaCerts) seq(names, tlv(0x82, byteArrayOf(-1))) else seq(names)
+            return ext(Crls.ISSUING_DISTRIBUTION_POINT, value, critical = true)
         }
 
         private fun ext(id: String, value: ByteArray, critical: Boolean = false) =

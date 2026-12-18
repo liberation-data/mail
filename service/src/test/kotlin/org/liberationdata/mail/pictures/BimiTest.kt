@@ -104,7 +104,11 @@ class BimiTest {
         for (a in listOf("127.0.0.1", "10.1.2.3", "172.16.0.1", "192.168.1.1", "169.254.1.1", "100.64.0.1", "100.100.1.1", "0.0.0.0", "::1", "fe80::1", "fd00::1", "::ffff:192.168.1.1", "224.0.0.1")) {
             assertTrue(HttpsMarkFetcher.local(InetAddress.getByName(a)), a)
         }
-        for (a in listOf("192.0.2.1", "198.51.100.7", "2001:db8::1")) assertFalse(HttpsMarkFetcher.local(InetAddress.getByName(a)), a)
+        // An IPv6 address that carries a local IPv4 one: NAT64, 6to4, IPv4-compatible.
+        for (a in listOf("64:ff9b::a00:1", "64:ff9b::7f00:1", "2002:c0a8:101::1", "2002:7f00:1::1", "::7f00:1", "::a00:1")) {
+            assertTrue(HttpsMarkFetcher.local(InetAddress.getByName(a)), a)
+        }
+        for (a in listOf("192.0.2.1", "198.51.100.7", "2001:db8::1", "64:ff9b::c000:201", "2002:c000:201::1")) assertFalse(HttpsMarkFetcher.local(InetAddress.getByName(a)), a)
         // A name that gives a local address is refused before anything is asked of it.
         val fetcher = HttpsMarkFetcher(addresses = { listOf(InetAddress.getByName("192.168.1.1")) })
         assertEquals(Fetched.Refused, fetcher.fetch(URI("https://example.com/vmc.pem")))
