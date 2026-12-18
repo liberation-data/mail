@@ -64,14 +64,28 @@ In development (`ELECTRON_DEV=1`, `npm run electron:dev`) the app starts its own
 
 `npm run service:build` (electron/build-service.sh: Fornax4j Studio's build-server.sh and build-jre.sh, for Mail) runs the service's `installDist` (whose `checkRuntimeClasspath` fails the build if a test or container library, JUnit, Testcontainers, docker-java or the like, is on the runtime classpath: #9, or another database's stack drivine4j brings and Mail, on SQLite only, never loads: FalkorDB's client with Jedis, and the Neo4j driver's Netty and Reactor transport: #32; the Neo4j driver's own jar and `neo4j-bolt-connection` stay, as drivine4j 12 uses their value types on SQLite too, and HikariCP, which pools SQLite's connections), copies its jars, writes `classpath.txt` in the launcher's order, compiles `MailParentWatch` into `parent-watch.jar`, and jlinks a Java runtime with only the modules the jars use: `package.json`'s `mailService.jre.modules`, checked against `jdeps` (the build fails, printing both lists, when they differ), and `mailService.jre.runtimeModules`, the modules the service loads by name, which jdeps can't see: `jdk.naming.dns`, the JDK's DNS client, which sender pictures look BIMI records up with. electron-builder packs all of it as `resources/service`.
 
-`npm run package:linux:installers` gives `release/liberation-mail-linux-x86_64.rpm` and `.AppImage`. The rpm installs to `/opt/Liberation Mail` and the launcher under the Liberation Mail name. Mac (`dmg`, `zip`) and Windows (`nsis`) have config only: neither is built or signed yet, and a Mac build needs its icon padded and a jlinked runtime from a Mac JDK.
+`npm run package:linux:installers` gives `release/liberation-mail-linux-x86_64.rpm`, `-amd64.deb` and `-x86_64.AppImage`. The rpm and deb install to `/opt/Liberation Mail` and the launcher under the Liberation Mail name. Mac (`dmg`, `zip`) and Windows (`nsis`) are built by the release workflow (below), on runners of their own: a runtime is jlinked only from a JDK of its own platform, so nothing is cross-built. A Mac build still needs its icon padded.
 
 On Fedora, electron-builder's own fpm (which makes the rpm) needs `libcrypt.so.1`: `sudo dnf install libxcrypt-compat`, or point `LD_LIBRARY_PATH` at a copy extracted from that package.
+
+## Releases (.github/workflows/release.yml)
+
+To cut a release, tag a commit on main `vX.Y.Z` (the patch number only goes up: no `v1.2.3.1`, no suffixes) and push the tag. CI then:
+
+1. **Plans**: refuses a tag of another form, or one on a commit main hasn't got.
+2. **Builds** on five runners, each its own OS and architecture: Linux x64 and arm64 (rpm, deb, AppImage), Mac arm64 and x64 (dmg, zip), Windows x64 (NSIS installer). Each stamps the tag's version into package.json (not committed), so the app, its About and the packages say it; builds the UI (`npm run build:electron`); builds the service and jlinks its Java runtime from that runner's Temurin 25 (`npm run service:build`, under bash: Git Bash on Windows); and packages with `electron-builder --publish never`. The Linux x64 leg first runs the service's tests, `npm test` and `npm run electron:test` (under xvfb-run).
+3. **Smoke-tests each packaged app**: `MAIL_E2E_APP=<the unpacked app> MAIL_E2E_VERSION=<version> node electron/e2e.mjs` starts it on a temp database (under xvfb-run on Linux, in the background elsewhere), checks that it starts its own service on its own runtime, says the tag's version, and leaves no JVM at quit.
+4. **Sums**: every file gets a `.sha256` beside it, and all of them are in `SHA256SUMS`.
+5. **Drafts the release**: a DRAFT GitHub Release on the tag, titled "Liberation Mail X.Y.Z", with every file and generated notes. A re-run replaces a draft's files; a published release is never touched.
+
+CI never publishes. A person reads the draft (notes, files, sums), may try an installer, and presses Publish. A dry run is the same workflow run by hand (Actions › Release › Run workflow) on any branch: it builds, tests and sums package.json's version, keeps the files as the run's artifacts for 14 days, and makes no release.
+
+**Unsigned, for now** (#19 signs them): a Mac build is ad-hoc signed, without the hardened runtime, so it starts, but macOS asks before the first open of a download (System Settings › Privacy & Security › Open Anyway); Windows' installer is unsigned, so SmartScreen warns (More info › Run anyway). The workflow reads no signing secret; its Package step marks where #19's go. The Linux packages need no signing to install, and aren't yet in the shared package repository.
 
 ## Tests
 
 - `npm test` runs `electron/*.test.mjs` with the UI's tests: finding, starting and stopping the service (with real processes and HTTP servers), the scheme's file serving and proxy, the menus and keys, the Linux launcher, and the real staged JVM under MailParentWatch (skipped unless staged): it answers, is found on its database, and stops once its parent is SIGKILLed.
-- `npm run electron:test` (electron/e2e.mjs) runs the app itself under `xvfb-run` (X11, and refused without xvfb-run, so no window opens on the screen; `MAIL_TEST_WINDOWS=background` elsewhere) on a temp database: the app's own service started, reached through the app's scheme and stopped at quit, and a service already on the database reused and left running. `MAIL_E2E_SHOTS=<dir>` keeps a picture of each window.
+- `npm run electron:test` (electron/e2e.mjs) runs the app itself under `xvfb-run` (X11, and refused without xvfb-run, so no window opens on the screen; `MAIL_TEST_WINDOWS=background` elsewhere) on a temp database: the app's own service started, reached through the app's scheme and stopped at quit, and a service already on the database reused and left running. `MAIL_E2E_SHOTS=<dir>` keeps a picture of each window. `MAIL_E2E_APP=<executable>` runs a packaged app instead (`release/linux-unpacked/liberation-mail`; on Linux without Chromium's sandbox, as the unpacked tree has no setuid helper), its own service only, and `MAIL_E2E_VERSION` is the version it must say: the release workflow's smoke test.
 
 ## Shared with the other apps
 

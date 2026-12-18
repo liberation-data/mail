@@ -1,0 +1,296 @@
+name: Release
+
+# Builds Liberation Mail's installers on Linux, Mac and Windows from a version tag, and puts them in a DRAFT GitHub
+# Release with a SHA-256 sum beside each file. CI never publishes: a person reads the draft and publishes it
+# (docs/DESKTOP.md, "Releases").
+#
+# - On a tag vX.Y.Z (on main): plan, build every platform, check, then the draft release.
+# - By hand (workflow_dispatch), on any branch: the same builds and checks, kept as the run's artifacts, and no release.
+#
+# Each build stamps the tag's version into package.json first, so the app, its About and the file metadata all say it.
+# The service and its jlinked Java runtime are built on each platform (electron/build-service.sh, under bash, Git Bash
+# on Windows), as a runtime links only from a JDK of its own platform: every leg runs on a runner of its own OS and
+# architecture, never cross-built.
+#
+# UNSIGNED for now (#19): no signing secrets are read. Mac builds are ad-hoc signed without the hardened runtime, so
+# they start, but Gatekeeper asks before the first open of a download; Windows' installer is unsigned, so SmartScreen
+# warns. The places #19 fills in are marked "#19" below.
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+# Read-only by default. Only the release job, which runs no build code and installs nothing, may write to the repo.
+permissions:
+  contents: read
+
+# One run per tag or branch at a time; a release run is never cancelled part way.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  plan:
+    name: Plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+      release: ${{ steps.plan.outputs.release }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      # A tag must be vX.Y.Z (patch numbers only go up: no v1.2.3.1, no suffixes) on a commit main has. A run by hand
+      # builds package.json's version and releases nothing.
+      - name: Plan
+        id: plan
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            if ! [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "::error::$GITHUB_REF_NAME is not a release tag: vX.Y.Z"
+              exit 1
+            fi
+            git fetch --quiet origin main
+            if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+              echo "::error::$GITHUB_REF_NAME is not on main: tag a commit main has"
+              exit 1
+            fi
+            version="${GITHUB_REF_NAME#v}"
+            release=true
+          else
+            version="$(node -p "require('./package.json').version")"
+            release=false
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "release=$release" >> "$GITHUB_OUTPUT"
+          echo "Liberation Mail $version: $([ "$release" = true ] && echo "builds for a draft release" || echo "a dry run, no release")" >> "$GITHUB_STEP_SUMMARY"
+
+  build:
+    name: Build (${{ matrix.name }})
+    needs: plan
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      # Every platform runs to its end, so one failure shows what else fails; the release still needs them all.
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-x64
+            runner: ubuntu-24.04
+            builder: --linux --x64
+            app: release/linux-unpacked/liberation-mail
+            files: |
+              release/*.rpm
+              release/*.deb
+              release/*.AppImage
+            # The tests run once, here; the other legs build and smoke-test their own app.
+            tests: true
+          - name: linux-arm64
+            runner: ubuntu-24.04-arm
+            builder: --linux --arm64
+            app: release/linux-arm64-unpacked/liberation-mail
+            files: |
+              release/*.rpm
+              release/*.deb
+              release/*.AppImage
+            tests: false
+          - name: mac-arm64
+            runner: macos-15
+            builder: --mac --arm64
+            app: release/mac-arm64/Liberation Mail.app/Contents/MacOS/Liberation Mail
+            files: |
+              release/*.dmg
+              release/*.zip
+            tests: false
+          - name: mac-x64
+            runner: macos-15-intel
+            builder: --mac --x64
+            app: release/mac/Liberation Mail.app/Contents/MacOS/Liberation Mail
+            files: |
+              release/*.dmg
+              release/*.zip
+            tests: false
+          - name: win-x64
+            runner: windows-2025
+            builder: --win --x64
+            app: release/win-unpacked/Liberation Mail.exe
+            files: |
+              release/*.exe
+            tests: false
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          # No .nvmrc or engines field: the current LTS, as Desk's release does.
+          node-version: 24
+          cache: npm
+
+      # The service's JDK, and the one its runtime is jlinked from: 25, the version the app's runtime is measured on.
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 25
+          cache: gradle
+          cache-dependency-path: |
+            service/*.gradle.kts
+            service/gradle/wrapper/gradle-wrapper.properties
+
+      # npm runs scripts with cmd.exe on Windows, which can't read `VITE_MAIL_SOURCE=service vite build` or run
+      # electron/build-service.sh: Git Bash instead, as every other step here.
+      - name: Run npm scripts with Git Bash
+        if: runner.os == 'Windows'
+        run: npm config set script-shell 'C:\Program Files\Git\bin\bash.exe'
+
+      # rpmbuild makes the .rpm (not on the stock Ubuntu runner), Xvfb runs the app with no screen, and the arm64
+      # runner's image may lack Electron's libraries. The runner's own Microsoft apt source answers 403 at times and
+      # nothing here comes from it, so it goes first (as Fornax4j Studio's linux-build.yml does).
+      - name: Install the Linux tools
+        if: runner.os == 'Linux'
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.sources
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends rpm xvfb xauth libgtk-3-0t64 libnss3 libgbm1 libasound2t64 > /dev/null
+
+      - name: Install dependencies
+        run: npm ci
+
+      # The tag's version, so the app (app.getVersion), its About (vite.config.ts) and the packages say it. Not committed.
+      - name: Stamp the version
+        run: npm version --no-git-tag-version --allow-same-version "$VERSION"
+
+      - name: Test the service
+        if: matrix.tests
+        working-directory: service
+        run: ./gradlew --no-daemon -Dkotlin.compiler.daemon=false test
+
+      - name: Build the UI
+        run: npm run build:electron
+
+      # installDist, the jars staged, MailParentWatch, and a Java runtime jlinked from this runner's JDK.
+      - name: Build the service and its Java runtime
+        run: npm run service:build
+
+      # After the service is staged, so the tests that start the real staged JVM run rather than skip.
+      - name: Test the UI and the app
+        if: matrix.tests
+        run: npm test
+
+      # The app from source end to end, under xvfb-run (as e2e.mjs requires on Linux): its own service, and one reused.
+      - name: Test the app end to end
+        if: matrix.tests
+        run: npm run electron:test
+
+      # #19: Mac signing and notarization (Developer ID, hardened runtime with the JVM's entitlements, notarytool) and
+      # Windows code signing go here, read from secrets in a protected environment, as Fornax4j Studio's
+      # macos-signed.yml does. Until then nothing is signed: CSC_IDENTITY_AUTO_DISCOVERY=false keeps electron-builder
+      # from using any certificate a runner's keychain might hold, and a Mac build is ad-hoc signed (identity "-")
+      # without the hardened runtime, which an ad-hoc signature can't carry for the JVM's JIT.
+      - name: Package
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+          BUILDER_ARGS: ${{ matrix.builder }}
+        run: |
+          set -euo pipefail
+          mac=()
+          if [ "$RUNNER_OS" = macOS ]; then mac=(-c.mac.identity=- -c.mac.hardenedRuntime=false); fi
+          # shellcheck disable=SC2086 # BUILDER_ARGS is two words on purpose
+          npx electron-builder $BUILDER_ARGS --publish never "${mac[@]}"
+          ls -l release
+
+      # The packaged app, with its own service and Java runtime, started and stopped once: on Linux under xvfb-run, with
+      # no Chromium sandbox (the unpacked tree has no setuid helper); elsewhere in the background. It must say the version.
+      - name: Smoke-test the packaged app
+        env:
+          MAIL_E2E_APP: ${{ github.workspace }}/${{ matrix.app }}
+          MAIL_E2E_VERSION: ${{ needs.plan.outputs.version }}
+        run: node electron/e2e.mjs
+
+      - name: Upload the installers
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: liberation-mail-${{ matrix.name }}
+          path: ${{ matrix.files }}
+          if-no-files-found: error
+          # A release keeps its own copy as assets.
+          retention-days: 14
+
+  # Every installer in one place, each with its .sha256 and all in SHA256SUMS: for a dry run too, so the run's
+  # artifacts are what a release would carry.
+  checksums:
+    name: Checksums
+    needs: [plan, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: liberation-mail-*
+          merge-multiple: true
+          path: assets
+      - name: Sum
+        working-directory: assets
+        run: |
+          set -euo pipefail
+          files=(*)
+          for f in "${files[@]}"; do sha256sum "$f" > "$f.sha256"; done
+          sha256sum "${files[@]}" > SHA256SUMS
+          ls -l
+          {
+            echo "### Liberation Mail ${{ needs.plan.outputs.version }}"
+            echo
+            echo '```'
+            cat SHA256SUMS
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: liberation-mail-${{ needs.plan.outputs.version }}
+          path: assets/*
+          if-no-files-found: error
+          retention-days: 14
+
+  # A DRAFT release on the tag, with every file. A job of its own, so the token that may write to the repo never shares
+  # a job with npm or the build. A person reads the draft and publishes it; CI never does.
+  release:
+    name: Draft release
+    needs: [plan, checksums]
+    if: needs.plan.outputs.release == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: liberation-mail-${{ needs.plan.outputs.version }}
+          path: assets
+      # A re-run replaces a draft's files (--clobber); a release already published is never touched.
+      - name: Create the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          set -euo pipefail
+          ls -l assets
+          if draft="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>/dev/null)"; then
+            if [ "$draft" != true ]; then
+              echo "::error::$TAG is already published: its files are left as they are"
+              exit 1
+            fi
+            gh release upload "$TAG" assets/* --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$TAG" assets/* --repo "$GITHUB_REPOSITORY" --draft --verify-tag \
+              --title "Liberation Mail $VERSION" --generate-notes
+          fi
+          echo "Draft release: $(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json url --jq .url)" >> "$GITHUB_STEP_SUMMARY"

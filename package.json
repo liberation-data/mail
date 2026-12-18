@@ -119,6 +119,7 @@
     "linux": {
       "target": [
         "rpm",
+        "deb",
         "AppImage"
       ],
       "category": "Network;Email",
@@ -134,6 +135,9 @@
           "Comment": "Your mail, on this computer"
         }
       }
+    },
+    "deb": {
+      "packageName": "liberation-mail"
     },
     "rpm": {
       "packageName": "liberation-mail",

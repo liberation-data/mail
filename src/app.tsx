@@ -396,10 +396,13 @@ function AccountsSettings() {
   )
 }
 
+/** package.json's version, put in by vite.config.ts: a release build's is its tag's. */
+declare const __MAIL_VERSION__: string
+
 const APP: DeskApp = {
   name: 'Liberation Mail',
   icon: <img className="about-icon" src={appIcon} alt="" />,
-  version: '0.0.1',
+  version: __MAIL_VERSION__,
   description: 'Mail that stays on your computer, with search that understands you.',
   links: [
     { label: 'Website', url: 'https://liberation-data.com/mail/' },

@@ -85,8 +85,10 @@ npx electron .             # the app, on the built UI
 npm run electron:dev       # the app on its own Vite dev server (hot reload), pointed at the service it started
 npm test                   # includes electron/*.test.mjs: service start, reuse and stop, the app's scheme, menus
 npm run electron:test      # the app end to end under xvfb-run, on a temp database: no window on the screen
-npm run package:linux:installers   # release/liberation-mail-linux-x86_64.rpm and .AppImage
+npm run package:linux:installers   # release/liberation-mail-linux-x86_64.rpm, -amd64.deb and -x86_64.AppImage
 ```
+
+Releases are built by CI from a version tag, into a draft GitHub Release a person publishes: docs/DESKTOP.md, "Releases".
 
 With no account signed in, the window shows Sign in with Google instead of the mail; when Gmail stops taking a sign-in, a dialog says so and points to Settings › Accounts.
 

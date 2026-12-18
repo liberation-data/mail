@@ -444,7 +444,7 @@ async function runE2E(win) {
         signIn: await window.mailNative?.signIn(), service: await window.mailNative?.service(),
         menubar: !!document.querySelector('[role="menubar"]') };
     })()`);
-    Object.assign(result, fromPageResult, { windowTitle: win.getTitle(), servicePid: service.pid, owned: service.owned, page, ok: true });
+    Object.assign(result, fromPageResult, { version: app.getVersion(), packaged: app.isPackaged, windowTitle: win.getTitle(), servicePid: service.pid, owned: service.owned, page, ok: true });
     if (process.env.MAIL_E2E_SHOT) fs.writeFileSync(process.env.MAIL_E2E_SHOT, (await win.webContents.capturePage()).toPNG());
   } catch (error) {
     result.error = String(error?.stack ?? error);
