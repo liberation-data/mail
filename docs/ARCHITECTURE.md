@@ -106,6 +106,27 @@ Names stay names in the UI; the address is on the sender card (`src/senderCard.t
 
 ## Models
 
+Built (#11, step 1), in `service/.../models/`:
+
+```kotlin
+enum class Role { UNDERSTAND, SUMMARY, DRAFT, EMBED, VISION }
+interface Models {
+  fun chat(role: Role, messages: List<Message>, schema: JsonNode, name: String = "answer",
+           priority: Priority = INTERACTIVE, maxTokens: Int? = null): Done<JsonNode>   // held to the JSON schema, parsed
+  fun embed(texts: List<String>, priority: Priority = INTERACTIVE): Done<List<FloatArray>>
+  fun status(check: Boolean = false): ModelsStatus                                     // GET /api/models
+}
+data class Done<T>(val value: T, val model: ModelName)                                 // the exact model that did it, for the UI
+```
+
+- `ServerDiscovery` reads Fornax4j's `server.json` exactly as fornax#939's contract says (paths per OS, `FORNAX_DATA_DIR`, format 1 only, unknown fields ignored, stale unless the pid is alive and `/health` with the token answers 200 in 2 s, never deleted). Its own reader until fornax-api ships `ServerDiscovery` on Maven Central (0.4.4, the latest there, has none); then it is replaced by that one.
+- `FornaxModels` calls the server's OpenAI-shaped API: `POST /v1/chat/completions` with `response_format: json_schema`, `POST /v1/embeddings` (floats, 256 texts a request), `GET /v1/models` for status, each with `Authorization: Bearer <token>` and `X-Fornax-Priority: interactive|background`. OpenAI-shaped errors become `ModelsException`s: `NoServer` (none found, gone, or the token refused: found again), `NeedsUpdate`, `NotAvailable` (404 `model_not_found`, `model_not_loaded`), `Busy` (409 `insufficient_memory`, 429, 503 `server_busy`, a timeout), `Failed`. Interrupting the calling thread cancels the request.
+- `ModelWork`: one low-priority worker for work nobody waits for, every call at `background`; a job waits while there is no server or it is busy, and `close()` stops it at once. `ModelsWatch` looks for the server every 30 s and wakes the worker when it appears.
+- Models per role, until fornax#941 (by role and size): `qwen3-4b` for understand, summary and draft; `qwen3-embedding-0.6b` for embed; `qwen3-vl-4b` for vision. `preferences.json`'s `models` overrides any.
+- Settings › On-device AI (`src/modelsView.tsx`) shows `GET /api/models`: whether Fornax4j runs, each role's model and whether it is downloaded or loaded, how to start Fornax4j when it isn't (Studio's Other apps setting, or `fornax server`), and Check again.
+
+The sketch this started from, with what is still to come (`choose` per role, sizes):
+
 ```ts
 type Role = 'understand' | 'embed' | 'vision' | 'summary' | 'draft'
 interface Models {
@@ -125,14 +146,14 @@ interface Models {
 
 On a CPU-only machine the slow work happens **in the background**: embeddings, picture descriptions and summaries are computed as mail arrives (the first index overnight), and interactive steps use the small models. The docs and Settings say plainly that on a weak machine this is slow. Models load on demand and unload when idle. Changing a role's model re-runs its background work (re-index for `embed`, re-describe for `vision`). Every "by MODEL, on this computer" note in the UI reads `status()`, never a constant: today it is the `MODELS` table in `src/ui.tsx` (also listed in `ModelsSettings` in `src/app.tsx`).
 
-**Mail is always a client of a separate fornax-server process, never Fornax4j in-process.** On start the Mail service looks for a running server; if there is none it launches fornax-server as its own process, so Fornax4j Studio and Worlds started later reuse it. One server means one copy of each model in memory (several model-loading apps can OOM even a 128 GB unified-memory machine), the server owns load/unload/pin, and models stay where they already are, in the default Hugging Face cache. If the server is too old, Settings › On-device AI says so, and basic search still works.
+**Mail is always a client of a separate fornax-server process, never Fornax4j in-process.** The Mail service looks for a running server by its discovery file and never starts one: with none, Settings › On-device AI says to open Fornax4j Studio or run `fornax server`, and Mail looks again every 30 s. (Starting one for others to reuse waits on fornax#939 part 3, `FornaxClient.local()`.) One server means one copy of each model in memory (several model-loading apps can OOM even a 128 GB unified-memory machine), the server owns load/unload/pin, and models stay where they already are, in the default Hugging Face cache. If the server is too old, Settings › On-device AI says so, and basic search still works.
 
 **Fornax4j-side work (filed 2026-12-15, neutral wording):**
 - Discovery and version handshake: fornax4j issue.
 - Per-client tokens: fornax4j issue.
 - Requests by role and size, in the client library: fornax4j issue.
 - CPU allowed for small models: fornax4j issue, (it refines the GPU-first rule).
-- Request priority already exists: the GPU gate orders LIVE > INTERACTIVE > BATCH (#917, Fornax4j 0.4.4). Mail sends indexing, describing and summarising as BATCH, and a person's question as INTERACTIVE.
+- Request priority already exists: the GPU gate orders LIVE > INTERACTIVE > BATCH (#917, Fornax4j 0.4.4). Mail sends work nobody waits for (indexing, describing, summarising ahead) as `background`, below BATCH, and a person's question as `interactive`.
 - Open: sharing a model Studio already has loaded, and how a role request is matched to it.
 
 ## Mapping
