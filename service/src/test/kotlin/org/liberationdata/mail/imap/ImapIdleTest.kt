@@ -58,7 +58,7 @@ class ImapIdleTest {
 
     private fun idle(
         port: Int = green.imap.port,
-        pw: String = password,
+        pw: String? = password,
         renewMillis: Long = 60_000,
         offersIdle: ((ImapConnection) -> Boolean)? = null,
         readTimeoutMillis: Int = ImapIdle.READ_TIMEOUT_MILLIS,
@@ -324,6 +324,27 @@ class ImapIdleTest {
         Thread.sleep(500)
         assertEquals(2, proxy.accepted.get(), "the turned-down password tried once")
         assertFalse(logged.any { password in it || "changed-elsewhere" in it })
+    }
+
+    @Test
+    fun `a server that ends every IDLE at once is not sent IDLE at round-trip speed`() {
+        // Ending IDLE every 10 ms does what such a server does: IDLE comes back at once, again and again.
+        val i = idle(renewMillis = 10)
+        Thread.sleep(1_500)
+        // A few quick ones, then waits of 50, 100, 200, 400, 400… ms: a handful in 1.5 s, not hundreds.
+        assertTrue(i.idles in 3..12, "IDLE begun ${i.idles} times; log: $logged")
+        assertTrue(i.running)
+        deliver("Still heard")
+        assertTrue(waitFor { wakes.get() >= 1 }, "woken")
+    }
+
+    @Test
+    fun `no password stored stops it without claiming the server turned one down`() {
+        val i = idle(pw = null)
+        assertTrue(i.join(5_000), "ended; log: $logged")
+        assertEquals("no-password", i.ended)
+        assertTrue(logged.any { "no password stored" in it }, "log: $logged")
+        assertFalse(logged.any { "turned down" in it })
     }
 
     /** A TCP relay in front of GreenMail that the test can cut, as a network or a server dropping the connection would. */

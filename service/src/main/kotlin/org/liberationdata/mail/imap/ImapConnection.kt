@@ -18,7 +18,12 @@ import java.util.concurrent.locks.ReentrantLock
 import javax.net.ssl.SSLException
 
 /** A sign-in the server turned down, or couldn't be reached for: the message says what to do, and never holds the password. */
-class ImapSignInException(message: String, val refused: Boolean) : Exception(message)
+class ImapSignInException(
+    message: String,
+    val refused: Boolean,
+    /** No password is stored for the account (nothing was sent to the server); [refused] too, so nothing retries it. */
+    val noPassword: Boolean = false,
+) : Exception(message)
 
 /**
  * One account's IMAP server: a connection made on first use and made again when the server drops it. The sync and
@@ -72,7 +77,7 @@ class ImapConnection(
         store?.takeIf { it.isConnected }?.let { return it }
         closeQuietly()
         val s = session().getStore(protocol) as IMAPStore
-        val pw = password() ?: throw ImapSignInException("Mail has no password for ${settings.username}. Sign in to it again in Settings › Accounts.", refused = true)
+        val pw = password() ?: throw ImapSignInException("Mail has no password for ${settings.username}. Sign in to it again in Settings › Accounts.", refused = true, noPassword = true)
         // A password the server turned down isn't tried again every round (servers lock accounts that keep failing):
         // only a new one, from signing in again.
         val tried = pw.hashCode()

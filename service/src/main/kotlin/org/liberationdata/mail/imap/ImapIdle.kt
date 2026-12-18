@@ -23,8 +23,8 @@ import java.util.concurrent.atomic.AtomicBoolean
  * IDLE is ended and begun again every [renewMillis] (servers may drop a connection idle for 30 minutes), which also
  * finds a connection that died silently: the DONE goes unanswered, and the read timeout ends it. A dropped
  * connection is made again after a wait that doubles from [firstRetryMillis] to [lastRetryMillis], and the sync woken
- * once it is back (mail may have come meanwhile). A password the server turns down stops it until the account is
- * signed in to again (which starts a new one); nothing is logged of the password or the server's words.
+ * once it is back (mail may have come meanwhile). A password the server turns down, or none stored, stops it until the
+ * account is signed in to again (which starts a new one); nothing is logged of the password or the server's words.
  */
 class ImapIdle(
     /** The idle connection: its own, with the account's settings and password, and a read timeout of [READ_TIMEOUT_MILLIS]. */
@@ -48,7 +48,7 @@ class ImapIdle(
     private val timer = Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "idle timer $name").apply { isDaemon = true } }
     private var thread: Thread? = null
 
-    /** Why it ended, when it has: no IDLE offered, the password turned down, or stopped. */
+    /** Why it ended, when it has: no IDLE offered (no-idle), the password turned down (refused), none stored (no-password), or stopped. */
     @Volatile var ended: String? = null
         private set
 
@@ -106,6 +106,11 @@ class ImapIdle(
                 try {
                     if (!idleOnce(reconnected = connectedBefore) { connectedBefore = true }) return
                 } catch (e: ImapSignInException) {
+                    if (e.noPassword) {
+                        ended = "no-password"
+                        if (!stopped) log("Stopped waiting for new mail for $name: Mail has no password stored for it. Sign in to it again in Settings › Accounts.")
+                        return
+                    }
                     if (e.refused) {
                         ended = "refused"
                         if (!stopped) log("Stopped waiting for new mail for $name: the server turned down the password. Sign in to it again in Settings › Accounts.")
@@ -146,7 +151,12 @@ class ImapIdle(
         connected()
         // Back after a drop: whatever came meanwhile is synced now, not at the next round.
         if (reconnected) changed()
+        // A server that ends each IDLE at once (or a renewal shorter than QUICK_MILLIS) isn't sent IDLE again at
+        // round-trip speed: after a few quick ones in a row, it waits as a reconnect does, until one lasts.
+        var quick = 0
+        var wait = firstRetryMillis
         while (!stopped) {
+            val began = System.currentTimeMillis()
             val renew: ScheduledFuture<*>? = runCatching {
                 timer.schedule({ endIdle(inbox) }, renewMillis, TimeUnit.MILLISECONDS)
             }.getOrNull()
@@ -158,6 +168,14 @@ class ImapIdle(
                 renew?.cancel(false)
             }
             if (!inbox.isOpen) throw jakarta.mail.FolderClosedException(inbox, "closed")
+            if (System.currentTimeMillis() - began >= QUICK_MILLIS) {
+                quick = 0
+                wait = firstRetryMillis
+            } else if (++quick >= QUICK_IN_A_ROW) {
+                if (quick == QUICK_IN_A_ROW) log("The server keeps ending IDLE at once for $name; waiting between tries")
+                stopSignal.await(wait, TimeUnit.MILLISECONDS)
+                wait = minOf(wait * 2, lastRetryMillis)
+            }
         }
         return true
     }
@@ -180,5 +198,9 @@ class ImapIdle(
          * renewal: a read restarted by mail just before it would otherwise put that off by a whole timeout.
          */
         const val READ_TIMEOUT_MILLIS = 2 * 60_000
+
+        /** An IDLE that ends sooner than this is a quick one; [QUICK_IN_A_ROW] of them in a row and it waits before the next. */
+        const val QUICK_MILLIS = 1_000L
+        const val QUICK_IN_A_ROW = 3
     }
 }
