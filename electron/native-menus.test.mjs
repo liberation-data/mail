@@ -62,7 +62,8 @@ describe('menuTemplate', () => {
       'About Mail', 'Settings…', 'separator', 'Open log file', 'separator',
       'services', 'separator', 'hide', 'hideOthers', 'unhide', 'separator', 'quit',
     ])
-    expect(labels(bar[5])).toEqual(['Minimize', 'separator', 'minimize', 'zoom', 'separator', 'front', 'separator', 'window'])
+    // The page's Minimize gives way to the system's (#33).
+    expect(labels(bar[5])).toEqual(['minimize', 'zoom', 'separator', 'front', 'separator', 'window'])
   })
 
   it('has the app’s own menus, with the system’s About, before the page has sent any', () => {
@@ -159,9 +160,10 @@ describe('the menu bar on each platform (#29: one Edit, one View)', () => {
       it('puts each of the page’s items in the bar once', () => {
         const ids = pageIds(built)
         expect(new Set(ids).size).toBe(ids.length)
-        // All but the page's items that a role stands for while the page can't do them.
-        const standIn = editing ? 'Undo' : 'Paste and match style'
-        const all = mailMenus(editing).flatMap(m => m.items).filter(i => i.type === 'item' && i.label !== standIn).map(i => i.id)
+        // All but the page's items that a role stands for while the page can't do them, and Window's Minimize and
+        // Zoom, which always give way to the system's (#33).
+        const standIn = [editing ? 'Undo' : 'Paste and match style', 'Minimize', 'Zoom']
+        const all = mailMenus(editing).flatMap(m => m.items).filter(i => i.type === 'item' && !standIn.includes(i.label)).map(i => i.id)
         expect(ids.sort()).toEqual(all.sort())
       })
 
@@ -186,10 +188,14 @@ describe('the menu bar on each platform (#29: one Edit, one View)', () => {
         expect(keys.filter((k, i) => keys.indexOf(k) !== i)).toEqual([])
       })
 
-      it('leaves ⌘M with the window’s own Minimize, as before the page’s keys reached the bar', () => {
+      it('has one Minimize (⌘M) and one Zoom in Window, the system’s, then the page’s items, Bring All to Front and the window list (#33)', () => {
         const window = menu(bar, 'Window')
-        expect(window.find(i => i.label === 'Minimize').accelerator).toBeUndefined()
-        expect(window.some(i => i.role === 'minimize')).toBe(true)
+        expect(names(window)).toEqual(['minimize', 'zoom', 'Arrange', '|', 'Liberation Mail', '|', 'front', '|', 'window'])
+        expect(window.filter(i => /^minimize$/i.test(i.role ?? i.label ?? ''))).toEqual([{ role: 'minimize' }])
+        expect(window.filter(i => /^(zoom|maximize)$/i.test(i.role ?? i.label ?? ''))).toEqual([{ role: 'zoom' }])
+        // ⌘M is the role's, the system's Minimize, and no page item's anywhere in the bar.
+        expect(bar.flatMap(m => m.submenu).filter(i => keyOf(i) === 'cmd+M')).toEqual([{ role: 'minimize' }])
+        expect(window.find(i => i.label === 'Arrange')).toMatchObject({ accelerator: 'CmdOrCtrl+Alt+A' })
       })
     })
   }
@@ -243,6 +249,26 @@ describe('the menu bar while typing in a text field', () => {
   it('lets the editor’s Paste and match style stand in for the role in a message’s body: no field uses its key', () => {
     const edit = all(bar(mailMenus(true))).filter(({ menu }) => menu === 'Edit').map(({ item }) => item.role ?? item.label ?? '|')
     expect(edit).toEqual(['undo', 'redo', '|', 'cut', 'copy', 'paste', 'Paste and match style', 'Paste as quotation', 'delete', 'selectAll', '|', 'Find in mail…'])
+  })
+
+  it('draws the Window menu the same in a field as outside it: one Minimize (⌘M) and one Zoom, the system’s (#33)', () => {
+    for (const editing of [false, true]) {
+      const window = b => b.find(m => m.label === 'Window').submenu
+      // Each item as drawn (its click, a new function each build, left out).
+      const drawn = b => JSON.stringify(window(b))
+      expect(drawn(bar(mailMenus(editing)))).toBe(drawn(bar(mailMenus(editing), false)))
+      expect(window(bar(mailMenus(editing))).map(i => i.role ?? i.label ?? '|')).toEqual(['minimize', 'zoom', 'Arrange', '|', 'Liberation Mail', '|', 'front', '|', 'window'])
+    }
+  })
+
+  it('lets a page’s Maximize, Desk’s name for Zoom in another look, give way to the system’s Zoom too', () => {
+    const menus = [{ id: 'window', label: 'Window', items: [
+      { type: 'item', id: 'window:0', label: 'Minimize', enabled: true, shortcut: 'mod+m' },
+      { type: 'item', id: 'window:1', label: 'Maximize', enabled: true },
+      { type: 'item', id: 'window:2', label: 'Arrange', enabled: true, shortcut: 'mod+alt+a' },
+    ] }]
+    const window = bar(menus, false).find(m => m.label === 'Window').submenu.map(i => i.role ?? i.label ?? '|')
+    expect(window).toEqual(['minimize', 'zoom', 'Arrange', '|', 'front', '|', 'window'])
   })
 
   it('gives the items their keys back outside a field', () => {
