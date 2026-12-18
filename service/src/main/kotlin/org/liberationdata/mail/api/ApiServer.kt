@@ -533,12 +533,13 @@ class ApiServer(
     /**
      * A file, served so it can do no harm on this origin: its own type only where that is a well-formed one, never
      * sniffed, and in a sandbox (no scripts, an origin of its own) unless it is a PDF, which the browser's viewer
-     * shows. Pictures, PDFs and plain text open in place; anything else downloads under its name.
+     * shows. Photos (as [FileKind] decides them: pictures the window shows), PDFs and plain text open in place;
+     * anything else downloads under its name.
      */
     private fun file(ex: HttpExchange, id: String, shown: Set<String>) {
         val (a, path) = localFile(ex, id, shown) ?: return
         val type = a.mimeType?.lowercase()?.takeIf { Regex("""^[a-z0-9.+-]+/[a-z0-9.+-]+$""").matches(it) } ?: "application/octet-stream"
-        val inline = (type.startsWith("image/") && type != "image/svg+xml") || type == "application/pdf" || type == "text/plain"
+        val inline = FileKind.of(a.mimeType, a.name) == FileKind.PHOTO || type == "application/pdf" || type == "text/plain"
         val name = (a.name ?: "attachment").replace(Regex("""[\p{Cntrl}"\\]"""), "_")
         ex.responseHeaders.set("Content-Type", if (type == "text/plain") "text/plain; charset=utf-8" else type)
         ex.responseHeaders.set("X-Content-Type-Options", "nosniff")

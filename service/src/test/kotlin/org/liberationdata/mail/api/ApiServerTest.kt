@@ -56,6 +56,9 @@ class ApiServerTest {
             AttachmentNode("$m2:a:4", m2, acct, t1, 3000, "4", null, "photo.jpg", "image/jpeg", 3, inline = false, listed = true, localPath = files.saveFile("$m2:a:4", Samples.picture(600, 400)),
                 thumbPath = files.saveThumb("$m2:a:4", Samples.picture(256, 171))),
             AttachmentNode("$m2:a:5", m2, acct, t1, 3000, "5", null, "deck.pdf", "application/pdf", 3, inline = false, listed = true, localPath = files.saveFile("$m2:a:5", Samples.pdf(pages = 2))),
+            // Not in the files list: only served, to show how a picture the window shows, and one it doesn't, are sent.
+            AttachmentNode("$m2:a:6", m2, acct, t1, 3000, "6", null, "x.avif", "image/avif", 3, inline = false, listed = false, localPath = files.saveFile("$m2:a:6", "<html><script>alert(1)</script>".toByteArray())),
+            AttachmentNode("$m2:a:7", m2, acct, t1, 3000, "7", null, "IMG_7.heic", "image/heic", 3, inline = false, listed = false, localPath = files.saveFile("$m2:a:7", "HEIC".toByteArray())),
         ))))
         // Another account's file, not signed in here: never served.
         val other = Ids.account("other@example.com")
@@ -189,6 +192,16 @@ class ApiServerTest {
         assertTrue(page.headers().firstValue("Content-Disposition").get().startsWith("attachment;"))
         assertTrue(page.headers().firstValue("Content-Security-Policy").get().startsWith("sandbox"))
         assertEquals("image/png", raw("/api/attachments/${enc("$m2:a:2")}/content").headers().firstValue("Content-Type").get())
+        // A photo the window shows (FileKind) opens in place as its own type, never sniffed: AVIF that is really HTML
+        // is never HTML here. A picture the window doesn't show (HEIC) is a file, and downloads, as any other file.
+        val avif = raw("/api/attachments/${enc("$m2:a:6")}/content").headers()
+        assertEquals("image/avif", avif.firstValue("Content-Type").get())
+        assertEquals("nosniff", avif.firstValue("X-Content-Type-Options").get())
+        assertTrue(avif.firstValue("Content-Security-Policy").get().startsWith("sandbox"))
+        assertTrue(avif.firstValue("Content-Disposition").get().startsWith("inline;"))
+        val heic = raw("/api/attachments/${enc("$m2:a:7")}/content").headers()
+        assertEquals("image/heic", heic.firstValue("Content-Type").get())
+        assertTrue(heic.firstValue("Content-Disposition").get().startsWith("attachment;"))
         assertEquals(404, raw("/api/attachments/nope/content").statusCode())
     }
 
