@@ -24,7 +24,8 @@ import java.util.concurrent.TimeUnit
  *   POST /v1/embeddings         vectors, as floats
  *   GET  /v1/models             what the server can run here: each model's id, title and state (for status())
  *
- * Every request carries `Authorization: Bearer <the discovery token>` and `X-Fornax-Priority` ([Priority]). Errors
+ * Every request carries `Authorization: Bearer <key>` ([FornaxKey]: the discovery token today), sent only to a server
+ * that has just attested it holds that key ([ServerDiscovery]: before every request, a fresh nonce each time), and `X-Fornax-Priority` ([Priority]). Errors
  * are OpenAI's ({"error": {"message", "type", "param", "code"}}) and become [ModelsException]s. A refused token or a
  * server that stopped answering sends Mail to find the server again; so does [status] with check, which the app's
  * Check Again and the service's timer call. Mail never starts a server: with none, the feature says so.
@@ -43,13 +44,19 @@ class FornaxModels(
     private val http: HttpClient = HttpClient.newBuilder()
         .connectTimeout(Duration.ofSeconds(2))
         .followRedirects(HttpClient.Redirect.NEVER)
+        // Never through a proxy, which the JVM's default selector may name for loopback too: the key stays on this computer.
+        .proxy(HttpClient.Builder.NO_PROXY)
         .version(HttpClient.Version.HTTP_1_1)
         .build()
 
     @Volatile private var found: Found? = null
     @Volatile private var last: ModelsStatus? = null
 
-    /** The server found last, or found now when none has been looked for yet, or the one found has gone. */
+    /**
+     * The server to send the key to: the one found last, once it has attested again (a fresh nonce, before every request
+     * that carries the key); else found now (attested as it is found) when none has been looked for yet or the one found
+     * failed to attest. One that fails is dropped, and nothing is sent to it.
+     */
     private fun server(): FornaxServer = when (val f = found.let { if (it == null || (it is Found.Running && !discovery.stillRunning(it.server))) refind() else it }) {
         is Found.Running -> f.server
         is Found.NeedsUpdate -> throw ModelsException.NeedsUpdate()
@@ -160,7 +167,7 @@ class FornaxModels(
     /** Sends [req] to [server] with its token and [priority], within [within]; interrupting the thread cancels it. */
     private fun send(server: FornaxServer, req: HttpRequest.Builder, model: String, priority: Priority, within: Duration): JsonNode {
         val request = req.timeout(within)
-            .header("Authorization", "Bearer ${server.token}")
+            .header("Authorization", server.key.bearer())
             .header("X-Fornax-Priority", priority.header)
             .header("Accept", "application/json")
             .build()
