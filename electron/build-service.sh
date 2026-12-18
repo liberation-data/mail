@@ -37,7 +37,7 @@ trap 'rm -rf "$classes"' EXIT
 
 # jdeps, a jar at a time: on the class path for a plain jar, and on the module path for the named modules among them
 # (Jackson, Kotlin, Netty), whose requires it then resolves. A named module jdeps can't resolve either way (the Neo4j
-# driver: testcontainers' jars export its packages too) is read from its module-info instead: the JDK modules it
+# driver: drivine4j and drivine-cypher-compiler both export org.drivine.schema.ddl) is read from its module-info instead: the JDK modules it
 # requires, other than static (optional) ones. Lines that aren't module names ("Warning: split package") are left out.
 found="$(
   for jar in "$out"/lib/*.jar; do
