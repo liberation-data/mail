@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { asciiDomain, brandsOf, fold, nameClaim, needsHistory, registrable, showsAddress } from './senderCheck'
+import { asciiDomain, brandsOf, fold, nameClaim, needsHistory, registrable, shownName, showsAddress } from './senderCheck'
 
 // Domains mail has come from before: the brands a name can claim.
 const brands = brandsOf(['harbourbank.example', 'mail.gitforge.example', 'northwind.example', 'example.com', 'bücher.example', 'ab.example'])
@@ -172,5 +172,34 @@ describe('review: bypasses and false alarms', () => {
     expect(showsAddress(claim, false)).toBe(false)
     expect(showsAddress(claim, true)).toBe(true)
     expect(nameClaim("'Ada Lovelace' via Northwind Dev", 'northwind-dev@googlegroups.example', brands)).toBeNull()
+  })
+
+  it('a capital I for a small l, or an Arabic-Indic one for it', () => {
+    expect(nameClaim('PayPaI', 'x@evil.test', brandsOf(['paypal.com']))).toEqual({ kind: 'brand', named: 'paypal.com' })
+    expect(nameClaim('PayPa\u0661', 'x@evil.test', brandsOf(['paypal.com']))?.kind).toBe('brand')
+    // The company's own second domain, its name in capitals, is still no claim; one spelt with an i for the l is.
+    expect(nameClaim('AIRBNB', 'x@airbnb.net', brandsOf(['airbnb.com']))).toBeNull()
+    expect(nameClaim('PayPal', 'x@paypai.net', brandsOf(['paypal.com']))?.kind).toBe('brand')
+  })
+
+  it('a domain with an invisible character in it', () => {
+    expect(nameClaim('harbourbank\u200B.example', 'x@evil.test', brands)?.kind).toBe('domain')
+    expect(nameClaim('support@harbourbank.example\u200B', 'x@evil.test', brands)?.kind).toBe('address')
+  })
+
+  it('takes linear time on a long name', () => {
+    for (const name of ['а'.repeat(20_000), 'a.'.repeat(10_000) + 'com', 'x'.repeat(20_000) + '@']) {
+      const start = performance.now()
+      nameClaim(name, 'x@evil.test', brands)
+      expect(performance.now() - start).toBeLessThan(100)
+    }
+  })
+})
+
+describe('a name as shown', () => {
+  it('drops the controls that turn text around, so "paypal‮moc." shows as written', () => {
+    expect(shownName('paypal\u202Emoc.')).toBe('paypalmoc.')
+    expect(shownName('\u2067x\u2069 \u202Ay\u202C')).toBe('x y')
+    expect(shownName('שלום עולם')).toBe('שלום עולם')
   })
 })

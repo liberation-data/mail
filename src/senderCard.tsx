@@ -5,7 +5,7 @@ import { Button, Popover, useDesk } from '@liberation-data/desk/react'
 import { knownPeople, ME, person } from './data'
 import type { Message } from './data'
 import { Icon } from './icons'
-import { brandsOf, domainsOf, nameClaim, needsHistory, showsAddress } from './senderCheck'
+import { brandsOf, domainsOf, nameClaim, needsHistory, shownName, showsAddress } from './senderCheck'
 import type { Brands, Claim } from './senderCheck'
 import { earlierMail } from './source'
 import { useThreads } from './store'
@@ -175,10 +175,10 @@ function Card({ id, name, actions, claim, close }: {
         <Avatar id={id} size={40} name={name} />
         <div>
           <p className="sender-card-name">{name}</p>
-          <p className="sender-card-address" ref={addressText}>{address || 'No address'}</p>
+          <p className="sender-card-address" ref={addressText}>{shownName(address) || 'No address'}</p>
         </div>
       </div>
-      {claim && <p className="sender-card-why">{why(claim, address)}</p>}
+      {claim && <p className="sender-card-why">{why(claim, shownName(address))}</p>}
       <div className="sender-card-actions">
         <Button disabled={!address} onClick={() => void copy()}>
           {copied === 'copied' ? 'Copied' : copied === 'select' ? `Press ${formatShortcut('mod+c')}` : 'Copy address'}
@@ -243,7 +243,7 @@ export function SentFrom({ address }: { readonly address: string }) {
   return (
     <span className="sent-from">
       <Icon name="warning" size={14} />
-      <span>Sent from {address}</span>
+      <span>Sent from {shownName(address)}</span>
     </span>
   )
 }

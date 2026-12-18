@@ -41,6 +41,10 @@ describe('the Mail service as a source', () => {
     // A name seen once is kept.
     expect(people.find(p => p.id === 'ada@example.org')?.name).toBe('Ada Lindqvist')
     expect(people.find(p => p.id === 'bo@example.net')?.name).toBe('Bo')
+    // A name's text-reversing controls are dropped, so it shows as it is written (senderCheck.ts).
+    const turned = toThreads([{ me: 'me@example.com', threads: [thread({ messages: [{ ...thread({}).messages[1]!, from: { email: 'x@evil.test', name: 'paypal\u202Emoc.' } }] })], next: null }])
+    expect(turned.threads[0]!.messages[0]!.fromName).toBe('paypalmoc.')
+    expect(turned.people.find(p => p.id === 'x@evil.test')?.name).toBe('paypalmoc.')
   })
 
   it('takes each thread once across places, and leaves out what no list shows', () => {
@@ -279,6 +283,11 @@ describe('earlier mail from a sender (first-time senders)', () => {
         `/api/sender?address=x%40example.org&before=${Date.UTC(2026, 11, 15, 9)}`,
         `/api/sender?address=x%40example.org&before=${Date.UTC(2026, 11, 15, 9)}`,
       ])
+      // It keeps a bounded number: the first is asked again after many others.
+      for (let i = 0; i < 1000; i++) await source.earlierMail(`p${i}@example.org`, '2026-12-15T09:00:00.000Z', f)
+      asked.length = 0
+      await source.earlierMail('x@example.org', '2026-12-15T09:00:00.000Z', f)
+      expect(asked).toHaveLength(1)
     } finally {
       vi.unstubAllEnvs()
       vi.resetModules()

@@ -30,11 +30,19 @@ const LOOKALIKE: Readonly<Record<string, string>> = {
   і: 'i', ї: 'i', ј: 'j', ѕ: 's', ԁ: 'd', һ: 'h', ӏ: 'l', ԛ: 'q', ԝ: 'w', ɡ: 'g', ɩ: 'i', ı: 'i',
   α: 'a', β: 'b', ε: 'e', η: 'n', ι: 'i', κ: 'k', ν: 'v', ο: 'o', ρ: 'p', τ: 't', υ: 'u', χ: 'x', ω: 'w',
   '0': 'o', '1': 'l', '3': 'e', '5': 's', '$': 's', '@': 'a',
+  // Arabic-Indic one, a stroke like l.
+  '\u0661': 'l', '\u06F1': 'l',
   // Armenian.
   օ: 'o', ս: 'u', ց: 'g', հ: 'h', ո: 'n', զ: 'q', ա: 'w', լ: 'l',
   // Cherokee, by their small forms (what lower case makes of the capitals, which look like Latin capitals).
   ...Object.fromEntries([...'ᎪᏴᏟᎠᎬᏀᎻᎫᏦᏞᎷᏢᎡᏚᎢᏙᎳᏃᎥᎩ'].map((c, i) => [c.toLowerCase(), 'abcdeghjklmprstvwziy'[i]!])),
 }
+
+/**
+ * A display name as shown: without the controls that turn text around (U+202E and kin), with which
+ * "paypal\u202Emoc." would show as "paypal.com". A right-to-left name needs none of them to show right.
+ */
+export const shownName = (name: string): string => name.replace(/[\u202A-\u202E\u2066-\u2069]/gu, '')
 
 /** Full stops other scripts write ("。"), which a host name reads as a dot: the same dot, for matching. */
 const dots = (s: string) => s.replace(/[\u3002\uFF0E\uFF61]/gu, '.')
@@ -136,13 +144,16 @@ export const domainsOf = (addresses: Iterable<string>): string[] => [...addresse
 export function nameClaim(name: string | null | undefined, address: string, brands: Brands): Claim | null {
   const sender = parseAddress(address)
   if (!name || !sender) return null
-  const said = dots(name.normalize('NFKC'))
+  // Invisible characters (zero-width spaces, soft hyphens, direction marks) dropped: "paypal\u200B.com" is paypal.com.
+  const said = dots(name.normalize('NFKC')).replace(/\p{Cf}/gu, '')
 
   // (a) An address in the name that isn't the sender's. A mailing list naming its poster by address
   // ("'ada@example.org' via Northwind Dev", as Google Groups and Mailman write it) is a list's ordinary mail: that
   // is rule (b)'s, for a first-time sender only, so a list mailed from before doesn't show it on every post.
   let via: Claim | null = null
-  for (const m of said.matchAll(/[^\s<>()[\]"',;:]+@[^\s<>()[\]"',;:]+/gu)) {
+  // Each run between separators with an @ inside it (found run by run, so a long name takes linear time).
+  for (const m of said.matchAll(/[^\s<>()[\]"',;:]+/gu)) {
+    if (!/^.+@.+$/su.test(m[0])) continue
     const named = m[0].replace(/[.]+$/, '')
     const other = parseAddress(named)
     // "Sam@Home" names no address.
@@ -167,17 +178,18 @@ export function nameClaim(name: string | null | undefined, address: string, bran
     const hosts = ascii.split('.')
     for (let k = 2; k <= hosts.length - own.split('.').length; k++) {
       if (!endsDomain(hosts[k - 1]!, hosts[k - 2])) continue
-      const front = registrable(hosts.slice(0, k).join('.'))
+      const front = registrable(hosts.slice(Math.max(0, k - 3), k).join('.'))
       if (front !== own) return { kind: 'domain', named: front }
     }
   }
 
   // (b) The name, less words like Support or Team, is a brand mail came from on another domain. The sender's own
   // domain bearing the same name (a company's second domain) is no claim; a look-alike of it is (compared unfolded).
-  const words = fold(said).split(/[^\p{L}\p{N}]+/u).filter(w => w && !GENERIC.has(w))
-  const k = words.join('')
-  const bearers = k.length >= 4 ? brands.get(k) : undefined
-  if (bearers && !bearers.has(own)) {
+  // A capital I reads as a small l in many faces: "PayPaI" is tried as "PayPal" too.
+  for (const as of new Set([said, said.replace(/I/g, 'l')])) {
+    const k = fold(as).split(/[^\p{L}\p{N}]+/u).filter(w => w && !GENERIC.has(w)).join('')
+    const bearers = k.length >= 4 ? brands.get(k) : undefined
+    if (!bearers || bearers.has(own)) continue
     // The sender's own name as written, accents aside but look-alike letters kept: bücher.de is "bucher", while
     // hаrbourbank.example (a Cyrillic а) stays itself and so isn't "harbourbank".
     const given = sender.given.normalize('NFKC').toLowerCase().replace(/\.$/, '').split('.')

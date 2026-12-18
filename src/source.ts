@@ -5,6 +5,7 @@ import { allThreads, mergeThreads, replaceThreads, setBodies, setChangeSink, thr
 import type { Change, ViewId } from './store'
 import type { Filters, Hit } from './search'
 import { inSpan } from './search'
+import { shownName } from './senderCheck'
 
 /*
  * Where the mail comes from. By default the made-up mailbox in data.ts, as the screenshots and tests use. With
@@ -168,7 +169,7 @@ export function toThreads(pages: readonly ThreadsJson[]): { threads: Thread[]; p
     const email = p.email.toLowerCase()
     if (email === me || mine.has(email)) return ME
     const known = people.get(email)
-    if (!known || (!known.name.includes(' ') && p.name)) people.set(email, { id: email, name: p.name || email, email, hue: hueOf(email) })
+    if (!known || (!known.name.includes(' ') && p.name)) people.set(email, { id: email, name: (p.name && shownName(p.name)) || email, email, hue: hueOf(email) })
     return email
   }
   const seen = new Set<string>()
@@ -184,7 +185,7 @@ export function toThreads(pages: readonly ThreadsJson[]): { threads: Thread[]; p
         const cc = copied.map(idOf)
         const ids = [...new Set([...to.map(idOf), ...cc])]
         const attachments = files?.length ? files.map(toAttachment) : undefined
-        const fromName = from?.name?.trim() || undefined
+        const fromName = shownName(from?.name ?? '').trim() || undefined
         return { id, from: idOf(from), ...(fromName ? { fromName } : {}), to: ids.length ? ids : [ME], ...(cc.length ? { cc } : {}), at: at(when), body: body ?? '', loaded: false, ...(attachments ? { attachments } : {}), ...(messageId ? { messageId } : {}) }
       }
       const messages: Message[] = t.messages.length
@@ -401,7 +402,9 @@ export function toHits(hits: readonly HitJson[], filters: Filters, keep?: Readon
 export const earlierIn = (threads: readonly Thread[], ids: ReadonlySet<string>, before: string): number =>
   threads.reduce((n, t) => n + t.messages.filter(m => ids.has(m.from) && m.at < before).length, 0)
 
+/** The answers kept, newest last: a few hundred, so a long session's reading doesn't grow it without end. */
 const earlier = new Map<string, Promise<number | null>>()
+const EARLIER_KEPT = 500
 
 /**
  * How many messages from [address] there are from before [before] (ISO), in every account shown: none makes it a
@@ -425,6 +428,7 @@ export function earlierMail(address: string, before: string, fetcher: typeof fet
         return null
       })
     earlier.set(key, p)
+    if (earlier.size > EARLIER_KEPT) earlier.delete(earlier.keys().next().value!)
   }
   return p
 }

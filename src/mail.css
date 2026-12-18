@@ -578,6 +578,8 @@ textarea {
   align-items: center;
   column-gap: var(--desk-space-2);
   min-inline-size: 0;
+  /* A name with no spaces wraps, rather than push the head (and "Sent from" beside it) past the reader's edge. */
+  overflow-wrap: anywhere;
 }
 
 /* A name that opens its card (senderCard.tsx): it reads as the name it is, and shows it can be pressed. */
@@ -659,6 +661,7 @@ textarea {
 
 .sender-card-name {
   font-weight: 600;
+  overflow-wrap: anywhere;
 }
 
 .sender-card-address {
@@ -674,13 +677,12 @@ textarea {
   border-radius: var(--desk-radius-small, 6px);
   background: color-mix(in srgb, var(--desk-warn) 12%, transparent);
   font-size: var(--desk-text-small);
+  overflow-wrap: anywhere;
 }
 
-/* Desk's own buttons at their own size, listed down the card each the width of the longest, as Desk lists a
-   window's folded actions. */
+/* Desk's own buttons at their own height, listed down the card the width of its content, the notice's edges. */
 .sender-card-actions {
   display: grid;
-  justify-content: start;
   gap: var(--desk-space-2);
 }
 
