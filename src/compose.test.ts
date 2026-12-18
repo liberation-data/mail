@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import { TextSelection } from 'prosemirror-state'
+import type { EditorState, Transaction } from 'prosemirror-state'
+import { undo, undoDepth } from 'prosemirror-history'
+import { Fragment } from 'prosemirror-model'
 import { editorState, fromPlainText, insertQuotation, toHTML, toPlainText } from '@liberation-data/desk/editor'
-import { answeredMessage, answerRoute, appendOriginal, replySubject, replyRecipients, composeRoute, fromAccount, newMessageRoute, quotedOriginal, startingBody } from './compose'
+import { answeredMessage, answerRoute, appendOriginal, quoteStart, streamDraft, replySubject, replyRecipients, composeRoute, fromAccount, newMessageRoute, quotedOriginal, startingBody } from './compose'
 import { addPeople } from './data'
 import type { Thread } from './data'
 
@@ -245,4 +248,207 @@ describe('the stand-in Draft a Reply', () => {
     expect(firstName('12345')).toBeNull()
   })
   it('signs with no name rather than inventing one', () => expect(standInDraft('Rose', null)).toMatch(/shortly\.$/))
+})
+
+describe('Draft a Reply (streamDraft) writes only its own draft (#5)', () => {
+  const quoted = 'On Monday, Tess wrote:\n> Are you in?'
+  /** An editor's state, written to as its view is; it starts as Compose's does, an empty line above the quote. */
+  const editor = (above: boolean = true) => {
+    const empty = fromPlainText('')
+    let state: EditorState = editorState(empty.type.create(null, (above ? empty.content : Fragment.empty).append(fromPlainText(quoted).content)))
+    return {
+      get state() {
+        return state
+      },
+      dispatch: (tr: Transaction) => void (state = state.apply(tr)),
+      updateState: (next: EditorState) => void (state = next),
+    }
+  }
+  const type = (t: { state: EditorState; dispatch(tr: Transaction): void }, at: number, text: string) =>
+    t.dispatch(t.state.tr.insertText(text, at))
+  const draft = (t: Parameters<typeof streamDraft>[0], text: string, steps = 4) => {
+    const writing = streamDraft(t)
+    for (let i = 1; i < steps; i++) writing.show(text.slice(0, Math.ceil((text.length * i) / steps)))
+    writing.finish(text)
+  }
+  const html = (t: { state: EditorState }) => toHTML(t.state.doc)
+  const undoOnce = (t: { state: EditorState; dispatch(tr: Transaction): void }) => undo(t.state, tr => t.dispatch(tr))
+
+  it('starts from what Compose starts with', () => {
+    expect(toHTML(editor().state.doc)).toBe(startingBody('', quoted).html)
+  })
+
+  it('fills the empty line above the quote, leaving the quote', () => {
+    const t = editor()
+    draft(t, 'Hi Tess,\n\nYes.')
+    expect(html(t)).toBe('<p>Hi Tess,</p><p>Yes.</p><p>On Monday, Tess wrote:</p><blockquote><p>Are you in?</p></blockquote>')
+  })
+
+  it('keeps what was typed above the quote, putting the draft after it', () => {
+    const t = editor()
+    type(t, 1, 'Quick one:')
+    draft(t, 'Yes.')
+    expect(html(t)).toBe('<p>Quick one:</p><p>Yes.</p><p>On Monday, Tess wrote:</p><blockquote><p>Are you in?</p></blockquote>')
+  })
+
+  it('keeps edits made inside the quote', () => {
+    const t = editor()
+    // Inside the quote's paragraph: past the "wrote:" line, into the blockquote and its paragraph.
+    const inQuote = quoteStart(t.state.doc) + t.state.doc.child(1).nodeSize + 2
+    type(t, inQuote, 'really, ')
+    const before = toPlainText(t.state.doc)
+    expect(before).toContain('really, ')
+    draft(t, 'Yes.')
+    expect(toPlainText(t.state.doc)).toBe('Yes.\n\n' + before.trimStart())
+  })
+
+  it('on Draft Again replaces only the earlier draft (edits to it too), keeping typed text before and after it', () => {
+    const t = editor()
+    type(t, 1, 'Quick one:')
+    draft(t, 'First draft.')
+    // Edit the draft, and type a line of one's own between it and the quote.
+    type(t, t.state.doc.child(0).nodeSize + 1, 'Edited ')
+    const afterDraft = t.state.doc.child(0).nodeSize + t.state.doc.child(1).nodeSize
+    t.dispatch(t.state.tr.insert(afterDraft, fromPlainText('PS: bring lights.').content))
+    draft(t, 'Second draft.')
+    expect(html(t)).toBe(
+      '<p>Quick one:</p><p>Second draft.</p><p>PS: bring lights.</p><p>On Monday, Tess wrote:</p><blockquote><p>Are you in?</p></blockquote>',
+    )
+  })
+
+  it('takes the whole draft back with one Undo, leaving what was there before', () => {
+    const t = editor()
+    type(t, 1, 'Quick one:')
+    const typed = html(t)
+    draft(t, 'Hi Tess,\n\nYes, count me in.', 12)
+    expect(html(t)).not.toBe(typed)
+    expect(undoOnce(t)).toBe(true)
+    expect(html(t)).toBe(typed)
+  })
+
+  it('on Draft Again, one Undo brings the earlier draft back', () => {
+    const t = editor()
+    draft(t, 'First draft.')
+    const first = html(t)
+    draft(t, 'Second draft.')
+    undoOnce(t)
+    expect(html(t)).toBe(first)
+  })
+
+  it('adds one undo step for the whole draft, however many chunks stream in', () => {
+    const t = editor()
+    type(t, 1, 'Hi')
+    const depth = undoDepth(t.state)
+    const writing = streamDraft(t)
+    for (let i = 1; i <= 40; i++) {
+      writing.show('word '.repeat(i))
+      expect(undoDepth(t.state)).toBe(depth)
+    }
+    writing.finish('word '.repeat(41))
+    expect(undoDepth(t.state)).toBe(depth + 1)
+    // What is typed next is a step of its own.
+    type(t, 1, '!')
+    expect(undoDepth(t.state)).toBe(depth + 2)
+  })
+
+  it('stops when the person types inside the draft while it streams, keeping what is there', () => {
+    const t = editor()
+    const writing = streamDraft(t)
+    expect(writing.show('Hi Tess,\n\nYes')).toBe(true)
+    // Into the draft's first line, after "Hi".
+    type(t, 3, ' there')
+    const taken = html(t)
+    expect(taken).toBe('<p>Hi there Tess,</p><p>Yes</p><p>On Monday, Tess wrote:</p><blockquote><p>Are you in?</p></blockquote>')
+    expect(writing.show('Hi Tess,\n\nYes, count')).toBe(false)
+    expect(writing.finish('Hi Tess,\n\nYes, count me in.')).toBe(false)
+    expect(html(t)).toBe(taken)
+  })
+
+  it('stops when the person deletes the whole draft while it streams', () => {
+    const t = editor()
+    const writing = streamDraft(t)
+    writing.show('Hi Tess,\n\nYes')
+    const quoteAt = quoteStart(t.state.doc)
+    t.dispatch(t.state.tr.delete(0, quoteAt))
+    const left = html(t)
+    expect(writing.finish('Hi Tess,\n\nYes, count me in.')).toBe(false)
+    expect(html(t)).toBe(left)
+  })
+
+  it('keeps typing outside the draft while it streams, and Undo takes back the draft first, then the typing', () => {
+    const t = editor()
+    type(t, 1, 'Quick one:')
+    const typed = html(t)
+    const writing = streamDraft(t)
+    expect(writing.show('Hi Tess,\n\nYes')).toBe(true)
+    // Into the quote, while the draft streams.
+    const inQuote = quoteStart(t.state.doc) + t.state.doc.child(t.state.doc.childCount - 2).nodeSize + 2
+    type(t, inQuote, 'really, ')
+    expect(writing.show('Hi Tess,\n\nYes, count')).toBe(true)
+    expect(writing.finish('Hi Tess,\n\nYes, count me in.')).toBe(true)
+    expect(html(t)).toBe('<p>Quick one:</p><p>Hi Tess,</p><p>Yes, count me in.</p><p>On Monday, Tess wrote:</p><blockquote><p>really, Are you in?</p></blockquote>')
+    undoOnce(t)
+    expect(html(t)).toBe('<p>Quick one:</p><p>On Monday, Tess wrote:</p><blockquote><p>really, Are you in?</p></blockquote>')
+    undoOnce(t)
+    expect(html(t)).toBe(typed)
+  })
+
+  it('does not stop for typing right before or right after the draft', () => {
+    const t = editor()
+    type(t, 1, 'Quick one:')
+    const writing = streamDraft(t)
+    expect(writing.show('Hi Tess,\n\nYes')).toBe(true)
+    // The end of the line above the draft, and the start of the line below it (the quote's).
+    type(t, t.state.doc.child(0).nodeSize - 1, ' ok')
+    expect(writing.show('Hi Tess,\n\nYes, count')).toBe(true)
+    const below = t.state.doc.child(0).nodeSize + t.state.doc.child(1).nodeSize + t.state.doc.child(2).nodeSize + 1
+    type(t, below, '(re) ')
+    expect(writing.finish('Hi Tess,\n\nYes, count me in.')).toBe(true)
+    expect(html(t)).toBe('<p>Quick one: ok</p><p>Hi Tess,</p><p>Yes, count me in.</p><p>(re) On Monday, Tess wrote:</p><blockquote><p>Are you in?</p></blockquote>')
+  })
+
+  it('keeps a quote that arrives while the draft streams below it', () => {
+    const empty = fromPlainText('')
+    let state: EditorState = editorState(empty)
+    const t = { get state() { return state }, dispatch: (tr: Transaction) => void (state = state.apply(tr)), updateState: (s: EditorState) => void (state = s) }
+    const writing = streamDraft(t)
+    writing.show('Hi')
+    t.dispatch(appendOriginal(t.state, quoted))
+    expect(writing.finish('Hi Tess.')).toBe(true)
+    expect(html(t)).toBe('<p>Hi Tess.</p><p>On Monday, Tess wrote:</p><blockquote><p>Are you in?</p></blockquote>')
+  })
+
+  it('writes the draft before a quote with no line above it', () => {
+    const t = editor(false)
+    draft(t, 'Yes.')
+    expect(html(t)).toBe('<p>Yes.</p><p>On Monday, Tess wrote:</p><blockquote><p>Are you in?</p></blockquote>')
+  })
+  it('writes a draft of blank lines and HTML-like text as text, not markup', () => {
+    const t = editor()
+    draft(t, 'Hi <b>Tess</b> & co,\n\n\n\n<script>x</script>')
+    expect(html(t)).toContain('&lt;b&gt;Tess&lt;/b&gt; &amp; co,')
+    expect(html(t)).toContain('&lt;script&gt;')
+    expect(html(t)).not.toContain('<script>')
+    expect(html(t)).toContain('<blockquote><p>Are you in?</p></blockquote>')
+  })
+
+  it('writes a draft of no text, and one Undo brings back the empty line', () => {
+    const t = editor()
+    const start = html(t)
+    draft(t, '')
+    expect(html(t)).toContain('<blockquote><p>Are you in?</p></blockquote>')
+    undoOnce(t)
+    expect(html(t)).toBe(start)
+  })
+
+  it('drafts into a reply with no quote (Reply All / Forward before the original loads)', () => {
+    const empty = fromPlainText('')
+    let state: EditorState = editorState(empty)
+    const t = { get state() { return state }, dispatch: (tr: Transaction) => void (state = state.apply(tr)), updateState: (s: EditorState) => void (state = s) }
+    type(t, 1, 'Typed')
+    draft(t, 'Yes.')
+    expect(html(t)).toBe('<p>Typed</p><p>Yes.</p>')
+    draft(t, 'No.')
+    expect(html(t)).toBe('<p>Typed</p><p>No.</p>')
+  })
 })

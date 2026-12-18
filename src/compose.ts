@@ -3,6 +3,9 @@
  * tested without a DOM.
  */
 import { fromPlainText, quote, toHTML } from '@liberation-data/desk/editor'
+import { closeHistory } from 'prosemirror-history'
+import type { Node as PMNode, Slice } from 'prosemirror-model'
+import { Plugin, PluginKey } from 'prosemirror-state'
 import type { EditorState, Transaction } from 'prosemirror-state'
 import { ME, person } from './data'
 import type { Thread } from './data'
@@ -148,4 +151,134 @@ export function standInDraft(theirName: string | null | undefined, myName: strin
   const them = firstName(theirName)
   const me = firstName(myName)
   return `Hi ${them ?? 'there'},\n\nThanks for your note. I will get back to you shortly.${me ? `\n\n${me}` : ''}`
+}
+
+/** Where the draft Draft a Reply wrote is now, kept through every edit so Draft Again finds it. */
+interface DraftRange {
+  readonly from: number
+  readonly to: number
+  /** The person changed the draft itself since Draft a Reply last wrote it: a draft still streaming stops there. */
+  readonly taken?: boolean
+}
+
+const draftKey = new PluginKey<DraftRange | null>('mail.draft')
+
+/*
+ * Maps the draft's range through every change: text typed inside it (the draft edited) stays part of it, and marks it
+ * taken; text typed just before or just after it doesn't. Set by Draft a Reply's own transactions.
+ */
+const draftTracker = new Plugin<DraftRange | null>({
+  key: draftKey,
+  state: {
+    init: () => null,
+    apply(tr, range) {
+      const set = tr.getMeta(draftKey) as DraftRange | undefined
+      if (set !== undefined) return set
+      if (!range || !tr.docChanged) return range
+      let { from, to } = range
+      let taken = range.taken ?? false
+      for (const map of tr.mapping.maps) {
+        map.forEach((oldStart, oldEnd) => {
+          if (oldStart < to && oldEnd > from) taken = true
+        })
+        from = map.map(from, 1)
+        to = Math.max(from, map.map(to, -1))
+      }
+      return { from, to, taken }
+    },
+  },
+})
+
+const blank = (node: PMNode) => node.textContent.trim() === ''
+
+/**
+ * Where the quoted original starts: its "On … wrote:" line, the paragraph just before the first quote (when it
+ * ends in a colon, as quotedOriginal's does), else the quote itself; the end when there is no quote (yet).
+ */
+export function quoteStart(doc: PMNode): number {
+  let pos = 0
+  let prev: { node: PMNode; pos: number } | null = null
+  for (let i = 0; i < doc.childCount; i++) {
+    const node = doc.child(i)
+    if (node.type.name === 'blockquote') {
+      return prev && prev.node.type.name === 'paragraph' && prev.node.textContent.trim().endsWith(':') ? prev.pos : pos
+    }
+    prev = { node, pos }
+    pos += node.nodeSize
+  }
+  return doc.content.size
+}
+
+/**
+ * Where a new draft goes, as a range it replaces. The rule (#5): a draft replaces only what a draft wrote.
+ * - Draft Again: the earlier draft, with any edits made inside it; text typed before or after it stays.
+ * - First draft, nothing typed above the quote: the empty lines there.
+ * - First draft, something typed above the quote: kept; the draft goes after it, before the quote.
+ * The quote, and edits to it, are never touched.
+ */
+export function draftRange(state: EditorState): DraftRange {
+  const earlier = draftKey.getState(state)
+  if (earlier && earlier.to > earlier.from) return earlier
+  const end = quoteStart(state.doc)
+  let pos = 0
+  let afterTyped = -1
+  for (let i = 0; i < state.doc.childCount && pos < end; i++) {
+    const node = state.doc.child(i)
+    pos += node.nodeSize
+    if (!blank(node)) afterTyped = pos
+  }
+  return afterTyped < 0 ? { from: 0, to: end } : { from: afterTyped, to: afterTyped }
+}
+
+/** What Draft a Reply writes into: an editor's view, or a state of its own in a test. */
+export interface DraftTarget {
+  readonly state: EditorState
+  dispatch(tr: Transaction): void
+  updateState(state: EditorState): void
+}
+
+/**
+ * Draft a Reply's writing, streamed: `show` puts the text so far in the draft's place, `finish` the whole draft.
+ * Only the draft's own range changes (draftRange's rule). While it streams nothing goes to the undo history; at
+ * the end the draft goes in as one step of its own, so one Undo takes the whole draft back, leaving what was there
+ * before (the empty line, or the earlier draft). Once the person changes the draft itself while it streams, they have
+ * taken over: it stops there, keeping what is there, and `show` and `finish` return false (true while it writes).
+ */
+export function streamDraft(target: DraftTarget): { show(text: string): boolean; finish(text: string): boolean } {
+  if (!target.state.plugins.includes(draftTracker)) {
+    target.updateState(target.state.reconfigure({ plugins: [...target.state.plugins, draftTracker] }))
+  }
+  // A new draft: what the person changed in the earlier one is now its to replace.
+  const { from, to } = draftRange(target.state)
+  const start = { from, to }
+  const before: Slice = target.state.doc.slice(start.from, start.to)
+  target.dispatch(target.state.tr.setMeta(draftKey, start).setMeta('addToHistory', false))
+  const range = () => draftKey.getState(target.state) ?? start
+  const put = (content: PMNode['content'] | Slice, history: boolean) => {
+    const { from, to } = range()
+    const tr = target.state.tr
+    if ('openStart' in content) tr.replace(from, to, content)
+    else tr.replaceWith(from, to, content)
+    // The range's blocks are whole top-level blocks, so the draft now ends where the old one did, moved by the growth.
+    tr.setMeta(draftKey, { from, to: to + tr.doc.content.size - target.state.doc.content.size })
+    if (history) closeHistory(tr)
+    else tr.setMeta('addToHistory', false)
+    target.dispatch(tr)
+  }
+  const taken = () => draftKey.getState(target.state)?.taken === true
+  return {
+    show: text => {
+      if (taken()) return false
+      put(fromPlainText(text).content, false)
+      return true
+    },
+    finish: text => {
+      if (taken()) return false
+      put(before, false)
+      put(fromPlainText(text).content, true)
+      // The next thing typed is a step of its own, not part of the draft's.
+      target.dispatch(closeHistory(target.state.tr))
+      return true
+    },
+  }
 }
