@@ -127,8 +127,11 @@ class AccountRun(
     val sendRefused: () -> Boolean = { false },
     /** An IMAP account's push: IDLE on the Inbox, waking the sync at once ([ImapIdle]); null for Gmail. */
     internal val idle: ImapIdle? = null,
-    /** Run on the sync's thread after each round that worked: senders' pictures looked up ([SenderPictures.refresh]). */
-    private val afterSync: (stop: () -> Boolean) -> Unit = {},
+    /**
+     * Run on the sync's thread after each round that worked: senders' pictures looked up ([SenderPictures.refresh]).
+     * None for an IMAP account, whose mail never has a DMARC domain ([org.liberationdata.mail.store.MessageNode.dmarcDomain]).
+     */
+    internal val afterSync: ((stop: () -> Boolean) -> Unit)? = null,
 ) {
     @Volatile var stopped = false
         private set
@@ -141,7 +144,7 @@ class AccountRun(
             while (!stopped) {
                 try {
                     engine.run()
-                    afterSync { stopped }
+                    afterSync?.invoke { stopped }
                 } catch (_: SyncStoppedException) {
                     break
                 } catch (e: Exception) {
@@ -263,11 +266,16 @@ class Accounts(
         return next
     }
 
-    /** The account's pictures looked up after a sync round, on the sync's own thread. */
+    /**
+     * The account's pictures looked up after a sync round, on the sync's own thread. Whatever a lookup throws (an Error
+     * from a library included) is logged and the sync carries on; only the JVM's own failing (out of memory) goes on up.
+     */
     private fun picturesAfterSync(id: String): (() -> Boolean) -> Unit = { stop ->
         try {
             pictures?.refresh(id, stop)
-        } catch (e: Exception) {
+        } catch (e: VirtualMachineError) {
+            throw e
+        } catch (e: Throwable) {
             log("Sender pictures failed for $id: ${e.javaClass.simpleName}")
         }
     }
@@ -355,7 +363,7 @@ class Accounts(
         // Push: a second connection of its own, waiting in IDLE on the Inbox, that wakes the sync when mail comes.
         val idleConnection = ImapConnection(settings, { signIns.get(entry.secretName) }, readTimeoutMillis = ImapIdle.READ_TIMEOUT_MILLIS)
         val idle = ImapIdle(idleConnection, wake = { syncNow.offer(Unit) }, log = log, renewMillis = idleRenewMillis)
-        run = AccountRun(id, entry.email, engine, content, outbox, ImapChanges(connection, store, id, log, syncSoon = { syncNow.offer(Unit) }), syncNow, everyMillis, log, onStop = connection::close, refused = { connection.refused }, sendRefused = { imapOutbox.refused }, idle = idle, afterSync = picturesAfterSync(id))
+        run = AccountRun(id, entry.email, engine, content, outbox, ImapChanges(connection, store, id, log, syncSoon = { syncNow.offer(Unit) }), syncNow, everyMillis, log, onStop = connection::close, refused = { connection.refused }, sendRefused = { imapOutbox.refused }, idle = idle)
         runs[id] = run
         run.start(sync)
     }

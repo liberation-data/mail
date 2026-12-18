@@ -466,6 +466,9 @@ textarea {
 
 .avatar-picture[data-loaded] {
   opacity: 1;
+  /* A hairline keeps a white-backed logo a circle on a white row; it also covers the initials' colour at the edge. */
+  outline: 1px solid var(--desk-rule);
+  outline-offset: -1px;
 }
 
 /* ---- Reader ---- */
