@@ -18,6 +18,18 @@ import type { PointerEvent as ReactPointerEvent, ReactNode } from 'react'
  *   slides off at the speed it has, then the gap folds shut.
  * - How fast the swipe was never decides whether it commits: a flick that stops short only opens the button.
  *
+ * The limit on Linux (2026-12): a page's wheel events carry no phase, so Mail can't tell fingers on the surface from
+ * the glide after they lift. macOS marks each event (finger or momentum) and Apple Mail moves a row with fingers only.
+ * libinput knows when fingers lift (its scroll-stop event), but Chromium doesn't pass that on to pages. A Magic
+ * Mouse's glide on Linux comes from its driver (mousetouch), in uneven steps sized by the time between them, so
+ * guessing momentum from step sizes or pauses failed: steady-decay detection misses it, and a pause rule (tried
+ * 2026-12-18) made swipes erratic. So the glide counts, and a mouse swipe is a little easy to take all the way.
+ * Check from time to time whether either has improved, and if so let only fingers move a row:
+ *   - Chromium exposing a wheel event's phase (began / changed / ended / momentum) to pages, as macOS gives apps
+ *     natively;
+ *   - mousetouch marking where the fingers lift, or leaving momentum to the app (as the trackpad does).
+ * Run with MAIL_DEBUG_SWIPE=1 to log each step (and each step that is skipped, and why) to tune by.
+ *
  * Position is written straight to the DOM each frame; React re-renders only when the side, latch or phase
  * changes. A trackpad's two-finger sideways scroll swipes, and so do touch and pen; a mouse drag does not,
  * so selecting text and dragging still work.
@@ -47,7 +59,8 @@ const WHEEL_END_MS = 120 // a trackpad swipe ends when its wheel events stop thi
 const SPENT_QUIET_MS = 350 // after a swipe sends its row away, the rest of that gesture (fingers or glide) moves no row until it has been quiet this long
 const GLIDE_STEPS = 4 // this many steps in a row, each a steady fraction of the last, are a glide, not fingers
 const LINE_PX = 16 // a wheel that counts in lines (a tilt wheel): px per line
-const MAX_STEP = 40 // px: the most one wheel step counts
+const MAX_STEP = 40 // px: one wheel step counts in full up to this...
+const BEYOND = 0.25 // ...and this much of the rest: a flick's few huge steps still tell a full swipe (300-1300 px each) from a quick push (70-130 px each)
 const MAX_SPEED = 1500 // px/s of finger travel: up to the open button, a wheel swipe's row chases the fingers no faster, so a big flick stops at the button
 const FULL_SPEED = 3500 // px/s past the button's detent: a swipe on to Trash is meant, and the resistance and the latch still guard it
 
@@ -63,7 +76,11 @@ export const chaseLimit = (raw: number) => (Math.abs(raw) < OPEN + DETENT / DETE
  * deleted: speed deciding, which the swipe must never let it. Capped, and with RESIST, a commit takes a sustained
  * push of a dozen steps or more (about 490 px on a 364 px list), while slow, deliberate steps are untouched.
  */
-export const wheelStep = (delta: number, unit: number) => Math.max(-MAX_STEP, Math.min(MAX_STEP, delta * unit))
+export const wheelStep = (delta: number, unit: number) => {
+  const d = delta * unit
+  const a = Math.abs(d)
+  return Math.sign(d) * (a <= MAX_STEP ? a : MAX_STEP + (a - MAX_STEP) * BEYOND)
+}
 
 /**
  * Whether the last steps of a sideways scroll are momentum rather than fingers. Fingers wobble; a glide
@@ -385,10 +402,14 @@ export function SwipeRow({ leading, trailing, children }: { readonly leading: Ro
     cancelAnimationFrame(l.snapFrame)
     cancelAnimationFrame(l.chaseFrame)
     l.chaseFrame = 0
-    l.target = l.raw
     l.snap = 0
     l.snapV = 0
-    if (l.latched) commit(l.x < 0 ? trailing : leading, l.x < 0 ? -1 : 1)
+    // Where the fingers got decides, not where the row has caught up to: the row chases a flick at a capped speed, so
+    // deciding by the row would let speed decide (a quick full swipe would only open the button).
+    const fingers = l.target
+    l.target = l.raw
+    const toward = (fingers || l.x) < 0 ? -1 : 1
+    if (l.latched || Math.abs(fingers) >= latchTravel(width())) commit(toward < 0 ? trailing : leading, toward)
     else if (Math.abs(l.x) >= OPEN * 0.6) {
       setPhase('open')
       l.v = Math.max(-MAX_CARRY, Math.min(MAX_CARRY, l.v * CARRY))
@@ -417,7 +438,10 @@ export function SwipeRow({ leading, trailing, children }: { readonly leading: Ro
       const before = gesture.axis
       const axis = lockAxis(gesture, wheelStep(e.deltaX, unit), e.deltaY * unit, e.timeStamp, row.current)
       // A scroll scrolls; an undecided step moves nothing yet; only the row the swipe began on swipes.
-      if (axis !== 'x' || gesture.row !== row.current) return
+      if (axis !== 'x' || gesture.row !== row.current) {
+        if (debugSwipe() && Math.abs(e.deltaX) > Math.abs(e.deltaY)) console.debug(`[swipe] skip t=${Math.round(e.timeStamp)} dx=${e.deltaX} dy=${e.deltaY} axis=${axis} ownRow=${gesture.row === row.current} spent=${gesture.spent} n=${gesture.n}`)
+        return
+      }
       const swiping = wheel.current !== 0
       e.preventDefault()
       window.clearTimeout(wheel.current)

@@ -1,3 +1,5 @@
+import org.gradle.api.artifacts.result.ResolvedComponentResult
+import org.gradle.api.artifacts.result.ResolvedDependencyResult
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
@@ -10,7 +12,11 @@ repositories {
 }
 
 dependencies {
-    implementation("org.drivine:drivine4j:12.0.0")
+    // Drivine's POM gives Testcontainers' Neo4j module compile scope, and with it JUnit 4, Hamcrest and docker-java;
+    // only Drivine's own test helpers (org.drivine.test) use them, and Mail runs no containers: left out (#9).
+    implementation("org.drivine:drivine4j:12.0.0") {
+        exclude(group = "org.testcontainers")
+    }
     // The SQLite backend: the version drivine4j 12.0.0 builds and tests against.
     implementation("org.xerial:sqlite-jdbc:3.53.2.1")
     // drivine4j brings Jackson at runtime; the service uses it directly.
@@ -46,6 +52,38 @@ java {
     sourceCompatibility = JavaVersion.VERSION_21
     targetCompatibility = JavaVersion.VERSION_21
 }
+
+// Test and container libraries the service must never ship (#9): its runtime classpath is what the desktop app packs.
+val testOnlyGroups = setOf(
+    "org.testcontainers", "junit", "org.junit", "org.junit.jupiter", "org.junit.platform", "org.hamcrest",
+    "com.github.docker-java", "org.rnorth.duct-tape", "com.icegreen", "org.mockito", "io.mockk", "org.assertj",
+)
+val checkRuntimeClasspath by tasks.registering {
+    description = "Fails if a test or container library is on the runtime classpath."
+    // The resolved graph as a provider and the groups as a local: the action then holds no script or Configuration,
+    // so it works with the configuration cache.
+    val root = configurations.runtimeClasspath.flatMap { it.incoming.resolutionResult.rootComponent }
+    val banned = testOnlyGroups
+    inputs.files(configurations.runtimeClasspath)
+    doLast {
+        val seen = mutableSetOf<ResolvedComponentResult>()
+        val next = ArrayDeque(listOf(root.get()))
+        while (next.isNotEmpty()) {
+            val c = next.removeFirst()
+            if (seen.add(c)) c.dependencies.filterIsInstance<ResolvedDependencyResult>().forEach { next.add(it.selected) }
+        }
+        val found = seen.mapNotNull { it.moduleVersion }
+            .filter { it.group in banned }
+            .map { "${it.group}:${it.name}:${it.version}" }
+            .sorted()
+        check(found.isEmpty()) {
+            "Test or container libraries on the service's runtime classpath (exclude them where they come in; " +
+                "./gradlew dependencies --configuration runtimeClasspath shows how): ${found.joinToString()}"
+        }
+    }
+}
+tasks.named("check") { dependsOn(checkRuntimeClasspath) }
+tasks.named("installDist") { dependsOn(checkRuntimeClasspath) }
 
 tasks.withType<Test> {
     useJUnitPlatform()

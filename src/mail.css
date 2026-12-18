@@ -1053,6 +1053,12 @@ img.quicklook-picture.photo {
   background: var(--desk-page, var(--desk-surface));
 }
 
+/* Media's grid wraps to the width: it never scrolls sideways, even by the pixel its columns' fractions can add up
+   to at some widths and scales. */
+.gallery {
+  overflow-x: hidden;
+}
+
 .gallery-head {
   position: sticky;
   inset-block-start: 0;
