@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { anchorLeaving, anchorOn, listKey, placeId, placeOfId, selectedIn, settled, unchosen } from './selection'
+import { anchorLeaving, anchorOn, listKey, placeId, placeOfId, selectedIn, settled, switchedTo, unchosen } from './selection'
 
 const inbox = listKey('inbox', '', 'all', false)
 
@@ -142,7 +142,7 @@ describe('the window starting (issue #36)', () => {
   it('starts an unread list with nothing, and stays so as mail arrives', () => {
     const unread = listKey('inbox', '', 'all', true)
     expect(selectedIn(['a', 'b'], unchosen, unread)).toBeNull()
-    expect(settled(['a', 'b'], unchosen, unread)).toBe(unchosen)
+    expect(settled(['a', 'b'], unchosen, unread)).toEqual(anchorOn(null, unread))
     expect(selectedIn(['n', 'a', 'b'], unchosen, unread)).toBeNull()
   })
 
@@ -151,6 +151,29 @@ describe('the window starting (issue #36)', () => {
     const anchor = settled(['x', 'y'], anchorOn('b', inbox), trash)
     expect(anchor).toEqual(anchorOn('x', trash))
     expect(selectedIn(['n', 'x', 'y'], anchor, trash)).toBe('x')
+  })
+
+  it('picks nothing when Unread Only, turned on in another place, is turned off', () => {
+    const unread = listKey('inbox', '', 'all', true)
+    const anchor = settled(['a', 'b'], anchorOn('x', listKey('trash', '', 'all', false)), unread)
+    expect(selectedIn(['a', 'b'], anchor, unread)).toBeNull()
+    expect(selectedIn(['a', 'b', 'c'], anchor, inbox)).toBeNull()
+  })
+})
+
+describe('switchedTo: a list the window went to on its own (an account signing out)', () => {
+  const ada = listKey(placeId('inbox', 'ada@example.org'), '', 'all', false)
+
+  it('picks no first row, now or as mail arrives', () => {
+    for (const chosen of [unchosen, anchorOn('x', ada), anchorLeaving(['x', 'y'], anchorOn('x', ada), ada)]) {
+      const anchor = switchedTo(chosen, inbox)
+      expect(selectedIn(['a', 'b'], anchor, inbox)).toBeNull()
+      expect(selectedIn(['n', 'a', 'b'], settled(['a', 'b'], anchor, inbox), inbox)).toBeNull()
+    }
+  })
+
+  it('keeps the chosen conversation when every account’s list has it', () => {
+    expect(selectedIn(['a', 'x'], switchedTo(anchorOn('x', ada), inbox), inbox)).toBe('x')
   })
 })
 

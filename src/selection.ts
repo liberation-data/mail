@@ -7,15 +7,18 @@
  * 1. the anchor's conversation, if the list still has it, wherever it moved (new mail above never takes its place);
  * 2. else, in the same list, the one to go on to, if the person's own Trash, Archive or Move took the chosen one out
  *    (`anchorLeaving`): the one that was below it, as in Apple Mail (or above, when it was the last);
- * 3. else, in a different list (another mailbox, a new search, the window just opened: `unchosen`), the first row; but
- *    a list filtered to unread mail starts with nothing, and so does turning the filter off, so the filter never reads
- *    a message for you (Apple Mail);
+ * 3. else, in a different list the person opened (another mailbox, a new search, the window just opened:
+ *    `unchosen`), the first row once its rows are here (not while a search's results or a place's first page are
+ *    still to come: `pending`); but a list filtered to unread mail starts with nothing, and so does turning the filter
+ *    off, so the filter never reads a message for you (Apple Mail);
  * 4. else nothing: a conversation that left for another reason (archived on another device, read elsewhere while
- *    Unread Only is on) is never replaced by another, which reading would mark read unasked (issue #36).
+ *    Unread Only is on) is never replaced by another, which reading would mark read unasked (issue #36); nor is a
+ *    first row picked in a list the window went to on its own (`switchedTo`: an account signing out).
  *
  * The window settles the anchor after each render (`settled`): a first row picked by rule 3 becomes the chosen one,
- * so mail arriving above it later doesn't move the selection, and the conversation to go on to is let go once the
- * chosen one turns out to have stayed (Flag outside Flagged, a change refused), so it is used once at most.
+ * so mail arriving above it later doesn't move the selection; a list opened with nothing selected becomes the
+ * anchor's list, so mail arriving in it later isn't picked either; and the conversation to go on to is let go once
+ * the chosen one turns out to have stayed (Flag outside Flagged, a change refused), so it is used once at most.
  *
  * So a selection outside the list cannot happen, and Undo, which puts a conversation back, selects it again.
  */
@@ -52,6 +55,12 @@ export function selectedIn(ids: readonly string[], anchor: Anchor, list: string,
 export const anchorOn = (id: string | null, list: string): Anchor => ({ id, list, next: null })
 
 /**
+ * The anchor once the window has gone to `list` on its own (to every account's, as an account signs out): not a
+ * list the person opened, so no first row is picked (rule 4); the chosen conversation stays selected if it's there.
+ */
+export const switchedTo = (anchor: Anchor, list: string): Anchor => anchorOn(anchor.id, list)
+
+/**
  * The anchor for the person taking what is selected out of this list (Trash, Archive, Move, Unflag in Flagged): on
  * it, with the conversation below it to go on to (above it, when it's the last). It may have been chosen in another
  * list (Trash after turning Unread Only off). Unchanged when nothing is selected.
@@ -65,18 +74,15 @@ export function anchorLeaving(ids: readonly string[], anchor: Anchor, list: stri
 
 /**
  * The anchor once a render has shown its selection: a selection rule 3 picked becomes the chosen one, in this list;
- * a list opened empty becomes the anchor's list, so mail arriving in it later is not a first row picked (Inbox Zero
- * overnight, issue #36); and the conversation to go on to is let go when the chosen one is still here. Nothing while
- * the list's rows are still to come (`pending`). The same anchor when nothing changes.
+ * a list opened with nothing selected (empty, or filtered to unread) becomes the anchor's list, so mail arriving in it
+ * later is not a first row picked (Inbox Zero overnight, issue #36), nor is turning Unread Only off; and the
+ * conversation to go on to is let go when the chosen one is still here. Nothing while the list's rows are still to
+ * come (`pending`). The same anchor when nothing changes.
  */
 export function settled(ids: readonly string[], anchor: Anchor, list: string, pending = false): Anchor {
   if (pending) return anchor
   const present = anchor.id !== null && ids.includes(anchor.id)
-  if (anchor.list !== list) {
-    if (!ids.length) return anchorOn(anchor.id, list)
-    const id = selectedIn(ids, anchor, list)
-    return id ? anchorOn(id, list) : anchor
-  }
+  if (anchor.list !== list) return anchorOn(selectedIn(ids, anchor, list) ?? anchor.id, list)
   return anchor.next && present ? anchorOn(anchor.id, list) : anchor
 }
 

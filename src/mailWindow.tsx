@@ -33,7 +33,7 @@ import type { ViewId } from './store'
 import { Commands, isEditing, MODELS, ModelNote, peekPendingThread, SHOW_THREAD, takePendingThread, when } from './ui'
 import { loadMore, searchService, SOURCE, usePlaceTotal } from './source'
 import { useNarrowedMedia } from './mediaQuery'
-import { anchorLeaving, anchorOn, listKey, placeId, placeOfId, selectedIn, settled, unchosen } from './selection'
+import { anchorLeaving, anchorOn, listKey, placeId, placeOfId, selectedIn, settled, switchedTo, unchosen } from './selection'
 import { useOutbox } from './outbox'
 import { answerRoute, newMessageRoute } from './compose'
 import { OutboxList } from './outboxView'
@@ -113,11 +113,8 @@ export function MailWindow({
   })
   // One account's mailbox (its address), chosen under that account in the sidebar; null: every account's together.
   const [account, setAccount] = useState<string | null>(null)
-  // Its section goes when it signs out, or when it is the only one left: back to every account's.
+  // Its section goes when it signs out, or when it is the only one left: back to every account's (below).
   const accountShown = account !== null && signedIn.length > 1 && signedIn.includes(account)
-  useEffect(() => {
-    if (account !== null && accounts && !accountShown) setAccount(null)
-  }, [account, accounts, accountShown])
   const [unreadOnly, setUnreadOnly] = useState(false)
   const [query, setQuery] = useState(opened)
   const [scope, setScope] = useState<Scope>('all')
@@ -299,6 +296,15 @@ export function MailWindow({
     })
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [listed, listName, anchor, rowsPending])
+
+  // Back to every account's as an account's section goes: a list the person didn't open, so no first row of it is
+  // picked and read (selection.ts, `switchedTo`). After `settled` above, which in this render still names its list.
+  useEffect(() => {
+    if (account === null || !accounts || accountShown) return
+    setAccount(null)
+    setAnchor(a => switchedTo(a, listKey(placeId(view, null), query, scope, unreadOnly)))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [account, accounts, accountShown])
 
   // A new search, kind or place starts on its grid again.
   useEffect(() => setReading(false), [query, scope, view])
