@@ -6,7 +6,7 @@ import type { Attachment, Thread } from './data'
 import { Icon } from './icons'
 import { accountHolding, conversationById, latest, newestFirst, threadById, useThreads } from './store'
 import { Editor } from '@liberation-data/desk/editor'
-import { answeredMessage, appendOriginal, standInDraft, replySubject, composeRoute, fromAccount, quotedOriginal, replyRecipients, startingBody } from './compose'
+import { answeredMessage, appendOriginal, standInDraft, replySubject, composeRoute, fromAccount, quotedOriginal, replyRecipients, startingBody, streamDraft } from './compose'
 import { loadBodies, SOURCE } from './source'
 import { originalRoute, outbox, takenBack } from './outbox'
 import { canSendFrom, useAccounts } from './accounts'
@@ -282,10 +282,6 @@ export function Compose() {
   const body = useRef<EditorHandle>(null)
 
   const original = quotedOriginal(mode, thread, fullDate)
-  // Read when used, so a draft still streaming in keeps a quote that arrived after it started.
-  const originalNow = useRef(original)
-  originalNow.current = original
-  const start = (written: string) => startingBody(written, originalNow.current)
 
   // Replying before the original's body has loaded (real mail): load it, and quote it below what is there once it comes.
   // Again as its threads come: a Compose window restored at launch opens before the mail has loaded.
@@ -309,15 +305,29 @@ export function Compose() {
     const text =
       (SOURCE === 'fake' && thread && DRAFTS[thread.id]) ||
       standInDraft(answered ? (SOURCE === 'fake' ? person(answered.from).name : answered.fromName) : null, SOURCE === 'fake' ? 'Alex' : senders.find(a => a.email === from)?.name)
+    // Only the draft's own place changes (streamDraft: what is typed above the quote, and the quote, stay), and
+    // one Undo takes the whole draft back.
+    const editor = body.current
+    if (!editor) {
+      setDrafting(false)
+      return
+    }
+    const writing = streamDraft(editor.view)
     let i = 0
     const timer = window.setInterval(() => {
       i += 6
-      body.current?.setContent(start(text.slice(0, i)))
-      if (i >= text.length) {
+      if (editor.view.isDestroyed) {
         window.clearInterval(timer)
-        setDrafting(false)
-        setDrafted(true)
+        return
       }
+      if (i < text.length) {
+        writing.show(text.slice(0, i))
+        return
+      }
+      window.clearInterval(timer)
+      writing.finish(text)
+      setDrafting(false)
+      setDrafted(true)
     }, 16)
   }
 
@@ -394,7 +404,7 @@ export function Compose() {
         <TextField label="To" value={to} onChange={e => setTo(e.target.value)} placeholder="name@example.com" />
         <TextField label="Subject" value={subject} onChange={e => setSubject(e.target.value)} />
       </div>
-      <Editor ref={body} labelHidden label="Message" placeholder="Write your message" initial={restored ? { html: restored.message.html } : start('')} autoFocus={Boolean(thread || restored)} className="compose-body" />
+      <Editor ref={body} labelHidden label="Message" placeholder="Write your message" initial={restored ? { html: restored.message.html } : startingBody('', original)} autoFocus={Boolean(thread || restored)} className="compose-body" />
       <div className="compose-foot">
         {thread && mode !== 'forward' && (
           <span className="compose-ai">
