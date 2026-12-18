@@ -6,7 +6,10 @@ import java.net.URI
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.Path
+import java.nio.file.SecureDirectoryStream
+import java.nio.file.attribute.BasicFileAttributeView
 import java.nio.file.attribute.PosixFileAttributeView
+import java.nio.channels.SeekableByteChannel
 import java.nio.file.StandardOpenOption
 import java.time.Instant
 import java.util.Locale
@@ -35,8 +38,10 @@ import java.util.concurrent.TimeoutException
  *     2 s ([READ_TIMEOUT_MS]): another user who can write to a folder on the way could swap a FIFO in after the checks,
  *     and a read of that would never end. One that takes longer is no server ("could not be read in time"), and while
  *     it is still stuck no other read is started (the same reason), so at most one thread is ever stuck; once it ends,
- *     discovery goes on as before. The folders' permissions aren't checked: a group-writable home (umask 002), LDAP or
- *     sssd groups, macOS and containers all just work.
+ *     discovery goes on as before. It is looked up in its folder as opened once ([readChecked]), and believed only if
+ *     that folder wasn't modified while it was read: another user who swaps a folder on the way, or server.json, for
+ *     their own and puts it back after can't have theirs read. The folders' permissions aren't checked: a group-writable
+ *     home (umask 002), LDAP or sssd groups, macOS and containers all just work.
  *   - A file is believed only when it is this user's alone (POSIX: not a link, no group or other permissions; the
  *     server writes it 0600), and its url is http on a literal loopback address with a port that matches `port`. Then the stale check: a
  *     dead pid is stale, with no call; otherwise the process at the url has to prove it holds the key ([Attestation]),
@@ -85,8 +90,8 @@ class ServerDiscovery(
     /** Whether the process at the url proves it holds the key, within 2 s ([Attestation.attests]; replaced in tests). */
     private val attest: (URI, FornaxKey) -> Boolean = { url, key -> Attestation.attests(url, key) },
     private val log: (String) -> Unit = {},
-    /** Reads up to [MAX_BYTES] + 1 bytes of server.json, never through a link ([readCapped]; replaced in tests). */
-    private val read: (Path) -> ByteArray = ::readCapped,
+    /** Reads up to [MAX_BYTES] + 1 bytes of server.json from what `open` opens ([readCapped]; replaced in tests). */
+    private val read: (open: () -> SeekableByteChannel) -> ByteArray = { readCapped(it()) },
 ) {
     private val json = jacksonObjectMapper()
 
@@ -123,20 +128,8 @@ class ServerDiscovery(
     fun find(): Found {
         if (osName.lowercase(Locale.ROOT).startsWith("windows")) return Found.NotRunning(WINDOWS_UNSUPPORTED)
         val named = file() ?: return Found.NotRunning(NO_HOST_NAME)
-        if (!Files.isRegularFile(named)) return Found.NotRunning("no server.json")
-        // Where its folder really is, links followed once: read from there, so a link swapped later leads nowhere new.
-        val folder = runCatching { named.parent.toRealPath() }.getOrNull() ?: return Found.NotRunning("no server.json")
-        val file = folder.resolve("server.json")
-        // The server writes it owner-only (0600): one another user could have written or read is not believed.
-        val before = ownersAlone(file) ?: return Found.NotRunning("server.json is a link, another user's, or others may read it")
-        // Read without following a link, within 2 s (a FIFO swapped in after the checks would block forever), and
-        // believed only if the same file is still there, checked again, after.
-        val bytes = when (val r = readInTime(file)) {
-            ReadResult.TooSlow -> return Found.NotRunning(NOT_READ_IN_TIME)
-            ReadResult.Unreadable -> return Found.NotRunning("server.json unreadable")
-            is ReadResult.Bytes -> r.bytes.takeIf { it.size <= MAX_BYTES } ?: return Found.NotRunning("server.json unreadable")
-        }
-        if (ownersAlone(file) != before) return Found.NotRunning("server.json changed while it was read")
+        // Within 2 s (a FIFO swapped in after the checks, or a hung file system, would block forever).
+        val bytes = try { readInTime(named) } catch (e: NotBelieved) { return Found.NotRunning(e.why) }
         val node: JsonNode = runCatching { json.readTree(bytes) }.getOrNull()?.takeIf { it.isObject }
             ?: return Found.NotRunning("server.json unreadable")
         val format = node.get("format")
@@ -169,42 +162,66 @@ class ServerDiscovery(
     }
 
     /**
-     * When [file] is a plain file of this user's that no one else may read or write: its file key (the same file has the
+     * When the file [view] sees is a plain file of this user's that no one else may read or write: its file key (the same file has the
      * same key), else null. Not checked where there are no POSIX permissions (Windows): there, a key of [Unit].
      */
-    private fun ownersAlone(file: Path): Any? {
-        val view = Files.getFileAttributeView(file, PosixFileAttributeView::class.java, LinkOption.NOFOLLOW_LINKS) ?: return Unit
+    private fun ownersAlone(view: PosixFileAttributeView?): Any? {
+        view ?: return Unit
         val attrs = runCatching { view.readAttributes() }.getOrNull() ?: return null
         val alone = attrs.isRegularFile && attrs.owner().name == user &&
             attrs.permissions().none { it.name.startsWith("GROUP_") || it.name.startsWith("OTHERS_") }
         return if (alone) attrs.fileKey() ?: Unit else null
     }
 
-    private sealed interface ReadResult {
-        class Bytes(val bytes: ByteArray) : ReadResult
-        data object Unreadable : ReadResult
-        /** Not read within [READ_TIMEOUT_MS], or an earlier read is still stuck. */
-        data object TooSlow : ReadResult
+    /** Why server.json isn't believed, found as it is read ([readChecked]): for the log, never the key. */
+    private class NotBelieved(val why: String) : Exception(why, null, false, false)
+
+    /**
+     * [readChecked] of [named] on [worker], waited for at most [READ_TIMEOUT_MS]. While an earlier read hasn't ended, none
+     * is started: [NOT_READ_IN_TIME] at once, so however often discovery is asked, at most one thread is ever stuck.
+     */
+    private fun readInTime(named: Path): ByteArray {
+        val task = synchronized(this) {
+            if (reading?.isDone == false) throw NotBelieved(NOT_READ_IN_TIME)
+            worker.submit(Callable { readChecked(named) }).also { reading = it }
+        }
+        return try {
+            task.get(READ_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+        } catch (_: TimeoutException) {
+            throw NotBelieved(NOT_READ_IN_TIME)
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            throw NotBelieved(NOT_READ_IN_TIME)
+        } catch (e: ExecutionException) {
+            throw e.cause as? NotBelieved ?: NotBelieved("server.json unreadable")
+        }
     }
 
     /**
-     * [read] of [file] on [worker], waited for at most [READ_TIMEOUT_MS]. While an earlier read hasn't ended, none is
-     * started: [ReadResult.TooSlow] at once, so however often discovery is asked, at most one thread is ever stuck.
+     * server.json's bytes, from its folder's real path (links followed once) as opened once, a [SecureDirectoryStream]
+     * where the OS gives one: server.json is looked up in that open folder, never through a link, so a folder on the way
+     * swapped for another after it is opened leads nowhere new. Believed only when it is this user's alone
+     * ([ownersAlone]; the server writes it 0600) before and after the read, the same file, and its folder unmodified:
+     * any rename in it, a file swapped in and put back included, changes the folder's modified time.
      */
-    private fun readInTime(file: Path): ReadResult {
-        val task = synchronized(this) {
-            if (reading?.isDone == false) return ReadResult.TooSlow
-            worker.submit(Callable { read(file) }).also { reading = it }
-        }
-        return try {
-            ReadResult.Bytes(task.get(READ_TIMEOUT_MS, TimeUnit.MILLISECONDS))
-        } catch (_: TimeoutException) {
-            ReadResult.TooSlow
-        } catch (_: InterruptedException) {
-            Thread.currentThread().interrupt()
-            ReadResult.TooSlow
-        } catch (_: ExecutionException) {
-            ReadResult.Unreadable
+    private fun readChecked(named: Path): ByteArray {
+        if (!Files.isRegularFile(named)) throw NotBelieved("no server.json")
+        val folder = runCatching { named.parent.toRealPath() }.getOrNull() ?: throw NotBelieved("no server.json")
+        val name = folder.fileSystem.getPath("server.json")
+        return Files.newDirectoryStream(folder).use { stream ->
+            val dir = stream as? SecureDirectoryStream<Path>
+            fun state(): Any? {
+                val alone = ownersAlone(dir?.getFileAttributeView(name, PosixFileAttributeView::class.java, LinkOption.NOFOLLOW_LINKS)
+                    ?: Files.getFileAttributeView(folder.resolve(name), PosixFileAttributeView::class.java, LinkOption.NOFOLLOW_LINKS)) ?: return null
+                val view = dir?.getFileAttributeView(BasicFileAttributeView::class.java) ?: Files.getFileAttributeView(folder, BasicFileAttributeView::class.java)
+                return alone to view.readAttributes().lastModifiedTime()
+            }
+            val before = state() ?: throw NotBelieved("server.json is a link, another user's, or others may read it")
+            val bytes = read { dir?.newByteChannel(name, setOf(StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS))
+                ?: Files.newByteChannel(folder.resolve(name), StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS) }
+            if (bytes.size > MAX_BYTES) throw NotBelieved("server.json unreadable")
+            if (state() != before) throw NotBelieved("server.json changed while it was read")
+            bytes
         }
     }
 
@@ -279,9 +296,11 @@ class ServerDiscovery(
             return (if (os.startsWith("linux")) firstLine(Path.of("/proc/sys/kernel/hostname")) else null) ?: command("/bin/hostname")
         }
 
+        /** Up to [MAX_BYTES] + 1 bytes of [channel], closed after. */
+        internal fun readCapped(channel: SeekableByteChannel): ByteArray = channel.use { java.nio.channels.Channels.newInputStream(it).readNBytes(MAX_BYTES + 1) }
+
         /** Up to [MAX_BYTES] + 1 bytes of [file], opened without following a link. */
-        internal fun readCapped(file: Path): ByteArray =
-            Files.newByteChannel(file, StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS).use { java.nio.channels.Channels.newInputStream(it).readNBytes(MAX_BYTES + 1) }
+        internal fun readCapped(file: Path): ByteArray = readCapped(Files.newByteChannel(file, StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS))
 
         /** [file]'s first line, ASCII whitespace stripped ("" for an empty file); null when it can't be read. */
         private fun firstLineOf(file: Path): String? = runCatching { (Files.newBufferedReader(file).use { it.readLine() } ?: "").stripAsciiWhitespace() }.getOrNull()

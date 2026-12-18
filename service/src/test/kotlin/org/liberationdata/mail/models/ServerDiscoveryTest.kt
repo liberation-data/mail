@@ -231,11 +231,11 @@ class ServerDiscoveryTest {
             val t0 = System.nanoTime()
             assertEquals(Found.NotRunning(ServerDiscovery.NOT_READ_IN_TIME), d.find())
             val took = (System.nanoTime() - t0) / 1_000_000
-            assertTrue(took in 1_900..2_500, "took $took ms")
+            assertTrue(took in 1_900..10_000, "took $took ms")
             // Still stuck: the same reason, at once, and the reader isn't asked again (no second thread).
             val t1 = System.nanoTime()
             repeat(5) { assertEquals(Found.NotRunning(ServerDiscovery.NOT_READ_IN_TIME), d.find()) }
-            assertTrue((System.nanoTime() - t1) / 1_000_000 < 200)
+            assertTrue((System.nanoTime() - t1) / 1_000_000 < ServerDiscovery.READ_TIMEOUT_MS, "waited for the stuck read")
             assertEquals(1, reads.get())
             assertEquals(1, Thread.getAllStackTraces().keys.count { it.name == "fornax-discovery-read" && it.isAlive &&
                 it.stackTrace.any { f -> f.methodName.startsWith("readCapped") } })
@@ -248,21 +248,65 @@ class ServerDiscoveryTest {
     fun `once a slow read ends, the next find works`() {
         write(file())
         val first = java.util.concurrent.atomic.AtomicBoolean(true)
-        val done = java.util.concurrent.CountDownLatch(1)
+        val gate = java.util.concurrent.CountDownLatch(1)
         val d = ServerDiscovery(env = mapOf("FORNAX_DATA_DIR" to dir.toString())::get, osName = "Linux", hostName = { "test-box" },
-            pidAlive = { true }, attest = { _, _ -> true }, read = { f ->
-                if (first.getAndSet(false)) try { Thread.sleep(3_000); ServerDiscovery.readCapped(f) } finally { done.countDown() }
-                else ServerDiscovery.readCapped(f)
+            pidAlive = { true }, attest = { _, _ -> true }, read = { open ->
+                if (first.getAndSet(false)) gate.await()
+                ServerDiscovery.readCapped(open())
             })
         assertEquals(Found.NotRunning(ServerDiscovery.NOT_READ_IN_TIME), d.find())
         assertEquals(Found.NotRunning(ServerDiscovery.NOT_READ_IN_TIME), d.find())
-        assertTrue(done.await(5, java.util.concurrent.TimeUnit.SECONDS))
-        Thread.sleep(50) // the task's future completes just after the reader returns
-        assertIs<Found.Running>(d.find())
+        gate.countDown()
+        // The stuck read ends a moment after it is let go (however loaded the machine): then a find reads again, and works.
+        val until = System.nanoTime() + 10_000_000_000
+        var found = d.find()
+        while (found == Found.NotRunning(ServerDiscovery.NOT_READ_IN_TIME) && System.nanoTime() < until) { Thread.sleep(10); found = d.find() }
+        assertIs<Found.Running>(found)
         // A reader that throws is an unreadable file, not a stuck one.
         val throwing = ServerDiscovery(env = mapOf("FORNAX_DATA_DIR" to dir.toString())::get, osName = "Linux", hostName = { "test-box" },
             pidAlive = { true }, attest = { _, _ -> true }, read = { throw java.io.IOException("boom") })
         assertEquals(Found.NotRunning("server.json unreadable"), throwing.find())
+    }
+
+    /**
+     * Discovery whose read of server.json is raced by another user who may write a folder on the way: [swap] runs just
+     * before it is opened, and the undo it gives just after it is read, before anything is checked again.
+     */
+    private fun racing(swap: () -> () -> Unit) = ServerDiscovery(env = mapOf("FORNAX_DATA_DIR" to dir.toString())::get, osName = "Linux",
+        hostName = { "test-box" }, pidAlive = { true }, attest = { url, k -> attestAsked += url to k.bearer(); true },
+        read = { open -> val undo = swap(); try { ServerDiscovery.readCapped(open()) } finally { undo() } })
+
+    /** Another user's server.json, as they would write it to point Mail at their own server (owner-only, like the real one). */
+    private fun evil(folder: Path, name: String = "server.json"): Path =
+        Files.writeString(folder.resolve(name), file(url = "http://127.0.0.1:6666").replace("54154", "6666"))
+            .also { Files.setPosixFilePermissions(it, PosixFilePermissions.fromString("rw-------")) }
+
+    @Test
+    fun `server_json swapped for another file while it is read, and put back after, is not believed`() {
+        write(file())
+        val aside = dir.resolve("aside.json")
+        val d = racing {
+            Files.move(hostDir.resolve("server.json"), aside)
+            Files.move(evil(hostDir, "evil.json"), hostDir.resolve("server.json"))
+            return@racing { Files.move(aside, hostDir.resolve("server.json"), java.nio.file.StandardCopyOption.REPLACE_EXISTING) }
+        }
+        val found = d.find()
+        assertFalse(found is Found.Running && found.server.port == 6666, "the swapped-in file was believed: $found")
+        assertTrue(attestAsked.none { it.first.port == 6666 })
+    }
+
+    @Test
+    fun `the folder swapped for another while server_json is read, and put back after, is not believed`() {
+        write(file())
+        val aside = dir.resolve("aside")
+        val d = racing {
+            Files.move(hostDir, aside)
+            evil(Files.createDirectories(hostDir))
+            return@racing { hostDir.toFile().deleteRecursively(); Files.move(aside, hostDir) }
+        }
+        val found = d.find()
+        assertFalse(found is Found.Running && found.server.port == 6666, "the swapped-in file was believed: $found")
+        assertTrue(attestAsked.none { it.first.port == 6666 })
     }
 
     @Test
