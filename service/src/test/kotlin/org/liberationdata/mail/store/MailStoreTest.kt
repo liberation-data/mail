@@ -122,4 +122,50 @@ class MailStoreTest {
         assertEquals(6, c.edges)
         assertEquals(false, store.thread(Ids.thread(acct, "t1"))!!.unread)
     }
+
+    @Test
+    fun `the status's counts agree with the lists and leave other accounts out`() {
+        store.saveFetched(acct, listOf(
+            Mapping.parse(acct, gm("m1", "t1", 1000, listOf("INBOX", "STARRED"))),
+            Mapping.parse(acct, gm("m2", "t2", 2000, listOf("INBOX", "CATEGORY_PROMOTIONS"))),
+            Mapping.parse(acct, gm("m3", "t3", 3000, listOf("SENT"), from = "me@example.com")),
+            Mapping.parse(acct, gm("m4", "t4", 4000, listOf("TRASH", "STARRED"))),
+            Mapping.parse(acct, gm("m5", "t5", 5000, listOf("CATEGORY_PERSONAL"))),
+        ))
+        store.saveStubs(acct, listOf(stub("m6", "t6", 1)))
+        val (m1, t1) = Ids.message(acct, "m1") to Ids.thread(acct, "t1")
+        store.saveContent(listOf(MailStore.Content(m1, t1, BodyNode(m1, t1, acct, 1000, "Hello", "Ada", "Hi", true), listOf(
+            AttachmentNode("$m1:a:1", m1, acct, t1, 1000, "1", null, "a.pdf", "application/pdf", 3, inline = false, listed = true, localPath = "files/a"),
+            AttachmentNode("$m1:a:2", m1, acct, t1, 1000, "2", null, "b.png", "image/png", 3, inline = true, listed = false),
+        ))))
+        store.markBodyless(listOf(Ids.message(acct, "m2")))
+        val other = Ids.account("other@example.com")
+        store.saveAccount(AccountNode(id = other, provider = "gmail", email = "other@example.com"))
+        store.saveFetched(other, listOf(Mapping.parse(other, gm("o1", "u1", 1000, listOf("INBOX")))))
+
+        val shared = store.sharedCounts()
+        val s = store.stored(acct, shared)
+        assertEquals(Place.entries.associate { it.id to store.threads(acct, it, 100, null).size.toLong() }, s.places)
+        assertEquals(Place.entries.associate { it.id to store.placeCount(acct, it) }, s.places)
+        assertEquals(mapOf("inbox" to 1L, "quiet" to 1L, "flagged" to 1L, "sent" to 1L, "drafts" to 0L, "archive" to 1L, "trash" to 1L, "media" to 1L), s.places)
+        assertEquals(MailStore.Counts(messages = 6, fetched = 5, unfetchable = 0, threads = 5, people = shared.people, labels = 6, edges = shared.edges), s.counts)
+        assertEquals(MailStore.ContentCounts(bodies = 1, bodyless = 1, waiting = 3, attachments = 2, listed = 1, files = 1), s.content)
+        assertEquals(s.counts, store.counts(acct))
+        assertEquals(s.content, store.contentCounts(acct))
+        assertEquals(s.places, store.placeCounts(acct))
+        assertEquals(1, store.stored(other, shared).counts.messages)
+        // An account with nothing stored: none of each, not a missing row.
+        assertEquals(0, store.stored(Ids.account("nobody@example.com"), shared).places.values.sum())
+    }
+
+    @Test
+    fun `the status's counts find an account's nodes by index, never by a scan of every node of the label`() {
+        // Each was a scan of every message, thread or file once: 21 of them an account took seconds every 30 on a
+        // mailbox of 20,000 threads. SQLite says SEARCH for a lookup by an index; SCAN (other than of the result) is a scan.
+        for (q in listOf(MailStore.MESSAGE_GROUPS, MailStore.ATTACHMENT_GROUPS) + Place.entries.map(MailStore::placeCountCypher)) {
+            val plan = store.planOf(q, mapOf("a" to acct))
+            assertTrue(plan.any { it.trim().startsWith("SEARCH") && "USING INDEX" in it }, "$q\n${plan.joinToString("\n")}")
+            assertTrue(plan.none { it.trim().startsWith("SCAN n") }, "$q\n${plan.joinToString("\n")}")
+        }
+    }
 }

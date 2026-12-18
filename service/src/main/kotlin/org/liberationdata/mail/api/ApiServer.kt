@@ -72,7 +72,8 @@ import java.util.concurrent.TimeUnit
  *                                       that hold the words; each hit names its files
  *   GET /api/events                     Server-Sent Events: `threads` {kind: mail|content, ids} as threads change
  *   GET /api/ready                      {service: "mail", ready: true}, at once: that the service answers (counts nothing)
- *   GET /api/sync/status                counts, progress, the last historyId
+ *   GET /api/sync/status[?light=1]      counts, progress, the last historyId; light=1 without the counts (stored,
+ *                                       places and content.stored null): lastError, lastSyncAt and the like, at once
  *   POST /api/send                      sends a message (JSON: to, cc, subject, text, html, inReplyTo): through Gmail, or an IMAP account's SMTP; gives {id}
  *   GET /api/models[?check=1]           Mail's local models: whether Fornax4j runs on this computer (state, version) and
  *                                       each role's model (id, title, available, loaded); check=1 looks again first.
@@ -210,7 +211,7 @@ class ApiServer(
         val segments = ex.requestURI.rawPath.split('/').filter { it.isNotEmpty() }.map { URLDecoder.decode(it.replace("+", "%2B"), StandardCharsets.UTF_8) }
         val q = params(ex.requestURI)
         val shown = shown()
-        if (segments == listOf("api", "sync", "status")) return send(ex, 200, status(shown.firstOrNull(), shown))
+        if (segments == listOf("api", "sync", "status")) return send(ex, 200, status(shown.firstOrNull(), shown, light = q["light"] == "1"))
         if (segments == listOf("api", "events")) return events(ex)
         if (segments == listOf("api", "accounts")) return send(ex, 200, accountsJson())
         if (segments == listOf("api", "models")) {
@@ -731,16 +732,20 @@ class ApiServer(
         }
     }
 
-    /** The first account's status as before, and every account's under `accounts`. */
-    /** The first account's status at the top, and every account's under `accounts`: each worked out once (counts are slow). */
-    private fun status(account: String?, shown: Set<String>): Map<String, Any?> {
-        val each = shown.associateWith(::accountStatus)
-        return (each[account] ?: accountStatus(account)) + mapOf("accounts" to shown.map { each.getValue(it) })
+    /**
+     * The first account's status at the top, and every account's under `accounts`: each worked out once, and what the
+     * accounts share (people, relationships) counted once. [light] leaves the counts out (`stored`, `places` and
+     * `content.stored` are null): the sync's state alone, at once however large the mailbox, for the app's sign-in check.
+     */
+    private fun status(account: String?, shown: Set<String>, light: Boolean): Map<String, Any?> {
+        val shared = if (light || shown.isEmpty()) null else store.sharedCounts()
+        val each = shown.associateWith { accountStatus(it, shared) }
+        return (each[account] ?: accountStatus(account, shared)) + mapOf("accounts" to shown.map { each.getValue(it) })
     }
 
-    private fun accountStatus(account: String?): Map<String, Any?> {
+    private fun accountStatus(account: String?, shared: MailStore.SharedCounts?): Map<String, Any?> {
         val a = account?.let(store::account)
-        val counts = account?.let(store::counts)
+        val counts = if (account != null && shared != null) store.stored(account, shared) else null
         val p = engineOf(account)?.progress
         val c = contentOf(account)?.progress
         return mapOf(
@@ -751,8 +756,8 @@ class ApiServer(
             "historyId" to a?.historyId,
             "startHistoryId" to a?.startHistoryId,
             "mailbox" to mapOf("messagesTotal" to a?.messagesTotal, "threadsTotal" to a?.threadsTotal),
-            "stored" to counts,
-            "places" to account?.let(store::placeCounts),
+            "stored" to counts?.counts,
+            "places" to counts?.places,
             "listed" to a?.listed,
             "fetchedThisRun" to p?.fetchedThisRun?.get(),
             "firstSyncStartedAt" to iso(a?.firstSyncStartedAt),
@@ -762,7 +767,7 @@ class ApiServer(
             /** Messages stored before Mail kept threading headers, still to have them read; null until a run counts. */
             "threadingToRead" to p?.threadingLeft,
             "content" to mapOf(
-                "stored" to account?.let(store::contentCounts),
+                "stored" to counts?.content,
                 "activity" to c?.phase,
                 "bodiesThisRun" to c?.bodiesThisRun?.get(),
                 "filesThisRun" to c?.filesThisRun?.get(),

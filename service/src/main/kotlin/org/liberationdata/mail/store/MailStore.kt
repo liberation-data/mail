@@ -1010,38 +1010,74 @@ class MailStore(file: Path) : AutoCloseable {
         ).bind(mapOf("a" to account, "since" to since, "n" to limit)).transform(AttachmentNode::class.java),
     )
 
-    data class ContentCounts(val bodies: Long, val bodyless: Long, val waiting: Long, val attachments: Long, val listed: Long, val files: Long)
-
-    fun contentCounts(account: String): ContentCounts = ContentCounts(
-        bodies = count("MATCH (m:Message) WHERE m.account = \$a AND m.bodyFetched = true RETURN count(m)", mapOf("a" to account)),
-        bodyless = count("MATCH (m:Message) WHERE m.account = \$a AND m.bodyFetched = false RETURN count(m)", mapOf("a" to account)),
-        waiting = count("MATCH (m:Message) WHERE m.account = \$a AND m.fetched = true AND m.bodyFetched IS NULL RETURN count(m)", mapOf("a" to account)),
-        attachments = count("MATCH (a:Attachment) WHERE a.account = \$a RETURN count(a)", mapOf("a" to account)),
-        listed = count("MATCH (a:Attachment) WHERE a.account = \$a AND a.listed = true RETURN count(a)", mapOf("a" to account)),
-        files = count("MATCH (a:Attachment) WHERE a.account = \$a AND a.localPath IS NOT NULL RETURN count(a)", mapOf("a" to account)),
-    )
-
     /** Bodies matching [query] by Drivine's full-text index (BM25), best first, scores in [0, 1]. */
     fun matching(query: String, topK: Int): List<Pair<BodyNode, Double>> =
         gom.loadMatching(BodyNode::class.java, query, topK).map { it.value to it.score }
 
     data class Counts(val messages: Long, val fetched: Long, val unfetchable: Long, val threads: Long, val people: Long, val labels: Long, val edges: Long)
+    data class ContentCounts(val bodies: Long, val bodyless: Long, val waiting: Long, val attachments: Long, val listed: Long, val files: Long)
+    /** What every account shares: people and relationships, counted once however many accounts are shown. */
+    data class SharedCounts(val people: Long, val edges: Long)
+    /** One account's counts for GET /api/sync/status: what is stored, how many threads each place lists, the content. */
+    data class StoredCounts(val counts: Counts, val places: Map<String, Long>, val content: ContentCounts)
 
-    fun counts(account: String): Counts = Counts(
-        messages = count("MATCH (m:Message) WHERE m.account = \$a RETURN count(m)", mapOf("a" to account)),
-        fetched = count("MATCH (m:Message) WHERE m.account = \$a AND m.fetched = true RETURN count(m)", mapOf("a" to account)),
-        unfetchable = count("MATCH (m:Message) WHERE m.account = \$a AND m.fetched = false RETURN count(m)", mapOf("a" to account)),
-        threads = count("MATCH (t:Thread) WHERE t.account = \$a AND t.mailbox IS NOT NULL RETURN count(t)", mapOf("a" to account)),
+    // GET /api/sync/status asks for these, and on a mailbox of 20,000 threads a count a query (21 an account, two of
+    // them the same for every account) took seconds. Now an account's messages, and its files, are each read in one
+    // pass, grouped by the values counted: a sum(CASE …) for each count reads them once too, but took longer on SQLite
+    // than a pass each. Each finds the account's nodes by an index on `account`, matched inline (`{account: $a}`).
+
+    fun sharedCounts(): SharedCounts = SharedCounts(
         people = count("MATCH (p:Person) RETURN count(p)", emptyMap()),
-        labels = count("MATCH (l:Label) WHERE l.account = \$a RETURN count(l)", mapOf("a" to account)),
         edges = count("MATCH ()-[e]->() RETURN count(e)", emptyMap()),
     )
 
-    /** How many threads each place lists. */
+    /** Every count of [account] the status shows, with [shared] counted once for every account. */
+    fun stored(account: String, shared: SharedCounts = sharedCounts()): StoredCounts {
+        val m = messageGroups(account)
+        val places = placeCounts(account)
+        return StoredCounts(counts(account, m, shared), places, contentCounts(account, m))
+    }
+
+    fun counts(account: String): Counts = counts(account, messageGroups(account), sharedCounts())
+
+    private fun counts(account: String, m: List<Map<*, *>>, shared: SharedCounts) = Counts(
+        messages = m.total(),
+        fetched = m.total { it["f"] == true },
+        unfetchable = m.total { it["f"] == false },
+        threads = count("MATCH (t:Thread {account: \$a}) WHERE t.mailbox IS NOT NULL RETURN count(t)", mapOf("a" to account)),
+        people = shared.people,
+        labels = count("MATCH (l:Label {account: \$a}) RETURN count(l)", mapOf("a" to account)),
+        edges = shared.edges,
+    )
+
+    fun contentCounts(account: String): ContentCounts = contentCounts(account, messageGroups(account))
+
+    private fun contentCounts(account: String, m: List<Map<*, *>>): ContentCounts {
+        val a = groups(ATTACHMENT_GROUPS, account)
+        return ContentCounts(
+            bodies = m.total { it["b"] == true },
+            bodyless = m.total { it["b"] == false },
+            waiting = m.total { it["f"] == true && it["b"] == null },
+            attachments = a.total(),
+            listed = a.total { it["l"] == true },
+            files = a.total { it["p"] == true },
+        )
+    }
+
+    /** How many threads each place lists: a count each, by the index on account and mailbox. */
     fun placeCounts(account: String): Map<String, Long> = Place.entries.associate { p -> p.id to placeCount(account, p) }
 
-    fun placeCount(account: String, place: Place): Long =
-        count("MATCH (t:Thread) WHERE t.account = \$a AND ${placeWhere(place)} RETURN count(t)", mapOf("a" to account))
+    fun placeCount(account: String, place: Place): Long = count(placeCountCypher(place), mapOf("a" to account))
+
+    private fun messageGroups(account: String) = groups(MESSAGE_GROUPS, account)
+
+    /** The rows of a grouped count ([MESSAGE_GROUPS], [ATTACHMENT_GROUPS]): the values grouped by, and `n`. */
+    private fun groups(cypher: String, account: String): List<Map<*, *>> = pm.query(
+        QuerySpecification.withStatement(cypher).bind(mapOf("a" to account)).transform(Map::class.java),
+    )
+
+    private fun List<Map<*, *>>.total(where: (Map<*, *>) -> Boolean = { true }): Long =
+        filter(where).sumOf { (it["n"] as Number).toLong() }
 
     private fun count(cypher: String, params: Map<String, Any?>): Long =
         pm.query(QuerySpecification.withStatement(cypher).bind(params).transform(Long::class.javaObjectType)).firstOrNull() ?: 0
@@ -1058,6 +1094,19 @@ class MailStore(file: Path) : AutoCloseable {
         internal const val BY_SUBJECT = "UNWIND \$rows AS r MATCH (m:Message {subjectKey: r.k}) WHERE m.at >= r.lo AND m.at <= r.hi RETURN properties(m)"
         /** The thread whose id each conversation in `$ids` is, when it names none (a conversation by its own id). */
         internal const val MEMBERS_BY_ID = "UNWIND \$ids AS id MATCH (t:Thread {id: id}) WHERE t.conversation IS NULL RETURN {a: id, b: t.id}"
+
+        /** How many of an account's threads [place] lists. */
+        internal fun placeCountCypher(place: Place) = "MATCH (t:Thread {account: \$a}) WHERE ${placeWhere(place)} RETURN count(t)"
+
+        /** An account's messages, counted by whether each is fetched (`f`) and has its body (`b`), in one pass. */
+        internal const val MESSAGE_GROUPS =
+            "MATCH (m:Message {account: \$a}) WITH m.fetched AS f, m.bodyFetched AS b, count(m) AS n RETURN {f: f, b: b, n: n}"
+        /**
+         * An account's files, counted by whether each is listed (`l`) and on disk (`p`), in one pass. Files saved
+         * before attachments named their account are not counted.
+         */
+        internal const val ATTACHMENT_GROUPS =
+            "MATCH (a:Attachment {account: \$a}) WITH a.listed AS l, a.localPath IS NOT NULL AS p, count(a) AS n RETURN {l: l, p: p, n: n}"
 
         /** MIME part ids (`0`, `0.1`, `0.10`) in tree order, not as strings sort. */
         val PART_ORDER: Comparator<String> = Comparator { a, b ->

@@ -236,7 +236,8 @@ let expiredAt = null;
 function watchSignIn() {
   const timer = setInterval(async () => {
     if (!service.url) return;
-    const status = await svc.serviceStatus(service.url);
+    // The light status: lastError and lastSyncAt, without the counts, which take a while in a large mailbox.
+    const status = await svc.serviceStatus(service.url, 10000, { light: true });
     if (!status) return;
     const said = svc.signInFromError(status.lastError);
     if (said) {

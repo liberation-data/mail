@@ -53,12 +53,13 @@ function freePort() {
 /**
  * The Mail service's status at url (http://127.0.0.1:<port>), or null when nothing answers there within timeoutMs,
  * or what answers is not a Mail service. Bounded, since a process that holds the port but never answers would
- * otherwise keep the app waiting for ever.
+ * otherwise keep the app waiting for ever. light asks for the status without its counts (?light=1): the sync's state,
+ * lastError and lastSyncAt, read at once however large the mailbox; a service from before light=1 counts anyway.
  */
-// Ten seconds: the status counts every account's mail, which takes seconds in a large mailbox.
-async function serviceStatus(url, timeoutMs = 10000) {
+// Ten seconds: the full status counts every account's mail, which can take a while in a large mailbox.
+async function serviceStatus(url, timeoutMs = 10000, { light = false } = {}) {
   try {
-    const res = await fetch(`${url}/api/sync/status`, { signal: AbortSignal.timeout(timeoutMs), headers: { accept: 'application/json' } });
+    const res = await fetch(`${url}/api/sync/status${light ? '?light=1' : ''}`, { signal: AbortSignal.timeout(timeoutMs), headers: { accept: 'application/json' } });
     if (!res.ok) return null;
     const json = await res.json();
     return json && typeof json === 'object' && 'running' in json && 'stored' in json ? json : null;
@@ -86,12 +87,13 @@ async function serviceReady(url, timeoutMs = 2000) {
 /**
  * What a Mail service at url says it is: its ready check, at once, else (a service from before /api/ready) its
  * status. So one whose status counts slowly is still known, and so is an older one left running across an upgrade.
- * A ready one's status is asked too, briefly: its lastError tells a sign-in that has expired; a slow one just adds none.
+ * A ready one's light status is asked too, briefly: its lastError tells a sign-in that has expired; a slow one just
+ * adds none.
  */
 async function serviceAnswers(url) {
   const ready = await serviceReady(url);
-  if (!ready) return serviceStatus(url);
-  return { ...(await serviceStatus(url, 1500)), ...ready };
+  if (!ready) return serviceStatus(url, 10000, { light: true });
+  return { ...(await serviceStatus(url, 1500, { light: true })), ...ready };
 }
 
 /**

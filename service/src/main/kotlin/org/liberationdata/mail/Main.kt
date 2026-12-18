@@ -200,11 +200,12 @@ private fun gmail() = GmailClient(OAuthToken(tokenFile), log = ::say)
 private fun printCounts(store: MailStore, account: String?) {
     if (account == null) return say("No account synced yet")
     val a = store.account(account)
-    val c = store.counts(account)
+    val stored = store.stored(account)
+    val c = stored.counts
     say("Mailbox: ${a?.messagesTotal} messages, ${a?.threadsTotal} threads; phase ${a?.phase}, historyId ${a?.historyId}")
     say("Stored: ${c.messages} messages (${c.fetched} fetched), ${c.threads} threads, ${c.people} people, ${c.labels} labels, ${c.edges} relationships")
-    say("Places: ${store.placeCounts(account)}")
-    val cc = store.contentCounts(account)
+    say("Places: ${stored.places}")
+    val cc = stored.content
     say("Bodies: ${cc.bodies} stored, ${cc.waiting} to fetch, ${cc.bodyless} with none; attachments: ${cc.attachments} (${cc.listed} listed), ${cc.files} files on disk")
     say("Database: ${Files.size(dbFile) / 1024 / 1024} MB (+ WAL ${dbFile.resolveSibling(dbFile.fileName.toString() + "-wal").let { if (Files.exists(it)) Files.size(it) / 1024 / 1024 else 0 }} MB)")
 }

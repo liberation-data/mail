@@ -71,7 +71,8 @@ data class AccountNode(
 @NodeFragment(labels = ["Message"])
 data class MessageNode(
     @NodeId @Unique val id: String,
-    val account: String,
+    /** Indexed for an account's counts (GET /api/sync/status), found by `{account: $a}`. */
+    @RangeIndex val account: String,
     val providerId: String,
     @RangeIndex val threadId: String,
     val fetched: Boolean? = null,
@@ -189,7 +190,8 @@ data class LabelNode(
 data class AttachmentNode(
     @NodeId @Unique val id: String,
     @RangeIndex val messageId: String,
-    val account: String? = null,
+    /** Indexed for an account's counts (GET /api/sync/status), found by `{account: $a}`. */
+    @RangeIndex val account: String? = null,
     val threadId: String? = null,
     /** The message's time, epoch millis: what the 14-day preload and the Media grid go by. */
     @RangeIndex val at: Long? = null,
