@@ -3,6 +3,7 @@ package org.liberationdata.mail.models
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import java.net.URI
+import java.nio.file.DirectoryStream
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.Path
@@ -40,7 +41,8 @@ import java.util.concurrent.TimeoutException
  *     it is still stuck no other read is started (the same reason), so at most one thread is ever stuck; once it ends,
  *     discovery goes on as before. It is looked up in its folder as opened once ([readChecked]), and believed only if
  *     that folder wasn't modified while it was read: another user who swaps a folder on the way, or server.json, for
- *     their own and puts it back after can't have theirs read. The folders' permissions aren't checked: a group-writable
+ *     their own and puts it back after can't have theirs read. Where Java can't look a file up in a folder as opened
+ *     once (no SecureDirectoryStream: macOS before Java 25) it isn't read, and no server is found. The folders' permissions aren't checked: a group-writable
  *     home (umask 002), LDAP or sssd groups, macOS and containers all just work.
  *   - A file is believed only when it is this user's alone (POSIX: not a link, no group or other permissions; the
  *     server writes it 0600), and its url is http on a literal loopback address with a port that matches `port`. Then the stale check: a
@@ -92,6 +94,8 @@ class ServerDiscovery(
     private val log: (String) -> Unit = {},
     /** Reads up to [MAX_BYTES] + 1 bytes of server.json from what `open` opens ([readCapped]; replaced in tests). */
     private val read: (open: () -> SeekableByteChannel) -> ByteArray = { readCapped(it()) },
+    /** Opens server.json's folder ([Files.newDirectoryStream]; replaced in tests, to be one that isn't secure). */
+    private val openFolder: (Path) -> DirectoryStream<Path> = { Files.newDirectoryStream(it) },
 ) {
     private val json = jacksonObjectMapper()
 
@@ -198,27 +202,26 @@ class ServerDiscovery(
     }
 
     /**
-     * server.json's bytes, from its folder's real path (links followed once) as opened once, a [SecureDirectoryStream]
-     * where the OS gives one: server.json is looked up in that open folder, never through a link, so a folder on the way
-     * swapped for another after it is opened leads nowhere new. Believed only when it is this user's alone
-     * ([ownersAlone]; the server writes it 0600) before and after the read, the same file, and its folder unmodified:
-     * any rename in it, a file swapped in and put back included, changes the folder's modified time.
+     * server.json's bytes, from its folder's real path (links followed once) as opened once, a [SecureDirectoryStream]:
+     * server.json is looked up in that open folder, never through a link, so a folder on the way swapped for another
+     * after it is opened leads nowhere new. Believed only when it is this user's alone ([ownersAlone]; the server writes
+     * it 0600) before and after the read, the same file, and its folder unmodified: any rename in it, a file swapped in
+     * and put back included, changes the folder's modified time. Where Java gives no [SecureDirectoryStream] (macOS
+     * before Java 25) it isn't read at all ([NO_SECURE_LOOKUP]): looked up by path, a folder on the way swapped and put
+     * back while it is read would go unseen.
      */
     private fun readChecked(named: Path): ByteArray {
         if (!Files.isRegularFile(named)) throw NotBelieved("no server.json")
         val folder = runCatching { named.parent.toRealPath() }.getOrNull() ?: throw NotBelieved("no server.json")
         val name = folder.fileSystem.getPath("server.json")
-        return Files.newDirectoryStream(folder).use { stream ->
-            val dir = stream as? SecureDirectoryStream<Path>
+        return openFolder(folder).use { stream ->
+            val dir = stream as? SecureDirectoryStream<Path> ?: throw NotBelieved(NO_SECURE_LOOKUP)
             fun state(): Any? {
-                val alone = ownersAlone(dir?.getFileAttributeView(name, PosixFileAttributeView::class.java, LinkOption.NOFOLLOW_LINKS)
-                    ?: Files.getFileAttributeView(folder.resolve(name), PosixFileAttributeView::class.java, LinkOption.NOFOLLOW_LINKS)) ?: return null
-                val view = dir?.getFileAttributeView(BasicFileAttributeView::class.java) ?: Files.getFileAttributeView(folder, BasicFileAttributeView::class.java)
-                return alone to view.readAttributes().lastModifiedTime()
+                val alone = ownersAlone(dir.getFileAttributeView(name, PosixFileAttributeView::class.java, LinkOption.NOFOLLOW_LINKS)) ?: return null
+                return alone to dir.getFileAttributeView(BasicFileAttributeView::class.java).readAttributes().lastModifiedTime()
             }
             val before = state() ?: throw NotBelieved("server.json is a link, another user's, or others may read it")
-            val bytes = read { dir?.newByteChannel(name, setOf(StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS))
-                ?: Files.newByteChannel(folder.resolve(name), StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS) }
+            val bytes = read { dir.newByteChannel(name, setOf(StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS)) }
             if (bytes.size > MAX_BYTES) throw NotBelieved("server.json unreadable")
             if (state() != before) throw NotBelieved("server.json changed while it was read")
             bytes
@@ -245,6 +248,8 @@ class ServerDiscovery(
         const val READ_TIMEOUT_MS = 2_000L
         /** Why no server is found when server.json's read didn't end in time, or an earlier one still hasn't. */
         const val NOT_READ_IN_TIME = "server.json could not be read in time (is it a FIFO or on a hung file system?)"
+        /** Why no server is found where Java can't look a file up in a folder as opened once (macOS before Java 25). */
+        const val NO_SECURE_LOOKUP = "server.json can't be read safely with this Java (on a Mac, Java 25 or later is needed)"
         /**
          * Loopback addresses, as literals only: a name such as `localhost` is resolved (hosts file, maybe DNS) once for
          * the attestation and again for each request, and could reach a different listener at the same port each time.

@@ -310,6 +310,27 @@ class ServerDiscoveryTest {
     }
 
     @Test
+    fun `without a SecureDirectoryStream (macOS before Java 25) server_json is not read, so a folder swapped and put back can't be`() {
+        write(file())
+        val aside = dir.resolve("aside")
+        val swaps = java.util.concurrent.atomic.AtomicInteger()
+        val d = ServerDiscovery(env = mapOf("FORNAX_DATA_DIR" to dir.toString())::get, osName = "Linux", hostName = { "test-box" },
+            pidAlive = { true }, attest = { url, k -> attestAsked += url to k.bearer(); true },
+            openFolder = { folder -> val s = Files.newDirectoryStream(folder); object : java.nio.file.DirectoryStream<Path> by s {} },
+            read = { open ->
+                swaps.incrementAndGet()
+                Files.move(hostDir, aside)
+                evil(Files.createDirectories(hostDir))
+                try { ServerDiscovery.readCapped(open()) } finally { hostDir.toFile().deleteRecursively(); Files.move(aside, hostDir) }
+            })
+        val found = d.find()
+        assertFalse(found is Found.Running && found.server.port == 6666, "the swapped-in file was believed: $found")
+        assertTrue(attestAsked.none { it.first.port == 6666 })
+        assertEquals(Found.NotRunning(ServerDiscovery.NO_SECURE_LOOKUP), found)
+        assertEquals(0, swaps.get())
+    }
+
+    @Test
     fun `a normal Fedora setup is found - umask 002, group-writable folders, the data dir in the home folder`() {
         val user = System.getProperty("user.name")
         for (homeMode in listOf("rwx------", "rwxr-x---", "rwxr-xr-x")) {
