@@ -48,7 +48,7 @@ class KeyringSecrets(
     override fun check(value: String) {
         val bytes = value.toByteArray(Charsets.UTF_16LE).size
         if (maxBytes != null && bytes > maxBytes) {
-            throw SecretTooLargeException("Windows Credential Manager keeps at most $maxBytes bytes in an entry, and this sign-in needs $bytes.")
+            throw SecretTooLargeException("Windows Credential Manager keeps at most $maxBytes bytes in an entry, and this one needs $bytes.")
         }
     }
 

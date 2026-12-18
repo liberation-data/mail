@@ -66,7 +66,7 @@ class KeyringSecretsTest {
         val windows = KeyringSecrets("Liberation Data Mail (test)", maxBytes = KeyringSecrets.WINDOWS_MAX_BYTES)
         windows.check("p".repeat(1280))
         val e = assertFailsWith<SecretTooLargeException> { windows.put("imap:ada@example.org", "p".repeat(1281)) }
-        assertEquals("Windows Credential Manager keeps at most 2560 bytes in an entry, and this sign-in needs 2562.", e.message)
+        assertEquals("Windows Credential Manager keeps at most 2560 bytes in an entry, and this one needs 2562.", e.message)
         KeyringSecrets("Liberation Data Mail (test)", maxBytes = null).check("p".repeat(100_000))
     }
 
@@ -105,7 +105,7 @@ class KeyringSecretsTest {
             val accounts = Accounts(store, secrets, AccountList(dir.resolve("accounts.json")), ContentFiles(dir), null, gmailFor = { error("no sync here") }, signIn = null, sync = false, log = {})
             accounts.migrate(dir.resolve("no-token.json"))
             val e = assertFailsWith<ImapSettingsException> { accounts.addImap(ImapRequest(email = "ada@example.org", service = org.liberationdata.mail.imap.Presets.OTHER, imapHost = "127.0.0.1", imapPort = 1, imapSecurity = org.liberationdata.mail.imap.Security.NONE), "p".repeat(1281)) }
-            assertTrue(e.message!!.startsWith("Mail can't keep this password: Windows Credential Manager keeps at most 2560 bytes"), e.message)
+            assertEquals("Mail can't keep this password: Windows Credential Manager keeps at most 2560 bytes in an entry, and this one needs 2562.", e.message)
             assertTrue(secrets.kept.isEmpty())
 
             val huge = gmailToken(253).put("refresh_token", "r".repeat(2000))
