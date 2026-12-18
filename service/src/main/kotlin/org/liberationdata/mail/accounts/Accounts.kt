@@ -308,7 +308,7 @@ class Accounts(
         val imapOutbox = ImapOutbox(connection, store, id, nameFor = ::nameOf, log = log, syncSoon = { syncNow.offer(Unit) })
         val outbox = OnceOutbox(imapOutbox, imapOutbox::findSent, service = service)
         // Push: a second connection of its own, waiting in IDLE on the Inbox, that wakes the sync when mail comes.
-        val idleConnection = ImapConnection(settings, { signIns.get(entry.secretName) }, readTimeoutMillis = ImapIdle.readTimeout(idleRenewMillis))
+        val idleConnection = ImapConnection(settings, { signIns.get(entry.secretName) }, readTimeoutMillis = ImapIdle.READ_TIMEOUT_MILLIS)
         val idle = ImapIdle(idleConnection, wake = { syncNow.offer(Unit) }, log = log, renewMillis = idleRenewMillis)
         run = AccountRun(id, entry.email, engine, content, outbox, ImapChanges(connection, store, id, log, syncSoon = { syncNow.offer(Unit) }), syncNow, everyMillis, log, onStop = connection::close, refused = { connection.refused }, sendRefused = { imapOutbox.refused }, idle = idle)
         runs[id] = run

@@ -61,8 +61,9 @@ class ImapIdleTest {
         pw: String = password,
         renewMillis: Long = 60_000,
         offersIdle: ((ImapConnection) -> Boolean)? = null,
+        readTimeoutMillis: Int = ImapIdle.READ_TIMEOUT_MILLIS,
     ): ImapIdle {
-        val c = ImapConnection(settings(port), { pw }, 5_000, ImapIdle.readTimeout(renewMillis))
+        val c = ImapConnection(settings(port), { pw }, 5_000, readTimeoutMillis)
         val i = if (offersIdle == null) ImapIdle(c, { wakes.incrementAndGet() }, { logged += it }, renewMillis = renewMillis, firstRetryMillis = 50, lastRetryMillis = 400)
         else ImapIdle(c, { wakes.incrementAndGet() }, { logged += it }, renewMillis = renewMillis, firstRetryMillis = 50, lastRetryMillis = 400, offersIdle = offersIdle)
         idles += i
@@ -227,8 +228,106 @@ class ImapIdleTest {
         assertTrue(Thread.getAllStackTraces().keys.none { it.name == "idle $email" && it.isAlive })
     }
 
+    @Test
+    fun `the default renewal finds a silently dead connection within about 12 minutes`() {
+        assertEquals(10 * 60_000L, ImapIdle.RENEW_MILLIS)
+        assertTrue(ImapIdle.RENEW_MILLIS + ImapIdle.READ_TIMEOUT_MILLIS <= 12 * 60_000L)
+    }
+
+    @Test
+    fun `read timeouts while idling don't end IDLE on a live connection`() {
+        val proxy = Proxy(green.imap.port).also { closers += it }
+        val i = idle(port = proxy.port, renewMillis = 60_000, readTimeoutMillis = 200)
+        idling(i)
+        Thread.sleep(1_000)
+        assertEquals(1, proxy.accepted.get(), "still the first connection; log: $logged")
+        assertEquals(1, i.idles)
+        deliver("Still listening")
+        assertTrue(waitFor { wakes.get() >= 1 }, "woken")
+    }
+
+    @Test
+    fun `a connection that dies silently right after mail came is found by renewal plus the read timeout`() {
+        // No reset, no close (a NAT drop): only the renewal's DONE, unanswered, and the read timeout show it is dead.
+        val proxy = Proxy(green.imap.port).also { closers += it }
+        val i = idle(port = proxy.port, renewMillis = 2_000, readTimeoutMillis = 500)
+        idling(i)
+        val began = System.currentTimeMillis()
+        Thread.sleep(1_300)
+        // Mail just before the renewal: the reader's next read starts now, not when IDLE began.
+        deliver("Just before")
+        Thread.sleep(150)
+        proxy.freeze()
+        // Found by about renewal (2 s) + read timeout (0.5 s); a read timeout counted from the last mail would be ~3.8 s.
+        assertTrue(waitFor(6_000) { proxy.accepted.get() >= 2 }, "connected again; log: $logged")
+        val took = System.currentTimeMillis() - began
+        assertTrue(took < 3_000, "found after $took ms")
+    }
+
+    @Test
+    fun `stopping on a silently dead connection still ends the idle thread`() {
+        val proxy = Proxy(green.imap.port).also { closers += it }
+        val i = idle(port = proxy.port, renewMillis = 60_000, readTimeoutMillis = 500)
+        idling(i)
+        proxy.freeze()
+        i.stop()
+        assertTrue(i.join(5_000), "the idle thread ended; log: $logged")
+    }
+
+    @Test
+    fun `starting and stopping many times leaves no threads behind`() {
+        fun ours() = Thread.getAllStackTraces().keys.filter { it.isAlive && (it.name.startsWith("idle ") || "EventQueue" in it.name) }
+        val before = ours().size
+        repeat(8) {
+            val i = idle()
+            idling(i)
+            i.stop()
+            assertTrue(i.join(3_000))
+        }
+        assertTrue(waitFor { ours().size <= before }, "left: ${ours().map { it.name }}")
+    }
+
+    @Test
+    fun `reconnecting many times leaves no threads behind`() {
+        val proxy = Proxy(green.imap.port).also { closers += it }
+        val i = idle(port = proxy.port)
+        idling(i)
+        fun queues() = Thread.getAllStackTraces().keys.count { it.isAlive && "EventQueue" in it.name }
+        val before = queues()
+        for (n in 2..6) {
+            proxy.cut()
+            assertTrue(waitFor { i.idles >= n }, "connected again ($n); log: $logged")
+        }
+        Thread.sleep(300)
+        assertTrue(queues() <= before + 1, "event threads ${queues()}, were $before")
+    }
+
+    @Test
+    fun `a server that accepts the login and drops each connection at once is tried with growing waits`() {
+        val proxy = Proxy(green.imap.port, dropAfterMillis = 150).also { closers += it }
+        val i = idle(port = proxy.port)
+        Thread.sleep(2_500)
+        // Each try lasts ~150 ms, then waits 50, 100, 200, 400, 400… ms: about 6 in 2.5 s, not one a round trip.
+        assertTrue(proxy.accepted.get() in 2..9, "tried ${proxy.accepted.get()} times; log: $logged")
+        assertTrue(i.running)
+    }
+
+    @Test
+    fun `a password turned down after a drop stops it, without trying it again`() {
+        val proxy = Proxy(green.imap.port).also { closers += it }
+        val i = idle(port = proxy.port)
+        idling(i)
+        user.password = "changed-elsewhere"
+        proxy.cut()
+        assertTrue(i.join(5_000), "ended; log: $logged")
+        assertEquals("refused", i.ended)
+        Thread.sleep(500)
+        assertEquals(2, proxy.accepted.get(), "the turned-down password tried once")
+        assertFalse(logged.any { password in it || "changed-elsewhere" in it })
+    }
+
     /** A TCP relay in front of GreenMail that the test can cut, as a network or a server dropping the connection would. */
-    private class Proxy(private val target: Int, private val refuse: Boolean = false) : AutoCloseable {
+    private class Proxy(private val target: Int, private val refuse: Boolean = false, private val dropAfterMillis: Long = 0) : AutoCloseable {
         private val server = ServerSocket(0, 50, InetAddress.getLoopbackAddress())
         val port = server.localPort
         val accepted = AtomicInteger()
@@ -245,12 +344,27 @@ class ImapIdleTest {
                     sockets += upstream
                     pipe(client, upstream)
                     pipe(upstream, client)
+                    if (dropAfterMillis > 0) Thread({ Thread.sleep(dropAfterMillis); runCatching(client::close); runCatching(upstream::close) }, "proxy drop").apply { isDaemon = true }.start()
                 }
             }, "proxy").apply { isDaemon = true }.start()
         }
 
+        /** Set: bytes are read and dropped both ways, nothing closed, as a connection lost without a reset. */
+        @Volatile private var frozen = false
+
+        fun freeze() { frozen = true }
+
         private fun pipe(from: Socket, to: Socket) = Thread({
-            runCatching { from.getInputStream().transferTo(to.getOutputStream()) }
+            runCatching {
+                val buf = ByteArray(8192)
+                val input = from.getInputStream()
+                val out = to.getOutputStream()
+                while (true) {
+                    val n = input.read(buf)
+                    if (n < 0) break
+                    if (!frozen) { out.write(buf, 0, n); out.flush() }
+                }
+            }
             runCatching { from.close() }
             runCatching { to.close() }
         }, "proxy pipe").apply { isDaemon = true }.start()

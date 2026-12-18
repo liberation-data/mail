@@ -20,13 +20,14 @@ import java.util.concurrent.atomic.AtomicBoolean
  * Never on the account's shared [ImapConnection]: a connection in IDLE can do nothing else. A server that doesn't offer
  * IDLE gets nothing more: its mail comes with the sync's rounds, as before.
  *
- * IDLE is ended and begun again every [renewMillis] (servers may drop a connection idle for 30 minutes). A dropped
+ * IDLE is ended and begun again every [renewMillis] (servers may drop a connection idle for 30 minutes), which also
+ * finds a connection that died silently: the DONE goes unanswered, and the read timeout ends it. A dropped
  * connection is made again after a wait that doubles from [firstRetryMillis] to [lastRetryMillis], and the sync woken
  * once it is back (mail may have come meanwhile). A password the server turns down stops it until the account is
  * signed in to again (which starts a new one); nothing is logged of the password or the server's words.
  */
 class ImapIdle(
-    /** The idle connection: its own, with the account's settings and password, and a read timeout longer than [renewMillis]. */
+    /** The idle connection: its own, with the account's settings and password, and a read timeout of [READ_TIMEOUT_MILLIS]. */
     private val connection: ImapConnection,
     private val wake: () -> Unit,
     private val log: (String) -> Unit = {},
@@ -167,10 +168,17 @@ class ImapIdle(
     }
 
     companion object {
-        /** RFC 2177: servers may end IDLE after 30 minutes, so clients renew it within 29; Mail does every 25. */
-        const val RENEW_MILLIS = 25 * 60_000L
+        /**
+         * RFC 2177: servers may end IDLE after 30 minutes, so clients renew it within 29. Mail does every 10, so a
+         * connection that died silently (a NAT drop: no reset) is found within [RENEW_MILLIS] + [READ_TIMEOUT_MILLIS].
+         */
+        const val RENEW_MILLIS = 10 * 60_000L
 
-        /** The idle connection's read timeout: longer than [renewMillis], so a dead connection is found after at most this. */
-        fun readTimeout(renewMillis: Long): Int = (renewMillis + 120_000).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+        /**
+         * The idle connection's read timeout. Angus ignores one while in IDLE and reads again, so it ends nothing on a
+         * live connection; once the renewal has sent DONE, the next one ends a dead connection. Not longer than the
+         * renewal: a read restarted by mail just before it would otherwise put that off by a whole timeout.
+         */
+        const val READ_TIMEOUT_MILLIS = 2 * 60_000
     }
 }
