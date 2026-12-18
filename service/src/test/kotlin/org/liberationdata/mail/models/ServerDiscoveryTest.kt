@@ -17,29 +17,32 @@ import kotlin.test.assertTrue
 /** Discovery by Fornax4j's contract (fornax#939), on temp folders only: never the real ~/.local/share/fornax. */
 class ServerDiscoveryTest {
     private val dir: Path = Files.createTempDirectory("fornax-discovery")
+    /** This machine's folder in [dir], for the host name the tests give. */
+    private val hostDir: Path = dir.resolve("test-box")
     private val token = "kM3vSECRETtokenDoNotLog_abcdefghijklmnopqrstu"
-    private val logs = mutableListOf<String>()
-    private val healthAsked = mutableListOf<Pair<URI, String>>()
-    private var healthAnswer: Int? = 200
+    private val logs = java.util.Collections.synchronizedList(mutableListOf<String>())
+    /** Each attestation asked: the url, and the key's Bearer header (to check which key it was; the fake sends nothing). */
+    private val attestAsked = mutableListOf<Pair<URI, String>>()
+    private var attests = true
     private var alive = true
-    /** When the OS says the pid started (null: it doesn't say). */
-    private var osStarted: java.time.Instant? = null
 
-    private fun discovery(env: Map<String, String> = mapOf("FORNAX_DATA_DIR" to dir.toString()), os: String = "Linux", home: String = "/home/ada", user: String = System.getProperty("user.name")) =
+    private fun discovery(env: Map<String, String> = mapOf("FORNAX_DATA_DIR" to dir.toString()), os: String = "Linux", home: String = "/home/ada",
+                          user: String = System.getProperty("user.name"), host: String? = "Test-Box.local", credentials: ServerCredentials = ServerCredentials.DISCOVERY_TOKEN) =
         ServerDiscovery(
             env = env::get,
             osName = os,
             home = home,
             user = user,
+            hostName = { host },
             pidAlive = { alive },
-            pidStarted = { osStarted },
-            health = { url, t -> healthAsked += url to t; healthAnswer },
+            credentials = credentials,
+            attest = { url, k -> attestAsked += url to k.bearer(); attests },
             log = { logs += it },
         )
 
-    /** As the server writes it: owner-only (0600). */
-    private fun write(text: String, perms: String = "rw-------"): Path =
-        Files.writeString(dir.resolve("server.json"), text).also { Files.setPosixFilePermissions(it, PosixFilePermissions.fromString(perms)) }
+    /** As the server writes it: owner-only (0600), in this machine's folder. */
+    private fun write(text: String, perms: String = "rw-------", folder: Path = hostDir): Path =
+        Files.writeString(Files.createDirectories(folder).resolve("server.json"), text).also { Files.setPosixFilePermissions(it, PosixFilePermissions.fromString(perms)) }
 
     private fun file(format: Any = 1, url: String = "http://127.0.0.1:54154", extra: String = "") = """
         {"format": $format, "url": "$url", "port": 54154, "pid": 41237, "version": "0.4.5",
@@ -53,32 +56,32 @@ class ServerDiscoveryTest {
 
     @Test
     fun `linux follows XDG_DATA_HOME only when it is absolute`() {
-        assertEquals(Path.of("/data/fornax/server/server.json"), discovery(mapOf("XDG_DATA_HOME" to "/data")).file())
-        assertEquals(Path.of("/home/ada/.local/share/fornax/server/server.json"), discovery(mapOf("XDG_DATA_HOME" to "data")).file())
-        assertEquals(Path.of("/home/ada/.local/share/fornax/server/server.json"), discovery(mapOf("XDG_DATA_HOME" to " ")).file())
-        assertEquals(Path.of("/home/ada/.local/share/fornax/server/server.json"), discovery(emptyMap()).file())
-        assertEquals(Path.of("/home/ada/.local/share/fornax/server/server.json"), discovery(emptyMap(), os = "FreeBSD").file())
+        assertEquals(Path.of("/data/fornax/server/test-box/server.json"), discovery(mapOf("XDG_DATA_HOME" to "/data")).file())
+        assertEquals(Path.of("/home/ada/.local/share/fornax/server/test-box/server.json"), discovery(mapOf("XDG_DATA_HOME" to "data")).file())
+        assertEquals(Path.of("/home/ada/.local/share/fornax/server/test-box/server.json"), discovery(mapOf("XDG_DATA_HOME" to " ")).file())
+        assertEquals(Path.of("/home/ada/.local/share/fornax/server/test-box/server.json"), discovery(emptyMap()).file())
+        assertEquals(Path.of("/home/ada/.local/share/fornax/server/test-box/server.json"), discovery(emptyMap(), os = "FreeBSD").file())
     }
 
     @Test
     fun `macOS and Windows have their own places`() {
-        assertEquals(Path.of("/Users/ada/Library/Application Support/fornax/server/server.json"),
+        assertEquals(Path.of("/Users/ada/Library/Application Support/fornax/server/test-box/server.json"),
             discovery(mapOf("XDG_DATA_HOME" to "/data"), os = "Mac OS X", home = "/Users/ada").file())
-        assertEquals(Path.of("C:\\Users\\ada\\AppData\\Local", "fornax", "server", "server.json"),
+        assertEquals(Path.of("C:\\Users\\ada\\AppData\\Local", "fornax", "server", "test-box", "server.json"),
             discovery(mapOf("LOCALAPPDATA" to "C:\\Users\\ada\\AppData\\Local"), os = "Windows 11", home = "C:\\Users\\ada").file())
-        assertEquals(Path.of("D:\\ada", "AppData", "Local", "fornax", "server", "server.json"),
+        assertEquals(Path.of("D:\\ada", "AppData", "Local", "fornax", "server", "test-box", "server.json"),
             discovery(mapOf("USERPROFILE" to "D:\\ada"), os = "Windows 11", home = "C:\\Users\\ada").file())
-        assertEquals(Path.of("C:\\Users\\ada", "AppData", "Local", "fornax", "server", "server.json"),
+        assertEquals(Path.of("C:\\Users\\ada", "AppData", "Local", "fornax", "server", "test-box", "server.json"),
             discovery(emptyMap(), os = "Windows 11", home = "C:\\Users\\ada").file())
     }
 
     @Test
     fun `FORNAX_DATA_DIR moves the whole folder on every system, and blank is unset`() {
         for (os in listOf("Linux", "Mac OS X", "Windows 11")) {
-            assertEquals(Path.of("/elsewhere/server.json"),
+            assertEquals(Path.of("/elsewhere/test-box/server.json"),
                 discovery(mapOf("FORNAX_DATA_DIR" to "/elsewhere", "XDG_DATA_HOME" to "/data", "LOCALAPPDATA" to "/local"), os = os).file())
         }
-        assertEquals(Path.of("/home/ada/.local/share/fornax/server/server.json"), discovery(mapOf("FORNAX_DATA_DIR" to "  ")).file())
+        assertEquals(Path.of("/home/ada/.local/share/fornax/server/test-box/server.json"), discovery(mapOf("FORNAX_DATA_DIR" to "  ")).file())
     }
 
     @Test
@@ -88,11 +91,11 @@ class ServerDiscoveryTest {
         assertEquals(URI("http://127.0.0.1:54154"), found.server.url)
         assertEquals("0.4.5", found.server.version)
         assertEquals(41237L, found.server.pid)
-        assertEquals(token, found.server.token)
+        assertEquals("Bearer $token", found.server.key.bearer())
         assertFalse(token in found.server.toString())
         assertFalse(token in found.toString())
-        // Health is asked of the file's URL, with its token: the token is a header, never in the URL.
-        assertEquals(listOf(URI("http://127.0.0.1:54154") to token), healthAsked)
+        // The file's URL is asked to attest it holds the file's token.
+        assertEquals(listOf(URI("http://127.0.0.1:54154") to "Bearer $token"), attestAsked)
     }
 
     @Test
@@ -110,7 +113,7 @@ class ServerDiscoveryTest {
             write(bad)
             assertIs<Found.NotRunning>(discovery().find(), bad)
         }
-        assertTrue(healthAsked.isEmpty())
+        assertTrue(attestAsked.isEmpty())
     }
 
     @Test
@@ -123,17 +126,13 @@ class ServerDiscoveryTest {
         write(file())
         alive = false
         assertIs<Found.NotRunning>(discovery().find())
-        assertTrue(healthAsked.isEmpty())
+        assertTrue(attestAsked.isEmpty())
     }
 
     @Test
-    fun `health that refuses the token or doesn't answer is stale`() {
+    fun `a server that doesn't attest is stale`() {
         write(file())
-        healthAnswer = 401
-        assertIs<Found.NotRunning>(discovery().find())
-        healthAnswer = null
-        assertIs<Found.NotRunning>(discovery().find())
-        healthAnswer = 500
+        attests = false
         assertIs<Found.NotRunning>(discovery().find())
     }
 
@@ -143,7 +142,7 @@ class ServerDiscoveryTest {
             write(file(url = url))
             assertIs<Found.NotRunning>(discovery().find(), url)
         }
-        assertTrue(healthAsked.isEmpty())
+        assertTrue(attestAsked.isEmpty())
         write(file(url = "http://localhost:54154/some/path?x=1"))
         assertEquals(URI("http://localhost:54154"), assertIs<Found.Running>(discovery().find()).server.url)
     }
@@ -154,7 +153,7 @@ class ServerDiscoveryTest {
             write(file(url = url))
             assertIs<Found.NotRunning>(discovery().find(), url)
         }
-        assertTrue(healthAsked.isEmpty())
+        assertTrue(attestAsked.isEmpty())
         write(file(url = "http://[::1]:54154"))
         assertEquals(URI("http://[::1]:54154"), assertIs<Found.Running>(discovery().find()).server.url)
     }
@@ -167,10 +166,10 @@ class ServerDiscoveryTest {
         }
         write(file())
         assertIs<Found.NotRunning>(discovery(user = "someone-else").find())
-        val real = Files.move(dir.resolve("server.json"), Files.createTempDirectory("fornax-elsewhere").resolve("server.json"))
-        Files.createSymbolicLink(dir.resolve("server.json"), real)
+        val real = Files.move(hostDir.resolve("server.json"), Files.createTempDirectory("fornax-elsewhere").resolve("server.json"))
+        Files.createSymbolicLink(hostDir.resolve("server.json"), real)
         assertIs<Found.NotRunning>(discovery().find())
-        assertTrue(healthAsked.isEmpty())
+        assertTrue(attestAsked.isEmpty())
     }
 
     @Test
@@ -180,12 +179,13 @@ class ServerDiscoveryTest {
         alive = false
         discovery().find()
         alive = true
-        healthAnswer = 401
+        attests = false
         discovery().find()
-        healthAnswer = 200
+        attests = true
         discovery().find()
-        assertEquals(text, Files.readString(dir.resolve("server.json")))
-        assertEquals(listOf("server.json"), Files.list(dir).use { s -> s.map { it.fileName.toString() }.toList() })
+        assertEquals(text, Files.readString(hostDir.resolve("server.json")))
+        assertEquals(listOf("server.json"), Files.list(hostDir).use { s -> s.map { it.fileName.toString() }.toList() })
+        assertEquals(listOf("test-box"), Files.list(dir).use { s -> s.map { it.fileName.toString() }.toList() })
     }
 
     @Test
@@ -196,7 +196,7 @@ class ServerDiscoveryTest {
         write(file())
         f = d.findAndSay(f)
         f = d.findAndSay(f)
-        healthAnswer = 401
+        attests = false
         f = d.findAndSay(f)
         write(file(format = 3))
         d.findAndSay(f)
@@ -211,36 +211,23 @@ class ServerDiscoveryTest {
         assertIs<Found.NotRunning>(discovery().find())
         write(file().replace("\"port\": 54154, ", ""))
         assertIs<Found.NotRunning>(discovery().find())
-        assertTrue(healthAsked.isEmpty())
+        assertTrue(attestAsked.isEmpty())
     }
 
-    private val fileStarted = java.time.Instant.parse("2026-12-18T05:12:07.340Z")
-
     @Test
-    fun `pidStarted within 1 s of the process's start is the server, and is what later checks compare with`() {
+    fun `pidStarted is informational - read for the log, never compared`() {
         write(file(extra = ", \"pidStarted\": \"2026-12-18T05:12:07.340Z\""))
-        osStarted = fileStarted.plusMillis(900)
         val d = discovery()
-        val server = assertIs<Found.Running>(d.find()).server
-        assertEquals(fileStarted, server.pidStarted)
+        val server = assertIs<Found.Running>(d.findAndSay(null)).server
+        assertEquals(java.time.Instant.parse("2026-12-18T05:12:07.340Z"), server.pidStarted)
+        assertTrue(logs.single().contains("process started 2026-12-18T05:12:07.340Z"), logs.single())
         assertTrue(d.stillRunning(server))
-        osStarted = fileStarted.minusMillis(1_000)
-        assertTrue(d.stillRunning(server))
-        osStarted = fileStarted.plusMillis(1_001)
-        assertFalse(d.stillRunning(server), "another process given the pid")
         alive = false
-        osStarted = fileStarted
         assertFalse(d.stillRunning(server))
-    }
-
-    @Test
-    fun `pidStarted more than 1 s off is a reused pid, stale, and health is not asked`() {
-        write(file(extra = ", \"pidStarted\": \"2026-12-18T05:12:07.340Z\""))
-        osStarted = fileStarted.plusMillis(1_500)
-        assertIs<Found.NotRunning>(discovery().find())
-        osStarted = fileStarted.minusSeconds(3600)
-        assertIs<Found.NotRunning>(discovery().find())
-        assertTrue(healthAsked.isEmpty())
+        // No pidStarted: still found, by its attestation.
+        alive = true
+        write(file())
+        assertNull(assertIs<Found.Running>(discovery().find()).server.pidStarted)
     }
 
     @Test
@@ -249,79 +236,224 @@ class ServerDiscoveryTest {
             write(file(extra = ", \"pidStarted\": $bad"))
             assertIs<Found.NotRunning>(discovery().find(), bad)
         }
-        assertTrue(healthAsked.isEmpty())
+        assertTrue(attestAsked.isEmpty())
     }
 
     @Test
-    fun `with no pidStarted the OS's start time at discovery is the baseline`() {
-        write(file())
-        osStarted = fileStarted
-        val d = discovery()
-        val server = assertIs<Found.Running>(d.find()).server
-        assertEquals(fileStarted, server.pidStarted)
-        osStarted = fileStarted.plusSeconds(60)
-        assertFalse(d.stillRunning(server))
+    fun `a file in the data directory itself, the old place, is not read`() {
+        write(file(), folder = dir)
+        assertIs<Found.NotRunning>(discovery().find())
+        assertTrue(attestAsked.isEmpty())
     }
 
     @Test
-    fun `where the OS doesn't say when a process started, only the pid is checked, and the log says so`() {
-        write(file(extra = ", \"pidStarted\": \"2026-12-18T05:12:07.340Z\""))
-        osStarted = null
-        val d = discovery()
-        val server = assertIs<Found.Running>(d.findAndSay(null)).server
-        assertNull(server.pidStarted)
-        assertTrue(d.stillRunning(server))
-        assertTrue(logs.single().contains("only its pid is checked"), logs.single())
-        alive = false
-        assertFalse(d.stillRunning(server))
+    fun `each machine has its own folder, and another machine's server is not this one's`() {
+        write(file(url = "http://127.0.0.1:54154"), folder = dir.resolve("other-box"))
+        assertIs<Found.NotRunning>(discovery().find())
+        assertIs<Found.Running>(discovery(host = "OTHER-BOX.lan").find())
+        assertEquals(dir.resolve("sidepiece").resolve("server.json"), discovery(host = "sidepiece.tail8c7b6f.ts.net").file())
     }
 
     @Test
-    fun `a start time the OS stops giving falls back to the pid, rather than calling the server gone`() {
-        write(file())
-        osStarted = fileStarted
-        val d = discovery()
-        val server = assertIs<Found.Running>(d.find()).server
-        osStarted = null
-        assertTrue(d.stillRunning(server))
+    fun `no host name, or one that can't be read, is localhost`() {
+        assertEquals(dir.resolve("localhost").resolve("server.json"), discovery(host = null).file())
+        assertEquals(dir.resolve("localhost").resolve("server.json"), discovery(host = "").file())
+        assertEquals(dir.resolve("localhost").resolve("server.json"), discovery(host = ".local").file())
+        val throwing = ServerDiscovery(env = mapOf("FORNAX_DATA_DIR" to dir.toString())::get, hostName = { error("no name") })
+        assertEquals(dir.resolve("localhost").resolve("server.json"), throwing.file())
     }
 
     @Test
-    fun `health is GET with the Bearer token, within 2 s`() {
-        val seen = mutableListOf<String?>()
-        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
-        server.createContext("/health") { ex ->
-            seen += ex.requestHeaders.getFirst("Authorization")
-            if (ex.requestURI.query?.contains(token) == true) error("token in the URL")
-            val ok = ex.requestHeaders.getFirst("Authorization") == "Bearer $token"
-            ex.sendResponseHeaders(if (ok) 200 else 401, -1)
-            ex.close()
+    fun `host names are normalised as the contract says`() {
+        val cases = listOf(
+            "sidepiece" to "sidepiece",
+            "Jaspers-Mac-mini.local" to "jaspers-mac-mini",
+            "sidepiece.tail8c7b6f.ts.net" to "sidepiece",
+            "BUILD-07" to "build-07",
+            "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789" to "abcdefghijklmnopqrstuvwxyz0123456789",
+            "my_box 1" to "my-box-1",
+            "a/b\\c" to "a-b-c",
+            "Café" to "caf-",                               // non-ASCII is a dash, not lowercased
+            "CAFÉ" to "caf-",
+            "\u0130stanbul" to "-stanbul",                  // dotted capital I: one code point, one dash, no "i̇"
+            "\u212A" to "-",                                // the Kelvin sign isn't k
+            "a\uD83D\uDE00b" to "a-b",                      // one dash per code point, not per UTF-16 unit
+            "日本" to "--",
+            "x\u0000y" to "x-y",
+            "a..b" to "a",
+            "..." to "localhost",
+            "." to "localhost",
+            ".hidden" to "localhost",
+            "" to "localhost",
+            "-" to "-",
+            "--" to "--",
+            "  host\n" to "host",                           // as fornax-api strips first
+            "\thost.example.com " to "host",
+            "a b.c d" to "a-b",
+            "UPPER.Lower" to "upper",
+            "host:8080" to "host-8080",
+        )
+        for ((raw, want) in cases) assertEquals(want, ServerDiscovery.normalizeHost(raw), raw)
+        assertEquals("localhost", ServerDiscovery.normalizeHost(null))
+        // Every single code point of the BMP and a few beyond: ASCII letters lower, digits and '-' kept, all else one '-'.
+        for (c in (0..0x2FFF) + (0x1F600..0x1F610)) {
+            val s = String(Character.toChars(c))
+            if (c == '.'.code || Character.isWhitespace(c)) continue
+            val want = when (c) {
+                in 'A'.code..'Z'.code -> (c + 32).toChar().toString()
+                in 'a'.code..'z'.code, in '0'.code..'9'.code, '-'.code -> s
+                else -> "-"
+            }
+            assertEquals(want, ServerDiscovery.normalizeHost(s), "U+%04X".format(c))
         }
-        server.executor = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()
-        server.start()
-        try {
-            val url = URI("http://127.0.0.1:${server.address.port}")
-            assertEquals(200, ServerDiscovery.healthStatus(url, token))
-            assertEquals(401, ServerDiscovery.healthStatus(url, "wrong"))
-            assertEquals<List<String?>>(listOf("Bearer $token", "Bearer wrong"), seen.toList())
-            val started = System.nanoTime()
-            // A server that answers too late is the stale case.
-            val slow = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
-                createContext("/health") { ex -> Thread.sleep(4_000); ex.sendResponseHeaders(200, -1); ex.close() }
-                executor = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()
-                start()
+        // Never a path's . or .., nor a separator.
+        for (raw in listOf(".", "..", "../etc", "a/../b", "/", "\\")) {
+            val n = ServerDiscovery.normalizeHost(raw)
+            assertTrue(n != "." && n != ".." && '/' !in n && '\\' !in n && '.' !in n, "$raw -> $n")
+        }
+    }
+
+    @Test
+    fun `the host name comes from the OS, never DNS`() {
+        val read = mutableListOf<Path>()
+        val ran = mutableListOf<String>()
+        fun name(os: String, env: Map<String, String> = emptyMap(), proc: String? = "linuxbox", cmd: (String) -> String? = { "cmdbox" }) =
+            ServerDiscovery.osHostName(os, env::get, { read.add(it); proc }, { ran.add(it); cmd(it) })
+        assertEquals("linuxbox", name("Linux"))
+        assertEquals(listOf(Path.of("/proc/sys/kernel/hostname")), read)
+        assertTrue(ran.isEmpty())
+        // Linux without /proc: the hostname command, then HOSTNAME.
+        assertEquals("cmdbox", name("Linux", proc = null))
+        assertEquals("envbox", name("Linux", mapOf("HOSTNAME" to "envbox"), proc = null, cmd = { null }))
+        ran.clear()
+        assertEquals("cmdbox", name("Mac OS X"))
+        assertEquals(listOf("/bin/hostname"), ran)
+        ran.clear()
+        assertEquals("cmdbox", name("Windows 11", mapOf("SystemRoot" to "C:\\Windows", "COMPUTERNAME" to "NETBIOS")))
+        assertEquals(Path.of("C:\\Windows", "System32", "hostname.exe").toString(), ran.first())
+        assertEquals("NETBIOS", name("Windows 11", mapOf("SystemRoot" to "C:\\Windows", "COMPUTERNAME" to "NETBIOS"), cmd = { null }))
+        assertEquals("cmdbox", name("FreeBSD"))
+        assertNull(name("FreeBSD", cmd = { "  " }))
+        // On this (Linux) machine: the kernel's name, as gethostname gives it.
+        if (System.getProperty("os.name").lowercase().startsWith("linux")) {
+            assertEquals(Files.readString(Path.of("/proc/sys/kernel/hostname")).trim(), ServerDiscovery.osHostName("Linux"))
+        }
+    }
+
+    @Test
+    fun `the key is the credentials' choice, and with none no call is made`() {
+        write(file())
+        val own = assertIs<Found.Running>(discovery(credentials = { FornaxKey("mails-own-key") }).find())
+        assertEquals("Bearer mails-own-key", own.server.key.bearer())
+        assertEquals("Bearer mails-own-key", attestAsked.single().second)
+        attestAsked.clear()
+        assertIs<Found.NotRunning>(discovery(credentials = { null }).find())
+        assertTrue(attestAsked.isEmpty())
+        assertFalse(token in FornaxKey(token).toString())
+    }
+
+    // The challenge and answer, as fornax-server computes them; the expected values computed apart, with Python's hmac:
+    //   K = sha256(token.utf8); nonce = b64url(bytes 0..15) = "AAECAwQFBgcICQoLDA0ODw"
+    //   mac = b64url(HMAC(K, "fornax-challenge.v1." + nonce)); answer = b64url(HMAC(K, "fornax-attest.v1." + nonce))
+    @Test
+    fun `the challenge and answer are the contract's bytes`() {
+        val k = FornaxKey(token).attestationKey()
+        val nonce = "AAECAwQFBgcICQoLDA0ODw"
+        assertEquals("$nonce.WodEua8kCPiZJoaeVvv2wSJ9ZwnSZWD_f0MYl3j45eM", Attestation.challenge(k, nonce))
+        assertEquals("Ifac_RG3oDTxi7qV_fgVUURTGFCe7IKY5eiPh-XpWp8", String(Attestation.mac(k, Attestation.ANSWER_LABEL, nonce)))
+        assertTrue(Attestation.answered(k, nonce, listOf("Ifac_RG3oDTxi7qV_fgVUURTGFCe7IKY5eiPh-XpWp8")))
+        assertFalse(Attestation.answered(k, nonce, listOf("Ifac_RG3oDTxi7qV_fgVUURTGFCe7IKY5eiPh-XpWp9")))
+        assertFalse(Attestation.answered(k, nonce, listOf("Ifac_RG3oDTxi7qV_fgVUURTGFCe7IKY5eiPh-XpWp8=")))
+        assertFalse(Attestation.answered(k, nonce, emptyList()))
+        assertFalse(Attestation.answered(k, nonce, List(2) { "Ifac_RG3oDTxi7qV_fgVUURTGFCe7IKY5eiPh-XpWp8" }))
+        // A fresh 16-byte nonce each time, unpadded base64url.
+        val nonces = List(50) { Attestation.nonce() }
+        assertEquals(50, nonces.toSet().size)
+        nonces.forEach { n -> assertEquals(22, n.length); assertEquals(16, java.util.Base64.getUrlDecoder().decode(n).size); assertTrue(n.all { it.isLetterOrDigit() || it == '-' || it == '_' }) }
+    }
+
+    /** How a fake process at the port answers GET /health. */
+    enum class Mode { RIGHT, RIGHT_BUT_401, WRONG_KEY, ECHO_CHALLENGE, MISSING, DUPLICATED, JOINED, LATE, ACCEPTS_TOKEN }
+
+    /** A fake process on loopback in [mode]: every Authorization header it was sent is in [auths] (null for none). */
+    private class Fake(val mode: Mode, token: String) : AutoCloseable {
+        val auths = java.util.concurrent.ConcurrentLinkedQueue<String>()
+        val paths = java.util.concurrent.ConcurrentLinkedQueue<String>()
+        private val right = FakeAttestor(token)
+        private val wrong = FakeAttestor("another-servers-token")
+        private val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
+            executor = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()
+            createContext("/") { ex ->
+                try {
+                    ex.requestHeaders.getFirst("Authorization")?.let { auths += it }
+                    paths += ex.requestURI.path
+                    if (ex.requestURI.toString().contains(token)) error("token in the URL")
+                    val h = ex.responseHeaders
+                    val answer = right.answer(ex.requestHeaders)
+                    var status = 200
+                    if (ex.requestURI.path == "/health") when (mode) {
+                        Mode.RIGHT -> answer?.let { h.add("X-Desk-Attestation", it) }
+                        Mode.RIGHT_BUT_401 -> { status = 401; answer?.let { h.add("X-Desk-Attestation", it) } }
+                        Mode.WRONG_KEY -> wrong.answer(ex.requestHeaders)?.let { h.add("X-Desk-Attestation", it) }
+                        Mode.ECHO_CHALLENGE -> h.add("X-Desk-Attestation", ex.requestHeaders.getFirst("X-Desk-Challenge").substringAfter('.'))
+                        Mode.MISSING -> {}
+                        Mode.DUPLICATED -> answer?.let { h.add("X-Desk-Attestation", it); h.add("X-Desk-Attestation", it) }
+                        Mode.JOINED -> answer?.let { h.add("X-Desk-Attestation", "$it, $it") }
+                        Mode.LATE -> { Thread.sleep(3_000); answer?.let { h.add("X-Desk-Attestation", it) } }
+                        Mode.ACCEPTS_TOKEN -> status = if (ex.requestHeaders.getFirst("Authorization") != null) 200 else 401
+                    } else if (ex.requestURI.path == "/v1/embeddings") {
+                        val out = """{"object":"list","model":"m","data":[{"index":0,"embedding":[1.0]}]}""".toByteArray()
+                        ex.sendResponseHeaders(200, out.size.toLong()); ex.responseBody.write(out); return@createContext
+                    }
+                    ex.sendResponseHeaders(status, -1)
+                } catch (_: Exception) {
+                } finally {
+                    ex.close()
+                }
             }
-            try {
-                assertNull(ServerDiscovery.healthStatus(URI("http://127.0.0.1:${slow.address.port}"), token))
-                assertTrue((System.nanoTime() - started) / 1_000_000 < 3_500)
-            } finally {
-                slow.stop(0)
+            start()
+        }
+        val url = URI("http://127.0.0.1:${server.address.port}")
+        override fun close() = server.stop(0)
+    }
+
+    @Test
+    fun `only a process that proves it holds the key attests, and none is ever sent the key to prove it`() {
+        for (mode in Mode.entries) {
+            Fake(mode, token).use { fake ->
+                val started = System.nanoTime()
+                val ok = Attestation.attests(fake.url, FornaxKey(token))
+                val took = (System.nanoTime() - started) / 1_000_000
+                assertEquals(mode == Mode.RIGHT || mode == Mode.RIGHT_BUT_401, ok, mode.name)
+                assertTrue(fake.auths.isEmpty(), "$mode was sent ${fake.auths}")
+                assertEquals(listOf("/health"), fake.paths.toList(), mode.name)
+                if (mode == Mode.LATE) assertTrue(took < 2_800, "a late answer is waited for 2 s, not $took ms")
             }
-            // Nothing listening: no status.
-            val free = java.net.ServerSocket(0).use { it.localPort }
-            assertNull(ServerDiscovery.healthStatus(URI("http://127.0.0.1:$free"), token))
-        } finally {
-            server.stop(0)
+        }
+        // Nothing listening: no attestation.
+        val free = java.net.ServerSocket(0).use { it.localPort }
+        assertFalse(Attestation.attests(URI("http://127.0.0.1:$free"), FornaxKey(token)))
+    }
+
+    @Test
+    fun `Mail sends the key only after a valid attestation, and never to a process that gave none`() {
+        for (mode in Mode.entries) {
+            Fake(mode, token).use { fake ->
+                write(file(url = fake.url.toString()).replace("\"port\": 54154", "\"port\": ${fake.url.port}"))
+                val d = ServerDiscovery(env = mapOf("FORNAX_DATA_DIR" to dir.toString())::get, hostName = { "test-box" }, pidAlive = { true }, log = { logs += it })
+                val models = FornaxModels(d, log = { logs += it })
+                val result = runCatching { models.embed(listOf("x")) }
+                if (mode == Mode.RIGHT || mode == Mode.RIGHT_BUT_401) {
+                    assertTrue(result.isSuccess, "$mode: $result")
+                    // The challenge first, with no key; only then the request, with it.
+                    assertEquals(listOf("/health", "/v1/embeddings"), fake.paths.toList(), mode.name)
+                    assertEquals(listOf("Bearer $token"), fake.auths.toList(), mode.name)
+                } else {
+                    assertIs<ModelsException.NoServer>(result.exceptionOrNull(), mode.name)
+                    assertTrue(fake.auths.isEmpty(), "$mode was sent ${fake.auths}")
+                    assertEquals(listOf("/health"), fake.paths.toList(), mode.name)
+                }
+            }
         }
     }
 }

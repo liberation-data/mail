@@ -31,6 +31,9 @@ class FornaxModelsTest {
 
     /** Each request the fake server took: method, path, Authorization, X-Fornax-Priority, body. */
     data class Asked(val method: String, val path: String, val auth: String?, val priority: String?, val body: JsonNode?)
+    private val attestor = FakeAttestor(token)
+    /** Whether the fake answers the attestation (false: another program has the port). */
+    @Volatile private var attesting = true
     private val asked = ConcurrentLinkedQueue<Asked>()
     /** The answer for a path; default answers below. */
     @Volatile private var answer: (HttpExchange, Asked) -> Pair<Int, String>? = { _, _ -> null }
@@ -43,7 +46,10 @@ class FornaxModelsTest {
                 val a = Asked(ex.requestMethod, ex.requestURI.path, ex.requestHeaders.getFirst("Authorization"), ex.requestHeaders.getFirst("X-Fornax-Priority"),
                     if (bytes.isEmpty()) null else json.readTree(bytes))
                 asked += a
+                // fornax-server answers a challenge on any response, before the key is checked.
+                if (attesting) attestor.answer(ex.requestHeaders)?.let { ex.responseHeaders.add("X-Desk-Attestation", it) }
                 val (status, body) = when {
+                    a.path == "/health" && a.auth == null -> 200 to """{"status": "ok"}"""
                     a.auth != "Bearer $token" -> 401 to """{"error": {"message": "a key is needed", "type": "invalid_request_error", "param": null, "code": "invalid_api_key"}}"""
                     else -> answer(ex, a) ?: defaultAnswer(a)
                 }
@@ -78,16 +84,15 @@ class FornaxModelsTest {
         else -> 404 to """{"error": {"message": "not found", "type": "invalid_request_error", "param": null, "code": null}}"""
     }
 
-    private fun writeServerJson(format: Int = 1, p: Int = port) = Files.writeString(dir.resolve("server.json"),
+    private fun writeServerJson(format: Int = 1, p: Int = port) = Files.writeString(Files.createDirectories(dir.resolve("test-box")).resolve("server.json"),
         """{"format": $format, "url": "http://127.0.0.1:$p", "port": $p, "pid": ${ProcessHandle.current().pid()}, "version": "0.4.5", "token": "$token", "started": "2026-12-18T05:12:09Z"}""")
         .also { Files.setPosixFilePermissions(it, java.nio.file.attribute.PosixFilePermissions.fromString("rw-------")) }
 
     /** The found server's process, as the fake ProcessHandle seam gives it. */
     @Volatile private var pidAlive = true
-    @Volatile private var pidStarted: java.time.Instant? = java.time.Instant.parse("2026-12-18T05:12:09Z")
 
     private fun models(roles: RoleModels = RoleModels.DEFAULT, within: Duration = Duration.ofSeconds(20)) = FornaxModels(
-        ServerDiscovery(env = mapOf("FORNAX_DATA_DIR" to dir.toString())::get, pidAlive = { pidAlive }, pidStarted = { pidStarted }, log = { logs += it }),
+        ServerDiscovery(env = mapOf("FORNAX_DATA_DIR" to dir.toString())::get, hostName = { "Test-Box" }, pidAlive = { pidAlive }, log = { logs += it }),
         roles = { roles }, interactiveWithin = within, backgroundWithin = within, log = { logs += it },
     )
 
@@ -97,6 +102,8 @@ class FornaxModelsTest {
     fun stop() {
         server.stop(0)
         logs.forEach { assertFalse(token in it, "token in the log: $it") }
+        // The stale check never sends the key: it is a challenge the server answers.
+        assertTrue(asked.filter { it.path == "/health" }.all { it.auth == null }, "the key was sent to /health")
     }
 
     @Test
@@ -166,7 +173,7 @@ class FornaxModelsTest {
         val gone = java.net.ServerSocket(0).use { it.localPort }
         writeServerJson(p = gone)
         assertFailsWith<ModelsException.NoServer> { models().chat(Role.SUMMARY, listOf(Message.user("x")), schema) }
-        assertTrue(Files.exists(dir.resolve("server.json")))
+        assertTrue(Files.exists(dir.resolve("test-box").resolve("server.json")))
     }
 
     @Test
@@ -217,7 +224,7 @@ class FornaxModelsTest {
     }
 
     @Test
-    fun `when the found server's process is gone or its pid reused, nothing is sent to its port and Mail looks again`() {
+    fun `when the found server's process is gone, or what answers at its port doesn't attest, nothing is sent there and Mail looks again`() {
         writeServerJson()
         val m = models()
         m.embed(listOf("x"))
@@ -228,10 +235,12 @@ class FornaxModelsTest {
         pidAlive = true
         m.status(check = true)
         m.embed(listOf("x"))
-        // Its pid now belongs to another process, started later; whatever has the port isn't Fornax4j.
-        pidStarted = pidStarted!!.plusSeconds(60)
-        answer = { _, a -> if (a.path == "/health") 404 to "" else null }
+        // The server went and another program took its port (its pid alive again, another process's): it can't attest.
+        val keyed = asked.count { it.auth != null }
+        attesting = false
+        m.status(check = true)
         assertFailsWith<ModelsException.NoServer> { m.chat(Role.SUMMARY, listOf(Message.user("x")), schema) }
+        assertEquals(keyed, asked.count { it.auth != null }, "the key went to a port that didn't attest")
         assertEquals(0, asked.count { it.path == "/v1/chat/completions" })
         assertEquals(2, asked.count { it.path == "/v1/embeddings" })
     }
@@ -286,7 +295,7 @@ class FornaxModelsTest {
         val status = m.status(check = true)
         assertEquals(true, status.roles.single { it.role == "summary" }.available, "aliases match in any case")
         assertEquals(false, status.roles.single { it.role == "draft" }.available)
-        Files.delete(dir.resolve("server.json"))
+        Files.delete(dir.resolve("test-box").resolve("server.json"))
         assertEquals(ModelsStatus.RUNNING, m.status().state, "what was found last, without looking")
         val none = m.status(check = true)
         assertEquals(ModelsStatus.NOT_RUNNING, none.state)
