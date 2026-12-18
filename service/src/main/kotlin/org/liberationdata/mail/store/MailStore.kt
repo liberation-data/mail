@@ -1062,9 +1062,9 @@ class MailStore(file: Path) : AutoCloseable {
         messages = m.total(),
         fetched = m.total { it["f"] == true },
         unfetchable = m.total { it["f"] == false },
-        threads = count("MATCH (t:Thread {account: \$a}) WHERE t.mailbox IS NOT NULL RETURN count(t)", mapOf("a" to account)),
+        threads = count(THREAD_COUNT, mapOf("a" to account)),
         people = shared.people,
-        labels = count("MATCH (l:Label {account: \$a}) RETURN count(l)", mapOf("a" to account)),
+        labels = count(LABEL_COUNT, mapOf("a" to account)),
         edges = shared.edges,
     )
 
@@ -1112,6 +1112,10 @@ class MailStore(file: Path) : AutoCloseable {
         internal const val BY_SUBJECT = "UNWIND \$rows AS r MATCH (m:Message {subjectKey: r.k}) WHERE m.at >= r.lo AND m.at <= r.hi RETURN properties(m)"
         /** The thread whose id each conversation in `$ids` is, when it names none (a conversation by its own id). */
         internal const val MEMBERS_BY_ID = "UNWIND \$ids AS id MATCH (t:Thread {id: id}) WHERE t.conversation IS NULL RETURN {a: id, b: t.id}"
+
+        /** An account's threads in the mailbox (by the index on account), and its labels (few: a scan of them is cheap). */
+        internal const val THREAD_COUNT = "MATCH (t:Thread {account: \$a}) WHERE t.mailbox IS NOT NULL RETURN count(t)"
+        internal const val LABEL_COUNT = "MATCH (l:Label {account: \$a}) RETURN count(l)"
 
         /** How many of an account's threads [place] lists. */
         internal fun placeCountCypher(place: Place) = "MATCH (t:Thread {account: \$a}) WHERE ${placeWhere(place)} RETURN count(t)"

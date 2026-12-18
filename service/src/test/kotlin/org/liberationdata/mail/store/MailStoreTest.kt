@@ -162,7 +162,7 @@ class MailStoreTest {
     fun `the status's counts find an account's nodes by index, never by a scan of every node of the label`() {
         // Each was a scan of every message, thread or file once: 21 of them an account took seconds every 30 on a
         // mailbox of 20,000 threads. SQLite says SEARCH for a lookup by an index; SCAN (other than of the result) is a scan.
-        for (q in listOf(MailStore.MESSAGE_GROUPS, MailStore.ATTACHMENT_GROUPS) + Place.entries.map(MailStore::placeCountCypher)) {
+        for (q in listOf(MailStore.MESSAGE_GROUPS, MailStore.ATTACHMENT_GROUPS, MailStore.THREAD_COUNT) + Place.entries.map(MailStore::placeCountCypher)) {
             val plan = store.planOf(q, mapOf("a" to acct))
             assertTrue(plan.any { it.trim().startsWith("SEARCH") && "USING INDEX" in it }, "$q\n${plan.joinToString("\n")}")
             assertTrue(plan.none { it.trim().startsWith("SCAN n") }, "$q\n${plan.joinToString("\n")}")
