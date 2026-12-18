@@ -393,6 +393,20 @@ describe('Draft a Reply (streamDraft) writes only its own draft (#5)', () => {
     expect(html(t)).toBe(typed)
   })
 
+  it('does not stop for typing right before or right after the draft', () => {
+    const t = editor()
+    type(t, 1, 'Quick one:')
+    const writing = streamDraft(t)
+    expect(writing.show('Hi Tess,\n\nYes')).toBe(true)
+    // The end of the line above the draft, and the start of the line below it (the quote's).
+    type(t, t.state.doc.child(0).nodeSize - 1, ' ok')
+    expect(writing.show('Hi Tess,\n\nYes, count')).toBe(true)
+    const below = t.state.doc.child(0).nodeSize + t.state.doc.child(1).nodeSize + t.state.doc.child(2).nodeSize + 1
+    type(t, below, '(re) ')
+    expect(writing.finish('Hi Tess,\n\nYes, count me in.')).toBe(true)
+    expect(html(t)).toBe('<p>Quick one: ok</p><p>Hi Tess,</p><p>Yes, count me in.</p><p>(re) On Monday, Tess wrote:</p><blockquote><p>Are you in?</p></blockquote>')
+  })
+
   it('keeps a quote that arrives while the draft streams below it', () => {
     const empty = fromPlainText('')
     let state: EditorState = editorState(empty)
@@ -400,7 +414,7 @@ describe('Draft a Reply (streamDraft) writes only its own draft (#5)', () => {
     const writing = streamDraft(t)
     writing.show('Hi')
     t.dispatch(appendOriginal(t.state, quoted))
-    writing.finish('Hi Tess.')
+    expect(writing.finish('Hi Tess.')).toBe(true)
     expect(html(t)).toBe('<p>Hi Tess.</p><p>On Monday, Tess wrote:</p><blockquote><p>Are you in?</p></blockquote>')
   })
 
