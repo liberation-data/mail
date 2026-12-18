@@ -149,6 +149,9 @@
     "mac": {
       "category": "public.app-category.productivity",
       "artifactName": "liberation-mail-mac-${arch}.${ext}",
+      "hardenedRuntime": true,
+      "entitlements": "electron/build/entitlements.mac.plist",
+      "entitlementsInherit": "electron/build/entitlements.mac.plist",
       "target": [
         "dmg",
         "zip"

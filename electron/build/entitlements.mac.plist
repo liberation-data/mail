@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!--
+		Hardened-runtime entitlements for Liberation Mail's signed Mac build (#19), as Fornax4j Studio's
+		build/entitlements.mac.plist. package.json's mac.entitlements and mac.entitlementsInherit both point here, so the
+		app, Electron's helpers and the bundled Java runtime (Contents/Resources/service/jre: bin/java, lib/jspawnhelper)
+		are signed alike.
+
+		- allow-jit and allow-unsigned-executable-memory: V8 and HotSpot both write code at run time, which the
+		  hardened runtime refuses without them.
+		- disable-library-validation: the service's SQLite driver (sqlite-jdbc) and JNA (the Keychain, through
+		  java-keyring) copy a native library out of their jar into the temp folder and load it. CI signs those
+		  libraries inside the jars with Mail's own identity, so library validation should pass; this keeps a copy the
+		  JVM extracts, or one Electron's defaults expect, from failing a start the release can't test beforehand. It is
+		  electron-builder's own default too. DYLD_* injection stays blocked: allow-dyld-environment-variables is not
+		  given.
+	-->
+	<key>com.apple.security.cs.allow-jit</key>
+	<true/>
+	<key>com.apple.security.cs.allow-unsigned-executable-memory</key>
+	<true/>
+	<key>com.apple.security.cs.disable-library-validation</key>
+	<true/>
+</dict>
+</plist>
