@@ -217,11 +217,9 @@ export function MailWindow({
     return id || next ? { ...a, id: id ?? a.id, next: next ?? a.next } : a
   }
   const placeTotal = usePlaceTotal(view, account)
-  // The list's rows are still to come: the service's answer to a search (its results replace the ones here), or, with
-  // real mail, a place's first page (an empty place the service counts none in is empty). No first row is picked
-  // meanwhile, and none read: see `settled` below.
-  const searchPending = searchesService && remote?.filters !== searchFilters
-  const rowsPending = filters ? searchPending : SOURCE === 'service' && listed.length === 0 && placeTotal !== 0
+  // The list's rows are still to come: with real mail, a place's first page (an empty place the service counts none in
+  // is empty). No first row is picked meanwhile, and none read: see `settled` below. A search picks none at all.
+  const rowsPending = !filters && SOURCE === 'service' && listed.length === 0 && placeTotal !== 0
   const selected = useMemo(
     () => selectedIn(listed.map(t => t.id), placed(anchor), listName, rowsPending),
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -286,7 +284,7 @@ export function MailWindow({
 
   // What the list shows selected becomes the chosen one (selection.ts, `settled`): a first row picked at the start or
   // in a new place stays selected as mail arrives above it, and a place opened empty picks none as mail arrives in it.
-  // Not while its rows are still to come (`rowsPending`): a search starts on the first of the service's results.
+  // Not while its rows are still to come (`rowsPending`).
   useEffect(() => {
     const ids = listed.map(t => t.id)
     setAnchor(a => {
@@ -516,9 +514,12 @@ export function MailWindow({
                 clearSearch()
                 return
               }
+              // ↓ goes to the results, choosing the first when none is: a search picks none by itself (selection.ts).
               if (e.key === 'ArrowDown') {
                 e.preventDefault()
-                ;(e.currentTarget.closest('.list-pane')?.querySelector('[role="listbox"]') as HTMLElement | null)?.focus()
+                const results = e.currentTarget.closest('.list-pane')?.querySelector<HTMLElement>('[role="listbox"]')
+                results?.focus()
+                if (results && !selected && listed[0]) open(listed[0].id)
               }
             }}
           />

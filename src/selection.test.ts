@@ -48,10 +48,9 @@ describe('selectedIn', () => {
     expect(selectedIn(['a', 'b', 'c'], anchor, inbox)).toBe('b')
   })
 
-  it('starts a different list on its first row', () => {
+  it('starts a different place on its first row', () => {
     const anchor = anchorOn('c', inbox)
-    const search = listKey('inbox', 'photos', 'all', false)
-    expect(selectedIn(['p', 'q'], anchor, search)).toBe('p')
+    expect(selectedIn(['p', 'q'], anchor, listKey('archive', '', 'all', false))).toBe('p')
   })
 
   it('keeps the chosen conversation in a different list that has it', () => {
@@ -131,12 +130,25 @@ describe('the window starting (issue #36)', () => {
     expect(selectedIn(['a', 'b'], there, inbox)).toBe('b')
   })
 
-  it('picks no first row of a search whose results are still to come, so typing reads nothing', () => {
+  it('picks no first row of a search, before or after its results come, so typing reads nothing', () => {
     const search = listKey('inbox', 'invoice', 'all', false)
     expect(selectedIn(['local', 'other'], anchorOn('b', inbox), search, true)).toBeNull()
     expect(selectedIn(['b', 'other'], anchorOn('b', inbox), search, true)).toBe('b')
     expect(settled(['local'], anchorOn('b', inbox), search, true)).toEqual(anchorOn('b', inbox))
-    expect(selectedIn(['found', 'local'], anchorOn('b', inbox), search)).toBe('found')
+    expect(selectedIn(['found', 'local'], anchorOn('b', inbox), search)).toBeNull()
+    // Each keystroke is a new search: none of them reads its top hit.
+    for (const words of ['i', 'in', 'from:bob'])
+      expect(selectedIn(['top', 'next'], anchorOn(null, listKey('inbox', words.slice(0, -1), 'all', false)), listKey('inbox', words, 'all', false))).toBeNull()
+  })
+
+  it('starts a search with nothing chosen, and keeps what the person then chooses in it', () => {
+    const search = listKey('inbox', 'from:bob', 'all', false)
+    const opened = settled(['p', 'q'], unchosen, search)
+    expect(opened).toEqual(anchorOn(null, search))
+    expect(selectedIn(['n', 'p', 'q'], opened, search)).toBeNull()
+    // ↓ or a click chooses a result; Trash in the search then goes on to the one below.
+    expect(selectedIn(['n', 'p', 'q'], anchorOn('p', search), search)).toBe('p')
+    expect(selectedIn(['n', 'q'], anchorLeaving(['n', 'p', 'q'], anchorOn('p', search), search), search)).toBe('q')
   })
 
   it('starts an unread list with nothing, and stays so as mail arrives', () => {
@@ -206,9 +218,10 @@ describe('selectedIn, edges', () => {
     expect(selectedIn([], anchorOn('a', inbox), listKey('inbox', '', 'all', true))).toBeNull()
   })
 
-  it('does not treat a search as an unread list: a new search starts on its first row', () => {
+  it('starts a search with nothing, whatever its words, and keeps a chosen conversation it holds', () => {
     const anchor = anchorOn('b', inbox)
-    expect(selectedIn(['p', 'q'], anchor, listKey('inbox', 'unread:true', 'all', true))).toBe('p')
+    expect(selectedIn(['p', 'q'], anchor, listKey('inbox', 'unread:true', 'all', true))).toBeNull()
+    expect(selectedIn(['p', 'b'], anchor, listKey('inbox', 'photos', 'media', false))).toBe('b')
   })
 })
 

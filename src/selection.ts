@@ -7,10 +7,11 @@
  * 1. the anchor's conversation, if the list still has it, wherever it moved (new mail above never takes its place);
  * 2. else, in the same list, the one to go on to, if the person's own Trash, Archive or Move took the chosen one out
  *    (`anchorLeaving`): the one that was below it, as in Apple Mail (or above, when it was the last);
- * 3. else, in a different list the person opened (another mailbox, a new search, the window just opened:
- *    `unchosen`), the first row once its rows are here (not while a search's results or a place's first page are
- *    still to come: `pending`); but a list filtered to unread mail starts with nothing, and so does turning the filter
- *    off, so the filter never reads a message for you (Apple Mail);
+ * 3. else, in a different place the person opened (another mailbox, the window just opened: `unchosen`), the first
+ *    row once its rows are here (not while its first page is still to come: `pending`); but a list filtered to unread
+ *    mail starts with nothing, and so does turning the filter off, so the filter never reads a message for you (Apple
+ *    Mail); and a search starts with nothing, as every keystroke is a new search whose top hit would be read: the
+ *    person chooses a result (a click, or ↓ from the search field);
  * 4. else nothing: a conversation that left for another reason (archived on another device, read elsewhere while
  *    Unread Only is on) is never replaced by another, which reading would mark read unasked (issue #36); nor is a
  *    first row picked in a list the window went to on its own (`switchedTo`: an account signing out).
@@ -32,7 +33,7 @@ export interface Anchor {
   readonly next: string | null
 }
 
-/** Nothing chosen yet: the window starts on the first row of its list (rule 3). */
+/** Nothing chosen yet: the window starts on the first row of its place (rule 3); a search window, on nothing. */
 export const unchosen: Anchor = { id: null, list: '', next: null }
 
 /** Names a list, so a change of mailbox or search reads as a new list and a removal does not. Unread Only does not filter a search. */
@@ -40,15 +41,17 @@ export const listKey = (place: string, query: string, scope: string, unreadOnly:
   query.trim() ? `search:${query.trim()}:${scope}` : `place:${place}:${unreadOnly}`
 
 const unreadOnlyList = (list: string) => list.startsWith('place:') && list.endsWith(':true')
+/** A search: see `listKey`. */
+const searchList = (list: string) => list.startsWith('search:')
 /** Two lists of one place that differ only by the unread filter: toggling it picks nothing new. */
 const sameplace = (a: string, b: string) => a.startsWith('place:') && b.startsWith('place:') && a.slice(0, a.lastIndexOf(':')) === b.slice(0, b.lastIndexOf(':'))
 
-/** `pending`: the list's rows are still to come (the service's answer to a search, a place's first page): no first row yet. */
+/** `pending`: the list's rows are still to come (a place's first page, the service's answer to a search): no first row yet. */
 export function selectedIn(ids: readonly string[], anchor: Anchor, list: string, pending = false): string | null {
   if (anchor.id && ids.includes(anchor.id)) return anchor.id
   if (!ids.length) return null
   if (anchor.list === list) return anchor.next && ids.includes(anchor.next) ? anchor.next : null
-  return pending || unreadOnlyList(list) || sameplace(anchor.list, list) ? null : ids[0]!
+  return pending || searchList(list) || unreadOnlyList(list) || sameplace(anchor.list, list) ? null : ids[0]!
 }
 
 /** An anchor on `id`, chosen in this list. */
