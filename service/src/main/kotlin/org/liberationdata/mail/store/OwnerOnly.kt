@@ -97,19 +97,35 @@ object OwnerOnly {
 
     /**
      * Runs [command] (no shell) and waits for it at most [timeoutSeconds]; throws, with [failure] and what it printed, if
-     * it fails or takes longer (then it is stopped). Its output is read on a thread of its own, so a command that never
-     * ends can't hold the read past the timeout.
+     * it fails or takes longer (then it is stopped, as it is if the wait is interrupted). Its output, the first
+     * [OUTPUT_LIMIT] characters of it, is read on a thread of its own, so a command that never ends can't hold the read
+     * past the timeout.
      */
     internal fun run(command: List<String>, failure: String, timeoutSeconds: Long = 30) {
         val process = ProcessBuilder(command).redirectErrorStream(true).start()
         val output = StringBuilder()
-        val reader = Thread { runCatching { process.inputStream.bufferedReader().use { val text = it.readText(); synchronized(output) { output.append(text) } } } }
-            .apply { isDaemon = true; start() }
-        val ended = process.waitFor(timeoutSeconds, TimeUnit.SECONDS)
-        if (!ended) process.destroyForcibly()
+        val reader = Thread {
+            runCatching {
+                process.inputStream.bufferedReader().use {
+                    val buffer = CharArray(4096)
+                    while (true) {
+                        val n = it.read(buffer).takeIf { n -> n >= 0 } ?: break
+                        synchronized(output) { output.append(buffer, 0, minOf(n, OUTPUT_LIMIT - output.length)) }
+                    }
+                }
+            }
+        }.apply { isDaemon = true; start() }
+        val ended = try {
+            process.waitFor(timeoutSeconds, TimeUnit.SECONDS)
+        } finally {
+            if (process.isAlive) process.destroyForcibly()
+        }
+        if (!ended) process.waitFor(5, TimeUnit.SECONDS)
         reader.join(1000)
         if (!ended || process.exitValue() != 0) throw IOException("$failure: ${synchronized(output) { output.toString() }.trim()}")
     }
+
+    private const val OUTPUT_LIMIT = 4000
 
     private fun fileAttributes(dir: Path): Array<FileAttribute<*>> =
         if (posix(dir)) arrayOf(PosixFilePermissions.asFileAttribute(FILE)) else emptyArray()

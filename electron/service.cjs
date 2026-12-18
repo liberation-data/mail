@@ -124,11 +124,17 @@ async function waitForService(url, { timeoutMs = 60000, intervalMs = 250, stoppe
  * sign-in moved into the keyring): each is "(an address)" here, since this error is shown, and may be pasted into a
  * public bug report. So is the home folder in a path, "~", as it is often the user's name (C:\Users\Jane Doe).
  */
-function outputTail({ max = 40, width = 500, home = os.homedir() } = {}) {
+function outputTail({ max = 40, width = 500, home = os.homedir(), platform = process.platform } = {}) {
   const lines = [];
+  // The home folder as itself, not the start of another (/home/jo in /home/joe); on Windows in any case and either slash.
+  const windows = platform === 'win32';
+  const literal = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const homePattern = home && new RegExp(
+    (windows ? home.split(/[\\/]/).map(literal).join('[\\\\/]') : literal(home)) + '(?![\\p{L}\\p{N}_-])',
+    windows ? 'giu' : 'gu');
   return {
     add(line) {
-      const hidden = (home ? line.split(home).join('~') : line).replace(/[^\s@<>()"',;:]+@[^\s@<>()"',;:]+\.[^\s@<>()"',;:]+/g, '(an address)');
+      const hidden = (homePattern ? line.replace(homePattern, '~') : line).replace(/[^\s@<>()"',;:]+@[^\s@<>()"',;:]+\.[^\s@<>()"',;:]+/g, '(an address)');
       lines.push(hidden.length > width ? `${hidden.slice(0, width)}…` : hidden);
       if (lines.length > max) lines.shift();
     },

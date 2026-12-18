@@ -120,6 +120,18 @@ class OwnerOnlyTest {
     }
 
     @Test
+    fun `what a command prints is kept to a bounded size, and one left running when the wait is interrupted is stopped`() {
+        val e = assertFailsWith<java.io.IOException> { OwnerOnly.run(listOf("sh", "-c", "head -c 1000000 /dev/zero | tr '\\0' x; exit 1"), "Couldn't") }
+        assertTrue(e.message!!.length < 10_000, "${e.message!!.length} characters")
+        val before = ProcessHandle.current().children().count()
+        Thread.currentThread().interrupt()
+        assertFailsWith<InterruptedException> { OwnerOnly.run(listOf("sleep", "30"), "Couldn't") }
+        Thread.interrupted()
+        Thread.sleep(500)
+        assertEquals(before, ProcessHandle.current().children().filter { it.isAlive }.count(), "the command is stopped")
+    }
+
+    @Test
     fun `the owner-only access list, where the owner may do everything, and so may nobody else, in it and everything made in it`() {
         val owner = java.nio.file.attribute.UserPrincipal { "someone" }
         val acl = OwnerOnly.ownerOnly(owner)

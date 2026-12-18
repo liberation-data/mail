@@ -299,6 +299,16 @@ describe('outputTail and exitedBeforeAnswer', () => {
     expect(tail.text()).toBe('java.io.IOException: Couldn\'t close ~\\.local\\share\\mail to inherited permissions')
   })
 
+  it('hides the home folder on Windows in any case and either slash, but not a folder it is only the start of', () => {
+    const tail = outputTail({ home: 'C:\\Users\\Jane Doe (x)', platform: 'win32' })
+    tail.add('at c:\\users\\jane doe (x)\\mail.db and C:/Users/Jane Doe (x)/bodies and C:\\Users\\Jane Doe (x)')
+    tail.add('C:\\Users\\Jane Doe (x)2\\mail.db')
+    expect(tail.text()).toBe('at ~\\mail.db and ~/bodies and ~\nC:\\Users\\Jane Doe (x)2\\mail.db')
+    const linux = outputTail({ home: '/home/jo', platform: 'linux' })
+    linux.add('/home/joe/mail.db /home/jo/mail.db /HOME/JO/mail.db')
+    expect(linux.text()).toBe('/home/joe/mail.db ~/mail.db /HOME/JO/mail.db')
+  })
+
   it('says why the service stopped before it answered, with what it last said, or without when it said nothing', () => {
     expect(exitedBeforeAnswer({ code: 1, signal: null, port: 6000, output: 'Exception in thread "main" java.lang.UnsupportedOperationException' }))
       .toBe('The Mail service exited (code 1) before it answered on port 6000. It said:\nException in thread "main" java.lang.UnsupportedOperationException')
