@@ -240,6 +240,11 @@ describe('the menu bar while typing in a text field', () => {
     expect(edit[0]).toBe('undo')
   })
 
+  it('lets the editor’s Paste and match style stand in for the role in a message’s body: no field uses its key', () => {
+    const edit = all(bar(mailMenus(true))).filter(({ menu }) => menu === 'Edit').map(({ item }) => item.role ?? item.label ?? '|')
+    expect(edit).toEqual(['undo', 'redo', '|', 'cut', 'copy', 'paste', 'Paste and match style', 'Paste as quotation', 'delete', 'selectAll', '|', 'Find in mail…'])
+  })
+
   it('gives the items their keys back outside a field', () => {
     const items = all(bar(mailMenus(false), false)).map(({ item }) => item)
     expect(items.find(i => i.label === 'Move to Trash').accelerator).toBe('CmdOrCtrl+Backspace')

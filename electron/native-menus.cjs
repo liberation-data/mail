@@ -115,7 +115,7 @@ const itemKey = item => keyName(item.accelerator ?? (item.role ? ROLES[item.role
  * the field doesn't take (⌃⌘A, ⇧⌘L) reaches the bar and acts on the selected message while the person types, and on a
  * Mac Blink binds no ⌘A, ⌘Z, ⌘X/C/V (editing_behavior.cc): the field has those only through the Edit menu's roles.
  * While a field has focus, then, the menus that act on the selection lose their keys, every page item loses a key a
- * field uses, and no page item stands in for an editing role; all stay shown, enabled, to click.
+ * field uses, and no page item on such a key stands in for an editing role (merge); all stay shown, enabled, to click.
  */
 const ACTS_ON_SELECTION = new Set(['Message']);
 const EDITING_KEYS = new Set(['BACKSPACE', 'DELETE', 'LEFT', 'RIGHT', 'UP', 'DOWN', 'HOME', 'END', 'PAGEUP', 'PAGEDOWN', 'RETURN', 'ENTER', 'TAB', 'SPACE']);
@@ -165,9 +165,10 @@ const joined = list => list.filter(group => group.length).flatMap((group, i) => 
  * One menu from the app's own (Edit's roles) and the page's menu of the same name, so the bar has one of each. A page
  * item that does what a role does takes the role's place while the page can do it, which then goes to whatever in the
  * page is responsible (Mail's Undo Archive; the editor's Paste and match style); while it can't, the role stays and
- * goes to the focused field, as Electron's roles do, and in a text field it always does for a key the field uses (a message's body takes the role's Undo too: prosemirror-history
- * answers the historyUndo it fires). The rest of that item's group follows it (Paste as quotation after Paste and match
- * style), and a group with no such item goes before the app's items (pageFirst) or after them.
+ * goes to the focused field, as Electron's roles do, and in a text field it always does for a key the field uses (a
+ * message's body takes the role's Undo too: prosemirror-history answers the historyUndo it fires). The rest of that
+ * item's group follows it (Paste as quotation after Paste and match style), and a group with no such item goes before
+ * the app's items (pageFirst) or after them.
  */
 function merge(own, page, { pageFirst = false, inTextField = false } = {}) {
   const slots = own.map(item => ({ item, after: [] }));
