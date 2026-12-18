@@ -126,6 +126,9 @@ class ApiServerTest {
     @Suppress("UNCHECKED_CAST")
     @Test
     fun `status, and what is refused`() {
+        val (ready, said) = get("/api/ready")
+        assertEquals(200, ready)
+        assertEquals(mapOf("service" to "mail", "ready" to true), said)
         val (status, body) = get("/api/sync/status")
         assertEquals(200, status)
         assertEquals("42", body["historyId"])
@@ -136,8 +139,9 @@ class ApiServerTest {
         assertEquals(404, get("/api/threads/nope").first)
         assertEquals(404, get("/api/nothing").first)
         // A page on another site that resolves its name to this machine is not answered.
-        java.net.Socket("127.0.0.1", port).use { sock ->
-            sock.getOutputStream().write("GET /api/sync/status HTTP/1.1\r\nHost: evil.example\r\nConnection: close\r\n\r\n".toByteArray())
+        // The ready check too, though it reads nothing.
+        for (path in listOf("/api/sync/status", "/api/ready")) java.net.Socket("127.0.0.1", port).use { sock ->
+            sock.getOutputStream().write("GET $path HTTP/1.1\r\nHost: evil.example\r\nConnection: close\r\n\r\n".toByteArray())
             assertEquals("HTTP/1.1 403", sock.getInputStream().bufferedReader().readLine().take(12))
         }
     }

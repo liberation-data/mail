@@ -79,6 +79,7 @@ import java.util.concurrent.TimeUnit
  *                                       message}], next: <before for the next page> | null }. Each file's message is
  *                                       among its thread's messages, however far back.
  *   GET /api/events                     Server-Sent Events: `threads` {kind: mail|content, ids} as threads change
+ *   GET /api/ready                      {service: "mail", ready: true}, at once: that the service answers (counts nothing)
  *   GET /api/sync/status                counts, progress, the last historyId
  *   POST /api/send                      sends a message (JSON: to, cc, subject, text, html, inReplyTo): through Gmail, or an IMAP account's SMTP; gives {id}
  *   GET /api/models[?check=1]           Mail's local models: whether Fornax4j runs on this computer (state, version) and
@@ -207,6 +208,8 @@ class ApiServer(
     private fun handle(ex: HttpExchange) {
         val host = ex.requestHeaders.getFirst("Host")?.substringBefore(':')
         if (host !in setOf("127.0.0.1", "localhost", "[::1]")) return send(ex, 403, mapOf("error" to "not this machine"))
+        // Answered before anything is read or counted: the app waits on it at start, however large the mailbox.
+        if (ex.requestMethod == "GET" && ex.requestURI.rawPath == "/api/ready") return send(ex, 200, mapOf("service" to "mail", "ready" to true))
         if (ex.requestMethod == "POST" && ex.requestURI.rawPath == "/api/send") return sendMail(ex)
         if (ex.requestMethod == "POST" && ex.requestURI.rawPath == "/api/threads/change") return changeThreads(ex)
         if (ex.requestMethod == "PUT" && ex.requestURI.rawPath == "/api/preferences") return putPreferences(ex)

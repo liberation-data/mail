@@ -68,17 +68,43 @@ async function serviceStatus(url, timeoutMs = 10000) {
 }
 
 /**
- * Resolves with the status once the service at url answers, rather than after a guess at how long a JVM takes.
+ * Whether what answers at url is a Mail service that is up, within timeoutMs: /api/ready counts nothing, so a large
+ * mailbox on a busy machine can't make the app give up on a service that is running (the status's counts once took
+ * longer than its 10 s).
+ */
+async function serviceReady(url, timeoutMs = 2000) {
+  try {
+    const res = await fetch(`${url}/api/ready`, { signal: AbortSignal.timeout(timeoutMs), headers: { accept: 'application/json' } });
+    if (!res.ok) return null;
+    const json = await res.json();
+    return json && typeof json === 'object' && json.service === 'mail' && json.ready === true ? json : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * What a Mail service at url says it is: its ready check, at once, else (a service from before /api/ready) its
+ * status. So one whose status counts slowly is still known, and so is an older one left running across an upgrade.
+ * A ready one's status is asked too, briefly: its lastError tells a sign-in that has expired; a slow one just adds none.
+ */
+async function serviceAnswers(url) {
+  const ready = await serviceReady(url);
+  if (!ready) return serviceStatus(url);
+  return { ...(await serviceStatus(url, 1500)), ...ready };
+}
+
+/**
+ * Resolves once the service at url answers, rather than after a guess at how long a JVM takes.
  * stopped() answers why the service has stopped, or null while it runs: one that has exited never answers, so the
  * wait fails then rather than at the timeout. (Drivine Studio's and Fornax4j Studio's waitForServer, for a service.)
  */
-async function waitForService(url, { timeoutMs = 60000, intervalMs = 250, stopped = () => null, status = serviceStatus } = {}) {
+async function waitForService(url, { timeoutMs = 60000, intervalMs = 250, stopped = () => null, status = serviceReady } = {}) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     const reason = stopped();
     if (reason) throw new Error(reason);
-    // Each ask may take a while: the status counts every account's mail, seconds with a large mailbox.
-    const answer = await status(url, Math.max(1, Math.min(10000, deadline - Date.now())));
+    const answer = await status(url, Math.max(1, Math.min(2000, deadline - Date.now())));
     if (answer) return answer;
     await new Promise(resolve => setTimeout(resolve, intervalMs));
   }
@@ -176,14 +202,15 @@ function mailCommand(args) {
  * Whether a Mail service already has this database open, so the app uses it rather than start a second writer on
  * the same SQLite file:
  *
- *   { reuse: { pid, url, status } }   a serve that answers: the app shows its mail, and leaves it running at quit
+ *   { reuse: { pid, url, status } }   a serve that answers (status: its ready check's answer, or an older serve's
+ *                                     status): the app shows its mail, and leaves it running at quit
  *   { busy: { pid, command } }        another Mail command (a sync in a terminal) is writing it: the app's own service
  *                                     starts with --no-sync, the API alone, so only one of them syncs
  *   {}                                nobody: the app starts its own
  *
  * A process holding the file that is not the Mail service (a sqlite3 shell, Drivine Studio) is left out: it may read.
  */
-async function findRunning(dbFile, { find = holders, argsOf = commandLine, status = serviceStatus, self = process.pid } = {}) {
+async function findRunning(dbFile, { find = holders, argsOf = commandLine, status = serviceAnswers, self = process.pid } = {}) {
   let busy = null;
   for (const pid of await find(dbFile)) {
     if (pid === self) continue;
@@ -312,6 +339,7 @@ module.exports = {
   paths,
   serviceCommand,
   serviceFiles,
+  serviceReady,
   serviceStatus,
   signInFromError,
   stopChild,

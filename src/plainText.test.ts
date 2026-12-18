@@ -35,7 +35,7 @@ describe('quotes in a plain-text body', () => {
       expect(performance.now() - t).toBeLessThan(1000) // a slow parse of a 20k-mark run takes seconds; under a loaded suite a fast one can take a few hundred ms
       expect(depth(b)).toBeLessThanOrEqual(32)
     }
-  })
+  }, 60_000) // 3000 bodies: each has its own limit above; the whole run only needs time on a loaded machine
 
   it('draws a body parsePlain fails on as one paragraph of its text, rather than not at all', async () => {
     vi.resetModules()
