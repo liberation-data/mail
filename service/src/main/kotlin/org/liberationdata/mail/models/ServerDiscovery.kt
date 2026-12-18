@@ -20,11 +20,12 @@ import java.util.Locale
  *     directory: FORNAX_DATA_DIR when set (and not blank), else $XDG_DATA_HOME/fornax/server (XDG_DATA_HOME only when
  *     absolute) or ~/.local/share/fornax/server on Linux and others, ~/Library/Application Support/fornax/server on
  *     macOS, %LOCALAPPDATA%\fornax\server (or %USERPROFILE%\AppData\Local\fornax\server) on Windows. <host> is the OS
- *     host name, as gethostname() gives it, never looked up in DNS ([osHostName]), normalised ([normalizeHost]).
+ *     host name, as gethostname() gives it, never looked up in DNS ([osHostName]; not on Windows yet, fornax4j#1029),
+ *     normalised ([normalizeHost]).
  *   - Only "format": 1 is read. A newer format is a Fornax4j this Mail can't read ("Mail needs an update"); a missing
  *     file, another format or a damaged one is no server. Fields this reader doesn't know are ignored.
  *   - A file is believed only when it is this user's alone (POSIX: not a link, no group or other permissions; the
- *     server writes it 0600), and its url is http on loopback with a port that matches `port`. Then the stale check: a
+ *     server writes it 0600), and its url is http on a literal loopback address with a port that matches `port`. Then the stale check: a
  *     dead pid is stale, with no call; otherwise the process at the url has to prove it holds the key ([Attestation]),
  *     within 2 s, before the key is ever sent, and again before every request that carries it. `pidStarted` is informational (start times move with wall-clock steps and
  *     differ across pid namespaces): read for the log, never compared; one that isn't an ISO-8601 instant is a damaged
@@ -94,6 +95,7 @@ class ServerDiscovery(
 
     /** Reads the file and checks the server it names is the one answering. Never writes or deletes anything. */
     fun find(): Found {
+        if (osName.lowercase(Locale.ROOT).startsWith("windows")) return Found.NotRunning(WINDOWS_UNSUPPORTED)
         val file = file()
         if (!Files.isRegularFile(file)) return Found.NotRunning("no server.json")
         // The server writes it owner-only (0600): one another user could have written or read is not believed.
@@ -161,18 +163,25 @@ class ServerDiscovery(
         const val FORMAT = 1
         /** The most of the file read: far more than a discovery file takes (fornax-api's limit too). */
         const val MAX_BYTES = 64 shl 10
-        private val LOOPBACK = setOf("127.0.0.1", "localhost", "[::1]", "::1")
+        /**
+         * Loopback addresses, as literals only: a name such as `localhost` is resolved (hosts file, maybe DNS) once for
+         * the attestation and again for each request, and could reach a different listener at the same port each time.
+         */
+        private val LOOPBACK = setOf("127.0.0.1", "[::1]")
+        /** Why no server is found on Windows yet (once in the log: [findAndSay] says only changes). */
+        const val WINDOWS_UNSUPPORTED = "not supported on Windows yet: its host name has to be read with GetComputerNameExW (fornax4j#1029)"
 
         /**
          * A host name as the name of its folder in the data directory, the same in every language that reads the file
          * (fornax#939): the first label, before the first `.`; ASCII letters lowercased (only ASCII: languages lowercase
          * the rest differently, the Kelvin sign is `k` to some); each code point outside [a-z0-9-] replaced by one `-`;
-         * `localhost` when nothing is left. Surrounding whitespace is stripped first, as fornax-api's normalizeHost does
-         * (gethostname gives none; a command's output may end in a newline). Never `.`, `..` or a path separator.
+         * `localhost` when nothing is left. A first step strips ASCII whitespace only (U+0009 to U+000D and U+0020) from
+         * both ends (fornax4j#1029: not Java's strip() or Kotlin's trim(), which take all Unicode white space; a no-break or
+         * ideographic space is a `-`). Never `.`, `..` or a path separator.
          */
         fun normalizeHost(name: String?): String {
             if (name == null) return "localhost"
-            val label = name.stripWhitespace().substringBefore('.')
+            val label = name.stripAsciiWhitespace().substringBefore('.')
             val out = StringBuilder()
             label.codePoints().forEach { c ->
                 val lower = if (c in 'A'.code..'Z'.code) c + ('a' - 'A') else c
@@ -186,8 +195,10 @@ class ServerDiscovery(
          * resolves the name too, and can block on a slow resolver or throw when it doesn't resolve), the way fornax-api's
          * ServerDiscovery.hostName() reads it: on Linux /proc/sys/kernel/hostname (the kernel's nodename, which
          * gethostname returns); on macOS and other systems the `hostname` command, which prints gethostname(), within 2 s;
-         * on Windows %SystemRoot%\System32\hostname.exe, then COMPUTERNAME (the NetBIOS name, cut to 15 characters, so
-         * only a fallback); then HOSTNAME; else null ([normalizeHost] makes that `localhost`).
+         * then HOSTNAME; else null ([normalizeHost] makes that `localhost`). On Windows the contract's source is the Unicode
+         * DNS host name, GetComputerNameExW(ComputerNamePhysicalDnsHostname): a foreign call Java 21, which Mail targets,
+         * has only as a preview, so not read yet (null) and [find] finds no server there, until fornax4j#1029. Never
+         * hostname.exe (it prints in the console's code page) nor COMPUTERNAME (the NetBIOS name, cut to 15 characters).
          */
         fun osHostName(
             osName: String,
@@ -199,16 +210,13 @@ class ServerDiscovery(
             var name: String? = null
             if (os.startsWith("linux")) name = firstLine(Path.of("/proc/sys/kernel/hostname"))
             else if (os.startsWith("mac")) name = command("/bin/hostname")
-            else if (os.startsWith("windows")) {
-                env("SystemRoot")?.takeIf { it.isNotBlank() }?.let { name = command(Path.of(it, "System32", "hostname.exe").toString()) }
-                if (name.isNullOrBlank()) name = env("COMPUTERNAME")
-            }
+            else if (os.startsWith("windows")) return null // TODO(fornax4j#1029): GetComputerNameExW, once Mail targets Java 22+.
             if (name.isNullOrBlank()) name = command("/bin/hostname")
             if (name.isNullOrBlank()) name = env("HOSTNAME")
             return name?.takeIf { it.isNotBlank() }
         }
 
-        private fun firstLineOf(file: Path): String? = runCatching { Files.newBufferedReader(file).use { it.readLine() }?.stripWhitespace() }.getOrNull()
+        private fun firstLineOf(file: Path): String? = runCatching { Files.newBufferedReader(file).use { it.readLine() }?.stripAsciiWhitespace() }.getOrNull()
 
         /** The first line [program] prints with no arguments, within 2 s; null when it isn't there, fails or takes longer. */
         private fun commandOutput(program: String): String? {
@@ -218,7 +226,7 @@ class ServerDiscovery(
                 p = ProcessBuilder(program).redirectError(ProcessBuilder.Redirect.DISCARD).start()
                 p.outputStream.close()
                 if (!p.waitFor(2, java.util.concurrent.TimeUnit.SECONDS) || p.exitValue() != 0) null
-                else String(p.inputStream.readNBytes(1024), Charsets.UTF_8).stripWhitespace().lineSequence().firstOrNull()?.stripWhitespace()
+                else String(p.inputStream.readNBytes(1024), Charsets.UTF_8).stripAsciiWhitespace().lineSequence().firstOrNull()?.stripAsciiWhitespace()
             } catch (e: InterruptedException) {
                 Thread.currentThread().interrupt()
                 null
@@ -237,6 +245,9 @@ class ServerDiscovery(
         }
     }
 }
+
+/** Only ASCII whitespace, U+0009 to U+000D and U+0020, stripped from both ends (fornax4j#1029's host-name step). */
+internal fun String.stripAsciiWhitespace(): String = trim { it == ' ' || it in '\u0009'..'\u000D' }
 
 /** Java's String.strip(): leading and trailing Character.isWhitespace removed (Kotlin's trim() also takes no-break spaces). */
 internal fun String.stripWhitespace(): String = trim { Character.isWhitespace(it) }

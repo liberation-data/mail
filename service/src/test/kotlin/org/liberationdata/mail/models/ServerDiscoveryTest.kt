@@ -143,8 +143,19 @@ class ServerDiscoveryTest {
             assertIs<Found.NotRunning>(discovery().find(), url)
         }
         assertTrue(attestAsked.isEmpty())
-        write(file(url = "http://localhost:54154/some/path?x=1"))
-        assertEquals(URI("http://localhost:54154"), assertIs<Found.Running>(discovery().find()).server.url)
+        write(file(url = "http://127.0.0.1:54154/some/path?x=1"))
+        assertEquals(URI("http://127.0.0.1:54154"), assertIs<Found.Running>(discovery().find()).server.url)
+    }
+
+    @Test
+    fun `a loopback name, not a literal loopback address, is not believed, as a name is resolved each time anew`() {
+        // "localhost" is looked up (hosts file, then maybe DNS) for the attestation and again for the request: the two
+        // may reach different listeners (127.0.0.1 and ::1 are separate sockets that another user can bind at the same port).
+        for (url in listOf("http://localhost:54154", "http://LOCALHOST:54154", "http://localhost.:54154", "http://127.1:54154", "http://2130706433:54154")) {
+            write(file(url = url))
+            assertIs<Found.NotRunning>(discovery().find(), url)
+        }
+        assertTrue(attestAsked.isEmpty())
     }
 
     @Test
@@ -292,13 +303,19 @@ class ServerDiscoveryTest {
             "a b.c d" to "a-b",
             "UPPER.Lower" to "upper",
             "host:8080" to "host-8080",
+            // fornax4j#1029's vectors: only ASCII whitespace (U+0009..U+000D, U+0020) is stripped, from both ends.
+            "Café-Box.lan" to "caf--box",
+            "工作站-1" to "----1",                          // three code points, three dashes, then its own "-"
+            "\u000Bhost\u000C\r" to "host",
+            "\u00A0host\u3000" to "-host-",               // no-break and ideographic spaces are not stripped: dashes
+            "\u2003host\u001C" to "-host-",               // nor other Unicode white space Java's strip() takes
         )
         for ((raw, want) in cases) assertEquals(want, ServerDiscovery.normalizeHost(raw), raw)
         assertEquals("localhost", ServerDiscovery.normalizeHost(null))
         // Every single code point of the BMP and a few beyond: ASCII letters lower, digits and '-' kept, all else one '-'.
         for (c in (0..0x2FFF) + (0x1F600..0x1F610)) {
             val s = String(Character.toChars(c))
-            if (c == '.'.code || Character.isWhitespace(c)) continue
+            if (c == '.'.code || c == ' '.code || c in 0x09..0x0D) continue
             val want = when (c) {
                 in 'A'.code..'Z'.code -> (c + 32).toChar().toString()
                 in 'a'.code..'z'.code, in '0'.code..'9'.code, '-'.code -> s
@@ -329,15 +346,27 @@ class ServerDiscoveryTest {
         assertEquals("cmdbox", name("Mac OS X"))
         assertEquals(listOf("/bin/hostname"), ran)
         ran.clear()
-        assertEquals("cmdbox", name("Windows 11", mapOf("SystemRoot" to "C:\\Windows", "COMPUTERNAME" to "NETBIOS")))
-        assertEquals(Path.of("C:\\Windows", "System32", "hostname.exe").toString(), ran.first())
-        assertEquals("NETBIOS", name("Windows 11", mapOf("SystemRoot" to "C:\\Windows", "COMPUTERNAME" to "NETBIOS"), cmd = { null }))
+        read.clear()
+        // Windows: GetComputerNameExW (fornax4j#1029), not read yet; never hostname.exe (code-page output) nor COMPUTERNAME.
+        assertNull(name("Windows 11", mapOf("SystemRoot" to "C:\\Windows", "COMPUTERNAME" to "NETBIOS", "HOSTNAME" to "envbox")))
+        assertTrue(ran.isEmpty() && read.isEmpty())
         assertEquals("cmdbox", name("FreeBSD"))
         assertNull(name("FreeBSD", cmd = { "  " }))
         // On this (Linux) machine: the kernel's name, as gethostname gives it.
         if (System.getProperty("os.name").lowercase().startsWith("linux")) {
             assertEquals(Files.readString(Path.of("/proc/sys/kernel/hostname")).trim(), ServerDiscovery.osHostName("Linux"))
         }
+    }
+
+    @Test
+    fun `on Windows no server is found until its host name can be read as the contract says (fornax4j#1029)`() {
+        val win = discovery(os = "Windows 11", host = null)
+        val f = assertIs<Found.NotRunning>(win.find())
+        assertTrue("fornax4j#1029" in f.why, f.why)
+        assertTrue(attestAsked.isEmpty())
+        // Said once in the log, not every 30 s.
+        win.findAndSay(win.findAndSay(null))
+        assertEquals(1, logs.size)
     }
 
     @Test
