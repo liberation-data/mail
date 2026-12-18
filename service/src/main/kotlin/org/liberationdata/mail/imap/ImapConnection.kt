@@ -153,6 +153,18 @@ class ImapConnection(
         synchronized(f) { runCatching { f.close(false) } }
     }
 
+    /**
+     * [name], if kept open, closed: the next [withFolder] opens it afresh, with what the server holds now. Takes this
+     * connection's lock, then the folder's, in the order [used] does.
+     */
+    @Synchronized
+    fun reopen(name: String) {
+        open.remove(name)?.let { f ->
+            uses.remove(f)
+            runCatching { synchronized(f) { f.close(false) } }
+        }
+    }
+
     @Synchronized
     private fun openFolder(name: String): IMAPFolder {
         open[name]?.takeIf { it.isOpen }?.let { return it }

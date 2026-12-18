@@ -135,13 +135,17 @@ class ImapContent(
     private fun <T> at(m: MessageNode, block: (IMAPMessage) -> T): T? {
         val (role, uidValidity, uid) = ImapFolders.parse(m.providerId) ?: return null
         val folder = store.imapFolders(account).firstOrNull { it.role == role.id }?.name ?: return null
-        return connection.withFolder(folder) { f ->
+        fun look(): T? = connection.withFolder(folder) { f ->
             if (f.uidValidity != uidValidity) return@withFolder null
-            // A folder kept open may not have heard of mail that came since (a server need not say until asked, and
-            // Zoho doesn't): asked for news first (a NOOP), a new message is found rather than taken for gone.
-            val msg = (f.getMessageByUID(uid) ?: f.messageCount.let { f.getMessageByUID(uid) }) as? IMAPMessage
-                ?: return@withFolder null
+            val msg = f.getMessageByUID(uid) as? IMAPMessage ?: return@withFolder null
             if (msg.isExpunged) null else block(msg)
+        }
+        // A folder kept open may not know mail that came since it was opened (a server need not say until asked, and
+        // Zoho doesn't; asking with a NOOP is skipped by Angus right after another command). Not found, the folder is
+        // opened afresh, which reads what it holds now, and the message looked for once more.
+        return look() ?: run {
+            connection.reopen(folder)
+            look()
         }
     }
 

@@ -36,3 +36,10 @@ describe('HTML mail in its frame', () => {
     expect(doc).toMatch(/blockquote \{[^}]*color: #6e6e73/)
   })
 })
+
+describe('a newsletter that sets its page to the window’s height', () => {
+  it('gets a page as tall as what it holds, so the frame can grow to fit', () => {
+    const doc = srcdoc('<html><body style="height:100%"><table height="100%"><tr><td>Hi</td></tr></table></body></html>', { origin: 'http://localhost', images: true })
+    expect(doc).toMatch(/html, body \{ height: auto !important; min-height: 0 !important; \}/)
+  })
+})

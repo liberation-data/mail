@@ -32,7 +32,8 @@ function MailHtml({ html, remote }: { readonly html: string; readonly remote: bo
   useEffect(() => () => observer.current?.disconnect(), [])
   const fit = () => {
     const d = frame.current?.contentDocument
-    if (d?.body) setHeight(Math.max(40, Math.ceil(d.body.getBoundingClientRect().height)))
+    // The height of everything shown, including what overflows a body of fixed height.
+    if (d?.body) setHeight(Math.max(40, Math.ceil(Math.max(d.body.getBoundingClientRect().height, d.body.scrollHeight))))
   }
   const loaded = () => {
     fit()

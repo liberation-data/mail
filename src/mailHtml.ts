@@ -42,6 +42,9 @@ const BASE = `
   body { font: 14px/1.5 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Cantarell, Roboto, "Helvetica Neue", sans-serif;
     color: #1d1d1f; overflow-wrap: break-word; padding: 12px 16px; }
   img { max-width: 100%; height: auto; }
+  /* A newsletter's "height: 100%" on the page would make it as tall as this frame, which is sized to fit the page:
+     the frame would never grow. The page takes the height of what it holds. */
+  html, body { height: auto !important; min-height: 0 !important; }
   img:not([src]) { visibility: hidden; }
   table { max-width: 100%; }
   pre { white-space: pre-wrap; }
