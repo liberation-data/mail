@@ -111,6 +111,75 @@ class ModelWorkTest {
     }
 
     @Test
+    fun `busy waits 30 s, then twice as long each time, up to 10 min`() {
+        assertEquals(listOf(30_000L, 60_000, 120_000, 240_000, 480_000, 600_000, 600_000, 600_000, 600_000),
+            (1..9).map { ModelWork.backoff(30_000, 600_000, it) })
+        assertEquals(600_000L, ModelWork.backoff(30_000, 600_000, 200))
+    }
+
+    @Test
+    fun `a job the server is always busy for is dropped after 10 tries, said by its name and role only`() {
+        val tries = AtomicInteger()
+        val logs = ConcurrentLinkedQueue<String>()
+        val models = FakeModels(embedding = { tries.incrementAndGet(); throw ModelsException.Busy("there isn’t enough memory free for qwen3-embedding-0.6b now.") })
+        val ran = ConcurrentLinkedQueue<String>()
+        ModelWork(models, log = { logs += it }, retryMillis = 1, maxRetryMillis = 4).start().use { work ->
+            work.submit("index", Role.EMBED) { it.embed(listOf("private words")) }
+            work.submit("after") { ran += "after" }
+            await("after ran") { ran.isNotEmpty() }
+        }
+        assertEquals(ModelWork.BUSY_TRIES, tries.get())
+        assertEquals(listOf("Model work: index (embed) dropped: Fornax4j was busy 10 times"), logs.toList())
+    }
+
+    @Test
+    fun `a job whose call times out twice is dropped`() {
+        val tries = AtomicInteger()
+        val logs = ConcurrentLinkedQueue<String>()
+        val models = FakeModels(embedding = { tries.incrementAndGet(); throw ModelsException.Busy("qwen3-embedding-0.6b took too long.", timedOut = true) })
+        val ran = ConcurrentLinkedQueue<String>()
+        ModelWork(models, log = { logs += it }, retryMillis = 1, maxRetryMillis = 4).start().use { work ->
+            work.submit("index", Role.EMBED) { it.embed(listOf("x")) }
+            work.submit("after") { ran += "after" }
+            await("after ran") { ran.isNotEmpty() }
+        }
+        assertEquals(2, tries.get())
+        assertEquals(listOf("Model work: index (embed) dropped: timed out 2 times"), logs.toList())
+    }
+
+    @Test
+    fun `waiting for a server counts no tries, however long`() {
+        val tries = AtomicInteger()
+        val logs = ConcurrentLinkedQueue<String>()
+        // 25 looks with no server, then busy 9 times: still not dropped.
+        val models = FakeModels(embedding = {
+            val n = tries.incrementAndGet()
+            if (n <= 25) throw ModelsException.NoServer()
+            if (n <= 34) throw ModelsException.Busy("memory")
+        })
+        val done = CountDownLatch(1)
+        ModelWork(models, log = { logs += it }, retryMillis = 1, maxRetryMillis = 2).start().use { work ->
+            work.submit("index", Role.EMBED) { it.embed(listOf("x")); done.countDown() }
+            assertTrue(done.await(5, TimeUnit.SECONDS))
+        }
+        assertEquals(35, tries.get())
+        assertTrue(logs.isEmpty(), logs.toString())
+    }
+
+    @Test
+    fun `finding the server doesn't cut a busy wait short`() {
+        val tries = AtomicInteger()
+        val models = FakeModels(embedding = { tries.incrementAndGet(); throw ModelsException.Busy("memory") })
+        ModelWork(models, retryMillis = 60_000).start().use { work ->
+            work.submit("index") { it.embed(listOf("x")) }
+            await("first try") { tries.get() == 1 }
+            work.wake()
+            Thread.sleep(200)
+            assertEquals(1, tries.get())
+        }
+    }
+
+    @Test
     fun `close stops the worker at once, cancelling the call under way`() {
         val interrupted = CountDownLatch(1)
         val models = FakeModels(embedding = {

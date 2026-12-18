@@ -22,6 +22,8 @@ class ServerDiscoveryTest {
     private val healthAsked = mutableListOf<Pair<URI, String>>()
     private var healthAnswer: Int? = 200
     private var alive = true
+    /** When the OS says the pid started (null: it doesn't say). */
+    private var osStarted: java.time.Instant? = null
 
     private fun discovery(env: Map<String, String> = mapOf("FORNAX_DATA_DIR" to dir.toString()), os: String = "Linux", home: String = "/home/ada", user: String = System.getProperty("user.name")) =
         ServerDiscovery(
@@ -30,6 +32,7 @@ class ServerDiscoveryTest {
             home = home,
             user = user,
             pidAlive = { alive },
+            pidStarted = { osStarted },
             health = { url, t -> healthAsked += url to t; healthAnswer },
             log = { logs += it },
         )
@@ -200,6 +203,87 @@ class ServerDiscoveryTest {
         assertEquals(4, logs.size, logs.toString())
         assertTrue(logs[1].contains("0.4.5") && logs[1].contains("on this computer"), logs[1])
         assertTrue(logs[3].contains("needs an update"), logs[3])
+    }
+
+    @Test
+    fun `a port that isn't the url's is not believed`() {
+        write(file().replace("\"port\": 54154", "\"port\": 54155"))
+        assertIs<Found.NotRunning>(discovery().find())
+        write(file().replace("\"port\": 54154, ", ""))
+        assertIs<Found.NotRunning>(discovery().find())
+        assertTrue(healthAsked.isEmpty())
+    }
+
+    private val fileStarted = java.time.Instant.parse("2026-12-18T05:12:07.340Z")
+
+    @Test
+    fun `pidStarted within 1 s of the process's start is the server, and is what later checks compare with`() {
+        write(file(extra = ", \"pidStarted\": \"2026-12-18T05:12:07.340Z\""))
+        osStarted = fileStarted.plusMillis(900)
+        val d = discovery()
+        val server = assertIs<Found.Running>(d.find()).server
+        assertEquals(fileStarted, server.pidStarted)
+        assertTrue(d.stillRunning(server))
+        osStarted = fileStarted.minusMillis(1_000)
+        assertTrue(d.stillRunning(server))
+        osStarted = fileStarted.plusMillis(1_001)
+        assertFalse(d.stillRunning(server), "another process given the pid")
+        alive = false
+        osStarted = fileStarted
+        assertFalse(d.stillRunning(server))
+    }
+
+    @Test
+    fun `pidStarted more than 1 s off is a reused pid, stale, and health is not asked`() {
+        write(file(extra = ", \"pidStarted\": \"2026-12-18T05:12:07.340Z\""))
+        osStarted = fileStarted.plusMillis(1_500)
+        assertIs<Found.NotRunning>(discovery().find())
+        osStarted = fileStarted.minusSeconds(3600)
+        assertIs<Found.NotRunning>(discovery().find())
+        assertTrue(healthAsked.isEmpty())
+    }
+
+    @Test
+    fun `a pidStarted that isn't an instant is a damaged file`() {
+        for (bad in listOf("\"yesterday\"", "12345", "null", "\"\"")) {
+            write(file(extra = ", \"pidStarted\": $bad"))
+            assertIs<Found.NotRunning>(discovery().find(), bad)
+        }
+        assertTrue(healthAsked.isEmpty())
+    }
+
+    @Test
+    fun `with no pidStarted the OS's start time at discovery is the baseline`() {
+        write(file())
+        osStarted = fileStarted
+        val d = discovery()
+        val server = assertIs<Found.Running>(d.find()).server
+        assertEquals(fileStarted, server.pidStarted)
+        osStarted = fileStarted.plusSeconds(60)
+        assertFalse(d.stillRunning(server))
+    }
+
+    @Test
+    fun `where the OS doesn't say when a process started, only the pid is checked, and the log says so`() {
+        write(file(extra = ", \"pidStarted\": \"2026-12-18T05:12:07.340Z\""))
+        osStarted = null
+        val d = discovery()
+        val server = assertIs<Found.Running>(d.findAndSay(null)).server
+        assertNull(server.pidStarted)
+        assertTrue(d.stillRunning(server))
+        assertTrue(logs.single().contains("only its pid is checked"), logs.single())
+        alive = false
+        assertFalse(d.stillRunning(server))
+    }
+
+    @Test
+    fun `a start time the OS stops giving falls back to the pid, rather than calling the server gone`() {
+        write(file())
+        osStarted = fileStarted
+        val d = discovery()
+        val server = assertIs<Found.Running>(d.find()).server
+        osStarted = null
+        assertTrue(d.stillRunning(server))
     }
 
     @Test

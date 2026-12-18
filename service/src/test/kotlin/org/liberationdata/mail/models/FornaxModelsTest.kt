@@ -183,7 +183,7 @@ class FornaxModelsTest {
         refuse(409, "model_not_loaded")
         assertFailsWith<ModelsException.NotAvailable> { m.embed(listOf("x")) }
         refuse(409, "insufficient_memory")
-        assertFailsWith<ModelsException.Busy> { m.embed(listOf("x")) }
+        assertFalse(assertFailsWith<ModelsException.Busy> { m.embed(listOf("x")) }.timedOut)
         refuse(503, "server_busy", "1")
         assertTrue(assertFailsWith<ModelsException.Busy> { m.embed(listOf("x")) }.message!!.contains("1 s"))
         refuse(429, null)
@@ -250,7 +250,7 @@ class FornaxModelsTest {
         val release = CountDownLatch(1)
         answer = { _, a -> if (a.path == "/v1/embeddings") { release.await(10, TimeUnit.SECONDS); null } else null }
         val m = models(within = Duration.ofMillis(500))
-        assertFailsWith<ModelsException.Busy> { m.embed(listOf("x")) }
+        assertTrue(assertFailsWith<ModelsException.Busy> { m.embed(listOf("x")) }.timedOut, "a timeout, for the queue to count")
         var thrown: Throwable? = null
         val caller = Thread.ofPlatform().start { thrown = runCatching { models().embed(listOf("x")) }.exceptionOrNull() }
         Thread.sleep(300)

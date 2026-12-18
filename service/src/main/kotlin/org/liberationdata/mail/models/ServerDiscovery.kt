@@ -26,8 +26,10 @@ import java.util.Locale
  *   - Only "format": 1 is read. A newer format is a Fornax4j this Mail can't read ("Mail needs an update"); a missing
  *     file, another format or a damaged one is no server. Fields this reader doesn't know are ignored.
  *   - A file is believed only when it is this user's alone (POSIX: not a link, no group or other permissions; the
- *     server writes it 0600), its url is http on loopback with a port, its pid is alive and GET <url>/health with `Authorization: Bearer <token>` answers
- *     200 within 2 s. Otherwise it is stale and ignored. Mail never deletes it (the next server overwrites it under its
+ *     server writes it 0600), its url is http on loopback with a port that matches `port`, its pid is alive and, when the
+ *     file has `pidStarted` and the OS says when that pid started, started within 1 s of it (else the pid was reused: no
+ *     call is made), and only then GET <url>/health with `Authorization: Bearer <token>` answers 200 within 2 s.
+ *     Otherwise it is stale and ignored. A `pidStarted` that isn't an ISO-8601 instant is a damaged file. Mail never deletes it (the next server overwrites it under its
  *     lock), and never starts a server.
  *
  * The token is never logged, never put in a URL and never given to the app: [FornaxServer.toString] leaves it out, and
@@ -40,10 +42,13 @@ import java.util.Locale
 /** A Fornax4j server found running on this computer. [token] is a secret: never logged, never sent to the app. */
 class FornaxServer(
     val url: URI, val port: Int, val pid: Long, val version: String?, internal val token: String, val started: String?,
-    /** When the process [pid] started, as found (null where the OS doesn't say): a pid reused later starts later. */
+    /**
+     * When the process [pid] started: the file's `pidStarted`, else as the OS said at discovery. Null where the OS doesn't
+     * say when a process started: then only that the pid is alive is checked (a reused pid isn't caught).
+     */
     internal val pidStarted: Instant? = null,
 ) {
-    override fun toString() = "Fornax4j ${version ?: "(version unknown)"} (pid $pid, port $port)"
+    override fun toString() = "Fornax4j ${version ?: "(version unknown)"} (pid $pid, port $port${if (pidStarted == null) "; this system doesn't say when it started, so only its pid is checked" else ""})"
 }
 
 /** What discovery found. */
@@ -110,7 +115,12 @@ class ServerDiscovery(
         if (url == null || pid == null || token == null) return Found.NotRunning("server.json incomplete")
         // Always loopback, by the contract: a file naming anywhere else is not believed, so the token never leaves this computer.
         if (url.scheme != "http" || url.host !in LOOPBACK || url.rawUserInfo != null || url.port !in 1..65535) return Found.NotRunning("server.json names a server not on this computer")
-        val port = node.get("port")?.takeIf { it.isIntegralNumber }?.asInt() ?: url.port
+        val port = node.get("port")?.takeIf { it.isIntegralNumber }?.asInt()
+        if (port != url.port) return Found.NotRunning("server.json's port isn't its url's")
+        val filePidStarted = node.get("pidStarted")?.let { f -> f.takeIf { it.isTextual }?.asText()?.let { runCatching { Instant.parse(it) }.getOrNull() } ?: return Found.NotRunning("server.json's pidStarted unreadable") }
+        if (!pidAlive(pid)) return Found.NotRunning("stale server.json: pid $pid is gone")
+        val osPidStarted = runCatching { pidStarted(pid) }.getOrNull()
+        if (filePidStarted != null && osPidStarted != null && !sameStart(filePidStarted, osPidStarted)) return Found.NotRunning("stale server.json: pid $pid is another process now")
         val server = FornaxServer(
             url = URI(url.scheme, null, url.host, url.port, null, null, null),
             port = port,
@@ -118,9 +128,8 @@ class ServerDiscovery(
             version = node.get("version")?.takeIf { it.isTextual }?.asText(),
             token = token,
             started = node.get("started")?.takeIf { it.isTextual }?.asText(),
-            pidStarted = runCatching { pidStarted(pid) }.getOrNull(),
+            pidStarted = osPidStarted?.let { filePidStarted ?: it },
         )
-        if (!pidAlive(pid)) return Found.NotRunning("stale server.json: pid $pid is gone")
         val status = runCatching { health(server.url, token) }.getOrNull()
         if (status != 200) return Found.NotRunning("stale server.json: health ${status ?: "gave no answer in 2 s"}")
         return Found.Running(server)
@@ -140,12 +149,16 @@ class ServerDiscovery(
 
     /**
      * Whether [server], found earlier, is still the process that was found: its pid alive and, where the OS says when
-     * it started, started then (not a later process given the same pid). Cheap: no file read, no request. Asked before
-     * each request, so a port the server left, taken by another process, is never sent the token.
+     * it started, started then, within 1 s (not a later process given the same pid). Where the OS doesn't say (now or
+     * at discovery), only that the pid is alive. Cheap: no file read, no request. Asked before each request, so a port
+     * the server left, taken by another process, is never sent the token.
      */
     fun stillRunning(server: FornaxServer): Boolean = runCatching {
-        pidAlive(server.pid) && (server.pidStarted == null || pidStarted(server.pid) == server.pidStarted)
+        pidAlive(server.pid) && (server.pidStarted == null || runCatching { pidStarted(server.pid) }.getOrNull().let { it == null || sameStart(it, server.pidStarted) })
     }.getOrDefault(false)
+
+    /** Start times within 1 s of each other, as the contract compares them (the file's is to the millisecond). */
+    private fun sameStart(a: Instant, b: Instant) = Duration.between(a, b).abs() <= Duration.ofSeconds(1)
 
     /** [find], saying in the log when what is found changes. */
     fun findAndSay(before: Found?): Found = find().also { now -> if (before == null || words(now) != words(before)) log(words(now)) }

@@ -112,8 +112,8 @@ sealed class ModelsException(message: String) : RuntimeException(message) {
     class NeedsUpdate : ModelsException("Mail needs an update for this Fornax4j.")
     /** The model isn't on this computer (not downloaded), or the server won't load it. */
     class NotAvailable(val model: String) : ModelsException("The model $model isn’t on this computer. Get it in Fornax4j Studio’s Models window, or with fornax pull $model.")
-    /** The server is busy, short of memory, or took too long: worth asking again later. */
-    class Busy(detail: String) : ModelsException("Fornax4j is busy: $detail")
+    /** The server is busy, short of memory, or took too long ([timedOut]): worth asking again later. */
+    class Busy(detail: String, val timedOut: Boolean = false) : ModelsException("Fornax4j is busy: $detail")
     /** Anything else: a refused request, a failed model, an answer Mail couldn't read. */
     class Failed(detail: String) : ModelsException(detail)
 }

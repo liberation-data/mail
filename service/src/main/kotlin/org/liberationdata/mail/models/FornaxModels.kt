@@ -174,7 +174,7 @@ class FornaxModels(
             throw e
         } catch (e: java.util.concurrent.TimeoutException) {
             future.cancel(true)
-            throw ModelsException.Busy("$model took too long.")
+            throw ModelsException.Busy("$model took too long.", timedOut = true)
         } catch (e: CancellationException) {
             throw ModelsException.Failed("The request to $model was cancelled.")
         } catch (e: ExecutionException) {
@@ -187,7 +187,7 @@ class FornaxModels(
     }
 
     private fun failure(e: Throwable, model: String): ModelsException = when (e) {
-        is HttpTimeoutException -> ModelsException.Busy("$model took too long.")
+        is HttpTimeoutException -> ModelsException.Busy("$model took too long.", timedOut = true)
         is ConnectException -> {
             // The server has gone: look for it again next time.
             found = null
