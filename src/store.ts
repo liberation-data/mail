@@ -298,7 +298,7 @@ const tellFailed = (message: string) => {
  * Answers the step's label, or why it couldn't be done.
  */
 export async function splitOff(id: string): Promise<{ readonly label: string } | { readonly error: string }> {
-  const push = (revert: () => void) => set({ ...state, undo: [...state.undo.slice(-49), { label: SPLIT_LABEL, before: [], unread: false, revert }] })
+  const push = (revert: () => void) => pushRevert(SPLIT_LABEL, revert)
   if (splitter) {
     const s = splitter
     const done = await s.split(id)
@@ -323,6 +323,34 @@ export async function splitOff(id: string): Promise<{ readonly label: string } |
     })
   })
   return { label: SPLIT_LABEL }
+}
+
+/** A step that takes itself back ([Step.revert]). */
+const pushRevert = (label: string, revert: () => void) => set({ ...state, undo: [...state.undo.slice(-49), { label, before: [], unread: false, revert }] })
+
+/** Move back to the original conversation, as the menus, the toast's Undo and Edit › Undo name it: a split undone after a reload. */
+export const MOVE_BACK_LABEL = 'Move back to the original conversation'
+
+/** The split message [id]'s loaded thread is the part of, while the service keeps splits: made-up mail keeps none. */
+const splitHolding = (id: string): string | undefined => (splitter ? threadHolding(id)?.split : undefined)
+
+/** Whether message [id] is in a conversation split off another, which Move back to the original conversation joins again. */
+export const canMoveBack = (id: string): boolean => Boolean(splitHolding(id))
+
+/**
+ * Move back to the original conversation: the split whose part holds message [id] is undone, as Undo of the split
+ * does, and Undo of this makes it again (a split is named by its message). Answers the step's label, or why not.
+ */
+export async function moveBack(id: string): Promise<{ readonly label: string } | { readonly error: string }> {
+  const split = splitHolding(id)
+  const s = splitter
+  if (!split || !s) return { error: 'This message wasn’t moved from another conversation.' }
+  const failed = await s.rejoin(split)
+  if (failed) return failed
+  pushRevert(MOVE_BACK_LABEL, () => {
+    void s.split(split).then(done => 'error' in done && tellFailed(`The conversation couldn’t be split again: ${done.error}`))
+  })
+  return { label: MOVE_BACK_LABEL }
 }
 
 // To the Trash, a thread leaves every place; elsewhere it stays in Sent as well, as its sent messages do.

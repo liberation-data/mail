@@ -104,6 +104,8 @@ export interface Thread {
   readonly conversation?: string
   /** A row that stands for several threads: their ids, those in its list. An action on the row reaches every one (`rowThreads`). */
   readonly members?: readonly string[]
+  /** Real mail: the split it is the part of, moved to a new conversation (Move back to the original conversation undoes it). */
+  readonly split?: string
 }
 
 export const ME = 'me'

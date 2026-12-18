@@ -9,7 +9,7 @@ import { opensWith } from './quotes'
 import { PlainBody } from './plainView'
 import { inReadingOrder, useLoadImages, useNewestFirst } from './readingPrefs'
 import { loadBodies, SOURCE } from './source'
-import { accountHolding, canSplit, SPLIT_LABEL, threadsShowing } from './store'
+import { accountHolding, canMoveBack, canSplit, MOVE_BACK_LABEL, SPLIT_LABEL, threadsShowing } from './store'
 import { Avatar, Commands, FileThumb, fullDate, MODELS, ModelNote, snippet, when } from './ui'
 import { openQuickLook } from './quickLook'
 import { SenderName, SentFrom, useBrands, useSenderClaim } from './senderCard'
@@ -98,11 +98,29 @@ function Body({ m }: { readonly m: Message }) {
 
 /**
  * A message's own menu (its ⋯ button), for conversation [t] as the reader shows it: Move to a new conversation, there
- * only when the conversation has more than one message, and unavailable for the first. None when it has nothing.
+ * only when the conversation has more than one message, and unavailable for the first; Move back to the original
+ * conversation, there only for a message in a conversation split off another (by the service, so after a reload too).
+ * None when it has nothing.
  */
-export function messageMenu(t: Thread, id: string, onSplit: (id: string) => void): MenuItem[] {
-  if (t.messages.length < 2) return []
-  return [menuAction(SPLIT_LABEL, () => onSplit(id), { disabled: !canSplit(t, id) })]
+export function messageMenu(
+  t: Thread,
+  id: string,
+  onSplit: (id: string) => void,
+  onMoveBack?: (id: string) => void,
+  movedBackable: (id: string) => boolean = canMoveBack,
+): MenuItem[] {
+  return [
+    ...(t.messages.length > 1 ? [menuAction(SPLIT_LABEL, () => onSplit(id), { disabled: !canSplit(t, id) })] : []),
+    ...(onMoveBack && movedBackable(id) ? [menuAction(MOVE_BACK_LABEL, () => onMoveBack(id))] : []),
+  ]
+}
+
+/**
+ * The message a Message menu command acts on in conversation [t]: [last], the one last clicked or focused in the
+ * reader, while [t] shows it; else the newest.
+ */
+export function messageTarget(t: Thread, last: string | null): string | null {
+  return last && t.messages.some(m => m.id === last) ? last : (t.messages.at(-1)?.id ?? null)
 }
 
 /** A message's ⋯ button: its own menu, opened by a click, the Menu key or Shift+F10, focus back on it after. */
@@ -185,6 +203,7 @@ export function Reader({
   wasUnread,
   onReply,
   onSplit,
+  onMoveBack,
   actions,
   back,
 }: {
@@ -194,6 +213,8 @@ export function Reader({
   readonly onReply: (mode: 'reply' | 'replyAll' | 'forward') => void
   /** Move to a new conversation, for a message: none, and the reader offers it nowhere. */
   readonly onSplit?: (id: string) => void
+  /** Move back to the original conversation, for a message in a conversation split off another. */
+  readonly onMoveBack?: (id: string) => void
   /** What a sender card's New message and Show mail from this sender do. */
   readonly actions: CardActions
   /** Opened from the media grid: a way back to it. */
@@ -240,20 +261,28 @@ export function Reader({
   }, [open])
 
   useCommand(Commands.expandAll, () => setOpen(new Set(thread?.messages.map(m => m.id))), { enabled: Boolean(thread && thread.messages.length > 1) })
-  // Message › Move to a new conversation: the message last focused in the reader, else the newest.
-  const focused = useRef<string | null>(null)
+  // Message › Move to a new conversation, Move back to the original conversation: the message last clicked or
+  // focused in the reader, else the newest.
+  const touched = useRef<string | null>(null)
   useEffect(() => {
-    focused.current = null
+    touched.current = null
   }, [thread?.id])
   const splitTarget = (): string | null => {
-    if (!thread || !onSplit) return null
-    const id = focused.current && thread.messages.some(m => m.id === focused.current) ? focused.current : (thread.messages.at(-1)?.id ?? null)
-    return id && canSplit(thread, id) ? id : null
+    const id = thread && onSplit ? messageTarget(thread, touched.current) : null
+    return id && canSplit(thread!, id) ? id : null
   }
   useCommand(Commands.splitOff, () => {
     const id = splitTarget()
     if (id) onSplit?.(id)
   }, { enabled: () => splitTarget() !== null })
+  const backTarget = (): string | null => {
+    const id = thread && onMoveBack ? messageTarget(thread, touched.current) : null
+    return id && canMoveBack(id) ? id : null
+  }
+  useCommand(Commands.moveBack, () => {
+    const id = backTarget()
+    if (id) onMoveBack?.(id)
+  }, { enabled: () => backTarget() !== null })
   useCommand(Commands.collapseAll, () => setOpen(new Set(thread ? [thread.messages.at(-1)!.id] : [])), { enabled: Boolean(thread && thread.messages.length > 1) })
 
   if (!thread) {
@@ -309,14 +338,21 @@ export function Reader({
         {inReadingOrder(thread.messages, newest).map(m => {
           const isOpen = open.has(m.id)
           return (
-            <li key={m.id} className="message" data-message={m.id} data-open={isOpen || undefined} onFocus={() => (focused.current = m.id)}>
+            <li
+              key={m.id}
+              className="message"
+              data-message={m.id}
+              data-open={isOpen || undefined}
+              onFocus={() => (touched.current = m.id)}
+              onPointerDown={() => (touched.current = m.id)}
+            >
               <MessageHead
                 m={m}
                 isOpen={isOpen}
                 toggle={() => toggle(m.id)}
                 actions={actions}
                 brands={brands}
-                {...(onSplit && thread.messages.length > 1 ? { menu: () => messageMenu(thread, m.id, onSplit) } : {})}
+                {...(onSplit && messageMenu(thread, m.id, onSplit, onMoveBack).length ? { menu: () => messageMenu(thread, m.id, onSplit, onMoveBack) } : {})}
               />
               {isOpen && (
                 <div className="message-body">

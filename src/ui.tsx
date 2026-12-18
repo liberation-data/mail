@@ -25,6 +25,7 @@ export const Commands = {
   previous: 'mail.previous',
   showMedia: 'mail.showMedia',
   splitOff: 'mail.splitOff',
+  moveBack: 'mail.moveBack',
 } as const
 
 /** The bus topic for "show this thread in the mail window", from a person's page. Only the first Mail window answers. */

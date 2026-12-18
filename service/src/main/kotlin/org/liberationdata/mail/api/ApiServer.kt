@@ -143,6 +143,8 @@ data class ThreadJson(
     val account: String? = null,
     /** The conversation it is part of (the store's ThreadNode.conversation, or its own id): the app shows one row for each. */
     val conversation: String? = null,
+    /** The split it is the part of (Move to a new conversation), for Move back to the original conversation; null: none. */
+    val split: String? = null,
 )
 data class BodyJson(val id: String, val text: String?, val html: String?, val remoteImages: Boolean, val fetched: Boolean)
 /** A search's hit. For a file search, `files` are the ids of the thread's files it found. */
@@ -572,6 +574,7 @@ class ApiServer(
                 id = t.id,
                 account = Ids.emailOf(t.account),
                 conversation = t.conversationOf,
+                split = t.split,
                 subject = t.subject,
                 mailbox = t.mailbox,
                 inSent = t.inSent == true,

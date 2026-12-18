@@ -16,6 +16,7 @@ import org.liberationdata.mail.gmail.RateLimiter
 import org.liberationdata.mail.gmail.ThreadChanges
 import org.liberationdata.mail.store.ContentFiles
 import org.liberationdata.mail.store.MailStore
+import org.liberationdata.mail.store.Splits
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.URI
@@ -138,6 +139,9 @@ class ApiChangesTest {
         val (status, done) = post("/api/conversations/split", a2)
         assertEquals(200, status)
         assertEquals(Ids.message(ada, "a2"), done["split"])
+        // The split-off part says so, for the window to offer Move back after it loads again; the rest doesn't.
+        val parts = server.render(store.threadsById((done["threads"] as List<*>).map { it as String }.toSet()))
+        assertEquals(mapOf(Ids.thread(ada, "t3") to null, Splits.part(Ids.thread(ada, "t3"), Ids.message(ada, "a2")) to Ids.message(ada, "a2")), parts.associate { it.id to it.split })
         assertEquals(403, post("/api/conversations/rejoin", """{"split":"${done["split"]}"}""", withSecret = false).first)
         assertEquals(1, store.splitsOf(listOf(ada)).size)
         assertEquals(200, post("/api/conversations/rejoin", """{"split":"${done["split"]}"}""").first)

@@ -204,6 +204,35 @@ class SplitConversationTest {
     }
 
     @Test
+    fun `a split whose message is deleted on the server is forgotten, its part's messages back in their thread`() {
+        branch()
+        val split = assertIs<MailStore.SplitResult.Done>(store.splitOff(Ids.message(home, "b"))).split
+        val part = threadOf(home, "b")
+        store.deleteMessages(listOf(Ids.message(home, "b")))
+        assertTrue(store.splitsOf(listOf(home)).isEmpty(), "no Split left naming a message that is gone")
+        assertEquals(Ids.thread(home, "g1"), threadOf(home, "c"), "the reply goes back to Gmail's thread")
+        assertEquals(conv(home, "a"), conv(home, "c"))
+        assertNull(store.thread(part), "the part, left empty, goes")
+        assertNull(store.rejoin(split))
+    }
+
+    @Test
+    fun `a reply dated before what it answers still lands on its side, in one batch`() {
+        branch()
+        assertIs<MailStore.SplitResult.Done>(store.splitOff(Ids.message(home, "b")))
+        val part = threadOf(home, "b")
+        // A clock-skewed reply to e, fetched with e, dated before it: e answers b, so both go to b's part.
+        fun gm(id: String, at: Long, refs: List<String>) = GmailMessage(
+            id, "g1", listOf("INBOX"), "s", at, 10, "text/plain",
+            mapOf("from" to "Ada <ada@example.org>", "to" to "me@example.com", "subject" to "Re: Plans for Friday", "message-id" to "<$id@x>",
+                "in-reply-to" to "<${refs.last()}@x>", "references" to refs.joinToString(" ") { "<$it@x>" }),
+        )
+        store.saveFetched(home, listOf(gm("e", 6 * day, listOf("a", "b")), gm("f", 5 * day, listOf("e"))).map { Mapping.parse(home, it) })
+        assertEquals(part, threadOf(home, "e"))
+        assertEquals(part, threadOf(home, "f"), "the skewed reply follows its parent, not the date order")
+    }
+
+    @Test
     fun `signing out forgets the account's splits`() {
         branch()
         store.splitOff(Ids.message(home, "b"))

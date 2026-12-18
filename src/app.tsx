@@ -206,6 +206,7 @@ function MailMenuBar() {
         menuCommand('Move to Trash', Commands.trash, { shortcut: 'mod+backspace' }),
         menuSeparator(),
         menuCommand('Move to a new conversation', Commands.splitOff),
+        menuCommand('Move back to the original conversation', Commands.moveBack),
       ],
     },
     {

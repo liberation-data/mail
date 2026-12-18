@@ -620,14 +620,17 @@ class MailStore(file: Path) : AutoCloseable {
      * Undo of [splitOff]: the split [id] is forgotten and its messages go back where threading puts them, joining
      * the conversation they left. Gives the threads changed, or null when there is no such split (undone already).
      */
-    fun rejoin(id: String): Set<String>? = transaction {
-        if (count("MATCH (s:Split {id: ${'$'}id}) RETURN count(s)", mapOf("id" to id)) == 0L) return@transaction null
+    fun rejoin(id: String): Set<String>? = transaction { forget(id) }
+
+    /** [rejoin]'s work, also for a split whose message is deleted ([deleteMessages]). Call in a transaction. */
+    private fun forget(id: String): Set<String>? {
+        if (count("MATCH (s:Split {id: ${'$'}id}) RETURN count(s)", mapOf("id" to id)) == 0L) return null
         val parts = pm.query(
             QuerySpecification.withStatement("MATCH (t:Thread {split: ${'$'}id}) RETURN t.id").bind(mapOf("id" to id)).transform(String::class.java),
         )
         val members = parts.flatMap { conversationThreads(it) }.toSet() + parts
         exec("MATCH (s:Split {id: ${'$'}id}) DETACH DELETE s", mapOf("id" to id))
-        regroup(members)
+        return regroup(members)
     }
 
     /** The splits of [accounts]: few, as each is a person's choice. */
@@ -679,17 +682,24 @@ class MailStore(file: Path) : AutoCloseable {
                 .bind(mapOf("ids" to batch)).transform(Map::class.java),
         )) held[(r["a"] as String) to (r["i"] as String)] = r["t"] as String
         val out = HashMap<String, MessageNode>()
-        // Oldest first, so a reply in the same batch finds what it answers placed already.
-        for (n in nodes.sortedWith(compareBy({ it.at ?: Long.MAX_VALUE }, { it.id }))) {
-            val side = when {
-                n.id in ids -> n.id
-                n.messageId != null && (n.account to n.messageId) in byMessageId -> byMessageId.getValue(n.account to n.messageId)
-                else -> ancestorsOf(n).firstOrNull { (n.account to it) in held }?.let { Splits.sideOf(held.getValue(n.account to it)) }
+        // Oldest first, so a reply in the same batch usually finds what it answers placed already; again until nothing
+        // moves, so one dated before what it answers (a skewed clock) follows the reply graph, not the dates. Each
+        // pass settles at least one more link of a chain, so it ends within as many passes as the batch has messages.
+        val order = nodes.sortedWith(compareBy({ it.at ?: Long.MAX_VALUE }, { it.id }))
+        var passes = 0
+        do {
+            var moved = false
+            for (n in order) {
+                val side = when {
+                    n.id in ids -> n.id
+                    n.messageId != null && (n.account to n.messageId) in byMessageId -> byMessageId.getValue(n.account to n.messageId)
+                    else -> ancestorsOf(n).firstOrNull { (n.account to it) in held }?.let { Splits.sideOf(held.getValue(n.account to it)) }
+                }
+                val placed = n.copy(threadId = side?.let { Splits.part(n.threadId, it) } ?: Splits.base(n.threadId))
+                if (out.put(n.id, placed)?.threadId != placed.threadId) moved = true
+                placed.messageId?.let { held[n.account to it] = placed.threadId }
             }
-            val placed = n.copy(threadId = side?.let { Splits.part(n.threadId, it) } ?: Splits.base(n.threadId))
-            out[n.id] = placed
-            placed.messageId?.let { held[n.account to it] = placed.threadId }
-        }
+        } while (moved && ++passes < order.size)
         return nodes.map { out.getValue(it.id) }
     }
 
@@ -905,7 +915,10 @@ class MailStore(file: Path) : AutoCloseable {
                 exec("UNWIND \$ids AS id MATCH (m:Message {id: id}) DETACH DELETE m", mapOf("ids" to batch))
             }
             dropUnheldMessageIds(linked)
-            refreshThreads(threads)
+            // A split whose message is gone goes too: the rest of its part goes back where threading puts it.
+            val splits = list.chunked(500).flatMap { ids("UNWIND \$ids AS id MATCH (s:Split {id: id}) RETURN s.id", it) }
+            val regrouped = splits.flatMap { forget(it).orEmpty() }.toSet()
+            refreshThreads(threads - regrouped)
             paths
         }
     }

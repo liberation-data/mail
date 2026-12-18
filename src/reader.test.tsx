@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Thread } from './data'
-import { messageMenu } from './reader'
+import { messageMenu, messageTarget } from './reader'
 
 const msg = (id: string, at: string) => ({ id, from: 'ada', to: ['me'], at, body: id })
 const thread = (ids: readonly string[]): Thread => ({
@@ -25,3 +25,26 @@ describe('a message\'s own menu', () => {
     expect(moved).toEqual(['c'])
   })
 })
+
+describe('the message a Message menu command acts on', () => {
+  const t = thread(['a', 'b', 'c'])
+  it('is the one last clicked or focused in the reader', () => {
+    expect(messageTarget(t, 'b')).toBe('b')
+  })
+  it('else the newest, also when the last one touched is in another conversation', () => {
+    expect(messageTarget(t, null)).toBe('c')
+    expect(messageTarget(t, 'x')).toBe('c')
+  })
+})
+
+describe('a split-off message\'s own menu', () => {
+  it('offers Move back to the original conversation, even alone in its conversation', () => {
+    const back: string[] = []
+    const items = messageMenu(thread(['b']), 'b', () => {}, id => back.push(id), () => true)
+    expect(items.map(i => ('label' in i ? i.label : ''))).toEqual(['Move back to the original conversation'])
+    if (items[0]!.type === 'action') items[0]!.onSelect()
+    expect(back).toEqual(['b'])
+    expect(messageMenu(thread(['a', 'b']), 'b', () => {}, () => {}, () => false).map(i => ('label' in i ? i.label : ''))).toEqual(['Move to a new conversation'])
+  })
+})
+

@@ -74,6 +74,8 @@ export interface ThreadJson {
   readonly account?: string | null
   /** The conversation it is part of: one row in a list for all its threads. */
   readonly conversation?: string | null
+  /** The split it is the part of (Move to a new conversation): null for a thread that wasn't moved. */
+  readonly split?: string | null
 }
 export interface ThreadsJson {
   readonly me: string | null
@@ -200,6 +202,7 @@ export function toThreads(pages: readonly ThreadsJson[]): { threads: Thread[]; p
         ...(also.length ? { also } : {}),
         ...(t.account ? { account: t.account.toLowerCase() } : {}),
         ...(t.conversation && t.conversation !== t.id ? { conversation: t.conversation } : {}),
+        ...(t.split ? { split: t.split } : {}),
         messages,
       })
     }

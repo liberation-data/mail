@@ -28,7 +28,7 @@ import { Reader } from './reader'
 import type { CardActions } from './senderCard'
 import { ANSWERS, chips, isQuestion, literal, marks, search, understand } from './search'
 import type { Filters, Hit } from './search'
-import { asConversations, backToInbox, splitOff, SPLIT_LABEL, conversationById, conversationOf, markRead, moveTo, onChangeFailed, placeOf, readerThread, rowHolding, rowKept, rowThreads, setFlagged, setUnread, threadById, threadCount, threadsIn, undo, useThreads } from './store'
+import { asConversations, backToInbox, moveBack, MOVE_BACK_LABEL, splitOff, SPLIT_LABEL, conversationById, conversationOf, markRead, moveTo, onChangeFailed, placeOf, readerThread, rowHolding, rowKept, rowThreads, setFlagged, setUnread, threadById, threadCount, threadsIn, undo, useThreads } from './store'
 import type { ViewId } from './store'
 import { Commands, isEditing, MODELS, ModelNote, peekPendingThread, SHOW_THREAD, takePendingThread, when } from './ui'
 import { loadMore, searchService, SOURCE, usePlaceTotal } from './source'
@@ -299,7 +299,7 @@ export function MailWindow({
   const announce = (label: string) =>
     toast.show({
       id: 'undo',
-      message: label === 'Move to Trash' ? 'Moved to Trash' : label === 'Archive' ? 'Archived' : label === SPLIT_LABEL ? 'Moved to a new conversation' : label,
+      message: label === 'Move to Trash' ? 'Moved to Trash' : label === 'Archive' ? 'Archived' : label === SPLIT_LABEL ? 'Moved to a new conversation' : label === MOVE_BACK_LABEL ? 'Moved back to the original conversation' : label,
       action: { label: 'Undo', onSelect: () => undo() },
       duration: 7000,
     })
@@ -370,6 +370,8 @@ export function MailWindow({
   // Move to a new conversation: the reader stays on the conversation it shows, which the message leaves; Undo is in the toast.
   const splitMessage = (id: string) =>
     void splitOff(id).then(done => ('error' in done ? toast.show({ message: done.error, tone: 'bad' }) : announce(done.label)))
+  const moveMessageBack = (id: string) =>
+    void moveBack(id).then(done => ('error' in done ? toast.show({ message: done.error, tone: 'bad' }) : announce(done.label)))
   // A sender card's buttons: a new message to them from the account the mail came to, and their mail as a search.
   const cardActions: CardActions = {
     onNewMessage: (address, from) => onCompose(newMessageRoute(from ?? thread?.account ?? null, address)),
@@ -707,6 +709,7 @@ export function MailWindow({
       wasUnread={Boolean(thread && (thread.unread || rowKept(thread, kept)))}
       onReply={answerWith}
       onSplit={splitMessage}
+      onMoveBack={moveMessageBack}
       actions={cardActions}
       back={mediaPlace ? { label: filters ? 'Matching Media' : 'Media', onBack: () => setReading(false) } : undefined}
     />

@@ -626,3 +626,23 @@ describe('Move to a new conversation', () => {
     expect(await store.splitOff('m-ride-3')).toEqual({ error: 'That message is gone.' })
   })
 })
+
+describe('Move back to the original conversation', () => {
+  it('is offered only on a split-off part the service keeps, and asks it to rejoin; Undo splits it again', async () => {
+    const calls: string[] = []
+    const part: Thread = { ...get('t-ride'), id: 't-ride:s:m-ride-2', split: 's1', messages: get('t-ride').messages.slice(1, 2) }
+    store.mergeThreads([{ ...get('t-ride'), messages: get('t-ride').messages.filter(m => m.id !== 'm-ride-2') }, part])
+    // Made-up mail keeps no splits past a reload: nothing to move back.
+    expect(store.canMoveBack('m-ride-2')).toBe(false)
+    store.setSplitter({
+      split: async id => (calls.push(`split ${id}`), { split: id }),
+      rejoin: async id => (calls.push(`rejoin ${id}`), null),
+    })
+    expect(store.canMoveBack('m-ride-2')).toBe(true)
+    expect(store.canMoveBack('m-ride-1')).toBe(false)
+    expect(await store.moveBack('m-ride-1')).toHaveProperty('error')
+    expect(await store.moveBack('m-ride-2')).toEqual({ label: 'Move back to the original conversation' })
+    expect(store.undo()).toBe('Move back to the original conversation')
+    expect(calls).toEqual(['rejoin s1', 'split s1'])
+  })
+})
