@@ -28,9 +28,9 @@ import java.util.concurrent.TimeUnit
  *  - read: STORE +FLAGS (\Seen) on every unread one; unread: -FLAGS (\Seen) on the latest (not a draft), as Gmail's
  *    Mark as Unread does. Flag: +FLAGS (\Flagged) on the latest; unflag: -FLAGS on every flagged one.
  *  - a mailbox: each message that isn't there yet is moved. Inbox: to INBOX (Sent and Drafts stay where they are,
- *    unless in the Trash). Archive: to the server's Archive folder; out of the Trash, mail the account sent goes back
- *    to Sent (that is where Undo of Trash on a sent message asks for "archive"). Trash: to the Trash folder. A server
- *    with no Archive (or Trash) folder is said so in words; Mail never makes one up.
+ *    unless in the Trash). Archive: to the server's Archive folder; out of the Trash, a draft (\Draft) goes back to
+ *    Drafts and other mail the account sent to Sent (that is where Undo of Trash on them asks for "archive").
+ *    Trash: to the Trash folder. A server with no Archive (or Trash) folder is said so in words; Mail never makes one up.
  *  - a move is MOVE (RFC 6851) where the server offers it; otherwise COPY, STORE +FLAGS (\Deleted), then UID EXPUNGE
  *    of just those messages where the server offers UIDPLUS. Without UIDPLUS, EXPUNGE would also remove whatever else
  *    is marked \Deleted in that folder (another app's choice to make), so it is sent only when a SEARCH DELETED finds
@@ -104,7 +104,8 @@ class ImapChanges(
         if (at.isEmpty()) throw ChangeFailedException("That conversation is gone.")
         val folders = store.imapFolders(account).mapNotNull { f -> Role.of(f.role)?.let { it to f.name } }.toMap()
         // Where each message goes, worked out first: a folder the server lacks is said before anything is changed.
-        val moves = change.mailbox?.let { mailbox -> at.mapNotNull { a -> target(a, mailbox, folders)?.takeIf { it != a.role }?.let { a to it } } }.orEmpty()
+        val drafts = if (change.mailbox == "archive") draftsIn(at.filter { it.role == Role.TRASH }, folders) else emptySet()
+        val moves = change.mailbox?.let { mailbox -> at.mapNotNull { a -> target(a, mailbox, folders, a in drafts)?.takeIf { it != a.role }?.let { a to it } } }.orEmpty()
         moves.map { it.second }.firstOrNull { it !in folders }?.let { throw ChangeFailedException(noFolder(it)) }
 
         val live = at.filter { it.role != Role.TRASH && it.role != Role.JUNK }
@@ -137,18 +138,33 @@ class ImapChanges(
     }
 
     /** The folder [a] goes to for [mailbox], or null where it stays. */
-    private fun target(a: At, mailbox: String, folders: Map<Role, String>): Role? = when (mailbox) {
+    private fun target(a: At, mailbox: String, folders: Map<Role, String>, draft: Boolean): Role? = when (mailbox) {
         "trash" -> Role.TRASH
         "inbox" -> if (a.role == Role.SENT || a.role == Role.DRAFTS) null else Role.INBOX
         "archive" -> when (a.role) {
             Role.INBOX, Role.JUNK -> Role.ARCHIVE
-            Role.TRASH -> if (sentByMe(a) && Role.SENT in folders) Role.SENT else Role.ARCHIVE
+            Role.TRASH -> when {
+                draft && Role.DRAFTS in folders -> Role.DRAFTS
+                sentByMe(a) && Role.SENT in folders -> Role.SENT
+                else -> Role.ARCHIVE
+            }
             else -> null
         }
         else -> null
     }
 
     private fun sentByMe(a: At) = a.node.fromEmail?.trim()?.lowercase() == email
+
+    /** Those of [trashed] the server marks \Draft (the flag goes with a move; the stored labels say only Trash). */
+    private fun draftsIn(trashed: List<At>, folders: Map<Role, String>): Set<At> {
+        val name = folders[Role.TRASH] ?: return emptySet()
+        if (trashed.isEmpty()) return emptySet()
+        return connection.folder(name) { f ->
+            val here = found(f, trashed)
+            f.fetch(here.map { it.second }.toTypedArray(), FetchProfile().apply { add(FetchProfile.Item.FLAGS) })
+            here.filter { it.second.isSet(Flags.Flag.DRAFT) }.map { it.first }.toSet()
+        }
+    }
 
     /** Sets or clears [flag] on [items], folder by folder; the store gets their labels. Gives how many weren't found. */
     private fun flag(items: List<At>, flag: Flags.Flag, set: Boolean, folders: Map<Role, String>, deadline: Long?): Int {

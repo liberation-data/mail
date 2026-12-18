@@ -15,6 +15,7 @@ import org.liberationdata.mail.gmail.ChangeFailedException
 import org.liberationdata.mail.gmail.Ids
 import org.liberationdata.mail.gmail.ThreadChange
 import org.liberationdata.mail.store.ContentFiles
+import org.liberationdata.mail.store.Gmail
 import org.liberationdata.mail.store.MailStore
 import org.liberationdata.mail.store.Place
 import org.liberationdata.mail.store.ThreadNode
@@ -193,6 +194,39 @@ class ImapChangesTest {
         assertEquals(setOf("Re: Lunch"), subjects("Sent"))
         assertEquals(emptySet(), subjects("Archive"))
         assertEquals("sent", store.thread(t.id)!!.mailbox)
+    }
+
+    @Test
+    fun `a draft out of the Trash (Undo asks for archive) goes back to Drafts, not Sent`() {
+        folder("Trash")
+        folder("Sent")
+        folder("Archive")
+        append("Drafts", message("Half written", from = email, to = "tess@example.com"), Flags.Flag.SEEN, Flags.Flag.DRAFT)
+        sync()
+        val t = thread("Half written")
+        changes().apply(t.id, ThreadChange(mailbox = "trash"))
+        assertEquals(setOf("Half written"), subjects("Trash"))
+        changes().apply(t.id, ThreadChange(mailbox = "archive"))
+        assertEquals(setOf("Half written"), subjects("Drafts"))
+        assertEquals(emptySet(), subjects("Sent"))
+        assertEquals(emptySet(), subjects("Archive"))
+        assertEquals(Role.DRAFTS, ImapFolders.parse(providerIdOf(t))!!.first)
+        assertContains(store.messagesOf(listOf(t.id)).single().labelIds.orEmpty(), Gmail.DRAFT)
+        sync()
+        assertEquals(t.id, only().id)
+    }
+
+    @Test
+    fun `a body asked for under the provider id from before a move still comes, from the new folder`() {
+        folder("Archive")
+        append("INBOX", message("Fresh"))
+        sync()
+        val t = thread("Fresh")
+        // The content fetcher read the message (its Inbox UID) from the store just before the change moved it.
+        val before = store.messagesOf(listOf(t.id)).single()
+        changes().apply(t.id, ThreadChange(mailbox = "archive"))
+        val content = ImapContent(connection, store, acct).fetch(before, urgent = false)
+        assertContains(assertNotNull(content, "not marked bodyless for good").text.orEmpty(), "The words of Fresh.")
     }
 
     @Test

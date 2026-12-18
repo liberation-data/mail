@@ -16,6 +16,7 @@ import org.liberationdata.mail.store.MailStore
 import org.liberationdata.mail.store.MessageNode
 import org.liberationdata.mail.sync.ContentSource
 import java.util.Locale
+import kotlin.concurrent.withLock
 
 /*
  * A message's MIME tree as Jakarta Mail gives it, walked into what Mime.walk gives for Gmail: the text and HTML of
@@ -114,7 +115,7 @@ object MimeParts {
 /**
  * Bodies and files from an IMAP server, read-only: the message by its UID in its folder (opened with EXAMINE, read
  * with PEEK, so nothing is marked read), its text parts read, its files fetched when wanted. A message whose folder
- * has changed its UIDVALIDITY, or that is gone, gives nothing; the next sync drops it.
+ * has changed its UIDVALIDITY, or that is gone (and not moved by Mail meanwhile), gives nothing; the next sync drops it.
  */
 class ImapContent(
     private val connection: ImapConnection,
@@ -122,7 +123,16 @@ class ImapContent(
     private val account: String,
 ) : ContentSource {
 
-    private fun <T> onMessage(m: MessageNode, block: (IMAPMessage) -> T): T? {
+    /**
+     * [block] on [m] where the server has it. Not found where [m] says, it may have been moved by a change
+     * ([ImapChanges]) since it was read from the store: read again once the change is stored (under its lock), and
+     * tried at its new place, so a moved message is never marked bodyless for good.
+     */
+    private fun <T> onMessage(m: MessageNode, block: (IMAPMessage) -> T): T? =
+        at(m, block) ?: connection.changing.withLock { store.messages(listOf(m.id)).firstOrNull() }
+            ?.takeIf { it.providerId != m.providerId }?.let { at(it, block) }
+
+    private fun <T> at(m: MessageNode, block: (IMAPMessage) -> T): T? {
         val (role, uidValidity, uid) = ImapFolders.parse(m.providerId) ?: return null
         val folder = store.imapFolders(account).firstOrNull { it.role == role.id }?.name ?: return null
         return connection.withFolder(folder) { f ->
