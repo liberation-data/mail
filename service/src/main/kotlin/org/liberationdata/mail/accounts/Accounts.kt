@@ -22,6 +22,9 @@ import org.liberationdata.mail.imap.ImapSettings
 import org.liberationdata.mail.imap.ImapSettingsException
 import org.liberationdata.mail.imap.ImapSync
 import org.liberationdata.mail.imap.Presets
+import org.liberationdata.mail.pictures.LogoFetcher
+import org.liberationdata.mail.pictures.SenderPictures
+import org.liberationdata.mail.pictures.TxtResolver
 import org.liberationdata.mail.search.SearchIndex
 import org.liberationdata.mail.store.AccountNode
 import org.liberationdata.mail.store.ContentFiles
@@ -121,6 +124,8 @@ class AccountRun(
     val sendRefused: () -> Boolean = { false },
     /** An IMAP account's push: IDLE on the Inbox, waking the sync at once ([ImapIdle]); null for Gmail. */
     internal val idle: ImapIdle? = null,
+    /** Run on the sync's thread after each round that worked: senders' pictures looked up ([SenderPictures.refresh]). */
+    private val afterSync: (stop: () -> Boolean) -> Unit = {},
 ) {
     @Volatile var stopped = false
         private set
@@ -133,6 +138,7 @@ class AccountRun(
             while (!stopped) {
                 try {
                     engine.run()
+                    afterSync { stopped }
                 } catch (_: SyncStoppedException) {
                     break
                 } catch (e: Exception) {
@@ -224,8 +230,39 @@ class Accounts(
      * none (tests, which never reach Google). Main gives the real one.
      */
     private val revoke: ((String) -> Boolean)? = null,
+    /**
+     * Where senders' pictures are looked up: the system's DNS and HTTPS ([SystemTxtResolver], [HttpsLogoFetcher]),
+     * which Main gives. Null: none looked up (tests, which never reach the network, give their own or none).
+     */
+    private val pictureDns: TxtResolver? = null,
+    private val pictureLogos: LogoFetcher? = null,
 ) {
     private val runs = ConcurrentHashMap<String, AccountRun>()
+
+    /** Senders' pictures (BIMI logos), looked up after each sync round while Settings › Privacy allows: see [SenderPictures]. */
+    val pictures: SenderPictures? = if (pictureDns != null && pictureLogos != null) {
+        SenderPictures(store, files, enabled = { preferences.get().pictureLookups }, dns = pictureDns, logos = pictureLogos, log = log)
+    } else null
+
+    /** Turns picture lookups on or off; off forgets every picture kept. */
+    fun setPictureLookups(on: Boolean): PreferenceValues {
+        val next = preferences.update { it.copy(pictureLookups = on) }
+        if (!on) {
+            pictures?.forgetAll() ?: files.delete(store.removePictures())
+        } else {
+            for (run in runs.values) run.syncSoon()
+        }
+        return next
+    }
+
+    /** The account's pictures looked up after a sync round, on the sync's own thread. */
+    private fun picturesAfterSync(id: String): (() -> Boolean) -> Unit = { stop ->
+        try {
+            pictures?.refresh(id, stop)
+        } catch (e: Exception) {
+            log("Sender pictures failed for $id: ${e.javaClass.simpleName}")
+        }
+    }
 
     /**
      * The addresses whose access at Google a sign-out is withdrawing. Google's revoke ends the whole grant, so a
@@ -284,7 +321,7 @@ class Accounts(
         val engine = SyncEngine(gmail, store, concurrency = concurrency, log = log, stop = { run?.stopped == true }, arrived = own::arrived, forget = ::forgetMessages)
         val content = ContentFetcher(gmail, store, files, index, concurrency = concurrency, log = log, download = { preferences.get().download() })
         val outbox = outboxFor(gmail, { syncNow.offer(Unit) }, ::nameOf)
-        run = AccountRun(id, email, engine, content, outbox, ThreadChanges(store, gmail), syncNow, everyMillis, log)
+        run = AccountRun(id, email, engine, content, outbox, ThreadChanges(store, gmail), syncNow, everyMillis, log, afterSync = picturesAfterSync(id))
         runs[id] = run
         run.start(sync)
     }
@@ -310,7 +347,7 @@ class Accounts(
         // Push: a second connection of its own, waiting in IDLE on the Inbox, that wakes the sync when mail comes.
         val idleConnection = ImapConnection(settings, { signIns.get(entry.secretName) }, readTimeoutMillis = ImapIdle.READ_TIMEOUT_MILLIS)
         val idle = ImapIdle(idleConnection, wake = { syncNow.offer(Unit) }, log = log, renewMillis = idleRenewMillis)
-        run = AccountRun(id, entry.email, engine, content, outbox, ImapChanges(connection, store, id, log, syncSoon = { syncNow.offer(Unit) }), syncNow, everyMillis, log, onStop = connection::close, refused = { connection.refused }, sendRefused = { imapOutbox.refused }, idle = idle)
+        run = AccountRun(id, entry.email, engine, content, outbox, ImapChanges(connection, store, id, log, syncSoon = { syncNow.offer(Unit) }), syncNow, everyMillis, log, onStop = connection::close, refused = { connection.refused }, sendRefused = { imapOutbox.refused }, idle = idle, afterSync = picturesAfterSync(id))
         runs[id] = run
         run.start(sync)
     }

@@ -447,6 +447,25 @@ textarea {
   font-weight: 600;
   color: white;
   background: linear-gradient(160deg, hsl(var(--hue) 55% 62%), hsl(var(--hue) 50% 45%));
+  position: relative;
+  overflow: hidden;
+}
+
+/* A sender's picture: in the same circle, over the initials once it has loaded (they show until then). BIMI logos are
+   drawn for a circle, on a background of their own; white behind any that leave it out. */
+.avatar-picture {
+  position: absolute;
+  inset: 0;
+  inline-size: 100%;
+  block-size: 100%;
+  border-radius: 50%;
+  object-fit: cover;
+  background: white;
+  opacity: 0;
+}
+
+.avatar-picture[data-loaded] {
+  opacity: 1;
 }
 
 /* ---- Reader ---- */

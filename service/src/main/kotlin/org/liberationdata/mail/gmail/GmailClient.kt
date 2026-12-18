@@ -33,6 +33,11 @@ data class GmailMessage(
     val sizeEstimate: Long?,
     val mimeType: String?,
     val headers: Map<String, String>,
+    /**
+     * The topmost Authentication-Results header alone: the one the receiving provider added as it took the message
+     * (any lower down came with it). See [org.liberationdata.mail.pictures.AuthResults].
+     */
+    val authResults: String? = null,
 )
 
 /** Gmail said the history id is too old to list from: a full sync is needed. */
@@ -348,7 +353,7 @@ class GmailClient(
          * below that; MAIL_GMAIL_UNITS raises it where a project allows more.
          */
         val DEFAULT_UNITS_PER_SECOND: Double = System.getenv("MAIL_GMAIL_UNITS")?.toDoubleOrNull() ?: 35.0
-        const val METADATA_HEADERS = "From,To,Cc,Subject,Date,Message-ID,In-Reply-To,References"
+        const val METADATA_HEADERS = "From,To,Cc,Subject,Date,Message-ID,In-Reply-To,References,Authentication-Results"
 
         /**
          * Every write this client may make, as "METHOD /path" patterns: a test fails on any other. An id is letters
@@ -378,8 +383,14 @@ class GmailClient(
 
         fun parseMessage(n: JsonNode): GmailMessage {
             val headers = LinkedHashMap<String, String>()
+            var authResults: String? = null
             for (h in n.path("payload").path("headers")) {
                 val name = h.path("name").asText().lowercase()
+                // Gmail gives headers in the message's order, so the first is the topmost: Gmail's own.
+                if (name == "authentication-results") {
+                    if (authResults == null) authResults = h.path("value").asText()
+                    continue
+                }
                 // A repeated header (two To lines) is one list.
                 headers.merge(name, h.path("value").asText()) { a, b -> "$a, $b" }
             }
@@ -392,6 +403,7 @@ class GmailClient(
                 sizeEstimate = n.path("sizeEstimate").takeIf { !it.isMissingNode }?.asLong(),
                 mimeType = n.path("payload").path("mimeType").asText(null),
                 headers = headers,
+                authResults = authResults,
             )
         }
 

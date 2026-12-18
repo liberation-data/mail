@@ -54,6 +54,8 @@ interface MessageJson {
   readonly attachments?: readonly AttachmentJson[]
   /** Its Message-ID header: copies in two accounts share it. */
   readonly messageId?: string | null
+  /** Its sender's picture, by hash (GET /api/pictures/<hash>): only on mail that passed DMARC. */
+  readonly picture?: string | null
 }
 export interface ThreadJson {
   readonly id: string
@@ -121,6 +123,9 @@ export function size(bytes: number | null | undefined): string {
   return `${(bytes / 1024 / 1024).toFixed(1)} MB`
 }
 
+/** Where the service serves a sender's picture, by its hash (only ever drawn as an <img>). */
+export const senderPictureUrl = (hash: string) => `/api/pictures/${encodeURIComponent(hash)}`
+
 /** Where the service serves a file. */
 export const fileUrl = (id: string) => `/api/attachments/${encodeURIComponent(id)}/content`
 /** Where the service serves a file's thumbnail: a few KB, for the list, Media and a message's files. */
@@ -174,15 +179,15 @@ export function toThreads(pages: readonly ThreadsJson[]): { threads: Thread[]; p
       const at = (iso: string | null) => iso ?? t.latest.at ?? new Date(0).toISOString()
       // The list names the first recipient of a sent message: give one even when the header had none.
       // `to` is everyone it went to, To and Cc together (as replies and lists use it); `cc` says which were Cc.
-      const message = (id: string, from: PersonJson | null, to: readonly PersonJson[], when: string | null, body: string | null, files?: readonly AttachmentJson[], messageId?: string | null, copied: readonly PersonJson[] = []): Message => {
+      const message = (id: string, from: PersonJson | null, to: readonly PersonJson[], when: string | null, body: string | null, files?: readonly AttachmentJson[], messageId?: string | null, copied: readonly PersonJson[] = [], picture?: string | null): Message => {
         const cc = copied.map(idOf)
         const ids = [...new Set([...to.map(idOf), ...cc])]
         const attachments = files?.length ? files.map(toAttachment) : undefined
         const fromName = shownName(from?.name ?? '').trim() || undefined
-        return { id, from: idOf(from), ...(fromName ? { fromName } : {}), to: ids.length ? ids : [ME], ...(cc.length ? { cc } : {}), at: at(when), body: body ?? '', loaded: false, ...(attachments ? { attachments } : {}), ...(messageId ? { messageId } : {}) }
+        return { id, from: idOf(from), ...(fromName ? { fromName } : {}), to: ids.length ? ids : [ME], ...(cc.length ? { cc } : {}), at: at(when), body: body ?? '', loaded: false, ...(attachments ? { attachments } : {}), ...(messageId ? { messageId } : {}), ...(picture && /^[0-9a-f]{64}$/.test(picture) ? { picture: senderPictureUrl(picture) } : {}) }
       }
       const messages: Message[] = t.messages.length
-        ? t.messages.map(m => message(m.id, m.from, m.to, m.at, m.snippet, m.attachments, m.messageId, m.cc))
+        ? t.messages.map(m => message(m.id, m.from, m.to, m.at, m.snippet, m.attachments, m.messageId, m.cc, m.picture))
         : [message(t.latest.id ?? `${t.id}:latest`, t.latest.from, t.latest.to, t.latest.at, t.latest.snippet)]
       const also = [...(t.inSent && t.mailbox !== 'sent' ? ['sent' as const] : []), ...(t.inDrafts && t.mailbox !== 'drafts' ? ['drafts' as const] : [])]
       threads.push({

@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import type { ReactNode } from 'react'
 import { NOW, person } from './data'
 import type { Attachment, Message } from './data'
@@ -50,25 +51,53 @@ export const MODELS = {
   draft: 'Qwen3 4B',
 } as const
 
+/** A text's user-perceived characters: "é" written as e and an accent is one, as is a flag or a Devanagari conjunct. */
+const graphemes = (s: string): string[] =>
+  typeof Intl.Segmenter === 'function' ? Array.from(new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(s), g => g.segment) : Array.from(s)
+
+/** Scripts whose names an avatar shows one character of, as their own mail apps do: 王芳 王, 山田 太郎 山, 김철수 김. */
+const ONE_INITIAL = /^[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u
+
 /**
- * Up to two initials for an avatar: the first character of each word that starts with a capital letter (any script)
- * or a digit ("Rose Mary" RM, "2Apply" 2, "Émile Zola" ÉZ); with none, the first letter or digit of the name, made
- * upper case ("hello" H, "王芳" 王).
+ * Up to two initials for an avatar: the first character of each word that starts with a capital letter, a digit, or a
+ * letter of a script without capitals ("Rose Mary" RM, "2Apply" 2, "Émile Zola" ÉZ, "محمد علي" مع); with none, the first
+ * letter or digit of the name, made upper case ("hello" H). Han, kana and Hangul names give one ("王芳" 王). Symbols
+ * and emoji are passed over, so a name of nothing else gives none: the avatar then tries the address.
  */
 export function initialsOf(name: string): string {
   const words = name.split(/\s+/).map(w => w.replace(/^[^\p{L}\p{N}]+/u, '')).filter(Boolean)
-  const marked = words.filter(w => /^[\p{Lu}\p{Lt}\p{N}]/u.test(w))
-  const firsts = (marked.length ? marked : words.slice(0, 1)).slice(0, 2).map(w => Array.from(w)[0]!.toUpperCase())
-  return firsts.join('')
+  const marked = words.filter(w => /^[\p{Lu}\p{Lt}\p{Lo}\p{N}]/u.test(w))
+  const firsts = (marked.length ? marked : words.slice(0, 1)).slice(0, 2).map(w => graphemes(w)[0]!.toUpperCase())
+  return firsts.length && ONE_INITIAL.test(firsts[0]!) ? firsts[0]! : firsts.join('')
 }
 
-/** A person's initials on their colour. `name`: the name this message gives them, when it isn't their usual one. */
-export function Avatar({ id, size = 32, name }: { readonly id: string; readonly size?: number; readonly name?: string }) {
+/** The initials an avatar shows: the name's, else the address's (before the @), else none (a person drawn instead). */
+export const avatarInitials = (name: string, email: string): string => initialsOf(name) || initialsOf(email.split('@')[0] ?? '')
+
+/**
+ * A person's initials on their colour, or their picture (a sender's logo, from the service) in the same circle once it
+ * has loaded: the initials stay until then, and if it never loads. The picture is only ever an <img>, which draws an SVG
+ * without running anything in it. `name`: the name this message gives them, when it isn't their usual one.
+ */
+export function Avatar({ id, size = 32, name, picture }: { readonly id: string; readonly size?: number; readonly name?: string; readonly picture?: string | undefined }) {
   const p = person(id)
-  const initials = initialsOf(name ?? p.name)
+  const initials = avatarInitials(name ?? p.name, p.email)
+  const [loaded, setLoaded] = useState<string | null>(null)
   return (
     <span className="avatar" aria-hidden="true" style={{ width: size, height: size, fontSize: size * 0.4, ['--hue' as string]: p.hue }}>
-      {initials}
+      {initials || <Icon name="person" size={Math.round(size * 0.6)} />}
+      {picture && (
+        <img
+          key={picture}
+          className="avatar-picture"
+          src={picture}
+          alt=""
+          draggable={false}
+          data-loaded={loaded === picture || undefined}
+          onLoad={() => setLoaded(picture)}
+          onError={() => setLoaded(null)}
+        />
+      )}
     </span>
   )
 }

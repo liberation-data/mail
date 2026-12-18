@@ -54,6 +54,9 @@ if [ "$found" != "$modules" ]; then
   echo "Update mailService.jre.modules in package.json to jdeps' list, sorted." >&2
   exit 1
 fi
-"$jdk/bin/jlink" --add-modules "$modules" --strip-debug --no-man-pages --no-header-files --compress zip-6 --output "$out/jre"
-echo "The Mail service is in electron/service ($(du -sh "$out/lib" | cut -f1) of jars), with a Java runtime of $modules ($(du -sh "$out/jre" | cut -f1))"
+# Modules the service loads by name, which jdeps can't see: package.json's mailService.jre.runtimeModules (jdk.naming.dns,
+# the DNS client sender pictures look BIMI records up with: pictures/Dns.kt).
+extra="$(node -p "(require(process.argv[1]).mailService.jre.runtimeModules || []).join(',')" "$here/package.json")"
+"$jdk/bin/jlink" --add-modules "$modules${extra:+,$extra}" --strip-debug --no-man-pages --no-header-files --compress zip-6 --output "$out/jre"
+echo "The Mail service is in electron/service ($(du -sh "$out/lib" | cut -f1) of jars), with a Java runtime of $modules${extra:+,$extra} ($(du -sh "$out/jre" | cut -f1))"
 "$out/jre/bin/java" -version

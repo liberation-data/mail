@@ -111,7 +111,8 @@ export function MessageList({ threads, selected, onSelect, actions, extra, badge
         if (!senders.length) senders.push(last.to[0]!)
         const outgoing = t.mailbox === 'sent' || t.mailbox === 'drafts'
         // The name the sender's latest message gives, which can differ by message on one address (GitHub's).
-        const senderName = [...t.messages].reverse().find(m => m.from === senders.at(-1))?.fromName
+        const senderLatest = [...t.messages].reverse().find(m => m.from === senders.at(-1))
+        const senderName = senderLatest?.fromName
         const fromName = outgoing ? `To ${person(last.to[0]!).name}` : senderName ?? person(senders.at(-1)!).name
         const files = t.messages.flatMap(m => m.attachments ?? [])
         const shown = extra?.(t)
@@ -124,7 +125,7 @@ export function MessageList({ threads, selected, onSelect, actions, extra, badge
                   {t.unread && <span className="dot" title="Unread" />}
                   {t.flagged && <span className="flag-mark" title="Flagged"><Icon name="flag" size={12} /></span>}
                 </div>
-                <Avatar id={outgoing ? last.to[0]! : senders.at(-1)!} size={34} {...(!outgoing && senderName ? { name: senderName } : {})} />
+                <Avatar id={outgoing ? last.to[0]! : senders.at(-1)!} size={34} {...(!outgoing && senderName ? { name: senderName } : {})} picture={outgoing ? undefined : senderLatest?.picture} />
                 <div className="row-text">
                   <div className="row-top">
                     <span className="row-from">

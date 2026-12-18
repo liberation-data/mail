@@ -1,0 +1,119 @@
+package org.liberationdata.mail.pictures
+
+import java.io.IOException
+import java.io.InputStream
+import java.net.Inet4Address
+import java.net.Inet6Address
+import java.net.InetAddress
+import java.net.URI
+import java.net.http.HttpClient
+import java.net.http.HttpRequest
+import java.net.http.HttpResponse
+import java.time.Duration
+
+/** What fetching a logo gave. */
+sealed interface Fetched {
+    data class Got(val bytes: ByteArray) : Fetched
+    /** The server answered, but not with a logo Mail takes (an error, too large, a redirect away from https…). */
+    data object Refused : Fetched
+    /** No answer: tried again sooner. */
+    data object Failed : Fetched
+}
+
+/** Fetches a BIMI logo. Tests give their own; nothing in them reaches the network. */
+fun interface LogoFetcher {
+    fun fetch(url: URI): Fetched
+}
+
+/**
+ * Fetches a logo over HTTPS only, as little as it can say about the user: no cookies (the client has no cookie
+ * store), no proxy (never the system's: the logo's server is asked directly), no credentials, and nothing but the URL.
+ * At most [maxBytes] (BIMI's SVG Tiny PS logos are a few KB; 32 KiB is the profile's own limit), [timeout] for the
+ * whole of it. A redirect is followed only to another https URL that [Bimi.logoUrl] takes, three at most. A host
+ * whose name gives an address on this computer or the local network (loopback, private, link-local, carrier-grade
+ * NAT, unique-local) is refused, so a record can't make Mail ask a device at home for something.
+ */
+class HttpsLogoFetcher(
+    private val maxBytes: Int = MAX_BYTES,
+    private val timeout: Duration = Duration.ofSeconds(10),
+    private val addresses: (String) -> List<InetAddress> = { InetAddress.getAllByName(it).toList() },
+) : LogoFetcher {
+    private val client = HttpClient.newBuilder()
+        .proxy(HttpClient.Builder.NO_PROXY)
+        .followRedirects(HttpClient.Redirect.NEVER)
+        .connectTimeout(Duration.ofSeconds(5))
+        .build()
+
+    override fun fetch(url: URI): Fetched {
+        var next = Bimi.logoUrl(url.toString()) ?: return Fetched.Refused
+        repeat(MAX_REDIRECTS + 1) {
+            val found = try {
+                addresses(next.host)
+            } catch (_: IOException) {
+                return Fetched.Failed
+            }
+            if (found.isEmpty() || found.any(::local)) return Fetched.Refused
+            val request = HttpRequest.newBuilder(next).GET().timeout(timeout).header("Accept", "image/svg+xml").build()
+            val response = try {
+                client.send(request, HttpResponse.BodyHandlers.ofInputStream())
+            } catch (_: IOException) {
+                return Fetched.Failed
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                return Fetched.Failed
+            }
+            response.body().use { body ->
+                when (response.statusCode()) {
+                    200 -> {
+                        val length = response.headers().firstValueAsLong("Content-Length").orElse(-1)
+                        if (length > maxBytes) return Fetched.Refused
+                        return try {
+                            readCapped(body, maxBytes)?.let(Fetched::Got) ?: Fetched.Refused
+                        } catch (_: IOException) {
+                            Fetched.Failed
+                        }
+                    }
+                    301, 302, 303, 307, 308 -> {
+                        val location = response.headers().firstValue("Location").orElse(null) ?: return Fetched.Refused
+                        next = runCatching { next.resolve(location) }.getOrNull()?.let { Bimi.logoUrl(it.toString()) } ?: return Fetched.Refused
+                    }
+                    in 500..599 -> return Fetched.Failed
+                    else -> return Fetched.Refused
+                }
+            }
+        }
+        return Fetched.Refused
+    }
+
+    companion object {
+        /** SVG Tiny PS's own limit for a BIMI logo. */
+        const val MAX_BYTES = 32 * 1024
+        const val MAX_REDIRECTS = 3
+
+        /** [input]'s bytes, or null when there are more than [max]. */
+        fun readCapped(input: InputStream, max: Int): ByteArray? {
+            val bytes = input.readNBytes(max + 1)
+            return bytes.takeIf { it.size <= max }
+        }
+
+        /** An address on this computer or a local network: never asked for a logo. */
+        fun local(a: InetAddress): Boolean {
+            if (a.isAnyLocalAddress || a.isLoopbackAddress || a.isLinkLocalAddress || a.isSiteLocalAddress || a.isMulticastAddress) return true
+            val b = a.address
+            return when (a) {
+                // 100.64.0.0/10, carrier-grade NAT (and tailnets); 0.0.0.0/8; 192.0.0.0/24; 198.18.0.0/15, benchmarking.
+                is Inet4Address -> {
+                    val o0 = b[0].toInt() and 0xff
+                    val o1 = b[1].toInt() and 0xff
+                    (o0 == 100 && o1 in 64..127) || o0 == 0 || (o0 == 192 && o1 == 0 && (b[2].toInt() and 0xff) == 0) ||
+                        (o0 == 198 && o1 in 18..19) || o0 >= 240
+                }
+                // fc00::/7, unique local; an IPv4-mapped address is judged as its IPv4 address.
+                is Inet6Address -> (b[0].toInt() and 0xfe) == 0xfc ||
+                    (b.take(10).all { it == 0.toByte() } && b[10] == 0xff.toByte() && b[11] == 0xff.toByte() &&
+                        local(InetAddress.getByAddress(b.copyOfRange(12, 16))))
+                else -> false
+            }
+        }
+    }
+}

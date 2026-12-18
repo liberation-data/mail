@@ -22,6 +22,7 @@ import org.liberationdata.mail.gmail.SendRequest
 import org.liberationdata.mail.gmail.SendTooSlowException
 import org.liberationdata.mail.gmail.SendUncertainException
 import org.liberationdata.mail.html.HtmlSafety
+import org.liberationdata.mail.pictures.SvgSafety
 import org.liberationdata.mail.search.MediaCursor
 import org.liberationdata.mail.search.MediaKind
 import org.liberationdata.mail.search.MediaSearch
@@ -86,7 +87,10 @@ import java.util.concurrent.TimeUnit
  *   GET /api/models[?check=1]           Mail's local models: whether Fornax4j runs on this computer (state, version) and
  *                                       each role's model (id, title, available, loaded); check=1 looks again first.
  *                                       Never the server's token or URL.
- *   GET /api/preferences                the settings the service acts on ({ownRepliesRead, name, downloadAttachments}); PUT changes them
+ *   GET /api/pictures/<hash>            a sender's picture (a BIMI logo, made safe: SvgSafety) as image/svg+xml, under a
+ *                                       CSP that allows no script and no fetch; a message names its own by `picture`
+ *   GET /api/preferences                the settings the service acts on ({ownRepliesRead, name, downloadAttachments,
+ *                                       pictureLookups}); PUT changes them
  *   POST /api/threads/change            JSON {threads: [ids], unread?, flagged?, mailbox?, quiet?}: makes it so in
  *                                       each thread's Gmail or IMAP server (see ThreadChange); gives {failed: [{id, error}]}
  *
@@ -115,6 +119,11 @@ data class MessageJson(
     val bodyFetched: Boolean = false,
     /** Its Message-ID header: copies of one message in two accounts share it, so a conversation shows it once. */
     val messageId: String? = null,
+    /**
+     * Its sender's picture (a BIMI logo), by hash, for GET /api/pictures/<hash>: only on mail that passed DMARC for
+     * its From domain, when that domain has one kept. Null: initials.
+     */
+    val picture: String? = null,
 )
 data class LatestJson(val id: String?, val from: PersonJson?, val to: List<PersonJson>, val at: String?, val snippet: String?)
 data class ThreadJson(
@@ -268,6 +277,7 @@ class ApiServer(
                 val t = shownThread(segments[2], shown) ?: return send(ex, 404, mapOf("error" to "no such thread"))
                 send(ex, 200, mapOf("thread" to t.id, "messages" to bodies(t)))
             }
+            segments.size == 3 && segments[1] == "pictures" -> picture(ex, segments[2], shown)
             segments.size == 4 && segments[1] == "attachments" && segments[3] == "content" -> file(ex, segments[2], shown)
             segments.size == 4 && segments[1] == "attachments" && segments[3] == "thumb" -> thumb(ex, segments[2], shown)
             segments.size == 4 && segments[1] == "attachments" && segments[3] == "pages" -> pageCount(ex, segments[2], shown)
@@ -408,7 +418,10 @@ class ApiServer(
         val download = body.path("downloadAttachments")
         val choice = if (download.isMissingNode) null else Download.of(download.takeIf { it.isTextual }?.asText())
             ?: return send(ex, 400, mapOf("error" to "downloadAttachments is all, recent or opened."))
+        val pictures = body.path("pictureLookups")
+        if (!pictures.isMissingNode && !pictures.isBoolean) return send(ex, 400, mapOf("error" to "pictureLookups is true or false."))
         if (own.isBoolean) accounts.preferences.update { it.copy(ownRepliesRead = own.asBoolean()) }
+        if (pictures.isBoolean) accounts.setPictureLookups(pictures.asBoolean())
         if (!name.isMissingNode) accounts.setName(name.takeIf { it.isTextual }?.asText())
         if (choice != null) {
             accounts.preferences.update { it.copy(downloadAttachments = choice.json) }
@@ -517,6 +530,7 @@ class ApiServer(
             val newest = all.takeLast(perThread)
             t.id to if (keep.isEmpty() || all.size == newest.size) newest else newest.mapTo(HashSet()) { it.id }.let { n -> all.filter { it.id in n || it.id in keep } }
         }
+        val pictures = pictureHashes(threads.map { it.account }.toSet())
         // Only messages known to have files are looked up: most have none.
         val atts = store.attachmentsOf(shown.values.flatten().filter { it.bodyFetched == true && it.hasAttachments == true }.map { it.id })
         return threads.map { t ->
@@ -542,10 +556,35 @@ class ApiServer(
                         attachments = atts[m.id].orEmpty().filter { it.listed == true }.map(::attachmentJson),
                         bodyFetched = m.bodyFetched == true,
                         messageId = m.messageId,
+                        picture = m.dmarcDomain?.let { pictures[m.account to it] },
                     )
                 },
             )
         }
+    }
+
+    /** Each account's kept logos by domain, while picture lookups are on: `(account, domain)` to hash. */
+    private fun pictureHashes(accounts: Set<String>): Map<Pair<String, String>, String> {
+        if (this.accounts?.preferences?.get()?.pictureLookups == false) return emptyMap()
+        return accounts.flatMap { a -> store.pictures(a).mapNotNull { p -> p.hash?.let { (a to p.domain) to it } } }.toMap()
+    }
+
+    /**
+     * A sender's picture, served so it can do nothing but be drawn: made safe again as it is read ([SvgSafety]), as
+     * image/svg+xml, never sniffed, under a CSP with no scripts and no fetches, in a sandbox. The app draws it with
+     * `<img>`, which runs no script in an SVG anyway. Named by its hash, so it never changes: cached a week.
+     */
+    private fun picture(ex: HttpExchange, hash: String, shown: Set<String>) {
+        if (!Regex("^[0-9a-f]{64}$").matches(hash) || this.accounts?.preferences?.get()?.pictureLookups == false) return send(ex, 404, mapOf("error" to "no such picture"))
+        val p = store.pictureByHash(hash, shown) ?: return send(ex, 404, mapOf("error" to "no such picture"))
+        val bytes = p.file?.let { files?.file(it) }?.let { Files.readAllBytes(it) }?.let(SvgSafety::sanitise)
+            ?: return send(ex, 404, mapOf("error" to "no such picture"))
+        ex.responseHeaders.set("Content-Type", "image/svg+xml")
+        ex.responseHeaders.set("X-Content-Type-Options", "nosniff")
+        ex.responseHeaders.set("Cache-Control", "private, max-age=604800, immutable")
+        ex.responseHeaders.set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; sandbox")
+        ex.sendResponseHeaders(200, bytes.size.toLong())
+        ex.responseBody.use { it.write(bytes) }
     }
 
     private fun attachmentJson(a: AttachmentNode) = AttachmentJson(a.id, a.name, a.mimeType, a.size, a.inline == true, a.localPath != null, a.thumbPath != null, FileKind.of(a.mimeType, a.name).json)

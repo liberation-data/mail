@@ -72,6 +72,9 @@
         "jdk.net",
         "jdk.security.auth",
         "jdk.unsupported"
+      ],
+      "runtimeModules": [
+        "jdk.naming.dns"
       ]
     },
     "jvm": {

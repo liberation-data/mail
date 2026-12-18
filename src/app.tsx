@@ -300,6 +300,38 @@ function ServiceDownloads() {
   )
 }
 
+/** What Look up sender pictures does, said under the switch. */
+const PICTURE_LOOKUPS_HELP =
+  'Shows a company’s logo where it publishes one for mail that proves it’s from them. Mail looks a sender’s domain up once, as mail arrives, never when you open a message, so no one can tell when you read it. Turned off, Mail looks nothing up and forgets the pictures it has: initials show instead.'
+
+function PrivacySettings() {
+  const [demo, setDemo] = useState(true)
+  return (
+    <div className="settings-rows">
+      {SOURCE === 'service' ? <ServicePictureLookups /> : <Toggle checked={demo} onChange={setDemo} label="Look up sender pictures" description={PICTURE_LOOKUPS_HELP} />}
+    </div>
+  )
+}
+
+/** The real switch, kept by the Mail service, which does the lookups. */
+function ServicePictureLookups() {
+  const [prefs, save] = usePreferences()
+  const [error, setError] = useState<string | null>(null)
+  // A service from before the setting has none to change.
+  if (!prefs || prefs.pictureLookups === undefined) return null
+  return (
+    <>
+      <Toggle
+        checked={prefs.pictureLookups}
+        onChange={(on: boolean) => void save({ pictureLookups: on }).then(setError)}
+        label="Look up sender pictures"
+        description={PICTURE_LOOKUPS_HELP}
+      />
+      {error && <p className="signin-status bad" role="alert">{error}</p>}
+    </>
+  )
+}
+
 function QuietSettings() {
   const [on, setOn] = useState(true)
   return (
@@ -378,6 +410,7 @@ const APP: DeskApp = {
       { id: 'reading', title: 'Reading', group: 'Liberation Mail', icon: <Icon name="inbox" />, content: <ReadingSettings /> },
       { id: 'quiet', title: 'Quiet', group: 'Liberation Mail', icon: <Icon name="quiet" />, content: <QuietSettings /> },
       { id: 'models', title: 'On-device AI', group: 'Liberation Mail', icon: <Icon name="sparkle" />, content: SOURCE === 'service' ? <ServiceModelsSettings /> : <ModelsSettings /> },
+      { id: 'privacy', title: 'Privacy', group: 'Liberation Mail', icon: <Icon name="lock" />, content: <PrivacySettings /> },
     ],
   },
 }

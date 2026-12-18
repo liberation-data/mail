@@ -31,7 +31,7 @@ class MailStore(file: Path) : AutoCloseable {
 
     init {
         val catalog = SchemaCatalog.fromFragments(
-            AccountNode::class, MessageNode::class, MessageIdNode::class, ThreadNode::class, PersonNode::class, LabelNode::class, AttachmentNode::class, BodyNode::class, ImapFolderNode::class,
+            AccountNode::class, MessageNode::class, MessageIdNode::class, ThreadNode::class, PersonNode::class, LabelNode::class, AttachmentNode::class, BodyNode::class, ImapFolderNode::class, PictureNode::class,
         ).forDatabase(DB)
         SchemaManager(drivine.persistenceManagerFactory, drivine.databaseRegistry, listOf(catalog)).enforce()
     }
@@ -102,12 +102,58 @@ class MailStore(file: Path) : AutoCloseable {
                     .bind(mapOf("ids" to batch)).transform(String::class.java),
             )
         }
+        val pictureFiles = pictures(id).mapNotNull { it.file }
         val linked = messageIdsOf(messages)
         for (batch in messages.chunked(500)) exec("UNWIND \$ids AS id MATCH (f:Attachment {messageId: id}) DETACH DELETE f", mapOf("ids" to batch))
-        for (label in listOf("Message", "Thread", "Label", "Body", "Attachment", "ImapFolder")) exec("MATCH (n:$label) WHERE n.account = \$a DETACH DELETE n", mapOf("a" to id))
+        for (label in listOf("Message", "Thread", "Label", "Body", "Attachment", "ImapFolder", "Picture")) exec("MATCH (n:$label) WHERE n.account = \$a DETACH DELETE n", mapOf("a" to id))
         exec("MATCH (a:Account {id: \$a}) DETACH DELETE a", mapOf("a" to id))
         dropUnheldMessageIds(linked)
-        bodyFiles + files
+        bodyFiles + files + pictureFiles
+    }
+
+    // ---- sender pictures (BIMI logos) -----------------------------------------------------------------------------
+
+    /** The domains an account's mail passed DMARC for ([MessageNode.dmarcDomain]), each once. */
+    fun dmarcDomains(account: String): List<String> = pm.query(
+        QuerySpecification.withStatement("MATCH (m:Message {account: \$a}) WHERE m.dmarcDomain IS NOT NULL RETURN DISTINCT m.dmarcDomain")
+            .bind(mapOf("a" to account)).transform(String::class.java),
+    )
+
+    /** An account's pictures looked up, with a logo or not. */
+    fun pictures(account: String): List<PictureNode> = pm.query(
+        QuerySpecification.withStatement("MATCH (p:Picture {account: \$a}) RETURN properties(p)")
+            .bind(mapOf("a" to account)).transform(PictureNode::class.java),
+    )
+
+    /** Every account's lookups of [domain]: another account's fresh one is used rather than looked up again. */
+    fun picturesOf(domain: String): List<PictureNode> = pm.query(
+        QuerySpecification.withStatement("MATCH (p:Picture) WHERE p.domain = \$d RETURN properties(p)")
+            .bind(mapOf("d" to domain)).transform(PictureNode::class.java),
+    )
+
+    /** A logo by its hash, if one of [accounts] has it. */
+    fun pictureByHash(hash: String, accounts: Collection<String>): PictureNode? = pm.query(
+        QuerySpecification.withStatement("MATCH (p:Picture {hash: \$h}) RETURN properties(p)")
+            .bind(mapOf("h" to hash)).transform(PictureNode::class.java),
+    ).firstOrNull { it.account in accounts && it.file != null }
+
+    /** Keeps [p], replacing what was kept for its account and domain. Gives the file it replaced, if any, to delete. */
+    fun savePicture(p: PictureNode): String? = transaction {
+        val before = pm.query(
+            QuerySpecification.withStatement("MATCH (p:Picture {id: \$id}) RETURN properties(p)").bind(mapOf("id" to p.id)).transform(PictureNode::class.java),
+        ).firstOrNull()
+        exec("MATCH (p:Picture {id: \$id}) DETACH DELETE p", mapOf("id" to p.id))
+        gom.saveAll(listOf(p))
+        before?.file?.takeIf { it != p.file }
+    }
+
+    /** Forgets every picture (lookups turned off): gives their files, to delete. */
+    fun removePictures(): List<String> = transaction {
+        val files = pm.query(
+            QuerySpecification.withStatement("MATCH (p:Picture) WHERE p.file IS NOT NULL RETURN p.file").transform(String::class.java),
+        )
+        exec("MATCH (p:Picture) DETACH DELETE p", emptyMap())
+        files
     }
 
     // ---- IMAP folders ---------------------------------------------------------------------------------------------

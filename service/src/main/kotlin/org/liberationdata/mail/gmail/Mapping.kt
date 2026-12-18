@@ -1,6 +1,7 @@
 package org.liberationdata.mail.gmail
 
 import org.liberationdata.mail.html.Snippets
+import org.liberationdata.mail.pictures.AuthResults
 import org.liberationdata.mail.store.MessageNode
 import org.liberationdata.mail.store.Subjects
 
@@ -37,6 +38,16 @@ data class ParsedMessage(
 }
 
 object Mapping {
+    /**
+     * The From domain [m] passed DMARC for, by Gmail's own Authentication-Results ([AuthResults]); null for mail the
+     * user sent or drafted (Gmail adds none to those, so the topmost would be one that came with the message) and for
+     * IMAP accounts, whose providers' authserv-ids Mail doesn't know yet.
+     */
+    internal fun dmarcDomain(account: String, m: GmailMessage, from: Address?): String? {
+        if (Ids.providerOf(account) != "gmail" || m.labelIds.any { it == "SENT" || it == "DRAFT" }) return null
+        return AuthResults.dmarcPass(m.authResults, AuthResults.GMAIL, from?.email)
+    }
+
     fun parse(account: String, m: GmailMessage): ParsedMessage {
         val from = Headers.addresses(m.headers["from"]).firstOrNull()
         val to = Headers.addresses(m.headers["to"])
@@ -60,6 +71,7 @@ object Mapping {
             ccEmails = cc.map { it.email },
             mimeType = m.mimeType,
             hasAttachments = m.mimeType.equals("multipart/mixed", ignoreCase = true),
+            dmarcDomain = dmarcDomain(account, m, from),
         ).withThreading(m.headers)
         return ParsedMessage(node, from, to, cc)
     }

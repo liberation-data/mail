@@ -37,15 +37,16 @@ class ApiAccountsTest {
     private val json = jacksonObjectMapper()
     private val http = HttpClient.newHttpClient()
     private val sent = Collections.synchronizedList(mutableListOf<Pair<String, SendRequest>>())
+    private val files = ContentFiles(dir)
     private val accounts = Accounts(
-        store, MemorySecrets(), AccountList(dir.resolve("accounts.json")), ContentFiles(dir), null,
+        store, MemorySecrets(), AccountList(dir.resolve("accounts.json")), files, null,
         gmailFor = { GmailClient(OAuthToken(it)) }, signIn = null, sync = false, log = {},
         outboxFor = { _, _, _ -> Outbox { account, request -> sent += account to request; "sent1" } },
     )
     private val ada = Ids.account("ada@example.org")
     private val bob = Ids.account("bob@example.org")
     private val port = ServerSocket(0).use { it.localPort }
-    private val server = ApiServer(store, null, port, secret = secret, accounts = accounts)
+    private val server = ApiServer(store, null, port, files = files, secret = secret, accounts = accounts)
 
     init {
         accounts.migrate(dir.resolve("no-token.json"))
@@ -135,14 +136,14 @@ class ApiAccountsTest {
 
     @Test
     fun `the settings - anyone on this machine reads them, only the app changes them, and only to true or false`() {
-        assertEquals(200 to mapOf<String, Any?>("ownRepliesRead" to true, "name" to null, "downloadAttachments" to "recent"), call("GET", "/api/preferences", withSecret = false))
+        assertEquals(200 to mapOf<String, Any?>("ownRepliesRead" to true, "name" to null, "downloadAttachments" to "recent", "pictureLookups" to true), call("GET", "/api/preferences", withSecret = false))
         assertEquals(403, call("PUT", "/api/preferences", """{"ownRepliesRead":false}""", withSecret = false).first)
         for (bad in listOf("""{"ownRepliesRead":"false"}""", """{"ownRepliesRead":null}""", "{oops")) {
             assertEquals(400, call("PUT", "/api/preferences", bad).first, bad)
         }
         assertEquals(true, accounts.preferences.get().ownRepliesRead)
-        assertEquals(200 to mapOf<String, Any?>("ownRepliesRead" to false, "name" to null, "downloadAttachments" to "recent"), call("PUT", "/api/preferences", """{"ownRepliesRead":false}"""))
-        assertEquals(200 to mapOf<String, Any?>("ownRepliesRead" to false, "name" to null, "downloadAttachments" to "recent"), call("PUT", "/api/preferences", "{}"))
+        assertEquals(200 to mapOf<String, Any?>("ownRepliesRead" to false, "name" to null, "downloadAttachments" to "recent", "pictureLookups" to true), call("PUT", "/api/preferences", """{"ownRepliesRead":false}"""))
+        assertEquals(200 to mapOf<String, Any?>("ownRepliesRead" to false, "name" to null, "downloadAttachments" to "recent", "pictureLookups" to true), call("PUT", "/api/preferences", "{}"))
         assertEquals(false, accounts.preferences.get().ownRepliesRead)
     }
 
@@ -151,7 +152,7 @@ class ApiAccountsTest {
         assertEquals(403, call("PUT", "/api/preferences", """{"name":"Robin"}""", withSecret = false).first)
         for (bad in listOf("""{"name":1}""", """{"name":["Robin"]}""")) assertEquals(400, call("PUT", "/api/preferences", bad).first, bad)
         assertNull(accounts.nameOf("ada@example.org"))
-        assertEquals(200 to mapOf<String, Any?>("ownRepliesRead" to true, "name" to "Robin Example", "downloadAttachments" to "recent"), call("PUT", "/api/preferences", """{"name":" Robin\r\nExample "}"""))
+        assertEquals(200 to mapOf<String, Any?>("ownRepliesRead" to true, "name" to "Robin Example", "downloadAttachments" to "recent", "pictureLookups" to true), call("PUT", "/api/preferences", """{"name":" Robin\r\nExample "}"""))
         assertEquals("Robin Example", call("GET", "/api/preferences", withSecret = false).second["name"])
         call("PUT", "/api/accounts/$ada", """{"name":"Robin at work"}""")
         assertEquals("Robin at work", accounts.nameOf("ada@example.org"))
@@ -159,7 +160,7 @@ class ApiAccountsTest {
         // The account list shows each account's own name only.
         @Suppress("UNCHECKED_CAST") val list = call("GET", "/api/accounts").second["accounts"] as List<Map<String, Any?>>
         assertEquals(listOf("Robin at work", null), list.map { it["name"] })
-        assertEquals(200 to mapOf<String, Any?>("ownRepliesRead" to true, "name" to null, "downloadAttachments" to "recent"), call("PUT", "/api/preferences", """{"name":null}"""))
+        assertEquals(200 to mapOf<String, Any?>("ownRepliesRead" to true, "name" to null, "downloadAttachments" to "recent", "pictureLookups" to true), call("PUT", "/api/preferences", """{"name":null}"""))
         assertNull(accounts.nameOf("bob@example.org"))
     }
 
@@ -174,5 +175,47 @@ class ApiAccountsTest {
         assertEquals(org.liberationdata.mail.sync.Download.OPENED, accounts.preferences.get().download())
         assertEquals("all", call("PUT", "/api/preferences", """{"downloadAttachments":"all"}""").second["downloadAttachments"])
         assertEquals("all", call("GET", "/api/preferences", withSecret = false).second["downloadAttachments"])
+    }
+
+    @Test
+    fun `a sender's picture shows only on mail that passed DMARC, is served as a picture alone, and goes when lookups are turned off`() {
+        // Ada has two messages from example.com: one that passed DMARC, one that didn't (a spoof, say).
+        fun gm(id: String, auth: String?) = GmailMessage(id, "t$id", listOf("INBOX"), "s", 5000, 1, "text/plain", mapOf("from" to "News <news@example.com>", "to" to "ada@example.org", "subject" to "Hi"), authResults = auth)
+        store.saveFetched(ada, listOf(
+            Mapping.parse(ada, gm("p1", "mx.google.com; dmarc=pass header.from=example.com")),
+            Mapping.parse(ada, gm("p2", "mx.google.com; dmarc=fail header.from=example.com")),
+        ))
+        val svg = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1"><rect width="1" height="1"/></svg>""".toByteArray()
+        val hash = org.liberationdata.mail.pictures.SenderPictures.hash(svg)
+        store.savePicture(org.liberationdata.mail.store.PictureNode("$ada|example.com", ada, "example.com", hash, files.savePicture(ada, "example.com", svg), 1, Long.MAX_VALUE))
+
+        fun pictureOf(message: String): Any? {
+            @Suppress("UNCHECKED_CAST") val threads = call("GET", "/api/threads?place=inbox").second["threads"] as List<Map<String, Any?>>
+            @Suppress("UNCHECKED_CAST") val messages = threads.flatMap { it["messages"] as List<Map<String, Any?>> }
+            return messages.single { it["id"] == Ids.message(ada, message) }["picture"]
+        }
+        assertEquals(hash, pictureOf("p1"))
+        assertNull(pictureOf("p2"))
+
+        val res = http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:$port/api/pictures/$hash")).build(), HttpResponse.BodyHandlers.ofString())
+        assertEquals(200, res.statusCode())
+        assertEquals("image/svg+xml", res.headers().firstValue("Content-Type").get())
+        assertEquals("nosniff", res.headers().firstValue("X-Content-Type-Options").get())
+        val csp = res.headers().firstValue("Content-Security-Policy").get()
+        assertTrue("default-src 'none'" in csp && "sandbox" in csp, csp)
+        assertTrue(res.body().startsWith("<svg xmlns=\"http://www.w3.org/2000/svg\""), res.body())
+        for (bad in listOf("0".repeat(64), "../../mail.db", hash.uppercase(), "x")) {
+            assertEquals(404, http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:$port/api/pictures/${java.net.URLEncoder.encode(bad, Charsets.UTF_8)}")).build(), HttpResponse.BodyHandlers.ofString()).statusCode(), bad)
+        }
+
+        // Only the app turns lookups off; off, the pictures kept are forgotten, files and all.
+        assertEquals(403, call("PUT", "/api/preferences", """{"pictureLookups":false}""", withSecret = false).first)
+        assertEquals(400, call("PUT", "/api/preferences", """{"pictureLookups":"no"}""").first)
+        assertEquals(false, call("PUT", "/api/preferences", """{"pictureLookups":false}""").second["pictureLookups"])
+        assertEquals(false, accounts.preferences.get().pictureLookups)
+        assertTrue(store.pictures(ada).isEmpty())
+        assertNull(pictureOf("p1"))
+        assertEquals(404, http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:$port/api/pictures/$hash")).build(), HttpResponse.BodyHandlers.ofString()).statusCode())
+        assertEquals(true, call("PUT", "/api/preferences", """{"pictureLookups":true}""").second["pictureLookups"])
     }
 }

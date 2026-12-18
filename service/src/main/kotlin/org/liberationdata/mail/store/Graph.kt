@@ -113,6 +113,12 @@ data class MessageNode(
      * common to join messages by.
      */
     @RangeIndex val subjectKey: String? = null,
+    /**
+     * The From domain DMARC passed for, as the receiving provider's own Authentication-Results said
+     * ([org.liberationdata.mail.pictures.AuthResults]): the only mail a sender picture (a BIMI logo) is shown on. Null:
+     * no pass, or not known (mail stored before Mail read the header, IMAP mail).
+     */
+    @RangeIndex val dmarcDomain: String? = null,
 )
 
 /**
@@ -259,6 +265,25 @@ data class ImapFolderNode(
     /** Every message the folder held was stored once: the first sync of it is done. */
     val complete: Boolean? = null,
     val lastSyncAt: Long? = null,
+)
+
+/**
+ * A sender picture looked up for one account: a domain's BIMI logo, made safe ([org.liberationdata.mail.pictures.SvgSafety])
+ * and kept in `pictures/` beside the store ([ContentFiles]), or that it has none. Looked up again once [expiresAt] has
+ * passed. Removed with the account, and all of them when picture lookups are turned off.
+ */
+@NodeFragment(labels = ["Picture"])
+data class PictureNode(
+    /** `<account>|<domain>`. */
+    @NodeId @Unique val id: String,
+    @RangeIndex val account: String,
+    val domain: String,
+    /** The logo's SHA-256 (hex): what the app asks for it by. Null: the domain has none. */
+    @RangeIndex val hash: String? = null,
+    /** Where it is on disk, relative to the data directory; null with no logo. */
+    val file: String? = null,
+    val checkedAt: Long,
+    val expiresAt: Long,
 )
 
 object Attachments {

@@ -1002,3 +1002,13 @@ describe('changes saved through the service', () => {
     expect(threads[2]!.messages[0]).not.toHaveProperty('messageId')
   })
 })
+
+describe('sender pictures', () => {
+  it('a message names its sender\'s picture by the service\'s URL, only for a hash the service could have made', () => {
+    const hash = 'a'.repeat(64)
+    const m = thread({}).messages[0]!
+    const t = thread({ messages: [{ ...m, picture: hash }, { ...m, id: 'x2', picture: '../../api/send' }, { ...m, id: 'x3', picture: null }] })
+    const { threads } = toThreads([{ me: 'me@example.com', threads: [t], next: null }])
+    expect(threads[0]!.messages.map(x => x.picture)).toEqual([`/api/pictures/${hash}`, undefined, undefined])
+  })
+})

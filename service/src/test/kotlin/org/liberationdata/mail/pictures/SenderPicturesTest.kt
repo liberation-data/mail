@@ -1,0 +1,194 @@
+package org.liberationdata.mail.pictures
+
+import org.liberationdata.mail.gmail.GmailMessage
+import org.liberationdata.mail.gmail.Ids
+import org.liberationdata.mail.gmail.Mapping
+import org.liberationdata.mail.store.AccountNode
+import org.liberationdata.mail.store.ContentFiles
+import org.liberationdata.mail.store.MailStore
+import java.net.URI
+import java.nio.file.Files
+import java.util.Collections
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+import kotlin.test.AfterTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+/** Senders' pictures looked up after a sync round, from made-up DNS and a made-up logo server: never the network. */
+class SenderPicturesTest {
+    private val dir = Files.createTempDirectory("pictures-test")
+    private val store = MailStore(dir.resolve("mail.db"))
+    private val files = ContentFiles(dir)
+    private val ada = Ids.account("ada@example.org")
+    private val bob = Ids.account("bob@example.org")
+    private val now = AtomicLong(1_000_000)
+    private val on = AtomicBoolean(true)
+
+    private val logo = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><circle cx="5" cy="5" r="5" fill="#c00" onload="x()"/></svg>"""
+
+    /** The DNS every test sees: example.com has an enforced policy and a logo; example.net declines; example.info isn't enforced. */
+    private val records = mutableMapOf<String, TxtAnswer>(
+        "_dmarc.example.com" to TxtAnswer.Found(listOf("v=DMARC1; p=reject")),
+        "default._bimi.example.com" to TxtAnswer.Found(listOf("v=BIMI1; l=https://example.com/logo.svg")),
+        "_dmarc.example.net" to TxtAnswer.Found(listOf("v=DMARC1; p=quarantine")),
+        "default._bimi.example.net" to TxtAnswer.Found(listOf("v=BIMI1; l=")),
+        "_dmarc.example.info" to TxtAnswer.Found(listOf("v=DMARC1; p=none")),
+        "default._bimi.example.info" to TxtAnswer.Found(listOf("v=BIMI1; l=https://example.info/logo.svg")),
+    )
+    private val asked = Collections.synchronizedList(mutableListOf<String>())
+    private val fetched = Collections.synchronizedList(mutableListOf<URI>())
+    private val dns = TxtResolver { name -> asked += name; records[name] ?: TxtAnswer.None }
+    private var serve: (URI) -> Fetched = { Fetched.Got(logo.toByteArray()) }
+    private val logos = LogoFetcher { url -> fetched += url; serve(url) }
+    private val pictures = SenderPictures(store, files, enabled = { on.get() }, dns = dns, logos = logos, clock = { now.get() }, log = {})
+
+    init {
+        for ((acct, email) in listOf(ada to "ada@example.org", bob to "bob@example.org")) {
+            store.saveAccount(AccountNode(id = acct, provider = "gmail", email = email))
+        }
+    }
+
+    @OptIn(kotlin.io.path.ExperimentalPathApi::class)
+    @AfterTest
+    fun close() {
+        store.close()
+        dir.toFile().deleteRecursively()
+    }
+
+    private fun mail(acct: String, id: String, from: String, auth: String?) = store.saveFetched(acct, listOf(Mapping.parse(acct,
+        GmailMessage(id, "t$id", listOf("INBOX"), "s", now.get(), 1, "text/plain", mapOf("from" to from, "subject" to "Hi"), authResults = auth),
+    )))
+
+    private fun pass(domain: String) = "mx.google.com; dmarc=pass (p=REJECT) header.from=$domain"
+
+    @Test
+    fun `a domain's logo is looked up once, made safe, and kept with the account`() {
+        mail(ada, "m1", "News <news@example.com>", pass("example.com"))
+        mail(ada, "m2", "Billing <billing@example.com>", pass("example.com"))
+        assertEquals(1, pictures.refresh(ada))
+        assertEquals(listOf(URI("https://example.com/logo.svg")), fetched)
+        val p = store.pictures(ada).single()
+        assertEquals("example.com", p.domain)
+        val svg = Files.readString(files.file(p.file!!)!!)
+        assertTrue("circle" in svg && "onload" !in svg, svg)
+        assertEquals(SenderPictures.hash(svg.toByteArray()), p.hash)
+        assertEquals(now.get() + SenderPictures.LOGO_MILLIS, p.expiresAt)
+        // Fresh: not asked again, however often the sync runs.
+        assertEquals(0, pictures.refresh(ada))
+        assertEquals(1, fetched.size)
+        // A week on, it is.
+        now.addAndGet(SenderPictures.LOGO_MILLIS + 1)
+        assertEquals(1, pictures.refresh(ada))
+        assertEquals(2, fetched.size)
+    }
+
+    @Test
+    fun `mail without a pass is never looked up`() {
+        mail(ada, "m1", "News <news@example.com>", null)
+        mail(ada, "m2", "News <news@example.com>", "mx.google.com; dmarc=fail header.from=example.com")
+        mail(ada, "m3", "News <news@example.com>", "mx.example.net; dmarc=pass header.from=example.com")
+        assertEquals(0, pictures.refresh(ada))
+        assertTrue(asked.isEmpty() && fetched.isEmpty())
+    }
+
+    @Test
+    fun `no enforced policy, a declined record or none - no logo, and asked again a day later`() {
+        mail(ada, "m1", "a@example.net", pass("example.net"))
+        mail(ada, "m2", "a@example.info", pass("example.info"))
+        mail(ada, "m3", "a@example.org", pass("example.org"))
+        assertEquals(3, pictures.refresh(ada))
+        assertTrue(fetched.isEmpty(), "nothing fetched: $fetched")
+        assertTrue(store.pictures(ada).all { it.hash == null && it.file == null && it.expiresAt == now.get() + SenderPictures.NONE_MILLIS })
+        // example.info's policy isn't enforced, so its BIMI record is never even read.
+        assertTrue("default._bimi.example.info" !in asked, "$asked")
+        now.addAndGet(SenderPictures.NONE_MILLIS + 1)
+        assertEquals(3, pictures.refresh(ada))
+    }
+
+    @Test
+    fun `a subdomain uses its organisational domain's records`() {
+        mail(ada, "m1", "a@mail.example.com", pass("mail.example.com"))
+        assertEquals(1, pictures.refresh(ada))
+        assertEquals(listOf("_dmarc.mail.example.com", "_dmarc.example.com", "default._bimi.mail.example.com", "default._bimi.example.com"), asked)
+        assertNotNull(store.pictures(ada).single().hash)
+    }
+
+    @Test
+    fun `no answer is asked again within the hour, and a bad logo is no logo`() {
+        records["_dmarc.example.com"] = TxtAnswer.Failed
+        mail(ada, "m1", "a@example.com", pass("example.com"))
+        pictures.refresh(ada)
+        assertEquals(now.get() + SenderPictures.FAILED_MILLIS, store.pictures(ada).single().expiresAt)
+        records["_dmarc.example.com"] = TxtAnswer.Found(listOf("v=DMARC1; p=reject"))
+        serve = { Fetched.Got("<!DOCTYPE svg [<!ENTITY x SYSTEM \"file:///etc/passwd\">]><svg/>".toByteArray()) }
+        now.addAndGet(SenderPictures.FAILED_MILLIS + 1)
+        pictures.refresh(ada)
+        val p = store.pictures(ada).single()
+        assertNull(p.hash)
+        assertEquals(now.get() + SenderPictures.NONE_MILLIS, p.expiresAt)
+    }
+
+    @Test
+    fun `another account's fresh lookup is used rather than asking again`() {
+        mail(ada, "m1", "a@example.com", pass("example.com"))
+        mail(bob, "m1", "a@example.com", pass("example.com"))
+        pictures.refresh(ada)
+        val before = asked.size
+        assertEquals(1, pictures.refresh(bob))
+        assertEquals(before, asked.size)
+        assertEquals(1, fetched.size)
+        val (a, b) = store.pictures(ada).single() to store.pictures(bob).single()
+        assertEquals(a.hash, b.hash)
+        assertTrue(a.file != b.file, "each account's own file")
+    }
+
+    @Test
+    fun `turned off, nothing is looked up, and what was kept is forgotten`() {
+        mail(ada, "m1", "a@example.com", pass("example.com"))
+        on.set(false)
+        assertEquals(0, pictures.refresh(ada))
+        assertTrue(asked.isEmpty() && fetched.isEmpty())
+        on.set(true)
+        pictures.refresh(ada)
+        val file = files.file(store.pictures(ada).single().file!!)!!
+        on.set(false)
+        pictures.forgetAll()
+        assertTrue(store.pictures(ada).isEmpty())
+        assertTrue(!Files.exists(file))
+        // Turned off mid-lookup: what it found isn't kept.
+        on.set(true)
+        serve = { on.set(false); Fetched.Got(logo.toByteArray()) }
+        pictures.refresh(ada)
+        assertTrue(store.pictures(ada).isEmpty())
+    }
+
+    @Test
+    fun `signing out takes the account's pictures with it`() {
+        mail(ada, "m1", "a@example.com", pass("example.com"))
+        mail(bob, "m1", "a@example.com", pass("example.com"))
+        pictures.refresh(ada)
+        pictures.refresh(bob)
+        val adaFile = files.file(store.pictures(ada).single().file!!)!!
+        files.delete(store.removeAccount(ada))
+        assertTrue(store.pictures(ada).isEmpty())
+        assertTrue(!Files.exists(adaFile))
+        assertNotNull(files.file(store.pictures(bob).single().file!!), "the other account's stays")
+    }
+
+    @Test
+    fun `a round looks up a limited number, the rest in the next`() {
+        val few = SenderPictures(store, files, enabled = { true }, dns = dns, logos = logos, clock = { now.get() }, perRound = 2, log = {})
+        for (i in 1..5) mail(ada, "m$i", "a@d$i.example", pass("d$i.example"))
+        assertEquals(2, few.refresh(ada))
+        assertEquals(2, few.refresh(ada))
+        assertEquals(1, few.refresh(ada))
+        assertEquals(0, few.refresh(ada))
+        // A stop between domains ends the round.
+        mail(ada, "m9", "a@d9.example", pass("d9.example"))
+        assertEquals(0, few.refresh(ada, stop = { true }))
+    }
+}

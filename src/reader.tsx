@@ -121,7 +121,7 @@ function MessageHead({ m, isOpen, toggle, actions, brands }: {
     <div className="message-head" data-open={isOpen || undefined}>
       {/* The whole head opens and folds the message; the names on it open their cards, above it. */}
       <button type="button" className="message-toggle" aria-expanded={isOpen} aria-label={`${fromName}, ${fullDate(m.at)}`} onClick={toggle} />
-      <Avatar id={m.from} size={36} {...(m.fromName ? { name: m.fromName } : {})} />
+      <Avatar id={m.from} size={36} {...(m.fromName ? { name: m.fromName } : {})} picture={m.picture} />
       <span className="message-who">
         <span className="message-from">
           {isOpen ? <strong><SenderName id={m.from} name={fromName} actions={here} claim={claim} /></strong> : <strong>{fromName}</strong>}
