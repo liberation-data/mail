@@ -1,4 +1,4 @@
-import { useMemo } from 'react'
+import { memo, useMemo } from 'react'
 import { historyStart, linkify, parseBody } from './plainText'
 import type { MailBlock } from './plainText'
 
@@ -55,10 +55,11 @@ function Blocks({ blocks, start = -1 }: { readonly blocks: readonly MailBlock[];
 
 /**
  * A message's plain text, its quoted history set apart by a faint line as HTML mail's is: only when something is
- * above it (a reply written below the quote needs no line at the top of the message).
+ * above it (a reply written below the quote needs no line at the top of the message). Drawn again only when the text
+ * changes: a long body is a pass over every line and link.
  */
-export function PlainBody({ text }: { readonly text: string }) {
+export const PlainBody = memo(function PlainBody({ text }: { readonly text: string }) {
   const blocks = useMemo(() => parseBody(text), [text])
   const start = historyStart(blocks)
   return <Blocks blocks={blocks} start={start > 0 ? start : -1} />
-}
+})

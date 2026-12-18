@@ -118,6 +118,17 @@ class ContentFetcherTest {
     }
 
     @Test
+    fun `a large text part fetched on its own is unflowed by its Content-Type`() {
+        fileBytes["mflow"] = "One \r\ntwo.".toByteArray()
+        val token = dir.resolve("token.json")
+        Files.writeString(token, """{"token":"t","refresh_token":"r","token_uri":"http://127.0.0.1:1/none","client_id":"c","client_secret":"s","expiry":"2999-01-01T00:00:00Z"}""")
+        val gmail = GmailClient(OAuthToken(token), RateLimiter(1e6, burst = 1e6), base = "http://127.0.0.1:${server.address.port}/gmail")
+        val full = json.valueToTree<com.fasterxml.jackson.databind.JsonNode>(mapOf("payload" to Parts.part("", "text/plain", attachmentId = "att-flow", size = 9_000_000, headers = mapOf("Content-Type" to "text/plain; format=flowed"))))
+        val m = org.liberationdata.mail.store.MessageNode(id = "x", account = acct, providerId = "mflow", threadId = "t")
+        assertEquals("One two.", GmailContent(gmail).content(m, full, urgent = false).text)
+    }
+
+    @Test
     fun `bodies newest first, resumable, someone waiting first, and the last three months' files ahead`() {
         MailStore(dir.resolve("mail.db")).use { store ->
             seed(store)

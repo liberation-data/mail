@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { PlainBody } from './plainView'
+import { memo } from 'react'
 
 const html = (text: string) => renderToStaticMarkup(<PlainBody text={text} />)
 
@@ -43,5 +44,8 @@ describe('a plain-text body drawn', () => {
       '<p>Bring:</p><ul><li>lights</li><li>a pump</li></ul><ol start="2"><li>two</li><li>three</li></ol>' +
         '<div class="mail-signature"><p>Kai</p></div>',
     )
+  })
+  it('is drawn again only when its text changes, as a long body costs a pass over every line and link', () => {
+    expect((PlainBody as unknown as { $$typeof: symbol }).$$typeof).toBe(memo(() => null).$$typeof)
   })
 })

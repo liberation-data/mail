@@ -24,8 +24,11 @@ export type MailBlock =
 
 /** A plain-text body as blocks to draw. */
 export function parseBody(text: string): MailBlock[] {
-  return shape(parsePlain(text))
+  return shape(parsePlain(text.replace(DEEPER, '$1')))
 }
+
+/** Quote marks past the 32nd level, which are drawn at the 32nd: each level costs a pass over its lines, and a frame. */
+const DEEPER = /^((?: ?>){32})(?: ?>)+/gm
 
 function shape(blocks: readonly Block[]): MailBlock[] {
   return signed(attributed(blocks.map(b => (b.kind === 'quote' ? { kind: 'quote', blocks: shape(b.blocks) } : b))))
@@ -46,10 +49,17 @@ const OPENS = /^(?:On|Am|Le|El|Il|Op|På|Den)\s/
  */
 function attributionStart(lines: readonly string[]): number {
   const last = lines.length - 1
-  if (last < 0 || !WROTE.test(lines[last]!)) return -1
-  for (let i = last; i >= Math.max(0, last - 2); i--) if (OPENS.test(lines[i]!)) return i
+  if (last < 0 || !WROTE.test(lines[last]!) || SAID.test(lines[last]!)) return -1
+  for (let i = last; i >= Math.max(0, last - 2); i--) {
+    // A line ending a sentence is the message's own, not the start of a wrapped attribution.
+    if (i < last && /[.!?]$/.test(lines[i]!)) break
+    if (OPENS.test(lines[i]!)) return i
+  }
   return last
 }
+
+/** A sentence that only ends in "wrote:" ("Here's what she wrote:", "as you wrote:"), which is the message's own. */
+const SAID = /\b(?:what|that|which|as) +\S+ +wrote *:\s*$/i
 
 /** A paragraph that ends in an attribution line gives that line to the quote below it. */
 function attributed(blocks: readonly MailBlock[]): MailBlock[] {
@@ -79,11 +89,9 @@ const SEPARATOR = '--'
  * (a reply's history below the signature, as top-posted mail has it).
  */
 function signed(blocks: readonly MailBlock[]): MailBlock[] {
-  const at = blocks.findIndex(b => b.kind === 'para' && b.text.split('\n').includes(SEPARATOR))
+  const [at, cut] = separator(blocks)
   if (at < 0) return [...blocks]
-  const para = blocks[at] as { readonly text: string }
-  const lines = para.text.split('\n')
-  const cut = lines.indexOf(SEPARATOR)
+  const lines = (blocks[at] as { readonly text: string }).text.split('\n')
   const end = blocks.findIndex((b, i) => i > at && b.kind === 'quote')
   const after = end < 0 ? blocks.length : end
   const rest = lines.slice(cut + 1)
@@ -94,6 +102,21 @@ function signed(blocks: readonly MailBlock[]): MailBlock[] {
     ...(signature.length ? [{ kind: 'signature' as const, blocks: signature }] : []),
     ...blocks.slice(after),
   ]
+}
+
+/** The block and line of the first "-- " line outside a ``` (or ~~~) code block, where "--" may be code: [-1, -1] if none. */
+function separator(blocks: readonly MailBlock[]): [number, number] {
+  let code = false
+  for (let at = 0; at < blocks.length; at++) {
+    const b = blocks[at]!
+    if (b.kind !== 'para') continue
+    const lines = b.text.split('\n')
+    for (let cut = 0; cut < lines.length; cut++) {
+      if (/^\s*(?:```|~~~)/.test(lines[cut]!)) code = !code
+      else if (!code && lines[cut] === SEPARATOR) return [at, cut]
+    }
+  }
+  return [-1, -1]
 }
 
 /**

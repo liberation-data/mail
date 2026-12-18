@@ -16,6 +16,15 @@ describe('quotes in a plain-text body', () => {
     expect(parseBody('> one\n>\n>\n>\n> two\n>\n>')).toEqual([{ kind: 'quote', blocks: [para('one'), para('two')] }])
   })
 
+  it('draws at most 32 levels, so a line of thousands of ">" neither overflows the stack nor costs its square', () => {
+    const t = performance.now()
+    let b: readonly MailBlock[] = parseBody(`${'>'.repeat(100_000)} deep`)
+    expect(performance.now() - t).toBeLessThan(500)
+    for (let level = 1; level < 32; level++) b = (b[0] as { readonly blocks: readonly MailBlock[] }).blocks
+    expect(b).toEqual([{ kind: 'quote', blocks: [para('deep')] }])
+    expect(parseBody('> > > a')).toEqual(parseBody('>>> a'))
+  })
+
   it('keeps a line starting with ">" as a quote, whatever follows (code-ish text included)', () => {
     expect(parseBody('Run this:\n>npm test')[1]).toEqual({ kind: 'quote', blocks: [para('npm test')] })
   })
@@ -70,6 +79,28 @@ describe('the attribution line', () => {
     expect(agenda.map(b => b.kind)).toEqual(['para', 'list'])
   })
 
+  it('takes the lines above "wrote:" only when they are its wrapped start, not sentences of the message', () => {
+    expect(parseBody('On Tuesday we met.\nI agreed. Kai Nakamura\n<kai@trailclub.example> wrote:\n> Thursday?')).toEqual([
+      para('On Tuesday we met.\nI agreed. Kai Nakamura'),
+      { kind: 'quote', attribution: '<kai@trailclub.example> wrote:', blocks: [para('Thursday?')] },
+    ])
+  })
+
+  it('is not a sentence that only ends in "wrote:" ("Here is what she wrote:")', () => {
+    for (const line of ["Here's what she wrote:", 'This is what Kai wrote:', 'Just as you wrote:']) {
+      expect(parseBody(`${line}\n> Thursday?`)[0]).toEqual(para(line))
+    }
+  })
+
+  it('finds a "wrote:" line in time proportional to the body, over long lines and many of them', () => {
+    const t = performance.now()
+    parseBody(`${'x '.repeat(50_000)}wrote:\n> q`)
+    parseBody(`a wrote${' '.repeat(100_000)}:x\n> q`)
+    parseBody(`${'On a\n'.repeat(100_000)}b wrote:\n> q`)
+    parseBody('On Mon, Kai wrote:\n> q\n'.repeat(30_000))
+    expect(performance.now() - t).toBeLessThan(1000)
+  })
+
   it('leaves any other line ending in a colon a paragraph, and the history starts there', () => {
     const b = parseBody('FYI.\n\nBegin forwarded message:\n\n> From: Kai')
     expect(b[1]).toEqual(para('Begin forwarded message:'))
@@ -111,6 +142,20 @@ describe('signatures', () => {
 
   it('are found in quotes', () => {
     expect(parseBody('> Hi\n> -- \n> Sam')).toEqual([{ kind: 'quote', blocks: [para('Hi'), { kind: 'signature', blocks: [para('Sam')] }] }])
+  })
+
+  it('are not a "--" line inside a ``` code block, quoted or not', () => {
+    expect(parseBody('Run:\n```\nnpm test --\n--\n```\nBye')).toEqual([para('Run:\n```\nnpm test --\n--\n```\nBye')])
+    expect(parseBody('> ```\n> a\n>\n> -- \n> ```')).toEqual([{ kind: 'quote', blocks: [para('```\na'), para('--\n```')] }])
+    expect(parseBody('```\nx\n```\n-- \nKai')).toEqual([para('```\nx\n```'), { kind: 'signature', blocks: [para('Kai')] }])
+  })
+
+  it('are found in time proportional to the body, over long lines and many of them', () => {
+    const t = performance.now()
+    parseBody(`${'-'.repeat(100_000)}\n${'a\n\n'.repeat(50_000)}--\nx`)
+    parseBody('--\nx\n'.repeat(50_000))
+    parseBody('```\n'.repeat(100_000))
+    expect(performance.now() - t).toBeLessThan(1000)
   })
 
   it('leave "---" and a "--" inside a line alone', () => {
