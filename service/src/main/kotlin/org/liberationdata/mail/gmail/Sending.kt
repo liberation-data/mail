@@ -28,9 +28,60 @@ data class SendRequest(
 /** A request that can't be sent as it is: the message says what to fix, for the person. */
 class SendRefusedException(message: String) : IllegalArgumentException(message)
 
+/**
+ * A send that surely didn't go (the server couldn't be reached, or turned the message down before taking it): the
+ * message says so in words for the person, never in the server's own (which can quote what was sent).
+ */
+class NotSentException(message: String) : java.io.IOException(message)
+
+/** Who a message goes to: the To and Cc fields as typed, read ([SendRequest.recipients]). */
+data class Recipients(val to: List<Address>, val cc: List<Address>)
+
+/**
+ * The To and Cc of [this], each address checked, with someone to send to: refused in words naming the field and the
+ * entry that isn't an address. Every outbox reads them here, before anything else is asked of its provider.
+ */
+fun SendRequest.recipients(): Recipients {
+    fun read(field: String, which: String): List<Address> = try {
+        Addresses.parse(field)
+    } catch (e: IllegalArgumentException) {
+        throw SendRefusedException("$which has something that isn't an email address: ${e.message?.substringAfter(": ")}")
+    }
+    val to = read(to, "To")
+    val cc = cc?.let { read(it, "Cc") }.orEmpty()
+    if (to.isEmpty() && cc.isEmpty()) throw SendRefusedException("Add someone to send this to.")
+    return Recipients(to, cc)
+}
+
+/**
+ * The message [this] asks for, as every outbox sends it: from [from] (the address and the name it goes out under),
+ * to [recipients], a reply carrying the answered message's Message-ID ([inReplyTo]) and its [references], and its
+ * own Message-ID made from the send id ([Outgoing.messageIdFor]) unless [messageId] gives one.
+ */
+fun SendRequest.message(
+    from: Address,
+    recipients: Recipients,
+    inReplyTo: String? = null,
+    references: List<String> = emptyList(),
+    messageId: String? = sendId?.let { Outgoing.messageIdFor(it, from.email) },
+): OutgoingMessage = OutgoingMessage(
+    from = from,
+    to = recipients.to,
+    cc = recipients.cc,
+    subject = subject,
+    text = text,
+    html = html,
+    inReplyTo = inReplyTo,
+    references = references,
+    messageId = messageId,
+)
+
 /** Sends mail as an account. An interface so the API can be tested without Gmail. */
 fun interface Outbox {
-    /** Gives the sent message's provider id. Throws [SendRefusedException], [SendUncertainException], [SendTooSlowException] or an IOException. */
+    /**
+     * Gives the sent message's provider id. Throws [SendRefusedException], [SendUncertainException],
+     * [SendTooSlowException], [NotSentException] or another IOException.
+     */
     fun send(account: String, request: SendRequest): String
 }
 
@@ -57,24 +108,17 @@ class GmailOutbox(
     override fun send(account: String, request: SendRequest): String {
         val deadline = System.nanoTime() + within.toNanos()
         val acct = store.account(account) ?: throw SendRefusedException("This account isn't set up yet.")
-        val to = addresses(request.to, "To")
-        val cc = request.cc?.let { addresses(it, "Cc") }.orEmpty()
-        if (to.isEmpty() && cc.isEmpty()) throw SendRefusedException("Add someone to send this to.")
+        val recipients = request.recipients()
         val reply = request.inReplyTo?.let { id ->
             val m = store.messages(listOf(id)).firstOrNull()?.takeIf { it.account == account }
                 ?: throw SendRefusedException("The message this replies to isn't in this account.")
             gmail.replyHeaders(m.providerId) ?: throw SendRefusedException("The message this replies to is gone from Gmail.")
         }
-        val message = OutgoingMessage(
+        val message = request.message(
             from = Address(acct.email, nameFor(acct.email) ?: displayName(acct.email)),
-            to = to,
-            cc = cc,
-            subject = request.subject,
-            text = request.text,
-            html = request.html,
+            recipients = recipients,
             inReplyTo = reply?.messageId,
             references = reply?.references.orEmpty(),
-            messageId = request.sendId?.let { Outgoing.messageIdFor(it, acct.email) },
         )
         val id = gmail.send(Outgoing.raw(message), reply?.threadId, deadline)
         sent()
@@ -85,12 +129,6 @@ class GmailOutbox(
     fun findSent(account: String, sendId: String): String? {
         val email = store.account(account)?.email ?: return null
         return gmail.findByMessageId(Outgoing.messageIdFor(sendId, email))
-    }
-
-    private fun addresses(field: String, which: String): List<Address> = try {
-        Addresses.parse(field)
-    } catch (e: IllegalArgumentException) {
-        throw SendRefusedException("$which has something that isn't an email address: ${e.message?.substringAfter(": ")}")
     }
 
     /** The name Gmail sends as for [email], read once; none if Gmail has none, and then the address alone shows. */
@@ -111,12 +149,13 @@ class GmailOutbox(
  *  - A request while that send is still going waits for its outcome ([wait]), and doesn't send.
  *  - A request after it was sent gives the sent message's id again.
  *  - After a send that surely failed (refused, too slow, Gmail said no), it may be sent again.
- *  - After a send whose answer was lost ([SendUncertainException]), it is looked for in Gmail by its Message-ID
- *    ([find]); found, it was sent; not found, Mail still can't know, and it stays uncertain: never sent blind.
+ *  - After a send whose answer was lost ([SendUncertainException]), it is looked for by its Message-ID ([find]: in
+ *    Gmail, or an IMAP account's Sent folder); found, it was sent; not found, Mail still can't know, and it stays
+ *    uncertain: never sent blind.
  *  - A lookup that fails leaves it uncertain: it is never told as surely not sent.
  * Outcomes are kept for a day, in memory: a restart of the service forgets them. A [SendRequest.retry] with no
- * outcome kept is looked for in Gmail first, and sent only when Gmail hasn't it: a guard as good as Gmail's search
- * by Message-ID, which may lag a just-sent message or miss one whose Message-ID Gmail replaced.
+ * outcome kept is looked for first ([find]), and sent only when it isn't found: a guard as good as that search by
+ * Message-ID, which in Gmail may lag a just-sent message or miss one whose Message-ID Gmail replaced.
  */
 class OnceOutbox(
     private val inner: Outbox,
@@ -129,6 +168,8 @@ class OnceOutbox(
     private val startWithin: java.time.Duration = java.time.Duration.ofSeconds(10),
     private val keep: java.time.Duration = java.time.Duration.ofDays(1),
     private val clock: () -> Long = System::currentTimeMillis,
+    /** Whom [find] asks, for the words when it can't be asked: Gmail, or the IMAP account's service. */
+    private val service: String = "Gmail",
 ) : Outbox {
     private class Attempt(val outcome: java.util.concurrent.CompletableFuture<String>, val at: Long)
 
@@ -176,10 +217,10 @@ class OnceOutbox(
         }
     }
 
-    /** [find], with a failure to ask Gmail told as uncertain: it says nothing about whether the message went. */
+    /** [find], with a failure to ask the provider told as uncertain: it says nothing about whether the message went. */
     private fun look(account: String, sendId: String): String? = try {
         find(account, sendId)
     } catch (e: Exception) {
-        throw SendUncertainException("Gmail couldn't be asked whether it went: ${e.javaClass.simpleName}")
+        throw SendUncertainException("$service couldn't be asked whether it went: ${e.javaClass.simpleName}")
     }
 }

@@ -158,7 +158,7 @@ export function ImapSheet({ service, again, onDone }: { readonly service: ImapSe
       open
       onDismiss={() => !busy && onDone()}
       title={again ? `Sign in to ${again.email} again` : info.title}
-      description="Mail reads and changes this account’s mail. Sending from it comes in the next update."
+      description="Mail reads, changes and sends this account’s mail."
       actions={
         <>
           <Button onClick={onDone} disabled={busy}>Cancel</Button>
@@ -241,7 +241,7 @@ export function ImapSheet({ service, again, onDone }: { readonly service: ImapSe
               <TextField label="IMAP port" inputMode="numeric" placeholder={form.imapSecurity === 'ssl' ? '993' : '143'} value={form.imapPort} onChange={on('imapPort')} error={fieldError('imapPort')} />
             </div>
             <TextField label="Username" spellCheck={false} value={form.username} onChange={on('username')} help="Left empty, your email address." />
-            <TextField label="SMTP server" placeholder="smtp.example.com" spellCheck={false} value={form.smtpHost} onChange={on('smtpHost')} help="For sending, which comes in the next update." error={fieldError('smtpHost')} />
+            <TextField label="SMTP server" placeholder="smtp.example.com" spellCheck={false} value={form.smtpHost} onChange={on('smtpHost')} help="Needed to send from this account." error={fieldError('smtpHost')} />
             <div className="imap-form-row">
               {security('SMTP security', form.smtpSecurity, set('smtpSecurity'))}
               <TextField label="SMTP port" inputMode="numeric" placeholder={form.smtpSecurity === 'ssl' ? '465' : '587'} value={form.smtpPort} onChange={on('smtpPort')} error={fieldError('smtpPort')} />
@@ -288,7 +288,7 @@ function AccountRow({ account, oneName, onNotice }: { readonly account: AccountJ
     <Section title={account.email} className="account">
       <div className="settings-rows">
         <p className="desk-text-small desk-text-muted account-kind">
-          {imap ? `${kind}. Sending from this account comes in the next update.` : kind}
+          {kind}
         </p>
         <Toggle
           checked={own}

@@ -194,7 +194,7 @@ class ImapAccountsTest {
     }
 
     @Test
-    fun `the API adds an IMAP account behind the secret, makes changes on its server, and refuses sends with what to do`() {
+    fun `the API adds an IMAP account behind the secret, makes changes on its server, and refuses sends with no SMTP server in words`() {
         val body = mapOf("email" to email, "password" to password, "provider" to "other", "imapHost" to "127.0.0.1", "imapPort" to green.imap.port, "imapSecurity" to "none")
         assertEquals(403, call("POST", "/api/accounts/imap", body, withSecret = false).first)
         val (bad, badBody) = call("POST", "/api/accounts/imap", body + ("password" to "wrong-one"))
@@ -232,7 +232,8 @@ class ImapAccountsTest {
 
         val (sent, sentBody) = call("POST", "/api/send", mapOf("to" to "tess@example.com", "subject" to "Hi", "text" to "Hi", "html" to "<p>Hi</p>", "sendId" to "a".repeat(20), "account" to email))
         assertEquals(400, sent)
-        assertTrue("Nothing was sent" in sentBody["error"].toString())
+        // Added with no SMTP server: sending says what to do.
+        assertTrue("no SMTP server" in sentBody["error"].toString())
 
         // Bodies come from the server when a thread is opened.
         val (_, bodies) = call("GET", "/api/threads/${java.net.URLEncoder.encode(thread["id"] as String, Charsets.UTF_8)}/bodies")

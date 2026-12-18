@@ -100,7 +100,7 @@ internal fun writeOwnerOnly(file: Path, bytes: ByteArray) {
 /**
  * One signed-in account at work: its sync, content fetch, outbox and changes, the sync and fetch each on a thread of
  * its own. Gmail's are [SyncEngine], [GmailContent], [GmailOutbox] and [ThreadChanges]; an IMAP account's are
- * [ImapSync], [ImapContent] and [ImapChanges], with sending refused until it comes ([ImapOutbox]).
+ * [ImapSync], [ImapContent], [ImapOutbox] (SMTP, and the copy in Sent) and [ImapChanges].
  */
 class AccountRun(
     val id: String,
@@ -288,7 +288,10 @@ class Accounts(
         // Two at a time: an IMAP server allows few connections, and each folder's fetches go one at a time anyway.
         val content = ContentFetcher(ImapContent(connection, store, id), store, files, index, concurrency = 2, log = log)
         val service = Presets.label(settings)
-        run = AccountRun(id, entry.email, engine, content, ImapOutbox(service), ImapChanges(connection, store, id, log, syncSoon = { syncNow.offer(Unit) }), syncNow, everyMillis, log, onStop = connection::close, refused = { connection.refused })
+        // Sent over SMTP, its copy kept in Sent; each message once, as Gmail's (a lost answer looked for in Sent).
+        val imapOutbox = ImapOutbox(connection, store, id, nameFor = ::nameOf, log = log, syncSoon = { syncNow.offer(Unit) })
+        val outbox = OnceOutbox(imapOutbox, imapOutbox::findSent, service = service)
+        run = AccountRun(id, entry.email, engine, content, outbox, ImapChanges(connection, store, id, log, syncSoon = { syncNow.offer(Unit) }), syncNow, everyMillis, log, onStop = connection::close, refused = { connection.refused })
         runs[id] = run
         run.start(sync)
     }
@@ -309,6 +312,9 @@ class Accounts(
     fun idOf(email: String): String? = list.all().firstOrNull { it.email == email.trim().lowercase() }?.id
 
     fun run(id: String): AccountRun? = runs[id]
+
+    /** Whose servers [id]'s mail is on, in words: Gmail, Zoho Mail, iCloud Mail, or an IMAP server's name. */
+    fun serviceOf(id: String): String = list.all().firstOrNull { it.id == id }?.imap?.let(Presets::label) ?: "Gmail"
 
     fun runs(): Collection<AccountRun> = runs.values
 

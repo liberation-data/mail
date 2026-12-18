@@ -170,42 +170,45 @@ class ImapSync(
             state
         }
 
-    /** The headers, flags, size and arrival time of [uids] in [f], as a Gmail message would bring them. */
-    private fun fetchHeaders(f: IMAPFolder, role: Role, uidValidity: Long, uids: List<Long>): List<GmailMessage> {
-        val messages = f.getMessagesByUID(uids.toLongArray()).filterNotNull().filter { !it.isExpunged }.toTypedArray<Message>()
-        val profile = FetchProfile().apply {
-            add(UIDFolder.FetchProfileItem.UID)
-            add(FetchProfile.Item.FLAGS)
-            add(FetchProfile.Item.SIZE)
-            add(IMAPFolder.FetchProfileItem.INTERNALDATE)
-            HEADERS.forEach(::add)
-        }
-        f.fetch(messages, profile)
-        return messages.map { it as IMAPMessage }.mapNotNull { m ->
-            if (m.isExpunged) return@mapNotNull null
-            val uid = f.getUID(m)
-            val flags = m.flags
-            if (flags.contains(Flags.Flag.DELETED)) return@mapNotNull null
-            val id = ImapFolders.providerId(role, uidValidity, uid)
-            val headers = HEADERS.mapNotNull { h -> m.getHeader(h)?.firstOrNull()?.let { h.lowercase(Locale.ROOT) to unfold(it) } }.toMap()
-            GmailMessage(
-                id = id,
-                threadId = id,
-                labelIds = ImapFolders.labels(role, flags.contains(Flags.Flag.SEEN), flags.contains(Flags.Flag.FLAGGED)),
-                snippet = null,
-                internalDate = m.receivedDate?.time,
-                sizeEstimate = m.size.takeIf { it >= 0 }?.toLong(),
-                mimeType = headers["content-type"]?.substringBefore(';')?.trim()?.lowercase(Locale.ROOT),
-                headers = headers,
-            )
-        }
-    }
-
     private fun folderId(role: Role) = "$account:f:${role.id}"
 
     companion object {
         /** The headers stored for every message: who, what, when, and the threading ones. */
         val HEADERS = listOf("From", "To", "Cc", "Subject", "Date", "Message-ID", "In-Reply-To", "References", "Content-Type")
+
+        /**
+         * The headers, flags, size and arrival time of [uids] in [f] (open), as a Gmail message would bring them: the
+         * sync's, and the outbox's for the copy of a sent message in Sent.
+         */
+        fun fetchHeaders(f: IMAPFolder, role: Role, uidValidity: Long, uids: List<Long>): List<GmailMessage> {
+            val messages = f.getMessagesByUID(uids.toLongArray()).filterNotNull().filter { !it.isExpunged }.toTypedArray<Message>()
+            val profile = FetchProfile().apply {
+                add(UIDFolder.FetchProfileItem.UID)
+                add(FetchProfile.Item.FLAGS)
+                add(FetchProfile.Item.SIZE)
+                add(IMAPFolder.FetchProfileItem.INTERNALDATE)
+                HEADERS.forEach(::add)
+            }
+            f.fetch(messages, profile)
+            return messages.map { it as IMAPMessage }.mapNotNull { m ->
+                if (m.isExpunged) return@mapNotNull null
+                val uid = f.getUID(m)
+                val flags = m.flags
+                if (flags.contains(Flags.Flag.DELETED)) return@mapNotNull null
+                val id = ImapFolders.providerId(role, uidValidity, uid)
+                val headers = HEADERS.mapNotNull { h -> m.getHeader(h)?.firstOrNull()?.let { h.lowercase(Locale.ROOT) to unfold(it) } }.toMap()
+                GmailMessage(
+                    id = id,
+                    threadId = id,
+                    labelIds = ImapFolders.labels(role, flags.contains(Flags.Flag.SEEN), flags.contains(Flags.Flag.FLAGGED)),
+                    snippet = null,
+                    internalDate = m.receivedDate?.time,
+                    sizeEstimate = m.size.takeIf { it >= 0 }?.toLong(),
+                    mimeType = headers["content-type"]?.substringBefore(';')?.trim()?.lowercase(Locale.ROOT),
+                    headers = headers,
+                )
+            }
+        }
 
         /** A folded header on one line. */
         fun unfold(value: String) = value.replace(Regex("\r?\n(?=[ \t])"), "")

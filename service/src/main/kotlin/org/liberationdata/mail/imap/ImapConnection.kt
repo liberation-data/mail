@@ -30,8 +30,8 @@ class ImapSignInException(message: String, val refused: Boolean) : Exception(mes
  */
 class ImapConnection(
     val settings: ImapSettings,
-    /** Gives the password when a connection is made; it is kept nowhere else here. */
-    private val password: () -> String?,
+    /** Gives the password when a connection is made (and to the outbox, as it sends); it is kept nowhere else here. */
+    internal val password: () -> String?,
     private val connectTimeoutMillis: Int = 20_000,
     private val readTimeoutMillis: Int = 60_000,
 ) : AutoCloseable {
@@ -208,8 +208,11 @@ class ImapConnection(
             throw last ?: ImapSignInException("Mail couldn't sign in.", refused = false)
         }
 
-        /** A login's failure in words for the person, by its kind only. */
-        fun explain(e: Exception, s: ImapSettings): ImapSignInException {
+        /**
+         * A login's failure in words for the person, by its kind only. [host] and [port]: the server tried, the IMAP
+         * one unless the outbox's SMTP one is named.
+         */
+        fun explain(e: Exception, s: ImapSettings, host: String = s.imapHost, port: Int = s.imapPort): ImapSignInException {
             val causes = generateSequence<Throwable>(e) { it.cause }.take(6).toList()
             val who = Presets.label(s)
             return when {
@@ -221,11 +224,11 @@ class ImapConnection(
                     },
                     refused = true,
                 )
-                causes.any { it is UnknownHostException } -> ImapSignInException("Mail couldn't find the server ${s.imapHost}. Check its name and your internet connection.", refused = false)
-                causes.any { it is SSLException } -> ImapSignInException("Mail couldn't make a secure connection to ${s.imapHost}. Check the server's name and port, and how it is secured.", refused = false)
-                causes.any { it is SocketTimeoutException } -> ImapSignInException("${s.imapHost} didn't answer in time. Check your internet connection and try again.", refused = false)
+                causes.any { it is UnknownHostException } -> ImapSignInException("Mail couldn't find the server $host. Check its name and your internet connection.", refused = false)
+                causes.any { it is SSLException } -> ImapSignInException("Mail couldn't make a secure connection to $host. Check the server's name and port, and how it is secured.", refused = false)
+                causes.any { it is SocketTimeoutException } -> ImapSignInException("$host didn't answer in time. Check your internet connection and try again.", refused = false)
                 e is MailConnectException || causes.any { it is ConnectException } ->
-                    ImapSignInException("Mail couldn't connect to ${s.imapHost} on port ${s.imapPort}. Check the server's name and port, and your internet connection.", refused = false)
+                    ImapSignInException("Mail couldn't connect to $host on port $port. Check the server's name and port, and your internet connection.", refused = false)
                 else -> ImapSignInException("$who didn't let Mail sign in (${e.javaClass.simpleName}). Check the settings and try again.", refused = false)
             }
         }

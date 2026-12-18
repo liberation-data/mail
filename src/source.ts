@@ -382,7 +382,7 @@ export interface Outgoing {
   readonly account?: string
   /** Made when Send is first pressed, the same for every retry of this message: the service sends it once. */
   readonly sendId: string
-  /** Sent before (a retry): a service that has forgotten that try looks for it in Gmail before sending. */
+  /** Sent before (a retry): a service that has forgotten that try looks for it (in Gmail, or an IMAP account's Sent) before sending. */
   readonly retry?: boolean
 }
 

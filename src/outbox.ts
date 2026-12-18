@@ -5,7 +5,7 @@
  *
  * It belongs to the app, not to a window, so a message keeps going after its Compose window has closed. Each message
  * keeps its sendId for every try, so the service sends it once however often it is tried (OnceOutbox); a try after
- * the first says so (`retry`), so a service that has forgotten it looks for it in Gmail first.
+ * the first says so (`retry`), so a service that has forgotten it looks for it first (in Gmail, or an IMAP account's Sent).
  */
 import { useSyncExternalStore } from 'react'
 import { sendMessage, SOURCE } from './source'
