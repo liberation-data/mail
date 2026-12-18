@@ -109,6 +109,17 @@ class OwnerOnlyTest {
     }
 
     @Test
+    fun `a command that never ends is stopped at its timeout, not waited for, and one that fails says what it printed`() {
+        val started = System.nanoTime()
+        val e = assertFailsWith<java.io.IOException> { OwnerOnly.run(listOf("sh", "-c", "echo hanging; exec sleep 30"), "Couldn't", timeoutSeconds = 1) }
+        assertTrue((System.nanoTime() - started) / 1_000_000_000 < 10, "stopped at its timeout")
+        assertTrue("hanging" in e.message!!, e.message)
+        val failed = assertFailsWith<java.io.IOException> { OwnerOnly.run(listOf("sh", "-c", "echo Access is denied.; exit 5"), "Couldn't close it") }
+        assertEquals("Couldn't close it: Access is denied.", failed.message)
+        OwnerOnly.run(listOf("sh", "-c", "echo processed"), "Couldn't")
+    }
+
+    @Test
     fun `the owner-only access list, where the owner may do everything, and so may nobody else, in it and everything made in it`() {
         val owner = java.nio.file.attribute.UserPrincipal { "someone" }
         val acl = OwnerOnly.ownerOnly(owner)

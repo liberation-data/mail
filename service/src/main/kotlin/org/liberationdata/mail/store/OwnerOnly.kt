@@ -92,13 +92,23 @@ object OwnerOnly {
     fun protectOnWindows(dir: Path) {
         if (dir.fileSystem != FileSystems.getDefault() || !System.getProperty("os.name").startsWith("Windows")) return
         val icacls = Path.of(System.getenv("SystemRoot") ?: "C:\\Windows", "System32", "icacls.exe").toString()
-        val process = ProcessBuilder(icacls, dir.toAbsolutePath().toString(), "/inheritance:r", "/q")
-            .redirectErrorStream(true).start()
-        val output = process.inputStream.bufferedReader().use { it.readText() }.trim()
-        if (!process.waitFor(30, TimeUnit.SECONDS) || process.exitValue() != 0) {
-            process.destroyForcibly()
-            throw IOException("Couldn't close $dir to inherited permissions (icacls /inheritance:r): $output")
-        }
+        run(listOf(icacls, dir.toAbsolutePath().toString(), "/inheritance:r", "/q"), "Couldn't close $dir to inherited permissions (icacls /inheritance:r)")
+    }
+
+    /**
+     * Runs [command] (no shell) and waits for it at most [timeoutSeconds]; throws, with [failure] and what it printed, if
+     * it fails or takes longer (then it is stopped). Its output is read on a thread of its own, so a command that never
+     * ends can't hold the read past the timeout.
+     */
+    internal fun run(command: List<String>, failure: String, timeoutSeconds: Long = 30) {
+        val process = ProcessBuilder(command).redirectErrorStream(true).start()
+        val output = StringBuilder()
+        val reader = Thread { runCatching { process.inputStream.bufferedReader().use { val text = it.readText(); synchronized(output) { output.append(text) } } } }
+            .apply { isDaemon = true; start() }
+        val ended = process.waitFor(timeoutSeconds, TimeUnit.SECONDS)
+        if (!ended) process.destroyForcibly()
+        reader.join(1000)
+        if (!ended || process.exitValue() != 0) throw IOException("$failure: ${synchronized(output) { output.toString() }.trim()}")
     }
 
     private fun fileAttributes(dir: Path): Array<FileAttribute<*>> =
