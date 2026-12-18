@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { asciiDomain, brandsOf, fold, nameClaim, needsHistory, registrable, shownName, showsAddress } from './senderCheck'
+import { CONFUSABLES_VERSION } from './confusables'
+import { asciiDomain, brandsOf, fold, nameClaim, needsHistory, registrable, shownName, showsAddress, skeleton } from './senderCheck'
 
 // Domains mail has come from before: the brands a name can claim.
 const brands = brandsOf(['harbourbank.example', 'mail.gitforge.example', 'northwind.example', 'example.com', 'bücher.example', 'ab.example'])
@@ -193,6 +194,40 @@ describe('review: bypasses and false alarms', () => {
       nameClaim(name, 'x@evil.test', brands)
       expect(performance.now() - start).toBeLessThan(100)
     }
+  })
+})
+
+describe('look-alikes by Unicode’s list (UTS #39 confusables)', () => {
+  it('is generated from a known Unicode version', () => expect(CONFUSABLES_VERSION).toMatch(/^\d+\.\d+\.\d+$/))
+
+  it('takes the skeleton: each character as the ASCII one it looks like', () => {
+    expect(skeleton('p\u0430yp\u0430l')).toBe('paypal') // Cyrillic а
+    expect(skeleton('G0')).toBe('GO')
+    expect(skeleton('m')).toBe('rn')
+  })
+
+  it('catches look-alikes from scripts the hand-made table never had', () => {
+    for (const name of [
+      'Harb\uA4F3ur Bank', // Lisu ꓳ
+      '\u2C8Farbour Bank', // Coptic ⲏ
+      'Harb\u2D54ur Bank', // Tifinagh ⵔ
+      'Harb\u0966ur Bank', // Devanagari ०
+      'Harbour Ba\u057Ck', // Armenian ռ
+      'Harbour \u13F4\u13AAnk', // Cherokee Ᏼ, Ꭺ
+    ])
+      expect(nameClaim(name, 'x@verify-now.test', brands)?.kind).toBe('brand')
+  })
+
+  it('reads rn as m, both ways, and a look-alike domain of the brand is no excuse', () => {
+    const amazon = brandsOf(['amazon.example'])
+    expect(nameClaim('Arnazon', 'x@evil.test', amazon)?.kind).toBe('brand')
+    expect(nameClaim('Amazon', 'x@arnazon.example', amazon)?.kind).toBe('brand')
+    expect(nameClaim('Amazon', 'x@amazon.co.uk', amazon)).toBeNull()
+    expect(nameClaim('Amazon Team', 'x@amazon.co.uk', amazon)).toBeNull()
+  })
+
+  it('a domain named with a character that looks like a dot', () => {
+    expect(nameClaim('harbourbank\uA4F8example', 'x@evil.test', brands)?.kind).toBe('domain') // Lisu ꓸ
   })
 })
 

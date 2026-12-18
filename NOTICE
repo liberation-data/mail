@@ -5,3 +5,7 @@ This product is licensed under the Apache License, Version 2.0 (see LICENSE).
 
 Liberation Mail is not affiliated with Google. Gmail is a trademark of Google LLC;
 Liberation Mail names it only to say which mail service it works with.
+
+src/confusables.ts is generated (scripts/confusables.mjs) from Unicode's confusables.txt, Unicode Security
+Mechanisms (UTS #39) version 18.0.0: Copyright © 1991-2026 Unicode, Inc. Distributed under the Unicode License
+(https://www.unicode.org/license.txt).

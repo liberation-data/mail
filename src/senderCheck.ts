@@ -14,6 +14,8 @@
  * whether the sender is new.
  */
 
+import { CONFUSABLES } from './confusables'
+
 /** Why the address shows: what the name claims that the address doesn't bear out. `named`: what the name named. */
 export type Claim =
   | { readonly kind: 'address'; readonly named: string }
@@ -21,22 +23,26 @@ export type Claim =
   | { readonly kind: 'brand'; readonly named: string }
 
 /**
- * Letters that look like Latin ones (Cyrillic, Greek, Latin variants) and digits that pass for letters, folded so a
- * name spelt with them still names the brand it imitates. Only for matching a name against brands: an address is
- * compared as it is (its domain in ASCII), so a look-alike domain never passes for the real one.
+ * Characters that look like ASCII ones, by Unicode's own list (UTS #39 confusables, generated into confusables.ts):
+ * Cyrillic а for a, Armenian օ for o, Arabic-Indic ١ for l, 0 for O, m as rn. Only for matching a name against
+ * brands: an address is compared as it is (its domain in ASCII), so a look-alike domain never passes for the real one.
  */
-const LOOKALIKE: Readonly<Record<string, string>> = {
-  а: 'a', в: 'b', е: 'e', ё: 'e', к: 'k', м: 'm', н: 'h', о: 'o', р: 'p', с: 'c', т: 't', у: 'y', х: 'x',
-  і: 'i', ї: 'i', ј: 'j', ѕ: 's', ԁ: 'd', һ: 'h', ӏ: 'l', ԛ: 'q', ԝ: 'w', ɡ: 'g', ɩ: 'i', ı: 'i',
-  α: 'a', β: 'b', ε: 'e', η: 'n', ι: 'i', κ: 'k', ν: 'v', ο: 'o', ρ: 'p', τ: 't', υ: 'u', χ: 'x', ω: 'w',
-  '0': 'o', '1': 'l', '3': 'e', '5': 's', '$': 's', '@': 'a',
-  // Arabic-Indic one, a stroke like l.
-  '\u0661': 'l', '\u06F1': 'l',
-  // Armenian.
-  օ: 'o', ս: 'u', ց: 'g', հ: 'h', ո: 'n', զ: 'q', ա: 'w', լ: 'l',
-  // Cherokee, by their small forms (what lower case makes of the capitals, which look like Latin capitals).
-  ...Object.fromEntries([...'ᎪᏴᏟᎠᎬᏀᎻᎫᏦᏞᎷᏢᎡᏚᎢᏙᎳᏃᎥᎩ'].map((c, i) => [c.toLowerCase(), 'abcdeghjklmprstvwziy'[i]!])),
+const LOOKALIKE: ReadonlyMap<string, string> = new Map(
+  Object.entries(CONFUSABLES).flatMap(([to, from]) => [...from].map(c => [c, to] as const)),
+)
+
+/** Digits and signs that pass for letters in a name ("Harbour Bank$", "S3curity") though Unicode lists them as no look-alike. */
+const STAND_INS: Readonly<Record<string, string>> = { '3': 'e', '5': 's', '$': 's', '@': 'a' }
+
+/** Each character as the one it looks like (one pass of the table: its targets are ASCII, so none is mapped again). */
+const mapLookalikes = (s: string) => {
+  let out = ''
+  for (const c of s) out += LOOKALIKE.get(c) ?? c
+  return out
 }
+
+/** UTS #39's skeleton: decomposed, each character mapped to what it looks like, decomposed again. */
+export const skeleton = (s: string): string => mapLookalikes(s.normalize('NFD')).normalize('NFD')
 
 /**
  * A display name as shown: without the controls that turn text around (U+202E and kin), with which
@@ -44,13 +50,17 @@ const LOOKALIKE: Readonly<Record<string, string>> = {
  */
 export const shownName = (name: string): string => name.replace(/[\u202A-\u202E\u2066-\u2069]/gu, '')
 
-/** Full stops other scripts write ("。"), which a host name reads as a dot: the same dot, for matching. */
-const dots = (s: string) => s.replace(/[\u3002\uFF0E\uFF61]/gu, '.')
+/** Full stops other scripts write ("。"), and what Unicode lists as looking like one: the same dot, for matching. */
+const DOTS = new RegExp(`[\u3002\uFF0E\uFF61${CONFUSABLES['.'] ?? ''}]`, 'gu')
+const dots = (s: string) => s.replace(DOTS, '.')
 
-/** Text folded for matching names against brands: compatibility forms, case, look-alike letters and accents. */
+/**
+ * Text folded for matching names against brands: compatibility forms, the skeleton (look-alikes), case, accents.
+ * The skeleton is taken again after lower case, for a capital whose look-alike is only listed for its small form.
+ */
 export function fold(s: string): string {
-  const mapped = [...dots(s.normalize('NFKC')).toLowerCase()].map(c => LOOKALIKE[c] ?? c).join('')
-  return mapped.normalize('NFD').replace(/\p{M}/gu, '')
+  const once = skeleton(dots(s.normalize('NFKC')).replace(/[35$@]/g, c => STAND_INS[c]!))
+  return skeleton(once.toLowerCase()).toLowerCase().replace(/\p{M}/gu, '')
 }
 
 /** Words a sender adds to a brand's name ("Harbour Bank Security", "GitForge Notifications"): not part of it. */
@@ -58,7 +68,9 @@ const GENERIC = new Set(
   ('team support security secure alert alerts service services notification notifications noreply no reply donotreply ' +
     'billing account accounts customer customers care help helpdesk info admin official online mail email the via from ' +
     'inc ltd llc pty co corp limited department dept desk centre center')
-    .split(' '),
+    .split(' ')
+    // Folded as the names they're taken from are: "team" is "tearn" (m looks like rn).
+    .map(fold),
 )
 
 /** A domain in ASCII (IDNA: Unicode letters as punycode, fullwidth as plain), lower case; null when it isn't one. */
@@ -89,12 +101,11 @@ export function registrable(domain: string): string {
 }
 
 /** An address split and normalised: its local part as typed (compatibility forms, lower case), its domain in ASCII. */
-function parseAddress(address: string): { local: string; domain: string; given: string } | null {
+function parseAddress(address: string): { local: string; domain: string } | null {
   const at = address.lastIndexOf('@')
   if (at <= 0) return null
-  const given = address.slice(at + 1)
-  const domain = asciiDomain(given)
-  return domain ? { local: address.slice(0, at).normalize('NFKC').toLowerCase(), domain, given } : null
+  const domain = asciiDomain(address.slice(at + 1))
+  return domain ? { local: address.slice(0, at).normalize('NFKC').toLowerCase(), domain } : null
 }
 
 /** Endings a domain named in a display name has: the common ones and any country's, plus this app's made-up ones. */
@@ -190,11 +201,11 @@ export function nameClaim(name: string | null | undefined, address: string, bran
     const k = fold(as).split(/[^\p{L}\p{N}]+/u).filter(w => w && !GENERIC.has(w)).join('')
     const bearers = k.length >= 4 ? brands.get(k) : undefined
     if (!bearers || bearers.has(own)) continue
-    // The sender's own name as written, accents aside but look-alike letters kept: bücher.de is "bucher", while
-    // hаrbourbank.example (a Cyrillic а) stays itself and so isn't "harbourbank".
-    const given = sender.given.normalize('NFKC').toLowerCase().replace(/\.$/, '').split('.')
-    const ownName = (given.at(-(registrable(sender.domain).split('.').length)) ?? '').normalize('NFD').replace(/\p{M}|-/gu, '')
-    if (ownName !== k) return { kind: 'brand', named: [...bearers][0]! }
+    // The sender's domain bearing the very name of one of the brand's (harbourbank.com.au, harbour-bank.test,
+    // bücher.test for bücher.example): compared in ASCII, hyphens aside, so a look-alike (hаrbourbank.example with a
+    // Cyrillic а, rnicrosoft.example for microsoft) is no such domain.
+    const label = (domain: string) => domain.split('.')[0]!.replace(/-/g, '')
+    if (![...bearers].some(b => label(b) === label(own))) return { kind: 'brand', named: [...bearers][0]! }
   }
   return via
 }
