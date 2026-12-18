@@ -190,6 +190,8 @@ class ApiServer(
     private val changeWithin: Duration = Duration.ofSeconds(45),
     /** Mail's local models, for GET /api/models; null: this service has none. */
     private val models: Models? = null,
+    /** Told of each list page read (GET /api/threads?place=…), so the start's work waits for the window's first ones. */
+    private val firstPages: FirstPages? = null,
 ) {
     /** The accounts whose mail is shown. */
     private fun shown(): Set<String> = accounts?.ids()?.toSet() ?: setOfNotNull(sync?.account ?: store.accounts().firstOrNull()?.id)
@@ -209,6 +211,10 @@ class ApiServer(
         // A thread each: an events stream holds its request open for as long as the window is.
         server.executor = Executors.newVirtualThreadPerTaskExecutor()
         server.createContext("/api/") { ex ->
+            // A place's page (GET /api/threads?place=…): what the window asks for first.
+            val placePage = firstPages != null && ex.requestMethod == "GET" && ex.requestURI.rawPath == "/api/threads" &&
+                ex.requestURI.rawQuery.orEmpty().split('&').any { it.startsWith("place=") }
+            if (placePage) firstPages!!.begin()
             try {
                 handle(ex)
             } catch (_: IOException) {
@@ -217,6 +223,7 @@ class ApiServer(
                 runCatching { send(ex, 500, mapOf("error" to (e.javaClass.simpleName))) }
             } finally {
                 ex.close()
+                if (placePage) firstPages!!.end()
             }
         }
         server.start()
@@ -266,19 +273,7 @@ class ApiServer(
             segments == listOf("api", "threads") -> {
                 val place = Place.of(q["place"] ?: "inbox") ?: return send(ex, 400, mapOf("error" to "unknown place"))
                 val limit = (q["limit"]?.toIntOrNull() ?: 100).coerceIn(1, 500)
-                val before = q["before"]?.toLongOrNull()
-                // Every account's, newest first: each account's newest [limit], merged.
-                val threads = shown.flatMap { store.threads(it, place, limit, before) }.sortedByDescending { it.lastAt ?: 0 }.take(limit)
-                // Each account's own count too, by address, for its mailboxes in the sidebar (Inbox under each account).
-                val totals = shown.associate { Ids.emailOf(it) to store.placeCount(it, place) }
-                send(ex, 200, mapOf(
-                    "me" to mine(shown).firstOrNull(),
-                    "mine" to mine(shown),
-                    "threads" to render(threads),
-                    "next" to if (threads.size == limit) threads.last().lastAt else null,
-                    "total" to totals.values.sum(),
-                    "totals" to totals,
-                ))
+                send(ex, 200, listPage(shown, place, limit, q["before"]?.toLongOrNull()))
             }
             segments.size == 3 && segments[1] == "threads" -> {
                 val t = shownThread(segments[2], shown) ?: return send(ex, 404, mapOf("error" to "no such thread"))
@@ -323,6 +318,34 @@ class ApiServer(
                 send(ex, 200, mapOf("address" to address, "earlier" to shown.sumOf { store.sentBefore(it, address, before) }))
             }
             else -> send(ex, 404, mapOf("error" to "not found"))
+        }
+    }
+
+    /** A page of [place]'s list, as GET /api/threads?place= answers it. */
+    private fun listPage(shown: Set<String>, place: Place, limit: Int, before: Long?): Map<String, Any?> {
+        // Every account's, newest first: each account's newest [limit], merged.
+        val threads = shown.flatMap { store.threads(it, place, limit, before) }.sortedByDescending { it.lastAt ?: 0 }.take(limit)
+        // Each account's own count too, by address, for its mailboxes in the sidebar (Inbox under each account).
+        val totals = shown.associate { Ids.emailOf(it) to store.placeCount(it, place) }
+        return mapOf(
+            "me" to mine(shown).firstOrNull(),
+            "mine" to mine(shown),
+            "threads" to render(threads),
+            "next" to if (threads.size == limit) threads.last().lastAt else null,
+            "total" to totals.values.sum(),
+            "totals" to totals,
+        )
+    }
+
+    /**
+     * Reads the Inbox's first page once and answers no one: at start, while the app opens its window, so the window's
+     * own first pages find the code compiled and the store's pages read in (issue #37). A failure is the window's to
+     * meet, not this.
+     */
+    fun warm(limit: Int = 100) {
+        runCatching {
+            val shown = shown()
+            if (shown.isNotEmpty()) json.writeValueAsBytes(listPage(shown, Place.INBOX, limit, null))
         }
     }
 

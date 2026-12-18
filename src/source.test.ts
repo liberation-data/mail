@@ -151,6 +151,40 @@ describe('the service, live', () => {
     expect(asked.some(u => u.startsWith('/api/threads?place=media'))).toBe(true)
   })
 
+  it('shows each place as soon as its first page comes, not when the slowest has (issue #37)', async () => {
+    let trashAnswers: () => void = () => {}
+    const trashAsked = new Promise<void>(r => (trashAnswers = r))
+    const routes: Record<string, (url: string) => unknown> = {
+      '/api/threads?place=inbox': () => page(['in1'], null),
+      '/api/threads?place=': () => page([], null),
+    }
+    const { f: quick } = fakeFetch(routes)
+    // Trash answers only when told: the Inbox must not wait for it.
+    const f = (async (input: RequestInfo | URL) => {
+      if (String(input).startsWith('/api/threads?place=trash')) await trashAsked
+      return quick(input)
+    }) as typeof fetch
+    store.replaceThreads([])
+    const loading = source.loadFromService(f)
+    expect(source.placeState('inbox')).toBeUndefined()
+    await vi.waitFor(() => expect(store.threadById('in1')).toBeDefined())
+    expect(source.placeState('inbox')).toMatchObject({ total: 250 })
+    expect(source.placeState('trash')).toBeUndefined()
+    trashAnswers()
+    expect(await loading).toBe(true)
+    expect(source.placeState('trash')).toMatchObject({ total: 250 })
+  })
+
+  it('loaded afresh (an account signed out of), what no first page holds leaves; loaded again merged, it stays', async () => {
+    const { f } = fakeFetch({ '/api/threads?place=inbox': () => page(['kept'], null), '/api/threads?place=': () => page([], null) })
+    store.replaceThreads(toThreads([page(['gone'], null)]).threads)
+    await source.loadFromService(f, true)
+    expect(store.threadById('gone')).toBeDefined()
+    await source.loadFromService(f)
+    expect(store.threadById('gone')).toBeUndefined()
+    expect(store.threadById('kept')).toBeDefined()
+  })
+
   it('keeps each account’s count of a place, for its mailboxes under it in the sidebar', async () => {
     const { f } = fakeFetch({
       '/api/threads?place=inbox&limit=100&before=1000': () => ({ ...page(['old1'], null), totals: { 'ada@example.org': 3, 'bob@example.org': 2 } }),

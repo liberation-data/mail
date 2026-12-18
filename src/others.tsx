@@ -101,8 +101,8 @@ export function MediaGrid({
   readonly items: readonly Found[]
   readonly onOpen: (f: Found) => void
   readonly label: string
-  /** Said when nothing is in the grid. */
-  readonly empty?: string
+  /** Said (or shown: Media's first page loading) when nothing is in the grid. */
+  readonly empty?: ReactNode
   /** Above the grid, staying put as it scrolls: Media's kind and search. */
   readonly head?: ReactNode
   /** Scrolled near the end: real mail loads more of Media. */
@@ -162,7 +162,7 @@ export function MediaGrid({
           ))}
         </ul>
       ) : (
-        <p className="list-empty">{empty}</p>
+        <div className="list-empty">{typeof empty === 'string' ? <p>{empty}</p> : empty}</div>
       )}
       {context.menu}
       {/* Only made-up pictures are described yet: real ones wait for the vision model. */}

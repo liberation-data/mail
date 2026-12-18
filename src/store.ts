@@ -200,6 +200,15 @@ export function mergeThreads(incoming: readonly Thread[], removed: readonly stri
   set({ ...state, threads: [...byId.values()].filter(t => !gone.has(t.id)) })
 }
 
+/**
+ * Every thread but [held] leaves: after the first pages are loaded again, what none of them holds (an account signed
+ * out of). When any leaves, undo starts afresh, as with [replaceThreads]: what it would undo may be gone.
+ */
+export function dropThreadsExcept(held: ReadonlySet<string>) {
+  const threads = state.threads.filter(t => held.has(t.id))
+  if (threads.length < state.threads.length) set({ ...state, threads, undo: [] })
+}
+
 function keepLocal(old: Thread, next: Thread): Thread {
   const bodies = new Map(old.messages.filter(m => m.loaded !== false).map(m => [m.id, m]))
   const messages = next.messages.map(m => {

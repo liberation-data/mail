@@ -1,0 +1,46 @@
+import { describe, expect, it } from 'vitest'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { listEmpty, ListLoading, MessageList } from './list'
+
+/* Issue #37: at start a place's list is empty until its first page comes, and must not read as "no mail" meanwhile. */
+
+const empty = <p>Inbox is empty.</p>
+const list = (loaded: boolean, searching = false) =>
+  renderToStaticMarkup(
+    <MessageList
+      threads={[]}
+      selected={null}
+      onSelect={() => {}}
+      actions={() => ({ leading: { label: 'Flag', run: () => {} }, trailing: { label: 'Trash', run: () => {} } }) as never}
+      label="Inbox"
+      onDelete={() => {}}
+      empty={listEmpty({ loaded, searching, place: 'Inbox', empty })}
+    />,
+  )
+
+describe('an empty list: loading or empty', () => {
+  it('says the place is empty once its first page has come and holds nothing', () => {
+    const out = list(true)
+    expect(out).toContain('Inbox is empty.')
+    expect(out).not.toContain('aria-busy')
+  })
+
+  it('while the first page is on its way, never says empty: busy, and blank for the first moment', () => {
+    const out = list(false)
+    expect(out).not.toContain('is empty')
+    expect(out).toContain('aria-busy="true"')
+    // Nothing shown before LOADING_AFTER_MS: a quick answer never flashes a spinner.
+    expect(out).not.toContain('role="status"')
+  })
+
+  it('after the moment, Desk’s Loading names what is coming', () => {
+    const out = renderToStaticMarkup(<ListLoading place="Inbox" after={0} />)
+    expect(out).toContain('role="status"')
+    expect(out).toContain('Loading Inbox')
+    expect(out).not.toContain('is empty')
+  })
+
+  it('a search says what it found at once: its own wait is the search’s', () => {
+    expect(list(false, true)).toContain('Inbox is empty.')
+  })
+})
