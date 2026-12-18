@@ -260,13 +260,13 @@ class MailStore(file: Path) : AutoCloseable {
         // The threads moved are published as changed, so a window holding them loads them again in their new
         // conversation: as CONTENT, so one that hasn't them doesn't fetch them (the pass over a whole mailbox moves
         // thousands of old threads), and the content fetch isn't woken for mail that is already stored.
-        val moved = moves.map { it.first }.chunked(500).flatMap { batch ->
-            ids("UNWIND \$ids AS id MATCH (t:Thread) WHERE t.conversation = id OR (t.conversation IS NULL AND t.id = id) RETURN t.id", batch)
-        }
-        exec(
-            "UNWIND \$rows AS r MATCH (t:Thread) WHERE t.conversation = r.from OR (t.conversation IS NULL AND t.id = r.from) SET t.conversation = r.to",
-            mapOf("rows" to moves.map { mapOf("from" to it.first, "to" to it.second) }),
-        )
+        // Each conversation's threads are found by the conversation's index, and one of its own by its id: an OR of
+        // the two would be a scan of every thread for each conversation moved.
+        val to = moves.toMap()
+        val rows = moves.map { it.first }.chunked(500).flatMap { batch -> pairs(MEMBERS_BY_CONVERSATION, batch) + pairs(MEMBERS_BY_ID, batch) }
+            .map { (from, t) -> mapOf("t" to t, "c" to to.getValue(from)) }
+        for (batch in rows.chunked(500)) exec("UNWIND \$rows AS r MATCH (t:Thread {id: r.t}) SET t.conversation = r.c", mapOf("rows" to batch))
+        val moved = rows.map { it.getValue("t") as String }
         changed(Changes.Kind.CONTENT, moved)
     }
 
@@ -329,6 +329,10 @@ class MailStore(file: Path) : AutoCloseable {
             if (gone.isNotEmpty()) exec("UNWIND \$ids AS id MATCH (i:MessageId {id: id}) DETACH DELETE i", mapOf("ids" to gone))
         }
     }
+
+    /** SQLite's plan for [cypher] as Drivine compiles it, one line per step: for tests that a lookup goes by an index, not a scan of every node of its label. */
+    internal fun planOf(cypher: String, params: Map<String, Any?>): List<String> =
+        pm.plan(QuerySpecification.withStatement(cypher.trimIndent()).bind(params)).lines
 
     private fun ids(cypher: String, batch: List<String>): List<String> =
         pm.query(QuerySpecification.withStatement(cypher).bind(mapOf("ids" to batch)).transform(String::class.java))
@@ -541,7 +545,8 @@ class MailStore(file: Path) : AutoCloseable {
     }
 
     // A note on the reads here: on SQLite, Drivine finds `MATCH (n:L {key: x})` by the key's index, but compiles
-    // `WHERE n.key IN $list` to a scan of every node of the label. So a lookup by many keys is an UNWIND.
+    // `WHERE n.key IN $list` to a scan of every node of the label. So a lookup by many keys is an UNWIND. An OR of two
+    // keys (`WHERE n.a = x OR n.b = y`) is a scan too: two lookups, one by each key's index, instead ([joinConversations]).
 
     private fun threadsOfMessages(ids: Collection<String>): Set<String> = pm.query(
         QuerySpecification.withStatement("UNWIND \$ids AS id MATCH (m:Message {id: id}) RETURN m.threadId")
@@ -817,6 +822,11 @@ class MailStore(file: Path) : AutoCloseable {
 
     companion object {
         const val DB = "mail"
+
+        /** The threads of each conversation in `$ids` that another thread names: `{a: conversation, b: thread}`. */
+        internal const val MEMBERS_BY_CONVERSATION = "UNWIND \$ids AS id MATCH (t:Thread {conversation: id}) RETURN {a: id, b: t.id}"
+        /** The thread whose id each conversation in `$ids` is, when it names none (a conversation by its own id). */
+        internal const val MEMBERS_BY_ID = "UNWIND \$ids AS id MATCH (t:Thread {id: id}) WHERE t.conversation IS NULL RETURN {a: id, b: t.id}"
 
         /** MIME part ids (`0`, `0.1`, `0.10`) in tree order, not as strings sort. */
         val PART_ORDER: Comparator<String> = Comparator { a, b ->

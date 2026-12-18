@@ -317,4 +317,60 @@ class ThreadingTest {
         assertTrue(events.any { (kind, ids) -> kind == Changes.Kind.CONTENT && Ids.thread(home, "b-thread") in ids }, events.toString())
         assertTrue(events.none { it.first == Changes.Kind.MAIL }, events.toString())
     }
+
+    @Test
+    fun `two conversations of several threads each join as one, every thread of both moved`() {
+        // c-1 and c-2 are one conversation (c-1); b-1 and b-2 another (b-1). A message in z-thread answers into the
+        // first and refers to the second: all five end up under the smallest id, home's c-1 (`gmail:me@example.com` sorts
+        // first), and every thread that moved is published: b-1 (a conversation by its own id), b-2 (named b-1) and z.
+        store.saveFetched(home, listOf(
+            Mapping.parse(home, gm("h1", "c-1", mapOf("message-id" to "<c1@x>"))),
+            Mapping.parse(home, gm("h2", "c-2", mapOf("message-id" to "<c2@x>", "in-reply-to" to "<c1@x>"))),
+        ))
+        store.saveFetched(work, listOf(
+            Mapping.parse(work, gm("w1", "b-1", mapOf("message-id" to "<b1@x>"))),
+            Mapping.parse(work, gm("w2", "b-2", mapOf("message-id" to "<b2@x>", "in-reply-to" to "<b1@x>"))),
+        ))
+        assertEquals(Ids.thread(home, "c-1"), conv(home, "c-2"))
+        assertEquals(Ids.thread(work, "b-1"), conv(work, "b-2"))
+        val events = mutableListOf<Pair<Changes.Kind, Set<String>>>()
+        store.changes.listen { kind, ids -> events += kind to ids }.use {
+            store.saveFetched(home, listOf(Mapping.parse(home, gm("h3", "z-thread", mapOf("message-id" to "<z@x>", "in-reply-to" to "<c2@x>", "references" to "<b2@x> <c2@x>")))))
+        }
+        val all = listOf(Ids.thread(home, "c-1"), Ids.thread(home, "c-2"), Ids.thread(work, "b-1"), Ids.thread(work, "b-2"), Ids.thread(home, "z-thread")).min()
+        assertEquals(Ids.thread(home, "c-1"), all)
+        for ((a, t) in listOf(home to "c-1", home to "c-2", work to "b-1", work to "b-2", home to "z-thread")) assertEquals(all, conv(a, t), t)
+        val moved = events.filter { it.first == Changes.Kind.CONTENT }.flatMap { it.second }.toSet()
+        assertEquals(setOf(Ids.thread(work, "b-1"), Ids.thread(work, "b-2"), Ids.thread(home, "z-thread")), moved)
+    }
+
+    @Test
+    fun `the pass over stored mail joins a chain met a batch at a time, publishing only the threads that move`() {
+        // Each message answers the next one down, each in its own thread; the pass meets one message per batch, in id
+        // order (h1 first): a-thread joins b-thread in one batch, and c-thread joins that conversation in the next.
+        store.saveFetched(home, listOf(
+            Mapping.parse(home, gm("h3", "c-thread", mapOf("message-id" to "<a@x>"))),
+            Mapping.parse(home, gm("h2", "b-thread", mapOf("message-id" to "<b@x>", "in-reply-to" to "<a@x>"))),
+            Mapping.parse(home, gm("h1", "a-thread", mapOf("message-id" to "<c@x>", "in-reply-to" to "<b@x>"))),
+        ))
+        store.clearConversationsForTest()
+        val events = mutableListOf<Pair<Changes.Kind, Set<String>>>()
+        store.changes.listen { kind, ids -> events += kind to ids }.use { assertEquals(3, store.joinStoredConversations(home, batch = 1)) }
+        for (t in listOf("a-thread", "b-thread", "c-thread")) assertEquals(Ids.thread(home, "a-thread"), conv(home, t), t)
+        val moved = events.filter { it.first == Changes.Kind.CONTENT }.flatMap { it.second }.toSet()
+        assertEquals(setOf(Ids.thread(home, "b-thread"), Ids.thread(home, "c-thread")), moved)
+    }
+
+    @Test
+    fun `a join finds the threads it moves by index, never by a scan of every thread`() {
+        // A lookup not by an index scans every thread for each conversation moved: an OR of the two keys did, and a new
+        // account's batches of 200 took 10 to 30 seconds each in a store of 25,000 threads, holding the write lock
+        // throughout. SQLite says SEARCH for a lookup by an index; SCAN (other than of the UNWIND's list) is a scan.
+        val params = mapOf("ids" to listOf("a", "b"))
+        for (q in listOf(MailStore.MEMBERS_BY_CONVERSATION, MailStore.MEMBERS_BY_ID)) {
+            val plan = store.planOf(q, params)
+            assertTrue(plan.any { it.trim().startsWith("SEARCH") && "USING INDEX" in it }, "$q\n${plan.joinToString("\n")}")
+            assertTrue(plan.none { it.trim().startsWith("SCAN") && "VIRTUAL TABLE" !in it }, "$q\n${plan.joinToString("\n")}")
+        }
+    }
 }

@@ -233,7 +233,7 @@ textarea {
   overflow: hidden;
   /* The browser keeps vertical scrolling; a sideways touch is ours, not a pointercancel mid-swipe. */
   touch-action: pan-y;
-  transition: block-size 200ms var(--desk-ease);
+  transition: block-size 160ms var(--desk-ease); /* FOLD_MS in swipe.tsx */
 }
 
 .swipe-content {
@@ -1094,6 +1094,13 @@ img.photo {
 .account-actions { display: flex; gap: var(--desk-space-2); flex-wrap: wrap; }
 /* Each account is a group; Add account and its note sit apart from them, and together. */
 .accounts-list { display: flex; flex-direction: column; gap: var(--desk-space-5); }
+/*
+ * Each account is a group: its parts sit closer together (12) than the accounts sit apart (24 each side of a faint
+ * rule), and the rule marks where one ends, since the accounts look alike (HIG §2: space first, a rule when space
+ * alone can't separate). Add account below gets the same rule.
+ */
+.account, .account-add { border-block-start: 1px solid var(--desk-rule); padding-block-start: var(--desk-space-5); }
+.account .settings-rows { gap: var(--desk-space-3); }
 .account-add { display: flex; flex-direction: column; gap: var(--desk-space-2); }
 .account-add p { margin: 0; }
 .signin-waiting { display: flex; align-items: center; justify-content: center; gap: var(--desk-space-3); flex-wrap: wrap; }
