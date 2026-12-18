@@ -33,7 +33,7 @@ import type { ViewId } from './store'
 import { Commands, isEditing, MODELS, ModelNote, peekPendingThread, SHOW_THREAD, takePendingThread, when } from './ui'
 import { loadMore, searchService, SOURCE, usePlaceTotal } from './source'
 import { useNarrowedMedia } from './mediaQuery'
-import { anchorLeaving, anchorOn, listKey, placeId, placeOfId, selectedIn, settled, switchedTo, unchosen } from './selection'
+import { anchorLeaving, anchorOn, listKey, opening, placeId, placeOfId, selectedIn, settled, unchosen } from './selection'
 import { useOutbox } from './outbox'
 import { answerRoute, newMessageRoute } from './compose'
 import { OutboxList } from './outboxView'
@@ -122,13 +122,14 @@ export function MailWindow({
   // A person's page may have asked for one before this window opened.
   /** An anchor on a thread's conversation in its own place. */
   const anchorInPlace = (t: Thread): Anchor => anchorOn(conversationOf(t), listKey(placeOf(t), '', 'all', false))
-  // Otherwise the first row, by its id once there is one (see `settled` below); the made-up mail opens on its welcome.
+  // Otherwise the window starting opens its list: the first row, by its id once there is one (see `settled` below); a
+  // search window, nothing. The made-up mail opens on its welcome.
   const [anchor, setAnchor] = useState<Anchor>(() => {
     const asked = opened ? null : takePendingThread()
     const t = asked ? threadById(asked) : undefined
     if (t) return anchorInPlace(t)
     const welcome = opened ? undefined : threadById('t-banksia')
-    return welcome ? anchorInPlace(welcome) : unchosen
+    return welcome ? anchorInPlace(welcome) : opening(unchosen, listKey(placeId('inbox', null), opened, 'all', false))
   })
   // In a media place, the reading pane shows the grid until a message is opened from it.
   const [reading, setReading] = useState(false)
@@ -282,9 +283,10 @@ export function MailWindow({
     setAnchor(a => (a.next ? { ...a, next: null } : a))
   }, [unreadOnly, view, account])
 
-  // What the list shows selected becomes the chosen one (selection.ts, `settled`): a first row picked at the start or
-  // in a new place stays selected as mail arrives above it, and a place opened empty picks none as mail arrives in it.
-  // Not while its rows are still to come (`rowsPending`).
+  // What the list shows selected becomes the chosen one (selection.ts, `settled`): a first row picked in a place the
+  // person opened stays selected as mail arrives above it, a place opened empty picks none as mail arrives in it, and a
+  // list the window went to on its own (a search typed or cleared, Unread Only, an account signing out) picks nothing.
+  // A place's first row waits while its rows are still to come (`rowsPending`).
   useEffect(() => {
     const ids = listed.map(t => t.id)
     setAnchor(a => {
@@ -296,12 +298,9 @@ export function MailWindow({
   }, [listed, listName, anchor, rowsPending])
 
   // Back to every account's as an account's section goes: a list the person didn't open, so no first row of it is
-  // picked and read (selection.ts, `switchedTo`). After `settled` above, which in this render still names its list.
+  // picked and read (selection.ts: only `opening` picks one).
   useEffect(() => {
-    if (account === null || !accounts || accountShown) return
-    setAccount(null)
-    setAnchor(a => switchedTo(a, listKey(placeId(view, null), query, scope, unreadOnly)))
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    if (account !== null && accounts && !accountShown) setAccount(null)
   }, [account, accounts, accountShown])
 
   // A new search, kind or place starts on its grid again.
@@ -368,11 +367,13 @@ export function MailWindow({
     t.mailbox === 'trash' ? menuAction('Move to Inbox', () => move(t, 'inbox')) : menuAction('Move to Trash', () => trash(t), { shortcut: 'mod+backspace' }),
   ]
 
+  /** The person opens a place (the sidebar, a shortcut): the only list change that picks its first row (selection.ts). */
   const goTo = (v: ViewId, acct: string | null = null) => {
     clearSearch()
     setInOutbox(false)
     setView(v)
     setAccount(acct)
+    setAnchor(a => opening(a, listKey(placeId(v, acct), '', 'all', unreadOnly)))
     // Choosing Media again, while reading a message from it, goes back to the grid; like the mail search, Media's own
     // starts afresh.
     setReading(false)

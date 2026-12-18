@@ -2,24 +2,29 @@
  * Which conversation is selected, worked out from the list rather than stored beside it.
  *
  * The window keeps only an anchor: the conversation last chosen, which list that was, and, just after the person took
- * it out of that list, the conversation to go on to. Each render the selection is derived from the list as it is now:
+ * it out of that list, the conversation to go on to; or that the person has just opened a list. Each render the
+ * selection is derived from the list as it is now:
  *
  * 1. the anchor's conversation, if the list still has it, wherever it moved (new mail above never takes its place);
- * 2. else, in the same list, the one to go on to, if the person's own Trash, Archive or Move took the chosen one out
- *    (`anchorLeaving`): the one that was below it, as in Apple Mail (or above, when it was the last);
- * 3. else, in a different place the person opened (another mailbox, the window just opened: `unchosen`), the first
- *    row once its rows are here (not while its first page is still to come: `pending`); but a list filtered to unread
- *    mail starts with nothing, and so does turning the filter off, so the filter never reads a message for you (Apple
- *    Mail); and a search starts with nothing, as every keystroke is a new search whose top hit would be read: the
- *    person chooses a result (a click, or ↓ from the search field);
- * 4. else nothing: a conversation that left for another reason (archived on another device, read elsewhere while
- *    Unread Only is on) is never replaced by another, which reading would mark read unasked (issue #36); nor is a
- *    first row picked in a list the window went to on its own (`switchedTo`: an account signing out).
+ * 2. else, in the anchor's own list, the one to go on to, if the person's own Trash, Archive or Move took the chosen
+ *    one out (`anchorLeaving`): the one that was below it, as in Apple Mail (or above, when it was the last);
+ * 3. else, in the anchor's own list, its first row, if the person has just opened that list (`opening`: a place from
+ *    the sidebar or a shortcut, the window starting) and its rows are here (not while its first page is to come);
+ * 4. else nothing.
  *
- * The window settles the anchor after each render (`settled`): a first row picked by rule 3 becomes the chosen one,
- * so mail arriving above it later doesn't move the selection; a list opened with nothing selected becomes the
- * anchor's list, so mail arriving in it later isn't picked either; and the conversation to go on to is let go once
- * the chosen one turns out to have stayed (Flag outside Flagged, a change refused), so it is used once at most.
+ * Only the person's own act starts a list on its first row: `opening` is called from the event handlers that open a
+ * place, never from an effect reacting to the list. A list opened filtered to unread, or a search, starts with
+ * nothing (Apple Mail: the filter reads nothing for you; each keystroke is a new search whose top hit would be read).
+ * Every other change of list (typing a search, Escape, Unread Only, an account signing out, the Outbox) is the
+ * window's, not an opening, so it picks nothing: a conversation that left for another reason (archived on another
+ * device, read elsewhere while Unread Only is on) is never replaced by another, which reading would mark read unasked
+ * (issue #36).
+ *
+ * The window settles the anchor after each render (`settled`), so each of rules 2 and 3 is used once at most: a first
+ * row picked becomes the chosen one, by id, so mail arriving above it later doesn't move the selection; a list opened
+ * empty is opened, so mail arriving later isn't picked; the conversation to go on to is let go once the chosen one
+ * turns out to have stayed (Flag outside Flagged, a change refused); and a list the window went to on its own becomes
+ * the anchor's list with neither.
  *
  * So a selection outside the list cannot happen, and Undo, which puts a conversation back, selects it again.
  */
@@ -31,37 +36,39 @@ export interface Anchor {
   readonly list: string
   /** The person is taking `id` out of the list: the conversation to select once it's gone (rule 2). */
   readonly next: string | null
+  /** The person has just opened `list`: its first row is chosen once its rows are here (rule 3). */
+  readonly first: boolean
 }
-
-/** Nothing chosen yet: the window starts on the first row of its place (rule 3); a search window, on nothing. */
-export const unchosen: Anchor = { id: null, list: '', next: null }
 
 /** Names a list, so a change of mailbox or search reads as a new list and a removal does not. Unread Only does not filter a search. */
 export const listKey = (place: string, query: string, scope: string, unreadOnly: boolean): string =>
   query.trim() ? `search:${query.trim()}:${scope}` : `place:${place}:${unreadOnly}`
 
-const unreadOnlyList = (list: string) => list.startsWith('place:') && list.endsWith(':true')
-/** A search: see `listKey`. */
-const searchList = (list: string) => list.startsWith('search:')
-/** Two lists of one place that differ only by the unread filter: toggling it picks nothing new. */
-const sameplace = (a: string, b: string) => a.startsWith('place:') && b.startsWith('place:') && a.slice(0, a.lastIndexOf(':')) === b.slice(0, b.lastIndexOf(':'))
+/** A list filtered to unread, or a search: opening it picks no first row (see the header). */
+const startsEmpty = (list: string) => list.startsWith('search:') || (list.startsWith('place:') && list.endsWith(':true'))
 
-/** `pending`: the list's rows are still to come (a place's first page, the service's answer to a search): no first row yet. */
+/** `pending`: the list's rows are still to come (a place's first page): no first row yet. */
 export function selectedIn(ids: readonly string[], anchor: Anchor, list: string, pending = false): string | null {
   if (anchor.id && ids.includes(anchor.id)) return anchor.id
-  if (!ids.length) return null
-  if (anchor.list === list) return anchor.next && ids.includes(anchor.next) ? anchor.next : null
-  return pending || searchList(list) || unreadOnlyList(list) || sameplace(anchor.list, list) ? null : ids[0]!
+  if (anchor.list !== list) return null
+  if (anchor.next) return ids.includes(anchor.next) ? anchor.next : null
+  return anchor.first && !pending ? (ids[0] ?? null) : null
 }
 
 /** An anchor on `id`, chosen in this list. */
-export const anchorOn = (id: string | null, list: string): Anchor => ({ id, list, next: null })
+export const anchorOn = (id: string | null, list: string): Anchor => ({ id, list, next: null, first: false })
+
+/** Nothing chosen, in no list: what the window opens `opening` from. */
+export const unchosen: Anchor = anchorOn(null, '')
 
 /**
- * The anchor once the window has gone to `list` on its own (to every account's, as an account signs out): not a
- * list the person opened, so no first row is picked (rule 4); the chosen conversation stays selected if it's there.
+ * The anchor for the person opening `list` (a place from the sidebar or a shortcut; the window starting): the chosen
+ * conversation stays selected if the list has it, else its first row is chosen once its rows are here; none in a
+ * list filtered to unread, or a search. Only for the person's own act, never in an effect; the same anchor when
+ * `list` is already its list.
  */
-export const switchedTo = (anchor: Anchor, list: string): Anchor => anchorOn(anchor.id, list)
+export const opening = (anchor: Anchor, list: string): Anchor =>
+  anchor.list === list ? anchor : { ...anchorOn(anchor.id, list), first: !startsEmpty(list) }
 
 /**
  * The anchor for the person taking what is selected out of this list (Trash, Archive, Move, Unflag in Flagged): on
@@ -72,21 +79,20 @@ export function anchorLeaving(ids: readonly string[], anchor: Anchor, list: stri
   const id = selectedIn(ids, anchor, list)
   if (!id) return anchor
   const at = ids.indexOf(id)
-  return { id, list, next: ids[at + 1] ?? ids[at - 1] ?? null }
+  return { ...anchorOn(id, list), next: ids[at + 1] ?? ids[at - 1] ?? null }
 }
 
 /**
- * The anchor once a render has shown its selection: a selection rule 3 picked becomes the chosen one, in this list;
- * a list opened with nothing selected (empty, or filtered to unread) becomes the anchor's list, so mail arriving in it
- * later is not a first row picked (Inbox Zero overnight, issue #36), nor is turning Unread Only off; and the
- * conversation to go on to is let go when the chosen one is still here. Nothing while the list's rows are still to
- * come (`pending`). The same anchor when nothing changes.
+ * The anchor once a render has shown its selection: a list the window went to on its own becomes the anchor's list,
+ * on the same conversation, opened by no one (so nothing is picked there, now or as mail arrives); a first row picked
+ * becomes the chosen one, and a list opened empty stays empty (Inbox Zero overnight, issue #36), once its rows are no
+ * longer to come (`pending`); and the conversation to go on to is let go when the chosen one is still here. The same
+ * anchor when nothing changes.
  */
 export function settled(ids: readonly string[], anchor: Anchor, list: string, pending = false): Anchor {
-  if (pending) return anchor
-  const present = anchor.id !== null && ids.includes(anchor.id)
-  if (anchor.list !== list) return anchorOn(selectedIn(ids, anchor, list) ?? anchor.id, list)
-  return anchor.next && present ? anchorOn(anchor.id, list) : anchor
+  if (anchor.list !== list) return anchorOn(anchor.id, list)
+  if (anchor.first) return pending ? anchor : anchorOn(selectedIn(ids, anchor, list) ?? anchor.id, list)
+  return anchor.next && anchor.id !== null && ids.includes(anchor.id) ? anchorOn(anchor.id, list) : anchor
 }
 
 /** A place in the sidebar: every account's (`inbox`), or one account's (`inbox|ada@example.org`). */
