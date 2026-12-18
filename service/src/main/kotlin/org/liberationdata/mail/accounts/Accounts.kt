@@ -285,6 +285,9 @@ class Accounts(
         val syncNow = LinkedBlockingQueue<Unit>()
         var run: AccountRun? = null
         val engine = ImapSync(connection, store, entry.email, log = log, stop = { run?.stopped == true }, forget = ::forgetMessages)
+        // Messages once taken for gone are looked for again (ImapContent asks the server for news now); any really gone
+        // is marked again, and the sync drops it.
+        store.retryBodyless(id).takeIf { it > 0 }?.let { log("$it message bodies to fetch again") }
         // Two at a time: an IMAP server allows few connections, and each folder's fetches go one at a time anyway.
         val content = ContentFetcher(ImapContent(connection, store, id), store, files, index, concurrency = 2, log = log)
         val service = Presets.label(settings)

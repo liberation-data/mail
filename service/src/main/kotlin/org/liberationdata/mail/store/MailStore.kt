@@ -727,6 +727,16 @@ class MailStore(file: Path) : AutoCloseable {
     }
 
     /** Messages Gmail gives no body for (deleted since, or refused): not asked for again in the background. */
+    /**
+     * An account's messages marked bodyless made waiting again, so they are fetched once more: for IMAP, where one was
+     * marked when a folder kept open hadn't heard of it yet. One truly gone is marked again, and the sync drops it.
+     */
+    fun retryBodyless(account: String): Long = transaction {
+        val n = count("MATCH (m:Message) WHERE m.account = \$a AND m.bodyFetched = false RETURN count(m)", mapOf("a" to account))
+        if (n > 0) exec("MATCH (m:Message) WHERE m.account = \$a AND m.bodyFetched = false SET m.bodyFetched = null", mapOf("a" to account))
+        n
+    }
+
     fun markBodyless(ids: Collection<String>) {
         if (ids.isNotEmpty()) transaction {
             exec("UNWIND \$ids AS id MATCH (m:Message {id: id}) SET m.bodyFetched = false", mapOf("ids" to ids.toList()))

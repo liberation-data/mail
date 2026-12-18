@@ -285,6 +285,29 @@ class ImapSyncTest {
     }
 
     @Test
+    fun `mail that came after the folder was opened for bodies gets its body, and one marked bodyless is fetched again`() {
+        append("INBOX", message("First"))
+        sync()
+        val files = ContentFiles(dir.resolve("data"))
+        val fetcher = ContentFetcher(ImapContent(connection, store, acct), store, files, null, concurrency = 1, log = {})
+        // The fetch keeps INBOX open; then a new message comes.
+        fetcher.use { it.runOnce(acct) }
+        append("INBOX", message("Second"))
+        sync()
+        ContentFetcher(ImapContent(connection, store, acct), store, files, null, concurrency = 1, log = {}).use { it.runOnce(acct) }
+        val second = store.messages(store.held(acct).map { it.id }).single { store.thread(it.threadId)?.subject == "Second" }
+        assertEquals(true, second.bodyFetched)
+
+        // One wrongly marked bodyless (as before this fix) is made waiting again, and fetched.
+        store.markBodyless(listOf(second.id))
+        assertEquals(1L, store.retryBodyless(acct))
+        assertNull(store.messages(listOf(second.id)).single().bodyFetched)
+        ContentFetcher(ImapContent(connection, store, acct), store, files, null, concurrency = 1, log = {}).use { it.runOnce(acct) }
+        assertEquals(true, store.messages(listOf(second.id)).single().bodyFetched)
+        assertEquals(0L, store.retryBodyless(acct))
+    }
+
+    @Test
     fun `a message gone from the server gives no body, and the next sync drops it`() {
         val uid = append("INBOX", message("Soon gone"))
         sync()

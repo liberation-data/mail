@@ -137,7 +137,10 @@ class ImapContent(
         val folder = store.imapFolders(account).firstOrNull { it.role == role.id }?.name ?: return null
         return connection.withFolder(folder) { f ->
             if (f.uidValidity != uidValidity) return@withFolder null
-            val msg = f.getMessageByUID(uid) as? IMAPMessage ?: return@withFolder null
+            // A folder kept open may not have heard of mail that came since (a server need not say until asked, and
+            // Zoho doesn't): asked for news first (a NOOP), a new message is found rather than taken for gone.
+            val msg = (f.getMessageByUID(uid) ?: f.messageCount.let { f.getMessageByUID(uid) }) as? IMAPMessage
+                ?: return@withFolder null
             if (msg.isExpunged) null else block(msg)
         }
     }
