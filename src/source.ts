@@ -35,6 +35,11 @@ interface AttachmentJson {
   readonly local: boolean
   /** It has a thumbnail (GET …/thumb): a picture, or a PDF's first page. A service from before gives none. */
   readonly thumb?: boolean
+  /**
+   * What it is, as the service decides from its type and name (one place, its FileKind): a picture it draws, a PDF,
+   * plain text, or any other file. A service from before gives none: a file (Save…, Open).
+   */
+  readonly kind?: string
 }
 interface MessageJson {
   readonly id: string
@@ -122,26 +127,13 @@ export const thumbUrl = (id: string) => `/api/attachments/${encodeURIComponent(i
 /** A PDF's pages for Quick Look: how many (`/pages`), and each drawn (`/pages/<n>`). */
 export const pagesUrl = (id: string, n?: number) => `/api/attachments/${encodeURIComponent(id)}/pages${n === undefined ? '' : `/${n}`}`
 
-/** The endings the service takes a file's kind from when its type says nothing (as its Thumbnailer does). */
-const PICTURE_ENDINGS = new Set(['jpg', 'jpeg', 'jfif', 'png', 'gif', 'webp', 'bmp'])
-/** HEIC/HEIF: no browser here draws them and the service makes no thumbnail, so they are files (Save…, Open), not photos. */
-const UNDRAWABLE_PICTURES = new Set(['image/heic', 'image/heif'])
-
-/** A file's kind: by its type, or by its name's ending when the type says nothing (none, or application/octet-stream). */
-function kindOf(mimeType: string | null, name: string | null): Attachment['kind'] {
-  const mime = (mimeType ?? '').trim().toLowerCase()
-  if (mime === '' || mime === 'application/octet-stream') {
-    const ending = /\.([^.]+)$/.exec(name ?? '')?.[1]?.toLowerCase() ?? ''
-    return ending === 'pdf' ? 'pdf' : PICTURE_ENDINGS.has(ending) ? 'photo' : 'file'
-  }
-  return mime.startsWith('image/') && !UNDRAWABLE_PICTURES.has(mime) ? 'photo' : mime === 'application/pdf' ? 'pdf' : 'file'
-}
+const KINDS: ReadonlySet<Attachment['kind']> = new Set(['photo', 'pdf', 'text', 'file'])
 
 export function toAttachment(a: AttachmentJson): Attachment {
   return {
     id: a.id,
     name: a.name || 'Attachment',
-    kind: kindOf(a.mimeType, a.name),
+    kind: KINDS.has(a.kind as Attachment['kind']) ? (a.kind as Attachment['kind']) : 'file',
     size: size(a.size),
     url: fileUrl(a.id),
     ...(a.thumb ? { thumbUrl: thumbUrl(a.id) } : {}),

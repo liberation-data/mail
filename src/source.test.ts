@@ -68,9 +68,9 @@ describe('the Mail service as a source', () => {
 describe('files, places and bodies from the service', () => {
   it('a message lists its files, and a sent thread with a reply is in Sent as well', () => {
     const files = [
-      { id: 'a1', name: 'Report.pdf', mimeType: 'application/pdf', size: 48_000, inline: false, local: true, thumb: true },
-      { id: 'gmail:me@example.com:m:2:a:1', name: 'IMG_1.jpg', mimeType: 'image/jpeg', size: 2_400_000, inline: true, local: false },
-      { id: 'a3', name: 'data.csv', mimeType: 'text/csv', size: 900, inline: false, local: false },
+      { id: 'a1', name: 'Report.pdf', mimeType: 'application/pdf', size: 48_000, inline: false, local: true, thumb: true, kind: 'pdf' },
+      { id: 'gmail:me@example.com:m:2:a:1', name: 'IMG_1.jpg', mimeType: 'image/jpeg', size: 2_400_000, inline: true, local: false, kind: 'photo' },
+      { id: 'a3', name: 'data.csv', mimeType: 'text/csv', size: 900, inline: false, local: false, kind: 'text' },
     ]
     const t = thread({ inSent: true, messages: [{ ...thread({}).messages[1]!, attachments: files }] })
     const [got] = toThreads([{ me: 'me@example.com', threads: [t], next: null }]).threads
@@ -79,7 +79,7 @@ describe('files, places and bodies from the service', () => {
     expect(got!.messages[0]!.attachments!.map(a => [a.kind, a.size, a.url])).toEqual([
       ['pdf', '47 KB', '/api/attachments/a1/content'],
       ['photo', '2.3 MB', '/api/attachments/gmail%3Ame%40example.com%3Am%3A2%3Aa%3A1/content'],
-      ['file', '900 B', '/api/attachments/a3/content'],
+      ['text', '900 B', '/api/attachments/a3/content'],
     ])
     // A thumbnail only where the service made one; whether each is on this computer.
     expect(got!.messages[0]!.attachments!.map(a => [a.thumbUrl, a.local])).toEqual([
@@ -87,22 +87,17 @@ describe('files, places and bodies from the service', () => {
       [undefined, false],
       [undefined, false],
     ])
-    // A type that says nothing (application/octet-stream, or none): the kind is the name's, as the service takes it.
-    const loose = [
-      { id: 'b1', name: 'Scan.PDF', mimeType: 'application/octet-stream', size: 1, inline: false, local: true, thumb: true },
-      { id: 'b2', name: 'IMG_2.jpeg', mimeType: null, size: 1, inline: false, local: true },
-      { id: 'b3', name: 'notes.pdf', mimeType: 'text/plain', size: 1, inline: false, local: true },
-      { id: 'b4', name: 'drawing.svg', mimeType: 'application/octet-stream', size: 1, inline: false, local: true },
-      { id: 'b5', name: 'Deck.pdf', mimeType: ' ', size: 1, inline: false, local: true },
-      // HEIC/HEIF: no browser here draws them and the service makes no thumbnail, so a file, by type or by name.
-      { id: 'b6', name: 'IMG_6.HEIC', mimeType: 'image/heic', size: 1, inline: false, local: true },
-      { id: 'b7', name: 'IMG_7', mimeType: 'Image/HEIF', size: 1, inline: false, local: true },
-      { id: 'b8', name: 'IMG_8.heic', mimeType: 'application/octet-stream', size: 1, inline: false, local: true },
-      { id: 'b9', name: 'IMG_9.heif', mimeType: null, size: 1, inline: false, local: true },
-      { id: 'b10', name: 'IMG_10.heic', mimeType: 'image/jpeg', size: 1, inline: false, local: true },
+    // The kind is the service's alone (its FileKind, tested there): never the app's own reading of the type or name.
+    // One the app doesn't know, or none (a service from before), is a file: Save… and Open, nothing drawn.
+    const said = [
+      { id: 'b1', name: 'Scan.jpg', mimeType: 'image/jpeg', size: 1, inline: false, local: true, kind: 'file' },
+      { id: 'b2', name: 'notes.bin', mimeType: 'application/octet-stream', size: 1, inline: false, local: true, kind: 'text' },
+      { id: 'b3', name: 'IMG_3.heic', mimeType: 'image/heic', size: 1, inline: false, local: true, kind: 'file' },
+      { id: 'b4', name: 'Deck.pdf', mimeType: 'application/pdf', size: 1, inline: false, local: true },
+      { id: 'b5', name: 'odd', mimeType: null, size: 1, inline: false, local: true, kind: 'hologram' },
     ]
-    const [l] = toThreads([{ me: null, threads: [thread({ messages: [{ ...thread({}).messages[1]!, attachments: loose }] })], next: null }]).threads
-    expect(l!.messages[0]!.attachments!.map(a => a.kind)).toEqual(['pdf', 'photo', 'file', 'file', 'pdf', 'file', 'file', 'file', 'file', 'photo'])
+    const [l] = toThreads([{ me: null, threads: [thread({ messages: [{ ...thread({}).messages[1]!, attachments: said }] })], next: null }]).threads
+    expect(l!.messages[0]!.attachments!.map(a => a.kind)).toEqual(['file', 'text', 'file', 'file', 'file'])
     // A thread whose mailbox is Sent isn't "also" in it.
     expect(toThreads([{ me: null, threads: [thread({ mailbox: 'sent', inSent: true })], next: null }]).threads[0]!.also).toBeUndefined()
   })

@@ -17,7 +17,6 @@ import java.awt.image.BufferedImage
 import java.io.ByteArrayOutputStream
 import java.nio.file.Files
 import java.nio.file.Path
-import java.util.Locale
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -69,12 +68,6 @@ object Thumbnailer {
     /** How long a draw waits for a turn before it gives up for now ([Drawn.Busy]). */
     const val WAIT_MS = 30_000L
 
-    private val PICTURES = setOf(
-        "image/jpeg", "image/jpg", "image/pjpeg", "image/png", "image/gif", "image/webp", "image/bmp", "image/x-ms-bmp",
-    )
-    // Not HEIC/HEIF: Java has no reader for them, so they're files, as the app shows them.
-    private val PICTURE_ENDINGS = setOf("jpg", "jpeg", "jfif", "png", "gif", "webp", "bmp")
-
     init {
         // No window system is needed to draw, and none must be looked for.
         if (System.getProperty("java.awt.headless") == null) System.setProperty("java.awt.headless", "true")
@@ -82,26 +75,14 @@ object Thumbnailer {
         ImageIO.setUseCache(false)
     }
 
-    private fun ending(name: String?) = name?.substringAfterLast('.', "")?.lowercase(Locale.ROOT).orEmpty()
-    /** A type as the app reads it: trimmed, lower case. */
-    private fun type(mimeType: String?) = mimeType?.trim()?.lowercase(Locale.ROOT).orEmpty()
-    private fun loose(mimeType: String?) = type(mimeType).let { it == "" || it == "application/octet-stream" }
-
-    /** A PDF, by its type, or by its name when the type says nothing (application/octet-stream). */
-    fun isPdf(mimeType: String?, name: String?): Boolean =
-        type(mimeType) == "application/pdf" || (loose(mimeType) && ending(name) == "pdf")
-
-    fun isPicture(mimeType: String?, name: String?): Boolean =
-        type(mimeType) in PICTURES || (loose(mimeType) && ending(name) in PICTURE_ENDINGS)
-
-    /** Whether a thumbnail is tried at all: pictures and PDFs. */
-    fun drawable(mimeType: String?, name: String?): Boolean = isPicture(mimeType, name) || isPdf(mimeType, name)
+    /** Whether a thumbnail is tried at all: what [FileKind] calls a photo or a PDF. */
+    fun drawable(mimeType: String?, name: String?): Boolean = FileKind.of(mimeType, name).drawable
 
     /** [path]'s thumbnail as JPEG bytes, under [draw]'s limits. */
-    fun thumbnail(path: Path, mimeType: String?, name: String?): Drawn<ByteArray> = when {
-        isPdf(mimeType, name) -> draw { pdfPage(path, 0, SIZE)?.let(::jpeg) }
-        isPicture(mimeType, name) -> draw { picture(path, SIZE)?.let(::jpeg) }
-        else -> Drawn.None
+    fun thumbnail(path: Path, mimeType: String?, name: String?): Drawn<ByteArray> = when (FileKind.of(mimeType, name)) {
+        FileKind.PDF -> draw { pdfPage(path, 0, SIZE)?.let(::jpeg) }
+        FileKind.PHOTO -> draw { picture(path, SIZE)?.let(::jpeg) }
+        FileKind.TEXT, FileKind.FILE -> Drawn.None
     }
 
     /** How many of a PDF's pages Quick Look shows (at most [PAGES]), and how many it has. */

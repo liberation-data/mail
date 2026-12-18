@@ -31,8 +31,11 @@ export interface Person {
 export interface Attachment {
   readonly id: string
   readonly name: string
-  /** A picture, a PDF, or any other file (real mail has every kind). */
-  readonly kind: 'photo' | 'pdf' | 'file'
+  /**
+   * A picture, a PDF, plain text, or any other file. Real mail's is the service's (its FileKind); made-up mail's is
+   * written here.
+   */
+  readonly kind: 'photo' | 'pdf' | 'text' | 'file'
   readonly size: string
   /** Real mail: where the service serves the file (fetched from the mail server when first opened, if it isn't kept yet). */
   readonly url?: string

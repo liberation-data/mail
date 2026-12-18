@@ -69,15 +69,12 @@ export function pictureUrl(f: Attachment, download: DownloadChoice = choice): st
 /** How Quick Look shows a file: the picture, a PDF's pages, its text, or only what it is. */
 export type PreviewKind = 'picture' | 'pdf' | 'text' | 'none'
 
-const TEXT = /\.(txt|text|log|csv|tsv|md|markdown|json|xml|ya?ml|ics|vcf)$/i
-
 export function previewKind(f: Attachment): PreviewKind {
   if (f.kind === 'photo' && (f.scene || f.url)) return 'picture'
   if (!f.url) return 'none'
   if (f.kind === 'pdf') return 'pdf'
-  const mime = (f.mimeType ?? '').trim().toLowerCase()
-  // Shown as text, never as a page: text/html is not text here.
-  if (mime === 'text/plain' || mime === 'text/csv' || mime === 'text/markdown' || mime === 'text/calendar' || TEXT.test(f.name)) return 'text'
+  // Shown as text, never as a page: the service never calls text/html text.
+  if (f.kind === 'text') return 'text'
   return 'none'
 }
 

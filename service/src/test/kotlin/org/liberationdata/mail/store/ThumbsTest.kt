@@ -83,16 +83,18 @@ class ThumbsTest {
     }
 
     @Test
-    fun `kinds agree with the app - HEIC is no picture, a padded type is read trimmed`() {
+    fun `only what FileKind calls a photo or a PDF is tried - HEIC is no picture, a padded type is read trimmed`() {
         // No reader for HEIC/HEIF, so not tried at all (the app shows them as files).
         assertEquals(false, Thumbnailer.drawable("image/heic", "p.heic"))
         assertEquals(false, Thumbnailer.drawable("image/HEIF", "p"))
         assertEquals(false, Thumbnailer.drawable("application/octet-stream", "p.HEIC"))
         assertEquals(false, Thumbnailer.drawable(null, "p.heif"))
-        // The app trims the type; so does the service, or a padded PDF would be the app's PDF and the service's file.
-        assertEquals(true, Thumbnailer.isPdf(" application/pdf ", "d"))
-        assertEquals(true, Thumbnailer.isPdf("application/octet-stream ", "d.pdf"))
-        assertEquals(true, Thumbnailer.isPicture(" image/png", "p"))
+        assertEquals(false, Thumbnailer.drawable("text/plain", "notes.txt"))
+        assertEquals(true, Thumbnailer.drawable(" application/pdf ", "d"))
+        assertEquals(true, Thumbnailer.drawable("application/octet-stream ", "d.pdf"))
+        assertEquals(true, Thumbnailer.drawable(" image/png", "p"))
+        // A padded PDF type is drawn as a PDF, its first page.
+        assertEquals(256, made(Thumbnailer.thumbnail(file("p.bin", Samples.pdf(pages = 1)), " Application/PDF ", "p.bin")).height)
     }
 
     @Test

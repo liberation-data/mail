@@ -32,6 +32,7 @@ import org.liberationdata.mail.store.MessageNode
 import org.liberationdata.mail.store.Place
 import org.liberationdata.mail.store.ThreadNode
 import org.liberationdata.mail.store.Drawn
+import org.liberationdata.mail.store.FileKind
 import org.liberationdata.mail.store.PageCache
 import org.liberationdata.mail.store.Thumbnailer
 import org.liberationdata.mail.sync.Download
@@ -82,8 +83,11 @@ import java.util.concurrent.TimeUnit
  */
 
 data class PersonJson(val email: String, val name: String?)
-/** A file: `local` when it is on this computer; `thumb` when it has a thumbnail (GET …/thumb). */
-data class AttachmentJson(val id: String, val name: String?, val mimeType: String?, val size: Long?, val inline: Boolean, val local: Boolean, val thumb: Boolean = false)
+/**
+ * A file: `local` when it is on this computer; `thumb` when it has a thumbnail (GET …/thumb); `kind` what it is
+ * ([FileKind]: photo, pdf, text or file), which the app shows it as.
+ */
+data class AttachmentJson(val id: String, val name: String?, val mimeType: String?, val size: Long?, val inline: Boolean, val local: Boolean, val thumb: Boolean, val kind: String)
 data class MessageJson(
     val id: String,
     val from: PersonJson?,
@@ -500,7 +504,7 @@ class ApiServer(
         }
     }
 
-    private fun attachmentJson(a: AttachmentNode) = AttachmentJson(a.id, a.name, a.mimeType, a.size, a.inline == true, a.localPath != null, a.thumbPath != null)
+    private fun attachmentJson(a: AttachmentNode) = AttachmentJson(a.id, a.name, a.mimeType, a.size, a.inline == true, a.localPath != null, a.thumbPath != null, FileKind.of(a.mimeType, a.name).json)
 
     /** A thread's messages as it is shown: in the Trash, all of them; elsewhere those not in the Trash or Spam. */
     private fun shownIn(m: MessageNode, t: ThreadNode): Boolean {
@@ -578,7 +582,7 @@ class ApiServer(
     /** A PDF's pages for Quick Look: how many are shown (the first [Thumbnailer.PAGES]) and how many it has. */
     private fun pageCount(ex: HttpExchange, id: String, shown: Set<String>) {
         val a = shownAttachment(id, shown) ?: return send(ex, 404, mapOf("error" to "no such file"))
-        if (!Thumbnailer.isPdf(a.mimeType, a.name)) return send(ex, 404, mapOf("error" to "not a PDF"))
+        if (FileKind.of(a.mimeType, a.name) != FileKind.PDF) return send(ex, 404, mapOf("error" to "not a PDF"))
         val (_, path) = localFile(ex, id, shown) ?: return
         when (val n = Thumbnailer.pageCount(path)) {
             is Drawn.Made -> send(ex, 200, mapOf("count" to n.value.first, "of" to n.value.second))
@@ -593,7 +597,7 @@ class ApiServer(
     /** Page n of a PDF, drawn for Quick Look (or kept from lately: [pages]). */
     private fun page(ex: HttpExchange, id: String, n: String, shown: Set<String>) {
         val a = shownAttachment(id, shown) ?: return send(ex, 404, mapOf("error" to "no such file"))
-        if (!Thumbnailer.isPdf(a.mimeType, a.name)) return send(ex, 404, mapOf("error" to "not a PDF"))
+        if (FileKind.of(a.mimeType, a.name) != FileKind.PDF) return send(ex, 404, mapOf("error" to "not a PDF"))
         val index = n.toIntOrNull()?.takeIf { it in 0 until Thumbnailer.PAGES } ?: return send(ex, 404, mapOf("error" to "no such page"))
         pages.get(a.id, index)?.let { return sendJpeg(ex, it, "private, max-age=3600") }
         val (_, path) = localFile(ex, id, shown) ?: return

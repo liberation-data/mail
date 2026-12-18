@@ -71,21 +71,29 @@ describe('Download attachments', () => {
 describe('Quick Look', () => {
   const a = file({ id: 'a', name: 'a.jpg', url: '/a' })
   const b = file({ id: 'b', name: 'b.pdf', kind: 'pdf', url: '/b' })
-  const c = file({ id: 'c', name: 'notes.txt', kind: 'file', url: '/c', mimeType: 'text/plain' })
+  const c = file({ id: 'c', name: 'notes.txt', kind: 'text', url: '/c', mimeType: 'text/plain' })
 
   it('shows a picture, a PDF’s pages, text as text, and otherwise what the file is', () => {
     expect(previewKind(a)).toBe('picture')
     expect(previewKind(b)).toBe('pdf')
     expect(previewKind(c)).toBe('text')
-    expect(previewKind(file({ kind: 'file', name: 'data.CSV', url: '/d', mimeType: 'application/octet-stream' }))).toBe('text')
-    // HTML someone sent is never drawn as a page, nor shown as text.
+    // By the service's kind alone (which files are text, HTML never, is its FileKind's to say, tested there):
+    // not the type or name, which the app no longer reads.
+    expect(previewKind(file({ kind: 'text', name: 'data.CSV', url: '/d', mimeType: 'application/octet-stream' }))).toBe('text')
+    expect(previewKind(file({ kind: 'file', name: 'notes.txt', url: '/e', mimeType: 'text/plain' }))).toBe('none')
     expect(previewKind(file({ kind: 'file', name: 'page.html', url: '/e', mimeType: 'text/html' }))).toBe('none')
     expect(previewKind(file({ kind: 'file', name: 'x.zip', url: '/e', mimeType: 'application/zip' }))).toBe('none')
-    // A type with spaces round it reads as the service reads it.
-    expect(previewKind(file({ kind: 'file', name: 'readme', url: '/f', mimeType: ' Text/Plain ' }))).toBe('text')
+    // Text not yet served (no url): nothing to open.
+    expect(previewKind(file({ kind: 'text', name: 'a.txt' }))).toBe('none')
     // Made-up mail: its drawn picture, or nothing to open.
     expect(previewKind(file({ scene: { kind: 'sunset' } as never }))).toBe('picture')
     expect(previewKind(file({ kind: 'pdf', name: 'x.pdf' }))).toBe('none')
+  })
+
+  it('made-up mail keeps the kinds written for it: its photos are drawn, the rest have nothing to open', () => {
+    const files = THREADS.flatMap(t => t.messages.flatMap(m => m.attachments ?? []))
+    expect(new Set(files.map(f => f.kind))).toEqual(new Set(['photo', 'pdf']))
+    for (const f of files) expect(previewKind(f)).toBe(f.kind === 'photo' && f.scene ? 'picture' : 'none')
   })
 
   it('steps through the message’s files with the arrows, held at the ends', () => {

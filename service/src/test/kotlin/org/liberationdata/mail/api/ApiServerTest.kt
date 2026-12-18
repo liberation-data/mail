@@ -150,6 +150,8 @@ class ApiServerTest {
         assertEquals(listOf("Plan + notes.pdf", "page.html", "photo.jpg", "deck.pdf"), files.map { it["name"] })
         // Which have a thumbnail to load.
         assertEquals(listOf(false, false, true, false), files.map { it["thumb"] })
+        // What each is, as the service decides it once (HTML is a file, never text).
+        assertEquals(listOf("pdf", "file", "photo", "pdf"), files.map { it["kind"] })
         assertEquals(listOf(t1), (get("/api/threads?place=media").second["threads"] as List<Map<String, Any?>>).map { it["id"] })
     }
 
