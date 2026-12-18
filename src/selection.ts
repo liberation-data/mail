@@ -15,7 +15,7 @@
  * Only the person's own act starts a list on its first row: `opening` is called from the event handlers that open a
  * place, never from an effect reacting to the list. A list opened filtered to unread, or a search, starts with
  * nothing (Apple Mail: the filter reads nothing for you; each keystroke is a new search whose top hit would be read).
- * Every other change of list (typing a search, Escape, Unread Only, an account signing out, the Outbox) is the
+ * Every other change of list (typing a search, Escape, Unread Only, an account signing out) is the
  * window's, not an opening, so it picks nothing: a conversation that left for another reason (archived on another
  * device, read elsewhere while Unread Only is on) is never replaced by another, which reading would mark read unasked
  * (issue #36).

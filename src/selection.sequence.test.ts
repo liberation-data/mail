@@ -78,10 +78,12 @@ class Sim {
     if (this.opened !== null && this.opened !== list) this.opened = null
     if (this.opened === list && !this.pending() && ids.length === 0) this.opened = null
     const s = this.selected
+    // An opening is used once, by the first render its rows are here: its first row then or never.
+    const opening = this.opened === list && ids.length > 0 && !this.pending()
+    if (opening) this.opened = null
     if (s === null || this.legit.has(s)) return
-    if (this.opened === list && s === ids[0]) {
+    if (opening && s === ids[0]) {
       this.legit = new Set([s])
-      this.opened = null
       return
     }
     throw new Error(`selected ${s}, not chosen (list ${list}, rows ${ids.join(',')}, chosen ${[...this.legit].join(',')})`)
@@ -96,6 +98,19 @@ class Sim {
     this.anchor = opening(this.anchor, list)
     if (!this.unreadOnly && list !== this.opened) this.opened = list
     this.render()
+  }
+  /** A person's page or a notification shows a conversation here (SHOW_THREAD): in its own place, all accounts', not filtered. */
+  show(id: string) {
+    const base = (['inbox', 'trash'] as const).find(b => this.mail[b].includes(id))
+    if (!base) return
+    this.query = ''
+    this.view = base
+    this.account = null
+    this.unreadOnly = false
+    this.anchor = anchorOn(id, listKey(base, '', 'all', false))
+    this.legit = new Set([id])
+    this.render()
+    expect(this.selected).toBe(id)
   }
   click(at: number) {
     const id = this.ids()[at]
@@ -177,6 +192,7 @@ const events: Record<string, Step> = {
   'open Trash': s => s.open('trash'),
   "open Ada's Inbox": s => s.open('inbox', 'ada'),
   'click 2nd row': s => s.click(1),
+  'show t2 from a notification': s => s.show('t2'),
   'toggle Unread Only': s => s.toggleUnread(),
   'type a search': s => s.type('a'),
   'type more': s => s.type('a1'),
@@ -243,7 +259,7 @@ describe('the selection over sequences of events (issue #36)', () => {
   })
 
   // Every sequence of up to four events, from the window starting with Trash's first page still to come: about
-  // 110,000 sequences, each checked after every render.
+  // 137,000 sequences, each checked after every render.
   it('never selects a conversation the person did not choose, in any sequence of four events', () => {
     let count = 0
     const walk = (prefix: string[]) => {
