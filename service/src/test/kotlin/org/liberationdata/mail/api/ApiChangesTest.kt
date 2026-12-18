@@ -150,6 +150,18 @@ class ApiChangesTest {
     }
 
     @Test
+    fun `a thread's JSON marks the message that starts its conversation, by the reply graph, not the date`() {
+        // The reply's clock ran slow: it is dated before the message it answers.
+        val headers = mapOf("from" to "Tess <tess@example.com>", "to" to "ada@example.org", "subject" to "Hi", "message-id" to "<r@x>")
+        store.saveFetched(ada, listOf(Mapping.parse(ada, GmailMessage("r", "t4", listOf("INBOX"), "hi", 5000L, 100, "text/plain", headers))))
+        store.saveFetched(ada, listOf(Mapping.parse(ada, GmailMessage("k", "t4", listOf("INBOX"), "re", 1000L, 100, "text/plain",
+            headers + mapOf("subject" to "Re: Hi", "message-id" to "<k@x>", "in-reply-to" to "<r@x>", "references" to "<r@x>")))))
+        val rendered = server.render(store.threadsById(setOf(Ids.thread(ada, "t4")))).single()
+        assertEquals(mapOf(Ids.message(ada, "k") to false, Ids.message(ada, "r") to true), rendered.messages.associate { it.id to it.first })
+        assertEquals(409, post("/api/conversations/split", """{"message":"${Ids.message(ada, "r")}"}""").first)
+    }
+
+    @Test
     fun `changes each thread in its account's Gmail, and names those it couldn't, with why`() {
         val ids = listOf(Ids.thread(ada, "t1"), Ids.thread(ada, "t2"), Ids.thread(bob, "t1"), Ids.thread(eve, "t1"), "gmail:nobody")
         val (status, body) = change(json.writeValueAsString(mapOf("threads" to ids, "unread" to false)))

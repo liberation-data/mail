@@ -124,6 +124,11 @@ data class MessageJson(
      * its From domain, when that domain has one kept. Null: initials.
      */
     val picture: String? = null,
+    /**
+     * It starts its conversation in its account (MailStore.conversationStarts): Move to a new conversation isn't
+     * offered for it, as the service would refuse.
+     */
+    val first: Boolean = false,
 )
 data class LatestJson(val id: String?, val from: PersonJson?, val to: List<PersonJson>, val at: String?, val snippet: String?)
 data class ThreadJson(
@@ -568,6 +573,7 @@ class ApiServer(
         val pictures = pictureHashes(threads.map { it.account }.toSet())
         // Only messages known to have files are looked up: most have none.
         val atts = store.attachmentsOf(shown.values.flatten().filter { it.bodyFetched == true && it.hasAttachments == true }.map { it.id })
+        val starts = store.conversationStarts(threads)
         return threads.map { t ->
             val ms = shown[t.id].orEmpty()
             ThreadJson(
@@ -593,6 +599,7 @@ class ApiServer(
                         bodyFetched = m.bodyFetched == true,
                         messageId = m.messageId,
                         picture = m.dmarcDomain?.let { pictures[m.account to it] },
+                        first = m.id in starts,
                     )
                 },
             )

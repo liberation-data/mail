@@ -607,16 +607,40 @@ class MailStore(file: Path) : AutoCloseable {
         val members = conversationThreads(m.threadId)
         val mine = messagesOf(members).filter { it.account == m.account }
         if (mine.distinctBy { it.messageId ?: it.id }.size < 2) return@transaction SplitResult.Refused("It is the only message in its conversation.")
-        // The first by the reply graph: one that answers none of the others, the oldest of those (undated last).
-        val held = mine.mapNotNullTo(HashSet()) { it.messageId }
-        val first = mine.filter { r -> ancestorsOf(r).none { it in held } }.ifEmpty { mine }
-            .minWith(compareBy({ it.at == null }, { it.at ?: 0L }, { it.id }))
-        if (first.id == m.id || (m.messageId != null && first.messageId == m.messageId)) {
+        if (startsOf(mine).any { it.id == m.id }) {
             return@transaction SplitResult.Refused("The conversation starts with this message. Move a later message to a new conversation instead.")
         }
         gom.saveAll(listOf(SplitNode(id = m.id, account = m.account, messageId = m.messageId, at = at)))
         exec("MATCH (s:Split {id: ${'$'}id}) MATCH (m:Message {id: ${'$'}id}) MERGE (s)-[:${Rel.SPLITS}]->(m)", mapOf("id" to m.id))
         SplitResult.Done(m.id, regroup(members))
+    }
+
+    /**
+     * The messages that start a conversation in one account, of [mine] (its messages there), which [splitOff] won't
+     * move: the first by the reply graph, one that answers none of the others, the oldest of those (undated last); and
+     * its copies (one Message-ID, as IMAP keeps one in each folder).
+     */
+    private fun startsOf(mine: List<MessageNode>): List<MessageNode> {
+        if (mine.isEmpty()) return mine
+        val held = mine.mapNotNullTo(HashSet()) { it.messageId }
+        val first = mine.filter { r -> ancestorsOf(r).none { it in held } }.ifEmpty { mine }
+            .minWith(compareBy({ it.at == null }, { it.at ?: 0L }, { it.id }))
+        return mine.filter { it.id == first.id || (it.messageId != null && it.messageId == first.messageId) }
+    }
+
+    /**
+     * Node ids of the messages that start the conversations of [threads] in their accounts ([startsOf]): those
+     * [splitOff] refuses to move, for the app to offer Move to a new conversation only where it can be done.
+     */
+    fun conversationStarts(threads: Collection<ThreadNode>): Set<String> {
+        if (threads.isEmpty()) return emptySet()
+        val convs = threads.map { it.conversationOf }.distinct()
+        // Each thread of each conversation, to its conversation: the threads given, and their conversations' others.
+        val conversationOf = HashMap<String, String>()
+        for (t in threads) conversationOf[t.id] = t.conversationOf
+        for (batch in convs.chunked(500)) for ((c, t) in pairs(MEMBERS_BY_CONVERSATION, batch) + pairs(MEMBERS_BY_ID, batch)) conversationOf[t] = c
+        return messagesOf(conversationOf.keys).groupBy { conversationOf.getValue(it.threadId) to it.account }.values
+            .flatMap(::startsOf).mapTo(HashSet()) { it.id }
     }
 
     /**

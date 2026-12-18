@@ -277,12 +277,14 @@ export const setSplitter = (s: Splitter | null) => {
 /**
  * Whether message [id] of the conversation [t] (as the reader shows it) can be moved to a new conversation: there is
  * more than one message, and it isn't the first of its account's in it, which would leave nothing behind (or be the
- * same as moving the rest). Splits are per account, as the service keeps them.
+ * same as moving the rest). With the Mail service, the first is the one it marks (`first`), as it would refuse it;
+ * the made-up mail's is the oldest. Splits are per account, as the service keeps them.
  */
 export function canSplit(t: Thread, id: string): boolean {
   if (t.messages.length < 2) return false
   const m = t.messages.find(x => x.id === id)
   if (!m) return false
+  if (splitter) return !m.first
   const account = accountHolding(id)
   const first = t.messages.find(x => accountHolding(x.id) === account)
   return Boolean(first && first.id !== id && (!m.messageId || first.messageId !== m.messageId))

@@ -247,6 +247,27 @@ class SplitConversationTest {
     }
 
     @Test
+    fun `the starts the app is told are the messages splitOff refuses, across the conversation's threads`() {
+        // Ada's plan, a reply with a slow clock, an undated reply, and a reply in another provider thread (g2).
+        save(home, "a", "g1", 5 * day)
+        save(home, "k", "g1", 1 * day, "Re: Plans for Friday", listOf("a"))
+        val undated = Mapping.parse(home, GmailMessage("u", "g1", listOf("INBOX"), "s", 0, 10, "text/plain",
+            mapOf("from" to "Ada <ada@example.org>", "to" to "me@example.com", "subject" to "Re: Plans for Friday", "message-id" to "<u@x>", "in-reply-to" to "<a@x>", "references" to "<a@x>")))
+        store.saveFetched(home, listOf(undated.copy(node = undated.node.copy(at = null))))
+        save(home, "o", "g2", 6 * day, "Re: Plans for Friday", listOf("a"))
+        // The same plan in the work account, held there as a copy with the reply: one conversation, a start in each.
+        save(work, "wa", "w1", 5 * day, messageId = "a")
+        save(work, "wk", "w1", 1 * day, "Re: Plans for Friday", listOf("a"), messageId = "k")
+        assertEquals(conv(home, "a"), conv(home, "o"))
+        assertEquals(conv(home, "a"), conv(work, "wa"))
+        val starts = setOf(Ids.message(home, "a"), Ids.message(work, "wa"))
+        // Asked for one thread only, the conversation's other threads are counted too.
+        assertEquals(starts, store.conversationStarts(listOf(store.thread(threadOf(home, "o"))!!)))
+        for (id in starts) assertIs<MailStore.SplitResult.Refused>(store.splitOff(id), id)
+        for (id in listOf(Ids.message(home, "k"), Ids.message(work, "wk"))) assertIs<MailStore.SplitResult.Done>(store.splitOff(id), id)
+    }
+
+    @Test
     fun `with no message answering nothing, an undated one is not the first`() {
         // Each names one the account doesn't hold: all are roots, and the oldest dated starts the conversation.
         save(home, "a", "g1", 2 * day, "Re: Plans for Friday", listOf("gone"))

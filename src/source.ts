@@ -56,6 +56,8 @@ interface MessageJson {
   readonly messageId?: string | null
   /** Its sender's picture, by hash (GET /api/pictures/<hash>): only on mail that passed DMARC. */
   readonly picture?: string | null
+  /** It starts its conversation in its account: the service won't move it to a new conversation. */
+  readonly first?: boolean
 }
 export interface ThreadJson {
   readonly id: string
@@ -189,7 +191,7 @@ export function toThreads(pages: readonly ThreadsJson[]): { threads: Thread[]; p
         return { id, from: idOf(from), ...(fromName ? { fromName } : {}), to: ids.length ? ids : [ME], ...(cc.length ? { cc } : {}), at: at(when), body: body ?? '', loaded: false, ...(attachments ? { attachments } : {}), ...(messageId ? { messageId } : {}), ...(picture && /^[0-9a-f]{64}$/.test(picture) ? { picture: senderPictureUrl(picture) } : {}) }
       }
       const messages: Message[] = t.messages.length
-        ? t.messages.map(m => message(m.id, m.from, m.to, m.at, m.snippet, m.attachments, m.messageId, m.cc, m.picture))
+        ? t.messages.map(m => ({ ...message(m.id, m.from, m.to, m.at, m.snippet, m.attachments, m.messageId, m.cc, m.picture), ...(m.first ? { first: true } : {}) }))
         : [message(t.latest.id ?? `${t.id}:latest`, t.latest.from, t.latest.to, t.latest.at, t.latest.snippet)]
       const also = [...(t.inSent && t.mailbox !== 'sent' ? ['sent' as const] : []), ...(t.inDrafts && t.mailbox !== 'drafts' ? ['drafts' as const] : [])]
       threads.push({

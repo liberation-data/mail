@@ -612,6 +612,18 @@ describe('Move to a new conversation', () => {
     expect(store.canSplit(get('t-falls'), 'm-falls-1')).toBe(false)
   })
 
+  it('with the Mail service, follows its mark of the first message, not the dates', () => {
+    // A reply whose clock ran slow is dated first; the service marks the message that answers nothing.
+    const [one, two, three] = get('t-ride').messages
+    const skewed: Thread = { ...get('t-ride'), messages: [{ ...two!, at: '2000-01-01T00:00:00Z' }, { ...one!, first: true }, three!] }
+    store.setSplitter({ split: async () => ({ split: 's1' }), rejoin: async () => null })
+    expect(store.canSplit(skewed, one!.id)).toBe(false)
+    expect(store.canSplit(skewed, two!.id)).toBe(true)
+    // The first not shown (older than those loaded): every one shown can go.
+    const later: Thread = { ...get('t-ride'), messages: [two!, three!] }
+    expect(store.canSplit(later, two!.id)).toBe(true)
+  })
+
   it('with the Mail service, asks it, and Undo asks it to join them again', async () => {
     const calls: string[] = []
     store.setSplitter({

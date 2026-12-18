@@ -81,6 +81,11 @@ export interface Message {
    * From domain and the domain has one. Shown in the avatar's circle instead of the initials.
    */
   readonly picture?: string
+  /**
+   * Real mail: it starts its conversation in its account, as the service works it out (by what answers what, not by
+   * dates), so it can't be moved to a new conversation.
+   */
+  readonly first?: boolean
 }
 
 export interface Thread {

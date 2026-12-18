@@ -1003,6 +1003,15 @@ describe('changes saved through the service', () => {
   })
 })
 
+describe('the first message of a conversation', () => {
+  it('is the one the service marks, as it would refuse to move it', () => {
+    const m = thread({}).messages[0]!
+    const t = thread({ messages: [{ ...m, first: true }, { ...m, id: 'x2', first: false }, { ...m, id: 'x3' }] })
+    const { threads } = toThreads([{ me: 'me@example.com', threads: [t], next: null }])
+    expect(threads[0]!.messages.map(x => x.first)).toEqual([true, undefined, undefined])
+  })
+})
+
 describe('sender pictures', () => {
   it('a message names its sender\'s picture by the service\'s URL, only for a hash the service could have made', () => {
     const hash = 'a'.repeat(64)
