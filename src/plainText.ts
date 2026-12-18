@@ -22,16 +22,38 @@ export type MailBlock =
   /** What follows the "-- " line, up to any quote below it. */
   | { readonly kind: 'signature'; readonly blocks: readonly MailBlock[] }
 
-/** A plain-text body as blocks to draw. */
+/**
+ * A plain-text body as blocks to draw. Should parsePlain ever fail on a body anyway, the body is drawn as it came,
+ * one paragraph of text, rather than not at all.
+ */
 export function parseBody(text: string): MailBlock[] {
-  return shape(parsePlain(text.replace(DEEPER, '$1')))
+  const lines = text.replace(/\r\n?/g, '\n').split('\n')
+  try {
+    return shape(parsePlain(lines.map(capped).join('\n')))
+  } catch {
+    return [{ kind: 'para', text: lines.join('\n') }]
+  }
 }
 
+/** The most quote levels drawn: each level costs a pass over its lines, and a frame (and parsePlain a stack frame, desk#328). */
+const MAX_DEPTH = 32
+
 /**
- * Quote marks past the 32nd level, which are drawn at the 32nd: each level costs a pass over its lines, and a frame.
- * Marks as parsePlain peels them: a space may come before the first, two between the others ("> > " and ">  >").
+ * A line quoted deeper than MAX_DEPTH, with its marks written again as MAX_DEPTH of them. The marks are counted by
+ * peeling them exactly as parsePlain does (a ">" with a space allowed before it, then a space after it taken off),
+ * in one pass, so whatever spacing parsePlain would nest, this counts.
  */
-const DEEPER = /^( ?>(?: {0,2}>){31})(?: {0,2}>)+/gm
+function capped(line: string): string {
+  let at = 0
+  let depth = 0
+  for (;;) {
+    const mark = line[at] === '>' ? at : line[at] === ' ' && line[at + 1] === '>' ? at + 1 : -1
+    if (mark < 0) break
+    at = line[mark + 1] === ' ' ? mark + 2 : mark + 1
+    depth++
+  }
+  return depth > MAX_DEPTH ? `${'>'.repeat(MAX_DEPTH)} ${line.slice(at)}` : line
+}
 
 function shape(blocks: readonly Block[]): MailBlock[] {
   return signed(attributed(blocks.map(b => (b.kind === 'quote' ? { kind: 'quote', blocks: shape(b.blocks) } : b))))

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { historyStart, linkify, parseBody } from './plainText'
 import type { MailBlock } from './plainText'
 import { THREADS } from './data'
@@ -26,6 +26,32 @@ describe('quotes in a plain-text body', () => {
     const t2 = performance.now()
     parseBody(`${'>  '.repeat(30_000)}wide`)
     expect(performance.now() - t2).toBeLessThan(500)
+  })
+
+  it('never throws, stays fast and draws at most 32 levels, whatever mix of marks and spacing a body has', () => {
+    for (const body of fuzzBodies(0x5eed, 3000)) {
+      const t = performance.now()
+      const b = parseBody(body)
+      expect(performance.now() - t).toBeLessThan(200)
+      expect(depth(b)).toBeLessThanOrEqual(32)
+    }
+  })
+
+  it('draws a body parsePlain fails on as one paragraph of its text, rather than not at all', async () => {
+    vi.resetModules()
+    vi.doMock('@liberation-data/desk/editor', async (real: () => Promise<object>) => ({
+      ...(await real()),
+      parsePlain: () => {
+        throw new RangeError('Maximum call stack size exceeded')
+      },
+    }))
+    try {
+      const { parseBody: failing } = await import('./plainText')
+      expect(failing('> a\r\nb <i>')).toEqual([para('> a\nb <i>')])
+    } finally {
+      vi.doUnmock('@liberation-data/desk/editor')
+      vi.resetModules()
+    }
   })
 
   it('keeps a line starting with ">" as a quote, whatever follows (code-ish text included)', () => {
@@ -227,3 +253,43 @@ describe('linkify', () => {
     expect(linkify('')).toEqual([])
   })
 })
+
+/** How deep a body's quotes nest. */
+function depth(blocks: readonly MailBlock[]): number {
+  let most = 0
+  for (const b of blocks) {
+    if (b.kind === 'quote') most = Math.max(most, 1 + depth(b.blocks))
+    else if (b.kind === 'signature') most = Math.max(most, depth(b.blocks))
+  }
+  return most
+}
+
+/** `count` made-up bodies, the same ones for the same seed: quote marks with every spacing (tabs, NBSP, ＞), attributions, fences, signatures, long lines. */
+function* fuzzBodies(seed: number, count: number): Generator<string> {
+  let s = seed >>> 0
+  const random = (): number => {
+    s = (s + 0x6d2b79f5) >>> 0
+    let t = Math.imul(s ^ (s >>> 15), 1 | s)
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+  }
+  const pick = <T,>(xs: readonly T[]): T => xs[Math.floor(random() * xs.length)]!
+  const marks = ['>', '>', '>', '>', '＞']
+  const gaps = ['', '', '', ' ', ' ', '  ', '   ', '    ', '\t', '\u00a0']
+  const texts = ['On Mon 14 Dec 2026, Kai Nakamura wrote:', 'wrote:', '```', '```js', '~~~', '-- ', '--', '', ' ', 'Thursday?',
+    '- item', '1. item', '  continued', 'https://example.org/a_(b)', 'kai@example.org', 'x'.repeat(5000), 'word '.repeat(2000)]
+  for (let n = 0; n < count; n++) {
+    const lines: string[] = []
+    const many = random() < 0.05 ? 400 : 1 + Math.floor(random() * 30)
+    for (let l = 0; l < many; l++) {
+      // Each line keeps to a few of the spacings, so some nest thousands deep and some stop early.
+      const run = random() < 0.1 ? Math.floor(random() * 20_000) : Math.floor(random() * 80)
+      const lineGaps = [pick(gaps), pick(gaps), pick(gaps)].slice(0, 1 + Math.floor(random() * 3))
+      const lineMarks = random() < 0.8 ? ['>'] : marks
+      let prefix = ''
+      for (let m = 0; m < run; m++) prefix += pick(lineGaps) + pick(lineMarks)
+      lines.push(prefix + pick(texts))
+    }
+    yield lines.join(random() < 0.1 ? '\r\n' : '\n')
+  }
+}
