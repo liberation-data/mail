@@ -124,6 +124,22 @@ class ServerDiscoveryTest {
     }
 
     @Test
+    fun `a file byte for byte as fornax-server writes it is found - compact, a newline after, base64url token, started to the second, pidStarted to the milli`() {
+        // fornax-server's Discovery.write: Json.write (compact, "/" unescaped) plus "\n"; its url is origin() (127.0.0.1, or
+        // [::1] when it listens there); version "dev" off a release; the token 32 random bytes as base64url, unpadded.
+        val real = "Ab-_0123456789abcdefghijklmnopqrstuvwxyzA-_"
+        assertEquals(43, real.length)
+        for ((url, version) in listOf("http://127.0.0.1:54154" to "0.4.5", "http://[::1]:54154" to "dev")) {
+            write("""{"format":1,"url":"$url","port":54154,"pid":41237,"version":"$version","token":"$real","started":"2026-12-18T05:12:09Z","pidStarted":"2026-12-18T05:12:07.000Z"}""" + "\n")
+            val server = assertIs<Found.Running>(discovery().find(), url).server
+            assertEquals(URI(url), server.url)
+            assertEquals(version, server.version)
+            assertEquals("Bearer $real", server.key.bearer())
+            assertEquals(java.time.Instant.parse("2026-12-18T05:12:07Z"), server.pidStarted)
+        }
+    }
+
+    @Test
     fun `fields it doesn't know are ignored`() {
         write(file(extra = """, "brandNew": {"nested": [1, 2]}, "another": "x""""))
         assertIs<Found.Running>(discovery().find())
