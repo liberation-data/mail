@@ -234,7 +234,7 @@ class ServerDiscovery(
      */
     private fun foldersSafe(lexical: Path, folder: Path): String? {
         if (Files.getFileAttributeView(folder, PosixFileAttributeView::class.java, LinkOption.NOFOLLOW_LINKS) == null) return null
-        fun ours(owner: String?) = owner == user || owner == "root"
+        fun ours(owner: String) = owner == user || owner == "root"
         // Every link the resolution meets, in a link's target too (relative ones from their folder's real path).
         fun links(path: Path, depth: Int): String? {
             if (depth > MAX_LINKS) return "$path has too many links on the way, so server.json reached through it isn't read"
@@ -242,8 +242,8 @@ class ServerDiscovery(
             for (i in 0 until path.nameCount) {
                 val step = root.resolve(path.subpath(0, i + 1))
                 if (!Files.isSymbolicLink(step)) continue
-                val owner = runCatching { ownerOf(step) }.getOrNull()
-                if (!ours(owner)) return "$step is a link owned by another user (${owner ?: "unknown"}), so server.json reached through it isn't read"
+                val owner = runCatching { ownerOf(step) }.getOrNull() ?: return "the owner of $step can't be read, so server.json reached through it isn't read"
+                if (!ours(owner)) return "$step is a link owned by another user ($owner), so server.json reached through it isn't read"
                 val target = runCatching { step.parent.toRealPath().resolve(Files.readSymbolicLink(step)) }.getOrNull()
                     ?: return "$step can't be checked, so server.json reached through it isn't read"
                 links(target, depth + 1)?.let { return it }
@@ -257,8 +257,8 @@ class ServerDiscovery(
         while (dir != null) {
             val attrs = runCatching { Files.readAttributes(dir, java.nio.file.attribute.PosixFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS) }.getOrNull()
                 ?: return "$dir can't be checked, so server.json under it isn't read"
-            val owner = runCatching { ownerOf(dir) }.getOrNull()
-            if (!ours(owner)) return "$dir belongs to another user (${owner ?: "unknown"}), so server.json under it isn't read"
+            val owner = runCatching { ownerOf(dir) }.getOrNull() ?: return "the owner of $dir can't be read, so server.json under it isn't read"
+            if (!ours(owner)) return "$dir belongs to another user ($owner), so server.json under it isn't read"
             val perms = attrs.permissions()
             val writable = PosixFilePermission.GROUP_WRITE in perms || PosixFilePermission.OTHERS_WRITE in perms
             val stickyRoot = owner == "root" && dir != folder &&

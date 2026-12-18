@@ -285,13 +285,40 @@ class ServerDiscoveryTest {
     }
 
     @Test
-    fun `an owner that can't be looked up is refused, never a crash`() {
+    fun `an owner that can't be looked up is refused as such, never a crash nor another user`() {
         write(file())
         val host = hostDir.toRealPath()
-        val d = ServerDiscovery(env = mapOf("FORNAX_DATA_DIR" to dir.toString())::get, osName = "Linux", hostName = { "test-box" },
+        fun unnamed(which: Path) = ServerDiscovery(env = mapOf("FORNAX_DATA_DIR" to dir.toString())::get, osName = "Linux", hostName = { "test-box" },
             pidAlive = { true }, attest = { _, _ -> true },
-            ownerOf = { p -> if (p == host) throw java.io.IOException("uid 4242 has no name") else Files.getOwner(p, java.nio.file.LinkOption.NOFOLLOW_LINKS).name })
-        assertEquals(Found.NotRunning("$host belongs to another user (unknown), so server.json under it isn't read"), d.find())
+            ownerOf = { p -> if (p == which) throw java.io.IOException("uid 4242 has no name") else Files.getOwner(p, java.nio.file.LinkOption.NOFOLLOW_LINKS).name })
+        assertEquals(Found.NotRunning("the owner of $host can't be read, so server.json under it isn't read"), unnamed(host).find())
+        // A link on the way whose owner can't be read.
+        val link = Files.createSymbolicLink(dir.resolve("link"), hostDir)
+        val d = ServerDiscovery(env = mapOf("FORNAX_DATA_DIR" to dir.toString())::get, osName = "Linux", hostName = { "link" },
+            pidAlive = { true }, attest = { _, _ -> true },
+            ownerOf = { p -> if (p == link) throw java.io.IOException("uid 4242 has no name") else Files.getOwner(p, java.nio.file.LinkOption.NOFOLLOW_LINKS).name })
+        assertEquals(Found.NotRunning("the owner of $link can't be read, so server.json reached through it isn't read"), d.find())
+    }
+
+    @Test
+    fun `links that loop, dangle, lead to a file or climb above the root are no server, never a hang or a crash`() {
+        val base = dir.toRealPath()
+        write(file(), folder = base.resolve("real/data/test-box"))
+        fun via(link: Path) = discovery(mapOf("FORNAX_DATA_DIR" to link.toString())).find()
+        val a = base.resolve("a"); val b = base.resolve("b")
+        Files.createSymbolicLink(a, b); Files.createSymbolicLink(b, a)
+        assertEquals(Found.NotRunning("no server.json"), via(a))
+        assertEquals(Found.NotRunning("no server.json"), via(Files.createSymbolicLink(base.resolve("self"), Path.of("self"))))
+        assertEquals(Found.NotRunning("no server.json"), via(Files.createSymbolicLink(base.resolve("dangling"), base.resolve("nowhere"))))
+        val aFile = Files.writeString(base.resolve("a-file"), "")
+        assertEquals(Found.NotRunning("no server.json"), via(Files.createSymbolicLink(base.resolve("to-file"), aFile)))
+        // ../ past / stays at /, as the kernel has it: the data is still found.
+        val climb = Path.of("../".repeat(base.nameCount + 3) + base.toString().removePrefix("/") + "/real/data")
+        assertIs<Found.Running>(via(Files.createSymbolicLink(base.resolve("climb"), climb)))
+        // A chain of the user's own links (each relative, through the one before) is followed to the end and found.
+        var last = Path.of("real/data")
+        for (i in 1..20) last = Files.createSymbolicLink(base.resolve("chain$i"), last).fileName
+        assertIs<Found.Running>(via(base.resolve(last)))
     }
 
     @Test
