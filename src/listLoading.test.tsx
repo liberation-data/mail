@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { listCount, listEmpty, ListLoading, MessageList } from './list'
+import { ReaderEmpty } from './reader'
 
 /* Issue #37: at start a place's list is empty until its first page comes, and must not read as "no mail" meanwhile. */
 
@@ -38,11 +39,14 @@ describe('an empty list: loading or empty', () => {
     expect(out).toContain('role="status"')
     expect(out).toContain('Loading Inbox')
     expect(out).not.toContain('is empty')
+    // No longer busy once it speaks: a busy ancestor would hold back its status (and the slow note) from a screen reader.
+    expect(out).not.toContain('aria-busy')
   })
 
   it('a first page that failed says so, not loading forever', () => {
     const out = renderToStaticMarkup(<>{listEmpty({ loaded: false, failed: true, searching: false, place: 'Inbox', empty })}</>)
     expect(out).toContain('Inbox couldn’t be loaded')
+    expect(out).toContain('role="status"')
     expect(out).not.toContain('aria-busy')
     expect(out).not.toContain('is empty')
   })
@@ -55,5 +59,11 @@ describe('an empty list: loading or empty', () => {
     // Flagged's page brought one Inbox conversation before the Inbox's own page came: no "1".
     expect(renderToStaticMarkup(<>{listCount(false, 1)}</>)).toBe('')
     expect(renderToStaticMarkup(<>{listCount(true, 1)}</>)).toContain('class="list-count"')
+  })
+
+  it('the reader beside a list still loading is blank, not "No message selected": its first row is on its way', () => {
+    const reader = (waiting: boolean) => renderToStaticMarkup(<ReaderEmpty waiting={waiting} />)
+    expect(reader(true)).not.toContain('No message selected')
+    expect(reader(false)).toContain('No message selected')
   })
 })

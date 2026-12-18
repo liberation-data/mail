@@ -30,7 +30,7 @@ export const LOADING_AFTER_MS = 1000
 export function listEmpty({ loaded, failed = false, searching, place, empty }: { loaded: boolean; failed?: boolean; searching: boolean; place: string; empty: ReactNode }): ReactNode {
   if (loaded || searching) return empty
   // The service answered its first page with an error: said where the list would be, and asked again shortly.
-  return failed ? <p>{place} couldn’t be loaded. Mail will try again shortly.</p> : <ListLoading place={place} />
+  return failed ? <p role="status">{place} couldn’t be loaded. Mail will try again shortly.</p> : <ListLoading place={place} />
 }
 
 /**
@@ -51,7 +51,8 @@ export function ListLoading({ place, after = LOADING_AFTER_MS }: { place: string
     return () => clearTimeout(timer)
   }, [after])
   return (
-    <div className="list-loading" aria-busy="true">
+    // Busy only while blank: once shown, Loading's own status speaks, and a busy ancestor would hold it back.
+    <div className="list-loading" aria-busy={shown ? undefined : true}>
       {shown && (
         <Loading
           label={`Loading ${place}`}

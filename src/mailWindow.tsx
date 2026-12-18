@@ -762,6 +762,8 @@ export function MailWindow({
       onMoveBack={moveMessageBack}
       actions={cardActions}
       back={mediaPlace ? { label: filters ? 'Matching Media' : 'Media', onBack: () => setReading(false) } : undefined}
+      // The list is loading its first page: the reader stays blank until it has a row to show (issue #37).
+      waiting={rowsPending && !showOutbox}
     />
   )
 
