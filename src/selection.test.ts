@@ -1,102 +1,172 @@
 import { describe, expect, it } from 'vitest'
-import { anchorAtSelection, anchorOn, listKey, placeId, placeOfId, selectedIn } from './selection'
+import { anchorLeaving, anchorOn, listKey, placeId, placeOfId, selectedIn, settled, unchosen } from './selection'
 
 const inbox = listKey('inbox', '', 'all', false)
 
 describe('selectedIn', () => {
   it('keeps the chosen conversation while the list has it, wherever it moved', () => {
-    const anchor = anchorOn(['a', 'b', 'c'], 'b', inbox)
+    const anchor = anchorOn('b', inbox)
     expect(selectedIn(['a', 'b', 'c'], anchor, inbox)).toBe('b')
     expect(selectedIn(['x', 'a', 'c', 'b'], anchor, inbox)).toBe('b')
   })
 
-  it('selects the one below after the chosen one leaves the list, as Apple Mail does', () => {
-    const anchor = anchorOn(['a', 'b', 'c'], 'b', inbox)
+  it('selects the one below after the person takes the chosen one out (Trash, Archive), as Apple Mail does', () => {
+    const anchor = anchorLeaving(['a', 'b', 'c'], anchorOn('b', inbox), inbox)
     expect(selectedIn(['a', 'c'], anchor, inbox)).toBe('c')
   })
 
-  it('selects the new last row when the last one leaves', () => {
-    const anchor = anchorOn(['a', 'b', 'c'], 'c', inbox)
+  it('selects the new last row when the person takes the last one out', () => {
+    const anchor = anchorLeaving(['a', 'b', 'c'], anchorOn('c', inbox), inbox)
     expect(selectedIn(['a', 'b'], anchor, inbox)).toBe('b')
   })
 
+  it('selects nothing when the chosen one leaves for another reason (archived on another device), never another', () => {
+    const anchor = anchorOn('b', inbox)
+    expect(selectedIn(['a', 'c'], anchor, inbox)).toBeNull()
+    expect(selectedIn(['a', 'b'], anchorOn('c', inbox), inbox)).toBeNull()
+  })
+
+  it('slides once: when the one slid to leaves by sync as well, nothing is selected', () => {
+    const anchor = anchorLeaving(['a', 'b', 'c', 'd'], anchorOn('b', inbox), inbox)
+    expect(selectedIn(['a', 'c', 'd'], anchor, inbox)).toBe('c')
+    expect(selectedIn(['a', 'd'], anchor, inbox)).toBeNull()
+  })
+
+  it('keeps the chosen conversation as new mail arrives above it', () => {
+    const anchor = anchorOn('a', inbox)
+    expect(selectedIn(['n', 'a', 'b'], anchor, inbox)).toBe('a')
+    expect(selectedIn(['m', 'n', 'a', 'b'], anchor, inbox)).toBe('a')
+  })
+
   it('selects nothing in an empty list', () => {
-    expect(selectedIn([], anchorOn(['a'], 'a', inbox), inbox)).toBeNull()
+    expect(selectedIn([], anchorOn('a', inbox), inbox)).toBeNull()
   })
 
   it('selects it again when Undo puts it back', () => {
-    const anchor = anchorOn(['a', 'b', 'c'], 'b', inbox)
+    const anchor = anchorLeaving(['a', 'b', 'c'], anchorOn('b', inbox), inbox)
     expect(selectedIn(['a', 'c'], anchor, inbox)).toBe('c')
     expect(selectedIn(['a', 'b', 'c'], anchor, inbox)).toBe('b')
   })
 
   it('starts a different list on its first row', () => {
-    const anchor = anchorOn(['a', 'b', 'c'], 'c', inbox)
+    const anchor = anchorOn('c', inbox)
     const search = listKey('inbox', 'photos', 'all', false)
     expect(selectedIn(['p', 'q'], anchor, search)).toBe('p')
   })
 
   it('keeps the chosen conversation in a different list that has it', () => {
-    const anchor = anchorOn(['a', 'b', 'c'], 'b', inbox)
+    const anchor = anchorOn('b', inbox)
     expect(selectedIn(['b', 'z'], anchor, listKey('inbox', '', 'all', true))).toBe('b')
   })
 
   it('selects the one below a conversation chosen far down the list, not the first row', () => {
-    const anchor = anchorOn(['a', 'b', 'c', 'd'], 'c', inbox)
-    expect(anchor.index).toBe(2)
+    const anchor = anchorLeaving(['a', 'b', 'c', 'd'], anchorOn('c', inbox), inbox)
+    expect(anchor.next).toBe('d')
     expect(selectedIn(['a', 'b', 'd'], anchor, inbox)).toBe('d')
   })
 
   it('starts a list filtered to unread with nothing, so filtering reads nothing', () => {
-    const anchor = anchorOn(['a', 'b', 'c'], 'c', inbox)
+    const anchor = anchorOn('c', inbox)
     expect(selectedIn(['a', 'b'], anchor, listKey('inbox', '', 'all', true))).toBeNull()
   })
 
   it('picks nothing new when the unread filter is turned off', () => {
     const unread = listKey('inbox', '', 'all', true)
-    const anchor = anchorOn(['a', 'b'], 'b', unread)
+    const anchor = anchorOn('b', unread)
     expect(selectedIn(['x', 'a', 'y'], anchor, inbox)).toBeNull()
     expect(selectedIn(['x', 'b', 'y'], anchor, inbox)).toBe('b')
   })
 
   it('still selects the one below in a list filtered to unread', () => {
     const unread = listKey('inbox', '', 'all', true)
-    const anchor = anchorOn(['a', 'b', 'c'], 'b', unread)
+    const anchor = anchorLeaving(['a', 'b', 'c'], anchorOn('b', unread), unread)
     expect(selectedIn(['a', 'c'], anchor, unread)).toBe('c')
   })
 
   it('starts on the first row with nothing chosen yet', () => {
-    expect(selectedIn(['a', 'b'], anchorOn([], null, inbox), inbox)).toBe('a')
+    expect(selectedIn(['a', 'b'], unchosen, inbox)).toBe('a')
+  })
+
+  it('starts an unread list with nothing, even with nothing chosen yet', () => {
+    expect(selectedIn(['a', 'b'], unchosen, listKey('inbox', '', 'all', true))).toBeNull()
   })
 })
 
 describe('anchorOn', () => {
-  it('records the index of the conversation in the list', () => {
-    expect(anchorOn(['a', 'b', 'c'], 'c', inbox)).toEqual({ id: 'c', index: 2, list: inbox })
+  it('names the conversation and its list, with nothing to slide to', () => {
+    expect(anchorOn('c', inbox)).toEqual({ id: 'c', list: inbox, next: null })
+  })
+})
+
+describe('the window starting (issue #36)', () => {
+  it('starts on the first row, and new mail arriving at the top never takes the selection', () => {
+    const first = selectedIn(['a', 'b'], unchosen, inbox)
+    expect(first).toBe('a')
+    const anchor = settled(['a', 'b'], unchosen, inbox)
+    expect(anchor).toEqual(anchorOn('a', inbox))
+    expect(selectedIn(['n', 'a', 'b'], anchor, inbox)).toBe('a')
+    expect(selectedIn(['m', 'n', 'a', 'b'], settled(['n', 'a', 'b'], anchor, inbox), inbox)).toBe('a')
   })
 
-  it('records index 0 for none, or for one the list does not have', () => {
-    expect(anchorOn(['a', 'b'], null, inbox).index).toBe(0)
-    expect(anchorOn(['a', 'b'], 'zz', inbox).index).toBe(0)
+  it('starts on a real conversation id, not a demo id the list lacks', () => {
+    // Real mail: the demo's conversation is not in the list; the first row is chosen by id, not by position.
+    const demo = anchorOn('t-banksia', inbox)
+    expect(selectedIn(['a', 'b'], demo, inbox)).toBeNull()
+    expect(settled(['a', 'b'], unchosen, inbox).id).toBe('a')
+  })
+
+  it('selects nothing until the list has rows, then its first', () => {
+    expect(selectedIn([], unchosen, inbox)).toBeNull()
+    expect(settled([], unchosen, inbox)).toBe(unchosen)
+    expect(settled(['a'], unchosen, inbox).id).toBe('a')
+  })
+
+  it('starts an unread list with nothing, and stays so as mail arrives', () => {
+    const unread = listKey('inbox', '', 'all', true)
+    expect(selectedIn(['a', 'b'], unchosen, unread)).toBeNull()
+    expect(settled(['a', 'b'], unchosen, unread)).toBe(unchosen)
+    expect(selectedIn(['n', 'a', 'b'], unchosen, unread)).toBeNull()
+  })
+
+  it('keeps the first row of another place it went to as mail arrives there', () => {
+    const trash = listKey('trash', '', 'all', false)
+    const anchor = settled(['x', 'y'], anchorOn('b', inbox), trash)
+    expect(anchor).toEqual(anchorOn('x', trash))
+    expect(selectedIn(['n', 'x', 'y'], anchor, trash)).toBe('x')
+  })
+})
+
+describe('settled', () => {
+  it('lets go of the slide once the conversation stays (Flag, a change refused), so a later sync takes nothing', () => {
+    const anchor = anchorLeaving(['a', 'b', 'c'], anchorOn('b', inbox), inbox)
+    const kept = settled(['a', 'b', 'c'], anchor, inbox)
+    expect(kept).toEqual(anchorOn('b', inbox))
+    expect(selectedIn(['a', 'c'], kept, inbox)).toBeNull()
+  })
+
+  it('keeps the slide while the conversation is out, so Undo selects it again', () => {
+    const anchor = anchorLeaving(['a', 'b', 'c'], anchorOn('b', inbox), inbox)
+    expect(settled(['a', 'c'], anchor, inbox)).toBe(anchor)
+  })
+
+  it('is the same anchor when there is nothing to settle', () => {
+    const anchor = anchorOn('b', inbox)
+    expect(settled(['a', 'b'], anchor, inbox)).toBe(anchor)
+    expect(settled(['a'], anchor, inbox)).toBe(anchor)
   })
 })
 
 describe('selectedIn, edges', () => {
-  it('clamps an index past the end or below the start', () => {
-    expect(selectedIn(['a', 'b'], { id: 'gone', index: 9, list: inbox }, inbox)).toBe('b')
-    expect(selectedIn(['a', 'b'], { id: 'gone', index: -3, list: inbox }, inbox)).toBe('a')
-  })
-
-  it('selects the row at the index when nothing was chosen, in the same list', () => {
-    expect(selectedIn(['a', 'b'], { id: null, index: 1, list: inbox }, inbox)).toBe('b')
+  it('selects nothing when nothing was chosen in this list', () => {
+    expect(selectedIn(['a', 'b'], anchorOn(null, inbox), inbox)).toBeNull()
   })
 
   it('selects nothing in an empty unread list', () => {
-    expect(selectedIn([], anchorOn(['a'], 'a', inbox), listKey('inbox', '', 'all', true))).toBeNull()
+    expect(selectedIn([], anchorOn('a', inbox), listKey('inbox', '', 'all', true))).toBeNull()
   })
 
   it('does not treat a search as an unread list: a new search starts on its first row', () => {
-    const anchor = anchorOn(['a', 'b'], 'b', inbox)
+    const anchor = anchorOn('b', inbox)
     expect(selectedIn(['p', 'q'], anchor, listKey('inbox', 'unread:true', 'all', true))).toBe('p')
   })
 })
@@ -106,22 +176,22 @@ describe('selectedIn, moving between lists', () => {
   const search = listKey('inbox', 'photos', 'all', false)
 
   it('starts another place on its first row', () => {
-    const anchor = anchorOn(['a', 'b'], 'b', inbox)
+    const anchor = anchorOn('b', inbox)
     expect(selectedIn(['x', 'y'], anchor, listKey('trash', '', 'all', false))).toBe('x')
   })
 
   it('starts a place on its first row when leaving a search', () => {
-    const anchor = anchorOn(['p', 'q'], 'q', search)
+    const anchor = anchorOn('q', search)
     expect(selectedIn(['a', 'b'], anchor, inbox)).toBe('a')
   })
 
   it('starts an unread place with nothing when leaving a search, or another place', () => {
-    expect(selectedIn(['a', 'b'], anchorOn(['p', 'q'], 'q', search), unread)).toBeNull()
-    expect(selectedIn(['x'], anchorOn(['a'], 'a', listKey('trash', '', 'all', false)), unread)).toBeNull()
+    expect(selectedIn(['a', 'b'], anchorOn('q', search), unread)).toBeNull()
+    expect(selectedIn(['x'], anchorOn('a', listKey('trash', '', 'all', false)), unread)).toBeNull()
   })
 
   it('starts nothing in an empty list of another place', () => {
-    expect(selectedIn([], anchorOn(['a'], 'a', inbox), listKey('trash', '', 'all', false))).toBeNull()
+    expect(selectedIn([], anchorOn('a', inbox), listKey('trash', '', 'all', false))).toBeNull()
   })
 })
 
@@ -146,30 +216,30 @@ describe('listKey', () => {
   })
 })
 
-describe('anchorAtSelection', () => {
+describe('anchorLeaving', () => {
   const unread = listKey('inbox', '', 'all', true)
 
   it('lets Trash select the one below after Unread Only is turned off, where the bare anchor selects nothing', () => {
-    const chosen = anchorOn(['b'], 'b', unread)
+    const chosen = anchorOn('b', unread)
     expect(selectedIn(['a', 'b', 'c'], chosen, inbox)).toBe('b')
     expect(selectedIn(['a', 'c'], chosen, inbox)).toBeNull()
-    expect(selectedIn(['a', 'c'], anchorAtSelection(['a', 'b', 'c'], chosen, inbox), inbox)).toBe('c')
+    expect(selectedIn(['a', 'c'], anchorLeaving(['a', 'b', 'c'], chosen, inbox), inbox)).toBe('c')
   })
 
   it('lets Unflag in another list select the one below, not the first row', () => {
-    const chosen = anchorOn(['x', 'c'], 'c', inbox)
+    const chosen = anchorOn('c', inbox)
     const flagged = listKey('flagged', '', 'all', false)
     expect(selectedIn(['a', 'b', 'd'], chosen, flagged)).toBe('a')
-    expect(selectedIn(['a', 'b', 'd'], anchorAtSelection(['a', 'b', 'c', 'd'], chosen, flagged), flagged)).toBe('d')
+    expect(selectedIn(['a', 'b', 'd'], anchorLeaving(['a', 'b', 'c', 'd'], chosen, flagged), flagged)).toBe('d')
   })
 
   it('keeps the anchor when nothing is selected, so an unread list still starts with nothing', () => {
-    const chosen = anchorOn(['a', 'b'], 'b', inbox)
-    expect(anchorAtSelection(['a'], chosen, unread)).toBe(chosen)
+    const chosen = anchorOn('b', inbox)
+    expect(anchorLeaving(['a'], chosen, unread)).toBe(chosen)
   })
 
   it('still selects the conversation again when Undo puts it back', () => {
-    const at = anchorAtSelection(['a', 'b', 'c'], anchorOn(['b'], 'b', unread), inbox)
+    const at = anchorLeaving(['a', 'b', 'c'], anchorOn('b', unread), inbox)
     expect(selectedIn(['a', 'b', 'c'], at, inbox)).toBe('b')
   })
 })

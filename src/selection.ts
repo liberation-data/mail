@@ -1,30 +1,36 @@
 /*
  * Which conversation is selected, worked out from the list rather than stored beside it.
  *
- * The window keeps only an anchor: the conversation last chosen, where it sat in the list then, and which
- * list that was. Each render the selection is derived from the list as it is now:
+ * The window keeps only an anchor: the conversation last chosen, which list that was, and, just after the person took
+ * it out of that list, the conversation to go on to. Each render the selection is derived from the list as it is now:
  *
- * 1. the anchor's conversation, if the list still has it;
- * 2. else, in the same list, whatever now sits where it was: after Trash or Archive, the one below,
- *    as in Apple Mail (or the new last row, when the last was removed);
- * 3. else, in a different list (another mailbox, a new search), the first row; but a list filtered to
- *    unread mail starts with nothing, and so does turning the filter off, so the filter never reads a
- *    message for you (Apple Mail);
- * 4. else nothing.
+ * 1. the anchor's conversation, if the list still has it, wherever it moved (new mail above never takes its place);
+ * 2. else, in the same list, the one to go on to, if the person's own Trash, Archive or Move took the chosen one out
+ *    (`anchorLeaving`): the one that was below it, as in Apple Mail (or above, when it was the last);
+ * 3. else, in a different list (another mailbox, a new search, the window just opened: `unchosen`), the first row; but
+ *    a list filtered to unread mail starts with nothing, and so does turning the filter off, so the filter never reads
+ *    a message for you (Apple Mail);
+ * 4. else nothing: a conversation that left for another reason (archived on another device, read elsewhere while
+ *    Unread Only is on) is never replaced by another, which reading would mark read unasked (issue #36).
+ *
+ * The window settles the anchor after each render (`settled`): a first row picked by rule 3 becomes the chosen one,
+ * so mail arriving above it later doesn't move the selection, and the conversation to go on to is let go once the
+ * chosen one turns out to have stayed (Flag outside Flagged, a change refused), so it is used once at most.
  *
  * So a selection outside the list cannot happen, and Undo, which puts a conversation back, selects it again.
- * The one hand fix: before taking the selected conversation out of the list, move the anchor onto it
- * (`anchorAtSelection`), since it may have been chosen in another list.
  */
 
 export interface Anchor {
   /** The conversation last chosen; null for none yet. */
   readonly id: string | null
-  /** Where it was in the list when chosen. */
-  readonly index: number
-  /** Which list it was chosen in: see `listKey`. */
+  /** Which list it was chosen in: see `listKey`; '' for none. */
   readonly list: string
+  /** The person is taking `id` out of the list: the conversation to select once it's gone (rule 2). */
+  readonly next: string | null
 }
+
+/** Nothing chosen yet: the window starts on the first row of its list (rule 3). */
+export const unchosen: Anchor = { id: null, list: '', next: null }
 
 /** Names a list, so a change of mailbox or search reads as a new list and a removal does not. Unread Only does not filter a search. */
 export const listKey = (place: string, query: string, scope: string, unreadOnly: boolean): string =>
@@ -37,25 +43,36 @@ const sameplace = (a: string, b: string) => a.startsWith('place:') && b.startsWi
 export function selectedIn(ids: readonly string[], anchor: Anchor, list: string): string | null {
   if (anchor.id && ids.includes(anchor.id)) return anchor.id
   if (!ids.length) return null
-  if (anchor.list !== list) return unreadOnlyList(list) || sameplace(anchor.list, list) ? null : ids[0]!
-  return ids[Math.min(Math.max(anchor.index, 0), ids.length - 1)]!
+  if (anchor.list === list) return anchor.next && ids.includes(anchor.next) ? anchor.next : null
+  return unreadOnlyList(list) || sameplace(anchor.list, list) ? null : ids[0]!
 }
 
-/** An anchor on `id` in this list. */
-export const anchorOn = (ids: readonly string[], id: string | null, list: string): Anchor => ({
-  id,
-  index: id ? Math.max(0, ids.indexOf(id)) : 0,
-  list,
-})
+/** An anchor on `id`, chosen in this list. */
+export const anchorOn = (id: string | null, list: string): Anchor => ({ id, list, next: null })
 
 /**
- * The anchor moved onto what is selected now, in this list: before a change takes the selected conversation
- * out of a list it was not chosen in (Trash after turning Unread Only off, Unflag in Flagged), so the one
- * below it is selected rather than the first row or nothing. Unchanged when nothing is selected.
+ * The anchor for the person taking what is selected out of this list (Trash, Archive, Move, Unflag in Flagged): on
+ * it, with the conversation below it to go on to (above it, when it's the last). It may have been chosen in another
+ * list (Trash after turning Unread Only off). Unchanged when nothing is selected.
  */
-export function anchorAtSelection(ids: readonly string[], anchor: Anchor, list: string): Anchor {
+export function anchorLeaving(ids: readonly string[], anchor: Anchor, list: string): Anchor {
   const id = selectedIn(ids, anchor, list)
-  return id ? anchorOn(ids, id, list) : anchor
+  if (!id) return anchor
+  const at = ids.indexOf(id)
+  return { id, list, next: ids[at + 1] ?? ids[at - 1] ?? null }
+}
+
+/**
+ * The anchor once a render has shown its selection: a selection rule 3 picked becomes the chosen one, in this list;
+ * and the conversation to go on to is let go when the chosen one is still here. The same anchor when nothing changes.
+ */
+export function settled(ids: readonly string[], anchor: Anchor, list: string): Anchor {
+  const present = anchor.id !== null && ids.includes(anchor.id)
+  if (anchor.list !== list) {
+    const id = selectedIn(ids, anchor, list)
+    return id ? anchorOn(id, list) : anchor
+  }
+  return anchor.next && present ? anchorOn(anchor.id, list) : anchor
 }
 
 /** A place in the sidebar: every account's (`inbox`), or one account's (`inbox|ada@example.org`). */
