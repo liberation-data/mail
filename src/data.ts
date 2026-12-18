@@ -34,8 +34,12 @@ export interface Attachment {
   /** A picture, a PDF, or any other file (real mail has every kind). */
   readonly kind: 'photo' | 'pdf' | 'file'
   readonly size: string
-  /** Real mail: where the service serves the file (fetched from Gmail on first open when older than 14 days). */
+  /** Real mail: where the service serves the file (fetched from the mail server when first opened, if it isn't kept yet). */
   readonly url?: string
+  /** Real mail: its thumbnail, when the service has made one (pictures, and a PDF's first page). */
+  readonly thumbUrl?: string
+  /** Real mail: whether the file is on this computer already. */
+  readonly local?: boolean
   readonly mimeType?: string
   /** Photos: the picture drawn for it. */
   readonly scene?: Scene

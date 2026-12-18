@@ -10,6 +10,7 @@ import { latest } from './store'
 import { SwipeRow } from './swipe'
 import type { RowAction } from './swipe'
 import { Avatar, snippet, when } from './ui'
+import { pictureUrl, useDownloadChoice } from './attachments'
 
 /*
  * The message list. Rows swipe as Apple Mail's do, in two steps: a short swipe opens a button, and a swipe
@@ -44,6 +45,7 @@ export interface ListProps {
 
 export function MessageList({ threads, selected, onSelect, actions, extra, badge, detail, empty, label, onDelete, onEndReached, menu }: ListProps) {
   const list = useRef<HTMLDivElement>(null)
+  const download = useDownloadChoice()
   // One menu for the list: for the row right-clicked, else the selected one.
   const menuFor = useRef<string | null>(null)
   const context = useContextMenu({
@@ -144,8 +146,8 @@ export function MessageList({ threads, selected, onSelect, actions, extra, badge
                       {shown.map(f =>
                         f.scene ? (
                           <Picture key={f.id} scene={f.scene} className="row-thumb" label={f.caption} />
-                        ) : f.url && f.kind === 'photo' ? (
-                          <img key={f.id} src={f.url} className="row-thumb photo" alt={f.name} loading="lazy" decoding="async" />
+                        ) : pictureUrl(f, download) ? (
+                          <img key={f.id} src={pictureUrl(f, download)!} className={`row-thumb photo${f.kind === 'pdf' ? ' page' : ''}`} alt={f.name} loading="lazy" decoding="async" />
                         ) : (
                           <span key={f.id} className="row-file"><Icon name="doc" size={12} />{f.name}</span>
                         ),

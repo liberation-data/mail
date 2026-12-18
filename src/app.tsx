@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import type { ReactNode } from 'react'
 import { createDesk, DeskCommands, isHostWindow, isInstalledApp, localLayoutStore, windowType, WINDOW_SIZES } from '@liberation-data/desk'
 import type { HostWindow } from '@liberation-data/desk'
@@ -10,6 +10,7 @@ import {
   Desktop,
   DeskShell,
   MenuBar,
+  RadioGroup,
   menuAction,
   menuCommand,
   menuSeparator,
@@ -26,11 +27,14 @@ import { person } from './data'
 import { Icon } from './icons'
 import { MailWindow } from './mailWindow'
 import { Compose, PersonPage } from './others'
+import { QuickLook, quickLookTitle } from './quickLook'
+import { DOWNLOAD_CHOICES, setDownloadChoice, useDownloadChoice } from './attachments'
+import type { DownloadChoice } from './attachments'
 import { useCanUndo } from './store'
 import { Commands, MODELS } from './ui'
 import { originalRoute, setComposeOpener } from './outbox'
 import { OutboxToasts } from './outboxView'
-import { signedIn, useAccounts } from './accounts'
+import { signedIn, useAccounts, usePreferences } from './accounts'
 import { SOURCE } from './source'
 import { ServiceAccountsSettings, Welcome } from './accountsView'
 import { setLoadImages, setNewestFirst, useLoadImages, useNewestFirst } from './readingPrefs'
@@ -39,12 +43,14 @@ import appIcon from './app-icon.png'
 // Each kind of window opens where it was last left (Compose where the last message was written), kept in this browser.
 export const desk = createDesk({ storageScope: 'mail', layouts: localLayoutStore('mail', 'mail') })
 
-type Kind = 'mail' | 'compose' | 'person'
+type Kind = 'mail' | 'compose' | 'person' | 'preview'
 
 const LIMITS: Record<Kind, WindowLimits | null> = {
   mail: { minWidth: 760, minHeight: 420 },
   compose: { ...WINDOW_SIZES.form, minWidth: 420, minHeight: 360 },
   person: { ...WINDOW_SIZES.form, minWidth: 380 },
+  // Quick Look: a document's size, so a page or a photo has room; free, beside the mail.
+  preview: { ...WINDOW_SIZES.document, minWidth: 360, minHeight: 300 },
 }
 
 const compose = (route: string) => {
@@ -69,6 +75,7 @@ function title(id: string): string {
       return route.startsWith('search:') ? `“${route.slice(7)}”` : 'Liberation Mail'
     }
     case 'person': return person(desk.getState().routes?.[id] ?? '').name
+    case 'preview': return quickLookTitle(desk.getState().routes?.[id] ?? '')
     case 'compose': {
       // A message reopened from the Outbox keeps its title: Reply, Forward or New Message (a window's name, in title case).
       const route = originalRoute(desk.getState().routes?.[id] ?? '')
@@ -90,6 +97,7 @@ const renderWindow = (id: string): ReactNode => {
     case 'mail': return <MailOrWelcome />
     case 'compose': return <Compose />
     case 'person': return <PersonPage />
+    case 'preview': return <QuickLook />
     default: return null
   }
 }
@@ -231,6 +239,7 @@ function ReadingSettings() {
   const [threads, setThreads] = useState(true)
   const [markRead, setMarkRead] = useState(true)
   const [summaries, setSummaries] = useState(true)
+  const [demoDownload, setDemoDownload] = useState<DownloadChoice>('recent')
   return (
     <div className="settings-rows">
       <Toggle checked={threads} onChange={setThreads} label="Group messages into conversations" description="Replies show under the message they answer." />
@@ -248,7 +257,45 @@ function ReadingSettings() {
         description="In every message, without asking. Senders can tell when you open their mail, from their pictures being fetched."
       />
       <Toggle checked={summaries} onChange={setSummaries} label="Summarise long conversations" description={`Written by ${MODELS.summary}, on this computer.`} />
+      {SOURCE === 'service' ? <ServiceDownloads /> : <Downloads value={demoDownload} onChange={setDemoDownload} error={null} />}
     </div>
+  )
+}
+
+/** Settings › Reading › Download attachments: the choice, each option explained. */
+function Downloads({ value, onChange, error }: { readonly value: DownloadChoice; readonly onChange: (v: DownloadChoice) => void; readonly error: string | null }) {
+  return (
+    <div className="download-choice">
+      <RadioGroup label="Download attachments" options={DOWNLOAD_CHOICES} value={value} onChange={onChange} />
+      <p className="desk-text-small desk-text-muted">Thumbnails of pictures and PDFs are kept for every file downloaded, and any file is fetched when you open it.</p>
+      {error && <p className="signin-status bad" role="alert">{error}</p>}
+    </div>
+  )
+}
+
+/** The real choice, kept by the Mail service, which fetches the files. */
+function ServiceDownloads() {
+  const [prefs, save] = usePreferences()
+  const shown = useDownloadChoice()
+  const [error, setError] = useState<string | null>(null)
+  const kept = prefs?.downloadAttachments
+  useEffect(() => {
+    if (kept) setDownloadChoice(kept)
+  }, [kept])
+  // A service from before the setting has none to change.
+  if (!prefs || !kept) return null
+  return (
+    <Downloads
+      value={shown}
+      error={error}
+      onChange={v => {
+        setDownloadChoice(v)
+        void save({ downloadAttachments: v }).then(e => {
+          setError(e)
+          if (e) setDownloadChoice(kept)
+        })
+      }}
+    />
   )
 }
 

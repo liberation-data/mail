@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
-import { Button, PopUpButton, TextField, useDesk, usePublish, useToast, useWindowId, useWindowRoute } from '@liberation-data/desk/react'
+import { Button, menuAction, PopUpButton, TextField, useContextMenu, useDesk, usePublish, useToast, useWindowId, useWindowRoute } from '@liberation-data/desk/react'
 import { PEOPLE, person } from './data'
 import type { Attachment, Thread } from './data'
 import { Icon } from './icons'
@@ -12,6 +12,8 @@ import { originalRoute, outbox, takenBack } from './outbox'
 import { canSendFrom, useAccounts } from './accounts'
 import type { EditorHandle } from '@liberation-data/desk/editor'
 import { askForThread, Avatar, FileThumb, fullDate, MODELS, ModelNote, SHOW_THREAD, when } from './ui'
+import { pictureUrl, useDownloadChoice } from './attachments'
+import { openQuickLook } from './quickLook'
 
 /* Beside the mail: a new message, one person's page, and the Media grid the mail window shows. */
 
@@ -75,7 +77,14 @@ export function mediaEmpty(kind: MediaKind, query: string): string {
 }
 
 
-/** Pictures and files as a grid; choosing one opens the message it came in. */
+/** The files Quick Look steps through from a file in Media: its message's. */
+export const messageFilesOf = (f: Found): readonly Attachment[] =>
+  f.thread.messages.find(m => m.attachments?.some(a => a.id === f.file.id))?.attachments ?? [f.file]
+
+/**
+ * Pictures and files as a grid; choosing one opens the message it came in. Space on a tile opens it in Quick Look
+ * (as in the Finder), and so does its right-click menu, which also opens its message.
+ */
 export function MediaGrid({
   items,
   onOpen,
@@ -94,6 +103,17 @@ export function MediaGrid({
   /** Scrolled near the end: real mail loads more of Media. */
   readonly onEndReached?: () => void
 }) {
+  const desk = useDesk()
+  const download = useDownloadChoice()
+  const menuFor = useRef<Found | null>(null)
+  const look = (f: Found) => openQuickLook(desk, messageFilesOf(f), f.file.id)
+  const context = useContextMenu({
+    label: 'File actions',
+    items: () => {
+      const f = menuFor.current
+      return f ? [menuAction('Quick Look', () => look(f)), menuAction('Show message', () => onOpen(f))] : []
+    },
+  })
   return (
     <div
       className="gallery"
@@ -107,8 +127,29 @@ export function MediaGrid({
         <ul className="gallery-grid" aria-label={label}>
           {items.map(f => (
             <li key={f.file.id}>
-              <button type="button" className="tile" onClick={() => onOpen(f)} title={f.file.caption}>
-                {f.file.scene || f.file.kind === 'photo' ? <FileThumb file={f.file} className="tile-picture" /> : <span className="tile-doc"><Icon name="doc" size={32} /></span>}
+              <button
+                type="button"
+                className="tile"
+                onClick={() => onOpen(f)}
+                title={f.file.caption}
+                {...context.target}
+                onKeyDown={e => {
+                  menuFor.current = f
+                  // Space is Quick Look here, not a press: Return still opens the message.
+                  if (e.key === ' ' && !e.repeat) {
+                    e.preventDefault()
+                    look(f)
+                    return
+                  }
+                  context.target.onKeyDown(e)
+                }}
+                onKeyUp={e => e.key === ' ' && e.preventDefault()}
+                onContextMenu={e => {
+                  menuFor.current = f
+                  context.target.onContextMenu(e)
+                }}
+              >
+                {f.file.scene || pictureUrl(f.file, download) ? <FileThumb file={f.file} className="tile-picture" /> : <span className="tile-doc"><Icon name="doc" size={32} /></span>}
                 <span className="tile-name">{f.file.name}</span>
                 <span className="tile-meta">{person(f.from).name} · {when(f.at)}</span>
               </button>
@@ -118,6 +159,7 @@ export function MediaGrid({
       ) : (
         <p className="list-empty">{empty}</p>
       )}
+      {context.menu}
       {/* Only made-up pictures are described yet: real ones wait for the vision model. */}
       {items.some(f => f.file.caption) && (
         <p className="gallery-foot">

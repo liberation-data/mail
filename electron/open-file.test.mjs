@@ -1,0 +1,99 @@
+import { afterEach, describe, expect, it } from 'vitest'
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, existsSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import openFile from './open-file.cjs'
+const { createOpener, safeName, validId, PREFIX } = openFile
+
+const scratch = []
+const tmp = () => {
+  const d = mkdtempSync(join(tmpdir(), 'mail-open-test-'))
+  scratch.push(d)
+  return d
+}
+afterEach(() => {
+  for (const d of scratch.splice(0)) rmSync(d, { recursive: true, force: true })
+})
+
+const serving = (bytes, status = 200) => {
+  const asked = []
+  const fetcher = async url => {
+    asked.push(url)
+    return new Response(status === 200 ? bytes : null, { status, headers: { 'content-length': String(bytes.length) } })
+  }
+  return { asked, fetcher }
+}
+
+describe('the name a file is opened under', () => {
+  it('keeps a document’s name and ending', () => {
+    expect(safeName('Plan for May.pdf')).toBe('Plan for May.pdf')
+    expect(safeName('photo.JPG')).toBe('photo.jpg')
+  })
+  it('never makes a path or a hidden file of what the sender wrote', () => {
+    expect(safeName('../../.bashrc.txt')).toBe('bashrc.txt')
+    expect(safeName('C:\\Windows\\evil.pdf')).toBe('evil.pdf')
+    expect(safeName('a\u0000b|c.pdf')).toBe('a_b_c.pdf')
+    expect(safeName(`${'x'.repeat(300)}.pdf`)).toHaveLength(120)
+  })
+  it('refuses a kind that could run a program, and one with no ending', () => {
+    for (const name of ['setup.exe', 'run.sh', 'app.desktop', 'x.AppImage', 'doc.pdf.js', 'invoice.html', 'readme', '.pdf']) expect(safeName(name), name).toBeNull()
+  })
+  it('takes only an id as the service gives one', () => {
+    expect(validId('gmail:me@example.com:m:abc:a:1')).toBe(true)
+    for (const bad of ['', 3, null, 'a\nb', 'x'.repeat(1001)]) expect(validId(bad)).toBe(false)
+  })
+})
+
+describe('Open', () => {
+  it('fetches the file from the service, keeps it owner-only, and opens it', async () => {
+    const dir = tmp()
+    const { asked, fetcher } = serving(Buffer.from('%PDF-1.7'))
+    const opened = []
+    const opener = createOpener({ service: () => 'http://127.0.0.1:5198', openPath: async p => (opened.push(p), ''), fetcher, tmp: dir })
+    expect(await opener.open('gmail:a:m:1:a:1', 'Plan.pdf')).toEqual({ ok: true })
+    expect(asked).toEqual(['http://127.0.0.1:5198/api/attachments/gmail%3Aa%3Am%3A1%3Aa%3A1/content'])
+    expect(opened).toHaveLength(1)
+    expect(opened[0].endsWith('Plan.pdf')).toBe(true)
+    expect(opened[0].startsWith(join(dir, PREFIX))).toBe(true)
+    expect(readFileSync(opened[0], 'utf8')).toBe('%PDF-1.7')
+    expect(statSync(opened[0]).mode & 0o777).toBe(0o600)
+    expect(statSync(opener.folder()).mode & 0o777).toBe(0o700)
+    // The same name again: a file of its own, not the first one overwritten.
+    await opener.open('gmail:a:m:1:a:1', 'Plan.pdf')
+    expect(opened[1]).not.toBe(opened[0])
+  })
+
+  it('says what went wrong, in words, and opens nothing', async () => {
+    const dir = tmp()
+    const opened = []
+    const openPath = async p => (opened.push(p), '')
+    const refuse = createOpener({ service: () => 'http://127.0.0.1:1', openPath, fetcher: serving(Buffer.from('x')).fetcher, tmp: dir })
+    expect((await refuse.open('id', 'setup.exe')).error).toMatch(/run a program/)
+    expect((await refuse.open('a\nb', 'a.pdf')).error).toBeTruthy()
+    const gone = createOpener({ service: () => 'http://127.0.0.1:1', openPath, fetcher: serving(Buffer.from(''), 404).fetcher, tmp: dir })
+    expect((await gone.open('id', 'a.pdf')).error).toMatch(/no longer/)
+    const starting = createOpener({ service: () => null, openPath, fetcher: serving(Buffer.from('')).fetcher, tmp: dir })
+    expect((await starting.open('id', 'a.pdf')).error).toMatch(/starting/)
+    const offline = createOpener({ service: () => 'http://127.0.0.1:1', openPath, fetcher: async () => { throw new TypeError('fetch failed') }, tmp: dir })
+    expect((await offline.open('id', 'a.pdf')).error).toMatch(/online/)
+    const noApp = createOpener({ service: () => 'http://127.0.0.1:1', openPath: async () => 'No application', fetcher: serving(Buffer.from('x')).fetcher, tmp: dir })
+    expect((await noApp.open('id', 'a.pdf')).error).toMatch(/No app/)
+    expect(opened).toEqual([])
+  })
+
+  it('clears what earlier runs left at start, never this run’s, a link or another name', async () => {
+    const dir = tmp()
+    const opener = createOpener({ service: () => 'http://x', openPath: async () => '', fetcher: serving(Buffer.from('x')).fetcher, tmp: dir })
+    await opener.open('id', 'a.pdf')
+    const earlier = join(dir, `${PREFIX}old`)
+    mkdirSync(join(earlier, 'f-1'), { recursive: true })
+    const other = join(dir, 'keep-me')
+    mkdirSync(other)
+    symlinkSync(other, join(dir, `${PREFIX}link`))
+    opener.clean()
+    expect(existsSync(earlier)).toBe(false)
+    expect(existsSync(opener.folder())).toBe(true)
+    expect(existsSync(other)).toBe(true)
+    expect(readdirSync(dir).sort()).toEqual([opener.folder().split('/').pop(), 'keep-me', `${PREFIX}link`].sort())
+  })
+})

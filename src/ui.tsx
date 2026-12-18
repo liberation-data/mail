@@ -3,6 +3,7 @@ import { NOW, person } from './data'
 import type { Attachment, Message } from './data'
 import { Picture } from './art'
 import { Icon } from './icons'
+import { pictureUrl, useDownloadChoice } from './attachments'
 
 /** Commands the menus and keys send; the window in front answers them. */
 export const Commands = {
@@ -110,21 +111,20 @@ export const isEditing = () => {
 const extension = (f: Attachment) => (f.kind === 'pdf' ? 'PDF' : (/\.([a-z0-9]{1,5})$/i.exec(f.name)?.[1] ?? 'File').toUpperCase())
 
 /**
- * A file as a picture: the drawn scene of a made-up one, the real picture for real mail (loaded lazily: an older
- * one is fetched from Gmail when it first shows), or the file's kind for anything else.
+ * A file as a picture: the drawn scene of a made-up one; for real mail its thumbnail (a picture, or a PDF's first page),
+ * else a picture itself (loaded lazily), else the file's kind. [large] (Quick Look) shows the whole picture.
  */
 export function FileThumb({ file, className, large }: { readonly file: Attachment; readonly className: string; readonly large?: boolean }) {
+  const download = useDownloadChoice()
   if (file.scene) return <Picture scene={file.scene} className={className} label={large ? file.caption : undefined} />
-  if (file.url && file.kind === 'photo') return <img src={file.url} className={`${className} photo`} alt={large ? file.name : ''} loading="lazy" decoding="async" />
+  const src = large ? file.url : pictureUrl(file, download)
+  if (src && (file.kind === 'photo' || (!large && file.kind === 'pdf'))) {
+    return <img src={src} className={`${className} photo${file.kind === 'pdf' ? ' page' : ''}`} alt={large ? file.name : ''} loading="lazy" decoding="async" />
+  }
   return (
     <span className="file-doc">
       <Icon name="doc" size={28} />
       <span>{extension(file)}</span>
     </span>
   )
-}
-
-/** A real file that isn't a picture opens outside the mail: the browser's viewer for a PDF, a download otherwise. */
-export const openFile = (f: Attachment) => {
-  if (f.url) window.open(f.url, '_blank', 'noopener,noreferrer')
 }

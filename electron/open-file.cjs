@@ -1,0 +1,106 @@
+// open-file.cjs: Quick Look's Open in the desktop app. The page names a file by its attachment id; the app fetches it
+// from the Mail service itself (the page never hands over bytes or a path), writes it to a folder of this run's that
+// only this user can read, and hands it to the system's app for its kind (shell.openPath). A file someone sent could
+// be a program, so only kinds that open in a viewer or an editor are handed over: anything else is refused with what
+// to do. Apart from main.cjs, which needs Electron, so a test can drive it (open-file.test.mjs).
+'use strict';
+
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+
+const PREFIX = 'liberation-mail-open-';
+
+/** Kinds a viewer or an editor opens: pictures, PDFs, documents, text, sound and video, archives. Never a program. */
+const OPENS = new Set([
+  'pdf', 'jpg', 'jpeg', 'png', 'gif', 'webp', 'heic', 'heif', 'bmp', 'tif', 'tiff',
+  'txt', 'csv', 'tsv', 'md', 'rtf', 'log', 'json', 'xml', 'ics', 'vcf',
+  'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'odt', 'ods', 'odp', 'pages', 'numbers', 'key', 'epub',
+  'mp3', 'm4a', 'wav', 'ogg', 'flac', 'aac', 'mp4', 'm4v', 'mov', 'webm', 'mkv', 'avi',
+  'zip', 'eml',
+]);
+
+/** The biggest file Open fetches. */
+const MAX_BYTES = 512 * 1024 * 1024;
+
+/**
+ * A name for the file on disk from the one its sender gave: its last part only, no control or path characters, no
+ * leading dots, at most 120 characters with its ending kept. Null when its ending isn't one [OPENS] holds.
+ */
+function safeName(name) {
+  const base = String(name ?? '')
+    .split(/[\\/]/)
+    .pop()
+    .replace(/[\u0000-\u001f\u007f<>:"|?*]/g, '_')
+    .replace(/^[.\s]+/, '')
+    .trim();
+  const dot = base.lastIndexOf('.');
+  const ending = dot > 0 ? base.slice(dot + 1).toLowerCase() : '';
+  if (!OPENS.has(ending)) return null;
+  const stem = base.slice(0, dot).slice(0, 120 - ending.length - 1) || 'attachment';
+  return `${stem}.${ending}`;
+}
+
+/** An attachment id as the service gives them: printable, short, no path. */
+const validId = id => typeof id === 'string' && id.length > 0 && id.length <= 1000 && !/[\u0000-\u001f]/.test(id);
+
+/**
+ * Makes `open(id, name)`: fetches the file from `service()` (the service's URL), writes it under a folder made for
+ * this run (0700, by mkdtemp), the file 0600, and opens it with `openPath`. Gives { ok: true } or { error } in words.
+ */
+function createOpener({ service, openPath, fetcher = fetch, tmp = os.tmpdir(), log = () => {} }) {
+  let dir = null;
+  const folder = () => {
+    if (!dir) dir = fs.mkdtempSync(path.join(tmp, PREFIX));
+    return dir;
+  };
+  async function open(id, name) {
+    if (!validId(id)) return { error: 'Mail couldn’t open the file.' };
+    const file = safeName(name);
+    if (!file) return { error: 'This kind of file could run a program, so Mail won’t open it. Save it, then open it yourself if you trust it.' };
+    const base = service();
+    if (!base) return { error: 'The Mail service is starting. Try again in a moment.' };
+    let res;
+    try {
+      res = await fetcher(`${base}/api/attachments/${encodeURIComponent(id)}/content`, { signal: AbortSignal.timeout(120000) });
+    } catch (error) {
+      log('Open: the service did not answer', error?.name);
+      return { error: 'Mail couldn’t fetch the file. Try again when you’re online.' };
+    }
+    if (!res.ok) return { error: res.status === 404 ? 'This file is no longer in your mail.' : 'Mail couldn’t fetch the file. Try again when you’re online.' };
+    const size = Number(res.headers.get('content-length') ?? 0);
+    if (size > MAX_BYTES) return { error: 'This file is too big to open from Mail. Save it, then open it from your files.' };
+    const bytes = Buffer.from(await res.arrayBuffer());
+    if (bytes.length > MAX_BYTES) return { error: 'This file is too big to open from Mail. Save it, then open it from your files.' };
+    // A folder each, so two files of one name don't meet.
+    const into = fs.mkdtempSync(path.join(folder(), 'f-'));
+    const target = path.join(into, file);
+    fs.writeFileSync(target, bytes, { mode: 0o600, flag: 'wx' });
+    const failed = await openPath(target);
+    if (failed) {
+      log('Open: the system could not open it:', failed);
+      return { error: 'No app on this computer opens this kind of file. Save it instead.' };
+    }
+    return { ok: true };
+  }
+  /**
+   * Removes the folders earlier runs left (at start): only folders, owned by this user. This run's stays after it quits,
+   * since an app may still have a file of it open.
+   */
+  function clean() {
+    for (const entry of fs.readdirSync(tmp, { withFileTypes: true })) {
+      if (!entry.name.startsWith(PREFIX) || !entry.isDirectory()) continue;
+      const p = path.join(tmp, entry.name);
+      if (p === dir) continue;
+      try {
+        const st = fs.lstatSync(p);
+        if (st.isDirectory() && !st.isSymbolicLink() && (typeof process.getuid !== 'function' || st.uid === process.getuid())) fs.rmSync(p, { recursive: true, force: true });
+      } catch {
+        // Gone meanwhile.
+      }
+    }
+  }
+  return { open, clean, folder: () => dir };
+}
+
+module.exports = { OPENS, MAX_BYTES, PREFIX, createOpener, safeName, validId };

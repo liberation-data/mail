@@ -58,6 +58,8 @@ One adapter per provider, in order: **Gmail** (REST API; `history.list` from the
 (:Thread {conversation})                      // smallest thread id of the threads those links join
 ```
 
+**Files and thumbnails.** An `Attachment` keeps `localPath` (its file under `files/`, once fetched) and `thumbPath` (its thumbnail beside it, `<hash>.thumb.jpg`), or `noThumb` when none can be made, so it isn't tried again. `ContentFetcher` fetches files ahead by Settings' `downloadAttachments` (`Download`: all, recent = 90 days, opened = none; `Preload`), each with its thumbnail (`Thumbs`); a file fetched because it was opened gets its thumbnail just after, on a thread of its own. `Thumbnailer` draws them: javax.imageio (TwelveMonkeys' WebP and JPEG readers added) for pictures, PDFBox for a PDF's first page, every draw on a drawing thread with a time limit and at most two at once, so a bad file costs a thumbnail, never the fetch. `Thumbs.backlog` gives files kept before thumbnails theirs, once, at the service's start. Quick Look (`src/quickLook.tsx`) is a Desk window of its own (`preview`, one at a time, titled with the file's name), not a sheet: a preview is a thing to look at beside the mail, and must not block the reader. Its PDF pages are drawn by the service (`/pages/<n>`) rather than the browser's PDF viewer, which Chrome won't run in a sandboxed frame and which would need the desktop app's plugins turned on; drawn pages look the same in a tab and in the app, and run nothing from the PDF. Open goes through the desktop app (`electron/open-file.cjs`): the page names the file by id, never bytes or a path.
+
 ```ts
 type Operation =
   | { op: 'move'; ids: ThreadId[]; to: MailboxId }

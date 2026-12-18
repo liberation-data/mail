@@ -1,0 +1,193 @@
+import { useEffect, useRef, useState } from 'react'
+import type { Desk } from '@liberation-data/desk'
+import { Button, Loading, Toolbar, useDesk, useWindowId, useWindowRoute } from '@liberation-data/desk/react'
+import type { Attachment } from './data'
+import { Icon } from './icons'
+import { filesWith, lookAt, opensNatively, openWithSystem, position, previewKind, quickLookKey, saveFile, step, TEXT_LIMIT } from './attachments'
+import { pagesUrl } from './source'
+import { allThreads, useThreads } from './store'
+import { FileThumb } from './ui'
+
+/*
+ * Quick Look: a file shown whole in a window of its own, beside the mail rather than over it (a preview is one thing
+ * to look at, so a window, not a sheet that would block the reader). One Quick Look window: opening another file
+ * shows it there. Pictures fit the window; a PDF's first pages come drawn by the service; plain text is shown as
+ * text. Save… downloads it under its name; Open hands it to the system's app for its kind (the desktop app). The
+ * arrow keys step through the message's files; Escape, or Space as on a Mac, closes it.
+ */
+
+export const QUICK_LOOK = 'preview'
+
+/** Shows [id] in Quick Look, stepping through [files] (its message's). */
+export function openQuickLook(desk: Pick<Desk, 'open' | 'setRoute'>, files: readonly Attachment[], id: string): void {
+  const route = lookAt(files, id)
+  desk.open(QUICK_LOOK, { route })
+  desk.setRoute(QUICK_LOOK, route)
+}
+
+/** The window's title: the file's own name, as a window showing one document takes (HIG). */
+export const quickLookTitle = (route: string): string =>
+  filesWith(route, allThreads()).find(f => f.id === route)?.name ?? 'Quick Look'
+
+export function QuickLook() {
+  const [route, setRoute] = useWindowRoute()
+  const threads = useThreads()
+  const desk = useDesk()
+  const windowId = useWindowId()
+  const files = filesWith(route, threads)
+  const file = files.find(f => f.id === route) ?? null
+  const root = useRef<HTMLDivElement>(null)
+  const [error, setError] = useState<string | null>(null)
+
+  // The keyboard is here as soon as it opens, and after each step, so the arrows and Escape answer at once.
+  useEffect(() => {
+    root.current?.focus({ preventScroll: true })
+    setError(null)
+  }, [route])
+
+  const go = (by: -1 | 1) => {
+    const next = file && step(files, file.id, by)
+    if (next && next.id !== file?.id) setRoute(lookAt(files, next.id))
+  }
+  const close = () => windowId && desk.close(windowId)
+  const at = file ? position(files, file.id) : ''
+  const first = file ? files[0]?.id === file.id : true
+  const last = file ? files.at(-1)?.id === file.id : true
+
+  return (
+    <div
+      ref={root}
+      className="quicklook"
+      tabIndex={-1}
+      aria-label={file ? `Quick Look: ${file.name}` : 'Quick Look'}
+      onKeyDown={e => {
+        // Not while a button has the keyboard and Space would press it.
+        if (e.key === ' ' && e.target !== e.currentTarget) return
+        const act = quickLookKey(e.key)
+        if (!act) return
+        e.preventDefault()
+        if (act === 'close') close()
+        else go(act === 'back' ? -1 : 1)
+      }}
+    >
+      <Toolbar
+        label="Quick Look"
+        trailing={
+          file?.url ? (
+            <>
+              <Button size="small" onClick={() => saveFile(file)}>Save…</Button>
+              <Button size="small" onClick={() => void openWithSystem(file).then(setError)} title={opensNatively() ? 'Open in the app your computer uses for this kind of file' : 'Download it to open'}>
+                Open
+              </Button>
+            </>
+          ) : undefined
+        }
+      >
+        {files.length > 1 && (
+          <>
+            <Button intent="quiet" size="small" aria-label="Previous file" disabled={first} onClick={() => go(-1)}>
+              ‹
+            </Button>
+            <Button intent="quiet" size="small" aria-label="Next file" disabled={last} onClick={() => go(1)}>
+              ›
+            </Button>
+            <span className="quicklook-position desk-text-small desk-text-muted" aria-live="polite">{at}</span>
+          </>
+        )}
+      </Toolbar>
+      {error && <p className="quicklook-error" role="alert">{error}</p>}
+      <div className="quicklook-body">{file ? <Preview key={file.id} file={file} /> : <Missing />}</div>
+    </div>
+  )
+}
+
+function Missing() {
+  return (
+    <div className="quicklook-none">
+      <Icon name="doc" size={48} />
+      <p>This file isn’t in the mail shown. Open its message, then choose the file again.</p>
+    </div>
+  )
+}
+
+function Preview({ file }: { readonly file: Attachment }) {
+  switch (previewKind(file)) {
+    case 'picture':
+      return <FileThumb file={file} className="quicklook-picture" large />
+    case 'pdf':
+      return <PdfPages file={file} />
+    case 'text':
+      return <TextFile file={file} />
+    default:
+      return (
+        <div className="quicklook-none">
+          <FileThumb file={file} className="quicklook-doc" />
+          <p>
+            <strong>{file.name}</strong>
+            {file.size && <span className="desk-text-muted"> · {file.size}</span>}
+          </p>
+          <p className="desk-text-small desk-text-muted">
+            {file.url ? 'No preview for this kind of file. Open it in another app, or save it.' : 'A file in the made-up mail: there is nothing to open.'}
+          </p>
+        </div>
+      )
+  }
+}
+
+/** A PDF's first pages, each drawn by the service, loaded as they scroll into view. */
+function PdfPages({ file }: { readonly file: Attachment }) {
+  const [pages, setPages] = useState<{ count: number; of: number } | string | null>(null)
+  useEffect(() => {
+    let live = true
+    fetch(pagesUrl(file.id))
+      .then(async res => {
+        const body = (await res.json().catch(() => null)) as { count?: number; of?: number; error?: string } | null
+        if (!live) return
+        if (res.ok && typeof body?.count === 'number') setPages({ count: body.count, of: body.of ?? body.count })
+        else setPages(body?.error ?? 'Mail couldn’t show this PDF. Open it in another app.')
+      })
+      .catch(() => live && setPages('Mail couldn’t reach its service to show this PDF.'))
+    return () => {
+      live = false
+    }
+  }, [file.id])
+  if (pages === null) return <Loading label="Drawing the pages" />
+  if (typeof pages === 'string') return <p className="quicklook-none">{pages}</p>
+  return (
+    <div className="quicklook-pages">
+      {Array.from({ length: pages.count }, (_, n) => (
+        <img key={n} src={pagesUrl(file.id, n)} alt={`Page ${n + 1} of ${pages.of}`} loading={n < 2 ? 'eager' : 'lazy'} decoding="async" />
+      ))}
+      {pages.of > pages.count && (
+        <p className="desk-text-small desk-text-muted">The first {pages.count} of {pages.of} pages. Open shows them all.</p>
+      )}
+    </div>
+  )
+}
+
+/** Plain text, as text: never drawn as a page, so nothing in it runs. The first [TEXT_LIMIT] bytes. */
+function TextFile({ file }: { readonly file: Attachment }) {
+  const [text, setText] = useState<{ text: string; cut: boolean } | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  useEffect(() => {
+    let live = true
+    fetch(file.url!)
+      .then(async res => {
+        if (!res.ok) throw new Error(String(res.status))
+        const bytes = new Uint8Array(await res.arrayBuffer())
+        if (live) setText({ text: new TextDecoder().decode(bytes.subarray(0, TEXT_LIMIT)), cut: bytes.length > TEXT_LIMIT })
+      })
+      .catch(() => live && setError('Mail couldn’t fetch this file. Try again when you’re online.'))
+    return () => {
+      live = false
+    }
+  }, [file.url])
+  if (error) return <p className="quicklook-none">{error}</p>
+  if (!text) return <Loading label="Fetching the file" />
+  return (
+    <div className="quicklook-text">
+      <pre>{text.text}</pre>
+      {text.cut && <p className="desk-text-small desk-text-muted">The start of the file. Open shows it all.</p>}
+    </div>
+  )
+}

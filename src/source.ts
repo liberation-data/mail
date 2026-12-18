@@ -32,6 +32,8 @@ interface AttachmentJson {
   readonly size: number | null
   readonly inline: boolean
   readonly local: boolean
+  /** It has a thumbnail (GET …/thumb): a picture, or a PDF's first page. A service from before gives none. */
+  readonly thumb?: boolean
 }
 interface MessageJson {
   readonly id: string
@@ -114,6 +116,10 @@ export function size(bytes: number | null | undefined): string {
 
 /** Where the service serves a file. */
 export const fileUrl = (id: string) => `/api/attachments/${encodeURIComponent(id)}/content`
+/** Where the service serves a file's thumbnail: a few KB, for the list, Media and a message's files. */
+export const thumbUrl = (id: string) => `/api/attachments/${encodeURIComponent(id)}/thumb`
+/** A PDF's pages for Quick Look: how many (`/pages`), and each drawn (`/pages/<n>`). */
+export const pagesUrl = (id: string, n?: number) => `/api/attachments/${encodeURIComponent(id)}/pages${n === undefined ? '' : `/${n}`}`
 
 export function toAttachment(a: AttachmentJson): Attachment {
   const mime = (a.mimeType ?? '').toLowerCase()
@@ -123,6 +129,8 @@ export function toAttachment(a: AttachmentJson): Attachment {
     kind: mime.startsWith('image/') ? 'photo' : mime === 'application/pdf' ? 'pdf' : 'file',
     size: size(a.size),
     url: fileUrl(a.id),
+    ...(a.thumb ? { thumbUrl: thumbUrl(a.id) } : {}),
+    local: a.local,
     mimeType: a.mimeType ?? undefined,
     tags: [],
   }

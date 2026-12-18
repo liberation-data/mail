@@ -669,10 +669,10 @@ img.photo {
   background: color-mix(in srgb, var(--desk-ink) 5%, transparent);
 }
 
-.viewer-picture.photo {
-  object-fit: contain;
-  aspect-ratio: auto;
-  max-block-size: 70vh;
+/* A PDF's first page as its thumbnail: the top of the page, where its title is. */
+img.photo.page {
+  object-position: top;
+  background: #fff;
 }
 
 .files {
@@ -734,18 +734,116 @@ img.photo {
   padding-block-end: var(--desk-space-6);
 }
 
-.viewer-picture {
-  display: block;
-  inline-size: min(640px, 80vw);
+/* ---- Quick Look ---- */
+
+.quicklook {
+  display: flex;
+  flex-direction: column;
+  block-size: 100%;
+  outline: none;
+  background: var(--desk-page, var(--desk-surface));
+}
+
+.quicklook-position {
+  padding-inline-start: var(--desk-space-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.quicklook-error {
+  margin: 0;
+  padding: var(--desk-space-2) var(--desk-space-4);
+  color: var(--desk-bad);
+}
+
+.quicklook-body {
+  flex: 1;
+  min-block-size: 0;
+  overflow: auto;
+  display: grid;
+  place-items: center;
+  padding: var(--desk-space-4);
+}
+
+.quicklook-body:has(> img.quicklook-picture) {
+  position: relative;
+  overflow: hidden;
+}
+
+/* The whole picture, fitted to the window, centred, and never past its own size. */
+img.quicklook-picture.photo {
+  position: absolute;
+  inset: var(--desk-space-4);
+  margin: auto;
+  inline-size: auto;
+  block-size: auto;
+  max-inline-size: calc(100% - 2 * var(--desk-space-4));
+  max-block-size: calc(100% - 2 * var(--desk-space-4));
+  object-fit: contain;
+  background: none;
+}
+
+.quicklook-body > svg.quicklook-picture,
+.quicklook-body > .quicklook-picture:not(img) {
+  inline-size: min(100%, 960px);
   aspect-ratio: 4 / 3;
   border-radius: 8px;
 }
 
-.viewer-doc {
+.quicklook-pages {
   display: grid;
   justify-items: center;
-  padding: var(--desk-space-5);
+  align-content: start;
+  gap: var(--desk-space-4);
+  inline-size: 100%;
+  align-self: start;
+}
+
+.quicklook-pages img {
+  display: block;
+  max-inline-size: min(100%, 900px);
+  block-size: auto;
+  background: #fff;
+  box-shadow: 0 1px 3px color-mix(in srgb, var(--desk-ink) 25%, transparent);
+}
+
+.quicklook-text {
+  align-self: start;
+  inline-size: 100%;
+}
+
+.quicklook-text pre {
+  margin: 0;
+  font-family: var(--desk-font-mono, ui-monospace, monospace);
+  font-size: var(--desk-text-small);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.quicklook-none {
+  display: grid;
+  justify-items: center;
+  gap: var(--desk-space-2);
+  max-inline-size: 68ch;
+  text-align: center;
   color: var(--desk-muted);
+}
+
+.quicklook-none p {
+  margin: 0;
+}
+
+.quicklook-none .file-doc {
+  inline-size: 160px;
+  border-radius: 8px;
+}
+
+.download-choice {
+  display: grid;
+  gap: var(--desk-space-2);
+}
+
+.download-choice > p {
+  margin: 0;
 }
 
 /* ---- Attachments and people ---- */

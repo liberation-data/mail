@@ -35,6 +35,8 @@ export const useThreads = (): readonly Thread[] => useSyncExternalStore(subscrib
 /** The label of the step Undo would take back ("Move to Trash"), or null: for the Edit menu's item. */
 export const useCanUndo = (): string | null => useSyncExternalStore(subscribe, () => state.undo.at(-1)?.label ?? null)
 export const threadById = (id: string | null): Thread | undefined => state.threads.find(t => t.id === id)
+/** Every thread now, for code outside React (a window's title). */
+export const allThreads = (): readonly Thread[] => state.threads
 
 /** Every thread replaced, as the Mail service loads them (source.ts): not a step, and it clears Undo. */
 export const replaceThreads = (threads: readonly Thread[]) => {

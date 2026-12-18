@@ -9,6 +9,7 @@
 // SIGTERM at quit; build-jre.sh: a jlinked runtime).
 const { app, BrowserWindow, Menu, dialog, ipcMain, protocol, shell } = require('electron');
 const { createOutboxGuard } = require('./outbox-guard.cjs');
+const { createOpener } = require('./open-file.cjs');
 const { spawn } = require('child_process');
 const fs = require('fs');
 const os = require('os');
@@ -417,6 +418,17 @@ ipcMain.handle('mail:service', event => {
 ipcMain.on('mail:show-log', event => {
   if (fromPage(event)) shell.showItemInFolder(logPath);
 });
+// Quick Look's Open: the file fetched from the service by the app, kept owner-only, opened in the system's app for it.
+const opener = createOpener({ service: () => service.url, openPath: p => shell.openPath(p), log });
+ipcMain.handle('mail:open-file', async (event, id, name) => {
+  if (!fromPage(event)) return null;
+  try {
+    return await opener.open(id, name);
+  } catch (error) {
+    logError('Open:', error);
+    return { error: 'Mail couldn’t open the file. Save it, then open it from your files.' };
+  }
+});
 
 /**
  * For electron/e2e.mjs: once the page has loaded and asked the service for its threads, what the app shows, as JSON
@@ -446,6 +458,12 @@ app.whenReady().then(async () => {
   try {
     await startService();
     watchSignIn();
+    // What earlier runs' Open left in the temp folder.
+    try {
+      opener.clean();
+    } catch (error) {
+      logError('Clearing opened files:', error);
+    }
     const ui = path.join(__dirname, 'ui');
     protocol.handle(SCHEME, appHandler({ root: ui, service: () => service.url, secret: SECRET }));
     if (isDev) page = await startDevServer();

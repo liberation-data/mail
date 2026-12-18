@@ -7,6 +7,7 @@ import './mail.css'
 import { App } from './app'
 import { connectEvents, loadFromService, SOURCE } from './source'
 import { replaceThreads } from './store'
+import { loadDownloadChoice } from './attachments'
 
 // Hot reload re-runs this module: reuse the root rather than make a second one on the same container.
 const container = document.getElementById('root') as (HTMLElement & { reactRoot?: Root }) | null
@@ -21,7 +22,11 @@ if (SOURCE === 'service') {
   replaceThreads([])
   const attempt = () =>
     void loadFromService().then(ok => {
-      if (ok) live.mailEvents = connectEvents()
+      if (ok) {
+        live.mailEvents = connectEvents()
+        // Which files the service keeps ahead: a picture not kept isn't fetched just to be shown when it's "only when opened".
+        void loadDownloadChoice()
+      }
       else live.mailEvents = (t => () => window.clearTimeout(t))(window.setTimeout(attempt, 5000))
     })
   attempt()

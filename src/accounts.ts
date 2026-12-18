@@ -3,6 +3,7 @@
  * make: signing in (in the browser, through the desktop app), naming an account, and signing out.
  */
 import { useEffect, useState, useSyncExternalStore } from 'react'
+import type { DownloadChoice } from './attachments'
 import { loadFromService, SOURCE } from './source'
 import { setChangePlace } from './store'
 
@@ -183,6 +184,8 @@ export interface Preferences {
   readonly ownRepliesRead: boolean
   /** Who the user's mail says it's from, on every account without a name of its own; null: each service's own name, or the address alone. A service from before gives none. */
   readonly name?: string | null
+  /** Settings › Reading › Download attachments: which files the service fetches before they are opened. A service from before gives none. */
+  readonly downloadAttachments?: DownloadChoice
 }
 
 /** A name field left: the name to save (empty for none), or null when it is what is kept already. */

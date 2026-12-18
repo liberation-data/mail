@@ -61,7 +61,7 @@ describe('the Mail service as a source', () => {
 describe('files, places and bodies from the service', () => {
   it('a message lists its files, and a sent thread with a reply is in Sent as well', () => {
     const files = [
-      { id: 'a1', name: 'Report.pdf', mimeType: 'application/pdf', size: 48_000, inline: false, local: true },
+      { id: 'a1', name: 'Report.pdf', mimeType: 'application/pdf', size: 48_000, inline: false, local: true, thumb: true },
       { id: 'gmail:me@example.com:m:2:a:1', name: 'IMG_1.jpg', mimeType: 'image/jpeg', size: 2_400_000, inline: true, local: false },
       { id: 'a3', name: 'data.csv', mimeType: 'text/csv', size: 900, inline: false, local: false },
     ]
@@ -73,6 +73,12 @@ describe('files, places and bodies from the service', () => {
       ['pdf', '47 KB', '/api/attachments/a1/content'],
       ['photo', '2.3 MB', '/api/attachments/gmail%3Ame%40example.com%3Am%3A2%3Aa%3A1/content'],
       ['file', '900 B', '/api/attachments/a3/content'],
+    ])
+    // A thumbnail only where the service made one; whether each is on this computer.
+    expect(got!.messages[0]!.attachments!.map(a => [a.thumbUrl, a.local])).toEqual([
+      ['/api/attachments/a1/thumb', true],
+      [undefined, false],
+      [undefined, false],
     ])
     // A thread whose mailbox is Sent isn't "also" in it.
     expect(toThreads([{ me: null, threads: [thread({ mailbox: 'sent', inSent: true })], next: null }]).threads[0]!.also).toBeUndefined()

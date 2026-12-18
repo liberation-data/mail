@@ -8,6 +8,8 @@
 //   menus           a Desk MenuHost ({ publish, onSelect }), for <MenuBar host={…}> on a Mac, where the app's menu bar
 //                   is the system's (native-menus.cjs). Off a Mac the page draws Desk's own and needs none
 //   showLog()       shows the app's log file in the file manager
+//   openFile(id, name)  Quick Look's Open: the app fetches the attachment from the service, keeps it in a folder only
+//                   you can read, and opens it in the system's app for its kind; { ok } or { error } in words
 //   window          a Desk HostWindow ({ minimize, zoom, close, state, onState }) for <MenuBar frame={…}>: the window
 //                   has no system title bar (desk issue), so the page's menu bar drags it and draws its controls
 const { contextBridge, ipcRenderer } = require('electron');
@@ -35,6 +37,7 @@ contextBridge.exposeInMainWorld('mailNative', {
     onSelect: listener => hear('mail:menu', listener),
   },
   showLog: () => ipcRenderer.send('mail:show-log'),
+  openFile: (id, name) => ipcRenderer.invoke('mail:open-file', String(id), String(name)),
   // How many messages wait in the Outbox, so closing or quitting asks first.
   outbox: count => ipcRenderer.send('mail:outbox', count),
   window: {

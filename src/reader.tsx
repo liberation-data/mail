@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Button, Sheet, useDesk } from '@liberation-data/desk/react'
+import { Button, useDesk } from '@liberation-data/desk/react'
 import { person, ME } from './data'
-import type { Attachment, Message, Thread } from './data'
+import type { Message, Thread } from './data'
 import { Icon } from './icons'
 import { SANDBOX, srcdoc } from './mailHtml'
 import { historyStart, opensWith } from './quotes'
@@ -10,7 +10,8 @@ import { parsePlain } from '@liberation-data/desk/editor'
 import type { Block } from '@liberation-data/desk/editor'
 import { loadBodies, SOURCE } from './source'
 import { threadsShowing } from './store'
-import { Avatar, Commands, FileThumb, fullDate, MODELS, ModelNote, openFile, snippet, when } from './ui'
+import { Avatar, Commands, FileThumb, fullDate, MODELS, ModelNote, snippet, when } from './ui'
+import { openQuickLook } from './quickLook'
 import { useCommand } from '@liberation-data/desk/react'
 
 /*
@@ -128,7 +129,6 @@ export function Reader({
   readonly back?: { readonly label: string; readonly onBack: () => void }
 }) {
   const [open, setOpen] = useState<ReadonlySet<string>>(new Set())
-  const [viewing, setViewing] = useState<Attachment | null>(null)
   const desk = useDesk()
 
   // Real mail: its bodies, fetched now if the service hasn't yet: those of each thread whose messages it shows, again
@@ -247,8 +247,9 @@ export function Reader({
                           <button
                             type="button"
                             className="file-open"
-                            onClick={() => (a.url && a.kind !== 'photo' ? openFile(a) : setViewing(a))}
-                            aria-label={`Open ${a.name}`}
+                            // A click, Space or Return: Quick Look, which steps through this message's files.
+                            onClick={() => openQuickLook(desk, m.attachments!, a.id)}
+                            aria-label={`Quick Look ${a.name}`}
                           >
                             <FileThumb file={a} className="file-picture" />
                           </button>
@@ -272,21 +273,6 @@ export function Reader({
           <ModelNote model={MODELS.vision} what="Pictures described" />
         </p>
       )}
-      <Sheet
-        open={viewing !== null}
-        onDismiss={() => setViewing(null)}
-        title={viewing?.name ?? ''}
-        description={viewing?.caption}
-        actions={<Button intent="default" onClick={() => setViewing(null)}>Done</Button>}
-      >
-        {viewing && (viewing.scene || viewing.url) && viewing.kind === 'photo' && <FileThumb file={viewing} className="viewer-picture" large />}
-        {viewing && !viewing.scene && viewing.kind !== 'photo' && (
-          <div className="viewer-doc">
-            <Icon name="doc" size={48} />
-            <p>{viewing.name} · {viewing.size}</p>
-          </div>
-        )}
-      </Sheet>
     </article>
   )
 }
