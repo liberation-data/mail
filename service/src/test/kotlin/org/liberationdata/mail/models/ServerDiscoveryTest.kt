@@ -367,6 +367,66 @@ class ServerDiscoveryTest {
     }
 
     @Test
+    fun `Silverblue's home through a link - home's parents, as named and as they really are, are not held to the rule`() {
+        val user = System.getProperty("user.name")
+        val base = Files.createTempDirectory("fornax-atomic2").toRealPath()
+        val realHome = Files.createDirectories(base.resolve("var/home/$user"))
+        Files.createSymbolicLink(base.resolve("home"), Path.of("var/home"))
+        val home = base.resolve("home/$user")
+        write(file(), folder = home.resolve(".local/share/fornax/server/test-box"))
+        chmod("0700", realHome)
+        // var/home, var and the folder above /home (as / is) all writable by others: none of them is checked.
+        chmod("0777", realHome.parent, realHome.parent.parent, base)
+        assertIs<Found.Running>(discovery(env = emptyMap(), home = home.toString()).find())
+        assertIs<Found.Running>(discovery(env = emptyMap(), home = realHome.toString()).find())
+        chmod("0700", base)
+    }
+
+    @Test
+    fun `ordinary layouts outside home are found - macOS's var link to private-var, run-user, a user folder in sticky tmp`() {
+        val user = System.getProperty("user.name")
+        val base = Files.createTempDirectory("fornax-layouts").toRealPath()
+        val home = Files.createDirectories(base.resolve("Users/$user")).toString()
+        // macOS: /var -> private/var (root's link), the data in /var/folders/xx/<me>/…, the folders up to it root's 0755.
+        val pv = Files.createDirectories(base.resolve("private/var/folders/xx"))
+        val mine = Files.createDirectories(pv.resolve("me"))
+        Files.createSymbolicLink(base.resolve("var"), Path.of("private/var"))
+        write(file(), folder = mine.resolve("fornax/test-box"))
+        chmod("0700", mine)
+        val root = listOf(base.resolve("var"), base.resolve("private"), base.resolve("private/var"), base.resolve("private/var/folders"), pv,
+            base.resolve("var/folders"), base.resolve("var/folders/xx")).associateWith { "root" }
+        assertIs<Found.Running>(discovery(mapOf("FORNAX_DATA_DIR" to "$base/var/folders/xx/me/fornax"), os = "Mac OS X", home = home, owners = root).find())
+        // /run/user/<uid>: root's 0755 folders, the user's 0700 one.
+        val run = Files.createDirectories(base.resolve("run/user/1000"))
+        chmod("0700", run)
+        write(file(), folder = run.resolve("fornax/test-box"))
+        assertIs<Found.Running>(discovery(mapOf("FORNAX_DATA_DIR" to "$run/fornax"), home = home,
+            owners = mapOf(base.resolve("run") to "root", base.resolve("run/user") to "root")).find())
+        // /tmp/<user>: the user's 0700 folder in root's sticky 1777 one, named through a `..` too.
+        val tmp = Files.createDirectories(base.resolve("tmp"))
+        val tmpMine = Files.createDirectories(tmp.resolve(user))
+        chmod("0700", tmpMine)
+        write(file(), folder = tmpMine.resolve("fornax/test-box"))
+        chmod("1777", tmp)
+        assertIs<Found.Running>(discovery(mapOf("FORNAX_DATA_DIR" to "$tmpMine/fornax"), home = home, owners = mapOf(tmp to "root")).find())
+        assertIs<Found.Running>(discovery(mapOf("FORNAX_DATA_DIR" to "$tmpMine/../$user/fornax"), home = home, owners = mapOf(tmp to "root", tmpMine.resolve("..") to "root")).find())
+        chmod("0700", tmp)
+    }
+
+    @Test
+    fun `links whose targets name earlier links twice are walked as the kernel walks them, bounded`() {
+        val base = dir.toRealPath()
+        write(file(), folder = base.resolve("real/data/test-box"))
+        // l(i) -> l(i-1)/../l(i-1): 2^(i+1) - 1 links followed to resolve l(i); the OS gives up past 40.
+        Files.createSymbolicLink(base.resolve("l0"), Path.of("real"))
+        for (i in 1..30) Files.createSymbolicLink(base.resolve("l$i"), Path.of("l${i - 1}/../l${i - 1}"))
+        val started = System.nanoTime()
+        assertIs<Found.Running>(discovery(mapOf("FORNAX_DATA_DIR" to "$base/l4/data")).find())
+        for (i in listOf(5, 12, 30)) assertEquals(Found.NotRunning("no server.json"), discovery(mapOf("FORNAX_DATA_DIR" to "$base/l$i/data")).find())
+        assertTrue(System.nanoTime() - started < 1_500_000_000L)
+    }
+
+    @Test
     fun `a FIFO as the discovery file is no server, and doesn't block`() {
         write(file())
         Files.delete(hostDir.resolve("server.json"))
