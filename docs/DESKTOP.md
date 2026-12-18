@@ -63,7 +63,7 @@ In development (`ELECTRON_DEV=1`, `npm run electron:dev`) the app starts its own
 
 `npm run service:build` (electron/build-service.sh: Fornax4j Studio's build-server.sh and build-jre.sh, for Mail) runs the service's `installDist` (whose `checkRuntimeClasspath` fails the build if a test or container library, JUnit, Testcontainers, docker-java or the like, is on the runtime classpath: #9), copies its jars, writes `classpath.txt` in the launcher's order, compiles `MailParentWatch` into `parent-watch.jar`, and jlinks a Java runtime with only the modules the jars use: `package.json`'s `mailService.jre.modules`, checked against `jdeps` (the build fails, printing both lists, when they differ). electron-builder packs all of it as `resources/service`.
 
-`npm run package:linux:installers` gives `release/liberation-mail-linux-x86_64.rpm` and `.AppImage`. The rpm installs to `/opt/Liberation Mail` and the launcher under the Liberation Mail name. Mac (`dmg`, `zip`) and Windows (`nsis`) have config only: neither is built or signed yet, and a Mac build needs its icon padded and a jlinked runtime from a Mac JDK 25 or later (earlier ones have no `SecureDirectoryStream`, so the service finds no Fornax4j server).
+`npm run package:linux:installers` gives `release/liberation-mail-linux-x86_64.rpm` and `.AppImage`. The rpm installs to `/opt/Liberation Mail` and the launcher under the Liberation Mail name. Mac (`dmg`, `zip`) and Windows (`nsis`) have config only: neither is built or signed yet, and a Mac build needs its icon padded and a jlinked runtime from a Mac JDK.
 
 On Fedora, electron-builder's own fpm (which makes the rpm) needs `libcrypt.so.1`: `sudo dnf install libxcrypt-compat`, or point `LD_LIBRARY_PATH` at a copy extracted from that package.
 

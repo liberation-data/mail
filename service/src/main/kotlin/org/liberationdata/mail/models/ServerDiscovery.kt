@@ -3,13 +3,11 @@ package org.liberationdata.mail.models
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import java.net.URI
-import java.nio.file.DirectoryStream
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.Path
-import java.nio.file.SecureDirectoryStream
-import java.nio.file.attribute.BasicFileAttributeView
 import java.nio.file.attribute.PosixFileAttributeView
+import java.nio.file.attribute.PosixFilePermission
 import java.nio.channels.SeekableByteChannel
 import java.nio.file.StandardOpenOption
 import java.time.Instant
@@ -35,15 +33,20 @@ import java.util.concurrent.TimeoutException
  *     normalised ([normalizeHost]); one that can't be read at all is no server (never `localhost`, never HOSTNAME).
  *   - Only "format": 1 is read. A newer format is a Fornax4j this Mail can't read ("Mail needs an update"); a missing
  *     file, another format or a damaged one is no server. Fields this reader doesn't know are ignored.
- *   - It is read from its folder's real path, never through a link, at most 64 KiB, on one worker thread and within
- *     2 s ([READ_TIMEOUT_MS]): another user who can write to a folder on the way could swap a FIFO in after the checks,
- *     and a read of that would never end. One that takes longer is no server ("could not be read in time"), and while
- *     it is still stuck no other read is started (the same reason), so at most one thread is ever stuck; once it ends,
- *     discovery goes on as before. It is looked up in its folder as opened once ([readChecked]), and believed only if
- *     that folder wasn't modified while it was read: another user who swaps a folder on the way, or server.json, for
- *     their own and puts it back after can't have theirs read. Where Java can't look a file up in a folder as opened
- *     once (no SecureDirectoryStream: macOS before Java 25) it isn't read, and no server is found. The folders' permissions aren't checked: a group-writable
- *     home (umask 002), LDAP or sssd groups, macOS and containers all just work.
+ *   - Other users on this computer are kept out the way OpenSSH's StrictModes keeps them out of ~/.ssh ([foldersSafe]):
+ *     before anything is read, every folder from the <host> folder's real path up to and including the home folder (up
+ *     to / when the data directory is outside it) has to be the user's or root's and writable by no one else, group
+ *     included; a root-owned sticky folder (as /tmp) is allowed above the <host> folder, as there only an entry's owner
+ *     can rename it. A link on the way that another user owns is refused too. Then no other user can rename, replace or
+ *     add anything on the path, so a file or folder swapped in after the checks (a FIFO, or their own server.json, put
+ *     back after) can't happen, rather than being raced. A folder that fails is named, with its fix ("… can be written
+ *     by others: run chmod go-w …"). There are no group-membership heuristics: a group-writable folder (umask 002) is
+ *     refused, as ssh refuses it.
+ *   - It is then read from its folder's real path, never through a link, at most 64 KiB, on one worker thread and within
+ *     2 s ([READ_TIMEOUT_MS]; the folder checks run there too): a hung network mount, or a FIFO the user left there,
+ *     would otherwise block forever. One that takes longer is no server ("could not be read in time"), and while it is
+ *     still stuck no other read is started (the same reason), so at most one thread is ever stuck; once it ends,
+ *     discovery goes on as before.
  *   - A file is believed only when it is this user's alone (POSIX: not a link, no group or other permissions; the
  *     server writes it 0600), and its url is http on a literal loopback address with a port that matches `port`. Then the stale check: a
  *     dead pid is stale, with no call; otherwise the process at the url has to prove it holds the key ([Attestation]),
@@ -94,8 +97,8 @@ class ServerDiscovery(
     private val log: (String) -> Unit = {},
     /** Reads up to [MAX_BYTES] + 1 bytes of server.json from what `open` opens ([readCapped]; replaced in tests). */
     private val read: (open: () -> SeekableByteChannel) -> ByteArray = { readCapped(it()) },
-    /** Opens server.json's folder ([Files.newDirectoryStream]; replaced in tests, to be one that isn't secure). */
-    private val openFolder: (Path) -> DirectoryStream<Path> = { Files.newDirectoryStream(it) },
+    /** Who owns a folder or link, not following a link ([Files.getOwner]; replaced in tests, which can't chown). */
+    private val ownerOf: (Path) -> String = { Files.getOwner(it, LinkOption.NOFOLLOW_LINKS).name },
 ) {
     private val json = jacksonObjectMapper()
 
@@ -132,7 +135,7 @@ class ServerDiscovery(
     fun find(): Found {
         if (osName.lowercase(Locale.ROOT).startsWith("windows")) return Found.NotRunning(WINDOWS_UNSUPPORTED)
         val named = file() ?: return Found.NotRunning(NO_HOST_NAME)
-        // Within 2 s (a FIFO swapped in after the checks, or a hung file system, would block forever).
+        // Folders checked, then read, within 2 s (a hung network mount, or a FIFO, would block forever).
         val bytes = try { readInTime(named) } catch (e: NotBelieved) { return Found.NotRunning(e.why) }
         val node: JsonNode = runCatching { json.readTree(bytes) }.getOrNull()?.takeIf { it.isObject }
             ?: return Found.NotRunning("server.json unreadable")
@@ -166,11 +169,11 @@ class ServerDiscovery(
     }
 
     /**
-     * When the file [view] sees is a plain file of this user's that no one else may read or write: its file key (the same file has the
-     * same key), else null. Not checked where there are no POSIX permissions (Windows): there, a key of [Unit].
+     * When [file] is a plain file of this user's (not a link) that no one else may read or write: its file key (the same
+     * file has the same key), else null. Not checked where there are no POSIX permissions (Windows): there, a key of [Unit].
      */
-    private fun ownersAlone(view: PosixFileAttributeView?): Any? {
-        view ?: return Unit
+    private fun ownersAlone(file: Path): Any? {
+        val view = Files.getFileAttributeView(file, PosixFileAttributeView::class.java, LinkOption.NOFOLLOW_LINKS) ?: return Unit
         val attrs = runCatching { view.readAttributes() }.getOrNull() ?: return null
         val alone = attrs.isRegularFile && attrs.owner().name == user &&
             attrs.permissions().none { it.name.startsWith("GROUP_") || it.name.startsWith("OTHERS_") }
@@ -202,30 +205,60 @@ class ServerDiscovery(
     }
 
     /**
-     * server.json's bytes, from its folder's real path (links followed once) as opened once, a [SecureDirectoryStream]:
-     * server.json is looked up in that open folder, never through a link, so a folder on the way swapped for another
-     * after it is opened leads nowhere new. Believed only when it is this user's alone ([ownersAlone]; the server writes
-     * it 0600) before and after the read, the same file, and its folder unmodified: any rename in it, a file swapped in
-     * and put back included, changes the folder's modified time. Where Java gives no [SecureDirectoryStream] (macOS
-     * before Java 25) it isn't read at all ([NO_SECURE_LOOKUP]): looked up by path, a folder on the way swapped and put
-     * back while it is read would go unseen.
+     * server.json's bytes, from its folder's real path (links followed once), once [foldersSafe] says no other user can
+     * change anything on the way: opened without following a link, and believed only when it is this user's alone
+     * ([ownersAlone]; the server writes it 0600) before and after the read, the same file.
      */
     private fun readChecked(named: Path): ByteArray {
-        if (!Files.isRegularFile(named)) throw NotBelieved("no server.json")
-        val folder = runCatching { named.parent.toRealPath() }.getOrNull() ?: throw NotBelieved("no server.json")
-        val name = folder.fileSystem.getPath("server.json")
-        return openFolder(folder).use { stream ->
-            val dir = stream as? SecureDirectoryStream<Path> ?: throw NotBelieved(NO_SECURE_LOOKUP)
-            fun state(): Any? {
-                val alone = ownersAlone(dir.getFileAttributeView(name, PosixFileAttributeView::class.java, LinkOption.NOFOLLOW_LINKS)) ?: return null
-                return alone to dir.getFileAttributeView(BasicFileAttributeView::class.java).readAttributes().lastModifiedTime()
-            }
-            val before = state() ?: throw NotBelieved("server.json is a link, another user's, or others may read it")
-            val bytes = read { dir.newByteChannel(name, setOf(StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS)) }
-            if (bytes.size > MAX_BYTES) throw NotBelieved("server.json unreadable")
-            if (state() != before) throw NotBelieved("server.json changed while it was read")
-            bytes
+        val lexical = named.parent.toAbsolutePath()
+        val folder = runCatching { lexical.toRealPath() }.getOrNull()?.takeIf { Files.isDirectory(it, LinkOption.NOFOLLOW_LINKS) }
+            ?: throw NotBelieved("no server.json")
+        foldersSafe(lexical, folder)?.let { throw NotBelieved(it) }
+        val file = folder.resolve("server.json")
+        if (!Files.isRegularFile(file)) throw NotBelieved("no server.json")
+        val before = ownersAlone(file) ?: throw NotBelieved("server.json is a link, another user's, or others may read it")
+        val bytes = read { Files.newByteChannel(file, StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS) }
+        if (bytes.size > MAX_BYTES) throw NotBelieved("server.json unreadable")
+        if (ownersAlone(file) != before) throw NotBelieved("server.json changed while it was read")
+        return bytes
+    }
+
+    /**
+     * Why another user could change what is read through [folder] (the <host> folder's real path; [lexical] is how it
+     * was named), or null when none can, as OpenSSH's StrictModes asks of ~/.ssh:
+     *  - every folder from [folder] up to and including the home folder's real path (up to / when [folder] isn't in
+     *    it) is this user's or root's, and neither group- nor other-writable; except that a root-owned sticky folder
+     *    (as /tmp) is fine above [folder], since there only an entry's owner can rename or remove it;
+     *  - no link on [lexical]'s way to it is owned by another user (it could be pointed elsewhere at any time).
+     * No group-membership heuristics: group-writable is refused. Not checked where there are no POSIX permissions.
+     */
+    private fun foldersSafe(lexical: Path, folder: Path): String? {
+        if (Files.getFileAttributeView(folder, PosixFileAttributeView::class.java, LinkOption.NOFOLLOW_LINKS) == null) return null
+        fun ours(owner: String?) = owner == user || owner == "root"
+        val root = lexical.root
+        for (i in 0 until lexical.nameCount) {
+            val step = root.resolve(lexical.subpath(0, i + 1))
+            if (!Files.isSymbolicLink(step)) continue
+            val owner = runCatching { ownerOf(step) }.getOrNull()
+            if (!ours(owner)) return "$step is a link owned by another user (${owner ?: "unknown"}), so server.json reached through it isn't read"
         }
+        val home = runCatching { Path.of(this.home).toRealPath() }.getOrElse { Path.of(this.home).toAbsolutePath().normalize() }
+        val top = if (folder.startsWith(home)) home else folder.root
+        var dir: Path? = folder
+        while (dir != null) {
+            val attrs = runCatching { Files.readAttributes(dir, java.nio.file.attribute.PosixFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS) }.getOrNull()
+                ?: return "$dir can't be checked, so server.json under it isn't read"
+            val owner = runCatching { ownerOf(dir) }.getOrNull()
+            if (!ours(owner)) return "$dir belongs to another user (${owner ?: "unknown"}), so server.json under it isn't read"
+            val perms = attrs.permissions()
+            val writable = PosixFilePermission.GROUP_WRITE in perms || PosixFilePermission.OTHERS_WRITE in perms
+            val stickyRoot = owner == "root" && dir != folder &&
+                runCatching { (Files.getAttribute(dir, "unix:mode", LinkOption.NOFOLLOW_LINKS) as Int) and STICKY != 0 }.getOrDefault(false)
+            if (writable && !stickyRoot) return "$dir can be written by others: run chmod go-w $dir"
+            if (dir == top) break
+            dir = dir.parent
+        }
+        return null
     }
 
     /**
@@ -248,8 +281,8 @@ class ServerDiscovery(
         const val READ_TIMEOUT_MS = 2_000L
         /** Why no server is found when server.json's read didn't end in time, or an earlier one still hasn't. */
         const val NOT_READ_IN_TIME = "server.json could not be read in time (is it a FIFO or on a hung file system?)"
-        /** Why no server is found where Java can't look a file up in a folder as opened once (macOS before Java 25). */
-        const val NO_SECURE_LOOKUP = "server.json can't be read safely with this Java (on a Mac, Java 25 or later is needed)"
+        /** The sticky bit of unix:mode: in such a folder only an entry's owner (or the folder's) can rename or remove it. */
+        private const val STICKY = 0x200
         /**
          * Loopback addresses, as literals only: a name such as `localhost` is resolved (hosts file, maybe DNS) once for
          * the attestation and again for each request, and could reach a different listener at the same port each time.

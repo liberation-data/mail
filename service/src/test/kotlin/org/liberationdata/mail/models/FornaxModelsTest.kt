@@ -87,7 +87,7 @@ class FornaxModelsTest {
         else -> 404 to """{"error": {"message": "not found", "type": "invalid_request_error", "param": null, "code": null}}"""
     }
 
-    private fun writeServerJson(format: Int = 1, p: Int = port) = Files.writeString(Files.createDirectories(dir.resolve("test-box")).resolve("server.json"),
+    private fun writeServerJson(format: Int = 1, p: Int = port) = Files.writeString(Files.createDirectories(dir.resolve("test-box")).also { Files.setPosixFilePermissions(it, java.nio.file.attribute.PosixFilePermissions.fromString("rwx------")) }.resolve("server.json"),
         """{"format": $format, "url": "http://127.0.0.1:$p", "port": $p, "pid": ${ProcessHandle.current().pid()}, "version": "0.4.5", "token": "$token", "started": "2026-12-18T05:12:09Z"}""")
         .also { Files.setPosixFilePermissions(it, java.nio.file.attribute.PosixFilePermissions.fromString("rw-------")) }
 

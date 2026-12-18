@@ -27,7 +27,8 @@ class ServerDiscoveryTest {
     private var alive = true
 
     private fun discovery(env: Map<String, String> = mapOf("FORNAX_DATA_DIR" to dir.toString()), os: String = "Linux", home: String = "/home/ada",
-                          user: String = System.getProperty("user.name"), host: String? = "Test-Box.local", credentials: ServerCredentials = ServerCredentials.DISCOVERY_TOKEN) =
+                          user: String = System.getProperty("user.name"), host: String? = "Test-Box.local", credentials: ServerCredentials = ServerCredentials.DISCOVERY_TOKEN,
+                          owners: Map<Path, String> = emptyMap()) =
         ServerDiscovery(
             env = env::get,
             osName = os,
@@ -38,7 +39,13 @@ class ServerDiscoveryTest {
             credentials = credentials,
             attest = { url, k -> attestAsked += url to k.bearer(); attests },
             log = { logs += it },
+            ownerOf = owned(owners),
         )
+
+    /** Who owns a folder or link: [owners]' say for those it names (the tests can't chown), else the real owner. */
+    private fun owned(owners: Map<Path, String>): (Path) -> String = { p -> owners[p] ?: Files.getOwner(p, java.nio.file.LinkOption.NOFOLLOW_LINKS).name }
+
+    private fun chmod(mode: String, vararg folders: Path) = folders.forEach { assertEquals(0, ProcessBuilder("chmod", mode, it.toString()).start().waitFor()) }
 
     /** As the server writes it: owner-only (0600), in this machine's folder. */
     private fun write(text: String, perms: String = "rw-------", folder: Path = hostDir): Path =
@@ -185,23 +192,82 @@ class ServerDiscoveryTest {
     }
 
     @Test
-    fun `folders others may write to are read now, but the discovery file itself must still be the user's alone`() {
+    fun `a folder others may write to, anywhere up the chain, is refused by name with its fix, and nothing is read`() {
         write(file())
-        // Group- or world-writable folders, the data directory and this machine's, are fine: the read is bounded instead.
-        for (mode in listOf("rwxrwx---", "rwxrwxrwx")) {
-            for (folder in listOf(hostDir, dir)) Files.setPosixFilePermissions(folder, PosixFilePermissions.fromString(mode))
-            assertIs<Found.Running>(discovery().find(), mode)
+        val reads = java.util.concurrent.atomic.AtomicInteger()
+        val d = ServerDiscovery(env = mapOf("FORNAX_DATA_DIR" to dir.toString())::get, osName = "Linux", hostName = { "test-box" },
+            pidAlive = { true }, attest = { url, k -> attestAsked += url to k.bearer(); true },
+            read = { open -> reads.incrementAndGet(); ServerDiscovery.readCapped(open()) })
+        for (folder in listOf(hostDir, dir)) {
+            for (mode in listOf("rwxrwx---", "rwx---rwx", "rwxrwxrwx", "rwx-w----")) {
+                Files.setPosixFilePermissions(folder, PosixFilePermissions.fromString(mode))
+                val real = folder.toRealPath()
+                assertEquals(Found.NotRunning("$real can be written by others: run chmod go-w $real"), d.find(), "$folder $mode")
+            }
+            Files.setPosixFilePermissions(folder, PosixFilePermissions.fromString("rwx------"))
         }
-        // A sticky shared data directory too.
-        ProcessBuilder("chmod", "1777", dir.toString()).start().waitFor()
-        assertIs<Found.Running>(discovery().find())
-        attestAsked.clear()
-        // But a world-writable server.json, or another user's, is still not believed.
-        Files.setPosixFilePermissions(hostDir.resolve("server.json"), PosixFilePermissions.fromString("rw-rw-rw-"))
-        assertIs<Found.NotRunning>(discovery().find())
-        Files.setPosixFilePermissions(hostDir.resolve("server.json"), PosixFilePermissions.fromString("rw-------"))
-        assertIs<Found.NotRunning>(discovery(user = "someone-else").find())
+        assertEquals(0, reads.get())
         assertTrue(attestAsked.isEmpty())
+        // Put right, it is found; read and write for the group without write (0750, 0755) are fine.
+        Files.setPosixFilePermissions(dir, PosixFilePermissions.fromString("rwxr-xr-x"))
+        Files.setPosixFilePermissions(hostDir, PosixFilePermissions.fromString("rwxr-x---"))
+        assertIs<Found.Running>(d.find())
+        assertEquals(1, reads.get())
+    }
+
+    @Test
+    fun `a root-owned sticky folder above the host folder passes, but not a sticky one that isn't root's, nor a non-sticky shared one`() {
+        write(file())
+        val shared = dir.toRealPath()
+        // As /tmp: root's, 1777. Only an entry's owner can rename it there, so the user's own folder in it is safe.
+        chmod("1777", dir)
+        assertIs<Found.Running>(discovery(owners = mapOf(shared to "root")).find())
+        // The same, but another user's sticky folder: they could rename the user's folder in it.
+        assertEquals(Found.NotRunning("$shared belongs to another user (bob), so server.json under it isn't read"),
+            discovery(owners = mapOf(shared to "bob")).find())
+        // Sticky but the user's own, other-writable: refused (no exception for it).
+        assertEquals(Found.NotRunning("$shared can be written by others: run chmod go-w $shared"), discovery().find())
+        // Root's but not sticky: anyone could rename the user's folder in it.
+        chmod("0777", dir)
+        assertEquals(Found.NotRunning("$shared can be written by others: run chmod go-w $shared"), discovery(owners = mapOf(shared to "root")).find())
+        // The host folder itself root-owned, sticky and shared: no exception for it, as anyone could make server.json there.
+        chmod("0700", dir)
+        chmod("1777", hostDir)
+        val host = hostDir.toRealPath()
+        assertEquals(Found.NotRunning("$host can be written by others: run chmod go-w $host"), discovery(owners = mapOf(host to "root")).find())
+        assertTrue(attestAsked.size == 1)
+    }
+
+    @Test
+    fun `a folder another user owns is refused, a root-owned one that only root can write is fine`() {
+        write(file())
+        val host = hostDir.toRealPath()
+        val data = dir.toRealPath()
+        assertEquals(Found.NotRunning("$host belongs to another user (bob), so server.json under it isn't read"), discovery(owners = mapOf(host to "bob")).find())
+        assertEquals(Found.NotRunning("$data belongs to another user (bob), so server.json under it isn't read"), discovery(owners = mapOf(data to "bob")).find())
+        assertTrue(attestAsked.isEmpty())
+        assertIs<Found.Running>(discovery(owners = mapOf(data to "root")).find())
+    }
+
+    @Test
+    fun `a data dir reached through a link another user owns is refused, through the user's own link it is found`() {
+        val elsewhere = Files.createTempDirectory("fornax-elsewhere").resolve("data")
+        write(file(), folder = elsewhere.resolve("test-box"))
+        Files.setPosixFilePermissions(elsewhere, PosixFilePermissions.fromString("rwxr-xr-x"))
+        val link = Files.createSymbolicLink(dir.resolve("link"), elsewhere)
+        val env = mapOf("FORNAX_DATA_DIR" to link.toString())
+        assertEquals(Found.NotRunning("$link is a link owned by another user (bob), so server.json reached through it isn't read"),
+            discovery(env, owners = mapOf(link to "bob")).find())
+        // The <host> folder as a link of another user's.
+        val hostLink = Files.createSymbolicLink(Files.createDirectories(dir.resolve("viahost")).also { Files.setPosixFilePermissions(it, PosixFilePermissions.fromString("rwx------")) }.resolve("test-box"), elsewhere.resolve("test-box"))
+        assertIs<Found.NotRunning>(discovery(mapOf("FORNAX_DATA_DIR" to hostLink.parent.toString()), owners = mapOf(hostLink to "bob")).find())
+        assertTrue(attestAsked.isEmpty())
+        assertIs<Found.Running>(discovery(env).find())
+        assertIs<Found.Running>(discovery(mapOf("FORNAX_DATA_DIR" to hostLink.parent.toString())).find())
+        // The folders where the link leads are checked, not the link's own: a shared folder there is refused.
+        val real = elsewhere.toRealPath()
+        Files.setPosixFilePermissions(elsewhere, PosixFilePermissions.fromString("rwxrwxr-x"))
+        assertEquals(Found.NotRunning("$real can be written by others: run chmod go-w $real"), discovery(env).find())
     }
 
     @Test
@@ -269,12 +335,13 @@ class ServerDiscoveryTest {
     }
 
     /**
-     * Discovery whose read of server.json is raced by another user who may write a folder on the way: [swap] runs just
-     * before it is opened, and the undo it gives just after it is read, before anything is checked again.
+     * Discovery whose read of server.json would be raced by another user who may write a folder on the way: [swap] runs
+     * just before it is opened, and the undo it gives just after it is read. [swaps] counts how often it got that far.
      */
+    private val swaps = java.util.concurrent.atomic.AtomicInteger()
     private fun racing(swap: () -> () -> Unit) = ServerDiscovery(env = mapOf("FORNAX_DATA_DIR" to dir.toString())::get, osName = "Linux",
         hostName = { "test-box" }, pidAlive = { true }, attest = { url, k -> attestAsked += url to k.bearer(); true },
-        read = { open -> val undo = swap(); try { ServerDiscovery.readCapped(open()) } finally { undo() } })
+        read = { open -> swaps.incrementAndGet(); val undo = swap(); try { ServerDiscovery.readCapped(open()) } finally { undo() } })
 
     /** Another user's server.json, as they would write it to point Mail at their own server (owner-only, like the real one). */
     private fun evil(folder: Path, name: String = "server.json"): Path =
@@ -282,76 +349,68 @@ class ServerDiscoveryTest {
             .also { Files.setPosixFilePermissions(it, PosixFilePermissions.fromString("rw-------")) }
 
     @Test
-    fun `server_json swapped for another file while it is read, and put back after, is not believed`() {
+    fun `server_json swapped for another file while it is read needs a folder others may write, which is refused first`() {
         write(file())
-        val aside = dir.resolve("aside.json")
-        val d = racing {
-            Files.move(hostDir.resolve("server.json"), aside)
-            Files.move(evil(hostDir, "evil.json"), hostDir.resolve("server.json"))
-            return@racing { Files.move(aside, hostDir.resolve("server.json"), java.nio.file.StandardCopyOption.REPLACE_EXISTING) }
+        // To swap server.json the other user needs to write its folder: shared with the group, or with everyone.
+        for (mode in listOf("rwxrwx---", "rwxrwxrwx")) {
+            Files.setPosixFilePermissions(hostDir, PosixFilePermissions.fromString(mode))
+            val aside = dir.resolve("aside.json")
+            val d = racing {
+                Files.move(hostDir.resolve("server.json"), aside)
+                Files.move(evil(hostDir, "evil.json"), hostDir.resolve("server.json"))
+                return@racing { Files.move(aside, hostDir.resolve("server.json"), java.nio.file.StandardCopyOption.REPLACE_EXISTING) }
+            }
+            val real = hostDir.toRealPath()
+            assertEquals(Found.NotRunning("$real can be written by others: run chmod go-w $real"), d.find(), mode)
         }
-        val found = d.find()
-        assertFalse(found is Found.Running && found.server.port == 6666, "the swapped-in file was believed: $found")
-        assertTrue(attestAsked.none { it.first.port == 6666 })
+        assertEquals(0, swaps.get())
+        assertTrue(attestAsked.isEmpty())
     }
 
     @Test
-    fun `the folder swapped for another while server_json is read, and put back after, is not believed`() {
+    fun `the folder swapped for another while server_json is read needs a parent others may write, which is refused first`() {
         write(file())
-        val aside = dir.resolve("aside")
-        val d = racing {
-            Files.move(hostDir, aside)
-            evil(Files.createDirectories(hostDir))
-            return@racing { hostDir.toFile().deleteRecursively(); Files.move(aside, hostDir) }
-        }
-        val found = d.find()
-        assertFalse(found is Found.Running && found.server.port == 6666, "the swapped-in file was believed: $found")
-        assertTrue(attestAsked.none { it.first.port == 6666 })
-    }
-
-    @Test
-    fun `without a SecureDirectoryStream (macOS before Java 25) server_json is not read, so a folder swapped and put back can't be`() {
-        write(file())
-        val aside = dir.resolve("aside")
-        val swaps = java.util.concurrent.atomic.AtomicInteger()
-        val d = ServerDiscovery(env = mapOf("FORNAX_DATA_DIR" to dir.toString())::get, osName = "Linux", hostName = { "test-box" },
-            pidAlive = { true }, attest = { url, k -> attestAsked += url to k.bearer(); true },
-            openFolder = { folder -> val s = Files.newDirectoryStream(folder); object : java.nio.file.DirectoryStream<Path> by s {} },
-            read = { open ->
-                swaps.incrementAndGet()
+        // To swap the <host> folder the other user needs to write the data directory it is in.
+        for (mode in listOf("rwxrwx---", "rwxrwxrwx")) {
+            Files.setPosixFilePermissions(dir, PosixFilePermissions.fromString(mode))
+            val aside = dir.resolve("aside")
+            val d = racing {
                 Files.move(hostDir, aside)
                 evil(Files.createDirectories(hostDir))
-                try { ServerDiscovery.readCapped(open()) } finally { hostDir.toFile().deleteRecursively(); Files.move(aside, hostDir) }
-            })
-        val found = d.find()
-        assertFalse(found is Found.Running && found.server.port == 6666, "the swapped-in file was believed: $found")
-        assertTrue(attestAsked.none { it.first.port == 6666 })
-        assertEquals(Found.NotRunning(ServerDiscovery.NO_SECURE_LOOKUP), found)
+                return@racing { hostDir.toFile().deleteRecursively(); Files.move(aside, hostDir) }
+            }
+            val real = dir.toRealPath()
+            assertEquals(Found.NotRunning("$real can be written by others: run chmod go-w $real"), d.find(), mode)
+        }
         assertEquals(0, swaps.get())
+        assertTrue(attestAsked.isEmpty())
     }
 
     @Test
-    fun `a normal Fedora setup is found - umask 002, group-writable folders, the data dir in the home folder`() {
+    fun `the normal layout is found - home 0700, the folders under it 0755 - and a group-writable one is refused by name`() {
         val user = System.getProperty("user.name")
         for (homeMode in listOf("rwx------", "rwxr-x---", "rwxr-xr-x")) {
-            // /tmp/…/home/<user>/.local/share/fornax/server/<host>/server.json: the folders under home made with umask 002.
-            val home = Files.createTempDirectory("fornax-fedora").resolve("home").resolve(user)
+            // /tmp/…/home/<user>/.local/share/fornax/server/<host>/server.json, checked up to home and no further.
+            val home = Files.createTempDirectory("fornax-home").resolve("home").resolve(user)
             val data = home.resolve(".local/share/fornax/server")
             write(file(), folder = data.resolve("test-box"))
-            for (d in generateSequence(data.resolve("test-box")) { it.parent }.takeWhile { it != home })
-                Files.setPosixFilePermissions(d, PosixFilePermissions.fromString("rwxrwxr-x"))
+            val chain = generateSequence(data.resolve("test-box")) { it.parent }.takeWhile { it != home }.toList()
+            for (d in chain) Files.setPosixFilePermissions(d, PosixFilePermissions.fromString("rwxr-xr-x"))
             Files.setPosixFilePermissions(home, PosixFilePermissions.fromString(homeMode))
+            // Above home is not checked: here, a folder the user shares with everyone.
+            Files.setPosixFilePermissions(home.parent, PosixFilePermissions.fromString("rwxrwxrwx"))
             val found = discovery(env = emptyMap(), home = home.toString()).find()
             assertIs<Found.Running>(found, "$homeMode: $found")
+            // umask 002: group-writable is refused, whichever folder, home included, with the folder and its fix.
+            for (d in chain + listOf(home)) { // (a Path is Iterable: `+ home` would add its names)
+                val was = Files.getPosixFilePermissions(d)
+                Files.setPosixFilePermissions(d, PosixFilePermissions.fromString("rwxrwxr-x"))
+                val real = d.toRealPath()
+                assertEquals(Found.NotRunning("$real can be written by others: run chmod go-w $real"),
+                    discovery(env = emptyMap(), home = home.toString()).find(), "$homeMode $d")
+                Files.setPosixFilePermissions(d, was)
+            }
         }
-    }
-
-    @Test
-    fun `the discovery file is read from where its folder really is, a link to it followed once`() {
-        val elsewhere = Files.createTempDirectory("fornax-elsewhere").resolve("data")
-        write(file(), folder = elsewhere.resolve("test-box"))
-        val link = Files.createSymbolicLink(dir.resolve("link"), elsewhere)
-        assertIs<Found.Running>(discovery(mapOf("FORNAX_DATA_DIR" to link.toString())).find())
     }
 
     @Test
