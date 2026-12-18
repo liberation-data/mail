@@ -129,6 +129,22 @@ class SubjectThreadingTest {
     }
 
     @Test
+    fun `the account's own address makes no one the same people`() {
+        // One subject sent to two people apart: Ada's header-less reply answers hers, not Bob's, sent later.
+        save(home, "toAda", "a", "Invoice December 2026", 1000, from = "me@example.com", to = "ada@example.org")
+        save(home, "toBob", "b", "Invoice December 2026", 2000, from = "me@example.com", to = "bob@example.org")
+        save(home, "fromAda", "c", "Re: Invoice December 2026", 3000, from = "ada@example.org", to = "me@example.com")
+        assertEquals(conv(home, "a"), conv(home, "c"))
+        assertNotEquals(conv(home, "b"), conv(home, "c"))
+        // Two people write with one subject: the account's header-less reply to the first answers hers, not the later one's.
+        save(home, "fromDi", "d", "Lake trip photos", 1000, from = "di@example.org")
+        save(home, "fromCy", "e", "Lake trip photos", 2000, from = "cy@example.org")
+        save(home, "toDi", "f", "Re: Lake trip photos", 3000, from = "Me <ME@example.com>", to = "di@example.org")
+        assertEquals(conv(home, "d"), conv(home, "f"))
+        assertNotEquals(conv(home, "e"), conv(home, "f"))
+    }
+
+    @Test
     fun `a reply with threading headers is threaded by them alone, even when what they name isn't held`() {
         save(home, "orig", "a", "Plans for Friday", 1000)
         save(home, "reply", "b", "Re: Plans for Friday", 2000, from = "me@example.com", to = "ada@example.org", headers = mapOf("in-reply-to" to "<elsewhere@x>"))

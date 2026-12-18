@@ -12,6 +12,7 @@ import org.liberationdata.mail.gmail.Ids
 import org.liberationdata.mail.gmail.ParsedMessage
 import java.nio.file.Path
 import java.util.EnumMap
+import java.util.Locale
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
 
@@ -323,6 +324,7 @@ class MailStore(file: Path) : AutoCloseable {
         )) pool[m.id] = m
         val fresh = keyed.associateBy { it.id }
         pool.putAll(fresh)
+        val own = accounts().map { it.email.lowercase(Locale.ROOT) }.toSet()
         val groups = ArrayList<Set<String>>()
         for (same in pool.values.filter { it.at != null }.groupBy { it.subjectKey }.values) {
             if (same.size < 2) continue
@@ -332,7 +334,7 @@ class MailStore(file: Path) : AutoCloseable {
                 val answered = (i - 1 downTo 0).asSequence().map { byTime[it] }
                     .takeWhile { reply.at!! - it.at!! <= Subjects.WINDOW_MS }
                     // A copy of the reply itself (in another account) is not what it answers.
-                    .firstOrNull { !(reply.messageId != null && it.messageId == reply.messageId) && Subjects.between(it, reply) }
+                    .firstOrNull { !(reply.messageId != null && it.messageId == reply.messageId) && Subjects.between(it, reply, own) }
                     ?: continue
                 if ((reply.id in fresh || answered.id in fresh) && reply.threadId != answered.threadId) groups += setOf(reply.threadId, answered.threadId)
             }

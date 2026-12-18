@@ -64,12 +64,13 @@ object Subjects {
         m.idsRead == true && m.inReplyTo == null && m.references.isNullOrEmpty() && m.subjectKey != null && isReply(m.subject)
 
     /**
-     * Whether [reply] could answer [earlier] by who they are between: its sender was among the earlier one's, or the
-     * earlier one's sender is among its recipients. Keeps a stranger's "Re: Weekly digest" out of a newsletter's.
+     * Whether [reply] could answer [earlier] by who they are between: someone besides the accounts' own addresses
+     * ([own], lowercased) is on both (sender, To or Cc). Keeps a stranger's "Re: Weekly digest" out of a newsletter's,
+     * and Ada's reply out of the same subject sent to Bob apart: the account itself is on every message it holds.
      */
-    fun between(earlier: MessageNode, reply: MessageNode): Boolean {
-        val before = listOfNotNull(earlier.fromEmail) + earlier.toEmails.orEmpty() + earlier.ccEmails.orEmpty()
-        val to = reply.toEmails.orEmpty() + reply.ccEmails.orEmpty()
-        return (reply.fromEmail != null && reply.fromEmail in before) || (earlier.fromEmail != null && earlier.fromEmail in to)
+    fun between(earlier: MessageNode, reply: MessageNode, own: Set<String>): Boolean {
+        fun people(m: MessageNode) = (listOfNotNull(m.fromEmail) + m.toEmails.orEmpty() + m.ccEmails.orEmpty()).filter { it !in own }
+        val before = people(earlier).toSet()
+        return people(reply).any { it in before }
     }
 }
