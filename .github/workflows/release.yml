@@ -172,6 +172,10 @@ jobs:
           sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.sources
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends rpm xvfb xauth libgtk-3-0t64 libnss3 libgbm1 libasound2t64 > /dev/null
+          # Ubuntu 24.04 lets AppArmor refuse unprivileged user namespaces, which Chromium's sandbox uses; Electron
+          # then falls back to its setuid helper, which isn't set up on the runner, and aborts. Allowing them here keeps
+          # the sandbox on for the tests (an installed copy is unaffected).
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
 
       # No dependency's install scripts run: the lockfile's only ones are electron-winstaller's (Squirrel, which this
       # build doesn't make) and fsevents' (a prebuilt Mac file watcher, for the dev server); Electron fetches its binary
