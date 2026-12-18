@@ -320,12 +320,11 @@ export function Compose() {
         window.clearInterval(timer)
         return
       }
-      if (i < text.length) {
-        writing.show(text.slice(0, i))
-        return
-      }
+      // Stops, keeping what is there, once the person types in the draft.
+      const done = i >= text.length
+      const writes = done ? writing.finish(text) : writing.show(text.slice(0, i))
+      if (writes && !done) return
       window.clearInterval(timer)
-      writing.finish(text)
       setDrafting(false)
       setDrafted(true)
     }, 16)

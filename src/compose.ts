@@ -157,13 +157,15 @@ export function standInDraft(theirName: string | null | undefined, myName: strin
 interface DraftRange {
   readonly from: number
   readonly to: number
+  /** The person changed the draft itself since Draft a Reply last wrote it: a draft still streaming stops there. */
+  readonly taken?: boolean
 }
 
 const draftKey = new PluginKey<DraftRange | null>('mail.draft')
 
 /*
- * Maps the draft's range through every change: text typed inside it (the draft edited) stays part of it; text typed
- * just before or just after it doesn't. Set by Draft a Reply's own transactions.
+ * Maps the draft's range through every change: text typed inside it (the draft edited) stays part of it, and marks it
+ * taken; text typed just before or just after it doesn't. Set by Draft a Reply's own transactions.
  */
 const draftTracker = new Plugin<DraftRange | null>({
   key: draftKey,
@@ -173,8 +175,16 @@ const draftTracker = new Plugin<DraftRange | null>({
       const set = tr.getMeta(draftKey) as DraftRange | undefined
       if (set !== undefined) return set
       if (!range || !tr.docChanged) return range
-      const from = tr.mapping.map(range.from, 1)
-      return { from, to: Math.max(from, tr.mapping.map(range.to, -1)) }
+      let { from, to } = range
+      let taken = range.taken ?? false
+      for (const map of tr.mapping.maps) {
+        map.forEach((oldStart, oldEnd) => {
+          if (oldStart < to && oldEnd > from) taken = true
+        })
+        from = map.map(from, 1)
+        to = Math.max(from, map.map(to, -1))
+      }
+      return { from, to, taken }
     },
   },
 })
@@ -231,13 +241,16 @@ export interface DraftTarget {
  * Draft a Reply's writing, streamed: `show` puts the text so far in the draft's place, `finish` the whole draft.
  * Only the draft's own range changes (draftRange's rule). While it streams nothing goes to the undo history; at
  * the end the draft goes in as one step of its own, so one Undo takes the whole draft back, leaving what was there
- * before (the empty line, or the earlier draft).
+ * before (the empty line, or the earlier draft). Once the person changes the draft itself while it streams, they have
+ * taken over: it stops there, keeping what is there, and `show` and `finish` return false (true while it writes).
  */
-export function streamDraft(target: DraftTarget): { show(text: string): void; finish(text: string): void } {
+export function streamDraft(target: DraftTarget): { show(text: string): boolean; finish(text: string): boolean } {
   if (!target.state.plugins.includes(draftTracker)) {
     target.updateState(target.state.reconfigure({ plugins: [...target.state.plugins, draftTracker] }))
   }
-  const start = draftRange(target.state)
+  // A new draft: what the person changed in the earlier one is now its to replace.
+  const { from, to } = draftRange(target.state)
+  const start = { from, to }
   const before: Slice = target.state.doc.slice(start.from, start.to)
   target.dispatch(target.state.tr.setMeta(draftKey, start).setMeta('addToHistory', false))
   const range = () => draftKey.getState(target.state) ?? start
@@ -252,13 +265,20 @@ export function streamDraft(target: DraftTarget): { show(text: string): void; fi
     else tr.setMeta('addToHistory', false)
     target.dispatch(tr)
   }
+  const taken = () => draftKey.getState(target.state)?.taken === true
   return {
-    show: text => put(fromPlainText(text).content, false),
+    show: text => {
+      if (taken()) return false
+      put(fromPlainText(text).content, false)
+      return true
+    },
     finish: text => {
+      if (taken()) return false
       put(before, false)
       put(fromPlainText(text).content, true)
       // The next thing typed is a step of its own, not part of the draft's.
       target.dispatch(closeHistory(target.state.tr))
+      return true
     },
   }
 }

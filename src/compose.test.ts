@@ -252,7 +252,6 @@ describe('the stand-in Draft a Reply', () => {
 
 describe('Draft a Reply (streamDraft) writes only its own draft (#5)', () => {
   const quoted = 'On Monday, Tess wrote:\n> Are you in?'
-  /** An editor's state, written to as the view would be. */
   /** An editor's state, written to as its view is; it starts as Compose's does, an empty line above the quote. */
   const editor = (above: boolean = true) => {
     const empty = fromPlainText('')
@@ -350,6 +349,59 @@ describe('Draft a Reply (streamDraft) writes only its own draft (#5)', () => {
     // What is typed next is a step of its own.
     type(t, 1, '!')
     expect(undoDepth(t.state)).toBe(depth + 2)
+  })
+
+  it('stops when the person types inside the draft while it streams, keeping what is there', () => {
+    const t = editor()
+    const writing = streamDraft(t)
+    expect(writing.show('Hi Tess,\n\nYes')).toBe(true)
+    // Into the draft's first line, after "Hi".
+    type(t, 3, ' there')
+    const taken = html(t)
+    expect(taken).toBe('<p>Hi there Tess,</p><p>Yes</p><p>On Monday, Tess wrote:</p><blockquote><p>Are you in?</p></blockquote>')
+    expect(writing.show('Hi Tess,\n\nYes, count')).toBe(false)
+    expect(writing.finish('Hi Tess,\n\nYes, count me in.')).toBe(false)
+    expect(html(t)).toBe(taken)
+  })
+
+  it('stops when the person deletes the whole draft while it streams', () => {
+    const t = editor()
+    const writing = streamDraft(t)
+    writing.show('Hi Tess,\n\nYes')
+    const quoteAt = quoteStart(t.state.doc)
+    t.dispatch(t.state.tr.delete(0, quoteAt))
+    const left = html(t)
+    expect(writing.finish('Hi Tess,\n\nYes, count me in.')).toBe(false)
+    expect(html(t)).toBe(left)
+  })
+
+  it('keeps typing outside the draft while it streams, and Undo takes back the draft first, then the typing', () => {
+    const t = editor()
+    type(t, 1, 'Quick one:')
+    const typed = html(t)
+    const writing = streamDraft(t)
+    expect(writing.show('Hi Tess,\n\nYes')).toBe(true)
+    // Into the quote, while the draft streams.
+    const inQuote = quoteStart(t.state.doc) + t.state.doc.child(t.state.doc.childCount - 2).nodeSize + 2
+    type(t, inQuote, 'really, ')
+    expect(writing.show('Hi Tess,\n\nYes, count')).toBe(true)
+    expect(writing.finish('Hi Tess,\n\nYes, count me in.')).toBe(true)
+    expect(html(t)).toBe('<p>Quick one:</p><p>Hi Tess,</p><p>Yes, count me in.</p><p>On Monday, Tess wrote:</p><blockquote><p>really, Are you in?</p></blockquote>')
+    undoOnce(t)
+    expect(html(t)).toBe('<p>Quick one:</p><p>On Monday, Tess wrote:</p><blockquote><p>really, Are you in?</p></blockquote>')
+    undoOnce(t)
+    expect(html(t)).toBe(typed)
+  })
+
+  it('keeps a quote that arrives while the draft streams below it', () => {
+    const empty = fromPlainText('')
+    let state: EditorState = editorState(empty)
+    const t = { get state() { return state }, dispatch: (tr: Transaction) => void (state = state.apply(tr)), updateState: (s: EditorState) => void (state = s) }
+    const writing = streamDraft(t)
+    writing.show('Hi')
+    t.dispatch(appendOriginal(t.state, quoted))
+    writing.finish('Hi Tess.')
+    expect(html(t)).toBe('<p>Hi Tess.</p><p>On Monday, Tess wrote:</p><blockquote><p>Are you in?</p></blockquote>')
   })
 
   it('writes the draft before a quote with no line above it', () => {
