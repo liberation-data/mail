@@ -14,6 +14,7 @@ import org.drivine.annotation.Unique
  *   (:Message)-[:LABELLED]->(:Label)
  *   (:Message)-[:HAS_BODY]->(:Body)
  *   (:Message)-[:IS]->(:MessageId)-[:REPLIES_TO|REFERS_TO]->(:MessageId)   // threads from headers
+ *   (:Split)-[:SPLITS]->(:Message)                                         // Move to a new conversation ([SplitNode])
  *
  * Every id is the provider's own, namespaced by account (`gmail:<account>:<id>`), so a resync matches what is there
  * rather than adding to it. A few values are kept on the nodes as well as in the edges (a message's sender and
@@ -22,6 +23,7 @@ import org.drivine.annotation.Unique
  */
 
 object Rel {
+    const val SPLITS = "SPLITS"
     const val OWNS = "OWNS"
     const val IN_THREAD = "IN_THREAD"
     const val SENT = "SENT"
@@ -137,7 +139,8 @@ data class MessageIdNode(
 data class ThreadNode(
     @NodeId @Unique val id: String,
     val account: String,
-    val providerId: String,
+    /** The provider's thread: a part split off one ([Splits]) has the same, so its changes reach its messages one by one. */
+    @RangeIndex val providerId: String,
     val subject: String? = null,
     /** inbox, sent, drafts, archive or trash; spam for a thread only in Spam, which no list shows. */
     val mailbox: String? = null,
@@ -162,10 +165,33 @@ data class ThreadNode(
      * means a conversation of its own, by its own id ([conversationOf]).
      */
     @RangeIndex val conversation: String? = null,
+    /**
+     * The split ([SplitNode], by its id) whose part of a provider thread this is ([Splits.part]); null for the
+     * provider's thread itself.
+     */
+    @RangeIndex val split: String? = null,
 )
 
 /** The conversation [this] thread is part of: see [ThreadNode.conversation]. */
 val ThreadNode.conversationOf: String get() = conversation ?: id
+
+/**
+ * A message moved to a new conversation by the person (Move to a new conversation): the user's decision, kept so that
+ * every later threading run honours it ([MailStore.splitOff], [Splits]). The message and the messages that answer it
+ * by their headers are put in a part of their provider threads of their own, which joins nothing outside it. Per
+ * account; the provider's own thread (Gmail's threadId) is never changed on the server. Undo deletes it
+ * ([MailStore.rejoin]).
+ */
+@NodeFragment(labels = ["Split"])
+data class SplitNode(
+    /** The message's node id, which stays the same through a resync (and an IMAP move). */
+    @NodeId @Unique val id: String,
+    @RangeIndex val account: String,
+    /** The message's Message-ID header, for reading the graph; the split goes by [id]. */
+    val messageId: String? = null,
+    /** When it was made, epoch millis. */
+    val at: Long,
+)
 
 /** Someone mail is from or to, by email address (lowercased). */
 @NodeFragment(labels = ["Person"])

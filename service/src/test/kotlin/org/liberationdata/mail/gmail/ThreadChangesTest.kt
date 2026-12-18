@@ -79,6 +79,8 @@ class ThreadChangesTest {
                 answer(ex, 400, mapOf("error" to "body"))
             call == "POST /threads/gt1/trash" -> gmail.values.forEach { it.add("TRASH") }.also { answer(ex, 200, mapOf<String, Any>()) }
             call == "POST /threads/gt1/untrash" -> gmail.values.forEach { it.remove("TRASH") }.also { answer(ex, 200, mapOf<String, Any>()) }
+            call.startsWith("POST /messages/") && call.endsWith("/trash") -> gmail.getValue(path.split('/')[2]).add("TRASH").also { answer(ex, 200, mapOf<String, Any>()) }
+            call.startsWith("POST /messages/") && call.endsWith("/untrash") -> gmail.getValue(path.split('/')[2]).remove("TRASH").also { answer(ex, 200, mapOf<String, Any>()) }
             else -> answer(ex, 404, mapOf("error" to "no"))
         }
     }
@@ -125,6 +127,26 @@ class ThreadChangesTest {
         changes().apply(thread, ThreadChange(unread = true, flagged = true))
         assertEquals(setOf("gm2"), gmail.filterValues { "STARRED" in it }.keys)
         assertTrue("UNREAD" !in gmail.getValue("gm3"))
+    }
+
+    @Test
+    fun `a conversation split off a Gmail thread is changed a message at a time, the rest of Gmail's thread left alone`() {
+        val split = (store.splitOff(Ids.message(acct, "gm2")) as MailStore.SplitResult.Done).split
+        val part = org.liberationdata.mail.store.Splits.part(thread, split)
+        changes().apply(part, ThreadChange(mailbox = "archive", unread = false))
+        assertEquals(setOf("INBOX", "CATEGORY_PROMOTIONS"), gmail.getValue("gm1"))
+        assertEquals(setOf("CATEGORY_PROMOTIONS"), gmail.getValue("gm2"))
+        assertEquals("archive", store.thread(part)!!.mailbox)
+        assertEquals("inbox", shown().mailbox)
+        changes().apply(part, ThreadChange(mailbox = "trash"))
+        changes().apply(part, ThreadChange(mailbox = "inbox"))
+        assertEquals(setOf("INBOX", "CATEGORY_PROMOTIONS"), gmail.getValue("gm2"))
+        assertEquals(setOf("INBOX", "CATEGORY_PROMOTIONS"), gmail.getValue("gm1"))
+        assertTrue(requests.none { it.startsWith("POST /threads/") }, "never Gmail's whole thread: ${requests}")
+        // Gmail's thread itself, while split, is changed a message at a time too.
+        changes().apply(thread, ThreadChange(mailbox = "archive"))
+        assertEquals(setOf("CATEGORY_PROMOTIONS"), gmail.getValue("gm1"))
+        assertEquals(setOf("INBOX", "CATEGORY_PROMOTIONS"), gmail.getValue("gm2"))
     }
 
     @Test
@@ -211,9 +233,12 @@ class ThreadChangesTest {
     fun `no id can make a write's path name another call`() {
         fun allowed(w: String) = GmailClient.WRITES.any { it.matches(w) }
         assertTrue(allowed("POST /threads/18c2f0a9b/modify") && allowed("POST /messages/18c2f0a9b/modify"))
+        // A message to the Trash and back, for a thread split here: Gmail empties the Trash, Mail deletes nothing.
+        assertTrue(allowed("POST /messages/18c2f0a9b/trash") && allowed("POST /messages/18c2f0a9b/untrash"))
         for (w in listOf(
             "POST /threads/../modify", "POST /messages/./modify", "POST /threads/%2E%2E/trash", "POST /messages/a%2Fb/modify",
-            "POST /threads/x/modify/../../messages/send", "POST /messages/x/send", "POST /threads/x/delete", "POST /messages/x/trash",
+            "POST /threads/x/modify/../../messages/send", "POST /messages/x/send", "POST /threads/x/delete", "POST /messages/x/delete",
+            "POST /messages/../threads/x/trash", "POST /messages/x/trash/../../send",
         )) assertFalse(allowed(w), w)
     }
 }

@@ -588,6 +588,16 @@ textarea {
   pointer-events: auto;
 }
 
+/* A message's ⋯ button, its own menu, after the time: above the head's button, as the names are. */
+.message-head:has(.message-more) {
+  grid-template-columns: auto 1fr auto auto;
+}
+
+.message-head > .message-more {
+  pointer-events: auto;
+  margin-block: calc(-1 * var(--desk-space-2));
+}
+
 .message-who {
   display: flex;
   flex-direction: column;

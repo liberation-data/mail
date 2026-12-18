@@ -589,3 +589,40 @@ describe('conversations', () => {
     expect(store.accountHolding('a-1')).toBe('me@home.example')
   })
 })
+
+describe('Move to a new conversation', () => {
+  it('moves the message into a conversation of its own, and Undo joins it again', async () => {
+    const ride = get('t-ride')
+    expect(store.canSplit(ride, 'm-ride-2')).toBe(true)
+    expect(await store.splitOff('m-ride-2')).toEqual({ label: 'Move to a new conversation' })
+    expect(get('t-ride').messages.map(m => m.id)).toEqual(['m-ride-1', 'm-ride-3'])
+    const fresh = store.allThreads().find(t => t.messages.some(m => m.id === 'm-ride-2'))!
+    expect(fresh.id).not.toBe('t-ride')
+    expect(fresh.subject).toBe(ride.subject)
+    // Its own row in the list, as the reader shows it.
+    expect(store.asConversations(store.threadsIn(store.allThreads(), ride.mailbox)).some(r => r.id === fresh.id)).toBe(true)
+    expect(store.conversationById('t-ride')!.messages).toHaveLength(2)
+    expect(store.undo()).toBe('Move to a new conversation')
+    expect(get('t-ride').messages.map(m => m.id)).toEqual(['m-ride-1', 'm-ride-2', 'm-ride-3'])
+    expect(store.threadById(fresh.id)).toBeUndefined()
+  })
+
+  it('is not offered for the first message, nor in a conversation of one', () => {
+    expect(store.canSplit(get('t-ride'), 'm-ride-1')).toBe(false)
+    expect(store.canSplit(get('t-falls'), 'm-falls-1')).toBe(false)
+  })
+
+  it('with the Mail service, asks it, and Undo asks it to join them again', async () => {
+    const calls: string[] = []
+    store.setSplitter({
+      split: async id => (calls.push(`split ${id}`), { split: 's1' }),
+      rejoin: async id => (calls.push(`rejoin ${id}`), null),
+    })
+    expect(await store.splitOff('m-ride-2')).toEqual({ label: 'Move to a new conversation' })
+    expect(get('t-ride').messages).toHaveLength(3)
+    store.undo()
+    expect(calls).toEqual(['split m-ride-2', 'rejoin s1'])
+    store.setSplitter({ split: async () => ({ error: 'That message is gone.' }), rejoin: async () => null })
+    expect(await store.splitOff('m-ride-3')).toEqual({ error: 'That message is gone.' })
+  })
+})

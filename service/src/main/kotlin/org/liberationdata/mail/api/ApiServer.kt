@@ -222,6 +222,8 @@ class ApiServer(
         if (ex.requestMethod == "GET" && ex.requestURI.rawPath == "/api/ready") return send(ex, 200, mapOf("service" to "mail", "ready" to true))
         if (ex.requestMethod == "POST" && ex.requestURI.rawPath == "/api/send") return sendMail(ex)
         if (ex.requestMethod == "POST" && ex.requestURI.rawPath == "/api/threads/change") return changeThreads(ex)
+        if (ex.requestMethod == "POST" && ex.requestURI.rawPath == "/api/conversations/split") return splitConversation(ex)
+        if (ex.requestMethod == "POST" && ex.requestURI.rawPath == "/api/conversations/rejoin") return rejoinConversation(ex)
         if (ex.requestMethod == "PUT" && ex.requestURI.rawPath == "/api/preferences") return putPreferences(ex)
         if (ex.requestURI.rawPath.startsWith("/api/accounts/") && ex.requestMethod in setOf("POST", "PUT", "DELETE")) return accountWrite(ex)
         if (ex.requestMethod != "GET") return send(ex, 405, mapOf("error" to "GET only"))
@@ -462,6 +464,37 @@ class ApiServer(
             }
         }
         send(ex, 200, mapOf("failed" to failed))
+    }
+
+    /** A write's JSON body after the secret, or null with the refusal sent. */
+    private fun writeBody(ex: HttpExchange): com.fasterxml.jackson.databind.JsonNode? {
+        if (!authorized(ex)) return null.also { send(ex, 403, mapOf("error" to "Only the Mail app can change mail.")) }
+        if (!jsonBody(ex)) return null.also { send(ex, 415, mapOf("error" to "JSON only")) }
+        return runCatching { json.readTree(ex.requestBody.readNBytes(64 * 1024)) }.getOrNull()
+            ?: null.also { send(ex, 400, mapOf("error" to "Not something Mail understands.")) }
+    }
+
+    /**
+     * POST /api/conversations/split `{message}`: Move to a new conversation ([MailStore.splitOff]), here only (the
+     * provider's own thread isn't changed). Answers the split's id, for Undo, and the threads changed, for the window
+     * to load again; a refusal says why, in words.
+     */
+    private fun splitConversation(ex: HttpExchange) {
+        val body = writeBody(ex) ?: return
+        val id = body.path("message").takeIf { it.isTextual }?.asText() ?: return send(ex, 400, mapOf("error" to "Name a message."))
+        if (Ids.accountOf(id) !in shown()) return send(ex, 404, mapOf("error" to "That message is gone."))
+        when (val r = store.splitOff(id)) {
+            is MailStore.SplitResult.Done -> send(ex, 200, mapOf("split" to r.split, "threads" to r.threads))
+            is MailStore.SplitResult.Refused -> send(ex, 409, mapOf("error" to r.why))
+        }
+    }
+
+    /** POST /api/conversations/rejoin `{split}`: Undo of a split ([MailStore.rejoin]). Answers the threads changed. */
+    private fun rejoinConversation(ex: HttpExchange) {
+        val body = writeBody(ex) ?: return
+        val id = body.path("split").takeIf { it.isTextual }?.asText() ?: return send(ex, 400, mapOf("error" to "Name a split."))
+        if (Ids.accountOf(id) !in shown()) return send(ex, 404, mapOf("error" to "That conversation is gone."))
+        send(ex, 200, mapOf("threads" to (store.rejoin(id) ?: emptySet())))
     }
 
     /** POST /api/send: the secret first, then the body, then Gmail. Refusals say what to do, for Compose to show. */
@@ -707,7 +740,9 @@ class ApiServer(
     /** Threads for [query], best first: each thread once, scored by its best message, with that message's passage. */
     private fun search(shown: Set<String>, query: String, limit: Int): List<HitJson> {
         val s = search ?: return emptyList()
-        val hits = s.search(query, limit * 5).groupBy { it.threadId }.mapValues { (_, v) -> v.maxBy { it.score } }
+        // Each hit in its message's thread now: a split moves messages to another thread, which the index doesn't know.
+        val found = s.search(query, limit * 5).let { hs -> val now = store.messages(hs.map { it.messageId }).associate { it.id to it.threadId }; hs.map { it.copy(threadId = now[it.messageId] ?: it.threadId) } }
+        val hits = found.groupBy { it.threadId }.mapValues { (_, v) -> v.maxBy { it.score } }
         val threads = store.threadsById(hits.keys).filter { it.account in shown && it.mailbox != null && it.mailbox != "spam" }.associateBy { it.id }
         val best = hits.values.filter { it.threadId in threads }.sortedByDescending { it.score }.take(limit)
         val rendered = render(best.map { threads[it.threadId]!! }).associateBy { it.id }
@@ -752,10 +787,13 @@ class ApiServer(
             }
             f.files += files
         }
-        for (h in s.searchFiles(query, limit * 3)) add(h.threadId, h.messageId, h.score, listOf(h.attachmentId), null)
+        val fileHits = s.searchFiles(query, limit * 3)
         val byText = s.search(query, limit * 3)
+        // Each in its message's thread now, as in [search].
+        val now = store.messages((fileHits.map { it.messageId } + byText.map { it.messageId }).distinct()).associate { it.id to it.threadId }
+        for (h in fileHits) add(now[h.messageId] ?: h.threadId, h.messageId, h.score, listOf(h.attachmentId), null)
         val listed = store.attachmentsOf(byText.map { it.messageId }.distinct())
-        for (h in byText) add(h.threadId, h.messageId, h.score * 0.5, listed[h.messageId].orEmpty().filter { it.listed == true }.map { it.id }, h.passage)
+        for (h in byText) add(now[h.messageId] ?: h.threadId, h.messageId, h.score * 0.5, listed[h.messageId].orEmpty().filter { it.listed == true }.map { it.id }, h.passage)
         val threads = store.threadsById(found.keys).filter { it.account in shown && it.mailbox != null && it.mailbox != "spam" }.associateBy { it.id }
         val best = found.entries.filter { it.key in threads }.sortedByDescending { it.value.score }.take(limit)
         val rendered = render(best.map { threads[it.key]!! }).associateBy { it.id }

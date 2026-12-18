@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from 'react'
 import { addPeople, knownPeople, ME } from './data'
 import type { Attachment, MailboxId, Message, Person, Thread } from './data'
-import { allThreads, mergeThreads, replaceThreads, setBodies, setChangeSink, threadById } from './store'
+import { allThreads, mergeThreads, replaceThreads, setBodies, setChangeSink, setSplitter, threadById } from './store'
 import type { Change, ViewId } from './store'
 import type { Filters, Hit } from './search'
 import type { MediaKind } from './others'
@@ -574,5 +574,47 @@ export async function sendChanges(ids: readonly string[], change: Change, fetche
   return failed
 }
 
+/** A write's refusal in words: the service's own, or what went wrong reaching it. */
+async function refusal(res: Response): Promise<string> {
+  const said = (await res.json().catch(() => null)) as { error?: string } | null
+  return said?.error ?? `The Mail service said no (HTTP ${res.status}).`
+}
+
+const postJson = (fetcher: typeof fetch, url: string, body: unknown) =>
+  fetcher(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+
+/**
+ * Move to a new conversation through the Mail service (POST /api/conversations/split): the message and those that
+ * answer it go, here only (Gmail's own thread isn't changed). The threads it changed are loaded again before it
+ * answers, so the reader and the list show the split. Never throws.
+ */
+export async function splitConversation(message: string, fetcher: typeof fetch = fetch): Promise<{ split: string } | { error: string }> {
+  try {
+    const res = await postJson(fetcher, '/api/conversations/split', { message })
+    if (!res.ok) return { error: await refusal(res) }
+    const { split, threads } = (await res.json()) as { split: string; threads: string[] }
+    await refreshThreads(threads, fetcher)
+    return { split }
+  } catch {
+    return { error: 'Mail couldn’t reach its service.' }
+  }
+}
+
+/** Undo of [splitConversation] (POST /api/conversations/rejoin), the threads it changed loaded again. Null when done. */
+export async function rejoinConversation(split: string, fetcher: typeof fetch = fetch): Promise<{ error: string } | null> {
+  try {
+    const res = await postJson(fetcher, '/api/conversations/rejoin', { split })
+    if (!res.ok) return { error: await refusal(res) }
+    const { threads } = (await res.json()) as { threads: string[] }
+    await refreshThreads(threads, fetcher)
+    return null
+  } catch {
+    return { error: 'Mail couldn’t reach its service.' }
+  }
+}
+
 // With real mail, what this window changes is saved to Gmail.
-if (SOURCE === 'service') setChangeSink((ids, change) => sendChanges(ids, change), ids => void refreshThreads(ids).catch(() => {}))
+if (SOURCE === 'service') {
+  setChangeSink((ids, change) => sendChanges(ids, change), ids => void refreshThreads(ids).catch(() => {}))
+  setSplitter({ split: id => splitConversation(id), rejoin: id => rejoinConversation(id) })
+}

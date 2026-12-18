@@ -204,6 +204,8 @@ function MailMenuBar() {
         menuCommand('Mark as read or unread', Commands.toggleRead, { shortcut: 'mod+shift+m' }),
         menuCommand('Archive', Commands.archive, { shortcut: 'mod+ctrl+a' }),
         menuCommand('Move to Trash', Commands.trash, { shortcut: 'mod+backspace' }),
+        menuSeparator(),
+        menuCommand('Move to a new conversation', Commands.splitOff),
       ],
     },
     {
