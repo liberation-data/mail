@@ -48,14 +48,27 @@ function safeName(name) {
  * Whether a file's content is a program or a web page, whatever its name: Linux opens a file by its content as well as
  * its name (an SVG named chart.png opens as an SVG, in a browser where that's the default), so the name alone is not
  * enough. Looks at its start: an executable's magic number, a script's #!, a .desktop entry, or markup that is a web
- * page or an SVG (only when the file starts with it, so a message or a note that quotes some isn't refused).
+ * page or an SVG, or XML with a stylesheet (only when the file starts with it, after any XML declaration, comments and
+ * doctype, so a message or a note that quotes some isn’t refused).
  */
 function runnable(bytes) {
-  const head = Buffer.from(bytes.subarray(0, 1024)).toString('latin1');
-  if (/^(\x7fELF|MZ|\xfe\xed\xfa[\xce\xcf]|[\xce\xcf]\xfa\xed\xfe|\xca\xfe\xba\xbe)/.test(head)) return true;
-  const text = head.replace(/^\xef\xbb\xbf/, '').trimStart();
-  if (text.startsWith('#!') || /^\s*\[desktop entry\]/im.test(text)) return true;
-  return text.startsWith('<') && /<(svg|html|script)\b|<!doctype html|www\.w3\.org\/(1999\/xhtml|2000\/svg)/i.test(text);
+  const head = Buffer.from(bytes.subarray(0, 64 * 1024));
+  const raw = head.subarray(0, 1024).toString('latin1');
+  if (/^(\x7fELF|MZ|\xfe\xed\xfa[\xce\xcf]|[\xce\xcf]\xfa\xed\xfe|\xca\xfe\xba\xbe)/.test(raw)) return true;
+  // Text as a browser reads it: UTF-16 by its byte-order mark, else byte by byte.
+  let text;
+  if (raw.startsWith('\xff\xfe')) text = head.subarray(2).toString('utf16le');
+  else if (raw.startsWith('\xfe\xff')) text = Buffer.from(head.subarray(2, head.length - (head.length % 2))).swap16().toString('utf16le');
+  else text = head.toString('latin1').replace(/^\xef\xbb\xbf/, '');
+  text = text.trimStart();
+  if (text.startsWith('#!') || /^\s*\[desktop entry\]/im.test(text.slice(0, 1024))) return true;
+  if (!text.startsWith('<')) return false;
+  // XML a browser would style (XSLT can make a web page of it), or markup whose first element, after the
+  // declaration, comments and doctype however long, is a web page's or an SVG's.
+  const prolog = /^(\s+|<\?[\s\S]*?\?>|<!--[\s\S]*?-->|<!doctype[^>]*>)*/i.exec(text)[0];
+  if (/<\?xml-stylesheet\b/i.test(prolog)) return true;
+  const root = text.slice(prolog.length, prolog.length + 1024);
+  return /<(svg|html|script)\b|<!doctype html|www\.w3\.org\/(1999\/xhtml|2000\/svg)/i.test(text.slice(0, 1024) + root);
 }
 
 /** An attachment id as the service gives them: printable, short, no path. */

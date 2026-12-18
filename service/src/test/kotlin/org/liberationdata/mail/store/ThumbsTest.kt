@@ -156,6 +156,53 @@ class ThumbsTest {
     }
 
     @Test
+    fun `a picture's read stops once its drawing thread is interrupted, so its turn comes back`() {
+        val big = file("big.png", Samples.bombPng(7_000, 7_000, filled = true))
+        var started = System.nanoTime()
+        assertNotNull(Thumbnailer.picture(big, Thumbnailer.SIZE))
+        val whole = (System.nanoTime() - started) / 1_000_000
+        var result: BufferedImage? = null
+        val reading = Thread { result = runCatching { Thumbnailer.picture(big, Thumbnailer.SIZE) }.getOrNull() }
+        reading.start()
+        Thread.sleep(whole / 4)
+        started = System.nanoTime()
+        reading.interrupt()
+        reading.join()
+        val after = (System.nanoTime() - started) / 1_000_000
+        assertNull(result)
+        assertTrue(after < whole / 2, "read on for $after ms of $whole after the interrupt")
+    }
+
+    @Test
+    fun `a draw given up on before its thread started still gives its turn back`() {
+        // A pool whose only thread is busy: the draws queue behind it, and the time limit cancels them unstarted.
+        val busy = java.util.concurrent.Executors.newSingleThreadExecutor()
+        val gate = java.util.concurrent.CountDownLatch(1)
+        try {
+            busy.submit { gate.await() }
+            repeat(Thumbnailer.CONCURRENT) {
+                assertEquals(Drawn.None, Thumbnailer.draw(timeLimitMs = 50, on = busy) { "never" })
+            }
+            val started = System.nanoTime()
+            assertEquals(Drawn.Made("ok"), Thumbnailer.draw { "ok" })
+            assertTrue((System.nanoTime() - started) / 1_000_000 < 5_000, "waited for turns never given back")
+        } finally {
+            gate.countDown()
+            busy.shutdownNow()
+        }
+    }
+
+    @Test
+    fun `a thumbnail made while its message is deleted is deleted too`() {
+        val photo = attachment("m1", 1000, "photo.jpg", "image/jpeg", Samples.picture(300, 200))
+        val node = store.attachment(photo)!!
+        val path = files.file(node.localPath!!)!!
+        store.deleteMessages(listOf(Ids.message(acct, "m1")))
+        assertFalse(Thumbs(store, files).make(node, path))
+        Files.list(path.parent).use { listed -> assertFalse(listed.anyMatch { it.fileName.toString().endsWith(".thumb.jpg") }) }
+    }
+
+    @Test
     fun `a phone photo's EXIF orientation is read and applied`() {
         assertEquals(6, Thumbnailer.orientationOf(Samples.exifHead(6)))
         assertEquals(8, Thumbnailer.orientationOf(Samples.exifHead(8, intel = true)))

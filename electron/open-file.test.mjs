@@ -94,9 +94,24 @@ describe('Open', () => {
       'report.pdf': '\x7fELF\x02\x01\x01',
       'invoice.pdf': 'MZ\x90\x00\x03',
     }
-    for (const [name, content] of Object.entries(disguised)) {
+    const utf16 = (bom, text, le) => {
+      const body = Buffer.from(text, 'utf16le')
+      if (!le) body.swap16()
+      return Buffer.concat([Buffer.from(bom, 'latin1'), body])
+    }
+    const bytes = {
+      ...Object.fromEntries(Object.entries(disguised).map(([name, content]) => [name, Buffer.from(content, 'latin1')])),
+      // Text in UTF-16 (a byte-order mark first), as a browser reads it.
+      'utf16.txt': utf16('\xff\xfe', '<html><script>x</script></html>', true),
+      'utf16be.png': utf16('\xfe\xff', '<svg xmlns="http://www.w3.org/2000/svg"><script>x</script></svg>', false),
+      // A long comment or doctype before the root, past the first kilobyte.
+      'padded.png': Buffer.from(`<?xml version="1.0"?>\n<!-- ${'x'.repeat(5000)} -->\n<!DOCTYPE svg>\n<svg><script>x</script></svg>`),
+      // XML with a stylesheet a browser applies (XSLT can make a web page of it, scripts and all).
+      'styled.xml': Buffer.from('<?xml version="1.0"?><?xml-stylesheet type="text/xsl" href="#s"?><doc/>'),
+    }
+    for (const [name, content] of Object.entries(bytes)) {
       const opened = []
-      const opener = createOpener({ service: () => 'http://x', openPath: async p => (opened.push(p), ''), fetcher: serving(Buffer.from(content, 'latin1')).fetcher, tmp: tmp() })
+      const opener = createOpener({ service: () => 'http://x', openPath: async p => (opened.push(p), ''), fetcher: serving(content).fetcher, tmp: tmp() })
       expect((await opener.open('id', name)).error, name).toMatch(/run a program/)
       expect(opened, name).toEqual([])
     }

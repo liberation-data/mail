@@ -220,11 +220,12 @@ class ContentFetcher(
     fun runOnce(account: String, stop: () -> Boolean = { false }) {
         try {
             reindexIfEmpty()
-            // Newest first: once the bodies reach past the recent months, those months' files are fetched before the rest.
+            // Newest first: once the bodies reach past the recent months, those months' files are fetched before the rest
+            // (with All too, so choosing more doesn't keep the recent files waiting for every body).
             var preloaded = false
             while (!stop() && backfill(account) > 0) {
-                val since = Preload.since(clock(), download())
-                if (!preloaded && since != null && (oldestTaken ?: Long.MAX_VALUE) < since) {
+                val recent = Preload.since(clock(), download())?.let { Preload.since(clock(), Download.RECENT) }
+                if (!preloaded && recent != null && (oldestTaken ?: Long.MAX_VALUE) < recent) {
                     preload(account, stop)
                     preloaded = true
                 }

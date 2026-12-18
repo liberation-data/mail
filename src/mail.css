@@ -800,7 +800,10 @@ img.quicklook-picture.photo {
 
 .quicklook-pages img {
   display: block;
-  max-inline-size: min(100%, 900px);
+  /* A page's size before it is drawn (A4's shape), so the pages out of sight aren't all asked for at once: an image
+     with no size yet is 0 px tall, and every lazy one counts as in view. Pages are drawn 1600 px, so seldom narrower. */
+  inline-size: min(100%, 900px);
+  aspect-ratio: auto 210 / 297;
   block-size: auto;
   background: #fff;
   box-shadow: 0 1px 3px color-mix(in srgb, var(--desk-ink) 25%, transparent);

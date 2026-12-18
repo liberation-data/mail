@@ -19,13 +19,17 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.util.Locale
 import java.util.concurrent.ExecutionException
+import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 import javax.imageio.IIOImage
 import javax.imageio.ImageIO
+import javax.imageio.ImageReader
 import javax.imageio.ImageWriteParam
+import javax.imageio.event.IIOReadProgressListener
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -50,7 +54,7 @@ sealed interface Drawn<out T> {
  *   with PDFBox's memory for the document held to [PDF_MEMORY] in memory (never temp files: the mail stays in the
  *   owner-only directory) and pictures in it subsampled.
  * - **Every draw** runs on a thread of its own ([draw]), [CONCURRENT] at a time, within [TIME_LIMIT_MS]; anything it
- *   throws, out-of-memory included, is no thumbnail. A PDF's drawing stops when the limit interrupts it; a draw
+ *   throws, out-of-memory included, is no thumbnail. A picture's read and a PDF's drawing stop when the limit interrupts them; a draw
  *   that won't stop holds its turn, so a few bad files can only ever stall thumbnails, never pile up threads.
  */
 object Thumbnailer {
@@ -119,10 +123,13 @@ object Thumbnailer {
      * Runs [block] on a drawing thread, at most [CONCURRENT] at once, giving up on it after [TIME_LIMIT_MS] (it is
      * interrupted; one that ignores that keeps its turn until it ends). Whatever it throws is [Drawn.None].
      */
-    internal fun <T : Any> draw(timeLimitMs: Long = TIME_LIMIT_MS, block: () -> T?): Drawn<T> {
+    internal fun <T : Any> draw(timeLimitMs: Long = TIME_LIMIT_MS, on: ExecutorService = threads, block: () -> T?): Drawn<T> {
         if (!turns.tryAcquire(WAIT_MS, TimeUnit.MILLISECONDS)) return Drawn.Busy
+        // The turn is given back once: by the task when it runs, or by the canceller when it never will.
+        val claimed = AtomicBoolean()
         val task = try {
-            threads.submit<T?> {
+            on.submit<T?> {
+                if (!claimed.compareAndSet(false, true)) return@submit null
                 try {
                     block()
                 } catch (_: Throwable) {
@@ -136,15 +143,21 @@ object Thumbnailer {
             turns.release()
             return Drawn.Busy
         }
+        fun cancel() {
+            task.cancel(true)
+            if (claimed.compareAndSet(false, true)) turns.release()
+        }
         return try {
             task.get(timeLimitMs, TimeUnit.MILLISECONDS)?.let { Drawn.Made(it) } ?: Drawn.None
         } catch (_: TimeoutException) {
-            task.cancel(true)
+            cancel()
             Drawn.None
         } catch (_: ExecutionException) {
             Drawn.None
+        } catch (_: CancellationException) {
+            Drawn.None
         } catch (_: InterruptedException) {
-            task.cancel(true)
+            cancel()
             Thread.currentThread().interrupt()
             Drawn.Busy
         }
@@ -164,12 +177,32 @@ object Thumbnailer {
                 // Read every s-th pixel: still at least twice the size wanted, for a smooth scale after.
                 val step = max(1, max(w, h) / (size * 2))
                 val param = reader.defaultReadParam.apply { if (step > 1) setSourceSubsampling(step, step, 0, 0) }
-                reader.read(0, param)
+                // ImageIO doesn't heed interrupts: the reader is aborted when [draw]'s limit interrupts this thread, so
+                // a picture that reads for too long gives its turn back, and what it read is not a thumbnail.
+                reader.addIIOReadProgressListener(StopWhenInterrupted)
+                reader.read(0, param).takeUnless { Thread.currentThread().isInterrupted }
+                    ?: throw CancellationException("drawing stopped")
             } finally {
                 reader.dispose()
             }
         } ?: return null
         return oriented(fit(image, size), orientation(path))
+    }
+
+    /** Aborts a picture's read, at its next row or so, once its thread is interrupted. */
+    private object StopWhenInterrupted : IIOReadProgressListener {
+        private fun check(source: ImageReader) {
+            if (Thread.currentThread().isInterrupted) source.abort()
+        }
+        override fun imageStarted(source: ImageReader, imageIndex: Int) = check(source)
+        override fun imageProgress(source: ImageReader, percentageDone: Float) = check(source)
+        override fun sequenceStarted(source: ImageReader, minIndex: Int) {}
+        override fun sequenceComplete(source: ImageReader) {}
+        override fun imageComplete(source: ImageReader) {}
+        override fun thumbnailStarted(source: ImageReader, imageIndex: Int, thumbnailIndex: Int) {}
+        override fun thumbnailProgress(source: ImageReader, percentageDone: Float) {}
+        override fun thumbnailComplete(source: ImageReader) {}
+        override fun readAborted(source: ImageReader) {}
     }
 
     /**
@@ -334,15 +367,24 @@ class Thumbs(private val store: MailStore, private val files: ContentFiles, priv
 
     /** Makes and records [a]'s thumbnail from its file at [path]; true when it has one now. */
     fun make(a: AttachmentNode, path: Path): Boolean = when (val t = Thumbnailer.thumbnail(path, a.mimeType, a.name)) {
-        is Drawn.Made -> {
-            store.setThumb(a.id, files.saveThumb(a.id, t.value))
-            true
-        }
+        is Drawn.Made -> record(a.id, t.value)
         Drawn.None -> {
             store.markNoThumb(a.id)
             false
         }
         Drawn.Busy -> false
+    }
+
+    /**
+     * Saves a thumbnail and records it on its Attachment. One whose Attachment went meanwhile (its message deleted, its
+     * account signed out) is deleted again: what deleted it couldn't know of it. False then.
+     */
+    private fun record(id: String, jpeg: ByteArray): Boolean {
+        val rel = files.saveThumb(id, jpeg)
+        store.setThumb(id, rel)
+        if (store.attachment(id) != null) return true
+        files.delete(listOf(rel))
+        return false
     }
 
     /**
@@ -366,8 +408,7 @@ class Thumbs(private val store: MailStore, private val files: ContentFiles, priv
                 }
                 when (val t = Thumbnailer.thumbnail(path, a.mimeType, a.name)) {
                     is Drawn.Made -> {
-                        store.setThumb(a.id, files.saveThumb(a.id, t.value))
-                        made++
+                        if (record(a.id, t.value)) made++
                         progressed = true
                     }
                     Drawn.None -> {

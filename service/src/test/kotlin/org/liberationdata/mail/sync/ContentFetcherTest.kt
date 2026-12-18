@@ -37,6 +37,8 @@ class ContentFetcherTest {
     /** The message ids asked for in full, in order. */
     private val fullGets = Collections.synchronizedList(mutableListOf<String>())
     private val attachmentGets = Collections.synchronizedList(mutableListOf<String>())
+    /** Bodies and files asked for, in order: "body <id>", "file <id>". */
+    private val events = Collections.synchronizedList(mutableListOf<String>())
     private val day = 86_400_000L
     private val now = 1000 * day
     private val acct = Ids.account("me@example.com")
@@ -78,6 +80,7 @@ class ContentFetcherTest {
             parts.size == 2 && parts[0] == "messages" -> {
                 val id = parts[1]
                 fullGets += id
+                events += "body $id"
                 if (id !in ages) return reply(ex, 404, mapOf("error" to mapOf("code" to 404)))
                 // m3's attachmentId changes between fetches, as Gmail's do: the first one handed out stops working.
                 val p = payload(id).let { if (id == "m3" && fullGets.count { it == "m3" } > 1) json.readValue(json.writeValueAsString(it).replace("att-m3", "att-m3-new"), Map::class.java) else it }
@@ -85,6 +88,7 @@ class ContentFetcherTest {
             }
             parts.size == 4 && parts[2] == "attachments" -> {
                 attachmentGets += "${parts[1]}/${parts[3]}"
+                events += "file ${parts[1]}"
                 if (parts[3] == "att-m3") return reply(ex, 400, mapOf("error" to mapOf("code" to 400, "errors" to listOf(mapOf("reason" to "invalidArgument")))))
                 val bytes = fileBytes[parts[1]] ?: "PDF".toByteArray()
                 reply(ex, 200, mapOf("size" to bytes.size, "data" to Parts.b64(bytes)))
@@ -211,6 +215,19 @@ class ContentFetcherTest {
                 assertEquals(6, store.contentCounts(acct).files)
                 // Newest first.
                 assertEquals(listOf("m6", "m5", "m4", "m3", "m2", "m1"), attachmentGets.map { it.substringBefore('/') }.distinct())
+            }
+        }
+    }
+
+    @Test
+    fun `Download all fetches the recent files ahead as soon as the bodies reach past them, as Recent does`() {
+        MailStore(dir.resolve("mail.db")).use { store ->
+            seed(store)
+            fetcher(store, batch = 2, download = { Download.ALL }).use { f ->
+                f.runOnce(acct)
+                assertEquals(6, store.contentCounts(acct).files)
+                // m1's body, the oldest, comes after the recent files, not after every body.
+                assertTrue(events.indexOf("file m6") in 0 until events.indexOf("body m1"), events.toString())
             }
         }
     }

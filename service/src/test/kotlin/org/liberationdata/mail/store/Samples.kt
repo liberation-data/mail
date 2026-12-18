@@ -69,9 +69,10 @@ object Samples {
 
     /**
      * A tiny PNG whose header claims a picture [w] by [h] (a decompression bomb's opening): its data is a few bytes, so
-     * only reading the size first keeps it from costing w × h × 4 bytes.
+     * only reading the size first keeps it from costing w × h × 4 bytes. [filled]: every row there (all black), a
+     * real picture that takes a while to read, in a file of a few hundred KB.
      */
-    fun bombPng(w: Int = 100_000, h: Int = 100_000): ByteArray {
+    fun bombPng(w: Int = 100_000, h: Int = 100_000, filled: Boolean = false): ByteArray {
         val out = ByteArrayOutputStream()
         val data = DataOutputStream(out)
         data.write(byteArrayOf(0x89.toByte(), 'P'.code.toByte(), 'N'.code.toByte(), 'G'.code.toByte(), 0x0D, 0x0A, 0x1A, 0x0A))
@@ -86,7 +87,9 @@ object Samples {
             DataOutputStream(b).apply { writeInt(w); writeInt(h); writeByte(8); writeByte(2); writeByte(0); writeByte(0); writeByte(0) }
         }.toByteArray()
         chunk("IHDR", ihdr)
-        chunk("IDAT", java.util.zip.Deflater().run { setInput(ByteArray(64)); finish(); val b = ByteArray(128); val n = deflate(b); b.copyOf(n) })
+        val idat = if (!filled) java.util.zip.Deflater().run { setInput(ByteArray(64)); finish(); val b = ByteArray(128); val n = deflate(b); b.copyOf(n) }
+        else ByteArrayOutputStream().also { b -> java.util.zip.DeflaterOutputStream(b).use { z -> val row = ByteArray(1 + w * 3); repeat(h) { z.write(row) } } }.toByteArray()
+        chunk("IDAT", idat)
         chunk("IEND", ByteArray(0))
         return out.toByteArray()
     }
