@@ -84,6 +84,14 @@ async function serviceReady(url, timeoutMs = 2000) {
 }
 
 /**
+ * What a Mail service at url says it is: its ready check, at once, else (a service from before /api/ready) its
+ * status. So one whose status counts slowly is still known, and so is an older one left running across an upgrade.
+ */
+async function serviceAnswers(url) {
+  return (await serviceReady(url)) ?? serviceStatus(url);
+}
+
+/**
  * Resolves once the service at url answers, rather than after a guess at how long a JVM takes.
  * stopped() answers why the service has stopped, or null while it runs: one that has exited never answers, so the
  * wait fails then rather than at the timeout. (Drivine Studio's and Fornax4j Studio's waitForServer, for a service.)
@@ -191,14 +199,15 @@ function mailCommand(args) {
  * Whether a Mail service already has this database open, so the app uses it rather than start a second writer on
  * the same SQLite file:
  *
- *   { reuse: { pid, url, status } }   a serve that answers: the app shows its mail, and leaves it running at quit
+ *   { reuse: { pid, url, status } }   a serve that answers (status: its ready check's answer, or an older serve's
+ *                                     status): the app shows its mail, and leaves it running at quit
  *   { busy: { pid, command } }        another Mail command (a sync in a terminal) is writing it: the app's own service
  *                                     starts with --no-sync, the API alone, so only one of them syncs
  *   {}                                nobody: the app starts its own
  *
  * A process holding the file that is not the Mail service (a sqlite3 shell, Drivine Studio) is left out: it may read.
  */
-async function findRunning(dbFile, { find = holders, argsOf = commandLine, status = serviceStatus, self = process.pid } = {}) {
+async function findRunning(dbFile, { find = holders, argsOf = commandLine, status = serviceAnswers, self = process.pid } = {}) {
   let busy = null;
   for (const pid of await find(dbFile)) {
     if (pid === self) continue;

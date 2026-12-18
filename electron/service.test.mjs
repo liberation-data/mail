@@ -186,6 +186,23 @@ describe('findRunning', () => {
     expect(found.reuse).toMatchObject({ pid: 12, url })
   })
 
+  it('reuses a serve whose status counts slowly, by its ready check; and an older serve with no ready check, by its status', async () => {
+    const slow = (req, res) => {
+      if (req.url === '/api/sync/status') return // counts for longer than any ask waits
+      mailService()(req, res)
+    }
+    const serve = port => async () => ['java', 'org.liberationdata.mail.MainKt', 'serve', '--port', String(port)]
+    let url = await listen(slow)
+    const started = Date.now()
+    expect((await findRunning('/x/mail.db', { find: async () => [12], argsOf: serve(new URL(url).port) })).reuse).toMatchObject({ pid: 12, url })
+    expect(Date.now() - started).toBeLessThan(3000)
+    server.closeAllConnections()
+    await new Promise(resolve => { server.close(resolve) })
+    const older = (req, res) => (req.url === '/api/ready' ? ((res.statusCode = 404), res.end()) : mailService()(req, res))
+    url = await listen(older)
+    expect((await findRunning('/x/mail.db', { find: async () => [12], argsOf: serve(new URL(url).port) })).reuse).toMatchObject({ pid: 12, url, status: { running: false } })
+  }, 20000)
+
   it('says busy for a sync (or a serve that doesn’t answer), so the app’s own service doesn’t sync too', async () => {
     const port = await freePort()
     expect(await findRunning('/x/mail.db', { find: async () => [10, 11], argsOf: async pid => lines[pid] })).toEqual({ busy: { pid: 11, command: 'sync' } })
