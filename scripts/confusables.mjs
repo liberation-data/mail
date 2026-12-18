@@ -15,7 +15,7 @@ const date = /^# Date: (.+)$/m.exec(text)?.[1]
 if (!version) throw new Error('no "# Version:" line: is this confusables.txt?')
 
 const ascii = /^[A-Za-z0-9.\-@/:]$/
-// Capital I is left out: nameClaim reads it both as i and as l, so "AIRBNB" stays airbnb rather than "alrbnb".
+// Capital I is left out: fold reads it as i, and every i as l, so "AIRBNB" and "Airbnb" fold alike.
 const skip = new Set(['I'])
 const byTarget = new Map()
 let kept = 0

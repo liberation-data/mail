@@ -55,17 +55,17 @@ const DOTS = new RegExp(`[\u3002\uFF0E\uFF61${CONFUSABLES['.'] ?? ''}]`, 'gu')
 const dots = (s: string) => s.replace(DOTS, '.')
 
 /**
- * Text folded for matching names against brands: compatibility forms, the skeleton (look-alikes), case, accents.
- * The skeleton is taken again after lower case, for a capital whose look-alike is only listed for its small form.
+ * Text folded for matching names against brands: the skeleton (look-alikes), compatibility forms, case, accents, and
+ * letters that read alike in a sans face. The skeleton is taken before compatibility forms as well as after, since
+ * NFKC turns some look-alikes into other letters (ſ, like an f, into s; ϲ, like a c, into ς); and again after lower
+ * case, for a capital whose look-alike is only listed for its small form. Brand keys and names fold the same way.
  */
 export function fold(s: string): string {
   // Stand-ins after the skeleton, so what looks like a 3 (Cyrillic З) reads as an ASCII 3 does.
-  const once = skeleton(dots(s.normalize('NFKC'))).replace(/[35$@]/g, c => STAND_INS[c]!)
-  return skeleton(once.toLowerCase()).toLowerCase().replace(/\p{M}/gu, '')
+  const once = skeleton(dots(skeleton(s).normalize('NFKC'))).replace(/[35$@]/g, c => STAND_INS[c]!)
+  // i as l: a capital I is an l in many faces ("PayPaI"), and an l or 1 an I ("lntel", "1ntel"); vv as w, cl as d.
+  return skeleton(once.toLowerCase()).toLowerCase().replace(/\p{M}/gu, '').replace(/i/g, 'l').replace(/vv/g, 'w').replace(/cl/g, 'd')
 }
-
-/** Capitals Unicode lists as looking like l, which look like a capital I as much (Cyrillic І, Greek Ι). */
-const CAPITAL_I = new RegExp(`[${[...(CONFUSABLES['l'] ?? '')].filter(c => /\p{Lu}/u.test(c)).join('')}]`, 'gu')
 
 /** Words a sender adds to a brand's name ("Harbour Bank Security", "GitForge Notifications"): not part of it. */
 const GENERIC = new Set(
@@ -160,7 +160,8 @@ export function nameClaim(name: string | null | undefined, address: string, bran
   const sender = parseAddress(address)
   if (!name || !sender) return null
   // Invisible characters (zero-width spaces, soft hyphens, direction marks) dropped: "paypal\u200B.com" is paypal.com.
-  const said = dots(name.normalize('NFKC')).replace(/\p{Cf}/gu, '')
+  const visible = name.replace(/\p{Cf}/gu, '')
+  const said = dots(visible.normalize('NFKC'))
 
   // (a) An address in the name that isn't the sender's. A mailing list naming its poster by address
   // ("'ada@example.org' via Northwind Dev", as Google Groups and Mailman write it) is a list's ordinary mail: that
@@ -200,13 +201,10 @@ export function nameClaim(name: string | null | undefined, address: string, bran
 
   // (b) The name, less words like Support or Team, is a brand mail came from on another domain. The sender's own
   // domain bearing the same name (a company's second domain) is no claim; a look-alike of it is (compared unfolded).
-  // A capital I reads as a small l in many faces: "PayPaI" is tried as "PayPal" too. Capitals that look like an I
-  // (Cyrillic І, Greek Ι), which the skeleton reads only as l, are tried as an I both ways: "Іntel" is "Intel".
-  const asI = said.replace(CAPITAL_I, 'I')
-  for (const as of new Set([asI, asI.replace(/I/g, 'l')])) {
-    const k = fold(as).split(/[^\p{L}\p{N}]+/u).filter(w => w && !GENERIC.has(w)).join('')
-    const bearers = k.length >= 4 ? brands.get(k) : undefined
-    if (!bearers || bearers.has(own)) continue
+  // Folded from the name as written, not as NFKC left it: fold takes the skeleton first (ſ for f).
+  const k = fold(visible).split(/[^\p{L}\p{N}]+/u).filter(w => w && !GENERIC.has(w)).join('')
+  const bearers = k.length >= 4 ? brands.get(k) : undefined
+  if (bearers && !bearers.has(own)) {
     // The sender's domain bearing the very name of one of the brand's (harbourbank.com.au, harbour-bank.test,
     // bücher.test for bücher.example): compared in ASCII, hyphens aside, so a look-alike (hаrbourbank.example with a
     // Cyrillic а, rnicrosoft.example for microsoft) is no such domain.

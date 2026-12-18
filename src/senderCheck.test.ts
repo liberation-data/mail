@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { CONFUSABLES_VERSION } from './confusables'
+import { CONFUSABLES, CONFUSABLES_VERSION } from './confusables'
 import { asciiDomain, brandsOf, fold, nameClaim, needsHistory, registrable, shownName, showsAddress, skeleton } from './senderCheck'
 
 // Domains mail has come from before: the brands a name can claim.
@@ -112,7 +112,7 @@ describe('the helpers', () => {
   it('folds look-alikes, accents and widths', () => {
     expect(fold('Hаrbour Bаnk')).toBe('harbour bank')
     expect(fold('Zoë')).toBe('zoe')
-    expect(fold('ＧｉｔＦｏｒｇｅ')).toBe('gitforge')
+    expect(fold('ＧｉｔＦｏｒｇｅ')).toBe('gltforge') // i as l, as a sans face shows I
   })
 
   it('puts a domain in ASCII', () => {
@@ -250,5 +250,48 @@ describe('a name as shown', () => {
     expect(shownName('paypal\u202Emoc.')).toBe('paypalmoc.')
     expect(shownName('\u2067x\u2069 \u202Ay\u202C')).toBe('x y')
     expect(shownName('שלום עולם')).toBe('שלום עולם')
+  })
+})
+
+describe('every one-letter look-alike of a brand (property)', () => {
+  const BRANDS = [
+    ['Harbour Bank', 'harbourbank.example'], ['GitForge', 'gitforge.example'], ['Northwind', 'northwind.example'],
+    ['PayPal', 'paypal.com'], ['Intel', 'intel.example'], ['Amazon', 'amazon.example'], ['Airbnb', 'airbnb.com'],
+    ['Microsoft', 'microsoft.com'], ['DocuSign', 'docusign.com'], ['Wells Fargo', 'wellsfargo.com'],
+  ] as const
+  // Swaps Unicode doesn't list but a reader doesn't notice: I, l, 1 and |; O and 0; rn for m, vv for w, cl for d.
+  const SWAPS: Record<string, string[]> = { l: ['I', '1', '|'], L: ['1', '|'], I: ['l', '1', '|'], i: ['l', '1'], o: ['0'], O: ['0'], m: ['rn'], M: ['rn'], w: ['vv'], W: ['VV'], d: ['cl'], D: ['Cl'] }
+  const lookalikes = (c: string) =>
+    new Set([...(CONFUSABLES[c] ?? ''), ...(CONFUSABLES[c.toLowerCase()] ?? ''), ...(CONFUSABLES[c.toUpperCase()] ?? ''), ...(SWAPS[c] ?? [])])
+
+  for (const [name, domain] of BRANDS) {
+    it(`${name} (${domain})`, () => {
+      const brands = brandsOf([domain])
+      const missed: string[] = []
+      for (const form of [name, name.toLowerCase(), name.toUpperCase()]) {
+        const chars = [...form]
+        chars.forEach((c, i) => {
+          if (!/[A-Za-z]/.test(c)) return
+          for (const s of lookalikes(c)) {
+            const v = [...chars.slice(0, i), s, ...chars.slice(i + 1)].join('')
+            if (nameClaim(v, 'x@evil.test', brands)?.kind !== 'brand') missed.push(v)
+          }
+        })
+      }
+      expect(missed).toEqual([])
+      expect(nameClaim(name, `x@${domain}`, brands)).toBeNull()
+    })
+  }
+
+  it('no alarm for people’s names in many languages', () => {
+    const brands = brandsOf(BRANDS.map(([, d]) => d))
+    const people = [
+      'Tess Calder', "Liam O'Connell", 'Aoife Ní Bhriain', 'Siobhán Clarke', 'Claude Dubois', 'Clémence Lévy', 'Willem van der Wiel',
+      'Vivienne Westwood', 'Ingrid Lindqvist', 'Inti Illimani', 'Ilse Wittig', 'Mikko Virtanen', 'Nguyễn Thị Minh', 'Lê Văn Linh',
+      'Iñigo Aldecoa', 'Chidi Okonkwo', 'Oluwaseun Adeyemi', 'Priya Iyer', 'Lakshmi Iyengar', 'Kim Min-jun', 'Иван Петров',
+      'Αλέξανδρος Παπαδόπουλος', 'Mohammed Al-Amin', 'محمد علي', 'Yuki Tanaka', 'Bilal Clifton', 'Delia Wills', 'Fatima Zahra El Idrissi',
+      'Wiremu Ngata', 'Marie-Claire Wells', 'Paolo Fargo', 'Amaz Onye',
+    ]
+    expect(people.filter(p => nameClaim(p, 'p@example.org', brands))).toEqual([])
   })
 })
