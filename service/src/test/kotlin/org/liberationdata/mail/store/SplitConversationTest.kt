@@ -169,6 +169,22 @@ class SplitConversationTest {
     }
 
     @Test
+    fun `undo leaves the conversation the rest is joined to whole, with its other threads`() {
+        // Ada's plan answers an earlier message in Gmail's thread g0: g0 and g1 are one conversation, under g0's id.
+        save(home, "w", "g0", 0)
+        save(home, "a", "g1", 1 * day, "Re: Plans for Friday", listOf("w"))
+        // A reply whose mail app kept only the last of its References, as some do.
+        save(home, "b", "g1", 2 * day, "Re: Plans for Friday", listOf("a"))
+        save(home, "c", "g1", 3 * day, "Re: Plans for Friday", listOf("a"))
+        assertEquals(conv(home, "w"), conv(home, "a"))
+        val split = assertIs<MailStore.SplitResult.Done>(store.splitOff(Ids.message(home, "b"))).split
+        assertEquals(conv(home, "w"), conv(home, "a"))
+        assertNotEquals(conv(home, "a"), conv(home, "b"))
+        store.rejoin(split)
+        for (id in listOf("a", "b", "c")) assertEquals(conv(home, "w"), conv(home, id), id)
+    }
+
+    @Test
     fun `the first message and an only message are refused, a later one inside a split is not`() {
         branch()
         val first = assertIs<MailStore.SplitResult.Refused>(store.splitOff(Ids.message(home, "a")))

@@ -730,7 +730,9 @@ class MailStore(file: Path) : AutoCloseable {
         val placed = place(messagesOf(threads))
         val left = rehome(placed)
         val all = threads + left + placed.map { it.threadId }
-        for (batch in all.chunked(500)) exec("UNWIND ${'$'}ids AS id MATCH (t:Thread {id: id}) SET t.conversation = null", mapOf("ids" to batch))
+        // Only [threads] forget their conversation: each of their messages is joined again below. A thread they move
+        // to from outside (the rest, on Undo) keeps its own, which links of messages not placed here may hold.
+        for (batch in threads.chunked(500)) exec("UNWIND ${'$'}ids AS id MATCH (t:Thread {id: id}) SET t.conversation = null", mapOf("ids" to batch))
         joinConversations(placed.filter { it.messageId != null })
         joinBySubject(placed)
         refresh(all)

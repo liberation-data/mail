@@ -143,6 +143,9 @@ class ThreadChangesTest {
         assertEquals(setOf("INBOX", "CATEGORY_PROMOTIONS"), gmail.getValue("gm2"))
         assertEquals(setOf("INBOX", "CATEGORY_PROMOTIONS"), gmail.getValue("gm1"))
         assertTrue(requests.none { it.startsWith("POST /threads/") }, "never Gmail's whole thread: ${requests}")
+        val writes = requests.filter { !it.startsWith("GET ") }.toSet()
+        assertEquals(setOf("POST /messages/gm2/modify", "POST /messages/gm2/trash", "POST /messages/gm2/untrash"), writes)
+        assertTrue(writes.all { w -> GmailClient.WRITES.any { it.matches(w) } })
         // Gmail's thread itself, while split, is changed a message at a time too.
         changes().apply(thread, ThreadChange(mailbox = "archive"))
         assertEquals(setOf("CATEGORY_PROMOTIONS"), gmail.getValue("gm1"))
