@@ -6,7 +6,7 @@ import { delimiter, join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import svc from './service.cjs'
 
-const { findRunning, freePort, holders, installDistJars, mailCommand, paths, serviceCommand, serviceReady, serviceStatus, signInFromError, stopChild, waitForService } = svc
+const { findRunning, freePort, holders, installDistJars, javaVersion, jvmOptions, mailCommand, paths, serviceCommand, serviceReady, serviceStatus, signInFromError, stopChild, waitForService } = svc
 
 const scratch = () => mkdtempSync(join(tmpdir(), 'mail-electron-'))
 
@@ -100,8 +100,71 @@ describe('serviceCommand', () => {
     expect(args.slice(-5)).toEqual([join(root, 'electron', 'MailParentWatch.java'), 'serve', '--port', '6001', '--no-sync'])
   })
 
+  // A staged service whose runtime's release file says Java [release].
+  const staged = release => {
+    const root = scratch()
+    mkdirSync(join(root, 'service', 'lib'), { recursive: true })
+    mkdirSync(join(root, 'service', 'jre', 'bin'), { recursive: true })
+    writeFileSync(join(root, 'service', 'classpath.txt'), 'mail-service.jar\n')
+    writeFileSync(join(root, 'service', 'jre', 'bin', 'java'), '')
+    if (release) writeFileSync(join(root, 'service', 'jre', 'release'), `IMPLEMENTOR="Eclipse Adoptium"\nJAVA_VERSION="${release}"\n`)
+    return root
+  }
+  const jvmArgs = args => args.slice(0, args.indexOf('-cp'))
+
+  it('bounds the JVM’s memory and gives unused heap back: -Xmx, G1 with a periodic collection, compact headers on 25', () => {
+    const { args } = serviceCommand({ env: {}, roots: [staged('25.0.3')], port: 6000, parentPid: 42 })
+    expect(jvmArgs(args)).toEqual([
+      '-Xms64m', '-Xmx2g', '-XX:+UseG1GC', '-XX:G1PeriodicGCInterval=60000', '-XX:MaxHeapFreeRatio=30', '-XX:MinHeapFreeRatio=10',
+      '-XX:+UseCompactObjectHeaders', '--enable-native-access=ALL-UNNAMED', '-Djava.awt.headless=true',
+    ])
+  })
+
+  it('leaves compact object headers out on a runtime before 25, or one whose version it can’t read', () => {
+    for (const release of ['21.0.5', null]) {
+      const { args } = serviceCommand({ env: {}, roots: [staged(release)], port: 6000, parentPid: 42 })
+      expect(args).toContain('-Xmx2g')
+      expect(args).not.toContain('-XX:+UseCompactObjectHeaders')
+    }
+  })
+
+  it('adds MAIL_JAVA_OPTS after its own flags, so they win; a collector named there replaces G1', () => {
+    const { args } = serviceCommand({ env: { MAIL_JAVA_OPTS: ' -Xmx4g  -XX:-UseCompactObjectHeaders ' }, roots: [staged('25')], port: 6000, parentPid: 42 })
+    const jvm = jvmArgs(args)
+    expect(jvm.slice(jvm.indexOf('-XX:+UseCompactObjectHeaders') + 1, jvm.indexOf('--enable-native-access=ALL-UNNAMED'))).toEqual(['-Xmx4g', '-XX:-UseCompactObjectHeaders'])
+    expect(jvm.indexOf('-Xmx4g')).toBeGreaterThan(jvm.indexOf('-Xmx2g'))
+    expect(jvm).toContain('-XX:+UseG1GC')
+    const zgc = jvmOptions({ env: { MAIL_JAVA_OPTS: '-XX:+UseZGC' }, version: 25 })
+    expect(zgc).not.toContain('-XX:+UseG1GC')
+    expect(zgc.at(-1)).toBe('-XX:+UseZGC')
+  })
+
+  it('sets MALLOC_ARENA_MAX=2 on Linux unless it is set already, and not elsewhere', () => {
+    const root = staged('25')
+    expect(serviceCommand({ env: {}, roots: [root], port: 6000, parentPid: 42, platform: 'linux' }).env.MALLOC_ARENA_MAX).toBe('2')
+    expect(serviceCommand({ env: { MALLOC_ARENA_MAX: '4' }, roots: [root], port: 6000, parentPid: 42, platform: 'linux' }).env.MALLOC_ARENA_MAX).toBe('4')
+    expect(serviceCommand({ env: {}, roots: [root], port: 6000, parentPid: 42, platform: 'darwin' }).env.MALLOC_ARENA_MAX).toBeUndefined()
+  })
+
   it('says how to build the service when there is none', () => {
     expect(() => serviceCommand({ env: {}, roots: [scratch()], port: 1, parentPid: 1 })).toThrow(/service:build/)
+  })
+})
+
+describe('javaVersion', () => {
+  it('is the feature version in the release file of the runtime java is in, a bare java looked for on PATH', () => {
+    const jdk = scratch()
+    mkdirSync(join(jdk, 'bin'))
+    writeFileSync(join(jdk, 'bin', 'java'), '')
+    writeFileSync(join(jdk, 'release'), 'JAVA_VERSION="25.0.3"\n')
+    expect(javaVersion(join(jdk, 'bin', 'java'))).toBe(25)
+    expect(javaVersion('java', { env: { PATH: [join(scratch(), 'bin'), join(jdk, 'bin')].join(delimiter) } })).toBe(25)
+    expect(javaVersion('java', { env: { PATH: '' } })).toBeNull()
+    const bare = scratch()
+    mkdirSync(join(bare, 'bin'))
+    writeFileSync(join(bare, 'bin', 'java'), '')
+    // The first java on PATH is the one that runs: one with no release file is not known, whatever comes after it.
+    expect(javaVersion('java', { env: { PATH: [join(bare, 'bin'), join(jdk, 'bin')].join(delimiter) } })).toBeNull()
   })
 })
 

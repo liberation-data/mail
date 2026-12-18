@@ -1,11 +1,16 @@
 package org.liberationdata.mail.store
 
 import org.junit.jupiter.api.Assumptions.assumeTrue
+import org.liberationdata.mail.accounts.AccountEntry
+import org.liberationdata.mail.accounts.AccountList
 import org.liberationdata.mail.gmail.GmailMessage
 import org.liberationdata.mail.gmail.Ids
 import org.liberationdata.mail.gmail.Mapping
 import org.liberationdata.mail.gmail.ParsedMessage
+import org.liberationdata.mail.search.FileDoc
+import org.liberationdata.mail.search.SearchIndex
 import java.nio.file.Files
+import java.nio.file.Path
 import kotlin.io.path.ExperimentalPathApi
 import kotlin.io.path.deleteRecursively
 import kotlin.random.Random
@@ -15,6 +20,11 @@ import kotlin.test.Test
  * Not part of the normal run: `MAIL_BENCH=40000 ./gradlew test --tests '*SaveFetchedBench*'`. Builds a store of about
  * that many messages (made up: three accounts, Gmail- and IMAP-shaped, replies by In-Reply-To and References, people,
  * labels), then times [MailStore.saveFetched] of batches of 200 for a new IMAP account, as its first sync does.
+ *
+ * MAIL_BENCH_KEEP=<dir> (an empty or new directory) keeps the store there instead, as the service finds one: each
+ * message given a body and some a file (saved as the content fetch does, 200 at a time), the search index
+ * (search.db) and accounts.json listing the three accounts, so `MAIL_DB=<dir>/mail.db mail-service serve --no-sync`
+ * shows it with nobody signed in. For measuring the service over a big mailbox (docs/DESKTOP.md, the service's memory).
  */
 class SaveFetchedBench {
     @OptIn(ExperimentalPathApi::class)
@@ -22,12 +32,51 @@ class SaveFetchedBench {
     fun `saveFetched of 200 for a new account in a big store`() {
         val total = System.getenv("MAIL_BENCH")?.toIntOrNull()
         assumeTrue(total != null, "MAIL_BENCH not set")
-        val dir = Files.createTempDirectory("bench")
+        val keep = System.getenv("MAIL_BENCH_KEEP")?.let(Path::of)
+        val dir = keep?.also { Files.createDirectories(it) } ?: Files.createTempDirectory("bench")
         try {
-            MailStore(dir.resolve("mail.db")).use { store -> run(store, total!!) }
+            MailStore(dir.resolve("mail.db")).use { store ->
+                run(store, total!!)
+                if (keep != null) content(store, dir)
+            }
         } finally {
-            dir.deleteRecursively()
+            if (keep == null) dir.deleteRecursively()
         }
+    }
+
+    /** A body for every message of the three accounts and a file for one in twelve, indexed; and accounts.json. */
+    private fun content(store: MailStore, dir: Path) {
+        val rnd = Random(11)
+        val words = (0 until 5000).map { w -> buildString { repeat(rnd.nextInt(3, 10)) { append('a' + rnd.nextInt(26)) } } }
+        val emails = listOf("a@example.com", "b@example.com", "c@example.net")
+        val t0 = System.nanoTime()
+        var n = 0
+        SearchIndex(dir.resolve("search.db")).use { index ->
+            for (email in emails) {
+                val account = Ids.account(email, if (email.endsWith(".net")) "imap" else "gmail")
+                while (true) {
+                    val todo = store.unbodied(account, 200)
+                    if (todo.isEmpty()) break
+                    val contents = todo.map { m ->
+                        val text = (0 until rnd.nextInt(30, 400)).joinToString(" ") { words[rnd.nextInt(words.size)] }
+                        val body = BodyNode(m.id, m.threadId, account, m.at, m.subject, m.fromEmail, text, plain = true, fetchedAt = m.at)
+                        val picture = rnd.nextBoolean()
+                        val files = if (rnd.nextInt(12) == 0) listOf(AttachmentNode(
+                            id = "${m.id}:f1", messageId = m.id, account = account, threadId = m.threadId, at = m.at, partId = "1",
+                            name = if (picture) "IMG_${n}.jpg" else "${words[rnd.nextInt(words.size)]}-$n.pdf",
+                            mimeType = if (picture) "image/jpeg" else "application/pdf", size = 100_000L + rnd.nextInt(2_000_000), listed = true,
+                        )) else emptyList()
+                        n++
+                        MailStore.Content(m.id, m.threadId, body, files)
+                    }
+                    store.saveContent(contents)
+                    index.index(contents.mapNotNull { it.body })
+                    index.indexFiles(contents.flatMap { c -> c.attachments.map { FileDoc(it.id, c.messageId, c.threadId, it.name!!, c.body?.subject, c.body?.sender) } })
+                }
+            }
+            println("BENCH content: $n bodies, ${index.fileCount()} files, ${(System.nanoTime() - t0) / 1_000_000} ms")
+        }
+        AccountList(dir.resolve("accounts.json")).save(emails.map { AccountEntry(it, provider = if (it.endsWith(".net")) "imap" else "gmail") })
     }
 
     private fun run(store: MailStore, total: Int) {

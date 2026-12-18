@@ -13,9 +13,26 @@
 ## Starting, reusing and stopping the service (electron/service.cjs)
 
 1. **Reuse.** The app looks for a Mail service that already has the database open (`MAIL_DB`, else `~/.local/share/mail/mail.db`): on Linux by the `/proc/<pid>/fd` links of this user's processes, on a Mac with `lsof`. A `serve` that answers `GET /api/ready` (or, one from before that check, `GET /api/sync/status`) is used as it is, and left running at quit: it isn't the app's. A `sync` (or a `serve` that doesn't answer) is "busy": the app's own service then starts with `--no-sync`, so only one process syncs. Other programs holding the file (a `sqlite3` shell, Drivine Studio) are ignored.
-2. **Start.** Otherwise `java … MailParentWatch serve --port <free port>`, with `MAIL_PARENT_PID` set to the app's pid. Packaged, the Java is the app's own (`resources/service/jre`); from source, `MAIL_JAVA`, `$JAVA_HOME/bin/java` or `java`. One retry on a new port if the first is taken in the meantime.
+2. **Start.** Otherwise `java … MailParentWatch serve --port <free port>`, with `MAIL_PARENT_PID` set to the app's pid. Packaged, the Java is the app's own (`resources/service/jre`); from source, `MAIL_JAVA`, `$JAVA_HOME/bin/java` or `java`. The JVM's memory flags are below ("The service's memory"). One retry on a new port if the first is taken in the meantime.
 3. **Wait** for `/api/ready` to answer (60 s at most, 2 s an ask; it counts nothing, unlike the status, which takes seconds in a large mailbox), failing at once if the JVM exits first.
 4. **Stop.** At quit the app sends SIGTERM and waits for the JVM to exit (SIGKILL after 5 s), then quits. If the app is killed or crashes, `MailParentWatch` sees the pid go (`ProcessHandle.onExit`) and exits the JVM: Fornax4j Studio's `FORNAX_STUDIO_PARENT_PID`, kept outside the service so `service/` needed no change. If the service stops while the app runs, a dialog offers to start it again; the page is then reloaded, unless messages wait in its Outbox. While any do (sent and not gone yet, or not sent), closing the window or quitting asks first, with Cancel the default (electron/outbox-guard.cjs).
+
+## The service's memory
+
+The JVM is started with flags that bound its memory and give unused heap back (`jvmOptions` in electron/service.cjs): `-Xms64m -Xmx2g -XX:+UseG1GC -XX:G1PeriodicGCInterval=60000 -XX:MaxHeapFreeRatio=30 -XX:MinHeapFreeRatio=10`, and `-XX:+UseCompactObjectHeaders` when the runtime's `release` file says Java 25 or later (the app's own runtime does; on 21 the flag would stop the JVM starting). On Linux the service also gets `MALLOC_ARENA_MAX=2`, unless it is set already: glibc otherwise keeps a malloc arena of up to 64 MB for each thread that allocates (SQLite's, the JVM's), and gives little of it back.
+
+`MAIL_JAVA_OPTS` adds JVM flags after these, split on spaces, so they win: `MAIL_JAVA_OPTS=-Xmx4g` for a larger ceiling. One that names a collector replaces G1, e.g. `MAIL_JAVA_OPTS="-XX:+UseZGC -XX:SoftMaxHeapSize=256m -XX:ZUncommitDelay=30"`.
+
+Measured 2026-12-18 on sidepiece (128 GB, Java 25.0.3, the jlinked runtime), never on real mail: `MAIL_BENCH=120000 MAIL_BENCH_KEEP=<dir> ./gradlew test --tests '*SaveFetchedBench*'` builds a made-up store of 120,002 messages in three accounts, each with a body and one in twelve with a file, indexed (1 GB on disk). The staged service was started on a copy of it with `serve --no-sync` (temp `HOME`, `MAIL_DB`, `MAIL_TOKEN`, `MAIL_OAUTH_CLIENT`, `MAIL_SECRETS=file`, `FORNAX_DATA_DIR`), sent 400 requests four at a time (`/api/threads` paged and by place, `/api/threads/<id>` and `/bodies`, `/api/search` for messages and files, `/api/media`, `/api/sync/status`), then left idle; PSS is `/proc/<pid>/smaps_rollup`'s, sampled every 250 ms for the peak. MB:
+
+| Flags | Started | Peak | Idle 1 min | Idle 2 min | Idle 5 min |
+|---|---|---|---|---|---|
+| None (before) | 226 | 1036 | 1035 | 1035 | 1035 |
+| G1 as above, `MALLOC_ARENA_MAX=2` | 199 | 507 | 506 | 313 | 316 |
+| ZGC, `-Xms32m -Xmx2g -XX:SoftMaxHeapSize=384m -XX:ZUncommitDelay=30`, compact headers, arenas 2 | 254 | 607 | 499 | 393 | 352 |
+| ZGC, the same with `SoftMaxHeapSize=256m` | 253 | 592 | 412 | 364 | 328 |
+
+With no flags the heap grew to 1 GB committed (207 MB used) and none came back. G1's periodic collection gives back in one step a minute into idle; ZGC gives back as much, a little at a time over five minutes, from a higher peak, so G1 is the default. Java 25 has no automatic heap sizing for ZGC (no such flag in `java -XX:+PrintFlagsFinal`, experimental and diagnostic ones included). Runs vary: three more G1 runs side by side, under more CPU contention, peaked at 576 to 743 MB and idled at 305 to 447; the 447 was the one without `MALLOC_ARENA_MAX=2`. At idle, Native Memory Tracking put the JVM's own at 272 MB: heap 64, G1's structures 82, code 55, metaspace 41, other malloc. The store build itself, what a sync writes, never kept more than 45 MB live on the heap, so the 2 GB ceiling is room for a large message or picture, not a target.
 
 ## Sign-in
 
