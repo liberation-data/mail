@@ -131,6 +131,13 @@ class MediaSearchTest {
     }
 
     @Test
+    fun `only the first 12 words count, as the app's filesMatching takes them`() {
+        assertEquals(12, MediaSearch.MAX_WORDS)
+        val words = (1..13).joinToString(" ") { "w$it" }
+        assertEquals((1..12).map { "w$it" }, MediaSearch.words(words))
+    }
+
+    @Test
     fun `a cursor is a time and an id, which may hold colons`() {
         val c = MediaCursor(1000, "gmail:me@example.com:m:1:a:0")
         assertEquals(c, MediaCursor.parse(c.toString()))

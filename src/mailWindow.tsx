@@ -31,7 +31,7 @@ import type { Filters, Hit } from './search'
 import { asConversations, backToInbox, conversationById, conversationOf, markRead, moveTo, onChangeFailed, placeOf, readerThread, rowHolding, rowKept, rowThreads, setFlagged, setUnread, threadById, threadCount, threadsIn, undo, useThreads } from './store'
 import type { ViewId } from './store'
 import { Commands, isEditing, MODELS, ModelNote, peekPendingThread, SHOW_THREAD, takePendingThread, when } from './ui'
-import { loadMore, mediaShort, moreMedia, searchMedia, searchService, SOURCE, useMailSeen, useMediaFound, usePlaceTotal } from './source'
+import { loadMore, mediaShort, mediaStale, moreMedia, searchMedia, searchService, SOURCE, useMailSeen, useMediaFound, usePlaceTotal } from './source'
 import { anchorAtSelection, anchorOn, listKey, placeId, placeOfId, selectedIn } from './selection'
 import { useOutbox } from './outbox'
 import { answerRoute, newMessageRoute } from './compose'
@@ -187,10 +187,8 @@ export function MailWindow({
   const [mediaQuery, setMediaQuery] = useState('')
   const mediaBrowse = mediaPlace && !filters
   // Real mail, Media narrowed to a kind or words: the service finds the files, a page at a time, a moment after
-  // typing stops; the files already here are matched meanwhile, as the mail search does. Asked again as new mail
-  // comes, so a file that just came shows.
+  // typing stops; the files already here are matched meanwhile, as the mail search does.
   const mediaWords = mediaQuery.trim()
-  const mailSeen = useMailSeen()
   const mediaAsks = SOURCE === 'service' && mediaBrowse && (mediaKind !== 'all' || Boolean(mediaWords))
   useEffect(() => {
     if (!mediaAsks) return
@@ -202,7 +200,7 @@ export function MailWindow({
       clearTimeout(timer)
       abort.abort()
     }
-  }, [mediaAsks, mediaKind, mediaWords, mailSeen])
+  }, [mediaAsks, mediaKind, mediaWords])
   const mediaFound = useMediaFound()
   const mediaServed = mediaAsks && mediaFound?.kind === mediaKind && mediaFound.query === mediaWords ? mediaFound : null
   // A page the service cut short before the end: the next at once (not again on a failure: `next` is unchanged).
@@ -210,6 +208,29 @@ export function MailWindow({
   useEffect(() => {
     if (mediaCut) void moreMedia()
   }, [mediaCut, mediaServed?.next])
+  // Asked again as new mail comes, so a file that just came shows: once the search has answered (`mediaStale`), one
+  // at a time, not cut off by more mail meanwhile (told at most every MAIL_SEEN_EVERY), and again on the next mail
+  // if it fails. Other words or leaving Media cut it off.
+  const mailSeen = useMailSeen()
+  const mediaOld = mediaStale(mediaServed)
+  const mediaRefresh = useRef<AbortController | null>(null)
+  useEffect(() => {
+    if (!mediaOld || mediaRefresh.current) return
+    const abort = new AbortController()
+    mediaRefresh.current = abort
+    searchMedia(mediaKind, mediaWords, fetch, abort.signal)
+      .catch(e => abort.signal.aborted || console.warn('Media search failed.', e))
+      .finally(() => {
+        if (mediaRefresh.current === abort) mediaRefresh.current = null
+      })
+  }, [mediaOld, mediaServed?.seen, mailSeen, mediaKind, mediaWords])
+  useEffect(
+    () => () => {
+      mediaRefresh.current?.abort()
+      mediaRefresh.current = null
+    },
+    [mediaAsks, mediaKind, mediaWords],
+  )
   const files: Found[] = useMemo(() => {
     if (!mediaPlace) return []
     if (mediaServed) return foundIn(threads, mediaServed.ids)

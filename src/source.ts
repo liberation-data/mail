@@ -282,12 +282,27 @@ export async function refreshThreads(ids: readonly string[], fetcher: typeof fet
   }
 }
 
+/** How often, at most, mail seen is told (ms): a big sync's stream of changes asks Media again now and then, not on each. */
+export const MAIL_SEEN_EVERY = 2000
 let mailSeen = 0
+let mailToldAt = -Infinity
+let mailTelling: ReturnType<typeof setTimeout> | null = null
 const mailListeners = new Set<() => void>()
-/** Mail came or changed (or files were filled in on threads here): what a narrowed Media asks the service again for. */
-const sawMail = () => {
+const tellMail = () => {
+  mailTelling = null
+  mailToldAt = Date.now()
   mailSeen++
   for (const l of mailListeners) l()
+}
+/**
+ * Mail came or changed (or files were filled in on threads here): what a narrowed Media asks the service again for.
+ * At once, then at most once every MAIL_SEEN_EVERY, the last of a burst told when the time comes.
+ */
+const sawMail = () => {
+  if (mailTelling) return
+  const wait = mailToldAt + MAIL_SEEN_EVERY - Date.now()
+  if (wait <= 0) tellMail()
+  else mailTelling = setTimeout(tellMail, wait)
 }
 const subscribeMail = (l: () => void) => {
   mailListeners.add(l)
@@ -428,6 +443,9 @@ export interface MediaJson {
 /** How many files a page of Media's search holds: more than a screenful. */
 export const MEDIA_PAGE = 60
 
+/** The most files the service gives in one page (its `limit` is held to 200). */
+export const MEDIA_MOST = 200
+
 /** Media's search as the service last answered it: for which kind and words, the files found in order, and where the next page starts. */
 export interface MediaFound {
   readonly kind: MediaKind
@@ -435,6 +453,10 @@ export interface MediaFound {
   readonly ids: readonly string[]
   readonly next: string | null
   readonly loading: boolean
+  /** The last page came back with fewer files than asked for, yet not the end: the service stopped reading. */
+  readonly short: boolean
+  /** `mailSeenNow()` when it was asked: mail seen since makes it stale. */
+  readonly seen: number
 }
 let mediaFound: MediaFound | null = null
 const mediaListeners = new Set<() => void>()
@@ -470,19 +492,42 @@ async function mediaPage(fetcher: typeof fetch, url: string, signal?: AbortSigna
 export async function searchMedia(kind: MediaKind, query: string, fetcher: typeof fetch = fetch, signal?: AbortSignal): Promise<void> {
   // The same search again (new mail): as many files as the grid was scrolled to, up to the service's most, so it
   // keeps its place.
-  const same = mediaFound?.kind === kind && mediaFound.query === query.trim()
-  const limit = same ? Math.min(200, Math.max(MEDIA_PAGE, mediaFound!.ids.length)) : MEDIA_PAGE
+  const same = (f: MediaFound | null): f is MediaFound => f?.kind === kind && f.query === query.trim()
+  const limit = same(mediaFound) ? Math.min(MEDIA_MOST, Math.max(MEDIA_PAGE, mediaFound.ids.length)) : MEDIA_PAGE
+  const seen = mailSeen
   const page = await mediaPage(fetcher, mediaUrl(kind, query, null, limit), signal)
   if (signal?.aborted) return
-  setMediaFound({ kind, query: query.trim(), ids: page.files.map(f => f.id), next: page.next, loading: false })
+  let ids = page.files.map(f => f.id)
+  let next = page.next
+  // Scrolled past the most a page holds: the files below the page stay, and the next page is the one after them.
+  const was = mediaFound
+  if (same(was) && was.ids.length > limit && next != null) {
+    const at = was.ids.indexOf(ids.at(-1) ?? '')
+    if (at >= 0) {
+      ids = [...new Set([...ids, ...was.ids.slice(at + 1)])]
+      next = was.next
+    }
+  }
+  const short = next != null && next === page.next && page.files.length < limit
+  setMediaFound({ kind, query: query.trim(), ids, next, loading: false, short, seen })
 }
 
 /**
  * The service reads only so many files for a page, so a rare word's page can come back short (even empty) before
- * the end: then the next is asked for at once, as no scrolling would ask for it. Loading or not (`moreMedia` asks
- * once at a time), so a page that fails isn't asked for again and again.
+ * the end: then the next is asked for at once, as no scrolling would ask for it (the grid isn't full, or the person
+ * is already at its end). Loading or not (`moreMedia` asks once at a time), so a page that fails isn't asked for
+ * again and again.
  */
-export const mediaShort = (found: MediaFound | null): boolean => found != null && found.next != null && found.ids.length < MEDIA_PAGE
+export const mediaShort = (found: MediaFound | null): boolean =>
+  found != null && found.next != null && (found.short || found.ids.length < MEDIA_PAGE)
+
+/**
+ * Mail was seen since the search was asked, so it is asked again: once it has answered, while no page is loading
+ * (that page would be dropped) and no short page is being followed (that would start it over), so a big sync's
+ * changes don't keep a search from finishing.
+ */
+export const mediaStale = (found: MediaFound | null): boolean =>
+  found != null && !found.loading && !mediaShort(found) && found.seen < mailSeen
 
 /** The next page of Media's search, as its grid is scrolled to the end. Once at a time; nothing past the last page. */
 export async function moreMedia(fetcher: typeof fetch = fetch): Promise<void> {
@@ -494,7 +539,7 @@ export async function moreMedia(fetcher: typeof fetch = fetch): Promise<void> {
     const page = await mediaPage(fetcher, mediaUrl(s.kind, s.query, s.next))
     // Another search answered meanwhile: this page is of the one before.
     if (mediaFound !== asking) return
-    setMediaFound({ ...s, ids: [...new Set([...s.ids, ...page.files.map(f => f.id)])], next: page.next, loading: false })
+    setMediaFound({ ...s, ids: [...new Set([...s.ids, ...page.files.map(f => f.id)])], next: page.next, loading: false, short: page.next != null && page.files.length < MEDIA_PAGE })
   } catch (e) {
     console.warn('More of Media could not be loaded.', e)
     if (mediaFound === asking) setMediaFound(s)

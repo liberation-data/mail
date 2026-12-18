@@ -336,16 +336,93 @@ describe("Media's own search on the service", () => {
   })
 
   it('a page cut short by how much the service reads, not by the end, is followed by the next', () => {
-    const found = (n: number, next: string | null, loading = false) => ({ kind: 'photo' as const, query: '', ids: Array.from({ length: n }, (_, i) => `f${i}`), next, loading })
+    const found = (n: number, next: string | null, loading = false, short = false) => ({ kind: 'photo' as const, query: '', ids: Array.from({ length: n }, (_, i) => `f${i}`), next, loading, short, seen: 0 })
     expect(source.mediaShort(found(0, 'c1'))).toBe(true)
     expect(source.mediaShort(found(59, 'c1'))).toBe(true)
     expect(source.mediaShort(found(60, 'c1'))).toBe(false)
     expect(source.mediaShort(found(3, null))).toBe(false)
     expect(source.mediaShort(found(3, 'c1', true))).toBe(true)
     expect(source.mediaShort(null)).toBe(false)
+    // A later page that came back short (scrolled to, at the grid's end): no scroll is left to ask for the next.
+    expect(source.mediaShort(found(70, 'c1', false, true))).toBe(true)
+  })
+
+  it('a page past the first that comes back short before the end says so, so the next is asked for at once', async () => {
+    const ids = (n: number, from = 0) => Array.from({ length: n }, (_, i) => `f${from + i}`)
+    const { f } = fakeFetch({
+      '/api/media?kind=photo&q=&limit=60&before=c2': () => media(ids(60, 60), 'c3'),
+      '/api/media?kind=photo&q=&limit=60&before=c1': () => media([], 'c2'),
+      '/api/media?kind=photo&q=&limit=60': () => media(ids(60), 'c1'),
+    })
+    await source.searchMedia('photo', '', f)
+    expect(source.mediaShort(source.mediaFoundNow())).toBe(false)
+    await source.moreMedia(f)
+    expect(source.mediaShort(source.mediaFoundNow())).toBe(true)
+    await source.moreMedia(f)
+    expect(source.mediaShort(source.mediaFoundNow())).toBe(false)
+  })
+
+  it('asked again past the 200 files a page holds, the files scrolled past it stay, so the grid keeps its place', async () => {
+    const ids = (n: number, from = 0) => Array.from({ length: n }, (_, i) => `f${from + i}`)
+    const { f, asked } = fakeFetch({
+      '/api/media?kind=photo&q=&limit=60&before=c4': () => media(ids(60, 240), 'c5'),
+      '/api/media?kind=photo&q=&limit=60&before=c3': () => media(ids(60, 180), 'c4'),
+      '/api/media?kind=photo&q=&limit=60&before=c2': () => media(ids(60, 120), 'c3'),
+      '/api/media?kind=photo&q=&limit=60&before=c1': () => media(ids(60, 60), 'c2'),
+      '/api/media?kind=photo&q=&limit=200': () => media(['new', ...ids(199)], 'c9'),
+      '/api/media?kind=photo&q=&limit=60': () => media(ids(60), 'c1'),
+    })
+    await source.searchMedia('photo', '', f)
+    for (let i = 0; i < 4; i++) await source.moreMedia(f)
+    expect(source.mediaFoundNow()!.ids.length).toBe(300)
+    await source.searchMedia('photo', '', f)
+    expect(asked.at(-1)).toBe('/api/media?kind=photo&q=&limit=200')
+    expect(source.mediaFoundNow()).toMatchObject({ ids: ['new', ...ids(300)], next: 'c5', loading: false })
+  })
+
+  it('asks again for new mail only once the search has answered, no page is loading and no short page is followed', async () => {
+    const { f } = fakeFetch({ '/api/media?kind=photo&q=&limit=60&before=c1': () => media(['b'], null), '/api/media?kind=photo': () => media(['a'], 'c1') })
+    expect(source.mediaStale(null)).toBe(false)
+    await source.searchMedia('photo', '', f)
+    const found = source.mediaFoundNow()!
+    expect(source.mediaStale(found)).toBe(false)
+    expect(source.mediaStale({ ...found, seen: found.seen - 1 })).toBe(false) // short: the next page comes first
+    await source.moreMedia(f)
+    const done = source.mediaFoundNow()!
+    expect(source.mediaStale({ ...done, seen: done.seen - 1 })).toBe(true)
+    expect(source.mediaStale({ ...done, seen: done.seen - 1, loading: true })).toBe(false)
+  })
+
+  it('a burst of changes during a big sync is told to Media at most once in a while, the last never lost', async () => {
+    vi.useFakeTimers()
+    try {
+      const { f } = fakeFetch({
+        '/api/threads?ids=': url => page(decodeURIComponent(url.split('ids=')[1]!).split(','), null),
+        '/api/threads?place=': () => page(['t1'], null),
+      })
+      await source.loadFromService(f)
+      const listeners: Record<string, (e: unknown) => void> = {}
+      const es = { addEventListener: (k: string, l: (e: unknown) => void) => (listeners[k] = l), close: vi.fn() }
+      source.connectEvents(f, () => es as unknown as EventSource)
+      const seen = source.mailSeenNow()
+      for (let i = 0; i < 50; i++) {
+        listeners.threads!({ data: JSON.stringify({ kind: 'content', ids: ['t1'] }) })
+        await vi.advanceTimersByTimeAsync(100)
+      }
+      // 5 s of changes: the first at once, then one each MAIL_SEEN_EVERY.
+      expect(source.mailSeenNow() - seen).toBeLessThanOrEqual(1 + Math.ceil(5000 / source.MAIL_SEEN_EVERY))
+      await vi.advanceTimersByTimeAsync(source.MAIL_SEEN_EVERY)
+      const last = source.mailSeenNow()
+      await vi.advanceTimersByTimeAsync(source.MAIL_SEEN_EVERY * 3)
+      expect(source.mailSeenNow()).toBe(last)
+      expect(last - seen).toBeGreaterThan(1)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('new mail, and files filled in on threads here, are told to a narrowed Media to ask again', async () => {
+    vi.useFakeTimers()
     const { f } = fakeFetch({
       '/api/threads?ids=': url => page(decodeURIComponent(url.split('ids=')[1]!).split(','), null),
       '/api/threads?place=': () => page(['t1'], null),
@@ -356,15 +433,19 @@ describe("Media's own search on the service", () => {
     source.connectEvents(f, () => es as unknown as EventSource)
     const seen = source.mailSeenNow()
     listeners.threads!({ data: JSON.stringify({ kind: 'mail', ids: ['t9'] }) })
-    await vi.waitFor(() => expect(source.mailSeenNow()).toBe(seen + 1))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(source.mailSeenNow()).toBe(seen + 1)
     // Content of threads this window doesn't have: nothing for Media here.
     listeners.threads!({ data: JSON.stringify({ kind: 'content', ids: ['elsewhere'] }) })
     listeners.threads!({ data: JSON.stringify({ kind: 'content', ids: ['t1'] }) })
-    await vi.waitFor(() => expect(source.mailSeenNow()).toBe(seen + 2))
+    await vi.advanceTimersByTimeAsync(source.MAIL_SEEN_EVERY)
+    expect(source.mailSeenNow()).toBe(seen + 2)
     // Back after a drop: whatever came meanwhile.
     listeners.error!({})
     listeners.open!({})
-    await vi.waitFor(() => expect(source.mailSeenNow()).toBe(seen + 3))
+    await vi.advanceTimersByTimeAsync(source.MAIL_SEEN_EVERY)
+    expect(source.mailSeenNow()).toBe(seen + 3)
+    vi.useRealTimers()
   })
 
   it('an aborted search changes nothing', async () => {

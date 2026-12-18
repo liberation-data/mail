@@ -98,6 +98,9 @@ class MediaSearch(private val store: MailStore, private val batch: Int = 500, pr
 
     companion object {
         /** The words of a Media search: split at any space (no-break and ideographic too, as the app's `\s`), case aside. */
-        fun words(query: String): List<String> = query.lowercase(Locale.ROOT).split(Regex("""(?U)\s+""")).filter { it.isNotEmpty() }.take(12)
+        fun words(query: String): List<String> = query.lowercase(Locale.ROOT).split(Regex("""(?U)\s+""")).filter { it.isNotEmpty() }.take(MAX_WORDS)
+
+        /** How many words of a search count: the first 12, as the app's `MEDIA_WORDS` (others.tsx), so both agree. */
+        const val MAX_WORDS = 12
     }
 }

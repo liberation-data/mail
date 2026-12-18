@@ -43,6 +43,9 @@ const DOCUMENT = /\.(pdf|docx?|xlsx?|pptx?|od[tsp]|rtf|txt|csv|pages|numbers|key
 export const mediaKindOf = (file: Attachment): Exclude<MediaKind, 'all'> =>
   file.kind === 'photo' ? 'photo' : file.kind === 'pdf' || DOCUMENT.test(file.name) ? 'document' : 'file'
 
+/** How many words of Media's search count: the first 12, as the service's MediaSearch.MAX_WORDS, so both agree. */
+export const MEDIA_WORDS = 12
+
 /**
  * Media's own search: the files of [kind] whose name, message subject, sender (name or address), or (made-up mail's) caption and
  * tags hold every word typed, case aside. Real mail is searched the same way by the service (its MediaSearch), a page
@@ -50,7 +53,7 @@ export const mediaKindOf = (file: Attachment): Exclude<MediaKind, 'all'> =>
  * model describes them, so it finds names, subjects ("Photos from the falls" for IMG_4471.jpg) and senders.
  */
 export function filesMatching(items: readonly Found[], kind: MediaKind, query: string): Found[] {
-  const words = query.toLowerCase().split(/\s+/).filter(Boolean)
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean).slice(0, MEDIA_WORDS)
   return items.filter(f => {
     if (kind !== 'all' && mediaKindOf(f.file) !== kind) return false
     if (!words.length) return true

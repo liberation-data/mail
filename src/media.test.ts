@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { threadsIn } from './store'
 import { person, THREADS } from './data'
-import { filesIn, filesMatching, foundIn, mediaKindOf, mediaEmpty, threadsOf } from './others'
+import { filesIn, filesMatching, foundIn, MEDIA_WORDS, mediaKindOf, mediaEmpty, threadsOf } from './others'
 
 // Media's own kind and search, over the made-up mail.
 describe('filesMatching', () => {
@@ -26,6 +26,13 @@ describe('filesMatching', () => {
     const word = first.file.name.split(/[\s._-]+/)[0]!
     expect(filesMatching(all, 'all', word.toUpperCase())).toContain(first)
     expect(filesMatching(all, 'all', `${word} zzzz-nothing`)).toEqual([])
+  })
+
+  it("only the first 12 words count, as the service's MediaSearch takes them, so the grid doesn't change when it answers", () => {
+    expect(MEDIA_WORDS).toBe(12)
+    const first = all[0]!
+    const word = first.file.name.split(/[\s._-]+/)[0]!
+    expect(filesMatching(all, 'all', [...Array(MEDIA_WORDS).fill(word), 'zzzz-nothing'].join(' '))).toContain(first)
   })
 
   it("finds a sender by address too, as the service's MediaSearch does", () => {
