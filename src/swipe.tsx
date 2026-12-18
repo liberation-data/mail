@@ -25,8 +25,8 @@ import type { PointerEvent as ReactPointerEvent, ReactNode } from 'react'
  * guessing momentum from step sizes or pauses failed: steady-decay detection misses it, and a pause rule (tried
  * 2026-12-18) made swipes erratic. So the glide counts, and a mouse swipe is a little easy to take all the way.
  * Check from time to time whether either has improved, and if so let only fingers move a row:
- *   - Chromium exposing a wheel event's phase (began / changed / ended / momentum) to pages, as Safari once did
- *     with webkitDirectionInvertedFromDevice and Apple's own momentum phases do natively;
+ *   - Chromium exposing a wheel event's phase (began / changed / ended / momentum) to pages, as macOS gives apps
+ *     natively;
  *   - mousetouch marking where the fingers lift, or leaving momentum to the app (as the trackpad does).
  * Run with MAIL_DEBUG_SWIPE=1 to log each step (and each step that is skipped, and why) to tune by.
  *
