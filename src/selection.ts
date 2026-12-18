@@ -40,11 +40,12 @@ const unreadOnlyList = (list: string) => list.startsWith('place:') && list.endsW
 /** Two lists of one place that differ only by the unread filter: toggling it picks nothing new. */
 const sameplace = (a: string, b: string) => a.startsWith('place:') && b.startsWith('place:') && a.slice(0, a.lastIndexOf(':')) === b.slice(0, b.lastIndexOf(':'))
 
-export function selectedIn(ids: readonly string[], anchor: Anchor, list: string): string | null {
+/** `pending`: the list's rows are still to come (the service's answer to a search, a place's first page): no first row yet. */
+export function selectedIn(ids: readonly string[], anchor: Anchor, list: string, pending = false): string | null {
   if (anchor.id && ids.includes(anchor.id)) return anchor.id
   if (!ids.length) return null
   if (anchor.list === list) return anchor.next && ids.includes(anchor.next) ? anchor.next : null
-  return unreadOnlyList(list) || sameplace(anchor.list, list) ? null : ids[0]!
+  return pending || unreadOnlyList(list) || sameplace(anchor.list, list) ? null : ids[0]!
 }
 
 /** An anchor on `id`, chosen in this list. */
@@ -64,11 +65,15 @@ export function anchorLeaving(ids: readonly string[], anchor: Anchor, list: stri
 
 /**
  * The anchor once a render has shown its selection: a selection rule 3 picked becomes the chosen one, in this list;
- * and the conversation to go on to is let go when the chosen one is still here. The same anchor when nothing changes.
+ * a list opened empty becomes the anchor's list, so mail arriving in it later is not a first row picked (Inbox Zero
+ * overnight, issue #36); and the conversation to go on to is let go when the chosen one is still here. Nothing while
+ * the list's rows are still to come (`pending`). The same anchor when nothing changes.
  */
-export function settled(ids: readonly string[], anchor: Anchor, list: string): Anchor {
+export function settled(ids: readonly string[], anchor: Anchor, list: string, pending = false): Anchor {
+  if (pending) return anchor
   const present = anchor.id !== null && ids.includes(anchor.id)
   if (anchor.list !== list) {
+    if (!ids.length) return anchorOn(anchor.id, list)
     const id = selectedIn(ids, anchor, list)
     return id ? anchorOn(id, list) : anchor
   }

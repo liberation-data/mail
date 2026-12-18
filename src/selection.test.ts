@@ -115,10 +115,28 @@ describe('the window starting (issue #36)', () => {
     expect(settled(['a', 'b'], unchosen, inbox).id).toBe('a')
   })
 
-  it('selects nothing until the list has rows, then its first', () => {
-    expect(selectedIn([], unchosen, inbox)).toBeNull()
-    expect(settled([], unchosen, inbox)).toBe(unchosen)
+  it('selects nothing while the first page is still to come, then its first row', () => {
+    expect(selectedIn([], unchosen, inbox, true)).toBeNull()
+    expect(settled([], unchosen, inbox, true)).toBe(unchosen)
     expect(settled(['a'], unchosen, inbox).id).toBe('a')
+  })
+
+  it('opens an empty list as that list: mail arriving in it later is not selected (Inbox Zero overnight)', () => {
+    const anchor = settled([], unchosen, inbox)
+    expect(selectedIn(['n'], anchor, inbox)).toBeNull()
+    const trash = listKey('trash', '', 'all', false)
+    const there = settled([], anchorOn('b', inbox), trash)
+    expect(selectedIn(['n'], there, trash)).toBeNull()
+    // Back in the Inbox, its conversation is still the chosen one.
+    expect(selectedIn(['a', 'b'], there, inbox)).toBe('b')
+  })
+
+  it('picks no first row of a search whose results are still to come, so typing reads nothing', () => {
+    const search = listKey('inbox', 'invoice', 'all', false)
+    expect(selectedIn(['local', 'other'], anchorOn('b', inbox), search, true)).toBeNull()
+    expect(selectedIn(['b', 'other'], anchorOn('b', inbox), search, true)).toBe('b')
+    expect(settled(['local'], anchorOn('b', inbox), search, true)).toEqual(anchorOn('b', inbox))
+    expect(selectedIn(['found', 'local'], anchorOn('b', inbox), search)).toBe('found')
   })
 
   it('starts an unread list with nothing, and stays so as mail arrives', () => {

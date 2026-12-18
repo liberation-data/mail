@@ -219,7 +219,17 @@ export function MailWindow({
     const next = row(a.next)
     return id || next ? { ...a, id: id ?? a.id, next: next ?? a.next } : a
   }
-  const selected = useMemo(() => selectedIn(listed.map(t => t.id), placed(anchor), listName), [listed, anchor, listName])
+  const placeTotal = usePlaceTotal(view, account)
+  // The list's rows are still to come: the service's answer to a search (its results replace the ones here), or, with
+  // real mail, a place's first page (an empty place the service counts none in is empty). No first row is picked
+  // meanwhile, and none read: see `settled` below.
+  const searchPending = searchesService && remote?.filters !== searchFilters
+  const rowsPending = filters ? searchPending : SOURCE === 'service' && listed.length === 0 && placeTotal !== 0
+  const selected = useMemo(
+    () => selectedIn(listed.map(t => t.id), placed(anchor), listName, rowsPending),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [listed, anchor, listName, rowsPending],
+  )
   // The Outbox is a place in the sidebar only while it holds something, as in Apple Mail.
   const queued = useOutbox()
   const [inOutbox, setInOutbox] = useState(false)
@@ -230,7 +240,6 @@ export function MailWindow({
   // In the Outbox no conversation is shown, so none is acted on (Delete, Archive, Reply…); nor on Media's grid, which
   // has no list beside it.
   const thread = showOutbox || (mediaBrowse && showGrid) ? undefined : readerThread(listed.find(t => t.id === selected), hits ? null : account)
-  const placeTotal = usePlaceTotal(view, account)
   // Real mail: the place's count is the service's, until every thread of it is here.
   const shownCount = placeTotal != null && !unreadOnly && threadCount(listed) < placeTotal ? placeTotal : listed.length
   /** Real mail: the next page of a place, as its list nears the end. */
@@ -279,19 +288,17 @@ export function MailWindow({
   }, [unreadOnly, view, account])
 
   // What the list shows selected becomes the chosen one (selection.ts, `settled`): a first row picked at the start or
-  // in a new place stays selected as mail arrives above it. Not while the service's answer to a search is still to
-  // come: its results replace the ones here, and the search starts on the first of those.
-  const searchPending = searchesService && remote?.filters !== searchFilters
+  // in a new place stays selected as mail arrives above it, and a place opened empty picks none as mail arrives in it.
+  // Not while its rows are still to come (`rowsPending`): a search starts on the first of the service's results.
   useEffect(() => {
-    if (searchPending) return
     const ids = listed.map(t => t.id)
     setAnchor(a => {
       const at = placed(a)
-      const next = settled(ids, at, listName)
+      const next = settled(ids, at, listName, rowsPending)
       return next === at ? a : next
     })
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [listed, listName, anchor, searchPending])
+  }, [listed, listName, anchor, rowsPending])
 
   // A new search, kind or place starts on its grid again.
   useEffect(() => setReading(false), [query, scope, view])
