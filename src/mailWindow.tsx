@@ -31,7 +31,8 @@ import type { Filters, Hit } from './search'
 import { asConversations, backToInbox, conversationById, conversationOf, markRead, moveTo, onChangeFailed, placeOf, readerThread, rowHolding, rowKept, rowThreads, setFlagged, setUnread, threadById, threadCount, threadsIn, undo, useThreads } from './store'
 import type { ViewId } from './store'
 import { Commands, isEditing, MODELS, ModelNote, peekPendingThread, SHOW_THREAD, takePendingThread, when } from './ui'
-import { loadMore, mediaShort, mediaStale, moreMedia, searchMedia, searchService, SOURCE, useMailSeen, useMediaFound, usePlaceTotal } from './source'
+import { loadMore, searchService, SOURCE, usePlaceTotal } from './source'
+import { narrowedMedia, useNarrowedMedia } from './mediaQuery'
 import { anchorAtSelection, anchorOn, listKey, placeId, placeOfId, selectedIn } from './selection'
 import { useOutbox } from './outbox'
 import { answerRoute, newMessageRoute } from './compose'
@@ -190,53 +191,14 @@ export function MailWindow({
   // typing stops; the files already here are matched meanwhile, as the mail search does.
   const mediaWords = mediaQuery.trim()
   const mediaAsks = SOURCE === 'service' && mediaBrowse && (mediaKind !== 'all' || Boolean(mediaWords))
+  // What is asked and when (pages, new mail, short pages) is `narrowedMedia`'s (src/mediaQuery.ts): told here.
   useEffect(() => {
     if (!mediaAsks) return
-    const abort = new AbortController()
-    const timer = setTimeout(() => {
-      searchMedia(mediaKind, mediaWords, fetch, abort.signal).catch(e => abort.signal.aborted || console.warn('Media search failed.', e))
-    }, 180)
-    return () => {
-      clearTimeout(timer)
-      abort.abort()
-    }
+    narrowedMedia.set(mediaKind, mediaWords)
+    return () => narrowedMedia.close()
   }, [mediaAsks, mediaKind, mediaWords])
-  const mediaFound = useMediaFound()
+  const mediaFound = useNarrowedMedia()
   const mediaServed = mediaAsks && mediaFound?.kind === mediaKind && mediaFound.query === mediaWords ? mediaFound : null
-  // A page the service cut short before the end: the next at once (not again on a failure: `next` is unchanged).
-  const mediaCut = mediaShort(mediaServed)
-  useEffect(() => {
-    if (mediaCut) void moreMedia()
-  }, [mediaCut, mediaServed?.next])
-  // Asked again as new mail comes, so a file that just came shows: once the search has answered (`mediaStale`), one
-  // at a time, not cut off by more mail meanwhile (told at most every MAIL_SEEN_EVERY), and again on the next mail
-  // if it fails. Other words or leaving Media cut it off.
-  const mailSeen = useMailSeen()
-  const mediaOld = mediaStale(mediaServed)
-  const mediaRefresh = useRef<AbortController | null>(null)
-  // The answer renders (and runs this effect) before its promise settles, while the refresh still looks in flight:
-  // done, it renders once more, so mail seen meanwhile (the last of a burst, say) is asked for, not left till more comes.
-  const [mediaRefreshed, setMediaRefreshed] = useState(0)
-  useEffect(() => {
-    if (!mediaOld || mediaRefresh.current) return
-    const abort = new AbortController()
-    mediaRefresh.current = abort
-    const done = () => mediaRefresh.current === abort && ((mediaRefresh.current = null), true)
-    searchMedia(mediaKind, mediaWords, fetch, abort.signal).then(
-      () => done() && setMediaRefreshed(n => n + 1),
-      e => {
-        done()
-        if (!abort.signal.aborted) console.warn('Media search failed.', e)
-      },
-    )
-  }, [mediaOld, mediaServed?.seen, mailSeen, mediaKind, mediaWords, mediaRefreshed])
-  useEffect(
-    () => () => {
-      mediaRefresh.current?.abort()
-      mediaRefresh.current = null
-    },
-    [mediaAsks, mediaKind, mediaWords],
-  )
   const files: Found[] = useMemo(() => {
     if (!mediaPlace) return []
     if (mediaServed) return foundIn(threads, mediaServed.ids)
@@ -730,7 +692,7 @@ export function MailWindow({
       items={files}
       empty={mediaBrowse ? mediaEmpty(mediaKind, mediaQuery) : undefined}
       // Narrowed, real mail: the next page of what the service found (none until its first answer), not of Media.
-      onEndReached={mediaServed ? () => void moreMedia() : mediaAsks ? undefined : more}
+      onEndReached={mediaServed ? narrowedMedia.scrolledToEnd : mediaAsks ? undefined : more}
       onOpen={f => {
         choose(f.thread.id)
         setReading(true)

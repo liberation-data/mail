@@ -304,12 +304,12 @@ const sawMail = () => {
   if (wait <= 0) tellMail()
   else mailTelling = setTimeout(tellMail, wait)
 }
-const subscribeMail = (l: () => void) => {
+/** Told (throttled) each time mail comes or changes. */
+export const subscribeMail = (l: () => void) => {
   mailListeners.add(l)
   return () => mailListeners.delete(l)
 }
-/** How many times mail has come or changed since the window opened: a dependency to ask again on. */
-export const useMailSeen = (): number => useSyncExternalStore(subscribeMail, () => mailSeen)
+/** How many times mail has come or changed since the window opened. */
 export const mailSeenNow = (): number => mailSeen
 
 /**
@@ -446,104 +446,19 @@ export const MEDIA_PAGE = 60
 /** The most files the service gives in one page (its `limit` is held to 200). */
 export const MEDIA_MOST = 200
 
-/** Media's search as the service last answered it: for which kind and words, the files found in order, and where the next page starts. */
-export interface MediaFound {
-  readonly kind: MediaKind
-  readonly query: string
-  readonly ids: readonly string[]
-  readonly next: string | null
-  readonly loading: boolean
-  /** The last page came back with fewer files than asked for, yet not the end: the service stopped reading. */
-  readonly short: boolean
-  /** `mailSeenNow()` when it was asked: mail seen since makes it stale. */
-  readonly seen: number
-}
-let mediaFound: MediaFound | null = null
-const mediaListeners = new Set<() => void>()
-const setMediaFound = (found: MediaFound) => {
-  mediaFound = found
-  for (const l of mediaListeners) l()
-}
-const subscribeMedia = (l: () => void) => {
-  mediaListeners.add(l)
-  return () => mediaListeners.delete(l)
-}
-/** Media's search as the service last answered it, as it changes. */
-export const useMediaFound = (): MediaFound | null => useSyncExternalStore(subscribeMedia, () => mediaFound)
-export const mediaFoundNow = (): MediaFound | null => mediaFound
-
 /** The service's page of Media's files of a kind holding the words, after `before` when given. */
 export const mediaUrl = (kind: MediaKind, query: string, before: string | null = null, limit = MEDIA_PAGE): string =>
   `/api/media?kind=${kind}&q=${encodeURIComponent(query.trim())}&limit=${limit}${before ? `&before=${encodeURIComponent(before)}` : ''}`
 
-async function mediaPage(fetcher: typeof fetch, url: string, signal?: AbortSignal): Promise<MediaJson> {
+/** A page of Media's search; its threads join the store, so a file's message can be opened like any other. */
+export async function mediaPage(fetcher: typeof fetch, url: string, signal?: AbortSignal): Promise<MediaJson> {
   const res = await fetcher(url, signal ? { signal } : undefined)
   if (!res.ok) throw new Error(`/api/media: HTTP ${res.status}`)
   const page = (await res.json()) as MediaJson
-  // The threads join the store, so a file's message can be opened like any other.
+  // Asked for no more (other words, Media left) by the time it came: nothing changes.
+  if (signal?.aborted) throw new DOMException('Media search aborted.', 'AbortError')
   take([{ me: page.me, mine: page.mine, threads: page.threads, next: null }], true)
   return page
-}
-
-/**
- * Media narrowed to a kind or words (real mail): the service finds the files, newest first, a page at a time, so a
- * narrow search doesn't load all of Media to find them. Its first page; `moreMedia` asks for the next.
- */
-export async function searchMedia(kind: MediaKind, query: string, fetcher: typeof fetch = fetch, signal?: AbortSignal): Promise<void> {
-  // The same search again (new mail): as many files as the grid was scrolled to, up to the service's most, so it
-  // keeps its place.
-  const same = (f: MediaFound | null): f is MediaFound => f?.kind === kind && f.query === query.trim()
-  const limit = same(mediaFound) ? Math.min(MEDIA_MOST, Math.max(MEDIA_PAGE, mediaFound.ids.length)) : MEDIA_PAGE
-  const seen = mailSeen
-  const page = await mediaPage(fetcher, mediaUrl(kind, query, null, limit), signal)
-  if (signal?.aborted) return
-  let ids = page.files.map(f => f.id)
-  let next = page.next
-  // Scrolled past the most a page holds: the files below the page stay, and the next page is the one after them.
-  const was = mediaFound
-  if (same(was) && was.ids.length > limit && next != null) {
-    const at = was.ids.indexOf(ids.at(-1) ?? '')
-    if (at >= 0) {
-      ids = [...new Set([...ids, ...was.ids.slice(at + 1)])]
-      next = was.next
-    }
-  }
-  const short = next != null && next === page.next && page.files.length < limit
-  setMediaFound({ kind, query: query.trim(), ids, next, loading: false, short, seen })
-}
-
-/**
- * The service reads only so many files for a page, so a rare word's page can come back short (even empty) before
- * the end: then the next is asked for at once, as no scrolling would ask for it (the grid isn't full, or the person
- * is already at its end). Loading or not (`moreMedia` asks once at a time), so a page that fails isn't asked for
- * again and again.
- */
-export const mediaShort = (found: MediaFound | null): boolean =>
-  found != null && found.next != null && (found.short || found.ids.length < MEDIA_PAGE)
-
-/**
- * Mail was seen since the search was asked, so it is asked again: once it has answered, while no page is loading
- * (that page would be dropped) and no short page is being followed (that would start it over), so a big sync's
- * changes don't keep a search from finishing.
- */
-export const mediaStale = (found: MediaFound | null): boolean =>
-  found != null && !found.loading && !mediaShort(found) && found.seen < mailSeen
-
-/** The next page of Media's search, as its grid is scrolled to the end. Once at a time; nothing past the last page. */
-export async function moreMedia(fetcher: typeof fetch = fetch): Promise<void> {
-  const s = mediaFound
-  if (!s?.next || s.loading) return
-  const asking = { ...s, loading: true }
-  setMediaFound(asking)
-  try {
-    const page = await mediaPage(fetcher, mediaUrl(s.kind, s.query, s.next))
-    // Another search answered meanwhile: this page is of the one before.
-    if (mediaFound !== asking) return
-    setMediaFound({ ...s, ids: [...new Set([...s.ids, ...page.files.map(f => f.id)])], next: page.next, loading: false, short: page.next != null && page.files.length < MEDIA_PAGE })
-  } catch (e) {
-    console.warn('More of Media could not be loaded.', e)
-    if (mediaFound === asking) setMediaFound(s)
-  }
 }
 
 // ---- senders ------------------------------------------------------------------------------------------------------
