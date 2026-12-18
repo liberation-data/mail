@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { editorState, fromPlainText, toHTML } from '@liberation-data/desk/editor'
+import { TextSelection } from 'prosemirror-state'
+import { editorState, fromPlainText, insertQuotation, toHTML, toPlainText } from '@liberation-data/desk/editor'
 import { answeredMessage, answerRoute, appendOriginal, replySubject, replyRecipients, composeRoute, fromAccount, newMessageRoute, quotedOriginal, startingBody } from './compose'
 import { addPeople } from './data'
 import type { Thread } from './data'
@@ -76,6 +77,26 @@ describe('appendOriginal', () => {
     const state = editorState(fromPlainText(''))
     const next = state.apply(appendOriginal(state, '> Hi'))
     expect(toHTML(next.doc)).toBe(startingBody('', '> Hi').html)
+  })
+})
+
+describe('Edit ▸ Paste as quotation (the editor answers it: app.tsx binds it to mod+shift+v)', () => {
+  it('puts the clipboard text in as a quote where the caret is, its own quotes one level deeper', () => {
+    const state = editorState(fromPlainText('Agreed:'))
+    const at = state.apply(state.tr.setSelection(TextSelection.atEnd(state.doc)))
+    let next = at
+    insertQuotation('Bring lights.\n> Is it dark at 6?\n- pump\n- snacks')(at, tr => (next = at.apply(tr)))
+    expect(toHTML(next.doc)).toBe(
+      '<p>Agreed:</p><blockquote><p>Bring lights.</p><blockquote><p>Is it dark at 6?</p></blockquote>' +
+        '<ul><li><p>pump</p></li><li><p>snacks</p></li></ul></blockquote>',
+    )
+    // And it goes out as plain text the way any reader parses it back.
+    expect(toPlainText(next.doc)).toContain('> Bring lights.\n>\n>> Is it dark at 6?')
+  })
+
+  it('does nothing with an empty clipboard', () => {
+    const state = editorState(fromPlainText('Agreed:'))
+    expect(insertQuotation('  \n')(state)).toBe(false)
   })
 })
 

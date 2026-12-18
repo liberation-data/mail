@@ -40,7 +40,7 @@ data class MimeAttachment(
 )
 
 /** A body part whose data Gmail left out (a large one), to fetch by its attachmentId. */
-data class PendingText(val partId: String, val html: Boolean, val attachmentId: String, val charset: String?)
+data class PendingText(val partId: String, val html: Boolean, val attachmentId: String, val contentType: String?)
 
 data class MessageContent(
     val text: String?,
@@ -74,10 +74,10 @@ object Mime {
             val data = body.path("data").asText(null)?.let(::decodeBase64Url)
             val isText = mime == "text/plain" || mime == "text/html"
             if (isText && dispositionType != "attachment" && name == null) {
-                val charset = param(headers["content-type"], "charset")
+                val contentType = headers["content-type"]
                 when {
-                    data != null -> (if (mime == "text/html") htmls else texts) += decodeText(data, charset)
-                    attachmentId != null -> pending += PendingText(part.path("partId").asText(""), mime == "text/html", attachmentId, charset)
+                    data != null -> (if (mime == "text/html") htmls else texts) += bodyText(data, mime == "text/html", contentType)
+                    attachmentId != null -> pending += PendingText(part.path("partId").asText(""), mime == "text/html", attachmentId, contentType)
                 }
                 return
             }
@@ -225,6 +225,17 @@ object Mime {
 
     fun decodeBase64Url(s: String): ByteArray? = runCatching { Base64.getUrlDecoder().decode(s.replace("=", "").trim()) }
         .recoverCatching { Base64.getMimeDecoder().decode(s) }.getOrNull()
+
+    /**
+     * A body part's text, from its bytes and its Content-Type: in its charset, and plain text sent `format=flowed`
+     * joined back into its paragraphs (Flowed.kt).
+     */
+    fun bodyText(bytes: ByteArray, html: Boolean, contentType: String?): String {
+        val text = decodeText(bytes, param(contentType, "charset"))
+        if (html) return text
+        val (flowed, delSp) = Flowed.of(contentType)
+        return if (flowed) Flowed.decode(text, delSp) else text
+    }
 
     /** Bytes in the part's charset; an unknown or missing one is UTF-8 (and Latin-1 when that is not valid UTF-8). */
     fun decodeText(bytes: ByteArray, charset: String?): String {

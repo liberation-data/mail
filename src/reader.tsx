@@ -4,10 +4,9 @@ import { person, ME } from './data'
 import type { Message, Thread } from './data'
 import { Icon } from './icons'
 import { SANDBOX, srcdoc } from './mailHtml'
-import { historyStart, opensWith } from './quotes'
+import { opensWith } from './quotes'
+import { PlainBody } from './plainView'
 import { inReadingOrder, useLoadImages, useNewestFirst } from './readingPrefs'
-import { parsePlain } from '@liberation-data/desk/editor'
-import type { Block } from '@liberation-data/desk/editor'
 import { loadBodies, SOURCE } from './source'
 import { accountHolding, threadsShowing } from './store'
 import { Avatar, Commands, FileThumb, fullDate, MODELS, ModelNote, snippet, when } from './ui'
@@ -87,33 +86,11 @@ function scrollerOf(el: HTMLElement | null): HTMLElement | null {
   return null
 }
 
-/** Plain text as its writer laid it out: paragraphs, lists, and quotes with a bar for each level (Desk's parsePlain). */
-function Blocks({ blocks, start = -1 }: { readonly blocks: readonly Block[]; readonly start?: number }) {
-  return blocks.map((b, i) => {
-    if (b.kind === 'para') return <p key={i} className={i === start ? 'quote-start' : undefined}>{b.text}</p>
-    if (b.kind === 'quote')
-      return (
-        <blockquote key={i} className={i === start ? 'mail-quote quote-start' : 'mail-quote'}>
-          <Blocks blocks={b.blocks} />
-        </blockquote>
-      )
-    const items = b.items.map((item, j) => <li key={j}>{item}</li>)
-    return b.ordered ? (
-      <ol key={i} start={b.start}>
-        {items}
-      </ol>
-    ) : (
-      <ul key={i}>{items}</ul>
-    )
-  })
-}
-
 function Body({ m }: { readonly m: Message }) {
-  const blocks = useMemo(() => (m.html ? [] : parsePlain(m.body)), [m.html, m.body])
   if (m.html) return <MailHtml html={m.html} remote={Boolean(m.remoteImages)} />
   return (
     <div className={m.loaded === false ? 'message-text loading' : 'message-text'} aria-busy={m.loaded === false || undefined}>
-      <Blocks blocks={blocks} start={historyStart(blocks)} />
+      <PlainBody text={m.body} />
     </div>
   )
 }

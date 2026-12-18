@@ -104,7 +104,7 @@ class MimeTest {
     fun `a large body part is left to fetch by its attachmentId`() {
         val c = Mime.walk(Parts.tree(Parts.part("", "text/html", attachmentId = "BIG", size = 9_000_000, headers = mapOf("Content-Type" to "text/html; charset=\"iso-8859-1\""))))
         assertNull(c.html)
-        assertEquals(listOf(PendingText("", true, "BIG", "iso-8859-1")), c.pending)
+        assertEquals(listOf(PendingText("", true, "BIG", "text/html; charset=\"iso-8859-1\"")), c.pending)
     }
 
     @Test

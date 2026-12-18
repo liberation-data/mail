@@ -45,8 +45,7 @@ object MimeParts {
             val name = runCatching { part.fileName }.getOrNull()?.let { Mime.fileName(it, null, null) }
             val isText = mime == "text/plain" || mime == "text/html"
             if (isText && disposition != Part.ATTACHMENT && name == null) {
-                val charset = runCatching { ContentType(part.contentType).getParameter("charset") }.getOrNull()
-                (if (mime == "text/html") htmls else texts) += Mime.decodeText(bytes(part), charset)
+                (if (mime == "text/html") htmls else texts) += Mime.bodyText(bytes(part), mime == "text/html", runCatching { part.contentType }.getOrNull())
                 return
             }
             val contentId = (part as? MimePart)?.let { runCatching { it.contentID }.getOrNull() }
