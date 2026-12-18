@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process'
-import { existsSync, mkdtempSync, mkdirSync, openSync, closeSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, mkdirSync, openSync, closeSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
@@ -143,7 +143,10 @@ describe('serviceCommand', () => {
 
   // The terminal launcher (service/build.gradle.kts, from package.json's mailService.jvm.memory) gets the same flags.
   const launcher = new URL('../service/build/install/mail-service/bin/mail-service', import.meta.url)
-  it.skipIf(!existsSync(launcher))('gives the terminal launcher (installDist’s bin/mail-service) the same memory flags', () => {
+  // Only a launcher built since the list and the Gradle script last changed says anything: an older one is stale.
+  const fresh = existsSync(launcher) && ['../package.json', '../service/build.gradle.kts']
+    .every(f => statSync(new URL(f, import.meta.url)).mtimeMs <= statSync(launcher).mtimeMs)
+  it.skipIf(!fresh)('gives the terminal launcher (installDist’s bin/mail-service) the same memory flags', () => {
     const opts = /^DEFAULT_JVM_OPTS='(.*)'$/m.exec(readFileSync(launcher, 'utf8'))[1].match(/"[^"]*"/g).map(s => s.slice(1, -1))
     const memory = jvmOptions({ env: {}, version: 21 }).filter(flag => flag !== '-XX:+UseG1GC')
     expect(opts.slice(0, memory.length)).toEqual(memory)
