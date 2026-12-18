@@ -291,6 +291,25 @@ describe('an IMAP account whose password was refused', () => {
   })
 })
 
+describe('an IMAP account whose password was turned down for sending only', () => {
+  const sendRefused = { id: 'imap:ada@example.org', email: 'ada@example.org', name: null, state: 'send-refused', provider: 'imap', service: 'zoho', region: 'eu' } as const
+
+  it('says so on its row, without saying new mail stopped', async () => {
+    const { signInProblem } = await import('./accounts')
+    expect(signInProblem(sendRefused)).toBe('Zoho Mail turned down the password for sending. New mail still comes in; sign in again to send.')
+    expect(signInProblem({ ...sendRefused, service: 'icloud' })).toMatch(/^iCloud Mail turned down/)
+  })
+
+  it('keeps its mail and stays in From; a refused or signed-out one leaves From', async () => {
+    const { hasSignIn, canSendFrom } = await import('./accounts')
+    expect(hasSignIn(sendRefused)).toBe(true)
+    expect(canSendFrom(sendRefused)).toBe(true)
+    expect(canSendFrom({ state: 'signed-in' })).toBe(true)
+    expect(canSendFrom({ state: 'refused' })).toBe(false)
+    expect(canSendFrom({ state: 'signed-out' })).toBe(false)
+  })
+})
+
 describe('one name for every account', () => {
   it('saves a name field only when it changed, on one line, empty for none', async () => {
     const { nameChange } = await import('./accounts')

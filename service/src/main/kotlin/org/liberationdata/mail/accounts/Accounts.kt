@@ -116,6 +116,8 @@ class AccountRun(
     private val onStop: () -> Unit = {},
     /** Whether the provider turned its sign-in down: an IMAP server refusing the password Mail has. */
     val refused: () -> Boolean = { false },
+    /** Whether the provider turned its sign-in down for sending only: an SMTP server refusing the password Mail has. */
+    val sendRefused: () -> Boolean = { false },
 ) {
     @Volatile var stopped = false
         private set
@@ -167,8 +169,10 @@ class AccountRun(
 data class SignInState(val state: String, val email: String? = null, val error: String? = null)
 
 /**
- * An account as the API shows it. `state`: signed-in; signed-out (its sign-in is gone from the keyring); or refused
- * (its IMAP server turned down the password Mail has: signing in again with a new one resumes it).
+ * An account as the API shows it. `state`: signed-in; signed-out (its sign-in is gone from the keyring); refused
+ * (its IMAP server turned down the password Mail has: signing in again with a new one resumes it); or send-refused
+ * (its SMTP server turned it down: new mail still comes in, and it stays in From, but nothing is sent until it is
+ * signed in to again).
  * `provider`: gmail or imap; `service`, for IMAP: zoho, icloud or other; `region`, for Zoho: its data centre;
  * `server`, for another server: its names, ports, security and username, so signing in again needn't ask for them.
  */
@@ -291,7 +295,7 @@ class Accounts(
         // Sent over SMTP, its copy kept in Sent; each message once, as Gmail's (a lost answer looked for in Sent).
         val imapOutbox = ImapOutbox(connection, store, id, nameFor = ::nameOf, log = log, syncSoon = { syncNow.offer(Unit) })
         val outbox = OnceOutbox(imapOutbox, imapOutbox::findSent, service = service)
-        run = AccountRun(id, entry.email, engine, content, outbox, ImapChanges(connection, store, id, log, syncSoon = { syncNow.offer(Unit) }), syncNow, everyMillis, log, onStop = connection::close, refused = { connection.refused })
+        run = AccountRun(id, entry.email, engine, content, outbox, ImapChanges(connection, store, id, log, syncSoon = { syncNow.offer(Unit) }), syncNow, everyMillis, log, onStop = connection::close, refused = { connection.refused }, sendRefused = { imapOutbox.refused })
         runs[id] = run
         run.start(sync)
     }
@@ -300,6 +304,7 @@ class Accounts(
         val state = when {
             signIns.get(it.secretName) == null -> "signed-out"
             runs[it.id]?.refused?.invoke() == true -> "refused"
+            runs[it.id]?.sendRefused?.invoke() == true -> "send-refused"
             else -> "signed-in"
         }
         AccountView(it.id, it.email, it.name, state, it.provider, it.imap?.service, it.imap?.region, it.imap?.takeIf { s -> s.service == Presets.OTHER })

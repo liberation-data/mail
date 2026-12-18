@@ -53,7 +53,7 @@ import kotlin.concurrent.withLock
  * The password is the account's app password (the same as IMAP), read from the keyring as the send connects. iCloud's
  * SMTP signs in with the whole address, whatever IMAP signs in with. A password the server turns down is said in
  * words, and not tried again over SMTP until the account is signed in to again (a new run, a new outbox): servers lock
- * accounts that keep failing. Errors never carry the server's own words (they can quote what was sent) nor the
+ * accounts that keep failing; Settings › Accounts shows the account as send-refused ([refused]). Errors never carry the server's own words (they can quote what was sent) nor the
  * password; a reply code may be named.
  *
  * Which failures sent nothing: a connection or sign-in that failed, and a message or address the server turned down
@@ -86,6 +86,9 @@ class ImapOutbox(
 
     /** A hash of the password the SMTP server last turned down, if it did. */
     @Volatile private var refusedPassword: Int? = null
+
+    /** The SMTP server turned down the password Mail has: nothing is sent until the account is signed in to again. */
+    val refused: Boolean get() = refusedPassword != null
 
     override fun send(account: String, request: SendRequest): String {
         val deadline = System.nanoTime() + within.toNanos()
@@ -158,6 +161,9 @@ class ImapOutbox(
      * null. For [org.liberationdata.mail.gmail.OnceOutbox], after a send whose answer was lost.
      */
     fun findSent(account: String, sendId: String): String? {
+        // IMAP turned the password down: Sent can't be looked in, and [send] refuses in words before anything goes, so
+        // a retry is told to sign in again rather than left uncertain. (A send whose answer was lost stays uncertain.)
+        if (connection.refused) return null
         val name = sentFolder() ?: return null
         return connection.folder(name) { f -> find(f, Outgoing.messageIdFor(sendId, Ids.emailOf(account)))?.let { ImapFolders.providerId(Role.SENT, f.uidValidity, it) } }
     }

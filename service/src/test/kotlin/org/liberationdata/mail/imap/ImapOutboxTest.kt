@@ -191,6 +191,51 @@ class ImapOutboxTest {
     }
 
     @Test
+    fun `an account whose SMTP password is turned down shows as send-refused, and signing in again clears it`() {
+        folder("Sent")
+        val accounts = Accounts(
+            store, MemorySecrets(), AccountList(dir.resolve("accounts.json")), ContentFiles(dir), null,
+            gmailFor = { GmailClient(OAuthToken(it)) }, signIn = null, sync = false, log = { logged += it },
+        )
+        accounts.migrate(dir.resolve("no-token.json"))
+        val request = ImapRequest(
+            email = email, service = Presets.OTHER, imapHost = "127.0.0.1", imapPort = green.imap.port, imapSecurity = Security.NONE,
+            smtpHost = "127.0.0.1", smtpPort = green.smtp.port, smtpSecurity = Security.NONE,
+        )
+        try {
+            accounts.addImap(request, password)
+            // The password changed at the provider before any sync: SMTP is the first to turn it down.
+            user.setPassword("changed-at-the-provider")
+            val message = SendRequest(to = "tess@example.com", subject = "Hello", text = "Hi.", html = "<p>Hi.</p>", sendId = "send-id-send-refused")
+            assertFailsWith<SendRefusedException> { accounts.run(acct)!!.outbox.send(acct, message) }
+            assertEquals("send-refused", accounts.all().single().state)
+            assertTrue(received().isEmpty())
+            // Signed in to again with the new password: signed in, and the message goes.
+            assertEquals("signed-in", accounts.addImap(request, "changed-at-the-provider").state)
+            assertEquals("signed-in", accounts.all().single().state)
+            accounts.run(acct)!!.outbox.send(acct, message.copy(sendId = "send-id-send-again"))
+            assertEquals(1, received().size)
+            assertFalse(logged.any { "changed-at-the-provider" in it })
+        } finally {
+            accounts.runs().forEach { it.stop() }
+        }
+    }
+
+    @Test
+    fun `a retry from an account whose IMAP password was turned down is refused in words, not left uncertain`() {
+        folder("Sent")
+        val c = connection(pw = "not-the-password")
+        assertFailsWith<ImapSignInException> { c.store() }
+        assertTrue(c.refused)
+        val inner = outbox(c)
+        val once = OnceOutbox(inner, inner::findSent, service = "the server")
+        val request = SendRequest(to = "tess@example.com", subject = "Hello", text = "Hi.", html = "<p>Hi.</p>", sendId = "send-id-imap-refused", retry = true)
+        val e = assertFailsWith<SendRefusedException> { once.send(acct, request) }
+        assertContains(e.message!!, "Sign in to it again")
+        assertTrue(received().isEmpty())
+    }
+
+    @Test
     fun `iCloud's SMTP signs in with the whole address, and a copy that can't be kept still leaves the send done`() {
         // IMAP signs in with the address's own part (as Apple's help says), which this server turns down; SMTP with the whole address.
         val icloud = settings.copy(service = Presets.ICLOUD, username = "ada")

@@ -9,7 +9,7 @@ import { Editor } from '@liberation-data/desk/editor'
 import { answeredMessage, appendOriginal, replySubject, composeRoute, fromAccount, quotedOriginal, replyRecipients, startingBody } from './compose'
 import { loadBodies, SOURCE } from './source'
 import { originalRoute, outbox, takenBack } from './outbox'
-import { useAccounts } from './accounts'
+import { canSendFrom, useAccounts } from './accounts'
 import type { EditorHandle } from '@liberation-data/desk/editor'
 import { askForThread, Avatar, FileThumb, fullDate, MODELS, ModelNote, SHOW_THREAD, when } from './ui'
 
@@ -281,7 +281,7 @@ export function Compose() {
    * conversation is in (its headers come from that mailbox), shown but fixed.
    */
   const accounts = useAccounts()
-  const senders = SOURCE === 'service' ? (accounts?.accounts.filter(a => a.state === 'signed-in') ?? []) : []
+  const senders = SOURCE === 'service' ? (accounts?.accounts.filter(canSendFrom) ?? []) : []
   const replying = mode === 'reply' || mode === 'replyAll'
   const [chosen, setChosen] = useState<string | null>(() => restored?.message.account ?? null)
   // A reply's own thread is the one holding the message it answers: a conversation's newest may be another account's.
