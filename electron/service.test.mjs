@@ -203,6 +203,25 @@ describe('findRunning', () => {
     expect((await findRunning('/x/mail.db', { find: async () => [12], argsOf: serve(new URL(url).port) })).reuse).toMatchObject({ pid: 12, url, status: { running: false } })
   }, 20000)
 
+  it('still carries a reused serve’s lastError, so an expired sign-in shows, though its ready check names none', async () => {
+    const lastError = 'Refreshing the OAuth token failed: HTTP 400 invalid_grant'
+    const url = await listen(mailService({ ...STATUS, lastError }))
+    const serve = async () => ['java', 'org.liberationdata.mail.MainKt', 'serve', '--port', String(new URL(url).port)]
+    const found = await findRunning('/x/mail.db', { find: async () => [12], argsOf: serve })
+    expect(found.reuse.status.lastError).toBe(lastError)
+  })
+
+  it('refuses a process that is not Mail, whether it answers /api/ready with 404 or with another shape', async () => {
+    for (const handler of [(_, res) => ((res.statusCode = 404), res.end()), (req, res) => res.end('{"ready":true,"running":true}')]) {
+      const url = await listen(handler)
+      const serve = async () => ['java', 'org.liberationdata.mail.MainKt', 'serve', '--port', String(new URL(url).port)]
+      expect(await findRunning('/x/mail.db', { find: async () => [12], argsOf: serve })).toEqual({ busy: { pid: 12, command: 'serve' } })
+      server.closeAllConnections()
+      await new Promise(resolve => { server.close(resolve) })
+      server = null
+    }
+  })
+
   it('says busy for a sync (or a serve that doesn’t answer), so the app’s own service doesn’t sync too', async () => {
     const port = await freePort()
     expect(await findRunning('/x/mail.db', { find: async () => [10, 11], argsOf: async pid => lines[pid] })).toEqual({ busy: { pid: 11, command: 'sync' } })

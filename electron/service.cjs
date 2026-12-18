@@ -86,9 +86,12 @@ async function serviceReady(url, timeoutMs = 2000) {
 /**
  * What a Mail service at url says it is: its ready check, at once, else (a service from before /api/ready) its
  * status. So one whose status counts slowly is still known, and so is an older one left running across an upgrade.
+ * A ready one's status is asked too, briefly: its lastError tells a sign-in that has expired; a slow one just adds none.
  */
 async function serviceAnswers(url) {
-  return (await serviceReady(url)) ?? serviceStatus(url);
+  const ready = await serviceReady(url);
+  if (!ready) return serviceStatus(url);
+  return { ...(await serviceStatus(url, 1500)), ...ready };
 }
 
 /**
