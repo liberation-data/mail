@@ -261,12 +261,12 @@ export function Compose() {
   const toast = useToast()
   // Reopened from the Outbox (Undo Send, or Edit on one not sent): the message as it was, with its sendId and tries.
   const [restored] = useState(() => (route.startsWith('outbox:') ? takenBack.get(route.slice(7)) : undefined))
-  const { mode, threadId, account: startFrom } = composeRoute(restored?.route ?? originalRoute(route))
+  const { mode, threadId, account: startFrom, to: writeTo } = composeRoute(restored?.route ?? originalRoute(route))
   // Re-rendered as the store changes, so the original's body is quoted once it has loaded.
   useThreads()
   // The conversation as the reader showed it: a reply answers its newest message, whichever thread holds it.
   const thread = conversationById(threadId ?? null, mode === 'new' ? null : startFrom)
-  const [to, setTo] = useState(() => restored?.message.to ?? replyRecipients(mode, thread))
+  const [to, setTo] = useState(() => restored?.message.to ?? (writeTo || replyRecipients(mode, thread)))
   const [subject, setSubject] = useState(() => restored?.message.subject ?? replySubject(mode, thread))
   // A Compose window restored at launch opens before the mail has loaded: fill To and Subject once its thread
   // comes, leaving anything already typed in them.

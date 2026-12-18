@@ -62,17 +62,27 @@ export const isQuestion = (query: string) => /\?\s*$/.test(query) || /^\s*(who|w
 
 const MONTHS = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december']
 
-/** Plain words → filters. Whatever no rule takes is left as topic words. Stands in for Qwen3 4B. */
+/** Plain words → filters. Whatever no rule takes is left as topic words. Stands in for Qwen3 4B (the address rule stays). */
 export function understand(query: string): Filters {
+  let from: Filters['from']
+  // "from:ada@example.org" (as Show mail from this sender writes it) or "from ada@example.org": that address
+  // exactly, taken before the full stops in it are read as punctuation.
+  const address = / from:? *([^\s@]+@[^\s@]+\.[^\s@]+?)[?.,!]?(?= )/.exec(` ${query.toLowerCase()} `)
+  if (address) {
+    const email = address[1]!
+    query = ` ${query.toLowerCase()} `.replace(address[0], ' ')
+    const ids = knownPeople().filter(p => p.email.toLowerCase() === email).map(p => p.id)
+    // Real mail's people are their addresses, so one not met yet is still that address.
+    from = { label: email, ids: ids.length ? ids : [email] }
+  }
   let q = ` ${query.toLowerCase().replace(/[?.,!]/g, ' ')} `
   const take = (re: RegExp): RegExpMatchArray | null => {
     const m = q.match(re)
     if (m) q = q.replace(m[0], ' ')
     return m
   }
-  let from: Filters['from']
   // "from a friend", "from my brother": the sender is the word after the article, not "a" (in every name).
-  const f = q.match(/ from (?:(?:the|a|an|my) )?([a-z&'.-]+(?: [a-z&'.-]+)?)/)
+  const f = from ? null : q.match(/ from (?:(?:the|a|an|my) )?([a-z&'.-]+(?: [a-z&'.-]+)?)/)
   if (f) {
     const words = f[1]!.split(' ')
     // Try the two words, then the first alone ("from marco about…").

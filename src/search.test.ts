@@ -29,11 +29,21 @@ describe('understand', () => {
   it('reads the sender after an article ("from a friend", "from my brother")', () => {
     expect(understand('photos from a friend').from?.ids).toEqual(['lena'])
     expect(understand('from my brother').from?.ids).toEqual(['sam'])
-    expect(understand('from the bank').from?.ids).toEqual(['bank'])
+    // The look-alike sender borrows the bank's name, so a search by the name finds it too, as real mail's would.
+    expect(understand('from the bank').from?.ids).toEqual(['bank', 'lookalike'])
   })
 
   it('names a sender shared by several people by the word typed', () => {
     expect(understand('from northwind').from).toEqual({ label: 'Northwind', ids: ['noah', 'priya'] })
+  })
+
+  it('reads a sender by address, as Show mail from this sender writes it', () => {
+    expect(understand('from:tess@harbourside.example')).toEqual({ from: { label: 'tess@harbourside.example', ids: ['tess'] }, topic: [] })
+    expect(understand('invoices from Ada@Lindqvist.example.').from?.ids).toEqual(['ada'])
+    expect(understand('invoices from ada@lindqvist.example').topic).toEqual(['invoices'])
+    // Real mail's people are their addresses: one not met yet is that address.
+    expect(understand('from:new.person@elsewhere.example').from).toEqual({ label: 'new.person@elsewhere.example', ids: ['new.person@elsewhere.example'] })
+    expect(search(THREADS, understand('from:tess@harbourside.example')).map(h => h.thread.id)).toContain('t-banksia')
   })
 
   it('puts back an unknown sender as topic words', () => {

@@ -1,10 +1,11 @@
 import { useSyncExternalStore } from 'react'
-import { addPeople, ME } from './data'
+import { addPeople, knownPeople, ME } from './data'
 import type { Attachment, MailboxId, Message, Person, Thread } from './data'
-import { mergeThreads, replaceThreads, setBodies, setChangeSink, threadById } from './store'
+import { allThreads, mergeThreads, replaceThreads, setBodies, setChangeSink, threadById } from './store'
 import type { Change, ViewId } from './store'
 import type { Filters, Hit } from './search'
 import { inSpan } from './search'
+import { shownName } from './senderCheck'
 
 /*
  * Where the mail comes from. By default the made-up mailbox in data.ts, as the screenshots and tests use. With
@@ -168,7 +169,7 @@ export function toThreads(pages: readonly ThreadsJson[]): { threads: Thread[]; p
     const email = p.email.toLowerCase()
     if (email === me || mine.has(email)) return ME
     const known = people.get(email)
-    if (!known || (!known.name.includes(' ') && p.name)) people.set(email, { id: email, name: p.name || email, email, hue: hueOf(email) })
+    if (!known || (!known.name.includes(' ') && p.name)) people.set(email, { id: email, name: (p.name && shownName(p.name)) || email, email, hue: hueOf(email) })
     return email
   }
   const seen = new Set<string>()
@@ -179,14 +180,16 @@ export function toThreads(pages: readonly ThreadsJson[]): { threads: Thread[]; p
       seen.add(t.id)
       const at = (iso: string | null) => iso ?? t.latest.at ?? new Date(0).toISOString()
       // The list names the first recipient of a sent message: give one even when the header had none.
-      const message = (id: string, from: PersonJson | null, to: readonly PersonJson[], when: string | null, body: string | null, files?: readonly AttachmentJson[], messageId?: string | null): Message => {
-        const ids = to.map(idOf)
+      // `to` is everyone it went to, To and Cc together (as replies and lists use it); `cc` says which were Cc.
+      const message = (id: string, from: PersonJson | null, to: readonly PersonJson[], when: string | null, body: string | null, files?: readonly AttachmentJson[], messageId?: string | null, copied: readonly PersonJson[] = []): Message => {
+        const cc = copied.map(idOf)
+        const ids = [...new Set([...to.map(idOf), ...cc])]
         const attachments = files?.length ? files.map(toAttachment) : undefined
-        const fromName = from?.name?.trim() || undefined
-        return { id, from: idOf(from), ...(fromName ? { fromName } : {}), to: ids.length ? ids : [ME], at: at(when), body: body ?? '', loaded: false, ...(attachments ? { attachments } : {}), ...(messageId ? { messageId } : {}) }
+        const fromName = shownName(from?.name ?? '').trim() || undefined
+        return { id, from: idOf(from), ...(fromName ? { fromName } : {}), to: ids.length ? ids : [ME], ...(cc.length ? { cc } : {}), at: at(when), body: body ?? '', loaded: false, ...(attachments ? { attachments } : {}), ...(messageId ? { messageId } : {}) }
       }
       const messages: Message[] = t.messages.length
-        ? t.messages.map(m => message(m.id, m.from, [...m.to, ...m.cc], m.at, m.snippet, m.attachments, m.messageId))
+        ? t.messages.map(m => message(m.id, m.from, m.to, m.at, m.snippet, m.attachments, m.messageId, m.cc))
         : [message(t.latest.id ?? `${t.id}:latest`, t.latest.from, t.latest.to, t.latest.at, t.latest.snippet)]
       const also = [...(t.inSent && t.mailbox !== 'sent' ? ['sent' as const] : []), ...(t.inDrafts && t.mailbox !== 'drafts' ? ['drafts' as const] : [])]
       threads.push({
@@ -355,9 +358,11 @@ export async function searchService(filters: Filters, keep: ReadonlySet<string> 
   const q = filters.topic.join(' ')
   // Looking for files: the service finds them by name too, not only by the words of their messages.
   const files = filters.has ? '&files=1' : ''
+  // No words, only senders (Show mail from this sender): the service lists their mail, newest first.
+  const from = !q && filters.from ? `&from=${encodeURIComponent(filters.from.ids.join(','))}` : ''
   // Filters narrow the hits here, after the service ranks them: ask for more when they will.
   const limit = filters.since || filters.from ? 200 : 60
-  const res = await fetcher(`/api/search?q=${encodeURIComponent(q)}&limit=${limit}${files}`, signal ? { signal } : undefined)
+  const res = await fetcher(`/api/search?q=${encodeURIComponent(q)}&limit=${limit}${files}${from}`, signal ? { signal } : undefined)
   if (!res.ok) throw new Error(`/api/search: HTTP ${res.status}`)
   const { hits } = (await res.json()) as { hits: readonly HitJson[] }
   take([{ me, threads: hits.map(h => h.thread), next: null }], true)
@@ -389,6 +394,43 @@ export function toHits(hits: readonly HitJson[], filters: Filters, keep?: Readon
     })
   }
   return out
+}
+
+// ---- senders ------------------------------------------------------------------------------------------------------
+
+/** Mail from these people before a time, in these threads: what `earlierMail` counts in the made-up mailbox. */
+export const earlierIn = (threads: readonly Thread[], ids: ReadonlySet<string>, before: string): number =>
+  threads.reduce((n, t) => n + t.messages.filter(m => ids.has(m.from) && m.at < before).length, 0)
+
+/** The answers kept, newest last: a few hundred, so a long session's reading doesn't grow it without end. */
+const earlier = new Map<string, Promise<number | null>>()
+const EARLIER_KEPT = 500
+
+/**
+ * How many messages from [address] there are from before [before] (ISO), in every account shown: none makes it a
+ * first-time sender (senderCheck.ts). Real mail asks the service (GET /api/sender), once an address and time; null
+ * when it can't say. The made-up mailbox counts what it holds.
+ */
+export function earlierMail(address: string, before: string, fetcher: typeof fetch = fetch): Promise<number | null> {
+  const email = address.toLowerCase()
+  if (SOURCE === 'fake') {
+    const ids = new Set(knownPeople().filter(p => p.email.toLowerCase() === email).map(p => p.id))
+    return Promise.resolve(earlierIn(allThreads(), ids, before))
+  }
+  const key = `${email} ${before}`
+  let p = earlier.get(key)
+  if (!p) {
+    const ms = new Date(before).getTime()
+    p = getJson<{ earlier: number }>(fetcher, `/api/sender?address=${encodeURIComponent(email)}&before=${ms}`)
+      .then(r => r.earlier)
+      .catch(() => {
+        earlier.delete(key)
+        return null
+      })
+    earlier.set(key, p)
+    if (earlier.size > EARLIER_KEPT) earlier.delete(earlier.keys().next().value!)
+  }
+  return p
 }
 
 // ---- sending ------------------------------------------------------------------------------------------------------

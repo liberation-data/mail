@@ -101,6 +101,14 @@ describe('composeRoute', () => {
     expect(composeRoute(newMessageRoute('ada+news@example.org')).account).toBe('ada+news@example.org')
     expect(composeRoute(newMessageRoute('"a:b"@example.org')).account).toBe('"a:b"@example.org')
   })
+
+  it('a new message to someone (the sender card): their address in To, from the account named', () => {
+    expect(composeRoute(newMessageRoute('me@example.com', 'ada+news@example.org'))).toEqual({ mode: 'new', threadId: null, account: 'me@example.com', to: 'ada+news@example.org' })
+    expect(composeRoute(newMessageRoute(null, '"a:b"@example.org'))).toEqual({ mode: 'new', threadId: null, account: null, to: '"a:b"@example.org' })
+    expect(composeRoute(newMessageRoute('"x:y"@example.com', 'tess@harbourside.example')).account).toBe('"x:y"@example.com')
+    // A broken encoding is a new message with no one in To.
+    expect(composeRoute('new=%E0%A4%A:me@example.com')).toEqual({ mode: 'new', threadId: null, account: 'me@example.com' })
+  })
 })
 
 describe('replyRecipients', () => {
