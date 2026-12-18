@@ -27,8 +27,7 @@ class ServerDiscoveryTest {
     private var alive = true
 
     private fun discovery(env: Map<String, String> = mapOf("FORNAX_DATA_DIR" to dir.toString()), os: String = "Linux", home: String = "/home/ada",
-                          user: String = System.getProperty("user.name"), host: String? = "Test-Box.local", credentials: ServerCredentials = ServerCredentials.DISCOVERY_TOKEN,
-                          etc: Path = Path.of("/nonexistent-etc")) =
+                          user: String = System.getProperty("user.name"), host: String? = "Test-Box.local", credentials: ServerCredentials = ServerCredentials.DISCOVERY_TOKEN) =
         ServerDiscovery(
             env = env::get,
             osName = os,
@@ -39,7 +38,6 @@ class ServerDiscoveryTest {
             credentials = credentials,
             attest = { url, k -> attestAsked += url to k.bearer(); attests },
             log = { logs += it },
-            etc = etc,
         )
 
     /** As the server writes it: owner-only (0600), in this machine's folder. */
@@ -187,61 +185,89 @@ class ServerDiscoveryTest {
     }
 
     @Test
-    fun `a folder others may write to is not read, as they could swap in a FIFO that blocks the read forever`() {
+    fun `folders others may write to are read now, but the discovery file itself must still be the user's alone`() {
         write(file())
-        for (folder in listOf(hostDir, dir)) {
-            Files.setPosixFilePermissions(folder, PosixFilePermissions.fromString("rwxrwxrwx"))
-            assertIs<Found.NotRunning>(discovery().find(), folder.toString())
-            Files.setPosixFilePermissions(folder, PosixFilePermissions.fromString("rwx------"))
+        // Group- or world-writable folders, the data directory and this machine's, are fine: the read is bounded instead.
+        for (mode in listOf("rwxrwx---", "rwxrwxrwx")) {
+            for (folder in listOf(hostDir, dir)) Files.setPosixFilePermissions(folder, PosixFilePermissions.fromString(mode))
+            assertIs<Found.Running>(discovery().find(), mode)
         }
+        // A sticky shared data directory too.
+        ProcessBuilder("chmod", "1777", dir.toString()).start().waitFor()
+        assertIs<Found.Running>(discovery().find())
+        attestAsked.clear()
+        // But a world-writable server.json, or another user's, is still not believed.
+        Files.setPosixFilePermissions(hostDir.resolve("server.json"), PosixFilePermissions.fromString("rw-rw-rw-"))
+        assertIs<Found.NotRunning>(discovery().find())
+        Files.setPosixFilePermissions(hostDir.resolve("server.json"), PosixFilePermissions.fromString("rw-------"))
+        assertIs<Found.NotRunning>(discovery(user = "someone-else").find())
         assertTrue(attestAsked.isEmpty())
-        // A FIFO as the file is no server, and doesn't block.
+    }
+
+    @Test
+    fun `a FIFO as the discovery file is no server, and doesn't block`() {
+        write(file())
         Files.delete(hostDir.resolve("server.json"))
         ProcessBuilder("mkfifo", hostDir.resolve("server.json").toString()).start().waitFor()
-        assertIs<Found.NotRunning>(discovery().find())
+        assertEquals(Found.NotRunning("no server.json"), discovery().find())
     }
 
+    /** A FIFO swapped in for server.json after the checks: [ServerDiscovery.readCapped] of it blocks until a writer opens it. */
+    private fun fifo(): Path = Files.createTempDirectory("fornax-fifo").resolve("server.json").also {
+        assertEquals(0, ProcessBuilder("mkfifo", it.toString()).start().waitFor())
+    }
+
+    /** Ends a read stuck on [fifo]: a writer opens it (at once, as a reader has) and closes it, so the read sees its end. */
+    private fun release(fifo: Path) = Files.newOutputStream(fifo).close()
+
     @Test
-    fun `a group-writable folder is read only when that group is the user's alone, by the accounts list (Linux)`() {
+    fun `a read that never ends is no server within about 2 s, and no second read is started while it is stuck`() {
         write(file())
-        val user = System.getProperty("user.name")
-        val gid = Files.getAttribute(hostDir, "unix:gid") as Int
-        val group = (Files.getAttribute(hostDir, "unix:group") as java.nio.file.attribute.GroupPrincipal).name
-        // The group's name has to be the user's too: only where the tests run as a user with a private group (umask 002).
-        org.junit.jupiter.api.Assumptions.assumeTrue(group == user, "the temp folder's group is not named for the user")
-        Files.setPosixFilePermissions(hostDir, PosixFilePermissions.fromString("rwxrwx---"))
-        val self = "$user:x:4242:$gid::/home/$user:/bin/sh\n"
-        fun etc(groups: String, passwd: String = self) = Files.createTempDirectory("fornax-etc").also {
-            Files.writeString(it.resolve("group"), groups); Files.writeString(it.resolve("passwd"), passwd)
+        val fifo = fifo()
+        val reads = java.util.concurrent.atomic.AtomicInteger()
+        val d = ServerDiscovery(env = mapOf("FORNAX_DATA_DIR" to dir.toString())::get, osName = "Linux", hostName = { "test-box" },
+            pidAlive = { true }, attest = { _, _ -> true }, read = { reads.incrementAndGet(); ServerDiscovery.readCapped(fifo) })
+        try {
+            val t0 = System.nanoTime()
+            assertEquals(Found.NotRunning(ServerDiscovery.NOT_READ_IN_TIME), d.find())
+            val took = (System.nanoTime() - t0) / 1_000_000
+            assertTrue(took in 1_900..2_500, "took $took ms")
+            // Still stuck: the same reason, at once, and the reader isn't asked again (no second thread).
+            val t1 = System.nanoTime()
+            repeat(5) { assertEquals(Found.NotRunning(ServerDiscovery.NOT_READ_IN_TIME), d.find()) }
+            assertTrue((System.nanoTime() - t1) / 1_000_000 < 200)
+            assertEquals(1, reads.get())
+            assertEquals(1, Thread.getAllStackTraces().keys.count { it.name == "fornax-discovery-read" && it.isAlive &&
+                it.stackTrace.any { f -> f.methodName.startsWith("readCapped") } })
+        } finally {
+            release(fifo)
         }
-        assertIs<Found.Running>(discovery(etc = etc("$group:x:$gid:\n")).find())
-        assertIs<Found.Running>(discovery(etc = etc("$group:x:$gid:$user\n")).find())
-        // Named for the user, but another user is in it, listed or as their own primary group, or it isn't listed at all.
-        for (other in listOf(etc("$group:x:$gid:$user,mallory\n"), etc("$group:x:$gid:\nshared:x:$gid:mallory\n"),
-                             etc("$group:x:$gid:\n", self + "mallory:x:4243:$gid::/home/mallory:/bin/sh\n"), etc(""))) {
-            assertIs<Found.NotRunning>(discovery(etc = other).find(), Files.readString(other.resolve("group")))
-        }
-        // Where the accounts list isn't the whole story (macOS), a group-writable folder is not read.
-        assertIs<Found.NotRunning>(discovery(etc = etc("$group:x:$gid:\n"), os = "Mac OS X").find())
-        val why = (discovery(etc = etc("")).find() as Found.NotRunning).why
-        assertTrue("chmod go-w" in why && hostDir.toRealPath().toString() in why, why)
-    }
-
-    /** /etc/group and /etc/passwd as a Fedora box has them, with what such files may also hold: comments, blank lines, NIS `+` lines, trailing commas, malformed lines, bytes that aren't UTF-8. */
-    private fun fedoraEtc(user: String, gid: Int, groupExtra: String = "", passwdExtra: String = "") = Files.createTempDirectory("fornax-etc").also {
-        Files.writeString(it.resolve("group"), "# /etc/group\nroot:x:0:\n\nwheel:x:10:$user,\ndocker:x:960:$user,,\n+@nis::::\n+\n::::\nnot a group line\nweird:x:notanumber:mallory\n$user:x:$gid:\n$groupExtra")
-        Files.write(it.resolve("passwd"), ("# /etc/passwd\nroot:x:0:0:root:/root:/bin/bash\n\n+::::::\n+mallory::::::\ngarbage\n" +
-            "$user:x:$gid:$gid:$user:/home/$user:/bin/bash\n").toByteArray() + "caf".toByteArray() + byteArrayOf(0xE9.toByte()) +
-            ":x:4300:4300:Caf\u00e9 latin-1 GECOS:/home/cafe:/bin/sh\n$passwdExtra".toByteArray())
     }
 
     @Test
-    fun `a normal Fedora setup is found - umask 002, a private group, the data dir in the home folder`() {
+    fun `once a slow read ends, the next find works`() {
+        write(file())
+        val first = java.util.concurrent.atomic.AtomicBoolean(true)
+        val done = java.util.concurrent.CountDownLatch(1)
+        val d = ServerDiscovery(env = mapOf("FORNAX_DATA_DIR" to dir.toString())::get, osName = "Linux", hostName = { "test-box" },
+            pidAlive = { true }, attest = { _, _ -> true }, read = { f ->
+                if (first.getAndSet(false)) try { Thread.sleep(3_000); ServerDiscovery.readCapped(f) } finally { done.countDown() }
+                else ServerDiscovery.readCapped(f)
+            })
+        assertEquals(Found.NotRunning(ServerDiscovery.NOT_READ_IN_TIME), d.find())
+        assertEquals(Found.NotRunning(ServerDiscovery.NOT_READ_IN_TIME), d.find())
+        assertTrue(done.await(5, java.util.concurrent.TimeUnit.SECONDS))
+        Thread.sleep(50) // the task's future completes just after the reader returns
+        assertIs<Found.Running>(d.find())
+        // A reader that throws is an unreadable file, not a stuck one.
+        val throwing = ServerDiscovery(env = mapOf("FORNAX_DATA_DIR" to dir.toString())::get, osName = "Linux", hostName = { "test-box" },
+            pidAlive = { true }, attest = { _, _ -> true }, read = { throw java.io.IOException("boom") })
+        assertEquals(Found.NotRunning("server.json unreadable"), throwing.find())
+    }
+
+    @Test
+    fun `a normal Fedora setup is found - umask 002, group-writable folders, the data dir in the home folder`() {
         val user = System.getProperty("user.name")
-        val probe = Files.createTempDirectory("fornax-probe")
-        val gid = Files.getAttribute(probe, "unix:gid") as Int
-        val group = (Files.getAttribute(probe, "unix:group") as java.nio.file.attribute.GroupPrincipal).name
-        org.junit.jupiter.api.Assumptions.assumeTrue(group == user, "the temp folder's group is not named for the user")
         for (homeMode in listOf("rwx------", "rwxr-x---", "rwxr-xr-x")) {
             // /tmp/…/home/<user>/.local/share/fornax/server/<host>/server.json: the folders under home made with umask 002.
             val home = Files.createTempDirectory("fornax-fedora").resolve("home").resolve(user)
@@ -250,54 +276,17 @@ class ServerDiscoveryTest {
             for (d in generateSequence(data.resolve("test-box")) { it.parent }.takeWhile { it != home })
                 Files.setPosixFilePermissions(d, PosixFilePermissions.fromString("rwxrwxr-x"))
             Files.setPosixFilePermissions(home, PosixFilePermissions.fromString(homeMode))
-            val found = discovery(env = emptyMap(), home = home.toString(), etc = fedoraEtc(user, gid)).find()
+            val found = discovery(env = emptyMap(), home = home.toString()).find()
             assertIs<Found.Running>(found, "$homeMode: $found")
         }
     }
 
     @Test
-    fun `the accounts list is read as libc reads it, and nothing in it throws`() {
-        val user = System.getProperty("user.name")
-        write(file())
-        val gid = Files.getAttribute(hostDir, "unix:gid") as Int
-        val group = (Files.getAttribute(hostDir, "unix:group") as java.nio.file.attribute.GroupPrincipal).name
-        org.junit.jupiter.api.Assumptions.assumeTrue(group == user, "the temp folder's group is not named for the user")
-        Files.setPosixFilePermissions(hostDir, PosixFilePermissions.fromString("rwxrwx---"))
-        assertIs<Found.Running>(discovery(etc = fedoraEtc(user, gid)).find())
-        // libc's strtoul reads " 1000", "+1000" and "01000" as gid 1000: another member there shares the group.
-        for (g in listOf(" $gid", "+$gid", "0$gid")) {
-            assertIs<Found.NotRunning>(discovery(etc = fedoraEtc(user, gid, groupExtra = "shared:x:$g:mallory\n")).find(), g)
-            assertIs<Found.NotRunning>(discovery(etc = fedoraEtc(user, gid, passwdExtra = "mallory:x:4243:$g::/home/mallory:/bin/sh\n")).find(), g)
-        }
-    }
-
-    @Test
-    fun `a sticky shared data directory is read`() {
-        write(file())
-        // A data directory every user may write to, but sticky (as /tmp is): only its owner can move this user's folder.
-        ProcessBuilder("chmod", "1777", dir.toString()).start().waitFor()
-        Files.setPosixFilePermissions(hostDir, PosixFilePermissions.fromString("rwxr-xr-x"))
-        assertIs<Found.Running>(discovery().find())
-    }
-
-    @Test
-    fun `a folder above the data directory that others may write to is not read, nor one a link leads into`() {
-        val above = Files.createTempDirectory("fornax-above")
-        val data = above.resolve("data")
-        write(file(), folder = data.resolve("test-box"))
-        Files.setPosixFilePermissions(data, PosixFilePermissions.fromString("rwx------"))
-        assertIs<Found.Running>(discovery(mapOf("FORNAX_DATA_DIR" to data.toString())).find())
-        attestAsked.clear()
-        // Another user could move data/ aside and put their own in its place, with a FIFO for server.json.
-        Files.setPosixFilePermissions(above, PosixFilePermissions.fromString("rwxrwxrwx"))
-        assertIs<Found.NotRunning>(discovery(mapOf("FORNAX_DATA_DIR" to data.toString())).find())
-        // The same through a link that is itself in a safe folder: where it leads is what is checked.
-        val link = Files.createSymbolicLink(dir.resolve("link"), data)
-        assertIs<Found.NotRunning>(discovery(mapOf("FORNAX_DATA_DIR" to link.toString())).find())
-        // And this machine's folder as a link into it.
-        Files.createSymbolicLink(hostDir, data.resolve("test-box"))
-        assertIs<Found.NotRunning>(discovery().find())
-        assertTrue(attestAsked.isEmpty())
+    fun `the discovery file is read from where its folder really is, a link to it followed once`() {
+        val elsewhere = Files.createTempDirectory("fornax-elsewhere").resolve("data")
+        write(file(), folder = elsewhere.resolve("test-box"))
+        val link = Files.createSymbolicLink(dir.resolve("link"), elsewhere)
+        assertIs<Found.Running>(discovery(mapOf("FORNAX_DATA_DIR" to link.toString())).find())
     }
 
     @Test

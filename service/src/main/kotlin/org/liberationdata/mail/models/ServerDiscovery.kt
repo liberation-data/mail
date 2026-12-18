@@ -7,10 +7,16 @@ import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.Path
 import java.nio.file.attribute.PosixFileAttributeView
-import java.nio.file.attribute.PosixFilePermission
 import java.nio.file.StandardOpenOption
 import java.time.Instant
 import java.util.Locale
+import java.util.concurrent.Callable
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.Future
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 
 /*
  * Finding the Fornax4j server on this computer, by its discovery file, exactly as Fornax4j's contract says it
@@ -25,8 +31,12 @@ import java.util.Locale
  *     normalised ([normalizeHost]); one that can't be read at all is no server (never `localhost`, never HOSTNAME).
  *   - Only "format": 1 is read. A newer format is a Fornax4j this Mail can't read ("Mail needs an update"); a missing
  *     file, another format or a damaged one is no server. Fields this reader doesn't know are ignored.
- *   - Its folder (its real path) and every folder above it must be ones no other user can write to
- *     ([othersCannotSwap]: else a FIFO swapped in would block the read forever).
+ *   - It is read from its folder's real path, never through a link, at most 64 KiB, on one worker thread and within
+ *     2 s ([READ_TIMEOUT_MS]): another user who can write to a folder on the way could swap a FIFO in after the checks,
+ *     and a read of that would never end. One that takes longer is no server ("could not be read in time"), and while
+ *     it is still stuck no other read is started (the same reason), so at most one thread is ever stuck; once it ends,
+ *     discovery goes on as before. The folders' permissions aren't checked: a group-writable home (umask 002), LDAP or
+ *     sssd groups, macOS and containers all just work.
  *   - A file is believed only when it is this user's alone (POSIX: not a link, no group or other permissions; the
  *     server writes it 0600), and its url is http on a literal loopback address with a port that matches `port`. Then the stale check: a
  *     dead pid is stale, with no call; otherwise the process at the url has to prove it holds the key ([Attestation]),
@@ -75,10 +85,18 @@ class ServerDiscovery(
     /** Whether the process at the url proves it holds the key, within 2 s ([Attestation.attests]; replaced in tests). */
     private val attest: (URI, FornaxKey) -> Boolean = { url, key -> Attestation.attests(url, key) },
     private val log: (String) -> Unit = {},
-    /** Where the accounts are listed (`group`, `passwd`): read on Linux to tell a private group (replaced in tests). */
-    private val etc: Path = Path.of("/etc"),
+    /** Reads up to [MAX_BYTES] + 1 bytes of server.json, never through a link ([readCapped]; replaced in tests). */
+    private val read: (Path) -> ByteArray = ::readCapped,
 ) {
     private val json = jacksonObjectMapper()
+
+    /** The one thread server.json is read on: a daemon, so a read stuck forever never keeps Mail from quitting. */
+    private val worker = ThreadPoolExecutor(1, 1, 30, TimeUnit.SECONDS, LinkedBlockingQueue()) { r ->
+        Thread(r, "fornax-discovery-read").apply { isDaemon = true }
+    }.apply { allowCoreThreadTimeOut(true) }
+
+    /** The last read started: while it hasn't ended, no other is ([readInTime]). Guarded by this. */
+    private var reading: Future<ByteArray>? = null
 
     /** The server's data directory, as fornax-cli's Server.dataDir works it out. */
     fun dataDir(): Path {
@@ -108,16 +126,16 @@ class ServerDiscovery(
         if (!Files.isRegularFile(named)) return Found.NotRunning("no server.json")
         // Where its folder really is, links followed once: read from there, so a link swapped later leads nowhere new.
         val folder = runCatching { named.parent.toRealPath() }.getOrNull() ?: return Found.NotRunning("no server.json")
-        // Another user who could write to that folder or any above it could swap in a FIFO after the checks below, and the read would block forever.
-        generateSequence(folder) { it.parent }.firstOrNull { !othersCannotSwap(it) }?.let {
-            return Found.NotRunning("another user may write to $it, so server.json in it isn't read: make it yours and writable only by you (chmod go-w)")
-        }
         val file = folder.resolve("server.json")
         // The server writes it owner-only (0600): one another user could have written or read is not believed.
         val before = ownersAlone(file) ?: return Found.NotRunning("server.json is a link, another user's, or others may read it")
-        // Read without following a link, and believed only if the same file is still there, checked again, after.
-        val bytes = runCatching { Files.newByteChannel(file, StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS).use { java.nio.channels.Channels.newInputStream(it).readNBytes(MAX_BYTES + 1) } }.getOrNull()
-            ?.takeIf { it.size <= MAX_BYTES } ?: return Found.NotRunning("server.json unreadable")
+        // Read without following a link, within 2 s (a FIFO swapped in after the checks would block forever), and
+        // believed only if the same file is still there, checked again, after.
+        val bytes = when (val r = readInTime(file)) {
+            ReadResult.TooSlow -> return Found.NotRunning(NOT_READ_IN_TIME)
+            ReadResult.Unreadable -> return Found.NotRunning("server.json unreadable")
+            is ReadResult.Bytes -> r.bytes.takeIf { it.size <= MAX_BYTES } ?: return Found.NotRunning("server.json unreadable")
+        }
         if (ownersAlone(file) != before) return Found.NotRunning("server.json changed while it was read")
         val node: JsonNode = runCatching { json.readTree(bytes) }.getOrNull()?.takeIf { it.isObject }
             ?: return Found.NotRunning("server.json unreadable")
@@ -162,38 +180,32 @@ class ServerDiscovery(
         return if (alone) attrs.fileKey() ?: Unit else null
     }
 
-    /**
-     * When no other user can replace what is in [dir], a folder of a real path (POSIX): it is this user's or root's, and
-     * sticky (as /tmp: only an entry's owner can move it), or else writable by no one else: not by others, and by its
-     * group only when that group is this user's alone ([privateGroup]). Not checked where there are no POSIX permissions.
-     */
-    private fun othersCannotSwap(dir: Path): Boolean {
-        val view = Files.getFileAttributeView(dir, PosixFileAttributeView::class.java, LinkOption.NOFOLLOW_LINKS) ?: return true
-        val attrs = runCatching { view.readAttributes() }.getOrNull()?.takeIf { it.isDirectory } ?: return false
-        if (attrs.owner().name != user && attrs.owner().name != "root") return false
-        val sticky = runCatching { (Files.getAttribute(dir, "unix:mode", LinkOption.NOFOLLOW_LINKS) as Int) and STICKY != 0 }.getOrDefault(false)
-        if (sticky) return true
-        val perms = attrs.permissions()
-        return PosixFilePermission.OTHERS_WRITE !in perms && (PosixFilePermission.GROUP_WRITE !in perms ||
-            runCatching { privateGroup(Files.getAttribute(dir, "unix:gid", LinkOption.NOFOLLOW_LINKS) as Int, attrs.group().name) }.getOrDefault(false))
+    private sealed interface ReadResult {
+        class Bytes(val bytes: ByteArray) : ReadResult
+        data object Unreadable : ReadResult
+        /** Not read within [READ_TIMEOUT_MS], or an earlier read is still stuck. */
+        data object TooSlow : ReadResult
     }
 
     /**
-     * Whether group [gid] is this user's alone, as umask 002 systems give each user (Linux only, where the files in [etc]
-     * list the accounts; macOS's /etc/group leaves out who is in a group): named exactly for the user, listed, with no
-     * other member in any group of that gid, and no other account's primary group. Groups only a directory service
-     * (LDAP, sssd) knows aren't listed there, so such a group-writable folder is not read.
+     * [read] of [file] on [worker], waited for at most [READ_TIMEOUT_MS]. While an earlier read hasn't ended, none is
+     * started: [ReadResult.TooSlow] at once, so however often discovery is asked, at most one thread is ever stuck.
      */
-    private fun privateGroup(gid: Int, name: String): Boolean {
-        if (name != user || !osName.lowercase(Locale.ROOT).startsWith("linux")) return false
-        // Bytes that aren't UTF-8 (an old Latin-1 name in someone's GECOS) are replaced, not thrown on.
-        fun entries(file: String) = String(Files.readAllBytes(etc.resolve(file)), Charsets.UTF_8).lines().map { it.split(':') }
-        // A gid as libc's strtoul reads it: " 1000", "+1000" and "01000" are gid 1000 too.
-        fun isGid(field: String) = field.trim().toLongOrNull() == gid.toLong()
-        val groups = entries("group").filter { it.size >= 4 && isGid(it[2]) }
-        val members = groups.flatMap { it[3].split(',') }.map { it.trim() }.filter { it.isNotEmpty() }
-        val primaryOf = entries("passwd").filter { it.size >= 4 && isGid(it[3]) }.map { it[0] }
-        return groups.any { it[0] == user } && (members + primaryOf).all { it == user }
+    private fun readInTime(file: Path): ReadResult {
+        val task = synchronized(this) {
+            if (reading?.isDone == false) return ReadResult.TooSlow
+            worker.submit(Callable { read(file) }).also { reading = it }
+        }
+        return try {
+            ReadResult.Bytes(task.get(READ_TIMEOUT_MS, TimeUnit.MILLISECONDS))
+        } catch (_: TimeoutException) {
+            ReadResult.TooSlow
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            ReadResult.TooSlow
+        } catch (_: ExecutionException) {
+            ReadResult.Unreadable
+        }
     }
 
     /**
@@ -212,7 +224,10 @@ class ServerDiscovery(
         const val FORMAT = 1
         /** The most of the file read: far more than a discovery file takes (fornax-api's limit too). */
         const val MAX_BYTES = 64 shl 10
-        private const val STICKY = 0x200
+        /** How long server.json's read is waited for: a discovery file is a few hundred bytes on a local disk. */
+        const val READ_TIMEOUT_MS = 2_000L
+        /** Why no server is found when server.json's read didn't end in time, or an earlier one still hasn't. */
+        const val NOT_READ_IN_TIME = "server.json could not be read in time (is it a FIFO or on a hung file system?)"
         /**
          * Loopback addresses, as literals only: a name such as `localhost` is resolved (hosts file, maybe DNS) once for
          * the attestation and again for each request, and could reach a different listener at the same port each time.
@@ -263,6 +278,10 @@ class ServerDiscovery(
             if (os.startsWith("windows")) return null // TODO(fornax4j#1029): GetComputerNameExW, once Mail targets Java 22+.
             return (if (os.startsWith("linux")) firstLine(Path.of("/proc/sys/kernel/hostname")) else null) ?: command("/bin/hostname")
         }
+
+        /** Up to [MAX_BYTES] + 1 bytes of [file], opened without following a link. */
+        internal fun readCapped(file: Path): ByteArray =
+            Files.newByteChannel(file, StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS).use { java.nio.channels.Channels.newInputStream(it).readNBytes(MAX_BYTES + 1) }
 
         /** [file]'s first line, ASCII whitespace stripped ("" for an empty file); null when it can't be read. */
         private fun firstLineOf(file: Path): String? = runCatching { (Files.newBufferedReader(file).use { it.readLine() } ?: "").stripAsciiWhitespace() }.getOrNull()
