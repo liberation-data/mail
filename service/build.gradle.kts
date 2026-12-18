@@ -11,11 +11,30 @@ repositories {
     mavenCentral()
 }
 
+// The other databases' stacks drivine4j brings, which Mail, on SQLite only, never loads (#32): FalkorDB's client
+// (jfalkordb, and Jedis with its pool, JSON and Gson), and the Neo4j driver's transport (Bolt over Netty, its pooled
+// and routed connections, Reactor). drivine4j loads them only when a Neo4j or FalkorDB database is configured
+// (Neo4jConnectionProvider, FalkorDbConnectionProvider). Kept: the Neo4j driver's own jar and neo4j-bolt-connection,
+// whose value types drivine4j 12 uses on every backend (TransformPostProcessor checks each row for a MapValue,
+// Neo4jObjectMapper registers IsoDuration), and HikariCP, which pools SQLite's connections too.
+// "group" leaves out the whole group, "group:module" one module.
+val otherDatabaseStacks = listOf(
+    "com.falkordb", "redis.clients", "redis.clients.authentication", "org.apache.commons:commons-pool2", "org.json:json",
+    "com.google.code.gson",
+    "io.netty", "io.projectreactor", "org.reactivestreams",
+    "org.neo4j.bolt:neo4j-bolt-connection-netty", "org.neo4j.bolt:neo4j-bolt-connection-pooled",
+    "org.neo4j.bolt:neo4j-bolt-connection-routed",
+)
+
 dependencies {
     // Drivine's POM gives Testcontainers' Neo4j module compile scope, and with it JUnit 4, Hamcrest and docker-java;
     // only Drivine's own test helpers (org.drivine.test) use them, and Mail runs no containers: left out (#9).
     implementation("org.drivine:drivine4j:12.0.0") {
         exclude(group = "org.testcontainers")
+        for (left in otherDatabaseStacks) {
+            val (group, module) = left.split(":").let { it[0] to it.getOrNull(1) }
+            if (module == null) exclude(group = group) else exclude(group = group, module = module)
+        }
     }
     // The SQLite backend: the version drivine4j 12.0.0 builds and tests against.
     implementation("org.xerial:sqlite-jdbc:3.53.2.1")
@@ -53,17 +72,19 @@ java {
     targetCompatibility = JavaVersion.VERSION_21
 }
 
-// Test and container libraries the service must never ship (#9): its runtime classpath is what the desktop app packs.
-val testOnlyGroups = setOf(
+// Test and container libraries the service must never ship (#9), and the database stacks left out above (#32): its
+// runtime classpath is what the desktop app packs. "group" bans the whole group, "group:module" one module.
+val testOnlyGroups = listOf(
     "org.testcontainers", "junit", "org.junit", "org.junit.jupiter", "org.junit.platform", "org.hamcrest",
     "com.github.docker-java", "org.rnorth.duct-tape", "com.icegreen", "org.mockito", "io.mockk", "org.assertj",
 )
 val checkRuntimeClasspath by tasks.registering {
-    description = "Fails if a test or container library is on the runtime classpath."
-    // The resolved graph as a provider and the groups as a local: the action then holds no script or Configuration,
+    description = "Fails if a test or container library, or another database's stack, is on the runtime classpath."
+    // The resolved graph as a provider and the lists as locals: the action then holds no script or Configuration,
     // so it works with the configuration cache.
     val root = configurations.runtimeClasspath.flatMap { it.incoming.resolutionResult.rootComponent }
-    val banned = testOnlyGroups
+    val banned = testOnlyGroups.toSet()
+    val stacks = otherDatabaseStacks.toSet()
     inputs.files(configurations.runtimeClasspath)
     doLast {
         val seen = mutableSetOf<ResolvedComponentResult>()
@@ -72,13 +93,19 @@ val checkRuntimeClasspath by tasks.registering {
             val c = next.removeFirst()
             if (seen.add(c)) c.dependencies.filterIsInstance<ResolvedDependencyResult>().forEach { next.add(it.selected) }
         }
-        val found = seen.mapNotNull { it.moduleVersion }
-            .filter { it.group in banned }
-            .map { "${it.group}:${it.name}:${it.version}" }
-            .sorted()
-        check(found.isEmpty()) {
-            "Test or container libraries on the service's runtime classpath (exclude them where they come in; " +
-                "./gradlew dependencies --configuration runtimeClasspath shows how): ${found.joinToString()}"
+        fun List<org.gradle.api.artifacts.ModuleVersionIdentifier>.matching(list: Set<String>) =
+            filter { it.group in list || "${it.group}:${it.name}" in list }.map { "${it.group}:${it.name}:${it.version}" }.sorted()
+        val modules = seen.mapNotNull { it.moduleVersion }
+        val testOnly = modules.matching(banned)
+        val otherStacks = modules.matching(stacks)
+        check(testOnly.isEmpty() && otherStacks.isEmpty()) {
+            listOfNotNull(
+                testOnly.takeIf { it.isNotEmpty() }?.let { "Test or container libraries: ${it.joinToString()}" },
+                otherStacks.takeIf { it.isNotEmpty() }?.let {
+                    "Other databases' stacks, which Mail on SQLite never loads (#32): ${it.joinToString()}"
+                },
+            ).joinToString("; ", prefix = "On the service's runtime classpath (exclude them where they come in; " +
+                "./gradlew dependencies --configuration runtimeClasspath shows how): ")
         }
     }
 }

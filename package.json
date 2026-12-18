@@ -70,8 +70,7 @@
         "java.xml",
         "jdk.httpserver",
         "jdk.net",
-        "jdk.security.auth",
-        "jdk.unsupported"
+        "jdk.security.auth"
       ],
       "runtimeModules": [
         "jdk.naming.dns"
