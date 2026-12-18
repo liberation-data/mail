@@ -237,4 +237,15 @@ class SubjectThreadingTest {
         save(work, "e1", "w", "Alone", 1000)
         assertEquals(ThreadingComparison(threads = 5, joined = 2, unlinked = 1), store.threadingComparison(home))
     }
+
+    @Test
+    fun `the comparison counts no thread that is gone, though its id still names the conversation`() {
+        save(home, "b1", "b", "Budget", 1000)
+        save(home, "c1", "c", "New subject", 2000, headers = mapOf("references" to "<b1@x>"))
+        save(home, "c2", "c", "Re: New subject", 3000, headers = mapOf("in-reply-to" to "<c1@x>"))
+        assertEquals(Ids.thread(home, "b"), conv(home, "c"))
+        // Thread b is deleted for good: c, alone now, still names it as its conversation.
+        store.deleteMessages(listOf(Ids.message(home, "b1")))
+        assertEquals(ThreadingComparison(threads = 1, joined = 0, unlinked = 0), store.threadingComparison(home))
+    }
 }

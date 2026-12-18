@@ -8,7 +8,6 @@ import org.drivine.manager.NullPolicy
 import org.drivine.query.QuerySpecification
 import org.drivine.schema.SchemaCatalog
 import org.drivine.schema.SchemaManager
-import org.liberationdata.mail.gmail.Ids
 import org.liberationdata.mail.gmail.ParsedMessage
 import java.nio.file.Path
 import java.util.EnumMap
@@ -418,9 +417,9 @@ class MailStore(file: Path) : AutoCloseable {
             QuerySpecification.withStatement("MATCH (t:Thread) WHERE t.account = \$a AND t.conversation IS NOT NULL RETURN {a: t.id, b: t.conversation}")
                 .bind(mapOf("a" to account)).transform(Map::class.java),
         ).map { (it["a"] as String) to (it["b"] as String) }
-        // A conversation's own thread names none: it is the conversation's id, and is this account's by its prefix.
-        val own = Ids.thread(account, "")
-        val members = conv.groupBy({ it.second }, { it.first }).mapValues { (c, ts) -> if (c.startsWith(own)) ts + c else ts }
+        // A conversation's own thread names none: it is the conversation's id. Only threads counted above count (a
+        // thread deleted for good may still be a conversation's id; another account's never is one of these).
+        val members = conv.groupBy({ it.second }, { it.first }).mapValues { (c, ts) -> (ts + c).filter { it in byThread } }
         val joined = members.values.filter { it.size > 1 }.sumOf { it.size }
         return ThreadingComparison(threads = byThread.size, joined = joined, unlinked = unlinked)
     }
