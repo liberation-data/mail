@@ -273,6 +273,45 @@ export const THREADS: readonly Thread[] = [
     ],
   },
   {
+    // Plain text as club lists write it: an agenda, replies quoting replies, signatures (plainText.ts draws it).
+    id: 't-agm',
+    subject: 'Re: AGM on Thursday: agenda',
+    mailbox: 'inbox',
+    unread: true,
+    flagged: false,
+    messages: [
+      {
+        id: 'm-agm-1',
+        from: 'kai',
+        to: [ME, 'sam'],
+        at: ago(30),
+        body:
+          'Hi all,\n\nDraft agenda for the AGM, Thursday 7 pm at the clubhouse:\n\n1. Treasurer\'s report\n2. Trail fund: new drainage on the Fern Gully descent\n3. Ride captains for next season\n\n' +
+          'The trail builders\' quote is at https://ridgeline.example/agm/quote if you want to read it first.\n\nKai\n-- \nKai Nakamura\nRide captain, Ridgeline Trail Club',
+      },
+      {
+        id: 'm-agm-2',
+        from: 'sam',
+        to: ['kai', ME],
+        at: ago(20),
+        body:
+          'On Mon 14 Dec 2026 at 3:30 am, Kai Nakamura <kai@trailclub.example> wrote:\n> Draft agenda for the AGM, Thursday 7 pm at the clubhouse:\n>\n>\n> 1. Treasurer\'s report\n> 2. Trail fund: new drainage on the Fern Gully descent\n> 3. Ride captains for next season\n\n' +
+          'Can we add the junior coaching grant? Ten minutes is plenty.\n\nSam',
+      },
+      {
+        id: 'm-agm-3',
+        from: 'kai',
+        to: ['sam', ME],
+        at: ago(4),
+        body:
+          'Added as item 4. Things to bring on the night:\n\n- your membership card\n- a plate to share\n- ideas for the spring ride calendar\n\n' +
+          'Kai\n-- \nKai Nakamura\nRide captain, Ridgeline Trail Club\n\n' +
+          'On Mon 14 Dec 2026 at 1:30 pm, Sam Whitlock wrote:\n> Can we add the junior coaching grant? Ten minutes is plenty.\n>\n> Sam\n>\n' +
+          '> > On Mon 14 Dec 2026 at 3:30 am, Kai Nakamura <kai@trailclub.example> wrote:\n> > > Draft agenda for the AGM, Thursday 7 pm at the clubhouse:\n>>>\n>>> 1. Treasurer\'s report\n>>> 2. Trail fund: new drainage on the Fern Gully descent\n>>> 3. Ride captains for next season',
+      },
+    ],
+  },
+  {
     id: 't-service',
     subject: 'Your bike is ready: service receipt',
     mailbox: 'inbox',

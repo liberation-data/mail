@@ -725,6 +725,15 @@ textarea {
   white-space: pre-line;
 }
 
+/* A long line, or an address with no spaces in it, wraps at the pane's edge rather than widening it. */
+.message-text {
+  overflow-wrap: break-word;
+}
+
+.message-text a {
+  color: var(--desk-link);
+}
+
 /* Lists in plain text, at the measure like its paragraphs. */
 .message-text :is(ul, ol) {
   max-inline-size: var(--desk-measure);
@@ -782,8 +791,27 @@ p.quote-start {
   border-block-start: 1px solid var(--desk-rule);
 }
 
-.mail-quote > :last-child {
+.mail-quote > :last-child,
+.mail-cited > :last-child,
+.mail-signature > :last-child {
   margin-block-end: 0;
+}
+
+/* A quote and the "wrote:" line above it are one piece of the history (plainText.ts): the line muted, close to its bar. */
+.mail-cited {
+  margin: 0 0 var(--desk-space-3);
+}
+
+.message-body .mail-attribution {
+  margin-block-end: var(--desk-space-1);
+  color: var(--desk-muted);
+}
+
+/* The signature, after "-- ": muted and a little smaller, as a letter's sign-off line is. */
+.mail-signature {
+  margin: 0 0 var(--desk-space-3);
+  font-size: var(--desk-text-small);
+  color: var(--desk-muted);
 }
 
 /* Real mail: the snippet, muted, until the body comes. */

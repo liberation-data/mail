@@ -1,0 +1,139 @@
+import { parsePlain, safeHref } from '@liberation-data/desk/editor'
+import type { Block } from '@liberation-data/desk/editor'
+
+/*
+ * A PLAIN-TEXT BODY AS ITS WRITER LAID IT OUT, for the reader to draw as Apple Mail does. Desk's parsePlain reads the
+ * structure every plain-text mail program writes: paragraphs, lists ("- ", "* ", "• ", "1. ", "1) "), and quotes
+ * (">" lines, nested as ">>" or "> >", runs of empty quoted lines collapsed). On top of that, what is mail's own:
+ *
+ *  - the attribution line ("On Mon 14 Dec, Kai wrote:") goes with the quote it introduces, so the two are drawn as one;
+ *  - the signature, after the "-- " line, is set apart and muted;
+ *  - web and mail addresses in the text are links (`linkify`), only ever http(s) and mailto.
+ *
+ * Format=flowed text (RFC 3676) arrives with its soft line breaks already joined by the service (Flowed.kt), which
+ * reads the part's Content-Type. Nothing here makes HTML: the reader draws these blocks as React text, escaped.
+ */
+
+export type MailBlock =
+  | { readonly kind: 'para'; readonly text: string }
+  | { readonly kind: 'list'; readonly ordered: boolean; readonly start: number; readonly items: readonly string[] }
+  /** A quote, and the line that introduced it ("On …, Kai wrote:"), if it had one. */
+  | { readonly kind: 'quote'; readonly attribution?: string; readonly blocks: readonly MailBlock[] }
+  /** What follows the "-- " line, up to any quote below it. */
+  | { readonly kind: 'signature'; readonly blocks: readonly MailBlock[] }
+
+/** A plain-text body as blocks to draw. */
+export function parseBody(text: string): MailBlock[] {
+  return shape(parsePlain(text))
+}
+
+function shape(blocks: readonly Block[]): MailBlock[] {
+  return signed(attributed(blocks.map(b => (b.kind === 'quote' ? { kind: 'quote', blocks: shape(b.blocks) } : b))))
+}
+
+/**
+ * "wrote:" in the languages whose mail programs most often write it, at the end of the line or before the writer's
+ * name ("schrieb Kai Nakamura <kai@…>:", as German Gmail has it). Modest on purpose: a line that only ends in a colon
+ * ("Begin forwarded message:") is left a paragraph.
+ */
+const WROTE = /(?:^|\s)(?:wrote|schrieb|a écrit|escribió|ha scritto|schreef|skrev)(?:\s[^:]{0,100})?\s*:\s*$/i
+/** How such a line starts, when a long one is wrapped over two or three lines (Gmail wraps at 78). */
+const OPENS = /^(?:On|Am|Le|El|Il|Op|På|Den)\s/
+
+/**
+ * The lines at the end of a paragraph that introduce the quote below it: the "wrote:" line, and the one or two
+ * before it when they are the start of the same wrapped line. -1: none.
+ */
+function attributionStart(lines: readonly string[]): number {
+  const last = lines.length - 1
+  if (last < 0 || !WROTE.test(lines[last]!)) return -1
+  for (let i = last; i >= Math.max(0, last - 2); i--) if (OPENS.test(lines[i]!)) return i
+  return last
+}
+
+/** A paragraph that ends in an attribution line gives that line to the quote below it. */
+function attributed(blocks: readonly MailBlock[]): MailBlock[] {
+  const out: MailBlock[] = []
+  for (const b of blocks) {
+    const before = out.at(-1)
+    if (b.kind === 'quote' && before?.kind === 'para') {
+      const lines = before.text.split('\n')
+      const at = attributionStart(lines)
+      if (at >= 0) {
+        out.pop()
+        if (at > 0) out.push({ kind: 'para', text: lines.slice(0, at).join('\n') })
+        out.push({ ...b, attribution: lines.slice(at).join(' ') })
+        continue
+      }
+    }
+    out.push(b)
+  }
+  return out
+}
+
+/** The signature separator, "-- ", as it reads once trailing spaces are gone (which many programs take off). */
+const SEPARATOR = '--'
+
+/**
+ * The first "-- " line at this level starts the signature: the rest of its paragraph and what follows, until a quote
+ * (a reply's history below the signature, as top-posted mail has it).
+ */
+function signed(blocks: readonly MailBlock[]): MailBlock[] {
+  const at = blocks.findIndex(b => b.kind === 'para' && b.text.split('\n').includes(SEPARATOR))
+  if (at < 0) return [...blocks]
+  const para = blocks[at] as { readonly text: string }
+  const lines = para.text.split('\n')
+  const cut = lines.indexOf(SEPARATOR)
+  const end = blocks.findIndex((b, i) => i > at && b.kind === 'quote')
+  const after = end < 0 ? blocks.length : end
+  const rest = lines.slice(cut + 1)
+  const signature: MailBlock[] = [...(rest.length ? [{ kind: 'para' as const, text: rest.join('\n') }] : []), ...blocks.slice(at + 1, after)]
+  return [
+    ...blocks.slice(0, at),
+    ...(cut > 0 ? [{ kind: 'para' as const, text: lines.slice(0, cut).join('\n') }] : []),
+    ...(signature.length ? [{ kind: 'signature' as const, blocks: signature }] : []),
+    ...blocks.slice(after),
+  ]
+}
+
+/**
+ * Where a reply's quoted history starts: its first quote (with its attribution, which is part of it), or a line
+ * ending in a colon just above it ("Begin forwarded message:"). The reader draws a faint line there, as it does for
+ * HTML mail, so the new message stands apart from what it answers. -1: nothing is quoted.
+ */
+export function historyStart(blocks: readonly MailBlock[]): number {
+  const quote = blocks.findIndex(b => b.kind === 'quote')
+  if (quote <= 0) return quote
+  const q = blocks[quote] as { readonly attribution?: string }
+  const before = blocks[quote - 1]!
+  return !q.attribution && before.kind === 'para' && /:\s*$/.test(before.text) ? quote - 1 : quote
+}
+
+/** A run of text, or a link in it. */
+export type Segment = { readonly text: string; readonly href?: string }
+
+/** Web addresses with their scheme, mailto: ones, and bare mail addresses. Nothing else becomes a link. */
+const LINK = /\b(?:https?:\/\/|mailto:)[^\s<>"]+|\b[\w.%+-]+@[a-z\d-]+(?:\.[a-z\d-]+)*\.[a-z]{2,}\b/gi
+
+/** Text cut into runs and links. A link's trailing punctuation is the sentence's, and a ")" only its own if it opened one. */
+export function linkify(text: string): Segment[] {
+  const out: Segment[] = []
+  let from = 0
+  for (const m of text.matchAll(LINK)) {
+    let link = m[0]
+    while (/[.,;:!?'"*_]$/.test(link) || (/[)\]]$/.test(link) && !balanced(link))) link = link.slice(0, -1)
+    const href = /^(https?:|mailto:)/i.test(link) ? link : `mailto:${link}`
+    if (!safeHref(href) || /^(https?:\/\/|mailto:)$/i.test(link)) continue
+    if (m.index > from) out.push({ text: text.slice(from, m.index) })
+    out.push({ text: link, href })
+    from = m.index + link.length
+  }
+  if (from < text.length) out.push({ text: text.slice(from) })
+  return out
+}
+
+const balanced = (link: string): boolean => {
+  const close = link.at(-1) === ')' ? ')' : ']'
+  const open = close === ')' ? '(' : '['
+  return link.split(open).length >= link.split(close).length
+}
