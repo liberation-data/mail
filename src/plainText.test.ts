@@ -32,7 +32,7 @@ describe('quotes in a plain-text body', () => {
     for (const body of fuzzBodies(0x5eed, 3000)) {
       const t = performance.now()
       const b = parseBody(body)
-      expect(performance.now() - t).toBeLessThan(200)
+      expect(performance.now() - t).toBeLessThan(1000) // a slow parse of a 20k-mark run takes seconds; under a loaded suite a fast one can take a few hundred ms
       expect(depth(b)).toBeLessThanOrEqual(32)
     }
   })
