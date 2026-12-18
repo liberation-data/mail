@@ -36,7 +36,7 @@ data class RoleModels(val ids: Map<Role, String>) {
     operator fun get(role: Role): String = ids.getValue(role)
 
     companion object {
-        /** Qwen3 4B Instruct 2507, Qwen3-Embedding 0.6B and Qwen3-VL 4B, as Fornax4j's catalogue names them. */
+        /** Qwen3 4B Instruct 2507, Qwen3 Embedding 0.6B and Qwen3-VL 4B, as Fornax4j's catalogue names them. */
         val DEFAULT = RoleModels(mapOf(
             Role.UNDERSTAND to "qwen3-4b",
             Role.SUMMARY to "qwen3-4b",

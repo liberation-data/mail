@@ -59,8 +59,8 @@ function Summary({ status }: { readonly status: ModelsStatus | null }) {
         <div className="models-absent" role="status">
           <p className="models-absent-title">Fornax4j isn’t running</p>
           <p className="desk-text-small desk-text-muted">
-            Mail’s AI runs on Fornax4j, on this computer. Open Fornax4j Studio and turn on Settings › Other apps › Let other apps use these models, or
-            start it in a terminal. Mail looks for it every 30 seconds.
+            Mail’s AI runs on Fornax4j, on this computer. Open Fornax4j Studio and turn on Settings › Other apps › Let other apps use these models (it applies when
+            Studio next starts), or start it in a terminal. Mail looks for it every 30 seconds.
           </p>
           <CodeBlock code="fornax server" language="shell" label="Start Fornax4j in a terminal" />
         </div>

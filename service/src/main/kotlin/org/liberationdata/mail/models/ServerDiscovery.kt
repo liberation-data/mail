@@ -7,7 +7,9 @@ import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
 import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.nio.file.Path
+import java.nio.file.attribute.PosixFileAttributeView
 import java.time.Duration
 import java.util.Locale
 
@@ -21,7 +23,8 @@ import java.util.Locale
  *     %USERPROFILE%\AppData\Local\fornax\server) on Windows.
  *   - Only "format": 1 is read. A newer format is a Fornax4j this Mail can't read ("Mail needs an update"); a missing
  *     file, another format or a damaged one is no server. Fields this reader doesn't know are ignored.
- *   - A file is believed only when its pid is alive and GET <url>/health with `Authorization: Bearer <token>` answers
+ *   - A file is believed only when it is this user's alone (POSIX: not a link, no group or other permissions; the
+ *     server writes it 0600), its url is http on loopback with a port, its pid is alive and GET <url>/health with `Authorization: Bearer <token>` answers
  *     200 within 2 s. Otherwise it is stale and ignored. Mail never deletes it (the next server overwrites it under its
  *     lock), and never starts a server.
  *
@@ -50,6 +53,8 @@ class ServerDiscovery(
     private val env: (String) -> String? = System::getenv,
     private val osName: String = System.getProperty("os.name") ?: "",
     private val home: String = System.getProperty("user.home"),
+    /** This user's name: server.json must be theirs alone (POSIX). */
+    private val user: String = System.getProperty("user.name"),
     /** Whether a process is alive (ProcessHandle; replaced in tests). */
     private val pidAlive: (Long) -> Boolean = { pid -> ProcessHandle.of(pid).map { it.isAlive }.orElse(false) },
     /** GET <url>/health with the token as its Bearer header: its status, or null when it gave none within [HEALTH_WITHIN]. */
@@ -79,6 +84,8 @@ class ServerDiscovery(
     fun find(): Found {
         val file = file()
         if (!Files.isRegularFile(file)) return Found.NotRunning("no server.json")
+        // The server writes it owner-only (0600): one another user could have written or read is not believed.
+        if (!ownersAlone(file)) return Found.NotRunning("server.json is a link, another user's, or others may read it")
         val node: JsonNode = runCatching { json.readTree(file.toFile()) }.getOrNull()?.takeIf { it.isObject }
             ?: return Found.NotRunning("server.json unreadable")
         val format = node.get("format")
@@ -90,7 +97,7 @@ class ServerDiscovery(
         val token = node.get("token")?.takeIf { it.isTextual }?.asText()?.takeIf { it.isNotEmpty() }
         if (url == null || pid == null || token == null) return Found.NotRunning("server.json incomplete")
         // Always loopback, by the contract: a file naming anywhere else is not believed, so the token never leaves this computer.
-        if (url.scheme != "http" || url.host !in LOOPBACK || url.rawUserInfo != null) return Found.NotRunning("server.json names a server not on this computer")
+        if (url.scheme != "http" || url.host !in LOOPBACK || url.rawUserInfo != null || url.port !in 1..65535) return Found.NotRunning("server.json names a server not on this computer")
         val port = node.get("port")?.takeIf { it.isIntegralNumber }?.asInt() ?: url.port
         val server = FornaxServer(
             url = URI(url.scheme, null, url.host, url.port, null, null, null),
@@ -104,6 +111,14 @@ class ServerDiscovery(
         val status = runCatching { health(server.url, token) }.getOrNull()
         if (status != 200) return Found.NotRunning("stale server.json: health ${status ?: "gave no answer in 2 s"}")
         return Found.Running(server)
+    }
+
+    /** Whether [file] is a plain file of this user's that no one else may read or write. Not checked where there are no POSIX permissions (Windows). */
+    private fun ownersAlone(file: Path): Boolean {
+        val view = Files.getFileAttributeView(file, PosixFileAttributeView::class.java, LinkOption.NOFOLLOW_LINKS) ?: return true
+        val attrs = runCatching { view.readAttributes() }.getOrNull() ?: return false
+        return attrs.isRegularFile && attrs.owner().name == user &&
+            attrs.permissions().none { it.name.startsWith("GROUP_") || it.name.startsWith("OTHERS_") }
     }
 
     /** [find], saying in the log when what is found changes. */

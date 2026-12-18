@@ -80,6 +80,7 @@ class FornaxModelsTest {
 
     private fun writeServerJson(format: Int = 1, p: Int = port) = Files.writeString(dir.resolve("server.json"),
         """{"format": $format, "url": "http://127.0.0.1:$p", "port": $p, "pid": ${ProcessHandle.current().pid()}, "version": "0.4.5", "token": "$token", "started": "2026-12-18T05:12:09Z"}""")
+        .also { Files.setPosixFilePermissions(it, java.nio.file.attribute.PosixFilePermissions.fromString("rw-------")) }
 
     private fun models(roles: RoleModels = RoleModels.DEFAULT, within: Duration = Duration.ofSeconds(20)) = FornaxModels(
         ServerDiscovery(env = mapOf("FORNAX_DATA_DIR" to dir.toString())::get, log = { logs += it }),

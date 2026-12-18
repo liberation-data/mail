@@ -5,6 +5,7 @@ import java.net.InetSocketAddress
 import java.net.URI
 import java.nio.file.Files
 import java.nio.file.Path
+import java.nio.file.attribute.PosixFilePermissions
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -22,17 +23,20 @@ class ServerDiscoveryTest {
     private var healthAnswer: Int? = 200
     private var alive = true
 
-    private fun discovery(env: Map<String, String> = mapOf("FORNAX_DATA_DIR" to dir.toString()), os: String = "Linux", home: String = "/home/ada") =
+    private fun discovery(env: Map<String, String> = mapOf("FORNAX_DATA_DIR" to dir.toString()), os: String = "Linux", home: String = "/home/ada", user: String = System.getProperty("user.name")) =
         ServerDiscovery(
             env = env::get,
             osName = os,
             home = home,
+            user = user,
             pidAlive = { alive },
             health = { url, t -> healthAsked += url to t; healthAnswer },
             log = { logs += it },
         )
 
-    private fun write(text: String) = Files.writeString(dir.resolve("server.json"), text)
+    /** As the server writes it: owner-only (0600). */
+    private fun write(text: String, perms: String = "rw-------"): Path =
+        Files.writeString(dir.resolve("server.json"), text).also { Files.setPosixFilePermissions(it, PosixFilePermissions.fromString(perms)) }
 
     private fun file(format: Any = 1, url: String = "http://127.0.0.1:54154", extra: String = "") = """
         {"format": $format, "url": "$url", "port": 54154, "pid": 41237, "version": "0.4.5",
@@ -139,6 +143,31 @@ class ServerDiscoveryTest {
         assertTrue(healthAsked.isEmpty())
         write(file(url = "http://localhost:54154/some/path?x=1"))
         assertEquals(URI("http://localhost:54154"), assertIs<Found.Running>(discovery().find()).server.url)
+    }
+
+    @Test
+    fun `a url with no port or one out of range is not believed, and IPv6 loopback is`() {
+        for (url in listOf("http://127.0.0.1", "http://127.0.0.1:0", "http://127.0.0.1:65536", "http://127.0.0.1:99999")) {
+            write(file(url = url))
+            assertIs<Found.NotRunning>(discovery().find(), url)
+        }
+        assertTrue(healthAsked.isEmpty())
+        write(file(url = "http://[::1]:54154"))
+        assertEquals(URI("http://[::1]:54154"), assertIs<Found.Running>(discovery().find()).server.url)
+    }
+
+    @Test
+    fun `a file others may read or write, another user's, or a link is not believed, and its token goes nowhere`() {
+        for (perms in listOf("rw-r-----", "rw----r--", "rw-rw-rw-")) {
+            write(file(), perms)
+            assertIs<Found.NotRunning>(discovery().find(), perms)
+        }
+        write(file())
+        assertIs<Found.NotRunning>(discovery(user = "someone-else").find())
+        val real = Files.move(dir.resolve("server.json"), Files.createTempDirectory("fornax-elsewhere").resolve("server.json"))
+        Files.createSymbolicLink(dir.resolve("server.json"), real)
+        assertIs<Found.NotRunning>(discovery().find())
+        assertTrue(healthAsked.isEmpty())
     }
 
     @Test

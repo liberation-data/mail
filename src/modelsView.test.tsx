@@ -14,7 +14,7 @@ const running: ModelsStatus = {
     role('understand', 'qwen3-4b', 'Qwen3 4B Instruct 2507', true, true),
     role('summary', 'qwen3-4b', 'Qwen3 4B Instruct 2507', true, true),
     role('draft', 'qwen3-4b', 'Qwen3 4B Instruct 2507', true, true),
-    role('embed', 'qwen3-embedding-0.6b', 'Qwen3 Embedding 0.6b', true),
+    role('embed', 'qwen3-embedding-0.6b', 'Qwen3 Embedding 0.6B', true),
     role('vision', 'qwen3-vl-4b', null, false),
   ],
 }
@@ -38,7 +38,7 @@ describe('Settings › On-device AI', () => {
     expect(text).toContain('Understanding searches Qwen3 4B Instruct 2507 Loaded')
     expect(text).toContain('Summaries Qwen3 4B Instruct 2507 Loaded')
     expect(text).toContain('Drafting replies Qwen3 4B Instruct 2507 Loaded')
-    expect(text).toContain('Matching by meaning Qwen3 Embedding 0.6b Ready')
+    expect(text).toContain('Matching by meaning Qwen3 Embedding 0.6B Ready')
     // No title from Fornax4j: the id.
     expect(text).toContain('Describing pictures qwen3-vl-4b Not downloaded')
     // What to do about it.
@@ -51,7 +51,7 @@ describe('Settings › On-device AI', () => {
     const { text, html } = render(notRunning)
     expect(text).toContain('Fornax4j isn’t running')
     expect(text).toContain('Open Fornax4j Studio')
-    expect(text).toContain('Let other apps use these models')
+    expect(text).toContain('Settings › Other apps › Let other apps use these models (it applies when Studio next starts)')
     expect(text).toContain('fornax server')
     expect(html).toContain('Check again')
     // The models are still named, with no state.
