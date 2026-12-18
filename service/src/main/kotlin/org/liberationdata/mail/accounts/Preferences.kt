@@ -24,6 +24,11 @@ data class PreferenceValues(
     val downloadAttachments: String = Download.DEFAULT.json,
     /** Whether the names set on each account before there was one name have been looked at ([Accounts.adoptOneName]). */
     val oneNameAdopted: Boolean = false,
+    /**
+     * The model for each role, by Fornax4j id, where it isn't the default ([org.liberationdata.mail.models.RoleModels]):
+     * `{"summary": "qwen3-8b"}`. Set in the file for now; Settings › On-device AI shows what is used.
+     */
+    val models: Map<String, String> = emptyMap(),
 ) {
     /** What the API shows and the app sets: not the service's own bookkeeping. */
     fun shown(): Map<String, Any?> = mapOf("ownRepliesRead" to ownRepliesRead, "name" to name, "downloadAttachments" to download().json)
