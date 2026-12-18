@@ -127,20 +127,26 @@ jobs:
     env:
       VERSION: ${{ needs.plan.outputs.version }}
     steps:
+      # No token left in .git/config for the build's own code, or its dependencies', to read.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
+      # A tag build restores no cache (and so saves none), so nothing a dry run's dependencies or build wrote to a cache
+      # can reach a release; a dry run by hand caches as usual.
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           # No .nvmrc or engines field: the current LTS, as Desk's release does.
           node-version: 24
-          cache: npm
+          cache: ${{ github.ref_type != 'tag' && 'npm' || '' }}
+          package-manager-cache: false
 
       # The service's JDK, and the one its runtime is jlinked from: 25, the version the app's runtime is measured on.
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: 25
-          cache: gradle
+          cache: ${{ github.ref_type != 'tag' && 'gradle' || '' }}
           cache-dependency-path: |
             service/*.gradle.kts
             service/gradle/wrapper/gradle-wrapper.properties
@@ -161,8 +167,11 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends rpm xvfb xauth libgtk-3-0t64 libnss3 libgbm1 libasound2t64 > /dev/null
 
+      # No dependency's install scripts run: the lockfile's only ones are electron-winstaller's (Squirrel, which this
+      # build doesn't make) and fsevents' (a prebuilt Mac file watcher, for the dev server); Electron fetches its binary
+      # when first run, and electron-builder its own.
       - name: Install dependencies
-        run: npm ci
+        run: npm ci --ignore-scripts
 
       # The tag's version, so the app (app.getVersion), its About (vite.config.ts) and the packages say it. Not committed.
       - name: Stamp the version
@@ -239,6 +248,8 @@ jobs:
           path: assets
       - name: Sum
         working-directory: assets
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
         run: |
           set -euo pipefail
           files=(*)
@@ -246,7 +257,7 @@ jobs:
           sha256sum "${files[@]}" > SHA256SUMS
           ls -l
           {
-            echo "### Liberation Mail ${{ needs.plan.outputs.version }}"
+            echo "### Liberation Mail $VERSION"
             echo
             echo '```'
             cat SHA256SUMS
@@ -283,6 +294,8 @@ jobs:
         run: |
           set -euo pipefail
           ls -l assets
+          # The files are the ones the checksums job summed.
+          (cd assets && sha256sum --check --strict SHA256SUMS)
           if draft="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>/dev/null)"; then
             if [ "$draft" != true ]; then
               echo "::error::$TAG is already published: its files are left as they are"
