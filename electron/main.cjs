@@ -359,12 +359,9 @@ function createWindow() {
  */
 const sublabels = showsSublabels(process.platform, process.getSystemVersion?.() ?? '');
 function setMenu(win = null, menus = []) {
-  if (process.platform !== 'darwin') {
-    Menu.setApplicationMenu(null);
-    return;
-  }
   const items = list => pageItems(list, id => { if (win && !win.isDestroyed()) win.webContents.send('mail:menu', id); }, { sublabels });
-  Menu.setApplicationMenu(Menu.buildFromTemplate(menuTemplate({ name: app.getName(), menus, items, showLog: () => shell.showItemInFolder(logPath) })));
+  const template = menuTemplate({ platform: process.platform, name: app.getName(), menus, items, showLog: () => shell.showItemInFolder(logPath) });
+  Menu.setApplicationMenu(template ? Menu.buildFromTemplate(template) : null);
 }
 
 const fromPage = event => ownPage(event.senderFrame?.url, page);
