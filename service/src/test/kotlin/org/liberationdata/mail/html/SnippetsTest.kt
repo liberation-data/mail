@@ -80,6 +80,19 @@ class SnippetsTest {
     }
 
     @Test
+    fun `joiners inside words and emoji stay, so normal mail's snippets look as they did`() {
+        // A family emoji is one picture only with its zero-width joiners; Persian writes a word's parts with a non-joiner.
+        val family = "\uD83D\uDC68\u200D\uD83D\uDC69\u200D\uD83D\uDC67 at the park"
+        assertEquals(family, Snippets.ofProvider(family))
+        val persian = "\u0645\u06CC\u200C\u062E\u0648\u0627\u0647\u0645 \u0628\u0631\u0648\u0645"
+        assertEquals(persian, Snippets.ofProvider(persian))
+        assertEquals(persian, Snippets.ofPlain(persian))
+        // Padding joiners, between spaces, still go.
+        assertEquals("Hi there", Snippets.ofPlain("Hi \u200C\u00A0\u200D there"))
+        assertEquals("Hi there", Snippets.ofPlain("Hi \u034F\u200C\u034F there"))
+    }
+
+    @Test
     fun `markup is told from text`() {
         assertTrue(Snippets.hasMarkup("<br>"))
         assertTrue(Snippets.hasMarkup("text <!-- a comment -->"))

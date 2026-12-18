@@ -3,6 +3,7 @@ package org.liberationdata.mail.store
 import org.liberationdata.mail.html.HtmlSafety
 import org.liberationdata.mail.html.Snippets
 import org.liberationdata.mail.search.SearchIndex
+import java.nio.file.Files
 
 /**
  * Snippets stored before [Snippets] made them all, which can hold markup (a Gmail snippet of a message whose text was
@@ -12,9 +13,11 @@ import org.liberationdata.mail.search.SearchIndex
  * that was really HTML are kept again as its words (as [org.liberationdata.mail.sync.ContentFetcher] now keeps them),
  * and indexed again for search.
  *
- * Safe to run at every start: once done it changes nothing. It reads [batch] messages (or bodies) at a time and
- * writes at most [maxBatches] batches of each a run (the rest at the next start); only what changes is written, so
- * its threads are summarised again (and the windows told) only then. It logs only how many it changed.
+ * Safe to run at every start: once a run has finished, a file in the data directory ([DONE]) says so and later runs
+ * read nothing (only mail stored before #27 needs it, and finding it reads every message and body). It reads [batch]
+ * messages (or bodies) at a time and writes at most [maxBatches] batches of each a run (the rest at the next start);
+ * only what changes is written, so its threads are summarised again (and the windows told) only then. It logs only how
+ * many it changed.
  */
 class SnippetRepair(
     private val store: MailStore,
@@ -23,7 +26,15 @@ class SnippetRepair(
     private val log: (String) -> Unit,
 ) {
 
-    fun run(batch: Int = 200, maxBatches: Int = 50): Int = snippets(batch, maxBatches) + bodies(batch, maxBatches)
+    private val done = files.root.resolve(DONE)
+    private var unfinished = false
+
+    fun run(batch: Int = 200, maxBatches: Int = 50): Int {
+        if (Files.exists(done)) return 0
+        val changed = snippets(batch, maxBatches) + bodies(batch, maxBatches)
+        if (!unfinished) Files.writeString(done, "#27\n")
+        return changed
+    }
 
     private fun snippets(batch: Int, maxBatches: Int): Int {
         var after: String? = null
@@ -41,6 +52,7 @@ class SnippetRepair(
             changed += fixed.size
             written++
         }
+        if (written >= maxBatches) unfinished = true
         if (changed > 0) log("Snippets made again without markup: $changed")
         return changed
     }
@@ -61,6 +73,7 @@ class SnippetRepair(
             changed += fixed.size
             written++
         }
+        if (written >= maxBatches) unfinished = true
         if (changed > 0) log("Bodies kept as markup made text again: $changed")
         return changed
     }
@@ -69,5 +82,10 @@ class SnippetRepair(
         // A body's text is its text/plain part's, or (with no HTML kept) the words of the HTML it had.
         val fromBody = body?.let { b -> Snippets.ofBody(b.text.takeIf { b.plain == true || b.htmlFile == null }, b.htmlFile?.let(files::html)) }
         return fromBody ?: Snippets.ofProvider(stored, escaped = false)
+    }
+
+    companion object {
+        /** The file, in the data directory, saying a run has finished. */
+        const val DONE = "snippets-repaired"
     }
 }

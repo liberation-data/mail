@@ -39,8 +39,12 @@ object Snippets {
     private val cutOffTag = Regex("""<([a-zA-Z][a-zA-Z0-9]*)(?:\s[^<>]*)?$""")
     private val markupOther = Regex("""<!(--|doctype\b)""", RegexOption.IGNORE_CASE)
     private val hidden = Regex("""display\s*:\s*none|visibility\s*:\s*hidden|mso-hide\s*:\s*all""", RegexOption.IGNORE_CASE)
-    /** Zero-width and soft characters mail pads preheaders with, so they show as nothing. */
-    private val invisible = Regex("[\u00AD\u034F\u200B-\u200D\u2060\uFEFF]")
+    /**
+     * Zero-width and soft characters mail pads preheaders with, so they show as nothing; a joiner (`&zwnj;`, `&zwj;`)
+     * only outside a word or emoji, where it means nothing: inside one it joins an emoji or writes Persian (a low
+     * surrogate before it is an emoji's: the look back sees a character, not a code point).
+     */
+    private val invisible = Regex("[\u00AD\u034F\u200B\u2060\uFEFF]|(?<![\\p{L}\\p{M}\\p{So}\\p{Sk}\\uDC00-\\uDFFF&&[^\u034F]])[\u200C\u200D]|[\u200C\u200D](?![\\p{L}\\p{M}\\p{So}&&[^\u034F]])")
     private val space = Regex("[\\s\u00A0\u2007\u202F]+")
 
     private fun known(name: String) = Tag.isKnownTag(name.lowercase())

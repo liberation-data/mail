@@ -93,6 +93,16 @@ class SnippetRepairTest {
     }
 
     @Test
+    fun `once a run has finished, later starts read nothing`() {
+        stored("m1", "<p>Words</p><div", 1000)
+        assertEquals(1, SnippetRepair(store, files, index, logs::add).run())
+        // Stored as before #27 after the repair finished: only new code stores mail now, so it is never looked at.
+        stored("m2", "<p>Later</p><div", 2000)
+        assertEquals(0, SnippetRepair(store, files, index, logs::add).run())
+        assertEquals("<p>Later</p><div", store.messages(listOf(mid("m2"))).single().snippet)
+    }
+
+    @Test
     fun `a run is bounded, and the next start carries on`() {
         for (i in 1..5) stored("m$i", "<p>Words $i</p><div", i * 1000L)
         assertEquals(2, SnippetRepair(store, files, index, logs::add).run(batch = 2, maxBatches = 1))
