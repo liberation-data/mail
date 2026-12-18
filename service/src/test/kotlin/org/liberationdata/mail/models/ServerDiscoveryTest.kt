@@ -227,6 +227,50 @@ class ServerDiscoveryTest {
         assertTrue("chmod go-w" in why && hostDir.toRealPath().toString() in why, why)
     }
 
+    /** /etc/group and /etc/passwd as a Fedora box has them, with what such files may also hold: comments, blank lines, NIS `+` lines, trailing commas, malformed lines, bytes that aren't UTF-8. */
+    private fun fedoraEtc(user: String, gid: Int, groupExtra: String = "", passwdExtra: String = "") = Files.createTempDirectory("fornax-etc").also {
+        Files.writeString(it.resolve("group"), "# /etc/group\nroot:x:0:\n\nwheel:x:10:$user,\ndocker:x:960:$user,,\n+@nis::::\n+\n::::\nnot a group line\nweird:x:notanumber:mallory\n$user:x:$gid:\n$groupExtra")
+        Files.write(it.resolve("passwd"), ("# /etc/passwd\nroot:x:0:0:root:/root:/bin/bash\n\n+::::::\n+mallory::::::\ngarbage\n" +
+            "$user:x:$gid:$gid:$user:/home/$user:/bin/bash\n").toByteArray() + "caf".toByteArray() + byteArrayOf(0xE9.toByte()) +
+            ":x:4300:4300:Caf\u00e9 latin-1 GECOS:/home/cafe:/bin/sh\n$passwdExtra".toByteArray())
+    }
+
+    @Test
+    fun `a normal Fedora setup is found - umask 002, a private group, the data dir in the home folder`() {
+        val user = System.getProperty("user.name")
+        val probe = Files.createTempDirectory("fornax-probe")
+        val gid = Files.getAttribute(probe, "unix:gid") as Int
+        val group = (Files.getAttribute(probe, "unix:group") as java.nio.file.attribute.GroupPrincipal).name
+        org.junit.jupiter.api.Assumptions.assumeTrue(group == user, "the temp folder's group is not named for the user")
+        for (homeMode in listOf("rwx------", "rwxr-x---", "rwxr-xr-x")) {
+            // /tmp/…/home/<user>/.local/share/fornax/server/<host>/server.json: the folders under home made with umask 002.
+            val home = Files.createTempDirectory("fornax-fedora").resolve("home").resolve(user)
+            val data = home.resolve(".local/share/fornax/server")
+            write(file(), folder = data.resolve("test-box"))
+            for (d in generateSequence(data.resolve("test-box")) { it.parent }.takeWhile { it != home })
+                Files.setPosixFilePermissions(d, PosixFilePermissions.fromString("rwxrwxr-x"))
+            Files.setPosixFilePermissions(home, PosixFilePermissions.fromString(homeMode))
+            val found = discovery(env = emptyMap(), home = home.toString(), etc = fedoraEtc(user, gid)).find()
+            assertIs<Found.Running>(found, "$homeMode: $found")
+        }
+    }
+
+    @Test
+    fun `the accounts list is read as libc reads it, and nothing in it throws`() {
+        val user = System.getProperty("user.name")
+        write(file())
+        val gid = Files.getAttribute(hostDir, "unix:gid") as Int
+        val group = (Files.getAttribute(hostDir, "unix:group") as java.nio.file.attribute.GroupPrincipal).name
+        org.junit.jupiter.api.Assumptions.assumeTrue(group == user, "the temp folder's group is not named for the user")
+        Files.setPosixFilePermissions(hostDir, PosixFilePermissions.fromString("rwxrwx---"))
+        assertIs<Found.Running>(discovery(etc = fedoraEtc(user, gid)).find())
+        // libc's strtoul reads " 1000", "+1000" and "01000" as gid 1000: another member there shares the group.
+        for (g in listOf(" $gid", "+$gid", "0$gid")) {
+            assertIs<Found.NotRunning>(discovery(etc = fedoraEtc(user, gid, groupExtra = "shared:x:$g:mallory\n")).find(), g)
+            assertIs<Found.NotRunning>(discovery(etc = fedoraEtc(user, gid, passwdExtra = "mallory:x:4243:$g::/home/mallory:/bin/sh\n")).find(), g)
+        }
+    }
+
     @Test
     fun `a sticky shared data directory is read`() {
         write(file())
@@ -339,12 +383,22 @@ class ServerDiscoveryTest {
     }
 
     @Test
-    fun `no host name, or one that can't be read, is localhost`() {
-        assertEquals(dir.resolve("localhost").resolve("server.json"), discovery(host = null).file())
+    fun `an empty host name is localhost, and one that can't be read finds no server and says why`() {
         assertEquals(dir.resolve("localhost").resolve("server.json"), discovery(host = "").file())
+        assertEquals(dir.resolve("localhost").resolve("server.json"), discovery(host = " \n").file())
         assertEquals(dir.resolve("localhost").resolve("server.json"), discovery(host = ".local").file())
+        write(file(), folder = dir.resolve("localhost"))
+        assertIs<Found.Running>(discovery(host = "").find())
+        attestAsked.clear()
+        // gethostname() couldn't be asked at all: not "localhost", whose server may be another machine's (a shared home).
+        assertNull(discovery(host = null).file())
         val throwing = ServerDiscovery(env = mapOf("FORNAX_DATA_DIR" to dir.toString())::get, hostName = { error("no name") })
-        assertEquals(dir.resolve("localhost").resolve("server.json"), throwing.file())
+        assertNull(throwing.file())
+        for (d in listOf(discovery(host = null), throwing)) {
+            val why = assertIs<Found.NotRunning>(d.find()).why
+            assertTrue("host name" in why, why)
+        }
+        assertTrue(attestAsked.isEmpty())
     }
 
     @Test
@@ -424,8 +478,8 @@ class ServerDiscoveryTest {
         )
         for ((raw, want) in vectors) assertEquals(want, ServerDiscovery.normalizeHost(raw), raw)
         // A name the OS gives that is only Unicode white space is that name (rule 1 strips ASCII only), not "no name".
-        assertEquals("\u3000", ServerDiscovery.osHostName("Linux", { "envbox" }, { "\u3000" }, { "cmdbox" }))
-        assertEquals("-", ServerDiscovery.normalizeHost(ServerDiscovery.osHostName("Linux", { "envbox" }, { "\u3000" }, { "cmdbox" })))
+        assertEquals("\u3000", ServerDiscovery.osHostName("Linux", { "\u3000" }, { "cmdbox" }))
+        assertEquals("-", ServerDiscovery.normalizeHost(ServerDiscovery.osHostName("Linux", { "\u3000" }, { "cmdbox" })))
     }
 
     @Test
@@ -433,13 +487,18 @@ class ServerDiscoveryTest {
         val read = mutableListOf<Path>()
         val ran = mutableListOf<String>()
         fun name(os: String, env: Map<String, String> = emptyMap(), proc: String? = "linuxbox", cmd: (String) -> String? = { "cmdbox" }) =
-            ServerDiscovery.osHostName(os, env::get, { read.add(it); proc }, { ran.add(it); cmd(it) })
+            ServerDiscovery.osHostName(os, { read.add(it); proc }, { ran.add(it); cmd(it) }).also { assertTrue(env.isEmpty() || it != env["HOSTNAME"]) }
         assertEquals("linuxbox", name("Linux"))
         assertEquals(listOf(Path.of("/proc/sys/kernel/hostname")), read)
         assertTrue(ran.isEmpty())
-        // Linux without /proc: the hostname command, then HOSTNAME.
+        // Linux without /proc: the hostname command, which prints gethostname(); never HOSTNAME (fornax#939: gethostname() only).
         assertEquals("cmdbox", name("Linux", proc = null))
-        assertEquals("envbox", name("Linux", mapOf("HOSTNAME" to "envbox"), proc = null, cmd = { null }))
+        assertNull(name("Linux", mapOf("HOSTNAME" to "envbox"), proc = null, cmd = { null }))
+        assertNull(name("Mac OS X", mapOf("HOSTNAME" to "envbox"), cmd = { null }))
+        // An empty name, as gethostname() gave it, is that name (localhost), not a reason to look elsewhere.
+        ran.clear()
+        assertEquals("", name("Linux", mapOf("HOSTNAME" to "envbox"), proc = ""))
+        assertTrue(ran.isEmpty())
         ran.clear()
         assertEquals("cmdbox", name("Mac OS X"))
         assertEquals(listOf("/bin/hostname"), ran)
@@ -449,7 +508,7 @@ class ServerDiscoveryTest {
         assertNull(name("Windows 11", mapOf("SystemRoot" to "C:\\Windows", "COMPUTERNAME" to "NETBIOS", "HOSTNAME" to "envbox")))
         assertTrue(ran.isEmpty() && read.isEmpty())
         assertEquals("cmdbox", name("FreeBSD"))
-        assertNull(name("FreeBSD", cmd = { "  " }))
+        assertEquals("localhost", ServerDiscovery.normalizeHost(name("FreeBSD", mapOf("HOSTNAME" to "envbox"), cmd = { "  " })))
         // On this (Linux) machine: the kernel's name, as gethostname gives it.
         if (System.getProperty("os.name").lowercase().startsWith("linux")) {
             assertEquals(Files.readString(Path.of("/proc/sys/kernel/hostname")).trim(), ServerDiscovery.osHostName("Linux"))

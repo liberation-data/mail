@@ -22,7 +22,7 @@ import java.util.Locale
  *     absolute) or ~/.local/share/fornax/server on Linux and others, ~/Library/Application Support/fornax/server on
  *     macOS, %LOCALAPPDATA%\fornax\server (or %USERPROFILE%\AppData\Local\fornax\server) on Windows. <host> is the OS
  *     host name, as gethostname() gives it, never looked up in DNS ([osHostName]; not on Windows yet, fornax4j#1029),
- *     normalised ([normalizeHost]).
+ *     normalised ([normalizeHost]); one that can't be read at all is no server (never `localhost`, never HOSTNAME).
  *   - Only "format": 1 is read. A newer format is a Fornax4j this Mail can't read ("Mail needs an update"); a missing
  *     file, another format or a damaged one is no server. Fields this reader doesn't know are ignored.
  *   - Its folder (its real path) and every folder above it must be ones no other user can write to
@@ -95,15 +95,19 @@ class ServerDiscovery(
         else Path.of(home, ".local", "share", "fornax", "server")
     }
 
-    /** <data dir>/<host>/server.json: the host name is read each time (it is cheap, and it can change). */
-    fun file(): Path = dataDir().resolve(normalizeHost(runCatching { hostName() }.getOrNull())).resolve("server.json")
+    /**
+     * <data dir>/<host>/server.json: the host name is read each time (it is cheap, and it can change). Null when it can't
+     * be read at all: not `localhost`, whose folder may be another machine's (a data directory shared over NFS).
+     */
+    fun file(): Path? = runCatching { hostName() }.getOrNull()?.let { dataDir().resolve(normalizeHost(it)).resolve("server.json") }
 
     /** Reads the file and checks the server it names is the one answering. Never writes or deletes anything. */
     fun find(): Found {
         if (osName.lowercase(Locale.ROOT).startsWith("windows")) return Found.NotRunning(WINDOWS_UNSUPPORTED)
-        if (!Files.isRegularFile(file())) return Found.NotRunning("no server.json")
+        val named = file() ?: return Found.NotRunning(NO_HOST_NAME)
+        if (!Files.isRegularFile(named)) return Found.NotRunning("no server.json")
         // Where its folder really is, links followed once: read from there, so a link swapped later leads nowhere new.
-        val folder = runCatching { file().parent.toRealPath() }.getOrNull() ?: return Found.NotRunning("no server.json")
+        val folder = runCatching { named.parent.toRealPath() }.getOrNull() ?: return Found.NotRunning("no server.json")
         // Another user who could write to that folder or any above it could swap in a FIFO after the checks below, and the read would block forever.
         generateSequence(folder) { it.parent }.firstOrNull { !othersCannotSwap(it) }?.let {
             return Found.NotRunning("another user may write to $it, so server.json in it isn't read: make it yours and writable only by you (chmod go-w)")
@@ -182,10 +186,13 @@ class ServerDiscovery(
      */
     private fun privateGroup(gid: Int, name: String): Boolean {
         if (name != user || !osName.lowercase(Locale.ROOT).startsWith("linux")) return false
-        fun entries(file: String) = Files.readAllLines(etc.resolve(file)).map { it.split(':') }
-        val groups = entries("group").filter { it.size >= 4 && it[2] == gid.toString() }
+        // Bytes that aren't UTF-8 (an old Latin-1 name in someone's GECOS) are replaced, not thrown on.
+        fun entries(file: String) = String(Files.readAllBytes(etc.resolve(file)), Charsets.UTF_8).lines().map { it.split(':') }
+        // A gid as libc's strtoul reads it: " 1000", "+1000" and "01000" are gid 1000 too.
+        fun isGid(field: String) = field.trim().toLongOrNull() == gid.toLong()
+        val groups = entries("group").filter { it.size >= 4 && isGid(it[2]) }
         val members = groups.flatMap { it[3].split(',') }.map { it.trim() }.filter { it.isNotEmpty() }
-        val primaryOf = entries("passwd").filter { it.size >= 4 && it[3] == gid.toString() }.map { it[0] }
+        val primaryOf = entries("passwd").filter { it.size >= 4 && isGid(it[3]) }.map { it[0] }
         return groups.any { it[0] == user } && (members + primaryOf).all { it == user }
     }
 
@@ -213,6 +220,8 @@ class ServerDiscovery(
         private val LOOPBACK = setOf("127.0.0.1", "[::1]")
         /** Why no server is found on Windows yet (once in the log: [findAndSay] says only changes). */
         const val WINDOWS_UNSUPPORTED = "not supported on Windows yet: its host name has to be read with GetComputerNameExW (fornax4j#1029)"
+        /** Why no server is found when gethostname() can't be asked: its folder isn't known. */
+        const val NO_HOST_NAME = "this computer's host name can't be read (neither /proc/sys/kernel/hostname nor /bin/hostname gives it), so where its server.json is isn't known"
 
         /**
          * A host name as the name of its folder in the data directory, the same in every language that reads the file
@@ -237,31 +246,26 @@ class ServerDiscovery(
          * This machine's host name as C's gethostname() gives it, never looked up in DNS (InetAddress.getLocalHost()
          * resolves the name too, and can block on a slow resolver or throw when it doesn't resolve), the way fornax-api's
          * ServerDiscovery.hostName() reads it: on Linux /proc/sys/kernel/hostname (the kernel's nodename, which
-         * gethostname returns); on macOS and other systems the `hostname` command, which prints gethostname(), within 2 s;
-         * then HOSTNAME; else null ([normalizeHost] makes that `localhost`). On Windows the contract's source is the Unicode
+         * gethostname returns), else (no /proc, macOS and other systems) the `hostname` command, which prints gethostname(),
+         * within 2 s. Never HOSTNAME (the contract says gethostname() only; a shell variable can be anything). An empty
+         * name is that name ([normalizeHost] makes it `localhost`); null when neither can be read ([find] then finds no
+         * server and says why). On Windows the contract's source is the Unicode
          * DNS host name, GetComputerNameExW(ComputerNamePhysicalDnsHostname): a foreign call Java 21, which Mail targets,
          * has only as a preview, so not read yet (null) and [find] finds no server there, until fornax4j#1029. Never
          * hostname.exe (it prints in the console's code page) nor COMPUTERNAME (the NetBIOS name, cut to 15 characters).
          */
         fun osHostName(
             osName: String,
-            env: (String) -> String? = System::getenv,
             firstLine: (Path) -> String? = ::firstLineOf,
             command: (String) -> String? = ::commandOutput,
         ): String? {
             val os = osName.lowercase(Locale.ROOT)
-            var name: String? = null
-            if (os.startsWith("linux")) name = firstLine(Path.of("/proc/sys/kernel/hostname"))
-            else if (os.startsWith("mac")) name = command("/bin/hostname")
-            else if (os.startsWith("windows")) return null // TODO(fornax4j#1029): GetComputerNameExW, once Mail targets Java 22+.
-            // Only ASCII whitespace makes it no name: one of other white space (U+3000) is a name, its folder "-" (fornax#939).
-            fun none(n: String?) = n == null || n.stripAsciiWhitespace().isEmpty()
-            if (none(name)) name = command("/bin/hostname")
-            if (none(name)) name = env("HOSTNAME")
-            return name?.takeUnless { none(it) }
+            if (os.startsWith("windows")) return null // TODO(fornax4j#1029): GetComputerNameExW, once Mail targets Java 22+.
+            return (if (os.startsWith("linux")) firstLine(Path.of("/proc/sys/kernel/hostname")) else null) ?: command("/bin/hostname")
         }
 
-        private fun firstLineOf(file: Path): String? = runCatching { Files.newBufferedReader(file).use { it.readLine() }?.stripAsciiWhitespace() }.getOrNull()
+        /** [file]'s first line, ASCII whitespace stripped ("" for an empty file); null when it can't be read. */
+        private fun firstLineOf(file: Path): String? = runCatching { (Files.newBufferedReader(file).use { it.readLine() } ?: "").stripAsciiWhitespace() }.getOrNull()
 
         /** The first line [program] prints with no arguments, within 2 s; null when it isn't there, fails or takes longer. */
         private fun commandOutput(program: String): String? {
