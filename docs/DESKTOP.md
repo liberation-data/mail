@@ -23,6 +23,8 @@ The JVM is started with flags that bound its memory and give unused heap back (`
 
 `MAIL_JAVA_OPTS` adds JVM flags after these, split on spaces, so they win: `MAIL_JAVA_OPTS=-Xmx4g` for a larger ceiling. One that names a collector replaces G1, e.g. `MAIL_JAVA_OPTS="-XX:+UseZGC -XX:SoftMaxHeapSize=256m -XX:ZUncommitDelay=30"`.
 
+The heap flags (all but the collector and compact headers) are one list, package.json's `mailService.jvm.memory`, which the terminal launcher (`bin/mail-service`, service/build.gradle.kts) is given too. The launcher names no collector, so the JVM's own choice stands (G1 on 2 or more CPUs and 1.8 GB or more) and `JAVA_OPTS` can name another; it has no `MALLOC_ARENA_MAX` or compact headers, which on Java 25 go in the environment: `MALLOC_ARENA_MAX=2 JAVA_OPTS=-XX:+UseCompactObjectHeaders`.
+
 Measured 2026-12-18 on sidepiece (128 GB, Java 25.0.3, the jlinked runtime), never on real mail: `MAIL_BENCH=120000 MAIL_BENCH_KEEP=<dir> ./gradlew test --tests '*SaveFetchedBench*'` builds a made-up store of 120,002 messages in three accounts, each with a body and one in twelve with a file, indexed (1 GB on disk). The staged service was started on a copy of it with `serve --no-sync` (temp `HOME`, `MAIL_DB`, `MAIL_TOKEN`, `MAIL_OAUTH_CLIENT`, `MAIL_SECRETS=file`, `FORNAX_DATA_DIR`), sent 400 requests four at a time (`/api/threads` paged and by place, `/api/threads/<id>` and `/bodies`, `/api/search` for messages and files, `/api/media`, `/api/sync/status`), then left idle; PSS is `/proc/<pid>/smaps_rollup`'s, sampled every 250 ms for the peak. MB:
 
 | Flags | Started | Peak | Idle 1 min | Idle 2 min | Idle 5 min |

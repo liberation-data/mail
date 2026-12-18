@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process'
-import { mkdtempSync, mkdirSync, openSync, closeSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, mkdirSync, openSync, closeSync, readFileSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
@@ -117,7 +117,7 @@ describe('serviceCommand', () => {
   it('bounds the JVM’s memory and gives unused heap back: -Xmx, G1 with a periodic collection, compact headers on 25', () => {
     const { args } = serviceCommand({ env: {}, roots: [staged('25.0.3')], port: 6000, parentPid: 42 })
     expect(jvmArgs(args)).toEqual([
-      '-Xms64m', '-Xmx2g', '-XX:+UseG1GC', '-XX:G1PeriodicGCInterval=60000', '-XX:MaxHeapFreeRatio=30', '-XX:MinHeapFreeRatio=10',
+      '-XX:+UseG1GC', '-Xms64m', '-Xmx2g', '-XX:G1PeriodicGCInterval=60000', '-XX:MaxHeapFreeRatio=30', '-XX:MinHeapFreeRatio=10',
       '-XX:+UseCompactObjectHeaders', '--enable-native-access=ALL-UNNAMED', '-Djava.awt.headless=true',
     ])
   })
@@ -139,6 +139,14 @@ describe('serviceCommand', () => {
     const zgc = jvmOptions({ env: { MAIL_JAVA_OPTS: '-XX:+UseZGC' }, version: 25 })
     expect(zgc).not.toContain('-XX:+UseG1GC')
     expect(zgc.at(-1)).toBe('-XX:+UseZGC')
+  })
+
+  // The terminal launcher (service/build.gradle.kts, from package.json's mailService.jvm.memory) gets the same flags.
+  const launcher = new URL('../service/build/install/mail-service/bin/mail-service', import.meta.url)
+  it.skipIf(!existsSync(launcher))('gives the terminal launcher (installDist’s bin/mail-service) the same memory flags', () => {
+    const opts = /^DEFAULT_JVM_OPTS='(.*)'$/m.exec(readFileSync(launcher, 'utf8'))[1].match(/"[^"]*"/g).map(s => s.slice(1, -1))
+    const memory = jvmOptions({ env: {}, version: 21 }).filter(flag => flag !== '-XX:+UseG1GC')
+    expect(opts.slice(0, memory.length)).toEqual(memory)
   })
 
   it('sets MALLOC_ARENA_MAX=2 on Linux unless it is set already, and not elsewhere', () => {
@@ -167,6 +175,14 @@ describe('javaVersion', () => {
     writeFileSync(join(bare, 'bin', 'java'), '')
     // The first java on PATH is the one that runs: one with no release file is not known, whatever comes after it.
     expect(javaVersion('java', { env: { PATH: [join(bare, 'bin'), join(jdk, 'bin')].join(delimiter) } })).toBeNull()
+  })
+  it('reads the feature version of any JAVA_VERSION, and gives null for a release file it can’t read', () => {
+    const at = release => javaVersion('/jdk/bin/java', { realpath: p => p, readFile: () => { if (release instanceof Error) throw release; return release } })
+    expect(at('JAVA_VERSION="21"\n')).toBe(21)
+    expect(at('JAVA_VERSION="26-ea"\n')).toBe(26)
+    expect(at('JAVA_VERSION="1.8.0_402"\n')).toBe(1)
+    expect(at('IMPLEMENTOR="x"\n')).toBeNull()
+    expect(at(Object.assign(new Error('EACCES'), { code: 'EACCES' }))).toBeNull()
   })
 })
 

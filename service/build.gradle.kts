@@ -93,9 +93,17 @@ tasks.withType<Test> {
     systemProperty("java.awt.headless", "true")
 }
 
+// The service JVM's memory flags, the desktop app's too: package.json's mailService.jvm.memory (docs/DESKTOP.md, "The
+// service's memory"). G1, which they are for, is the JVM's own choice on 2 or more CPUs and 1.8 GB or more; not named
+// here, so JAVA_OPTS can choose another collector. Compact object headers need Java 25 (the service runs on 21): add
+// them in JAVA_OPTS on 25.
+@Suppress("UNCHECKED_CAST")
+val memoryFlags = ((groovy.json.JsonSlurper().parse(file("../package.json")) as Map<String, Any>)
+    .let { it["mailService"] as Map<String, Any> }.let { it["jvm"] as Map<String, Any> })["memory"] as List<String>
+
 application {
     mainClass.set("org.liberationdata.mail.MainKt")
-    applicationDefaultJvmArgs = listOf("--enable-native-access=ALL-UNNAMED", "-Djava.awt.headless=true")
+    applicationDefaultJvmArgs = memoryFlags + listOf("--enable-native-access=ALL-UNNAMED", "-Djava.awt.headless=true")
 }
 
 tasks.named<JavaExec>("run") {

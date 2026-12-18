@@ -11,6 +11,9 @@ const os = require('os');
 const path = require('path');
 const { execFile } = require('child_process');
 
+/** The service JVM's memory flags (jvmOptions), shared with the terminal launcher. */
+const MEMORY_FLAGS = require('../package.json').mailService.jvm.memory;
+
 const MAIN_CLASS = 'org.liberationdata.mail.MainKt';
 const WATCH_CLASS = 'MailParentWatch';
 const DEFAULT_PORT = 5198;
@@ -311,17 +314,16 @@ function javaVersion(java, { env = process.env, readFile = fs.readFileSync, real
  *
  * MAIL_JAVA_OPTS adds flags after these (split on spaces), and so overrides them: -Xmx4g, -XX:-UseCompactObjectHeaders.
  * One that chooses a collector (-XX:+UseZGC) replaces G1 rather than clash with it.
+ *
+ * All but the collector and compact headers are package.json's mailService.jvm.memory, which the terminal launcher
+ * (service/build.gradle.kts, applicationDefaultJvmArgs) is given too: one list for both.
  */
 function jvmOptions({ env = process.env, version = null } = {}) {
   const extra = (env.MAIL_JAVA_OPTS || '').split(/\s+/).filter(Boolean);
   const collector = extra.some(flag => /^-XX:\+Use\w+GC$/.test(flag));
   return [
-    '-Xms64m',
-    '-Xmx2g',
     ...(collector ? [] : ['-XX:+UseG1GC']),
-    '-XX:G1PeriodicGCInterval=60000',
-    '-XX:MaxHeapFreeRatio=30',
-    '-XX:MinHeapFreeRatio=10',
+    ...MEMORY_FLAGS,
     ...(version !== null && version >= 25 ? ['-XX:+UseCompactObjectHeaders'] : []),
     ...extra,
   ];

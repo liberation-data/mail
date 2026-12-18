@@ -73,6 +73,15 @@
         "jdk.security.auth",
         "jdk.unsupported"
       ]
+    },
+    "jvm": {
+      "memory": [
+        "-Xms64m",
+        "-Xmx2g",
+        "-XX:G1PeriodicGCInterval=60000",
+        "-XX:MaxHeapFreeRatio=30",
+        "-XX:MinHeapFreeRatio=10"
+      ]
     }
   },
   "build": {
