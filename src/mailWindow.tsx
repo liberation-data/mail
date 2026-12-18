@@ -4,6 +4,8 @@ import type { ReactNode } from 'react'
 import {
   Button,
   InfoTip,
+  menuAction,
+  menuSeparator,
   SegmentedControl,
   Sidebar,
   Split,
@@ -14,6 +16,7 @@ import {
   useWindowNote,
   useWindowRoute,
 } from '@liberation-data/desk/react'
+import type { MenuItem } from '@liberation-data/desk/react'
 import { person } from './data'
 import type { Thread } from './data'
 import { Icon } from './icons'
@@ -309,6 +312,19 @@ export function MailWindow({
         : { label: 'Trash', icon: <Icon name="trash" size={18} />, tone: 'bad', removes: true, run: () => trash(t) },
   })
 
+  // A row's right-click menu: its actions, on that row, as the Message menu names them.
+  const rowMenu = (t: Thread): MenuItem[] => [
+    menuAction(t.unread ? 'Mark as read' : 'Mark as unread', () => announce(setUnread(rowThreads(t), !t.unread)), { shortcut: 'mod+shift+m' }),
+    menuAction(t.flagged ? 'Unflag' : 'Flag', () => flag(t), { shortcut: 'mod+shift+l' }),
+    menuSeparator(),
+    menuAction('Reply', () => onCompose(answerRoute('reply', t.id, answering))),
+    menuAction('Reply all', () => onCompose(answerRoute('replyAll', t.id, answering)), { shortcut: 'mod+shift+r' }),
+    menuAction('Forward', () => onCompose(answerRoute('forward', t.id, answering)), { shortcut: 'mod+shift+f' }),
+    menuSeparator(),
+    ...(t.mailbox === 'archive' ? [] : [menuAction('Archive', () => archive(t), { shortcut: 'mod+ctrl+a' })]),
+    t.mailbox === 'trash' ? menuAction('Move to Inbox', () => move(t, 'inbox')) : menuAction('Move to Trash', () => trash(t), { shortcut: 'mod+backspace' }),
+  ]
+
   const goTo = (v: ViewId, acct: string | null = null) => {
     clearSearch()
     setInOutbox(false)
@@ -567,6 +583,7 @@ export function MailWindow({
         selected={selected}
         onSelect={open}
         actions={actions}
+        menu={showOutbox ? undefined : rowMenu}
         onDelete={() => thread && thread.mailbox !== 'trash' && trash(thread)}
         onEndReached={more}
         detail={filters ? detail : undefined}

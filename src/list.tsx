@@ -1,4 +1,6 @@
 import { useLayoutEffect, useRef } from 'react'
+import { useContextMenu } from '@liberation-data/desk/react'
+import type { MenuItem } from '@liberation-data/desk/react'
 import type { KeyboardEvent, ReactNode } from 'react'
 import { person } from './data'
 import type { Attachment, Thread } from './data'
@@ -33,10 +35,25 @@ export interface ListProps {
   readonly onDelete: () => void
   /** Scrolled near the end: real mail loads its next page. */
   readonly onEndReached?: () => void
+  /**
+   * A row's right-click menu (or the selected row's, from the Menu key or Shift+F10). It acts on that row without
+   * opening it, so Mark as unread isn't undone by the row being shown.
+   */
+  readonly menu?: (t: Thread) => readonly MenuItem[]
 }
 
-export function MessageList({ threads, selected, onSelect, actions, extra, badge, detail, empty, label, onDelete, onEndReached }: ListProps) {
+export function MessageList({ threads, selected, onSelect, actions, extra, badge, detail, empty, label, onDelete, onEndReached, menu }: ListProps) {
   const list = useRef<HTMLDivElement>(null)
+  // One menu for the list: for the row right-clicked, else the selected one.
+  const menuFor = useRef<string | null>(null)
+  const context = useContextMenu({
+    label: 'Message actions',
+    disabled: !menu,
+    items: () => {
+      const t = threads.find(x => x.id === (menuFor.current ?? selected))
+      return t && menu ? menu(t) : []
+    },
+  })
 
   // Keep the chosen row in view as the arrow keys move.
   useLayoutEffect(() => {
@@ -68,7 +85,17 @@ export function MessageList({ threads, selected, onSelect, actions, extra, badge
       aria-label={label}
       tabIndex={0}
       aria-activedescendant={selected ? `row-${selected}` : undefined}
-      onKeyDown={onKeyDown}
+      onKeyDown={e => {
+        if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) menuFor.current = null
+        context.target.onKeyDown(e)
+        if (!e.defaultPrevented) onKeyDown(e)
+      }}
+      onContextMenu={e => {
+        menuFor.current = (e.target as HTMLElement).closest<HTMLElement>('[role=option]')?.id.replace(/^row-/, '') ?? null
+        if (menuFor.current) context.target.onContextMenu(e)
+      }}
+      onPointerDown={context.target.onPointerDown}
+      data-desk-context-menu
       // The next page is asked for three screens ahead, so a fling runs on into it rather than into the end.
       onScroll={e => {
         const el = e.currentTarget
@@ -131,6 +158,7 @@ export function MessageList({ threads, selected, onSelect, actions, extra, badge
           </div>
         )
       })}
+      {context.menu}
     </div>
   )
 }
