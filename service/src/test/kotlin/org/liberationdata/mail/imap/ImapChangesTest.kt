@@ -293,6 +293,34 @@ class ImapChangesTest {
     }
 
     @Test
+    fun `a sync round that read the store while a change was writing it reads it again, and keeps the thread`() {
+        folder("Archive")
+        append("INBOX", message("Midway"))
+        append("INBOX", message("Theirs"), Flags.Flag.DELETED)
+        sync()
+        val t = thread("Midway")
+        val failures = mutableListOf<Throwable>()
+        var round: Thread? = null
+        // Called inside the change, under its lock, after the server's move and before the store is written: a round
+        // starts here, reads what is stored (the message still in the Inbox), and waits for the lock.
+        val startRound: (String) -> Unit = {
+            round = Thread { runCatching { sync() }.onFailure { failures += it } }.also { it.start() }
+            val until = System.currentTimeMillis() + 10_000
+            while (!connection.changing.hasQueuedThreads()) {
+                check(System.currentTimeMillis() < until) { "the sync never reached the lock" }
+                Thread.sleep(10)
+            }
+        }
+        ImapChanges(connection, store, acct, log = startRound, syncSoon = { syncAsked++ }, lacking = setOf("MOVE", "UIDPLUS"))
+            .apply(t.id, ThreadChange(mailbox = "archive"))
+        assertNotNull(round).join(30_000)
+        assertEquals(emptyList(), failures)
+        assertEquals(t.id, only().id, "the thread was neither dropped from the Inbox nor read again as a new one")
+        assertEquals("archive", only().mailbox)
+        assertEquals(1, store.held(acct).size)
+    }
+
+    @Test
     fun `no Archive folder is said in words, and nothing is changed`() {
         append("INBOX", message("Keep"))
         sync()

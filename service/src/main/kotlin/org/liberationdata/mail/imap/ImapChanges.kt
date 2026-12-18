@@ -79,7 +79,6 @@ class ImapChanges(
         val wait = deadline?.let { it - System.nanoTime() } ?: LOCK_WAIT.toNanos()
         if (!connection.changing.tryLock(maxOf(0, wait), TimeUnit.NANOSECONDS)) throw ChangeFailedException(tooSlow())
         try {
-            connection.changesMade.incrementAndGet()
             make(threadId, change, deadline)
         } catch (e: ChangeFailedException) {
             throw e
@@ -92,6 +91,9 @@ class ImapChanges(
         } catch (e: MessagingException) {
             throw ChangeFailedException("$service didn't make the change (${e.javaClass.simpleName}). Try again in a moment.")
         } finally {
+            // Counted once the store is written, still under the lock: a sync round that read the store while this
+            // change was writing it (before taking the lock) sees the count move, and reads it again.
+            connection.changesMade.incrementAndGet()
             connection.changing.unlock()
         }
     }
