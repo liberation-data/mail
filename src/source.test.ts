@@ -80,6 +80,15 @@ describe('files, places and bodies from the service', () => {
       [undefined, false],
       [undefined, false],
     ])
+    // A type that says nothing (application/octet-stream, or none): the kind is the name's, as the service takes it.
+    const loose = [
+      { id: 'b1', name: 'Scan.PDF', mimeType: 'application/octet-stream', size: 1, inline: false, local: true, thumb: true },
+      { id: 'b2', name: 'IMG_2.jpeg', mimeType: null, size: 1, inline: false, local: true },
+      { id: 'b3', name: 'notes.pdf', mimeType: 'text/plain', size: 1, inline: false, local: true },
+      { id: 'b4', name: 'drawing.svg', mimeType: 'application/octet-stream', size: 1, inline: false, local: true },
+    ]
+    const [l] = toThreads([{ me: null, threads: [thread({ messages: [{ ...thread({}).messages[1]!, attachments: loose }] })], next: null }]).threads
+    expect(l!.messages[0]!.attachments!.map(a => a.kind)).toEqual(['pdf', 'photo', 'file', 'file'])
     // A thread whose mailbox is Sent isn't "also" in it.
     expect(toThreads([{ me: null, threads: [thread({ mailbox: 'sent', inSent: true })], next: null }]).threads[0]!.also).toBeUndefined()
   })

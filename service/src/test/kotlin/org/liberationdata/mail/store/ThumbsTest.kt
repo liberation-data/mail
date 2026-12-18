@@ -109,6 +109,23 @@ class ThumbsTest {
     }
 
     @Test
+    fun `drawn pages are kept by bytes, the least recently shown let go first`() {
+        val pages = PageCache(maxBytes = 10)
+        pages.put("a", 0, ByteArray(4))
+        pages.put("a", 1, ByteArray(4))
+        assertNotNull(pages.get("a", 0)) // now the most recent
+        pages.put("b", 0, ByteArray(4)) // 12 bytes: a/1, the least recent, goes
+        assertNull(pages.get("a", 1))
+        assertNotNull(pages.get("a", 0))
+        assertNotNull(pages.get("b", 0))
+        // One bigger than the whole cache isn't kept, and lets nothing go.
+        pages.put("c", 0, ByteArray(11))
+        assertNull(pages.get("c", 0))
+        assertNotNull(pages.get("a", 0))
+        assertEquals(8, pages.bytes())
+    }
+
+    @Test
     fun `a picture claiming 10 gigapixels is refused unread, at once`() {
         val bomb = file("bomb.png", Samples.bombPng())
         assertTrue(Files.size(bomb) < 200)

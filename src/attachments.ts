@@ -81,6 +81,25 @@ export function previewKind(f: Attachment): PreviewKind {
   return 'none'
 }
 
+/** How long Quick Look waits before each new asking for what the service was too busy to draw (503): then no more. */
+export const BUSY_WAITS_MS: readonly number[] = [1000, 2000, 4000]
+
+const sleep = (ms: number) => new Promise<void>(done => setTimeout(done, ms))
+
+/**
+ * Asks for [url] again after each wait in [BUSY_WAITS_MS], while the service answers 503 (its drawing slots are held
+ * by other files) and [live] (it is still shown). Gives the first answer that isn't busy, or null when there was none.
+ */
+export async function whenFree(url: string, fetcher: typeof fetch = fetch, wait: (ms: number) => Promise<void> = sleep, live: () => boolean = () => true): Promise<Response | null> {
+  for (const ms of BUSY_WAITS_MS) {
+    await wait(ms)
+    if (!live()) return null
+    const res = await fetcher(url)
+    if (res.status !== 503) return res
+  }
+  return null
+}
+
 /** The most text Quick Look shows; the rest is for another app. */
 export const TEXT_LIMIT = 512 * 1024
 

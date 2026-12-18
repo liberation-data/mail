@@ -32,6 +32,7 @@ import org.liberationdata.mail.store.MessageNode
 import org.liberationdata.mail.store.Place
 import org.liberationdata.mail.store.ThreadNode
 import org.liberationdata.mail.store.Drawn
+import org.liberationdata.mail.store.PageCache
 import org.liberationdata.mail.store.Thumbnailer
 import org.liberationdata.mail.sync.Download
 import org.liberationdata.mail.sync.ContentFetcher
@@ -576,14 +577,21 @@ class ApiServer(
         }
     }
 
-    /** Page n of a PDF, drawn for Quick Look. */
+    /** Quick Look's pages drawn lately, so stepping back to one doesn't draw it again. */
+    private val pages = PageCache()
+
+    /** Page n of a PDF, drawn for Quick Look (or kept from lately: [pages]). */
     private fun page(ex: HttpExchange, id: String, n: String, shown: Set<String>) {
         val a = shownAttachment(id, shown) ?: return send(ex, 404, mapOf("error" to "no such file"))
         if (!Thumbnailer.isPdf(a.mimeType, a.name)) return send(ex, 404, mapOf("error" to "not a PDF"))
         val index = n.toIntOrNull()?.takeIf { it in 0 until Thumbnailer.PAGES } ?: return send(ex, 404, mapOf("error" to "no such page"))
+        pages.get(a.id, index)?.let { return sendJpeg(ex, it, "private, max-age=3600") }
         val (_, path) = localFile(ex, id, shown) ?: return
         when (val page = Thumbnailer.page(path, index)) {
-            is Drawn.Made -> sendJpeg(ex, page.value, "private, max-age=3600")
+            is Drawn.Made -> {
+                pages.put(a.id, index, page.value)
+                sendJpeg(ex, page.value, "private, max-age=3600")
+            }
             Drawn.None -> send(ex, 404, mapOf("error" to "no such page"))
             Drawn.Busy -> send(ex, 503, mapOf("error" to "Mail is busy drawing other files. Try again in a moment."))
         }

@@ -253,6 +253,12 @@ class ApiServerTest {
         assertEquals(404, raw("/api/attachments/${enc("$m2:a:5")}/pages/-1").statusCode())
         assertEquals(404, raw("/api/attachments/${enc("$m2:a:5")}/pages/x").statusCode())
         assertEquals(404, raw("/api/attachments/${enc("$m2:a:4")}/pages").statusCode())
+        // A page shown again comes from memory, not drawn again: here, with its file gone from disk.
+        Files.delete(files.file(store.attachment("$m2:a:5")!!.localPath!!)!!)
+        val again = raw("/api/attachments/${enc("$m2:a:5")}/pages/1")
+        assertEquals(200, again.statusCode())
+        assertTrue(page.body().contentEquals(again.body()))
+        assertEquals("image/jpeg", again.headers().firstValue("Content-Type").get())
         // "PDF" in three bytes: can't be shown, said in words.
         assertEquals(422, raw("/api/attachments/${enc("$m2:a:1")}/pages").statusCode())
     }

@@ -3,7 +3,7 @@ import type { Desk } from '@liberation-data/desk'
 import { Button, Loading, Toolbar, useDesk, useWindowId, useWindowRoute } from '@liberation-data/desk/react'
 import type { Attachment } from './data'
 import { Icon } from './icons'
-import { filesWith, lookAt, opensNatively, openWithSystem, position, previewKind, quickLookKey, saveFile, step, TEXT_LIMIT } from './attachments'
+import { filesWith, lookAt, opensNatively, openWithSystem, position, previewKind, quickLookKey, saveFile, step, TEXT_LIMIT, whenFree } from './attachments'
 import { pagesUrl } from './source'
 import { allThreads, useThreads } from './store'
 import { FileThumb } from './ui'
@@ -139,8 +139,12 @@ function PdfPages({ file }: { readonly file: Attachment }) {
   const [pages, setPages] = useState<{ count: number; of: number } | string | null>(null)
   useEffect(() => {
     let live = true
-    fetch(pagesUrl(file.id))
+    const url = pagesUrl(file.id)
+    fetch(url)
+      .then(res => (res.status === 503 ? whenFree(url, fetch, undefined, () => live) : res))
       .then(async res => {
+        if (!live) return
+        if (!res) return setPages('Mail is busy drawing other files. Open the PDF in another app, or look again in a moment.')
         const body = (await res.json().catch(() => null)) as { count?: number; of?: number; error?: string } | null
         if (!live) return
         if (res.ok && typeof body?.count === 'number') setPages({ count: body.count, of: body.of ?? body.count })
@@ -156,13 +160,52 @@ function PdfPages({ file }: { readonly file: Attachment }) {
   return (
     <div className="quicklook-pages">
       {Array.from({ length: pages.count }, (_, n) => (
-        <img key={n} src={pagesUrl(file.id, n)} alt={`Page ${n + 1} of ${pages.of}`} loading={n < 2 ? 'eager' : 'lazy'} decoding="async" />
+        <PdfPage key={n} id={file.id} n={n} of={pages.of} />
       ))}
       {pages.of > pages.count && (
         <p className="desk-text-small desk-text-muted">The first {pages.count} of {pages.of} pages. Open shows them all.</p>
       )}
     </div>
   )
+}
+
+/**
+ * One page, drawn by the service as it comes into view. One the service was too busy to draw is asked for again a few
+ * times ([whenFree]); one that still can't be had says so in its place, rather than showing a broken picture.
+ */
+function PdfPage({ id, n, of }: { readonly id: string; readonly n: number; readonly of: number }) {
+  const [src, setSrc] = useState(() => pagesUrl(id, n))
+  const [failed, setFailed] = useState(false)
+  const asked = useRef(false)
+  const live = useRef(true)
+  useEffect(() => {
+    live.current = true
+    return () => {
+      live.current = false
+    }
+  }, [])
+  // A page fetched again is shown from memory, given back when it goes.
+  useEffect(() => () => (src.startsWith('blob:') ? URL.revokeObjectURL(src) : undefined), [src])
+  const retry = () => {
+    if (asked.current) return setFailed(true)
+    asked.current = true
+    void whenFree(pagesUrl(id, n), fetch, undefined, () => live.current)
+      .then(async res => (res?.ok ? res.blob() : null))
+      .catch(() => null)
+      .then(blob => {
+        if (!live.current) return
+        if (blob) setSrc(URL.createObjectURL(blob))
+        else setFailed(true)
+      })
+  }
+  if (failed) {
+    return (
+      <div className="quicklook-page-none" role="img" aria-label={`Page ${n + 1} of ${of}`}>
+        <p className="desk-text-small desk-text-muted">Mail couldn’t show this page. Open the PDF to see it.</p>
+      </div>
+    )
+  }
+  return <img src={src} alt={`Page ${n + 1} of ${of}`} loading={n < 2 ? 'eager' : 'lazy'} decoding="async" onError={retry} />
 }
 
 /** Plain text, as text: never drawn as a page, so nothing in it runs. The first [TEXT_LIMIT] bytes. */

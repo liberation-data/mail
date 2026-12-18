@@ -13,6 +13,7 @@ import {
   quickLookKey,
   setDownloadChoice,
   step,
+  whenFree,
 } from './attachments'
 
 const file = (over: Partial<Attachment>): Attachment => ({ id: 'f', name: 'IMG_1.jpg', kind: 'photo', size: '2 MB', tags: [], ...over })
@@ -113,5 +114,46 @@ describe('Quick Look', () => {
     const m = t.messages.find(x => (x.attachments?.length ?? 0) > 1)!
     expect(filesWith(m.attachments![1]!.id, THREADS)).toBe(m.attachments)
     expect(filesWith('nowhere', THREADS)).toEqual([])
+  })
+})
+
+describe('asking again while the service is busy drawing', () => {
+  const answers = (...codes: number[]) => {
+    const asked: string[] = []
+    const f = (async (u: RequestInfo | URL) => {
+      asked.push(String(u))
+      return new Response(null, { status: codes.shift() ?? 500 })
+    }) as typeof fetch
+    return { f, asked }
+  }
+  const waits: number[] = []
+  const wait = async (ms: number) => {
+    waits.push(ms)
+  }
+  afterEach(() => {
+    waits.length = 0
+  })
+
+  it('waits, then asks again until it is drawn', async () => {
+    const { f, asked } = answers(503, 200)
+    const res = await whenFree('/api/attachments/f/pages/3', f, wait)
+    expect(res?.status).toBe(200)
+    expect(asked).toEqual(['/api/attachments/f/pages/3', '/api/attachments/f/pages/3'])
+    expect(waits).toEqual([1000, 2000])
+  })
+
+  it('gives up after a few tries, and at once on an answer that isn’t busy', async () => {
+    const busy = answers(503, 503, 503, 503)
+    expect(await whenFree('/p', busy.f, wait)).toBeNull()
+    expect(busy.asked).toHaveLength(3)
+    const gone = answers(404)
+    expect((await whenFree('/p', gone.f, wait))?.status).toBe(404)
+    expect(gone.asked).toHaveLength(1)
+  })
+
+  it('stops once the page is no longer shown', async () => {
+    const { f, asked } = answers(503)
+    expect(await whenFree('/p', f, wait, () => false)).toBeNull()
+    expect(asked).toHaveLength(0)
   })
 })

@@ -426,3 +426,31 @@ class Thumbs(private val store: MailStore, private val files: ContentFiles, priv
         return made
     }
 }
+
+/**
+ * Quick Look's drawn PDF pages, kept in memory up to [maxBytes] (the least recently shown let go first), so stepping
+ * back and forth through a PDF doesn't draw its pages again. A file's pages never change, so its id and the page
+ * number name one. Nothing here is on disk.
+ */
+class PageCache(private val maxBytes: Long = 32L * 1024 * 1024) {
+    private val pages = LinkedHashMap<Pair<String, Int>, ByteArray>(16, 0.75f, true)
+    private var total = 0L
+
+    @Synchronized
+    fun get(id: String, n: Int): ByteArray? = pages[id to n]
+
+    @Synchronized
+    fun put(id: String, n: Int, jpeg: ByteArray) {
+        if (jpeg.size > maxBytes) return
+        pages.put(id to n, jpeg)?.let { total -= it.size }
+        total += jpeg.size
+        val oldest = pages.entries.iterator()
+        while (total > maxBytes && oldest.hasNext()) {
+            total -= oldest.next().value.size
+            oldest.remove()
+        }
+    }
+
+    @Synchronized
+    fun bytes(): Long = total
+}

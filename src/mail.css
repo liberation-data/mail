@@ -809,6 +809,17 @@ img.quicklook-picture.photo {
   box-shadow: 0 1px 3px color-mix(in srgb, var(--desk-ink) 25%, transparent);
 }
 
+.quicklook-page-none {
+  display: grid;
+  place-items: center;
+  inline-size: min(100%, 900px);
+  aspect-ratio: 210 / 297;
+  padding: var(--desk-space-4);
+  text-align: center;
+  background: var(--desk-surface);
+  border: 1px dashed var(--desk-rule);
+}
+
 .quicklook-text {
   align-self: start;
   inline-size: 100%;
