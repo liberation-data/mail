@@ -58,6 +58,8 @@ dependencies {
     testImplementation("com.icegreen:greenmail:2.1.18") {
         exclude(group = "org.eclipse.angus", module = "jakarta.mail")
     }
+    // A file system in memory with Windows' access lists and no POSIX permissions (OwnerOnlyTest).
+    testImplementation("com.google.jimfs:jimfs:1.3.0")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
 }
 

@@ -120,13 +120,16 @@ async function waitForService(url, { timeoutMs = 60000, intervalMs = 250, stoppe
  * The last `max` lines a process printed (stdout and stderr together, in the order they came), each cut to `width`
  * characters: what the error says when the service stops before it answers (exitedBeforeAnswer), so the reason (a
  * Java exception, say) is in the message itself and not only in the log. The service prints no secrets: it logs where
- * a token is kept and HTTP statuses, never a token or a password.
+ * a token is kept and HTTP statuses, never a token or a password. It does log an account's address now and then (a
+ * sign-in moved into the keyring): each is "(an address)" here, since this error is shown, and may be pasted into a
+ * public bug report.
  */
 function outputTail({ max = 40, width = 500 } = {}) {
   const lines = [];
   return {
     add(line) {
-      lines.push(line.length > width ? `${line.slice(0, width)}…` : line);
+      const hidden = line.replace(/[^\s@<>()"',;:]+@[^\s@<>()"',;:]+\.[^\s@<>()"',;:]+/g, '(an address)');
+      lines.push(hidden.length > width ? `${hidden.slice(0, width)}…` : hidden);
       if (lines.length > max) lines.shift();
     },
     text: () => lines.join('\n'),

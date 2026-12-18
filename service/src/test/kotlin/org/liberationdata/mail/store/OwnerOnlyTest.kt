@@ -3,6 +3,13 @@ package org.liberationdata.mail.store
 import org.liberationdata.mail.accounts.FileSecrets
 import org.liberationdata.mail.gmail.FileTokenStore
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
+import com.google.common.jimfs.Configuration
+import com.google.common.jimfs.Jimfs
+import java.nio.file.attribute.AclEntry
+import java.nio.file.attribute.AclEntryFlag
+import java.nio.file.attribute.AclEntryPermission
+import java.nio.file.attribute.AclEntryType
+import java.nio.file.attribute.AclFileAttributeView
 import java.nio.file.FileSystems
 import java.nio.file.Files
 import java.nio.file.attribute.PosixFilePermissions
@@ -74,5 +81,36 @@ class OwnerOnlyTest {
 
         val left = Files.list(root).use { s -> s.map { it.fileName.toString().trimEnd('/') }.sorted().toList() }
         assertEquals(listOf("accounts.json", "bodies", "files", "secrets.json", "token.json"), left, "no temporary file left behind")
+    }
+
+    @Test
+    fun `where there are access lists and no POSIX permissions, as on NTFS, a directory is its owner's alone, and what is made in it`() {
+        Jimfs.newFileSystem(Configuration.windows().toBuilder().setAttributeViews("basic", "owner", "acl").build()).use { fs ->
+            val root = fs.getPath("C:\\Mail data")
+            Files.createDirectories(root)
+            val view = Files.getFileAttributeView(root, AclFileAttributeView::class.java)
+            // As a folder made at the top of a drive (MAIL_DB set there): every signed-in user may read and change what is in it.
+            val everyone = fs.userPrincipalLookupService.lookupPrincipalByGroupName("Authenticated Users")
+            view.acl = listOf(AclEntry.newBuilder().setType(AclEntryType.ALLOW).setPrincipal(everyone).setPermissions(AclEntryPermission.READ_DATA, AclEntryPermission.WRITE_DATA).setFlags(AclEntryFlag.FILE_INHERIT, AclEntryFlag.DIRECTORY_INHERIT).build())
+            assertFalse(OwnerOnly.posix(root))
+
+            val data = root.resolve("data")
+            OwnerOnly.dir(data)
+            OwnerOnly.dir(root)
+            for (d in listOf(root, data)) assertEquals(OwnerOnly.ownerOnly(view.owner), Files.getFileAttributeView(d, AclFileAttributeView::class.java).acl, "$d")
+        }
+    }
+
+    @Test
+    fun `the owner-only access list, where the owner may do everything, and so may nobody else, in it and everything made in it`() {
+        val owner = java.nio.file.attribute.UserPrincipal { "someone" }
+        val acl = OwnerOnly.ownerOnly(owner)
+        assertEquals(1, acl.size)
+        with(acl.single()) {
+            assertEquals(AclEntryType.ALLOW, type())
+            assertEquals(owner, principal())
+            assertEquals(AclEntryPermission.entries.toSet(), permissions())
+            assertEquals(setOf(AclEntryFlag.FILE_INHERIT, AclEntryFlag.DIRECTORY_INHERIT), flags())
+        }
     }
 }

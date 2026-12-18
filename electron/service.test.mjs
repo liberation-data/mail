@@ -286,6 +286,13 @@ describe('outputTail and exitedBeforeAnswer', () => {
     expect(lines.at(-1)).toBe(`${'x'.repeat(500)}…`)
   })
 
+  it('hides email addresses: the error is shown, and may be pasted into a public bug report', () => {
+    const tail = outputTail()
+    tail.add('12:00:01 Moved the sign-in for jasper.b+mail@example.co.uk from C:\\Users\\j\\.config\\mail\\token.json into the keyring')
+    tail.add('java.lang.IllegalStateException: no account Someone@Mail.Example.com')
+    expect(tail.text()).toBe('12:00:01 Moved the sign-in for (an address) from C:\\Users\\j\\.config\\mail\\token.json into the keyring\njava.lang.IllegalStateException: no account (an address)')
+  })
+
   it('says why the service stopped before it answered, with what it last said, or without when it said nothing', () => {
     expect(exitedBeforeAnswer({ code: 1, signal: null, port: 6000, output: 'Exception in thread "main" java.lang.UnsupportedOperationException' }))
       .toBe('The Mail service exited (code 1) before it answered on port 6000. It said:\nException in thread "main" java.lang.UnsupportedOperationException')
