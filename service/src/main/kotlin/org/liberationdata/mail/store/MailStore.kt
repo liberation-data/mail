@@ -1097,7 +1097,7 @@ class MailStore(file: Path) : AutoCloseable {
     private fun List<Map<*, *>>.total(where: (Map<*, *>) -> Boolean = { true }): Long =
         filter(where).sumOf { (it["n"] as Number).toLong() }
 
-    private fun count(cypher: String, params: Map<String, Any?>): Long =
+    internal fun count(cypher: String, params: Map<String, Any?>): Long =
         pm.query(QuerySpecification.withStatement(cypher).bind(params).transform(Long::class.javaObjectType)).firstOrNull() ?: 0
 
     private fun exec(cypher: String, params: Map<String, Any?>) =
