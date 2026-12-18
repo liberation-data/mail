@@ -68,17 +68,32 @@ async function serviceStatus(url, timeoutMs = 10000) {
 }
 
 /**
- * Resolves with the status once the service at url answers, rather than after a guess at how long a JVM takes.
+ * Whether what answers at url is a Mail service that is up, within timeoutMs: /api/ready counts nothing, so a large
+ * mailbox on a busy machine can't make the app give up on a service that is running (the status's counts once took
+ * longer than its 10 s).
+ */
+async function serviceReady(url, timeoutMs = 2000) {
+  try {
+    const res = await fetch(`${url}/api/ready`, { signal: AbortSignal.timeout(timeoutMs), headers: { accept: 'application/json' } });
+    if (!res.ok) return null;
+    const json = await res.json();
+    return json && typeof json === 'object' && json.service === 'mail' && json.ready === true ? json : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Resolves once the service at url answers, rather than after a guess at how long a JVM takes.
  * stopped() answers why the service has stopped, or null while it runs: one that has exited never answers, so the
  * wait fails then rather than at the timeout. (Drivine Studio's and Fornax4j Studio's waitForServer, for a service.)
  */
-async function waitForService(url, { timeoutMs = 60000, intervalMs = 250, stopped = () => null, status = serviceStatus } = {}) {
+async function waitForService(url, { timeoutMs = 60000, intervalMs = 250, stopped = () => null, status = serviceReady } = {}) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     const reason = stopped();
     if (reason) throw new Error(reason);
-    // Each ask may take a while: the status counts every account's mail, seconds with a large mailbox.
-    const answer = await status(url, Math.max(1, Math.min(10000, deadline - Date.now())));
+    const answer = await status(url, Math.max(1, Math.min(2000, deadline - Date.now())));
     if (answer) return answer;
     await new Promise(resolve => setTimeout(resolve, intervalMs));
   }
@@ -312,6 +327,7 @@ module.exports = {
   paths,
   serviceCommand,
   serviceFiles,
+  serviceReady,
   serviceStatus,
   signInFromError,
   stopChild,

@@ -126,6 +126,9 @@ class ApiServerTest {
     @Suppress("UNCHECKED_CAST")
     @Test
     fun `status, and what is refused`() {
+        val (ready, said) = get("/api/ready")
+        assertEquals(200, ready)
+        assertEquals(mapOf("service" to "mail", "ready" to true), said)
         val (status, body) = get("/api/sync/status")
         assertEquals(200, status)
         assertEquals("42", body["historyId"])
