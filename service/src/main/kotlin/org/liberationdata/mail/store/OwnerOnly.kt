@@ -1,6 +1,7 @@
 package org.liberationdata.mail.store
 
 import java.io.IOException
+import java.nio.file.FileSystem
 import java.nio.file.FileSystems
 import java.nio.file.Files
 import java.nio.file.Path
@@ -11,8 +12,10 @@ import java.nio.file.attribute.AclEntryPermission
 import java.nio.file.attribute.AclEntryType
 import java.nio.file.attribute.AclFileAttributeView
 import java.nio.file.attribute.FileAttribute
+import java.nio.file.attribute.GroupPrincipal
 import java.nio.file.attribute.PosixFilePermissions
 import java.nio.file.attribute.UserPrincipal
+import java.nio.file.attribute.UserPrincipalLookupService
 import java.util.concurrent.TimeUnit
 
 /**
@@ -20,8 +23,10 @@ import java.util.concurrent.TimeUnit
  * secrets file. Directories are 0700 and files 0600 where the file system has POSIX permissions (Linux, macOS).
  *
  * Where it has none (Windows' NTFS) asking for POSIX ones throws (UnsupportedOperationException), and the service would
- * not start. There a directory gets an access list instead ([ownerOnly]): its owner may do everything, nobody else
- * anything, and each file and directory made in it inherits that. Mail's are in the user's own profile
+ * not start. There a directory gets an access list instead ([ownerOnly]): the user the service runs as ([runningUser])
+ * may do everything, nobody else anything, and each file and directory made in it inherits that. It is that user's, not
+ * the folder's owner's: a folder made by Mail run as administrator is owned by the Administrators group, and a list for
+ * its owner would shut the user out the next time Mail runs as them. Mail's are in the user's own profile
  * (C:\Users\<name>) unless MAIL_DB says otherwise, and a folder outside it (at the top of a drive, say) would otherwise
  * let every signed-in user read what is in it. A file system with neither (FAT) has them made as they are.
  *
@@ -41,26 +46,87 @@ object OwnerOnly {
     fun posix(p: Path): Boolean = "posix" in p.fileSystem.supportedFileAttributeViews()
 
     /**
-     * Makes [dir] (and its parents) if missing, and makes it owner-only: 0700, or [ownerOnly] where there are access
-     * lists. An access list already owner-only is left as it is (a folder made in an owner-only one inherits that); one
-     * that isn't is replaced and then [protect]ed from inheritance.
+     * Makes [dir] (and its parents) if missing, and makes it owner-only: 0700, or [ownerOnly] for the user the service
+     * runs as ([user], [runningUser]) where there are access lists. A list already that user's alone is left as it is (a
+     * folder made in an owner-only one inherits that); any other, someone else's alone included, is replaced, the folder
+     * is made the user's own where Windows lets it, and it is then [protect]ed from inheritance. Throws, saying why, if
+     * the user can't be found or the list can't be replaced: the service then doesn't start, rather than keep mail in a
+     * folder others may read or that it can't.
      */
-    fun dir(dir: Path, protect: (Path) -> Unit = ::protectOnWindows) {
+    fun dir(dir: Path, protect: (Path) -> Unit = ::protectOnWindows, user: (FileSystem) -> UserPrincipal = ::runningUser) {
         if (!posix(dir)) {
             Files.createDirectories(dir)
             if (Files.getFileStore(dir).supportsFileAttributeView(AclFileAttributeView::class.java)) {
                 val view = Files.getFileAttributeView(dir, AclFileAttributeView::class.java)
-                val wanted = ownerOnly(view.owner)
+                val me = user(dir.fileSystem)
                 // The JDK reads an inherited entry as it does one set here (it doesn't report INHERITED_ACE).
-                if (view.acl != wanted) {
-                    view.acl = wanted
-                    protect(dir)
-                }
+                if (view.acl != ownerOnly(me)) replace(dir, view, me, protect)
             }
             return
         }
         if (!Files.isDirectory(dir)) Files.createDirectories(dir, PosixFilePermissions.asFileAttribute(DIR))
         Files.setPosixFilePermissions(dir, DIR)
+    }
+
+    /** Makes [dir]'s list (through [view]) [me]'s alone, [me] its owner where Windows lets it, and [protect]s it. */
+    internal fun replace(dir: Path, view: AclFileAttributeView, me: UserPrincipal, protect: (Path) -> Unit) {
+        try {
+            view.acl = ownerOnly(me)
+        } catch (e: IOException) {
+            throw IOException(
+                "Couldn't make $dir readable by ${me.name} alone (${e.message}). It may have been made by another user, or " +
+                    "by Mail run as administrator: run Mail as administrator once, which makes it ${me.name}'s, or move it away.",
+                e,
+            )
+        }
+        // The list's done: that is what keeps others out. Owning it too lets the user change it later, but Windows lets
+        // a user take a folder only with the right to (which the list just given includes), so a refusal is let be.
+        try {
+            view.owner = me
+        } catch (refused: IOException) {
+        } catch (unsupported: UnsupportedOperationException) {
+        }
+        protect(dir)
+    }
+
+    /**
+     * The user this service runs as, on [fs] (Windows'): `USERDOMAIN\user.name`, else `user.name` alone. The JDK takes
+     * user.name from Windows' GetUserNameW, the account of the process's own token, which running as administrator
+     * doesn't change; USERDOMAIN is the account's domain (the computer's name for a local account, AzureAD for an
+     * Azure AD one), so a domain user isn't taken for a local account of the same name. Both come as Unicode, which
+     * a command's output (whoami's, say, in the console's code page) doesn't for a name like "José". The owner of a new
+     * file isn't used either: one made by Mail run as administrator is owned by the Administrators group.
+     *
+     * Only a user will do, never a group (a name may be both): throws, with the names tried, if no user is found.
+     * Looked up once on the default file system, as every store folder (one per message body's hash) asks.
+     */
+    fun runningUser(fs: FileSystem): UserPrincipal =
+        if (fs == FileSystems.getDefault()) defaultUser.getOrThrow()
+        else lookUpUser(fs.userPrincipalLookupService, System.getenv("USERDOMAIN"), System.getProperty("user.name"))
+
+    private val defaultUser by lazy {
+        runCatching { lookUpUser(FileSystems.getDefault().userPrincipalLookupService, System.getenv("USERDOMAIN"), System.getProperty("user.name")) }
+    }
+
+    /** The user [domain]\[name], else [name]; a group, or none, is refused with the reason. */
+    internal fun lookUpUser(users: UserPrincipalLookupService, domain: String?, name: String?): UserPrincipal {
+        if (name.isNullOrBlank()) throw IOException("Couldn't tell which user Mail runs as (no user.name), so can't keep its folders theirs alone")
+        val names = listOfNotNull(domain?.takeIf { it.isNotBlank() }?.let { "$it\\$name" }, name)
+        val why = mutableListOf<String>()
+        for (n in names) {
+            val found = try {
+                users.lookupPrincipalByName(n)
+            } catch (e: IOException) {
+                why += "$n: ${e.message ?: e.javaClass.simpleName}"
+                continue
+            }
+            if (found is GroupPrincipal) {
+                why += "$n is a group"
+                continue
+            }
+            return found
+        }
+        throw IOException("Couldn't find the user Mail runs as, so can't keep its folders theirs alone (${why.joinToString("; ")})")
     }
 
     /** A new empty file in [dir], owner-only (0600) from the start where there are POSIX permissions. */
@@ -78,7 +144,7 @@ object OwnerOnly {
         }
     }
 
-    /** The access list of an owner-only directory: [owner] may do everything, in it and in all made in it; nobody else. */
+    /** The access list of an owner-only directory: [owner] (the user) may do everything, in it and in all made in it; nobody else. */
     fun ownerOnly(owner: UserPrincipal): List<AclEntry> = listOf(
         AclEntry.newBuilder().setType(AclEntryType.ALLOW).setPrincipal(owner).setPermissions(AclEntryPermission.entries.toSet())
             .setFlags(AclEntryFlag.FILE_INHERIT, AclEntryFlag.DIRECTORY_INHERIT).build(),

@@ -126,11 +126,14 @@ async function waitForService(url, { timeoutMs = 60000, intervalMs = 250, stoppe
  */
 function outputTail({ max = 40, width = 500, home = os.homedir(), platform = process.platform } = {}) {
   const lines = [];
-  // The home folder as itself, not the start of another (/home/jo in /home/joe); on Windows in any case and either slash.
+  // The home folder as itself, not the start of another (/home/jo in /home/joe); with one separator or more between its
+  // parts (C:\\Users\\jo in a Java string, //home/jo), and a space as itself or %20 (a file: URL); on Windows in any
+  // case and either slash.
   const windows = platform === 'win32';
-  const literal = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const literal = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/ /g, '(?: |%20)');
+  const separators = windows ? /[\\/]+/ : /\/+/;
   const homePattern = home && new RegExp(
-    (windows ? home.split(/[\\/]/).map(literal).join('[\\\\/]') : literal(home)) + '(?![\\p{L}\\p{N}_-])',
+    home.split(separators).map(literal).join(windows ? '[\\\\/]+' : '/+') + '(?![\\p{L}\\p{N}_-])',
     windows ? 'giu' : 'gu');
   return {
     add(line) {

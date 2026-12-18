@@ -16,9 +16,9 @@
 //   MAIL_E2E_TIMEOUT_MS=<ms>              how long a run may take before it is killed, with all it started (120000)
 //   MAIL_E2E_DIR=<dir>                    where each run's temp folder (its store) is made, rather than the OS's temp
 //                                         folder: on Windows one outside the profile (the runner's temp, D:\a\_temp), whose
-//                                         access list the service must replace with its owner's alone (OwnerOnly.kt)
+//                                         access list the service must replace with the running user's alone (OwnerOnly.kt)
 import { spawn, spawnSync } from 'node:child_process'
-import { existsSync, mkdtempSync, readFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -40,11 +40,31 @@ if (linux && spawnSync('which', ['xvfb-run']).status !== 0) {
 const windows = process.platform === 'win32'
 const base = process.env.MAIL_E2E_DIR || tmpdir()
 
+/** On Windows, the user this runs as, as the service finds it (OwnerOnly.runningUser) and Get-Acl names it: DOMAIN\name. */
+const runningUser = windows ? `${process.env.USERDOMAIN}\\${process.env.USERNAME}` : null
+const same = (a, b) => a.toLowerCase() === b.toLowerCase()
+
+/**
+ * On Windows, makes the store folder as Mail run as administrator once would have left it: owned by the Administrators
+ * group, and its list theirs and the user's, closed to inheritance, with a file made in it. The service must make it
+ * the running user's alone (OwnerOnly.kt), not its owner's, which would shut the user out of their own mail.
+ */
+function madeAsAdministrator(store) {
+  const icacls = (...args) => {
+    const r = spawnSync('icacls', [store, ...args], { encoding: 'utf8' })
+    assert.equal(r.status, 0, `icacls ${args.join(' ')}: ${r.stdout}${r.stderr}`)
+  }
+  icacls('/inheritance:r', '/grant:r', '*S-1-5-32-544:(OI)(CI)F', `${runningUser}:(OI)(CI)F`)
+  icacls('/setowner', '*S-1-5-32-544')
+  writeFileSync(join(store, 'left-by-admin.txt'), 'x')
+  console.log(`made ${store} as Mail run as administrator would:\n${spawnSync('icacls', [store], { encoding: 'utf8' }).stdout.trim()}`)
+}
+
 /**
  * On Windows, the store folder's access list as the service left it (OwnerOnly.kt), read with icacls (shown in the log)
- * and PowerShell's Get-Acl: one entry, its owner's, full control, passed to what is made in it, set on the folder
- * itself rather than inherited, and the folder closed to inheritance (SE_DACL_PROTECTED). Its bodies/ folder has
- * nobody else either.
+ * and PowerShell's Get-Acl: one entry, the running user's, full control, passed to what is made in it, set on the
+ * folder itself rather than inherited, and the folder closed to inheritance (SE_DACL_PROTECTED) and the user's own. Its
+ * bodies/ folder has nobody else either.
  */
 function checkOwnerOnly(store) {
   const icacls = spawnSync('icacls', [store], { encoding: 'utf8' })
@@ -61,11 +81,18 @@ function checkOwnerOnly(store) {
   const acl = read(store)
   console.log(`Get-Acl ${store}: ${JSON.stringify(acl)}`)
   assert.equal(acl.protected, true, 'the store folder is closed to inheritance')
-  assert.deepEqual(acl.rules, [{ who: acl.owner, inherited: false, type: 'Allow', rights: 'FullControl', flags: 'ContainerInherit, ObjectInherit' }],
-    'the store folder lets its owner alone in')
+  assert.ok(same(acl.owner, runningUser), `the store folder is the running user's own (${runningUser}), not ${acl.owner}`)
+  assert.equal(acl.rules.length, 1, 'the store folder has one entry')
+  assert.ok(same(acl.rules[0].who, runningUser), `the store folder lets the running user (${runningUser}) alone in, not ${acl.rules[0].who}`)
+  assert.deepEqual({ ...acl.rules[0], who: runningUser }, { who: runningUser, inherited: false, type: 'Allow', rights: 'FullControl', flags: 'ContainerInherit, ObjectInherit' },
+    'full control, set on it, passed to what is made in it')
+  assert.doesNotMatch(icacls.stdout, /Administrators/, 'the Administrators group it was made for is gone')
   assert.doesNotMatch(icacls.stdout, /\(I\)|Everyone|Authenticated Users|BUILTIN\\Users/, 'no inherited entry, and nobody else')
   const bodies = read(join(store, 'bodies'))
-  assert.deepEqual([...new Set(bodies.rules.map(r => r.who))], [acl.owner], 'what is made in it lets its owner alone in too')
+  assert.deepEqual([...new Set(bodies.rules.map(r => r.who.toLowerCase()))], [runningUser.toLowerCase()], 'what is made in it lets the user alone in too')
+  // A file made in it before: Windows passes the folder's new list down only when it is set through SetNamedSecurityInfo.
+  const left = spawnSync('icacls', [join(store, 'left-by-admin.txt')], { encoding: 'utf8' })
+  console.log(`icacls of a file made in it before (not checked):\n${left.stdout.trim()}`)
 }
 
 /** SIGKILLs a run's whole process group (spawned detached); on Windows its process tree. Quiet once it's gone. */
@@ -152,6 +179,7 @@ async function runApp(dir, name, extraEnv = {}) {
 
 async function owned() {
   const dir = mkdtempSync(join(base, 'mail-e2e-'))
+  if (windows) madeAsAdministrator(dir)
   const r = await runApp(dir, 'own-service')
   assert.equal(r.owned, true, 'the app started its own service')
   assert.equal(r.status, 200, 'the page reached the service through mail-app://mail/api')
@@ -170,7 +198,7 @@ async function owned() {
   console.log(`ok - ${packaged ? `packaged app ${r.version}` : 'own service'}: started on port ${r.service.port}, window "${r.windowTitle}" (page "${r.title}"), stopped at quit`)
   if (windows) {
     checkOwnerOnly(dir)
-    console.log(`ok - the store at ${dir} is its owner's alone`)
+    console.log(`ok - the store at ${dir}, made as administrator, is now ${runningUser}'s alone`)
   }
 }
 

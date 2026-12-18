@@ -309,6 +309,15 @@ describe('outputTail and exitedBeforeAnswer', () => {
     expect(linux.text()).toBe('/home/joe/mail.db ~/mail.db /HOME/JO/mail.db')
   })
 
+  it('hides the home folder with doubled separators, as a Java string or a joined path prints it, and a space as %20', () => {
+    const tail = outputTail({ home: 'C:\\Users\\Jane Doe', platform: 'win32' })
+    tail.add('path "C:\\\\Users\\\\Jane Doe\\\\mail.db" or C:\\Users//Jane Doe\\x or file:///C:/Users/Jane%20Doe/bodies or C:\\Users\\Jane%20Does')
+    expect(tail.text()).toBe('path "~\\\\mail.db" or ~\\x or file:///~/bodies or C:\\Users\\Jane%20Does')
+    const linux = outputTail({ home: '/home/jo smith', platform: 'linux' })
+    linux.add('//home//jo smith/a file:///home/jo%20smith/b /home/jo smithy/c')
+    expect(linux.text()).toBe('~/a file:~/b /home/jo smithy/c')
+  })
+
   it('says why the service stopped before it answered, with what it last said, or without when it said nothing', () => {
     expect(exitedBeforeAnswer({ code: 1, signal: null, port: 6000, output: 'Exception in thread "main" java.lang.UnsupportedOperationException' }))
       .toBe('The Mail service exited (code 1) before it answered on port 6000. It said:\nException in thread "main" java.lang.UnsupportedOperationException')
