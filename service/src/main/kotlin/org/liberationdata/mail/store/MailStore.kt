@@ -771,10 +771,13 @@ class MailStore(file: Path) : AutoCloseable {
         ).bind(mapOf("after" to (after ?: ""), "n" to limit)).transform(MessageNode::class.java),
     )
 
-    /** Bodies kept from a text/plain part starting with `<` (one that may be HTML), [limit] at a time after [after], by id. */
+    /**
+     * Bodies kept from a text/plain part with a `<` near its start (one that may be HTML, after spaces or a blank line),
+     * [limit] at a time after [after], by id.
+     */
     fun plainBodiesStartingWithBracket(after: String?, limit: Int): List<BodyNode> = pm.query(
         QuerySpecification.withStatement(
-            "MATCH (b:Body) WHERE b.id > \$after AND b.plain = true AND b.text STARTS WITH '<' RETURN properties(b) ORDER BY b.id LIMIT \$n",
+            "MATCH (b:Body) WHERE b.id > \$after AND b.plain = true AND left(b.text, 64) CONTAINS '<' RETURN properties(b) ORDER BY b.id LIMIT \$n",
         ).bind(mapOf("after" to (after ?: ""), "n" to limit)).transform(BodyNode::class.java),
     )
 

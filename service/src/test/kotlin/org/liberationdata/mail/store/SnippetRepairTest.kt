@@ -11,6 +11,7 @@ import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFails
 import kotlin.test.assertNull
 
 /** Snippets stored with markup before #27, made again at start, from made-up messages in a temp store. */
@@ -115,5 +116,34 @@ class SnippetRepairTest {
         events.clear()
         assertEquals(0, SnippetRepair(store, files, index, logs::add).run(batch = 2, maxBatches = 2))
         assertEquals(emptyList(), events)
+    }
+
+    @Test
+    fun `plain bodies that are HTML after a blank line are made words too, and plain text starting with a bracket is left`() {
+        stored("p1", "x", 1000)
+        stored("p2", "x", 2000)
+        stored("p3", "x", 3000)
+        store.saveContent(listOf(
+            body("p1", 1000, "\r\n  <html><body><p>Shipped today</p></body></html>", true, null),
+            body("p2", 2000, "<https://example.org/x>\nSee this", true, null),
+            body("p3", 3000, "<ada@example.org> wrote:\n> hi", true, null),
+        ))
+        assertEquals(1, SnippetRepair(store, files, index, logs::add).run())
+        val bodies = store.bodies((1..3).map { mid("p$it") })
+        assertEquals("Shipped today", bodies.getValue(mid("p1")).text)
+        assertEquals(false, bodies.getValue(mid("p1")).plain)
+        assertEquals("<https://example.org/x>\nSee this", bodies.getValue(mid("p2")).text)
+        assertEquals("<ada@example.org> wrote:\n> hi", bodies.getValue(mid("p3")).text)
+    }
+
+    @Test
+    fun `a body is kept as words only once it is searched as them, so a failed run is done again`() {
+        stored("m1", "x", 1000)
+        store.saveContent(listOf(body("m1", 1000, "<div class=\"a\"><p>Shipped today</p></div>", true, null)))
+        val broken = SearchIndex(dir.resolve("broken.db")).also { it.close() }
+        assertFails { SnippetRepair(store, files, broken, logs::add).run() }
+        assertEquals(1, SnippetRepair(store, files, index, logs::add).run())
+        assertEquals("Shipped today", store.bodies(listOf(mid("m1"))).values.single().text)
+        assertEquals(listOf(mid("m1")), index.search("shipped", 10).map { it.messageId })
     }
 }

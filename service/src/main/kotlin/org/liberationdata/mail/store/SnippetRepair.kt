@@ -55,8 +55,9 @@ class SnippetRepair(
             after = page.last().id
             val fixed = page.filter { b -> b.text?.let(Snippets::isHtml) == true }.map { b -> b.copy(text = HtmlSafety.text(b.text!!), plain = false) }
             if (fixed.isEmpty()) continue
-            store.saveBodies(fixed)
+            // Searched as words first: kept as words, a body isn't looked at again.
             index?.index(fixed)
+            store.saveBodies(fixed)
             changed += fixed.size
             written++
         }
