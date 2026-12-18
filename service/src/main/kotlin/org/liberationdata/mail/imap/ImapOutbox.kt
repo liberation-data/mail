@@ -51,9 +51,10 @@ import kotlin.concurrent.withLock
  * while the send's time allows; past that, it carries on in the background, and the send is answered.
  *
  * The password is the account's app password (the same as IMAP), read from the keyring as the send connects. iCloud's
- * SMTP signs in with the whole address, whatever IMAP signs in with. A password the server turns down is said in
- * words, and not tried again over SMTP until the account is signed in to again (a new run, a new outbox): servers lock
- * accounts that keep failing; Settings › Accounts shows the account as send-refused ([refused]). Errors never carry the server's own words (they can quote what was sent) nor the
+ * SMTP signs in with the whole address, whatever IMAP signs in with. A password the server turns down for good (5xx, as
+ * 535) is said in words, and not tried again over SMTP until the account is signed in to again (a new run, a new outbox): servers lock
+ * accounts that keep failing; Settings › Accounts shows the account as send-refused ([refused]). A sign-in put off for now (4xx, as 454) sent
+ * nothing, and the next send tries again. Errors never carry the server's own words (they can quote what was sent) nor the
  * password; a reply code may be named.
  *
  * Which failures sent nothing: a connection or sign-in that failed, and a message or address the server turned down
@@ -122,6 +123,11 @@ class ImapOutbox(
             try {
                 transport.connect(host, port, smtpUsername(), password)
             } catch (e: AuthenticationFailedException) {
+                // Only a permanent refusal (5xx, as 535) says the password is wrong; a 4xx (454: try again later) is
+                // the server's trouble, not this send's: nothing went, and the next send tries again. The exception's
+                // message is the server's own words, so the code is read from the transport.
+                val code = transport.lastReturnCode
+                if (code in 400..499) throw NotSentException("Nothing was sent: $service couldn't take Mail's sign-in just now (SMTP $code). Try again in a moment.")
                 refusedPassword = password.hashCode()
                 throw SendRefusedException(refusedWords())
             } catch (e: MessagingException) {

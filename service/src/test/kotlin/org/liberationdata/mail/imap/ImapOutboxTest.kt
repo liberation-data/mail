@@ -263,9 +263,10 @@ class ImapOutboxTest {
 
     /**
      * A made-up SMTP server on this computer that takes the message and then, after its end, answers [afterData]
-     * (null: closes the connection without a word, as a lost one would). Counts the messages handed over.
+     * (null: closes the connection without a word, as a lost one would). Counts the messages handed over. With [auth],
+     * it offers AUTH PLAIN and answers the sign-in with that.
      */
-    private fun smtpServer(afterData: String?, rcpt: String = "250 ok"): Pair<Int, java.util.concurrent.atomic.AtomicInteger> {
+    private fun smtpServer(afterData: String?, rcpt: String = "250 ok", auth: String? = null): Pair<Int, java.util.concurrent.atomic.AtomicInteger> {
         val socket = ServerSocket(0)
         val handed = java.util.concurrent.atomic.AtomicInteger()
         Thread {
@@ -280,7 +281,8 @@ class ImapOutboxTest {
                         while (true) {
                             val line = input.readLine() ?: break
                             when {
-                                line.startsWith("EHLO") -> { say("250-fake"); say("250 8BITMIME") }
+                                line.startsWith("EHLO") -> { say("250-fake"); if (auth != null) say("250-AUTH PLAIN"); say("250 8BITMIME") }
+                                line.startsWith("AUTH") && auth != null -> say(auth)
                                 line.startsWith("DATA") -> {
                                     say("354 go ahead")
                                     while (input.readLine().let { it != null && it != "." }) Unit
@@ -316,6 +318,32 @@ class ImapOutboxTest {
         assertFailsWith<SendUncertainException> { once.send(acct, request) }
         assertFailsWith<SendUncertainException> { once.send(acct, request.copy(retry = true)) }
         assertEquals(1, handed.get())
+    }
+
+    @Test
+    fun `a sign-in the SMTP server puts off for now sent nothing, and leaves the account signed in`() {
+        val (port, handed) = smtpServer(afterData = "250 ok", auth = "454 4.7.0 Temporary authentication failure")
+        val out = outbox(connection(settings.copy(smtpPort = port)))
+        val request = SendRequest(to = "tess@example.com", subject = "Hello", text = "Hi.", html = "<p>Hi.</p>", sendId = "send-id-auth-later")
+        val e = assertFailsWith<NotSentException> { out.send(acct, request) }
+        assertContains(e.message!!, "SMTP 454")
+        assertContains(e.message!!, "Nothing was sent")
+        assertFalse("Temporary" in e.message!!)
+        assertFalse(out.refused)
+        // Tried again, it connects again: not held back as a refused password.
+        assertFailsWith<NotSentException> { out.send(acct, request) }
+        assertEquals(0, handed.get())
+    }
+
+    @Test
+    fun `a sign-in the SMTP server turns down for good marks the password refused`() {
+        val (port, handed) = smtpServer(afterData = "250 ok", auth = "535 5.7.8 Authentication credentials invalid")
+        val out = outbox(connection(settings.copy(smtpPort = port)))
+        val request = SendRequest(to = "tess@example.com", subject = "Hello", text = "Hi.", html = "<p>Hi.</p>", sendId = "send-id-auth-never")
+        val e = assertFailsWith<SendRefusedException> { out.send(acct, request) }
+        assertContains(e.message!!, "turned down Mail's username and password")
+        assertTrue(out.refused)
+        assertEquals(0, handed.get())
     }
 
     @Test
