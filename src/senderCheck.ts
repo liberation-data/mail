@@ -30,11 +30,18 @@ const LOOKALIKE: Readonly<Record<string, string>> = {
   і: 'i', ї: 'i', ј: 'j', ѕ: 's', ԁ: 'd', һ: 'h', ӏ: 'l', ԛ: 'q', ԝ: 'w', ɡ: 'g', ɩ: 'i', ı: 'i',
   α: 'a', β: 'b', ε: 'e', η: 'n', ι: 'i', κ: 'k', ν: 'v', ο: 'o', ρ: 'p', τ: 't', υ: 'u', χ: 'x', ω: 'w',
   '0': 'o', '1': 'l', '3': 'e', '5': 's', '$': 's', '@': 'a',
+  // Armenian.
+  օ: 'o', ս: 'u', ց: 'g', հ: 'h', ո: 'n', զ: 'q', ա: 'w', լ: 'l',
+  // Cherokee, by their small forms (what lower case makes of the capitals, which look like Latin capitals).
+  ...Object.fromEntries([...'ᎪᏴᏟᎠᎬᏀᎻᎫᏦᏞᎷᏢᎡᏚᎢᏙᎳᏃᎥᎩ'].map((c, i) => [c.toLowerCase(), 'abcdeghjklmprstvwziy'[i]!])),
 }
+
+/** Full stops other scripts write ("。"), which a host name reads as a dot: the same dot, for matching. */
+const dots = (s: string) => s.replace(/[\u3002\uFF0E\uFF61]/gu, '.')
 
 /** Text folded for matching names against brands: compatibility forms, case, look-alike letters and accents. */
 export function fold(s: string): string {
-  const mapped = [...s.normalize('NFKC').toLowerCase()].map(c => LOOKALIKE[c] ?? c).join('')
+  const mapped = [...dots(s.normalize('NFKC')).toLowerCase()].map(c => LOOKALIKE[c] ?? c).join('')
   return mapped.normalize('NFD').replace(/\p{M}/gu, '')
 }
 
@@ -85,6 +92,15 @@ function parseAddress(address: string): { local: string; domain: string; given: 
 /** Endings a domain named in a display name has: the common ones and any country's, plus this app's made-up ones. */
 const ENDINGS = new Set(['com', 'net', 'org', 'info', 'biz', 'io', 'ai', 'app', 'dev', 'xyz', 'online', 'site', 'shop', 'top', 'club', 'live', 'email', 'edu', 'gov', 'mil', 'int', 'example', 'test'])
 
+/**
+ * Whether a label ends a domain named in a display name: a common ending, or a country's two letters after a name
+ * of two or more ("M.Sc" after a person's name is a degree, not a domain).
+ */
+const endsDomain = (label: string, before: string | undefined) => {
+  const ending = label.toLowerCase()
+  return ENDINGS.has(ending) || ending.startsWith('xn--') || (/^[a-z]{2}$/.test(ending) && (before ?? '').length > 1)
+}
+
 /** A brand's key: its letters and digits, folded. "Harbour-Bank" and "Hаrbour Bank" (Cyrillic а) are "harbourbank". */
 const key = (s: string) => fold(s).replace(/[^\p{L}\p{N}]/gu, '')
 
@@ -120,27 +136,40 @@ export const domainsOf = (addresses: Iterable<string>): string[] => [...addresse
 export function nameClaim(name: string | null | undefined, address: string, brands: Brands): Claim | null {
   const sender = parseAddress(address)
   if (!name || !sender) return null
-  const said = name.normalize('NFKC')
+  const said = dots(name.normalize('NFKC'))
 
-  // (a) An address in the name that isn't the sender's.
+  // (a) An address in the name that isn't the sender's. A mailing list naming its poster by address
+  // ("'ada@example.org' via Northwind Dev", as Google Groups and Mailman write it) is a list's ordinary mail: that
+  // is rule (b)'s, for a first-time sender only, so a list mailed from before doesn't show it on every post.
+  let via: Claim | null = null
   for (const m of said.matchAll(/[^\s<>()[\]"',;:]+@[^\s<>()[\]"',;:]+/gu)) {
     const named = m[0].replace(/[.]+$/, '')
     const other = parseAddress(named)
     // "Sam@Home" names no address.
     if (!other) continue
-    if (other.local !== sender.local || other.domain !== sender.domain) return { kind: 'address', named }
+    if (other.local === sender.local && other.domain === sender.domain) continue
+    if (!/^['"]?\s+via\s/iu.test(said.slice(m.index + m[0].length))) return { kind: 'address', named }
+    via ??= { kind: 'domain', named }
   }
 
   const own = registrable(sender.domain)
-  // (b) A domain named in the name ("PayPal.com", "www.harbourbank.example/login") that isn't the sender's.
+  // (b) A domain named in the name ("PayPal.com", "www.harbourbank.example/login") that isn't the sender's, or one in
+  // front of the sender's own ("paypal.com.secure-login.example" from secure-login.example).
   for (const word of said.split(/\s+/)) {
     if (word.includes('@')) continue
     const bare = word.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '').replace(/^[a-z]+:\/\//i, '').replace(/[/?#].*$/, '')
     if (!/^[\p{L}\p{N}-]+(\.[\p{L}\p{N}-]+)+$/u.test(bare)) continue
-    const ending = bare.split('.').at(-1)!.toLowerCase()
-    if (!(ENDINGS.has(ending) || /^[a-z]{2}$/.test(ending) || ending.startsWith('xn--'))) continue
+    const labels = bare.split('.')
+    if (!endsDomain(labels.at(-1)!, labels.at(-2))) continue
     const ascii = asciiDomain(bare)
-    if (ascii && registrable(ascii) !== own) return { kind: 'domain', named: bare.toLowerCase() }
+    if (!ascii) continue
+    if (registrable(ascii) !== own) return { kind: 'domain', named: bare.toLowerCase() }
+    const hosts = ascii.split('.')
+    for (let k = 2; k <= hosts.length - own.split('.').length; k++) {
+      if (!endsDomain(hosts[k - 1]!, hosts[k - 2])) continue
+      const front = registrable(hosts.slice(0, k).join('.'))
+      if (front !== own) return { kind: 'domain', named: front }
+    }
   }
 
   // (b) The name, less words like Support or Team, is a brand mail came from on another domain. The sender's own
@@ -155,7 +184,7 @@ export function nameClaim(name: string | null | undefined, address: string, bran
     const ownName = (given.at(-(registrable(sender.domain).split('.').length)) ?? '').normalize('NFD').replace(/\p{M}|-/gu, '')
     if (ownName !== k) return { kind: 'brand', named: [...bearers][0]! }
   }
-  return null
+  return via
 }
 
 /** Whether the address shows beside the name: rule (a) always, rule (b) for a first-time sender only. */

@@ -131,3 +131,46 @@ describe('the helpers', () => {
     expect(brands.get('harbourbank')).toEqual(new Set(['harbourbank.example']))
   })
 })
+
+describe('review: bypasses and false alarms', () => {
+  it('a brand split by spaces, dots, dashes or zero-width characters', () => {
+    for (const name of ['Harbour  Bank', 'H-a-r-b-o-u-r B-a-n-k', 'Harbour\u200BBank', 'Harbour\u2060Bank'])
+      expect(nameClaim(name, 'x@verify-now.test', brands)?.kind).toBe('brand')
+  })
+
+  it('a brand spelt with Armenian or Cherokee look-alikes', () => {
+    expect(nameClaim('Harb\u0585ur Bank', 'x@verify-now.test', brands)?.kind).toBe('brand') // Armenian օ
+    expect(nameClaim('\u13BBarbour \u13F4ank', 'x@verify-now.test', brands)?.kind).toBe('brand') // Cherokee Ꮋ, Ᏼ
+    expect(nameClaim('\u13BBarbour \u13F4ank'.toLowerCase(), 'x@verify-now.test', brands)?.kind).toBe('brand') // their small forms
+  })
+
+  it('an address in quotes or angle brackets in the name', () => {
+    expect(nameClaim('"billing@harbourbank.example"', 'x@evil.test', brands)?.kind).toBe('address')
+    expect(nameClaim('Billing <billing@harbourbank.example>', 'x@evil.test', brands)?.kind).toBe('address')
+  })
+
+  it('a domain named with an ideographic full stop', () => {
+    expect(nameClaim('harbourbank\u3002example', 'x@evil.test', brands)?.kind).toBe('domain')
+  })
+
+  it('a brand domain hidden in front of the sender’s own', () => {
+    expect(nameClaim('harbourbank.example.evil.test', 'x@evil.test', brands)).toEqual({ kind: 'domain', named: 'harbourbank.example' })
+    expect(nameClaim('www.paypal.com.secure-login.io', 'x@secure-login.io', brands)).toEqual({ kind: 'domain', named: 'paypal.com' })
+    // The sender's own hosts stay fine.
+    expect(nameClaim('alerts.harbourbank.example', 'x@harbourbank.example', brands)).toBeNull()
+    expect(nameClaim('shop.bank.com.au', 'x@bank.com.au', brands)).toBeNull()
+  })
+
+  it('a person’s degree after their name is no domain', () => {
+    expect(nameClaim('Jane Smith M.Sc.', 'jane@gmail.example', brands)).toBeNull()
+    expect(nameClaim('Sam Lee, B.Sc', 'sam@gmail.example', brands)).toBeNull()
+  })
+
+  it('a mailing list naming the poster by address ("via") is only for a first-time sender', () => {
+    const claim = nameClaim("'ada@example.org' via Northwind Dev", 'northwind-dev@googlegroups.example', brands)
+    expect(claim).not.toBeNull()
+    expect(showsAddress(claim, false)).toBe(false)
+    expect(showsAddress(claim, true)).toBe(true)
+    expect(nameClaim("'Ada Lovelace' via Northwind Dev", 'northwind-dev@googlegroups.example', brands)).toBeNull()
+  })
+})

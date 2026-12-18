@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { PointerEvent } from 'react'
 import { formatShortcut } from '@liberation-data/desk'
 import { Button, Popover, useDesk } from '@liberation-data/desk/react'
@@ -52,6 +52,18 @@ export function SenderName({ id, name, actions, claim, className }: {
   const focusBefore = useRef<HTMLElement | null>(null)
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined)
   useEffect(() => () => clearTimeout(timer.current), [])
+  const nameButton = useRef<HTMLButtonElement | null>(null)
+  const cardBox = useRef<HTMLDivElement>(null)
+  // A card opened from a message's head goes below the head, not over its To line: as far below the name as the
+  // head's foot is (Desk places a popover under its control; this moves it the rest of the way, and only when it
+  // is below: one placed above, short of room, is clear of the lines already).
+  useLayoutEffect(() => {
+    const popover = cardBox.current?.closest<HTMLElement>('.desk-popover')
+    const head = nameButton.current?.closest('.message-head')
+    if (!open || !popover || !head || !nameButton.current) return
+    const drop = head.getBoundingClientRect().bottom - nameButton.current.getBoundingClientRect().bottom
+    popover.style.setProperty('--sender-card-drop', `${Math.max(0, Math.round(drop))}px`)
+  }, [open])
 
   const later = (ms: number, f: () => void) => {
     clearTimeout(timer.current)
@@ -97,7 +109,10 @@ export function SenderName({ id, name, actions, claim, className }: {
       trigger={props => (
         <button
           {...props}
-          ref={props.ref}
+          ref={element => {
+            props.ref.current = element
+            nameButton.current = element
+          }}
           type="button"
           className={['sender-name', className].filter(Boolean).join(' ')}
           data-open={open || undefined}
@@ -117,7 +132,7 @@ export function SenderName({ id, name, actions, claim, className }: {
         </button>
       )}
     >
-      <div className="sender-card" onPointerEnter={() => open && clearTimeout(timer.current)} onPointerLeave={hoverOut}>
+      <div ref={cardBox} className="sender-card" onPointerEnter={() => open && clearTimeout(timer.current)} onPointerLeave={hoverOut}>
         <Card id={id} name={shown} actions={actions} claim={claim ?? null} close={() => change(false)} />
       </div>
     </Popover>
@@ -165,12 +180,12 @@ function Card({ id, name, actions, claim, close }: {
       </div>
       {claim && <p className="sender-card-why">{why(claim, address)}</p>}
       <div className="sender-card-actions">
-        <Button size="small" disabled={!address} onClick={() => void copy()}>
+        <Button disabled={!address} onClick={() => void copy()}>
           {copied === 'copied' ? 'Copied' : copied === 'select' ? `Press ${formatShortcut('mod+c')}` : 'Copy address'}
         </Button>
-        <Button size="small" disabled={!address} onClick={() => { close(); actions.onNewMessage(address) }}>New message</Button>
-        <Button size="small" disabled={!address} onClick={() => { close(); actions.onShowFrom(address) }}>Show mail from this sender</Button>
-        <Button size="small" intent="quiet" onClick={() => { close(); desk.open('person', { route: id }) }}>Open person page</Button>
+        <Button disabled={!address} onClick={() => { close(); actions.onNewMessage(address) }}>New message</Button>
+        <Button disabled={!address} onClick={() => { close(); actions.onShowFrom(address) }}>Show mail from this sender</Button>
+        <Button intent="quiet" onClick={() => { close(); desk.open('person', { route: id }) }}>Open person page</Button>
       </div>
       <span className="visually-hidden" role="status">
         {copied === 'copied' ? 'Copied' : copied === 'select' ? `Selected. Press ${formatShortcut('mod+c')} to copy.` : ''}

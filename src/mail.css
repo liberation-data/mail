@@ -676,9 +676,17 @@ textarea {
   font-size: var(--desk-text-small);
 }
 
+/* Desk's own buttons at their own size, listed down the card each the width of the longest, as Desk lists a
+   window's folded actions. */
 .sender-card-actions {
   display: grid;
-  gap: var(--desk-space-1);
+  justify-content: start;
+  gap: var(--desk-space-2);
+}
+
+/* Below the message head's lines, not over them (senderCard.tsx measures how far). */
+.desk-popover[data-side="below"]:has(> .desk-popover-content > .sender-card) {
+  margin-top: var(--sender-card-drop, 0px);
 }
 
 .visually-hidden {

@@ -215,6 +215,17 @@ class ApiServerTest {
         assertEquals(400, get("/api/sender").first)
     }
 
+    @Test
+    fun `a sender's mail in Spam, or in an account not shown, is not earlier mail`() {
+        fun gm(id: String, thread: String, labels: List<String>) =
+            GmailMessage(id, thread, labels, "snippet", 100, 100, "text/plain", mapOf("from" to "Bank <x@evil.example>", "to" to "me@example.com", "subject" to "Hi"))
+        store.saveFetched(acct, listOf(Mapping.parse(acct, gm("s1", "ts1", listOf("SPAM")))))
+        val other = Ids.account("other@example.com")
+        store.saveFetched(other, listOf(Mapping.parse(other, gm("o2", "to2", listOf("INBOX")))))
+        assertEquals(0, get("/api/sender?address=${enc("x@evil.example")}&before=1000").second["earlier"])
+        assertEquals(emptyList<Any>(), get("/api/search?from=${enc("x@evil.example")}").second["hits"])
+    }
+
     @Suppress("UNCHECKED_CAST")
     @Test
     fun `search by sender lists their threads, newest first`() {

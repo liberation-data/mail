@@ -644,11 +644,12 @@ class MailStore(file: Path) : AutoCloseable {
     }
 
     /**
-     * How many messages [email] sent to [account] that arrived before [before] (epoch millis): none makes a
-     * first-time sender, whose name the app checks more closely (the app's senderCheck.ts).
+     * How many messages [email] sent to [account] that arrived before [before] (epoch millis), Spam's aside: none makes
+     * a first-time sender, whose name the app checks more closely (the app's senderCheck.ts). Mail the sender got into
+     * Spam is no acquaintance, or one harmless-looking message there would vouch for the next.
      */
     fun sentBefore(account: String, email: String, before: Long): Long = count(
-        "MATCH (m:Message) WHERE m.account = \$a AND m.fromEmail = \$e AND m.at < \$b RETURN count(m)",
+        "MATCH (m:Message) WHERE m.account = \$a AND m.fromEmail = \$e AND m.at < \$b AND NOT 'SPAM' IN coalesce(m.labelIds, []) RETURN count(m)",
         mapOf("a" to account, "e" to email.lowercase(), "b" to before),
     )
 
