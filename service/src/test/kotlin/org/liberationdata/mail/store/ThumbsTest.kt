@@ -80,6 +80,9 @@ class ThumbsTest {
         assertEquals(256, made(Thumbnailer.thumbnail(file("a.bmp", Samples.picture(300, 512, "bmp")), "image/bmp", "a.bmp")).height)
         assertEquals(256, made(Thumbnailer.thumbnail(file("b.jpg", Samples.picture(600, 400)), "application/octet-stream", "b.JPG")).width)
         assertEquals(Drawn.None, Thumbnailer.thumbnail(file("c.zip", Samples.picture(600, 400)), "application/zip", "c.zip"))
+        // A photo the window shows but Java doesn't read (AVIF) is never handed to a reader, whatever its bytes.
+        assertEquals(Drawn.None, Thumbnailer.thumbnail(file("d.avif", Samples.picture(600, 400, "png")), "image/avif", "d.avif"))
+        assertEquals(Drawn.None, Thumbnailer.thumbnail(file("e.tiff", Samples.picture(600, 400, "png")), "image/tiff", "e.tiff"))
     }
 
     @Test

@@ -75,14 +75,14 @@ object Thumbnailer {
         ImageIO.setUseCache(false)
     }
 
-    /** Whether a thumbnail is tried at all: what [FileKind] calls a photo or a PDF. */
-    fun drawable(mimeType: String?, name: String?): Boolean = FileKind.of(mimeType, name).drawable
+    /** Whether a thumbnail is tried at all: a PDF, or a photo Java reads ([FileKind.drawable]). */
+    fun drawable(mimeType: String?, name: String?): Boolean = FileKind.drawable(mimeType, name)
 
     /** [path]'s thumbnail as JPEG bytes, under [draw]'s limits. */
-    fun thumbnail(path: Path, mimeType: String?, name: String?): Drawn<ByteArray> = when (FileKind.of(mimeType, name)) {
-        FileKind.PDF -> draw { pdfPage(path, 0, SIZE)?.let(::jpeg) }
-        FileKind.PHOTO -> draw { picture(path, SIZE)?.let(::jpeg) }
-        FileKind.TEXT, FileKind.FILE -> Drawn.None
+    fun thumbnail(path: Path, mimeType: String?, name: String?): Drawn<ByteArray> = when {
+        !drawable(mimeType, name) -> Drawn.None
+        FileKind.of(mimeType, name) == FileKind.PDF -> draw { pdfPage(path, 0, SIZE)?.let(::jpeg) }
+        else -> draw { picture(path, SIZE)?.let(::jpeg) }
     }
 
     /** How many of a PDF's pages Quick Look shows (at most [PAGES]), and how many it has. */

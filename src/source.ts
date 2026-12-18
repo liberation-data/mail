@@ -36,8 +36,8 @@ interface AttachmentJson {
   /** It has a thumbnail (GET …/thumb): a picture, or a PDF's first page. A service from before gives none. */
   readonly thumb?: boolean
   /**
-   * What it is, as the service decides from its type and name (one place, its FileKind): a picture it draws, a PDF,
-   * plain text, or any other file. A service from before gives none: a file (Save…, Open).
+   * What it is, as the service decides from its type and name (one place, its FileKind): a picture the window shows,
+   * a PDF, plain text, or any other file. A service from before gives none: a file (Save…, Open).
    */
   readonly kind?: string
 }

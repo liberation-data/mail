@@ -49,6 +49,14 @@ class FileKindTest {
         // SVG is a file: never drawn.
         Case("image/svg+xml", "logo.svg", FileKind.FILE, "SVG by type"),
         Case("application/octet-stream", "drawing.svg", FileKind.FILE, "SVG by name"),
+        // Pictures the window shows but the service can't read: photos (shown as themselves), never drawn here.
+        Case("image/avif", "IMG_11.avif", FileKind.PHOTO, "AVIF by type"),
+        Case("application/octet-stream", "IMG_12.AVIF", FileKind.PHOTO, "AVIF by name"),
+        Case("image/x-icon", "favicon.ico", FileKind.PHOTO, "an icon"),
+        // Pictures the window can't show: files.
+        Case("image/tiff", "scan.tiff", FileKind.FILE, "TIFF by type"),
+        Case(null, "scan.tif", FileKind.FILE, "TIFF by name"),
+        Case("image/x-whatever", "x.img", FileKind.FILE, "an image type nothing knows"),
         // HTML is never text here, whatever its name.
         Case("text/html", "page.html", FileKind.FILE, "HTML"),
         Case(" TEXT/HTML ", "page.txt", FileKind.FILE, "HTML named .txt"),
@@ -61,9 +69,16 @@ class FileKindTest {
     }
 
     @Test
-    fun `drawn are exactly the photos and PDFs`() {
-        assertEquals(listOf(FileKind.PHOTO, FileKind.PDF), FileKind.entries.filter { it.drawable })
-        for (c in cases) assertEquals(c.kind.drawable, Thumbnailer.drawable(c.mimeType, c.name), c.why)
+    fun `drawn are the PDFs and the photos Java reads, not every photo`() {
+        val notRead = setOf("AVIF by type", "AVIF by name", "an icon")
+        for (c in cases) {
+            val drawn = c.kind == FileKind.PDF || (c.kind == FileKind.PHOTO && c.why !in notRead)
+            assertEquals(drawn, FileKind.drawable(c.mimeType, c.name), c.why)
+            assertEquals(drawn, Thumbnailer.drawable(c.mimeType, c.name), c.why)
+        }
+        // Never a picture by name when the type says something else.
+        assertEquals(false, FileKind.drawable("application/zip", "c.jpg"))
+        assertEquals(false, FileKind.drawable("image/avif", "c.jpg"))
     }
 
     @Test
