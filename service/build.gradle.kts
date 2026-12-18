@@ -10,7 +10,11 @@ repositories {
 }
 
 dependencies {
-    implementation("org.drivine:drivine4j:12.0.0")
+    // Drivine's POM gives Testcontainers' Neo4j module compile scope, and with it JUnit 4, Hamcrest and docker-java;
+    // none of Drivine's classes use them, and Mail runs no containers: left out of the service (#9).
+    implementation("org.drivine:drivine4j:12.0.0") {
+        exclude(group = "org.testcontainers")
+    }
     // The SQLite backend: the version drivine4j 12.0.0 builds and tests against.
     implementation("org.xerial:sqlite-jdbc:3.53.2.1")
     // drivine4j brings Jackson at runtime; the service uses it directly.
@@ -46,6 +50,30 @@ java {
     sourceCompatibility = JavaVersion.VERSION_21
     targetCompatibility = JavaVersion.VERSION_21
 }
+
+// Test and container libraries the service must never ship (#9): its runtime classpath is what the desktop app packs.
+val testOnlyGroups = setOf(
+    "org.testcontainers", "junit", "org.junit", "org.junit.jupiter", "org.junit.platform", "org.hamcrest",
+    "com.github.docker-java", "org.rnorth.duct-tape", "com.icegreen", "org.mockito", "io.mockk", "org.assertj",
+)
+val checkRuntimeClasspath by tasks.registering {
+    description = "Fails if a test or container library is on the runtime classpath."
+    val runtime = configurations.runtimeClasspath
+    inputs.files(runtime)
+    doLast {
+        val found = runtime.get().incoming.resolutionResult.allComponents
+            .mapNotNull { it.moduleVersion }
+            .filter { it.group in testOnlyGroups }
+            .map { "${it.group}:${it.name}:${it.version}" }
+            .sorted()
+        check(found.isEmpty()) {
+            "Test or container libraries on the service's runtime classpath (exclude them where they come in; " +
+                "./gradlew dependencies --configuration runtimeClasspath shows how): ${found.joinToString()}"
+        }
+    }
+}
+tasks.named("check") { dependsOn(checkRuntimeClasspath) }
+tasks.named("installDist") { dependsOn(checkRuntimeClasspath) }
 
 tasks.withType<Test> {
     useJUnitPlatform()

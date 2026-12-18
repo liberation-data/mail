@@ -61,13 +61,11 @@
     "jre": {
       "modules": [
         "java.base",
-        "java.compiler",
         "java.desktop",
         "java.logging",
         "java.management",
         "java.naming",
         "java.net.http",
-        "java.security.jgss",
         "java.sql",
         "java.xml",
         "jdk.httpserver",
