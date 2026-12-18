@@ -152,7 +152,17 @@ class OwnerOnlyTest {
             override fun lookupPrincipalByName(name: String) = found(name)
             override fun lookupPrincipalByGroupName(group: String): GroupPrincipal = throw UserPrincipalNotFoundException(group)
         }
-        assertEquals(user, OwnerOnly.lookUpUser(lookup { if ("\\" in it) throw UserPrincipalNotFoundException(it) else user }, "PC", "jane"), "the name alone when DOMAIN\\name isn't found")
+        // DOMAIN\name not found (offline, say): the name alone may find another account of that name (a local jane for
+        // a domain one), which is taken only if Windows names it DOMAIN\name, the same account.
+        val same = UserPrincipal { "pc\\JANE" }
+        assertEquals(same, OwnerOnly.lookUpUser(lookup { if (it == "PC\\jane") throw UserPrincipalNotFoundException(it) else same }, "PC", "jane"), "the name alone when it is DOMAIN\\name's account")
+        val other = assertFailsWith<java.io.IOException> {
+            OwnerOnly.lookUpUser(lookup { if (it == "CORP\\jane") throw UserPrincipalNotFoundException(it) else UserPrincipal { "PC\\jane" } }, "CORP", "jane")
+        }
+        assertTrue("jane is PC\\jane, not CORP\\jane" in other.message!!, other.message)
+        assertFailsWith<java.io.IOException>("an account Windows doesn't name with its domain can't be told apart") {
+            OwnerOnly.lookUpUser(lookup { if ("\\" in it) throw UserPrincipalNotFoundException(it) else user }, "PC", "jane")
+        }
 
         val groups = assertFailsWith<java.io.IOException> { OwnerOnly.lookUpUser(lookup { group }, "PC", "Users") }
         assertEquals("Couldn't find the user Mail runs as, so can't keep its folders theirs alone (PC\\Users is a group; Users is a group)", groups.message)

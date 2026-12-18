@@ -97,7 +97,8 @@ object OwnerOnly {
      * a command's output (whoami's, say, in the console's code page) doesn't for a name like "José". The owner of a new
      * file isn't used either: one made by Mail run as administrator is owned by the Administrators group.
      *
-     * Only a user will do, never a group (a name may be both): throws, with the names tried, if no user is found.
+     * Only a user will do, never a group (a name may be both), and with USERDOMAIN set only its account, never another
+     * of the same name: throws, with the names tried, if no such user is found.
      * Looked up once on the default file system, as every store folder (one per message body's hash) asks.
      */
     fun runningUser(fs: FileSystem): UserPrincipal =
@@ -108,7 +109,10 @@ object OwnerOnly {
         runCatching { lookUpUser(FileSystems.getDefault().userPrincipalLookupService, System.getenv("USERDOMAIN"), System.getProperty("user.name")) }
     }
 
-    /** The user [domain]\[name], else [name]; a group, or none, is refused with the reason. */
+    /**
+     * The user [domain]\[name], else [name]; a group, or none, is refused with the reason, as is an account [name]
+     * alone finds that Windows doesn't name [domain]\[name] (a local one of the same name as a domain user, say).
+     */
     internal fun lookUpUser(users: UserPrincipalLookupService, domain: String?, name: String?): UserPrincipal {
         if (name.isNullOrBlank()) throw IOException("Couldn't tell which user Mail runs as (no user.name), so can't keep its folders theirs alone")
         val names = listOfNotNull(domain?.takeIf { it.isNotBlank() }?.let { "$it\\$name" }, name)
@@ -122,6 +126,10 @@ object OwnerOnly {
             }
             if (found is GroupPrincipal) {
                 why += "$n is a group"
+                continue
+            }
+            if (n == name && names.size > 1 && !found.name.equals(names[0], ignoreCase = true)) {
+                why += "$n is ${found.name}, not ${names[0]}"
                 continue
             }
             return found
