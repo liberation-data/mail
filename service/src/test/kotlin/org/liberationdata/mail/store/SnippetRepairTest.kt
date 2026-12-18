@@ -3,6 +3,7 @@ package org.liberationdata.mail.store
 import org.liberationdata.mail.gmail.GmailMessage
 import org.liberationdata.mail.gmail.Ids
 import org.liberationdata.mail.gmail.Mapping
+import org.liberationdata.mail.search.SearchIndex
 import java.nio.file.Files
 import java.nio.file.Path
 import kotlin.io.path.deleteRecursively
@@ -17,6 +18,7 @@ class SnippetRepairTest {
     private lateinit var dir: Path
     private lateinit var store: MailStore
     private lateinit var files: ContentFiles
+    private lateinit var index: SearchIndex
     private val acct = Ids.account("me@example.com")
     private val logs = mutableListOf<String>()
 
@@ -25,12 +27,14 @@ class SnippetRepairTest {
         dir = Files.createTempDirectory("snippet-repair-test")
         store = MailStore(dir.resolve("mail.db"))
         files = ContentFiles(dir.resolve("data"))
+        index = SearchIndex(dir.resolve("search.db"))
         store.saveAccount(AccountNode(id = acct, provider = "gmail", email = "me@example.com"))
     }
 
     @OptIn(kotlin.io.path.ExperimentalPathApi::class)
     @AfterTest
     fun close() {
+        index.close()
         store.close()
         dir.deleteRecursively()
     }
@@ -67,27 +71,49 @@ class SnippetRepairTest {
         // saveContent leaves a snippet the message already had.
         assertEquals(tagged, store.messages(listOf(mid("m1"))).single().snippet)
 
-        assertEquals(4, SnippetRepair(store, files, logs::add).run(batch = 2))
+        assertEquals(5, SnippetRepair(store, files, index, logs::add).run(batch = 2))
         val snippets = store.messages((1..5).map { mid("m$it") }).associate { it.providerId to it.snippet }
-        assertEquals("Sale today", snippets["m1"])
+        assertEquals("Preheader Sale today", snippets["m1"])
         assertEquals("Shipped today", snippets["m2"])
         assertEquals("Your receipt", snippets["m3"])
         assertNull(snippets["m4"])
         assertEquals("Ada <ada@example.org> says 1 < 2", snippets["m5"])
         // The list shows them: the threads are summarised again.
-        assertEquals("Sale today", store.thread(tid("tm1"))!!.latestSnippet)
-        assertEquals(listOf("Snippets made again without markup: 4"), logs)
+        assertEquals("Preheader Sale today", store.thread(tid("tm1"))!!.latestSnippet)
+        assertEquals(listOf("Snippets made again without markup: 4", "Bodies kept as markup made text again: 1"), logs)
+        // The text/plain body that was HTML is kept, and searched, as its words.
+        assertEquals("Shipped today", store.bodies(listOf(mid("m2"))).values.single().text)
+        assertEquals(listOf(mid("m2")), index.search("shipped", 10).map { it.messageId })
+        assertEquals(emptyList(), index.search("class", 10))
 
         // Once done, it finds nothing more.
-        assertEquals(0, SnippetRepair(store, files, logs::add).run())
-        assertEquals(1, logs.size)
+        assertEquals(0, SnippetRepair(store, files, index, logs::add).run())
+        assertEquals(2, logs.size)
     }
 
     @Test
     fun `a run is bounded, and the next start carries on`() {
         for (i in 1..5) stored("m$i", "<p>Words $i</p><div", i * 1000L)
-        assertEquals(2, SnippetRepair(store, files, logs::add).run(batch = 2, maxBatches = 1))
-        assertEquals(3, SnippetRepair(store, files, logs::add).run(batch = 2, maxBatches = 5))
+        assertEquals(2, SnippetRepair(store, files, index, logs::add).run(batch = 2, maxBatches = 1))
+        assertEquals(3, SnippetRepair(store, files, index, logs::add).run(batch = 2, maxBatches = 5))
         assertEquals((1..5).map { "Words $it" }, store.messages((1..5).map { mid("m$it") }).sortedBy { it.at }.map { it.snippet })
+    }
+
+    @Test
+    fun `snippets with a bracket but no markup, however many, don't stop the rest being made again, and nothing unchanged is written`() {
+        // More bracketed text than one run's bound, before (by id) the one with markup.
+        for (i in 1..5) stored("a$i", "Ada <ada@example.org> wrote $i", i * 1000L)
+        stored("b1", "<p>Words</p><div", 9000)
+        // A snippet whose words hold markup as text: made again once, then left.
+        stored("c1", "<p>x</p>", 9500)
+        store.saveContent(listOf(body("c1", 9500, null, false, "<p>Type &lt;div class=&quot;x&quot;&gt; here</p>")))
+        val events = mutableListOf<Set<String>>()
+        store.changes.listen { _, ids -> events += ids }
+        assertEquals(2, SnippetRepair(store, files, index, logs::add).run(batch = 2, maxBatches = 2))
+        assertEquals("Words", store.messages(listOf(mid("b1"))).single().snippet)
+        assertEquals("Type <div class=\"x\"> here", store.messages(listOf(mid("c1"))).single().snippet)
+        events.clear()
+        assertEquals(0, SnippetRepair(store, files, index, logs::add).run(batch = 2, maxBatches = 2))
+        assertEquals(emptyList(), events)
     }
 }

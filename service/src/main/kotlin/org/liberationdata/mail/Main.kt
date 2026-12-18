@@ -129,7 +129,7 @@ fun main(args: Array<String>) {
             store.changes.listen { kind, _ -> if (kind == Changes.Kind.MAIL) accounts.runs().forEach { it.content.wake() } }
             // Snippets kept from before they were made without markup (#27): made again once, in the background.
             Thread.ofPlatform().daemon().name("snippet-repair").priority(Thread.MIN_PRIORITY).start {
-                runCatching { SnippetRepair(store, files, ::say).run() }
+                runCatching { SnippetRepair(store, files, index, ::say).run() }
                     .onFailure { say("Making old snippets again stopped: ${it.javaClass.simpleName}") }
             }
             // Thumbnails for the files kept before they were made: once, newest first, in small batches, a minute after

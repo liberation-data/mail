@@ -28,14 +28,30 @@ class SnippetsTest {
     }
 
     @Test
-    fun `HTML only drops the head, styles, scripts and hidden preheaders`() {
+    fun `HTML keeps its hidden preheader, its padding dropped, and drops the head, styles, scripts and other hidden text`() {
         val html = """
             <!DOCTYPE html><html><head><title>Newsletter</title><style>p { color: red }</style></head>
-            <body><div style="display: none; max-height: 0">Hidden preheader text&zwnj;&nbsp;&zwnj;&nbsp;</div>
-            <span style="visibility:hidden">also hidden</span><div hidden>gone</div><!--[if mso]><p>mso</p><![endif]-->
-            <script>var x = 1;</script><h1>Winter&#39;s sale</h1><p>Everything   must go.</p></body></html>
+            <body><div style="display: none; max-height: 0; mso-hide: all">Hidden preheader text&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#8203;&nbsp;</div>
+            <!--[if mso]><p>mso</p><![endif]--><script>var x = 1;</script><h1>Winter&#39;s sale</h1>
+            <span style="visibility:hidden">also hidden</span><div hidden>gone</div><p>Everything   must go.</p></body></html>
         """.trimIndent()
-        assertEquals("Winter's sale Everything must go.", Snippets.ofBody(null, html))
+        assertEquals("Hidden preheader text Winter's sale Everything must go.", Snippets.ofBody(null, html))
+        // Hidden text after the first visible words isn't a preheader: tracking, alternative content.
+        assertEquals("Hello there", Snippets.ofHtml("""<p>Hello</p><div style="display:none">open-pixel 123</div><p>there</p>"""))
+        // Only padding hidden at the start: nothing of it shows.
+        assertEquals("Hello", Snippets.ofHtml("""<div style="display:none">&zwnj;&nbsp;&#847; &zwnj;</div><p>Hello</p>"""))
+    }
+
+    @Test
+    fun `angle brackets in plain text are text, even around an element's name`() {
+        val plain = "Use <b> for bold and <br> for a break, e.g. <p>; see <table> in the docs"
+        assertFalse(Snippets.isHtml(plain))
+        assertFalse(Snippets.hasMarkup(plain))
+        assertEquals(plain, Snippets.ofBody(plain, null))
+        assertEquals("Use <b> for bold", Snippets.ofProvider("Use &lt;b&gt; for bold"))
+        // Markup a part starts with is HTML, leading spaces or padding before it or not.
+        assertTrue(Snippets.isHtml("\n  \u200B<div>x</div>"))
+        assertTrue(Snippets.isHtml("<!DOCTYPE html><p>x"))
     }
 
     @Test
@@ -69,6 +85,7 @@ class SnippetsTest {
         assertTrue(Snippets.hasMarkup("text <!-- a comment -->"))
         assertTrue(Snippets.hasMarkup("<!doctype html>"))
         assertTrue(Snippets.hasMarkup("ends inside <table"))
+        assertTrue(Snippets.hasMarkup("words then <div class=\"x\">more"))
         assertFalse(Snippets.hasMarkup("press <Enter2> or <foo>"))
         assertFalse(Snippets.hasMarkup("x<y and y>z"))
     }

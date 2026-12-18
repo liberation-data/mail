@@ -1,41 +1,72 @@
 package org.liberationdata.mail.store
 
+import org.liberationdata.mail.html.HtmlSafety
 import org.liberationdata.mail.html.Snippets
+import org.liberationdata.mail.search.SearchIndex
 
 /**
  * Snippets stored before [Snippets] made them all, which can hold markup (a Gmail snippet of a message whose text was
  * HTML, or an IMAP one from a text/plain part that was really HTML), made again: from the message's body when it is
  * kept, else from the stored snippet with its markup taken out. One left with nothing visible is cleared, so the body,
- * when it comes, gives it one ([org.liberationdata.mail.sync.ContentFetcher]).
+ * when it comes, gives it one ([org.liberationdata.mail.sync.ContentFetcher]). Bodies kept from a text/plain part
+ * that was really HTML are kept again as its words (as [org.liberationdata.mail.sync.ContentFetcher] now keeps them),
+ * and indexed again for search.
  *
- * Safe to run at every start: once done it changes nothing. It reads [batch] messages at a time, at most [maxBatches]
- * batches a run (the rest at the next start), and logs only how many it changed.
+ * Safe to run at every start: once done it changes nothing. It reads [batch] messages (or bodies) at a time and
+ * writes at most [maxBatches] batches of each a run (the rest at the next start); only what changes is written, so
+ * its threads are summarised again (and the windows told) only then. It logs only how many it changed.
  */
-class SnippetRepair(private val store: MailStore, private val files: ContentFiles, private val log: (String) -> Unit) {
+class SnippetRepair(
+    private val store: MailStore,
+    private val files: ContentFiles,
+    private val index: SearchIndex?,
+    private val log: (String) -> Unit,
+) {
 
-    fun run(batch: Int = 200, maxBatches: Int = 50): Int {
+    fun run(batch: Int = 200, maxBatches: Int = 50): Int = snippets(batch, maxBatches) + bodies(batch, maxBatches)
+
+    private fun snippets(batch: Int, maxBatches: Int): Int {
         var after: String? = null
         var changed = 0
-        repeat(maxBatches) {
+        var written = 0
+        while (written < maxBatches) {
             val page = store.snippetsWithBracket(after, batch)
-            if (page.isEmpty()) return done(changed)
+            if (page.isEmpty()) break
             after = page.last().id
             val marked = page.filter { m -> m.snippet?.let(Snippets::hasMarkup) == true }
             val bodies = store.bodies(marked.map { it.id })
-            val fixed = marked.associate { m -> m.id to snippetOf(m.snippet!!, bodies[m.id]) }
+            val fixed = marked.associate { m -> m.id to snippetOf(m.snippet!!, bodies[m.id]) }.filter { (id, s) -> s != marked.first { it.id == id }.snippet }
+            if (fixed.isEmpty()) continue
             store.setSnippets(fixed)
             changed += fixed.size
+            written++
         }
-        return done(changed)
+        if (changed > 0) log("Snippets made again without markup: $changed")
+        return changed
     }
 
-    private fun done(n: Int): Int {
-        if (n > 0) log("Snippets made again without markup: $n")
-        return n
+    private fun bodies(batch: Int, maxBatches: Int): Int {
+        var after: String? = null
+        var changed = 0
+        var written = 0
+        while (written < maxBatches) {
+            val page = store.plainBodiesStartingWithBracket(after, batch)
+            if (page.isEmpty()) break
+            after = page.last().id
+            val fixed = page.filter { b -> b.text?.let(Snippets::isHtml) == true }.map { b -> b.copy(text = HtmlSafety.text(b.text!!), plain = false) }
+            if (fixed.isEmpty()) continue
+            store.saveBodies(fixed)
+            index?.index(fixed)
+            changed += fixed.size
+            written++
+        }
+        if (changed > 0) log("Bodies kept as markup made text again: $changed")
+        return changed
     }
 
     private fun snippetOf(stored: String, body: BodyNode?): String? {
-        val fromBody = body?.let { b -> Snippets.ofBody(b.text.takeIf { b.plain == true }, b.htmlFile?.let(files::html)) }
+        // A body's text is its text/plain part's, or (with no HTML kept) the words of the HTML it had.
+        val fromBody = body?.let { b -> Snippets.ofBody(b.text.takeIf { b.plain == true || b.htmlFile == null }, b.htmlFile?.let(files::html)) }
         return fromBody ?: Snippets.ofProvider(stored, escaped = false)
     }
 }

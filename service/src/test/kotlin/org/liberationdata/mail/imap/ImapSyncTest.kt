@@ -312,7 +312,11 @@ class ImapSyncTest {
         ContentFetcher(ImapContent(connection, store, acct), store, files, null, concurrency = 1, log = {}).use { it.runOnce(acct) }
         val snippets = inbox().associate { it.subject to it.latestSnippet }
         assertEquals("Your order has shipped.", snippets["Shipped"])
-        assertEquals("This week's news", snippets["Weekly"])
+        assertEquals("Preheader This week's news", snippets["Weekly"])
+        // The HTML labelled text/plain is kept, searched and read as its words, not its markup.
+        val shipped = store.bodiesAfter(null, 10).single { it.subject == "Shipped" }
+        assertEquals("Your order has shipped.", shipped.text)
+        assertEquals(false, shipped.plain)
     }
 
     @Test

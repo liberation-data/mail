@@ -771,6 +771,18 @@ class MailStore(file: Path) : AutoCloseable {
         ).bind(mapOf("after" to (after ?: ""), "n" to limit)).transform(MessageNode::class.java),
     )
 
+    /** Bodies kept from a text/plain part starting with `<` (one that may be HTML), [limit] at a time after [after], by id. */
+    fun plainBodiesStartingWithBracket(after: String?, limit: Int): List<BodyNode> = pm.query(
+        QuerySpecification.withStatement(
+            "MATCH (b:Body) WHERE b.id > \$after AND b.plain = true AND b.text STARTS WITH '<' RETURN properties(b) ORDER BY b.id LIMIT \$n",
+        ).bind(mapOf("after" to (after ?: ""), "n" to limit)).transform(BodyNode::class.java),
+    )
+
+    /** Bodies saved again as they are given (their messages and threads unchanged): see [SnippetRepair]. */
+    fun saveBodies(bodies: List<BodyNode>) {
+        if (bodies.isNotEmpty()) transaction { gom.saveAll(bodies) }
+    }
+
     /** Messages' snippets set (message id to snippet, null for none), and their threads summarised again. */
     fun setSnippets(snippets: Map<String, String?>) {
         if (snippets.isEmpty()) return

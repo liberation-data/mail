@@ -1,40 +1,65 @@
 package org.liberationdata.mail.html
 
 import org.jsoup.Jsoup
+import org.jsoup.nodes.Element
+import org.jsoup.nodes.Node
+import org.jsoup.nodes.TextNode
 import org.jsoup.parser.Tag
+import org.jsoup.select.NodeFilter
+import org.jsoup.select.NodeTraversor
+import java.util.Collections
+import java.util.IdentityHashMap
 
 /**
  * The line the list shows under a message's subject: the start of its text as the reader shows it, on one line, at
  * most [LENGTH] characters. Every snippet is made here, whatever it is made from:
  *
  *  - a body ([ofBody]): its text/plain part, quoted lines (`>`) left out; or, when there is none or the "plain" part
- *    is really HTML, the HTML's visible words;
+ *    is really HTML ([isHtml]: it starts with markup), the HTML's visible words;
  *  - a provider's own snippet ([ofProvider]): Gmail's comes HTML-escaped (`&#39;`), and holds markup when the
  *    message's text was HTML, cut off wherever its 200 characters end, often in the middle of a tag.
  *
- * HTML's words are read with jsoup, as the reader's are: scripts, styles and the head go, and so does anything hidden
- * from the reader (`display:none`, `visibility:hidden`, `mso-hide:all`, `hidden`), such as a preheader; entities are
- * decoded, and the invisible characters mail pads with are dropped.
+ * HTML's words are read with jsoup, as the reader's are, from its first [MAX_INPUT] characters: scripts, styles and
+ * the head go, and so does anything hidden from the reader (`display:none`, `visibility:hidden`, `mso-hide:all`,
+ * `hidden`) except a preheader: hidden words before the first visible ones, which senders write as the preview and
+ * Gmail and Apple Mail show. Entities are decoded, and the invisible characters mail pads preheaders with are dropped.
  */
 object Snippets {
 
     const val LENGTH = 200
 
-    /** A tag's start: `<name` followed by a space, `/`, `>` or the end (a cut-off tag). `<a@b.c>` and `a < b` aren't. */
-    private val tagStart = Regex("""<(/?)([a-zA-Z][a-zA-Z0-9]*)(?=[\s/>]|$)""")
+    /** The most of a body read for its snippet: plenty for the start of its words, past even a long `<style>`. */
+    const val MAX_INPUT = 512 * 1024
+
+    /** Markup a text starts with (after spaces and padding): an element's tag, whole or cut off, a comment or a doctype. */
+    private val leadingMarkup = Regex("""^[\s\u00A0\u00AD\u034F\u200B-\u200D\u2060\uFEFF]*(?:<!(?:--|doctype\b)|</?([a-zA-Z][a-zA-Z0-9]*)(?=[\s/>]|$))""", RegexOption.IGNORE_CASE)
+    /** An element's tag with an attribute (`<div class=`), which prose's `<b>` or `<table>` hasn't. */
+    private val tagWithAttribute = Regex("""<([a-zA-Z][a-zA-Z0-9]*)\s+[a-zA-Z_:][-\w:.]*\s*=""")
+    /** An element's tag cut off at the end, as Gmail's 200 characters leave one: `… <table` or `… <div data`. */
+    private val cutOffTag = Regex("""<([a-zA-Z][a-zA-Z0-9]*)(?:\s[^<>]*)?$""")
     private val markupOther = Regex("""<!(--|doctype\b)""", RegexOption.IGNORE_CASE)
     private val hidden = Regex("""display\s*:\s*none|visibility\s*:\s*hidden|mso-hide\s*:\s*all""", RegexOption.IGNORE_CASE)
     /** Zero-width and soft characters mail pads preheaders with, so they show as nothing. */
     private val invisible = Regex("[\u00AD\u034F\u200B-\u200D\u2060\uFEFF]")
     private val space = Regex("[\\s\u00A0\u2007\u202F]+")
 
-    /** Whether [s] holds HTML markup: an HTML element's tag (whole or cut off), a comment or a doctype. */
+    private fun known(name: String) = Tag.isKnownTag(name.lowercase())
+
+    /** Whether a whole text (a text/plain part) is really HTML: it starts with markup. `Use <b> for bold` isn't. */
+    fun isHtml(s: String): Boolean = leadingMarkup.find(s)?.let { m -> m.groups[1]?.value?.let(::known) ?: true } ?: false
+
+    /**
+     * Whether [s] (a snippet) holds HTML markup: it starts with markup, or has an element's tag with an attribute or one
+     * cut off at its end, or a comment or a doctype. An element's name in prose (`<b>`, `<table>`) isn't markup.
+     */
     fun hasMarkup(s: String): Boolean =
-        markupOther.containsMatchIn(s) || tagStart.findAll(s).any { Tag.isKnownTag(it.groupValues[2].lowercase()) }
+        isHtml(s) || markupOther.containsMatchIn(s) ||
+            tagWithAttribute.findAll(s).any { known(it.groupValues[1]) } ||
+            cutOffTag.find(s)?.let { known(it.groupValues[1]) } == true
 
     /** A body's snippet: from [text] (a text/plain part) unless it is missing or HTML, else from [html]. */
     fun ofBody(text: String?, html: String?): String? = when {
-        text != null && !hasMarkup(text) -> ofPlain(text)
+        text != null && !isHtml(text) -> ofPlain(text)
         html != null -> ofHtml(html)
         text != null -> ofHtml(text)
         else -> null
@@ -47,16 +72,31 @@ object Snippets {
     }
 
     /** Plain text's start, quoted lines (`>`) left out. */
-    fun ofPlain(text: String): String? = line(text.lineSequence().filterNot { it.trimStart().startsWith(">") }.joinToString(" "))
+    fun ofPlain(text: String): String? = line(text.take(MAX_INPUT).lineSequence().filterNot { it.trimStart().startsWith(">") }.joinToString(" "))
 
-    /** HTML's visible words. */
+    /** HTML's visible words, its preheader first. */
     fun ofHtml(html: String): String? {
-        val doc = Jsoup.parse(html)
+        val doc = Jsoup.parse(html.take(MAX_INPUT))
         doc.select("script, style, head, title, template, noscript").remove()
-        doc.select("[hidden]").remove()
-        doc.select("[style]").filter { hidden.containsMatchIn(it.attr("style")) }.forEach { it.remove() }
-        return line(doc.body().text())
+        val body = doc.body()
+        val hiddenOnes = body.select("[hidden], [style]").filter { it.hasAttr("hidden") || hidden.containsMatchIn(it.attr("style")) }
+        val isHidden = identitySet().apply { addAll(hiddenOnes) }
+        // The preheader: the hidden elements holding words before the first visible ones.
+        val preheader = identitySet()
+        NodeTraversor.filter(object : NodeFilter {
+            override fun head(node: Node, depth: Int): NodeFilter.FilterResult {
+                if (node !is TextNode || node.text().replace(invisible, "").isBlank()) return NodeFilter.FilterResult.CONTINUE
+                val by = generateSequence(node.parent() as? Element) { it.parent() }.filter { it in isHidden }.toList()
+                if (by.isEmpty()) return NodeFilter.FilterResult.STOP
+                preheader += by
+                return NodeFilter.FilterResult.CONTINUE
+            }
+        }, body)
+        hiddenOnes.filter { it !in preheader }.forEach { it.remove() }
+        return line(body.text())
     }
+
+    private fun identitySet(): MutableSet<Element> = Collections.newSetFromMap(IdentityHashMap())
 
     private fun line(s: String): String? {
         val one = s.replace(invisible, "").replace(space, " ").trim()

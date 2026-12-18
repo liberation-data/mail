@@ -314,6 +314,8 @@ class ContentFetcher(
         val text = walked.text
         val attachments = walked.attachments.map { attachmentNode(m, it) }
         val now = clock()
+        // A text/plain part that is really HTML is kept, searched and read as its words, not its markup (#27).
+        val textIsHtml = text != null && Snippets.isHtml(text)
         val body = if (text == null && html == null) null else BodyNode(
             id = m.id,
             threadId = m.threadId,
@@ -321,8 +323,8 @@ class ContentFetcher(
             at = m.at,
             subject = m.subject,
             sender = listOfNotNull(m.fromName, m.fromEmail).joinToString(" ").ifBlank { null },
-            text = (text ?: html?.let(HtmlSafety::text))?.take(MAX_TEXT),
-            plain = text != null,
+            text = (if (textIsHtml) HtmlSafety.text(text!!) else text ?: html?.let(HtmlSafety::text))?.take(MAX_TEXT),
+            plain = text != null && !textIsHtml,
             htmlFile = html?.let { files.saveHtml(m.id, it) },
             fetchedAt = now,
         )
