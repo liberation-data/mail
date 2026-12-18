@@ -1,5 +1,7 @@
 package org.liberationdata.mail.pictures
 
+import java.security.cert.CertificateFactory
+import java.security.cert.X509Certificate
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -154,5 +156,67 @@ class SvgSafetyTest {
         val out = clean(open("""<circle id="c" r="1"/><use href="#c" xlink:href="#c"/>"""))!!
         assertEquals(1, Regex("xlink:href=").findAll(out).count(), out)
         assertEquals(out, clean(out))
+    }
+
+    @Test
+    fun `references go one level only - no mask, clip path or gradient chain bomb`() {
+        // Each level masks (or clips) ten shapes with the level before: 10^6 shapes drawn from a few hundred bytes.
+        for ((el, attr) in listOf("mask" to "mask", "clipPath" to "clip-path")) {
+            val levels = (1..6).joinToString("") { n -> "<$el id=\"l$n\">" + (1..10).joinToString("") { "<rect width=\"1\" $attr=\"url(#l${n - 1})\"/>" } + "</$el>" }
+            val out = clean(open("""<defs><$el id="l0"><rect width="1"/></$el>$levels</defs><rect width="9" $attr="url(#l6)"/>"""))!!
+            // The shape's own reference and the ten to the plain level are left; every other level is cut off.
+            assertEquals(10, Regex("""url\(#l0\)""").findAll(out).count(), out)
+            assertTrue("""$attr="url(#l6)"""" in out, out)
+            assertFalse(Regex("""url\(#l[1-5]\)""").containsMatchIn(out), out)
+            assertEquals(62, Regex("<rect ").findAll(out).count(), "the shapes stay, unmasked: $out")
+        }
+        // Inside a use's target or a mask, a mask that itself masks is dropped, by attribute, style or use; a plain one is kept.
+        val target = clean(open(
+            """<defs><mask id="m0"><rect width="1"/></mask><mask id="m1"><rect mask="url(#m0)" width="1"/></mask>""" +
+                """<g id="t"><rect mask="url(#m1)" width="2"/><rect style="fill:red;mask:url(#m1)" width="3"/><rect mask="url(#m0)" width="4"/></g>""" +
+                """<mask id="m2"><use xlink:href="#m1"/><use xlink:href="#m0"/></mask></defs><use xlink:href="#t"/><rect mask="url(#m2)" width="5"/>""",
+        ))!!
+        assertFalse("#m1" in target, target)
+        assertTrue("""<rect style="fill:red" width="3">""" in target && """<rect mask="url(#m0)" width="4">""" in target, target)
+        assertTrue("""<use xlink:href="#m0">""" in target && """<use xlink:href="#t">""" in target, target)
+        // A gradient may take another's stops (href), but not one that itself takes another's.
+        val gradients = clean(open(
+            """<linearGradient id="g1"><stop offset="0"/></linearGradient><linearGradient id="g2" xlink:href="#g1"/>""" +
+                """<linearGradient id="g3" xlink:href="#g2"/><linearGradient id="g4" href="#g3"/><rect width="1" fill="url(#g4)"/><rect width="1" fill="url(#g3)"/>""",
+        ))!!
+        assertTrue("""<linearGradient id="g2" xlink:href="#g1">""" in gradients, gradients)
+        assertTrue("""<linearGradient id="g3">""" in gradients && """<linearGradient id="g4">""" in gradients, gradients)
+        // Mixed, and a loop: a mask whose shape takes a gradient chain, a clip path clipped by a mask, a mask of itself.
+        val mixed = clean(open(
+            """<linearGradient id="g1"><stop offset="0"/></linearGradient><radialGradient id="g2" xlink:href="#g1"/>""" +
+                """<mask id="m"><rect fill="url(#g2)" stroke="url(#g1)" width="1"/><rect mask="url(#m)" width="1"/></mask>""" +
+                """<clipPath id="c"><rect clip-path="url(#c)" mask="url(#m)" width="1"/></clipPath><symbol id="s"><rect clip-path="url(#c)" fill="url(#g1)" width="1"/></symbol>""" +
+                """<rect clip-path="url(#c)" mask="url(#m)" width="5"/><use xlink:href="#s"/>""",
+        ))!!
+        assertTrue("""<rect stroke="url(#g1)" width="1">""" in mixed && """<rect fill="url(#g1)" width="1">""" in mixed, mixed)
+        assertTrue("""<radialGradient id="g2" xlink:href="#g1">""" in mixed && """<use xlink:href="#s">""" in mixed, mixed)
+        assertEquals(1, Regex("""url\(#m\)""").findAll(mixed).count(), mixed)
+        assertEquals(1, Regex("""url\(#c\)""").findAll(mixed).count(), mixed)
+        assertTrue("""<rect clip-path="url(#c)" mask="url(#m)" width="5">""" in mixed, mixed)
+        // Past the cap on references, the whole file is refused; at it, kept.
+        val refs = { n: Int -> """<linearGradient id="g"/>""" + (1..n).joinToString("") { """<rect width="1" fill="url(#g)"/>""" } }
+        assertNotNull(clean(open(refs(SvgSafety.MAX_REFS))))
+        assertNull(clean(open(refs(SvgSafety.MAX_REFS + 1))))
+    }
+
+    @Test
+    fun `real BIMI logos and the demo's keep every element`() {
+        val elements = { svg: String -> Regex("<[A-Za-z]").findAll(svg).count() }
+        val logos = listOf("cnn.com", "globalsign.com", "ssl.com").map { domain ->
+            val certs = CertificateFactory.getInstance("X.509").generateCertificates(javaClass.getResourceAsStream("real-marks/$domain.pem")!!)
+            certs.firstNotNullOf { MarkCertificates.logo(it as X509Certificate) }.toString(Charsets.UTF_8)
+        } + listOf(
+            """<path d="M14 44h36v6H14zM18 26h6v16h-6zM29 26h6v16h-6zM40 26h6v16h-6zM12 24l20-12 20 12z" fill="#fff"/>""",
+            """<path d="M16 22h32l-6 10H30v6h8v6H22V32h-6z" fill="#f0f3f6"/>""",
+            """<path d="M22 12h4v40h-4zM38 12h4v40h-4zM16 20h32v4H16zM16 30h32v4H16zM16 40h32v4H16z" fill="#e9f5ee"/>""",
+            """<path d="M10 36l44-16-8 10 8 8-14-2-6 12-4-12z" fill="#fff"/>""",
+        ).map { """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" fill="#1f6f4a"/>$it</svg>""" }
+        assertEquals(listOf(4, 148, 7, 3, 3, 3, 3), logos.map(elements))
+        for (svg in logos) assertEquals(elements(svg), elements(clean(svg)!!), svg)
     }
 }

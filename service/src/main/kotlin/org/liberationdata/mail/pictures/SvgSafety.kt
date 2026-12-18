@@ -19,6 +19,10 @@ import javax.xml.parsers.DocumentBuilderFactory
  *   billion laughs) is ever read; no external DTD or schema is fetched; no XInclude.
  * - At most [MAX_BYTES] in, [MAX_ELEMENTS] elements, [MAX_DEPTH] deep, [MAX_USES] `use` elements; a `use` whose target
  *   is or holds a `use` is dropped, so no `use` copies another and a small file can't draw as millions of shapes.
+ * - References within the file (href, and `url(#…)` in fill, stroke, mask, clip-path…) go one level only: inside
+ *   anything referenced (a mask, clip path, gradient, symbol, a use's target…), a reference to something that itself
+ *   holds a reference is dropped, so no chain of masks, clip paths or gradients multiplies the work. A file with more
+ *   than [MAX_REFS] references is refused.
  * - Only SVG drawing elements ([ELEMENTS]), in the SVG namespace; anything else (script, foreignObject, style, image,
  *   a, animation, other namespaces) is dropped with everything inside it. Text only in title, desc, text and tspan.
  * - Only drawing attributes ([ATTRIBUTES]): no event handler (`on…`), no class. `href` and `xlink:href` only on use and
@@ -35,6 +39,7 @@ object SvgSafety {
     const val MAX_ELEMENTS = 4096
     const val MAX_DEPTH = 32
     const val MAX_USES = 64
+    const val MAX_REFS = 64
 
     private const val SVG = "http://www.w3.org/2000/svg"
     private const val XLINK = "http://www.w3.org/1999/xlink"
@@ -62,7 +67,7 @@ object SvgSafety {
 
     private val idValue = Regex("^[A-Za-z_][A-Za-z0-9_.:-]{0,127}$")
     private val fragment = Regex("^#[A-Za-z_][A-Za-z0-9_.:-]{0,127}$")
-    private val localUrl = Regex("""url\(\s*(['"]?)#[A-Za-z_][A-Za-z0-9_.:-]{0,127}\1\s*\)""", RegexOption.IGNORE_CASE)
+    private val localUrl = Regex("""url\(\s*(['"]?)#([A-Za-z_][A-Za-z0-9_.:-]{0,127})\1\s*\)""", RegexOption.IGNORE_CASE)
     private val forbidden = Regex("""url|javascript:|expression\(|\\|@import""", RegexOption.IGNORE_CASE)
 
     /** [input] made safe, as UTF-8 SVG; null when it isn't an SVG Mail can make safe (too large, a DOCTYPE, damaged…). */
@@ -71,8 +76,13 @@ object SvgSafety {
         val root = parse(input)?.documentElement ?: return null
         if (root.namespaceURI != SVG || root.localName != "svg") return null
         val out = StringBuilder(input.size)
-        val limits = Limits(HashSet<String>().also { holdsUse(root, it, 0) })
-        if (!write(root, out, 0, limits, true)) return null
+        val referenced = HashSet<String>()
+        val limits = Limits(
+            holdingUse = HashSet<String>().also { holds(root, it, 0, ::isUse) },
+            holdingRefs = HashSet<String>().also { holds(root, it, 0) { e -> refsOf(e).also { r -> referenced += r }.isNotEmpty() } },
+            referenced = referenced,
+        )
+        if (!write(root, out, 0, limits, false, true)) return null
         return out.toString().toByteArray(Charsets.UTF_8)
     }
 
@@ -106,38 +116,61 @@ object SvgSafety {
         null
     }
 
-    /** What the file has used of its limits, and the ids a `use` may not point to. */
-    private class Limits(val holdingUse: Set<String>) {
+    /**
+     * What the file has used of its limits; the ids a `use` may not point to; the ids of what is or holds a reference,
+     * which nothing inside a referenced id may point to.
+     */
+    private class Limits(val holdingUse: Set<String>, val holdingRefs: Set<String>, val referenced: Set<String>) {
         var elements = 0
         var uses = 0
+        var refs = 0
+
+        /** Whether [e] is, or is inside ([inRef]), something referenced. */
+        fun inside(e: Element, inRef: Boolean) = inRef || e.getAttribute("id") in referenced
     }
 
     private fun isUse(e: Element) = e.namespaceURI == SVG && e.localName == "use"
 
     /**
-     * Whether [e] is or holds a `use`; adds the id of each element that does to [ids]. Past [MAX_DEPTH] counts as one
-     * that does (the file is refused there anyway).
+     * Whether [e] is or holds an element passing [test] (each is tested); adds the id of each element that does to [ids].
+     * Past [MAX_DEPTH] counts as one that does (the file is refused there anyway).
      */
-    private fun holdsUse(e: Element, ids: MutableSet<String>, depth: Int): Boolean {
-        var holds = isUse(e) || depth > MAX_DEPTH
+    private fun holds(e: Element, ids: MutableSet<String>, depth: Int, test: (Element) -> Boolean): Boolean {
+        var holds = test(e) || depth > MAX_DEPTH
         if (depth <= MAX_DEPTH) {
             val children = e.childNodes
             for (i in 0 until children.length) {
                 val c = children.item(i)
-                if (c is Element && holdsUse(c, ids, depth + 1)) holds = true
+                if (c is Element && holds(c, ids, depth + 1, test)) holds = true
             }
         }
         if (holds && e.hasAttribute("id")) ids += e.getAttribute("id")
         return holds
     }
 
+    /** The ids [e]'s own attributes refer to, as written in the file (href, xlink:href, `url(#…)`), without the `#`. */
+    private fun refsOf(e: Element): List<String> {
+        val attrs = e.attributes
+        return (0 until attrs.length).flatMap { i ->
+            val a = attrs.item(i)
+            val href = (a.namespaceURI == XLINK || a.namespaceURI == null) && (a.localName ?: a.nodeName) == "href"
+            if (href) listOfNotNull(a.nodeValue.trim().takeIf { it.startsWith("#") }?.substring(1)) else targets(a.nodeValue)
+        }
+    }
+
+    /** The ids a value refers to by `url(#…)`. */
+    private fun targets(value: String): List<String> = localUrl.findAll(value).map { it.groupValues[2] }.toList()
+
     /** The ids a `use` points to, by href and xlink:href, without the `#`. */
     private fun useTargets(e: Element): List<String> =
         listOf(e.getAttributeNS(XLINK, "href"), e.getAttribute("href")).map { it.trim() }.filter { it.startsWith("#") }.map { it.substring(1) }
 
     /** Writes [e] as allowed; false when the file is past a limit (the whole of it is refused then). */
-    private fun write(e: Element, out: StringBuilder, depth: Int, limits: Limits, root: Boolean = false): Boolean {
+    private fun write(e: Element, out: StringBuilder, depth: Int, limits: Limits, inRef: Boolean, root: Boolean = false): Boolean {
         if (depth > MAX_DEPTH || ++limits.elements > MAX_ELEMENTS) return false
+        val inside = limits.inside(e, inRef)
+        // Inside something referenced, a reference to what itself holds one is dropped: one level only.
+        val oneLevel = { refs: List<String> -> !inside || refs.none { it in limits.holdingRefs } }
         val name = e.localName
         out.append('<').append(name)
         if (root) out.append(" xmlns=\"").append(SVG).append("\" xmlns:xlink=\"").append(XLINK).append('"')
@@ -146,8 +179,15 @@ object SvgSafety {
         val written = HashSet<String>()
         for (i in 0 until attrs.length) {
             val a = attrs.item(i)
-            val value = cleanAttribute(name, a.namespaceURI, a.localName ?: a.nodeName, a.nodeValue) ?: continue
+            var value = cleanAttribute(name, a.namespaceURI, a.localName ?: a.nodeName, a.nodeValue) ?: continue
+            value = when (value.first) {
+                "xlink:href" -> value.takeIf { oneLevel(listOf(it.second.substring(1))) }
+                "style" -> value.second.split(';').filter { oneLevel(targets(it)) }.joinToString(";").ifEmpty { null }?.let { "style" to it }
+                else -> value.takeIf { oneLevel(targets(it.second)) }
+            } ?: continue
             if (!written.add(value.first)) continue
+            limits.refs += if (value.first == "xlink:href") 1 else targets(value.second).size
+            if (limits.refs > MAX_REFS) return false
             out.append(' ').append(value.first).append("=\"").append(escape(value.second)).append('"')
         }
         out.append('>')
@@ -161,9 +201,10 @@ object SvgSafety {
                         if (isUse(el)) {
                             // A use of a use (or of something holding one) is dropped; past the cap, the file is refused.
                             if (useTargets(el).any { it in limits.holdingUse }) continue
+                            if (limits.inside(el, inside) && useTargets(el).any { it in limits.holdingRefs }) continue
                             if (++limits.uses > MAX_USES) return false
                         }
-                        if (!write(el, out, depth + 1, limits)) return false
+                        if (!write(el, out, depth + 1, limits, inside)) return false
                     }
                 }
                 Node.TEXT_NODE, Node.CDATA_SECTION_NODE -> if (name in TEXT_ELEMENTS) out.append(escape(c.nodeValue))
