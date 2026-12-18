@@ -1,7 +1,7 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ME } from './data'
 import { SOURCE, toThreads } from './source'
-import type { HitJson, ThreadJson, ThreadsJson } from './source'
+import type { HitJson, MediaJson, ThreadJson, ThreadsJson } from './source'
 
 // A made-up page as the Mail service answers /api/threads.
 const thread = (over: Partial<ThreadJson>): ThreadJson => ({
@@ -245,8 +245,684 @@ describe('the service, live', () => {
   })
 })
 
+describe("Media's own search on the service", () => {
+  let source: typeof import('./source')
+  let store: typeof import('./store')
+  let mq: typeof import('./mediaQuery')
+  beforeEach(async () => {
+    vi.resetModules()
+    source = await import('./source')
+    store = await import('./store')
+    mq = await import('./mediaQuery')
+  })
+
+  /** A page of /api/media: each file on its thread's second message. */
+  const media = (files: string[], next: string | null): MediaJson => ({
+    me: 'me@example.com',
+    threads: files.map(id => ({
+      ...page([`t-${id}`], null).threads[0]!,
+      hasAttachments: true,
+      messages: page([`t-${id}`], null).threads[0]!.messages.map((m, i) => (i === 1 ? { ...m, attachments: [{ id, name: `${id}.pdf`, mimeType: 'application/pdf', size: 3, inline: false, local: true, kind: 'pdf' }] } : m)),
+    })),
+    files: files.map(id => ({ id, thread: `t-${id}`, message: `t-${id}-m2` })),
+    next,
+  })
+  const ids = (n: number, from = 0) => Array.from({ length: n }, (_, i) => `f${from + i}`)
+
+  /**
+   * A fetch of /api/media whose answers wait till `answer()`: what [reply] gives for the url, or an HTTP status.
+   * An aborted request rejects, as the real fetch does.
+   */
+  const held = (reply: (url: string) => MediaJson | number) => {
+    const open: { url: string; resolve: (r: Response) => void }[] = []
+    const asked: string[] = []
+    const aborted: string[] = []
+    const f = ((input: RequestInfo | URL, init?: RequestInit) =>
+      new Promise<Response>((resolve, reject) => {
+        const url = String(input)
+        asked.push(url)
+        const req = { url, resolve }
+        open.push(req)
+        init?.signal?.addEventListener('abort', () => {
+          open.splice(open.indexOf(req), 1)
+          aborted.push(url)
+          reject(new DOMException('aborted', 'AbortError'))
+        })
+      })) as typeof fetch
+    /** Answers the oldest request still open, and lets the controller go on. */
+    const answer = async () => {
+      const r = open.shift()!
+      const a = reply(r.url)
+      r.resolve(typeof a === 'number' ? new Response('{}', { status: a }) : new Response(JSON.stringify(a), { status: 200 }))
+      await vi.advanceTimersByTimeAsync(0)
+    }
+    const all = async () => {
+      while (open.length) await answer()
+    }
+    return { f, asked, aborted, open, answer, all }
+  }
+  const waitTyping = () => vi.advanceTimersByTimeAsync(mq.MEDIA_WAIT)
+
+  beforeEach(() => {
+    vi.useFakeTimers()
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.restoreAllMocks()
+  })
+
+  it('asks a moment after typing stops, then the next page as the grid scrolls, once at a time', async () => {
+    const s = held(url => (url.includes('before=c1') ? media(['f3', 'f2'], null) : media(['f1', 'f2'], 'c1')))
+    const q = mq.createMediaQuery(s.f)
+    const told = vi.fn()
+    q.subscribe(told)
+    q.set('document', 'lea')
+    await vi.advanceTimersByTimeAsync(100)
+    q.set('document', '  lease deed ')
+    await vi.advanceTimersByTimeAsync(mq.MEDIA_WAIT - 1)
+    expect(s.asked).toEqual([])
+    await vi.advanceTimersByTimeAsync(1)
+    expect(s.asked).toEqual(['/api/media?kind=document&q=lease%20deed&limit=60'])
+    await s.answer()
+    expect(q.found()).toEqual({ kind: 'document', query: 'lease deed', ids: ['f1', 'f2'], next: 'c1', short: true })
+    expect(told).toHaveBeenCalled()
+    // The threads found can be opened like any other, each file on its message.
+    expect(store.threadById('t-f1')!.messages[1]!.attachments!.map(a => a.id)).toEqual(['f1'])
+    // Two files where 60 were asked for, not the end: a short page, its next asked for unscrolled.
+    expect(s.asked.at(-1)).toBe('/api/media?kind=document&q=lease%20deed&limit=60&before=c1')
+    q.scrolledToEnd()
+    expect(s.asked.length).toBe(2)
+    await s.answer()
+    // Each file once, in the service's order.
+    expect(q.found()).toMatchObject({ ids: ['f1', 'f2', 'f3'], next: null })
+    // The end: nothing more to ask for. The same kind and words again: nothing either.
+    q.scrolledToEnd()
+    q.set('document', 'lease deed')
+    await waitTyping()
+    expect(s.asked.length).toBe(2)
+  })
+
+  it('words changed while asking: the old request is aborted and its answer dropped', async () => {
+    const s = held(url => (url.includes('q=falls') ? media(['new1'], null) : media(ids(60), 'c1')))
+    const q = mq.createMediaQuery(s.f)
+    q.set('photo', '')
+    await waitTyping()
+    q.set('all', 'falls')
+    expect(s.aborted).toEqual(['/api/media?kind=photo&q=&limit=60'])
+    expect(q.found()).toBeNull()
+    await waitTyping()
+    await s.all()
+    expect(q.found()).toMatchObject({ kind: 'all', query: 'falls', ids: ['new1'] })
+    expect(store.threadById('t-f0')).toBeUndefined()
+  })
+
+  it('a page asked for by scrolling is dropped when the words change before it comes', async () => {
+    const s = held(url => (url.includes('q=x') ? media(['x1'], null) : url.includes('before=') ? media(ids(60, 60), null) : media(ids(60), 'c1')))
+    const q = mq.createMediaQuery(s.f)
+    q.set('photo', '')
+    await waitTyping()
+    await s.answer()
+    q.scrolledToEnd()
+    expect(s.open.length).toBe(1)
+    q.set('photo', 'x')
+    await waitTyping()
+    await s.all()
+    expect(q.found()).toMatchObject({ query: 'x', ids: ['x1'] })
+  })
+
+  it('new mail while asking is asked for once it answers, once however much came', async () => {
+    const s = held(() => media(ids(60), 'c1'))
+    const q = mq.createMediaQuery(s.f)
+    q.set('photo', '')
+    // Mail seen while typing: the first answer has it already.
+    q.mailSeen()
+    await waitTyping()
+    await s.answer()
+    expect(s.asked.length).toBe(1)
+    // Mail with nothing asking: asked at once; a burst while that asks, once after it.
+    q.mailSeen()
+    for (let i = 0; i < 20; i++) q.mailSeen()
+    expect(s.asked.length).toBe(2)
+    await s.answer()
+    expect(s.asked.length).toBe(3)
+    await s.answer()
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(s.asked.length).toBe(3)
+    expect(s.open.length).toBe(0)
+  })
+
+  it("the stream's new mail reaches each window's narrowed Media, a burst at most every MAIL_SEEN_EVERY", async () => {
+    const { f, asked } = fakeFetch({
+      '/api/threads?ids=': url => page(decodeURIComponent(url.split('ids=')[1]!).split(','), null),
+      '/api/threads?place=': () => page(['t1'], null),
+      '/api/media': () => media(ids(60), 'c1'),
+    })
+    vi.stubGlobal('fetch', f)
+    try {
+      await source.loadFromService(f)
+      const listeners: Record<string, (e: unknown) => void> = {}
+      const es = { addEventListener: (k: string, l: (e: unknown) => void) => (listeners[k] = l), close: vi.fn() }
+      source.connectEvents(f, () => es as unknown as EventSource)
+      // Two Mail windows in one renderer, each its own: the other leaving Media doesn't stop this one.
+      const narrowed = mq.createMediaQuery(f)
+      const other = mq.createMediaQuery(f)
+      const stops = [mq.followMail(narrowed), mq.followMail(other)]
+      narrowed.set('photo', '')
+      other.set('document', 'x')
+      other.close()
+      await waitTyping()
+      expect(narrowed.found()?.ids.length).toBe(60)
+      const before = asked.filter(u => u.startsWith('/api/media')).length
+      for (let i = 0; i < 30; i++) {
+        listeners.threads!({ data: JSON.stringify({ kind: 'mail', ids: [`t${i}`] }) })
+        await vi.advanceTimersByTimeAsync(100)
+      }
+      await vi.advanceTimersByTimeAsync(source.MAIL_SEEN_EVERY)
+      const refreshes = asked.filter(u => u.startsWith('/api/media')).length - before
+      // 3 s of mail: the first at once, then one each MAIL_SEEN_EVERY, the last of the burst not lost.
+      expect(refreshes).toBeGreaterThanOrEqual(2)
+      expect(refreshes).toBeLessThanOrEqual(1 + Math.ceil(3000 / source.MAIL_SEEN_EVERY))
+      narrowed.close()
+      for (const stop of stops) stop()
+      // Stopped: no more mail is told to it.
+      narrowed.set('photo', 'y')
+      await waitTyping()
+      const after = asked.length
+      listeners.threads!({ data: JSON.stringify({ kind: 'mail', ids: ['t99'] }) })
+      await vi.advanceTimersByTimeAsync(source.MAIL_SEEN_EVERY)
+      expect(asked.filter(u => u.startsWith('/api/media')).length).toBe(asked.slice(0, after).filter(u => u.startsWith('/api/media')).length)
+      narrowed.close()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('short pages are followed to the end, stopping when the words change or Media is left', async () => {
+    const s = held(url => {
+      const at = Number(/before=c(\d+)/.exec(url)?.[1] ?? 0)
+      return at < 5 ? media([], `c${at + 1}`) : media(['last'], null)
+    })
+    const q = mq.createMediaQuery(s.f)
+    q.set('document', 'rare')
+    await waitTyping()
+    await s.all()
+    expect(s.asked.length).toBe(6)
+    expect(q.found()).toMatchObject({ ids: ['last'], next: null })
+
+    const t = held(url => media([], `c${Number(/before=c(\d+)/.exec(url)?.[1] ?? 0) + 1}`))
+    const r = mq.createMediaQuery(t.f)
+    r.set('document', 'rarer')
+    await waitTyping()
+    await t.answer()
+    await t.answer()
+    expect(t.asked.length).toBe(3)
+    r.close()
+    expect(t.aborted.length).toBe(1)
+    await vi.advanceTimersByTimeAsync(10_000)
+    r.mailSeen()
+    r.scrolledToEnd()
+    expect(t.asked.length).toBe(3)
+    expect(r.found()).toBeNull()
+  })
+
+  it('a page past the first that comes back short before the end is followed at once', async () => {
+    const s = held(url => (url.includes('before=c2') ? media(ids(60, 60), 'c3') : url.includes('before=c1') ? media([], 'c2') : media(ids(60), 'c1')))
+    const q = mq.createMediaQuery(s.f)
+    q.set('photo', '')
+    await waitTyping()
+    await s.answer()
+    expect(s.open.length).toBe(0)
+    q.scrolledToEnd()
+    await s.answer()
+    expect(s.asked.at(-1)).toContain('before=c2')
+    await s.answer()
+    expect(q.found()).toMatchObject({ next: 'c3', short: false })
+    expect(q.found()!.ids.length).toBe(120)
+    expect(s.open.length).toBe(0)
+  })
+
+  it('asked again as new mail comes, it keeps as many files as were scrolled to (up to 200)', async () => {
+    const s = held(url =>
+      url.includes('before=c1') ? media(ids(10, 60), null) : url.includes('limit=70') ? media(['new', ...ids(69)], 'c3') : media(ids(60), 'c1'),
+    )
+    const q = mq.createMediaQuery(s.f)
+    q.set('photo', '')
+    await waitTyping()
+    await s.answer()
+    q.scrolledToEnd()
+    await s.answer()
+    expect(q.found()!.ids.length).toBe(70)
+    q.mailSeen()
+    expect(s.asked.at(-1)).toBe('/api/media?kind=photo&q=&limit=70')
+    await s.answer()
+    expect(q.found()).toMatchObject({ ids: ['new', ...ids(69)], next: 'c3' })
+    // Other words start again from a page.
+    q.set('photo', 'x')
+    await waitTyping()
+    expect(s.asked.at(-1)).toBe('/api/media?kind=photo&q=x&limit=60')
+  })
+
+  it('asked again past the 200 files a page holds, the files below it stay, and scrolling on neither repeats nor skips', async () => {
+    const s = held(url => {
+      const at = Number(/before=c(\d+)/.exec(url)?.[1] ?? 0)
+      if (url.includes('limit=200')) return media(['new', ...ids(199)], 'c9')
+      return media(ids(60, at * 60), `c${at + 1}`)
+    })
+    const q = mq.createMediaQuery(s.f)
+    q.set('photo', '')
+    await waitTyping()
+    await s.answer()
+    for (let i = 0; i < 4; i++) {
+      q.scrolledToEnd()
+      await s.answer()
+    }
+    expect(q.found()!.ids).toEqual(ids(300))
+    q.mailSeen()
+    expect(s.asked.at(-1)).toBe('/api/media?kind=photo&q=&limit=200')
+    await s.answer()
+    expect(q.found()).toMatchObject({ ids: ['new', ...ids(300)], next: 'c5', short: false })
+    q.scrolledToEnd()
+    expect(s.asked.at(-1)).toBe('/api/media?kind=photo&q=&limit=60&before=c5')
+    await s.answer()
+    expect(q.found()!.ids).toEqual(['new', ...ids(360)])
+  })
+
+  it('scrolled to the end while asked again for mail: the next page once that answers', async () => {
+    const s = held(url => (url.includes('before=c1') ? media(ids(60, 60), null) : media(ids(60), 'c1')))
+    const q = mq.createMediaQuery(s.f)
+    q.set('photo', '')
+    await waitTyping()
+    await s.answer()
+    q.mailSeen()
+    q.scrolledToEnd()
+    expect(s.asked.length).toBe(2)
+    await s.answer()
+    expect(s.asked.at(-1)).toBe('/api/media?kind=photo&q=&limit=60&before=c1')
+    await s.answer()
+    expect(q.found()!.ids).toEqual(ids(120))
+  })
+
+  it('scrolled to the end while asked again for mail, with more mail meanwhile: the next page after the refreshes, not lost', async () => {
+    const s = held(url => (url.includes('before=c1') ? media(ids(60, 60), null) : media(ids(60), 'c1')))
+    const q = mq.createMediaQuery(s.f)
+    q.set('photo', '')
+    await waitTyping()
+    await s.answer()
+    q.mailSeen()
+    q.scrolledToEnd()
+    q.mailSeen()
+    await s.answer()
+    expect(s.asked.at(-1)).toBe('/api/media?kind=photo&q=&limit=60')
+    await s.answer()
+    expect(s.asked.at(-1)).toBe('/api/media?kind=photo&q=&limit=60&before=c1')
+    await s.answer()
+    expect(q.found()!.ids).toEqual(ids(120))
+  })
+
+  it('scrolling on while the next page is asked for asks for that page only, not one more after it', async () => {
+    const s = held(url => media(ids(60, Number(/before=c(\d+)/.exec(url)?.[1] ?? 0) * 60), `c${Number(/before=c(\d+)/.exec(url)?.[1] ?? 0) + 1}`))
+    const q = mq.createMediaQuery(s.f)
+    q.set('photo', '')
+    await waitTyping()
+    await s.answer()
+    for (let i = 0; i < 5; i++) q.scrolledToEnd()
+    expect(s.asked.length).toBe(2)
+    await s.answer()
+    expect(s.asked.length).toBe(2)
+    expect(q.found()!.ids).toEqual(ids(120))
+  })
+
+  it('a failure is not asked again in a loop: the next mail, or a scroll, asks again', async () => {
+    let failing = true
+    const s = held(url => (failing ? 500 : url.includes('before=') ? media(ids(60, 60), null) : media(ids(60), 'c1')))
+    const q = mq.createMediaQuery(s.f)
+    q.set('file', '')
+    await waitTyping()
+    // The first answer fails: nothing shows, nothing is asked till mail comes.
+    await s.answer()
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(s.asked.length).toBe(1)
+    expect(q.found()).toBeNull()
+    failing = false
+    q.mailSeen()
+    await s.answer()
+    expect(q.found()!.ids.length).toBe(60)
+    // A refresh that fails leaves what was found; the next mail asks again.
+    failing = true
+    q.mailSeen()
+    q.mailSeen()
+    await s.answer()
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(s.asked.length).toBe(3)
+    expect(q.found()!.ids.length).toBe(60)
+    // A page that fails leaves what was found; scrolling asks again.
+    q.scrolledToEnd()
+    await s.answer()
+    expect(q.found()).toMatchObject({ next: 'c1' })
+    failing = false
+    q.scrolledToEnd()
+    await s.answer()
+    expect(q.found()).toMatchObject({ next: null })
+    expect(q.found()!.ids.length).toBe(120)
+  })
+
+  it('a short page whose next fails: the next mail follows it on, then asks for the mail', async () => {
+    let failing = false
+    const s = held(url => (failing ? 500 : url.includes('before=c1') ? media(ids(60, 3), null) : media(ids(3), 'c1')))
+    const q = mq.createMediaQuery(s.f)
+    q.set('file', 'x')
+    await waitTyping()
+    await s.answer()
+    failing = true
+    await s.answer()
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(s.asked.length).toBe(2)
+    failing = false
+    q.mailSeen()
+    expect(s.asked.at(-1)).toContain('before=c1')
+    await s.answer()
+    expect(q.found()!.ids.length).toBe(63)
+    // Then the mail: asked again for as many as were found.
+    expect(s.asked.at(-1)).toBe('/api/media?kind=file&q=x&limit=63')
+  })
+
+  it('left: nothing more is asked, an answer that comes after changes nothing, and coming back shows the last answer', async () => {
+    const s = held(() => media(ids(60), 'c1'))
+    const q = mq.createMediaQuery(s.f)
+    q.set('photo', 'cat')
+    await waitTyping()
+    await s.answer()
+    const found = q.found()
+    q.mailSeen()
+    q.close()
+    expect(s.aborted.length).toBe(1)
+    expect(q.found()).toBeNull()
+    q.mailSeen()
+    q.scrolledToEnd()
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(s.asked.length).toBe(2)
+    // Left before the first answer: its threads don't join the store either.
+    q.set('photo', 'dog')
+    await waitTyping()
+    const late = s.open.length
+    q.close()
+    expect(late).toBe(1)
+    q.set('photo', 'cat')
+    expect(q.found()).toBe(found)
+  })
+
+  it('an answer that comes in after its request was aborted changes nothing', async () => {
+    const { f } = fakeFetch({ '/api/media': () => media(['x'], null) })
+    const abort = new AbortController()
+    const asked = source.mediaPage(f, source.mediaUrl('photo', 'x'), abort.signal)
+    abort.abort()
+    await expect(asked).rejects.toThrow()
+    expect(store.threadById('t-x')).toBeUndefined()
+  })
+
+  it('mediaShort: a page cut short by how much the service reads, not by the end', () => {
+    const found = (n: number, next: string | null, short = false) => ({ kind: 'photo' as const, query: '', ids: ids(n), next, short })
+    expect(mq.mediaShort(found(0, 'c1'))).toBe(true)
+    expect(mq.mediaShort(found(59, 'c1'))).toBe(true)
+    expect(mq.mediaShort(found(60, 'c1'))).toBe(false)
+    expect(mq.mediaShort(found(3, null))).toBe(false)
+    expect(mq.mediaShort(null)).toBe(false)
+    // A later page that came back short (scrolled to, at the grid's end): no scroll is left to ask for the next.
+    expect(mq.mediaShort(found(70, 'c1', true))).toBe(true)
+  })
+
+  describe('every state × event (the table atop mediaQuery.ts)', () => {
+    type Next = 'fail' | 'short' | 'end' | null
+    /**
+     * A service with endless pages: a first page holds as many as asked (its next after them), a later one 60. The
+     * answer after `once(...)` is instead a failure, a short page (not the end), or the end.
+     */
+    const service = () => {
+      let next: Next = null
+      const s = held(url => {
+        const take = next
+        next = null
+        if (take === 'fail') return 500
+        const at = /before=c(\d+)/.exec(url)
+        const limit = Number(/limit=(\d+)/.exec(url)![1])
+        const from = at ? Number(at[1]) * 60 : 0
+        const n = take === 'short' ? (at ? 5 : 3) : take === 'end' ? 10 : at ? 60 : limit
+        const cursor = at ? Number(at[1]) + 1 : Math.max(1, Math.ceil(limit / 60))
+        return media(ids(n, from), take === 'end' ? null : `c${cursor}`)
+      })
+      return { ...s, once: (n: Next) => void (next = n) }
+    }
+    type S = ReturnType<typeof service>
+    type Q = ReturnType<typeof mq.createMediaQuery>
+    const A = () => ['photo', 'a'] as const
+    const start = async (q: Q, s: S, n: Next = null) => {
+      q.set(...A())
+      await waitTyping()
+      s.once(n)
+      await s.answer()
+    }
+    const states: Record<string, (q: Q, s: S) => Promise<void>> = {
+      'no target (left after an answer)': async (q, s) => {
+        await start(q, s)
+        q.close()
+      },
+      waiting: async q => q.set(...A()),
+      'waiting, last answer shown': async (q, s) => {
+        await start(q, s)
+        q.close()
+        q.set(...A())
+      },
+      'waiting, last answer shown, at its end': async (q, s) => {
+        await start(q, s, 'end')
+        q.close()
+        q.set(...A())
+      },
+      'asking first': async q => {
+        q.set(...A())
+        await waitTyping()
+      },
+      idle: (q, s) => start(q, s),
+      'idle, at the end': (q, s) => start(q, s, 'end'),
+      'idle, first failed': (q, s) => start(q, s, 'fail'),
+      'idle, short page whose next failed': async (q, s) => {
+        await start(q, s, 'short')
+        s.once('fail')
+        await s.answer()
+      },
+      'asking refresh': async (q, s) => {
+        await start(q, s)
+        q.mailSeen()
+      },
+      'asking refresh, at the end': async (q, s) => {
+        await start(q, s, 'end')
+        q.mailSeen()
+      },
+      'asking more': async (q, s) => {
+        await start(q, s)
+        q.scrolledToEnd()
+      },
+      'asking follow': (q, s) => start(q, s, 'short'),
+    }
+    const events: Record<string, (q: Q, s: S) => void> = {
+      'set same': q => q.set(...A()),
+      'set other': q => q.set('photo', 'b'),
+      close: q => q.close(),
+      mailSeen: q => q.mailSeen(),
+      scrolledToEnd: q => q.scrolledToEnd(),
+      'answer ok': () => {},
+      'answer short': (_, s) => s.once('short'),
+      'answer failed': (_, s) => s.once('fail'),
+    }
+    // [state, event, asked from the event on ("a60": words a, limit 60; "a>c1": the page after c1), aborted, found ("a120": words a, 120 files)]
+    const cells: [string, string, string[], number, string | null][] = [
+      ['no target (left after an answer)', 'set same', ['a60'], 0, 'a60'],
+      ['no target (left after an answer)', 'set other', ['b60'], 0, 'b60'],
+      ['no target (left after an answer)', 'close', [], 0, null],
+      ['no target (left after an answer)', 'mailSeen', [], 0, null],
+      ['no target (left after an answer)', 'scrolledToEnd', [], 0, null],
+      ['waiting', 'set same', ['a60'], 0, 'a60'],
+      ['waiting', 'set other', ['b60'], 0, 'b60'],
+      ['waiting', 'close', [], 0, null],
+      ['waiting', 'mailSeen', ['a60'], 0, 'a60'],
+      ['waiting', 'scrolledToEnd', ['a60'], 0, 'a60'],
+      ['waiting, last answer shown', 'set same', ['a60'], 0, 'a60'],
+      ['waiting, last answer shown', 'set other', ['b60'], 0, 'b60'],
+      ['waiting, last answer shown', 'close', [], 0, null],
+      ['waiting, last answer shown', 'mailSeen', ['a60'], 0, 'a60'],
+      ['waiting, last answer shown', 'scrolledToEnd', ['a60', 'a>c1'], 0, 'a120'],
+      ['waiting, last answer shown, at its end', 'scrolledToEnd', ['a60', 'a>c1'], 0, 'a120'],
+      ['asking first', 'set same', [], 0, 'a60'],
+      ['asking first', 'set other', ['b60'], 1, 'b60'],
+      ['asking first', 'close', [], 1, null],
+      ['asking first', 'mailSeen', ['a60'], 0, 'a60'],
+      ['asking first', 'scrolledToEnd', [], 0, 'a60'],
+      ['asking first', 'answer ok', [], 0, 'a60'],
+      ['asking first', 'answer short', ['a>c1'], 0, 'a63'],
+      ['asking first', 'answer failed', [], 0, null],
+      ['idle', 'set same', [], 0, 'a60'],
+      ['idle', 'set other', ['b60'], 0, 'b60'],
+      ['idle', 'close', [], 0, null],
+      ['idle', 'mailSeen', ['a60'], 0, 'a60'],
+      ['idle', 'scrolledToEnd', ['a>c1'], 0, 'a120'],
+      ['idle, at the end', 'set same', [], 0, 'a10'],
+      ['idle, at the end', 'set other', ['b60'], 0, 'b60'],
+      ['idle, at the end', 'close', [], 0, null],
+      ['idle, at the end', 'mailSeen', ['a60'], 0, 'a60'],
+      ['idle, at the end', 'scrolledToEnd', [], 0, 'a10'],
+      ['idle, first failed', 'set same', [], 0, null],
+      ['idle, first failed', 'set other', ['b60'], 0, 'b60'],
+      ['idle, first failed', 'close', [], 0, null],
+      ['idle, first failed', 'mailSeen', ['a60'], 0, 'a60'],
+      ['idle, first failed', 'scrolledToEnd', [], 0, null],
+      ['idle, short page whose next failed', 'set same', [], 0, 'a3'],
+      ['idle, short page whose next failed', 'set other', ['b60'], 0, 'b60'],
+      ['idle, short page whose next failed', 'close', [], 0, null],
+      ['idle, short page whose next failed', 'mailSeen', ['a>c1', 'a63'], 0, 'a63'],
+      ['idle, short page whose next failed', 'scrolledToEnd', ['a>c1'], 0, 'a63'],
+      ['asking refresh', 'set same', [], 0, 'a60'],
+      ['asking refresh', 'set other', ['b60'], 1, 'b60'],
+      ['asking refresh', 'close', [], 1, null],
+      ['asking refresh', 'mailSeen', ['a60'], 0, 'a60'],
+      ['asking refresh', 'scrolledToEnd', ['a>c1'], 0, 'a120'],
+      ['asking refresh', 'answer ok', [], 0, 'a60'],
+      ['asking refresh', 'answer short', ['a>c1'], 0, 'a63'],
+      ['asking refresh', 'answer failed', [], 0, 'a60'],
+      ['asking refresh, at the end', 'scrolledToEnd', ['a>c1'], 0, 'a120'],
+      ['asking more', 'set same', [], 0, 'a120'],
+      ['asking more', 'set other', ['b60'], 1, 'b60'],
+      ['asking more', 'close', [], 1, null],
+      ['asking more', 'mailSeen', ['a120'], 0, 'a120'],
+      ['asking more', 'scrolledToEnd', [], 0, 'a120'],
+      ['asking more', 'answer ok', [], 0, 'a120'],
+      ['asking more', 'answer short', ['a>c2'], 0, 'a125'],
+      ['asking more', 'answer failed', [], 0, 'a60'],
+      ['asking follow', 'set same', [], 0, 'a63'],
+      ['asking follow', 'set other', ['b60'], 1, 'b60'],
+      ['asking follow', 'close', [], 1, null],
+      ['asking follow', 'mailSeen', ['a63'], 0, 'a63'],
+      ['asking follow', 'scrolledToEnd', [], 0, 'a63'],
+      ['asking follow', 'answer ok', [], 0, 'a63'],
+      ['asking follow', 'answer short', ['a>c2'], 0, 'a68'],
+      ['asking follow', 'answer failed', [], 0, 'a3'],
+    ]
+    const url = (code: string) => {
+      const [, q, limit, before] = /^([ab])(?:(\d+)|>(c\d+))$/.exec(code)!
+      return before ? `/api/media?kind=photo&q=${q}&limit=60&before=${before}` : `/api/media?kind=photo&q=${q}&limit=${limit}`
+    }
+
+    it.each(cells)('%s, %s', async (state, event, asked, aborted, found) => {
+      const s = service()
+      const q = mq.createMediaQuery(s.f)
+      await states[state]!(q, s)
+      const from = s.asked.length
+      const abortedFrom = s.aborted.length
+      events[event]!(q, s)
+      expect(s.aborted.length - abortedFrom).toBe(aborted)
+      // Answered as they come, one at a time, till nothing more is asked.
+      for (let i = 0; ; i++) {
+        expect(i).toBeLessThan(10)
+        expect(s.open.length).toBeLessThanOrEqual(1)
+        await vi.advanceTimersByTimeAsync(10_000)
+        if (!s.open.length) break
+        await s.answer()
+      }
+      expect(s.asked.slice(from)).toEqual(asked.map(url))
+      const f = q.found()
+      expect(f && `${f.query}${f.ids.length}`).toBe(found)
+    })
+  })
+
+})
+
+describe('mail seen, told to a narrowed Media', () => {
+  let source: typeof import('./source')
+  beforeEach(async () => {
+    vi.resetModules()
+    source = await import('./source')
+  })
+
+  it('a burst of changes during a big sync is told to Media at most once in a while, the last never lost', async () => {
+    vi.useFakeTimers()
+    try {
+      const { f } = fakeFetch({
+        '/api/threads?ids=': url => page(decodeURIComponent(url.split('ids=')[1]!).split(','), null),
+        '/api/threads?place=': () => page(['t1'], null),
+      })
+      await source.loadFromService(f)
+      const listeners: Record<string, (e: unknown) => void> = {}
+      const es = { addEventListener: (k: string, l: (e: unknown) => void) => (listeners[k] = l), close: vi.fn() }
+      source.connectEvents(f, () => es as unknown as EventSource)
+      const seen = source.mailSeenNow()
+      for (let i = 0; i < 50; i++) {
+        listeners.threads!({ data: JSON.stringify({ kind: 'content', ids: ['t1'] }) })
+        await vi.advanceTimersByTimeAsync(100)
+      }
+      // 5 s of changes: the first at once, then one each MAIL_SEEN_EVERY.
+      expect(source.mailSeenNow() - seen).toBeLessThanOrEqual(1 + Math.ceil(5000 / source.MAIL_SEEN_EVERY))
+      await vi.advanceTimersByTimeAsync(source.MAIL_SEEN_EVERY)
+      const last = source.mailSeenNow()
+      await vi.advanceTimersByTimeAsync(source.MAIL_SEEN_EVERY * 3)
+      expect(source.mailSeenNow()).toBe(last)
+      expect(last - seen).toBeGreaterThan(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('new mail, and files filled in on threads here, are told to a narrowed Media to ask again', async () => {
+    vi.useFakeTimers()
+    const { f } = fakeFetch({
+      '/api/threads?ids=': url => page(decodeURIComponent(url.split('ids=')[1]!).split(','), null),
+      '/api/threads?place=': () => page(['t1'], null),
+    })
+    await source.loadFromService(f)
+    const listeners: Record<string, (e: unknown) => void> = {}
+    const es = { addEventListener: (k: string, l: (e: unknown) => void) => (listeners[k] = l), close: vi.fn() }
+    source.connectEvents(f, () => es as unknown as EventSource)
+    const seen = source.mailSeenNow()
+    listeners.threads!({ data: JSON.stringify({ kind: 'mail', ids: ['t9'] }) })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(source.mailSeenNow()).toBe(seen + 1)
+    // Content of threads this window doesn't have: nothing for Media here.
+    listeners.threads!({ data: JSON.stringify({ kind: 'content', ids: ['elsewhere'] }) })
+    listeners.threads!({ data: JSON.stringify({ kind: 'content', ids: ['t1'] }) })
+    await vi.advanceTimersByTimeAsync(source.MAIL_SEEN_EVERY)
+    expect(source.mailSeenNow()).toBe(seen + 2)
+    // Back after a drop: whatever came meanwhile.
+    listeners.error!({})
+    listeners.open!({})
+    await vi.advanceTimersByTimeAsync(source.MAIL_SEEN_EVERY)
+    expect(source.mailSeenNow()).toBe(seen + 3)
+    vi.useRealTimers()
+  })
+
+})
+
 describe('earlier mail from a sender (first-time senders)', () => {
   it('counts the made-up mailbox’s own', async () => {
+    // Fresh modules: a test before may have named the service's people, which then stand for everyone.
+    vi.resetModules()
     const { earlierIn, earlierMail } = await import('./source')
     const { THREADS } = await import('./data')
     expect(earlierIn(THREADS, new Set(['noah']), '2100-01-01T00:00:00Z')).toBeGreaterThan(1)

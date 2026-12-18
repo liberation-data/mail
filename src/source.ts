@@ -4,6 +4,7 @@ import type { Attachment, MailboxId, Message, Person, Thread } from './data'
 import { allThreads, mergeThreads, replaceThreads, setBodies, setChangeSink, threadById } from './store'
 import type { Change, ViewId } from './store'
 import type { Filters, Hit } from './search'
+import type { MediaKind } from './others'
 import { inSpan } from './search'
 import { shownName } from './senderCheck'
 
@@ -281,6 +282,36 @@ export async function refreshThreads(ids: readonly string[], fetcher: typeof fet
   }
 }
 
+/** How often, at most, mail seen is told (ms): a big sync's stream of changes asks Media again now and then, not on each. */
+export const MAIL_SEEN_EVERY = 2000
+let mailSeen = 0
+let mailToldAt = -Infinity
+let mailTelling: ReturnType<typeof setTimeout> | null = null
+const mailListeners = new Set<() => void>()
+const tellMail = () => {
+  mailTelling = null
+  mailToldAt = Date.now()
+  mailSeen++
+  for (const l of mailListeners) l()
+}
+/**
+ * Mail came or changed (or files were filled in on threads here): what a narrowed Media asks the service again for.
+ * At once, then at most once every MAIL_SEEN_EVERY, the last of a burst told when the time comes.
+ */
+const sawMail = () => {
+  if (mailTelling) return
+  const wait = mailToldAt + MAIL_SEEN_EVERY - Date.now()
+  if (wait <= 0) tellMail()
+  else mailTelling = setTimeout(tellMail, wait)
+}
+/** Told (throttled) each time mail comes or changes. */
+export const subscribeMail = (l: () => void) => {
+  mailListeners.add(l)
+  return () => mailListeners.delete(l)
+}
+/** How many times mail has come or changed since the window opened. */
+export const mailSeenNow = (): number => mailSeen
+
 /**
  * Live changes from the service. New mail, mail gone and labels changed (`mail`) are fetched whatever they are;
  * bodies and files filled in (`content`) only for threads this window has. After the stream drops and comes back,
@@ -295,13 +326,16 @@ export function connectEvents(
   es.addEventListener('threads', e => {
     const { kind, ids } = JSON.parse((e as MessageEvent<string>).data) as { kind: 'mail' | 'content'; ids: string[] }
     const wanted = kind === 'mail' ? ids : ids.filter(id => threadById(id))
-    if (wanted.length) refreshThreads(wanted, fetcher).catch(err => console.warn('Changed threads could not be loaded.', err))
+    if (wanted.length)
+      refreshThreads(wanted, fetcher)
+        .then(sawMail)
+        .catch(err => console.warn('Changed threads could not be loaded.', err))
   })
   es.addEventListener('error', () => {
     dropped = true
   })
   es.addEventListener('open', () => {
-    if (dropped) void loadFromService(fetcher, true)
+    if (dropped) void loadFromService(fetcher, true).then(ok => ok && sawMail())
     dropped = false
   })
   return () => es.close()
@@ -386,6 +420,45 @@ export function toHits(hits: readonly HitJson[], filters: Filters, keep?: Readon
     })
   }
   return out
+}
+
+// ---- Media's own search ------------------------------------------------------------------------------------------
+
+/** A file of Media the service found, by id, with the thread and message it came in. */
+interface MediaFileJson {
+  readonly id: string
+  readonly thread: string
+  readonly message: string
+}
+/** A page of Media's search, as the service answers /api/media: the files' threads, each file's message among them. */
+export interface MediaJson {
+  readonly me: string | null
+  readonly mine?: readonly string[]
+  readonly threads: readonly ThreadJson[]
+  readonly files: readonly MediaFileJson[]
+  /** Where the next page starts; null: no more. */
+  readonly next: string | null
+}
+
+/** How many files a page of Media's search holds: more than a screenful. */
+export const MEDIA_PAGE = 60
+
+/** The most files the service gives in one page (its `limit` is held to 200). */
+export const MEDIA_MOST = 200
+
+/** The service's page of Media's files of a kind holding the words, after `before` when given. */
+export const mediaUrl = (kind: MediaKind, query: string, before: string | null = null, limit = MEDIA_PAGE): string =>
+  `/api/media?kind=${kind}&q=${encodeURIComponent(query.trim())}&limit=${limit}${before ? `&before=${encodeURIComponent(before)}` : ''}`
+
+/** A page of Media's search; its threads join the store, so a file's message can be opened like any other. */
+export async function mediaPage(fetcher: typeof fetch, url: string, signal?: AbortSignal): Promise<MediaJson> {
+  const res = await fetcher(url, signal ? { signal } : undefined)
+  if (!res.ok) throw new Error(`/api/media: HTTP ${res.status}`)
+  const page = (await res.json()) as MediaJson
+  // Asked for no more (other words, Media left) by the time it came: nothing changes.
+  if (signal?.aborted) throw new DOMException('Media search aborted.', 'AbortError')
+  take([{ me: page.me, mine: page.mine, threads: page.threads, next: null }], true)
+  return page
 }
 
 // ---- senders ------------------------------------------------------------------------------------------------------

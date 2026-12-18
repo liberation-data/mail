@@ -43,17 +43,21 @@ const DOCUMENT = /\.(pdf|docx?|xlsx?|pptx?|od[tsp]|rtf|txt|csv|pages|numbers|key
 export const mediaKindOf = (file: Attachment): Exclude<MediaKind, 'all'> =>
   file.kind === 'photo' ? 'photo' : file.kind === 'pdf' || DOCUMENT.test(file.name) ? 'document' : 'file'
 
+/** How many words of Media's search count: the first 12, as the service's MediaSearch.MAX_WORDS, so both agree. */
+export const MEDIA_WORDS = 12
+
 /**
- * Media's own search: the files of [kind] whose name, message subject, sender, or (made-up mail's) caption and
- * tags hold every word typed, case aside. Real mail's pictures have no caption until the vision model describes them
- *, so there it finds names, subjects ("Photos from the falls" for IMG_4471.jpg) and senders.
+ * Media's own search: the files of [kind] whose name, message subject, sender (name or address), or (made-up mail's) caption and
+ * tags hold every word typed, case aside. Real mail is searched the same way by the service (its MediaSearch), a page
+ * at a time, and these files, those already here, show meanwhile; there pictures have no caption until the vision
+ * model describes them, so it finds names, subjects ("Photos from the falls" for IMG_4471.jpg) and senders.
  */
 export function filesMatching(items: readonly Found[], kind: MediaKind, query: string): Found[] {
-  const words = query.toLowerCase().split(/\s+/).filter(Boolean)
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean).slice(0, MEDIA_WORDS)
   return items.filter(f => {
     if (kind !== 'all' && mediaKindOf(f.file) !== kind) return false
     if (!words.length) return true
-    const text = [f.file.name, f.thread.subject, person(f.from).name, f.file.caption ?? '', ...(f.file.tags ?? [])].join(' ').toLowerCase()
+    const text = [f.file.name, f.thread.subject, person(f.from).name, person(f.from).email, f.file.caption ?? '', ...(f.file.tags ?? [])].join(' ').toLowerCase()
     return words.every(w => text.includes(w))
   })
 }
@@ -62,12 +66,13 @@ export function filesMatching(items: readonly Found[], kind: MediaKind, query: s
 export const threadsOf = (items: readonly Found[]): Thread[] => [...new Set(items.map(f => f.thread))]
 
 /**
- * Real mail, Media narrowed to a kind or a search: a grid too short to scroll never asks for more, so more is
- * asked for while some of Media is not here yet and fewer than a screenful of files show. It ends when all of Media
- * is here, or 50 files show; `loadMore` itself is once at a time and does nothing past the last page.
+ * The files of [ids] in these threads, in that order: real mail's Media narrowed to a kind or words, as the service
+ * found them (`useNarrowedMedia`, src/mediaQuery.ts). A file whose thread has gone to the Trash since is left out, as `filesIn` leaves it.
  */
-export const mediaWantsMore = (narrowed: boolean, loaded: number, total: number | null | undefined, shown: number): boolean =>
-  narrowed && total != null && loaded < total && shown < 50
+export function foundIn(threads: readonly Thread[], ids: readonly string[]): Found[] {
+  const byId = new Map(filesIn(threads).map(f => [f.file.id, f]))
+  return ids.flatMap(id => byId.get(id) ?? [])
+}
 
 /** What Media's grid says when it is empty: what goes here, or how to find more. */
 export function mediaEmpty(kind: MediaKind, query: string): string {

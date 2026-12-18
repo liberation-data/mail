@@ -22,6 +22,9 @@ import org.liberationdata.mail.gmail.SendRequest
 import org.liberationdata.mail.gmail.SendTooSlowException
 import org.liberationdata.mail.gmail.SendUncertainException
 import org.liberationdata.mail.html.HtmlSafety
+import org.liberationdata.mail.search.MediaCursor
+import org.liberationdata.mail.search.MediaKind
+import org.liberationdata.mail.search.MediaSearch
 import org.liberationdata.mail.search.Search
 import org.liberationdata.mail.models.Models
 import org.liberationdata.mail.store.conversationOf
@@ -70,7 +73,13 @@ import java.util.concurrent.TimeUnit
  *   GET /api/search?q=<words>&limit=30  threads whose messages hold the words (bodies, subjects, senders), best first
  *   GET /api/search?q=<words>&files=1   threads with files found: by the file's name first, then files on messages
  *                                       that hold the words; each hit names its files
+ *   GET /api/media?kind=all|photo|document|file&q=<words>&limit=60&before=<cursor>
+ *                                       Media's files of a kind holding every word (name, subject, sender), newest
+ *                                       first ([MediaSearch]): { me, mine, threads: [ThreadJson], files: [{id, thread,
+ *                                       message}], next: <before for the next page> | null }. Each file's message is
+ *                                       among its thread's messages, however far back.
  *   GET /api/events                     Server-Sent Events: `threads` {kind: mail|content, ids} as threads change
+ *   GET /api/ready                      {service: "mail", ready: true}, at once: that the service answers (counts nothing)
  *   GET /api/sync/status                counts, progress, the last historyId
  *   POST /api/send                      sends a message (JSON: to, cc, subject, text, html, inReplyTo): through Gmail, or an IMAP account's SMTP; gives {id}
  *   GET /api/models[?check=1]           Mail's local models: whether Fornax4j runs on this computer (state, version) and
@@ -173,6 +182,7 @@ class ApiServer(
 
 
     private val json = jacksonObjectMapper()
+    private val media = MediaSearch(store)
     private lateinit var server: HttpServer
 
     fun start() {
@@ -198,6 +208,8 @@ class ApiServer(
     private fun handle(ex: HttpExchange) {
         val host = ex.requestHeaders.getFirst("Host")?.substringBefore(':')
         if (host !in setOf("127.0.0.1", "localhost", "[::1]")) return send(ex, 403, mapOf("error" to "not this machine"))
+        // Answered before anything is read or counted: the app waits on it at start, however large the mailbox.
+        if (ex.requestMethod == "GET" && ex.requestURI.rawPath == "/api/ready") return send(ex, 200, mapOf("service" to "mail", "ready" to true))
         if (ex.requestMethod == "POST" && ex.requestURI.rawPath == "/api/send") return sendMail(ex)
         if (ex.requestMethod == "POST" && ex.requestURI.rawPath == "/api/threads/change") return changeThreads(ex)
         if (ex.requestMethod == "PUT" && ex.requestURI.rawPath == "/api/preferences") return putPreferences(ex)
@@ -268,6 +280,20 @@ class ApiServer(
                     else -> search(shown, q["q"].orEmpty(), limit)
                 }
                 send(ex, 200, mapOf("query" to q["q"], "hits" to hits))
+            }
+            segments == listOf("api", "media") -> {
+                val kind = MediaKind.of(q["kind"] ?: "all") ?: return send(ex, 400, mapOf("error" to "unknown kind"))
+                val limit = (q["limit"]?.toIntOrNull() ?: 60).coerceIn(1, 200)
+                val before = q["before"]?.let { MediaCursor.parse(it) ?: return send(ex, 400, mapOf("error" to "bad before")) }
+                val page = media.find(shown, kind, q["q"].orEmpty(), limit, before)
+                val threads = page.files.map { it.thread }.distinctBy { it.id }
+                send(ex, 200, mapOf(
+                    "me" to mine(shown).firstOrNull(),
+                    "mine" to mine(shown),
+                    "threads" to render(threads, keep = page.files.mapTo(HashSet()) { it.file.messageId }),
+                    "files" to page.files.map { mapOf("id" to it.file.id, "thread" to it.thread.id, "message" to it.file.messageId) },
+                    "next" to page.next?.toString(),
+                ))
             }
             segments == listOf("api", "sender") -> {
                 val address = q["address"]?.trim()?.lowercase()?.takeIf { '@' in it } ?: return send(ex, 400, mapOf("error" to "address needed"))
@@ -475,14 +501,21 @@ class ApiServer(
 
     private fun shownThread(id: String, shown: Set<String>): ThreadNode? = store.thread(id)?.takeIf { it.account in shown && it.mailbox != null }
 
-    /** Threads with their messages' headers, snippets and files, the newest [perThread] of each. */
-    internal fun render(threads: List<ThreadNode>, perThread: Int = 30): List<ThreadJson> {
+    /**
+     * Threads with their messages' headers, snippets and files, the newest [perThread] of each, and those of [keep]
+     * however far back (a file's message, for Media).
+     */
+    internal fun render(threads: List<ThreadNode>, perThread: Int = 30, keep: Set<String> = emptySet()): List<ThreadJson> {
         val messages = store.messagesOf(threads.map { it.id }).groupBy { it.threadId }
         val emails = threads.flatMap { it.latestToEmails.orEmpty() + listOfNotNull(it.latestFromEmail) } +
             messages.values.flatten().flatMap { it.toEmails.orEmpty() + it.ccEmails.orEmpty() + listOfNotNull(it.fromEmail) }
         val people = store.people(emails.toSet())
         fun person(email: String?, name: String? = null): PersonJson? = email?.let { PersonJson(it, name ?: people[it]?.name) }
-        val shown = threads.associate { t -> t.id to messages[t.id].orEmpty().filter { shownIn(it, t) }.takeLast(perThread) }
+        val shown = threads.associate { t ->
+            val all = messages[t.id].orEmpty().filter { shownIn(it, t) }
+            val newest = all.takeLast(perThread)
+            t.id to if (keep.isEmpty() || all.size == newest.size) newest else newest.mapTo(HashSet()) { it.id }.let { n -> all.filter { it.id in n || it.id in keep } }
+        }
         // Only messages known to have files are looked up: most have none.
         val atts = store.attachmentsOf(shown.values.flatten().filter { it.bodyFetched == true && it.hasAttachments == true }.map { it.id })
         return threads.map { t ->

@@ -963,6 +963,24 @@ class MailStore(file: Path) : AutoCloseable {
         ).groupBy { it.messageId }.mapValues { (_, v) -> v.sortedWith(compareBy(PART_ORDER) { it.partId ?: "" }) }
     }
 
+    /**
+     * [accounts]' listed files, newest first by their message's time and then by id, those after [after] (a time and
+     * an id, the last file of the batch before) when given: Media's files, a batch at a time ([org.liberationdata.mail.search.MediaSearch]).
+     */
+    fun listedFiles(accounts: Collection<String>, after: Pair<Long, String>?, limit: Int): List<AttachmentNode> {
+        if (accounts.isEmpty()) return emptyList()
+        return pm.query(
+            QuerySpecification.withStatement(
+                """
+                MATCH (a:Attachment) WHERE a.account IN ${'$'}accounts AND a.listed = true
+                  AND (a.at < ${'$'}at OR (a.at = ${'$'}at AND a.id < ${'$'}id))
+                RETURN properties(a) ORDER BY a.at DESC, a.id DESC LIMIT ${'$'}n
+                """.trimIndent(),
+            ).bind(mapOf("accounts" to accounts.toList(), "at" to (after?.first ?: Long.MAX_VALUE), "id" to (after?.second ?: ""), "n" to limit))
+                .transform(AttachmentNode::class.java),
+        )
+    }
+
     fun attachment(id: String): AttachmentNode? = pm.query(
         QuerySpecification.withStatement("MATCH (a:Attachment {id: \$id}) RETURN properties(a)")
             .bind(mapOf("id" to id)).transform(AttachmentNode::class.java),

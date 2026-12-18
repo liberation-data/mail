@@ -6,7 +6,7 @@ import { delimiter, join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import svc from './service.cjs'
 
-const { findRunning, freePort, holders, installDistJars, mailCommand, paths, serviceCommand, serviceStatus, signInFromError, stopChild, waitForService } = svc
+const { findRunning, freePort, holders, installDistJars, mailCommand, paths, serviceCommand, serviceReady, serviceStatus, signInFromError, stopChild, waitForService } = svc
 
 const scratch = () => mkdtempSync(join(tmpdir(), 'mail-electron-'))
 
@@ -26,6 +26,9 @@ const mailService = (status = STATUS) => (req, res) => {
   if (req.url === '/api/sync/status') {
     res.setHeader('content-type', 'application/json')
     res.end(JSON.stringify(status))
+  } else if (req.url === '/api/ready') {
+    res.setHeader('content-type', 'application/json')
+    res.end(JSON.stringify({ service: 'mail', ready: true }))
   } else {
     res.statusCode = 404
     res.end()
@@ -113,6 +116,23 @@ describe('freePort', () => {
 })
 
 describe('serviceStatus and waitForService', () => {
+  it('waits on the ready check, not the status: a status that counts slowly does not hold the start up', async () => {
+    const slow = (req, res) => {
+      if (req.url === '/api/sync/status') return void setTimeout(() => res.end(JSON.stringify(STATUS)), 3000)
+      mailService()(req, res)
+    }
+    const started = Date.now()
+    expect(await waitForService(await listen(slow), { timeoutMs: 2000, intervalMs: 10 })).toMatchObject({ ready: true })
+    expect(Date.now() - started).toBeLessThan(1000)
+  })
+
+  it('knows a Mail service by its ready check, and nothing else that answers', async () => {
+    expect(await serviceReady(await listen(mailService()))).toMatchObject({ service: 'mail' })
+    await new Promise(resolve => { server.close(resolve) })
+    server = null
+    expect(await serviceReady(await listen((_, res) => res.end('{"ready":true}')))).toBeNull()
+  })
+
   it('know a Mail service by its status, and nothing else that answers', async () => {
     expect(await serviceStatus(await listen(mailService()))).toMatchObject({ running: false })
     await new Promise(resolve => { server.close(resolve) })
@@ -128,7 +148,7 @@ describe('serviceStatus and waitForService', () => {
   })
 
   it('waits for the service, and fails at once when it has stopped', async () => {
-    expect(await waitForService(await listen(mailService()), { timeoutMs: 1000, intervalMs: 10 })).toMatchObject({ running: false })
+    expect(await waitForService(await listen(mailService()), { timeoutMs: 1000, intervalMs: 10 })).toMatchObject({ service: 'mail' })
     const port = await freePort()
     await expect(waitForService(`http://127.0.0.1:${port}`, { timeoutMs: 100, intervalMs: 10 })).rejects.toThrow(/did not answer/)
     const started = Date.now()
@@ -164,6 +184,42 @@ describe('findRunning', () => {
       argsOf: async pid => (pid === 12 ? ['java', 'org.liberationdata.mail.MainKt', 'serve', '--port', String(port)] : lines[pid]),
     })
     expect(found.reuse).toMatchObject({ pid: 12, url })
+  })
+
+  it('reuses a serve whose status counts slowly, by its ready check; and an older serve with no ready check, by its status', async () => {
+    const slow = (req, res) => {
+      if (req.url === '/api/sync/status') return // counts for longer than any ask waits
+      mailService()(req, res)
+    }
+    const serve = port => async () => ['java', 'org.liberationdata.mail.MainKt', 'serve', '--port', String(port)]
+    let url = await listen(slow)
+    const started = Date.now()
+    expect((await findRunning('/x/mail.db', { find: async () => [12], argsOf: serve(new URL(url).port) })).reuse).toMatchObject({ pid: 12, url })
+    expect(Date.now() - started).toBeLessThan(3000)
+    server.closeAllConnections()
+    await new Promise(resolve => { server.close(resolve) })
+    const older = (req, res) => (req.url === '/api/ready' ? ((res.statusCode = 404), res.end()) : mailService()(req, res))
+    url = await listen(older)
+    expect((await findRunning('/x/mail.db', { find: async () => [12], argsOf: serve(new URL(url).port) })).reuse).toMatchObject({ pid: 12, url, status: { running: false } })
+  }, 20000)
+
+  it('still carries a reused serve’s lastError, so an expired sign-in shows, though its ready check names none', async () => {
+    const lastError = 'Refreshing the OAuth token failed: HTTP 400 invalid_grant'
+    const url = await listen(mailService({ ...STATUS, lastError }))
+    const serve = async () => ['java', 'org.liberationdata.mail.MainKt', 'serve', '--port', String(new URL(url).port)]
+    const found = await findRunning('/x/mail.db', { find: async () => [12], argsOf: serve })
+    expect(found.reuse.status.lastError).toBe(lastError)
+  })
+
+  it('refuses a process that is not Mail, whether it answers /api/ready with 404 or with another shape', async () => {
+    for (const handler of [(_, res) => ((res.statusCode = 404), res.end()), (req, res) => res.end('{"ready":true,"running":true}')]) {
+      const url = await listen(handler)
+      const serve = async () => ['java', 'org.liberationdata.mail.MainKt', 'serve', '--port', String(new URL(url).port)]
+      expect(await findRunning('/x/mail.db', { find: async () => [12], argsOf: serve })).toEqual({ busy: { pid: 12, command: 'serve' } })
+      server.closeAllConnections()
+      await new Promise(resolve => { server.close(resolve) })
+      server = null
+    }
   })
 
   it('says busy for a sync (or a serve that doesn’t answer), so the app’s own service doesn’t sync too', async () => {
