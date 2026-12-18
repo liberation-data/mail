@@ -307,7 +307,7 @@ export const THREADS: readonly Thread[] = [
           'Added as item 4. Things to bring on the night:\n\n- your membership card\n- a plate to share\n- ideas for the spring ride calendar\n\n' +
           'Kai\n-- \nKai Nakamura\nRide captain, Ridgeline Trail Club\n\n' +
           'On Mon 14 Dec 2026 at 1:30 pm, Sam Whitlock wrote:\n> Can we add the junior coaching grant? Ten minutes is plenty.\n>\n> Sam\n>\n' +
-          '> > On Mon 14 Dec 2026 at 3:30 am, Kai Nakamura <kai@trailclub.example> wrote:\n> > > Draft agenda for the AGM, Thursday 7 pm at the clubhouse:\n>>>\n>>> 1. Treasurer\'s report\n>>> 2. Trail fund: new drainage on the Fern Gully descent\n>>> 3. Ride captains for next season',
+          '> On Mon 14 Dec 2026 at 3:30 am, Kai Nakamura <kai@trailclub.example> wrote:\n> > Draft agenda for the AGM, Thursday 7 pm at the clubhouse:\n>>\n>> 1. Treasurer\'s report\n>> 2. Trail fund: new drainage on the Fern Gully descent\n>> 3. Ride captains for next season',
       },
     ],
   },

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { historyStart, linkify, parseBody } from './plainText'
 import type { MailBlock } from './plainText'
+import { THREADS } from './data'
 
 const para = (text: string): MailBlock => ({ kind: 'para', text })
 
@@ -56,6 +57,17 @@ describe('the attribution line', () => {
   it('is found inside a quote too, for the history it quotes', () => {
     const [outer] = parseBody('> Sure.\n>\n> On Sun, Kai wrote:\n>> Thursday?')
     expect(outer).toEqual({ kind: 'quote', blocks: [para('Sure.'), { kind: 'quote', attribution: 'On Sun, Kai wrote:', blocks: [para('Thursday?')] }] })
+  })
+
+  it('sits at its own level, no deeper: in the quote it is part of, above the deeper quote it introduces', () => {
+    const body = THREADS.find(t => t.id === 't-agm')!.messages.find(m => m.id === 'm-agm-3')!.body
+    const [, , , , history] = parseBody(body)
+    expect(history).toMatchObject({ kind: 'quote', attribution: 'On Mon 14 Dec 2026 at 1:30 pm, Sam Whitlock wrote:' })
+    const inner = (history as { blocks: readonly MailBlock[] }).blocks
+    expect(inner.map(b => b.kind)).toEqual(['para', 'para', 'quote'])
+    expect(inner[2]).toMatchObject({ kind: 'quote', attribution: expect.stringMatching(/^On Mon 14 Dec 2026 at 3:30 am, Kai Nakamura/) })
+    const agenda = (inner[2] as { blocks: readonly MailBlock[] }).blocks
+    expect(agenda.map(b => b.kind)).toEqual(['para', 'list'])
   })
 
   it('leaves any other line ending in a colon a paragraph, and the history starts there', () => {
@@ -140,6 +152,12 @@ describe('linkify', () => {
   it('links nothing but http(s) and mailto', () => {
     expect(links('javascript:alert(1) data:text/html,<b> file:///etc/passwd ftp://a.example')).toEqual([])
     expect(links('just https:// alone')).toEqual([])
+  })
+
+  it('takes time in proportion to the text, not its square, on a long line with no spaces', () => {
+    const t = performance.now()
+    for (const s of ['a-'.repeat(50_000), 'a.'.repeat(50_000), 'a+'.repeat(50_000)]) expect(linkify(s)).toEqual([{ text: s }])
+    expect(performance.now() - t).toBeLessThan(500)
   })
 
   it('gives back the text whole, with or without links', () => {

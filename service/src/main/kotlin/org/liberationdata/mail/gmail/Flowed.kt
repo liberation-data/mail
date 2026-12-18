@@ -11,7 +11,7 @@ package org.liberationdata.mail.gmail
  *  - A space after the quote marks (or at the start of an unquoted line) is "stuffing", put there so a line starting
  *    with ">" or "From " stays text: it is taken off.
  *  - `delsp=yes`: the space marking a cut is not the writer's (a language without spaces between words); it goes too.
- *  - The signature separator "-- " is never a cut.
+ *  - The signature separator "-- " is never a cut, and an empty or all-space line never joins the line above it.
  */
 object Flowed {
 
@@ -32,10 +32,14 @@ object Flowed {
             val level = raw.takeWhile { it == '>' }.length
             var line = raw.substring(level)
             if (line.startsWith(' ')) line = line.substring(1)
+            // An empty or all-space line is a paragraph break, even after a cut (text labelled flowed that has a
+            // space at the end of every line, as some programs send, keeps its paragraphs).
+            val blank = line.isBlank()
+            if (blank) line = ""
             // A different level ends a paragraph even if its last line was cut: RFC 3676 4.5.
-            if (open && level != depth) flush()
+            if (open && (level != depth || blank)) flush()
             val signature = line == "-- "
-            val cut = !signature && line.endsWith(' ')
+            val cut = !signature && !blank && line.endsWith(' ')
             if (cut && delSp) line = line.dropLast(1)
             if (!open) {
                 flush()

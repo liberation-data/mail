@@ -26,6 +26,13 @@ class FlowedTest {
     }
 
     @Test
+    fun `an empty or all-space line stays a paragraph break, even after a line ending in a space`() {
+        assertEquals("One \n\nTwo", Flowed.decode("One \r\n\r\nTwo", delSp = false))
+        assertEquals("One\n\nTwo", Flowed.decode("One \n   \nTwo", delSp = true))
+        assertEquals("> a \n>\n> b", Flowed.decode("> a \n> \n> b", delSp = false))
+    }
+
+    @Test
     fun `stuffing is taken off, delsp drops the cut's space, the signature separator stays`() {
         assertEquals(">not a quote", Flowed.decode(" >not a quote", delSp = false))
         assertEquals("日本語の文章", Flowed.decode("日本語の \r\n文章", delSp = true))

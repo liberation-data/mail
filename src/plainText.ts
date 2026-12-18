@@ -112,8 +112,11 @@ export function historyStart(blocks: readonly MailBlock[]): number {
 /** A run of text, or a link in it. */
 export type Segment = { readonly text: string; readonly href?: string }
 
-/** Web addresses with their scheme, mailto: ones, and bare mail addresses. Nothing else becomes a link. */
-const LINK = /\b(?:https?:\/\/|mailto:)[^\s<>"]+|\b[\w.%+-]+@[a-z\d-]+(?:\.[a-z\d-]+)*\.[a-z]{2,}\b/gi
+/**
+ * Web addresses with their scheme, mailto: ones, and bare mail addresses. Nothing else becomes a link. A mail address
+ * is tried only from the start of a run of its characters, so a long line of them costs one pass, not its square.
+ */
+const LINK = /\b(?:https?:\/\/|mailto:)[^\s<>"]+|(?<![\w.%+-])[\w.%+-]+@[a-z\d-]+(?:\.[a-z\d-]+)*\.[a-z]{2,}\b/gi
 
 /** Text cut into runs and links. A link's trailing punctuation is the sentence's, and a ")" only its own if it opened one. */
 export function linkify(text: string): Segment[] {
