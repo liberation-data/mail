@@ -8,7 +8,11 @@ import java.security.MessageDigest
  * proved it holds the same key ([Attestation]). A secret: [toString] hides it, and nothing logs it or puts it in a URL.
  */
 class FornaxKey(private val secret: String) {
-    init { require(secret.isNotEmpty()) { "an empty key" } }
+    init {
+        require(secret.isNotEmpty()) { "an empty key" }
+        // Visible ASCII only, as a Bearer token is: the JDK's exception for a header value it refuses quotes the value.
+        require(secret.all { it in '!'..'~' }) { "a key with a character a header can't carry" }
+    }
 
     /** The Authorization header's value. Only [FornaxModels] sends it, after the server attested. */
     internal fun bearer(): String = "Bearer $secret"

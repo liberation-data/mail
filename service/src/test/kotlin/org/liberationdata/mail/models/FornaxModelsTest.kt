@@ -35,6 +35,8 @@ class FornaxModelsTest {
     /** Whether the fake answers the attestation (false: another program has the port). */
     @Volatile private var attesting = true
     private val asked = ConcurrentLinkedQueue<Asked>()
+    /** Each X-Desk-Challenge the fake was sent. */
+    private val challenges = ConcurrentLinkedQueue<String>()
     /** The answer for a path; default answers below. */
     @Volatile private var answer: (HttpExchange, Asked) -> Pair<Int, String>? = { _, _ -> null }
 
@@ -46,6 +48,7 @@ class FornaxModelsTest {
                 val a = Asked(ex.requestMethod, ex.requestURI.path, ex.requestHeaders.getFirst("Authorization"), ex.requestHeaders.getFirst("X-Fornax-Priority"),
                     if (bytes.isEmpty()) null else json.readTree(bytes))
                 asked += a
+                ex.requestHeaders.getFirst("X-Desk-Challenge")?.let { challenges += it }
                 // fornax-server answers a challenge on any response, before the key is checked.
                 if (attesting) attestor.answer(ex.requestHeaders)?.let { ex.responseHeaders.add("X-Desk-Attestation", it) }
                 val (status, body) = when {
@@ -220,7 +223,8 @@ class FornaxModelsTest {
         assertFailsWith<ModelsException.NoServer> { m.embed(listOf("x")) }
         answer = { _, _ -> null }
         m.embed(listOf("x"))
-        assertEquals(2, asked.count { it.path == "/health" }, "health asked again after the refusal")
+        // Attested before each of the three requests: found, attested again, then found again after the refusal.
+        assertEquals(3, asked.count { it.path == "/health" }, "health asked again after the refusal")
     }
 
     @Test
@@ -243,6 +247,27 @@ class FornaxModelsTest {
         assertEquals(keyed, asked.count { it.auth != null }, "the key went to a port that didn't attest")
         assertEquals(0, asked.count { it.path == "/v1/chat/completions" })
         assertEquals(2, asked.count { it.path == "/v1/embeddings" })
+    }
+
+    @Test
+    fun `the server is attested before every request, with a fresh nonce, and one that stops attesting is never sent the key`() {
+        writeServerJson()
+        val m = models()
+        m.embed(listOf("x"))
+        m.embed(listOf("x"))
+        // One attestation per keyed request, each its own nonce.
+        assertEquals(2, asked.count { it.path == "/health" })
+        assertEquals(2, challenges.map { it.substringBefore('.') }.toSet().size)
+        // Its pid still alive (gone to another process) and its port another program's, within the 30 s between looks.
+        val keyed = asked.count { it.auth != null }
+        attesting = false
+        assertFailsWith<ModelsException.NoServer> { m.embed(listOf("x")) }
+        assertEquals(keyed, asked.count { it.auth != null }, "the key went to a port that didn't attest")
+        assertEquals(2, asked.count { it.path == "/v1/embeddings" })
+        attesting = true
+        m.status(check = true)
+        m.embed(listOf("x"))
+        assertEquals(3, asked.count { it.path == "/v1/embeddings" })
     }
 
     @Test

@@ -372,8 +372,47 @@ class ServerDiscoveryTest {
         nonces.forEach { n -> assertEquals(22, n.length); assertEquals(16, java.util.Base64.getUrlDecoder().decode(n).size); assertTrue(n.all { it.isLetterOrDigit() || it == '-' || it == '_' }) }
     }
 
+    // fornax#939's own test vector ("How a client reads it", step 2): the token is bytes 0x00..0x1f as base64url, K the
+    // SHA-256 of its UTF-8 text. The answer header's surrounding whitespace is stripped, and nothing else forgiven.
+    @Test
+    fun `the contract's test vector`() {
+        val key = FornaxKey("AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8")
+        val k = key.attestationKey()
+        assertEquals("ea866a757e4c38babfa8127cbe9a409d3e1f93a00ff1488ff735fcf917afffd0", k.joinToString("") { "%02x".format(it) })
+        val nonce = "AAECAwQFBgcICQoLDA0ODw"
+        assertEquals("AAECAwQFBgcICQoLDA0ODw.-fsYBf4lDIv7wwNLARIy0gdd3ywnvRfN-Lvbo3Ootlg", Attestation.challenge(k, nonce))
+        val answer = "pyF9GCQnqaXXUSBj4TeQYihg6rPwtS8CWFuQHDHQlhU"
+        assertTrue(Attestation.answered(k, nonce, listOf(answer)))
+        assertTrue(Attestation.answered(k, nonce, listOf(" $answer\t")))
+        for (wrong in listOf("$answer=", answer.lowercase(), "\"$answer\"", answer.dropLast(1), "Bearer $answer", "$answer.", ""))
+            assertFalse(Attestation.answered(k, nonce, listOf(wrong)), wrong)
+    }
+
+    @Test
+    fun `a key that can't be a header value is no key, and never shows in an exception`() {
+        // The JDK's "invalid header value" exception quotes the whole value: the key would be in it, and so in a log.
+        for (bad in listOf("tok\nen", "tok en", "tok\u00e9n", "tok\u0000en")) {
+            val e = runCatching { FornaxKey(bad) }.exceptionOrNull()
+            assertIs<IllegalArgumentException>(e, bad)
+            assertFalse(bad in e.toString(), e.toString())
+        }
+        write(file().replace(token, "$token\\n"))
+        assertIs<Found.NotRunning>(discovery().find())
+        assertTrue(attestAsked.isEmpty())
+    }
+
+    @Test
+    fun `a file over 64 KiB is not read`() {
+        val pad = " ".repeat(ServerDiscovery.MAX_BYTES)
+        write(file().replace("}", "$pad}"))
+        assertIs<Found.NotRunning>(discovery().find())
+        assertTrue(attestAsked.isEmpty())
+        write(file().replace("}", " ".repeat(ServerDiscovery.MAX_BYTES - file().length) + "}"))
+        assertIs<Found.Running>(discovery().find())
+    }
+
     /** How a fake process at the port answers GET /health. */
-    enum class Mode { RIGHT, RIGHT_BUT_401, WRONG_KEY, ECHO_CHALLENGE, MISSING, DUPLICATED, JOINED, LATE, ACCEPTS_TOKEN }
+    enum class Mode { RIGHT, RIGHT_BUT_401, RIGHT_BUT_REDIRECT, WRONG_KEY, ECHO_CHALLENGE, MISSING, DUPLICATED, JOINED, LATE, ACCEPTS_TOKEN }
 
     /** A fake process on loopback in [mode]: every Authorization header it was sent is in [auths] (null for none). */
     private class Fake(val mode: Mode, token: String) : AutoCloseable {
@@ -394,6 +433,8 @@ class ServerDiscoveryTest {
                     if (ex.requestURI.path == "/health") when (mode) {
                         Mode.RIGHT -> answer?.let { h.add("X-Desk-Attestation", it) }
                         Mode.RIGHT_BUT_401 -> { status = 401; answer?.let { h.add("X-Desk-Attestation", it) } }
+                        // Any status counts, but a redirect is never followed: the key would go where it points.
+                        Mode.RIGHT_BUT_REDIRECT -> { status = 307; h.add("Location", "/elsewhere"); answer?.let { h.add("X-Desk-Attestation", it) } }
                         Mode.WRONG_KEY -> wrong.answer(ex.requestHeaders)?.let { h.add("X-Desk-Attestation", it) }
                         Mode.ECHO_CHALLENGE -> h.add("X-Desk-Attestation", ex.requestHeaders.getFirst("X-Desk-Challenge").substringAfter('.'))
                         Mode.MISSING -> {}
@@ -417,6 +458,8 @@ class ServerDiscoveryTest {
         override fun close() = server.stop(0)
     }
 
+    private val ATTESTING = setOf(Mode.RIGHT, Mode.RIGHT_BUT_401, Mode.RIGHT_BUT_REDIRECT)
+
     @Test
     fun `only a process that proves it holds the key attests, and none is ever sent the key to prove it`() {
         for (mode in Mode.entries) {
@@ -424,7 +467,7 @@ class ServerDiscoveryTest {
                 val started = System.nanoTime()
                 val ok = Attestation.attests(fake.url, FornaxKey(token))
                 val took = (System.nanoTime() - started) / 1_000_000
-                assertEquals(mode == Mode.RIGHT || mode == Mode.RIGHT_BUT_401, ok, mode.name)
+                assertEquals(mode in ATTESTING, ok, mode.name)
                 assertTrue(fake.auths.isEmpty(), "$mode was sent ${fake.auths}")
                 assertEquals(listOf("/health"), fake.paths.toList(), mode.name)
                 if (mode == Mode.LATE) assertTrue(took < 2_800, "a late answer is waited for 2 s, not $took ms")
@@ -443,7 +486,7 @@ class ServerDiscoveryTest {
                 val d = ServerDiscovery(env = mapOf("FORNAX_DATA_DIR" to dir.toString())::get, hostName = { "test-box" }, pidAlive = { true }, log = { logs += it })
                 val models = FornaxModels(d, log = { logs += it })
                 val result = runCatching { models.embed(listOf("x")) }
-                if (mode == Mode.RIGHT || mode == Mode.RIGHT_BUT_401) {
+                if (mode in ATTESTING) {
                     assertTrue(result.isSuccess, "$mode: $result")
                     // The challenge first, with no key; only then the request, with it.
                     assertEquals(listOf("/health", "/v1/embeddings"), fake.paths.toList(), mode.name)

@@ -26,7 +26,7 @@ import java.util.Locale
  *   - A file is believed only when it is this user's alone (POSIX: not a link, no group or other permissions; the
  *     server writes it 0600), and its url is http on loopback with a port that matches `port`. Then the stale check: a
  *     dead pid is stale, with no call; otherwise the process at the url has to prove it holds the key ([Attestation]),
- *     within 2 s, before the key is ever sent. `pidStarted` is informational (start times move with wall-clock steps and
+ *     within 2 s, before the key is ever sent, and again before every request that carries it. `pidStarted` is informational (start times move with wall-clock steps and
  *     differ across pid namespaces): read for the log, never compared; one that isn't an ISO-8601 instant is a damaged
  *     file. Mail never deletes the file (the next server overwrites it under its lock), and never starts a server.
  *
@@ -146,13 +146,13 @@ class ServerDiscovery(
     }
 
     /**
-     * Whether [server], found earlier, still has a live process. Cheap: no file read, no request. Asked before each
-     * request, so a server that has gone is never sent the key; the process's start time isn't compared (fornax#939:
-     * `pidStarted` is informational). What it can't see is the server dying, its pid going to another process and its
-     * port to another program, all between two attestations: [FornaxModels] attests again whenever it looks again (every
-     * 30 s, on Check again, and after any refusal or lost connection), which keeps that window short.
+     * Whether [server], found earlier, is still the one found: its process alive, and what answers at its url proves
+     * again, to a fresh nonce, that it holds the key. Asked before every request that carries the key, so a server that
+     * died, its pid gone to another process and its port to another program between two requests, is never sent it.
+     * One loopback round trip; the process's start time isn't compared (fornax#939: `pidStarted` is informational).
      */
-    fun stillRunning(server: FornaxServer): Boolean = runCatching { pidAlive(server.pid) }.getOrDefault(false)
+    fun stillRunning(server: FornaxServer): Boolean =
+        runCatching { pidAlive(server.pid) && attest(server.url, server.key) }.getOrDefault(false)
 
     /** [find], saying in the log when what is found changes. */
     fun findAndSay(before: Found?): Found = find().also { now -> if (before == null || words(now) != words(before)) log(words(now)) }
