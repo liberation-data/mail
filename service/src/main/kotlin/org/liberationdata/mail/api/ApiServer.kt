@@ -247,8 +247,18 @@ class ApiServer(
             segments.size == 5 && segments[1] == "attachments" && segments[3] == "pages" -> page(ex, segments[2], segments[4], shown)
             segments == listOf("api", "search") -> {
                 val limit = (q["limit"]?.toIntOrNull() ?: 30).coerceIn(1, 200)
-                val hits = if (q["files"] == "1") searchFiles(shown, q["q"].orEmpty(), limit) else search(shown, q["q"].orEmpty(), limit)
+                val from = q["from"].orEmpty().split(',').map { it.trim().lowercase() }.filter { '@' in it }.take(20)
+                val hits = when {
+                    q["q"].isNullOrBlank() && from.isNotEmpty() -> searchFrom(shown, from, limit)
+                    q["files"] == "1" -> searchFiles(shown, q["q"].orEmpty(), limit)
+                    else -> search(shown, q["q"].orEmpty(), limit)
+                }
                 send(ex, 200, mapOf("query" to q["q"], "hits" to hits))
+            }
+            segments == listOf("api", "sender") -> {
+                val address = q["address"]?.trim()?.lowercase()?.takeIf { '@' in it } ?: return send(ex, 400, mapOf("error" to "address needed"))
+                val before = q["before"]?.toLongOrNull() ?: Long.MAX_VALUE
+                send(ex, 200, mapOf("address" to address, "earlier" to shown.sumOf { store.sentBefore(it, address, before) }))
             }
             else -> send(ex, 404, mapOf("error" to "not found"))
         }
@@ -618,6 +628,22 @@ class ApiServer(
         return best.map { h ->
             val m = messages[h.messageId]
             HitJson(rendered[h.threadId]!!, h.score, h.messageId, h.passage, m?.fromEmail?.let { PersonJson(it, m.fromName ?: people[it]?.name) }, iso(m?.at))
+        }
+    }
+
+    /**
+     * Mail from [senders] (Show mail from this sender), newest first: each thread once, with the newest message from
+     * them as its passage's place. No words, so no score but order.
+     */
+    private fun searchFrom(shown: Set<String>, senders: List<String>, limit: Int): List<HitJson> {
+        val ids = LinkedHashSet<String>()
+        for (account in shown) for (email in senders) ids += store.threadsFrom(account, email, limit * 3)
+        val threads = store.threadsById(ids).filter { it.account in shown && it.mailbox != null && it.mailbox != "spam" }
+            .sortedByDescending { it.lastAt ?: 0 }.take(limit)
+        val rendered = render(threads)
+        return rendered.mapIndexed { i, t ->
+            val m = t.messages.lastOrNull { it.from?.email in senders }
+            HitJson(t, (rendered.size - i).toDouble(), m?.id ?: t.latest.id.orEmpty(), null, m?.from, m?.at)
         }
     }
 

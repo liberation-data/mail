@@ -56,7 +56,10 @@ export interface Message {
    * (GitHub sends as "<whoever acted> <notifications@github.com>"), so the person's one name would be wrong.
    */
   readonly fromName?: string
+  /** Everyone it went to: To and Cc together, as replies and the list use it. */
   readonly to: readonly string[]
+  /** Those of `to` who were Cc, for the reader to show apart. */
+  readonly cc?: readonly string[]
   /** ISO time. */
   readonly at: string
   /** The text: the whole body, or for real mail its snippet until the body has come (`loaded` false). */
@@ -114,6 +117,8 @@ export const PEOPLE: readonly Person[] = [
   { id: 'airline', name: 'Southern Air', email: 'trips@southernair.example', org: 'Southern Air', hue: 190 },
   { id: 'grocer', name: 'Fresh Lane Grocer', email: 'hello@freshlane.example', org: 'Fresh Lane', hue: 60 },
   { id: 'gear', name: 'Summit Gear Co.', email: 'deals@summitgear.example', org: 'Summit Gear', hue: 15 },
+  // Made up, as all of these: a first-time sender borrowing Harbour Bank's name from another domain (senderCheck.ts).
+  { id: 'lookalike', name: 'Harbour Bank', email: 'security@harbourbank-alerts.example', hue: 140 },
 ]
 
 /** People the Mail service named (see source.ts), by id: their address. */
@@ -251,6 +256,7 @@ export const THREADS: readonly Thread[] = [
         id: 'm-agent-2',
         from: 'priya',
         to: ['noah', ME],
+        cc: [ME],
         at: ago(27),
         body: 'Agree on the runtime. But we need a cap per run, otherwise a stuck tool burns the whole budget before anyone notices. Something like 3 tries and a total of 60 s.',
       },
@@ -395,6 +401,23 @@ export const THREADS: readonly Thread[] = [
         to: [ME],
         at: ago(11),
         body: 'A payment of $900.00 to HARBOURSIDE REALTY was made from your Everyday account.',
+      },
+    ],
+  },
+  {
+    id: 't-lookalike',
+    subject: 'Unusual sign-in to your account',
+    mailbox: 'inbox',
+    unread: true,
+    flagged: false,
+    messages: [
+      {
+        id: 'm-lookalike-1',
+        from: 'lookalike',
+        fromName: 'Harbour Bank Security',
+        to: [ME],
+        at: ago(9),
+        body: 'We noticed a sign-in to your Everyday account from a new device. If this was not you, confirm your details within 24 hours to keep your account open.\n\nHarbour Bank Security',
       },
     ],
   },

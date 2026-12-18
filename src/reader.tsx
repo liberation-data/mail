@@ -9,9 +9,12 @@ import { inReadingOrder, useLoadImages, useNewestFirst } from './readingPrefs'
 import { parsePlain } from '@liberation-data/desk/editor'
 import type { Block } from '@liberation-data/desk/editor'
 import { loadBodies, SOURCE } from './source'
-import { threadsShowing } from './store'
+import { accountHolding, threadsShowing } from './store'
 import { Avatar, Commands, FileThumb, fullDate, MODELS, ModelNote, snippet, when } from './ui'
 import { openQuickLook } from './quickLook'
+import { SenderName, SentFrom, useBrands, useSenderClaim } from './senderCard'
+import type { CardActions } from './senderCard'
+import type { Brands } from './senderCheck'
 import { useCommand } from '@liberation-data/desk/react'
 
 /*
@@ -115,21 +118,72 @@ function Body({ m }: { readonly m: Message }) {
   )
 }
 
+/** A message's head: who it is from (with their address beside the name when the name misleads), to whom, when. */
+function MessageHead({ m, isOpen, toggle, actions, brands }: {
+  readonly m: Message
+  readonly isOpen: boolean
+  readonly toggle: () => void
+  readonly actions: CardActions
+  readonly brands: Brands
+}) {
+  const claim = useSenderClaim(m, brands)
+  // New message goes from the account this message came to, in a conversation that spans two.
+  const account = accountHolding(m.id)
+  const here: CardActions = account ? { ...actions, onNewMessage: address => actions.onNewMessage(address, account) } : actions
+  const fromName = m.fromName ?? person(m.from).name
+  const cc = new Set(m.cc ?? [])
+  const names = (ids: readonly string[]) =>
+    ids.map((id, i) => (
+      <span key={id}>
+        {i > 0 && ', '}
+        <SenderName id={id} actions={here} />
+      </span>
+    ))
+  const to = m.to.filter(id => !cc.has(id))
+  return (
+    <div className="message-head" data-open={isOpen || undefined}>
+      {/* The whole head opens and folds the message; the names on it open their cards, above it. */}
+      <button type="button" className="message-toggle" aria-expanded={isOpen} aria-label={`${fromName}, ${fullDate(m.at)}`} onClick={toggle} />
+      <Avatar id={m.from} size={36} {...(m.fromName ? { name: m.fromName } : {})} />
+      <span className="message-who">
+        <span className="message-from">
+          {isOpen ? <strong><SenderName id={m.from} name={fromName} actions={here} claim={claim} /></strong> : <strong>{fromName}</strong>}
+          {claim && <SentFrom address={person(m.from).email} />}
+        </span>
+        {isOpen ? (
+          <span className="message-to">
+            {to.length > 0 && <>To: {names(to)}</>}
+            {to.length > 0 && cc.size > 0 && ' · '}
+            {cc.size > 0 && <>Cc: {names([...cc])}</>}
+          </span>
+        ) : (
+          <span className="message-snippet">{snippet(m)}</span>
+        )}
+      </span>
+      <time dateTime={m.at} title={fullDate(m.at)}>{when(m.at)}</time>
+    </div>
+  )
+}
+
 export function Reader({
   thread,
   wasUnread,
   onReply,
+  actions,
   back,
 }: {
   readonly thread: Thread | undefined
   /** Unread when it was chosen: choosing marks it read before it gets here. */
   readonly wasUnread?: boolean
   readonly onReply: (mode: 'reply' | 'replyAll' | 'forward') => void
+  /** What a sender card's New message and Show mail from this sender do. */
+  readonly actions: CardActions
   /** Opened from the media grid: a way back to it. */
   readonly back?: { readonly label: string; readonly onBack: () => void }
 }) {
   const [open, setOpen] = useState<ReadonlySet<string>>(new Set())
   const desk = useDesk()
+  const brands = useBrands()
 
   // Real mail: its bodies, fetched now if the service hasn't yet: those of each thread whose messages it shows, again
   // when another thread joins the conversation while it is open (loadBodies skips any loaded or loading).
@@ -180,7 +234,6 @@ export function Reader({
   }
 
   const people = [...new Set(thread.messages.flatMap(m => [m.from, ...m.to]))].filter(id => id !== ME)
-  const showPerson = (id: string) => desk.open('person', { route: id })
   const toggle = (id: string) =>
     setOpen(prev => {
       const next = new Set(prev)
@@ -208,7 +261,7 @@ export function Reader({
           {people.map((id, i) => (
             <span key={id}>
               {i > 0 && ', '}
-              <button type="button" className="link" onClick={() => showPerson(id)}>{person(id).name}</button>
+              <SenderName id={id} actions={actions} />
             </span>
           ))}
           {thread.messages.length > 1 && <span className="reader-count"> · {thread.messages.length} messages</span>}
@@ -225,18 +278,7 @@ export function Reader({
           const isOpen = open.has(m.id)
           return (
             <li key={m.id} className="message" data-message={m.id} data-open={isOpen || undefined}>
-              <button type="button" className="message-head" aria-expanded={isOpen} onClick={() => toggle(m.id)}>
-                <Avatar id={m.from} size={36} {...(m.fromName ? { name: m.fromName } : {})} />
-                <span className="message-who">
-                  <strong>{m.fromName ?? person(m.from).name}</strong>
-                  {isOpen ? (
-                    <span className="message-to">To: {m.to.map(id => (id === ME ? 'Me' : person(id).name)).join(', ')}</span>
-                  ) : (
-                    <span className="message-snippet">{snippet(m)}</span>
-                  )}
-                </span>
-                <time dateTime={m.at} title={fullDate(m.at)}>{when(m.at)}</time>
-              </button>
+              <MessageHead m={m} isOpen={isOpen} toggle={() => toggle(m.id)} actions={actions} brands={brands} />
               {isOpen && (
                 <div className="message-body">
                   <Body m={m} />

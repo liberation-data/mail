@@ -35,6 +35,9 @@ describe('the Mail service as a source', () => {
       [ME, ['ada@example.org', 'bo@example.net'], 'Saturday?'],
       ['ada@example.org', [ME], 'See you then'],
     ])
+    // To and Cc together in `to`; `cc` says who was Cc, for the reader.
+    expect(t.messages[0]!.cc).toEqual(['bo@example.net'])
+    expect(t.messages[1]).not.toHaveProperty('cc')
     // A name seen once is kept.
     expect(people.find(p => p.id === 'ada@example.org')?.name).toBe('Ada Lindqvist')
     expect(people.find(p => p.id === 'bo@example.net')?.name).toBe('Bo')
@@ -231,6 +234,55 @@ describe('the service, live', () => {
     const unread = await source.searchService({ topic: ['kiwi'], unread: true }, new Set(['h2']), f)
     expect(unread.map(h => h.thread.id)).toEqual(['h1', 'h2'])
     expect((await source.searchService({ topic: ['kiwi'], has: 'pdf' }, undefined, f)).length).toBe(0)
+  })
+
+  it('a search by sender alone asks the service for their mail', async () => {
+    const { f, asked } = fakeFetch({ '/api/search': () => ({ hits: [] }) })
+    await source.searchService({ from: { label: 'ada@example.org', ids: ['ada@example.org'] }, topic: [] }, undefined, f)
+    expect(asked).toEqual(['/api/search?q=&limit=200&from=ada%40example.org'])
+    // With words too, the words are searched and the sender narrows here, as before.
+    await source.searchService({ from: { label: 'Ada', ids: ['ada@example.org'] }, topic: ['kiwi'] }, undefined, f)
+    expect(asked[1]).toBe('/api/search?q=kiwi&limit=200')
+  })
+})
+
+describe('earlier mail from a sender (first-time senders)', () => {
+  it('counts the made-up mailbox’s own', async () => {
+    const { earlierIn, earlierMail } = await import('./source')
+    const { THREADS } = await import('./data')
+    expect(earlierIn(THREADS, new Set(['noah']), '2100-01-01T00:00:00Z')).toBeGreaterThan(1)
+    expect(earlierIn(THREADS, new Set(['noah']), '2000-01-01T00:00:00Z')).toBe(0)
+    // The look-alike sender has nothing before its one message; Tess has mail from before now.
+    const lookalike = THREADS.find(t => t.id === 't-lookalike')!.messages[0]!
+    expect(await earlierMail('security@harbourbank-alerts.example', lookalike.at)).toBe(0)
+    expect(await earlierMail('Tess@Harbourside.example', '2100-01-01T00:00:00Z')).toBeGreaterThan(0)
+  })
+
+  it('asks the service once an address and time, and again after a failure', async () => {
+    vi.resetModules()
+    vi.stubEnv('VITE_MAIL_SOURCE', 'service')
+    try {
+      const source = await import('./source')
+      expect(source.SOURCE).toBe('service')
+      let fail = true
+      const asked: string[] = []
+      const f = (async (input: RequestInfo | URL) => {
+        asked.push(String(input))
+        if (fail) return new Response('{}', { status: 503 })
+        return new Response(JSON.stringify({ address: 'x@example.org', earlier: 0 }), { status: 200 })
+      }) as typeof fetch
+      expect(await source.earlierMail('X@example.org', '2026-12-15T09:00:00.000Z', f)).toBeNull()
+      fail = false
+      expect(await source.earlierMail('x@example.org', '2026-12-15T09:00:00.000Z', f)).toBe(0)
+      expect(await source.earlierMail('x@example.org', '2026-12-15T09:00:00.000Z', f)).toBe(0)
+      expect(asked).toEqual([
+        `/api/sender?address=x%40example.org&before=${Date.UTC(2026, 11, 15, 9)}`,
+        `/api/sender?address=x%40example.org&before=${Date.UTC(2026, 11, 15, 9)}`,
+      ])
+    } finally {
+      vi.unstubAllEnvs()
+      vi.resetModules()
+    }
   })
 })
 

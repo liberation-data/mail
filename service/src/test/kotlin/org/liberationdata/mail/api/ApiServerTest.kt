@@ -205,6 +205,31 @@ class ApiServerTest {
     }
 
     @Test
+    fun `a sender's earlier mail, for the app's first-time sender check`() {
+        // Ada's one message arrived at 1000.
+        assertEquals(0, get("/api/sender?address=${enc("ada@example.org")}&before=1000").second["earlier"])
+        assertEquals(1, get("/api/sender?address=${enc("Ada@Example.org")}&before=1001").second["earlier"])
+        assertEquals(1, get("/api/sender?address=${enc("ada@example.org")}").second["earlier"])
+        assertEquals(0, get("/api/sender?address=${enc("nobody@example.org")}").second["earlier"])
+        assertEquals(400, get("/api/sender?address=nobody").first)
+        assertEquals(400, get("/api/sender").first)
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    @Test
+    fun `search by sender lists their threads, newest first`() {
+        val ada = get("/api/search?q=&from=${enc("ada@example.org")}").second["hits"] as List<Map<String, Any?>>
+        assertEquals(listOf(Ids.thread(acct, "t1")), ada.map { (it["thread"] as Map<String, Any?>)["id"] })
+        assertEquals(Ids.message(acct, "m1"), ada.single()["messageId"])
+        assertEquals("ada@example.org", (ada.single()["from"] as Map<String, Any?>)["email"])
+        val two = get("/api/search?from=${enc("BO@example.net,news@example.com")}").second["hits"] as List<Map<String, Any?>>
+        assertEquals(listOf(Ids.thread(acct, "t2"), Ids.thread(acct, "t3")), two.map { (it["thread"] as Map<String, Any?>)["id"] })
+        assertEquals(emptyList<Any>(), get("/api/search?from=${enc("nobody@example.org")}").second["hits"])
+        // Words given: a search by them, as before (the app narrows by sender itself).
+        assertEquals(emptyList<Any>(), get("/api/search?q=nothing&from=${enc("ada@example.org")}").second["hits"])
+    }
+
+    @Test
     fun `events name the threads that changed, as they change`() {
         val lines = http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:$port/api/events")).build(), HttpResponse.BodyHandlers.ofLines())
         assertEquals(200, lines.statusCode())

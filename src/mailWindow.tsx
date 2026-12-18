@@ -25,6 +25,7 @@ import type { RowAction } from './swipe'
 import { filesIn, filesMatching, MediaGrid, mediaEmpty, mediaWantsMore, threadsOf } from './others'
 import type { Found, MediaKind } from './others'
 import { Reader } from './reader'
+import type { CardActions } from './senderCard'
 import { ANSWERS, chips, isQuestion, literal, marks, search, understand } from './search'
 import type { Filters, Hit } from './search'
 import { asConversations, backToInbox, conversationById, conversationOf, markRead, moveTo, onChangeFailed, placeOf, readerThread, rowHolding, rowKept, rowThreads, setFlagged, setUnread, threadById, threadCount, threadsIn, undo, useThreads } from './store'
@@ -355,6 +356,14 @@ export function MailWindow({
   // From one account's own mailbox (not a search), a reply answers what that mailbox shows: the menu's or the reader's.
   const answering = accountShown && !hits ? account : null
   const answerWith = (mode: 'reply' | 'replyAll' | 'forward') => thread && onCompose(answerRoute(mode, thread.id, answering))
+  // A sender card's buttons: a new message to them from the account the mail came to, and their mail as a search.
+  const cardActions: CardActions = {
+    onNewMessage: (address, from) => onCompose(newMessageRoute(from ?? thread?.account ?? null, address)),
+    onShowFrom: address => {
+      setQuery(`from:${address}`)
+      setScope('all')
+    },
+  }
   useCommand(Commands.reply, () => answerWith('reply'), { enabled: Boolean(thread) })
   useCommand(Commands.replyAll, () => answerWith('replyAll'), { enabled: Boolean(thread) })
   useCommand(Commands.forward, () => answerWith('forward'), { enabled: Boolean(thread) })
@@ -682,6 +691,7 @@ export function MailWindow({
       thread={thread}
       wasUnread={Boolean(thread && (thread.unread || rowKept(thread, kept)))}
       onReply={answerWith}
+      actions={cardActions}
       back={mediaPlace ? { label: filters ? 'Matching Media' : 'Media', onBack: () => setReading(false) } : undefined}
     />
   )

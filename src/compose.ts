@@ -54,15 +54,25 @@ export const appendOriginal = (state: EditorState, original: string): Transactio
  * whose mailbox was showing. A reply's or forward's may name that account too, "<mode>@<address>:<thread id>"
  * ([answerRoute]); one without it (any saved before) reads the whole conversation.
  */
-export function composeRoute(route: string): { mode: ComposeMode; threadId: string | null; account: string | null } {
+export function composeRoute(route: string): { mode: ComposeMode; threadId: string | null; account: string | null; to?: string } {
   const at = route.indexOf(':')
-  const named = at < 0 ? route : route.slice(0, at)
+  let named = at < 0 ? route : route.slice(0, at)
   const rest = at < 0 ? null : route.slice(at + 1) || null
+  // A new message to someone: "new=<their address, URI-encoded>", so it holds no colon or @ of its own.
+  let to: string | undefined
+  if (named.startsWith('new=')) {
+    try {
+      to = decodeURIComponent(named.slice(4)) || undefined
+    } catch {
+      to = undefined
+    }
+    named = 'new'
+  }
   const by = named.indexOf('@')
   const kind = by < 0 ? named : named.slice(0, by)
   const scope = by < 0 ? null : named.slice(by + 1) || null
   const mode: ComposeMode = kind === 'reply' || kind === 'replyAll' || kind === 'forward' ? kind : 'new'
-  return mode === 'new' ? { mode, threadId: null, account: named === 'new' ? rest : null } : { mode, threadId: rest, account: scope }
+  return mode === 'new' ? { mode, threadId: null, account: named === 'new' ? rest : null, ...(to ? { to } : {}) } : { mode, threadId: rest, account: scope }
 }
 
 /**
@@ -72,8 +82,14 @@ export function composeRoute(route: string): { mode: ComposeMode; threadId: stri
 export const answerRoute = (mode: Exclude<ComposeMode, 'new'>, threadId: string, account: string | null): string =>
   account ? `${mode}@${account}:${threadId}` : `${mode}:${threadId}`
 
-/** A new message's route, starting from [account] when one's mailbox is showing. */
-export const newMessageRoute = (account: string | null): string => (account ? `new:${account}` : 'new')
+/**
+ * A new message's route, starting from [account] when one's mailbox is showing, or (the sender card's New message)
+ * the account the mail came to; [to] fills the To field.
+ */
+export const newMessageRoute = (account: string | null, to?: string): string => {
+  const kind = to ? `new=${encodeURIComponent(to)}` : 'new'
+  return account ? `${kind}:${account}` : kind
+}
 
 /**
  * The account a message goes from: a reply's own thread's, else the one chosen, else the thread's, else (a new message)

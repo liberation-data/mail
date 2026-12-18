@@ -643,6 +643,22 @@ class MailStore(file: Path) : AutoCloseable {
         )
     }
 
+    /**
+     * How many messages [email] sent to [account] that arrived before [before] (epoch millis): none makes a
+     * first-time sender, whose name the app checks more closely (the app's senderCheck.ts).
+     */
+    fun sentBefore(account: String, email: String, before: Long): Long = count(
+        "MATCH (m:Message) WHERE m.account = \$a AND m.fromEmail = \$e AND m.at < \$b RETURN count(m)",
+        mapOf("a" to account, "e" to email.lowercase(), "b" to before),
+    )
+
+    /** The threads holding [account]'s newest [limit] messages from [email], newest first, each once. */
+    fun threadsFrom(account: String, email: String, limit: Int): List<String> = pm.query(
+        QuerySpecification.withStatement(
+            "MATCH (m:Message) WHERE m.account = \$a AND m.fromEmail = \$e RETURN properties(m) ORDER BY m.at DESC LIMIT \$limit",
+        ).bind(mapOf("a" to account, "e" to email.lowercase(), "limit" to limit)).transform(MessageNode::class.java),
+    ).map { it.threadId }.distinct()
+
     fun people(emails: Collection<String>): Map<String, PersonNode> {
         if (emails.isEmpty()) return emptyMap()
         return pm.query(
