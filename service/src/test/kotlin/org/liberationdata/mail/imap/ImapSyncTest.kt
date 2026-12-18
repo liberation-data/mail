@@ -16,6 +16,7 @@ import org.liberationdata.mail.gmail.Ids
 import org.liberationdata.mail.store.ContentFiles
 import org.liberationdata.mail.store.MailStore
 import org.liberationdata.mail.store.Place
+import org.liberationdata.mail.store.conversationOf
 import org.liberationdata.mail.sync.ContentFetcher
 import java.nio.file.Files
 import java.util.Date
@@ -109,6 +110,31 @@ class ImapSyncTest {
         assertEquals(6L, store.account(acct)!!.messagesTotal)
         // Read-only: nothing on the server was marked read.
         assertEquals(2, folder("INBOX").unseenCount)
+    }
+
+    @Test
+    fun `a reply with References only, and one from a mail app that sends no threading headers, join what they answer`() {
+        append("INBOX", message("Plans for the lake", id = "lake@example.com"), at = 1_700_000_000_000)
+        append("INBOX", MimeMessage(session).apply {
+            setFrom(InternetAddress("Tess <tess@example.com>"))
+            setRecipients(Message.RecipientType.TO, email)
+            setSubject("Boat hire")
+            setText("Which boat?")
+            saveChanges()
+            setHeader("Message-ID", "<boat@example.com>")
+            setHeader("References", "<lake@example.com>")
+        }, at = 1_700_000_100_000)
+        // An old mail app's reply: a Re: subject and no In-Reply-To or References.
+        append("Sent", message("Re: Plans for the lake", from = email, to = "tess@example.com", id = "old-app@example.org"), Flags.Flag.SEEN, at = 1_700_000_200_000)
+        append("INBOX", message("Re: Plans for the lake", from = "Stranger <someone@example.net>", to = "list@example.net", id = "stranger@example.net"), at = 1_700_000_300_000)
+        sync()
+
+        fun conv(subject: String, place: Place = Place.INBOX) = inbox(place).first { it.subject == subject }.let { store.thread(it.id)!!.conversationOf }
+        val lake = conv("Plans for the lake")
+        assertEquals(lake, conv("Boat hire"))
+        assertEquals(lake, conv("Re: Plans for the lake", Place.SENT))
+        assertTrue(inbox().filter { it.subject == "Re: Plans for the lake" }.all { store.thread(it.id)!!.conversationOf != lake }, "a stranger's isn't joined")
+        assertEquals(true, store.account(acct)!!.subjectsJoined)
     }
 
     @Test

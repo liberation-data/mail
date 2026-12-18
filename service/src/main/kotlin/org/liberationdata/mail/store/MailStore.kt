@@ -11,6 +11,7 @@ import org.drivine.schema.SchemaManager
 import org.liberationdata.mail.gmail.ParsedMessage
 import java.nio.file.Path
 import java.util.EnumMap
+import java.util.Locale
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
 
@@ -244,9 +245,17 @@ class MailStore(file: Path) : AutoCloseable {
         for (batch in ids.chunked(500)) for (row in pairs(
             "UNWIND \$ids AS id MATCH (m:Message)-[:IS]->(:MessageId {id: id}) RETURN {a: id, b: m.threadId}", batch,
         )) threadsOf.getOrPut(row.first) { HashSet() } += row.second
-        val groups = related.map { (t, rel) -> rel.flatMap { threadsOf[it].orEmpty() }.toSet() + t }.filter { it.size > 1 }
-        if (groups.isEmpty()) return
-        val threads = groups.flatten().distinct()
+        mergeThreads(related.map { (t, rel) -> rel.flatMap { threadsOf[it].orEmpty() }.toSet() + t })
+    }
+
+    /**
+     * Makes the threads of each of [groups] one conversation, joining any they are part of already, under the smallest
+     * id of those joined, and publishes the threads moved. Call in a transaction.
+     */
+    private fun mergeThreads(groups: List<Set<String>>) {
+        val joins = groups.filter { it.size > 1 }
+        if (joins.isEmpty()) return
+        val threads = joins.flatten().distinct()
         val conv = HashMap<String, String>()
         for (batch in threads.chunked(500)) for (row in pairs(
             "UNWIND \$ids AS id MATCH (t:Thread {id: id}) RETURN {a: t.id, b: coalesce(t.conversation, t.id)}", batch,
@@ -254,7 +263,7 @@ class MailStore(file: Path) : AutoCloseable {
         // Union-find over conversation ids: each group's conversations become one, under the smallest id.
         val parent = HashMap<String, String>()
         fun find(x: String): String { var r = x; while (parent[r] != null && parent[r] != r) r = parent[r]!!; return r }
-        for (g in groups) {
+        for (g in joins) {
             val cs = g.mapNotNull { conv[it] }.map(::find).distinct().sorted()
             for (c in cs.drop(1)) parent[c] = cs.first()
         }
@@ -293,9 +302,135 @@ class MailStore(file: Path) : AutoCloseable {
         }
     }
 
+    /**
+     * The one fallback of threads from headers, JWZ's: a reply whose mail app sent no In-Reply-To or References
+     * ([Subjects.headerless]) joins the conversation of the latest message before it, within [Subjects.WINDOW_MS],
+     * with the same subject ([MessageNode.subjectKey]), in the same account, and between the same people
+     * ([Subjects.between]); a guess never joins two accounts' mail (headers do, being exact). Either side may
+     * be among [nodes]: mail arrives newest first, so the reply is often held before what it answers. Messages whose
+     * headers aren't read yet are never joined by their subject: Gmail's own thread stands until they are, and nor is
+     * mail in Spam or the Trash ([Subjects.binned]), on either side. Call in a transaction, after [nodes] are saved.
+     */
+    private fun joinBySubject(nodes: List<MessageNode>) {
+        // Spam and the Trash by the stored labels, below: [nodes] may have been read before a move out of the Trash.
+        val keyed = nodes.filter { it.subjectKey != null && it.at != null }
+        if (keyed.isEmpty()) return
+        // Each key's messages around [nodes]' times, by the subject's index and then by time: one range a key.
+        val ranges = keyed.groupBy { it.subjectKey!! }.map { (k, ms) ->
+            mapOf("k" to k, "lo" to ms.minOf { it.at!! } - Subjects.WINDOW_MS, "hi" to ms.maxOf { it.at!! } + Subjects.WINDOW_MS)
+        }
+        val pool = HashMap<String, MessageNode>()
+        for (batch in ranges.chunked(500)) for (m in pm.query(
+            QuerySpecification.withStatement(BY_SUBJECT).bind(mapOf("rows" to batch)).transform(MessageNode::class.java),
+        )) pool[m.id] = m
+        val fresh = keyed.associateBy { it.id }
+        // The stored copy where there is one: [nodes] may have been read before a relabel (into the Trash, say).
+        for (m in keyed) pool.putIfAbsent(m.id, m)
+        val own = accounts().map { it.email.lowercase(Locale.ROOT) }.toSet()
+        val groups = ArrayList<Set<String>>()
+        for (same in pool.values.filter { it.at != null && !Subjects.binned(it) }.groupBy { it.subjectKey }.values) {
+            if (same.size < 2) continue
+            val byTime = same.sortedWith(compareBy({ it.at }, { it.id }))
+            for ((i, reply) in byTime.withIndex()) {
+                if (!Subjects.headerless(reply)) continue
+                val answered = (i - 1 downTo 0).asSequence().map { byTime[it] }
+                    .takeWhile { reply.at!! - it.at!! <= Subjects.WINDOW_MS }
+                    // A copy of the reply itself (in another folder) is not what it answers.
+                    .firstOrNull { it.account == reply.account && !(reply.messageId != null && it.messageId == reply.messageId) && Subjects.between(it, reply, own) }
+                    ?: continue
+                if ((reply.id in fresh || answered.id in fresh) && reply.threadId != answered.threadId) groups += setOf(reply.threadId, answered.threadId)
+            }
+        }
+        mergeThreads(groups)
+    }
+
+    /**
+     * Keys every stored message of [account] by its subject, then joins its replies without threading headers by
+     * them ([joinBySubject]), [batch] at a time, each batch in its own transaction: once per account, for mail stored
+     * before. Gives the count of replies looked at. Ends between batches once [stop] says so, the rest not done.
+     */
+    fun joinStoredSubjects(account: String, batch: Int = 500, stop: () -> Boolean = { false }): Int {
+        var after = ""
+        while (true) {
+            if (stop()) return 0
+            val rows = pm.query(
+                QuerySpecification.withStatement(
+                    "MATCH (m:Message) WHERE m.account = \$a AND m.subject IS NOT NULL AND m.id > \$after RETURN {a: m.id, b: m.subject} ORDER BY m.id LIMIT \$n",
+                ).bind(mapOf("a" to account, "after" to after, "n" to batch)).transform(Map::class.java),
+            )
+            if (rows.isEmpty()) break
+            val keys = rows.mapNotNull { r -> Subjects.key(r["b"] as String)?.let { mapOf("m" to r["a"], "k" to it) } }
+            if (keys.isNotEmpty()) transaction { exec("UNWIND \$rows AS r MATCH (m:Message {id: r.m}) SET m.subjectKey = r.k", mapOf("rows" to keys)) }
+            after = rows.last()["a"] as String
+        }
+        // With every key set, each reply finds what it answers whatever batch that was in.
+        after = ""
+        var n = 0
+        while (true) {
+            if (stop()) return n
+            val nodes = pm.query(
+                QuerySpecification.withStatement(
+                    """
+                    MATCH (m:Message) WHERE m.account = ${'$'}a AND m.subjectKey IS NOT NULL AND m.idsRead = true
+                      AND m.inReplyTo IS NULL AND m.id > ${'$'}after
+                    RETURN properties(m) ORDER BY m.id LIMIT ${'$'}n
+                    """.trimIndent(),
+                ).bind(mapOf("a" to account, "after" to after, "n" to batch)).transform(MessageNode::class.java),
+            )
+            if (nodes.isEmpty()) return n
+            val replies = nodes.filter(Subjects::headerless)
+            if (replies.isNotEmpty()) transaction { joinBySubject(replies) }
+            n += replies.size
+            after = nodes.last().id
+        }
+    }
+
+    /**
+     * How the conversations from headers differ from Gmail's own threads in [account], counts only, for checking
+     * threads from headers on real mail: of its Gmail threads, how many are joined with another of its threads
+     * ([ThreadingComparison.joined]: a reply Gmail split off), and how many hold messages that no header links to the
+     * rest ([ThreadingComparison.unlinked]: Gmail joined them by subject, or wrongly). Messages whose headers aren't
+     * read yet are left out.
+     */
+    fun threadingComparison(account: String): ThreadingComparison {
+        @Suppress("UNCHECKED_CAST")
+        val rows = pm.query(
+            QuerySpecification.withStatement(
+                "MATCH (m:Message) WHERE m.account = \$a AND m.idsRead = true RETURN {t: m.threadId, i: m.messageId, r: m.inReplyTo, refs: m.references}",
+            ).bind(mapOf("a" to account)).transform(Map::class.java),
+        )
+        val byThread = rows.groupBy { it["t"] as String }
+        var unlinked = 0
+        for (ms in byThread.values) {
+            if (ms.size < 2) continue
+            // Messages are linked when they name a Message-ID in common: their own, one they answer or refer to.
+            val parent = IntArray(ms.size) { it }
+            fun find(x: Int): Int { var r = x; while (parent[r] != r) r = parent[r]; return r }
+            val owner = HashMap<String, Int>()
+            for ((i, m) in ms.withIndex()) {
+                val names = listOfNotNull(m["i"] as String?, m["r"] as String?) + ((m["refs"] as List<*>?)?.filterIsInstance<String>().orEmpty())
+                for (id in names) {
+                    val o = owner.putIfAbsent(id, i) ?: continue
+                    parent[find(i)] = find(o)
+                }
+            }
+            if (ms.indices.map(::find).distinct().size > 1) unlinked++
+        }
+        @Suppress("UNCHECKED_CAST")
+        val conv = pm.query(
+            QuerySpecification.withStatement("MATCH (t:Thread) WHERE t.account = \$a AND t.conversation IS NOT NULL RETURN {a: t.id, b: t.conversation}")
+                .bind(mapOf("a" to account)).transform(Map::class.java),
+        ).map { (it["a"] as String) to (it["b"] as String) }
+        // A conversation's own thread names none: it is the conversation's id. Only threads counted above count (a
+        // thread deleted for good may still be a conversation's id; another account's never is one of these).
+        val members = conv.groupBy({ it.second }, { it.first }).mapValues { (c, ts) -> (ts + c).filter { it in byThread } }
+        val joined = members.values.filter { it.size > 1 }.sumOf { it.size }
+        return ThreadingComparison(threads = byThread.size, joined = joined, unlinked = unlinked)
+    }
+
     @Suppress("UNCHECKED_CAST")
-    private fun pairs(cypher: String, batch: List<String>): List<Pair<String, String>> =
-        pm.query(QuerySpecification.withStatement(cypher).bind(mapOf("ids" to batch)).transform(Map::class.java))
+    private fun pairs(cypher: String, ids: List<String>): List<Pair<String, String>> =
+        pm.query(QuerySpecification.withStatement(cypher).bind(mapOf("ids" to ids)).transform(Map::class.java))
             .map { (it["a"] as String) to (it["b"] as String) }
 
     /**
@@ -380,13 +515,16 @@ class MailStore(file: Path) : AutoCloseable {
             exec(
                 """
                 UNWIND ${'$'}rows AS r MATCH (m:Message {id: r.m})
-                SET m.messageId = r.messageId, m.inReplyTo = r.inReplyTo, m.references = r.references, m.idsRead = true
+                SET m.messageId = r.messageId, m.inReplyTo = r.inReplyTo, m.references = r.references, m.idsRead = true,
+                    m.subjectKey = r.subjectKey
                 """,
-                mapOf("rows" to nodes.map { mapOf("m" to it.id, "messageId" to it.messageId, "inReplyTo" to it.inReplyTo, "references" to it.references) }),
+                mapOf("rows" to nodes.map { mapOf("m" to it.id, "messageId" to it.messageId, "inReplyTo" to it.inReplyTo, "references" to it.references, "subjectKey" to (it.subjectKey ?: Subjects.key(it.subject))) }),
             )
             // Linked only for messages still held: a deleted one's headers would leave a Message-ID no message is, with links.
             val held = nodes.chunked(500).flatMap { b -> ids("UNWIND \$ids AS id MATCH (m:Message {id: id}) RETURN m.id", b.map { it.id }) }.toHashSet()
-            linkThreading(nodes.filter { it.id in held })
+            val linked = nodes.filter { it.id in held }
+            linkThreading(linked)
+            joinBySubject(linked)
         }
     }
 
@@ -417,6 +555,7 @@ class MailStore(file: Path) : AutoCloseable {
             gom.saveAll(messages.map { it.node })
             gom.saveAll(messages.map { it.node.threadId }.distinct().map { ThreadNode(id = it, account = account, providerId = it.substringAfterLast(":t:")) })
             linkThreading(messages.map { it.node })
+            joinBySubject(messages.map { it.node })
             val ids = messages.map { it.node.id }
             exec(
                 """
@@ -915,6 +1054,8 @@ class MailStore(file: Path) : AutoCloseable {
 
         /** The threads of each conversation in `$ids` that another thread names: `{a: conversation, b: thread}`. */
         internal const val MEMBERS_BY_CONVERSATION = "UNWIND \$ids AS id MATCH (t:Thread {conversation: id}) RETURN {a: id, b: t.id}"
+        /** Messages by subject key, each `$rows` row's key within its times: `{k, lo, hi}` ([joinBySubject]). */
+        internal const val BY_SUBJECT = "UNWIND \$rows AS r MATCH (m:Message {subjectKey: r.k}) WHERE m.at >= r.lo AND m.at <= r.hi RETURN properties(m)"
         /** The thread whose id each conversation in `$ids` is, when it names none (a conversation by its own id). */
         internal const val MEMBERS_BY_ID = "UNWIND \$ids AS id MATCH (t:Thread {id: id}) WHERE t.conversation IS NULL RETURN {a: id, b: t.id}"
 
@@ -940,3 +1081,6 @@ fun MessageNode.facts() = MessageFacts(
     snippet = snippet,
     hasAttachments = hasAttachments == true,
 )
+
+/** How threads from headers differ from Gmail's threads in one account: see [MailStore.threadingComparison]. */
+data class ThreadingComparison(val threads: Int, val joined: Int, val unlinked: Int)

@@ -56,6 +56,11 @@ data class AccountNode(
      * threading headers were kept before conversations were.
      */
     val conversationsJoined: Boolean? = null,
+    /**
+     * Its stored messages have been keyed by subject and joined by it once ([MailStore.joinStoredSubjects]): for mail
+     * stored before replies without threading headers were joined by their subjects.
+     */
+    val subjectsJoined: Boolean? = null,
 )
 
 /**
@@ -102,6 +107,11 @@ data class MessageNode(
     val references: List<String>? = null,
     /** Its threading headers have been read (true even when it has none): those stored before were read again once. */
     val idsRead: Boolean? = null,
+    /**
+     * Its subject as a reply without threading headers is matched by ([Subjects.key]): null for none, or one too
+     * common to join messages by.
+     */
+    @RangeIndex val subjectKey: String? = null,
 )
 
 /**
