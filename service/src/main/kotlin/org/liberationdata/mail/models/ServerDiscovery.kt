@@ -37,7 +37,10 @@ import java.util.concurrent.TimeoutException
  *     before anything is read, every folder from the <host> folder's real path up to and including the home folder (up
  *     to / when the data directory is outside it) has to be the user's or root's and writable by no one else, group
  *     included; a root-owned sticky folder (as /tmp) is allowed above the <host> folder, as there only an entry's owner
- *     can rename it. A link on the way that another user owns is refused too. Then no other user can rename, replace or
+ *     can rename it. A link on the way that another user owns is refused too, in a link's target as well; and so is any
+ *     folder the path as named, or a link's target, passes through on the way (a link's own folder, one a `..` climbs
+ *     out of) that fails the same rule, home's parents aside. A relative data directory is refused (what it is relative
+ *     to can't be checked). Then no other user can rename, replace or
  *     add anything on the path, so a file or folder swapped in after the checks (a FIFO, or their own server.json, put
  *     back after) can't happen, rather than being raced. A folder that fails is named, with its fix ("… can be written
  *     by others: run chmod go-w …"). There are no group-membership heuristics: a group-writable folder (umask 002) is
@@ -141,15 +144,17 @@ class ServerDiscovery(
             ?: return Found.NotRunning("server.json unreadable")
         val format = node.get("format")
         if (format == null || !format.isIntegralNumber) return Found.NotRunning("server.json has no format")
+        // Jackson's asInt and asLong wrap a number too big for them (2^32 + 1 is 1): such a one is no server.
+        if (!format.canConvertToInt()) return Found.NotRunning("server.json format ${format.asText()}")
         if (format.asInt() > FORMAT) return Found.NeedsUpdate(format.asInt())
         if (format.asInt() != FORMAT) return Found.NotRunning("server.json format ${format.asInt()}")
         val url = node.get("url")?.takeIf { it.isTextual }?.asText()?.let { runCatching { URI(it) }.getOrNull() }
-        val pid = node.get("pid")?.takeIf { it.isIntegralNumber }?.asLong()
+        val pid = node.get("pid")?.takeIf { it.isIntegralNumber && it.canConvertToLong() }?.asLong()
         val token = node.get("token")?.takeIf { it.isTextual }?.asText()?.takeIf { it.isNotEmpty() }
         if (url == null || pid == null || token == null) return Found.NotRunning("server.json incomplete")
         // Always loopback, by the contract: a file naming anywhere else is not believed, so the key never leaves this computer.
         if (url.scheme != "http" || url.host !in LOOPBACK || url.rawUserInfo != null || url.port !in 1..65535) return Found.NotRunning("server.json names a server not on this computer")
-        val port = node.get("port")?.takeIf { it.isIntegralNumber }?.asInt()
+        val port = node.get("port")?.takeIf { it.isIntegralNumber && it.canConvertToInt() }?.asInt()
         if (port != url.port) return Found.NotRunning("server.json's port isn't its url's")
         val pidStarted = node.get("pidStarted")?.let { f -> f.takeIf { it.isTextual }?.asText()?.let { runCatching { Instant.parse(it) }.getOrNull() } ?: return Found.NotRunning("server.json's pidStarted unreadable") }
         if (!pidAlive(pid)) return Found.NotRunning("stale server.json: pid $pid is gone")
@@ -210,7 +215,9 @@ class ServerDiscovery(
      * ([ownersAlone]; the server writes it 0600) before and after the read, the same file.
      */
     private fun readChecked(named: Path): ByteArray {
-        val lexical = named.parent.toAbsolutePath()
+        val lexical = named.parent
+        // Relative to the working folder, which the checks below can't follow: as fornax-cli would resolve it isn't known either.
+        if (!lexical.isAbsolute) throw NotBelieved("the data directory ${lexical.parent} isn't an absolute path, so server.json under it isn't read")
         val folder = runCatching { lexical.toRealPath() }.getOrNull()?.takeIf { Files.isDirectory(it, LinkOption.NOFOLLOW_LINKS) }
             ?: throw NotBelieved("no server.json")
         foldersSafe(lexical, folder)?.let { throw NotBelieved(it) }
@@ -229,19 +236,40 @@ class ServerDiscovery(
      *  - every folder from [folder] up to and including the home folder's real path (up to / when [folder] isn't in
      *    it) is this user's or root's, and neither group- nor other-writable; except that a root-owned sticky folder
      *    (as /tmp) is fine above [folder], since there only an entry's owner can rename or remove it;
-     *  - no link on [lexical]'s way to it, nor in a link's target, is owned by another user (it could be pointed elsewhere at any time).
+     *  - no link on [lexical]'s way to it, nor in a link's target, is owned by another user (it could be pointed elsewhere at any time);
+     *  - every folder [lexical] names on the way, and each link's target names, passes the same rule (a root-owned sticky
+     *    one included), but for home's own parents (as above): a link's own folder, or one a `..` climbs out of, is
+     *    looked in as the path is resolved, so its owner could swap what is found there even when the real path is safe.
      * No group-membership heuristics: group-writable is refused. Not checked where there are no POSIX permissions.
      */
     private fun foldersSafe(lexical: Path, folder: Path): String? {
         if (Files.getFileAttributeView(folder, PosixFileAttributeView::class.java, LinkOption.NOFOLLOW_LINKS) == null) return null
         fun ours(owner: String) = owner == user || owner == "root"
+        val home = runCatching { Path.of(this.home).toRealPath() }.getOrElse { Path.of(this.home).toAbsolutePath().normalize() }
+        val homeNamed = Path.of(this.home).toAbsolutePath()
+        /** Why another user could change [dir] (rename or add what is in it), or null; a root-owned sticky one only when [stickyOk]. */
+        fun unsafe(dir: Path, stickyOk: Boolean): String? {
+            val attrs = runCatching { Files.readAttributes(dir, java.nio.file.attribute.PosixFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS) }.getOrNull()
+                ?: return "$dir can't be checked, so server.json under it isn't read"
+            val owner = runCatching { ownerOf(dir) }.getOrNull() ?: return "the owner of $dir can't be read, so server.json under it isn't read"
+            if (!ours(owner)) return "$dir belongs to another user ($owner), so server.json under it isn't read"
+            val perms = attrs.permissions()
+            val writable = PosixFilePermission.GROUP_WRITE in perms || PosixFilePermission.OTHERS_WRITE in perms
+            val stickyRoot = stickyOk && owner == "root" &&
+                runCatching { (Files.getAttribute(dir, "unix:mode", LinkOption.NOFOLLOW_LINKS) as Int) and STICKY != 0 }.getOrDefault(false)
+            return if (writable && !stickyRoot) "$dir can be written by others: run chmod go-w $dir" else null
+        }
         // Every link the resolution meets, in a link's target too (relative ones from their folder's real path).
         fun links(path: Path, depth: Int): String? {
             if (depth > MAX_LINKS) return "$path has too many links on the way, so server.json reached through it isn't read"
             val root = path.root ?: return null
             for (i in 0 until path.nameCount) {
                 val step = root.resolve(path.subpath(0, i + 1))
-                if (!Files.isSymbolicLink(step)) continue
+                if (!Files.isSymbolicLink(step)) {
+                    // A folder looked in on the way (home's parents aside, as for the real path); the <host> folder itself is checked strictly below.
+                    if (!(home.startsWith(step) && step != home) && !(homeNamed.startsWith(step) && step != homeNamed)) unsafe(step, stickyOk = true)?.let { return it }
+                    continue
+                }
                 val owner = runCatching { ownerOf(step) }.getOrNull() ?: return "the owner of $step can't be read, so server.json reached through it isn't read"
                 if (!ours(owner)) return "$step is a link owned by another user ($owner), so server.json reached through it isn't read"
                 val target = runCatching { step.parent.toRealPath().resolve(Files.readSymbolicLink(step)) }.getOrNull()
@@ -250,24 +278,15 @@ class ServerDiscovery(
             }
             return null
         }
-        links(lexical, 0)?.let { return it }
-        val home = runCatching { Path.of(this.home).toRealPath() }.getOrElse { Path.of(this.home).toAbsolutePath().normalize() }
+        // From the real path up first, so a folder that fails is named as it really is.
         val top = if (folder.startsWith(home)) home else folder.root
         var dir: Path? = folder
         while (dir != null) {
-            val attrs = runCatching { Files.readAttributes(dir, java.nio.file.attribute.PosixFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS) }.getOrNull()
-                ?: return "$dir can't be checked, so server.json under it isn't read"
-            val owner = runCatching { ownerOf(dir) }.getOrNull() ?: return "the owner of $dir can't be read, so server.json under it isn't read"
-            if (!ours(owner)) return "$dir belongs to another user ($owner), so server.json under it isn't read"
-            val perms = attrs.permissions()
-            val writable = PosixFilePermission.GROUP_WRITE in perms || PosixFilePermission.OTHERS_WRITE in perms
-            val stickyRoot = owner == "root" && dir != folder &&
-                runCatching { (Files.getAttribute(dir, "unix:mode", LinkOption.NOFOLLOW_LINKS) as Int) and STICKY != 0 }.getOrDefault(false)
-            if (writable && !stickyRoot) return "$dir can be written by others: run chmod go-w $dir"
+            unsafe(dir, stickyOk = dir != folder)?.let { return it }
             if (dir == top) break
             dir = dir.parent
         }
-        return null
+        return links(lexical, 0)
     }
 
     /**

@@ -285,6 +285,34 @@ class ServerDiscoveryTest {
     }
 
     @Test
+    fun `every folder the path as named passes through is checked, not only where it really is`() {
+        val base = dir.toRealPath()
+        write(file(), folder = base.resolve("me/data/test-box"))
+        // `..` through another user's folder: bob could make x a link (his own) between the checks and the read.
+        val bob = Files.createDirectories(base.resolve("bob/x")).parent
+        val climb = mapOf("FORNAX_DATA_DIR" to "$bob/x/../../me/data")
+        assertEquals(Found.NotRunning("$bob belongs to another user (bob), so server.json under it isn't read"),
+            discovery(climb, owners = mapOf(bob to "bob")).find())
+        // The user's own link, in a folder others may write: they could replace the link (with their own) at any time.
+        val shared = Files.createDirectories(base.resolve("shared"))
+        Files.createSymbolicLink(shared.resolve("l"), base.resolve("me"))
+        chmod("0770", shared)
+        assertEquals(Found.NotRunning("$shared can be written by others: run chmod go-w $shared"),
+            discovery(mapOf("FORNAX_DATA_DIR" to "$shared/l/data")).find())
+        assertTrue(attestAsked.isEmpty())
+        // Put right, both are found.
+        chmod("0700", shared)
+        assertIs<Found.Running>(discovery(mapOf("FORNAX_DATA_DIR" to "$shared/l/data")).find())
+        assertIs<Found.Running>(discovery(climb).find())
+    }
+
+    @Test
+    fun `a relative data dir is refused, as what it is relative to can't be checked`() {
+        assertEquals(Found.NotRunning("the data directory fornax-data isn't an absolute path, so server.json under it isn't read"),
+            discovery(mapOf("FORNAX_DATA_DIR" to "fornax-data")).find())
+    }
+
+    @Test
     fun `an owner that can't be looked up is refused as such, never a crash nor another user`() {
         write(file())
         val host = hostDir.toRealPath()
@@ -520,6 +548,15 @@ class ServerDiscoveryTest {
         assertIs<Found.NotRunning>(discovery().find())
         write(file().replace("\"port\": 54154, ", ""))
         assertIs<Found.NotRunning>(discovery().find())
+        // Numbers too big for their field are taken as they are, never cut down to one that matches (2^32 + 54154, 2^64 + 41237).
+        write(file().replace("\"port\": 54154", "\"port\": 4295021450"))
+        assertIs<Found.NotRunning>(discovery().find())
+        write(file().replace("\"pid\": 41237", "\"pid\": 18446744073709592853"))
+        assertIs<Found.NotRunning>(discovery().find())
+        assertTrue(attestAsked.isEmpty())
+        // A format too big for an int is no server, never format 1 (2^32 + 1).
+        write(file(format = "4294967297"))
+        assertEquals(Found.NotRunning("server.json format 4294967297"), discovery().find())
         assertTrue(attestAsked.isEmpty())
     }
 
