@@ -171,7 +171,7 @@ const joined = list => list.filter(group => group.length).flatMap((group, i) => 
  * message's body takes the role's Undo too: prosemirror-history answers the historyUndo it fires). The rest of that
  * item's group follows it (Paste as quotation after Paste and match style), and a group with no such item goes before
  * the app's items (pageFirst) or after them. rolesStay: such a page item always gives way to the role, which is
- * then the only one (Window's Minimize and Zoom: the page's act on its own windows inside, not the app's window).
+ * then the only one (Window's Minimize and Zoom: the page's act on whichever window is in front, a Desk window inside included; the roles act on the app's window).
  */
 function merge(own, page, { pageFirst = false, inTextField = false, rolesStay = false } = {}) {
   const slots = own.map(item => ({ item, after: [] }));
