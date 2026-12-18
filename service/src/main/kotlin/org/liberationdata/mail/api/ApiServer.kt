@@ -538,7 +538,7 @@ class ApiServer(
      */
     private fun file(ex: HttpExchange, id: String, shown: Set<String>) {
         val (a, path) = localFile(ex, id, shown) ?: return
-        val type = a.mimeType?.lowercase()?.takeIf { Regex("""^[a-z0-9.+-]+/[a-z0-9.+-]+$""").matches(it) } ?: "application/octet-stream"
+        val type = FileKind.type(a.mimeType).takeIf { Regex("""^[a-z0-9.+-]+/[a-z0-9.+-]+$""").matches(it) } ?: "application/octet-stream"
         val inline = FileKind.of(a.mimeType, a.name) == FileKind.PHOTO || type == "application/pdf" || type == "text/plain"
         val name = (a.name ?: "attachment").replace(Regex("""[\p{Cntrl}"\\]"""), "_")
         ex.responseHeaders.set("Content-Type", if (type == "text/plain") "text/plain; charset=utf-8" else type)

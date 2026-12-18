@@ -36,8 +36,8 @@ enum class FileKind(val json: String) {
             return if ('.' in n) n.substringAfterLast('.').lowercase(Locale.ROOT) else ""
         }
 
-        /** A type as it is read: trimmed, lower case, no parameters. */
-        private fun type(mimeType: String?): String = mimeType.orEmpty().substringBefore(';').trim().lowercase(Locale.ROOT)
+        /** A type as it is read: trimmed, lower case, no parameters (what the content endpoint checks and sends). */
+        fun type(mimeType: String?): String = mimeType.orEmpty().substringBefore(';').trim().lowercase(Locale.ROOT)
 
         private fun loose(type: String) = type == "" || type == "application/octet-stream"
 

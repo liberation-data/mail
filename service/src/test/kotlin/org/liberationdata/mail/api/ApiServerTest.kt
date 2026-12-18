@@ -59,6 +59,9 @@ class ApiServerTest {
             // Not in the files list: only served, to show how a picture the window shows, and one it doesn't, are sent.
             AttachmentNode("$m2:a:6", m2, acct, t1, 3000, "6", null, "x.avif", "image/avif", 3, inline = false, listed = false, localPath = files.saveFile("$m2:a:6", "<html><script>alert(1)</script>".toByteArray())),
             AttachmentNode("$m2:a:7", m2, acct, t1, 3000, "7", null, "IMG_7.heic", "image/heic", 3, inline = false, listed = false, localPath = files.saveFile("$m2:a:7", "HEIC".toByteArray())),
+            // Types padded or with parameters: read as FileKind reads them, and sent as the base type only.
+            AttachmentNode("$m2:a:8", m2, acct, t1, 3000, "8", null, "padded.pdf", " Application/PDF ; name=\"x\"", 3, inline = false, listed = false, localPath = files.saveFile("$m2:a:8", "PDF".toByteArray())),
+            AttachmentNode("$m2:a:9", m2, acct, t1, 3000, "9", null, "pic.png", "image/png; x=\"<script>\"", 3, inline = false, listed = false, localPath = files.saveFile("$m2:a:9", "PNG".toByteArray())),
         ))))
         // Another account's file, not signed in here: never served.
         val other = Ids.account("other@example.com")
@@ -202,6 +205,12 @@ class ApiServerTest {
         val heic = raw("/api/attachments/${enc("$m2:a:7")}/content").headers()
         assertEquals("image/heic", heic.firstValue("Content-Type").get())
         assertTrue(heic.firstValue("Content-Disposition").get().startsWith("attachment;"))
+        val padded = raw("/api/attachments/${enc("$m2:a:8")}/content").headers()
+        assertEquals("application/pdf", padded.firstValue("Content-Type").get())
+        assertTrue(padded.firstValue("Content-Disposition").get().startsWith("inline;"))
+        val withParameters = raw("/api/attachments/${enc("$m2:a:9")}/content").headers()
+        assertEquals("image/png", withParameters.firstValue("Content-Type").get())
+        assertTrue(withParameters.firstValue("Content-Disposition").get().startsWith("inline;"))
         assertEquals(404, raw("/api/attachments/nope/content").statusCode())
     }
 

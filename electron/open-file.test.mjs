@@ -35,6 +35,10 @@ describe('the name a file is opened under', () => {
     expect(safeName('a\u0000b|c.pdf')).toBe('a_b_c.pdf')
     expect(safeName(`${'x'.repeat(300)}.pdf`)).toHaveLength(120)
   })
+  it('opens every photo and text kind the service names (FileKind), never an SVG or a web page', () => {
+    for (const name of ['a.jfif', 'a.avif', 'a.ICO', 'a.text', 'a.markdown', 'a.yml', 'a.yaml', 'a.md', 'a.tsv']) expect(safeName(name), name).toBe(name.toLowerCase())
+    for (const name of ['a.svg', 'a.htm', 'a.xhtml']) expect(safeName(name), name).toBeNull()
+  })
   it('refuses a kind that could run a program, and one with no ending', () => {
     for (const name of ['setup.exe', 'run.sh', 'app.desktop', 'x.AppImage', 'doc.pdf.js', 'invoice.html', 'readme', '.pdf']) expect(safeName(name), name).toBeNull()
   })

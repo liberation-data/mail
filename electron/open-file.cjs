@@ -14,8 +14,8 @@ const PREFIX = 'liberation-mail-open-';
 
 /** Kinds a viewer or an editor opens: pictures, PDFs, documents, text, sound and video, archives. Never a program. */
 const OPENS = new Set([
-  'pdf', 'jpg', 'jpeg', 'png', 'gif', 'webp', 'heic', 'heif', 'bmp', 'tif', 'tiff',
-  'txt', 'csv', 'tsv', 'md', 'rtf', 'log', 'json', 'xml', 'ics', 'vcf',
+  'pdf', 'jpg', 'jpeg', 'jfif', 'png', 'gif', 'webp', 'avif', 'ico', 'heic', 'heif', 'bmp', 'tif', 'tiff',
+  'txt', 'text', 'csv', 'tsv', 'md', 'markdown', 'rtf', 'log', 'json', 'xml', 'yml', 'yaml', 'ics', 'vcf',
   'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'odt', 'ods', 'odp', 'pages', 'numbers', 'key', 'epub',
   'mp3', 'm4a', 'wav', 'ogg', 'flac', 'aac', 'mp4', 'm4v', 'mov', 'webm', 'mkv', 'avi',
   'zip', 'eml',
