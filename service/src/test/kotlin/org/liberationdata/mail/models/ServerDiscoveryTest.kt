@@ -168,8 +168,66 @@ class ServerDiscoveryTest {
             assertIs<Found.NotRunning>(discovery().find(), url)
         }
         assertTrue(attestAsked.isEmpty())
-        write(file(url = "http://127.0.0.1:54154/some/path?x=1"))
-        assertEquals(URI("http://127.0.0.1:54154"), assertIs<Found.Running>(discovery().find()).server.url)
+    }
+
+    @Test
+    fun `a url with anything after the port is refused, never cut down to one that is believed (fornax-api's parse)`() {
+        // A client appends paths to the url: a fragment would swallow "/health", a path or query would change it.
+        for (url in listOf("http://127.0.0.1:54154/", "http://127.0.0.1:54154/some/path?x=1", "http://127.0.0.1:54154?x=1",
+            "http://127.0.0.1:54154#f", "http://127.0.0.1:54154/v1")) {
+            write(file(url = url))
+            assertEquals(Found.NotRunning("server.json's url isn't a server's: it has more than a scheme, host and port"), discovery().find(), url)
+        }
+        assertTrue(attestAsked.isEmpty())
+    }
+
+    @Test
+    fun `a token that isn't RFC 6750's b64token is refused, as fornax-api's parse refuses it`() {
+        for (bad in listOf("tok!en", "tok,en", "a=b", "=", "tok%en", "tok#en", "tok:en")) {
+            write(file().replace(token, bad))
+            assertEquals(Found.NotRunning("server.json's token isn't a bearer token"), discovery().find(), bad)
+        }
+        assertTrue(attestAsked.isEmpty())
+        for (good in listOf("abc==", "A-Z._~+/9", "x")) {
+            write(file().replace(token, good))
+            assertIs<Found.Running>(discovery().find(), good)
+        }
+    }
+
+    @Test
+    fun `version and started are required, started an instant, and pid at least 1, as fornax-api's parse has them`() {
+        for (bad in listOf(file().replace("\"version\": \"0.4.5\",", ""), file().replace("\"0.4.5\"", "45"), file().replace("\"0.4.5\"", "null"))) {
+            write(bad)
+            assertEquals(Found.NotRunning("server.json incomplete"), discovery().find(), bad)
+        }
+        for (bad in listOf(file().replace(", \"started\": \"2026-12-18T05:12:09Z\"", ""), file().replace("\"2026-12-18T05:12:09Z\"", "1766034729"))) {
+            write(bad)
+            assertEquals(Found.NotRunning("server.json incomplete"), discovery().find(), bad)
+        }
+        for (bad in listOf("yesterday", "", "2026-12-18")) {
+            write(file().replace("2026-12-18T05:12:09Z", bad))
+            assertEquals(Found.NotRunning("server.json's started unreadable"), discovery().find(), bad)
+        }
+        for (bad in listOf("0", "-1", "-41237")) {
+            write(file().replace("\"pid\": 41237", "\"pid\": $bad"))
+            assertEquals(Found.NotRunning("server.json's pid isn't a process's"), discovery().find(), bad)
+        }
+        assertTrue(attestAsked.isEmpty())
+        write(file())
+        val server = assertIs<Found.Running>(discovery().find()).server
+        assertEquals("2026-12-18T05:12:09Z", server.started)
+    }
+
+    @Test
+    fun `a file with anything after its JSON, or not UTF-8, is refused, as fornax-api's parse refuses it`() {
+        for (bad in listOf(file() + " x", file() + " {}", file() + ",")) {
+            write(bad)
+            assertEquals(Found.NotRunning("server.json unreadable"), discovery().find(), bad)
+        }
+        write(file())
+        Files.write(hostDir.resolve("server.json"), file().toByteArray(Charsets.UTF_16))
+        assertEquals(Found.NotRunning("server.json unreadable"), discovery().find())
+        assertTrue(attestAsked.isEmpty())
     }
 
     @Test
@@ -473,6 +531,9 @@ class ServerDiscoveryTest {
         } finally {
             release(fifo)
         }
+        // Once the stuck read ends, nothing the timed-out callers asked for runs late: no task of theirs was queued.
+        Thread.sleep(500)
+        assertEquals(1, reads.get())
     }
 
     @Test

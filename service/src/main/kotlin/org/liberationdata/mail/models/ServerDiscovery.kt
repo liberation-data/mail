@@ -38,7 +38,7 @@ import java.util.concurrent.TimeoutException
  *   - Only "format": 1 is read. A newer format is a Fornax4j this Mail can't read ("Mail needs an update"); a missing
  *     file, another format or a damaged one is no server. Fields this reader doesn't know are ignored.
  *   - Other users on this computer are kept out as OpenSSH's StrictModes keeps them out of ~/.ssh, by the rule fornax-api's
- *     own reader holds to (its shared StrictModes; fornax4j#1039): the <host> folder's path is resolved name by name as
+ *     own reader holds to (its shared StrictModes; fornax4j PR #1041, for issue #1039): the <host> folder's path is resolved name by name as
  *     the kernel resolves it, and every folder a name is looked up in, from / down, and every link followed (in a link's
  *     target too), has to be the user's or root's and writable by neither its group nor others; a sticky folder (as
  *     /tmp) is passed through, as there only an entry's owner can rename it, and that entry is checked next ([walk]).
@@ -53,7 +53,8 @@ import java.util.concurrent.TimeoutException
  *     while it is still stuck no other read is started (the same reason), so at most one thread is ever stuck; once it
  *     ends, discovery goes on as before.
  *   - A file is believed only when it is a regular file of this user's that neither group nor others may read or write
- *     (the server writes it 0600), the same file (file key and modification time) before and after the read, and its url is http on a literal loopback address with a port that matches `port`. Then the stale check: a
+ *     (the server writes it 0600), the same file (file key and modification time) before and after the read, and its url is http on a literal loopback address with a port that matches `port` and nothing after it, its token
+ *     RFC 6750's b64token, its pid at least 1, and `version` and `started` (an ISO-8601 instant) are there. Then the stale check: a
  *     dead pid is stale, with no call; otherwise the process at the url has to prove it holds the key ([Attestation]),
  *     within 2 s, before the key is ever sent, and again before every request that carries it. `pidStarted` is informational (start times move with wall-clock steps and
  *     differ across pid namespaces): read for the log, never compared; one that isn't an ISO-8601 instant is a damaged
@@ -64,17 +65,20 @@ import java.util.concurrent.TimeoutException
  * Which key is used is [ServerCredentials]' choice (the file's token today; Mail's own key with fornax4j#940).
  *
  * To be replaced by fornax-api's ServerDiscovery reader, and its StrictModes checks, once a fornax-api with them is on
- * Maven Central (fornax-api 0.4.4, the latest there, has neither; https://github.com/liberation-data/fornax4j/issues/1039).
- * Until then [walk] and [ownFolder] follow fornax-api's StrictModes.walk and StrictModes.ownFolder, refusals worded alike.
+ * Maven Central (fornax-api 0.4.4, the latest there, has neither; https://github.com/liberation-data/fornax4j/pull/1041, for
+ * issue #1039). Until then [walk] and [ownFolder] follow fornax-api's StrictModes.walk and StrictModes.ownFolder, refusals
+ * worded alike, and the checks on the file's fields follow its ServerDiscovery.parse. fornax-api's reader says only
+ * "no server"; Mail's refusals give a reason, which it will take from the reason-giving method of
+ * https://github.com/liberation-data/fornax4j/issues/1042 once it switches.
  */
 
 /** A Fornax4j server found running on this computer. [key] is a secret: never logged, never sent to the app. */
 class FornaxServer(
-    val url: URI, val port: Int, val pid: Long, val version: String?, internal val key: FornaxKey, val started: String?,
+    val url: URI, val port: Int, val pid: Long, val version: String, internal val key: FornaxKey, val started: String,
     /** When its process started, as the file says: informational only (for the log), never what it is checked by. */
     val pidStarted: Instant? = null,
 ) {
-    override fun toString() = "Fornax4j ${version ?: "(version unknown)"} (pid $pid, port $port${pidStarted?.let { ", process started $it" } ?: ""})"
+    override fun toString() = "Fornax4j $version (pid $pid, port $port${pidStarted?.let { ", process started $it" } ?: ""})"
 }
 
 /** Who owns a file, folder or link: [uid] is what is checked, [name] what a refusal says. */
@@ -109,7 +113,8 @@ class ServerDiscovery(
     /** Who owns a file, folder or link, not following a link ([unixOwner]; replaced in tests, which can't chown). */
     private val ownerOf: (Path) -> Owner = ::unixOwner,
 ) {
-    private val json = jacksonObjectMapper()
+    /** Refuses anything after the document, as fornax-api's Json.parse does (Jackson otherwise ignores it). */
+    private val json = jacksonObjectMapper().enable(com.fasterxml.jackson.databind.DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
 
     /** The one thread server.json is read on: a daemon, so a read stuck forever never keeps Mail from quitting. */
     private val worker = ThreadPoolExecutor(1, 1, 30, TimeUnit.SECONDS, LinkedBlockingQueue()) { r ->
@@ -146,7 +151,8 @@ class ServerDiscovery(
         val named = file() ?: return Found.NotRunning(NO_HOST_NAME)
         // Folders checked, then read, within 2 s (a hung network mount, or a FIFO, would block forever).
         val bytes = try { readInTime(named) } catch (e: NotBelieved) { return Found.NotRunning(e.why) }
-        val node: JsonNode = runCatching { json.readTree(bytes) }.getOrNull()?.takeIf { it.isObject }
+        // UTF-8, as fornax-api decodes it: never Jackson's guess at UTF-16 or UTF-32 from the bytes.
+        val node: JsonNode = runCatching { json.readTree(String(bytes, Charsets.UTF_8)) }.getOrNull()?.takeIf { it.isObject }
             ?: return Found.NotRunning("server.json unreadable")
         val format = node.get("format")
         if (format == null || !format.isIntegralNumber) return Found.NotRunning("server.json has no format")
@@ -156,10 +162,22 @@ class ServerDiscovery(
         if (format.asInt() != FORMAT) return Found.NotRunning("server.json format ${format.asInt()}")
         val url = node.get("url")?.takeIf { it.isTextual }?.asText()?.let { runCatching { URI(it) }.getOrNull() }
         val pid = node.get("pid")?.takeIf { it.isIntegralNumber && it.canConvertToLong() }?.asLong()
-        val token = node.get("token")?.takeIf { it.isTextual }?.asText()?.takeIf { it.isNotEmpty() }
-        if (url == null || pid == null || token == null) return Found.NotRunning("server.json incomplete")
+        val token = node.get("token")?.takeIf { it.isTextual }?.asText()
+        val version = node.get("version")?.takeIf { it.isTextual }?.asText()
+        val started = node.get("started")?.takeIf { it.isTextual }?.asText()
+        // Every field fornax-api's parse requires: without one, no server.
+        if (url == null || pid == null || token == null || version == null || started == null) return Found.NotRunning("server.json incomplete")
+        if (pid < 1) return Found.NotRunning("server.json's pid isn't a process's")
+        // The token goes into a header as it is: one that isn't RFC 6750's b64token (a server never writes one) could break
+        // the request, or add a header to it (fornax-api's parse refuses it the same).
+        if (!B64TOKEN.matches(token)) return Found.NotRunning("server.json's token isn't a bearer token")
+        if (runCatching { Instant.parse(started) }.isFailure) return Found.NotRunning("server.json's started unreadable")
         // Always loopback, by the contract: a file naming anywhere else is not believed, so the key never leaves this computer.
         if (url.scheme != "http" || url.host !in LOOPBACK || url.rawUserInfo != null || url.port !in 1..65535) return Found.NotRunning("server.json names a server not on this computer")
+        // Nothing after the port, as fornax-api's parse has it: a client appends paths to the url, and a fragment would
+        // swallow "/health". Refused, never cut down to a url the file didn't name.
+        if (!url.rawPath.isNullOrEmpty() || url.rawQuery != null || url.rawFragment != null)
+            return Found.NotRunning("server.json's url isn't a server's: it has more than a scheme, host and port")
         val port = node.get("port")?.takeIf { it.isIntegralNumber && it.canConvertToInt() }?.asInt()
         if (port != url.port) return Found.NotRunning("server.json's port isn't its url's")
         val pidStarted = node.get("pidStarted")?.let { f -> f.takeIf { it.isTextual }?.asText()?.let { runCatching { Instant.parse(it) }.getOrNull() } ?: return Found.NotRunning("server.json's pidStarted unreadable") }
@@ -169,9 +187,9 @@ class ServerDiscovery(
             url = URI(url.scheme, null, url.host, url.port, null, null, null),
             port = port,
             pid = pid,
-            version = node.get("version")?.takeIf { it.isTextual }?.asText(),
+            version = version,
             key = key,
-            started = node.get("started")?.takeIf { it.isTextual }?.asText(),
+            started = started,
             pidStarted = pidStarted,
         )
         // The key is sent only after this: whatever answers at the port has to prove it holds it first.
@@ -179,7 +197,12 @@ class ServerDiscovery(
         return Found.Running(server)
     }
 
-    /** Whether [file] is this user's, and neither its group nor others may read or write it (fornax-api's ownerOnly). */
+    /**
+     * Whether [file] is this user's, and neither its group nor others may read or write it (fornax-api's ownerOnly).
+     * fornax-api compares owner principals, this user's being the owner of a temp file it makes; Mail compares uids, which
+     * is the same test on POSIX (a UnixUserPrincipal is its uid, its name looked up from it) for a JVM that isn't setuid,
+     * where the uid a new file gets and getuid() agree. Only POSIX reaches here: Windows finds no server earlier.
+     */
     private fun ownerOnly(file: Path): Boolean {
         if (ownerOf(file).uid != uid) return false
         val mode = Files.getPosixFilePermissions(file, LinkOption.NOFOLLOW_LINKS)
@@ -193,6 +216,10 @@ class ServerDiscovery(
     /**
      * [readChecked] of [named] on [worker], waited for at most [READ_TIMEOUT_MS]. While an earlier read hasn't ended, none
      * is started: [NOT_READ_IN_TIME] at once, so however often discovery is asked, at most one thread is ever stuck.
+     * fornax-api's reader (PR #1041) queues each read on its one thread instead, and on a timeout cancels and purges the
+     * caller's task, so a task of a caller that gave up never runs later. Here none is ever queued behind a stuck read,
+     * which gives the same, without each poll waiting 2 s. A timed-out task is not cancelled: that would mark it done
+     * while its thread is still blocked (an open or stat ignores the interrupt), and the next read would queue behind it.
      */
     private fun readInTime(named: Path): ByteArray {
         val task = synchronized(this) {
@@ -349,6 +376,8 @@ class ServerDiscovery(
          * the attestation and again for each request, and could reach a different listener at the same port each time.
          */
         private val LOOPBACK = setOf("127.0.0.1", "[::1]")
+        /** RFC 6750's b64token, fornax-api's parse's pattern for the token. */
+        private val B64TOKEN = Regex("[A-Za-z0-9._~+/-]+=*")
         /** Why no server is found on Windows yet (once in the log: [findAndSay] says only changes). */
         const val WINDOWS_UNSUPPORTED = "not supported on Windows yet: its host name has to be read with GetComputerNameExW (fornax4j#1029)"
         /** Why no server is found when gethostname() can't be asked: its folder isn't known. */
