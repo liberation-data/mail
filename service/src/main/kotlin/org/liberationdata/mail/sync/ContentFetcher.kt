@@ -114,7 +114,7 @@ class GmailContent(private val gmail: GmailClient) : ContentSource {
         val htmls = mutableListOf<String>().apply { walked.html?.let(::add) }
         for (p in walked.pending) {
             val bytes = gmail.attachment(m.providerId, p.attachmentId, urgent) ?: continue
-            (if (p.html) htmls else texts) += Mime.decodeText(bytes, p.charset)
+            (if (p.html) htmls else texts) += Mime.bodyText(bytes, p.html, p.contentType)
         }
         val html = htmls.takeIf { it.isNotEmpty() }?.joinToString("\n")
         return MessageContent(
