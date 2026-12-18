@@ -59,9 +59,13 @@ const dots = (s: string) => s.replace(DOTS, '.')
  * The skeleton is taken again after lower case, for a capital whose look-alike is only listed for its small form.
  */
 export function fold(s: string): string {
-  const once = skeleton(dots(s.normalize('NFKC')).replace(/[35$@]/g, c => STAND_INS[c]!))
+  // Stand-ins after the skeleton, so what looks like a 3 (Cyrillic З) reads as an ASCII 3 does.
+  const once = skeleton(dots(s.normalize('NFKC'))).replace(/[35$@]/g, c => STAND_INS[c]!)
   return skeleton(once.toLowerCase()).toLowerCase().replace(/\p{M}/gu, '')
 }
+
+/** Capitals Unicode lists as looking like l, which look like a capital I as much (Cyrillic І, Greek Ι). */
+const CAPITAL_I = new RegExp(`[${[...(CONFUSABLES['l'] ?? '')].filter(c => /\p{Lu}/u.test(c)).join('')}]`, 'gu')
 
 /** Words a sender adds to a brand's name ("Harbour Bank Security", "GitForge Notifications"): not part of it. */
 const GENERIC = new Set(
@@ -196,8 +200,10 @@ export function nameClaim(name: string | null | undefined, address: string, bran
 
   // (b) The name, less words like Support or Team, is a brand mail came from on another domain. The sender's own
   // domain bearing the same name (a company's second domain) is no claim; a look-alike of it is (compared unfolded).
-  // A capital I reads as a small l in many faces: "PayPaI" is tried as "PayPal" too.
-  for (const as of new Set([said, said.replace(/I/g, 'l')])) {
+  // A capital I reads as a small l in many faces: "PayPaI" is tried as "PayPal" too. Capitals that look like an I
+  // (Cyrillic І, Greek Ι), which the skeleton reads only as l, are tried as an I both ways: "Іntel" is "Intel".
+  const asI = said.replace(CAPITAL_I, 'I')
+  for (const as of new Set([asI, asI.replace(/I/g, 'l')])) {
     const k = fold(as).split(/[^\p{L}\p{N}]+/u).filter(w => w && !GENERIC.has(w)).join('')
     const bearers = k.length >= 4 ? brands.get(k) : undefined
     if (!bearers || bearers.has(own)) continue

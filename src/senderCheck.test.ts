@@ -183,6 +183,13 @@ describe('review: bypasses and false alarms', () => {
     expect(nameClaim('PayPal', 'x@paypai.net', brandsOf(['paypal.com']))?.kind).toBe('brand')
   })
 
+  it('a capital that looks like I (Cyrillic І, Greek Ι) for a capital I: read as i as well as l', () => {
+    const intel = brandsOf(['intel.example'])
+    expect(nameClaim('Intel', 'x@evil.test', intel)?.kind).toBe('brand')
+    expect(nameClaim('\u0406ntel', 'x@evil.test', intel)?.kind).toBe('brand') // Cyrillic І
+    expect(nameClaim('\u0399ntel', 'x@evil.test', intel)?.kind).toBe('brand') // Greek Ι
+  })
+
   it('a domain with an invisible character in it', () => {
     expect(nameClaim('harbourbank\u200B.example', 'x@evil.test', brands)?.kind).toBe('domain')
     expect(nameClaim('support@harbourbank.example\u200B', 'x@evil.test', brands)?.kind).toBe('address')
@@ -224,6 +231,13 @@ describe('look-alikes by Unicode’s list (UTS #39 confusables)', () => {
     expect(nameClaim('Amazon', 'x@arnazon.example', amazon)?.kind).toBe('brand')
     expect(nameClaim('Amazon', 'x@amazon.co.uk', amazon)).toBeNull()
     expect(nameClaim('Amazon Team', 'x@amazon.co.uk', amazon)).toBeNull()
+  })
+
+  it('reads what looks like a 3 or a 5 as the letter an ASCII 3 or 5 stands for', () => {
+    expect(nameClaim('GitForg3', 'x@evil.test', brands)?.kind).toBe('brand')
+    expect(nameClaim('GitForg\u0417', 'x@evil.test', brands)?.kind).toBe('brand') // Cyrillic З, like a 3
+    expect(nameClaim('GitForg\u01B7', 'x@evil.test', brands)?.kind).toBe('brand') // Latin Ʒ
+    expect(nameClaim('Harbour Bank\u01BC', 'x@evil.test', brandsOf(['harbourbanks.example']))?.kind).toBe('brand') // Ƽ, like a 5
   })
 
   it('a domain named with a character that looks like a dot', () => {
