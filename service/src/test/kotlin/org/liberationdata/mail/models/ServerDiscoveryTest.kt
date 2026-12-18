@@ -340,8 +340,16 @@ class ServerDiscoveryTest {
         assertEquals(folderOwned(hostDir, "bob"), discovery(owners = mapOf(host to BOB)).find())
         assertEquals(folderOwned(hostDir, "root"), discovery(owners = mapOf(host to ROOT)).find())
         assertEquals(pathOwned(hostDir, data, "bob"), discovery(owners = mapOf(data to BOB)).find())
+        // hosts/ is a folder on the way, the <host> folder looked up in it: root's is fine, another user's is not.
+        val hosts = host.parent
+        assertEquals(pathOwned(hostDir, hosts, "bob"), discovery(owners = mapOf(hosts to BOB)).find())
         assertTrue(attestAsked.isEmpty())
         assertIs<Found.Running>(discovery(owners = mapOf(data to ROOT)).find())
+        assertIs<Found.Running>(discovery(owners = mapOf(hosts to ROOT)).find())
+        // A root-owned sticky hosts/ (as /tmp) is passed through, the user's own <host> folder in it checked next.
+        chmod("1777", hosts)
+        assertIs<Found.Running>(discovery(owners = mapOf(hosts to ROOT)).find())
+        assertEquals(folderOwned(hostDir, "bob"), discovery(owners = mapOf(hosts to ROOT, host to BOB)).find())
     }
 
     @Test
