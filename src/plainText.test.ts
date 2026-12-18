@@ -23,6 +23,9 @@ describe('quotes in a plain-text body', () => {
     for (let level = 1; level < 32; level++) b = (b[0] as { readonly blocks: readonly MailBlock[] }).blocks
     expect(b).toEqual([{ kind: 'quote', blocks: [para('deep')] }])
     expect(parseBody('> > > a')).toEqual(parseBody('>>> a'))
+    const t2 = performance.now()
+    parseBody(`${'>  '.repeat(30_000)}wide`)
+    expect(performance.now() - t2).toBeLessThan(500)
   })
 
   it('keeps a line starting with ">" as a quote, whatever follows (code-ish text included)', () => {
@@ -84,6 +87,18 @@ describe('the attribution line', () => {
       para('On Tuesday we met.\nI agreed. Kai Nakamura'),
       { kind: 'quote', attribution: '<kai@trailclub.example> wrote:', blocks: [para('Thursday?')] },
     ])
+  })
+
+  it('takes a wrapped start whose line ends in "a.m.", "p.m." or "Inc."', () => {
+    for (const first of ['On Mon, Dec 14, 2026 at 10:30 p.m.', 'On Mon, 14 Dec 2026 at 10:30 a.m.', 'On Mon, Kai of Trail Club Inc.']) {
+      expect(parseBody(`${first}\nSam Lee <sam@trailclub.example> wrote:\n> Thursday?`)).toEqual([
+        { kind: 'quote', attribution: `${first} Sam Lee <sam@trailclub.example> wrote:`, blocks: [para('Thursday?')] },
+      ])
+    }
+  })
+
+  it('keeps a name with "that" or "as" in it ("On Mon, Thatcher Smith wrote:")', () => {
+    expect(parseBody('On Mon, Thatcher Smith wrote:\n> q')[0]).toEqual({ kind: 'quote', attribution: 'On Mon, Thatcher Smith wrote:', blocks: [para('q')] })
   })
 
   it('is not a sentence that only ends in "wrote:" ("Here is what she wrote:")', () => {
@@ -148,6 +163,7 @@ describe('signatures', () => {
     expect(parseBody('Run:\n```\nnpm test --\n--\n```\nBye')).toEqual([para('Run:\n```\nnpm test --\n--\n```\nBye')])
     expect(parseBody('> ```\n> a\n>\n> -- \n> ```')).toEqual([{ kind: 'quote', blocks: [para('```\na'), para('--\n```')] }])
     expect(parseBody('```\nx\n```\n-- \nKai')).toEqual([para('```\nx\n```'), { kind: 'signature', blocks: [para('Kai')] }])
+    expect(parseBody('```npm test``` runs it.\n-- \nKai')).toEqual([para('```npm test``` runs it.'), { kind: 'signature', blocks: [para('Kai')] }])
   })
 
   it('are found in time proportional to the body, over long lines and many of them', () => {

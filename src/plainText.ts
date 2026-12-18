@@ -27,8 +27,11 @@ export function parseBody(text: string): MailBlock[] {
   return shape(parsePlain(text.replace(DEEPER, '$1')))
 }
 
-/** Quote marks past the 32nd level, which are drawn at the 32nd: each level costs a pass over its lines, and a frame. */
-const DEEPER = /^((?: ?>){32})(?: ?>)+/gm
+/**
+ * Quote marks past the 32nd level, which are drawn at the 32nd: each level costs a pass over its lines, and a frame.
+ * Marks as parsePlain peels them: a space may come before the first, two between the others ("> > " and ">  >").
+ */
+const DEEPER = /^( ?>(?: {0,2}>){31})(?: {0,2}>)+/gm
 
 function shape(blocks: readonly Block[]): MailBlock[] {
   return signed(attributed(blocks.map(b => (b.kind === 'quote' ? { kind: 'quote', blocks: shape(b.blocks) } : b))))
@@ -52,11 +55,14 @@ function attributionStart(lines: readonly string[]): number {
   if (last < 0 || !WROTE.test(lines[last]!) || SAID.test(lines[last]!)) return -1
   for (let i = last; i >= Math.max(0, last - 2); i--) {
     // A line ending a sentence is the message's own, not the start of a wrapped attribution.
-    if (i < last && /[.!?]$/.test(lines[i]!)) break
+    if (i < last && /[.!?]$/.test(lines[i]!) && !ABBREVIATION.test(lines[i]!)) break
     if (OPENS.test(lines[i]!)) return i
   }
   return last
 }
+
+/** A line-end that is a date's or a name's, not a sentence's ("10:30 p.m.", "Acme Inc."). */
+const ABBREVIATION = /(?:\b[ap]\.m|\b(?:Inc|Ltd|Co|Corp|Jr|Sr|Dr|Mr|Mrs|Ms|Prof|St))\.$/i
 
 /** A sentence that only ends in "wrote:" ("Here's what she wrote:", "as you wrote:"), which is the message's own. */
 const SAID = /\b(?:what|that|which|as) +\S+ +wrote *:\s*$/i
@@ -104,7 +110,7 @@ function signed(blocks: readonly MailBlock[]): MailBlock[] {
   ]
 }
 
-/** The block and line of the first "-- " line outside a ``` (or ~~~) code block, where "--" may be code: [-1, -1] if none. */
+/** The block and line of the first "-- " line outside a ``` (or ~~~) code block (a ``` line with another ` is inline code), where "--" may be code: [-1, -1] if none. */
 function separator(blocks: readonly MailBlock[]): [number, number] {
   let code = false
   for (let at = 0; at < blocks.length; at++) {
@@ -112,7 +118,7 @@ function separator(blocks: readonly MailBlock[]): [number, number] {
     if (b.kind !== 'para') continue
     const lines = b.text.split('\n')
     for (let cut = 0; cut < lines.length; cut++) {
-      if (/^\s*(?:```|~~~)/.test(lines[cut]!)) code = !code
+      if (/^\s*(?:```(?!.*`)|~~~)/.test(lines[cut]!)) code = !code
       else if (!code && lines[cut] === SEPARATOR) return [at, cut]
     }
   }
