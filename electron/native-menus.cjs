@@ -93,7 +93,8 @@ const ROLES = {
   hideOthers: { label: 'Hide Others', accelerator: 'Alt+CmdOrCtrl+H' },
   quit: { label: 'Quit', accelerator: 'CmdOrCtrl+Q' },
   minimize: { label: 'Minimize', accelerator: 'CmdOrCtrl+M' },
-  zoom: { label: 'Zoom' },
+  // Desk names it Maximize in a look other than the Mac's.
+  zoom: { label: 'Zoom', aliases: ['Maximize'] },
 };
 
 /** An accelerator as one key to compare by, on a Mac: 'Shift+Alt+CmdOrCtrl+V' and 'Command+Option+Shift+v' are one. */
@@ -143,12 +144,13 @@ function leaveFieldKeys(bar) {
   }));
 }
 
-/** Whether a page item does what a role does: the same key, or, with no key, the same name ('Zoom'). */
+/** Whether a page item does what a role does: the same key, or, with no key, the same name ('Zoom', 'Maximize'). */
 function sameAsRole(item, role) {
   const known = ROLES[role];
   if (!known || item.type === 'separator' || item.role) return false;
   if (item.accelerator) return keyName(item.accelerator) === keyName(known.accelerator);
-  return String(item.label).toLowerCase() === known.label.toLowerCase();
+  const label = String(item.label).toLowerCase();
+  return [known.label, ...(known.aliases ?? [])].some(name => name.toLowerCase() === label);
 }
 
 /** A template's items split at its separators, empty groups left out. */
@@ -168,9 +170,10 @@ const joined = list => list.filter(group => group.length).flatMap((group, i) => 
  * goes to the focused field, as Electron's roles do, and in a text field it always does for a key the field uses (a
  * message's body takes the role's Undo too: prosemirror-history answers the historyUndo it fires). The rest of that
  * item's group follows it (Paste as quotation after Paste and match style), and a group with no such item goes before
- * the app's items (pageFirst) or after them.
+ * the app's items (pageFirst) or after them. rolesStay: such a page item always gives way to the role, which is
+ * then the only one (Window's Minimize and Zoom: the page's act on whichever window is in front, a Desk window inside included; the roles act on the app's window).
  */
-function merge(own, page, { pageFirst = false, inTextField = false } = {}) {
+function merge(own, page, { pageFirst = false, inTextField = false, rolesStay = false } = {}) {
   const slots = own.map(item => ({ item, after: [] }));
   const rest = [];
   for (const group of groups(page)) {
@@ -183,7 +186,7 @@ function merge(own, page, { pageFirst = false, inTextField = false } = {}) {
         continue;
       }
       slot.taken = true;
-      if (item.enabled !== false && !(inTextField && typingKey(item.accelerator))) slot.item = item;
+      if (!rolesStay && item.enabled !== false && !(inTextField && typingKey(item.accelerator))) slot.item = item;
       last = slot;
     }
     if (last) last.after.push(...left);
@@ -219,7 +222,9 @@ function uniqueKeys(bar) {
  * while the page loads, the app's own are all there, About included. items(menuItems) makes a page menu's items a
  * template. The page's app menu (Desk's, its primary: About Liberation Mail, Settings… ⌘,) joins the one named for the
  * app, File leads Edit and View, and the rest stand between them and Window. The page's Edit and View are merged into the
- * app's own (merge), so the bar has one of each (#29); a Window menu of the page's leads the app's own Window menu.
+ * app's own (merge), so the bar has one of each (#29). So is a Window menu of the page's, whose Minimize and Zoom give
+ * way to the system's (#33): one Minimize, ⌘M, and one Zoom, for the app's window; the page's other Window items
+ * (Arrange, its windows) follow, then Bring All to Front and the system's window list.
  * Only a Mac has it: off a Mac (any other platform) it is null, and the page draws Desk's menu bar, the only one, as
  * Drivine Studio does. View has no Reload: ⌘R and ⇧⌘R are the page's Reply and Reply all. inTextField: focus is in a
  * text field (preload.cjs), whose keys the bar then leaves to it (leaveFieldKeys).
@@ -257,8 +262,8 @@ function menuTemplate({ platform = 'darwin', name, menus, items, showLog, inText
     {
       label: 'Window',
       submenu: [
-        ...(pageWindow ? [...items(pageWindow.items), { type: 'separator' }] : []),
-        ...roles(['minimize', 'zoom', '|', 'front', '|', 'window']),
+        ...merge(roles(['minimize', 'zoom']), pageWindow ? items(pageWindow.items) : [], { rolesStay: true }),
+        ...roles(['|', 'front', '|', 'window']),
       ],
     },
   ]);
