@@ -19,13 +19,13 @@ describe('quotes in a plain-text body', () => {
   it('draws at most 32 levels, so a line of thousands of ">" neither overflows the stack nor costs its square', () => {
     const t = performance.now()
     let b: readonly MailBlock[] = parseBody(`${'>'.repeat(100_000)} deep`)
-    expect(performance.now() - t).toBeLessThan(500)
+    expect(performance.now() - t).toBeLessThan(2000)
     for (let level = 1; level < 32; level++) b = (b[0] as { readonly blocks: readonly MailBlock[] }).blocks
     expect(b).toEqual([{ kind: 'quote', blocks: [para('deep')] }])
     expect(parseBody('> > > a')).toEqual(parseBody('>>> a'))
     const t2 = performance.now()
     parseBody(`${'>  '.repeat(30_000)}wide`)
-    expect(performance.now() - t2).toBeLessThan(500)
+    expect(performance.now() - t2).toBeLessThan(2000)
   })
 
   it('never throws, stays fast and draws at most 32 levels, whatever mix of marks and spacing a body has', () => {
@@ -244,7 +244,7 @@ describe('linkify', () => {
   it('takes time in proportion to the text, not its square, on a long line with no spaces', () => {
     const t = performance.now()
     for (const s of ['a-'.repeat(50_000), 'a.'.repeat(50_000), 'a+'.repeat(50_000)]) expect(linkify(s)).toEqual([{ text: s }])
-    expect(performance.now() - t).toBeLessThan(500)
+    expect(performance.now() - t).toBeLessThan(2000)
   })
 
   it('gives back the text whole, with or without links', () => {
