@@ -13,6 +13,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFails
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 /** Snippets stored with markup before #27, made again at start, from made-up messages in a temp store. */
 class SnippetRepairTest {
@@ -100,6 +101,15 @@ class SnippetRepairTest {
         stored("m2", "<p>Later</p><div", 2000)
         assertEquals(0, SnippetRepair(store, files, index, logs::add).run())
         assertEquals("<p>Later</p><div", store.messages(listOf(mid("m2"))).single().snippet)
+    }
+
+    @Test
+    fun `the done-marker names the rules' version, so a marker from older rules doesn't stop a run`() {
+        Files.writeString(files.root.resolve("snippets-repaired"), "#27\n")
+        stored("m1", "<p>Words</p><div", 1000)
+        assertEquals(1, SnippetRepair(store, files, index, logs::add).run())
+        assertTrue(Files.exists(files.root.resolve(SnippetRepair.DONE)))
+        assertTrue(SnippetRepair.DONE.endsWith("-${org.liberationdata.mail.html.Snippets.RULES}"))
     }
 
     @Test

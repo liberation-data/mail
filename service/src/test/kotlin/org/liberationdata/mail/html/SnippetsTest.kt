@@ -93,6 +93,22 @@ class SnippetsTest {
     }
 
     @Test
+    fun `padding joiners go at a word's edge, after a preheader and alone, and emoji with skin tones and flags keep theirs`() {
+        assertEquals("Big sale today Shop now", Snippets.ofPlain("\u200DBig sale today\u200C\u00A0\u200C\u00A0\u200C\u200C Shop now\u200D"))
+        assertEquals("Sale", Snippets.ofPlain("Sale\u034F\u200C\u00AD\u200C"))
+        assertNull(Snippets.ofPlain("\u200D \u200C"))
+        // A runner with a skin tone and a sign, a rainbow flag (variation selector before the joiner), a pirate flag.
+        for (emoji in listOf("\uD83C\uDFC3\uD83C\uDFFD\u200D\u2642\uFE0F", "\uD83C\uDFF3\uFE0F\u200D\uD83C\uDF08", "\uD83C\uDFF4\u200D\u2620\uFE0F")) {
+            assertEquals("Go $emoji now", Snippets.ofPlain("Go $emoji now"))
+        }
+        // A body of nothing but padding, as long as is read: no slow matching.
+        val padding = "\u200C\u00A0\u034F\u200D".repeat(Snippets.MAX_INPUT / 4 - 2) + "Words"
+        val started = System.nanoTime()
+        assertEquals("Words", Snippets.ofPlain(padding))
+        assertTrue(System.nanoTime() - started < 2_000_000_000L)
+    }
+
+    @Test
     fun `markup is told from text`() {
         assertTrue(Snippets.hasMarkup("<br>"))
         assertTrue(Snippets.hasMarkup("text <!-- a comment -->"))

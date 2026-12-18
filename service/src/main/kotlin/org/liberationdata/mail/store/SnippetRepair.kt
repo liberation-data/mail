@@ -3,6 +3,7 @@ package org.liberationdata.mail.store
 import org.liberationdata.mail.html.HtmlSafety
 import org.liberationdata.mail.html.Snippets
 import org.liberationdata.mail.search.SearchIndex
+import java.nio.file.FileAlreadyExistsException
 import java.nio.file.Files
 
 /**
@@ -13,7 +14,7 @@ import java.nio.file.Files
  * that was really HTML are kept again as its words (as [org.liberationdata.mail.sync.ContentFetcher] now keeps them),
  * and indexed again for search.
  *
- * Safe to run at every start: once a run has finished, a file in the data directory ([DONE]) says so and later runs
+ * Safe to run at every start: once a run has finished, a file in the data directory ([DONE], named for the rules' version) says so and later runs
  * read nothing (only mail stored before #27 needs it, and finding it reads every message and body). It reads [batch]
  * messages (or bodies) at a time and writes at most [maxBatches] batches of each a run (the rest at the next start);
  * only what changes is written, so its threads are summarised again (and the windows told) only then. It logs only how
@@ -32,7 +33,8 @@ class SnippetRepair(
     fun run(batch: Int = 200, maxBatches: Int = 50): Int {
         if (Files.exists(done)) return 0
         val changed = snippets(batch, maxBatches) + bodies(batch, maxBatches)
-        if (!unfinished) Files.writeString(done, "#27\n")
+        // Made whole at once (it is empty), so a crash never leaves one that says done; another start's is as good.
+        if (!unfinished) runCatching { Files.createFile(done) }.onFailure { if (it !is FileAlreadyExistsException) throw it }
         return changed
     }
 
@@ -85,7 +87,7 @@ class SnippetRepair(
     }
 
     companion object {
-        /** The file, in the data directory, saying a run has finished. */
-        const val DONE = "snippets-repaired"
+        /** The file, in the data directory, saying a run with these [Snippets.RULES] has finished: new rules run it again. */
+        const val DONE = "snippets-repaired-${Snippets.RULES}"
     }
 }

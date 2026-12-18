@@ -28,6 +28,9 @@ object Snippets {
 
     const val LENGTH = 200
 
+    /** The version of these rules: raise it when they change what a stored snippet or body would be, so it is made again ([org.liberationdata.mail.store.SnippetRepair]). */
+    const val RULES = 1
+
     /** The most of a body read for its snippet: plenty for the start of its words, past even a long `<style>`. */
     const val MAX_INPUT = 512 * 1024
 
