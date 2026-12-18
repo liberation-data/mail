@@ -31,9 +31,9 @@ import type { Filters, Hit } from './search'
 import { asConversations, backToInbox, moveBack, MOVE_BACK_LABEL, splitOff, SPLIT_LABEL, conversationById, conversationOf, markRead, moveTo, onChangeFailed, placeOf, readerThread, rowHolding, rowKept, rowThreads, setFlagged, setUnread, threadById, threadCount, threadsIn, undo, useThreads } from './store'
 import type { ViewId } from './store'
 import { Commands, isEditing, MODELS, ModelNote, peekPendingThread, SHOW_THREAD, takePendingThread, when } from './ui'
-import { loadMore, searchService, SOURCE, usePlaceLoaded, usePlaceTotal } from './source'
+import { loadMore, searchService, SOURCE, usePlaceFailed, usePlaceLoaded, usePlaceTotal } from './source'
 import { useNarrowedMedia } from './mediaQuery'
-import { anchorLeaving, anchorOn, listKey, opening, placeId, placeOfId, selectedIn, settled, unchosen } from './selection'
+import { anchorLeaving, anchorOn, listKey, opening, placeId, placeOfId, rowsPending as pendingRows, selectedIn, settled, unchosen } from './selection'
 import { useOutbox } from './outbox'
 import { answerRoute, newMessageRoute } from './compose'
 import { OutboxList } from './outboxView'
@@ -219,9 +219,10 @@ export function MailWindow({
   }
   const placeTotal = usePlaceTotal(view, account)
   const placeLoaded = usePlaceLoaded(view)
+  const placeFailed = usePlaceFailed(view)
   // The list's rows are still to come: with real mail, a place's first page (an empty place the service counts none in
   // is empty; an unread list, which never picks a first row, never waits). No first row is picked meanwhile, and none read: see `settled` below. A search picks none at all.
-  const rowsPending = !filters && !unreadOnly && SOURCE === 'service' && listed.length === 0 && placeTotal !== 0
+  const rowsPending = SOURCE === 'service' && pendingRows({ loaded: placeLoaded, rows: listed.length, total: placeTotal, searching: Boolean(filters), unreadOnly })
   const selected = useMemo(
     () => selectedIn(listed.map(t => t.id), placed(anchor), listName, rowsPending),
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -679,6 +680,7 @@ export function MailWindow({
         }
         empty={listEmpty({
           loaded: placeLoaded,
+          failed: placeFailed,
           searching: Boolean(filters),
           place: VIEWS[view],
           empty: filters ? (
@@ -744,7 +746,7 @@ export function MailWindow({
         ) : undefined
       }
       items={files}
-      empty={mediaBrowse ? (mediaAsks ? mediaEmpty(mediaKind, mediaQuery) : listEmpty({ loaded: placeLoaded, searching: false, place: VIEWS.media, empty: mediaEmpty(mediaKind, mediaQuery) })) : undefined}
+      empty={mediaBrowse ? (mediaAsks ? mediaEmpty(mediaKind, mediaQuery) : listEmpty({ loaded: placeLoaded, failed: placeFailed, searching: false, place: VIEWS.media, empty: mediaEmpty(mediaKind, mediaQuery) })) : undefined}
       // Narrowed, real mail: the next page of what the service found (none until its first answer), not of Media.
       onEndReached={mediaServed ? narrowedMedia.scrolledToEnd : mediaAsks ? undefined : more}
       onOpen={f => {

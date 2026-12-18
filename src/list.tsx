@@ -27,8 +27,10 @@ export const LOADING_AFTER_MS = 1000
  * What an empty list shows: while its first page is on its way ([loaded] false), that mail is loading, never [empty]'s
  * words, which would say there is no mail (HIG §7, issue #37). Searching shows [empty] at once: its wait is the search's.
  */
-export function listEmpty({ loaded, searching, place, empty }: { loaded: boolean; searching: boolean; place: string; empty: ReactNode }): ReactNode {
-  return loaded || searching ? empty : <ListLoading place={place} />
+export function listEmpty({ loaded, failed = false, searching, place, empty }: { loaded: boolean; failed?: boolean; searching: boolean; place: string; empty: ReactNode }): ReactNode {
+  if (loaded || searching) return empty
+  // The service answered its first page with an error: said where the list would be, and asked again shortly.
+  return failed ? <p>{place} couldn’t be loaded. Mail will try again shortly.</p> : <ListLoading place={place} />
 }
 
 /**

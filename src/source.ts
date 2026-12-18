@@ -222,6 +222,8 @@ interface PlaceState {
   readonly total: number | null
   readonly totals?: Readonly<Record<string, number>>
   readonly loading: boolean
+  /** Its first page failed when the service answered (an error, not a service still starting): said, not "Loading". */
+  readonly failed?: boolean
 }
 let places: Readonly<Record<string, PlaceState>> = {}
 const placeListeners = new Set<() => void>()
@@ -242,7 +244,10 @@ export const placeState = (place: string): PlaceState | undefined => places[plac
  * mail still on its way, not an empty mailbox (issue #37). Always true for the made-up mailbox, which has no wait.
  */
 export const usePlaceLoaded = (place: ViewId): boolean =>
-  useSyncExternalStore(subscribePlaces, () => SOURCE !== 'service' || places[place] !== undefined)
+  useSyncExternalStore(subscribePlaces, () => SOURCE !== 'service' || (places[place] !== undefined && !places[place]!.failed))
+/** Whether a place's first page failed and none has come since: the list says so, and Mail tries again. */
+export const placeFailed = (place: string): boolean => places[place]?.failed === true
+export const usePlaceFailed = (place: ViewId): boolean => useSyncExternalStore(subscribePlaces, () => placeFailed(place))
 
 async function getJson<T>(fetcher: typeof fetch, url: string): Promise<T> {
   const res = await fetcher(url)
@@ -250,10 +255,14 @@ async function getJson<T>(fetcher: typeof fetch, url: string): Promise<T> {
   return (await res.json()) as T
 }
 
+/** For each fresh load of the first pages in flight, every thread taken meanwhile: none of them leaves when it ends. */
+const loads = new Set<Set<string>>()
+
 /** The threads of [pages] into the store, beside those it has; [removed] leave it. */
 const take = (pages: readonly ThreadsJson[], removed: readonly string[] = []) => {
   const { threads, people } = toThreads(pages)
   addPeople(people)
+  for (const taken of loads) for (const t of threads) taken.add(t.id)
   mergeThreads(threads, removed)
   return threads
 }
@@ -264,22 +273,31 @@ const take = (pages: readonly ThreadsJson[], removed: readonly string[] = []) =>
  * when the service can't be reached.
  */
 export async function loadFromService(fetcher: typeof fetch = fetch, merge = false): Promise<boolean> {
+  // What the first pages hold, and whatever else the window takes while they come (more of a place already shown, a
+  // search, changed threads): only what was here before and none of that holds leaves.
+  const taken = new Set<string>()
+  if (!merge) loads.add(taken)
   try {
-    const pages = await Promise.all(
+    await Promise.all(
       PLACES.map(async place => {
-        const page = await getJson<ThreadsJson>(fetcher, `/api/threads?place=${place}&limit=${PAGE}`)
-        take([page])
-        setPlace(place, { next: page.next, total: page.total ?? null, totals: page.totals, loading: false })
-        return page
+        try {
+          const page = await getJson<ThreadsJson>(fetcher, `/api/threads?place=${place}&limit=${PAGE}`)
+          take([page])
+          setPlace(place, { next: page.next, total: page.total ?? null, totals: page.totals, loading: false, failed: false })
+        } catch (e) {
+          // The service answered with an error (fetch itself throws a TypeError when it can't be reached: still starting).
+          if (!(e instanceof TypeError) && !places[place]) setPlace(place, { failed: true })
+          throw e
+        }
       }),
     )
-    if (!merge) {
-      dropThreadsExcept(new Set(pages.flatMap(p => p.threads.map(t => t.id))))
-    }
+    if (!merge) dropThreadsExcept(taken)
     return true
   } catch (e) {
     console.warn('Mail service unavailable; trying again shortly.', e)
     return false
+  } finally {
+    loads.delete(taken)
   }
 }
 

@@ -40,6 +40,13 @@ describe('an empty list: loading or empty', () => {
     expect(out).not.toContain('is empty')
   })
 
+  it('a first page that failed says so, not loading forever', () => {
+    const out = renderToStaticMarkup(<>{listEmpty({ loaded: false, failed: true, searching: false, place: 'Inbox', empty })}</>)
+    expect(out).toContain('Inbox couldn’t be loaded')
+    expect(out).not.toContain('aria-busy')
+    expect(out).not.toContain('is empty')
+  })
+
   it('a search says what it found at once: its own wait is the search’s', () => {
     expect(list(false, true)).toContain('Inbox is empty.')
   })

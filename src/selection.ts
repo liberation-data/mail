@@ -47,6 +47,15 @@ export const listKey = (place: string, query: string, scope: string, unreadOnly:
 /** A list filtered to unread, or a search: opening it picks no first row (see the header). */
 const startsEmpty = (list: string) => list.startsWith('search:') || (list.startsWith('place:') && list.endsWith(':true'))
 
+/**
+ * Whether a place's rows are still to come (`pending` below): with real mail, until its first page has come, whatever
+ * other places' pages brought into it meanwhile (Flagged's or Media's hold Inbox conversations: issue #37), and while
+ * an account's place shows none of the mail the service counts in it. Never for a search or a list filtered to unread,
+ * which pick no first row.
+ */
+export const rowsPending = (o: { loaded: boolean; rows: number; total: number | null; searching: boolean; unreadOnly: boolean }): boolean =>
+  !o.searching && !o.unreadOnly && (!o.loaded || (o.rows === 0 && o.total !== 0))
+
 /** `pending`: the list's rows are still to come (a place's first page): no first row yet. */
 export function selectedIn(ids: readonly string[], anchor: Anchor, list: string, pending = false): string | null {
   if (anchor.id && ids.includes(anchor.id)) return anchor.id
