@@ -153,7 +153,9 @@ function save(steps: readonly { readonly from: Thread; readonly to: Thread }[]) 
           }
           set({ ...state, threads: state.threads.map(restore) })
           const n = failed.length
-          const where = changePlace(from.find(t => t.id === failed[0]!.id)?.account)
+          // Named only when every failed thread's account has the same one (a selection can span Gmail and Zoho Mail).
+          const places = new Set(failed.map(f => changePlace(from.find(t => t.id === f.id)?.account)))
+          const where = places.size === 1 ? [...places][0] : null
           const said = `${n === 1 ? 'A conversation' : `${n} conversations`} couldn’t be changed${where ? ` ${where}` : ''}, so ${n === 1 ? 'it is' : 'they are'} back as ${n === 1 ? 'it was' : 'they were'}: ${failed[0]!.error}`
           for (const l of failureListeners) l(said)
         }

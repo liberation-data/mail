@@ -283,6 +283,36 @@ class ImapChangesTest {
     }
 
     @Test
+    fun `a move whose new UID wasn't found leaves a copy marked deleted, which a second change before the sync skips`() {
+        folder("Archive")
+        folder("Trash")
+        append("INBOX", message("Plain", id = null))
+        append("INBOX", message("Theirs"), Flags.Flag.DELETED)
+        sync()
+        val t = thread("Plain")
+        // Another message lands in the Archive mid-move (no Message-IDs, and one more there than was moved): not found.
+        // The Inbox copy stays marked \Deleted (another app's message is marked too), and the store still points at it.
+        ImapChanges(connection, store, acct, log = { append("Archive", message("Arrived", id = null)) }, syncSoon = { syncAsked++ }, lacking = setOf("MOVE", "UIDPLUS"))
+            .apply(t.id, ThreadChange(mailbox = "archive"))
+        assertEquals(1, syncAsked)
+        assertEquals(Role.INBOX, ImapFolders.parse(providerIdOf(t))!!.first)
+        assertTrue(folder("INBOX").messages.all { it.isSet(Flags.Flag.DELETED) })
+
+        // Before that sync: Trash and Read act on nothing, say so, and ask for the sync again.
+        val e = assertFailsWith<ChangeFailedException> { changes(lacking = setOf("MOVE", "UIDPLUS")).apply(t.id, ThreadChange(mailbox = "trash", unread = false)) }
+        assertContains(e.message!!, "isn't where Mail last saw it in Zoho Mail")
+        assertEquals(emptySet(), subjects("Trash"), "the copy marked deleted was not copied again")
+        assertEquals(0, folder("Trash").messages.size)
+        assertFalse(folder("INBOX").messages.any { it.isSet(Flags.Flag.SEEN) })
+        assertEquals(setOf("Plain", "Arrived"), subjects("Archive"))
+        assertEquals(2, syncAsked)
+
+        sync()
+        assertEquals(setOf("Plain", "Arrived"), store.threads(acct, Place.ARCHIVE, 10, null).map { it.subject }.toSet())
+        assertEquals(Role.ARCHIVE, ImapFolders.parse(providerIdOf(thread("Plain")))!!.first)
+    }
+
+    @Test
     fun `MOVE without UIDPLUS finds the new UID by Message-ID`() {
         folder("Archive")
         append("Archive", message("Already there"))

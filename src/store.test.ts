@@ -355,6 +355,18 @@ describe('saving changes to Gmail', () => {
     expect(asked).toEqual([get('t-falls').account])
   })
 
+  it('names no place when the failed threads’ accounts are on different services', async () => {
+    const zoho = { ...get('t-ride'), account: 'bo@example.org' }
+    store.replaceThreads([get('t-falls'), zoho])
+    sink(({ ids }) => ids.map(id => ({ id, error: 'no' })))
+    store.setChangePlace(a => (a === 'bo@example.org' ? 'in Zoho Mail' : 'in Gmail'))
+    const said: string[] = []
+    store.onChangeFailed(m => said.push(m))
+    store.moveTo(['t-falls', 't-ride'], 'trash')
+    await settle()
+    expect(said[0]).toBe('2 conversations couldn’t be changed, so they are back as they were: no')
+  })
+
   it('sends a thread’s changes in order, each once the one before is answered', async () => {
     const answers: (() => void)[] = []
     const sent: import('./store').Change[] = []

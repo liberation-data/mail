@@ -35,7 +35,7 @@ import java.util.concurrent.TimeUnit
  *    of just those messages where the server offers UIDPLUS. Without UIDPLUS, EXPUNGE would also remove whatever else
  *    is marked \Deleted in that folder (another app's choice to make), so it is sent only when a SEARCH DELETED finds
  *    nothing but the messages moved; otherwise they are left marked \Deleted for the server or that app to expunge.
- *    Mail treats a message marked \Deleted as gone either way.
+ *    Mail treats a message marked \Deleted as gone either way: the sync drops it, and a later change skips it.
  *  - Quiet: IMAP has nothing to keep it in, so putting mail in Quiet is refused in words; taking it out is nothing
  *    to do.
  *
@@ -160,9 +160,7 @@ class ImapChanges(
         val name = folders[Role.TRASH] ?: return emptySet()
         if (trashed.isEmpty()) return emptySet()
         return connection.folder(name) { f ->
-            val here = found(f, trashed)
-            f.fetch(here.map { it.second }.toTypedArray(), FetchProfile().apply { add(FetchProfile.Item.FLAGS) })
-            here.filter { it.second.isSet(Flags.Flag.DRAFT) }.map { it.first }.toSet()
+            found(f, trashed).filter { it.second.isSet(Flags.Flag.DRAFT) }.map { it.first }.toSet()
         }
     }
 
@@ -188,13 +186,19 @@ class ImapChanges(
         return gone
     }
 
-    /** [items] as messages in [f] (open): those still there, by UID, in the same UIDVALIDITY. */
+    /**
+     * [items] as messages in [f] (open): those still there, by UID, in the same UIDVALIDITY, and not marked \Deleted.
+     * One marked \Deleted is gone, as the sync holds: the copy left behind by a move whose new UID wasn't found (the
+     * store still points at it until the sync), or mail another app deleted. Acting on it would COPY it again.
+     */
     private fun found(f: IMAPFolder, items: List<At>): List<Pair<At, Message>> {
         val here = items.filter { it.uidValidity == f.uidValidity }
         if (here.isEmpty()) return emptyList()
         val byUid = here.associateBy { it.uid }
-        return f.getMessagesByUID(here.map { it.uid }.toLongArray()).filterNotNull().filter { !it.isExpunged }
-            .mapNotNull { m -> byUid[f.getUID(m)]?.let { it to m } }
+        val msgs = f.getMessagesByUID(here.map { it.uid }.toLongArray()).filterNotNull().filter { !it.isExpunged }
+        // One FETCH (FLAGS) for just these, after the folder is opened for this change.
+        f.fetch(msgs.toTypedArray(), FetchProfile().apply { add(FetchProfile.Item.FLAGS) })
+        return msgs.filter { !it.isExpunged && !it.isSet(Flags.Flag.DELETED) }.mapNotNull { m -> byUid[f.getUID(m)]?.let { it to m } }
     }
 
     /**
