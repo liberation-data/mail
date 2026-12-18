@@ -15,21 +15,23 @@ import kotlin.test.assertTrue
 /** BIMI and DMARC records, TXT strings as JNDI gives them, organisational domains and the logo fetcher's rules: no network. */
 class BimiTest {
     @Test
-    fun `a BIMI record gives its https logo`() {
-        assertEquals(Bimi.Record.Logo(URI("https://example.com/logo.svg")), Bimi.record(listOf("v=BIMI1; l=https://example.com/logo.svg; a=https://example.com/vmc.pem")))
-        assertEquals(Bimi.Record.Logo(URI("https://example.com/logo.svg")), Bimi.record(listOf("some other record", "v=BIMI1;l=https://EXAMPLE.com/logo.svg;")))
-        assertEquals(Bimi.Record.Logo(URI("https://example.com/a%20b.svg?x=1")), Bimi.record(listOf("v=BIMI1; l=https://example.com/a%20b.svg?x=1")))
+    fun `a BIMI record gives its https mark certificate`() {
+        assertEquals(Bimi.Record.Mark(URI("https://example.com/vmc.pem")), Bimi.record(listOf("v=BIMI1; l=https://example.com/logo.svg; a=https://example.com/vmc.pem")))
+        assertEquals(Bimi.Record.Mark(URI("https://example.com/vmc.pem")), Bimi.record(listOf("some other record", "v=BIMI1;l=https://example.com/logo.svg;a=https://EXAMPLE.com/vmc.pem;")))
+        assertEquals(Bimi.Record.Mark(URI("https://example.com/a%20b.pem?x=1")), Bimi.record(listOf("v=BIMI1; l=; a=https://example.com/a%20b.pem?x=1")))
     }
 
     @Test
-    fun `a record that declines, is damaged, or isn't one alone gives no logo`() {
-        assertEquals(Bimi.Record.Declined, Bimi.record(listOf("v=BIMI1; l=;")))
+    fun `a record that declines, names no mark certificate, is damaged, or isn't one alone gives no logo`() {
+        assertEquals(Bimi.Record.Declined, Bimi.record(listOf("v=BIMI1; l=; a=;")))
         assertEquals(Bimi.Record.Declined, Bimi.record(listOf("v=BIMI1;")))
+        // A logo with no mark certificate: only the domain's own claim.
+        assertEquals(Bimi.Record.Declined, Bimi.record(listOf("v=BIMI1; l=https://example.com/logo.svg")))
         for (url in listOf(
-            "http://example.com/logo.svg", "ftp://example.com/logo.svg", "https://user:pw@example.com/logo.svg",
-            "https://example.com:8443/logo.svg", "https://192.0.2.1/logo.svg", "https://[2001:db8::1]/logo.svg", "https://localhost/logo.svg",
-            "javascript:alert(1)", "data:image/svg+xml,<svg/>", "//example.com/logo.svg",
-        )) assertEquals(Bimi.Record.Declined, Bimi.record(listOf("v=BIMI1; l=$url")), url)
+            "http://example.com/vmc.pem", "ftp://example.com/vmc.pem", "https://user:pw@example.com/vmc.pem",
+            "https://example.com:8443/vmc.pem", "https://192.0.2.1/vmc.pem", "https://[2001:db8::1]/vmc.pem", "https://localhost/vmc.pem",
+            "javascript:alert(1)", "data:application/x-pem-file,x", "//example.com/vmc.pem",
+        )) assertEquals(Bimi.Record.Declined, Bimi.record(listOf("v=BIMI1; l=https://example.com/logo.svg; a=$url")), url)
         assertNull(Bimi.record(listOf("v=BIMI1; l=https://example.com/a.svg", "v=BIMI1; l=https://example.com/b.svg")))
         assertNull(Bimi.record(listOf("l=https://example.com/a.svg; v=BIMI1")))
         assertNull(Bimi.record(listOf("v=BIMI1; l=https://example.com/a.svg; l=https://example.com/b.svg")))
@@ -96,16 +98,16 @@ class BimiTest {
     }
 
     @Test
-    fun `logos are read up to their limit, and never from this computer or the local network`() {
-        assertEquals(10, HttpsLogoFetcher.readCapped(ByteArrayInputStream(ByteArray(10)), 10)?.size)
-        assertNull(HttpsLogoFetcher.readCapped(ByteArrayInputStream(ByteArray(11)), 10))
+    fun `mark certificates are read up to their limit, and never from this computer or the local network`() {
+        assertEquals(10, HttpsMarkFetcher.readCapped(ByteArrayInputStream(ByteArray(10)), 10)?.size)
+        assertNull(HttpsMarkFetcher.readCapped(ByteArrayInputStream(ByteArray(11)), 10))
         for (a in listOf("127.0.0.1", "10.1.2.3", "172.16.0.1", "192.168.1.1", "169.254.1.1", "100.64.0.1", "100.100.1.1", "0.0.0.0", "::1", "fe80::1", "fd00::1", "::ffff:192.168.1.1", "224.0.0.1")) {
-            assertTrue(HttpsLogoFetcher.local(InetAddress.getByName(a)), a)
+            assertTrue(HttpsMarkFetcher.local(InetAddress.getByName(a)), a)
         }
-        for (a in listOf("192.0.2.1", "198.51.100.7", "2001:db8::1")) assertFalse(HttpsLogoFetcher.local(InetAddress.getByName(a)), a)
+        for (a in listOf("192.0.2.1", "198.51.100.7", "2001:db8::1")) assertFalse(HttpsMarkFetcher.local(InetAddress.getByName(a)), a)
         // A name that gives a local address is refused before anything is asked of it.
-        val fetcher = HttpsLogoFetcher(addresses = { listOf(InetAddress.getByName("192.168.1.1")) })
-        assertEquals(Fetched.Refused, fetcher.fetch(URI("https://example.com/logo.svg")))
-        assertEquals(Fetched.Refused, HttpsLogoFetcher(addresses = { error("never asked") }).fetch(URI("http://example.com/logo.svg")))
+        val fetcher = HttpsMarkFetcher(addresses = { listOf(InetAddress.getByName("192.168.1.1")) })
+        assertEquals(Fetched.Refused, fetcher.fetch(URI("https://example.com/vmc.pem")))
+        assertEquals(Fetched.Refused, HttpsMarkFetcher(addresses = { error("never asked") }).fetch(URI("http://example.com/vmc.pem")))
     }
 }

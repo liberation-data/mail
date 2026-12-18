@@ -11,33 +11,33 @@ import java.net.http.HttpRequest
 import java.net.http.HttpResponse
 import java.time.Duration
 
-/** What fetching a logo gave. */
+/** What fetching a mark certificate gave. */
 sealed interface Fetched {
     data class Got(val bytes: ByteArray) : Fetched
-    /** The server answered, but not with a logo Mail takes (an error, too large, a redirect away from https…). */
+    /** The server answered, but not with something Mail takes (an error, too large, a redirect away from https…). */
     data object Refused : Fetched
     /** No answer: tried again sooner. */
     data object Failed : Fetched
 }
 
-/** Fetches a BIMI logo. Tests give their own; nothing in them reaches the network. */
-fun interface LogoFetcher {
+/** Fetches a BIMI record's mark certificate (its `a=`, a PEM file). Tests give their own; nothing in them reaches the network. */
+fun interface MarkFetcher {
     fun fetch(url: URI): Fetched
 }
 
 /**
- * Fetches a logo over HTTPS only, as little as it can say about the user: no cookies (the client has no cookie
- * store), no proxy (never the system's: the logo's server is asked directly), no credentials, and nothing but the URL.
- * At most [maxBytes] (BIMI's SVG Tiny PS logos are a few KB; 32 KiB is the profile's own limit), [timeout] for the
- * whole of it. A redirect is followed only to another https URL that [Bimi.logoUrl] takes, three at most. A host
+ * Fetches a mark certificate over HTTPS only, as little as it can say about the user: no cookies (the client has no
+ * cookie store), no proxy (never the system's: the certificate's server is asked directly), no credentials, and
+ * nothing but the URL. At most [maxBytes] (a mark certificate's chain, its logo inside, is 8 to 20 KB), [timeout] for
+ * the whole of it. A redirect is followed only to another https URL that [Bimi.httpsUrl] takes, three at most. A host
  * whose name gives an address on this computer or the local network (loopback, private, link-local, carrier-grade
  * NAT, unique-local) is refused, so a record can't make Mail ask a device at home for something.
  */
-class HttpsLogoFetcher(
+class HttpsMarkFetcher(
     private val maxBytes: Int = MAX_BYTES,
     private val timeout: Duration = Duration.ofSeconds(10),
     private val addresses: (String) -> List<InetAddress> = { InetAddress.getAllByName(it).toList() },
-) : LogoFetcher {
+) : MarkFetcher {
     private val client = HttpClient.newBuilder()
         .proxy(HttpClient.Builder.NO_PROXY)
         .followRedirects(HttpClient.Redirect.NEVER)
@@ -45,7 +45,7 @@ class HttpsLogoFetcher(
         .build()
 
     override fun fetch(url: URI): Fetched {
-        var next = Bimi.logoUrl(url.toString()) ?: return Fetched.Refused
+        var next = Bimi.httpsUrl(url.toString()) ?: return Fetched.Refused
         repeat(MAX_REDIRECTS + 1) {
             val found = try {
                 addresses(next.host)
@@ -53,7 +53,7 @@ class HttpsLogoFetcher(
                 return Fetched.Failed
             }
             if (found.isEmpty() || found.any(::local)) return Fetched.Refused
-            val request = HttpRequest.newBuilder(next).GET().timeout(timeout).header("Accept", "image/svg+xml").build()
+            val request = HttpRequest.newBuilder(next).GET().timeout(timeout).header("Accept", "application/pem-certificate-chain, application/x-pem-file, text/plain;q=0.5, */*;q=0.1").build()
             val response = try {
                 client.send(request, HttpResponse.BodyHandlers.ofInputStream())
             } catch (_: IOException) {
@@ -75,7 +75,7 @@ class HttpsLogoFetcher(
                     }
                     301, 302, 303, 307, 308 -> {
                         val location = response.headers().firstValue("Location").orElse(null) ?: return Fetched.Refused
-                        next = runCatching { next.resolve(location) }.getOrNull()?.let { Bimi.logoUrl(it.toString()) } ?: return Fetched.Refused
+                        next = runCatching { next.resolve(location) }.getOrNull()?.let { Bimi.httpsUrl(it.toString()) } ?: return Fetched.Refused
                     }
                     in 500..599 -> return Fetched.Failed
                     else -> return Fetched.Refused
@@ -86,8 +86,8 @@ class HttpsLogoFetcher(
     }
 
     companion object {
-        /** SVG Tiny PS's own limit for a BIMI logo. */
-        const val MAX_BYTES = 32 * 1024
+        /** A mark certificate's chain, PEM: real ones are 8 to 20 KB, their logo (at most 32 KiB, gzipped) inside. */
+        const val MAX_BYTES = 64 * 1024
         const val MAX_REDIRECTS = 3
 
         /** [input]'s bytes, or null when there are more than [max]. */
@@ -96,7 +96,7 @@ class HttpsLogoFetcher(
             return bytes.takeIf { it.size <= max }
         }
 
-        /** An address on this computer or a local network: never asked for a logo. */
+        /** An address on this computer or a local network: never asked for anything. */
         fun local(a: InetAddress): Boolean {
             if (a.isAnyLocalAddress || a.isLoopbackAddress || a.isLinkLocalAddress || a.isSiteLocalAddress || a.isMulticastAddress) return true
             val b = a.address

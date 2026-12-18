@@ -6,7 +6,7 @@ import java.util.Locale
 /**
  * The DNS records BIMI reads (draft-brand-indicators-for-message-identification): a domain's BIMI record at
  * `default._bimi.<domain>`, and its DMARC record at `_dmarc.<domain>`, whose policy must be enforced (quarantine or
- * reject, for all its mail) for its logo to be shown. Both are tag lists: `v=BIMI1; l=https://…; a=…`.
+ * reject, for all its mail) for its logo to be shown. Both are tag lists: `v=BIMI1; l=https://…; a=https://…`.
  */
 object Bimi {
     /** The record's tags, lowercased names; null when it isn't a tag list or names a tag twice. */
@@ -29,22 +29,28 @@ object Bimi {
 
     /** What a domain's BIMI record says. */
     sealed interface Record {
-        /** Its logo is at [location], an https URL. */
-        data class Logo(val location: URI) : Record
-        /** It has a record that declines a logo (`l=` empty), or one that's damaged: no picture. */
+        /**
+         * Its mark certificate (a Verified or Common Mark Certificate, PEM) is at [evidence], an https URL: the logo
+         * shown is the one inside it, once it verifies ([MarkCertificates]). Its `l=` logo is never fetched.
+         */
+        data class Mark(val evidence: URI) : Record
+        /**
+         * No picture: a record that declines (`l=` and `a=` empty), names no mark certificate (`a=` absent or not an
+         * https URL: a logo only the domain itself vouches for, which a lookalike domain can publish as easily), or
+         * is damaged.
+         */
         data object Declined : Record
     }
 
     /** The BIMI record among a name's TXT [records], or null when there is none (or not exactly one). */
     fun record(records: List<String>): Record? {
         val tags = single(records, "BIMI1") ?: return null
-        val l = tags["l"]?.takeIf { it.isNotEmpty() } ?: return Record.Declined
-        // An early draft let `l=` list several: the first is taken.
-        return logoUrl(l.substringBefore(',').trim())?.let(Record::Logo) ?: Record.Declined
+        val a = tags["a"]?.takeIf { it.isNotEmpty() } ?: return Record.Declined
+        return httpsUrl(a)?.let(Record::Mark) ?: Record.Declined
     }
 
-    /** [s] as a logo's URL: https, a host name (never an address), port 443, no user info; else null. */
-    fun logoUrl(s: String): URI? {
+    /** [s] as a URL Mail fetches: https, a host name (never an address), port 443, no user info; else null. */
+    fun httpsUrl(s: String): URI? {
         val u = runCatching { URI(s) }.getOrNull() ?: return null
         if (!u.isAbsolute || u.scheme?.lowercase(Locale.ROOT) != "https" || u.rawUserInfo != null) return null
         if (u.port != -1 && u.port != 443) return null

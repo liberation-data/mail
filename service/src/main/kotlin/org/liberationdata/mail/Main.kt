@@ -1,6 +1,6 @@
 package org.liberationdata.mail
 
-import org.liberationdata.mail.pictures.HttpsLogoFetcher
+import org.liberationdata.mail.pictures.HttpsMarkFetcher
 import org.liberationdata.mail.pictures.SystemTxtResolver
 import org.liberationdata.mail.accounts.openSecrets
 
@@ -124,9 +124,9 @@ fun main(args: Array<String>) {
                 list = AccountList(dataDir.resolve("accounts.json")),
                 preferences = preferences,
                 revoke = GoogleRevoke(),
-                // Senders' pictures: BIMI records through the system's DNS, logos over HTTPS (Settings › Privacy).
+                // Senders' pictures: BIMI records through the system's DNS, mark certificates over HTTPS (Settings › Privacy).
                 pictureDns = SystemTxtResolver(),
-                pictureLogos = HttpsLogoFetcher(),
+                pictureMarks = HttpsMarkFetcher(),
                 files = files,
                 index = index,
                 gmailFor = { GmailClient(OAuthToken(it), log = ::say) },

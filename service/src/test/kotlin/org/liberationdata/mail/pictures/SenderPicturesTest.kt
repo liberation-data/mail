@@ -18,33 +18,43 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
-/** Senders' pictures looked up after a sync round, from made-up DNS and a made-up logo server: never the network. */
+/** Senders' pictures looked up after a sync round, from made-up DNS, a test CA and a made-up server: never the network. */
 class SenderPicturesTest {
     private val dir = Files.createTempDirectory("pictures-test")
     private val store = MailStore(dir.resolve("mail.db"))
     private val files = ContentFiles(dir)
     private val ada = Ids.account("ada@example.org")
     private val bob = Ids.account("bob@example.org")
-    private val now = AtomicLong(1_000_000)
     private val on = AtomicBoolean(true)
 
     private val logo = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><circle cx="5" cy="5" r="5" fill="#c00" onload="x()"/></svg>"""
 
-    /** The DNS every test sees: example.com has an enforced policy and a logo; example.net declines; example.info isn't enforced. */
+    /** The mark certificate authority these tests trust, made in the test; the clock starts where its certificates are valid. */
+    private val ca = TestMarks()
+    private val now = AtomicLong(TestMarks.NOW)
+    private fun mark(vararg names: String, svg: String = logo) = ca.pem(names = names.toList(), logotype = TestMarks.logotype(TestMarks.dataUrl(svg.toByteArray())))
+
+    /**
+     * The DNS every test sees: example.com has an enforced policy, an `l=` logo and a mark certificate; example.net
+     * declines; example.info isn't enforced; example.biz has an `l=` logo but no mark certificate.
+     */
     private val records = mutableMapOf<String, TxtAnswer>(
         "_dmarc.example.com" to TxtAnswer.Found(listOf("v=DMARC1; p=reject")),
-        "default._bimi.example.com" to TxtAnswer.Found(listOf("v=BIMI1; l=https://example.com/logo.svg")),
+        "default._bimi.example.com" to TxtAnswer.Found(listOf("v=BIMI1; l=https://example.com/logo.svg; a=https://example.com/vmc.pem")),
         "_dmarc.example.net" to TxtAnswer.Found(listOf("v=DMARC1; p=quarantine")),
-        "default._bimi.example.net" to TxtAnswer.Found(listOf("v=BIMI1; l=")),
+        "default._bimi.example.net" to TxtAnswer.Found(listOf("v=BIMI1; l=; a=")),
         "_dmarc.example.info" to TxtAnswer.Found(listOf("v=DMARC1; p=none")),
-        "default._bimi.example.info" to TxtAnswer.Found(listOf("v=BIMI1; l=https://example.info/logo.svg")),
+        "default._bimi.example.info" to TxtAnswer.Found(listOf("v=BIMI1; l=https://example.info/logo.svg; a=https://example.info/vmc.pem")),
+        "_dmarc.example.biz" to TxtAnswer.Found(listOf("v=DMARC1; p=reject")),
+        "default._bimi.example.biz" to TxtAnswer.Found(listOf("v=BIMI1; l=https://example.biz/logo.svg")),
     )
     private val asked = Collections.synchronizedList(mutableListOf<String>())
     private val fetched = Collections.synchronizedList(mutableListOf<URI>())
     private val dns = TxtResolver { name -> asked += name; records[name] ?: TxtAnswer.None }
-    private var serve: (URI) -> Fetched = { Fetched.Got(logo.toByteArray()) }
-    private val logos = LogoFetcher { url -> fetched += url; serve(url) }
-    private val pictures = SenderPictures(store, files, enabled = { on.get() }, dns = dns, logos = logos, clock = { now.get() }, log = {})
+    private var serve: (URI) -> Fetched = { Fetched.Got(mark("example.com")) }
+    private val marks = MarkFetcher { url -> fetched += url; serve(url) }
+    private val certificates = MarkCertificates(ca.anchors, clock = { now.get() })
+    private val pictures = SenderPictures(store, files, enabled = { on.get() }, dns = dns, marks = marks, clock = { now.get() }, certificates = certificates, log = {})
 
     init {
         for ((acct, email) in listOf(ada to "ada@example.org", bob to "bob@example.org")) {
@@ -70,7 +80,8 @@ class SenderPicturesTest {
         mail(ada, "m1", "News <news@example.com>", pass("example.com"))
         mail(ada, "m2", "Billing <billing@example.com>", pass("example.com"))
         assertEquals(1, pictures.refresh(ada))
-        assertEquals(listOf(URI("https://example.com/logo.svg")), fetched)
+        // The mark certificate is fetched, never the l= logo: the logo shown is the certificate's.
+        assertEquals(listOf(URI("https://example.com/vmc.pem")), fetched)
         val p = store.pictures(ada).single()
         assertEquals("example.com", p.domain)
         val svg = Files.readString(files.file(p.file!!)!!)
@@ -80,7 +91,7 @@ class SenderPicturesTest {
         // Fresh: not asked again, however often the sync runs.
         assertEquals(0, pictures.refresh(ada))
         assertEquals(1, fetched.size)
-        // A week on, it is.
+        // A week on, it is (the certificate still valid then).
         now.addAndGet(SenderPictures.LOGO_MILLIS + 1)
         assertEquals(1, pictures.refresh(ada))
         assertEquals(2, fetched.size)
@@ -124,7 +135,7 @@ class SenderPicturesTest {
         pictures.refresh(ada)
         assertEquals(now.get() + SenderPictures.FAILED_MILLIS, store.pictures(ada).single().expiresAt)
         records["_dmarc.example.com"] = TxtAnswer.Found(listOf("v=DMARC1; p=reject"))
-        serve = { Fetched.Got("<!DOCTYPE svg [<!ENTITY x SYSTEM \"file:///etc/passwd\">]><svg/>".toByteArray()) }
+        serve = { Fetched.Got(mark("example.com", svg = "<!DOCTYPE svg [<!ENTITY x SYSTEM \"file:///etc/passwd\">]><svg/>")) }
         now.addAndGet(SenderPictures.FAILED_MILLIS + 1)
         pictures.refresh(ada)
         val p = store.pictures(ada).single()
@@ -161,7 +172,7 @@ class SenderPicturesTest {
         assertTrue(!Files.exists(file))
         // Turned off mid-lookup: what it found isn't kept.
         on.set(true)
-        serve = { on.set(false); Fetched.Got(logo.toByteArray()) }
+        serve = { on.set(false); Fetched.Got(mark("example.com")) }
         pictures.refresh(ada)
         assertTrue(store.pictures(ada).isEmpty())
     }
@@ -181,7 +192,7 @@ class SenderPicturesTest {
 
     @Test
     fun `a round looks up a limited number, the rest in the next`() {
-        val few = SenderPictures(store, files, enabled = { true }, dns = dns, logos = logos, clock = { now.get() }, perRound = 2, log = {})
+        val few = SenderPictures(store, files, enabled = { true }, dns = dns, marks = marks, clock = { now.get() }, certificates = certificates, perRound = 2, log = {})
         for (i in 1..5) mail(ada, "m$i", "a@d$i.example", pass("d$i.example"))
         assertEquals(2, few.refresh(ada))
         assertEquals(2, few.refresh(ada))
@@ -190,5 +201,58 @@ class SenderPicturesTest {
         // A stop between domains ends the round.
         mail(ada, "m9", "a@d9.example", pass("d9.example"))
         assertEquals(0, few.refresh(ada, stop = { true }))
+    }
+
+    @Test
+    fun `no mark certificate, or one that doesn't verify - no picture, asked again a day later`() {
+        mail(ada, "m1", "a@example.biz", pass("example.biz"))
+        assertEquals(1, pictures.refresh(ada))
+        assertTrue(fetched.isEmpty(), "l= alone is never fetched: $fetched")
+        assertTrue(store.pictures(ada).single().let { it.hash == null && it.expiresAt == now.get() + SenderPictures.NONE_MILLIS })
+        // example.com's record names a certificate, but one for another domain, from another CA, or a broken file.
+        mail(ada, "m2", "a@example.com", pass("example.com"))
+        for (bad in listOf(mark("example.org"), TestMarks("Lookalike Root").pem(names = listOf("example.com"), withRoot = true), "<svg/>".toByteArray())) {
+            serve = { Fetched.Got(bad) }
+            now.addAndGet(SenderPictures.NONE_MILLIS + 1)
+            pictures.refresh(ada)
+            val p = store.pictures(ada).single { it.domain == "example.com" }
+            assertNull(p.hash)
+            assertEquals(now.get() + SenderPictures.NONE_MILLIS, p.expiresAt)
+        }
+    }
+
+    @Test
+    fun `a lookalike domain that enforces DMARC and copies the record gets no picture`() {
+        records["_dmarc.examp1e.com"] = TxtAnswer.Found(listOf("v=DMARC1; p=reject"))
+        records["default._bimi.examp1e.com"] = TxtAnswer.Found(listOf("v=BIMI1; l=https://examp1e.com/logo.svg; a=https://example.com/vmc.pem"))
+        mail(ada, "m1", "a@examp1e.com", pass("examp1e.com"))
+        pictures.refresh(ada)
+        // The real brand's certificate, fetched from the real brand, names example.com only.
+        assertEquals(listOf(URI("https://example.com/vmc.pem")), fetched)
+        assertNull(store.pictures(ada).single().hash)
+    }
+
+    @Test
+    fun `a record found at the organisational domain needs a certificate for that domain`() {
+        mail(ada, "m1", "a@mail.example.com", pass("mail.example.com"))
+        serve = { Fetched.Got(mark("mail.example.com")) }
+        pictures.refresh(ada)
+        assertNull(store.pictures(ada).single().hash)
+        serve = { Fetched.Got(mark("example.com")) }
+        now.addAndGet(SenderPictures.NONE_MILLIS + 1)
+        pictures.refresh(ada)
+        assertNotNull(store.pictures(ada).single().hash)
+    }
+
+    @Test
+    fun `no answer from the certificate's server is asked again within the hour`() {
+        mail(ada, "m1", "a@example.com", pass("example.com"))
+        serve = { Fetched.Failed }
+        pictures.refresh(ada)
+        assertEquals(now.get() + SenderPictures.FAILED_MILLIS, store.pictures(ada).single().expiresAt)
+        serve = { Fetched.Refused }
+        now.addAndGet(SenderPictures.FAILED_MILLIS + 1)
+        pictures.refresh(ada)
+        assertEquals(now.get() + SenderPictures.NONE_MILLIS, store.pictures(ada).single().expiresAt)
     }
 }
