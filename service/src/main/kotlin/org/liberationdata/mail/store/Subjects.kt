@@ -14,8 +14,9 @@ object Subjects {
     const val WINDOW_MS = 30L * 24 * 60 * 60 * 1000
 
     // Re, Fw, Fwd; AW, WG (German); SV, VS (Nordic); Antw (Dutch); TR (French); RV (Spanish); Res (Portuguese);
-    // Odp (Polish); each perhaps counted (`Re[2]:`, `Re(2):`), with a colon of either width.
-    private val PREFIX = Regex("^(?:re|fw|fwd|aw|wg|sv|vs|antw|tr|rv|res|odp)\\s*(?:\\[\\d+]|\\(\\d+\\))?\\s*[:：]\\s*", RegexOption.IGNORE_CASE)
+    // Odp (Polish); 回复, 回覆, 答复, 转发, 轉寄, 轉發 (Chinese); 返信, 転送 (Japanese); 회신, 전달 (Korean); each perhaps
+    // counted (`Re[2]:`, `Re(2):`), with a colon of either width (and full-width RE/FW), which NFKC makes plain.
+    private val PREFIX = Regex("^(?:re|fw|fwd|aw|wg|sv|vs|antw|tr|rv|res|odp|回复|回覆|答复|转发|轉寄|轉發|返信|転送|회신|전달)\\s*(?:\\[\\d+]|\\(\\d+\\))?\\s*[:：]\\s*", RegexOption.IGNORE_CASE)
     private val TAG = Regex("^\\[[^\\]]{1,40}]\\s*")
     private val SPACE = Regex("\\s+")
 

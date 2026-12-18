@@ -306,7 +306,8 @@ class MailStore(file: Path) : AutoCloseable {
     /**
      * The one fallback of threads from headers, JWZ's: a reply whose mail app sent no In-Reply-To or References
      * ([Subjects.headerless]) joins the conversation of the latest message before it, within [Subjects.WINDOW_MS],
-     * with the same subject ([MessageNode.subjectKey]) and between the same people ([Subjects.between]). Either side may
+     * with the same subject ([MessageNode.subjectKey]), in the same account, and between the same people
+     * ([Subjects.between]); a guess never joins two accounts' mail (headers do, being exact). Either side may
      * be among [nodes]: mail arrives newest first, so the reply is often held before what it answers. Messages whose
      * headers aren't read yet are never joined by their subject: Gmail's own thread stands until they are. Call in a
      * transaction, after [nodes] are saved.
@@ -333,8 +334,8 @@ class MailStore(file: Path) : AutoCloseable {
                 if (!Subjects.headerless(reply)) continue
                 val answered = (i - 1 downTo 0).asSequence().map { byTime[it] }
                     .takeWhile { reply.at!! - it.at!! <= Subjects.WINDOW_MS }
-                    // A copy of the reply itself (in another account) is not what it answers.
-                    .firstOrNull { !(reply.messageId != null && it.messageId == reply.messageId) && Subjects.between(it, reply, own) }
+                    // A copy of the reply itself (in another folder) is not what it answers.
+                    .firstOrNull { it.account == reply.account && !(reply.messageId != null && it.messageId == reply.messageId) && Subjects.between(it, reply, own) }
                     ?: continue
                 if ((reply.id in fresh || answered.id in fresh) && reply.threadId != answered.threadId) groups += setOf(reply.threadId, answered.threadId)
             }

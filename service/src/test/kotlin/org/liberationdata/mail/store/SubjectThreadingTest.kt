@@ -67,6 +67,10 @@ class SubjectThreadingTest {
         assertTrue(Subjects.isReply("Re: Plans"))
         assertTrue(Subjects.isReply("[team] Fwd: Plans"))
         assertTrue(Subjects.isReply("aw: Plans"))
+        for (cjk in listOf("回复：会议纪要", "回覆: 会议纪要", "答复：会议纪要", "转发：会议纪要", "轉寄：会议纪要", "ＲＥ：会议纪要", "ＦＷ：会议纪要", "返信：会议纪要", "転送: 会议纪要", "회신: 会议纪要", "전달: 会议纪要")) {
+            assertTrue(Subjects.isReply(cjk), cjk)
+            assertEquals("会议纪要", Subjects.key(cjk), cjk)
+        }
         assertFalse(Subjects.isReply("Plans"))
         assertFalse(Subjects.isReply("Regarding plans"))
         assertFalse(Subjects.isReply(null))
@@ -86,10 +90,17 @@ class SubjectThreadingTest {
     }
 
     @Test
-    fun `a reply without threading headers joins what it answers by subject, across accounts`() {
+    fun `a reply without threading headers joins what it answers by subject, in its own account only`() {
         save(home, "orig", "a", "Plans for Friday", 1000)
-        save(work, "reply", "b", "Re: Plans for Friday", 1000 + day, from = "me@work.example", to = "ada@example.org")
-        assertEquals(conv(home, "a"), conv(work, "b"))
+        save(home, "reply", "b", "Re: Plans for Friday", 1000 + day, from = "me@example.com", to = "ada@example.org")
+        assertEquals(conv(home, "a"), conv(home, "b"))
+        // In another account a subject alone joins nothing: a row's actions would reach that account's mail on a guess.
+        save(home, "orig2", "c", "Plans for Saturday", 1000)
+        save(work, "reply2", "d", "Re: Plans for Saturday", 1000 + day, from = "me@work.example", to = "ada@example.org")
+        assertNotEquals(conv(home, "c"), conv(work, "d"))
+        // Headers still join across accounts: they are exact.
+        save(work, "reply3", "e", "Re: Plans for Saturday", 1000 + 2 * day, from = "me@work.example", to = "ada@example.org", headers = mapOf("in-reply-to" to "<orig2@x>"))
+        assertEquals(conv(home, "c"), conv(work, "e"))
     }
 
     @Test
@@ -153,8 +164,8 @@ class SubjectThreadingTest {
 
     @Test
     fun `a copy of the reply in another account is not what it answers`() {
-        // The same header-less reply in both accounts is one message (one Message-ID), joined by that, and each copy
-        // still joins the message it answers.
+        // The same header-less reply in both accounts is one message (one Message-ID), joined by that: the home copy
+        // joins what it answers by subject, and the work copy that conversation by its Message-ID.
         save(home, "orig", "a", "Plans for Friday", 1000)
         save(home, "reply", "b", "Re: Plans for Friday", 2000, from = "me@example.com", to = "ada@example.org")
         save(work, "reply", "c", "Re: Plans for Friday", 2000, from = "me@example.com", to = "ada@example.org")
@@ -195,6 +206,13 @@ class SubjectThreadingTest {
         assertEquals(2, store.joinStoredSubjects(work, batch = 1), "the two header-less replies looked at")
         assertEquals(conv(work, "a"), conv(work, "b"))
         assertEquals(Ids.thread(work, "c"), conv(work, "c"), "nothing to answer")
+        // Another account's message with the subject is never what the pass joins a reply to.
+        save(home, "elsewhere", "h", "Lunch at the lake", 1000, from = "ada@example.org")
+        val late = stored("late", "l", "Re: Lunch at the lake", 2000, "me@work.example", "ada@example.org")
+        store.saveStubs(work, listOf(late))
+        store.saveFetched(work, listOf(ParsedMessage(late, null, emptyList(), emptyList())))
+        store.joinStoredSubjects(work)
+        assertNotEquals(conv(home, "h"), conv(work, "l"))
     }
 
     @Test
