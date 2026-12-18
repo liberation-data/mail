@@ -2,7 +2,8 @@
 // from the Mail service itself (the page never hands over bytes or a path), writes it to a folder of this run's that
 // only this user can read, and hands it to the system's app for its kind (shell.openPath). A file someone sent could
 // be a program, so only kinds that open in a viewer or an editor are handed over: anything else is refused with what
-// to do. Apart from main.cjs, which needs Electron, so a test can drive it (open-file.test.mjs).
+// to do; so is one whose content is a program or a web page whatever its name says (runnable). Apart from main.cjs,
+// which needs Electron, so a test can drive it (open-file.test.mjs).
 'use strict';
 
 const fs = require('fs');
@@ -19,6 +20,8 @@ const OPENS = new Set([
   'mp3', 'm4a', 'wav', 'ogg', 'flac', 'aac', 'mp4', 'm4v', 'mov', 'webm', 'mkv', 'avi',
   'zip', 'eml',
 ]);
+
+const REFUSED = 'This kind of file could run a program, so Mail won’t open it. Save it, then open it yourself if you trust it.';
 
 /** The biggest file Open fetches. */
 const MAX_BYTES = 512 * 1024 * 1024;
@@ -41,6 +44,20 @@ function safeName(name) {
   return `${stem}.${ending}`;
 }
 
+/**
+ * Whether a file's content is a program or a web page, whatever its name: Linux opens a file by its content as well as
+ * its name (an SVG named chart.png opens as an SVG, in a browser where that's the default), so the name alone is not
+ * enough. Looks at its start: an executable's magic number, a script's #!, a .desktop entry, or markup that is a web
+ * page or an SVG (only when the file starts with it, so a message or a note that quotes some isn't refused).
+ */
+function runnable(bytes) {
+  const head = Buffer.from(bytes.subarray(0, 1024)).toString('latin1');
+  if (/^(\x7fELF|MZ|\xfe\xed\xfa[\xce\xcf]|[\xce\xcf]\xfa\xed\xfe|\xca\xfe\xba\xbe)/.test(head)) return true;
+  const text = head.replace(/^\xef\xbb\xbf/, '').trimStart();
+  if (text.startsWith('#!') || /^\s*\[desktop entry\]/im.test(text)) return true;
+  return text.startsWith('<') && /<(svg|html|script)\b|<!doctype html|www\.w3\.org\/(1999\/xhtml|2000\/svg)/i.test(text);
+}
+
 /** An attachment id as the service gives them: printable, short, no path. */
 const validId = id => typeof id === 'string' && id.length > 0 && id.length <= 1000 && !/[\u0000-\u001f]/.test(id);
 
@@ -57,7 +74,7 @@ function createOpener({ service, openPath, fetcher = fetch, tmp = os.tmpdir(), l
   async function open(id, name) {
     if (!validId(id)) return { error: 'Mail couldn’t open the file.' };
     const file = safeName(name);
-    if (!file) return { error: 'This kind of file could run a program, so Mail won’t open it. Save it, then open it yourself if you trust it.' };
+    if (!file) return { error: REFUSED };
     const base = service();
     if (!base) return { error: 'The Mail service is starting. Try again in a moment.' };
     let res;
@@ -72,6 +89,7 @@ function createOpener({ service, openPath, fetcher = fetch, tmp = os.tmpdir(), l
     if (size > MAX_BYTES) return { error: 'This file is too big to open from Mail. Save it, then open it from your files.' };
     const bytes = Buffer.from(await res.arrayBuffer());
     if (bytes.length > MAX_BYTES) return { error: 'This file is too big to open from Mail. Save it, then open it from your files.' };
+    if (runnable(bytes)) return { error: REFUSED };
     // A folder each, so two files of one name don't meet.
     const into = fs.mkdtempSync(path.join(folder(), 'f-'));
     const target = path.join(into, file);
@@ -103,4 +121,4 @@ function createOpener({ service, openPath, fetcher = fetch, tmp = os.tmpdir(), l
   return { open, clean, folder: () => dir };
 }
 
-module.exports = { OPENS, MAX_BYTES, PREFIX, createOpener, safeName, validId };
+module.exports = { OPENS, MAX_BYTES, PREFIX, createOpener, runnable, safeName, validId };

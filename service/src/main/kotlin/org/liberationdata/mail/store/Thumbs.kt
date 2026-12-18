@@ -6,6 +6,11 @@ import org.apache.pdfbox.io.RandomAccessReadBufferedFile
 import org.apache.pdfbox.pdmodel.PDDocument
 import org.apache.pdfbox.rendering.ImageType
 import org.apache.pdfbox.rendering.PDFRenderer
+import org.apache.pdfbox.rendering.PageDrawer
+import org.apache.pdfbox.rendering.PageDrawerParameters
+import org.apache.pdfbox.contentstream.operator.Operator
+import org.apache.pdfbox.cos.COSBase
+import java.util.concurrent.CancellationException
 import java.awt.Color
 import java.awt.RenderingHints
 import java.awt.image.BufferedImage
@@ -45,8 +50,8 @@ sealed interface Drawn<out T> {
  *   with PDFBox's memory for the document held to [PDF_MEMORY] in memory (never temp files: the mail stays in the
  *   owner-only directory) and pictures in it subsampled.
  * - **Every draw** runs on a thread of its own ([draw]), [CONCURRENT] at a time, within [TIME_LIMIT_MS]; anything it
- *   throws, out-of-memory included, is no thumbnail. A draw that won't stop holds its turn, so a few bad files can
- *   only ever stall thumbnails, never pile up threads.
+ *   throws, out-of-memory included, is no thumbnail. A PDF's drawing stops when the limit interrupts it; a draw
+ *   that won't stop holds its turn, so a few bad files can only ever stall thumbnails, never pile up threads.
  */
 object Thumbnailer {
     const val SIZE = 256
@@ -273,8 +278,22 @@ object Thumbnailer {
         val box = doc.getPage(n).cropBox
         val longest = max(box.width, box.height)
         if (!(longest > 0f) || longest.isInfinite()) return@pdf null
-        val renderer = PDFRenderer(doc).apply { isSubsamplingAllowed = true }
+        val renderer = StoppablePdfRenderer(doc).apply { isSubsamplingAllowed = true }
         renderer.renderImage(n, size / longest, ImageType.RGB)
+    }
+
+    /**
+     * A renderer whose drawing ends when its thread is interrupted ([draw]'s time limit): checked at every operator, so
+     * a page that would draw for hours (forms drawing forms, fanned out) gives its turn back, rather than holding it.
+     */
+    private class StoppablePdfRenderer(doc: PDDocument) : PDFRenderer(doc) {
+        override fun createPageDrawer(parameters: PageDrawerParameters): PageDrawer = object : PageDrawer(parameters) {
+            override fun processOperator(operator: Operator, operands: List<COSBase>) {
+                // Not an IOException: PDFBox passes over those from a form (Do) and draws on.
+                if (Thread.currentThread().isInterrupted) throw CancellationException("drawing stopped")
+                super.processOperator(operator, operands)
+            }
+        }
     }
 
     /** [image] as a JPEG, quality 0.82: a 256 px thumbnail is a few KB. */

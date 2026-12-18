@@ -144,6 +144,18 @@ class ThumbsTest {
     }
 
     @Test
+    fun `a PDF that would draw for hours is stopped at the time limit, so its turn comes back`() {
+        val slow = file("slow.pdf", Samples.slowPdf())
+        repeat(Thumbnailer.CONCURRENT) {
+            assertEquals(Drawn.None, Thumbnailer.draw(timeLimitMs = 500) { Thumbnailer.pdfPage(slow, 0, Thumbnailer.SIZE) })
+        }
+        // Every turn was held by those two: the next draw runs once they have stopped, not hours later.
+        val started = System.nanoTime()
+        assertEquals(Drawn.Made("ok"), Thumbnailer.draw { "ok" })
+        assertTrue((System.nanoTime() - started) / 1_000_000 < 5_000, "waited for the slow draws to end")
+    }
+
+    @Test
     fun `a phone photo's EXIF orientation is read and applied`() {
         assertEquals(6, Thumbnailer.orientationOf(Samples.exifHead(6)))
         assertEquals(8, Thumbnailer.orientationOf(Samples.exifHead(8, intel = true)))

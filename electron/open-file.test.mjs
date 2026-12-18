@@ -81,6 +81,33 @@ describe('Open', () => {
     expect(opened).toEqual([])
   })
 
+  it('refuses a file whose content is a program or a web page, whatever its name says', async () => {
+    // Linux opens by content as well as by name: an SVG named .png is opened as an SVG (in a browser, scripts and all).
+    const disguised = {
+      'chart.png': '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>',
+      'data.xml': '\xef\xbb\xbf  <?xml version="1.0"?>\n<svg xmlns="http://www.w3.org/2000/svg"/>',
+      'page.txt': '<!DOCTYPE html><html><script>x</script></html>',
+      'notes.md': '<html><body>x</body></html>',
+      'feed.xml': '<html xmlns="http://www.w3.org/1999/xhtml"><script>x</script></html>',
+      'readme.txt': '[Desktop Entry]\nType=Application\nExec=sh -c id\n',
+      'run.txt': '#!/bin/sh\nid\n',
+      'report.pdf': '\x7fELF\x02\x01\x01',
+      'invoice.pdf': 'MZ\x90\x00\x03',
+    }
+    for (const [name, content] of Object.entries(disguised)) {
+      const opened = []
+      const opener = createOpener({ service: () => 'http://x', openPath: async p => (opened.push(p), ''), fetcher: serving(Buffer.from(content, 'latin1')).fetcher, tmp: tmp() })
+      expect((await opener.open('id', name)).error, name).toMatch(/run a program/)
+      expect(opened, name).toEqual([])
+    }
+    // Text that only mentions such things, and a message with HTML inside, open as they are.
+    for (const [name, content] of Object.entries({ 'notes.txt': 'Use <svg> tags and #!/bin/sh lines.', 'mail.eml': 'From: a@b\r\n\r\n<html><body>x</body></html>', 'list.xml': '<?xml version="1.0"?><items/>' })) {
+      const opened = []
+      const opener = createOpener({ service: () => 'http://x', openPath: async p => (opened.push(p), ''), fetcher: serving(Buffer.from(content)).fetcher, tmp: tmp() })
+      expect(await opener.open('id', name), name).toEqual({ ok: true })
+    }
+  })
+
   it('clears what earlier runs left at start, never this run’s, a link or another name', async () => {
     const dir = tmp()
     const opener = createOpener({ service: () => 'http://x', openPath: async () => '', fetcher: serving(Buffer.from('x')).fetcher, tmp: dir })

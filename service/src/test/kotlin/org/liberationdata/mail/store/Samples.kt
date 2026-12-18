@@ -1,6 +1,9 @@
 package org.liberationdata.mail.store
 
+import org.apache.pdfbox.cos.COSName
 import org.apache.pdfbox.pdmodel.PDDocument
+import org.apache.pdfbox.pdmodel.PDResources
+import org.apache.pdfbox.pdmodel.graphics.form.PDFormXObject
 import org.apache.pdfbox.pdmodel.PDPage
 import org.apache.pdfbox.pdmodel.PDPageContentStream
 import org.apache.pdfbox.pdmodel.common.PDRectangle
@@ -36,6 +39,31 @@ object Samples {
                 c.fill()
             }
         }
+        ByteArrayOutputStream().also { doc.save(it) }.toByteArray()
+    }
+
+    /**
+     * A small PDF that would take hours to draw: a form that draws a form [fanOut] times, [depth] deep, so its one page
+     * is fanOut^depth squares (a "billion laughs" of drawing). Only a draw that stops when told can be rid of it.
+     */
+    fun slowPdf(depth: Int = 9, fanOut: Int = 10): ByteArray = PDDocument().use { doc ->
+        val page = PDPage(PDRectangle.A4)
+        doc.addPage(page)
+        var inner = PDFormXObject(doc).apply {
+            bBox = PDRectangle(0f, 0f, 10f, 10f)
+            resources = PDResources()
+            stream.createOutputStream().use { it.write("0 0 1 1 re f\n".toByteArray()) }
+        }
+        repeat(depth) {
+            val child = inner
+            inner = PDFormXObject(doc).apply {
+                bBox = PDRectangle(0f, 0f, 10f, 10f)
+                resources = PDResources().apply { put(COSName.getPDFName("F"), child) }
+                stream.createOutputStream().use { out -> repeat(fanOut) { out.write("q /F Do Q\n".toByteArray()) } }
+            }
+        }
+        page.resources = PDResources().apply { put(COSName.getPDFName("F"), inner) }
+        PDPageContentStream(doc, page).use { it.drawForm(inner) }
         ByteArrayOutputStream().also { doc.save(it) }.toByteArray()
     }
 
