@@ -271,6 +271,47 @@ class ServerDiscoveryTest {
     }
 
     @Test
+    fun `a link another user owns is refused wherever the resolution meets it, in a link's target too, relative or not`() {
+        val base = dir.toRealPath()
+        write(file(), folder = base.resolve("real/data/test-box"))
+        // outer -> hop/data (relative, the user's own); hop -> real (bob's): bob could point hop anywhere at any time.
+        val hop = Files.createSymbolicLink(base.resolve("hop"), base.resolve("real"))
+        val outer = Files.createSymbolicLink(base.resolve("outer"), Path.of("hop/data"))
+        val env = mapOf("FORNAX_DATA_DIR" to outer.toString())
+        assertEquals(Found.NotRunning("$hop is a link owned by another user (bob), so server.json reached through it isn't read"),
+            discovery(env, owners = mapOf(hop to "bob")).find())
+        assertTrue(attestAsked.isEmpty())
+        assertIs<Found.Running>(discovery(env).find())
+    }
+
+    @Test
+    fun `an owner that can't be looked up is refused, never a crash`() {
+        write(file())
+        val host = hostDir.toRealPath()
+        val d = ServerDiscovery(env = mapOf("FORNAX_DATA_DIR" to dir.toString())::get, osName = "Linux", hostName = { "test-box" },
+            pidAlive = { true }, attest = { _, _ -> true },
+            ownerOf = { p -> if (p == host) throw java.io.IOException("uid 4242 has no name") else Files.getOwner(p, java.nio.file.LinkOption.NOFOLLOW_LINKS).name })
+        assertEquals(Found.NotRunning("$host belongs to another user (unknown), so server.json under it isn't read"), d.find())
+    }
+
+    @Test
+    fun `home reached through a link (Silverblue's home to var-home) is checked up to its real path and no further`() {
+        val user = System.getProperty("user.name")
+        val base = Files.createTempDirectory("fornax-atomic").toRealPath()
+        val realHome = Files.createDirectories(base.resolve("var/home/$user"))
+        Files.createSymbolicLink(base.resolve("home"), Path.of("var/home"))
+        val home = base.resolve("home/$user")
+        write(file(), folder = home.resolve(".local/share/fornax/server/test-box"))
+        Files.setPosixFilePermissions(realHome, PosixFilePermissions.fromString("rwx------"))
+        // Above home's real path is not checked: here a folder others may write.
+        Files.setPosixFilePermissions(realHome.parent, PosixFilePermissions.fromString("rwxrwxrwx"))
+        assertIs<Found.Running>(discovery(env = emptyMap(), home = home.toString()).find())
+        // Home itself is: named by its real path.
+        Files.setPosixFilePermissions(realHome, PosixFilePermissions.fromString("rwxrwx---"))
+        assertEquals(Found.NotRunning("$realHome can be written by others: run chmod go-w $realHome"), discovery(env = emptyMap(), home = home.toString()).find())
+    }
+
+    @Test
     fun `a FIFO as the discovery file is no server, and doesn't block`() {
         write(file())
         Files.delete(hostDir.resolve("server.json"))

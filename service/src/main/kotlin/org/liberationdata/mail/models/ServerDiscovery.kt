@@ -229,19 +229,28 @@ class ServerDiscovery(
      *  - every folder from [folder] up to and including the home folder's real path (up to / when [folder] isn't in
      *    it) is this user's or root's, and neither group- nor other-writable; except that a root-owned sticky folder
      *    (as /tmp) is fine above [folder], since there only an entry's owner can rename or remove it;
-     *  - no link on [lexical]'s way to it is owned by another user (it could be pointed elsewhere at any time).
+     *  - no link on [lexical]'s way to it, nor in a link's target, is owned by another user (it could be pointed elsewhere at any time).
      * No group-membership heuristics: group-writable is refused. Not checked where there are no POSIX permissions.
      */
     private fun foldersSafe(lexical: Path, folder: Path): String? {
         if (Files.getFileAttributeView(folder, PosixFileAttributeView::class.java, LinkOption.NOFOLLOW_LINKS) == null) return null
         fun ours(owner: String?) = owner == user || owner == "root"
-        val root = lexical.root
-        for (i in 0 until lexical.nameCount) {
-            val step = root.resolve(lexical.subpath(0, i + 1))
-            if (!Files.isSymbolicLink(step)) continue
-            val owner = runCatching { ownerOf(step) }.getOrNull()
-            if (!ours(owner)) return "$step is a link owned by another user (${owner ?: "unknown"}), so server.json reached through it isn't read"
+        // Every link the resolution meets, in a link's target too (relative ones from their folder's real path).
+        fun links(path: Path, depth: Int): String? {
+            if (depth > MAX_LINKS) return "$path has too many links on the way, so server.json reached through it isn't read"
+            val root = path.root ?: return null
+            for (i in 0 until path.nameCount) {
+                val step = root.resolve(path.subpath(0, i + 1))
+                if (!Files.isSymbolicLink(step)) continue
+                val owner = runCatching { ownerOf(step) }.getOrNull()
+                if (!ours(owner)) return "$step is a link owned by another user (${owner ?: "unknown"}), so server.json reached through it isn't read"
+                val target = runCatching { step.parent.toRealPath().resolve(Files.readSymbolicLink(step)) }.getOrNull()
+                    ?: return "$step can't be checked, so server.json reached through it isn't read"
+                links(target, depth + 1)?.let { return it }
+            }
+            return null
         }
+        links(lexical, 0)?.let { return it }
         val home = runCatching { Path.of(this.home).toRealPath() }.getOrElse { Path.of(this.home).toAbsolutePath().normalize() }
         val top = if (folder.startsWith(home)) home else folder.root
         var dir: Path? = folder
@@ -283,6 +292,8 @@ class ServerDiscovery(
         const val NOT_READ_IN_TIME = "server.json could not be read in time (is it a FIFO or on a hung file system?)"
         /** The sticky bit of unix:mode: in such a folder only an entry's owner (or the folder's) can rename or remove it. */
         private const val STICKY = 0x200
+        /** The most links followed one inside another's target while checking their owners (Linux's own limit is 40). */
+        private const val MAX_LINKS = 40
         /**
          * Loopback addresses, as literals only: a name such as `localhost` is resolved (hosts file, maybe DNS) once for
          * the attestation and again for each request, and could reach a different listener at the same port each time.
