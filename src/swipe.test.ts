@@ -39,6 +39,22 @@ describe('lockAxis', () => {
     expect(lockAxis(g, 48, 0, 11, row)).toBe('x')
     expect(g.dx).toBe(96)
   })
+  it('a gesture that sent its row away moves no other row until it has been quiet a while', () => {
+    const row = {}
+    const next = {}
+    const g = newGesture()
+    lockAxis(g, -40, 0, 0, row)
+    expect(lockAxis(g, -40, 0, 10, row)).toBe('x')
+    g.spent = true
+    // The glide goes on past the usual pause, now over the next row: still the old gesture, still the old row.
+    expect(lockAxis(g, -20, 0, 210, next)).toBe('x')
+    expect(g.row).toBe(row)
+    // Quiet long enough: a new swipe may begin on the row now under the pointer.
+    lockAxis(g, -40, 0, 700, next)
+    expect(g.row).toBe(next)
+    expect(g.spent).toBe(false)
+  })
+
   it('a pause starts a new gesture', () => {
     const g = newGesture()
     lockAxis(g, 0, -100, 0, row)

@@ -44,6 +44,7 @@ const DETENT_RESIST = 0.15
 const LATCH = 0.7 // of the width: past it, letting go commits
 const UNLATCH = 0.5 // ...and it lets go again only below this
 const WHEEL_END_MS = 120 // a trackpad swipe ends when its wheel events stop this long
+const SPENT_QUIET_MS = 350 // after a swipe sends its row away, the rest of that gesture (fingers or glide) moves no row until it has been quiet this long
 const GLIDE_STEPS = 4 // this many steps in a row, each a steady fraction of the last, are a glide, not fingers
 const LINE_PX = 16 // a wheel that counts in lines (a tilt wheel): px per line
 const MAX_STEP = 40 // px: the most one wheel step counts
@@ -86,13 +87,15 @@ export interface Gesture {
   last: number
   /** The row the gesture began on: only it swipes. */
   row: object | null
+  /** It sent its row away: what is left of it, until a quiet pause, moves no other row. */
+  spent: boolean
 }
 
-export const newGesture = (): Gesture => ({ axis: null, ax: 0, ay: 0, dx: 0, n: 0, last: -Infinity, row: null })
+export const newGesture = (): Gesture => ({ axis: null, ax: 0, ay: 0, dx: 0, n: 0, last: -Infinity, row: null, spent: false })
 
 /** Adds a step to the gesture (a new one after a pause) and returns its axis, or null while still undecided. */
 export function lockAxis(g: Gesture, dx: number, dy: number, now: number, row: object | null): 'x' | 'y' | null {
-  if (now - g.last > WHEEL_END_MS) Object.assign(g, newGesture(), { row })
+  if (now - g.last > (g.spent ? SPENT_QUIET_MS : WHEEL_END_MS)) Object.assign(g, newGesture(), { row })
   g.last = now
   g.n++
   g.ax += Math.abs(dx)
@@ -127,8 +130,8 @@ export function isGlide(steps: readonly number[]): boolean {
 const STIFFNESS = 420 // the spring that closes the row or carries it off, per s²
 const OPEN_STIFFNESS = 300 // softer, to the open button: a slower sway
 const CARRY = 0.5 // of the release speed carried into the settle, so a fling doesn't throw it far past
-const MAX_CARRY = 300 // px/s: at most this much, so a fast flick (from Flag across to Trash) only sways, never flies
-const DAMPING = 0.52 // under critical: a short swipe goes a few px past the button and comes back (closing stays critical)
+const MAX_CARRY = 450 // px/s: at most this much, so a fast flick (from Flag across to Trash) only sways, never flies
+const DAMPING = 0.47 // under critical: a short swipe goes a few px past the button and comes back (closing stays critical)
 /** How long a committed row shows its action's colour before the gap folds, and how long the fold takes (mail.css). */
 const LEAVE_MS = 140
 const FOLD_MS = 160
@@ -346,6 +349,8 @@ export function SwipeRow({ leading, trailing, children }: { readonly leading: Ro
       return
     }
     l.leaving = true
+    // The row under the pointer once this one has gone must not take up the rest of this swipe.
+    gesture.spent = true
     setPhase('leaving')
     // Off the edge at no less than a brisk pace, then fold the gap.
     l.v = direction * Math.max(Math.abs(l.v), 1400)
