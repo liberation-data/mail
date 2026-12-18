@@ -47,7 +47,7 @@ data class MediaCursor(val at: Long, val id: String) {
     }
 }
 
-class MediaSearch(private val store: MailStore, private val batch: Int = 500) {
+class MediaSearch(private val store: MailStore, private val batch: Int = 500, private val scan: Int = 10_000) {
     /** A file found, with its thread (for the app to open). */
     data class Found(val file: AttachmentNode, val thread: ThreadNode)
 
@@ -58,13 +58,19 @@ class MediaSearch(private val store: MailStore, private val batch: Int = 500) {
      * The newest [limit] files of [accounts] of [kind] that hold every word of [query], after [after] when given. The
      * listed files are read newest first a batch at a time until a page is found or none are left: those of threads
      * outside Media (the Trash, Spam) and of messages in the Trash or Spam are passed, as the grid never shows them.
+     * At most [scan] files are read for one page, so a rare word doesn't read a whole mailbox in one request: the page
+     * then holds fewer (perhaps none), and [Page.next] is where reading goes on.
      */
     fun find(accounts: Set<String>, kind: MediaKind, query: String, limit: Int, after: MediaCursor? = null): Page {
         val words = words(query)
         val found = mutableListOf<Found>()
         var cursor = after?.let { it.at to it.id }
+        var read = 0
         while (true) {
-            val files = store.listedFiles(accounts, cursor, batch)
+            if (read >= scan) return Page(found, cursor?.let { (at, id) -> MediaCursor(at, id) })
+            val asked = minOf(batch, scan - read)
+            val files = store.listedFiles(accounts, cursor, asked)
+            read += files.size
             if (files.isEmpty()) return Page(found, null)
             val kinds = files.filter { kind == MediaKind.ALL || MediaKind.ofFile(it.mimeType, it.name) == kind }
             val ofKind = kinds.mapTo(HashSet()) { it.id }
@@ -86,12 +92,12 @@ class MediaSearch(private val store: MailStore, private val batch: Int = 500) {
                 found += Found(a, t)
                 if (found.size == limit) return Page(found, MediaCursor(a.at ?: 0L, a.id))
             }
-            if (files.size < batch) return Page(found, null)
+            if (files.size < asked) return Page(found, null)
         }
     }
 
     companion object {
-        /** The words of a Media search: split at spaces, case aside. */
-        fun words(query: String): List<String> = query.lowercase(Locale.ROOT).split(Regex("""\s+""")).filter { it.isNotEmpty() }.take(12)
+        /** The words of a Media search: split at any space (no-break and ideographic too, as the app's `\s`), case aside. */
+        fun words(query: String): List<String> = query.lowercase(Locale.ROOT).split(Regex("""(?U)\s+""")).filter { it.isNotEmpty() }.take(12)
     }
 }

@@ -104,6 +104,33 @@ class MediaSearchTest {
     }
 
     @Test
+    fun `a rare word reads a bounded number of files per request, then gives where to go on`() {
+        // Reads at most 2 files a request: the first, of the newest two (no photos), is empty but not the end.
+        val search = MediaSearch(store, batch = 1, scan = 2)
+        var page = search.find(setOf(acct), MediaKind.PHOTO, "", 50)
+        assertEquals(emptyList(), names(page))
+        val seen = mutableListOf<String>()
+        var requests = 1
+        while (page.next != null) {
+            page = search.find(setOf(acct), MediaKind.PHOTO, "", 50, page.next)
+            seen.addAll(names(page))
+            requests++
+        }
+        assertEquals(setOf("IMG_4471.jpg", "IMG_4472.jpg"), seen.toSet())
+        assertEquals(2, seen.size)
+        assert(requests <= 5) { "$requests requests" }
+    }
+
+    @Test
+    fun `words are split at any space, as the app splits them (no-break, ideographic)`() {
+        val search = MediaSearch(store)
+        assertEquals(setOf("IMG_4471.jpg"), names(search.find(setOf(acct), MediaKind.ALL, "falls\u00A04471", 50)).toSet())
+        assertEquals(setOf("IMG_4471.jpg"), names(search.find(setOf(acct), MediaKind.ALL, "falls\u30004471", 50)).toSet())
+        // Case is folded as JavaScript's toLowerCase folds it: a dotted capital I is i and a combining dot, both sides.
+        assertEquals(listOf("i\u0307stanbul"), MediaSearch.words("\u0130STANBUL"))
+    }
+
+    @Test
     fun `a cursor is a time and an id, which may hold colons`() {
         val c = MediaCursor(1000, "gmail:me@example.com:m:1:a:0")
         assertEquals(c, MediaCursor.parse(c.toString()))

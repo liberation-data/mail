@@ -44,7 +44,7 @@ export const mediaKindOf = (file: Attachment): Exclude<MediaKind, 'all'> =>
   file.kind === 'photo' ? 'photo' : file.kind === 'pdf' || DOCUMENT.test(file.name) ? 'document' : 'file'
 
 /**
- * Media's own search: the files of [kind] whose name, message subject, sender, or (made-up mail's) caption and
+ * Media's own search: the files of [kind] whose name, message subject, sender (name or address), or (made-up mail's) caption and
  * tags hold every word typed, case aside. Real mail is searched the same way by the service (its MediaSearch), a page
  * at a time, and these files, those already here, show meanwhile; there pictures have no caption until the vision
  * model describes them, so it finds names, subjects ("Photos from the falls" for IMG_4471.jpg) and senders.
@@ -54,7 +54,7 @@ export function filesMatching(items: readonly Found[], kind: MediaKind, query: s
   return items.filter(f => {
     if (kind !== 'all' && mediaKindOf(f.file) !== kind) return false
     if (!words.length) return true
-    const text = [f.file.name, f.thread.subject, person(f.from).name, f.file.caption ?? '', ...(f.file.tags ?? [])].join(' ').toLowerCase()
+    const text = [f.file.name, f.thread.subject, person(f.from).name, person(f.from).email, f.file.caption ?? '', ...(f.file.tags ?? [])].join(' ').toLowerCase()
     return words.every(w => text.includes(w))
   })
 }

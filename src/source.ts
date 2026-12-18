@@ -282,6 +282,21 @@ export async function refreshThreads(ids: readonly string[], fetcher: typeof fet
   }
 }
 
+let mailSeen = 0
+const mailListeners = new Set<() => void>()
+/** Mail came or changed (or files were filled in on threads here): what a narrowed Media asks the service again for. */
+const sawMail = () => {
+  mailSeen++
+  for (const l of mailListeners) l()
+}
+const subscribeMail = (l: () => void) => {
+  mailListeners.add(l)
+  return () => mailListeners.delete(l)
+}
+/** How many times mail has come or changed since the window opened: a dependency to ask again on. */
+export const useMailSeen = (): number => useSyncExternalStore(subscribeMail, () => mailSeen)
+export const mailSeenNow = (): number => mailSeen
+
 /**
  * Live changes from the service. New mail, mail gone and labels changed (`mail`) are fetched whatever they are;
  * bodies and files filled in (`content`) only for threads this window has. After the stream drops and comes back,
@@ -296,13 +311,16 @@ export function connectEvents(
   es.addEventListener('threads', e => {
     const { kind, ids } = JSON.parse((e as MessageEvent<string>).data) as { kind: 'mail' | 'content'; ids: string[] }
     const wanted = kind === 'mail' ? ids : ids.filter(id => threadById(id))
-    if (wanted.length) refreshThreads(wanted, fetcher).catch(err => console.warn('Changed threads could not be loaded.', err))
+    if (wanted.length)
+      refreshThreads(wanted, fetcher)
+        .then(sawMail)
+        .catch(err => console.warn('Changed threads could not be loaded.', err))
   })
   es.addEventListener('error', () => {
     dropped = true
   })
   es.addEventListener('open', () => {
-    if (dropped) void loadFromService(fetcher, true)
+    if (dropped) void loadFromService(fetcher, true).then(ok => ok && sawMail())
     dropped = false
   })
   return () => es.close()
@@ -433,8 +451,8 @@ export const useMediaFound = (): MediaFound | null => useSyncExternalStore(subsc
 export const mediaFoundNow = (): MediaFound | null => mediaFound
 
 /** The service's page of Media's files of a kind holding the words, after `before` when given. */
-export const mediaUrl = (kind: MediaKind, query: string, before: string | null = null): string =>
-  `/api/media?kind=${kind}&q=${encodeURIComponent(query.trim())}&limit=${MEDIA_PAGE}${before ? `&before=${encodeURIComponent(before)}` : ''}`
+export const mediaUrl = (kind: MediaKind, query: string, before: string | null = null, limit = MEDIA_PAGE): string =>
+  `/api/media?kind=${kind}&q=${encodeURIComponent(query.trim())}&limit=${limit}${before ? `&before=${encodeURIComponent(before)}` : ''}`
 
 async function mediaPage(fetcher: typeof fetch, url: string, signal?: AbortSignal): Promise<MediaJson> {
   const res = await fetcher(url, signal ? { signal } : undefined)
@@ -450,10 +468,21 @@ async function mediaPage(fetcher: typeof fetch, url: string, signal?: AbortSigna
  * narrow search doesn't load all of Media to find them. Its first page; `moreMedia` asks for the next.
  */
 export async function searchMedia(kind: MediaKind, query: string, fetcher: typeof fetch = fetch, signal?: AbortSignal): Promise<void> {
-  const page = await mediaPage(fetcher, mediaUrl(kind, query), signal)
+  // The same search again (new mail): as many files as the grid was scrolled to, up to the service's most, so it
+  // keeps its place.
+  const same = mediaFound?.kind === kind && mediaFound.query === query.trim()
+  const limit = same ? Math.min(200, Math.max(MEDIA_PAGE, mediaFound!.ids.length)) : MEDIA_PAGE
+  const page = await mediaPage(fetcher, mediaUrl(kind, query, null, limit), signal)
   if (signal?.aborted) return
   setMediaFound({ kind, query: query.trim(), ids: page.files.map(f => f.id), next: page.next, loading: false })
 }
+
+/**
+ * The service reads only so many files for a page, so a rare word's page can come back short (even empty) before
+ * the end: then the next is asked for at once, as no scrolling would ask for it. Loading or not (`moreMedia` asks
+ * once at a time), so a page that fails isn't asked for again and again.
+ */
+export const mediaShort = (found: MediaFound | null): boolean => found != null && found.next != null && found.ids.length < MEDIA_PAGE
 
 /** The next page of Media's search, as its grid is scrolled to the end. Once at a time; nothing past the last page. */
 export async function moreMedia(fetcher: typeof fetch = fetch): Promise<void> {

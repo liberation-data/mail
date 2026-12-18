@@ -28,6 +28,12 @@ describe('filesMatching', () => {
     expect(filesMatching(all, 'all', `${word} zzzz-nothing`)).toEqual([])
   })
 
+  it("finds a sender by address too, as the service's MediaSearch does", () => {
+    const f = all.find(x => person(x.from).email.includes('@') && !person(x.from).name.toLowerCase().includes(person(x.from).email.split('@')[1]!.toLowerCase()))!
+    const domain = person(f.from).email.split('@')[1]!
+    expect(filesMatching(all, 'all', domain.toUpperCase())).toContain(f)
+  })
+
   it('kind and words together narrow both ways', () => {
     const photo = all.find(f => f.file.kind === 'photo')!
     const word = photo.file.name.split(/[\s._-]+/)[0]!

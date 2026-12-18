@@ -316,6 +316,57 @@ describe("Media's own search on the service", () => {
     expect(source.mediaFoundNow()).toMatchObject({ kind: 'file' })
   })
 
+  it('asked again as new mail comes, it keeps as many files as were scrolled to (up to 200)', async () => {
+    const ids = (n: number, from = 0) => Array.from({ length: n }, (_, i) => `f${from + i}`)
+    const { f, asked } = fakeFetch({
+      '/api/media?kind=photo&q=&limit=60&before=c1': () => media(ids(10, 60), 'c2'),
+      '/api/media?kind=photo&q=&limit=70': () => media(['new', ...ids(69)], 'c3'),
+      '/api/media?kind=photo&q=&limit=60': () => media(ids(60), 'c1'),
+      '/api/media?kind=photo&q=x': () => media([], null),
+    })
+    await source.searchMedia('photo', '', f)
+    await source.moreMedia(f)
+    expect(source.mediaFoundNow()!.ids.length).toBe(70)
+    await source.searchMedia('photo', '', f)
+    expect(asked.at(-1)).toBe('/api/media?kind=photo&q=&limit=70')
+    expect(source.mediaFoundNow()).toMatchObject({ ids: ['new', ...ids(69)], next: 'c3' })
+    // Other words start again from a page.
+    await source.searchMedia('photo', 'x', f)
+    expect(asked.at(-1)).toBe('/api/media?kind=photo&q=x&limit=60')
+  })
+
+  it('a page cut short by how much the service reads, not by the end, is followed by the next', () => {
+    const found = (n: number, next: string | null, loading = false) => ({ kind: 'photo' as const, query: '', ids: Array.from({ length: n }, (_, i) => `f${i}`), next, loading })
+    expect(source.mediaShort(found(0, 'c1'))).toBe(true)
+    expect(source.mediaShort(found(59, 'c1'))).toBe(true)
+    expect(source.mediaShort(found(60, 'c1'))).toBe(false)
+    expect(source.mediaShort(found(3, null))).toBe(false)
+    expect(source.mediaShort(found(3, 'c1', true))).toBe(true)
+    expect(source.mediaShort(null)).toBe(false)
+  })
+
+  it('new mail, and files filled in on threads here, are told to a narrowed Media to ask again', async () => {
+    const { f } = fakeFetch({
+      '/api/threads?ids=': url => page(decodeURIComponent(url.split('ids=')[1]!).split(','), null),
+      '/api/threads?place=': () => page(['t1'], null),
+    })
+    await source.loadFromService(f)
+    const listeners: Record<string, (e: unknown) => void> = {}
+    const es = { addEventListener: (k: string, l: (e: unknown) => void) => (listeners[k] = l), close: vi.fn() }
+    source.connectEvents(f, () => es as unknown as EventSource)
+    const seen = source.mailSeenNow()
+    listeners.threads!({ data: JSON.stringify({ kind: 'mail', ids: ['t9'] }) })
+    await vi.waitFor(() => expect(source.mailSeenNow()).toBe(seen + 1))
+    // Content of threads this window doesn't have: nothing for Media here.
+    listeners.threads!({ data: JSON.stringify({ kind: 'content', ids: ['elsewhere'] }) })
+    listeners.threads!({ data: JSON.stringify({ kind: 'content', ids: ['t1'] }) })
+    await vi.waitFor(() => expect(source.mailSeenNow()).toBe(seen + 2))
+    // Back after a drop: whatever came meanwhile.
+    listeners.error!({})
+    listeners.open!({})
+    await vi.waitFor(() => expect(source.mailSeenNow()).toBe(seen + 3))
+  })
+
   it('an aborted search changes nothing', async () => {
     const { f } = fakeFetch({ '/api/media': () => media(['x'], null) })
     const abort = new AbortController()
