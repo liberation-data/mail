@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from 'react'
+import { useEffect, useState, useSyncExternalStore } from 'react'
 import type { MediaKind } from './others'
 import { MEDIA_MOST, MEDIA_PAGE, mediaPage, mediaUrl, subscribeMail } from './source'
 import type { MediaJson } from './source'
@@ -16,7 +16,7 @@ export interface MediaQuery {
   close(): void
   /** Mail came or changed: asked again, for as many files as were found, once what is asking now has answered. */
   mailSeen(): void
-  /** The grid was scrolled to its end: the next page, now or once what is asking now has answered. */
+  /** The grid was scrolled to its end: the next page, now or once what is asking now has answered (nothing if that is the next page). */
   scrolledToEnd(): void
   /** What the service found for the kind and words set, or null (not yet, or none set). */
   found(): MediaFound | null
@@ -77,6 +77,8 @@ export function createMediaQuery(fetcher: typeof fetch): MediaQuery {
   let shown: MediaFound | null = null
   let waiting: ReturnType<typeof setTimeout> | null = null
   let asking: AbortController | null = null
+  // What is asking is the next page: a scroll to the end meanwhile is answered by it.
+  let paging = false
   // Told while asking: what to ask for once it answers.
   let mailAfter = false
   let moreAfter = false
@@ -94,16 +96,19 @@ export function createMediaQuery(fetcher: typeof fetch): MediaQuery {
     waiting = null
     asking?.abort()
     asking = null
+    paging = false
     mailAfter = moreAfter = false
   }
 
   const ask = (request: (signal: AbortSignal) => Promise<MediaFound>) => {
     const abort = new AbortController()
     asking = abort
+    paging = false
     request(abort.signal).then(
       found => {
         if (asking !== abort) return
         asking = null
+        paging = false
         last = found
         publish()
         go()
@@ -111,6 +116,7 @@ export function createMediaQuery(fetcher: typeof fetch): MediaQuery {
       e => {
         if (asking !== abort) return
         asking = null
+        paging = false
         // Not asked again till more mail comes or the grid is scrolled: a service that's down isn't asked in a loop.
         mailAfter = moreAfter = false
         console.warn('Media search failed.', e)
@@ -125,7 +131,10 @@ export function createMediaQuery(fetcher: typeof fetch): MediaQuery {
     ask(async signal => firstPage(kind, query, was, await mediaPage(fetcher, mediaUrl(kind, query, null, limit), signal), limit))
   }
 
-  const more = (found: MediaFound) => ask(async signal => nextPage(found, await mediaPage(fetcher, mediaUrl(found.kind, found.query, found.next), signal)))
+  const more = (found: MediaFound) => {
+    ask(async signal => nextPage(found, await mediaPage(fetcher, mediaUrl(found.kind, found.query, found.next), signal)))
+    paging = true
+  }
 
   /** What to ask next, when nothing is asking: a short page's next, then mail seen meanwhile, then a scroll's next page. */
   const go = () => {
@@ -140,7 +149,7 @@ export function createMediaQuery(fetcher: typeof fetch): MediaQuery {
     }
     if (mediaShort(shown)) return more(shown)
     if (mailAfter) {
-      mailAfter = moreAfter = false
+      mailAfter = false
       return search()
     }
     if (moreAfter) {
@@ -174,7 +183,7 @@ export function createMediaQuery(fetcher: typeof fetch): MediaQuery {
       go()
     },
     scrolledToEnd() {
-      if (!target || !shown?.next) return
+      if (!target || !shown?.next || paging) return
       moreAfter = true
       go()
     },
@@ -186,9 +195,18 @@ export function createMediaQuery(fetcher: typeof fetch): MediaQuery {
   }
 }
 
-/** The window's narrowed Media: told of mail as it comes (`connectEvents`, at most every MAIL_SEEN_EVERY). */
-export const narrowedMedia = createMediaQuery((input, init) => fetch(input, init))
-subscribeMail(() => narrowedMedia.mailSeen())
+/** [query] told of mail as it comes (`connectEvents`, at most every MAIL_SEEN_EVERY) till the returned stop. */
+export const followMail = (query: MediaQuery): (() => void) => {
+  const stop = subscribeMail(() => query.mailSeen())
+  return () => void stop()
+}
 
-/** What the service found for the window's narrowed Media, as it changes. */
-export const useNarrowedMedia = (): MediaFound | null => useSyncExternalStore(narrowedMedia.subscribe, narrowedMedia.found)
+/**
+ * A window's own narrowed Media, told of mail, and what it found as that changes: one per window, as Desk shows
+ * several Mail windows in one renderer, each narrowing its own Media.
+ */
+export function useNarrowedMedia(): [MediaQuery, MediaFound | null] {
+  const [query] = useState(() => createMediaQuery((input, init) => fetch(input, init)))
+  useEffect(() => followMail(query), [query])
+  return [query, useSyncExternalStore(query.subscribe, query.found)]
+}

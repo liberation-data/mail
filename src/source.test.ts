@@ -392,7 +392,7 @@ describe("Media's own search on the service", () => {
     expect(s.open.length).toBe(0)
   })
 
-  it("the stream's new mail reaches the window's narrowed Media, a burst at most every MAIL_SEEN_EVERY", async () => {
+  it("the stream's new mail reaches each window's narrowed Media, a burst at most every MAIL_SEEN_EVERY", async () => {
     const { f, asked } = fakeFetch({
       '/api/threads?ids=': url => page(decodeURIComponent(url.split('ids=')[1]!).split(','), null),
       '/api/threads?place=': () => page(['t1'], null),
@@ -404,9 +404,15 @@ describe("Media's own search on the service", () => {
       const listeners: Record<string, (e: unknown) => void> = {}
       const es = { addEventListener: (k: string, l: (e: unknown) => void) => (listeners[k] = l), close: vi.fn() }
       source.connectEvents(f, () => es as unknown as EventSource)
-      mq.narrowedMedia.set('photo', '')
+      // Two Mail windows in one renderer, each its own: the other leaving Media doesn't stop this one.
+      const narrowed = mq.createMediaQuery(f)
+      const other = mq.createMediaQuery(f)
+      const stops = [mq.followMail(narrowed), mq.followMail(other)]
+      narrowed.set('photo', '')
+      other.set('document', 'x')
+      other.close()
       await waitTyping()
-      expect(mq.narrowedMedia.found()?.ids.length).toBe(60)
+      expect(narrowed.found()?.ids.length).toBe(60)
       const before = asked.filter(u => u.startsWith('/api/media')).length
       for (let i = 0; i < 30; i++) {
         listeners.threads!({ data: JSON.stringify({ kind: 'mail', ids: [`t${i}`] }) })
@@ -417,7 +423,16 @@ describe("Media's own search on the service", () => {
       // 3 s of mail: the first at once, then one each MAIL_SEEN_EVERY, the last of the burst not lost.
       expect(refreshes).toBeGreaterThanOrEqual(2)
       expect(refreshes).toBeLessThanOrEqual(1 + Math.ceil(3000 / source.MAIL_SEEN_EVERY))
-      mq.narrowedMedia.close()
+      narrowed.close()
+      for (const stop of stops) stop()
+      // Stopped: no more mail is told to it.
+      narrowed.set('photo', 'y')
+      await waitTyping()
+      const after = asked.length
+      listeners.threads!({ data: JSON.stringify({ kind: 'mail', ids: ['t99'] }) })
+      await vi.advanceTimersByTimeAsync(source.MAIL_SEEN_EVERY)
+      expect(asked.filter(u => u.startsWith('/api/media')).length).toBe(asked.slice(0, after).filter(u => u.startsWith('/api/media')).length)
+      narrowed.close()
     } finally {
       vi.unstubAllGlobals()
     }
@@ -525,6 +540,36 @@ describe("Media's own search on the service", () => {
     await s.answer()
     expect(s.asked.at(-1)).toBe('/api/media?kind=photo&q=&limit=60&before=c1')
     await s.answer()
+    expect(q.found()!.ids).toEqual(ids(120))
+  })
+
+  it('scrolled to the end while asked again for mail, with more mail meanwhile: the next page after the refreshes, not lost', async () => {
+    const s = held(url => (url.includes('before=c1') ? media(ids(60, 60), null) : media(ids(60), 'c1')))
+    const q = mq.createMediaQuery(s.f)
+    q.set('photo', '')
+    await waitTyping()
+    await s.answer()
+    q.mailSeen()
+    q.scrolledToEnd()
+    q.mailSeen()
+    await s.answer()
+    expect(s.asked.at(-1)).toBe('/api/media?kind=photo&q=&limit=60')
+    await s.answer()
+    expect(s.asked.at(-1)).toBe('/api/media?kind=photo&q=&limit=60&before=c1')
+    await s.answer()
+    expect(q.found()!.ids).toEqual(ids(120))
+  })
+
+  it('scrolling on while the next page is asked for asks for that page only, not one more after it', async () => {
+    const s = held(url => media(ids(60, Number(/before=c(\d+)/.exec(url)?.[1] ?? 0) * 60), `c${Number(/before=c(\d+)/.exec(url)?.[1] ?? 0) + 1}`))
+    const q = mq.createMediaQuery(s.f)
+    q.set('photo', '')
+    await waitTyping()
+    await s.answer()
+    for (let i = 0; i < 5; i++) q.scrolledToEnd()
+    expect(s.asked.length).toBe(2)
+    await s.answer()
+    expect(s.asked.length).toBe(2)
     expect(q.found()!.ids).toEqual(ids(120))
   })
 

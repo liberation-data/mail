@@ -67,7 +67,7 @@ export const threadsOf = (items: readonly Found[]): Thread[] => [...new Set(item
 
 /**
  * The files of [ids] in these threads, in that order: real mail's Media narrowed to a kind or words, as the service
- * found them (`narrowedMedia`, src/mediaQuery.ts). A file whose thread has gone to the Trash since is left out, as `filesIn` leaves it.
+ * found them (`useNarrowedMedia`, src/mediaQuery.ts). A file whose thread has gone to the Trash since is left out, as `filesIn` leaves it.
  */
 export function foundIn(threads: readonly Thread[], ids: readonly string[]): Found[] {
   const byId = new Map(filesIn(threads).map(f => [f.file.id, f]))

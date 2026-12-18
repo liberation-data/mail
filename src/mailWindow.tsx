@@ -32,7 +32,7 @@ import { asConversations, backToInbox, conversationById, conversationOf, markRea
 import type { ViewId } from './store'
 import { Commands, isEditing, MODELS, ModelNote, peekPendingThread, SHOW_THREAD, takePendingThread, when } from './ui'
 import { loadMore, searchService, SOURCE, usePlaceTotal } from './source'
-import { narrowedMedia, useNarrowedMedia } from './mediaQuery'
+import { useNarrowedMedia } from './mediaQuery'
 import { anchorAtSelection, anchorOn, listKey, placeId, placeOfId, selectedIn } from './selection'
 import { useOutbox } from './outbox'
 import { answerRoute, newMessageRoute } from './compose'
@@ -191,13 +191,13 @@ export function MailWindow({
   // typing stops; the files already here are matched meanwhile, as the mail search does.
   const mediaWords = mediaQuery.trim()
   const mediaAsks = SOURCE === 'service' && mediaBrowse && (mediaKind !== 'all' || Boolean(mediaWords))
-  // What is asked and when (pages, new mail, short pages) is `narrowedMedia`'s (src/mediaQuery.ts): told here.
+  // What is asked and when (pages, new mail, short pages) is this window's `narrowedMedia`'s (src/mediaQuery.ts): told here.
+  const [narrowedMedia, mediaFound] = useNarrowedMedia()
   useEffect(() => {
     if (!mediaAsks) return
     narrowedMedia.set(mediaKind, mediaWords)
     return () => narrowedMedia.close()
-  }, [mediaAsks, mediaKind, mediaWords])
-  const mediaFound = useNarrowedMedia()
+  }, [narrowedMedia, mediaAsks, mediaKind, mediaWords])
   const mediaServed = mediaAsks && mediaFound?.kind === mediaKind && mediaFound.query === mediaWords ? mediaFound : null
   const files: Found[] = useMemo(() => {
     if (!mediaPlace) return []
