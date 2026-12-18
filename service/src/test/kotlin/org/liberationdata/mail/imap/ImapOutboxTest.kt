@@ -1,0 +1,425 @@
+package org.liberationdata.mail.imap
+
+import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
+import com.fasterxml.jackson.module.kotlin.readValue
+import com.icegreen.greenmail.util.GreenMail
+import com.icegreen.greenmail.util.ServerSetup
+import jakarta.mail.Flags
+import jakarta.mail.Message
+import jakarta.mail.Session
+import jakarta.mail.internet.InternetAddress
+import jakarta.mail.internet.MimeMessage
+import jakarta.mail.internet.MimeMultipart
+import org.liberationdata.mail.accounts.AccountList
+import org.liberationdata.mail.accounts.Accounts
+import org.liberationdata.mail.accounts.MemorySecrets
+import org.liberationdata.mail.api.ApiServer
+import org.liberationdata.mail.gmail.GmailClient
+import org.liberationdata.mail.gmail.Ids
+import org.liberationdata.mail.gmail.NotSentException
+import org.liberationdata.mail.gmail.OAuthToken
+import org.liberationdata.mail.gmail.OnceOutbox
+import org.liberationdata.mail.gmail.Outbox
+import org.liberationdata.mail.gmail.Outgoing
+import org.liberationdata.mail.gmail.SendRefusedException
+import org.liberationdata.mail.gmail.SendRequest
+import org.liberationdata.mail.gmail.SendUncertainException
+import org.liberationdata.mail.store.ContentFiles
+import org.liberationdata.mail.store.MailStore
+import org.liberationdata.mail.store.Place
+import org.liberationdata.mail.store.conversationOf
+import java.net.ServerSocket
+import java.net.URI
+import java.net.http.HttpClient
+import java.net.http.HttpRequest
+import java.net.http.HttpResponse
+import java.nio.file.Files
+import java.time.Duration
+import java.util.Date
+import java.util.Properties
+import kotlin.io.path.deleteRecursively
+import kotlin.test.AfterTest
+import kotlin.test.Test
+import kotlin.test.assertContains
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertTrue
+
+/** Sending from an IMAP account over SMTP, and the copy in Sent, against GreenMail: never a real mail server. */
+class ImapOutboxTest {
+    private val green = GreenMail(
+        arrayOf(
+            ServerSetup(0, "127.0.0.1", ServerSetup.PROTOCOL_IMAP).dynamicPort(),
+            ServerSetup(0, "127.0.0.1", ServerSetup.PROTOCOL_SMTP).dynamicPort(),
+        ),
+    ).apply { start() }
+    private val email = "ada@example.org"
+    private val password = "made-up-app-password"
+    private val user = green.setUser(email, email, password)
+    private val dir = Files.createTempDirectory("imap-outbox-test")
+    private val store = MailStore(dir.resolve("mail.db"))
+    private val acct = Ids.account(email, "imap")
+    private val settings = ImapSettings(
+        Presets.OTHER, null, "127.0.0.1", green.imap.port, Security.NONE, "127.0.0.1", green.smtp.port, Security.NONE, email,
+    )
+    private val connections = mutableListOf<ImapConnection>()
+    private val session = Session.getInstance(Properties())
+    private val hosts get() = green.managers.imapHostManager
+    private val logged = mutableListOf<String>()
+    private var syncAsked = 0
+
+    @OptIn(kotlin.io.path.ExperimentalPathApi::class)
+    @AfterTest
+    fun stop() {
+        connections.forEach { it.close() }
+        green.stop()
+        store.close()
+        dir.deleteRecursively()
+    }
+
+    private fun connection(s: ImapSettings = settings, pw: String = password) = ImapConnection(s, { pw }).also { connections += it }
+
+    private fun outbox(
+        c: ImapConnection = connection(),
+        checks: List<Duration> = listOf(Duration.ofMillis(50)),
+        name: String? = "Ada Lovelace",
+    ) = ImapOutbox(c, store, acct, nameFor = { name }, log = { logged += it }, syncSoon = { syncAsked++ }, sentChecks = checks)
+
+    private fun folder(name: String) = if (name == "INBOX") hosts.getInbox(user) else (hosts.getFolder(user, name) ?: hosts.createMailbox(user, name))
+
+    /** The messages in Sent on the server, not marked \Deleted. */
+    private fun sent() = folder("Sent").messages.filter { !it.isSet(Flags.Flag.DELETED) }
+
+    private fun received(): List<MimeMessage> = green.managers.userManager.getUser("tess@example.com")?.let { hosts.getInbox(it).messages.map { m -> m.mimeMessage } }.orEmpty()
+
+    /** Lunch from Tess in the Inbox, synced: a message to reply to. */
+    private fun lunch(): String {
+        folder("Sent")
+        val m = MimeMessage(session).apply {
+            setFrom(InternetAddress("Tess <tess@example.com>"))
+            setRecipients(Message.RecipientType.TO, email)
+            subject = "Lunch"
+            sentDate = Date(1_700_000_000_000)
+            setText("Lunch on Friday?")
+            saveChanges()
+            setHeader("Message-ID", "<lunch@example.com>")
+            setHeader("References", "<plans@example.com>")
+        }
+        folder("INBOX").appendMessage(m, Flags(), Date(1_700_000_000_000))
+        ImapSync(connection(), store, email, log = {}).run()
+        return store.threads(acct, Place.INBOX, 10, null).single().let { store.messagesOf(listOf(it.id)).single().id }
+    }
+
+    private fun reply(to: String, sendId: String = "send-id-0123456789") =
+        SendRequest(to = "Tess <tess@example.com>", cc = "bob@example.com", subject = "Re: Lunch", text = "Friday works.", html = "<p>Friday works.</p>", inReplyTo = to, sendId = sendId)
+
+    @Test
+    fun `a reply goes over SMTP with the name, its threading headers and both bodies, and once into Sent and the store`() {
+        val answered = lunch()
+        val out = outbox()
+        val id = out.send(acct, reply(answered))
+
+        val got = received().single()
+        assertEquals(listOf("\"Ada Lovelace\" <ada@example.org>"), got.getHeader("From").toList())
+        assertEquals("<lunch@example.com>", got.getHeader("In-Reply-To").single())
+        assertEquals(listOf("<plans@example.com>", "<lunch@example.com>"), got.getHeader("References").single().split(Regex("\\s+")).filter { it.isNotBlank() })
+        assertEquals(Outgoing.messageIdFor("send-id-0123456789", email), got.getHeader("Message-ID").single())
+        assertEquals("bob@example.com", (got.getRecipients(Message.RecipientType.CC).single() as InternetAddress).address)
+        val parts = got.content as MimeMultipart
+        assertEquals(listOf("text/plain", "text/html"), (0 until parts.count).map { parts.getBodyPart(it).contentType.substringBefore(';').lowercase() })
+        // Cc'd too: the envelope goes to every address.
+        assertEquals(1, green.managers.userManager.getUser("bob@example.com")?.let { hosts.getInbox(it).messages.size })
+
+        // GreenMail files nothing in Sent itself: Mail's copy, once, read, the same message.
+        val copy = sent().single()
+        assertTrue(copy.isSet(Flags.Flag.SEEN))
+        assertEquals(got.getHeader("Message-ID").single(), copy.mimeMessage.getHeader("Message-ID").single())
+        assertEquals("Re: Lunch", copy.mimeMessage.subject)
+        assertEquals(ImapFolders.providerId(Role.SENT, folder("Sent").uidValidity, copy.uid), id)
+
+        // In the store at once, in Sent and in the conversation of the message it answers.
+        val inSent = store.threads(acct, Place.SENT, 10, null).single()
+        assertEquals("Re: Lunch", inSent.subject)
+        val inbox = store.threads(acct, Place.INBOX, 10, null).single()
+        assertEquals(inbox.conversationOf, store.thread(inSent.id)!!.conversationOf)
+        // The message answered is left as it was: nothing else marked.
+        assertFalse(folder("INBOX").messages.single().isSet(Flags.Flag.ANSWERED))
+        assertFalse(folder("INBOX").messages.single().isSet(Flags.Flag.SEEN))
+        assertEquals(id, out.findSent(acct, "send-id-0123456789"))
+
+        // The next sync agrees: still one copy, one thread in Sent.
+        ImapSync(connection(), store, email, log = {}).run()
+        assertEquals(1, sent().size)
+        assertEquals(listOf(inSent.id), store.threads(acct, Place.SENT, 10, null).map { it.id })
+    }
+
+    @Test
+    fun `a server that files the sent message itself gets no second copy`() {
+        folder("Sent")
+        // As Zoho Mail does: the server puts what it took over SMTP in Sent, a moment later.
+        val filer = Thread {
+            val until = System.currentTimeMillis() + 10_000
+            while (received().isEmpty() && System.currentTimeMillis() < until) Thread.sleep(20)
+            Thread.sleep(150)
+            received().firstOrNull()?.let { folder("Sent").appendMessage(MimeMessage(it), Flags(Flags.Flag.SEEN), Date()) }
+        }.apply { start() }
+        val id = outbox(checks = List(10) { Duration.ofMillis(100) }).send(acct, SendRequest(to = "tess@example.com", subject = "Hello", text = "Hi.", html = "<p>Hi.</p>", sendId = "send-id-filed-by-server"))
+        filer.join()
+        assertEquals(1, sent().size)
+        assertEquals(ImapFolders.providerId(Role.SENT, folder("Sent").uidValidity, sent().single().uid), id)
+        assertEquals(listOf("Hello"), store.threads(acct, Place.SENT, 10, null).map { it.subject })
+    }
+
+    @Test
+    fun `a password the SMTP server turns down is said in words, and not tried again`() {
+        folder("Sent")
+        val out = outbox(connection(pw = "not-the-password"))
+        val request = SendRequest(to = "tess@example.com", subject = "Hello", text = "Hi.", html = "<p>Hi.</p>", sendId = "send-id-refused-000")
+        val e = assertFailsWith<SendRefusedException> { out.send(acct, request) }
+        assertContains(e.message!!, "turned down Mail's username and password")
+        assertContains(e.message!!, "nothing was sent")
+        assertFalse("not-the-password" in e.message!!)
+        // With the SMTP server gone, the next try is still the refusal: it never connected again.
+        green.smtp.stopService()
+        val again = assertFailsWith<SendRefusedException> { out.send(acct, request) }
+        assertEquals(e.message, again.message)
+        assertTrue(received().isEmpty())
+        assertTrue(sent().isEmpty())
+        assertFalse(logged.any { "not-the-password" in it })
+    }
+
+    @Test
+    fun `an account whose SMTP password is turned down shows as send-refused, and signing in again clears it`() {
+        folder("Sent")
+        val accounts = Accounts(
+            store, MemorySecrets(), AccountList(dir.resolve("accounts.json")), ContentFiles(dir), null,
+            gmailFor = { GmailClient(OAuthToken(it)) }, signIn = null, sync = false, log = { logged += it },
+        )
+        accounts.migrate(dir.resolve("no-token.json"))
+        val request = ImapRequest(
+            email = email, service = Presets.OTHER, imapHost = "127.0.0.1", imapPort = green.imap.port, imapSecurity = Security.NONE,
+            smtpHost = "127.0.0.1", smtpPort = green.smtp.port, smtpSecurity = Security.NONE,
+        )
+        try {
+            accounts.addImap(request, password)
+            // The password changed at the provider before any sync: SMTP is the first to turn it down.
+            user.setPassword("changed-at-the-provider")
+            val message = SendRequest(to = "tess@example.com", subject = "Hello", text = "Hi.", html = "<p>Hi.</p>", sendId = "send-id-send-refused")
+            assertFailsWith<SendRefusedException> { accounts.run(acct)!!.outbox.send(acct, message) }
+            assertEquals("send-refused", accounts.all().single().state)
+            assertTrue(received().isEmpty())
+            // Signed in to again with the new password: signed in, and the message goes.
+            assertEquals("signed-in", accounts.addImap(request, "changed-at-the-provider").state)
+            assertEquals("signed-in", accounts.all().single().state)
+            accounts.run(acct)!!.outbox.send(acct, message.copy(sendId = "send-id-send-again"))
+            assertEquals(1, received().size)
+            assertFalse(logged.any { "changed-at-the-provider" in it })
+        } finally {
+            accounts.runs().forEach { it.stop() }
+        }
+    }
+
+    @Test
+    fun `a retry from an account whose IMAP password was turned down is refused in words, not left uncertain`() {
+        folder("Sent")
+        val c = connection(pw = "not-the-password")
+        assertFailsWith<ImapSignInException> { c.store() }
+        assertTrue(c.refused)
+        val inner = outbox(c)
+        val once = OnceOutbox(inner, inner::findSent, service = "the server")
+        val request = SendRequest(to = "tess@example.com", subject = "Hello", text = "Hi.", html = "<p>Hi.</p>", sendId = "send-id-imap-refused", retry = true)
+        val e = assertFailsWith<SendRefusedException> { once.send(acct, request) }
+        assertContains(e.message!!, "Sign in to it again")
+        assertTrue(received().isEmpty())
+    }
+
+    @Test
+    fun `iCloud's SMTP signs in with the whole address, and a copy that can't be kept still leaves the send done`() {
+        // IMAP signs in with the address's own part (as Apple's help says), which this server turns down; SMTP with the whole address.
+        val icloud = settings.copy(service = Presets.ICLOUD, username = "ada")
+        val id = outbox(connection(icloud)).send(acct, SendRequest(to = "tess@example.com", subject = "Hello", text = "Hi.", html = "<p>Hi.</p>", sendId = "send-id-icloud-0000"))
+        assertEquals(1, received().size)
+        assertEquals(Outgoing.messageIdFor("send-id-icloud-0000", email), id)
+        assertTrue(logged.any { "couldn't be kept in Sent" in it })
+        assertTrue(syncAsked > 0)
+    }
+
+    @Test
+    fun `a server that can't be reached sends nothing, says so, and the message can be sent again`() {
+        val closed = ServerSocket(0).use { it.localPort }
+        var tries = 0
+        val inner = outbox(connection(settings.copy(smtpPort = closed)))
+        val once = OnceOutbox(Outbox { a, r -> tries++; inner.send(a, r) }, { _, _ -> null }, service = "the server")
+        val request = SendRequest(to = "tess@example.com", subject = "Hello", text = "Hi.", html = "<p>Hi.</p>", sendId = "send-id-unreachable")
+        val e = assertFailsWith<NotSentException> { once.send(acct, request) }
+        assertContains(e.message!!, "Nothing was sent")
+        assertContains(e.message!!, "couldn't connect to 127.0.0.1 on port $closed")
+        // Surely not sent: a retry is a new try, not an uncertain one.
+        assertFailsWith<NotSentException> { once.send(acct, request.copy(retry = true)) }
+        assertEquals(2, tries)
+    }
+
+    /**
+     * A made-up SMTP server on this computer that takes the message and then, after its end, answers [afterData]
+     * (null: closes the connection without a word, as a lost one would). Counts the messages handed over. With [auth],
+     * it offers AUTH PLAIN and answers the sign-in with that.
+     */
+    private fun smtpServer(afterData: String?, rcpt: String = "250 ok", auth: String? = null): Pair<Int, java.util.concurrent.atomic.AtomicInteger> {
+        val socket = ServerSocket(0)
+        val handed = java.util.concurrent.atomic.AtomicInteger()
+        Thread {
+            socket.use { server ->
+                while (true) {
+                    val c = runCatching { server.accept() }.getOrNull() ?: break
+                    c.use {
+                        val input = c.getInputStream().bufferedReader(Charsets.US_ASCII)
+                        val out = c.getOutputStream().writer(Charsets.US_ASCII)
+                        fun say(line: String) { out.write(line + "\r\n"); out.flush() }
+                        say("220 fake ESMTP")
+                        while (true) {
+                            val line = input.readLine() ?: break
+                            when {
+                                line.startsWith("EHLO") -> { say("250-fake"); if (auth != null) say("250-AUTH PLAIN"); say("250 8BITMIME") }
+                                line.startsWith("AUTH") && auth != null -> say(auth)
+                                line.startsWith("DATA") -> {
+                                    say("354 go ahead")
+                                    while (input.readLine().let { it != null && it != "." }) Unit
+                                    handed.incrementAndGet()
+                                    if (afterData == null) break else say(afterData)
+                                }
+                                line.startsWith("RCPT") -> say(rcpt)
+                                line.startsWith("QUIT") -> { say("221 bye"); break }
+                                else -> say("250 ok")
+                            }
+                        }
+                    }
+                }
+            }
+        }.apply { isDaemon = true; start() }
+        closers += { socket.close() }
+        return socket.localPort to handed
+    }
+
+    private val closers = mutableListOf<() -> Unit>()
+
+    @AfterTest
+    fun closeServers() = closers.forEach { it() }
+
+    @Test
+    fun `a connection lost after the message was handed over is uncertain, and a retry never sends it again`() {
+        folder("Sent")
+        val (port, handed) = smtpServer(afterData = null)
+        val inner = outbox(connection(settings.copy(smtpPort = port)))
+        val once = OnceOutbox(inner, inner::findSent, service = "the server")
+        val request = SendRequest(to = "tess@example.com", subject = "Hello", text = "Hi.", html = "<p>Hi.</p>", sendId = "send-id-lost-answer")
+        // The server may have taken it: never told as surely not sent.
+        assertFailsWith<SendUncertainException> { once.send(acct, request) }
+        assertFailsWith<SendUncertainException> { once.send(acct, request.copy(retry = true)) }
+        assertEquals(1, handed.get())
+    }
+
+    @Test
+    fun `a sign-in the SMTP server puts off for now sent nothing, and leaves the account signed in`() {
+        val (port, handed) = smtpServer(afterData = "250 ok", auth = "454 4.7.0 Temporary authentication failure")
+        val out = outbox(connection(settings.copy(smtpPort = port)))
+        val request = SendRequest(to = "tess@example.com", subject = "Hello", text = "Hi.", html = "<p>Hi.</p>", sendId = "send-id-auth-later")
+        val e = assertFailsWith<NotSentException> { out.send(acct, request) }
+        assertContains(e.message!!, "SMTP 454")
+        assertContains(e.message!!, "Nothing was sent")
+        assertFalse("Temporary" in e.message!!)
+        assertFalse(out.refused)
+        // Tried again, it connects again: not held back as a refused password.
+        assertFailsWith<NotSentException> { out.send(acct, request) }
+        assertEquals(0, handed.get())
+    }
+
+    @Test
+    fun `a sign-in the SMTP server turns down for good marks the password refused`() {
+        val (port, handed) = smtpServer(afterData = "250 ok", auth = "535 5.7.8 Authentication credentials invalid")
+        val out = outbox(connection(settings.copy(smtpPort = port)))
+        val request = SendRequest(to = "tess@example.com", subject = "Hello", text = "Hi.", html = "<p>Hi.</p>", sendId = "send-id-auth-never")
+        val e = assertFailsWith<SendRefusedException> { out.send(acct, request) }
+        assertContains(e.message!!, "turned down Mail's username and password")
+        assertTrue(out.refused)
+        assertEquals(0, handed.get())
+    }
+
+    @Test
+    fun `a message the server turns down at its end sent nothing, and says so`() {
+        val (port, handed) = smtpServer(afterData = "554 5.7.1 rejected: spam")
+        val e = assertFailsWith<NotSentException> { outbox(connection(settings.copy(smtpPort = port))).send(acct, SendRequest(to = "tess@example.com", subject = "Hello", text = "Hi.", html = "<p>Hi.</p>", sendId = "send-id-turned-down")) }
+        assertContains(e.message!!, "SMTP 554")
+        assertFalse("spam" in e.message!!)
+        assertEquals(1, handed.get())
+    }
+
+    @Test
+    fun `an address the server turns down sent nothing, and is named`() {
+        val (port, handed) = smtpServer(afterData = "250 ok", rcpt = "550 5.1.1 no such user")
+        val e = assertFailsWith<SendRefusedException> { outbox(connection(settings.copy(smtpPort = port))).send(acct, SendRequest(to = "nobody@example.com", subject = "Hello", text = "Hi.", html = "<p>Hi.</p>", sendId = "send-id-no-such-user")) }
+        assertContains(e.message!!, "wouldn't send to nobody@example.com")
+        assertEquals(0, handed.get())
+    }
+
+    @Test
+    fun `an account with no SMTP server, or an address that isn't one, is refused in words`() {
+        val none = outbox(connection(settings.copy(smtpHost = null, smtpPort = null, smtpSecurity = null)))
+        val request = SendRequest(to = "tess@example.com", subject = "Hello", text = "Hi.", html = "<p>Hi.</p>", sendId = "send-id-no-smtp-000")
+        assertContains(assertFailsWith<SendRefusedException> { none.send(acct, request) }.message!!, "no SMTP server")
+        assertContains(assertFailsWith<SendRefusedException> { outbox().send(acct, request.copy(to = "tess")) }.message!!, "To has something that isn't an email address")
+        assertTrue(received().isEmpty())
+    }
+
+    @Test
+    fun `the Sent checks give Zoho the longest wait and iCloud one short look`() {
+        val total = { s: String -> ImapOutbox.checksFor(s).sumOf { it.toMillis() } }
+        assertTrue(total(Presets.ZOHO) > total(Presets.OTHER))
+        assertTrue(total(Presets.OTHER) > total(Presets.ICLOUD))
+        assertEquals(1, ImapOutbox.checksFor(Presets.ICLOUD).size)
+    }
+
+    @Test
+    fun `the API sends from an IMAP account through the same outbox, and once however often it is asked`() {
+        folder("Sent")
+        val secrets = MemorySecrets()
+        val accounts = Accounts(
+            store, secrets, AccountList(dir.resolve("accounts.json")), ContentFiles(dir), null,
+            gmailFor = { GmailClient(OAuthToken(it)) }, signIn = null, sync = false, log = { logged += it },
+        )
+        accounts.migrate(dir.resolve("no-token.json"))
+        val secret = "s".repeat(64)
+        val port = ServerSocket(0).use { it.localPort }
+        val server = ApiServer(store, null, port, secret = secret, accounts = accounts).apply { start() }
+        val json = jacksonObjectMapper()
+        fun post(path: String, body: Any): Pair<Int, Map<String, Any?>> {
+            val req = HttpRequest.newBuilder(URI.create("http://127.0.0.1:$port$path"))
+                .POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(body)))
+                .header("Content-Type", "application/json").header("X-Mail-Secret", secret).build()
+            val res = HttpClient.newHttpClient().send(req, HttpResponse.BodyHandlers.ofString())
+            return res.statusCode() to json.readValue(res.body())
+        }
+        try {
+            val add = mapOf(
+                "email" to email, "password" to password, "provider" to "other",
+                "imapHost" to "127.0.0.1", "imapPort" to green.imap.port, "imapSecurity" to "none",
+                "smtpHost" to "127.0.0.1", "smtpPort" to green.smtp.port, "smtpSecurity" to "none",
+            )
+            assertEquals(200, post("/api/accounts/imap", add).first)
+            accounts.run(acct)!!.engine.run()
+            val message = mapOf("to" to "tess@example.com", "subject" to "Hi", "text" to "Hi", "html" to "<p>Hi</p>", "sendId" to "b".repeat(20), "account" to email)
+            val (status, body) = post("/api/send", message)
+            assertEquals(200, status, body.toString())
+            assertNotNull(body["id"])
+            // Asked again (the app's retry): the same answer, not a second message.
+            assertEquals(body["id"], post("/api/send", message + ("retry" to true)).second["id"])
+            assertEquals(1, received().size)
+            assertEquals(1, sent().size)
+            assertEquals(listOf("Hi"), store.threads(acct, Place.SENT, 10, null).map { it.subject })
+        } finally {
+            server.stop()
+            accounts.runs().forEach { it.stop() }
+        }
+    }
+}

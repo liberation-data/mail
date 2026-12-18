@@ -10,8 +10,11 @@ export interface AccountJson {
   readonly id: string
   readonly email: string
   readonly name: string | null
-  /** refused: the IMAP server turned down the password Mail has, so no new mail comes in until it is signed in to again. */
-  readonly state: 'signed-in' | 'signed-out' | 'refused'
+  /**
+   * refused: the IMAP server turned down the password Mail has, so no new mail comes in until it is signed in to again.
+   * send-refused: the SMTP server turned it down: new mail still comes in, but nothing is sent until it is signed in to again.
+   */
+  readonly state: 'signed-in' | 'signed-out' | 'refused' | 'send-refused'
   /** gmail, or imap (Zoho Mail, iCloud Mail, another server); a service from before IMAP gives none: Gmail. */
   readonly provider?: 'gmail' | 'imap'
   /** For IMAP: whose servers. */
@@ -35,6 +38,12 @@ export interface AccountJson {
  * the sidebar. A refused one has its mail, and is signed in to again from Settings.
  */
 export const hasSignIn = (a: Pick<AccountJson, 'state'>): boolean => a.state !== 'signed-out'
+
+/**
+ * An account From lists: one signed in, or one whose password was turned down for sending only (a send from it is
+ * refused in words, saying to sign in again).
+ */
+export const canSendFrom = (a: Pick<AccountJson, 'state'>): boolean => a.state === 'signed-in' || a.state === 'send-refused'
 export interface SignInJson {
   readonly state: 'waiting' | 'signed-in' | 'failed'
   readonly email?: string | null
@@ -364,6 +373,8 @@ export function signInProblem(a: AccountJson): string | null {
   if (a.state === 'signed-out') return 'Mail isn’t signed in to this account, so no new mail comes in.'
   if (a.state === 'refused')
     return `${providerName(a)} turned down Mail’s password, so no new mail comes in. Sign in again with a new ${a.service === 'other' ? 'password' : 'app password'}.`
+  if (a.state === 'send-refused')
+    return `${providerName(a)} turned down the password for sending. New mail still comes in; sign in again to send.`
   return null
 }
 

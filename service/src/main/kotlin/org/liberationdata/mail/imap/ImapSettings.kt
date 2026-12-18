@@ -16,7 +16,7 @@ object Security {
     val ALL = setOf(SSL, STARTTLS, NONE)
 }
 
-/** An IMAP account's servers, and the name it signs in with. SMTP is kept for sending, which comes later. */
+/** An IMAP account's servers (SMTP for sending), and the name it signs in with. */
 data class ImapSettings(
     /** zoho, icloud or other: whose servers these are, for the words Mail uses about them. */
     val service: String,

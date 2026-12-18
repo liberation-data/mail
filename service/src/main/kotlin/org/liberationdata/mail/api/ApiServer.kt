@@ -15,6 +15,7 @@ import org.liberationdata.mail.imap.ImapRequest
 import org.liberationdata.mail.imap.ImapSettingsException
 import org.liberationdata.mail.imap.ImapSignInException
 import org.liberationdata.mail.gmail.Ids
+import org.liberationdata.mail.gmail.NotSentException
 import org.liberationdata.mail.gmail.Outbox
 import org.liberationdata.mail.gmail.SendRefusedException
 import org.liberationdata.mail.gmail.SendRequest
@@ -62,7 +63,7 @@ import java.util.concurrent.TimeUnit
  *                                       that hold the words; each hit names its files
  *   GET /api/events                     Server-Sent Events: `threads` {kind: mail|content, ids} as threads change
  *   GET /api/sync/status                counts, progress, the last historyId
- *   POST /api/send                      sends a message (JSON: to, cc, subject, text, html, inReplyTo); gives {id}
+ *   POST /api/send                      sends a message (JSON: to, cc, subject, text, html, inReplyTo): through Gmail, or an IMAP account's SMTP; gives {id}
  *   GET /api/preferences                the settings the service acts on ({ownRepliesRead, name}); PUT changes them
  *   POST /api/threads/change            JSON {threads: [ids], unread?, flagged?, mailbox?, quiet?}: makes it so in
  *                                       each thread's Gmail or IMAP server (see ThreadChange); gives {failed: [{id, error}]}
@@ -402,7 +403,8 @@ class ApiServer(
             ?: shown.firstOrNull()
             ?: return send(ex, 503, mapOf("error" to "Mail isn't signed in to any account."))
         if (account !in shown) return send(ex, 400, mapOf("error" to "Mail isn't signed in to ${Ids.emailOf(account)}."))
-        val outbox = outboxOf(account) ?: return send(ex, 503, mapOf("error" to "Mail isn't connected to Gmail for ${Ids.emailOf(account)}. Sign in again in Settings."))
+        val service = accounts?.serviceOf(account) ?: "Gmail"
+        val outbox = outboxOf(account) ?: return send(ex, 503, mapOf("error" to "Mail isn't connected to $service for ${Ids.emailOf(account)}. Sign in again in Settings."))
         try {
             send(ex, 200, mapOf("id" to outbox.send(account, request)))
         } catch (e: SendRefusedException) {
@@ -410,13 +412,16 @@ class ApiServer(
         } catch (e: SendUncertainException) {
             send(ex, 502, mapOf("error" to "Mail can't tell yet whether it went (${e.message}). Look in Sent; Send again won't send it twice.", "uncertain" to true))
         } catch (_: SendTooSlowException) {
-            send(ex, 503, mapOf("error" to "Gmail was too slow to take it just now. Nothing was sent; try again in a moment."))
+            send(ex, 503, mapOf("error" to "$service was too slow to take it just now. Nothing was sent; try again in a moment."))
         } catch (e: GmailException) {
             // 401 after a refresh, or 403 (not a rate limit: that is retried): the sign-in can't send, so waiting won't help.
             val why = if (e.status == 401 || e.status == 403) "Mail's sign-in to Gmail may not allow sending; sign in again." else "Try again in a moment."
             send(ex, 502, mapOf("error" to "Gmail didn't send it (HTTP ${e.status}). $why"))
+        } catch (e: NotSentException) {
+            // A send that surely didn't go (an IMAP account's SMTP server), already in words.
+            send(ex, 502, mapOf("error" to e.message))
         } catch (e: IOException) {
-            send(ex, 502, mapOf("error" to "Mail couldn't reach Gmail (${e.javaClass.simpleName}). Nothing was sent; try again."))
+            send(ex, 502, mapOf("error" to "Mail couldn't reach $service (${e.javaClass.simpleName}). Nothing was sent; try again."))
         } catch (_: IllegalStateException) {
             // OAuthToken's refresh, refused by Google (a revoked sign-in): before anything was sent.
             send(ex, 502, mapOf("error" to "Google turned down Mail's sign-in, so nothing was sent. Sign in again."))

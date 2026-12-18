@@ -1,16 +1,300 @@
 package org.liberationdata.mail.imap
 
+import jakarta.mail.AuthenticationFailedException
+import jakarta.mail.Flags
+import jakarta.mail.MessagingException
+import jakarta.mail.SendFailedException
+import jakarta.mail.Session
+import jakarta.mail.internet.InternetAddress
+import jakarta.mail.internet.MimeMessage
+import jakarta.mail.search.HeaderTerm
+import org.eclipse.angus.mail.imap.IMAPFolder
+import org.eclipse.angus.mail.smtp.SMTPAddressFailedException
+import org.eclipse.angus.mail.smtp.SMTPSendFailedException
+import org.eclipse.angus.mail.smtp.SMTPTransport
+import org.liberationdata.mail.gmail.Address
+import org.liberationdata.mail.gmail.Ids
+import org.liberationdata.mail.gmail.Mapping
+import org.liberationdata.mail.gmail.NotSentException
 import org.liberationdata.mail.gmail.Outbox
+import org.liberationdata.mail.gmail.Outgoing
 import org.liberationdata.mail.gmail.SendRefusedException
 import org.liberationdata.mail.gmail.SendRequest
+import org.liberationdata.mail.gmail.SendTooSlowException
+import org.liberationdata.mail.gmail.SendUncertainException
+import org.liberationdata.mail.gmail.message
+import org.liberationdata.mail.gmail.recipients
+import org.liberationdata.mail.store.MailStore
+import java.io.ByteArrayInputStream
+import java.nio.charset.StandardCharsets
+import java.time.Duration
+import java.util.Properties
+import java.util.UUID
+import kotlin.concurrent.withLock
 
 /*
- * Sending from an IMAP account comes in milestone C (SMTP). Until then it is refused with words that say what to do
- * meanwhile, which Compose shows (it keeps the message).
+ * Sending from an IMAP account (Zoho Mail, iCloud Mail, any server): SMTP, then a copy in Sent.
+ *
+ * The message is the one Gmail's outbox sends ([Outgoing.rfc5322]): From with the account's name as set in Mail (an
+ * IMAP account has no provider name for the person, so else the address alone), To and Cc, a reply's In-Reply-To and
+ * References from the answered message as stored, and a Message-ID made from the send id. Those exact bytes go over
+ * SMTP (Angus's transport, never Transport.send, which would rewrite the Message-ID) and, where the server doesn't
+ * keep one itself, into Sent.
+ *
+ * The copy in Sent. Some servers file what is sent over SMTP in Sent themselves (Zoho Mail; Gmail's IMAP), others
+ * don't (iCloud Mail; most others), and a server's habit can change. So it is looked for, never assumed: after the
+ * send, Sent is searched for the message's Message-ID a few times over a few seconds ([sentChecks]: longer for Zoho,
+ * which is known to file it, a short look for iCloud, which isn't). Found, the server kept it; not found, Mail APPENDs
+ * the exact bytes it sent, marked \Seen. Either way the store gets that copy from Sent at once (its UID from
+ * APPENDUID, or the search), so it shows in Sent and in its conversation before the outbox says it went. A server that
+ * files its copy later than the last look leaves two copies in Sent; it is never left with none. The copy is made
+ * while the send's time allows; past that, it carries on in the background, and the send is answered.
+ *
+ * The password is the account's app password (the same as IMAP), read from the keyring as the send connects. iCloud's
+ * SMTP signs in with the whole address, whatever IMAP signs in with. A password the server turns down for good (5xx, as
+ * 535) is said in words, and not tried again over SMTP until the account is signed in to again (a new run, a new outbox): servers lock
+ * accounts that keep failing; Settings › Accounts shows the account as send-refused ([refused]). A sign-in put off for now (4xx, as 454) sent
+ * nothing, and the next send tries again. Errors never carry the server's own words (they can quote what was sent) nor the
+ * password; a reply code may be named.
+ *
+ * Which failures sent nothing: a connection or sign-in that failed, and a message or address the server turned down
+ * (SMTP 4xx or 5xx) did not go, and may be sent again ([NotSentException], [SendRefusedException]). A connection lost
+ * while the message was being handed over may have gone ([SendUncertainException]): [findSent] looks for it in Sent,
+ * and [org.liberationdata.mail.gmail.OnceOutbox] never sends it blind.
  */
 
-/** Sending from an IMAP account: refused, said in words. */
-class ImapOutbox(private val service: String) : Outbox {
-    override fun send(account: String, request: SendRequest): String =
-        throw SendRefusedException("Mail can't send from $service yet: that comes in the next update. Nothing was sent; send it from $service itself, or from another account.")
+/** Sends as an IMAP account over its SMTP server, and keeps the copy in Sent. */
+class ImapOutbox(
+    private val connection: ImapConnection,
+    private val store: MailStore,
+    private val account: String,
+    /** The name set in Mail for an address, if any. */
+    private val nameFor: (String) -> String? = { null },
+    private val log: (String) -> Unit = ::println,
+    /** Asks the account's sync to run now: after a send, for mail it brings (a copy to oneself in the Inbox). */
+    private val syncSoon: () -> Unit = {},
+    /** How long a send may take here, the copy in Sent included where it can: as Gmail's, inside the app's 60 s. */
+    private val within: Duration = Duration.ofSeconds(45),
+    private val connectTimeout: Duration = Duration.ofSeconds(15),
+    /** For each step of the SMTP conversation: a server that doesn't answer in this is given up on. */
+    private val stepTimeout: Duration = Duration.ofSeconds(15),
+    /** The waits before each look in Sent for the server's own copy; null: by the service ([checksFor]). */
+    private val sentChecks: List<Duration>? = null,
+) : Outbox {
+    private val settings get() = connection.settings
+    private val service get() = Presets.label(settings)
+    private val email = Ids.emailOf(account)
+
+    /** A hash of the password the SMTP server last turned down, if it did. */
+    @Volatile private var refusedPassword: Int? = null
+
+    /** The SMTP server turned down the password Mail has: nothing is sent until the account is signed in to again. */
+    val refused: Boolean get() = refusedPassword != null
+
+    override fun send(account: String, request: SendRequest): String {
+        val deadline = System.nanoTime() + within.toNanos()
+        val recipients = request.recipients()
+        val host = settings.smtpHost
+            ?: throw SendRefusedException("Mail has no SMTP server for $email, so it can't send from it. Sign in to it again in Settings › Accounts and fill in its SMTP server.")
+        val port = settings.smtpPort ?: if (settings.smtpSecurity == Security.STARTTLS) 587 else 465
+        val reply = request.inReplyTo?.let { id ->
+            store.messages(listOf(id)).firstOrNull()?.takeIf { it.account == account }
+                ?: throw SendRefusedException("The message this replies to isn't in this account.")
+        }
+        val message = request.message(
+            from = Address(email, nameFor(email)),
+            recipients = recipients,
+            inReplyTo = reply?.messageId,
+            references = reply?.references.orEmpty(),
+            // Always one, with or without a send id: the copy in Sent is found by it.
+            messageId = Outgoing.messageIdFor(request.sendId ?: UUID.randomUUID().toString(), email),
+        )
+        val bytes = Outgoing.rfc5322(message).toByteArray(StandardCharsets.UTF_8)
+        // IMAP turned the password down already: SMTP, with the same one, would too.
+        if (connection.refused) throw SendRefusedException(REFUSED.format(service))
+        val password = connection.password() ?: throw SendRefusedException("Mail has no password for $email. Sign in to it again in Settings › Accounts.")
+        if (refusedPassword == password.hashCode()) throw SendRefusedException(refusedWords())
+
+        val session = session(host, port)
+        val mime = MimeMessage(session, ByteArrayInputStream(bytes))
+        val to = (recipients.to + recipients.cc).map { InternetAddress(it.email) }.toTypedArray()
+        val transport = session.getTransport(protocol) as SMTPTransport
+        try {
+            try {
+                transport.connect(host, port, smtpUsername(), password)
+            } catch (e: AuthenticationFailedException) {
+                // Only a permanent refusal (5xx, as 535) says the password is wrong; a 4xx (454: try again later) is
+                // the server's trouble, not this send's: nothing went, and the next send tries again. The exception's
+                // message is the server's own words, so the code is read from the transport.
+                val code = transport.lastReturnCode
+                if (code in 400..499) throw NotSentException("Nothing was sent: $service couldn't take Mail's sign-in just now (SMTP $code). Try again in a moment.")
+                refusedPassword = password.hashCode()
+                throw SendRefusedException(refusedWords())
+            } catch (e: MessagingException) {
+                throw NotSentException("Nothing was sent: " + ImapConnection.explain(e, settings, host, port).message)
+            }
+            // Too little time left to hand it over and hear back: it could go after the app has stopped waiting.
+            if (System.nanoTime() > deadline - stepTimeout.toNanos() * 2) throw SendTooSlowException()
+            try {
+                transport.sendMessage(mime, to)
+            } catch (e: SendFailedException) {
+                // Turned down before it was taken (an address, the sender, or the message at its end): it didn't go.
+                // Only a 4xx or 5xx reply says so: a connection closed with no reply (Angus's code -1, also after the
+                // message's end) may have sent it.
+                val chain = generateSequence<Exception>(e) { (it as? MessagingException)?.nextException }.toList()
+                val codes = chain.mapNotNull { (it as? SMTPSendFailedException)?.returnCode ?: (it as? SMTPAddressFailedException)?.returnCode } +
+                    listOfNotNull(transport.lastReturnCode.takeIf { chain.none { c -> c is SMTPSendFailedException || c is SMTPAddressFailedException } })
+                if (codes.isEmpty() || codes.any { it !in 400..599 }) {
+                    throw SendUncertainException("the connection to $service was lost while sending (no reply)")
+                }
+                val bad = e.invalidAddresses.orEmpty().map { (it as? InternetAddress)?.address ?: it.toString() }
+                val code = codes.first()
+                throw if (bad.isNotEmpty()) SendRefusedException("$service wouldn't send to ${bad.joinToString(", ")}. Check the address; nothing was sent.")
+                else NotSentException("$service turned the message down (SMTP $code), so nothing was sent. Try again later, or send it from $service itself.")
+            } catch (e: MessagingException) {
+                // The connection went while the message was being handed over: it may have gone.
+                throw SendUncertainException("the connection to $service was lost while sending (${(e.cause ?: e).javaClass.simpleName})")
+            }
+        } finally {
+            runCatching { transport.close() }
+        }
+        log("Sent a message from $email through $service")
+        return fileInSent(mime, message.messageId!!, deadline)
+    }
+
+    /**
+     * The id of the message sent with [sendId] from [account], if it is in Sent (the server's copy, or Mail's); else
+     * null. For [org.liberationdata.mail.gmail.OnceOutbox], after a send whose answer was lost.
+     */
+    fun findSent(account: String, sendId: String): String? {
+        // IMAP turned the password down: Sent can't be looked in, and [send] refuses in words before anything goes, so
+        // a retry is told to sign in again rather than left uncertain. (A send whose answer was lost stays uncertain.)
+        if (connection.refused) return null
+        val name = sentFolder() ?: return null
+        return connection.folder(name) { f -> find(f, Outgoing.messageIdFor(sendId, Ids.emailOf(account)))?.let { ImapFolders.providerId(Role.SENT, f.uidValidity, it) } }
+    }
+
+    /**
+     * Puts the sent message in Sent unless the server did ([find] first, as [sentChecks] or [checksFor] say), and in the
+     * store; gives its provider id there, or its Message-ID when that isn't known in time. Never throws: the message
+     * went, and a copy that couldn't be kept is logged and left to the sync.
+     */
+    private fun fileInSent(mime: MimeMessage, messageId: String, deadline: Long): String {
+        val filed = java.util.concurrent.atomic.AtomicReference<String?>()
+        val work = Thread({
+            try {
+                filed.set(file(mime, messageId))
+            } catch (e: Exception) {
+                log("$service: the copy of a sent message couldn't be kept in Sent (${e.javaClass.simpleName})")
+            } finally {
+                syncSoon()
+            }
+        }, "sent copy $email").apply { isDaemon = true }
+        work.start()
+        work.join(maxOf(1, (deadline - System.nanoTime()) / 1_000_000))
+        return filed.get() ?: messageId
+    }
+
+    private fun file(mime: MimeMessage, messageId: String): String? {
+        val name = sentFolder() ?: run {
+            log("$service has no Sent folder Mail can find, so the sent message's copy isn't kept there")
+            return null
+        }
+        var uid: Long? = null
+        for (wait in sentChecks ?: checksFor(settings.service)) {
+            Thread.sleep(wait.toMillis())
+            uid = connection.folder(name) { f -> find(f, messageId) }
+            if (uid != null) break
+        }
+        // Held as a change is, so the sync never compares Sent with the store halfway through.
+        return connection.changing.withLock {
+            try {
+                if (uid == null) uid = append(name, mime, messageId)
+                val id = uid ?: return@withLock null
+                connection.folder(name) { f ->
+                    val fetched = ImapSync.fetchHeaders(f, Role.SENT, f.uidValidity, listOf(id))
+                    store.saveFetched(account, fetched.map { Mapping.parse(account, it) })
+                    fetched.firstOrNull()?.id
+                }
+            } finally {
+                connection.changesMade.incrementAndGet()
+            }
+        }
+    }
+
+    /** APPENDs [mime] to [name], \Seen: its UID from APPENDUID (UIDPLUS), else found by its Message-ID. */
+    private fun append(name: String, mime: MimeMessage, messageId: String): Long? {
+        mime.setFlags(Flags(Flags.Flag.SEEN), true)
+        val folder = connection.store().getFolder(name) as IMAPFolder
+        val appended = folder.appendUIDMessages(arrayOf(mime))?.firstOrNull()?.uid?.takeIf { it > 0 }
+        return appended ?: connection.folder(name) { f -> find(f, messageId) }
+    }
+
+    /** The UID of the message in [f] (open) with [messageId], not marked \Deleted; the newest if several. */
+    private fun find(f: IMAPFolder, messageId: String): Long? {
+        val bare = messageId.trim().removePrefix("<").removeSuffix(">")
+        // Servers match a HEADER search as a substring, so each hit's own Message-ID is checked.
+        return f.search(HeaderTerm("Message-ID", bare))
+            .filter { !it.isExpunged && !it.isSet(Flags.Flag.DELETED) }
+            .filter { m -> m.getHeader("Message-ID")?.any { it.trim().removePrefix("<").removeSuffix(">").equals(bare, ignoreCase = true) } == true }
+            .maxOfOrNull { f.getUID(it) }
+    }
+
+    /** The Sent folder: as the sync found it, else as the server lists it now. */
+    private fun sentFolder(): String? =
+        store.imapFolders(account).firstOrNull { it.role == Role.SENT.id }?.name
+            ?: ImapFolders.choose(connection.store().defaultFolder.list("*").map { f ->
+                ListedFolder(f.fullName, runCatching { f.separator }.getOrNull(), (f as? IMAPFolder)?.attributes?.toSet().orEmpty())
+            })[Role.SENT]
+
+    /** iCloud's SMTP signs in with the whole address, also where its IMAP takes the address's own part. */
+    private fun smtpUsername() = if (settings.service == Presets.ICLOUD) email else settings.username
+
+    private fun refusedWords() = when (settings.service) {
+        Presets.ICLOUD -> "iCloud Mail turned down Mail's password for sending, so nothing was sent. Make a new app-specific password at account.apple.com (Sign-In and Security › App-Specific Passwords) and sign in to this account again in Settings › Accounts."
+        Presets.ZOHO -> "Zoho Mail turned down Mail's password for sending, so nothing was sent. Check that SMTP access is allowed for your account in Zoho Mail, and if you made a new app password, sign in to this account again in Settings › Accounts."
+        else -> "$service turned down Mail's username and password for sending, so nothing was sent. Check that the server allows sending with them, and sign in to this account again in Settings › Accounts."
+    }
+
+    private val protocol get() = if (settings.smtpSecurity == Security.SSL) "smtps" else "smtp"
+
+    private fun session(host: String, port: Int): Session {
+        val p = Properties()
+        val k = "mail.$protocol"
+        p["mail.transport.protocol"] = protocol
+        p["$k.host"] = host
+        p["$k.port"] = port.toString()
+        p["$k.auth"] = "true"
+        // The envelope's sender: the account's own address, as in From.
+        p["$k.from"] = email
+        p["$k.connectiontimeout"] = connectTimeout.toMillis().toString()
+        p["$k.timeout"] = stepTimeout.toMillis().toString()
+        p["$k.writetimeout"] = stepTimeout.toMillis().toString()
+        when (settings.smtpSecurity) {
+            Security.SSL -> p["$k.ssl.checkserveridentity"] = "true"
+            Security.NONE -> {}
+            // STARTTLS, and a server kept from before SMTP's security was: never the password in the clear.
+            else -> {
+                p["$k.starttls.enable"] = "true"
+                p["$k.starttls.required"] = "true"
+                p["$k.ssl.checkserveridentity"] = "true"
+            }
+        }
+        return Session.getInstance(p)
+    }
+
+    companion object {
+        const val REFUSED = "%s turned down Mail's password for this account, so nothing was sent. Sign in to it again in Settings › Accounts with a new app password."
+
+        /**
+         * The waits before each look in Sent for the server's own copy: Zoho Mail files mail sent over SMTP in Sent
+         * itself, so it is given 15 s; iCloud Mail doesn't, so one look after a second (in case that changes); any
+         * other server 7 s.
+         */
+        fun checksFor(service: String): List<Duration> = when (service) {
+            Presets.ZOHO -> listOf(1, 2, 4, 8)
+            Presets.ICLOUD -> listOf(1)
+            else -> listOf(1, 2, 4)
+        }.map { Duration.ofSeconds(it.toLong()) }
+    }
 }
