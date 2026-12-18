@@ -91,7 +91,9 @@ class ImapSync(
             store.saveAccount(acct)
             if (complete && acct.subjectsJoined != true) {
                 check()
-                log("${Presets.label(connection.settings)}: joined ${store.joinStoredSubjects(account)} stored replies without threading headers by their subjects")
+                val joined = store.joinStoredSubjects(account, stop = stop)
+                check()
+                log("${Presets.label(connection.settings)}: joined $joined stored replies without threading headers by their subjects")
                 store.saveAccount(acct.copy(subjectsJoined = true))
             }
         } catch (e: SyncStoppedException) {

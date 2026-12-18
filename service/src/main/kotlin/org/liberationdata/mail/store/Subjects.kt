@@ -64,6 +64,9 @@ object Subjects {
     fun headerless(m: MessageNode): Boolean =
         m.idsRead == true && m.inReplyTo == null && m.references.isNullOrEmpty() && m.subjectKey != null && isReply(m.subject)
 
+    /** Whether [m] is in Spam or the Trash (Gmail's labels; an IMAP Junk or Trash folder's are the same): never joined by its subject. */
+    fun binned(m: MessageNode): Boolean = m.labelIds.orEmpty().any { it == Gmail.SPAM || it == Gmail.TRASH }
+
     /**
      * Whether [reply] could answer [earlier] by who they are between: someone besides the accounts' own addresses
      * ([own], lowercased) is on both (sender, To or Cc). Keeps a stranger's "Re: Weekly digest" out of a newsletter's,

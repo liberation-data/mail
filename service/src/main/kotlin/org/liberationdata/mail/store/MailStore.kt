@@ -308,11 +308,11 @@ class MailStore(file: Path) : AutoCloseable {
      * with the same subject ([MessageNode.subjectKey]), in the same account, and between the same people
      * ([Subjects.between]); a guess never joins two accounts' mail (headers do, being exact). Either side may
      * be among [nodes]: mail arrives newest first, so the reply is often held before what it answers. Messages whose
-     * headers aren't read yet are never joined by their subject: Gmail's own thread stands until they are. Call in a
-     * transaction, after [nodes] are saved.
+     * headers aren't read yet are never joined by their subject: Gmail's own thread stands until they are, and nor is
+     * mail in Spam or the Trash ([Subjects.binned]), on either side. Call in a transaction, after [nodes] are saved.
      */
     private fun joinBySubject(nodes: List<MessageNode>) {
-        val keyed = nodes.filter { it.subjectKey != null && it.at != null }
+        val keyed = nodes.filter { it.subjectKey != null && it.at != null && !Subjects.binned(it) }
         if (keyed.isEmpty()) return
         // Each key's messages around [nodes]' times, by the subject's index and then by time: one range a key.
         val ranges = keyed.groupBy { it.subjectKey!! }.map { (k, ms) ->
@@ -323,10 +323,11 @@ class MailStore(file: Path) : AutoCloseable {
             QuerySpecification.withStatement(BY_SUBJECT).bind(mapOf("rows" to batch)).transform(MessageNode::class.java),
         )) pool[m.id] = m
         val fresh = keyed.associateBy { it.id }
-        pool.putAll(fresh)
+        // The stored copy where there is one: [nodes] may have been read before a relabel (into the Trash, say).
+        for (m in keyed) pool.putIfAbsent(m.id, m)
         val own = accounts().map { it.email.lowercase(Locale.ROOT) }.toSet()
         val groups = ArrayList<Set<String>>()
-        for (same in pool.values.filter { it.at != null }.groupBy { it.subjectKey }.values) {
+        for (same in pool.values.filter { it.at != null && !Subjects.binned(it) }.groupBy { it.subjectKey }.values) {
             if (same.size < 2) continue
             val byTime = same.sortedWith(compareBy({ it.at }, { it.id }))
             for ((i, reply) in byTime.withIndex()) {
@@ -345,11 +346,12 @@ class MailStore(file: Path) : AutoCloseable {
     /**
      * Keys every stored message of [account] by its subject, then joins its replies without threading headers by
      * them ([joinBySubject]), [batch] at a time, each batch in its own transaction: once per account, for mail stored
-     * before. Gives the count of replies looked at.
+     * before. Gives the count of replies looked at. Ends between batches once [stop] says so, the rest not done.
      */
-    fun joinStoredSubjects(account: String, batch: Int = 500): Int {
+    fun joinStoredSubjects(account: String, batch: Int = 500, stop: () -> Boolean = { false }): Int {
         var after = ""
         while (true) {
+            if (stop()) return 0
             val rows = pm.query(
                 QuerySpecification.withStatement(
                     "MATCH (m:Message) WHERE m.account = \$a AND m.subject IS NOT NULL AND m.id > \$after RETURN {a: m.id, b: m.subject} ORDER BY m.id LIMIT \$n",
@@ -364,6 +366,7 @@ class MailStore(file: Path) : AutoCloseable {
         after = ""
         var n = 0
         while (true) {
+            if (stop()) return n
             val nodes = pm.query(
                 QuerySpecification.withStatement(
                     """

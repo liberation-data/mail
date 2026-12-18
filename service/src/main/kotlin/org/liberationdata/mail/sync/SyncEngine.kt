@@ -134,7 +134,9 @@ class SyncEngine(
                             }
                             if (acct.subjectsJoined != true) {
                                 check()
-                                log("Joined ${store.joinStoredSubjects(id)} stored replies without threading headers by their subjects")
+                                val joined = store.joinStoredSubjects(id, stop = stop)
+                                check()
+                                log("Joined $joined stored replies without threading headers by their subjects")
                                 acct = acct.copy(subjectsJoined = true).also(store::saveAccount)
                             }
                             readThreading(id)

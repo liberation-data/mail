@@ -48,8 +48,9 @@ class SubjectThreadingTest {
     private fun save(
         account: String, id: String, thread: String, subject: String, at: Long,
         from: String = "Ada <ada@example.org>", to: String = "me@example.com", headers: Map<String, String> = emptyMap(),
+        labels: List<String> = listOf("INBOX"),
     ) = store.saveFetched(account, listOf(Mapping.parse(account, GmailMessage(
-        id, thread, listOf("INBOX"), "s", at, 10, "text/plain",
+        id, thread, labels, "s", at, 10, "text/plain",
         mapOf("from" to from, "to" to to, "subject" to subject, "message-id" to "<$id@x>") + headers,
     ))))
 
@@ -156,6 +157,48 @@ class SubjectThreadingTest {
     }
 
     @Test
+    fun `mail in Spam or the Trash is never joined by its subject, either side, either order`() {
+        // What the reply would answer is only in Spam or the Trash (Gmail's labels; an IMAP Junk or Trash folder's).
+        for ((i, bin) in listOf("SPAM", "TRASH").withIndex()) {
+            save(home, "o$i", "a$i", "Plans for Friday $i", 1000, labels = listOf(bin))
+            save(home, "r$i", "b$i", "Re: Plans for Friday $i", 2000, from = "me@example.com", to = "ada@example.org")
+            assertNotEquals(conv(home, "a$i"), conv(home, "b$i"), "answering one in $bin")
+            // The reply held first, then the earlier one.
+            save(work, "r$i", "d$i", "Re: Plans for Saturday $i", 2000, from = "me@work.example", to = "ada@example.org")
+            save(work, "o$i", "c$i", "Plans for Saturday $i", 1000, labels = listOf(bin))
+            assertNotEquals(conv(work, "c$i"), conv(work, "d$i"), "answering one in $bin, held first")
+            // The reply itself in Spam or the Trash, before and after what it would answer.
+            save(home, "p$i", "e$i", "Plans for Sunday $i", 1000)
+            save(home, "s$i", "f$i", "Re: Plans for Sunday $i", 2000, from = "ada@example.org", labels = listOf(bin))
+            assertNotEquals(conv(home, "e$i"), conv(home, "f$i"), "a reply in $bin")
+            save(work, "s$i", "h$i", "Re: Plans for Monday $i", 2000, from = "ada@example.org", labels = listOf(bin))
+            save(work, "p$i", "g$i", "Plans for Monday $i", 1000)
+            assertNotEquals(conv(work, "g$i"), conv(work, "h$i"), "a reply in $bin, held first")
+        }
+        // Nor by the pass over stored mail.
+        store.joinStoredSubjects(home)
+        store.joinStoredSubjects(work)
+        assertNotEquals(conv(home, "a0"), conv(home, "b0"))
+        assertNotEquals(conv(work, "g1"), conv(work, "h1"))
+    }
+
+    @Test
+    fun `headers read again join by the stored labels, not those read before a move to the Trash`() {
+        save(home, "orig", "a", "Plans for Friday", 1000)
+        val old = MessageNode(
+            id = Ids.message(home, "old"), account = home, providerId = "old", threadId = Ids.thread(home, "b"), fetched = true,
+            at = 2000, labelIds = listOf("INBOX"), subject = "Re: Plans for Friday", fromEmail = "me@example.com", toEmails = listOf("ada@example.org"),
+        )
+        store.saveStubs(home, listOf(old))
+        store.saveFetched(home, listOf(ParsedMessage(old, null, emptyList(), emptyList())))
+        val read = store.threadingUnread(home, 10)
+        // Moved to the Trash while its headers were asked for.
+        store.saveFetched(home, listOf(ParsedMessage(old.copy(labelIds = listOf("TRASH")), null, emptyList(), emptyList())))
+        store.saveThreading(read.map { it.withThreading(mapOf("message-id" to "<old@x>")) })
+        assertNotEquals(conv(home, "a"), conv(home, "b"))
+    }
+
+    @Test
     fun `a reply with threading headers is threaded by them alone, even when what they name isn't held`() {
         save(home, "orig", "a", "Plans for Friday", 1000)
         save(home, "reply", "b", "Re: Plans for Friday", 2000, from = "me@example.com", to = "ada@example.org", headers = mapOf("in-reply-to" to "<elsewhere@x>"))
@@ -213,6 +256,27 @@ class SubjectThreadingTest {
         store.saveFetched(work, listOf(ParsedMessage(late, null, emptyList(), emptyList())))
         store.joinStoredSubjects(work)
         assertNotEquals(conv(home, "h"), conv(work, "l"))
+    }
+
+    @Test
+    fun `the pass over stored mail ends between batches once asked to stop`() {
+        fun stored(id: String, thread: String, subject: String, at: Long, from: String, to: String) = MessageNode(
+            id = Ids.message(work, id), account = work, providerId = id, threadId = Ids.thread(work, thread), fetched = true, at = at,
+            labelIds = listOf("INBOX"), subject = subject, fromEmail = from, toEmails = listOf(to), messageId = "$id@x", idsRead = true,
+        )
+        val ms = listOf(
+            stored("orig", "a", "Plans for Friday", 1000, "ada@example.org", "me@work.example"),
+            stored("reply", "b", "Re: Plans for Friday", 2000, "me@work.example", "ada@example.org"),
+        )
+        store.saveStubs(work, ms)
+        store.saveFetched(work, ms.map { ParsedMessage(it, null, emptyList(), emptyList()) })
+        var asked = 0
+        // Stopped after the first batch of keying: nothing joined.
+        assertEquals(0, store.joinStoredSubjects(work, batch = 1, stop = { ++asked > 1 }))
+        assertEquals(2, asked)
+        assertNotEquals(conv(work, "a"), conv(work, "b"))
+        assertEquals(1, store.joinStoredSubjects(work, batch = 1))
+        assertEquals(conv(work, "a"), conv(work, "b"))
     }
 
     @Test
