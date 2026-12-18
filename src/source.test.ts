@@ -672,6 +672,187 @@ describe("Media's own search on the service", () => {
     expect(mq.mediaShort(found(70, 'c1', true))).toBe(true)
   })
 
+  describe('every state × event (the table atop mediaQuery.ts)', () => {
+    type Next = 'fail' | 'short' | 'end' | null
+    /**
+     * A service with endless pages: a first page holds as many as asked (its next after them), a later one 60. The
+     * answer after `once(...)` is instead a failure, a short page (not the end), or the end.
+     */
+    const service = () => {
+      let next: Next = null
+      const s = held(url => {
+        const take = next
+        next = null
+        if (take === 'fail') return 500
+        const at = /before=c(\d+)/.exec(url)
+        const limit = Number(/limit=(\d+)/.exec(url)![1])
+        const from = at ? Number(at[1]) * 60 : 0
+        const n = take === 'short' ? (at ? 5 : 3) : take === 'end' ? 10 : at ? 60 : limit
+        const cursor = at ? Number(at[1]) + 1 : Math.max(1, Math.ceil(limit / 60))
+        return media(ids(n, from), take === 'end' ? null : `c${cursor}`)
+      })
+      return { ...s, once: (n: Next) => void (next = n) }
+    }
+    type S = ReturnType<typeof service>
+    type Q = ReturnType<typeof mq.createMediaQuery>
+    const A = () => ['photo', 'a'] as const
+    const start = async (q: Q, s: S, n: Next = null) => {
+      q.set(...A())
+      await waitTyping()
+      s.once(n)
+      await s.answer()
+    }
+    const states: Record<string, (q: Q, s: S) => Promise<void>> = {
+      'no target (left after an answer)': async (q, s) => {
+        await start(q, s)
+        q.close()
+      },
+      waiting: async q => q.set(...A()),
+      'waiting, last answer shown': async (q, s) => {
+        await start(q, s)
+        q.close()
+        q.set(...A())
+      },
+      'waiting, last answer shown, at its end': async (q, s) => {
+        await start(q, s, 'end')
+        q.close()
+        q.set(...A())
+      },
+      'asking first': async q => {
+        q.set(...A())
+        await waitTyping()
+      },
+      idle: (q, s) => start(q, s),
+      'idle, at the end': (q, s) => start(q, s, 'end'),
+      'idle, first failed': (q, s) => start(q, s, 'fail'),
+      'idle, short page whose next failed': async (q, s) => {
+        await start(q, s, 'short')
+        s.once('fail')
+        await s.answer()
+      },
+      'asking refresh': async (q, s) => {
+        await start(q, s)
+        q.mailSeen()
+      },
+      'asking refresh, at the end': async (q, s) => {
+        await start(q, s, 'end')
+        q.mailSeen()
+      },
+      'asking more': async (q, s) => {
+        await start(q, s)
+        q.scrolledToEnd()
+      },
+      'asking follow': (q, s) => start(q, s, 'short'),
+    }
+    const events: Record<string, (q: Q, s: S) => void> = {
+      'set same': q => q.set(...A()),
+      'set other': q => q.set('photo', 'b'),
+      close: q => q.close(),
+      mailSeen: q => q.mailSeen(),
+      scrolledToEnd: q => q.scrolledToEnd(),
+      'answer ok': () => {},
+      'answer short': (_, s) => s.once('short'),
+      'answer failed': (_, s) => s.once('fail'),
+    }
+    // [state, event, asked from the event on ("a60": words a, limit 60; "a>c1": the page after c1), aborted, found ("a120": words a, 120 files)]
+    const cells: [string, string, string[], number, string | null][] = [
+      ['no target (left after an answer)', 'set same', ['a60'], 0, 'a60'],
+      ['no target (left after an answer)', 'set other', ['b60'], 0, 'b60'],
+      ['no target (left after an answer)', 'close', [], 0, null],
+      ['no target (left after an answer)', 'mailSeen', [], 0, null],
+      ['no target (left after an answer)', 'scrolledToEnd', [], 0, null],
+      ['waiting', 'set same', ['a60'], 0, 'a60'],
+      ['waiting', 'set other', ['b60'], 0, 'b60'],
+      ['waiting', 'close', [], 0, null],
+      ['waiting', 'mailSeen', ['a60'], 0, 'a60'],
+      ['waiting', 'scrolledToEnd', ['a60'], 0, 'a60'],
+      ['waiting, last answer shown', 'set same', ['a60'], 0, 'a60'],
+      ['waiting, last answer shown', 'set other', ['b60'], 0, 'b60'],
+      ['waiting, last answer shown', 'close', [], 0, null],
+      ['waiting, last answer shown', 'mailSeen', ['a60'], 0, 'a60'],
+      ['waiting, last answer shown', 'scrolledToEnd', ['a60', 'a>c1'], 0, 'a120'],
+      ['waiting, last answer shown, at its end', 'scrolledToEnd', ['a60', 'a>c1'], 0, 'a120'],
+      ['asking first', 'set same', [], 0, 'a60'],
+      ['asking first', 'set other', ['b60'], 1, 'b60'],
+      ['asking first', 'close', [], 1, null],
+      ['asking first', 'mailSeen', ['a60'], 0, 'a60'],
+      ['asking first', 'scrolledToEnd', [], 0, 'a60'],
+      ['asking first', 'answer ok', [], 0, 'a60'],
+      ['asking first', 'answer short', ['a>c1'], 0, 'a63'],
+      ['asking first', 'answer failed', [], 0, null],
+      ['idle', 'set same', [], 0, 'a60'],
+      ['idle', 'set other', ['b60'], 0, 'b60'],
+      ['idle', 'close', [], 0, null],
+      ['idle', 'mailSeen', ['a60'], 0, 'a60'],
+      ['idle', 'scrolledToEnd', ['a>c1'], 0, 'a120'],
+      ['idle, at the end', 'set same', [], 0, 'a10'],
+      ['idle, at the end', 'set other', ['b60'], 0, 'b60'],
+      ['idle, at the end', 'close', [], 0, null],
+      ['idle, at the end', 'mailSeen', ['a60'], 0, 'a60'],
+      ['idle, at the end', 'scrolledToEnd', [], 0, 'a10'],
+      ['idle, first failed', 'set same', [], 0, null],
+      ['idle, first failed', 'set other', ['b60'], 0, 'b60'],
+      ['idle, first failed', 'close', [], 0, null],
+      ['idle, first failed', 'mailSeen', ['a60'], 0, 'a60'],
+      ['idle, first failed', 'scrolledToEnd', [], 0, null],
+      ['idle, short page whose next failed', 'set same', [], 0, 'a3'],
+      ['idle, short page whose next failed', 'set other', ['b60'], 0, 'b60'],
+      ['idle, short page whose next failed', 'close', [], 0, null],
+      ['idle, short page whose next failed', 'mailSeen', ['a>c1', 'a63'], 0, 'a63'],
+      ['idle, short page whose next failed', 'scrolledToEnd', ['a>c1'], 0, 'a63'],
+      ['asking refresh', 'set same', [], 0, 'a60'],
+      ['asking refresh', 'set other', ['b60'], 1, 'b60'],
+      ['asking refresh', 'close', [], 1, null],
+      ['asking refresh', 'mailSeen', ['a60'], 0, 'a60'],
+      ['asking refresh', 'scrolledToEnd', ['a>c1'], 0, 'a120'],
+      ['asking refresh', 'answer ok', [], 0, 'a60'],
+      ['asking refresh', 'answer short', ['a>c1'], 0, 'a63'],
+      ['asking refresh', 'answer failed', [], 0, 'a60'],
+      ['asking refresh, at the end', 'scrolledToEnd', ['a>c1'], 0, 'a120'],
+      ['asking more', 'set same', [], 0, 'a120'],
+      ['asking more', 'set other', ['b60'], 1, 'b60'],
+      ['asking more', 'close', [], 1, null],
+      ['asking more', 'mailSeen', ['a120'], 0, 'a120'],
+      ['asking more', 'scrolledToEnd', [], 0, 'a120'],
+      ['asking more', 'answer ok', [], 0, 'a120'],
+      ['asking more', 'answer short', ['a>c2'], 0, 'a125'],
+      ['asking more', 'answer failed', [], 0, 'a60'],
+      ['asking follow', 'set same', [], 0, 'a63'],
+      ['asking follow', 'set other', ['b60'], 1, 'b60'],
+      ['asking follow', 'close', [], 1, null],
+      ['asking follow', 'mailSeen', ['a63'], 0, 'a63'],
+      ['asking follow', 'scrolledToEnd', [], 0, 'a63'],
+      ['asking follow', 'answer ok', [], 0, 'a63'],
+      ['asking follow', 'answer short', ['a>c2'], 0, 'a68'],
+      ['asking follow', 'answer failed', [], 0, 'a3'],
+    ]
+    const url = (code: string) => {
+      const [, q, limit, before] = /^([ab])(?:(\d+)|>(c\d+))$/.exec(code)!
+      return before ? `/api/media?kind=photo&q=${q}&limit=60&before=${before}` : `/api/media?kind=photo&q=${q}&limit=${limit}`
+    }
+
+    it.each(cells)('%s, %s', async (state, event, asked, aborted, found) => {
+      const s = service()
+      const q = mq.createMediaQuery(s.f)
+      await states[state]!(q, s)
+      const from = s.asked.length
+      const abortedFrom = s.aborted.length
+      events[event]!(q, s)
+      expect(s.aborted.length - abortedFrom).toBe(aborted)
+      // Answered as they come, one at a time, till nothing more is asked.
+      for (let i = 0; ; i++) {
+        expect(i).toBeLessThan(10)
+        expect(s.open.length).toBeLessThanOrEqual(1)
+        await vi.advanceTimersByTimeAsync(10_000)
+        if (!s.open.length) break
+        await s.answer()
+      }
+      expect(s.asked.slice(from)).toEqual(asked.map(url))
+      const f = q.found()
+      expect(f && `${f.query}${f.ids.length}`).toBe(found)
+    })
+  })
+
 })
 
 describe('mail seen, told to a narrowed Media', () => {

@@ -3,6 +3,25 @@ import type { MediaKind } from './others'
 import { MEDIA_MOST, MEDIA_PAGE, mediaPage, mediaUrl, subscribeMail } from './source'
 import type { MediaJson } from './source'
 
+/*
+ * The controller's states and what each event does (checked cell by cell in source.test.ts, "every state × event").
+ * State: target (none|set), waiting (typing timer), asking (none|first|refresh|more|follow), queued (mail, scroll),
+ * shown (null | with next | end | short). "→" asks; after any answer go() asks, in order: a short page's next, then
+ * mail queued, then a scroll queued (if there is a next). Asking more or follow = paging: a scroll is answered by it.
+ *
+ *              | set same | set other    | close          | mailSeen          | scrolledToEnd             | answer ok / short / failed
+ * no target    | (as other)| wait → first| nothing        | nothing           | nothing                   | (stale: dropped)
+ * waiting      | nothing  | restart wait | stop           | nothing (first has it) | queue if shown (cached)| -
+ * asking first | nothing  | abort, wait  | abort          | queue             | queue if shown (cached)   | show; short → follow / -
+ * idle         | nothing  | wait         | stop, null     | → refresh (short: follow first) | next → more; end: nothing | -
+ * idle, failed | nothing  | wait         | stop           | → first again     | nothing                   | -
+ * idle, short  | nothing  | wait         | stop           | → follow, then refresh | → follow, no more after it | -
+ * refresh      | nothing  | abort, wait  | abort          | queue (once)      | queue (even at end: it may find more) | show / follow / keep shown, queue dropped
+ * more, follow | nothing  | abort, wait  | abort          | queue (once)      | nothing (paging)          | show / follow / keep shown, queue dropped
+ *
+ * A failure drops what was queued: the next mail or scroll asks again, so a service that's down isn't asked in a loop.
+ */
+
 /**
  * Real mail's Media narrowed to a kind or words: what the window asks the service (`GET /api/media`) and when, kept
  * out of React so it can be tested. The window only tells it what happens (`set`, `close`, `mailSeen`,
@@ -134,6 +153,8 @@ export function createMediaQuery(fetcher: typeof fetch): MediaQuery {
   const more = (found: MediaFound) => {
     ask(async signal => nextPage(found, await mediaPage(fetcher, mediaUrl(found.kind, found.query, found.next), signal)))
     paging = true
+    // This is the next page: a scroll told before it (a short page followed meanwhile) is answered by it.
+    moreAfter = false
   }
 
   /** What to ask next, when nothing is asking: a short page's next, then mail seen meanwhile, then a scroll's next page. */
@@ -183,7 +204,9 @@ export function createMediaQuery(fetcher: typeof fetch): MediaQuery {
       go()
     },
     scrolledToEnd() {
-      if (!target || !shown?.next || paging) return
+      if (!target || !shown || paging) return
+      // At the end with nothing after: only what is asking or about to (other mail) may find more.
+      if (shown.next == null && !asking && !waiting) return
       moreAfter = true
       go()
     },
