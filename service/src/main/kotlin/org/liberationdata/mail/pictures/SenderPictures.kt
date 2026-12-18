@@ -55,13 +55,17 @@ class SenderPictures(
         var logos = 0
         for (domain in todo) {
             if (stop() || !enabled()) break
-            val outcome = if (store.picturesOf(domain).any { it.account != account && it.expiresAt > now }) null else lookup(domain)
-            // Kept under the lock [forgetAll] takes, and only while still on: turning it off mid-lookup keeps nothing.
-            val node = synchronized(this) {
+            // The cache is read and written under the lock [forgetAll] takes, and only while still on, so turning it off
+            // mid-lookup keeps nothing; the lookup itself runs outside it, so turning it off never waits on the network.
+            val copied = synchronized(this) {
                 if (!enabled()) return done
-                val node = (if (outcome == null) fromOtherAccount(account, domain, now) else null) ?: keep(account, domain, outcome ?: lookup(domain), clock())
-                store.savePicture(node)?.let { files.delete(listOf(it)) }
-                node
+                fromOtherAccount(account, domain, now)?.also(::save)
+            }
+            val node = copied ?: lookup(domain).let { outcome ->
+                synchronized(this) {
+                    if (!enabled()) return done
+                    keep(account, domain, outcome, clock()).also(::save)
+                }
             }
             if (node.hash != null) logos++
             done++
@@ -74,6 +78,10 @@ class SenderPictures(
     @Synchronized
     fun forgetAll() {
         files.delete(store.removePictures())
+    }
+
+    private fun save(node: PictureNode) {
+        store.savePicture(node)?.let { files.delete(listOf(it)) }
     }
 
     /** Another account's fresh lookup of [domain], copied for [account] (the logo too). */

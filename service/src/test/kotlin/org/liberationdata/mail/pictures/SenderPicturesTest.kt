@@ -9,6 +9,9 @@ import org.liberationdata.mail.store.MailStore
 import java.net.URI
 import java.nio.file.Files
 import java.util.Collections
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.test.AfterTest
@@ -295,5 +298,30 @@ class SenderPicturesTest {
         val p = store.pictures(ada).single()
         assertNull(p.hash)
         assertEquals(now.get() + SenderPictures.NONE_MILLIS, p.expiresAt)
+    }
+
+    @Test
+    fun `turning lookups off never waits on a lookup's network`() {
+        // Another account's lookup is kept but its file is gone, so this account looks the domain up itself.
+        store.savePicture(org.liberationdata.mail.store.PictureNode(id = "$bob|example.com", account = bob, domain = "example.com", hash = "a".repeat(64), file = "pictures/gone.svg", checkedAt = now.get(), expiresAt = now.get() + 1000))
+        mail(ada, "m1", "a@example.com", pass("example.com"))
+        val asking = CountDownLatch(1)
+        val answer = CountDownLatch(1)
+        val slow = SenderPictures(
+            store, files, enabled = { on.get() }, dns = { name -> asking.countDown(); answer.await(10, TimeUnit.SECONDS); records[name] ?: TxtAnswer.None },
+            marks = marks, clock = { now.get() }, certificates = certificates, log = {},
+        )
+        val lookup = thread { slow.refresh(ada) }
+        try {
+            assertTrue(asking.await(10, TimeUnit.SECONDS))
+            on.set(false)
+            val forgot = CountDownLatch(1)
+            thread { slow.forgetAll(); forgot.countDown() }
+            assertTrue(forgot.await(2, TimeUnit.SECONDS), "forgetAll waited for the DNS")
+        } finally {
+            answer.countDown()
+            lookup.join(10_000)
+        }
+        assertTrue(store.pictures(ada).isEmpty())
     }
 }

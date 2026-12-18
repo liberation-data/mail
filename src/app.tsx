@@ -302,7 +302,7 @@ function ServiceDownloads() {
 
 /** What Look up sender pictures does, said under the switch. */
 const PICTURE_LOOKUPS_HELP =
-  'Shows a company’s logo for mail that proves it’s from them, when an authority has certified the logo as theirs. Mail looks a sender’s domain up once, as mail arrives, never when you open a message, so no one can tell when you read it. Turned off, Mail looks nothing up and forgets the pictures it has: initials show instead.'
+  'Shows a company’s certified logo on mail that proves it’s from them. Logos are looked up as mail arrives, never when you open it, so no one can tell when you read it; turned off, those kept are forgotten.'
 
 function PrivacySettings() {
   const [demo, setDemo] = useState(true)

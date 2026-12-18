@@ -131,4 +131,28 @@ class SvgSafetyTest {
         assertFalse("stray" in out || "comment" in out || "<?pi" in out || "<script>" in out, out)
         assertTrue(Regex("""id="[^"]*"""").findAll(clean(open("""<g id="a&quot; onload=&quot;x"/>"""))!!).none(), "an id that isn't a name is dropped")
     }
+
+    @Test
+    fun `a use of a use is dropped, and too many uses refuse the file - no nested-use bomb`() {
+        // Each level draws the one before ten times: 10^6 circles from a file of a few hundred bytes.
+        val levels = (1..6).joinToString("") { n -> "<g id=\"l$n\">" + (1..10).joinToString("") { "<use xlink:href=\"#l${n - 1}\"/>" } + "</g>" }
+        val out = clean(open("""<defs><circle id="l0" r="1"/>$levels</defs><use xlink:href="#l6"/>"""))!!
+        // Only the uses of the circle are left: ten, drawing ten circles.
+        assertEquals(10, Regex("<use ").findAll(out).count(), out)
+        assertFalse(Regex("""href="#l[1-6]"""").containsMatchIn(out), out)
+        // A use of its own group, of a use, or by href beside a safe xlink:href: dropped too.
+        val loops = clean(open("""<g id="a"><use xlink:href="#a"/></g><use id="u" xlink:href="#c"/><use xlink:href="#u"/><use href="#a" xlink:href="#c"/><circle id="c" r="1"/>"""))!!
+        assertEquals(1, Regex("<use ").findAll(loops).count(), loops)
+        // Past the cap, the whole file is refused; at it, kept.
+        val uses = { n: Int -> (1..n).joinToString("") { """<use xlink:href="#c"/>""" } }
+        assertNotNull(clean(open("""<circle id="c" r="1"/>""" + uses(SvgSafety.MAX_USES))))
+        assertNull(clean(open("""<circle id="c" r="1"/>""" + uses(SvgSafety.MAX_USES + 1))))
+    }
+
+    @Test
+    fun `href and xlink href together are written once, so the file stays XML`() {
+        val out = clean(open("""<circle id="c" r="1"/><use href="#c" xlink:href="#c"/>"""))!!
+        assertEquals(1, Regex("xlink:href=").findAll(out).count(), out)
+        assertEquals(out, clean(out))
+    }
 }

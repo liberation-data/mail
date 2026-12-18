@@ -17,7 +17,8 @@ import javax.xml.parsers.DocumentBuilderFactory
  *
  * - Parsed with a secure XML parser: a DOCTYPE is refused outright, so no entity (external or not: no XXE, no
  *   billion laughs) is ever read; no external DTD or schema is fetched; no XInclude.
- * - At most [MAX_BYTES] in, [MAX_ELEMENTS] elements, [MAX_DEPTH] deep.
+ * - At most [MAX_BYTES] in, [MAX_ELEMENTS] elements, [MAX_DEPTH] deep, [MAX_USES] `use` elements; a `use` whose target
+ *   is or holds a `use` is dropped, so no `use` copies another and a small file can't draw as millions of shapes.
  * - Only SVG drawing elements ([ELEMENTS]), in the SVG namespace; anything else (script, foreignObject, style, image,
  *   a, animation, other namespaces) is dropped with everything inside it. Text only in title, desc, text and tspan.
  * - Only drawing attributes ([ATTRIBUTES]): no event handler (`on…`), no class. `href` and `xlink:href` only on use and
@@ -33,6 +34,7 @@ object SvgSafety {
     const val MAX_BYTES = 32 * 1024
     const val MAX_ELEMENTS = 4096
     const val MAX_DEPTH = 32
+    const val MAX_USES = 64
 
     private const val SVG = "http://www.w3.org/2000/svg"
     private const val XLINK = "http://www.w3.org/1999/xlink"
@@ -69,8 +71,8 @@ object SvgSafety {
         val root = parse(input)?.documentElement ?: return null
         if (root.namespaceURI != SVG || root.localName != "svg") return null
         val out = StringBuilder(input.size)
-        val count = intArrayOf(0)
-        if (!write(root, out, 0, count, true)) return null
+        val limits = Limits(HashSet<String>().also { holdsUse(root, it, 0) })
+        if (!write(root, out, 0, limits, true)) return null
         return out.toString().toByteArray(Charsets.UTF_8)
     }
 
@@ -104,16 +106,48 @@ object SvgSafety {
         null
     }
 
+    /** What the file has used of its limits, and the ids a `use` may not point to. */
+    private class Limits(val holdingUse: Set<String>) {
+        var elements = 0
+        var uses = 0
+    }
+
+    private fun isUse(e: Element) = e.namespaceURI == SVG && e.localName == "use"
+
+    /**
+     * Whether [e] is or holds a `use`; adds the id of each element that does to [ids]. Past [MAX_DEPTH] counts as one
+     * that does (the file is refused there anyway).
+     */
+    private fun holdsUse(e: Element, ids: MutableSet<String>, depth: Int): Boolean {
+        var holds = isUse(e) || depth > MAX_DEPTH
+        if (depth <= MAX_DEPTH) {
+            val children = e.childNodes
+            for (i in 0 until children.length) {
+                val c = children.item(i)
+                if (c is Element && holdsUse(c, ids, depth + 1)) holds = true
+            }
+        }
+        if (holds && e.hasAttribute("id")) ids += e.getAttribute("id")
+        return holds
+    }
+
+    /** The ids a `use` points to, by href and xlink:href, without the `#`. */
+    private fun useTargets(e: Element): List<String> =
+        listOf(e.getAttributeNS(XLINK, "href"), e.getAttribute("href")).map { it.trim() }.filter { it.startsWith("#") }.map { it.substring(1) }
+
     /** Writes [e] as allowed; false when the file is past a limit (the whole of it is refused then). */
-    private fun write(e: Element, out: StringBuilder, depth: Int, count: IntArray, root: Boolean = false): Boolean {
-        if (depth > MAX_DEPTH || ++count[0] > MAX_ELEMENTS) return false
+    private fun write(e: Element, out: StringBuilder, depth: Int, limits: Limits, root: Boolean = false): Boolean {
+        if (depth > MAX_DEPTH || ++limits.elements > MAX_ELEMENTS) return false
         val name = e.localName
         out.append('<').append(name)
         if (root) out.append(" xmlns=\"").append(SVG).append("\" xmlns:xlink=\"").append(XLINK).append('"')
         val attrs = e.attributes
+        // href and xlink:href are both written as xlink:href: the first only, as a name written twice isn't XML.
+        val written = HashSet<String>()
         for (i in 0 until attrs.length) {
             val a = attrs.item(i)
             val value = cleanAttribute(name, a.namespaceURI, a.localName ?: a.nodeName, a.nodeValue) ?: continue
+            if (!written.add(value.first)) continue
             out.append(' ').append(value.first).append("=\"").append(escape(value.second)).append('"')
         }
         out.append('>')
@@ -124,7 +158,12 @@ object SvgSafety {
                 Node.ELEMENT_NODE -> {
                     val el = c as Element
                     if (el.namespaceURI == SVG && el.localName in ELEMENTS && el.localName != "svg") {
-                        if (!write(el, out, depth + 1, count)) return false
+                        if (isUse(el)) {
+                            // A use of a use (or of something holding one) is dropped; past the cap, the file is refused.
+                            if (useTargets(el).any { it in limits.holdingUse }) continue
+                            if (++limits.uses > MAX_USES) return false
+                        }
+                        if (!write(el, out, depth + 1, limits)) return false
                     }
                 }
                 Node.TEXT_NODE, Node.CDATA_SECTION_NODE -> if (name in TEXT_ELEMENTS) out.append(escape(c.nodeValue))
