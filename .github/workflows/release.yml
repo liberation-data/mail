@@ -228,10 +228,13 @@ jobs:
 
       # The packaged app, with its own service and Java runtime, started and stopped once: on Linux under xvfb-run, with
       # no Chromium sandbox (the unpacked tree has no setuid helper); elsewhere in the background. It must say the version.
+      # Its store is in the runner's temp folder: on Windows outside the profile (D:\a\_temp), where the service must
+      # make the folder its owner's alone, which e2e.mjs checks with icacls and Get-Acl.
       - name: Smoke-test the packaged app
         env:
           MAIL_E2E_APP: ${{ github.workspace }}/${{ matrix.app }}
           MAIL_E2E_VERSION: ${{ needs.plan.outputs.version }}
+          MAIL_E2E_DIR: ${{ runner.temp }}
         run: node electron/e2e.mjs
 
       - name: Upload the installers

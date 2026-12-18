@@ -95,9 +95,16 @@ class OwnerOnlyTest {
             assertFalse(OwnerOnly.posix(root))
 
             val data = root.resolve("data")
-            OwnerOnly.dir(data)
-            OwnerOnly.dir(root)
+            val protected = mutableListOf<java.nio.file.Path>()
+            OwnerOnly.dir(data, protected::add)
+            OwnerOnly.dir(root, protected::add)
             for (d in listOf(root, data)) assertEquals(OwnerOnly.ownerOnly(view.owner), Files.getFileAttributeView(d, AclFileAttributeView::class.java).acl, "$d")
+            assertEquals(listOf(data, root), protected, "each list changed is closed to inheritance too")
+
+            OwnerOnly.dir(data, protected::add)
+            OwnerOnly.dir(root, protected::add)
+            assertEquals(listOf(data, root), protected, "a list already owner-only is left as it is")
+            OwnerOnly.protectOnWindows(root) // Off Windows' own file system it leaves inheritance alone, rather than run icacls.
         }
     }
 

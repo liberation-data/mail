@@ -12,13 +12,26 @@ interface Secrets {
     fun get(name: String): String?
     fun put(name: String, value: String)
     fun delete(name: String)
+
+    /** Throws [SecretTooLargeException] if [value] is more than this can keep; [put] does too, before keeping anything. */
+    fun check(value: String) {}
 }
+
+/** A secret more than its keyring can hold: the message says how much it can, never the value. */
+class SecretTooLargeException(message: String) : IllegalArgumentException(message)
 
 /**
  * The system keyring: Secret Service on Linux (GNOME Keyring, KWallet, KeePassXC), the Keychain on a Mac, Credential
  * Manager on Windows. Each secret is an entry of [service], named for its account.
+ *
+ * Credential Manager keeps at most [WINDOWS_MAX_BYTES] (CRED_MAX_CREDENTIAL_BLOB_SIZE) in an entry, and java-keyring
+ * writes the value as UTF-16, two bytes a character: 1280 characters. [maxBytes] is that on Windows, else no limit;
+ * a value over it is refused with the reason, rather than Credential Manager's bare error code.
  */
-class KeyringSecrets(private val service: String = SERVICE) : Secrets {
+class KeyringSecrets(
+    private val service: String = SERVICE,
+    private val maxBytes: Int? = if (System.getProperty("os.name").startsWith("Windows")) WINDOWS_MAX_BYTES else null,
+) : Secrets {
     private val keyring: Keyring by lazy { Keyring.create() }
 
     override fun get(name: String): String? = try {
@@ -27,7 +40,17 @@ class KeyringSecrets(private val service: String = SERVICE) : Secrets {
         null
     }
 
-    override fun put(name: String, value: String) = keyring.setPassword(service, name, value)
+    override fun put(name: String, value: String) {
+        check(value)
+        keyring.setPassword(service, name, value)
+    }
+
+    override fun check(value: String) {
+        val bytes = value.toByteArray(Charsets.UTF_16LE).size
+        if (maxBytes != null && bytes > maxBytes) {
+            throw SecretTooLargeException("Windows Credential Manager keeps at most $maxBytes bytes in an entry, and this sign-in needs $bytes.")
+        }
+    }
 
     override fun delete(name: String) {
         try {
@@ -40,6 +63,9 @@ class KeyringSecrets(private val service: String = SERVICE) : Secrets {
     companion object {
         /** The keyring entries' service: how they are listed in a keyring app (Passwords and Keys, Keychain Access). */
         const val SERVICE = "Liberation Data Mail"
+
+        /** Windows' CRED_MAX_CREDENTIAL_BLOB_SIZE: 5 × 512 bytes. */
+        const val WINDOWS_MAX_BYTES = 2560
     }
 }
 
@@ -101,6 +127,27 @@ class SignIns(private val secrets: Secrets) {
 
     @Synchronized fun get(email: String): String? = secrets.get(email)
 
+    /**
+     * What of a Gmail [token] is kept: all of it, or, where the keyring can't hold that (Credential Manager's 2560
+     * bytes), all but the access token and its expiry, the one part that can be as long as 2048 characters by Google's
+     * word (most are about 250). A run then gets a new one first ([org.liberationdata.mail.gmail.OAuthToken] refreshes a
+     * token it lacks), and keeps it in memory. Too large even so, [put] says why.
+     */
+    fun kept(token: ObjectNode): String {
+        val all = token.toString()
+        if (runCatching { secrets.check(all) }.isSuccess) return all
+        return token.deepCopy().apply { remove("token"); remove("expiry") }.toString()
+    }
+
+    /** Throws [SecretTooLargeException] if [token] can't be kept even without its access token. */
+    fun check(token: ObjectNode) = secrets.check(kept(token))
+
+    /** Whether a password (an IMAP account's) can be kept; throws [SecretTooLargeException] if not. */
+    fun checkPassword(password: String) = secrets.check(password)
+
+    /** A new Gmail sign-in: [put], as much of [token] as the keyring can hold ([kept]). */
+    fun putToken(email: String, token: ObjectNode) = put(email, kept(token))
+
     /** A new sign-in: replaces any, and ends every earlier holder's right to write. */
     @Synchronized fun put(email: String, token: String) {
         versions.merge(email, 1L, Long::plus)
@@ -108,9 +155,9 @@ class SignIns(private val secrets: Secrets) {
     }
 
     /** Puts [token] only if [email] has no sign-in (moving an old token file in); true if it did. */
-    @Synchronized fun putIfAbsent(email: String, token: String): Boolean {
+    @Synchronized fun putIfAbsent(email: String, token: ObjectNode): Boolean {
         if (secrets.get(email) != null) return false
-        put(email, token)
+        putToken(email, token)
         return true
     }
 
@@ -129,7 +176,7 @@ class SignIns(private val secrets: Secrets) {
             if ((versions[email] ?: 0L) == version) secrets.get(email)?.let { json.readTree(it) as? ObjectNode } else null
         }
         override fun write(node: ObjectNode) = synchronized(this@SignIns) {
-            if ((versions[email] ?: 0L) == version && secrets.get(email) != null) secrets.put(email, json.writeValueAsString(node))
+            if ((versions[email] ?: 0L) == version && secrets.get(email) != null) secrets.put(email, kept(node))
         }
         override fun describe() = "the keyring's sign-in for $email"
     }

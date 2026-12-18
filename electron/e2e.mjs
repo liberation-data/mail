@@ -14,6 +14,9 @@
 //                                         Mail, win-unpacked/Liberation Mail.exe): its own service and runtime, run 1 only
 //   MAIL_E2E_VERSION=<x.y.z>              and the version it must say it is (a release build's tag)
 //   MAIL_E2E_TIMEOUT_MS=<ms>              how long a run may take before it is killed, with all it started (120000)
+//   MAIL_E2E_DIR=<dir>                    where each run's temp folder (its store) is made, rather than the OS's temp
+//                                         folder: on Windows one outside the profile (the runner's temp, D:\a\_temp), whose
+//                                         access list the service must replace with its owner's alone (OwnerOnly.kt)
 import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
@@ -35,6 +38,35 @@ if (linux && spawnSync('which', ['xvfb-run']).status !== 0) {
 }
 
 const windows = process.platform === 'win32'
+const base = process.env.MAIL_E2E_DIR || tmpdir()
+
+/**
+ * On Windows, the store folder's access list as the service left it (OwnerOnly.kt), read with icacls (shown in the log)
+ * and PowerShell's Get-Acl: one entry, its owner's, full control, passed to what is made in it, set on the folder
+ * itself rather than inherited, and the folder closed to inheritance (SE_DACL_PROTECTED). Its bodies/ folder has
+ * nobody else either.
+ */
+function checkOwnerOnly(store) {
+  const icacls = spawnSync('icacls', [store], { encoding: 'utf8' })
+  console.log(`icacls ${store}:\n${icacls.stdout.trim()}`)
+  assert.equal(icacls.status, 0, icacls.stderr)
+  const read = path => {
+    const script = '$a = Get-Acl -LiteralPath $env:MAIL_E2E_ACL; [pscustomobject]@{ owner = $a.Owner; protected = $a.AreAccessRulesProtected; ' +
+      'rules = @($a.Access | ForEach-Object { [pscustomobject]@{ who = $_.IdentityReference.Value; inherited = $_.IsInherited; ' +
+      'type = "$($_.AccessControlType)"; rights = "$($_.FileSystemRights)"; flags = "$($_.InheritanceFlags)" } }) } | ConvertTo-Json -Depth 4'
+    const ps = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { env: { ...process.env, MAIL_E2E_ACL: path }, encoding: 'utf8' })
+    assert.equal(ps.status, 0, ps.stderr)
+    return JSON.parse(ps.stdout)
+  }
+  const acl = read(store)
+  console.log(`Get-Acl ${store}: ${JSON.stringify(acl)}`)
+  assert.equal(acl.protected, true, 'the store folder is closed to inheritance')
+  assert.deepEqual(acl.rules, [{ who: acl.owner, inherited: false, type: 'Allow', rights: 'FullControl', flags: 'ContainerInherit, ObjectInherit' }],
+    'the store folder lets its owner alone in')
+  assert.doesNotMatch(icacls.stdout, /\(I\)|Everyone|Authenticated Users|BUILTIN\\Users/, 'no inherited entry, and nobody else')
+  const bodies = read(join(store, 'bodies'))
+  assert.deepEqual([...new Set(bodies.rules.map(r => r.who))], [acl.owner], 'what is made in it lets its owner alone in too')
+}
 
 /** SIGKILLs a run's whole process group (spawned detached); on Windows its process tree. Quiet once it's gone. */
 function killTree(child) {
@@ -119,7 +151,7 @@ async function runApp(dir, name, extraEnv = {}) {
 }
 
 async function owned() {
-  const dir = mkdtempSync(join(tmpdir(), 'mail-e2e-'))
+  const dir = mkdtempSync(join(base, 'mail-e2e-'))
   const r = await runApp(dir, 'own-service')
   assert.equal(r.owned, true, 'the app started its own service')
   assert.equal(r.status, 200, 'the page reached the service through mail-app://mail/api')
@@ -136,10 +168,14 @@ async function owned() {
   while (alive(r.servicePid) && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 200))
   assert.equal(alive(r.servicePid), false, `the service (pid ${r.servicePid}) stopped when the app quit`)
   console.log(`ok - ${packaged ? `packaged app ${r.version}` : 'own service'}: started on port ${r.service.port}, window "${r.windowTitle}" (page "${r.title}"), stopped at quit`)
+  if (windows) {
+    checkOwnerOnly(dir)
+    console.log(`ok - the store at ${dir} is its owner's alone`)
+  }
 }
 
 async function reused() {
-  const dir = mkdtempSync(join(tmpdir(), 'mail-e2e-'))
+  const dir = mkdtempSync(join(base, 'mail-e2e-'))
   const port = await svc.freePort()
   // A service started in a terminal, as `mail-service serve --no-sync` would be: no MailParentWatch pid, so it outlives
   // whatever started it.

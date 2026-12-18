@@ -296,7 +296,7 @@ class Accounts(
         val stored = store.accounts().map { it.email }
         val old = FileTokenStore(tokenFile).takeIf { Files.isRegularFile(tokenFile) }?.read()
         val oldEmail = old?.path("account")?.asText("")?.ifEmpty { null } ?: stored.singleOrNull()
-        if (old != null && oldEmail != null && old.hasNonNull("refresh_token") && signIns.putIfAbsent(oldEmail.lowercase(), old.toString())) {
+        if (old != null && oldEmail != null && old.hasNonNull("refresh_token") && signIns.putIfAbsent(oldEmail.lowercase(), old)) {
             log("Moved the sign-in for $oldEmail from $tokenFile into the keyring")
         }
         list.save((stored + listOfNotNull(oldEmail)).map { it.lowercase() }.distinct().map { AccountEntry(it) })
@@ -440,9 +440,15 @@ class Accounts(
         list.all().firstOrNull { it.email == email && it.provider != "gmail" }?.let {
             throw SignInFailed("Mail already has $email from ${it.imap?.let(Presets::label) ?: "another server"}. Sign out of it first to add it as Gmail.")
         }
+        // Before the old run stops: a sign-in the keyring can't hold leaves the account as it was.
+        try {
+            signIns.check(signed.token)
+        } catch (e: SecretTooLargeException) {
+            throw SignInFailed("Mail can't keep this sign-in: ${e.message}")
+        }
         // The old run stopped first; a refresh it still has in flight can't replace the new sign-in (SignIns).
         runs.remove(Ids.account(email))?.stop()
-        signIns.put(email, signed.token.toString())
+        signIns.putToken(email, signed.token)
         list.update { now -> if (now.any { it.email == email }) now else now + AccountEntry(email) }
         val id = Ids.account(email)
         if (store.account(id) == null) store.saveAccount(AccountNode(id = id, provider = "gmail", email = email, subjectsJoined = true))
@@ -464,6 +470,11 @@ class Accounts(
         val email = Presets.checkEmail(request.email)
         val candidates = Presets.candidates(request)
         if (password.isEmpty()) throw ImapSettingsException("Enter the password Mail should sign in with.")
+        try {
+            signIns.checkPassword(password)
+        } catch (e: SecretTooLargeException) {
+            throw ImapSettingsException("Mail can't keep this password: ${e.message}")
+        }
         refuseOtherProvider(email)
         // Outside the lock: a server can take seconds to answer, and other accounts' changes needn't wait.
         val settings = ImapConnection.check(candidates, password)
