@@ -264,8 +264,9 @@ jobs:
         run: npm run electron:test
 
       # A keychain of this job's own (Drivine's sign-notarize-macos action), made only now, after the build and its
-      # tests, so no build code runs while the certificate is in it; deleted by the last step whatever happens. The .p12
-      # and the notarization key (.p8) are decoded into the runner's temp folder and removed there too.
+      # tests, so no build code but electron-builder runs while the certificate is in it; deleted, whatever happens, once
+      # the dmg is stapled, before the app is checked and started. The .p12 and the notarization key (.p8) are decoded
+      # into the runner's temp folder and removed there too.
       - name: Mac signing keychain
         if: env.MAC_SIGNED == 'true'
         env:
@@ -314,6 +315,11 @@ jobs:
             entries=()
             while IFS= read -r entry; do entries+=("$entry"); done < <(unzip -Z1 "$jar" | grep -E '\.(dylib|jnilib)$' || true)
             [ ${#entries[@]} -gt 0 ] || continue
+            # A signed jar's digests would no longer match the changed entries, and the JVM would refuse it.
+            if unzip -Z1 "$jar" | grep -qiE '^META-INF/[^/]+\.(SF|RSA|DSA|EC)$'; then
+              echo "::error::$(basename "$jar") is a signed jar: re-signing its native libraries would break its signature"
+              exit 1
+            fi
             rm -rf "$work" && mkdir -p "$work"
             unzip -q "$jar" "${entries[@]}" -d "$work"
             for entry in "${entries[@]}"; do
@@ -326,6 +332,11 @@ jobs:
           done
           rm -rf "$work"
           echo "$signed native libraries signed inside the jars"
+          # sqlite-jdbc's and JNA's at least: none found means the jars moved, not that there is nothing to sign.
+          if [ "$signed" -eq 0 ]; then
+            echo "::error::no Mac native library found inside electron/service/lib/*.jar"
+            exit 1
+          fi
 
       # Unsigned (MAC_SIGNED is false, and off a Mac): CSC_IDENTITY_AUTO_DISCOVERY=false keeps electron-builder from
       # using any certificate a runner's keychain might hold, and a Mac build is ad-hoc signed (identity "-") without the
@@ -351,7 +362,8 @@ jobs:
             if [ "${MAC_SIGNED:-}" = true ]; then
               export CSC_KEYCHAIN="$MAC_KEYCHAIN" CSC_NAME="${APPLE_SIGNING_IDENTITY#Developer ID Application: }"
               export APPLE_API_KEY="$RUNNER_TEMP/notary-key.p8" APPLE_API_KEY_ID="$NOTARY_KEY_ID" APPLE_API_ISSUER="$NOTARY_ISSUER" APPLE_TEAM_ID="$NOTARY_TEAM_ID"
-              mac=(-c.mac.notarize=true)
+              # forceCodeSigning: an identity electron-builder can't find fails the build rather than skipping signing.
+              mac=(-c.mac.notarize=true -c.forceCodeSigning=true)
             else
               mac=(-c.mac.identity=- -c.mac.hardenedRuntime=false)
             fi
@@ -398,6 +410,14 @@ jobs:
             xcrun stapler staple "$dmg"
           done
 
+      # The job's keychain and the decoded keys go as soon as the dmg is stapled, whether or not a step failed: the
+      # checks and the start test after this run the app with no signing key on the runner.
+      - name: Remove the signing keychain and keys
+        if: always() && runner.os == 'macOS'
+        run: |
+          if [ -n "${MAC_KEYCHAIN:-}" ]; then security delete-keychain "$MAC_KEYCHAIN" 2>/dev/null || true; fi
+          rm -f "$RUNNER_TEMP/developer-id.p12" "$RUNNER_TEMP/notary-key.p8" "$RUNNER_TEMP/notarize-dmg.json"
+
       # Real gates, no `|| true`: the app's whole signature (every nested Mach-O), Gatekeeper's verdict on the app, the
       # stapled tickets, the runtime's java with its entitlements, and the libraries signed inside the jars. The start
       # test after this then runs the signed app, on its signed Java runtime under the hardened runtime.
@@ -418,16 +438,38 @@ jobs:
             xcrun stapler validate "$dmg"
             spctl -a -vv -t open --context context:primary-signature "$dmg"
           done
+          # codesign --verify alone passes an ad-hoc signature (arm64's linker leaves one on every binary), so each piece
+          # must be signed by a Developer ID Application certificate of the app's own team, with a secure timestamp.
+          team="$(codesign -dv "$BUNDLE" 2>&1 | sed -n 's/^TeamIdentifier=//p')"
+          if [ -z "$team" ] || [ "$team" = "not set" ]; then
+            echo "::error::$BUNDLE has no team identifier: not signed with a Developer ID"
+            exit 1
+          fi
+          developer_id() {
+            codesign --verify --strict --verbose=2 \
+              -R="=anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = \"$team\"" "$1"
+            if ! codesign -dvv "$1" 2>&1 | grep -q '^Timestamp='; then
+              echo "::error::$1 has no secure timestamp"
+              exit 1
+            fi
+          }
           service="$BUNDLE/Contents/Resources/service"
-          codesign --verify --strict --verbose=2 "$service/jre/bin/java"
-          codesign --verify --strict --verbose=2 "$service/jre/lib/server/libjvm.dylib"
+          developer_id "$service/jre/bin/java"
+          developer_id "$service/jre/lib/server/libjvm.dylib"
           echo "java's entitlements:"
           codesign -d --entitlements - "$service/jre/bin/java"
           work="$RUNNER_TEMP/jar-natives-check"
           rm -rf "$work" && mkdir -p "$work"
-          for jar in "$service"/lib/*.jar; do unzip -q -o "$jar" '*.dylib' '*.jnilib' -d "$work" 2>/dev/null || true; done
-          find "$work" -type f \( -name '*.dylib' -o -name '*.jnilib' \) -print0 | xargs -0 -n1 codesign --verify --strict --verbose=2
+          for jar in "$service"/lib/*.jar; do unzip -q -o "$jar" '*.dylib' '*.jnilib' -d "$work/$(basename "$jar")" 2>/dev/null || true; done
+          checked=0
+          while IFS= read -r -d '' lib; do developer_id "$lib"; checked=$((checked + 1)); done \
+            < <(find "$work" -type f \( -name '*.dylib' -o -name '*.jnilib' \) -print0)
           rm -rf "$work"
+          if [ "$checked" -eq 0 ]; then
+            echo "::error::no native library found inside the app's jars to check"
+            exit 1
+          fi
+          echo "$checked native libraries inside the jars: Developer ID, team $team, timestamped"
 
       # The packaged app, with its own service and Java runtime, started and stopped once: on Linux under xvfb-run, with
       # no Chromium sandbox (the unpacked tree has no setuid helper); elsewhere in the background. It must say the version.
@@ -453,13 +495,6 @@ jobs:
           overwrite: true
           # A release keeps its own copy as assets.
           retention-days: 14
-
-      # The job's keychain and the decoded keys go, whether or not a step failed.
-      - name: Remove the signing keychain and keys
-        if: always() && runner.os == 'macOS'
-        run: |
-          if [ -n "${MAC_KEYCHAIN:-}" ]; then security delete-keychain "$MAC_KEYCHAIN" 2>/dev/null || true; fi
-          rm -f "$RUNNER_TEMP/developer-id.p12" "$RUNNER_TEMP/notary-key.p8" "$RUNNER_TEMP/notarize-dmg.json"
 
   # Every installer in one place, each with its .sha256 and all in SHA256SUMS: for a dry run too, so the run's
   # artifacts are what a release would carry.

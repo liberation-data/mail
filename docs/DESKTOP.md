@@ -100,11 +100,11 @@ CI never publishes. A person reads the draft (notes, files, sums), may try an in
 With all eight, each Mac leg:
 
 1. checks for them before it builds (a tag release fails here without them: no unsigned Mac file goes into a release);
-2. after the build and its tests, makes a keychain of its own in the runner's temp folder and imports the certificate into it (deleted, with the decoded `.p12` and `.p8`, by the job's last step whatever happens);
-3. signs the Mac native libraries inside the service's jars (sqlite-jdbc's and JNA's), which the JVM copies out and loads, and which Apple's notary service looks for inside jars;
+2. after the build and its tests, makes a keychain of its own in the runner's temp folder and imports the certificate into it (deleted, with the decoded `.p12` and `.p8`, whatever happens, as soon as the dmg is stapled, so no signing key is on the runner when the app is checked and started);
+3. signs the Mac native libraries inside the service's jars (sqlite-jdbc's and JNA's), which the JVM copies out and loads, and which Apple's notary service looks for inside jars (it fails if it finds none, or if such a jar is itself signed, as rewriting it would break that signature);
 4. packages with electron-builder, which signs every Mach-O in the app with the hardened runtime, a timestamp and `electron/build/entitlements.mac.plist` (Electron and its helpers, and the jlinked runtime's `java`, `jspawnhelper` and dylibs), notarizes it with notarytool and staples it, then makes the dmg and zip from the stapled app;
 5. signs, notarizes and staples the dmg;
-6. verifies: `codesign --verify --deep --strict` on the app, `spctl -a -vv -t exec` on it, `xcrun stapler validate` on the app and the dmg, the runtime's `java` and the jars' libraries signed; then the start test runs the signed app.
+6. verifies: `codesign --verify --deep --strict` on the app, `spctl -a -vv -t exec` on it, `xcrun stapler validate` on the app and the dmg, and the runtime's `java` and `libjvm.dylib` and the jars' libraries signed with a Developer ID of the app's team and a secure timestamp (an ad-hoc signature fails); then the start test runs the signed app.
 
 The entitlements are the ones Electron and HotSpot need under the hardened runtime, as Fornax4j Studio's: `allow-jit` and `allow-unsigned-executable-memory` (both write code at run time) and `disable-library-validation` (the JVM loads the native libraries sqlite-jdbc and JNA copy out of their jars).
 
