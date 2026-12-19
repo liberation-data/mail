@@ -6,7 +6,7 @@ import type { Attachment, Message, Thread } from './data'
 import { Icon } from './icons'
 import { accountHolding, conversationById, latest, messageHolding, newestFirst, threadById, useThreads } from './store'
 import { Editor } from '@liberation-data/desk/editor'
-import { answeredMessage, appendOriginal, standInDraft, replySubject, composeRoute, fromAccount, quotedOriginal, replyRecipients, startingBody, streamDraft } from './compose'
+import { answeredMessage, appendOriginal, standInDraft, replySubject, composeRoute, fromAccount, quotedOriginal, replyRecipients, startingBody, streamDraft, withoutDrafts } from './compose'
 import { loadBodies, SOURCE } from './source'
 import { originalRoute, outbox, takenBack } from './outbox'
 import { asWritten, draftFromElsewhere, draftIdOf, drafts, editorLines, isBlank, liveDraft, serverDraftOf, triesBefore } from './drafts'
@@ -288,7 +288,8 @@ export function Compose() {
   // Re-rendered as the store changes, so the original's body is quoted once it has loaded.
   useThreads()
   // The conversation as the reader showed it: a reply answers its newest message, whichever thread holds it.
-  const thread = conversationById(threadId ?? null, mode === 'new' ? null : startFrom)
+  const whole = conversationById(threadId ?? null, mode === 'new' ? null : startFrom)
+  const thread = whole && withoutDrafts(whole)
   const [to, setTo] = useState(() => restored?.message.to ?? kept?.to ?? elsewhere?.to ?? (writeTo || replyRecipients(mode, thread)))
   const [subject, setSubject] = useState(() => restored?.message.subject ?? kept?.subject ?? elsewhere?.subject ?? replySubject(mode, thread))
   // Cc only comes with a draft made elsewhere: its field shows then, so no one is sent to, or left out, unseen.
