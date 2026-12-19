@@ -337,6 +337,18 @@ describe('Compose, in its window', () => {
     act(() => mergeThreads([], ['t-lunch']))
   })
 
+  it('Draft a reply in a follow-up to your own message greets no one who has written since: it may not go to them', async () => {
+    const lunch: Thread = { ...THREADS[0]!, subject: 'Lunch', id: 't-lunch', messages: [{ id: 'm-mine', from: 'me', to: ['tess'], at: '2026-12-19T01:00:00Z', body: 'Saturday?' }] }
+    act(() => mergeThreads([lunch]))
+    const { form } = open('reply:t-lunch')
+    act(() => mergeThreads([{ ...lunch, messages: [...lunch.messages, { id: 'm-kai', from: 'kai', to: ['me'], at: '2026-12-19T02:00:00Z', body: 'Sunday' }] }]))
+    expect(field(form(), 'To').value).toBe('tess@harbourside.example')
+    press(form(), 'Draft a reply')
+    await waitFor(() => expect(form().querySelector('.ProseMirror')!.textContent).toMatch(/get back to you shortly/))
+    expect(form().querySelector('.ProseMirror')!.textContent).toMatch(/^Hi there,/)
+    act(() => mergeThreads([], ['t-lunch']))
+  })
+
   it('a quote that comes late is of the message it was opened on, never another of its conversation', async () => {
     const at = (n: number) => `2026-12-19T0${n}:00:00Z`
     const sam = { id: 'm-sam', from: 'sam', to: ['me'], at: at(1), body: 'Between us two' }
