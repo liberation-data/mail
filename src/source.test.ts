@@ -290,6 +290,21 @@ describe('the service, live', () => {
     expect(asked.filter(u => u.endsWith('/bodies')).length).toBe(1)
   })
 
+  it("a body the service couldn't fetch isn't taken as loaded: the snippet stays, and it is asked for again", async () => {
+    let fetched = false
+    const { f } = fakeFetch({
+      '/api/threads?place=': () => page(['t1'], null),
+      '/api/threads/t1/bodies': () => ({ thread: 't1', messages: [{ id: 't1-m2', text: fetched ? 'All of it' : null, html: null, remoteImages: false, fetched }] }),
+    })
+    await source.loadFromService(f)
+    await source.loadBodies('t1', f)
+    const m2 = () => store.threadById('t1')!.messages.find(m => m.id === 't1-m2')!
+    expect(m2().loaded).toBe(false)
+    fetched = true
+    await source.loadBodies('t1', f)
+    expect(m2()).toMatchObject({ body: 'All of it', loaded: true })
+  })
+
   it('searches every body on the service, narrowed here by what it does not filter', async () => {
     const hit = (id: string, over: Partial<ThreadJson> = {}): HitJson => ({
       thread: thread({ id, ...over }),

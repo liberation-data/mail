@@ -1,10 +1,12 @@
 // @vitest-environment happy-dom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { App, desk } from './app'
 import { drafts } from './drafts'
-import { outbox } from './outbox'
+import { outbox, reopen } from './outbox'
 import { THREADS } from './data'
+import type { Thread } from './data'
+import { mergeThreads } from './store'
 
 /*
  * Compose in a DOM (issue #50): a person writing in a real window of the app, over the made-up mail, whose drafts
@@ -162,5 +164,51 @@ describe('Compose, in its window', () => {
     expect(outbox.items).toHaveLength(0)
     expect(desk.getState().stack).toContain(id)
     expect(form().querySelector('.ProseMirror')!.textContent).toBe('To whom?')
+  })
+
+  it('a draft made elsewhere shows its Cc, and is sent to it, after Undo Send too', async () => {
+    const made: Thread = { ...THREADS[0]!, id: 't-web', mailbox: 'drafts', subject: 'From the phone', messages: [{ id: 'm-web', from: 'me', to: ['tess@example.org', 'sam@example.org'], cc: ['sam@example.org'], at: '2026-12-19T08:00:00Z', body: 'Hi both', draft: true }] }
+    act(() => mergeThreads([made]))
+    const { form } = open('server-draft:m-web')
+    expect(field(form(), 'To').value).toBe('tess@example.org')
+    expect(field(form(), 'Cc').value).toBe('sam@example.org')
+    fireEvent.submit(form())
+    await waitFor(() => expect(outbox.items).toHaveLength(1))
+    const sendId = outbox.items[0]!.message.sendId
+    expect(outbox.items[0]!.message).toMatchObject({ to: 'tess@example.org', cc: 'sam@example.org' })
+    act(() => void reopen(sendId))
+    expect(field(form(), 'Cc').value).toBe('sam@example.org')
+    type(form(), 'Cc', '')
+    fireEvent.submit(form())
+    await waitFor(() => expect(outbox.items).toHaveLength(1))
+    expect(outbox.items[0]!.message.cc).toBeUndefined()
+    act(() => mergeThreads([], ['t-web']))
+  })
+
+  it("a draft made elsewhere whose text doesn't come isn't opened with its first words alone", async () => {
+    const made: Thread = { ...THREADS[0]!, id: 't-web', mailbox: 'drafts', subject: 'From the phone', messages: [{ id: 'm-web', from: 'me', to: ['tess@example.org'], at: '2026-12-19T08:00:00Z', body: 'Hi Te', draft: true, loaded: false }] }
+    act(() => mergeThreads([made]))
+    let fetched = false
+    vi.stubGlobal('fetch', async () => Response.json({ messages: [{ id: 'm-web', text: fetched ? 'Hi Tess' : null, html: null, remoteImages: false, fetched }] }))
+    const refreshed = vi.spyOn(drafts, 'refresh')
+    try {
+      fireEvent.click(screen.getAllByText('Drafts')[0]!)
+      // Showing Drafts also asks for the drafts kept here again: one may have been finished on another device.
+      await waitFor(() => expect(refreshed).toHaveBeenCalled())
+      const openDraft = () => {
+        fireEvent.contextMenu(screen.getAllByText('From the phone')[0]!)
+        fireEvent.click(screen.getByRole('menuitem', { name: 'Open draft' }))
+      }
+      openDraft()
+      await waitFor(() => expect(screen.getByText(/Mail couldn’t get this draft’s text/)).toBeTruthy())
+      expect(document.querySelector('form.compose')).toBeNull()
+      fetched = true
+      openDraft()
+      await waitFor(() => expect(document.querySelector('form.compose .ProseMirror')?.textContent).toBe('Hi Tess'))
+    } finally {
+      refreshed.mockRestore()
+      vi.unstubAllGlobals()
+      act(() => mergeThreads([], ['t-web']))
+    }
   })
 })

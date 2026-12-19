@@ -2,7 +2,7 @@
  * Drafts kept on this computer (drafts.ts), in the Drafts place: the messages being written that aren't open in a
  * Compose window. Opening one resumes it; Delete draft deletes it, with Undo.
  */
-import { useId, useRef } from 'react'
+import { useEffect, useId, useRef } from 'react'
 import { Button, menuAction, useContextMenu, useToast } from '@liberation-data/desk/react'
 import { Icon } from './icons'
 import { closedDrafts, draftRoute, drafts as appDrafts, textOf, useDrafts } from './drafts'
@@ -78,6 +78,13 @@ function DraftRow({ draft, onOpen, onDelete: deleteIt }: { readonly draft: Draft
  */
 export function SavedDrafts({ account, onOpen, drafts = appDrafts }: { readonly account: string | null; readonly onOpen: (route: string) => void; readonly drafts?: Drafts }) {
   const toast = useToast()
+  // One finished on another device goes from the service (#43): asked for as Drafts shows, and each minute it does.
+  useEffect(() => {
+    const ask = () => void drafts.refresh().catch(() => {})
+    ask()
+    const timer = setInterval(ask, 60_000)
+    return () => clearInterval(timer)
+  }, [drafts])
   const list = closedDrafts(useDrafts(drafts), account)
   if (!list.length) return null
   return (

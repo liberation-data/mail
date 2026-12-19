@@ -1068,8 +1068,28 @@ describe('drafts: opened from one made elsewhere (#43)', () => {
     expect(draftFromElsewhere(message.id, { thread, message: snippet })?.server).toBeNull()
   })
 
+  it("doesn't adopt one with a picture from the web, which Compose can't hold", () => {
+    const logo = { ...message, html: '<p>Hi Tess</p><img data-remote-src="https://example.com/logo.png">' }
+    expect(draftFromElsewhere(message.id, { thread, message: logo })).toMatchObject({ server: null, html: logo.html })
+  })
+
   it('is nothing for another route', () => {
     expect(draftFromElsewhere(null, { thread, message })).toBeUndefined()
     expect(draftFromElsewhere(message.id, undefined)).toBeUndefined()
+  })
+})
+
+describe('drafts: one finished on another device (#43)', () => {
+  it('leaves the list once the service no longer has it; one open, or with a save still to come, stays', async () => {
+    const mem = memoryBackend()
+    const ids = ['a-0000000000000001', 'b-0000000000000001', 'c-0000000000000001', 'd-0000000000000001']
+    for (const id of ids) mem.kept.set(id, { id, rev: 1, account: null, kind: 'new', route: 'new', threadId: null, inReplyTo: null, to: '', cc: '', bcc: '', subject: id, html: '', attachments: [], sendId: null, open: id.startsWith('b'), modifiedAt: 1 })
+    const drafts = createDrafts({ backend: mem })
+    await drafts.load()
+    for (const id of ids.slice(0, 3)) mem.kept.delete(id)
+    drafts.change(ids[2]!, () => ({ ...drafts.get(ids[2]!)!, subject: 'Changed' }))
+    await drafts.refresh()
+    expect(drafts.items.map(d => d.id).sort()).toEqual(ids.slice(1))
+    await drafts.remove(ids[2]!)
   })
 })

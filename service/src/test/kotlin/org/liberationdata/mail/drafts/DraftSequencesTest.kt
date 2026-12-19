@@ -252,6 +252,8 @@ class DraftSequencesTest {
                         val w = Written("s$seed-d${++n}", a, 1, true)
                         written += w
                         told += "open ${h.id} here"
+                        // Compose opens it once its body is read.
+                        store.readForTest(store.messages(listOf(Ids.message(a.id, h.message))).single(), a.id)
                         keep(w, adopt = Ids.message(a.id, h.message))
                     }
                 }

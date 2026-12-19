@@ -8,6 +8,7 @@ import jakarta.mail.Session
 import jakarta.mail.internet.InternetAddress
 import jakarta.mail.internet.MimeMessage
 import org.liberationdata.mail.drafts.DraftUploader
+import org.liberationdata.mail.drafts.readForTest
 import org.liberationdata.mail.gmail.Ids
 import org.liberationdata.mail.gmail.OnceOutbox
 import org.liberationdata.mail.gmail.SendRequest
@@ -252,7 +253,7 @@ class ImapDraftsTest {
         assertEquals(listOf("From the phone"), listed.map { it.subject })
 
         // Opened in Compose and changed: a draft here, naming the one it came from.
-        val phone = store.messagesOf(listOf(listed.single().id)).single()
+        val phone = store.messagesOf(listOf(listed.single().id)).single().also { store.readForTest(it, acct) }
         val other = "d0000000-0000-4000-8000-000000000002"
         store.saveDraftIfNewer(DraftNode(id = other, rev = 1, account = acct, kind = "new", route = "new", to = "tess@example.com", subject = "From the phone, edited", html = "<p>edited</p>", open = true, modifiedAt = 0, adopt = phone.id))
         uploader().round(all = true)
@@ -326,7 +327,7 @@ class ImapDraftsTest {
         val listed = store.threads(acct, Place.DRAFTS, 10, null)
         assertEquals(3, listed.size)
         for ((n, t) in listed.withIndex()) {
-            val m = store.messagesOf(listOf(t.id)).single()
+            val m = store.messagesOf(listOf(t.id)).single().also { store.readForTest(it, acct) }
             store.saveDraftIfNewer(DraftNode(id = "d0000000-0000-4000-8000-00000000010$n", rev = 1, account = acct, kind = "new", route = "new", to = "tess@example.com", subject = "${m.subject}, edited", html = "<p>edited</p>", open = true, modifiedAt = 0, adopt = m.id))
         }
         uploader().round(all = true)

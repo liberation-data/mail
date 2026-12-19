@@ -427,7 +427,8 @@ export function bodyPatches(messages: readonly BodyJson[]): Map<string, Partial<
       {
         ...(b.text ? { body: b.text } : {}),
         ...(b.html ? { html: b.html, remoteImages: b.remoteImages } : {}),
-        loaded: true,
+        // Not fetched now (the server away): still the snippet, and asked for again when the thread is next opened.
+        loaded: b.fetched,
       },
     ]),
   )
@@ -563,6 +564,7 @@ export function earlierMail(address: string, before: string, fetcher: typeof fet
 /** What Compose sends: the fields as typed and the body in both forms. `inReplyTo`: the answered message's id. */
 export interface Outgoing {
   readonly to: string
+  readonly cc?: string
   readonly subject: string
   readonly text: string
   readonly html: string

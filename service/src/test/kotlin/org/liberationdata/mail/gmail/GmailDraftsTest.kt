@@ -5,6 +5,7 @@ import com.fasterxml.jackson.module.kotlin.readValue
 import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpServer
 import org.liberationdata.mail.drafts.DraftUploader
+import org.liberationdata.mail.drafts.readForTest
 import org.liberationdata.mail.store.AccountNode
 import org.liberationdata.mail.store.AttachmentNode
 import org.liberationdata.mail.store.BodyNode
@@ -13,6 +14,7 @@ import org.liberationdata.mail.store.DraftNode
 import org.liberationdata.mail.store.DraftTombstoneNode
 import org.liberationdata.mail.store.MailStore
 import org.liberationdata.mail.store.Place
+import org.liberationdata.mail.sync.ContentFetcher
 import java.net.InetSocketAddress
 import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
@@ -247,6 +249,28 @@ class GmailDraftsTest {
     }
 
     @Test
+    fun `a draft whose copy was changed or deleted elsewhere is sent with messages send, the one changed there left alone`() {
+        save(1)
+        val up = uploader()
+        up.round()
+        drafts["r-1"] = "m-web" to "Subject: Edited on the phone\r\n"
+        send()
+        store.removeDraft(id, DraftTombstoneNode.SENT)
+        up.round()
+        assertEquals(listOf("POST /drafts", "POST /messages/send"), writes())
+        assertEquals("m-web", drafts.getValue("r-1").first)
+
+        val other = "d0000000-0000-4000-8000-000000000002"
+        save(1, draftId = other)
+        up.round()
+        drafts.remove(copy(other)!!.serverId)
+        requests.clear()
+        outbox().send(acct, SendRequest(to = "tess@example.org", subject = "Plans", text = "Hi", html = "<p>Hi</p>", sendId = "0b5b1a52-6c6e-4c1f-other", draft = other))
+        assertEquals(listOf("POST /messages/send"), writes())
+        assertNull(copy(other)!!.messageId)
+    }
+
+    @Test
     fun `a draft not uploaded yet is sent with messages send`() {
         save(1)
         send()
@@ -351,12 +375,28 @@ class GmailDraftsTest {
     }
 
     @Test
+    fun `a draft made elsewhere whose text wasn't all read is never replaced by the part Compose had`() {
+        fun web(n: Int) = store.messages(listOf(Ids.message(acct, "m-web$n"))).single()
+        for (n in 1..3) {
+            drafts["r-web$n"] = "m-web$n" to "Message-ID: <web-$n@mail.gmail.com>\r\nSubject: From the web\r\n"
+            store.saveFetched(acct, listOf(Mapping.parse(acct, GmailMessage("m-web$n", "gt-web$n", listOf("DRAFT"), "s", 1000, 100, "text/plain", mapOf("from" to "me@example.com", "subject" to "From the web", "message-id" to "<web-$n@mail.gmail.com>")))))
+        }
+        // The first not read yet, the second not to be had, the third longer than Mail keeps: Compose had the start of it only.
+        store.markBodyless(listOf(web(2).id))
+        store.readForTest(web(3), acct, "x".repeat(ContentFetcher.MAX_TEXT))
+        for (n in 1..3) save(1, subject = "From the web, edited", adopt = web(n).id, open = true, draftId = "d0000000-0000-4000-8000-00000000002$n")
+        uploader().round(all = true)
+        assertEquals(List(3) { "POST /drafts" }, writes())
+        assertEquals(3, store.threads(acct, Place.DRAFTS, 10, null).size)
+    }
+
+    @Test
     fun `a draft made elsewhere, edited here, is adopted and updated in place`() {
         drafts["r-web"] = "m-web" to "Message-ID: <web-1@mail.gmail.com>\r\nSubject: From the web\r\n"
         val made = GmailMessage("m-web", "gt-web", listOf("DRAFT"), "s", 1000, 100, "text/plain", mapOf("from" to "me@example.com", "subject" to "From the web", "message-id" to "<web-1@mail.gmail.com>"))
         store.saveFetched(acct, listOf(Mapping.parse(acct, made)))
         val listed = store.threads(acct, Place.DRAFTS, 10, null).single()
-        val message = store.messagesOf(listOf(listed.id)).single()
+        val message = store.messagesOf(listOf(listed.id)).single().also { store.readForTest(it, acct) }
         save(1, subject = "From the web, edited", adopt = message.id, open = true)
         uploader().round(all = true)
         assertEquals(listOf("PUT /drafts/r-web"), writes())
@@ -401,7 +441,7 @@ class GmailDraftsTest {
         drafts["r-web"] = "m-web" to "Message-ID: <web-2@mail.gmail.com>\r\nBcc: boss@example.com\r\nSubject: From the web\r\n"
         val made = GmailMessage("m-web", "gt-web", listOf("DRAFT"), "s", 1000, 100, "text/plain", mapOf("from" to "me@example.com", "subject" to "From the web", "message-id" to "<web-2@mail.gmail.com>"))
         store.saveFetched(acct, listOf(Mapping.parse(acct, made)))
-        val message = store.messagesOf(listOf(store.threads(acct, Place.DRAFTS, 10, null).single().id)).single()
+        val message = store.messagesOf(listOf(store.threads(acct, Place.DRAFTS, 10, null).single().id)).single().also { store.readForTest(it, acct) }
         save(1, subject = "From the web, edited", adopt = message.id, open = true)
         uploader().round(all = true)
         assertEquals(listOf("POST /drafts"), writes())
@@ -444,7 +484,7 @@ class GmailDraftsTest {
         drafts["r-web"] = "m-web" to "Message-ID: <web-3@mail.gmail.com>\r\nTo: me@example.com\r\nSubject: Note to self\r\n"
         val made = GmailMessage("m-web", "gt-web", listOf("DRAFT"), "s", 1000, 100, "text/plain", mapOf("from" to "me@example.com", "to" to "me@example.com", "subject" to "Note to self", "message-id" to "<web-3@mail.gmail.com>"))
         store.saveFetched(acct, listOf(Mapping.parse(acct, made)))
-        val message = store.messagesOf(listOf(store.threads(acct, Place.DRAFTS, 10, null).single().id)).single()
+        val message = store.messagesOf(listOf(store.threads(acct, Place.DRAFTS, 10, null).single().id)).single().also { store.readForTest(it, acct) }
         store.saveDraftIfNewer(DraftNode(id = id, rev = 1, account = acct, kind = "new", route = "new", to = "", subject = "Note to self, edited", html = "<p>edited</p>", open = true, modifiedAt = 0, adopt = message.id))
         uploader().round(all = true)
         assertEquals(listOf("POST /drafts"), writes())

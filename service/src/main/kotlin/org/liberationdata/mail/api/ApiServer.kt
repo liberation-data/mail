@@ -96,7 +96,7 @@ import java.util.concurrent.TimeUnit
  *                                       pictureLookups}); PUT changes them
  *   POST /api/threads/change            JSON {threads: [ids], unread?, flagged?, mailbox?, quiet?}: makes it so in
  *                                       each thread's Gmail or IMAP server (see ThreadChange); gives {failed: [{id, error}]}
- *   GET /api/drafts                     the messages being written, kept on this computer only (#42): {drafts: [DraftJson]},
+ *   GET /api/drafts                     the messages being written, kept in the store (#42): {drafts: [DraftJson]},
  *                                       the most recently changed first
  *   PUT /api/drafts/<id>                JSON DraftJson: keeps it, in place of what was kept under the id, if its `rev`
  *                                       is greater; gives what is kept then (an older save: the newer draft, unchanged).

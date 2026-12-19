@@ -4,6 +4,7 @@ import org.liberationdata.mail.gmail.GmailMessage
 import org.liberationdata.mail.gmail.Ids
 import org.liberationdata.mail.gmail.Mapping
 import org.liberationdata.mail.store.AccountNode
+import org.liberationdata.mail.store.BodyNode
 import org.liberationdata.mail.store.DraftCopyNode
 import org.liberationdata.mail.store.DraftNode
 import org.liberationdata.mail.store.DraftTombstoneNode
@@ -248,7 +249,7 @@ class DraftUploaderTest {
     fun `a draft discarded while the one made elsewhere it was opened from is being adopted leaves that one listed`() {
         val made = GmailMessage("m-web", "gt-web", listOf("DRAFT"), "s", 1000, 100, "text/plain", mapOf("from" to "me@example.com", "subject" to "From the web", "message-id" to "<web-1@mail.gmail.com>"))
         store.saveFetched(acct, listOf(Mapping.parse(acct, made)))
-        val message = store.messagesOf(listOf(store.threads(acct, Place.DRAFTS, 10, null).single().id)).single()
+        val message = store.messagesOf(listOf(store.threads(acct, Place.DRAFTS, 10, null).single().id)).single().also { store.readForTest(it, acct) }
         store.saveDraftIfNewer(DraftNode(id = id, rev = 1, account = acct, kind = "new", route = "new", subject = "From the web", html = "<p>v1</p>", modifiedAt = now, adopt = message.id))
         adoptAs = CopyHandle("r-web", "m-web", "<web-1@mail.gmail.com>")
         meanwhile = { store.removeDraft(id, DraftTombstoneNode.DISCARDED, 1) }
@@ -376,7 +377,7 @@ class DraftUploaderTest {
     fun `a draft made elsewhere isn't adopted by one that drops its recipient while it is being adopted`() {
         val made = GmailMessage("m-web", "gt-web", listOf("DRAFT"), "s", 1000, 100, "text/plain", mapOf("from" to "me@example.com", "to" to "tess@example.org", "subject" to "From the web", "message-id" to "<web-1@mail.gmail.com>"))
         store.saveFetched(acct, listOf(Mapping.parse(acct, made)))
-        val message = store.messagesOf(listOf(store.threads(acct, Place.DRAFTS, 10, null).single().id)).single()
+        val message = store.messagesOf(listOf(store.threads(acct, Place.DRAFTS, 10, null).single().id)).single().also { store.readForTest(it, acct) }
         fun edit(rev: Long, to: String) = store.saveDraftIfNewer(DraftNode(id = id, rev = rev, account = acct, kind = "new", route = "new", to = to, subject = "From the web", html = "<p>v$rev</p>", modifiedAt = now, adopt = message.id))
         edit(1, "tess@example.org")
         adoptAs = CopyHandle("r-web", "m-web", "<web-1@mail.gmail.com>")
@@ -453,3 +454,7 @@ class DraftUploaderTest {
         assertTrue(store.threads(acct, Place.DRAFTS, 10, null).isEmpty())
     }
 }
+
+/** [m]'s body read and stored, as opening it in Compose does. */
+internal fun MailStore.readForTest(m: MessageNode, account: String, text: String = "Hi") =
+    saveContent(listOf(MailStore.Content(m.id, m.threadId, BodyNode(m.id, m.threadId, account, 1000, m.subject, "me", text, true), emptyList())))

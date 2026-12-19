@@ -289,6 +289,9 @@ export function Compose() {
   const thread = conversationById(threadId ?? null, mode === 'new' ? null : startFrom)
   const [to, setTo] = useState(() => restored?.message.to ?? kept?.to ?? elsewhere?.to ?? (writeTo || replyRecipients(mode, thread)))
   const [subject, setSubject] = useState(() => restored?.message.subject ?? kept?.subject ?? elsewhere?.subject ?? replySubject(mode, thread))
+  // Cc only comes with a draft made elsewhere: its field shows then, so no one is sent to, or left out, unseen.
+  const [cc, setCc] = useState(() => restored?.message.cc ?? kept?.cc ?? elsewhere?.cc ?? '')
+  const [hasCc] = useState(cc !== '')
   // A Compose window restored at launch opens before the mail has loaded: fill To and Subject once its thread
   // comes, leaving anything already typed in them.
   const filled = useRef(Boolean(thread || restored || kept || elsewhere))
@@ -403,7 +406,7 @@ export function Compose() {
     threadId: threadId ?? null,
     inReplyTo,
     to,
-    cc: kept?.cc ?? elsewhere?.cc ?? '',
+    cc,
     bcc: kept?.bcc ?? '',
     subject,
     attachments: kept?.attachments ?? [],
@@ -457,6 +460,7 @@ export function Compose() {
     outbox.add({
       message: {
         to,
+        ...(cc.trim() ? { cc } : {}),
         subject,
         text: editor?.text() ?? '',
         html: editor?.html() ?? '',
@@ -509,6 +513,16 @@ export function Compose() {
           }}
           placeholder="name@example.com"
         />
+        {hasCc && (
+          <TextField
+            label="Cc"
+            value={cc}
+            onChange={e => {
+              setCc(e.target.value)
+              save()
+            }}
+          />
+        )}
         <TextField
           label="Subject"
           value={subject}

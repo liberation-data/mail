@@ -11,6 +11,7 @@ import org.liberationdata.mail.store.DraftNode
 import org.liberationdata.mail.store.DraftTombstoneNode
 import org.liberationdata.mail.store.Gmail
 import org.liberationdata.mail.store.MailStore
+import org.liberationdata.mail.sync.ContentFetcher
 import org.liberationdata.mail.sync.ForgetMessages
 import org.liberationdata.mail.sync.deleteMessages
 import java.nio.charset.StandardCharsets
@@ -280,18 +281,21 @@ class DraftUploader(
      * from one to no one, and leaves the address out). Else it isn't adopted: the server's draft stays as it is, and this one is a copy of its own. A Bcc is the
      * provider's to look for ([DraftServer.adopt]): it isn't stored.
      *
-     * One part of text holds nothing else. A multipart/alternative may hold a picture in a multipart/related inside it
-     * (Apple Mail writes them so), which its type doesn't show: adopted only once its body has been read and no part
-     * of it was kept as a file or an inline picture. Any other type isn't.
+     * Its body must have been read, and whole ([ContentFetcher.MAX_TEXT]): else Compose had only the start of it, and
+     * the copy would put that in place of the rest. One part of text holds nothing else. A multipart/alternative may
+     * hold a picture in a multipart/related inside it (Apple Mail writes them so), which its type doesn't show: adopted
+     * only when no part of it was kept as a file or an inline picture. Any other type isn't.
      */
     private fun copyHoldsAll(m: org.liberationdata.mail.store.MessageNode, d: DraftNode): Boolean {
         if (m.inReplyTo != null || !m.references.isNullOrEmpty() || m.hasAttachments == true) return false
         val kept = listOf(d.to, d.cc, d.bcc).flatMap { Addresses.lenient(it) }.map { it.email.lowercase() }.toSet()
         if ((m.toEmails.orEmpty() + m.ccEmails.orEmpty()).any { it.lowercase() !in kept }) return false
+        if (m.bodyFetched != true) return false
+        if (store.bodies(listOf(m.id))[m.id]?.let { it.htmlFile == null && it.text.orEmpty().length >= ContentFetcher.MAX_TEXT } == true) return false
         val type = m.mimeType?.lowercase()
         return when {
             type == null || type.startsWith("text/") -> true
-            type == "multipart/alternative" -> m.bodyFetched == true && store.attachmentsOf(listOf(m.id))[m.id].isNullOrEmpty()
+            type == "multipart/alternative" -> store.attachmentsOf(listOf(m.id))[m.id].isNullOrEmpty()
             else -> false
         }
     }

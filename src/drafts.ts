@@ -575,6 +575,17 @@ export function createDrafts({
       set([...waiting, ...listed.filter(d => !shown.has(d.id)), ...items].sort((a, b) => b.modifiedAt - a.modifiedAt))
       return items
     },
+    /**
+     * Drops the closed drafts the service no longer has: one changed or sent on another device goes there (#43), and
+     * opening it from here would bring it back, to be sent again. One with a save or removal still to come stays.
+     */
+    async refresh(): Promise<void> {
+      const settled = (d: Draft) => !d.open && !pending.has(d.id) && !chains.has(d.id)
+      const asked = items.filter(settled)
+      const held = new Set((await backend.list()).map(d => d.id))
+      const went = asked.filter(d => !held.has(d.id) && settled(d) && items.includes(d))
+      if (went.length) set(items.filter(d => !went.includes(d)))
+    },
     /** A change to a draft: it is saved `delay` after the last one, as `read` gives it then. */
     change(id: string, read: () => DraftInput) {
       // Undo of a Discard: one not yet made is called off; one on its way lands first, and this is saved above it.
@@ -649,14 +660,15 @@ export const serverDraftOf = (route: string): string | null => (route.startsWith
 
 /**
  * Compose's fields from a draft made elsewhere (#43), [held] as the store holds its message, and the draft to adopt
- * (`server`): none while its body hasn't come (the snippet), as its copy would put that in place of the whole text.
+ * (`server`): none while its body hasn't come (the snippet), as its copy would put that in place of the whole text; nor
+ * when it shows a picture from the web (a signature's logo), which Compose can't hold and the copy would drop.
  */
 export function draftFromElsewhere(id: string | null, held: { readonly thread: Thread; readonly message: Message } | undefined) {
   if (!id || !held) return undefined
   const m = held.message
   const cc = (m.cc ?? []).filter(p => p !== ME)
   return {
-    server: m.loaded === false ? null : id,
+    server: m.loaded === false || /<img\b/i.test(m.html ?? '') ? null : id,
     account: held.thread.account ?? null,
     to: m.to.filter(p => p !== ME && !cc.includes(p)).join(', '),
     cc: cc.join(', '),

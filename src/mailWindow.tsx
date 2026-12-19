@@ -384,7 +384,12 @@ export function MailWindow({
   const madeElsewhere = (t: Thread) => t.messages.findLast(m => m.draft)
   const openDraft = (t: Thread) => {
     const m = madeElsewhere(t)
-    if (m) void loadBodies(messageHolding(m.id)?.thread.id ?? t.id).then(() => onCompose(serverDraftRoute(m.id)))
+    if (!m) return
+    void loadBodies(messageHolding(m.id)?.thread.id ?? t.id).then(() => {
+      // Not come: opened, it would show only its first words as if they were all of it.
+      if (messageHolding(m.id)?.message.loaded === false) toast.show({ message: 'Mail couldn’t get this draft’s text. Try again in a moment.', tone: 'bad' })
+      else onCompose(serverDraftRoute(m.id))
+    })
   }
 
   // A row's right-click menu: its actions, on that row, as the Message menu names them.
