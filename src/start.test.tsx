@@ -52,10 +52,18 @@ describe('the start page', () => {
     expect(out).toContain('role="alert"')
     expect(out).toContain('Mail couldn’t start')
     expect(out).toContain('The Mail service exited (code 1):\n&lt;no Java&gt;')
+    // What to do next (HIG §2 Writing), the log as the way to find out why.
+    expect(out).toContain('Quit, then open Mail again. If it still can’t start, the log says why.')
     expect(out).toContain('The log is at /tmp/liberation-mail-me.log')
     expect(out).toContain('Show log')
     expect(out).toContain('Quit')
     expect(out).not.toContain('Starting Mail')
+  })
+
+  it('says what to do after a failed start with no log too', () => {
+    const out = renderToStaticMarkup(<StartPage failure={{ error: 'boom', log: null }} frame={null} mac onQuit={() => {}} />)
+    expect(out).toContain('Quit, then open Mail again.</p>')
+    expect(out).not.toContain('the log')
   })
 
   it('is starting when the address says no error', () => {

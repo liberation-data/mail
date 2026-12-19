@@ -76,9 +76,12 @@ export function StartPage({ failure, frame, mac, onShowLog, onQuit }: {
         <main className="start">
           {failure ? (
             <div className="start-failed" role="alert">
-              <h1>Mail couldn’t start</h1>
-              <p className="start-error">{failure.error}</p>
-              {failure.log && <p className="start-log">The log is at {failure.log}</p>}
+              <div className="start-message">
+                <h1>Mail couldn’t start</h1>
+                <p className="start-error">{failure.error}</p>
+                <p>Quit, then open Mail again.{failure.log && ' If it still can’t start, the log says why.'}</p>
+                {failure.log && <p className="start-log">The log is at {failure.log}</p>}
+              </div>
               <div className="start-actions">
                 {failure.log && onShowLog && <Button onClick={onShowLog}>Show log</Button>}
                 {onQuit && <Button intent="default" onClick={onQuit} autoFocus>Quit</Button>}
