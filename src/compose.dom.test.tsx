@@ -5,7 +5,7 @@ import { App, desk } from './app'
 import { drafts } from './drafts'
 import { outbox, reopen } from './outbox'
 import { OutboxList } from './outboxView'
-import { THREADS } from './data'
+import { person, THREADS } from './data'
 import type { Thread } from './data'
 import { mergeThreads } from './store'
 
@@ -476,6 +476,20 @@ describe('Compose, in its window', () => {
       act(() => mergeThreads([{ ...made, messages: [{ ...made.messages[0]!, to: ['me'], written: { subject: '', to: '', cc: '' } }] }]))
       expect(row().textContent).toContain('No recipients')
     })
+  })
+
+  it('a draft made elsewhere in a conversation is neither quoted, forwarded nor answered: nothing in it was sent', async () => {
+    act(() => mergeThreads([{ ...THREADS[0]!, id: 't-half', subject: 'Lease', messages: [
+      { id: 'm-tess', from: 'tess', to: ['me'], at: '2026-12-19T01:00:00Z', body: 'Shall we sign?' },
+      { id: 'm-half', from: 'me', to: ['sam'], at: '2026-12-19T02:00:00Z', body: 'Between us, offer less', draft: true },
+    ] }]))
+    for (const mode of ['replyAll', 'forward']) {
+      const { form } = open(`${mode}:t-half`)
+      expect(field(form(), 'To').value).not.toContain(person('sam').email)
+      expect(form().querySelector('.ProseMirror')!.textContent).toContain('Shall we sign?')
+      expect(form().querySelector('.ProseMirror')!.textContent).not.toContain('offer less')
+    }
+    act(() => mergeThreads([], ['t-half']))
   })
 
   it('a draft made elsewhere opens with its lines as written: none run together, no empty one added', () => {
