@@ -151,11 +151,24 @@ describe('drafts: opened again at start', () => {
     expect(opened).toHaveLength(2)
   })
 
-  it('tries again later when the service could not be reached', async () => {
-    const drafts = createDrafts({ backend: { ...memoryBackend(), list: () => Promise.reject(new Error('away')) } })
-    const once = { done: false }
-    expect(await reopenDrafts(drafts, () => {}, once)).toBe(0)
-    expect(once.done).toBe(false)
+  it('tries again later when the service could not be reached, and then opens them', async () => {
+    vi.useFakeTimers()
+    try {
+      const mem = memoryBackend()
+      await mem.save(draft({ id: 'a-0000000000000001', open: true }))
+      let away = true
+      const drafts = createDrafts({ backend: { ...mem, list: () => (away ? Promise.reject(new Error('away')) : mem.list()) } })
+      const opened: string[] = []
+      const once = { done: false }
+      expect(await reopenDrafts(drafts, r => opened.push(r), once)).toBe(0)
+      expect(once.done).toBe(false)
+      away = false
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(opened).toEqual([draftRoute('a-0000000000000001')])
+      expect(drafts.get('a-0000000000000001')).toBeDefined()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('reads a draft route', () => {
@@ -248,12 +261,22 @@ describe('drafts: Send', () => {
 
 describe('drafts: Compose reads the draft when it is saved', () => {
   it('takes the body as the editor holds it then, not as it was at the last render (typing does not re-render Compose)', () => {
-    const fields = { current: { ...draft(), html: undefined } as unknown as Omit<Draft, 'html'> }
+    const fields = { current: { ...draft(), html: undefined } as unknown as Omit<Draft, 'html' | 'sendId'> }
     let editor = '<p>H</p>'
-    const read = liveDraft(fields, () => editor)
+    const read = liveDraft(fields, () => ({ html: editor, sendId: null }))
     editor = '<p>Hello Tess, see you at</p>'
     fields.current = { ...fields.current, subject: 'Re: Hi again' }
     expect(read()).toMatchObject({ html: '<p>Hello Tess, see you at</p>', subject: 'Re: Hi again' })
+  })
+
+  it('takes the send id as Send left it, though Compose has not rendered since (the draft saved at Send carries it)', () => {
+    // Compose's last render was before Send was pressed: no send id then.
+    const fields = { current: { ...draft({ sendId: null }), html: undefined, sendId: undefined } as unknown as Omit<Draft, 'html' | 'sendId'> }
+    let pressedSend = false
+    const read = liveDraft(fields, () => ({ html: '<p>Hello Tess</p>', sendId: pressedSend ? 's-0000000000000002' : null }))
+    expect(read().sendId).toBeNull()
+    pressedSend = true
+    expect(read()).toMatchObject({ html: '<p>Hello Tess</p>', sendId: 's-0000000000000002' })
   })
 })
 

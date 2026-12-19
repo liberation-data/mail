@@ -384,7 +384,7 @@ export function Compose() {
   const html = useRef(restored?.message.html ?? kept?.html ?? null)
   // Send pressed (now, or before it was kept): the draft carries its send id, so sending it after a restart is a retry.
   const pressedSend = useRef(Boolean(restored || kept?.sendId))
-  const fields = useRef<Omit<Draft, 'html'>>(null as unknown as Omit<Draft, 'html'>)
+  const fields = useRef<Omit<Draft, 'html' | 'sendId'>>(null as unknown as Omit<Draft, 'html' | 'sendId'>)
   fields.current = {
     id: draftId.current,
     account: from,
@@ -397,12 +397,12 @@ export function Compose() {
     bcc: kept?.bcc ?? '',
     subject,
     attachments: kept?.attachments ?? [],
-    sendId: pressedSend.current ? sendId.current : null,
     open: true,
     modifiedAt: 0,
   }
-  // Read when saved: the body as the editor holds it then (typing in it doesn't re-render), else as it last changed.
-  const now = liveDraft(fields, () => body.current?.html() ?? html.current ?? '')
+  // Read when saved: the body as the editor holds it then (typing in it doesn't re-render), else as it last changed,
+  // and the send id once Send is pressed (Send saves before Compose renders again).
+  const now = liveDraft(fields, () => ({ html: body.current?.html() ?? html.current ?? '', sendId: pressedSend.current ? sendId.current : null }))
   /** The person changed something: saved a second after the last change, as it is then (`now`, read when saved). */
   const save = () => {
     changed.current = true

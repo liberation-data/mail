@@ -121,10 +121,13 @@ export function textOf(html: string): string {
 export const triesBefore = (d: Pick<Draft, 'sendId'> | undefined): number => (d?.sendId ? 1 : 0)
 
 /**
- * Compose's draft as it is when read (saved): the fields of its last render, and the body as the editor holds it
- * then, since typing in the body doesn't re-render Compose.
+ * Compose's draft as it is when read (saved): the fields of its last render, and what changes without one, read then:
+ * the body as the editor holds it (typing in it doesn't re-render Compose) and the send id once Send is pressed (Send
+ * saves the draft before anything renders again).
  */
-export const liveDraft = (fields: { readonly current: Omit<Draft, 'html'> }, html: () => string) => (): Draft => ({ ...fields.current, html: html() })
+export const liveDraft =
+  (fields: { readonly current: Omit<Draft, 'html' | 'sendId'> }, live: () => Pick<Draft, 'html' | 'sendId'>) =>
+  (): Draft => ({ ...fields.current, ...live() })
 
 /** The drafts of one app: the list, and each window's saves. Made separately in tests, with their own backend and clock. */
 export function createDrafts({ backend, delay = SAVE_AFTER_MS }: { backend: DraftBackend; delay?: number }) {
@@ -265,16 +268,20 @@ export const useDrafts = (drafts: Drafts): readonly Draft[] => useSyncExternalSt
 
 /**
  * At start: the drafts that were open, each in a Compose window again (`open` opens one by route). Once a page, however
- * often it is asked (hot reload). Gives how many were opened.
+ * often it is asked (hot reload). Gives how many were opened. When they can't be read, it asks again `retryMs` later
+ * (and so on), as the mail is.
  */
-export async function reopenDrafts(drafts: Drafts, open: (route: string) => void, already: { done: boolean }): Promise<number> {
+export async function reopenDrafts(drafts: Drafts, open: (route: string) => void, already: { done: boolean }, retryMs = 5000): Promise<number> {
   if (already.done) return 0
   already.done = true
   const list = await drafts.load().catch(() => {
     already.done = false
     return null
   })
-  if (!list) return 0
+  if (!list) {
+    setTimeout(() => void reopenDrafts(drafts, open, already, retryMs), retryMs)
+    return 0
+  }
   const reopened = list.filter(d => d.open)
   for (const d of [...reopened].reverse()) open(draftRoute(d.id))
   return reopened.length
