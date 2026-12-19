@@ -455,6 +455,22 @@ class DraftUploaderTest {
     }
 
     @Test
+    fun `a draft that goes from here, its copy found sent elsewhere, is noted with what went, for a Delete and Undo in a list not yet told`() {
+        for ((gone, noted) in listOf(CopyState.SENT to true, CopyState.CHANGED to false)) {
+            val rev = (store.draftTombstone(id)?.rev ?: 0) + 1
+            val says = save(rev, open = false).says()
+            uploader.round()
+            copies.clear()
+            goneAs = gone
+            now += 5 * 60_000
+            uploader.round()
+            assertEquals(null, store.draft(id))
+            store.removeDraft(id, DraftTombstoneNode.DISCARDED, rev)
+            assertEquals(says.takeIf { noted }, store.draftTombstone(id)!!.sentElsewhere)
+        }
+    }
+
+    @Test
     fun `a Discard undone before its copy could be looked at, the copy sent elsewhere, goes again unless its words changed`() {
         fun undo(rev: Long, words: String) = store.saveDraftIfNewer(DraftNode(id = id, rev = rev, account = acct, kind = "new", route = "new", subject = "Secret plans", html = words, open = false, modifiedAt = now))
         goneAs = CopyState.SENT
