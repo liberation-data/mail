@@ -34,10 +34,10 @@ class WrittenMail internal constructor(val headers: ByteArray, private val body:
 
     /**
      * Whether it surely didn't go: it wasn't read to its end, and now never is. A client can still be reading, on a
-     * thread of its own, as its call fails: once this has said so, that reading gets no last bytes to hand over.
+     * thread of its own, as its call fails: once this has said so, no reading gets the last bytes to hand over.
      */
     @Synchronized fun giveUp(): Boolean {
-        givenUp = !whole
+        if (!whole) givenUp = true
         return givenUp
     }
 
@@ -49,7 +49,6 @@ class WrittenMail internal constructor(val headers: ByteArray, private val body:
 
     @Synchronized private fun begin() {
         whole = false
-        givenUp = false
         failure = null
     }
 
