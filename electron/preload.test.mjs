@@ -14,9 +14,10 @@ function load() {
   const listeners = {}
   const document = { activeElement: new Element(false) }
   const exposed = {}
+  const heard = {}
   const electron = {
     contextBridge: { exposeInMainWorld: (name, api) => (exposed[name] = api) },
-    ipcRenderer: { send: (channel, ...args) => sent.push([channel, ...args]), sendSync: () => null, on() {}, removeListener() {}, invoke() {} },
+    ipcRenderer: { send: (channel, ...args) => sent.push([channel, ...args]), sendSync: () => null, on: (channel, fn) => (heard[channel] = fn), removeListener() {}, invoke() {} },
   }
   const window = { addEventListener: (type, fn) => (listeners[type] = fn) }
   runInNewContext(source, { require: () => electron, process: { platform: 'darwin' }, window, document, Element, setTimeout: fn => fn() })
@@ -26,7 +27,7 @@ function load() {
     if (from !== document.activeElement) listeners.focusout?.()
     if (textField !== null) listeners.focusin?.()
   }
-  return { native: exposed.mailNative, menus: () => sent.filter(([c]) => c === 'mail:menus'), focus }
+  return { native: exposed.mailNative, menus: () => sent.filter(([c]) => c === 'mail:menus'), focus, sent, heard }
 }
 
 describe('preload: the menus and whether focus is in a text field', () => {
@@ -55,5 +56,24 @@ describe('preload: the menus and whether focus is in a text field', () => {
     const { menus, focus } = load()
     focus(true)
     expect(menus()).toEqual([])
+  })
+})
+
+describe('preload: saving drafts before closing or quitting', () => {
+  it('answers the app once the page has saved, and when saving failed', async () => {
+    const { native, sent, heard } = load()
+    let saved
+    native.onFlushDrafts(() => new Promise(resolve => (saved = resolve)))
+    heard['mail:flush-drafts']({}, 4)
+    await new Promise(r => setImmediate(r))
+    expect(sent.filter(([c]) => c === 'mail:drafts-flushed')).toEqual([])
+    saved()
+    await new Promise(r => setImmediate(r))
+    expect(sent.filter(([c]) => c === 'mail:drafts-flushed')).toEqual([['mail:drafts-flushed', 4]])
+
+    native.onFlushDrafts(() => Promise.reject(new Error('service away')))
+    heard['mail:flush-drafts']({}, 5)
+    await new Promise(r => setImmediate(r))
+    expect(sent.filter(([c]) => c === 'mail:drafts-flushed').at(-1)).toEqual(['mail:drafts-flushed', 5])
   })
 })

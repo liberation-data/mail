@@ -32,7 +32,8 @@ import { DOWNLOAD_CHOICES, setDownloadChoice, useDownloadChoice } from './attach
 import type { DownloadChoice } from './attachments'
 import { useCanUndo } from './store'
 import { Commands, MODELS, setPictureLookups } from './ui'
-import { originalRoute, setComposeOpener } from './outbox'
+import { originalRoute, outbox, setComposeOpener } from './outbox'
+import { drafts, reopenDrafts } from './drafts'
 import { OutboxToasts } from './outboxView'
 import { signedIn, useAccounts, usePreferences } from './accounts'
 import { SOURCE } from './source'
@@ -62,6 +63,31 @@ const compose = (route: string) => {
 // Undo Send, or Edit on a message that wasn't sent, reopens it in a Compose window.
 setComposeOpener(compose)
 
+/*
+ * Drafts (drafts.ts): a message sent is no draft any more; Mail quitting or its window closing (the desktop app asks,
+ * and waits a few seconds at most), or the page going, saves what hasn't been yet. Hot reload runs this again: what
+ * the last run started is stopped first.
+ */
+const live = globalThis as { mailDrafts?: () => void; mailDraftsReopened?: { done: boolean } }
+live.mailDrafts?.()
+live.mailDrafts = (() => {
+  const offSent = outbox.watch(({ kind, item }) => {
+    if (kind === 'sent' && item.message.draft) void drafts.sent(item.message.draft)
+  })
+  const native = (globalThis as { mailNative?: { onFlushDrafts?: (save: () => Promise<void>) => () => void } }).mailNative
+  const offFlush = native?.onFlushDrafts?.(() => drafts.flushAll())
+  const away = () => void drafts.flushAll()
+  globalThis.addEventListener?.('pagehide', away)
+  return () => {
+    offSent()
+    offFlush?.()
+    globalThis.removeEventListener?.('pagehide', away)
+  }
+})()
+
+/** At start, once the service answers: the drafts that were open, each in its Compose window again. */
+export const restoreDrafts = (): Promise<number> => reopenDrafts(drafts, compose, (live.mailDraftsReopened ??= { done: false }))
+
 /** A search in a Mail window of its own, beside the first. */
 const searchWindow = (query: string) => {
   const route = `search:${query}`
@@ -78,7 +104,8 @@ function title(id: string): string {
     case 'person': return person(desk.getState().routes?.[id] ?? '').name
     case 'preview': return quickLookTitle(desk.getState().routes?.[id] ?? '')
     case 'compose': {
-      // A message reopened from the Outbox keeps its title: Reply, Forward or New Message (a window's name, in title case).
+      // A message reopened from the Outbox, or a draft opened again, keeps its title: Reply, Forward or New Message (a
+      // window's name, in title case).
       const route = originalRoute(desk.getState().routes?.[id] ?? '')
       return route.startsWith('reply') ? 'Reply' : route.startsWith('forward') ? 'Forward' : 'New Message'
     }

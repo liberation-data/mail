@@ -4,7 +4,7 @@ import type { Root } from 'react-dom/client'
 import '@liberation-data/desk/desk.css'
 import '@liberation-data/desk/css/editor.css'
 import './mail.css'
-import { App } from './app'
+import { App, restoreDrafts } from './app'
 import { connectEvents, loadFromService, SOURCE } from './source'
 import { replaceThreads } from './store'
 import { loadDownloadChoice } from './attachments'
@@ -26,6 +26,8 @@ if (SOURCE === 'service') {
         live.mailEvents = connectEvents()
         // Which files the service keeps ahead: a picture not kept isn't fetched just to be shown when it's "only when opened".
         void loadDownloadChoice()
+        // The messages being written when Mail last stopped, in their Compose windows again.
+        void restoreDrafts()
       }
       else live.mailEvents = (t => () => window.clearTimeout(t))(window.setTimeout(attempt, 5000))
     })

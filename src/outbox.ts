@@ -10,6 +10,7 @@
 import { useSyncExternalStore } from 'react'
 import { sendMessage, SOURCE } from './source'
 import type { Outgoing, SendResult } from './source'
+import { draftIdOf, drafts } from './drafts'
 
 /** How long a sent message waits, with Undo, before it goes. */
 export const UNDO_SECONDS = 10
@@ -159,8 +160,14 @@ export function reopen(sendId: string, box: Outbox = outbox): boolean {
   return true
 }
 
-/** The Compose route a message reopened from the Outbox came from, so its window is titled and filled as before. */
-export const originalRoute = (route: string): string =>
-  route.startsWith('outbox:') ? (takenBack.get(route.slice(7))?.route ?? 'new') : route
+/**
+ * The Compose route a message reopened from the Outbox, or a kept draft opened again, came from, so its window is
+ * titled and filled as before.
+ */
+export function originalRoute(route: string): string {
+  if (route.startsWith('outbox:')) return takenBack.get(route.slice(7))?.route ?? 'new'
+  const draft = draftIdOf(route)
+  return draft ? (drafts.get(draft)?.route ?? 'new') : route
+}
 
 export const useOutbox = (box: Outbox = outbox): readonly Queued[] => useSyncExternalStore(box.subscribe, () => box.items)

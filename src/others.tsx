@@ -9,6 +9,9 @@ import { Editor } from '@liberation-data/desk/editor'
 import { answeredMessage, appendOriginal, standInDraft, replySubject, composeRoute, fromAccount, quotedOriginal, replyRecipients, startingBody, streamDraft } from './compose'
 import { loadBodies, SOURCE } from './source'
 import { originalRoute, outbox, takenBack } from './outbox'
+import { draftIdOf, drafts, isBlank } from './drafts'
+import { deleteDraft } from './draftsView'
+import type { Draft } from './drafts'
 import { canSendFrom, useAccounts } from './accounts'
 import type { EditorHandle } from '@liberation-data/desk/editor'
 import { askForThread, Avatar, FileThumb, fullDate, MODELS, ModelNote, SHOW_THREAD, when } from './ui'
@@ -266,16 +269,23 @@ export function Compose() {
   const toast = useToast()
   // Reopened from the Outbox (Undo Send, or Edit on one not sent): the message as it was, with its sendId and tries.
   const [restored] = useState(() => (route.startsWith('outbox:') ? takenBack.get(route.slice(7)) : undefined))
-  const { mode, threadId, account: startFrom, to: writeTo } = composeRoute(restored?.route ?? originalRoute(route))
+  // A kept draft opened again (at start, or from Drafts): as it was saved.
+  const [kept] = useState(() => {
+    const id = draftIdOf(route)
+    return id ? drafts.get(id) : undefined
+  })
+  // The route it was first opened with ("reply:<thread>"): a draft saves it, to open again as the same reply.
+  const [firstRoute] = useState(() => restored?.route ?? kept?.route ?? originalRoute(route))
+  const { mode, threadId, account: startFrom, to: writeTo } = composeRoute(firstRoute)
   // Re-rendered as the store changes, so the original's body is quoted once it has loaded.
   useThreads()
   // The conversation as the reader showed it: a reply answers its newest message, whichever thread holds it.
   const thread = conversationById(threadId ?? null, mode === 'new' ? null : startFrom)
-  const [to, setTo] = useState(() => restored?.message.to ?? (writeTo || replyRecipients(mode, thread)))
-  const [subject, setSubject] = useState(() => restored?.message.subject ?? replySubject(mode, thread))
+  const [to, setTo] = useState(() => restored?.message.to ?? kept?.to ?? (writeTo || replyRecipients(mode, thread)))
+  const [subject, setSubject] = useState(() => restored?.message.subject ?? kept?.subject ?? replySubject(mode, thread))
   // A Compose window restored at launch opens before the mail has loaded: fill To and Subject once its thread
   // comes, leaving anything already typed in them.
-  const filled = useRef(Boolean(thread || restored))
+  const filled = useRef(Boolean(thread || restored || kept))
   useEffect(() => {
     if (!thread || filled.current) return
     filled.current = true
@@ -294,12 +304,19 @@ export function Compose() {
   useEffect(() => {
     if (toLoad && SOURCE === 'service') for (const id of toLoad.split('\n')) void loadBodies(id)
   }, [toLoad])
-  const quoted = useRef(original !== '' || Boolean(restored))
+  const quoted = useRef(original !== '' || Boolean(restored || kept))
+  // The quote coming in is not the person's change: the draft isn't saved for it.
+  const quoting = useRef(false)
   useEffect(() => {
     const editor = body.current
     if (!original || quoted.current || !editor) return
     quoted.current = true
-    editor.view.dispatch(appendOriginal(editor.view.state, original))
+    quoting.current = true
+    try {
+      editor.view.dispatch(appendOriginal(editor.view.state, original))
+    } finally {
+      quoting.current = false
+    }
   }, [original])
 
   const draft = () => {
@@ -342,7 +359,7 @@ export function Compose() {
   const accounts = useAccounts()
   const senders = SOURCE === 'service' ? (accounts?.accounts.filter(canSendFrom) ?? []) : []
   const replying = mode === 'reply' || mode === 'replyAll'
-  const [chosen, setChosen] = useState<string | null>(() => restored?.message.account ?? null)
+  const [chosen, setChosen] = useState<string | null>(() => restored?.message.account ?? kept?.account ?? null)
   // A reply's own thread is the one holding the message it answers: a conversation's newest may be another account's.
   const answering = replying ? answeredMessage(thread) : undefined
   const threadAccount = (answering && accountHolding(answering.id)) ?? thread?.account
@@ -353,7 +370,58 @@ export function Compose() {
   }
 
   // This message's send id, kept through Undo and every retry, so the service sends it once (OnceOutbox).
-  const sendId = useRef(restored?.message.sendId ?? crypto.randomUUID())
+  const sendId = useRef(restored?.message.sendId ?? kept?.sendId ?? crypto.randomUUID())
+
+  /*
+   * The draft (drafts.ts): saved a second after each change the person makes, and at once as the window closes. A
+   * reply left as it opened is no draft: nothing is saved until something is changed. One opened again is kept until
+   * it is sent or discarded.
+   */
+  const draftId = useRef(restored?.message.draft ?? kept?.id ?? crypto.randomUUID())
+  const changed = useRef(Boolean(restored || kept))
+  // Sent or discarded: closing the window then leaves the draft to the Outbox, or deleted.
+  const finished = useRef(false)
+  const html = useRef(restored?.message.html ?? kept?.html ?? null)
+  const now = useRef<Draft>(null as unknown as Draft)
+  now.current = {
+    id: draftId.current,
+    account: from,
+    kind: mode,
+    route: firstRoute,
+    threadId: threadId ?? null,
+    inReplyTo: (replying ? answeredMessage(thread)?.id : undefined) ?? kept?.inReplyTo ?? null,
+    to,
+    cc: kept?.cc ?? '',
+    bcc: kept?.bcc ?? '',
+    subject,
+    html: html.current ?? body.current?.html() ?? '',
+    attachments: kept?.attachments ?? [],
+    sendId: sendId.current,
+    open: true,
+    modifiedAt: 0,
+  }
+  /** The person changed something: saved a second after the last change, as it is then (`now`, read when saved). */
+  const save = () => {
+    changed.current = true
+    drafts.change(draftId.current, () => now.current)
+  }
+  // Opened from Drafts: in a window again, so it is opened again at the next start.
+  useEffect(() => {
+    drafts.opened(draftId.current)
+    if (kept && !kept.open) save()
+    // Closing the window keeps what was written, in Drafts; a window closed with nothing in it leaves none.
+    return () =>
+      drafts.closing(draftId.current, () => {
+        if (finished.current || !changed.current) return
+        const last = now.current
+        if (isBlank(last)) void drafts.remove(last.id)
+        else {
+          drafts.change(last.id, () => ({ ...last, open: false }))
+          void drafts.flush(last.id)
+        }
+      })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
 
   /*
    * Send closes the window: the message waits in the Outbox, with Undo, and goes from there (outbox.ts), so
@@ -367,6 +435,11 @@ export function Compose() {
     const editor = body.current
     const answered = mode === 'reply' || mode === 'replyAll' ? answeredMessage(thread) : undefined
     takenBack.delete(sendId.current)
+    // Kept as it was sent, open, until the send succeeds: Mail stopping before then opens it again at the next start.
+    finished.current = true
+    html.current = editor?.html() ?? html.current
+    drafts.change(draftId.current, () => now.current)
+    void drafts.flush(draftId.current)
     outbox.add({
       message: {
         to,
@@ -374,10 +447,11 @@ export function Compose() {
         text: editor?.text() ?? '',
         html: editor?.html() ?? '',
         sendId: sendId.current,
+        draft: draftId.current,
         ...(answered ? { inReplyTo: answered.id } : {}),
         ...(from ? { account: from } : {}),
       },
-      route: restored?.route ?? originalRoute(route),
+      route: firstRoute,
       toShown: to,
       tries: restored?.tries ?? 0,
     })
@@ -402,13 +476,47 @@ export function Compose() {
               <span className="desk-help">A reply goes from the account its conversation is in.</span>
             </div>
           ) : (
-            <PopUpButton label="From" value={from} onChange={setChosen} options={senders.map(a => ({ value: a.email, label: fromLabel(a.email) }))} />
+            <PopUpButton
+              label="From"
+              value={from}
+              onChange={v => {
+                setChosen(v)
+                save()
+              }}
+              options={senders.map(a => ({ value: a.email, label: fromLabel(a.email) }))} />
           )
         )}
-        <TextField label="To" value={to} onChange={e => setTo(e.target.value)} placeholder="name@example.com" />
-        <TextField label="Subject" value={subject} onChange={e => setSubject(e.target.value)} />
+        <TextField
+          label="To"
+          value={to}
+          onChange={e => {
+            setTo(e.target.value)
+            save()
+          }}
+          placeholder="name@example.com"
+        />
+        <TextField
+          label="Subject"
+          value={subject}
+          onChange={e => {
+            setSubject(e.target.value)
+            save()
+          }}
+        />
       </div>
-      <Editor ref={body} labelHidden label="Message" placeholder="Write your message" initial={restored ? { html: restored.message.html } : startingBody('', original)} autoFocus={Boolean(thread || restored)} className="compose-body" />
+      <Editor
+        ref={body}
+        labelHidden
+        label="Message"
+        placeholder="Write your message"
+        initial={restored ? { html: restored.message.html } : kept ? { html: kept.html } : startingBody('', original)}
+        onChange={editor => {
+          html.current = editor.html()
+          if (!quoting.current) save()
+        }}
+        autoFocus={Boolean(thread || restored || kept)}
+        className="compose-body"
+      />
       <div className="compose-foot">
         {thread && mode !== 'forward' && (
           <span className="compose-ai">
@@ -419,7 +527,17 @@ export function Compose() {
           </span>
         )}
         <span className="grow" />
-        <Button onClick={() => id && desk.close(id)}>Discard</Button>
+        <Button
+          onClick={() => {
+            // The draft goes with it, as Apple Mail's Delete Draft, with Undo (it is then kept in Drafts).
+            finished.current = true
+            if (changed.current && !isBlank(now.current)) deleteDraft(now.current, toast)
+            else void drafts.remove(draftId.current)
+            if (id) desk.close(id)
+          }}
+        >
+          Discard
+        </Button>
         <Button intent="default" type="submit" icon={<Icon name="sent" />}>Send</Button>
       </div>
     </form>

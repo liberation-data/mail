@@ -571,6 +571,8 @@ export interface Outgoing {
   readonly sendId: string
   /** Sent before (a retry): a service that has forgotten that try looks for it (in Gmail, or an IMAP account's Sent) before sending. */
   readonly retry?: boolean
+  /** The draft it was written in (drafts.ts): the service forgets it once the message has been sent, and only then. */
+  readonly draft?: string
 }
 
 /**

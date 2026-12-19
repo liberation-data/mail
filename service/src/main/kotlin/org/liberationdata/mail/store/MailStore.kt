@@ -32,7 +32,7 @@ class MailStore(file: Path) : AutoCloseable {
 
     init {
         val catalog = SchemaCatalog.fromFragments(
-            AccountNode::class, MessageNode::class, MessageIdNode::class, ThreadNode::class, PersonNode::class, LabelNode::class, AttachmentNode::class, BodyNode::class, ImapFolderNode::class, PictureNode::class, SplitNode::class,
+            AccountNode::class, MessageNode::class, MessageIdNode::class, ThreadNode::class, PersonNode::class, LabelNode::class, AttachmentNode::class, BodyNode::class, ImapFolderNode::class, PictureNode::class, SplitNode::class, DraftNode::class,
         ).forDatabase(DB)
         SchemaManager(drivine.persistenceManagerFactory, drivine.databaseRegistry, listOf(catalog)).enforce()
     }
@@ -106,10 +106,33 @@ class MailStore(file: Path) : AutoCloseable {
         val pictureFiles = pictures(id).mapNotNull { it.file }
         val linked = messageIdsOf(messages)
         for (batch in messages.chunked(500)) exec("UNWIND \$ids AS id MATCH (f:Attachment {messageId: id}) DETACH DELETE f", mapOf("ids" to batch))
-        for (label in listOf("Message", "Thread", "Label", "Body", "Attachment", "ImapFolder", "Picture", "Split")) exec("MATCH (n:$label) WHERE n.account = \$a DETACH DELETE n", mapOf("a" to id))
+        for (label in listOf("Message", "Thread", "Label", "Body", "Attachment", "ImapFolder", "Picture", "Split", "Draft")) exec("MATCH (n:$label) WHERE n.account = \$a DETACH DELETE n", mapOf("a" to id))
         exec("MATCH (a:Account {id: \$a}) DETACH DELETE a", mapOf("a" to id))
         dropUnheldMessageIds(linked)
         bodyFiles + files + pictureFiles
+    }
+
+    // ---- drafts (#42) ----------------------------------------------------------------------------------------------
+
+    /** Every draft kept, the most recently changed first. */
+    fun drafts(): List<DraftNode> = pm.query(
+        QuerySpecification.withStatement("MATCH (d:Draft) RETURN properties(d)").transform(DraftNode::class.java),
+    ).sortedByDescending { it.modifiedAt }
+
+    fun draft(id: String): DraftNode? = pm.query(
+        QuerySpecification.withStatement("MATCH (d:Draft {id: \$id}) RETURN properties(d)").bind(mapOf("id" to id)).transform(DraftNode::class.java),
+    ).firstOrNull()
+
+    /** Keeps [d] as given, in place of what was kept under its id (a field left empty is emptied). */
+    fun saveDraft(d: DraftNode) {
+        transaction { gom.save(d, nullPolicy = NullPolicy.CLEAR) }
+    }
+
+    /** Forgets a draft: true if there was one. */
+    fun deleteDraft(id: String): Boolean = transaction {
+        val had = count("MATCH (d:Draft {id: \$id}) RETURN count(d)", mapOf("id" to id)) > 0
+        if (had) exec("MATCH (d:Draft {id: \$id}) DETACH DELETE d", mapOf("id" to id))
+        had
     }
 
     // ---- sender pictures (BIMI logos) -----------------------------------------------------------------------------

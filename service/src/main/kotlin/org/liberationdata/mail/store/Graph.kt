@@ -15,6 +15,7 @@ import org.drivine.annotation.Unique
  *   (:Message)-[:HAS_BODY]->(:Body)
  *   (:Message)-[:IS]->(:MessageId)-[:REPLIES_TO|REFERS_TO]->(:MessageId)   // threads from headers
  *   (:Split)-[:SPLITS]->(:Message)                                         // Move to a new conversation ([SplitNode])
+ *   (:Draft)                                                               // a message being written ([DraftNode])
  *
  * Every id is the provider's own, namespaced by account (`gmail:<account>:<id>`), so a resync matches what is there
  * rather than adding to it. A few values are kept on the nodes as well as in the edges (a message's sender and
@@ -310,6 +311,42 @@ data class PictureNode(
     val file: String? = null,
     val checkedAt: Long,
     val expiresAt: Long,
+)
+
+/**
+ * A message being written in Compose (#42), saved as it is typed so it outlives a restart: never sent anywhere, and
+ * never written to Gmail or an IMAP server's Drafts. Private: what it says is never logged (its id and counts only).
+ * Removed when its message has been sent ([MailStore.deleteDraft], by POST /api/send), when it is discarded, and with
+ * its account.
+ */
+@NodeFragment(labels = ["Draft"])
+data class DraftNode(
+    /** Made by Compose (a UUID). */
+    @NodeId @Unique val id: String,
+    /** The account it goes from (`gmail:<address>`), or null when none was chosen yet. */
+    @RangeIndex val account: String? = null,
+    /** new, reply, replyAll or forward. */
+    val kind: String,
+    /** Compose's route when it was opened, so it opens again as the same reply or forward. */
+    val route: String,
+    /** The conversation it answers or forwards; the message it answers (`<account>:m:<id>`). */
+    val threadId: String? = null,
+    val inReplyTo: String? = null,
+    /** The fields as typed. */
+    val to: String = "",
+    val cc: String = "",
+    val bcc: String = "",
+    val subject: String = "",
+    /** The body as the editor keeps it (its HTML). */
+    val html: String = "",
+    /** Files added, by the ids of files Mail already holds. */
+    val attachments: List<String> = emptyList(),
+    /** The send id Compose made for it, kept so a send after a restart is still sent once (OnceOutbox). */
+    val sendId: String? = null,
+    /** Open in a Compose window (or waiting in the Outbox) when last saved: opened again at start. */
+    val open: Boolean = true,
+    /** When it was last changed, epoch millis. */
+    val modifiedAt: Long,
 )
 
 object Attachments {

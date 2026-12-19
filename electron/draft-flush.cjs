@@ -1,0 +1,50 @@
+/*
+ * Drafts (src/drafts.ts) are saved a second after typing stops. Closing the window or quitting asks the page to save
+ * what it hasn't yet, and waits for it to say so, a few seconds at most, before the page goes and before the Mail
+ * service stops: a draft typed just before quitting is there at the next start.
+ */
+
+/** The longest closing or quitting waits for the page. */
+const FLUSH_TIMEOUT_MS = 3000;
+
+/**
+ * Asks pages to save their drafts. `flush(webContents)` sends 'mail:flush-drafts' with a number and resolves true once
+ * the page answers it (`done(number)`, from 'mail:drafts-flushed'), false after `timeoutMs`, or at once with no page.
+ */
+function createDraftFlush({ timeoutMs = FLUSH_TIMEOUT_MS, timers = { setTimeout, clearTimeout } } = {}) {
+  let next = 0;
+  /** Each flush waiting for its answer: how to end it. */
+  const waiting = new Map();
+  return {
+    flush(webContents) {
+      if (!webContents || webContents.isDestroyed?.()) return Promise.resolve(false);
+      const id = ++next;
+      return new Promise(resolve => {
+        let timer = null;
+        const end = saved => {
+          if (!waiting.has(id)) return;
+          timers.clearTimeout(timer);
+          waiting.delete(id);
+          resolve(saved);
+        };
+        waiting.set(id, end);
+        timer = timers.setTimeout(() => end(false), timeoutMs);
+        try {
+          webContents.send('mail:flush-drafts', id);
+        } catch {
+          end(false);
+        }
+      });
+    },
+    /** The page's answer: its drafts are saved. Any other number is ignored. */
+    done(id) {
+      waiting.get(id)?.(true);
+    },
+    /** How many flushes wait for an answer. */
+    get pending() {
+      return waiting.size;
+    },
+  };
+}
+
+module.exports = { createDraftFlush, FLUSH_TIMEOUT_MS };

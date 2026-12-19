@@ -9,6 +9,7 @@
 // SIGTERM at quit; build-jre.sh: a jlinked runtime).
 const { app, BrowserWindow, Menu, dialog, ipcMain, protocol, session, shell } = require('electron');
 const { createOutboxGuard } = require('./outbox-guard.cjs');
+const { createDraftFlush } = require('./draft-flush.cjs');
 const { createOpener } = require('./open-file.cjs');
 const { spawn } = require('child_process');
 const fs = require('fs');
@@ -326,9 +327,18 @@ function createWindow() {
   });
   mainWindow = win;
   outboxGuard.reset();
-  // Its Outbox lives in its page: closing it with messages waiting asks first.
+  // Its Outbox lives in its page: closing it with messages waiting asks first. Then its drafts are saved (a few
+  // seconds at most) before the page goes.
+  let draftsSaved = false;
   win.on('close', event => {
-    if (!outboxGuard.mayLeave(quitting ? 'quit' : 'close')) event.preventDefault();
+    if (!outboxGuard.mayLeave(quitting ? 'quit' : 'close')) return event.preventDefault();
+    if (draftsSaved || quitSaved) return;
+    event.preventDefault();
+    void draftFlush.flush(win.webContents).then(saved => {
+      if (!saved) log('Closing: the page did not confirm its drafts were saved');
+      draftsSaved = true;
+      if (!win.isDestroyed()) win.close();
+    });
   });
   // The window's state, for the controls the page draws: told on each change.
   const tell = () => !win.isDestroyed() && win.webContents.send('mail:window-state', windowState(win));
@@ -391,6 +401,14 @@ function setMenu(win = null, menus = [], inTextField = false) {
 }
 
 const fromPage = event => ownPage(event.senderFrame?.url, page);
+
+// Drafts not yet saved: closing the window or quitting asks the page to save them first, and waits (draft-flush.cjs).
+const draftFlush = createDraftFlush();
+ipcMain.on('mail:drafts-flushed', (event, id) => {
+  if (fromPage(event)) draftFlush.done(id);
+});
+/** Quitting has had the page save its drafts: its window closes without asking again. */
+let quitSaved = false;
 
 // Messages still in the page's Outbox: closing the window or quitting asks first (outbox-guard.cjs).
 const outboxGuard = createOutboxGuard(options => dialog.showMessageBoxSync(mainWindow ?? undefined, options));
@@ -524,13 +542,19 @@ app.on('before-quit', event => {
   if (stopped) return;
   // Asked before anything stops, so Cancel leaves Mail as it was.
   if (!outboxGuard.mayLeave('quit')) return event.preventDefault();
-  quitting = true;
   event.preventDefault();
+  if (quitting) return;
+  quitting = true;
   log('Quitting');
-  devServer?.kill('SIGTERM');
-  const child = service.owned ? service.child : null;
-  if (child) log('Stopping the Mail service', `(pid ${child.pid})`);
-  svc.stopChild(child).finally(() => {
+  // The page's drafts saved first, while the service is still there to keep them.
+  draftFlush.flush(mainWindow?.webContents).then(saved => {
+    quitSaved = true;
+    if (!saved && mainWindow) log('Quitting: the page did not confirm its drafts were saved');
+    devServer?.kill('SIGTERM');
+    const child = service.owned ? service.child : null;
+    if (child) log('Stopping the Mail service', `(pid ${child.pid})`);
+    return svc.stopChild(child);
+  }).finally(() => {
     stopped = true;
     log('Mail quit');
     logStream.end();

@@ -120,6 +120,25 @@ describe('appHandler', () => {
     expect(fetcher).toHaveBeenCalledTimes(3)
   })
 
+  it('saves and deletes a draft with the secret, and makes no other change to drafts', async () => {
+    const fetcher = vi.fn(async () => new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } }))
+    const handle = appHandler({ root, service: () => 'http://127.0.0.1:6123', secret: 'the-secret', fetcher })
+    const id = '7f1c2d9e-0a4b-4c55-9d1e-3b2a1f0e9c8d'
+    expect((await handle(new Request(`${ORIGIN}/api/drafts/${id}`, { method: 'PUT', body: '{}', headers: { 'content-type': 'application/json' } }))).status).toBe(200)
+    expect((await handle(new Request(`${ORIGIN}/api/drafts/${id}`, { method: 'DELETE' }))).status).toBe(200)
+    // Listing them is a read: no secret goes with it.
+    expect((await handle(new Request(`${ORIGIN}/api/drafts`))).status).toBe(200)
+    expect(fetcher.mock.calls.map(([url, init]) => [`${init.method} ${url}`, init.headers['x-mail-secret']])).toEqual([
+      [`PUT http://127.0.0.1:6123/api/drafts/${id}`, 'the-secret'],
+      [`DELETE http://127.0.0.1:6123/api/drafts/${id}`, 'the-secret'],
+      ['GET http://127.0.0.1:6123/api/drafts', undefined],
+    ])
+    for (const [path, method] of [['/api/drafts', 'DELETE'], ['/api/drafts', 'POST'], [`/api/drafts/${id}/x`, 'PUT'], [`/api/drafts/${id}`, 'POST']]) {
+      expect((await handle(new Request(`${ORIGIN}${path}`, { method, body: method === 'DELETE' ? null : '{}' }))).status).toBe(405)
+    }
+    expect(fetcher).toHaveBeenCalledTimes(3)
+  })
+
   it('says a send whose answer was lost may have gone, so it is not simply sent again', async () => {
     const handle = appHandler({ root, service: () => 'http://127.0.0.1:1', secret: 'the-secret', fetcher: async () => { throw new DOMException('timed out', 'TimeoutError') } })
     const res = await handle(new Request(`${ORIGIN}/api/send`, { method: 'POST', body: '{}', headers: { 'content-type': 'application/json' } }))

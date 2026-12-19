@@ -1,0 +1,175 @@
+package org.liberationdata.mail.api
+
+import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
+import com.fasterxml.jackson.module.kotlin.readValue
+import org.liberationdata.mail.gmail.Ids
+import org.liberationdata.mail.gmail.Outbox
+import org.liberationdata.mail.gmail.SendRequest
+import org.liberationdata.mail.gmail.SendUncertainException
+import org.liberationdata.mail.store.AccountNode
+import org.liberationdata.mail.store.MailStore
+import java.net.ServerSocket
+import java.net.URI
+import java.net.http.HttpClient
+import java.net.http.HttpRequest
+import java.net.http.HttpResponse
+import java.nio.file.Files
+import java.util.Collections
+import kotlin.test.AfterTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+/** Drafts (#42): kept on this computer as Compose saves them, forgotten on Discard or once their message has been sent. */
+class ApiDraftsTest {
+    private val dir = Files.createTempDirectory("api-drafts-test")
+    private val file = dir.resolve("mail.db")
+    private var store = MailStore(file)
+    private val acct = Ids.account("me@example.com")
+    private val secret = "s".repeat(64)
+    private val sent = Collections.synchronizedList(mutableListOf<SendRequest>())
+    @Volatile private var fails: Exception? = null
+    private val outbox = Outbox { _, request ->
+        fails?.let { throw it }
+        sent += request
+        "sent1"
+    }
+    private val servers = mutableListOf<ApiServer>()
+    private val http = HttpClient.newHttpClient()
+    private val json = jacksonObjectMapper()
+    private val draftId = "7f1c2d9e-0a4b-4c55-9d1e-3b2a1f0e9c8d"
+    private val sendId = "0b5b1a52-6c6e-4c1f-8a7d-2e9f1c3b5a7d"
+
+    init {
+        store.saveAccount(AccountNode(id = acct, provider = "gmail", email = "me@example.com"))
+    }
+
+    @AfterTest
+    fun stop() {
+        servers.forEach { it.stop() }
+        store.close()
+    }
+
+    private fun serve(): Int {
+        val port = ServerSocket(0).use { it.localPort }
+        servers += ApiServer(store, null, port, outbox = outbox, secret = secret).also { it.start() }
+        return port
+    }
+
+    private fun draft(to: String = "tess@example.org", html: String = "<p>Hello Tess</p>", open: Boolean = true, id: String = draftId) =
+        """{"id":"$id","account":"me@example.com","kind":"reply","route":"reply:t1","threadId":"t1","inReplyTo":"gmail:me@example.com:m:1",""" +
+            """"to":"$to","cc":"","bcc":"","subject":"Re: Hi","html":"$html","attachments":[],"sendId":"$sendId","open":$open}"""
+
+    private fun call(port: Int, method: String, path: String, body: String? = null, withSecret: Boolean = true): Pair<Int, Map<String, Any?>> {
+        val req = HttpRequest.newBuilder(URI.create("http://127.0.0.1:$port$path"))
+            .method(method, body?.let { HttpRequest.BodyPublishers.ofString(it) } ?: HttpRequest.BodyPublishers.noBody())
+            .header("Content-Type", "application/json")
+        if (withSecret) req.header("X-Mail-Secret", secret)
+        val res = http.send(req.build(), HttpResponse.BodyHandlers.ofString())
+        return res.statusCode() to json.readValue(res.body())
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun listed(port: Int): List<Map<String, Any?>> = call(port, "GET", "/api/drafts").second["drafts"] as List<Map<String, Any?>>
+
+    private fun send(port: Int, retry: Boolean = false) = call(
+        port, "POST", "/api/send",
+        """{"to":"tess@example.org","subject":"Re: Hi","text":"Hello","html":"<p>Hello</p>","sendId":"$sendId","draft":"$draftId"${if (retry) ""","retry":true""" else ""}}""",
+    )
+
+    @Test
+    fun `a draft is kept, changed in place, listed and deleted`() {
+        val port = serve()
+        val (status, saved) = call(port, "PUT", "/api/drafts/$draftId", draft())
+        assertEquals(200, status)
+        assertEquals("me@example.com", saved["account"])
+        assertTrue((saved["modifiedAt"] as Number).toLong() > 0)
+        assertEquals(acct, store.draft(draftId)!!.account)
+
+        assertEquals(200, call(port, "PUT", "/api/drafts/$draftId", draft(to = "kai@example.org", html = "<p>Hello Kai</p>", open = false)).first)
+        val one = listed(port).single()
+        assertEquals("kai@example.org", one["to"])
+        assertEquals("<p>Hello Kai</p>", one["html"])
+        assertEquals(false, one["open"])
+        assertEquals("reply:t1", one["route"])
+        assertEquals(sendId, one["sendId"])
+        assertEquals("kai@example.org", call(port, "GET", "/api/drafts/$draftId").second["to"])
+
+        // Newest first.
+        val other = "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d"
+        call(port, "PUT", "/api/drafts/$other", draft(id = other))
+        assertEquals(listOf(other, draftId), listed(port).map { it["id"] })
+
+        assertEquals(200 to mapOf<String, Any?>("removed" to true), call(port, "DELETE", "/api/drafts/$draftId"))
+        assertEquals(200 to mapOf<String, Any?>("removed" to false), call(port, "DELETE", "/api/drafts/$draftId"))
+        assertEquals(listOf(other), listed(port).map { it["id"] })
+        assertEquals(404, call(port, "GET", "/api/drafts/$draftId").first)
+    }
+
+    @Test
+    fun `changes need the secret, and what isn't a draft is refused`() {
+        val port = serve()
+        assertEquals(403, call(port, "PUT", "/api/drafts/$draftId", draft(), withSecret = false).first)
+        call(port, "PUT", "/api/drafts/$draftId", draft())
+        assertEquals(403, call(port, "DELETE", "/api/drafts/$draftId", withSecret = false).first)
+        assertEquals(1, listed(port).size)
+
+        assertEquals(400, call(port, "PUT", "/api/drafts/$draftId", "{").first)
+        // The id in the path is the draft's own.
+        assertEquals(400, call(port, "PUT", "/api/drafts/$draftId", draft(id = "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d")).first)
+        assertEquals(400, call(port, "PUT", "/api/drafts/$draftId", draft().replace("\"reply\"", "\"other\"")).first)
+        assertEquals(404, call(port, "PUT", "/api/drafts/short", draft(id = "short")).first)
+        assertEquals(405, call(port, "POST", "/api/drafts", draft()).first)
+    }
+
+    @Test
+    fun `a send that went forgets its draft, and a save that comes after doesn't bring it back`() {
+        val port = serve()
+        call(port, "PUT", "/api/drafts/$draftId", draft())
+        assertEquals(200, send(port).first)
+        assertEquals(draftId, sent.single().draft)
+        assertNull(store.draft(draftId))
+        assertEquals(409, call(port, "PUT", "/api/drafts/$draftId", draft()).first)
+        assertTrue(listed(port).isEmpty())
+    }
+
+    @Test
+    fun `a send that fails, or may not have gone, keeps its draft`() {
+        val port = serve()
+        call(port, "PUT", "/api/drafts/$draftId", draft())
+        fails = SendUncertainException("Gmail answered HTTP 503")
+        assertEquals(502, send(port).first)
+        fails = java.io.IOException("down")
+        assertEquals(502, send(port).first)
+        assertEquals("tess@example.org", store.draft(draftId)!!.to)
+        // Still saved as it changes.
+        assertEquals(200, call(port, "PUT", "/api/drafts/$draftId", draft(to = "kai@example.org")).first)
+    }
+
+    @Test
+    fun `a crash between save and send leaves the draft at the next start, and its send still goes once`() {
+        var port = serve()
+        call(port, "PUT", "/api/drafts/$draftId", draft())
+        // Send was pressed and the message waited in the Outbox when everything stopped: nothing was sent.
+        servers.removeLast().stop()
+        store.close()
+        store = MailStore(file)
+        port = serve()
+        val kept = listed(port).single()
+        assertEquals(true, kept["open"])
+        assertEquals(sendId, kept["sendId"])
+        // Opened again and sent, with the send id it had.
+        assertEquals(200, send(port, retry = true).first)
+        assertEquals(sendId, sent.single().sendId)
+        assertTrue(listed(port).isEmpty())
+    }
+
+    @Test
+    fun `signing out deletes the account's drafts`() {
+        val port = serve()
+        call(port, "PUT", "/api/drafts/$draftId", draft())
+        store.removeAccount(acct)
+        assertTrue(listed(port).isEmpty())
+    }
+}

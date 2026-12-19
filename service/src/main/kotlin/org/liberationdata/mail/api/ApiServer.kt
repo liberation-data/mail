@@ -37,6 +37,7 @@ import org.liberationdata.mail.store.MessageNode
 import org.liberationdata.mail.store.Place
 import org.liberationdata.mail.store.ThreadNode
 import org.liberationdata.mail.store.Drawn
+import org.liberationdata.mail.store.DraftNode
 import org.liberationdata.mail.store.FileKind
 import org.liberationdata.mail.store.PageCache
 import org.liberationdata.mail.store.Thumbnailer
@@ -93,6 +94,11 @@ import java.util.concurrent.TimeUnit
  *                                       pictureLookups}); PUT changes them
  *   POST /api/threads/change            JSON {threads: [ids], unread?, flagged?, mailbox?, quiet?}: makes it so in
  *                                       each thread's Gmail or IMAP server (see ThreadChange); gives {failed: [{id, error}]}
+ *   GET /api/drafts                     the messages being written, kept on this computer only (#42): {drafts: [DraftJson]},
+ *                                       the most recently changed first
+ *   PUT /api/drafts/<id>                JSON DraftJson: keeps it, in place of what was kept under the id; gives it
+ *   DELETE /api/drafts/<id>             forgets it (Discard); a send that went (POST /api/send naming it as `draft`)
+ *                                       forgets it too
  *
  * A request whose Host is not this machine is refused, so a web page can't reach the API by DNS rebinding. Every
  * write (a send, a change to threads, an account change) also needs the secret the Mail app made for this run, in X-Mail-Secret, and a JSON body: a
@@ -154,6 +160,27 @@ data class ThreadJson(
     val split: String? = null,
 )
 data class BodyJson(val id: String, val text: String?, val html: String?, val remoteImages: Boolean, val fetched: Boolean)
+/**
+ * A message being written (#42), as Compose saves it and opens it again: [DraftNode] with its account as an address.
+ * `modifiedAt` is set by the service when it is kept.
+ */
+data class DraftJson(
+    val id: String,
+    val account: String? = null,
+    val kind: String,
+    val route: String,
+    val threadId: String? = null,
+    val inReplyTo: String? = null,
+    val to: String = "",
+    val cc: String = "",
+    val bcc: String = "",
+    val subject: String = "",
+    val html: String = "",
+    val attachments: List<String> = emptyList(),
+    val sendId: String? = null,
+    val open: Boolean = true,
+    val modifiedAt: Long = 0,
+)
 /** A search's hit. For a file search, `files` are the ids of the thread's files it found. */
 data class HitJson(
     val thread: ThreadJson,
@@ -242,6 +269,7 @@ class ApiServer(
         if (ex.requestMethod == "POST" && ex.requestURI.rawPath == "/api/conversations/rejoin") return rejoinConversation(ex)
         if (ex.requestMethod == "PUT" && ex.requestURI.rawPath == "/api/preferences") return putPreferences(ex)
         if (ex.requestURI.rawPath.startsWith("/api/accounts/") && ex.requestMethod in setOf("POST", "PUT", "DELETE")) return accountWrite(ex)
+        if (ex.requestURI.rawPath == "/api/drafts" || ex.requestURI.rawPath.startsWith("/api/drafts/")) return drafts(ex)
         if (ex.requestMethod != "GET") return send(ex, 405, mapOf("error" to "GET only"))
         // The raw path, decoded once a segment: an id may hold '+' or '@' (an account's address).
         val segments = ex.requestURI.rawPath.split('/').filter { it.isNotEmpty() }.map { URLDecoder.decode(it.replace("+", "%2B"), StandardCharsets.UTF_8) }
@@ -529,6 +557,59 @@ class ApiServer(
         send(ex, 200, mapOf("threads" to (store.rejoin(id) ?: emptySet())))
     }
 
+    /** Drafts whose message has been sent this run: a save that comes after the send (a slow one) is refused, not kept again. */
+    private val sentDrafts: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+
+    /**
+     * GET /api/drafts, PUT and DELETE /api/drafts/<id> (#42). Each change needs the secret. Drafts stay on this
+     * computer, and what they say is never logged.
+     */
+    private fun drafts(ex: HttpExchange) {
+        val rest = ex.requestURI.rawPath.removePrefix("/api/drafts").removePrefix("/")
+        if (rest.isEmpty()) {
+            if (ex.requestMethod != "GET") return send(ex, 405, mapOf("error" to "GET only"))
+            return send(ex, 200, mapOf("drafts" to store.drafts().map { it.json() }))
+        }
+        if (!DRAFT_ID.matches(rest)) return send(ex, 404, mapOf("error" to "no such draft"))
+        when (ex.requestMethod) {
+            "GET" -> store.draft(rest)?.let { send(ex, 200, it.json()) } ?: send(ex, 404, mapOf("error" to "no such draft"))
+            "DELETE" -> {
+                if (!authorized(ex)) return send(ex, 403, mapOf("error" to "Only the Mail app can change drafts."))
+                send(ex, 200, mapOf("removed" to store.deleteDraft(rest)))
+            }
+            "PUT" -> {
+                if (!authorized(ex)) return send(ex, 403, mapOf("error" to "Only the Mail app can change drafts."))
+                if (!jsonBody(ex)) return send(ex, 415, mapOf("error" to "JSON only"))
+                val bytes = ex.requestBody.readNBytes(MAX_SEND_BYTES + 1)
+                if (bytes.size > MAX_SEND_BYTES) return send(ex, 413, mapOf("error" to "This draft is too large to keep."))
+                val given = try {
+                    json.readValue<DraftJson>(bytes)
+                } catch (_: Exception) {
+                    return send(ex, 400, mapOf("error" to "Not a draft Mail can keep."))
+                }
+                if (given.id != rest || given.kind !in DRAFT_KINDS || given.attachments.size > 100 || given.sendId?.let { !SEND_ID.matches(it) } == true) {
+                    return send(ex, 400, mapOf("error" to "Not a draft Mail can keep."))
+                }
+                // Its message has gone: a save that was on its way must not bring it back.
+                if (rest in sentDrafts) return send(ex, 409, mapOf("error" to "This message has been sent."))
+                val account = given.account?.trim()?.takeIf { it.isNotEmpty() }?.let { accounts?.idOf(it) ?: Ids.account(it) }
+                val node = DraftNode(
+                    id = rest, account = account, kind = given.kind, route = given.route.take(2048), threadId = given.threadId, inReplyTo = given.inReplyTo,
+                    to = given.to, cc = given.cc, bcc = given.bcc, subject = given.subject, html = given.html, attachments = given.attachments,
+                    sendId = given.sendId, open = given.open, modifiedAt = System.currentTimeMillis(),
+                )
+                store.saveDraft(node)
+                send(ex, 200, node.json())
+            }
+            else -> send(ex, 405, mapOf("error" to "GET, PUT or DELETE"))
+        }
+    }
+
+    private fun DraftNode.json() = DraftJson(
+        id = id, account = account?.let(Ids::emailOf), kind = kind, route = route, threadId = threadId, inReplyTo = inReplyTo,
+        to = to, cc = cc, bcc = bcc, subject = subject, html = html, attachments = attachments, sendId = sendId, open = open, modifiedAt = modifiedAt,
+    )
+
     /** POST /api/send: the secret first, then the body, then Gmail. Refusals say what to do, for Compose to show. */
     private fun sendMail(ex: HttpExchange) {
         if (!authorized(ex)) {
@@ -543,7 +624,7 @@ class ApiServer(
             return send(ex, 400, mapOf("error" to "Not a message Mail can send."))
         }
         // Every send names itself, so a retry of it can't send it twice (OnceOutbox).
-        if (request.sendId == null || !Regex("[A-Za-z0-9-]{16,64}").matches(request.sendId)) {
+        if (request.sendId == null || !SEND_ID.matches(request.sendId) || request.draft?.let { !DRAFT_ID.matches(it) } == true) {
             return send(ex, 400, mapOf("error" to "Not a message Mail can send."))
         }
         // From the account asked for; a reply from the account its message is in; else the first.
@@ -556,7 +637,14 @@ class ApiServer(
         val service = accounts?.serviceOf(account) ?: "Gmail"
         val outbox = outboxOf(account) ?: return send(ex, 503, mapOf("error" to "Mail isn't connected to $service for ${Ids.emailOf(account)}. Sign in again in Settings."))
         try {
-            send(ex, 200, mapOf("id" to outbox.send(account, request)))
+            val id = outbox.send(account, request)
+            // Sent: its draft goes now, whether or not the app is still there to say so. Never before: a send that
+            // fails, or may not have gone, keeps it.
+            request.draft?.let { draft ->
+                sentDrafts += draft
+                store.deleteDraft(draft)
+            }
+            send(ex, 200, mapOf("id" to id))
         } catch (e: SendRefusedException) {
             send(ex, 400, mapOf("error" to e.message))
         } catch (e: SendUncertainException) {
@@ -931,6 +1019,10 @@ class ApiServer(
     private companion object {
         /** A message's text and HTML together; files aren't sent yet. */
         const val MAX_SEND_BYTES = 10 * 1024 * 1024
+        /** A send id, and a draft's id: Compose makes both (UUIDs). */
+        private val SEND_ID = Regex("[A-Za-z0-9-]{16,64}")
+        private val DRAFT_ID = SEND_ID
+        private val DRAFT_KINDS = setOf("new", "reply", "replyAll", "forward")
     }
 
     private fun send(ex: HttpExchange, status: Int, body: Any?) {

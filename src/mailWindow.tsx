@@ -37,6 +37,8 @@ import { anchorLeaving, anchorOn, listKey, opening, placeId, placeOfId, rowsPend
 import { useOutbox } from './outbox'
 import { answerRoute, newMessageRoute } from './compose'
 import { OutboxList } from './outboxView'
+import { closedDrafts, drafts as savedDrafts, useDrafts } from './drafts'
+import { DRAFTS_EMPTY, SavedDrafts } from './draftsView'
 import { accountLabels, hasSignIn, useAccounts } from './accounts'
 import type { Anchor } from './selection'
 
@@ -228,6 +230,9 @@ export function MailWindow({
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [listed, anchor, listName, rowsPending],
   )
+  // Drafts kept on this computer and not open in Compose: listed in Drafts, above the mail server's (draftsView.tsx).
+  const draftsHere = useDrafts(savedDrafts)
+  const keptHere = view === 'drafts' && !filters ? closedDrafts(draftsHere, account).length : 0
   // The Outbox is a place in the sidebar only while it holds something, as in Apple Mail.
   const queued = useOutbox()
   const [inOutbox, setInOutbox] = useState(false)
@@ -448,7 +453,7 @@ export function MailWindow({
 
   const count = (v: ViewId, acct: string | null = null) => {
     const list = asConversations(inAccount(threadsIn(threads, v), acct))
-    const n = v === 'drafts' ? list.length : list.filter(t => t.unread).length
+    const n = v === 'drafts' ? list.length + closedDrafts(draftsHere, acct).length : list.filter(t => t.unread).length
     return n > 0 ? n : undefined
   }
 
@@ -578,7 +583,7 @@ export function MailWindow({
         <div className="list-title">
           <h2>
             {VIEWS[view]}
-            {listCount(placeLoaded, view === 'media' ? `${files.length} files` : shownCount)}
+            {listCount(placeLoaded, view === 'media' ? `${files.length} files` : shownCount + keptHere)}
           </h2>
           {view !== 'media' && (
             <SegmentedControl
@@ -648,6 +653,7 @@ export function MailWindow({
     <div className="list-pane" onKeyDown={e => e.key === 'Escape' && clearSearch()}>
       {header}
       {answer}
+      {view === 'drafts' && !filters && <SavedDrafts account={account} onOpen={onCompose} />}
       <MessageList
         label={filters ? 'Search results' : VIEWS[view]}
         threads={listed}
@@ -686,6 +692,9 @@ export function MailWindow({
             <p>Nothing matches. Try fewer words.</p>
           ) : unreadOnly ? (
             <p>No unread mail in {VIEWS[view]}.</p>
+          ) : view === 'drafts' ? (
+            // Drafts kept on this computer are listed above: nothing more to say.
+            keptHere > 0 ? null : <p>{DRAFTS_EMPTY}</p>
           ) : (
             <p>{VIEWS[view]} is empty.</p>
           ),

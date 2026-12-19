@@ -23,6 +23,8 @@ data class SendRequest(
     val retry: Boolean = false,
     /** The address to send from, one of the accounts signed in; none: a reply's own account, else the first. */
     val account: String? = null,
+    /** The draft it was written in (#42): forgotten once the message has been sent, and kept if it wasn't. */
+    val draft: String? = null,
 )
 
 /** A request that can't be sent as it is: the message says what to fix, for the person. */
