@@ -125,13 +125,48 @@ class MailStore(private val file: Path) : AutoCloseable {
     )
 
     /**
-     * Keeps [s], unless its account has been signed out of. One the server took ([SendNode.went]) takes its draft with
-     * it, in the same write, so nothing can open or send that draft again ([removeDraft]).
+     * Keeps [s], unless its account has been signed out of. One the server took ([SendNode.went]) takes its draft
+     * with it, in the same write, so nothing can open or send that draft again ([removeSent]). [message] is what was
+     * sent, kept under [s]'s own id until its copy is in Sent ([SendNode.SENT]).
      */
-    fun saveSend(s: SendNode) = transaction {
+    fun saveSend(s: SendNode, message: DraftNode? = null) = transaction {
         if (account(s.account) == null) return@transaction
         gom.save(s, nullPolicy = NullPolicy.CLEAR)
-        if (s.went) s.draft?.let { removeDraft(it, DraftTombstoneNode.SENT) }
+        if (s.went) {
+            s.draft?.let { removeSent(it, s) }
+            if (s.state == SendNode.SENT && message != null) gom.save(message, nullPolicy = NullPolicy.CLEAR)
+            else exec("MATCH (d:Draft {id: \$id}) DETACH DELETE d", mapOf("id" to s.id))
+        }
+    }
+
+    /** Whether [d] says something else than the message [s] as it was handed over: the person has changed it since. */
+    private fun changedSince(s: SendNode, d: DraftNode) = d.sendId == s.sendId && s.digest != null &&
+        s.digest != SendNode.digestOf(s.sendId, d.account ?: s.account, d.to, d.cc, d.subject, d.html, d.attachments)
+
+    /** The draft [id] of the message [s], which went, is removed ([removeDraft]), unless it was changed since: those words haven't gone. */
+    fun removeSent(id: String, s: SendNode) {
+        if (draft(id)?.let { changedSince(s, it) } != true) removeDraft(id, DraftTombstoneNode.SENT)
+    }
+
+    /** Whether [d], a save of a draft whose message went, is newer than that and says something else: kept, or its words would be lost. */
+    fun changedSinceSent(d: DraftNode): Boolean = d.rev > (draftTombstone(d.id)?.rev ?: 0) && d.sendId?.let(::sends)?.firstOrNull { it.went }?.let { changedSince(it, d) } == true
+
+    /**
+     * Keeps [edited], a message changed since an earlier try that went, as a draft of its own in place of [was], the one it
+     * was written in, whose kind, conversation and files it takes. The same one however often it is asked, so none is made twice; null
+     * once the person has sent or discarded it.
+     */
+    fun keepEdited(edited: DraftNode, was: String?): DraftNode? = transaction {
+        val before = was?.let(::draft)
+        val kept = if (draftTombstone(edited.id) != null) null else draft(edited.id) ?: (
+            before?.copy(
+                id = edited.id, rev = edited.rev, account = edited.account, to = edited.to, cc = edited.cc.ifBlank { before.cc }, subject = edited.subject,
+                html = edited.html, sendId = null, open = false, modifiedAt = edited.modifiedAt,
+            ) ?: edited
+            ).also { gom.save(it, nullPolicy = NullPolicy.CLEAR) }
+        // Not one changed yet again meanwhile.
+        if (was != null && (before == null || (before.to == edited.to && before.subject == edited.subject && before.html == edited.html && before.account == edited.account))) removeDraft(was, DraftTombstoneNode.SENT)
+        kept
     }
 
     /** The messages that went and whose copy isn't in Sent yet, as far as is known. */
@@ -139,12 +174,12 @@ class MailStore(private val file: Path) : AutoCloseable {
         QuerySpecification.withStatement("MATCH (s:Send {state: \$state}) RETURN properties(s)").bind(mapOf("state" to SendNode.SENT)).transform(SendNode::class.java),
     )
 
-    /** Forgets the sends last heard of before [before], but not one whose draft is still kept: it may be sent yet. */
+    /** Forgets the sends last heard of before [before], but not one whose draft is still kept (it may be sent yet), nor whose copy isn't in Sent. */
     fun pruneSends(before: Long) = transaction {
         val old = pm.query(
             QuerySpecification.withStatement("MATCH (s:Send) WHERE s.at < \$before RETURN properties(s)").bind(mapOf("before" to before)).transform(SendNode::class.java),
         )
-        for (s in old) if (s.draft == null || draft(s.draft) == null) exec("MATCH (s:Send {id: \$id}) DETACH DELETE s", mapOf("id" to s.id))
+        for (s in old) if (s.state != SendNode.SENT && (s.draft == null || draft(s.draft) == null)) exec("MATCH (s:Send {id: \$id}) DETACH DELETE s", mapOf("id" to s.id))
     }
 
     /**
@@ -159,9 +194,9 @@ class MailStore(private val file: Path) : AutoCloseable {
 
     // ---- drafts (#42) ----------------------------------------------------------------------------------------------
 
-    /** Every draft kept, the most recently changed first; not one whose message has gone, kept only for its copy in Sent ([removeDraft]). */
+    /** Every draft kept, the most recently changed first; not a message that has gone, kept only for its copy in Sent ([saveSend]). */
     fun drafts(): List<DraftNode> {
-        val gone = sendsToFile().mapNotNull { it.draft }.toSet()
+        val gone = sendsToFile().map { it.id }.toSet()
         return pm.query(
             QuerySpecification.withStatement("MATCH (d:Draft) RETURN properties(d)").transform(DraftNode::class.java),
         ).filter { it.id !in gone }.sortedByDescending { it.modifiedAt }
@@ -194,14 +229,13 @@ class MailStore(private val file: Path) : AutoCloseable {
      * Removes a draft (its message sent, or discarded), leaving its tombstone: its revision the newest of the kept
      * draft's, [rev] (the newest the page had given out) and an earlier tombstone's; sent once either removal was a
      * send. Left though there was no draft, as a save may still be on its way; but not for a Discard of one never
-     * saved (no draft, no revision given out: a Compose window closed untouched), which nothing can make again.
-     * One sent whose copy isn't in Sent yet ([SendNode.SENT]) has its tombstone, but stays, unlisted, for the copy to be
-     * made from, until that is done ([saveSend]). True if there was one.
+     * saved (no draft, no revision given out: a Compose window closed untouched), which nothing can make again. True if
+     * there was one.
      */
     fun removeDraft(id: String, reason: String, rev: Long = 0, at: Long = System.currentTimeMillis()): Boolean = transaction {
         val kept = draft(id)
         val before = draftTombstone(id)
-        if (kept != null && sendsToFile().none { it.draft == id }) exec("MATCH (d:Draft {id: \$id}) DETACH DELETE d", mapOf("id" to id))
+        if (kept != null) exec("MATCH (d:Draft {id: \$id}) DETACH DELETE d", mapOf("id" to id))
         if (kept == null && before == null && rev <= 0 && reason == DraftTombstoneNode.DISCARDED) return@transaction false
         val sent = reason == DraftTombstoneNode.SENT || before?.reason == DraftTombstoneNode.SENT
         gom.save(

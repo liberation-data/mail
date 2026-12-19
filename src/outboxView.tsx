@@ -5,7 +5,7 @@
 import { useEffect, useState } from 'react'
 import { Button, useToast } from '@liberation-data/desk/react'
 import { Icon } from './icons'
-import { outbox, reopen, UNDO_SECONDS, useOutbox } from './outbox'
+import { openKept, outbox, reopen, UNDO_SECONDS, useOutbox } from './outbox'
 import { SOURCE } from './source'
 import type { Queued } from './outbox'
 
@@ -19,7 +19,7 @@ export function OutboxToasts() {
   const toast = useToast()
   useEffect(
     () =>
-      outbox.watch(({ kind, item, already }) => {
+      outbox.watch(({ kind, item, already, draft }) => {
         const id = toastId(item)
         if (kind === 'added') {
           toast.show({
@@ -34,8 +34,14 @@ export function OutboxToasts() {
         } else if (kind === 'sent') {
           const prototype = SOURCE === 'service' ? '' : ' (a prototype: nothing left this computer)'
           // Found to have gone before, as it was then: who it goes to may have been changed since, so nobody is named.
-          const message = already ? "An earlier try had sent this message, so it wasn't sent again. Changes made since didn't go: see it in Sent." : `Sent to ${item.toShown}${prototype}`
-          toast.show({ id, message, tone: 'ok', duration: already ? 10_000 : 3000 })
+          const message = !already
+            ? `Sent to ${item.toShown}${prototype}`
+            : draft
+              ? "An earlier try had sent this message, so it wasn't sent again. What you changed since didn't go: it's kept in Drafts, as a new message."
+              : "An earlier try had sent this message, so it wasn't sent again. See it in Sent."
+          // Changes that didn't go are told until that is read: the person pressed Send for them.
+          const open = draft && { action: { label: 'Open draft', onSelect: () => openKept(draft.id) } }
+          toast.show({ id, message, ...open, tone: 'ok', duration: draft ? 0 : already ? 10_000 : 3000 })
         } else if (item.state.k === 'failed') {
           toast.show({
             id,

@@ -11,7 +11,8 @@
 import { useSyncExternalStore } from 'react'
 import { sendMessage, SOURCE } from './source'
 import type { Outgoing, SendResult } from './source'
-import { draftIdOf, drafts } from './drafts'
+import { draftIdOf, draftRoute, drafts } from './drafts'
+import type { Draft } from './drafts'
 
 /** How long a sent message waits, with Undo, before it goes. */
 export const UNDO_SECONDS = 10
@@ -42,9 +43,9 @@ export interface Queued {
 
 /**
  * What happened to a message, for the window that shows the Outbox to tell: taken back is Undo Send or Edit. `already`,
- * with sent: an earlier try had sent it, and this one only found that out.
+ * with sent: an earlier try had sent it, and this one only found that out; `draft`: what was changed since is kept in it.
  */
-export type OutboxEvent = { readonly kind: 'added' | 'sent' | 'failed' | 'taken'; readonly item: Queued; readonly already?: boolean }
+export type OutboxEvent = { readonly kind: 'added' | 'sent' | 'failed' | 'taken'; readonly item: Queued; readonly already?: boolean; readonly draft?: Draft }
 
 type Send = (message: Outgoing) => Promise<SendResult>
 
@@ -85,7 +86,7 @@ export function createOutbox({ send = sendMessage as Send, now = () => Date.now(
     if (!current) return
     if (result.sent) {
       remove(sendId)
-      watchers.forEach(w => w({ kind: 'sent', item: current, ...(result.already ? { already: true } : {}) }))
+      watchers.forEach(w => w({ kind: 'sent', item: current, ...(result.already ? { already: true } : {}), ...(result.draft ? { draft: result.draft } : {}) }))
       return
     }
     const failed: Queued = {
@@ -180,6 +181,11 @@ export function reopen(sendId: string, box: Outbox = outbox): boolean {
   takenBack.set(sendId, item)
   openCompose(`outbox:${sendId}`)
   return true
+}
+
+/** Opens a draft kept of what was changed in a message that had gone, unless it has been opened, sent or deleted since. */
+export function openKept(id: string) {
+  if (drafts.get(id)?.open === false) openCompose(draftRoute(id))
 }
 
 /**

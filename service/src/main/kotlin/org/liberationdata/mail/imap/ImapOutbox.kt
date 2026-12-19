@@ -54,7 +54,7 @@ import kotlin.concurrent.withLock
  * APPENDUID, or the search), so it shows in Sent and in its conversation before the outbox says it went. A server that
  * files its copy later than the last look leaves two copies in Sent; it is never left with none. The copy is made
  * while the send's time allows; past that, it carries on in the background, and the send is answered. Not made (Mail
- * stopped, or the connection went), it is made after a later sync round from the draft, which is kept until then ([fileWaiting]).
+ * stopped, or the connection went), it is made after a later sync round from the message, which is kept until then ([fileWaiting]).
  *
  * The password is the account's app password (the same as IMAP), read from the keyring as the send connects. iCloud's
  * SMTP signs in with the whole address, whatever IMAP signs in with. A password the server turns down for good (5xx, as
@@ -212,15 +212,15 @@ class ImapOutbox(
 
     /**
      * Makes the copies in Sent that a stop, or a lost connection, left unmade: run on the sync's thread after a round
-     * that worked. Each is looked for first, as after a send; not there, it is made from its draft, as Compose kept it
-     * when Send was pressed (nothing has changed it since: [MailStore.removeDraft]). Never throws: one that can't be
+     * that worked. Each is looked for first, as after a send; not there, it is made from the message as it was sent,
+     * kept for this ([MailStore.saveSend]). Never throws: one that can't be
      * made is tried again after the next round, for a week.
      */
     fun fileWaiting(stop: () -> Boolean) {
         for (sent in runCatching { outcomes.toFile(account) }.getOrDefault(emptyList())) {
             if (stop()) return
             try {
-                val draft = sent.draft?.let(store::draft)
+                val draft = store.draft(sent.id)
                 val request = SendRequest(
                     to = draft?.to.orEmpty(), cc = draft?.cc, subject = draft?.subject.orEmpty(), text = HtmlSafety.text(draft?.html.orEmpty()), html = draft?.html.orEmpty(),
                     inReplyTo = draft?.inReplyTo, sendId = sent.sendId, draft = sent.draft,
@@ -229,14 +229,14 @@ class ImapOutbox(
                     log("$service: the copy of a sent message can't be made, so it isn't in Sent unless the server put it there")
                     null
                 } else file(copy(request, sent), Outgoing.messageIdFor(sent.sendId, email), listOf(Duration.ZERO))
-                outcomes.taken(account, request, id)
+                outcomes.taken(account, request, id, digest = sent.digest)
             } catch (e: Exception) {
                 log("$service: the copy of a sent message couldn't be kept in Sent yet (${e.javaClass.simpleName})")
             }
         }
     }
 
-    /** [request], kept in its draft, as the message [sent] was: the same Message-ID, dated when it went. */
+    /** [request], as kept, as the message [sent] was: the same Message-ID, dated when it went. */
     private fun copy(request: SendRequest, sent: SendNode): MimeMessage {
         val reply = request.inReplyTo?.let { store.messages(listOf(it)).firstOrNull() }
         val message = request.message(Address(email, nameFor(email)), request.recipients(), reply?.messageId, reply?.references.orEmpty())

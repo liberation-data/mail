@@ -176,7 +176,8 @@ class SendOnceTest {
         }
 
         /** As Compose does when Send is pressed: the draft kept as it goes, then, after Undo's wait, the send. */
-        fun compose() = call("PUT", "/api/drafts/$draftId", mapOf("id" to draftId, "rev" to 1, "account" to entry.email, "kind" to "new", "route" to "new", "to" to "tess@example.com", "subject" to "Lunch", "html" to "<p>Friday works.</p>", "sendId" to sendId, "open" to true))
+        fun compose(rev: Int = 1, html: String = "<p>Friday works.</p>", open: Boolean = true, account: String = entry.email) =
+            call("PUT", "/api/drafts/$draftId", mapOf("id" to draftId, "rev" to rev, "account" to account, "kind" to "new", "route" to "new", "to" to "tess@example.com", "subject" to "Lunch", "html" to html, "sendId" to sendId, "open" to open))
 
         fun send(vararg more: Pair<String, Any>) = call("POST", "/api/send", mapOf("to" to "tess@example.com", "subject" to "Lunch", "text" to "Friday works.", "html" to "<p>Friday works.</p>", "sendId" to sendId, "draft" to draftId, "account" to entry.email, *more))
 
@@ -440,6 +441,53 @@ class SendOnceTest {
         // The window's Outbox still has it.
         assertEquals(true, mail.sendAgain().second["looked"])
         assertEquals(1, taken.size)
+    }
+
+    /** Told that an earlier try went, and what was changed since kept as a draft of its own, not sent. */
+    @Suppress("UNCHECKED_CAST")
+    private fun Service.keepsChanged(answer: Pair<Int, Map<String, Any?>>, html: String) {
+        assertEquals(200 to true, answer.first to answer.second["already"])
+        val kept = answer.second["draft"] as Map<String, Any?>
+        assertEquals(listOf(html, "tess@example.com", "Lunch", null, false), listOf("html", "to", "subject", "sendId", "open").map { kept[it] })
+        assertTrue(kept["id"] != draftId)
+        assertEquals(listOf(kept), drafts)
+        assertEquals(1, taken.size)
+    }
+
+    @Test
+    fun `changed since the try that went, what was changed is kept as a draft of its own, once, after a restart too`() {
+        val entry = imap(Presets.ZOHO, smtp(files = true))
+        val changed = "<p>Saturday works.</p>"
+        val next = stoppedAt(Moment.HANDED_OVER, entry)
+        assertEquals(200, next.compose(rev = 2, html = changed).first)
+        // Stopped again before it is sent: what was handed over is still known.
+        val again = Service(next.stoppedNow(), entry, null)
+        val answer = again.sendAgain("html" to changed)
+        again.keepsChanged(answer, changed)
+        // The window didn't hear, and asks again; nor does a stop then lose it.
+        assertEquals(answer, again.sendAgain("html" to changed))
+        assertEquals(again.drafts, Service(again.stoppedNow(), entry, null).drafts)
+        // Sent as a message of its own.
+        val id = again.drafts.single()["id"] as String
+        assertEquals(200, again.call("POST", "/api/send", mapOf("to" to "tess@example.com", "subject" to "Lunch", "text" to "Saturday works.", "html" to changed, "sendId" to "5c1e7a52-6c6e-4c1f-8a7d-2e9f1c3b5a7d", "draft" to id, "account" to email)).first)
+        assertEquals(2, taken.size)
+        // Dealt with: an old window asking still doesn't make it again.
+        assertEquals(setOf("id", "already"), again.sendAgain("html" to changed).second.keys)
+        assertTrue(again.drafts.isEmpty())
+    }
+
+    @Test
+    fun `changed after it went, before the window heard that it had, the words are kept, and the copy in Sent is what went`() {
+        val changed = "<p>Saturday works.</p>"
+        val next = stoppedAt(Moment.TAKEN, imap(Presets.ICLOUD, smtp(files = false)))
+        // The same words saved again say nothing new; changed ones are a draft still, its window closed or not.
+        assertEquals(409, next.compose(rev = 2, open = false).first)
+        assertEquals(200, next.compose(rev = 3, html = changed, open = false).first)
+        assertEquals(changed, next.drafts.single()["html"])
+        next.round()
+        assertContains(inSent().single().inputStream.readAllBytes().decodeToString(), java.util.Base64.getEncoder().encodeToString("<p>Friday works.</p>".toByteArray()))
+        assertEquals(changed, next.drafts.single()["html"])
+        next.keepsChanged(next.sendAgain("html" to changed), changed)
     }
 
     @Test

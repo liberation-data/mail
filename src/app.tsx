@@ -77,9 +77,10 @@ setComposeOpener(compose)
 const live = globalThis as { mailDrafts?: () => void; mailDraftsReopened?: { done: boolean } }
 live.mailDrafts?.()
 live.mailDrafts = (() => {
-  const offSent = outbox.watch(({ kind, item, already }) => {
+  const offSent = outbox.watch(({ kind, item, already, draft }) => {
     if (kind !== 'sent') return
     if (item.message.draft) void drafts.sent(item.message.draft)
+    if (draft) drafts.add(draft)
     // The message has gone, now: not one a retry finds was sent before.
     if (!already) playSound('sent')
   })

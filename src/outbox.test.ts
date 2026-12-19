@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createOutbox, originalRoute, reopen, setComposeOpener, takenBack } from './outbox'
+import type { Draft } from './drafts'
 import type { OutboxEvent } from './outbox'
 import type { Outgoing, SendResult } from './source'
 
@@ -109,6 +110,14 @@ describe('the Outbox', () => {
     await vi.advanceTimersByTimeAsync(0)
     expect(sent.at(-1)).toEqual({ ...message(), retry: true })
     expect(box.items).toHaveLength(0)
+  })
+
+  it('hands on the draft kept of what was changed since the try that went', async () => {
+    const draft = { id: 'd2' } as Draft
+    const { box, events } = make({ sent: true, id: 's1', already: true, draft })
+    box.add(item())
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(events.at(-1)).toMatchObject({ kind: 'sent', already: true, draft })
   })
 
   it("keeps a message whose send threw as not sent, uncertain, so it isn't stuck going and can be tried again", async () => {

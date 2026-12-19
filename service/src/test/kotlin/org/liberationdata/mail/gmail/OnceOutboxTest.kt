@@ -146,7 +146,8 @@ class OnceOutboxTest {
         assertEquals(Delivered("sent1"), once.deliver("a", request))
         assertEquals(Delivered("sent1", already = true), once.deliver("a", request))
         // Looked for and found; looked for, not found, and so sent now.
-        assertEquals(Delivered("gm42", already = true), OnceOutbox(inner(), find = { _, _ -> "gm42" }).deliver("a", request.copy(retry = true)))
+        // Nothing is known of what that try said: what is there now may not have gone.
+        assertEquals(Delivered("gm42", already = true, edited = true), OnceOutbox(inner(), find = { _, _ -> "gm42" }).deliver("a", request.copy(retry = true)))
         assertEquals(Delivered("sent1"), OnceOutbox(inner(), find = { _, _ -> null }).deliver("a", request.copy(retry = true)))
         // An answer lost, then found.
         val lost = OnceOutbox(inner(SendUncertainException("lost")), find = { _, _ -> "gm43" })
@@ -217,7 +218,7 @@ class OnceOutboxTest {
         assertEquals("The connection was lost, or Mail stopped, as it was being sent. It may have gone from a@example.org: look in that account's Sent", asked.message)
         assertEquals(1, sends.size)
         assertEquals("sent1", once.send("gmail:b@example.org", request.copy(retry = true, anyway = true)))
-        assertEquals(Delivered("sent1", already = true), once.deliver("gmail:a@example.org", request.copy(retry = true)))
+        assertEquals(Delivered("sent1", already = true, edited = true), once.deliver("gmail:a@example.org", request.copy(retry = true)))
         assertEquals(2, sends.size)
     }
 
@@ -226,6 +227,45 @@ class OnceOutboxTest {
         val once = OnceOutbox(inner(NotSentException("no")), find = { _, _ -> error("not needed") })
         assertFailsWith<NotSentException> { once.send("gmail:a@example.org", request) }
         assertEquals("sent1", once.send("gmail:b@example.org", request.copy(retry = true)))
+    }
+
+    @Test
+    fun `it says whether the message was changed since the try that went`() {
+        val changes = listOf(request.copy(to = "kai@example.org"), request.copy(cc = "kai@example.org"), request.copy(subject = "Hi again"), request.copy(html = "<p>Hello!</p>"))
+        val once = OnceOutbox(inner(), find = { _, _ -> null })
+        once.send("a", request)
+        for (changed in changes) assertEquals(Delivered("sent1", already = true, edited = true), once.deliver("a", changed), changed.toString())
+        assertEquals(Delivered("sent1", already = true, edited = true), once.deliver("b", request))
+        assertEquals(Delivered("sent1", already = true), once.deliver("a", request.copy(to = " tess@example.org ", retry = true)))
+        // Found by looking, after its answer was lost.
+        var found: String? = null
+        val lost = OnceOutbox(inner(SendUncertainException("lost"), SendUncertainException("lost")), find = { _, _ -> found })
+        assertFailsWith<SendUncertainException> { lost.send("a", request) }
+        // Two versions may each have gone: whichever is found, the other's words may not have.
+        assertFailsWith<SendUncertainException> { lost.send("a", changes[3].copy(anyway = true)) }
+        found = "gm1"
+        repeat(2) { assertEquals(Delivered("gm1", already = true, edited = true), lost.deliver("a", changes[3])) }
+        assertEquals(3, sends.size)
+    }
+
+    @Test
+    fun `changed while it is still being sent, it isn't said to have gone as it is now`() {
+        for ((account, changed) in listOf("a" to request.copy(html = "<p>Changed</p>"))) {
+            sends.clear()
+            val gate = CountDownLatch(1)
+            val outcomes = OnceOutbox.Outcomes()
+            fun once() = OnceOutbox(inner(gate = gate), find = { _, _ -> null }, outcomes = outcomes)
+            val pool = Executors.newFixedThreadPool(2)
+            val first = pool.submit<Delivered> { once().deliver("a", request) }
+            while (sends.isEmpty()) Thread.sleep(5)
+            val second = pool.submit<Delivered> { once().deliver(account, changed.copy(retry = true)) }
+            Thread.sleep(100)
+            gate.countDown()
+            assertEquals(Delivered("sent1"), first.get(5, TimeUnit.SECONDS))
+            assertEquals(Delivered("sent1", already = true, edited = true), second.get(5, TimeUnit.SECONDS))
+            assertEquals(1, sends.size)
+            pool.shutdown()
+        }
     }
 
     @Test
