@@ -7,7 +7,7 @@ import type { Attachment, Message, Thread } from './data'
 import { Icon } from './icons'
 import { accountHolding, conversationById, latest, messageHolding, newestFirst, threadById, useThreads } from './store'
 import { Editor } from '@liberation-data/desk/editor'
-import { answeredMessage, appendOriginal, standInDraft, replySubject, composeRoute, forwardRoute, fromAccount, holdsForwarded, quotedOriginal, replyRecipients, startingBody, streamDraft, TEXT_KEPT, withoutText } from './compose'
+import { answeredMessage, appendOriginal, standInDraft, replySubject, composeRoute, forwardRoute, fromAccount, holdsForwarded, quotedOriginal, replyRecipients, startingBody, streamDraft, TEXT_KEPT, withoutDrafts, withoutText } from './compose'
 import { loadBodies, loadForwarded, SOURCE } from './source'
 import type { NoText } from './source'
 import { originalRoute, outbox, takenBack } from './outbox'
@@ -319,7 +319,8 @@ export function Compose() {
   // in may hold it still, under another id.
   const threadId = forwards && kept?.threadId && !conversationById(named, startFrom) && conversationById(kept.threadId, startFrom) ? kept.threadId : named
   // The conversation as the reader showed it: a reply answers its newest message, whichever thread holds it.
-  const thread = conversationById(threadId ?? null, mode === 'new' ? null : startFrom)
+  const whole = conversationById(threadId ?? null, mode === 'new' ? null : startFrom)
+  const thread = whole && withoutDrafts(whole)
   const [to, setTo] = useState(() => restored?.message.to ?? kept?.to ?? elsewhere?.to ?? (writeTo || replyRecipients(mode, thread)))
   const [subject, setSubject] = useState(() => restored?.message.subject ?? kept?.subject ?? elsewhere?.subject ?? replySubject(mode, thread))
   // Cc only comes with a draft made elsewhere: its field shows then, so no one is sent to, or left out, unseen.
@@ -414,7 +415,7 @@ export function Compose() {
     quoted.current = false
     setNoText(null)
     setFetching(true)
-    void (threadId ? loadForwarded(threadId, startFrom, t => (opened.current ? t.messages.find(isLast) : newestThen(t))) : Promise.resolve('gone' as const)).then(why => {
+    void (threadId ? loadForwarded(threadId, startFrom, t => (opened.current ? t.messages.find(isLast) : newestThen(withoutDrafts(t)))) : Promise.resolve('gone' as const)).then(why => {
       setFetching(false)
       // Come meanwhile another way (the service said it had it): it is in the message.
       if (!quoted.current) setNoText(why)
