@@ -1,6 +1,6 @@
 # Mail
 
-A Mac-like mail app built on [Desk](https://github.com/liberation-data/desk), [Drivine](https://github.com/liberation-data/drivine) and [Fornax4j](https://github.com/liberation-data/fornax4j). Private, a Liberation Data product. The plan is in ops issue.
+A Mac-like mail app built on [Desk](https://github.com/liberation-data/desk), [Drivine](https://github.com/liberation-data/drivine) and [Fornax4j](https://github.com/liberation-data/fornax4j). Open source (Apache-2.0), a Liberation Data product. Downloads are on the [releases page](https://github.com/liberation-data/mail/releases), and the plan is in the [issues](https://github.com/liberation-data/mail/issues).
 
 **Run as below, this is the UI prototype.** All the mail in it is made up, and the AI is simulated: plain-English search, picture descriptions, summaries and drafts are stand-ins that name the local model that will do each job. No mail leaves the computer, because there is no mail.
 
