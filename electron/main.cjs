@@ -1,6 +1,7 @@
 // main.cjs: Mail's desktop app. It starts the Mail service (service/, a JVM on 127.0.0.1) on a free port, or uses the
 // one already running on the same database, and opens a window on the built UI (electron/ui), whose /api/* it passes
-// on to the service (app-protocol.cjs). In development (ELECTRON_DEV=1) the window loads a Vite dev server instead,
+// on to the service (app-protocol.cjs). The window comes first, on a start page, and Mail's page follows in it once the
+// service answers (start-up.cjs, #51). In development (ELECTRON_DEV=1) the window loads a Vite dev server instead,
 // started here and pointed at the same service. The service is stopped when the app quits, and stops by itself if the
 // app is killed (MailParentWatch.java).
 //
@@ -17,6 +18,7 @@ const path = require('path');
 const { ORIGIN, PRIVILEGES, SCHEME, appHandler, guardWindow, ownPage } = require('./app-protocol.cjs');
 const { menuTemplate, offMacKey, pageItems, rebuildsBar, runKey, showsSublabels, windowTitle } = require('./native-menus.cjs');
 const svc = require('./service.cjs');
+const { START_PAGE, showWhenPainted, startPageUrl, startUp } = require('./start-up.cjs');
 const spellcheck = require('./spellcheck.cjs');
 
 const isDev = process.env.ELECTRON_DEV === '1';
@@ -56,8 +58,9 @@ if (!app.requestSingleInstanceLock()) {
   log('Already running; leaving it to that instance');
   app.exit(0);
 }
+// The window is there from the first moment, the service still starting or not (start-up.cjs).
 app.on('second-instance', () => {
-  const win = BrowserWindow.getAllWindows()[0];
+  const win = mainWindow ?? BrowserWindow.getAllWindows()[0];
   if (!win) return;
   if (win.isMinimized()) win.restore();
   win.focus();
@@ -86,6 +89,8 @@ let devServer = null;
 let page = `${ORIGIN}/`;
 let quitting = false;
 let mainWindow = null;
+/** When the window first showed and when the service answered, in ms from launch: logged, and for e2e.mjs (#51). */
+const timings = { windowShown: null, serviceAnswered: null };
 
 /** Where the service's files are: the app's resources when packaged, else this checkout (staged, then installDist). */
 const roots = () => (app.isPackaged ? [process.resourcesPath] : [__dirname, ROOT]);
@@ -307,8 +312,12 @@ async function startDevServer() {
   throw new Error(`Vite did not answer at ${url}`);
 }
 
-function createWindow() {
+let windowMade = false;
+/** The app's window, on url (the start page, or Mail's page itself), shown once it has painted. */
+function createWindow(url) {
+  windowMade = true;
   const win = new BrowserWindow({
+    // Shown once the page has painted (showWhenPainted): never an empty frame first.
     show: false,
     // The page names the window for what it shows (Desk's useDocumentTitle); until it has, the app's name.
     title: 'Liberation Mail',
@@ -337,8 +346,9 @@ function createWindow() {
     if (mainWindow === win) mainWindow = null;
   });
 
-  // A link out of Mail, or a new window, opens in the browser: the window stays on Mail's own page.
-  guardWindow(win.webContents, page, url => shell.openExternal(url));
+  // A link out of Mail, or a new window, opens in the browser: the window stays on Mail's own page (in development
+  // Vite's, known only once it has started: read as it is now).
+  guardWindow(win.webContents, () => page, link => shell.openExternal(link));
 
   // Off a Mac the page draws Desk's menu bar: the keys the native bar's roles answered are answered here.
   if (process.platform !== 'darwin') {
@@ -368,14 +378,69 @@ function createWindow() {
   }
 
   // Tests keep their windows off the person's screen: under xvfb-run on Linux, in the background elsewhere.
-  if (process.env.MAIL_TEST_WINDOWS === 'background') win.showInactive();
-  else {
-    win.maximize();
-    win.show();
-  }
-  log('Loading', page);
-  win.loadURL(page);
+  showWhenPainted(win, {
+    background: process.env.MAIL_TEST_WINDOWS === 'background',
+    shown: () => {
+      timings.windowShown ??= Math.round(performance.now());
+      log(`Window shown, ${timings.windowShown} ms after launch`);
+    },
+  });
+  log('Loading', url);
+  // Its failure is did-fail-load's, logged above.
+  win.loadURL(url).catch(() => {});
   if (process.env.ELECTRON_DEVTOOLS === '1') win.webContents.openDevTools({ mode: 'detach' });
+  return win;
+}
+
+/** The page in contents goes to url itself, as a link would; done when it has loaded there, or failed to. */
+function navigateFromPage(contents, url) {
+  return new Promise((resolve, reject) => {
+    const off = () => {
+      contents.off('did-finish-load', loaded);
+      contents.off('did-fail-load', failed);
+    };
+    const loaded = () => (off(), resolve());
+    const failed = (_event, code, description, _url, mainFrame) => {
+      if (mainFrame === false) return;
+      off();
+      reject(new Error(`${description || 'failed'} (${code})`));
+    };
+    contents.on('did-finish-load', loaded);
+    contents.on('did-fail-load', failed);
+    contents.executeJavaScript(`location.replace(${JSON.stringify(url)})`).catch(error => (off(), reject(error)));
+  });
+}
+
+/** Until what the window is loading has loaded: a load cut short by the next fails with ERR_ABORTED. */
+function settled(win) {
+  return win.webContents.isLoading() ? new Promise(resolve => win.webContents.once('did-stop-loading', resolve)) : Promise.resolve();
+}
+
+/**
+ * Mail's page in the window, in place of the start page; with no start page (none built), in a window of its own now.
+ * Then, for e2e.mjs, what it shows.
+ */
+async function showPage() {
+  let win = mainWindow;
+  if (!win) {
+    // Closed while the service started (on a Mac, where the app runs on): the dock opens it again (activate).
+    if (windowMade) return;
+    win = createWindow(page);
+  } else {
+    // The start page first finishes loading (a service already running answers that soon): a load cut short fails
+    // with ERR_ABORTED, which Electron would put on the page's load instead.
+    await settled(win);
+    if (win.isDestroyed()) return;
+    log('Loading', page);
+    try {
+      // From the start page, on the same origin, the page itself goes on to Mail's: the browser then crossfades the two
+      // (mail.css, @view-transition), which a load from here wouldn't. Elsewhere (Vite's, in development), a load.
+      if (ownPage(win.webContents.getURL(), page)) await navigateFromPage(win.webContents, page);
+      else await win.loadURL(page);
+    } catch (error) {
+      logError("Loading Mail's page:", error);
+    }
+  }
   if (E2E) void runE2E(win);
 }
 
@@ -462,7 +527,10 @@ ipcMain.handle('mail:open-file', async (event, id, name) => {
 async function runE2E(win) {
   const result = { ok: false };
   try {
-    await new Promise(resolve => (win.webContents.isLoading() ? win.webContents.once('did-finish-load', resolve) : resolve()));
+    // Until Mail's page has loaded: did-stop-loading, which comes after did-finish-load (that one may have been already).
+    await new Promise(resolve => (win.webContents.isLoading() ? win.webContents.once('did-stop-loading', resolve) : resolve()));
+    // When the window showed and when the service answered, in ms from launch (#51).
+    result.timings = timings;
     await new Promise(resolve => setTimeout(resolve, Number(process.env.MAIL_E2E_SETTLE_MS || 3000)));
     const fromPageResult = await win.webContents.executeJavaScript(`(async () => {
       const res = await fetch('/api/sync/status');
@@ -479,32 +547,60 @@ async function runE2E(win) {
   app.quit();
 }
 
+/** A start that failed, said once the window can't: a dialog, or for e2e.mjs its result. Then Mail quits. */
+function failed(error) {
+  if (E2E) fs.writeFileSync(E2E, JSON.stringify({ ok: false, error: String(error?.message ?? error) }));
+  else dialog.showErrorBox('Mail could not start', `${error?.message ?? error}\n\nThe log is at ${logPath}.`);
+  app.quit();
+}
+
 app.whenReady().then(async () => {
   // First, before any window: the download URL is the bundled folder, never Google's.
   spelling = spellcheck.useBundled(session.defaultSession, { from: dictionaries.from, log });
-  try {
-    await startService();
-    watchSignIn();
-    // What earlier runs' Open left in the temp folder.
-    try {
-      opener.clean();
-    } catch (error) {
-      logError('Clearing opened files:', error);
-    }
-    const ui = path.join(__dirname, 'ui');
-    protocol.handle(SCHEME, appHandler({ root: ui, service: () => service.url, secret: SECRET }));
-    if (isDev) page = await startDevServer();
-    else if (!fs.existsSync(path.join(ui, 'index.html'))) throw new Error(`Mail's page is not built: run npm run build:electron (no ${ui}/index.html)`);
-  } catch (error) {
-    logError('Failed to start:', error);
-    if (E2E) fs.writeFileSync(E2E, JSON.stringify({ ok: false, error: String(error?.message ?? error) }));
-    else dialog.showErrorBox('Mail could not start', `${error.message}\n\nThe log is at ${logPath}.`);
-    app.quit();
-    return;
-  }
+  // Before the window, which opens on the start page, served as Mail's page is; /api/* answers 503 until the service does.
+  const ui = path.join(__dirname, 'ui');
+  protocol.handle(SCHEME, appHandler({ root: ui, service: () => service.url, secret: SECRET }));
   if (process.platform === 'darwin' && !app.isPackaged && fs.existsSync(ICON)) app.dock.setIcon(ICON);
   setMenu();
-  createWindow();
+  await startUp({
+    // Mail's window at once (#51): the start page, until the service answers. With no UI built (development before
+    // its first build) the window waits for Mail's page, and a failure is a dialog.
+    openWindow: () => {
+      if (!fs.existsSync(path.join(ui, START_PAGE))) return false;
+      createWindow(startPageUrl());
+      return true;
+    },
+    start: async () => {
+      await startService();
+      timings.serviceAnswered = Math.round(performance.now());
+      log(`The service answered ${timings.serviceAnswered} ms after launch`);
+      watchSignIn();
+      // What earlier runs' Open left in the temp folder.
+      try {
+        opener.clean();
+      } catch (error) {
+        logError('Clearing opened files:', error);
+      }
+      if (isDev) page = await startDevServer();
+      else if (!fs.existsSync(path.join(ui, 'index.html'))) throw new Error(`Mail's page is not built: run npm run build:electron (no ${ui}/index.html)`);
+    },
+    showPage,
+    // In the window: the error, the log's path, and Quit (closing it quits, on a Mac too). An end-to-end run has no
+    // one to read it: its result says it instead.
+    showFailure: async error => {
+      const win = mainWindow;
+      if (E2E || !win || win.isDestroyed()) return false;
+      win.once('closed', () => app.quit());
+      await settled(win);
+      if (win.isDestroyed()) return true;
+      log('Showing the failed start in the window');
+      await win.loadURL(startPageUrl({ error: error?.message ?? String(error), log: logPath }));
+      if (!win.isVisible()) win.show();
+      return true;
+    },
+    failed,
+    logError,
+  });
 });
 
 app.on('window-all-closed', () => {
@@ -512,7 +608,7 @@ app.on('window-all-closed', () => {
 });
 
 app.on('activate', () => {
-  if (service.url && BrowserWindow.getAllWindows().length === 0) createWindow();
+  if (service.url && BrowserWindow.getAllWindows().length === 0) createWindow(page);
 });
 
 /*

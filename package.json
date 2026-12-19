@@ -133,7 +133,9 @@
         "entry": {
           "Name": "Liberation Mail",
           "GenericName": "Mail Client",
-          "Comment": "Your mail, on this computer"
+          "Comment": "Your mail, on this computer",
+          "StartupNotify": "true",
+          "StartupWMClass": "liberation-mail"
         }
       },
       "extraResources": [

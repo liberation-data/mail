@@ -161,9 +161,11 @@ function ownPage(url, page) {
 /**
  * Keeps the window on the app's own page (Drivine Studio's guardWindow): a link to anything else, or a new window,
  * opens in the browser instead. Only a web page or a mail address is handed to the system: a file: or another scheme
- * could start a program, so it isn't opened at all.
+ * could start a program, so it isn't opened at all. page is the page's address, or a function giving it as it is now:
+ * the window opens on the start page before Mail's page is known (in development, Vite's, main.cjs).
  */
 function guardWindow(contents, page, openExternal) {
+  const current = typeof page === 'function' ? page : () => page;
   const outside = url => {
     if (/^(https?|mailto):/i.test(url)) openExternal(url);
   };
@@ -172,7 +174,7 @@ function guardWindow(contents, page, openExternal) {
     return { action: 'deny' };
   });
   contents.on('will-navigate', event => {
-    if (ownPage(event.url, page)) return;
+    if (ownPage(event.url, current())) return;
     event.preventDefault();
     outside(event.url);
   });
