@@ -57,8 +57,11 @@ class ApiDraftsTest {
         return port
     }
 
-    private fun draft(to: String = "tess@example.org", html: String = "<p>Hello Tess</p>", open: Boolean = true, id: String = draftId) =
-        """{"id":"$id","account":"me@example.com","kind":"reply","route":"reply:t1","threadId":"t1","inReplyTo":"gmail:me@example.com:m:1",""" +
+    private fun draft(
+        to: String = "tess@example.org", html: String = "<p>Hello Tess</p>", open: Boolean = true, id: String = draftId, rev: Long = 1,
+        account: String = "me@example.com",
+    ) =
+        """{"id":"$id","rev":$rev,"account":"$account","kind":"reply","route":"reply:t1","threadId":"t1","inReplyTo":"gmail:me@example.com:m:1",""" +
             """"to":"$to","cc":"","bcc":"","subject":"Re: Hi","html":"$html","attachments":[],"sendId":"$sendId","open":$open}"""
 
     private fun call(port: Int, method: String, path: String, body: String? = null, withSecret: Boolean = true): Pair<Int, Map<String, Any?>> {
@@ -87,7 +90,7 @@ class ApiDraftsTest {
         assertTrue((saved["modifiedAt"] as Number).toLong() > 0)
         assertEquals(acct, store.draft(draftId)!!.account)
 
-        assertEquals(200, call(port, "PUT", "/api/drafts/$draftId", draft(to = "kai@example.org", html = "<p>Hello Kai</p>", open = false)).first)
+        assertEquals(200, call(port, "PUT", "/api/drafts/$draftId", draft(to = "kai@example.org", html = "<p>Hello Kai</p>", open = false, rev = 2)).first)
         val one = listed(port).single()
         assertEquals("kai@example.org", one["to"])
         assertEquals("<p>Hello Kai</p>", one["html"])
@@ -144,7 +147,7 @@ class ApiDraftsTest {
         assertEquals(502, send(port).first)
         assertEquals("tess@example.org", store.draft(draftId)!!.to)
         // Still saved as it changes.
-        assertEquals(200, call(port, "PUT", "/api/drafts/$draftId", draft(to = "kai@example.org")).first)
+        assertEquals(200, call(port, "PUT", "/api/drafts/$draftId", draft(to = "kai@example.org", rev = 2)).first)
     }
 
     @Test
@@ -171,5 +174,54 @@ class ApiDraftsTest {
         call(port, "PUT", "/api/drafts/$draftId", draft())
         store.removeAccount(acct)
         assertTrue(listed(port).isEmpty())
+    }
+
+    @Test
+    fun `a save older than what is kept changes nothing, and is answered with what is kept`() {
+        val port = serve()
+        assertEquals(3L, (call(port, "PUT", "/api/drafts/$draftId", draft(to = "kai@example.org", rev = 3)).second["rev"] as Number).toLong())
+        // A retry or a slow save of an earlier version, landing late: what is kept is newer, and stays.
+        for (rev in listOf(2L, 3L)) {
+            val (status, answer) = call(port, "PUT", "/api/drafts/$draftId", draft(to = "tess@example.org", rev = rev))
+            assertEquals(200, status)
+            assertEquals(3L, (answer["rev"] as Number).toLong())
+            assertEquals("kai@example.org", answer["to"])
+        }
+        assertEquals("kai@example.org", store.draft(draftId)!!.to)
+        assertEquals(200, call(port, "PUT", "/api/drafts/$draftId", draft(to = "ana@example.org", rev = 4)).first)
+        assertEquals("ana@example.org", store.draft(draftId)!!.to)
+        assertEquals(4L, store.draft(draftId)!!.rev)
+    }
+
+    @Test
+    fun `a draft for an account not signed in is refused for good, and none is made`() {
+        val port = serve()
+        val (status, answer) = call(port, "PUT", "/api/drafts/$draftId", draft(account = "gone@example.com"))
+        assertEquals(422, status)
+        assertTrue((answer["error"] as String).isNotEmpty())
+        assertNull(store.draft(draftId))
+        // Signed out while it was being written: a save after that doesn't make it again.
+        call(port, "PUT", "/api/drafts/$draftId", draft())
+        store.removeAccount(acct)
+        assertEquals(422, call(port, "PUT", "/api/drafts/$draftId", draft(rev = 2)).first)
+        assertNull(store.draft(draftId))
+    }
+
+    @Test
+    fun `a draft kept before drafts had revisions reads as revision 0, and the next save replaces it`() {
+        store.transaction {
+            store.count(
+                """CREATE (d:Draft {id: ${'$'}id, account: ${'$'}a, kind: 'new', route: 'new', to: 'old@example.org', cc: '', bcc: '', subject: '',
+                   html: '', attachments: [], open: true, modifiedAt: 1}) RETURN count(d)""",
+                mapOf("id" to draftId, "a" to acct),
+            )
+        }
+        val kept = store.draft(draftId)!!
+        assertEquals(0L, kept.rev)
+        assertEquals("old@example.org", kept.to)
+        val port = serve()
+        assertEquals(0L, (listed(port).single()["rev"] as Number).toLong())
+        assertEquals(200, call(port, "PUT", "/api/drafts/$draftId", draft(rev = 1)).first)
+        assertEquals("tess@example.org", store.draft(draftId)!!.to)
     }
 }

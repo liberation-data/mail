@@ -7,6 +7,7 @@ import type { Outgoing, SendResult } from './source'
 
 const draft = (over: Partial<Draft> = {}): Draft => ({
   id: 'd-0000000000000001',
+  rev: 1,
   account: 'me@example.com',
   kind: 'reply',
   route: 'reply:t1',
@@ -473,6 +474,154 @@ describe('drafts: the service away', () => {
     expect(storageCopies(() => store).list().map(d => d.html)).not.toContain('<p>Hello</p>')
   })
 
+  it('a copy no newer than the service\'s draft is dropped at start: the service had it after all, its answer lost', async () => {
+    const { mem, state, backend } = flaky()
+    state.away = false
+    await mem.save(draft({ rev: 3, html: '<p>Hello Tess, see you Friday</p>' }))
+    const store = storage()
+    storageCopies(() => store).put(draft({ rev: 2, html: '<p>Hello</p>' }))
+    storageCopies(() => store).put(draft({ id: 'e-0000000000000001', rev: 3, html: '<p>Same</p>' }))
+    await mem.save(draft({ id: 'e-0000000000000001', rev: 3, html: '<p>Same</p>' }))
+    const next = createDrafts({ backend, copies: storageCopies(() => store) })
+    await next.load()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(next.get('d-0000000000000001')?.html).toBe('<p>Hello Tess, see you Friday</p>')
+    expect(mem.kept.get('d-0000000000000001')?.html).toBe('<p>Hello Tess, see you Friday</p>')
+    expect(store.length).toBe(0)
+    expect(next.dirty).toBe(false)
+  })
+
+  it('a copy newer than the service\'s is merged at start, saved, and the draft goes on from there', async () => {
+    const { mem, state, backend } = flaky()
+    state.away = false
+    await mem.save(draft({ rev: 3, html: '<p>Hello</p>' }))
+    const store = storage()
+    storageCopies(() => store).put(draft({ rev: 5, html: '<p>Hello Tess, see you Friday</p>' }))
+    const next = createDrafts({ backend, copies: storageCopies(() => store) })
+    await next.load()
+    expect(next.get('d-0000000000000001')?.html).toBe('<p>Hello Tess, see you Friday</p>')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(mem.kept.get('d-0000000000000001')).toMatchObject({ html: '<p>Hello Tess, see you Friday</p>', rev: 6 })
+    expect(store.length).toBe(0)
+    // Typed on: the next version is newer still.
+    next.change('d-0000000000000001', () => draft({ html: '<p>Hello Tess, see you Friday at 6</p>' }))
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(mem.kept.get('d-0000000000000001')).toMatchObject({ html: '<p>Hello Tess, see you Friday at 6</p>', rev: 7 })
+  })
+
+  it('a draft opened again goes on from its revision, so its next save is kept', async () => {
+    const mem = memoryBackend()
+    await mem.save(draft({ rev: 41, html: '<p>Hello</p>', open: false }))
+    const drafts = createDrafts({ backend: mem })
+    await drafts.load()
+    drafts.change('d-0000000000000001', () => draft({ html: '<p>Hello again</p>' }))
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(mem.kept.get('d-0000000000000001')).toMatchObject({ html: '<p>Hello again</p>', rev: 42 })
+  })
+
+  it('a retry saves the draft as it is then, as a newer revision than the try that failed', async () => {
+    const { mem, state, backend } = flaky()
+    const sent: Draft[] = []
+    const watching: DraftBackend = { ...backend, save: d => (sent.push(d), backend.save(d)) }
+    const drafts = createDrafts({ backend: watching, copies: storageCopies(() => storage()) })
+    let now = draft({ html: '<p>Hello</p>' })
+    drafts.change(now.id, () => now)
+    await vi.advanceTimersByTimeAsync(1000)
+    now = { ...now, html: '<p>Hello Tess</p>' }
+    state.away = false
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(sent.map(d => [d.rev, d.html])).toEqual([
+      [1, '<p>Hello</p>'],
+      [2, '<p>Hello Tess</p>'],
+    ])
+    expect(mem.kept.get(now.id)).toMatchObject({ rev: 2, html: '<p>Hello Tess</p>' })
+  })
+
+  it('a slow save answered after a newer one was kept changes nothing: the newer stays, shown and kept', async () => {
+    const mem = memoryBackend()
+    const answers: Array<() => void> = []
+    const backend: DraftBackend = { ...mem, save: d => new Promise(resolve => answers.push(() => void mem.save(d).then(resolve))) }
+    const drafts = createDrafts({ backend })
+    // The older version reaches the service last (a keepalive save as the page went, say).
+    await mem.save(draft({ rev: 2, html: '<p>Newer</p>' }))
+    drafts.change('d-0000000000000001', () => draft({ html: '<p>Older</p>' }))
+    void drafts.flush('d-0000000000000001')
+    await vi.advanceTimersByTimeAsync(0)
+    answers[0]!()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(mem.kept.get('d-0000000000000001')?.html).toBe('<p>Newer</p>')
+    expect(drafts.get('d-0000000000000001')?.html).toBe('<p>Newer</p>')
+    // And the page's next version is newer than what the service holds.
+    drafts.change('d-0000000000000001', () => draft({ html: '<p>Newest</p>' }))
+    void drafts.flush('d-0000000000000001')
+    await vi.advanceTimersByTimeAsync(0)
+    answers[1]!()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(mem.kept.get('d-0000000000000001')).toMatchObject({ rev: 3, html: '<p>Newest</p>' })
+  })
+
+  it('a copy for an account signed out since is dropped at start, not saved', async () => {
+    const { mem, state, backend } = flaky()
+    state.away = false
+    const store = storage()
+    storageCopies(() => store).put(draft({ account: 'gone@example.com', html: '<p>For a signed-out account</p>' }))
+    storageCopies(() => store).put(draft({ id: 'n-0000000000000001', account: null, html: '<p>No account chosen yet</p>' }))
+    storageCopies(() => store).put(draft({ id: 'm-0000000000000001', account: 'Me@Example.com', html: '<p>Mine</p>' }))
+    const next = createDrafts({ backend, copies: storageCopies(() => store), accounts: async () => ['me@example.com'] })
+    await next.load()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(next.get('d-0000000000000001')).toBeUndefined()
+    expect([...mem.kept.keys()].sort()).toEqual(['m-0000000000000001', 'n-0000000000000001'])
+    expect(store.length).toBe(0)
+  })
+
+  it('a copy refused for good at start (its account signed out) is dropped from the list too', async () => {
+    const { state, backend } = flaky()
+    state.away = false
+    state.refuse = true
+    const store = storage()
+    storageCopies(() => store).put(draft({ html: '<p>Refused</p>' }))
+    // The accounts couldn't be read: the service decides, and refuses it.
+    const next = createDrafts({ backend, copies: storageCopies(() => store), accounts: async () => null })
+    await next.load()
+    expect(next.get('d-0000000000000001')).toBeDefined()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(next.get('d-0000000000000001')).toBeUndefined()
+    expect(next.items).toEqual([])
+    expect(store.length).toBe(0)
+    expect(next.dirty).toBe(false)
+  })
+
+  it('drops a copy that is not a whole draft, whatever is wrong with it', () => {
+    const store = storage()
+    const whole = draft()
+    const bad: Record<string, unknown> = {
+      'not JSON': '{',
+      'not an object': '"text"',
+      'an array': '[]',
+      'no revision': JSON.stringify({ ...whole, rev: undefined }),
+      'a revision of 0': JSON.stringify({ ...whole, rev: 0 }),
+      'a fractional revision': JSON.stringify({ ...whole, rev: 1.5 }),
+      'another id': JSON.stringify({ ...whole, id: 'x-0000000000000001' }),
+      'a kind Compose has not': JSON.stringify({ ...whole, kind: 'other' }),
+      'a field of the wrong type': JSON.stringify({ ...whole, to: 7 }),
+      'a missing field': JSON.stringify({ ...whole, subject: undefined }),
+      'files not ids': JSON.stringify({ ...whole, attachments: [1] }),
+      'open not true or false': JSON.stringify({ ...whole, open: 'yes' }),
+      'no time': JSON.stringify({ ...whole, modifiedAt: null }),
+    }
+    for (const [i, value] of Object.values(bad).entries()) {
+      const id = `b-${String(i).padStart(16, '0')}`
+      const v = String(value).replace('"d-0000000000000001"', JSON.stringify(id))
+      store.setItem(`mail.draftCopy:${id}`, v)
+    }
+    store.setItem('mail.draftCopy:d-0000000000000001', JSON.stringify(whole))
+    store.setItem('something.else', 'kept')
+    expect(storageCopies(() => store).list()).toEqual([whole])
+    expect(store.length).toBe(2)
+    expect(store.getItem('something.else')).toBe('kept')
+  })
+
   it('quitting with the service there leaves no copy', async () => {
     const { state, backend } = flaky()
     state.away = false
@@ -506,7 +655,7 @@ describe('drafts: the service', () => {
 
   it('says a save was refused for good (sent, gone) with null, and one to try again (away, failing) by rejecting', async () => {
     const answering = (status: number) => serviceBackend((async () => new Response('{}', { status })) as typeof fetch)
-    for (const status of [409, 404, 410, 400]) expect(await answering(status).save(draft())).toBeNull()
+    for (const status of [409, 422, 404, 410, 400]) expect(await answering(status).save(draft())).toBeNull()
     for (const status of [500, 503, 408, 429]) await expect(answering(status).save(draft())).rejects.toBeInstanceOf(NotSavedYet)
     await expect(serviceBackend((async () => Promise.reject(new Error('away'))) as typeof fetch).save(draft())).rejects.toBeInstanceOf(NotSavedYet)
   })

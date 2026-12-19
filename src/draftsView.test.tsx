@@ -7,6 +7,7 @@ import { DRAFTS_EMPTY, SavedDrafts } from './draftsView'
 
 const draft = (over: Partial<Draft>): Draft => ({
   id: 'd-0000000000000001',
+  rev: 1,
   account: 'me@example.com',
   kind: 'new',
   route: 'new',

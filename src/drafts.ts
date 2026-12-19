@@ -10,14 +10,22 @@
  * A save the service can't take now (away, too slow, a 5xx) is tried again, as the draft is then, after 1 s, 2 s, 5 s
  * and every 10 s while the draft is there; meanwhile its text is copied to the page's own storage (owner-only, in
  * the app's profile), so it survives Mail quitting with the service away, and is saved from there at the next start.
- * The copy is deleted once the service has it. One refused for good (409: sent; 404, 410: gone) isn't tried again.
+ * The copy is deleted once the service has it. One refused for good (409: sent; 422: its account isn't signed in;
+ * 404, 410: gone) isn't tried again.
+ *
+ * Which version is newest is never left to timing: each version saved carries a revision (`rev`), counted up here,
+ * and the service keeps a save only over an older one (an older one is answered with what it keeps). A copy here is
+ * used at start only if it is newer than the service's; a retry saves the draft as it is then, as a new revision.
  */
 import { useSyncExternalStore } from 'react'
 import type { ComposeMode } from './compose'
+import { refreshAccounts } from './accounts'
 import { SOURCE } from './source'
 
 export interface Draft {
   readonly id: string
+  /** Its revision: counted up here with each version saved; the service keeps a save only over an older one. */
+  readonly rev: number
   /** The address it goes from; null when none is chosen yet. */
   readonly account: string | null
   readonly kind: ComposeMode
@@ -42,12 +50,16 @@ export interface Draft {
   readonly modifiedAt: number
 }
 
+/** A draft as Compose reads it: its revision is given as it is saved. */
+export type DraftInput = Omit<Draft, 'rev'> & { readonly rev?: number }
+
 /** Where drafts are kept: the service, or (the made-up mail, and tests) memory. */
 export interface DraftBackend {
   list(): Promise<Draft[]>
   /**
-   * The draft as kept, or null when it is refused for good (409: its message was sent; 404, 410: it is gone; one the
-   * service can't keep). Rejects (`NotSavedYet`) when it couldn't be saved now (away, too slow, a 5xx): tried again.
+   * The draft as kept: this one, or (its `rev` not newer) the newer one kept already. Null when it is refused for good
+   * (409: its message was sent; 422: its account isn't signed in; 404, 410: it is gone; one the service can't keep).
+   * Rejects (`NotSavedYet`) when it couldn't be saved now (away, too slow, a 5xx): tried again.
    */
   save(draft: Draft): Promise<Draft | null>
   remove(id: string): Promise<void>
@@ -98,6 +110,8 @@ export function memoryBackend(now = () => Date.now()): DraftBackend & { readonly
     kept,
     list: async () => [...kept.values()].sort((a, b) => b.modifiedAt - a.modifiedAt),
     save: async d => {
+      const before = kept.get(d.id)
+      if (before && d.rev <= before.rev) return before
       const saved = { ...d, modifiedAt: now() }
       kept.set(d.id, saved)
       return saved
@@ -142,19 +156,41 @@ export function storageCopies(storage: () => Storage | undefined = () => globalT
     list: () =>
       quietly(s => {
         const found: Draft[] = []
+        const bad: string[] = []
         for (let i = 0; i < s.length; i++) {
           const key = s.key(i)
           if (!key?.startsWith(COPY_KEY)) continue
+          let d: unknown
           try {
-            const d = JSON.parse(s.getItem(key) ?? '') as Draft
-            if (d && typeof d === 'object' && d.id === key.slice(COPY_KEY.length) && typeof d.html === 'string') found.push(d)
+            d = JSON.parse(s.getItem(key) ?? '')
           } catch {
-            // Not one of ours as it should be: left alone.
+            d = null
           }
+          if (isDraft(d) && d.id === key.slice(COPY_KEY.length)) found.push(d)
+          else bad.push(key)
         }
+        // Not a whole draft as this page writes them (damaged, or from an earlier version): never used, so dropped.
+        for (const key of bad) s.removeItem(key)
         return found
       }, []),
   }
+}
+
+const DRAFT_KINDS: readonly string[] = ['new', 'reply', 'replyAll', 'forward']
+const isString = (v: unknown): v is string => typeof v === 'string'
+const isStringOrNull = (v: unknown): v is string | null => v === null || typeof v === 'string'
+
+/** Whether a value read back (a copy in storage) is a whole draft, every field of the right kind. */
+export function isDraft(v: unknown): v is Draft {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return false
+  const d = v as Record<string, unknown>
+  return (
+    isString(d.id) && d.id !== '' && Number.isSafeInteger(d.rev) && (d.rev as number) > 0 && isStringOrNull(d.account) &&
+    isString(d.kind) && DRAFT_KINDS.includes(d.kind) && isString(d.route) && isStringOrNull(d.threadId) &&
+    isStringOrNull(d.inReplyTo) && isString(d.to) && isString(d.cc) && isString(d.bcc) && isString(d.subject) &&
+    isString(d.html) && Array.isArray(d.attachments) && d.attachments.every(isString) && isStringOrNull(d.sendId) &&
+    typeof d.open === 'boolean' && Number.isFinite(d.modifiedAt)
+  )
 }
 
 /** Nothing written in it: no one to send to, no subject, no words, no files. */
@@ -196,17 +232,31 @@ export const asWritten = (before: string | null | undefined, now: string | null 
  * saves the draft before anything renders again).
  */
 export const liveDraft =
-  (fields: { readonly current: Omit<Draft, 'html' | 'sendId'> }, live: () => Pick<Draft, 'html' | 'sendId'>) =>
-  (): Draft => ({ ...fields.current, ...live() })
+  (fields: { readonly current: Omit<DraftInput, 'html' | 'sendId'> }, live: () => Pick<Draft, 'html' | 'sendId'>) =>
+  (): DraftInput => ({ ...fields.current, ...live() })
 
-/** The drafts of one app: the list, and each window's saves. Made separately in tests, with their own backend and clock. */
-export function createDrafts({ backend, delay = SAVE_AFTER_MS, copies }: { backend: DraftBackend; delay?: number; copies?: LocalCopies }) {
+/**
+ * The drafts of one app: the list, and each window's saves. Made separately in tests, with their own backend and clock.
+ * `accounts` gives the addresses Mail is signed in to (null: not known), so a copy kept here for one signed out since
+ * is dropped at start rather than saved.
+ */
+export function createDrafts({
+  backend,
+  delay = SAVE_AFTER_MS,
+  copies,
+  accounts,
+}: {
+  backend: DraftBackend
+  delay?: number
+  copies?: LocalCopies
+  accounts?: () => Promise<readonly string[] | null>
+}) {
   let items: readonly Draft[] = []
   const listeners = new Set<() => void>()
   /** Each draft's change not yet saved: how to read it as it is now. */
-  const pending = new Map<string, () => Draft>()
+  const pending = new Map<string, () => DraftInput>()
   const timers = new Map<string, ReturnType<typeof setTimeout>>()
-  /** Each draft's saves and removal, one after another, so an older save never lands after a newer one or a removal. */
+  /** Each draft's saves and removal, one after another, so a save on its way never makes a removed draft again. */
   const chains = new Map<string, Promise<unknown>>()
   /** Drafts discarded or sent: a save still to come for one is dropped. */
   const gone = new Set<string>()
@@ -214,23 +264,31 @@ export function createDrafts({ backend, delay = SAVE_AFTER_MS, copies }: { backe
   const failures = new Map<string, number>()
   /** Drafts waiting only for a failed save to be tried again (no change since): not shown as changed again. */
   const retries = new Set<string>()
-  /**
-   * Each draft's last local copy (a count, and the save it copies if it is one on its way): a save removes the copy
-   * only if it read the draft after the copy was made, or is the save copied.
-   */
-  const copied = new Map<string, { readonly made: number; readonly of?: Draft }>()
-  let copiesMade = 0
-  /** Each draft's save on its way, as it was read: copied if Mail quits before the service has answered it. */
-  const saving = new Map<string, Draft>()
-  const copy = (d: Draft, of?: Draft) => {
-    if (!copies) return
-    copies.put({ ...d, modifiedAt: Math.max(d.modifiedAt, Date.now()) })
-    copied.set(d.id, { made: ++copiesMade, of })
+  /** Each draft's newest revision known: given here to a version saved, or the service's. */
+  const revs = new Map<string, number>()
+  /** Each draft's newest version saved and not yet answered: copied here if Mail quits before the service answers. */
+  const unanswered = new Map<string, Draft>()
+  /** The revision of each draft's copy here. */
+  const copyRevs = new Map<string, number>()
+
+  const known = (id: string, rev: number) => revs.set(id, Math.max(revs.get(id) ?? 0, rev))
+  /** The draft as read now, as its next revision. */
+  const revise = (id: string, d: DraftInput): Draft => {
+    const rev = (revs.get(id) ?? 0) + 1
+    revs.set(id, rev)
+    return { ...d, rev }
   }
-  const uncopy = (id: string, readAfter = Infinity, saved?: Draft) => {
-    const c = copied.get(id)
-    if (c && c.made > readAfter && c.of !== saved) return
-    copied.delete(id)
+  /** Kept here until the service has it, unless the copy here is as new already. */
+  const copy = (d: Draft) => {
+    if (!copies || d.rev <= (copyRevs.get(d.id) ?? 0)) return
+    copies.put({ ...d, modifiedAt: Math.max(d.modifiedAt, Date.now()) })
+    copyRevs.set(d.id, d.rev)
+  }
+  /** The copy here goes once the service has answered for its revision (`upTo`), or at once (Discard, a send). */
+  const uncopy = (id: string, upTo = Infinity) => {
+    const rev = copyRevs.get(id)
+    if (upTo !== Infinity && (rev === undefined || rev > upTo)) return
+    copyRevs.delete(id)
     copies?.remove(id)
   }
   /** Windows closing, each draft's last step: run a moment later, unless the window comes back (React's StrictMode remounts). */
@@ -262,9 +320,8 @@ export function createDrafts({ backend, delay = SAVE_AFTER_MS, copies }: { backe
     const read = pending.get(id)
     pending.delete(id)
     if (!read || gone.has(id)) return chains.get(id)?.then(() => {}) ?? Promise.resolve()
-    const draft = read()
-    const readAfter = copiesMade
-    saving.set(id, draft)
+    const draft = revise(id, read())
+    unanswered.set(id, draft)
     // Shown at once, the service's time following once it is kept; a try again changes nothing to show.
     if (!retries.delete(id)) put({ ...draft, modifiedAt: Math.max(draft.modifiedAt, Date.now()) })
     return chain(id, async () => {
@@ -273,13 +330,13 @@ export function createDrafts({ backend, delay = SAVE_AFTER_MS, copies }: { backe
       try {
         kept = await backend.save(draft)
       } catch {
-        if (saving.get(id) === draft) saving.delete(id)
+        // A newer version read since is on its way, and is tried again as its own.
+        const newer = unanswered.get(id) !== draft
+        if (!newer) unanswered.delete(id)
         if (gone.has(id)) return
-        // Kept here until the service has it, and tried again as it is then (a newer change is saved as its own). A
-        // newer save already on its way is what is copied, and is tried again as its own: never this older text.
-        const newer = saving.get(id)
-        copy(pending.get(id)?.() ?? newer ?? draft, pending.has(id) ? undefined : newer)
+        copy(draft)
         if (newer) return
+        // Tried again as the draft is then, as a new revision.
         if (!pending.has(id)) {
           pending.set(id, read)
           retries.add(id)
@@ -289,11 +346,16 @@ export function createDrafts({ backend, delay = SAVE_AFTER_MS, copies }: { backe
         if (!timers.has(id)) timers.set(id, setTimeout(() => void save(id), RETRY_MS[Math.min(failed, RETRY_MS.length) - 1]))
         return
       }
-      if (saving.get(id) === draft) saving.delete(id)
+      if (unanswered.get(id) === draft) unanswered.delete(id)
       failures.delete(id)
-      // Kept, or refused for good (sent, gone): either way no copy is needed.
-      uncopy(id, readAfter, draft)
-      if (kept && !gone.has(id)) put(kept)
+      // Kept (this version, or a newer one kept already), or refused for good: a copy no newer isn't needed.
+      uncopy(id, draft.rev)
+      if (gone.has(id)) return
+      if (kept) {
+        known(id, kept.rev)
+        // Shown unless a newer version is shown already (read since, on its way).
+        if (kept.rev >= (items.find(x => x.id === id)?.rev ?? 0)) put(kept)
+      } else if (!pending.has(id) && !unanswered.has(id)) drop(id)
     })
   }
 
@@ -305,7 +367,7 @@ export function createDrafts({ backend, delay = SAVE_AFTER_MS, copies }: { backe
     pending.delete(id)
     failures.delete(id)
     retries.delete(id)
-    saving.delete(id)
+    unanswered.delete(id)
     uncopy(id)
     drop(id)
     return chain(id, () => backend.remove(id))
@@ -319,21 +381,36 @@ export function createDrafts({ backend, delay = SAVE_AFTER_MS, copies }: { backe
     /** The drafts kept, read once at start (and again if asked). */
     async load(): Promise<readonly Draft[]> {
       const list = await backend.list()
-      // A draft changed here since is newer than what was read; a copy kept here when the service was away (Mail quit
-      // before it came back) is newer than the service's, and is saved to it now.
-      const fresh = (d: Draft) => !pending.has(d.id) && !gone.has(d.id) && !items.some(x => x.id === d.id)
-      const kept = (copies?.list() ?? []).filter(fresh)
-      for (const d of kept) {
-        copied.set(d.id, { made: ++copiesMade })
-        pending.set(d.id, () => d)
-        timers.set(d.id, setTimeout(() => void save(d.id), 0))
+      const signedIn = (await accounts?.().catch(() => null))?.map(a => a.toLowerCase()) ?? null
+      // A draft opened again continues from its revision.
+      for (const d of list) known(d.id, d.rev)
+      // A draft changed here since is newer than what was read.
+      const fresh = (id: string) => !pending.has(id) && !gone.has(id) && !items.some(x => x.id === id)
+      const listed = list.filter(d => fresh(d.id))
+      const theirs = new Map(list.map(d => [d.id, d.rev]))
+      const merged: Draft[] = []
+      for (const c of copies?.list() ?? []) {
+        if (!fresh(c.id)) continue
+        // A copy kept here when the service was away (Mail quit before it came back) is used only when newer than the
+        // service's: the service may have had it after all, its answer lost. One for an account signed out since
+        // couldn't be kept. Either way it is dropped.
+        const older = c.rev <= (theirs.get(c.id) ?? 0)
+        if (older || (c.account && signedIn && !signedIn.includes(c.account.toLowerCase()))) {
+          copies?.remove(c.id)
+          continue
+        }
+        copyRevs.set(c.id, c.rev)
+        known(c.id, c.rev)
+        merged.push(c)
+        pending.set(c.id, () => c)
+        timers.set(c.id, setTimeout(() => void save(c.id), 0))
       }
-      const copiedIds = new Set(kept.map(d => d.id))
-      set([...kept, ...list.filter(d => fresh(d) && !copiedIds.has(d.id)), ...items].sort((a, b) => b.modifiedAt - a.modifiedAt))
+      const mergedIds = new Set(merged.map(d => d.id))
+      set([...merged, ...listed.filter(d => !mergedIds.has(d.id)), ...items].sort((a, b) => b.modifiedAt - a.modifiedAt))
       return items
     },
     /** A change to a draft: it is saved `delay` after the last one, as `read` gives it then. */
-    change(id: string, read: () => Draft) {
+    change(id: string, read: () => DraftInput) {
       gone.delete(id)
       retries.delete(id)
       pending.set(id, read)
@@ -343,21 +420,15 @@ export function createDrafts({ backend, delay = SAVE_AFTER_MS, copies }: { backe
     /** Saves a draft's change now (its window closing, a send): resolves once it is kept. */
     flush: (id: string) => save(id),
     /**
-     * Every change not yet saved, now (Mail quitting, the page going), each copied here first in case the service
-     * doesn't answer in time. Resolves once each is kept or has failed, with the ids of those the service didn't take.
+     * Every change not yet saved, now (Mail quitting, the page going), each copied here as it is read, in case the
+     * service doesn't answer in time. Resolves once each is kept or has failed, with the ids of those the service
+     * didn't take.
      */
     flushAll(): Promise<string[]> {
       runClosings()
-      for (const id of new Set([...pending.keys(), ...saving.keys()])) {
-        const read = pending.get(id)
-        const onItsWay = saving.get(id)
-        if (gone.has(id)) continue
-        if (read) copy(read())
-        else if (onItsWay) copy(onItsWay, onItsWay)
-      }
-      return Promise.all([...new Set([...pending.keys(), ...chains.keys()])].map(id => save(id))).then(() =>
-        [...pending.keys()].filter(id => !gone.has(id)),
-      )
+      const saving = [...new Set([...pending.keys(), ...chains.keys()])].map(id => save(id))
+      for (const d of unanswered.values()) if (!gone.has(d.id)) copy(d)
+      return Promise.all(saving).then(() => [...pending.keys()].filter(id => !gone.has(id)))
     },
     /** A window showing the draft has opened: listed as open at once, and a closing of it just before is called off. */
     opened(id: string) {
@@ -432,4 +503,8 @@ export async function reopenDrafts(drafts: Drafts, open: (route: string) => void
 }
 
 /** The app's drafts: the service's with real mail; the made-up mail's are kept only while the page is open. */
-export const drafts = createDrafts(SOURCE === 'service' ? { backend: serviceBackend(), copies: storageCopies() } : { backend: memoryBackend() })
+export const drafts = createDrafts(
+  SOURCE === 'service'
+    ? { backend: serviceBackend(), copies: storageCopies(), accounts: async () => (await refreshAccounts())?.accounts.map(a => a.email) ?? null }
+    : { backend: memoryBackend() },
+)

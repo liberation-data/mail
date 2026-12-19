@@ -11,7 +11,7 @@ import { loadBodies, SOURCE } from './source'
 import { originalRoute, outbox, takenBack } from './outbox'
 import { asWritten, draftIdOf, drafts, isBlank, liveDraft, triesBefore } from './drafts'
 import { deleteDraft } from './draftsView'
-import type { Draft } from './drafts'
+import type { DraftInput } from './drafts'
 import { canSendFrom, useAccounts } from './accounts'
 import type { EditorHandle } from '@liberation-data/desk/editor'
 import { askForThread, Avatar, FileThumb, fullDate, MODELS, ModelNote, SHOW_THREAD, when } from './ui'
@@ -388,7 +388,7 @@ export function Compose() {
   const html = useRef(restored?.message.html ?? kept?.html ?? null)
   // Send pressed (now, or before it was kept): the draft carries its send id, so sending it after a restart is a retry.
   const pressedSend = useRef(Boolean(restored || kept?.sendId))
-  const fields = useRef<Omit<Draft, 'html' | 'sendId'>>(null as unknown as Omit<Draft, 'html' | 'sendId'>)
+  const fields = useRef<Omit<DraftInput, 'html' | 'sendId'>>(null as unknown as Omit<DraftInput, 'html' | 'sendId'>)
   fields.current = {
     id: draftId.current,
     account: from,

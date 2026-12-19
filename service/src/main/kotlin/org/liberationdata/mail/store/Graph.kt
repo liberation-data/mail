@@ -323,6 +323,11 @@ data class PictureNode(
 data class DraftNode(
     /** Made by Compose (a UUID). */
     @NodeId @Unique val id: String,
+    /**
+     * Its revision: Compose counts up with each version it saves, and a save is kept only over an older one, so the
+     * newest wins whatever order saves arrive in. 0 on a draft kept before drafts had revisions.
+     */
+    val rev: Long = 0,
     /** The account it goes from (`gmail:<address>`), or null when none was chosen yet. */
     @RangeIndex val account: String? = null,
     /** new, reply, replyAll or forward. */

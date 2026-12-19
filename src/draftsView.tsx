@@ -5,14 +5,14 @@
 import { Button, menuAction, useContextMenu, useToast } from '@liberation-data/desk/react'
 import { Icon } from './icons'
 import { closedDrafts, draftRoute, drafts as appDrafts, textOf, useDrafts } from './drafts'
-import type { Draft, Drafts } from './drafts'
+import type { Draft, DraftInput, Drafts } from './drafts'
 import { when } from './ui'
 
 /** Who a draft goes to, as its row shows it. */
 export const draftTo = (d: Draft): string => d.to.trim() || 'No recipients'
 
 /** Deletes a draft, saying so with Undo, which keeps it again (in Drafts). */
-export function deleteDraft(d: Draft, toast: ReturnType<typeof useToast>, drafts: Drafts = appDrafts) {
+export function deleteDraft(d: DraftInput, toast: ReturnType<typeof useToast>, drafts: Drafts = appDrafts) {
   void drafts.remove(d.id)
   toast.show({
     message: 'Draft deleted.',

@@ -96,7 +96,9 @@ import java.util.concurrent.TimeUnit
  *                                       each thread's Gmail or IMAP server (see ThreadChange); gives {failed: [{id, error}]}
  *   GET /api/drafts                     the messages being written, kept on this computer only (#42): {drafts: [DraftJson]},
  *                                       the most recently changed first
- *   PUT /api/drafts/<id>                JSON DraftJson: keeps it, in place of what was kept under the id; gives it
+ *   PUT /api/drafts/<id>                JSON DraftJson: keeps it, in place of what was kept under the id, if its `rev`
+ *                                       is greater; gives what is kept then (an older save: the newer draft, unchanged).
+ *                                       409: its message has been sent; 422: its account isn't signed in
  *   DELETE /api/drafts/<id>             forgets it (Discard); a send that went (POST /api/send naming it as `draft`)
  *                                       forgets it too
  *
@@ -166,6 +168,8 @@ data class BodyJson(val id: String, val text: String?, val html: String?, val re
  */
 data class DraftJson(
     val id: String,
+    /** Its revision ([DraftNode.rev]): Compose's count of the versions it saved. */
+    val rev: Long = 0,
     val account: String? = null,
     val kind: String,
     val route: String,
@@ -590,23 +594,31 @@ class ApiServer(
                 if (given.id != rest || given.kind !in DRAFT_KINDS || given.attachments.size > 100 || given.sendId?.let { !SEND_ID.matches(it) } == true) {
                     return send(ex, 400, mapOf("error" to "Not a draft Mail can keep."))
                 }
-                // Its message has gone: a save that was on its way must not bring it back.
-                if (rest in sentDrafts) return send(ex, 409, mapOf("error" to "This message has been sent."))
                 val account = given.account?.trim()?.takeIf { it.isNotEmpty() }?.let { accounts?.idOf(it) ?: Ids.account(it) }
                 val node = DraftNode(
-                    id = rest, account = account, kind = given.kind, route = given.route.take(2048), threadId = given.threadId, inReplyTo = given.inReplyTo,
-                    to = given.to, cc = given.cc, bcc = given.bcc, subject = given.subject, html = given.html, attachments = given.attachments,
-                    sendId = given.sendId, open = given.open, modifiedAt = System.currentTimeMillis(),
+                    id = rest, rev = given.rev, account = account, kind = given.kind, route = given.route.take(2048), threadId = given.threadId,
+                    inReplyTo = given.inReplyTo, to = given.to, cc = given.cc, bcc = given.bcc, subject = given.subject, html = given.html,
+                    attachments = given.attachments, sendId = given.sendId, open = given.open, modifiedAt = System.currentTimeMillis(),
                 )
-                store.saveDraft(node)
-                send(ex, 200, node.json())
+                // Checked and kept in one transaction, so a send or a sign-out between the two can't be undone by it.
+                val (status, answer) = store.transaction {
+                    when {
+                        // Its message has gone: a save that was on its way must not bring it back.
+                        rest in sentDrafts -> 409 to mapOf("error" to "This message has been sent.")
+                        // Signed out (its drafts went with it), or never signed in: kept for no account, it would stay.
+                        account != null && store.account(account) == null -> 422 to mapOf("error" to "This draft's account isn't signed in to Mail.")
+                        // An older version than the one kept (a retry, or a slow save landing late): the kept one is the answer.
+                        else -> 200 to store.saveDraftIfNewer(node).json()
+                    }
+                }
+                send(ex, status, answer)
             }
             else -> send(ex, 405, mapOf("error" to "GET, PUT or DELETE"))
         }
     }
 
     private fun DraftNode.json() = DraftJson(
-        id = id, account = account?.let(Ids::emailOf), kind = kind, route = route, threadId = threadId, inReplyTo = inReplyTo,
+        id = id, rev = rev, account = account?.let(Ids::emailOf), kind = kind, route = route, threadId = threadId, inReplyTo = inReplyTo,
         to = to, cc = cc, bcc = bcc, subject = subject, html = html, attachments = attachments, sendId = sendId, open = open, modifiedAt = modifiedAt,
     )
 
@@ -643,8 +655,12 @@ class ApiServer(
             // A draft that can't be deleted is no reason to answer that the message wasn't sent: it comes back at the next
             // start, its send then a retry, looked for before it is sent again.
             request.draft?.let { draft ->
-                sentDrafts += draft
-                runCatching { store.deleteDraft(draft) }
+                runCatching {
+                    store.transaction {
+                        sentDrafts += draft
+                        store.deleteDraft(draft)
+                    }
+                }.onFailure { sentDrafts += draft }
             }
             send(ex, 200, mapOf("id" to id))
         } catch (e: SendRefusedException) {

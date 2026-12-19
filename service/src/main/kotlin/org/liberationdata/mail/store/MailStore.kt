@@ -123,9 +123,14 @@ class MailStore(file: Path) : AutoCloseable {
         QuerySpecification.withStatement("MATCH (d:Draft {id: \$id}) RETURN properties(d)").bind(mapOf("id" to id)).transform(DraftNode::class.java),
     ).firstOrNull()
 
-    /** Keeps [d] as given, in place of what was kept under its id (a field left empty is emptied). */
-    fun saveDraft(d: DraftNode) {
-        transaction { gom.save(d, nullPolicy = NullPolicy.CLEAR) }
+    /**
+     * Keeps [d] as given, in place of what was kept under its id (a field left empty is emptied), when it is newer: its
+     * [DraftNode.rev] greater than the kept one's. Gives what is kept after: [d], or the newer one that stays.
+     */
+    fun saveDraftIfNewer(d: DraftNode): DraftNode = transaction {
+        val kept = draft(d.id)
+        if (kept != null && d.rev <= kept.rev) kept
+        else d.also { gom.save(it, nullPolicy = NullPolicy.CLEAR) }
     }
 
     /** Forgets a draft: true if there was one. */
