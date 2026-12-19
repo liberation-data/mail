@@ -446,6 +446,33 @@ describe('drafts: the service away', () => {
     expect(storageCopies(() => store).list().map(d => d.html)).toEqual([typed.html])
   })
 
+  it('a slow save failing after a newer one was asked for leaves no older copy to overwrite the newer one at the next start', async () => {
+    const mem = memoryBackend()
+    const answers: Array<(ok: boolean) => void> = []
+    const backend: DraftBackend = {
+      list: mem.list,
+      save: d =>
+        new Promise((resolve, reject) => answers.push(ok => (ok ? void mem.save(d).then(resolve) : reject(new NotSavedYet('away'))))),
+      remove: mem.remove,
+    }
+    const store = storage()
+    const drafts = createDrafts({ backend, copies: storageCopies(() => store) })
+    let now = draft({ html: '<p>Hello</p>' })
+    drafts.change(now.id, () => now)
+    await vi.advanceTimersByTimeAsync(1000)
+    // Typed on while the first save waits: the newer save is read, and waits behind it.
+    now = { ...now, html: '<p>Hello Tess, see you Friday</p>' }
+    drafts.change(now.id, () => now)
+    await vi.advanceTimersByTimeAsync(1000)
+    answers[0]!(false)
+    await vi.advanceTimersByTimeAsync(0)
+    answers[1]!(true)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(mem.kept.get(now.id)?.html).toBe(now.html)
+    // Mail stops here without a quit's save (a crash): what is copied must not be older than what the service has.
+    expect(storageCopies(() => store).list().map(d => d.html)).not.toContain('<p>Hello</p>')
+  })
+
   it('quitting with the service there leaves no copy', async () => {
     const { state, backend } = flaky()
     state.away = false

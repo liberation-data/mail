@@ -275,8 +275,11 @@ export function createDrafts({ backend, delay = SAVE_AFTER_MS, copies }: { backe
       } catch {
         if (saving.get(id) === draft) saving.delete(id)
         if (gone.has(id)) return
-        // Kept here until the service has it, and tried again as it is then (a newer change is saved as its own).
-        copy(pending.get(id)?.() ?? draft)
+        // Kept here until the service has it, and tried again as it is then (a newer change is saved as its own). A
+        // newer save already on its way is what is copied, and is tried again as its own: never this older text.
+        const newer = saving.get(id)
+        copy(pending.get(id)?.() ?? newer ?? draft, pending.has(id) ? undefined : newer)
+        if (newer) return
         if (!pending.has(id)) {
           pending.set(id, read)
           retries.add(id)
