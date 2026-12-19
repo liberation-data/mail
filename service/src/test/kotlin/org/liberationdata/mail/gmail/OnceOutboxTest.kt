@@ -198,14 +198,34 @@ class OnceOutboxTest {
     }
 
     @Test
-    fun `messages are told apart by their send id and account, and are forgotten after 30 days`() {
+    fun `messages are told apart by their send id, and are forgotten after 30 days`() {
         var now = 0L
-        val once = OnceOutbox(inner("s1", "s2", "s3", "s4"), find = { _, _ -> null }, clock = { now }, outcomes = OnceOutbox.Outcomes(clock = { now }))
+        val once = OnceOutbox(inner("s1", "s2", "s3"), find = { _, _ -> null }, clock = { now }, outcomes = OnceOutbox.Outcomes(clock = { now }))
         assertEquals("s1", once.send("a", request))
         assertEquals("s2", once.send("a", request.copy(sendId = "7c1d2e3f-0a9b-4c8d")))
-        assertEquals("s3", once.send("b", request))
         now += Duration.ofDays(30).toMillis() + 1
-        assertEquals("s4", once.send("a", request))
+        assertEquals("s3", once.send("a", request))
+    }
+
+    @Test
+    fun `one that may have gone from one account isn't sent from another until the person says so, nor one that went`() {
+        val once = OnceOutbox(inner(SendUncertainException("lost")), find = { _, _ -> null })
+        assertFailsWith<SendUncertainException> { once.send("gmail:a@example.org", request) }
+        // Edited, with another From.
+        val asked = assertFailsWith<SendUncertainException> { once.send("gmail:b@example.org", request.copy(retry = true)) }
+        assertTrue(asked.looked)
+        assertEquals("The connection was lost, or Mail stopped, as it was being sent. It may have gone from a@example.org: look in that account's Sent", asked.message)
+        assertEquals(1, sends.size)
+        assertEquals("sent1", once.send("gmail:b@example.org", request.copy(retry = true, anyway = true)))
+        assertEquals(Delivered("sent1", already = true), once.deliver("gmail:a@example.org", request.copy(retry = true)))
+        assertEquals(2, sends.size)
+    }
+
+    @Test
+    fun `one turned down from one account is sent from another with nothing asked`() {
+        val once = OnceOutbox(inner(NotSentException("no")), find = { _, _ -> error("not needed") })
+        assertFailsWith<NotSentException> { once.send("gmail:a@example.org", request) }
+        assertEquals("sent1", once.send("gmail:b@example.org", request.copy(retry = true)))
     }
 
     @Test

@@ -145,8 +145,9 @@ class SendOnceTest {
     private inner class Service(val home: Path, val entry: AccountEntry, gmail: String?) {
         val store = MailStore(home.resolve("mail.db"))
         private val secrets = MemorySecrets()
+        private val list = AccountList(home.resolve("accounts.json"))
         val accounts = Accounts(
-            store, secrets, AccountList(home.resolve("accounts.json")).apply { save(listOf(entry)) }, ContentFiles(home), null,
+            store, secrets, list, ContentFiles(home), null,
             gmailFor = { GmailClient(OAuthToken(it), base = gmail ?: error("no Gmail here")) }, signIn = null, sync = false, log = { logged += it },
         )
         private val secret = "s".repeat(64)
@@ -154,12 +155,17 @@ class SendOnceTest {
         private val api = ApiServer(store, null, port, secret = secret, accounts = accounts, log = { logged += it })
 
         init {
+            signIn()
+            api.start()
+            closing += { api.stop(); accounts.runs().forEach { it.stop() }; store.close() }
+        }
+
+        fun signIn() {
+            list.save(listOf(entry))
             if (store.account(entry.id) == null) store.saveAccount(AccountNode(id = entry.id, provider = entry.provider, email = entry.email))
             if (entry.provider == "imap") secrets.put(entry.secretName, "made-up-app-password")
             else accounts.signIns.putToken(entry.email, json.createObjectNode().put("token", "t").put("refresh_token", "rt").put("expiry", "2999-01-01T00:00:00Z"))
             accounts.startAll()
-            api.start()
-            closing += { api.stop(); accounts.runs().forEach { it.stop() }; store.close() }
         }
 
         fun call(method: String, path: String, body: Any? = null): Pair<Int, Map<String, Any?>> {
@@ -226,8 +232,8 @@ class SendOnceTest {
             assertEquals(true, body["uncertain"])
             assertEquals(true, body["looked"])
             assertEquals(
-                "Mail can't tell whether it went: the connection was lost, or Mail stopped, as it was handed over. " +
-                    "It isn't in Sent, which doesn't prove it didn't go. Send again sends it now, a second time if it did.",
+                "The connection was lost, or Mail stopped, as it was being sent. " +
+                    "It isn't in Sent, which doesn't prove it didn't go. Send again in the Outbox sends it now, a second time if it did.",
                 body["error"],
             )
         }
@@ -400,7 +406,11 @@ class SendOnceTest {
         assertEquals(502, status)
         assertEquals(true, body["uncertain"])
         assertEquals(true, body["looked"])
-        assertContains(body["error"] as String, "the first try's answer was lost, and sending it again didn't work. iCloud Mail turned the message down (SMTP 554)")
+        assertEquals(
+            "The first try's answer was lost, and sending it again didn't work. iCloud Mail turned the message down (SMTP 554). Try again later, or send it from iCloud Mail itself. " +
+                "It isn't in Sent, which doesn't prove it didn't go. Send again in the Outbox sends it now, a second time if it did.",
+            body["error"],
+        )
         verdict = "250 ok"
         assertEquals(true, next.sendAgain().second["looked"])
         assertEquals(200, next.sendAgain("anyway" to true).first)
@@ -419,13 +429,27 @@ class SendOnceTest {
     }
 
     @Test
+    fun `one that may have gone isn't sent again unasked once its account is signed out of and in to again`() {
+        val mail = Service(home(), imap(Presets.ICLOUD, smtp(files = false)), null)
+        mail.compose()
+        answers = false
+        assertEquals(502, mail.send().first)
+        answers = true
+        assertTrue(mail.accounts.remove(mail.entry.id))
+        mail.signIn()
+        // The window's Outbox still has it.
+        assertEquals(true, mail.sendAgain().second["looked"])
+        assertEquals(1, taken.size)
+    }
+
+    @Test
     fun `signing out forgets how its sends went, and nothing of a message is logged`() {
         val mail = Service(home(), imap(Presets.ICLOUD, smtp(files = false)), null)
         mail.compose()
         assertEquals(200, mail.send().first)
-        assertNotNull(mail.store.send(mail.entry.id, sendId))
+        assertEquals(1, mail.store.sends(sendId).size)
         assertTrue(mail.accounts.remove(mail.entry.id))
-        assertEquals(null, mail.store.send(mail.entry.id, sendId))
+        assertTrue(mail.store.sends(sendId).isEmpty())
         assertTrue(logged.none { "Lunch" in it || "Friday" in it || "tess@" in it || sendId in it }, logged.toString())
     }
 }

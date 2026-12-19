@@ -206,9 +206,13 @@ class OnceOutbox(
         /** The messages whose copy in Sent the outbox that sent them is making now. */
         private val filing: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
 
-        /** What is kept of the message [sendId]; null: nothing. Not read (the store failing), nothing may be taken from that. */
+        /**
+         * What is kept of the message [sendId]; null: nothing. The furthest it got from any account, [account]'s first: From
+         * can be changed in one that may have gone. Not read (the store failing), nothing may be taken from that.
+         */
         internal fun known(account: String, sendId: String): SendNode? = try {
-            if (store != null) store.send(account, sendId) else memory[SendNode.idOf(account, sendId)]
+            (store?.sends(sendId).orEmpty() + memory.values.filter { it.sendId == sendId })
+                .sortedBy { it.account != account }.maxByOrNull { if (it.went) 2 else if (it.state == SendNode.LEFT) 1 else 0 }
         } catch (e: Exception) {
             throw SendUncertainException("Mail couldn't read its store on this computer", e)
         }
@@ -268,10 +272,13 @@ class OnceOutbox(
             runCatching { store?.pruneSends(before) }
         }
 
-        /** Signed out of [account]: nothing of its sends is kept (the store's go with it, [MailStore.removeAccount]). */
+        /**
+         * Signed out of [account]: nothing of its sends stays in the store ([MailStore.removeAccount]). The window's Outbox
+         * can still hold one, for when it is signed in to again, so how far each got is remembered until Mail stops.
+         */
         fun forget(account: String) {
             attempts.keys.removeIf { it.startsWith("$account:s:") }
-            memory.values.removeIf { it.account == account }
+            runCatching { store?.sendsOf(account) }.getOrNull()?.forEach { memory[it.id] = it }
         }
     }
 
@@ -303,16 +310,18 @@ class OnceOutbox(
     private fun first(key: String, mine: Attempt, account: String, sendId: String, request: SendRequest, asked: Long): Delivered {
         var sending = false
         var lost = false
+        var from = account
         return try {
             val known = outcomes.known(account, sendId)
+            from = known?.account ?: account
             lost = known?.state == SendNode.LEFT
             val found = when {
-                known?.went == true -> known.providerId ?: Outgoing.messageIdFor(sendId, Ids.emailOf(account))
+                known?.went == true -> known.providerId ?: Outgoing.messageIdFor(sendId, Ids.emailOf(from))
                 lost || (known == null && request.retry) -> look(account, sendId)?.also { outcomes.taken(account, request, it) }
                 else -> null
             }
             val id = found ?: run {
-                if (lost && !request.anyway) throw SendUncertainException("the connection was lost, or Mail stopped, as it was handed over", looked = true)
+                if (lost && !request.anyway) throw SendUncertainException("The connection was lost, or Mail stopped, as it was being sent. ${notFound(account, from)}", looked = true)
                 // Too late to start: it could still be going after the app has stopped waiting. Nothing was sent.
                 if (clock() - asked > startWithin.toMillis()) throw SendTooSlowException()
                 // One that may have gone already stays so, whatever becomes of this try.
@@ -326,7 +335,7 @@ class OnceOutbox(
         } catch (e: Exception) {
             // A failed lookup says nothing new; a send that surely failed may be tried again.
             if (sending && !lost) if (e is SendUncertainException) runCatching { outcomes.leaving(account, request) } else outcomes.notGone(account, request)
-            val told = if (lost && e !is SendUncertainException) stillLost(e) else e
+            val told = if (lost && e !is SendUncertainException) stillLost(e, notFound(account, from)) else e
             attempts.remove(key, mine)
             mine.outcome.completeExceptionally(told)
             throw told
@@ -334,10 +343,17 @@ class OnceOutbox(
     }
 
     /** This try surely didn't go, for [e], but an earlier one may have: never told as not sent. */
-    private fun stillLost(e: Exception): SendUncertainException {
-        val why = (e as? NotSentException ?: e as? SendRefusedException)?.message?.trimEnd('.') ?: "$service didn't take it"
-        return SendUncertainException("the first try's answer was lost, and sending it again didn't work. $why", e, looked = true)
+    private fun stillLost(e: Exception, notFound: String): SendUncertainException {
+        // "Nothing was sent" is true of this try only, and would be read as of both.
+        val why = (e as? NotSentException ?: e as? SendRefusedException)?.message?.trimEnd('.')
+            ?.removePrefix("Nothing was sent: ")?.replace(Regex("(, so|;) nothing was sent"), "") ?: "$service didn't take it"
+        return SendUncertainException("The first try's answer was lost, and sending it again didn't work. $why. $notFound", e, looked = true)
     }
+
+    /** What looking for a try made [from] an account says: only [account]'s own Sent was looked in. */
+    private fun notFound(account: String, from: String) =
+        if (from == account) "It isn't in Sent, which doesn't prove it didn't go"
+        else "It may have gone from ${Ids.emailOf(from)}: look in that account's Sent"
 
     /** [find], with a failure to ask the provider told as uncertain: it says nothing about whether the message went. */
     private fun look(account: String, sendId: String): String? = try {

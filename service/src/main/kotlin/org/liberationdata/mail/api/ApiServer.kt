@@ -716,9 +716,10 @@ class ApiServer(
         } catch (e: SendRefusedException) {
             send(ex, 400, mapOf("error" to e.message))
         } catch (e: SendUncertainException) {
-            log("A send from ${Ids.emailOf(account)} may have gone: ${e.message}${e.cause?.let { " (${it.javaClass.simpleName})" }.orEmpty()}")
-            // Looked for and not found: nothing more will tell, so the person decides. Send again is then that decision.
-            if (e.looked) return send(ex, 502, mapOf("error" to "Mail can't tell whether it went: ${e.message}. It isn't in Sent, which doesn't prove it didn't go. Send again sends it now, a second time if it did.", "uncertain" to true, "looked" to true))
+            // Looked for, its words can name who it goes to (an address the server turned down): not logged.
+            log("A send from ${Ids.emailOf(account)} may have gone: ${if (e.looked) "looked for, and not found" else e.message}${e.cause?.let { " (${it.javaClass.simpleName})" }.orEmpty()}")
+            // Not found: nothing more will tell, so the person decides. Send again is then that decision.
+            if (e.looked) return send(ex, 502, mapOf("error" to "${e.message}. Send again in the Outbox sends it now, a second time if it did.", "uncertain" to true, "looked" to true))
             send(ex, 502, mapOf("error" to "Mail can't tell yet whether it went (${e.message}). Look in Sent; Send again won't send it twice.", "uncertain" to true))
         } catch (_: SendTooSlowException) {
             send(ex, 503, mapOf("error" to "$service was too slow to take it just now. Nothing was sent; try again in a moment."))

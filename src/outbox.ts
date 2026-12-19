@@ -16,6 +16,9 @@ import { draftIdOf, drafts } from './drafts'
 /** How long a sent message waits, with Undo, before it goes. */
 export const UNDO_SECONDS = 10
 
+/** How long after the person is told a message may have gone Send again does nothing: the rest of a double press, not their answer. */
+const UNREAD_MS = 1000
+
 export type OutboxState =
   | { readonly k: 'waiting'; readonly until: number }
   | { readonly k: 'sending' }
@@ -33,6 +36,8 @@ export interface Queued {
   readonly tries: number
   /** Send again was pressed on one said to have been looked for and not found: this try sends it whether or not it went. */
   readonly anyway?: boolean
+  /** When it was last said not to have been sent, or that it may have been. */
+  readonly toldAt?: number
 }
 
 /**
@@ -76,17 +81,18 @@ export function createOutbox({ send = sendMessage as Send, now = () => Date.now(
         error: "Mail couldn't tell whether it was sent. Look in Sent; Send again won't send it twice.",
         uncertain: true,
       }))
-    const now = find(sendId)
-    if (!now) return
+    const current = find(sendId)
+    if (!current) return
     if (result.sent) {
       remove(sendId)
-      watchers.forEach(w => w({ kind: 'sent', item: now, ...(result.already ? { already: true } : {}) }))
+      watchers.forEach(w => w({ kind: 'sent', item: current, ...(result.already ? { already: true } : {}) }))
       return
     }
     const failed: Queued = {
-      ...now,
-      tries: now.tries + 1,
+      ...current,
+      tries: current.tries + 1,
       anyway: false,
+      toldAt: now(),
       state: { k: 'failed', error: result.error, uncertain: result.uncertain, ...(result.looked ? { looked: true } : {}) },
     }
     update(sendId, () => failed)
@@ -121,9 +127,11 @@ export function createOutbox({ send = sendMessage as Send, now = () => Date.now(
     },
     /** A message that wasn't sent, tried again now; one that may have gone, only as its words say (`anyway`). */
     retry(sendId: string) {
-      const state = find(sendId)?.state
-      if (state?.k !== 'failed') return
-      update(sendId, i => ({ ...i, anyway: state.looked === true }))
+      const item = find(sendId)
+      if (item?.state.k !== 'failed') return
+      const anyway = item.state.looked === true
+      if (anyway && now() - (item.toldAt ?? 0) < UNREAD_MS) return
+      update(sendId, i => ({ ...i, anyway }))
       wait(sendId, 0)
     },
     get items() {

@@ -114,10 +114,15 @@ class MailStore(private val file: Path) : AutoCloseable {
 
     // ---- sends: how far each got ------------------------------------------------------------------------------------
 
-    /** How far the message [sendId] from [account] got, if anything is kept of it. */
-    fun send(account: String, sendId: String): SendNode? = pm.query(
-        QuerySpecification.withStatement("MATCH (s:Send {id: \$id}) RETURN properties(s)").bind(mapOf("id" to SendNode.idOf(account, sendId))).transform(SendNode::class.java),
-    ).firstOrNull()
+    /** How far the message [sendId] got from each account it was sent from: more than one when From was changed between tries. */
+    fun sends(sendId: String): List<SendNode> = pm.query(
+        QuerySpecification.withStatement("MATCH (s:Send {sendId: \$id}) RETURN properties(s)").bind(mapOf("id" to sendId)).transform(SendNode::class.java),
+    )
+
+    /** How far each message from [account] got. */
+    fun sendsOf(account: String): List<SendNode> = pm.query(
+        QuerySpecification.withStatement("MATCH (s:Send {account: \$a}) RETURN properties(s)").bind(mapOf("a" to account)).transform(SendNode::class.java),
+    )
 
     /**
      * Keeps [s], unless its account has been signed out of. One the server took ([SendNode.went]) takes its draft with

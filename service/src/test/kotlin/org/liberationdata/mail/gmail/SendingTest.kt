@@ -152,6 +152,24 @@ class SendingTest {
     }
 
     @Test
+    fun `a send that can't connect surely didn't go, and the next try sends it with nothing looked for or asked`() {
+        val inner = outbox()
+        inner.send(acct, reply())
+        val once = OnceOutbox(inner, find = { _, _ -> error("not needed") })
+        val request = reply().copy(inReplyTo = null, sendId = "0b5b1a52-6c6e-4c1f")
+        val port = server.address.port
+        server.stop(0)
+        assertFailsWith<java.net.ConnectException> { once.send(acct, request) }
+        val back = HttpServer.create(InetSocketAddress("127.0.0.1", port), 0).apply { createContext("/gmail") { ex -> ex.use { handle(it) } }; start() }
+        try {
+            assertEquals("sent1", once.send(acct, request.copy(retry = true)))
+        } finally {
+            back.stop(0)
+        }
+        assertEquals(2, sends.size)
+    }
+
+    @Test
     fun `a send Gmail took but whose answer can't be read is uncertain, not a failure to send again`() {
         for (answer in listOf("<html>not json</html>", "{}")) {
             sentBody = answer

@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { App, desk } from './app'
 import { drafts } from './drafts'
 import { outbox } from './outbox'
@@ -36,6 +36,20 @@ async function write(form: HTMLElement, text: string) {
     await new Promise(r => setTimeout(r, 50))
   })
 }
+
+describe('what became of a message', () => {
+  afterEach(cleanup)
+
+  it("found to have gone before, it names nobody: To may have been changed since, and that didn't go", () => {
+    const watch = vi.spyOn(outbox, 'watch')
+    render(<App />)
+    const heard = watch.mock.calls.map(c => c[0])
+    watch.mockRestore()
+    const message = { to: 'new@example.org', subject: 'Hi', text: '', html: '', sendId: 'id-0000000000000009' }
+    act(() => heard.forEach(h => h({ kind: 'sent', already: true, item: { message, route: 'new', toShown: 'new@example.org', state: { k: 'sending' }, tries: 1 } })))
+    expect(screen.getByText(/An earlier try had sent this message/).textContent).not.toContain('new@example.org')
+  })
+})
 
 describe('Compose, in its window', () => {
   beforeEach(() => void render(<App />))

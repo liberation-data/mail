@@ -90,12 +90,18 @@ describe('the Outbox', () => {
     await vi.advanceTimersByTimeAsync(0)
     expect(sent.at(-1)).toEqual({ ...message(), retry: true })
     expect(box.items[0]!.state).toEqual({ k: 'failed', error: "It isn't in Sent.", uncertain: true, looked: true })
+    // The rest of a double press, before it can have been read, isn't an answer to it.
+    const tries = sent.length
+    box.retry(id)
+    await vi.advanceTimersByTimeAsync(999)
+    expect(sent).toHaveLength(tries)
     // Taken back to Compose and sent from there: it is asked again.
     const back = box.takeBack(id)!
     box.add({ message: back.message, route: back.route, toShown: back.toShown, tries: back.tries })
     await vi.advanceTimersByTimeAsync(10_000)
     expect(sent.at(-1)).toEqual({ ...message(), retry: true })
     // Told so, and pressed: sent all the same. Lost again, the next press only looks.
+    await vi.advanceTimersByTimeAsync(1_000)
     box.retry(id)
     await vi.advanceTimersByTimeAsync(0)
     expect(sent.at(-1)).toEqual({ ...message(), retry: true, anyway: true })

@@ -33,9 +33,9 @@ export function OutboxToasts() {
           toast.dismiss(id)
         } else if (kind === 'sent') {
           const prototype = SOURCE === 'service' ? '' : ' (a prototype: nothing left this computer)'
-          // Found to have gone before: said so, as what was changed in it since didn't go.
-          const message = already ? `Already sent to ${item.toShown}, so it wasn't sent again` : `Sent to ${item.toShown}${prototype}`
-          toast.show({ id, message, tone: 'ok', duration: 3000 })
+          // Found to have gone before, as it was then: who it goes to may have been changed since, so nobody is named.
+          const message = already ? "An earlier try had sent this message, so it wasn't sent again. Changes made since didn't go: see it in Sent." : `Sent to ${item.toShown}${prototype}`
+          toast.show({ id, message, tone: 'ok', duration: already ? 10_000 : 3000 })
         } else if (item.state.k === 'failed') {
           toast.show({
             id,

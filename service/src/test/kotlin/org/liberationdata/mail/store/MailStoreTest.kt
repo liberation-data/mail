@@ -49,12 +49,12 @@ class MailStoreTest {
         sent("s4", 9, SendNode.FILED, "d4")
         store.pruneSends(before = 5)
         // A draft kept may still be sent: what is known of it stays as long.
-        assertEquals(listOf(true, false, false, true), listOf("s1", "s2", "s3", "s4").map { store.send(acct, it) != null })
+        assertEquals(listOf(true, false, false, true), listOf("s1", "s2", "s3", "s4").map { store.sends(it).isNotEmpty() })
         store.removeAccount(acct)
-        assertNull(store.send(acct, "s1"))
+        assertTrue(store.sends("s1").isEmpty())
         // A send still going as its account was signed out of leaves nothing behind.
         sent("s5", 9, SendNode.LEFT, null)
-        assertNull(store.send(acct, "s5"))
+        assertTrue(store.sends("s5").isEmpty())
     }
 
     @Test
