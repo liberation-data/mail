@@ -131,8 +131,8 @@ class MailStore(private val file: Path) : AutoCloseable {
      * with it, in the same write, so nothing can open or send that draft again ([removeSent]). [message] is what was
      * sent, kept under [s]'s own id until its copy is in Sent ([SendNode.SENT]), with what its draft noted of the one it answers.
      */
-    fun saveSend(s: SendNode, message: DraftNode? = null) = transaction {
-        if (account(s.account) == null) return@transaction
+    fun saveSend(s: SendNode, message: DraftNode? = null): Unit = orUnwritten(s.draft.takeIf { s.went }, s) {
+        if (account(s.account) == null) return@orUnwritten
         gom.save(s, nullPolicy = NullPolicy.CLEAR)
         if (s.went) {
             val answers = message?.let { m -> s.draft?.let(::draft)?.takeIf { it.inReplyTo == m.inReplyTo }?.answered() ?: m.inReplyTo?.let(::whenItLeft) }
@@ -146,8 +146,37 @@ class MailStore(private val file: Path) : AutoCloseable {
     private fun changedSince(s: SendNode, d: DraftNode) = d.sendId == s.sendId && s.digest != null && s.digest != d.sendDigest(s.sendId, s.account)
 
     /** The draft [id] of the message [s], which went, is removed ([removeDraft]), unless it was changed since: those words haven't gone. */
-    fun removeSent(id: String, s: SendNode) {
+    fun removeSent(id: String, s: SendNode): Unit = orUnwritten(id, s) {
         if (draft(id)?.let { changedSince(s, it) } != true) removeDraft(id, DraftTombstoneNode.SENT)
+    }
+
+    /**
+     * The messages that went though that couldn't be written (the disk full), by the draft each was written in: unless it
+     * was changed since, that draft is no more ([hasGone]), and it is removed once it can be ([removeUnwritten]). In
+     * memory only: after a restart its send is [SendNode.LEFT], one that may have gone, and is looked for.
+     */
+    private val unwritten = java.util.concurrent.ConcurrentHashMap<String, SendNode>()
+
+    /**
+     * [write], in one transaction; when it fails, [s], the message written in draft [id], is still known to have gone. Not
+     * when what it said isn't known: the draft may say something else, and stays.
+     */
+    private fun orUnwritten(id: String?, s: SendNode, write: () -> Unit) = try {
+        transaction(write)
+    } catch (e: Exception) {
+        if (id != null && s.digest != null) unwritten[id] = s
+        throw e
+    }
+
+    /** Whether the message of draft [id] went and that isn't written yet. */
+    fun wentUnwritten(id: String) = id in unwritten
+
+    /** Whether draft [d], still in the store, is of a message that went, and says nothing else: not to be listed, opened or copied. */
+    fun hasGone(d: DraftNode): Boolean = unwritten[d.id]?.let { !changedSince(it, d) } == true
+
+    /** Removes the drafts of messages that went, as the send would have, if the store can be written again. One changed since stays, and what went stays known. */
+    private fun removeUnwritten() {
+        for ((id, s) in unwritten) if (runCatching { removeSent(id, s) }.isSuccess && draft(id) == null) unwritten.remove(id, s)
     }
 
     /**
@@ -200,10 +229,15 @@ class MailStore(private val file: Path) : AutoCloseable {
 
     // ---- drafts (#42) ----------------------------------------------------------------------------------------------
 
-    /** Every draft kept, the most recently changed first; not a message that has gone, kept only for its copy in Sent ([saveSend]). */
-    fun drafts(): List<DraftNode> = draftsAndGone()
+    /**
+     * Every draft kept, the most recently changed first; not a message that has gone, kept only for its copy in Sent ([saveSend]),
+     * or as its going couldn't be written ([hasGone]).
+     */
+    fun drafts(): List<DraftNode> {
+        removeUnwritten()
         // Told by its id alone: asked of the sends, one that goes between the two reads would be listed, and copied to the account's Drafts.
-        .filter { !SendNode.isId(it.id) }.sortedByDescending { it.modifiedAt }
+        return draftsAndGone().filter { !SendNode.isId(it.id) && !hasGone(it) }.sortedByDescending { it.modifiedAt }
+    }
 
     /** [drafts], and the messages that have gone, kept for their copies in Sent. */
     private fun draftsAndGone(): List<DraftNode> = pm.query(
