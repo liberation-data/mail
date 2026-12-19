@@ -18,7 +18,7 @@ const path = require('path');
 const { ORIGIN, PRIVILEGES, SCHEME, appHandler, guardWindow, ownPage } = require('./app-protocol.cjs');
 const { menuTemplate, offMacKey, pageItems, rebuildsBar, runKey, showsSublabels, windowTitle } = require('./native-menus.cjs');
 const svc = require('./service.cjs');
-const { START_PAGE, showWhenPainted, startPageUrl, startUp } = require('./start-up.cjs');
+const { START_PAGE, reopenAt, showWhenPainted, startPageUrl, startUp } = require('./start-up.cjs');
 const spellcheck = require('./spellcheck.cjs');
 
 const isDev = process.env.ELECTRON_DEV === '1';
@@ -89,6 +89,10 @@ let devServer = null;
 let page = `${ORIGIN}/`;
 let quitting = false;
 let mainWindow = null;
+/** The service this app is starting, until it answers: the window can close (and Mail quit) meanwhile (#51). */
+let starting = null;
+/** The service answers and Mail's page is known: a window opens on it (activate). */
+let started = false;
 /** When the window first showed and when the service answered, in ms from launch: logged, and for e2e.mjs (#51). */
 const timings = { windowShown: null, serviceAnswered: null };
 
@@ -200,10 +204,14 @@ async function startService() {
   const fixed = Number(process.env.MAIL_SERVICE_PORT) || null;
   let lastError = null;
   for (let attempt = 1; attempt <= (fixed ? 1 : 2); attempt++) {
+    // Quit while it started (the window closed): no other JVM.
+    if (quitting) throw new Error('Mail quit while its service started');
     const port = fixed ?? (await svc.freePort());
     const { command, args, env } = svc.serviceCommand({ roots: roots(), port, parentPid: process.pid, sync, secret: SECRET, packaged: app.isPackaged });
     log('Starting the Mail service:', command, args.join(' '));
     const child = spawn(command, args, { env, stdio: ['ignore', 'pipe', 'pipe'] });
+    // Until it answers, quitting stops it too (before-quit).
+    starting = child;
     const tail = svc.outputTail();
     listen(child, 'service', tail);
     let exited = null;
@@ -229,8 +237,10 @@ async function startService() {
       return;
     } catch (error) {
       lastError = error;
-      logError(error.message);
+      (quitting ? log : logError)(error.message);
       await svc.stopChild(child);
+    } finally {
+      if (starting === child) starting = null;
     }
   }
   throw lastError;
@@ -583,6 +593,7 @@ app.whenReady().then(async () => {
       }
       if (isDev) page = await startDevServer();
       else if (!fs.existsSync(path.join(ui, 'index.html'))) throw new Error(`Mail's page is not built: run npm run build:electron (no ${ui}/index.html)`);
+      started = true;
     },
     showPage,
     // In the window: the error, the log's path, and Quit (closing it quits, on a Mac too). An end-to-end run has no
@@ -600,6 +611,7 @@ app.whenReady().then(async () => {
     },
     failed,
     logError,
+    quitting: () => quitting,
   });
 });
 
@@ -607,8 +619,12 @@ app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit();
 });
 
+// Closed while the service started, the window comes back on the start page, and Mail's page follows in it (showPage).
 app.on('activate', () => {
-  if (service.url && BrowserWindow.getAllWindows().length === 0) createWindow(page);
+  if (quitting || !app.isReady()) return;
+  const startPage = fs.existsSync(path.join(__dirname, 'ui', START_PAGE));
+  const url = reopenAt({ windows: BrowserWindow.getAllWindows().length, started: started && !!service.url, startPage, page });
+  if (url) createWindow(url);
 });
 
 /*
@@ -624,7 +640,7 @@ app.on('before-quit', event => {
   event.preventDefault();
   log('Quitting');
   devServer?.kill('SIGTERM');
-  const child = service.owned ? service.child : null;
+  const child = (service.owned ? service.child : null) ?? starting;
   if (child) log('Stopping the Mail service', `(pid ${child.pid})`);
   svc.stopChild(child).finally(() => {
     stopped = true;
@@ -636,7 +652,7 @@ app.on('before-quit', event => {
 
 // Last resort, as the process goes: nothing this app started outlives it.
 process.on('exit', () => {
-  for (const child of [service.owned ? service.child : null, devServer]) {
+  for (const child of [service.owned ? service.child : null, starting, devServer]) {
     if (child && child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
   }
 });

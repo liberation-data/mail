@@ -41,9 +41,10 @@ function showWhenPainted(win, { background = false, shown = () => {} } = {}) {
  * Starts Mail in that order. openWindow() makes the window and loads the start page into it, and is not waited on past
  * that: start() (the service, and anything else the page needs) begins at once. showPage() loads Mail's page once
  * start() is done; showFailure(error) puts a failed start in the window, and failed(error) is told if there is no
- * window or that throws too. Each step's own error is logged. True when Mail's page is shown.
+ * window or that throws too; neither when quitting() (the window closed while the service started, which stops it).
+ * Each step's own error is logged. True when Mail's page is shown.
  */
-async function startUp({ openWindow, start, showPage, showFailure, failed, logError = () => {} }) {
+async function startUp({ openWindow, start, showPage, showFailure, failed, logError = () => {}, quitting = () => false }) {
   let opened = false;
   try {
     opened = openWindow() !== false;
@@ -53,6 +54,7 @@ async function startUp({ openWindow, start, showPage, showFailure, failed, logEr
   try {
     await start();
   } catch (error) {
+    if (quitting()) return false;
     logError('Failed to start:', error);
     try {
       if (opened && (await showFailure(error)) !== false) return false;
@@ -66,4 +68,14 @@ async function startUp({ openWindow, start, showPage, showFailure, failed, logEr
   return true;
 }
 
-module.exports = { START_PAGE, showWhenPainted, startPageUrl, startUp };
+/**
+ * Where the dock (activate, on a Mac, where the app runs on with its window closed) opens a window, or null for none:
+ * only with no window open; Mail's page once started, else the start page, which Mail's page then follows in.
+ */
+function reopenAt({ windows, started, startPage, page }) {
+  if (windows > 0) return null;
+  if (started) return page;
+  return startPage ? startPageUrl() : null;
+}
+
+module.exports = { START_PAGE, reopenAt, showWhenPainted, startPageUrl, startUp };

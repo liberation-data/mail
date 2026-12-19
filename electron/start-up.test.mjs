@@ -2,7 +2,7 @@ import { EventEmitter } from 'node:events'
 import { readFileSync } from 'node:fs'
 import { describe, expect, it, vi } from 'vitest'
 import { ORIGIN, appHandler } from './app-protocol.cjs'
-import { START_PAGE, showWhenPainted, startPageUrl, startUp } from './start-up.cjs'
+import { START_PAGE, reopenAt, showWhenPainted, startPageUrl, startUp } from './start-up.cjs'
 
 /* #51: a dock click showed nothing until the service answered, seconds on a large mailbox. */
 
@@ -63,6 +63,21 @@ describe('startUp: the window first, then the service, then Mail’s page', () =
     expect(logError).toHaveBeenCalledWith('Could not open the window:', expect.any(Error))
   })
 
+  it('says nothing of a start cut short by quitting: closing the window while it starts is no failure', async () => {
+    const showFailure = vi.fn(async () => true)
+    const failed = vi.fn()
+    const showPage = vi.fn()
+    const result = await startUp({
+      openWindow: () => true,
+      start: async () => { throw new Error('The Mail service exited (SIGTERM)') },
+      showPage, showFailure, failed, quitting: () => true,
+    })
+    expect(result).toBe(false)
+    expect(showFailure).not.toHaveBeenCalled()
+    expect(failed).not.toHaveBeenCalled()
+    expect(showPage).not.toHaveBeenCalled()
+  })
+
   it('still starts the service when the window could not be made, and shows the page after', async () => {
     const steps = []
     await startUp({
@@ -73,6 +88,21 @@ describe('startUp: the window first, then the service, then Mail’s page', () =
       failed: vi.fn(),
     })
     expect(steps).toEqual(['service', 'page'])
+  })
+})
+
+describe('reopenAt: the dock (activate, a Mac) with no window open', () => {
+  const page = `${ORIGIN}/`
+  it('reopens on the start page while the service starts, so a dock click is answered then too', () => {
+    expect(reopenAt({ windows: 0, started: false, startPage: true, page })).toBe(startPageUrl())
+  })
+  it('reopens on Mail’s page once started, and never over a window still open', () => {
+    expect(reopenAt({ windows: 0, started: true, startPage: true, page })).toBe(page)
+    expect(reopenAt({ windows: 1, started: true, startPage: true, page })).toBe(null)
+    expect(reopenAt({ windows: 1, started: false, startPage: true, page })).toBe(null)
+  })
+  it('waits for Mail’s page with no start page built', () => {
+    expect(reopenAt({ windows: 0, started: false, startPage: false, page })).toBe(null)
   })
 })
 
