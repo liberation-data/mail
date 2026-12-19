@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from 'react'
 import { addPeople, knownPeople, ME } from './data'
 import type { Attachment, MailboxId, Message, Named, Person, Thread } from './data'
-import { allThreads, asking, dropThreadsBefore, mergeThreads, newestFirst, setBodies, setChangeSink, setSplitter, threadById } from './store'
+import { allThreads, asking, dropThreadsBefore, mergeThreads, newestFirst, setBodies, setChangeSink, setSplitter, threadById, threadsBefore } from './store'
 import type { Change, ViewId } from './store'
 import type { Draft } from './drafts'
 import type { Filters, Hit } from './search'
@@ -462,8 +462,9 @@ export const REOPEN_AFTER = 3000
  * the first pages are loaded again, for what changed meanwhile; and within RECOUNT_AFTER of any change, for each place's
  * count, which a thread fetched by id doesn't bring, and for changes that couldn't be fetched; so too once after the
  * stream first opens, for what changed between the first pages and it. After a drop, that first time, or a change that
- * couldn't be fetched, each place's paging starts again too, as one further down may have been missed; else a place
- * keeps its own. Mail the service says has just arrived in the Inbox (`arrived`, beside its `mail`; the service's
+ * couldn't be fetched, each place's paging starts again too, as one further down may have been missed, and what is held
+ * below the first pages is asked for again by id, so a thread deleted or changed meanwhile doesn't stay as it was; else
+ * a place keeps its own. Mail the service says has just arrived in the Inbox (`arrived`, beside its `mail`; the service's
  * NewMail decides) is [newMail]'s: the sound.
  * An account's sign-in that stopped working, or works again (`accounts`), is [setAccountsTold]'s, as is each time the
  * stream opens, for what changed while it wasn't.
@@ -480,11 +481,28 @@ export function connectEvents(
   let recounting: ReturnType<typeof setTimeout> | undefined
   /** A change may have been missed since the first pages were last loaded. */
   let missed = false
+  /** When the latest run that asks for all held was begun (`asking`): an earlier one still asking leaves them to it. */
+  let latest = 0
   const again = async () => {
     const restart = missed
     missed = false
-    const ok = await loadFromService(fetcher, true, restart)
-    if (ok) return sawMail()
+    const asked = asking()
+    if (restart) latest = asked
+    if (await loadFromService(fetcher, true, restart)) {
+      sawMail()
+      if (!restart) return
+      try {
+        // A request's worth at a time: what came by itself meanwhile isn't asked for again.
+        for (let held = threadsBefore(asked); held.length && latest === asked && !stopped; held = threadsBefore(asked)) {
+          await refreshThreads(held.slice(0, PAGE), fetcher)
+          // Media again too: its threads come with its files' messages, however old, which these leave out.
+          sawMail()
+        }
+        return
+      } catch (err) {
+        console.warn('Threads further down could not be asked for again.', err)
+      }
+    }
     missed ||= restart
     recount()
   }
