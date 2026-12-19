@@ -4,7 +4,7 @@ import type { EditorState, Transaction } from 'prosemirror-state'
 import { undo, undoDepth } from 'prosemirror-history'
 import { Fragment } from 'prosemirror-model'
 import { editorState, fromPlainText, insertQuotation, toHTML, toPlainText } from '@liberation-data/desk/editor'
-import { answeredMessage, answerRoute, appendOriginal, quoteStart, streamDraft, replySubject, replyRecipients, composeRoute, fromAccount, newMessageRoute, quotedOriginal, startingBody } from './compose'
+import { answeredMessage, answerRoute, appendOriginal, forwardRoute, quoteStart, streamDraft, replySubject, replyRecipients, composeRoute, fromAccount, newMessageRoute, quotedOriginal, startingBody } from './compose'
 import { addPeople } from './data'
 import type { Thread } from './data'
 
@@ -122,6 +122,13 @@ describe('composeRoute', () => {
 
   it("keeps a real thread id whole, colons and all", () => {
     expect(composeRoute('reply:gmail:acct:18c0ffee')).toEqual({ mode: 'reply', threadId: 'gmail:acct:18c0ffee', account: null })
+  })
+
+  it('a forward names its message, whatever its Message-ID holds, and round-trips', () => {
+    const route = forwardRoute(answerRoute('forward', 'gmail:me@x.example:t1', 'me@x.example'), { id: 'm1', messageId: '<a:b$&@mail.example>' })
+    expect(composeRoute(route)).toEqual({ mode: 'forward', threadId: 'gmail:me@x.example:t1', account: 'me@x.example', message: '<a:b$&@mail.example>' })
+    expect(forwardRoute(route, { id: 'm1', messageId: '<a:b$&@mail.example>' })).toBe(route)
+    expect(composeRoute(forwardRoute('forward:t1', { id: 'gmail:m1' }))).toEqual({ mode: 'forward', threadId: 't1', account: null, message: 'gmail:m1' })
   })
 
   it('a new message names the account it starts from, and round-trips', () => {

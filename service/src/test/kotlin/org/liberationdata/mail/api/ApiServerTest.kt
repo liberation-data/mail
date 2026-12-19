@@ -198,6 +198,16 @@ class ApiServerTest {
 
     @Suppress("UNCHECKED_CAST")
     @Test
+    fun `a message whose text part is blank has the words of its HTML, not only its snippet`() {
+        val m4 = Ids.message(acct, "m4")
+        val html = files.saveHtml(m4, "<p>Every word,</p><p>to the last.</p>")
+        store.saveContent(listOf(MailStore.Content(m4, Ids.thread(acct, "t3"), BodyNode(id = m4, threadId = Ids.thread(acct, "t3"), account = acct, text = "\r\n", plain = true, htmlFile = html), emptyList())))
+        val m = (get("/api/threads/${enc(Ids.thread(acct, "t3"))}/bodies").second["messages"] as List<Map<String, Any?>>).single()
+        assertEquals("Every word,\nto the last.", m["text"])
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    @Test
     fun `a message whose body can't be had counts as fetched, so its snippet is all there is, but a draft doesn't, so it isn't opened as if whole`() {
         val parsed = Mapping.parse(acct, GmailMessage("d1", "t4", listOf("DRAFT"), "Hi Te", 4000, 100, "text/plain", mapOf("from" to "me@example.com", "subject" to "From the phone")))
         store.saveFetched(acct, listOf(parsed))

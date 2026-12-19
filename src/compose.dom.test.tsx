@@ -768,6 +768,44 @@ describe('A forward whose text is still on its way (#86)', () => {
     expect(within(whole.form()).queryByText(/you’re forwarding/)).toBeNull()
   })
 
+  it('a draft kept without it still names its message: another come to the conversation before it closed isn’t taken for it', async () => {
+    const first = await forward()
+    const newer = { id: 'm-new', from: 'tess', to: ['me'], at: '2026-12-19T02:00:00Z', body: 'Not this', loaded: true }
+    act(() => mergeThreads([{ ...thread(), messages: [...thread().messages, newer] }]))
+    act(() => desk.close(first.id))
+    await waitFor(() => expect(drafts.items).toHaveLength(1))
+    await answer(body(words))
+    const again = open(`draft:${drafts.items[0]!.id}`)
+    press(again.form(), 'Include it')
+    await settle()
+    expect(text(again.form())).toContain(words)
+    expect(text(again.form())).not.toContain('Not this')
+  })
+
+  it('a draft kept without it isn’t sent so by Send, only by Send without it', async () => {
+    const first = await forward()
+    fireEvent.submit(first.form())
+    act(() => desk.close(first.id))
+    await waitFor(() => expect(drafts.items).toHaveLength(1))
+    const again = open(`draft:${drafts.items[0]!.id}`)
+    fireEvent.submit(again.form())
+    expect(outbox.items).toHaveLength(0)
+    expect(screen.getByText('Not sent. Choose Include it or Send without it.')).toBeTruthy()
+    press(again.form(), 'Send without it')
+    expect(outbox.items).toHaveLength(1)
+  })
+
+  it('a text too long to be kept whole: says so, or as it goes when Send waited for it', async () => {
+    const cut = 'Only the first 100,000 characters of the forwarded message’s text are included.'
+    const first = await forward()
+    const second = await forward()
+    fireEvent.submit(first.form())
+    await answer(body('x'.repeat(100_000)))
+    expect(outbox.items).toHaveLength(1)
+    expect(within(second.form()).getByText(cut)).toBeTruthy()
+    expect(screen.getAllByText(cut)).toHaveLength(2)
+  })
+
   it('a window opened before its mail is here gets the message by its thread, then its text, and then knows its files', async () => {
     act(() => mergeThreads([], ['t-fwd']))
     const bodies = globalThis.fetch

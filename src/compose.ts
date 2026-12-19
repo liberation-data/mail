@@ -8,7 +8,7 @@ import type { Node as PMNode, Slice } from 'prosemirror-model'
 import { Plugin, PluginKey } from 'prosemirror-state'
 import type { EditorState, Transaction } from 'prosemirror-state'
 import { ME, person } from './data'
-import type { Thread } from './data'
+import type { Message, Thread } from './data'
 
 export type ComposeMode = 'new' | 'reply' | 'replyAll' | 'forward'
 
@@ -16,6 +16,9 @@ const FORWARD_LINE = 'Begin forwarded message:'
 
 /** Whether a forward's kept text [html] holds the message it forwards, as [quotedOriginal] puts it there (its first line may have been deleted). */
 export const holdsForwarded = (html: string): boolean => html.includes(FORWARD_LINE) || html.includes('<blockquote')
+
+/** As much of a message's text as the Mail service keeps (ContentFetcher.MAX_TEXT): one this long was cut there. */
+export const TEXT_KEPT = 100_000
 
 /**
  * The original, quoted from its plain text, as Apple Mail starts a reply or forward. Plain text because every
@@ -60,27 +63,38 @@ export const appendOriginal = (state: EditorState, original: string): Transactio
  * everything after the first colon, since real mail's thread ids have colons of their own ("gmail:…"). A new
  * message's route may name the account (its address) to start from instead, "new:<address>": the account
  * whose mailbox was showing. A reply's or forward's may name that account too, "<mode>@<address>:<thread id>"
- * ([answerRoute]); one without it (any saved before) reads the whole conversation.
+ * ([answerRoute]); one without it (any saved before) reads the whole conversation. A forward's, once its conversation is
+ * here, names the message it forwards (`message`, [forwardRoute]).
  */
-export function composeRoute(route: string): { mode: ComposeMode; threadId: string | null; account: string | null; to?: string } {
+export function composeRoute(route: string): { mode: ComposeMode; threadId: string | null; account: string | null; to?: string; message?: string } {
   const at = route.indexOf(':')
   let named = at < 0 ? route : route.slice(0, at)
   const rest = at < 0 ? null : route.slice(at + 1) || null
+  const decoded = (s: string) => {
+    try {
+      return decodeURIComponent(s) || undefined
+    } catch {
+      return undefined
+    }
+  }
   // A new message to someone: "new=<their address, URI-encoded>", so it holds no colon or @ of its own.
   let to: string | undefined
   if (named.startsWith('new=')) {
-    try {
-      to = decodeURIComponent(named.slice(4)) || undefined
-    } catch {
-      to = undefined
-    }
+    to = decoded(named.slice(4))
     named = 'new'
+  }
+  // A forward of one message: "forward=<its Message-ID or id, URI-encoded>", the same.
+  let message: string | undefined
+  if (named.startsWith('forward=')) {
+    const end = named.includes('@') ? named.indexOf('@') : named.length
+    message = decoded(named.slice(8, end))
+    named = `forward${named.slice(end)}`
   }
   const by = named.indexOf('@')
   const kind = by < 0 ? named : named.slice(0, by)
   const scope = by < 0 ? null : named.slice(by + 1) || null
   const mode: ComposeMode = kind === 'reply' || kind === 'replyAll' || kind === 'forward' ? kind : 'new'
-  return mode === 'new' ? { mode, threadId: null, account: named === 'new' ? rest : null, ...(to ? { to } : {}) } : { mode, threadId: rest, account: scope }
+  return mode === 'new' ? { mode, threadId: null, account: named === 'new' ? rest : null, ...(to ? { to } : {}) } : { mode, threadId: rest, account: scope, ...(message ? { message } : {}) }
 }
 
 /**
@@ -89,6 +103,14 @@ export function composeRoute(route: string): { mode: ComposeMode; threadId: stri
  */
 export const answerRoute = (mode: Exclude<ComposeMode, 'new'>, threadId: string, account: string | null): string =>
   account ? `${mode}@${account}:${threadId}` : `${mode}:${threadId}`
+
+/**
+ * A forward's [route], naming the message it forwards: kept with its draft, so one opened again never takes the text of
+ * another that has come to the conversation since. By its Message-ID, which stays though the message is filed elsewhere.
+ */
+export const forwardRoute = (route: string, m: Pick<Message, 'id' | 'messageId'>): string =>
+  // A draft's route is kept up to 2,048 characters.
+  route.replace(/^forward(?:=[^@:]*)?(?=[@:])/, `forward=${encodeURIComponent(m.messageId && m.messageId.length <= 300 ? m.messageId : m.id)}`)
 
 /**
  * A new message's route, starting from [account] when one's mailbox is showing, or (the sender card's New message)

@@ -7,7 +7,7 @@ import type { Attachment, Message, Thread } from './data'
 import { Icon } from './icons'
 import { accountHolding, conversationById, latest, messageHolding, newestFirst, threadById, useThreads } from './store'
 import { Editor } from '@liberation-data/desk/editor'
-import { answeredMessage, appendOriginal, standInDraft, replySubject, composeRoute, fromAccount, holdsForwarded, quotedOriginal, replyRecipients, startingBody, streamDraft } from './compose'
+import { answeredMessage, appendOriginal, standInDraft, replySubject, composeRoute, forwardRoute, fromAccount, holdsForwarded, quotedOriginal, replyRecipients, startingBody, streamDraft, TEXT_KEPT } from './compose'
 import { loadBodies, loadForwarded, SOURCE } from './source'
 import type { NoText } from './source'
 import { originalRoute, outbox, takenBack } from './outbox'
@@ -285,7 +285,7 @@ function ForwardedText({ noText, waiting, onLoad, onWait, onSend }: { readonly n
     <>
       <span role="status">{NO_TEXT[noText]}</span>
       {noText !== 'refused' && <Button size="small" onClick={onLoad}>{noText === 'left' ? 'Include it' : 'Try again'}</Button>}
-      {noText !== 'left' && <Button size="small" onClick={onSend}>Send without it</Button>}
+      <Button size="small" onClick={onSend}>Send without it</Button>
     </>
   )
 }
@@ -311,7 +311,7 @@ export function Compose() {
   })
   // The route it was first opened with ("reply:<thread>"): a draft saves it, to open again as the same reply.
   const [firstRoute] = useState(() => restored?.route ?? kept?.route ?? elsewhere?.route ?? originalRoute(route))
-  const { mode, threadId, account: startFrom, to: writeTo } = composeRoute(firstRoute)
+  const { mode, threadId, account: startFrom, to: writeTo, message: forwards } = composeRoute(firstRoute)
   // Re-rendered as the store changes, so the original's body is quoted once it has loaded.
   useThreads()
   // The conversation as the reader showed it: a reply answers its newest message, whichever thread holds it.
@@ -338,8 +338,9 @@ export function Compose() {
   const body = useRef<EditorHandle>(null)
 
   const replying = mode === 'reply' || mode === 'replyAll'
-  // A draft opened again: the newest as it was last written, not one come since.
-  const newestThen = (t: Thread) => (kept ? t.messages.findLast(m => Date.parse(m.at) <= kept.modifiedAt) : t.messages.at(-1))
+  const isForwarded = (m: Message) => m.id === forwards || m.messageId === forwards
+  // A draft opened again: the message it names, or (a reply, or one saved before they did) the newest as it was last written.
+  const newestThen = (t: Thread) => (forwards ? t.messages.find(isForwarded) : kept ? t.messages.findLast(m => Date.parse(m.at) <= kept.modifiedAt) : t.messages.at(-1))
   // A reply's own thread is the one holding the message it answers: a conversation's newest may be another account's.
   // None of this changes once its conversation is here: the message it answers may be filed or deleted elsewhere (its
   // conversation then gone from here, or holding others only) or followed by another, while To stays as it opened.
@@ -350,10 +351,12 @@ export function Compose() {
   }
   // Quoted: the conversation up to the message that was its newest then (or that one's copy in another account).
   const isLast = (m: Message) => {
+    if (forwards) return isForwarded(m)
     const last = opened.current?.last
     return m.id === last?.id || Boolean(m.messageId && m.messageId === last?.messageId)
   }
   const upTo = thread?.messages.findIndex(isLast) ?? -1
+  const namedRoute = mode === 'forward' && opened.current?.last ? forwardRoute(firstRoute, opened.current.last) : firstRoute
   const original = quotedOriginal(mode, thread && { ...thread, messages: thread.messages.slice(0, upTo + 1) }, fullDate)
 
   // Replying before the original's body has loaded (real mail): load it, and quote it below what is there once it comes.
@@ -367,11 +370,11 @@ export function Compose() {
   const [textIn, setTextIn] = useState(mode !== 'forward' || (!keptWithout && (original !== '' || Boolean(restored || kept))))
   const [noText, setNoText] = useState<NoText | 'left' | null>(keptWithout ? 'left' : null)
   const [fetching, setFetching] = useState(false)
-  // Send pressed before the text was here: it goes once it is. `filesTold`: the person had read that files stay behind.
+  // Send pressed before the text was here: it goes once it is. `told`: what the person had read isn't included.
   const [waiting, setWaiting] = useState(false)
   const waits = useRef(false)
   waits.current = waiting
-  const filesTold = useRef(true)
+  const told = useRef('')
   // One written before, here or elsewhere, holds its quote already, or was left without one.
   const quoted = useRef(original !== '' || Boolean(restored || kept || elsewhere))
   // The quote coming in is not the person's change: the draft isn't saved for it.
@@ -397,7 +400,7 @@ export function Compose() {
   /*
    * A forward never goes without the forwarded text unasked (#86): while that text loads Compose says so, and Send waits
    * for it; when it can't be had, the person sends without it or tries again. A draft kept before the text came says it
-   * isn't there. One from the Outbox went, or was to go, as the person chose.
+   * isn't there, and asks. One from the Outbox went, or was to go, as the person chose.
    */
   const load = () => {
     quoted.current = false
@@ -424,7 +427,10 @@ export function Compose() {
   const [editorBox, setEditorBox] = useState<HTMLElement | null>(null)
   useEffect(() => setEditorBox(body.current?.view.dom.parentElement ?? null), [])
   const files = mode === 'forward' ? (thread?.messages[upTo]?.attachments?.length ?? 0) : 0
-  const filesLeft = files === 1 ? 'The forwarded message’s attachment isn’t included.' : 'The forwarded message’s attachments aren’t included.'
+  const leftOut = [
+    ...(mode === 'forward' && textIn && (thread?.messages[upTo]?.body.length ?? 0) >= TEXT_KEPT ? ['Only the first 100,000 characters of the forwarded message’s text are included.'] : []),
+    ...(files ? [files === 1 ? 'The forwarded message’s attachment isn’t included.' : 'The forwarded message’s attachments aren’t included.'] : []),
+  ]
 
   const draft = () => {
     setDrafting(true)
@@ -500,7 +506,7 @@ export function Compose() {
     id: draftId.current,
     account: from,
     kind: mode,
-    route: firstRoute,
+    route: namedRoute,
     threadId: threadId ?? null,
     inReplyTo,
     to,
@@ -550,13 +556,18 @@ export function Compose() {
       toast.show({ message: 'Add someone to send this to.', tone: 'bad' })
       return
     }
-    if (coming && !without && noText !== 'left') {
-      filesTold.current = files > 0
+    // One whose Send was pressed before, without the text, goes so again.
+    if (coming && !without && !(noText === 'left' && kept?.sendId)) {
+      if (noText === 'left') {
+        toast.show({ message: 'Not sent. Choose Include it or Send without it.', tone: 'bad' })
+        return
+      }
+      told.current = leftOut.join(' ')
       setWaiting(true)
       if (noText) load()
       return
     }
-    if (files > 0 && !filesTold.current) toast.show({ message: filesLeft })
+    if (waiting && leftOut.join(' ') !== told.current) toast.show({ message: leftOut.join(' ') })
     const editor = body.current
     takenBack.delete(sendId.current)
     // Kept as it was sent, open, until the send succeeds: Mail stopping before then opens it again at the next start.
@@ -577,7 +588,7 @@ export function Compose() {
         ...(inReplyTo ? { inReplyTo } : {}),
         ...(from ? { account: from } : {}),
       },
-      route: firstRoute,
+      route: namedRoute,
       toShown: to,
       tries: restored?.tries ?? triesBefore(kept),
     })
@@ -653,7 +664,7 @@ export function Compose() {
         autoFocus={Boolean(thread || restored || kept || elsewhere)}
         className="compose-body"
       />
-      {editorBox && (!textIn || waiting || files > 0) && createPortal(
+      {editorBox && (!textIn || waiting || leftOut.length > 0) && createPortal(
         <div className="compose-note" data-missing={!textIn || undefined}>
           {(!textIn || waiting) && (
             <ForwardedText
@@ -670,7 +681,7 @@ export function Compose() {
               onSend={() => send(true)}
             />
           )}
-          {files > 0 && <span role="status">{filesLeft}</span>}
+          {leftOut.map(words => <span key={words} role="status">{words}</span>)}
         </div>,
         editorBox,
       )}
