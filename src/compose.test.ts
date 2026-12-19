@@ -484,6 +484,6 @@ describe('whether a message says something is attached', () => {
     expect(words('- the plan, attached')).toContain('attached')
   })
 
-  it.each(['The lease is attached.', 'ATTACHED: the plan', 'See the attachments', 'I attach it', 'Please find enclosed', 'I’m attaching both', 'attached\nplan'])('%s: yes', text => expect(speaksOfFiles(text)).toBe(true))
-  it.each(['', 'See you Saturday', 'A military attaché', 'unattached', 'attachées', 'reattached', 'attach_file', 'disclosed'])('%s: no', text => expect(speaksOfFiles(text)).toBe(false))
+  it.each(['The lease is attached.', 'ATTACHED: the plan', 'See the attachments', 'I attach it', 'Please find enclosed', 'I’m attaching both', 'attached\nplan', 'attached to this email', 'Attached to this message is the plan', 'See the plan.pdf attached', 'It’s attached.See you', 'attached: plan.pdf'])('%s: yes', text => expect(speaksOfFiles(text)).toBe(true))
+  it.each(['', 'See you Saturday', 'A military attaché', 'unattached', 'attachées', 'reattached', 'attach_file', 'disclosed', 'I’m attached to the old house', 'Is the shed attached to it?', 'Look at attachment.pdf', 'It’s in lease-attached.docx', 'https://example.org/docs/attachment/3'])('%s: no', text => expect(speaksOfFiles(text)).toBe(false))
 })

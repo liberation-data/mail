@@ -38,7 +38,7 @@ import { modelDoes } from './models'
 import { archiveKey, attachKey, Commands, isEditing, MODELS, setPictureLookups } from './ui'
 import { openedElsewhere, originalRoute, outbox, setComposeOpener } from './outbox'
 import { draftIdOf, drafts, reopenDrafts, serverDraftOf } from './drafts'
-import { carriesFiles, sendFiles } from './sendFiles'
+import { letFilesFall, sendFiles } from './sendFiles'
 import { OutboxToasts } from './outboxView'
 import { signedIn, useAccounts, usePreferences } from './accounts'
 import { useGetMail } from './getMail'
@@ -223,23 +223,6 @@ function useWindowKeys(app: boolean) {
   }, [app])
 }
 
-/** A file dropped beside a message being written, which takes it, is let fall: a browser would open it in Mail's place. */
-function useStrayDrops() {
-  useEffect(() => {
-    const stray = (e: DragEvent) => {
-      if (e.defaultPrevented || !carriesFiles(e.dataTransfer)) return
-      e.preventDefault()
-      e.dataTransfer!.dropEffect = 'none'
-    }
-    globalThis.addEventListener('dragover', stray)
-    globalThis.addEventListener('drop', stray)
-    return () => {
-      globalThis.removeEventListener('dragover', stray)
-      globalThis.removeEventListener('drop', stray)
-    }
-  }, [])
-}
-
 /**
  * A Mac's menu bar shows what can act where the keyboard is, asked again as it arrives somewhere. A click in a message's
  * page has no focusin here, so it is asked again (by drawing the bar) as the keyboard leaves, too: else a draft's
@@ -258,7 +241,8 @@ function useMenusFollowFocus() {
 
 function MailMenuBar() {
   useMenusFollowFocus()
-  useStrayDrops()
+  // A file dropped beside a message being written, which takes it.
+  useEffect(() => letFilesFall(window), [])
   useShortcuts(OLDER_KEYS)
   useCommand(AppCommands.showMail, () => desk.open('mail'), { at: 'app' })
   // A Mail window in front answers first, starting from the account it shows; anywhere else, a plain new message.

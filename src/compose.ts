@@ -288,10 +288,12 @@ export function ownWords(doc: PMNode): string {
 
 /**
  * Whether [words] say that something is attached: "attached", "attachment", "enclosed" and the like, whole words
- * only. English for now.
+ * only. Not in a file's name or a link, nor "attached to" something, unless to this message. English for now.
  */
 export const speaksOfFiles = (words: string): boolean =>
-  /(?<![\p{L}\p{N}_])(?:attach(?:e[ds]|ing|ments?)?|enclos(?:ed?|es|ing))(?![\p{L}\p{N}_])/iu.test(words)
+  /(?<![\p{L}\p{N}_])(?:attach(?:e[ds]|ing|ments?)?|enclos(?:ed?|es|ing))(?![\p{L}\p{N}_])(?!\s+to\s+(?!(?:this|the)\s+(?:e-?mail|mail|message|reply|note)(?!\p{L})))/iu.test(
+    words.replace(/https?:\/\/\S+|[\p{L}\p{N}_./%-]+\.(?:[a-z0-9]{2,5}|[A-Z0-9]{2,5})(?![\p{L}\p{N}])/gu, ' '),
+  )
 
 /**
  * Where a new draft goes, as a range it replaces. The rule (#5): a draft replaces only what a draft wrote.

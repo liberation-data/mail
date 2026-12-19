@@ -268,15 +268,16 @@ const DRAFTS: Record<string, string> = {
   't-tax': 'Hi Ada,\n\nI will have the December invoices and the laptop receipt to you by Friday.\n\nThanks,\nAlex',
 }
 
-const NO_TEXT: Record<NoText | 'left', string> = {
-  unreachable: 'Mail couldn’t get the text of the message you’re forwarding, or any files on it. Check your internet connection.',
-  gone: 'The message you’re forwarding is no longer in Mail, so its text and any files on it can’t be included.',
-  refused: 'The mail server no longer gives the text of the message you’re forwarding, so it can’t be included, nor can any files on it.',
-  left: 'The text of the message you’re forwarding isn’t included, nor are any files on it.',
-}
+/** Why a forward's text isn't there; [files]: its files aren't either (they come once its text has, but stay when the person deletes it). */
+const noTextWords = (why: NoText | 'left', files: boolean): string => ({
+  unreachable: `Mail couldn’t get the text of the message you’re forwarding${files ? ', or any files on it' : ''}. Check your internet connection.`,
+  gone: `The message you’re forwarding is no longer in Mail, so its text${files ? ' and any files on it' : ''} can’t be included.`,
+  refused: `The mail server no longer gives the text of the message you’re forwarding, so it can’t be included${files ? ', nor can any files on it' : ''}.`,
+  left: `The text of the message you’re forwarding isn’t included${files ? ', nor are any files on it' : ''}.`,
+})[why]
 
 /** Where a forward's text goes, while it isn't there: that it is coming, or why not and what the person can do. */
-function ForwardedText({ noText, waiting, onLoad, onWait, onSend }: { readonly noText: NoText | 'left' | null; readonly waiting: boolean; readonly onLoad: () => void; readonly onWait: () => void; readonly onSend: () => void }) {
+function ForwardedText({ noText, files, waiting, onLoad, onWait, onSend }: { readonly noText: NoText | 'left' | null; readonly files: boolean; readonly waiting: boolean; readonly onLoad: () => void; readonly onWait: () => void; readonly onSend: () => void }) {
   if (!noText) {
     return (
       <>
@@ -287,7 +288,7 @@ function ForwardedText({ noText, waiting, onLoad, onWait, onSend }: { readonly n
   }
   return (
     <>
-      <span role="status">{NO_TEXT[noText]}</span>
+      <span role="status">{noTextWords(noText, files)}</span>
       {noText !== 'refused' && <Button size="small" onClick={onLoad}>{noText === 'left' ? 'Include it' : 'Try again'}</Button>}
       <Button size="small" onClick={onSend}>Send without it</Button>
     </>
@@ -380,7 +381,8 @@ export function Compose() {
   // Its files (sendFiles.ts): those it was kept with, or went to the Outbox with. A new forward's are the message's, below.
   const [files] = useState(() => {
     const list = sendFiles.open(draftId.current, restored?.message.attachments ?? kept?.attachments ?? [])
-    if (mode === 'forward' && !restored && !kept) list.forwards = true
+    // One kept without its text by a Mail from before files were sent names none, and has none.
+    if (mode === 'forward' && !restored && (!kept || (without && !kept.attachments.length))) list.forwards = true
     return list
   })
   const rows = useSyncExternalStore(files.subscribe, () => files.rows)
@@ -431,7 +433,6 @@ export function Compose() {
    */
   const load = () => {
     quoted.current = false
-    files.forwards = true
     setNoText(null)
     setFetching(true)
     void (threadId ? loadForwarded(threadId, startFrom, t => (opened.current ? t.messages.find(isLast) : newestThen(withoutDrafts(t)))) : Promise.resolve('gone' as const)).then(why => {
@@ -464,7 +465,7 @@ export function Compose() {
     setLooking(true)
     void (threadId ? loadForwardedFiles(threadId, startFrom, t => t.messages.find(isLast)) : Promise.resolve(null)).then(found => {
       setLooking(false)
-      // Sent or discarded meanwhile, or left out.
+      // Sent, discarded or closed meanwhile (its draft looks again when it is opened), or left out.
       if (finished.current || !files.forwards) return
       if (found) addTheirs(found)
       else setUnknown(true)
@@ -478,7 +479,13 @@ export function Compose() {
   // Where the text goes: just below what is written, in the editor's own box.
   const [editorBox, setEditorBox] = useState<HTMLElement | null>(null)
   useEffect(() => setEditorBox(body.current?.view.dom.parentElement ?? null), [])
-  const leftOut = mode === 'forward' && textIn && (thread?.messages[upTo]?.body.length ?? 0) >= TEXT_KEPT ? 'Only the first 100,000 characters of the forwarded message’s text are included.' : ''
+  // A forward kept with none of the original's files: removed, or written in a Mail from before they went with it.
+  const theirs = thread?.messages[upTo]?.attachments?.length ?? 0
+  const noneOfTheirs = theirs > 0 && kept && !kept.attachments.length && !files.forwards && !rows.some(r => r.received)
+  const leftOut = mode === 'forward' && textIn ? [
+    ...((thread?.messages[upTo]?.body.length ?? 0) >= TEXT_KEPT ? ['Only the first 100,000 characters of the forwarded message’s text are included.'] : []),
+    ...(noneOfTheirs ? [theirs === 1 ? 'The forwarded message’s attachment isn’t included.' : 'The forwarded message’s attachments aren’t included.'] : []),
+  ].join(' ') : ''
 
   const draft = () => {
     setDrafting(true)
@@ -542,7 +549,7 @@ export function Compose() {
    * reply left as it opened is no draft: nothing is saved until something is changed. One opened again is kept until
    * it is sent or discarded.
    */
-  // Sent or discarded: closing the window then leaves the draft to the Outbox, or deleted.
+  // Sent or discarded (or its window closed): closing the window then leaves the draft to the Outbox, or deleted.
   const finished = useRef(false)
   const asOpened = restored?.message.html ?? kept?.html ?? elsewhere?.html ?? null
   const html = useRef(asOpened)
@@ -605,6 +612,7 @@ export function Compose() {
       drafts.closing(draftId.current, () => {
         toast.dismiss(removedToast)
         if (finished.current) return
+        finished.current = true
         // Left as it opened: no draft, so a forwarded file on its way isn't wanted.
         if (!changed.current) {
           if (drafts.get(draftId.current)) void drafts.remove(draftId.current)
@@ -656,7 +664,11 @@ export function Compose() {
   const came = useRef<string[]>([])
   const watchFiles = () =>
     files.watch((what, row) => {
-      if (what === 'changed') return save()
+      if (what === 'changed') {
+        // The same words said again are then read out again.
+        setSaid('')
+        return save()
+      }
       if (row && row.state !== 'kept') setSaid(`${row.name}: ${row.error}`)
       if (what === 'looked') return
       if (row?.state === 'kept') {
@@ -705,11 +717,12 @@ export function Compose() {
     }
   }, [any, from])
   const room = limitWords(rows, limit, from)
-  // "See attached" with no file on it: asked before it goes. Send anyway answers it for this message.
+  // "See attached" with no file on it: asked before it goes. Send anyway answers it for this message, taken back too.
   const [asking, setAsking] = useState(false)
-  const answered = useRef(false)
   /** Whether the person's own words speak of a file, a new message's subject among them. */
-  const speaks = () => Boolean(body.current && speaksOfFiles(`${mode === 'new' ? subject : ''}\n${ownWords(body.current.view.state.doc)}`))
+  const speaks = (about: string, doc: Parameters<typeof ownWords>[0]) => speaksOfFiles(`${mode === 'new' ? about : ''}\n${ownWords(doc)}`)
+  const [before] = useState(() => Boolean(restored && !restored.message.attachments && speaks(restored.message.subject, fromHTML(restored.message.html))))
+  const answered = useRef(before)
   const dontSend = () => {
     setWaiting(false)
     body.current?.focus()
@@ -754,7 +767,7 @@ export function Compose() {
       return
     }
     if (room?.over) return refuse(`Not sent. ${room.words}`)
-    if (!files.rows.length && !answered.current && speaks()) {
+    if (!files.rows.length && !answered.current && body.current && speaks(subject, body.current.view.state.doc)) {
       setAsking(true)
       return
     }
@@ -860,11 +873,15 @@ export function Compose() {
           problem={problem}
           waiting={waiting && (textIn || goWithout.current)}
           unknown={unknown}
-          onLook={lookForFiles}
+          onLook={() => {
+            lookForFiles()
+            body.current?.focus()
+          }}
           onLeaveOut={() => {
             files.forwards = false
             setUnknown(false)
             save()
+            body.current?.focus()
           }}
           onWait={dontSend}
           onRemove={removeFile}
@@ -891,6 +908,7 @@ export function Compose() {
           {!textIn && (
             <ForwardedText
               noText={noText}
+              files={files.forwards}
               waiting={waiting && !goWithout.current}
               onLoad={() => {
                 load()

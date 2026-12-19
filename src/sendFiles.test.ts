@@ -1,6 +1,7 @@
+// @vitest-environment happy-dom
 import { describe, expect, it, vi } from 'vitest'
 import { createDrafts, memoryBackend } from './drafts'
-import { createSendFiles, limitWords, memoryFiles, NotAttached, pastedName, serviceFiles } from './sendFiles'
+import { createSendFiles, letFilesFall, limitWords, memoryFiles, NotAttached, pastedName, serviceFiles } from './sendFiles'
 import type { Row } from './sendFiles'
 import { previewKind } from './attachments'
 
@@ -97,6 +98,20 @@ it('a file just over the limit is never said to be at it; one gone or refused is
   expect(limitWords([row(30 * MB, 'gone')], 25 * MB, null)).toBeNull()
   expect(limitWords([row(1 * MB), row(220 * MB, 'failed')], 25 * MB, null)).toBeNull()
   expect(limitWords([row(30 * MB)], null, null)).toBeNull()
+})
+
+it('a file dropped on a message’s page, a document of its own, is let fall there; text isn’t touched', () => {
+  const page = document.implementation.createHTMLDocument('')
+  const stop = letFilesFall(page)
+  const drop = (types: string[]) => {
+    const e = Object.assign(new Event('drop', { bubbles: true, cancelable: true }), { dataTransfer: { types, dropEffect: 'copy' } })
+    page.body.dispatchEvent(e)
+    return e.defaultPrevented
+  }
+  expect(drop(['Files'])).toBe(true)
+  expect(drop(['text/plain'])).toBe(false)
+  stop()
+  expect(drop(['Files'])).toBe(false)
 })
 
 it('only a picture with no name of its own is given one', () => {

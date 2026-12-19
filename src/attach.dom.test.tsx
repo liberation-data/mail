@@ -160,6 +160,8 @@ describe('attaching', () => {
     expect(names(form())).toEqual(['a.pdf', 'c.pdf'])
     expect(document.activeElement!.getAttribute('aria-label')).toBe('Remove c.pdf')
     expect(screen.getByText('“b.pdf” removed.')).toBeTruthy()
+    // The same words again are said again.
+    expect(said(form())).toBe('')
     press(document.body, 'Undo')
     expect(names(form())).toEqual(['a.pdf', 'b.pdf', 'c.pdf'])
     await settle()
@@ -199,6 +201,8 @@ describe('attaching', () => {
     await asks[0]!.end(new NotAttached('Mail couldn’t reach its service to attach this file.', true))
     expect(states(form())).toEqual(['failed'])
     press(form(), 'Try again: lease.pdf')
+    // Its button goes; the keyboard stays on the file.
+    expect(document.activeElement!.getAttribute('aria-label')).toMatch(/lease\.pdf$/)
     await settle()
     expect(states(form())).toEqual(['coming'])
     await asks[1]!.end()
@@ -422,6 +426,35 @@ describe('"See attached", with nothing attached', () => {
     expect(outbox.items).toHaveLength(1)
   })
 
+  it('taken back after Send anyway it isn’t asked again; with a file taken off it since, it is', async () => {
+    const { form } = open()
+    type(form(), 'To', 'tess@example.org')
+    await write(form(), 'The lease is attached.')
+    fireEvent.submit(form())
+    press(dialog()!, 'Send anyway')
+    await settle()
+    act(() => void reopen(sent()[0]!.sendId))
+    await settle()
+    const again = () => document.querySelector<HTMLElement>('form.compose')!
+    fireEvent.submit(again())
+    expect(dialog()).toBeNull()
+    expect(outbox.items).toHaveLength(1)
+    await settle()
+    const other = open()
+    type(other.form(), 'To', 'tess@example.org')
+    await write(other.form(), 'The lease is attached.')
+    await choose(other.form(), file('lease.pdf'))
+    fireEvent.submit(other.form())
+    await settle()
+    act(() => void reopen(sent()[1]!.sendId))
+    await settle()
+    press(again(), 'Remove lease.pdf')
+    fireEvent.submit(again())
+    expect(outbox.items).toHaveLength(1)
+    expect(dialog()).not.toBeNull()
+    press(dialog()!, 'Cancel')
+  })
+
   it('a file on it: nothing is asked', async () => {
     const { form } = open()
     type(form(), 'To', 'tess@example.org')
@@ -610,6 +643,40 @@ describe('forwarding a message with files', () => {
     await write(again.form(), 'See attached')
     fireEvent.submit(again.form())
     expect((await fileBackend.read(sent()[0]!.attachments!)).files.map(k => k.file.name)).toEqual(['falls.jpg'])
+  })
+
+  it('its text deleted, its files kept: opened again it says only the text is left out, and including it adds none twice', async () => {
+    const { id, form } = open('forward:t-files')
+    await settle()
+    await act(async () => {
+      form().querySelector('.ProseMirror')!.innerHTML = '<p>Only the files</p>'
+      await new Promise(r => setTimeout(r, 50))
+    })
+    close(id)
+    await waitFor(() => expect(drafts.items.map(d => d.open)).toEqual([false]))
+    const again = open(`draft:${drafts.items[0]!.id}`)
+    await settle()
+    expect(names(again.form())).toEqual(['form.pdf', 'falls.jpg'])
+    expect(within(again.form()).getByText('The text of the message you’re forwarding isn’t included.')).toBeTruthy()
+    press(again.form(), 'Include it')
+    await settle()
+    expect(again.form().querySelector('.ProseMirror')!.textContent).toContain('The form is attached.')
+    expect(names(again.form())).toEqual(['form.pdf', 'falls.jpg'])
+  })
+
+  it('a draft of one written in a Mail that couldn’t send files says they aren’t included', async () => {
+    const old = { rev: 1, account: null, kind: 'forward' as const, threadId: 't-files', inReplyTo: null, to: 'sam@example.org', cc: '', bcc: '', subject: 'Fwd: Lease', attachments: [], sendId: null, open: false, modifiedAt: 1 }
+    drafts.add({ ...old, id: 'd-old', route: 'forward=m-files:t-files', html: '<p>Hi</p><p>Begin forwarded message:</p><blockquote><p>The form is attached.</p></blockquote>' })
+    const whole = open('draft:d-old')
+    expect(list(whole.form())).toBeNull()
+    expect(within(whole.form()).getByText('The forwarded message’s attachments aren’t included.')).toBeTruthy()
+    // One kept before its text had come gets both.
+    drafts.add({ ...old, id: 'd-without', route: 'forward=m-files+:t-files', html: '<p>Hi</p>' })
+    const without = open('draft:d-without')
+    press(without.form(), 'Include it')
+    await settle()
+    expect(names(without.form())).toEqual(['form.pdf', 'falls.jpg'])
+    expect(within(without.form()).queryByText(/aren’t included/)).toBeNull()
   })
 
   it('closed as it opened while they come, what comes isn’t waited for; a reply starts with none', async () => {

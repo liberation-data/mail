@@ -489,6 +489,22 @@ export function pastedName(file: File, taken: readonly string[]): string {
 /** Whether a drag carries files, so Compose would attach what is dropped. */
 export const carriesFiles = (data: DataTransfer | null): boolean => Boolean(data && [...data.types].includes('Files'))
 
+/** A file dropped on [target] where nothing takes it is let fall: a browser would open it in Mail's place. Gives how to stop. */
+export function letFilesFall(target: Window | Document): () => void {
+  const stray = (event: Event) => {
+    const e = event as DragEvent
+    if (e.defaultPrevented || !carriesFiles(e.dataTransfer)) return
+    e.preventDefault()
+    e.dataTransfer!.dropEffect = 'none'
+  }
+  target.addEventListener('dragover', stray)
+  target.addEventListener('drop', stray)
+  return () => {
+    target.removeEventListener('dragover', stray)
+    target.removeEventListener('drop', stray)
+  }
+}
+
 // ---- the limit ---------------------------------------------------------------------------------------------------
 
 /** "25 MB", "21.3 MB": as the service writes sizes; one over a limit is never rounded down to it. */

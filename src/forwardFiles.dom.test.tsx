@@ -13,9 +13,10 @@ const OUT = '0b6a2c1e-1111-4222-8333-444455556666'
 describe('a forward with the service', () => {
   let known: boolean
   let away: boolean
+  let held: Promise<void> | null
   let asked: string[]
   let sent: unknown[]
-  let saved: { attachments: string[] }[]
+  let saved: { attachments: string[]; open: boolean }[]
   const thread = (): ThreadJson => {
     const from = { email: 'zoe@example.net', name: 'Zoe' }
     const to = [{ email: ADA, name: null }]
@@ -30,6 +31,7 @@ describe('a forward with the service', () => {
     vi.stubEnv('VITE_MAIL_SOURCE', 'service')
     localStorage.clear()
     known = away = false
+    held = null
     asked = []
     sent = []
     saved = []
@@ -40,6 +42,7 @@ describe('a forward with the service', () => {
       if (url === '/api/accounts') return Response.json({ accounts: [{ id: `gmail:${ADA}`, email: ADA, name: null, state: 'signed-in' }], canSignIn: true, signIn: null })
       if (url.startsWith('/api/threads?ids=')) {
         if (away) throw new TypeError('network')
+        await held
         return Response.json({ me: ADA, mine: [ADA], threads: [thread()], next: null })
       }
       if (url.startsWith('/api/threads?')) return Response.json({ me: ADA, mine: [ADA], threads: url.includes('place=inbox') ? [thread()] : [], next: null, total: 1, totals: {} })
@@ -75,7 +78,7 @@ describe('a forward with the service', () => {
       app.desk.setRoute(id, `forward:${THREAD}`)
     })
     await settle()
-    return { form: document.querySelector<HTMLElement>('form.compose')!, outbox }
+    return { form: document.querySelector<HTMLElement>('form.compose')!, outbox, app }
   }
 
   it('asks for the files a message shows none of yet, and starts with them; the draft names them at once', async () => {
@@ -106,11 +109,30 @@ describe('a forward with the service', () => {
     expect(outbox.items[0]!.message.attachments).toEqual([OUT])
   })
 
+  it('closed while they are asked for: the late answer doesn’t open its draft again, or fetch anything', async () => {
+    let answer = () => {}
+    held = new Promise(r => (answer = r))
+    const { form, app } = await forward()
+    fireEvent.change(within(form).getByLabelText('To'), { target: { value: 'sam@example.org' } })
+    act(() => app.desk.close(app.desk.getState().stack.at(-1)!))
+    await settle()
+    expect(saved.at(-1)).toMatchObject({ open: false, attachments: ['forwarded:'] })
+    known = true
+    answer()
+    await settle(1200)
+    expect(saved.at(-1)).toMatchObject({ open: false, attachments: ['forwarded:'] })
+    expect(asked.some(a => a.includes('attachment='))).toBe(false)
+  })
+
   it('or left out, it goes without', async () => {
     away = true
     const { form, outbox } = await forward()
     fireEvent.change(within(form).getByLabelText('To'), { target: { value: 'sam@example.org' } })
-    fireEvent.click(within(form).getByRole('button', { name: 'Leave them out' }))
+    const leave = within(form).getByRole('button', { name: 'Leave them out' })
+    leave.focus()
+    fireEvent.click(leave)
+    // The button goes: the keyboard is in the message, not nowhere.
+    expect(form.querySelector('.ProseMirror')!.contains(document.activeElement)).toBe(true)
     fireEvent.submit(form)
     expect(outbox.items[0]!.message).not.toHaveProperty('attachments')
   })

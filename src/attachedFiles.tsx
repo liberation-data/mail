@@ -2,7 +2,7 @@
  * The files on a message being written, as Compose shows them: the list under the subject, the total against the
  * account's limit, what Send waits for, and the sign while files are dragged over the window.
  */
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import type { RefObject } from 'react'
 import { Button, Spinner, useDesk } from '@liberation-data/desk/react'
 import type { Attachment } from './data'
@@ -67,6 +67,7 @@ export interface AttachedFilesProps {
 export function AttachedFiles({ rows, limit, problem, unknown, onLook, onLeaveOut, waiting, onWait, onRemove, onAgain, attach }: AttachedFilesProps) {
   const desk = useDesk()
   const list = useRef<HTMLUListElement>(null)
+  const id = useId()
   if (!rows.length && !problem && !unknown && !waiting) return null
   // Quick Look steps through those there is something to show of.
   const files = rows.flatMap(r => (r.state === 'gone' || r.state === 'failed' ? [] : (shown(r) ?? [])))
@@ -97,7 +98,7 @@ export function AttachedFiles({ rows, limit, problem, unknown, onLook, onLeaveOu
                       <Icon name="warning" size={12} /> {row.error}
                     </span>
                   ) : (
-                    <span className="attached-meta">{[file && extension(file), row.file?.size].filter(Boolean).join(' · ')}</span>
+                    <span id={`${id}${row.key}`} className="attached-meta">{[file && extension(file), row.file?.size].filter(Boolean).join(' · ')}</span>
                   )}
                 </span>
               </>
@@ -106,14 +107,18 @@ export function AttachedFiles({ rows, limit, problem, unknown, onLook, onLeaveOu
             return (
               <li key={row.key} data-file={row.key} data-state={row.state} className="attached-file">
                 {file && !bad ? (
-                  <button type="button" className="attached-open" aria-label={`Quick Look ${row.name}`} onClick={() => openQuickLook(desk, files, file.id)}>
+                  <button type="button" className="attached-open" aria-label={`Quick Look ${row.name}`} aria-describedby={coming ? undefined : `${id}${row.key}`} onClick={() => openQuickLook(desk, files, file.id)}>
                     {about}
                   </button>
                 ) : (
                   <div className="attached-open">{about}</div>
                 )}
                 {row.state === 'failed' && row.again && (
-                  <Button size="small" aria-label={`Try again: ${row.name}`} onClick={() => onAgain(row)}>
+                  <Button size="small" aria-label={`Try again: ${row.name}`} onClick={() => {
+                    // This button goes: the keyboard stays on the file.
+                    focusFile(list.current, row.key)
+                    onAgain(row)
+                  }}>
                     Try again
                   </Button>
                 )}

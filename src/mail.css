@@ -1368,18 +1368,57 @@ img.quicklook-picture.photo {
   overflow: auto;
 }
 
-/* A short window: what is over the message scrolls, its files with it, so Send stays in sight. */
+/* A shade at an edge with more past it: a Mac hides its scroll bars. The first two, which scroll, cover it at either end. */
+.attached-list,
+.compose-fields {
+  background:
+    linear-gradient(var(--desk-surface) 40%, transparent) 0 0 / 100% 24px no-repeat local,
+    linear-gradient(transparent, var(--desk-surface) 60%) 0 100% / 100% 24px no-repeat local,
+    linear-gradient(color-mix(in srgb, var(--desk-ink) 16%, transparent), transparent) 0 0 / 100% 8px no-repeat scroll,
+    linear-gradient(transparent, color-mix(in srgb, var(--desk-ink) 16%, transparent)) 0 100% / 100% 8px no-repeat scroll;
+}
+
+/* A short window: what is over the message scrolls, its files with it, so Send stays in sight. Labels go beside their
+   fields, so a whole file is in sight too in the smallest. */
 @container compose (max-block-size: 30rem) {
+  .compose-fields > .desk-field {
+    display: grid;
+    grid-template-columns: calc(3.5rem * var(--desk-text-scale)) minmax(0, 1fr);
+    align-items: center;
+  }
+
+  .compose-fields > .desk-field > :not(:first-child) {
+    grid-column: 2;
+  }
+
   .compose-fields:has(.attached) {
     flex: 0 1 auto;
     min-block-size: 6rem;
     overflow: auto;
+    scroll-padding-block: var(--desk-space-6);
   }
 
-  /* What the editor is in. */
+  /* What Send waits for, or why it won't go, stays in sight, over the files that scroll. */
+  .attached > :last-child:not(.attached-list) {
+    position: sticky;
+    inset-block-end: calc(-1 * var(--desk-field-gap));
+    padding-block: var(--desk-space-1);
+    background: var(--desk-surface);
+  }
+
+  .attached-waiting:has(> .desk-spinner) {
+    flex-wrap: nowrap;
+  }
+
+  /* What the editor is in, and the editor: two lines of it at least, and more with a note in it. */
   .compose-fields:has(.attached) + * {
     flex-shrink: 0;
     min-block-size: calc(var(--desk-control-height) * 3);
+  }
+
+  .compose-fields:has(.attached) + :not(:has(.compose-note)),
+  .compose-fields:has(.attached) + * > .compose-body:not(:has(.compose-note)) {
+    min-block-size: calc(var(--desk-control-height) * 2);
   }
 
   .attached-list {
