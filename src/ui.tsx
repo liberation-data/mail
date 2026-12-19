@@ -1,6 +1,6 @@
 import { useState, useSyncExternalStore } from 'react'
 import type { ReactNode } from 'react'
-import { NOW, person } from './data'
+import { currentTime, person } from './data'
 import type { Attachment, Message } from './data'
 import { Picture } from './art'
 import { Icon } from './icons'
@@ -127,14 +127,15 @@ export function Avatar({ id, size = 32, name, picture }: { readonly id: string; 
   )
 }
 
-/** "7:12 pm" today, "Yesterday", a weekday this week, else "3 Dec". */
-export function when(iso: string): string {
+/** "7:12 pm" today, "Yesterday", a weekday this week, "3 Dec" this year, else "28 May 2023". */
+export function when(iso: string, at: Date = currentTime()): string {
   const d = new Date(iso)
-  const days = Math.floor((startOfDay(NOW) - startOfDay(d)) / 86_400_000)
+  const days = Math.floor((startOfDay(at) - startOfDay(d)) / 86_400_000)
   if (days <= 0) return d.toLocaleTimeString('en-AU', { hour: 'numeric', minute: '2-digit' })
   if (days === 1) return 'Yesterday'
   if (days < 7) return d.toLocaleDateString('en-AU', { weekday: 'long' })
-  return d.toLocaleDateString('en-AU', { day: 'numeric', month: 'short' })
+  if (d.getFullYear() === at.getFullYear()) return d.toLocaleDateString('en-AU', { day: 'numeric', month: 'short' })
+  return d.toLocaleDateString('en-AU', { day: 'numeric', month: 'short', year: 'numeric' })
 }
 
 export const fullDate = (iso: string) =>
