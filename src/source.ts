@@ -283,11 +283,37 @@ async function getJson<T>(fetcher: typeof fetch, url: string): Promise<T> {
   return (await res.json()) as T
 }
 
+/**
+ * Threads whose bodies and files were filled in while this window didn't have them, each with when it was told (the
+ * store's `asking`): one on its way then, asked for before, comes without them, and is asked for again (issue #126).
+ * The newest FILLED_KEPT: what is on its way was asked for moments ago, while a first sync fills in a whole mailbox.
+ */
+const filledIn = new Map<string, number>()
+export const FILLED_KEPT = 5000
+const filledElsewhere = (ids: readonly string[]) => {
+  const told = asking()
+  for (const id of ids) {
+    filledIn.delete(id)
+    filledIn.set(id, told)
+  }
+  for (const id of filledIn.keys()) {
+    if (filledIn.size <= FILLED_KEPT) break
+    filledIn.delete(id)
+  }
+}
+/** Asks again for threads that came as they were before they were filled in: `connectEvents` sets it, as it is told of both. */
+let askFilled: (ids: readonly string[]) => void = () => {}
+
 /** The threads of [pages], asked for at [asked] (`asking`), into the store, beside those it has; [removed] leave it. Gives them. */
 const take = (pages: readonly ThreadsJson[], asked: number, removed: readonly string[] = []): readonly Thread[] => {
   const { threads, people } = toThreads(pages)
   addPeople(people)
   mergeThreads(threads, removed, asked)
+  // One not here still was too old to be taken (the store's `known`): another answer on its way may yet bring it.
+  const here = threads.map(t => t.id).filter(id => filledIn.has(id) && threadById(id))
+  const late = here.filter(id => filledIn.get(id)! > asked)
+  for (const id of here) filledIn.delete(id)
+  if (late.length) askFilled(late)
   return threads
 }
 
@@ -459,7 +485,8 @@ export const REOPEN_AFTER = 3000
 
 /**
  * Live changes from the service. New mail, mail gone and labels changed (`mail`) are fetched whatever they are;
- * bodies and files filled in (`content`) only for threads this window has. After the stream drops and comes back,
+ * bodies and files filled in (`content`) only for threads this window has, or whose page was on its way when they
+ * were, once it has come (`filledIn`). After the stream drops and comes back,
  * the first pages are loaded again, for what changed meanwhile; and within RECOUNT_AFTER of any change, for each place's
  * count, which a thread fetched by id doesn't bring, and for changes that couldn't be fetched; so too once after the
  * stream first opens, for what changed between the first pages and it. After a drop, that first time, or a change that
@@ -514,21 +541,26 @@ export function connectEvents(
       void again()
     }, RECOUNT_AFTER)
   }
+  /** Asks for threads the service says changed. */
+  const changed = (ids: readonly string[]) => {
+    if (stopped || !ids.length) return
+    recount()
+    refreshThreads(ids, fetcher)
+      .then(sawMail)
+      .catch(err => {
+        missed = true
+        recount()
+        console.warn('Changed threads could not be loaded.', err)
+      })
+  }
+  askFilled = changed
   const connect = () => {
     es = open('/api/events')
     es.addEventListener('threads', e => {
       const { kind, ids } = JSON.parse((e as MessageEvent<string>).data) as { kind: 'mail' | 'content' | 'arrived'; ids: string[] }
       if (kind === 'arrived') return newMail()
-      const wanted = kind === 'mail' ? ids : ids.filter(id => threadById(id))
-      if (!wanted.length) return
-      recount()
-      refreshThreads(wanted, fetcher)
-        .then(sawMail)
-        .catch(err => {
-          missed = true
-          recount()
-          console.warn('Changed threads could not be loaded.', err)
-        })
+      if (kind === 'content') filledElsewhere(ids.filter(id => !threadById(id)))
+      changed(kind === 'mail' ? ids : ids.filter(id => threadById(id)))
     })
     es.addEventListener('accounts', () => accountsTold())
     es.addEventListener('error', () => {
