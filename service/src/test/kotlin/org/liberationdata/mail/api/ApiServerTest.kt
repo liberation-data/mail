@@ -8,6 +8,7 @@ import org.liberationdata.mail.search.SearchIndex
 import org.liberationdata.mail.store.AccountNode
 import org.liberationdata.mail.store.AttachmentNode
 import org.liberationdata.mail.store.BodyNode
+import org.liberationdata.mail.store.Changes
 import org.liberationdata.mail.store.ContentFiles
 import org.liberationdata.mail.store.MailStore
 import org.liberationdata.mail.store.Samples
@@ -207,6 +208,16 @@ class ApiServerTest {
         assertEquals(false, fetched("t4"))
     }
 
+    @Suppress("UNCHECKED_CAST")
+    @Test
+    fun `a message whose text part is blank has the words of its HTML, not only its snippet`() {
+        val m4 = Ids.message(acct, "m4")
+        val html = files.saveHtml(m4, "<p>Every word,</p><p>to the last.</p>")
+        store.saveContent(listOf(MailStore.Content(m4, Ids.thread(acct, "t3"), BodyNode(id = m4, threadId = Ids.thread(acct, "t3"), account = acct, text = "\r\n", plain = true, htmlFile = html), emptyList())))
+        val m = (get("/api/threads/${enc(Ids.thread(acct, "t3"))}/bodies").second["messages"] as List<Map<String, Any?>>).single()
+        assertEquals("Every word,\nto the last.", m["text"])
+    }
+
     @Test
     fun `files are served so they can do no harm here`() {
         val m2 = Ids.message(acct, "m2")
@@ -308,6 +319,10 @@ class ApiServerTest {
         val data = json.readValue(it.next().removePrefix("data: "), Map::class.java)
         assertEquals("mail", data["kind"])
         assertEquals(listOf(Ids.thread(acct, "t3"), Ids.thread(acct, "t9")), data["ids"])
+        // An account's sign-in is an event of its own name, which a page from before it never hears.
+        store.changes.publish(Changes.Kind.ACCOUNTS, setOf(acct))
+        while (!line.startsWith("event: accounts")) line = it.next().also { l -> assertTrue(l != "event: threads") }
+        assertEquals(mapOf("ids" to listOf(acct)), json.readValue(it.next().removePrefix("data: "), Map::class.java))
         lines.body().close()
     }
 

@@ -20,9 +20,12 @@ import org.liberationdata.mail.api.ApiServer
 import org.liberationdata.mail.gmail.GmailClient
 import org.liberationdata.mail.gmail.Ids
 import org.liberationdata.mail.gmail.OAuthToken
+import org.liberationdata.mail.gmail.SendRequest
+import org.liberationdata.mail.gmail.SendUncertainException
 import org.liberationdata.mail.store.ContentFiles
 import org.liberationdata.mail.store.MailStore
 import org.liberationdata.mail.store.Place
+import org.liberationdata.mail.sync.SyncProblem
 import java.net.ServerSocket
 import java.net.URI
 import java.net.http.HttpClient
@@ -178,6 +181,54 @@ class ImapAccountsTest {
     }
 
     @Test
+    fun `a sign-in the IMAP server can't check for now isn't the password turned down, and is tried again`() {
+        var answer = "[UNAVAILABLE] Temporary authentication failure"
+        val asked = java.util.concurrent.atomic.AtomicInteger()
+        ServerSocket(0).use { socket ->
+            Thread {
+                while (true) {
+                    val c = runCatching { socket.accept() }.getOrNull() ?: break
+                    c.use {
+                        val input = c.getInputStream().bufferedReader(Charsets.US_ASCII)
+                        val out = c.getOutputStream()
+                        fun say(line: String) { out.write("$line\r\n".toByteArray()); out.flush() }
+                        say("* OK fake")
+                        while (true) {
+                            val (tag, command) = (input.readLine() ?: break).split(' ').let { it[0] to it.getOrElse(1) { "" }.uppercase() }
+                            when (command) {
+                                "CAPABILITY" -> { say("* CAPABILITY IMAP4rev1"); say("$tag OK") }
+                                "LOGIN" -> { asked.incrementAndGet(); say("$tag NO $answer") }
+                                else -> say("$tag OK")
+                            }
+                        }
+                    }
+                }
+            }.apply { isDaemon = true; start() }
+            val settings = ImapSettings(Presets.OTHER, null, "127.0.0.1", socket.localPort, Security.NONE, username = email)
+            ImapConnection(settings, { password }, putOffMillis = 0).use { c ->
+                for (forNow in listOf(answer, "[ALERT] Too many simultaneous connections. (Failure)", "[LIMIT] Maximum number of connections from user+IP exceeded",
+                    // Zoho Mail's own words.
+                    "Your account is temporarily blocked for IMAP use. This may happen if you exceed the maximum number of simultaneous IMAP connections allowed. Kindly try after some time.")) {
+                    answer = forNow
+                    val e = assertFailsWith<ImapSignInException> { c.store() }
+                    assertEquals("127.0.0.1 couldn't check Mail's sign-in just now. Try again in a moment.", e.message)
+                    assertFalse(e.refused || c.refused)
+                    // Get new mail doesn't say to check the internet connection: the server answered.
+                    assertEquals(SyncProblem.FAILED, SyncProblem.of(e))
+                }
+                answer = "[AUTHENTICATIONFAILED] Invalid credentials"
+                assertTrue(assertFailsWith<ImapSignInException> { c.store() }.refused)
+                assertTrue(c.refused)
+            }
+            // Many asking at once (a batch of bodies): one sign-in, not one each.
+            answer = "[UNAVAILABLE] Temporary authentication failure"
+            asked.set(0)
+            ImapConnection(settings, { password }).use { c -> repeat(20) { assertFalse(assertFailsWith<ImapSignInException> { c.store() }.refused) } }
+            assertEquals(1, asked.get())
+        }
+    }
+
+    @Test
     fun `a refused password shows as refused, and signing in again with a new one replaces it and syncs again`() {
         accounts.addImap(request(), password)
         assertEquals("signed-in", accounts.all().single().state)
@@ -196,6 +247,59 @@ class ImapAccountsTest {
         accounts.run(acct)!!.engine.run()
         assertEquals(listOf("Hello"), store.threads(acct, Place.INBOX, 10, null).map { it.subject })
         assertFalse(logged.any { "changed-at-the-provider" in it })
+    }
+
+    @Test
+    fun `a send whose answer was lost isn't sent again after signing in again - an IMAP account's, and a Gmail one's`() {
+        val handed = java.util.concurrent.atomic.AtomicInteger()
+        val request = SendRequest(to = "tess@example.com", subject = "Hi", text = "Hi", html = "<p>Hi</p>", sendId = "send-id-lost-then-signed-in")
+        fun lostThenSignedIn(id: String, to: Accounts, signIn: () -> Unit) {
+            handed.set(0)
+            signIn()
+            assertFailsWith<SendUncertainException> { to.run(id)!!.outbox.send(id, request) }
+            signIn()
+            // Not in Sent, which on some servers (iCloud Mail) says nothing: it may still have gone.
+            assertFailsWith<SendUncertainException> { to.run(id)!!.outbox.send(id, request.copy(retry = true)) }
+            assertEquals(1, handed.get())
+        }
+        // Takes the message, then closes the connection without a word.
+        ServerSocket(0).use { smtp ->
+            Thread {
+                while (true) (runCatching { smtp.accept() }.getOrNull() ?: break).use { c ->
+                    val input = c.getInputStream().bufferedReader(Charsets.US_ASCII)
+                    fun say(line: String) { c.getOutputStream().write("$line\r\n".toByteArray()); c.getOutputStream().flush() }
+                    say("220 fake ESMTP")
+                    while (true) {
+                        if (!(input.readLine() ?: break).startsWith("DATA")) { say("250 ok"); continue }
+                        say("354 go ahead")
+                        while (input.readLine().let { it != null && it != "." }) Unit
+                        handed.incrementAndGet()
+                        break
+                    }
+                }
+            }.apply { isDaemon = true; start() }
+            green.managers.imapHostManager.createMailbox(user, "Sent")
+            lostThenSignedIn(acct, accounts) { accounts.addImap(request().copy(smtpHost = "127.0.0.1", smtpPort = smtp.localPort, smtpSecurity = Security.NONE), password) }
+        }
+        val gmail = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0)
+        gmail.createContext("/") { ex ->
+            val send = ex.requestURI.path.endsWith("/messages/send")
+            if (send) handed.incrementAndGet()
+            ex.sendResponseHeaders(if (send) 500 else 200, 2)
+            ex.responseBody.use { it.write("{}".toByteArray()) }
+        }
+        gmail.start()
+        try {
+            val other = Accounts(
+                store, MemorySecrets(), AccountList(dir.resolve("other.json")), ContentFiles(dir), null,
+                gmailFor = { GmailClient(OAuthToken(it), base = "http://127.0.0.1:${gmail.address.port}") }, signIn = null, sync = false, log = {},
+            )
+            other.migrate(dir.resolve("no-token.json"))
+            val token = json.createObjectNode().put("token", "t").put("refresh_token", "rt").put("expiry", "2999-01-01T00:00:00Z")
+            lostThenSignedIn(Ids.account("bob@example.org"), other) { other.add(SignedIn("bob@example.org", token)) }
+        } finally {
+            gmail.stop(0)
+        }
     }
 
     @Test

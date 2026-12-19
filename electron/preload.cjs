@@ -5,6 +5,7 @@
 //                   to the service through the app (app-protocol.cjs), as through Vite's proxy in development
 //   signIn()        { state: 'signed-in' | 'signed-out' | 'expired' | 'unknown', reason }: whether new mail can come in
 //   onSignIn(fn)    told of each change; returns an unsubscribe
+//   onOpenAccounts(fn)  Open Settings in the app's sign-in dialog: fn opens Settings at Accounts. Returns an unsubscribe
 //   menus           a Desk MenuHost ({ publish, onSelect }), for <MenuBar host={…}> on a Mac, where the app's menu bar
 //                   is the system's (native-menus.cjs). Off a Mac the page draws Desk's own and needs none
 //   quit()          quits Mail, as Ctrl+Q does: the app menu's Quit where the page draws the menu bar
@@ -55,6 +56,7 @@ contextBridge.exposeInMainWorld('mailNative', {
   startSignIn: () => ipcRenderer.invoke('mail:start-sign-in'),
   accountsChanged: () => ipcRenderer.send('mail:accounts-changed'),
   onSignIn: listener => hear('mail:sign-in', listener),
+  onOpenAccounts: listener => hear('mail:open-accounts', listener),
   menus: {
     publish: menus => {
       published = menus;

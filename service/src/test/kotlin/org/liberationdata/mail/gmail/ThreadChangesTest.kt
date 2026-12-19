@@ -44,6 +44,10 @@ class ThreadChangesTest {
 
     init {
         server.createContext("/gmail") { ex -> ex.use { handle(it) } }
+        server.createContext("/refresh") { ex ->
+            ex.sendResponseHeaders(200, 0)
+            ex.responseBody.use { it.write("""{"access_token":"t2","expires_in":3600}""".toByteArray()) }
+        }
         server.executor = java.util.concurrent.Executors.newCachedThreadPool()
         server.start()
         store.saveAccount(AccountNode(id = acct, provider = "gmail", email = "me@example.com"))
@@ -93,7 +97,7 @@ class ThreadChangesTest {
 
     private fun changes(): ThreadChanges {
         val token = dir.resolve("token.json")
-        Files.writeString(token, """{"token":"t","refresh_token":"r","token_uri":"http://127.0.0.1:1/none","client_id":"c","client_secret":"s","expiry":"2999-01-01T00:00:00Z"}""")
+        Files.writeString(token, """{"token":"t","refresh_token":"r","token_uri":"http://127.0.0.1:${server.address.port}/refresh","client_id":"c","client_secret":"s","expiry":"2999-01-01T00:00:00Z"}""")
         return ThreadChanges(store, GmailClient(OAuthToken(token), RateLimiter(1e6, burst = 1e6), base = "http://127.0.0.1:${server.address.port}/gmail"))
     }
 
@@ -181,6 +185,9 @@ class ThreadChangesTest {
         refuse["POST /threads/gt1/modify"] = 400
         val e = assertFailsWith<ChangeFailedException> { changes().apply(thread, ThreadChange(mailbox = "archive")) }
         assertTrue("HTTP 400" in e.message!!)
+        // The sign-in withdrawn: left to the API, which says to sign in again.
+        refuse["POST /threads/gt1/modify"] = 401
+        assertEquals(401, assertFailsWith<GmailException> { changes().apply(thread, ThreadChange(mailbox = "archive")) }.status)
         assertEquals("inbox", shown().mailbox)
         refuse["POST /threads/gt1/trash"] = 404
         assertEquals("That conversation is gone from Gmail.", assertFailsWith<ChangeFailedException> { changes().apply(thread, ThreadChange(mailbox = "trash")) }.message)

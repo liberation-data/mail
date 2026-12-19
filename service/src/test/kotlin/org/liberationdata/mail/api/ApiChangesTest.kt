@@ -8,7 +8,11 @@ import org.liberationdata.mail.accounts.Accounts
 import org.liberationdata.mail.accounts.MemorySecrets
 import org.liberationdata.mail.accounts.SignedIn
 import org.liberationdata.mail.gmail.GmailClient
+import org.liberationdata.mail.gmail.GmailException
 import org.liberationdata.mail.gmail.GmailMessage
+import org.liberationdata.mail.gmail.ThreadChanger
+import org.liberationdata.mail.gmail.ThreadChange
+import org.liberationdata.mail.gmail.SignInEndedException
 import org.liberationdata.mail.gmail.Ids
 import org.liberationdata.mail.gmail.Mapping
 import org.liberationdata.mail.gmail.OAuthToken
@@ -179,6 +183,31 @@ class ApiChangesTest {
     }
 
     @Test
+    fun `a change that finds the sign-in withdrawn says to sign in again, and a passing failure to try again, with no class names`() {
+        val logged = Collections.synchronizedList(mutableListOf<String>())
+        fun said(e: Exception): String {
+            val at = ServerSocket(0).use { it.localPort }
+            val changer = object : ThreadChanger { override fun apply(threadId: String, change: ThreadChange, deadline: Long?) = throw e }
+            val failing = ApiServer(store, null, at, secret = secret, accounts = accounts, changesOf = { changer }, log = { logged += it })
+            failing.start()
+            try {
+                val (status, body) = change("""{"threads":["${Ids.thread(ada, "t1")}"],"unread":false}""", at = at)
+                assertEquals(200, status)
+                @Suppress("UNCHECKED_CAST") return (body["failed"] as List<Map<String, String>>).single().getValue("error")
+            } finally {
+                failing.stop()
+            }
+        }
+        val ended = "Gmail no longer accepts Mail's sign-in. Sign in to ada@example.org again in Settings › Accounts."
+        assertEquals(ended, said(SignInEndedException("Refreshing the OAuth token failed: HTTP 400 invalid_grant")))
+        assertEquals(ended, said(GmailException(401, "Gmail HTTP 401: authError")))
+        assertEquals("Mail couldn't reach Gmail. Try again in a moment.", said(java.net.ConnectException("secret")))
+        assertEquals("Mail couldn't make the change. Try again in a moment.", said(IllegalStateException("Refreshing the OAuth token failed: HTTP 503 ")))
+        // The kind of failure is in the log, without its words.
+        assertEquals(listOf("SignInEndedException", "GmailException", "ConnectException", "IllegalStateException").map { "A change to ada@example.org failed ($it)" }, logged.toList())
+    }
+
+    @Test
     fun `changes each thread in its account's Gmail, and names those it couldn't, with why`() {
         val ids = listOf(Ids.thread(ada, "t1"), Ids.thread(ada, "t2"), Ids.thread(bob, "t1"), Ids.thread(eve, "t1"), "gmail:nobody")
         val (status, body) = change(json.writeValueAsString(mapOf("threads" to ids, "unread" to false)))
@@ -187,7 +216,7 @@ class ApiChangesTest {
         @Suppress("UNCHECKED_CAST") val failed = (body["failed"] as List<Map<String, String>>).associate { it["id"] to it["error"] }
         assertEquals<Map<String?, String?>>(
             mapOf(
-                ids[1] to "Mail couldn't make the change (JsonParseException).",
+                ids[1] to "Mail couldn't reach Gmail. Try again in a moment.",
                 ids[2] to "Mail isn't signed in to bob@example.org.",
                 // Eve's mail isn't shown (no account): as good as gone.
                 ids[3] to "That conversation is gone.",

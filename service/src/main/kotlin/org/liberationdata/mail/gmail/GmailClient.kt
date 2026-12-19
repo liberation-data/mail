@@ -50,7 +50,7 @@ class HistoryExpiredException : RuntimeException("Gmail has no history from that
 class GmailException(val status: Int, message: String, val rateLimited: Boolean = false) : IOException(message)
 
 /** A send whose answer was lost: Gmail may or may not have sent it, so it isn't sent again. */
-class SendUncertainException(message: String) : IOException(message)
+class SendUncertainException(message: String, cause: Throwable? = null) : IOException(message, cause)
 
 /** A send that ran out of time before it went to Gmail (it would still have been going after the app stopped waiting): nothing was sent. */
 class SendTooSlowException : IOException("Gmail was too slow to take it just now")
@@ -421,7 +421,7 @@ class GmailClient(
             val res = try {
                 http.send(req, HttpResponse.BodyHandlers.ofString())
             } catch (e: IOException) {
-                if (write) throw SendUncertainException("the connection to Gmail failed (${e.javaClass.simpleName})")
+                if (write) throw SendUncertainException("the connection to Gmail failed", e)
                 if (silentSince == null) silentSince = System.currentTimeMillis()
                 if (++attempt > retries) throw e
                 backoff(attempt, "network: ${e.javaClass.simpleName}", deadline, nudge)

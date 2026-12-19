@@ -24,6 +24,7 @@ import org.liberationdata.mail.imap.ImapOutbox
 import org.liberationdata.mail.imap.ImapRequest
 import org.liberationdata.mail.imap.ImapSettings
 import org.liberationdata.mail.imap.ImapSettingsException
+import org.liberationdata.mail.imap.ImapSignInException
 import org.liberationdata.mail.imap.ImapSync
 import org.liberationdata.mail.imap.Presets
 import org.liberationdata.mail.pictures.CrlFetcher
@@ -34,6 +35,7 @@ import org.liberationdata.mail.pictures.SenderPictures
 import org.liberationdata.mail.pictures.TxtResolver
 import org.liberationdata.mail.search.SearchIndex
 import org.liberationdata.mail.store.AccountNode
+import org.liberationdata.mail.store.Changes
 import org.liberationdata.mail.store.ContentFiles
 import org.liberationdata.mail.store.MailStore
 import org.liberationdata.mail.store.OwnerOnly
@@ -138,6 +140,8 @@ class AccountRun(
     val drafts: DraftUploader? = null,
     /** Told of each round that worked: what is received from then on is new mail ([NewMail]). */
     private val newMail: NewMail? = null,
+    /** Told after a round when [state] is no longer what it was after the one before. */
+    private val stateChanged: () -> Unit = {},
 ) {
     @Volatile var stopped = false
         private set
@@ -148,9 +152,26 @@ class AccountRun(
     @Volatile private var ended = 0
     /** Why the last round failed; null when it worked, and while one runs. */
     @Volatile private var problem: SyncProblem? = null
-    /** Whether the provider turned its sign-in down in the last round to say, Gmail's too; kept while the next one runs. */
-    @Volatile var signInEnded = false
-        private set
+    /** The [state] of a sign-in the last round to say found ended: refused (Gmail's too), or signed-out with no password kept (a locked keyring: no server refused it). Kept while the next one runs. */
+    @Volatile private var signInEnded: String? = null
+
+    /** Whether its provider takes the sign-in Mail has, as the API says it ([AccountView]): signed-in, signed-out, refused or send-refused. */
+    val state: String get() = when {
+        refused() -> "refused"
+        signInEnded != null -> signInEnded!!
+        sendRefused() -> "send-refused"
+        else -> "signed-in"
+    }
+
+    /** [state] as last told ([tellState]). Only the sync's thread uses it. */
+    private var told = state
+
+    private fun tellState() {
+        val now = state
+        if (now == told) return
+        told = now
+        stateChanged()
+    }
 
     /** Starts its sync and content fetch; with [sync] false, neither (the API alone: its outbox still sends). */
     fun start(sync: Boolean) {
@@ -164,7 +185,8 @@ class AccountRun(
                     val started = System.currentTimeMillis()
                     engine.run()
                     newMail?.roundDone(started)
-                    signInEnded = false
+                    signInEnded = null
+                    tellState()
                     ended = begun
                     // Left for after the next round when one is asked for meanwhile: new mail goes first.
                     afterSync?.invoke { stopped || syncNow.isNotEmpty() }
@@ -172,8 +194,9 @@ class AccountRun(
                     break
                 } catch (e: Exception) {
                     problem = SyncProblem.of(e)
-                    if (problem == SyncProblem.SIGN_IN) signInEnded = true
-                    log("Sync failed for $email: ${e.javaClass.simpleName}: ${e.message}")
+                    if (problem == SyncProblem.SIGN_IN) signInEnded = if ((e as? ImapSignInException)?.noPassword == true) "signed-out" else "refused"
+                    tellState()
+                    log("Sync failed for $email: ${e.javaClass.simpleName}: ${e.message}${e.cause?.let { " (${it.javaClass.simpleName})" }.orEmpty()}")
                 }
                 ended = begun
                 // Turned away (a rate limit, its sign-in): what was asked for meanwhile waits for the usual round too.
@@ -298,10 +321,12 @@ class Accounts(
     /** How often an IMAP account's IDLE is renewed ([ImapIdle.RENEW_MILLIS]); tests make it short. */
     private val idleRenewMillis: Long = ImapIdle.RENEW_MILLIS,
     private val log: (String) -> Unit = ::println,
+    /** How the sends went, kept when an account is signed in to again: its new outbox never sends again what may have gone. */
+    private val outcomes: OnceOutbox.Outcomes = OnceOutbox.Outcomes(),
     /** Each account's outbox: Gmail's, sending each message once under the name set in Mail. Tests give their own. */
     private val outboxFor: (gmail: GmailClient, sent: () -> Unit, nameFor: (String) -> String?) -> Outbox = { gmail, sent, nameFor ->
         val g = GmailOutbox(gmail, store, sent = sent, nameFor = nameFor)
-        OnceOutbox(g, g::findSent)
+        OnceOutbox(g, g::findSent, outcomes = outcomes)
     },
     /** The user's settings that the service acts on. */
     val preferences: Preferences = Preferences(null),
@@ -391,10 +416,11 @@ class Accounts(
     /**
      * Starts the work of every account signed in. Never at the same time as [add] or [remove]. One that can't start (its
      * keyring entry damaged) doesn't stop the rest; only the error's kind is logged, as its message may quote the entry.
+     * [idle]: only those with no work started.
      */
     @Synchronized
-    fun startAll() {
-        for (e in list.all()) try {
+    fun startAll(idle: Boolean = false) {
+        for (e in list.all()) if (!idle || !runs.containsKey(e.id)) try {
             if (signIns.get(e.secretName) != null) start(e)
         } catch (x: Exception) {
             log("Couldn't start ${e.email}: its sign-in can't be read (${x.javaClass.simpleName}). Sign in to it again.")
@@ -415,10 +441,13 @@ class Accounts(
         val content = ContentFetcher(gmail, store, files, index, concurrency = concurrency, log = log, download = { preferences.get().download() })
         val outbox = outboxFor(gmail, { syncNow.offer(Unit) }, ::nameOf)
         val drafts = DraftUploader(id, store, GmailDrafts(gmail), nameFor = ::nameOf, forget = ::forgetMessages, log = log)
-        run = AccountRun(id, email, engine, content, outbox, ThreadChanges(store, gmail), syncNow, everyMillis, log, afterSync = picturesAfterSync(id), startAfter = { firstPages.await(it) }, newMail = newMail, drafts = drafts)
+        run = AccountRun(id, email, engine, content, outbox, ThreadChanges(store, gmail), syncNow, everyMillis, log, afterSync = picturesAfterSync(id), startAfter = { firstPages.await(it) }, newMail = newMail, drafts = drafts, stateChanged = tellAccount(id))
         runs[id] = run
         run.start(sync)
     }
+
+    /** Tells the window (`GET /api/events`) that [id]'s [AccountRun.state] changed. */
+    private fun tellAccount(id: String): () -> Unit = { store.changes.publish(Changes.Kind.ACCOUNTS, setOf(id)) }
 
     /** Every address of Mail's accounts, signed in or out (still the user's own), lowercased. */
     private fun ownAddresses(): Set<String> = list.all().map { it.email.trim().lowercase() }.toSet()
@@ -441,24 +470,19 @@ class Accounts(
         val service = Presets.label(settings)
         // Sent over SMTP, its copy kept in Sent; each message once, as Gmail's (a lost answer looked for in Sent).
         val imapOutbox = ImapOutbox(connection, store, id, nameFor = ::nameOf, log = log, syncSoon = { syncNow.offer(Unit) })
-        val outbox = OnceOutbox(imapOutbox, imapOutbox::findSent, service = service)
+        val outbox = OnceOutbox(imapOutbox, imapOutbox::findSent, service = service, outcomes = outcomes)
         // Push: a second connection of its own, waiting in IDLE on the Inbox, that wakes the sync when mail comes.
         val idleConnection = ImapConnection(settings, { signIns.get(entry.secretName) }, readTimeoutMillis = ImapIdle.READ_TIMEOUT_MILLIS)
         val idle = ImapIdle(idleConnection, wake = { syncNow.offer(Unit) }, log = log, renewMillis = idleRenewMillis)
         // Its drafts' copies in its Drafts folder (#43), over the same connection.
         val drafts = DraftUploader(id, store, ImapDrafts(connection, store, id, log), nameFor = ::nameOf, forget = ::forgetMessages, log = log)
-        run = AccountRun(id, entry.email, engine, content, outbox, ImapChanges(connection, store, id, log, syncSoon = { syncNow.offer(Unit) }), syncNow, everyMillis, log, onStop = connection::close, refused = { connection.refused }, sendRefused = { imapOutbox.refused }, idle = idle, startAfter = { firstPages.await(it) }, newMail = newMail, drafts = drafts)
+        run = AccountRun(id, entry.email, engine, content, outbox, ImapChanges(connection, store, id, log, syncSoon = { syncNow.offer(Unit) }), syncNow, everyMillis, log, onStop = connection::close, refused = { connection.refused }, sendRefused = { imapOutbox.refused }, idle = idle, startAfter = { firstPages.await(it) }, newMail = newMail, drafts = drafts, stateChanged = tellAccount(id))
         runs[id] = run
         run.start(sync)
     }
 
     fun all(): List<AccountView> = list.all().map {
-        val state = when {
-            signIns.get(it.secretName) == null -> "signed-out"
-            runs[it.id]?.let { run -> run.refused() || run.signInEnded } == true -> "refused"
-            runs[it.id]?.sendRefused?.invoke() == true -> "send-refused"
-            else -> "signed-in"
-        }
+        val state = if (signIns.get(it.secretName) == null) "signed-out" else runs[it.id]?.state ?: "signed-in"
         AccountView(it.id, it.email, it.name, state, it.provider, it.imap?.service, it.imap?.region, it.imap?.takeIf { s -> s.service == Presets.OTHER })
     }
 
@@ -491,6 +515,8 @@ class Accounts(
      */
     fun checkNow(within: Duration = Duration.ofSeconds(45)): Map<String, SyncProblem> {
         val entries = list.all()
+        // One whose sign-in couldn't be read at the start (a locked keyring) and can be now: nothing else would start it.
+        if (entries.any { !runs.containsKey(it.id) }) startAll(idle = true)
         val asked = entries.mapNotNull { e -> runs[e.id]?.let { run -> run.checkNow()?.let { e.email to (run to it) } } }.toMap()
         val until = System.nanoTime() + within.toNanos()
         while (asked.values.any { (run, round) -> !run.checked(round) } && System.nanoTime() < until) Thread.sleep(50)
@@ -541,9 +567,10 @@ class Accounts(
         signInState = SignInState("waiting")
         return google.start { result ->
             val added = result.mapCatching { add(it) }
+            added.exceptionOrNull()?.let { log("A sign-in didn't finish (${(it.cause ?: it).javaClass.simpleName})") }
             if (latest === attempt) signInState = added.fold(
                 { SignInState("signed-in", email = it.email) },
-                { SignInState("failed", error = (it as? SignInFailed)?.message ?: "Mail couldn't finish signing in (${it.javaClass.simpleName}).") },
+                { SignInState("failed", error = (it as? SignInFailed)?.message ?: "Mail couldn't finish signing in. Try again in a moment.") },
             )
             done(added)
         }

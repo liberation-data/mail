@@ -7,6 +7,7 @@ import org.liberationdata.mail.gmail.OAuthToken
 import org.liberationdata.mail.store.AccountNode
 import org.liberationdata.mail.store.ContentFiles
 import org.liberationdata.mail.store.MailStore
+import org.liberationdata.mail.sync.SyncProblem
 import java.nio.file.Files
 import kotlin.io.path.deleteRecursively
 import kotlin.test.AfterTest
@@ -322,6 +323,25 @@ class AccountsTest {
         assertNull(accounts.run(ada))
         assertNull(held.inner.get("ada@example.org"))
         assertNotNull(accounts.run(bob))
+    }
+
+    @Test
+    fun `an account whose sign-in couldn't be read at the start (a locked keyring) is started by Get new mail once it can be`() {
+        val accounts = accounts()
+        accounts.migrate(dir.resolve("no-token.json"))
+        val ada = accounts.add(SignedIn("ada@example.org", token("ada@example.org"))).id
+        val kept = secrets.get("ada@example.org")!!
+        secrets.delete("ada@example.org")
+        // The next start, with the keyring locked.
+        val next = accounts()
+        next.startAll()
+        assertNull(next.run(ada))
+        assertEquals(mapOf("ada@example.org" to SyncProblem.SIGN_IN), next.checkNow())
+        secrets.put("ada@example.org", kept)
+        next.checkNow()
+        val run = assertNotNull(next.run(ada))
+        next.checkNow()
+        assertTrue(run === next.run(ada))
     }
 
     @Test

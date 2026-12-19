@@ -50,7 +50,7 @@ data class OAuthClient(
 class SignedIn(val email: String, val token: ObjectNode)
 
 /** A sign-in that didn't finish, with words for the person. */
-class SignInFailed(message: String) : Exception(message)
+class SignInFailed(message: String, cause: Throwable? = null) : Exception(message, cause)
 
 /**
  * Signs in to Google the way it asks desktop apps to (RFC 8252): Google's page opens in the person's own browser,
@@ -137,7 +137,7 @@ class GoogleSignIn(
                 { page(ex, 200, "Mail is signed in as ${it.email}. You can close this tab and go back to Mail.") },
                 { page(ex, 400, (it as? SignInFailed)?.message ?: "Mail couldn't finish signing in. Go back to Mail and try again.") },
             )
-            result.recoverCatching { throw if (it is SignInFailed) it else SignInFailed("Mail couldn't finish signing in (${it.javaClass.simpleName}).") }
+            result.recoverCatching { throw if (it is SignInFailed) it else SignInFailed("Mail couldn't finish signing in. Try again in a moment.", it) }
         }
         attempt.finish(outcome)
     }

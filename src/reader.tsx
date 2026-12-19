@@ -432,7 +432,8 @@ export function Reader({
           )
         })}
       </ol>
-      {thread.messages.some(m => m.attachments?.some(a => a.kind === 'photo')) && (
+      {/* Only made-up pictures are described yet, as in Media's foot (others.tsx). */}
+      {thread.messages.some(m => m.attachments?.some(a => a.kind === 'photo' && a.caption)) && (
         <p className="reader-foot">
           <ModelNote model={MODELS.vision} what="Pictures described" />
         </p>

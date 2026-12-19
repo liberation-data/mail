@@ -97,11 +97,13 @@ class ImapChanges(
             // The server may have made part of it (a MOVE whose answer was lost, a COPY before \Deleted): the sync
             // brings the store to what the server holds now, not at the next round.
             syncSoon()
-            throw ChangeFailedException("$service didn't make the change (${e.javaClass.simpleName}). Try again in a moment.")
+            log("$service didn't make a change (${e.javaClass.simpleName})")
+            throw ChangeFailedException("$service didn't make the change. Try again in a moment.")
         } catch (e: IllegalStateException) {
             // Angus's "not allowed on a closed folder", when the server drops a folder mid-change: as above.
             syncSoon()
-            throw ChangeFailedException("$service didn't make the change (${e.javaClass.simpleName}). Try again in a moment.")
+            log("$service didn't make a change (${e.javaClass.simpleName})")
+            throw ChangeFailedException("$service didn't make the change. Try again in a moment.")
         } finally {
             // Counted once the store is written, still under the lock: a sync round that read the store while this
             // change was writing it (before taking the lock) sees the count move, and reads it again.
