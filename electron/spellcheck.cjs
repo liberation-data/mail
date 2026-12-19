@@ -71,6 +71,8 @@ function seedDictionaries(from, userData, fsImpl = fs) {
   const files = bdicFiles(from, fsImpl);
   if (!files.length) return copied;
   fsImpl.mkdirSync(to, { recursive: true });
+  // Temp files a run that was killed mid-copy left (named for its pid): each is a dictionary's size, and nothing reads them.
+  for (const name of fsImpl.readdirSync(to)) if (/\.bdic\.\d+\.tmp$/.test(name)) fsImpl.rmSync(path.join(to, name), { force: true });
   for (const name of files) {
     const source = path.join(from, name);
     const target = path.join(to, name);

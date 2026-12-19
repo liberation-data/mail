@@ -103,6 +103,17 @@ describe('spellcheck: copying them into the profile', () => {
     expect(readdirSync(join(userData, 'Dictionaries'))).toEqual([])
   })
 
+  it('removes temp files a killed run left in Dictionaries (another pid), and only those', () => {
+    const from = source()
+    const userData = temp()
+    spellcheck.seedDictionaries(from, userData)
+    const dir = join(userData, 'Dictionaries')
+    writeFileSync(join(dir, 'fr-FR-3-0.bdic.4242.tmp'), 'half')
+    writeFileSync(join(dir, 'other.txt'), 'mine')
+    spellcheck.seedDictionaries(from, userData)
+    expect(readdirSync(dir).sort()).toEqual(['en-US-10-2.bdic', 'fr-FR-3-0.bdic', 'other.txt'])
+  })
+
   it('does nothing on a Mac, or with no bundled folder', () => {
     const userData = temp()
     expect(spellcheck.prepare({ platform: 'darwin', packaged: false, userData })).toEqual({ from: null, copied: [], languages: [] })
@@ -117,6 +128,33 @@ describe('spellcheck: copying them into the profile', () => {
     expect(done.from).toBe(bundled)
     expect(done.languages).toEqual(DICTIONARIES.map(d => spellcheck.languageOf(d.file)).sort())
     for (const { file } of DICTIONARIES) expect(statSync(join(userData, 'Dictionaries', file)).size).toBe(statSync(join(bundled, file)).size)
+  })
+})
+
+describe('spellcheck: the session', () => {
+  const fake = () => {
+    const handlers = {}
+    return { url: null, handlers, setSpellCheckerDictionaryDownloadURL(u) { this.url = u }, on(name, fn) { handlers[name] = fn } }
+  }
+
+  it('points the download URL at the bundled folder, keeps what Chromium does per language, and logs a failure', () => {
+    const session = fake()
+    const lines = []
+    const status = spellcheck.useBundled(session, { from: bundled, log: line => lines.push(line) })
+    expect(session.url).toBe(spellcheck.downloadURL(bundled))
+    session.handlers['spellcheck-dictionary-initialized']({}, 'en-US')
+    session.handlers['spellcheck-dictionary-download-begin']({}, 'es')
+    session.handlers['spellcheck-dictionary-download-failure']({}, 'es')
+    expect(status).toEqual({ initialized: ['en-US'], downloads: ['es'], failures: ['es'] })
+    expect(lines).toHaveLength(1)
+    expect(lines[0]).toContain('es')
+  })
+
+  it('leaves the session alone when there is no bundled folder (a Mac)', () => {
+    const session = fake()
+    expect(spellcheck.useBundled(session, { from: null })).toEqual({ initialized: [], downloads: [], failures: [] })
+    expect(session.url).toBe(null)
+    expect(session.handlers).toEqual({})
   })
 })
 
