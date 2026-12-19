@@ -551,6 +551,21 @@ describe('Mail opens where it was left', () => {
     expect([heading(), rows().length, selected()]).toEqual(['Drafts', 1, []])
   })
 
+  it('its window closed and opened again: the message chosen meanwhile, not only one its first page was asked for', async () => {
+    const { desk } = await start()
+    for (const [place, id] of [[/^Inbox/, 'in2'], [/^Archive/, 'arb']] as const) {
+      mailbox(place)
+      fireEvent.click(row(id))
+      await settle()
+      act(() => desk.close('mail'))
+      await settle()
+      expect(rows()).toEqual([])
+      act(() => void desk.open('mail'))
+      await settle()
+      expect([selected(), left()!.threads.map(short)]).toEqual([[id], [id]])
+    }
+  })
+
   it('a search in a window of its own neither opens there nor changes it', async () => {
     leave('archive', 'arb')
     const { desk } = await start()

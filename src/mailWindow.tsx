@@ -39,7 +39,7 @@ import { useNarrowedMedia } from './mediaQuery'
 import { anchorLeaving, anchorOn, listKey, opening, placeId, placeOfId, rowsPending as pendingRows, selectedIn, settled, unchosen } from './selection'
 import { isFieldKey } from './mailHtml'
 import { useOutbox } from './outbox'
-import { keepWhereLeft, whereLeft } from './whereLeft'
+import { keepWhereLeft, keptSinceStart, whereLeft } from './whereLeft'
 import { answerRoute, newMessageRoute } from './compose'
 import { OutboxList } from './outboxView'
 import { closedDrafts, drafts as savedDrafts, useDrafts } from './drafts'
@@ -111,8 +111,8 @@ function leftAt() {
   if (!left) return null
   const { view, account } = placeOfId(left.place)
   return Object.hasOwn(VIEWS, view)
-    ? { view: view as ViewId, account, threads: new Set(left.threads) }
-    : { view: 'inbox' as const, account: null, threads: NONE }
+    ? { view: view as ViewId, account, threads: new Set(left.threads), here: keptSinceStart() }
+    : { view: 'inbox' as const, account: null, threads: NONE, here: false }
 }
 
 export function MailWindow({
@@ -276,10 +276,11 @@ export function MailWindow({
   // The first page is here, down through the message Mail was left on (source.ts): selected before its rows are painted.
   // Not in that page: gone, moved to another place or too far down, so nothing is, though another place's page or a
   // search may have brought it, with the mail above it not here.
+  // The window closed and opened again (`here`): chosen in that list since Mail started, so not only in a first page.
   // In an effect: an anchor set while rendering is lost when an update to it from before waits its turn (React).
   useLayoutEffect(() => {
     if (!returning || !placeLoaded) return
-    const row = placeState(view)?.holdsLeft ? listed.find(t => rowKept(t, back)) : undefined
+    const row = left?.here || placeState(view)?.holdsLeft ? listed.find(t => rowKept(t, back)) : undefined
     setReturning(false)
     if (!row) setBack(NONE)
     setAnchor(anchorOn(row?.id ?? null, listName))

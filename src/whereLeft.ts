@@ -25,7 +25,12 @@ export function whereLeft(): WhereLeft | null {
   }
 }
 
+let sinceStart = false
+/** Whether it was kept since this page started, not by the Mail before: its message was in the list then, so it is here. */
+export const keptSinceStart = (): boolean => sinceStart
+
 export function keepWhereLeft(left: WhereLeft): void {
+  sinceStart = true
   try {
     localStorage.setItem(KEY, JSON.stringify(left))
   } catch {
