@@ -440,6 +440,43 @@ class DraftUploaderTest {
     }
 
     @Test
+    fun `a discarded draft found sent elsewhere as its copy is removed is noted, with what went, for an Undo`() {
+        for ((gone, noted) in listOf(CopyState.SENT to true, CopyState.MISSING to false)) {
+            val rev = (store.draftTombstone(id)?.rev ?: 0) + 1
+            val says = save(rev, open = false).says()
+            uploader.round()
+            copies.clear()
+            goneAs = gone
+            store.removeDraft(id, DraftTombstoneNode.DISCARDED, rev)
+            uploader.round()
+            assertEquals(null, copy())
+            assertEquals(says.takeIf { noted }, store.draftTombstone(id)!!.sentElsewhere)
+        }
+    }
+
+    @Test
+    fun `a Discard undone before its copy could be looked at, the copy sent elsewhere, goes again unless its words changed`() {
+        fun undo(rev: Long, words: String) = store.saveDraftIfNewer(DraftNode(id = id, rev = rev, account = acct, kind = "new", route = "new", subject = "Secret plans", html = words, open = false, modifiedAt = now))
+        goneAs = CopyState.SENT
+        undo(1, "<p>Friday</p>")
+        uploader.round()
+        copies.clear()
+        store.removeDraft(id, DraftTombstoneNode.DISCARDED, 1)
+        undo(2, "<p>Friday</p>")
+        uploader.round()
+        assertEquals(null, store.draft(id))
+        assertEquals(listOf("create"), calls)
+        undo(3, "<p>Friday</p>")
+        uploader.round()
+        copies.clear()
+        store.removeDraft(id, DraftTombstoneNode.DISCARDED, 3)
+        undo(4, "<p>Saturday</p>")
+        uploader.round()
+        assertEquals("<p>Saturday</p>", store.draft(id)!!.html)
+        assertEquals(1, copies.size)
+    }
+
+    @Test
     fun `a copy the sync brings before its new message id is known is listed once, as the draft here`() {
         save(1, open = false)
         uploader.round()

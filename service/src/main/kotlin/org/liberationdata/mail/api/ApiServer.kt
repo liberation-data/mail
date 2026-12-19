@@ -674,6 +674,8 @@ class ApiServer(
                     inReplyTo = given.inReplyTo, to = given.to, cc = given.cc, bcc = given.bcc, subject = given.subject, html = given.html,
                     attachments = given.attachments, sendId = given.sendId, open = given.open, modifiedAt = System.currentTimeMillis(), adopt = adopt,
                 )
+                // An Undo: sent on another device meanwhile, it must not come back to be sent again.
+                if (account != null && store.draftTombstone(rest)?.let { it.reason == DraftTombstoneNode.DISCARDED && given.rev > it.rev } == true) accounts?.lookForSentDraft(account, rest)
                 // Checked and kept in one transaction, so a send or a sign-out between the two can't be undone by it.
                 val (status, answer) = store.transaction {
                     val tombstone = store.draftTombstone(rest)
@@ -681,6 +683,8 @@ class ApiServer(
                         // Its message has gone: a save that was on its way, or a copy the page kept, must not bring it
                         // back, whatever its revision (it would be sent again); only words changed since are kept.
                         (rest in sentDrafts || tombstone?.reason == DraftTombstoneNode.SENT) && !store.changedSinceSent(node) -> 409 to mapOf("error" to "This message has been sent.")
+                        // Discarded, and sent as it is on another device: only words changed since are kept.
+                        tombstone?.sentElsewhere != null && tombstone.sentElsewhere == node.says() -> 409 to mapOf("error" to "This message has been sent.")
                         // Discarded: a version written before (a late save, a copy) is refused; one newer than all of
                         // them is the page's Undo, kept again (and the tombstone lifted).
                         tombstone?.reason == DraftTombstoneNode.DISCARDED && given.rev <= tombstone.rev -> 410 to mapOf("error" to "This draft was discarded.")

@@ -215,7 +215,7 @@ class MailStore(private val file: Path) : AutoCloseable {
     fun saveDraftIfNewer(d: DraftNode): DraftNode = transaction {
         val kept = draft(d.id)
         if (kept != null && d.rev <= kept.rev) kept
-        else d.copy(adopt = kept?.adopt ?: d.adopt).also {
+        else d.copy(adopt = kept?.adopt ?: d.adopt ?: draftTombstone(d.id)?.adopt).also {
             gom.save(it, nullPolicy = NullPolicy.CLEAR)
             exec("MATCH (g:DraftTombstone {id: \$id, reason: \$why}) DETACH DELETE g", mapOf("id" to d.id, "why" to DraftTombstoneNode.DISCARDED))
         }
@@ -264,6 +264,11 @@ class MailStore(private val file: Path) : AutoCloseable {
         )
     }
 
+    /** Notes that the discarded draft [id]'s copy, saying [says], was sent on another device ([DraftTombstoneNode.sentElsewhere]). */
+    fun noteSentElsewhere(id: String, says: String) = transaction {
+        draftTombstone(id)?.takeIf { it.reason == DraftTombstoneNode.DISCARDED }?.let { gom.save(it.copy(sentElsewhere = says), nullPolicy = NullPolicy.CLEAR) }
+    }
+
     /** What is left of a draft removed by a send or a Discard ([removeDraft]), if it was. */
     fun draftTombstone(id: String): DraftTombstoneNode? = pm.query(
         QuerySpecification.withStatement("MATCH (g:DraftTombstone {id: \$id}) RETURN properties(g)").bind(mapOf("id" to id)).transform(DraftTombstoneNode::class.java),
@@ -285,7 +290,7 @@ class MailStore(private val file: Path) : AutoCloseable {
         gom.save(
             DraftTombstoneNode(
                 id = id, rev = maxOf(rev, kept?.rev ?: 0, before?.rev ?: 0), reason = if (sent) DraftTombstoneNode.SENT else DraftTombstoneNode.DISCARDED,
-                at = at,
+                at = at, sentElsewhere = before?.sentElsewhere, adopt = kept?.adopt ?: before?.adopt,
             ),
         )
         kept != null
