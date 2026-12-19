@@ -571,6 +571,45 @@ describe('the service, live', () => {
       expect(source.placeState('inbox')!.total).toBe(2)
     })
 
+    it('two reloads that each start paging again and answer the wrong way round: it goes on from the one asked for last', async () => {
+      const { f, answer, pages } = held()
+      const start = source.loadFromService(f)
+      await pages(page(['t1'], 1000))
+      await start
+      const open: ((r: Response) => void)[] = []
+      const inbox = ((input: RequestInfo | URL) =>
+        String(input).includes('place=inbox') ? new Promise<Response>(r => open.push(r)) : Promise.resolve(new Response(JSON.stringify(page([], null))))) as typeof fetch
+      const both = [source.loadFromService(inbox, true, true), source.loadFromService(inbox, true, true)]
+      open[1]!(new Response(JSON.stringify(page(['t2'], 3000))))
+      await settle()
+      open[0]!(new Response(JSON.stringify(page(['t1'], 2000))))
+      await Promise.all(both)
+      expect(source.placeState('inbox')!.next).toBe(3000)
+      const more = source.loadMore('inbox', f)
+      await answer('/api/threads?place=inbox&limit=100&before=3000', page(['t1'], null))
+      await more
+    })
+
+    it('paging started again goes on past the pages already here at one scroll, to what is new', async () => {
+      const { f, asked } = fakeFetch({
+        '/api/threads?place=inbox&limit=100&before=1000': () => page(['old1'], 800),
+        '/api/threads?place=inbox&limit=100&before=800': () => page(['old2'], 600),
+        '/api/threads?place=inbox&limit=100&before=600': () => page(['old3'], 400),
+        '/api/threads?place=inbox&limit=100&before=400': () => page(['old4'], 200),
+        '/api/threads?place=': () => page(['t1'], 1000),
+      })
+      await source.loadFromService(f)
+      await source.loadMore('inbox', f)
+      await source.loadMore('inbox', f)
+      await source.loadFromService(f, true, true)
+      expect(source.placeState('inbox')!.next).toBe(1000)
+      await source.loadMore('inbox', f)
+      expect(there('old3')).toBeDefined()
+      expect(source.placeState('inbox')).toMatchObject({ next: 400, loading: false })
+      // Then a page a scroll, as before.
+      expect(asked.some(u => u.endsWith('before=400'))).toBe(false)
+    })
+
     it('after a drop, when changes may have been missed, paging starts again; a page asked for before it doesn’t move it', async () => {
       const { f, answer, pages } = held()
       const start = source.loadFromService(f)

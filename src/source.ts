@@ -322,7 +322,10 @@ export async function loadFromService(fetcher: typeof fetch = fetch, merge = fal
   }
 }
 
-/** The next page of a place, older than what it has, as its list is scrolled to the end. Once at a time. */
+/**
+ * The next page of a place, older than what it has, as its list is scrolled to the end. Once at a time. One that brings
+ * nothing new, its paging having started again, leads on to the next: the list doesn't grow, so it may not ask again.
+ */
 export async function loadMore(place: ViewId, fetcher: typeof fetch = fetch): Promise<void> {
   const s = places[place]
   if (!s || s.loading || s.next == null) return
@@ -332,8 +335,10 @@ export async function loadMore(place: ViewId, fetcher: typeof fetch = fetch): Pr
   const asked = asking()
   try {
     const page = await getJson<ThreadsJson>(fetcher, `/api/threads?place=${place}&limit=${PAGE}&before=${s.next}`)
+    const held = page.threads.every(t => threadById(t.id))
     take([page], asked)
     setPlace(place, { ...counts(place, page, asked), ...(goesOn() ? { next: page.next, loading: false } : {}) })
+    if (held) await loadMore(place, fetcher)
   } catch (e) {
     console.warn(`More of ${place} could not be loaded.`, e)
     if (goesOn()) setPlace(place, { loading: false })
