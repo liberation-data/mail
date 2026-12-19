@@ -6,7 +6,12 @@
 //
 //   1. the app starts its own service, the page loads in service mode and reaches it through mail-app://mail/api, the
 //      window is titled by the page, and quitting leaves no JVM;
-//   2. with a Mail service already serving that database, the app uses it, and leaves it running at quit.
+//   2. with a Mail service already serving that database, the app uses it, and leaves it running at quit;
+//   3. with Mail's own OAuth client bundled (#40, release.yml writes service/oauth-client.json), the service it starts
+//      signs in with that one, when no MAIL_OAUTH_CLIENT is set and the home folder has no client of the person's own
+//      (a temp one: the JVM's user.home). Skipped, saying so, when none was bundled (a branch's dry run, a build from
+//      source); MAIL_OAUTH_CLIENT_BUNDLED=true (release.yml, when it bundled one) makes it a failure instead. Nothing
+//      signs in, and the client is never printed: the service logs only which file it uses.
 //
 //   npm run electron:test                 (needs npm run build:electron and npm run service:build first)
 //   MAIL_E2E_SHOTS=<dir>                  also keeps a picture of each run's window there
@@ -18,10 +23,10 @@
 //                                         folder: on Windows one outside the profile (the runner's temp, D:\a\_temp), whose
 //                                         access list the service must replace with the running user's alone (OwnerOnly.kt)
 import { spawn, spawnSync } from 'node:child_process'
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { tmpdir, userInfo } from 'node:os'
+import { dirname, join } from 'node:path'
 import assert from 'node:assert/strict'
 
 const require = createRequire(import.meta.url)
@@ -132,6 +137,7 @@ async function runApp(dir, name, extraEnv = {}) {
     ...extraEnv,
   }
   delete env.ELECTRON_DEV
+  for (const [key, value] of Object.entries(env)) if (value === undefined) delete env[key]
   let command = electron
   // A packaged app is its own folder; an unpacked Linux one has no setuid chrome-sandbox (an installed package sets it
   // up), so it runs without Chromium's sandbox, as Fornax4j Studio's packaged check does.
@@ -174,7 +180,7 @@ async function runApp(dir, name, extraEnv = {}) {
   if (!existsSync(result)) throw new Error(`The app (exit ${code}) wrote no result:\n${output}`)
   const json = JSON.parse(readFileSync(result, 'utf8'))
   if (!json.ok) throw new Error(`The app failed: ${json.error}\n${output}`)
-  return json
+  return { ...json, output }
 }
 
 /**
@@ -246,6 +252,48 @@ async function reused() {
   }
 }
 
+/**
+ * Mail's own OAuth client as the app carries it (#40): resources/service/oauth-client.json beside a packaged app's
+ * executable (Contents/Resources on a Mac), else the staged electron/service's.
+ */
+function bundledClientFile() {
+  if (!packaged) return join(root, 'electron', 'service', svc.OAUTH_CLIENT_FILE)
+  const resources = process.platform === 'darwin' ? join(dirname(packaged), '..', 'Resources') : join(dirname(packaged), 'resources')
+  return join(resources, 'service', svc.OAUTH_CLIENT_FILE)
+}
+
+async function bundledClient() {
+  const file = bundledClientFile()
+  const required = process.env.MAIL_OAUTH_CLIENT_BUNDLED === 'true'
+  if (!existsSync(file)) {
+    assert.ok(!required, `MAIL_OAUTH_CLIENT_BUNDLED says Mail's OAuth client was bundled, but the app has none at ${file}`)
+    console.log(`ok - bundled sign-in client: skipped, none bundled (no ${file})`)
+    return
+  }
+  const dir = mkdtempSync(join(base, 'mail-e2e-'))
+  // The JVM takes user.home from the system's user account, not $HOME: a temp one keeps a client of the person's own
+  // (~/.config/mail/client_secret.json) out of it. MAIL_JAVA_OPTS is split on spaces (service.cjs jvmOptions).
+  assert.doesNotMatch(dir, /\s/, `the temp folder for user.home has no spaces: ${dir}`)
+  // The app's log (main.cjs), in case its output doesn't reach this script: only what this run adds to it.
+  const appLog = join(tmpdir(), `liberation-mail-${userInfo().username}.log`)
+  const logFrom = existsSync(appLog) ? statSync(appLog).size : 0
+  const r = await runApp(dir, 'bundled-client', {
+    MAIL_OAUTH_CLIENT: undefined,
+    MAIL_JAVA_OPTS: [process.env.MAIL_JAVA_OPTS, `-Duser.home=${dir}`].filter(Boolean).join(' '),
+  })
+  // Lines about the client file only: its path, never what is in it (GoogleSignIn.kt findOAuthClient).
+  const about = text => text.split(/\r?\n/).filter(line => /Google client file|OAuth client in/.test(line))
+  let said = about(r.output)
+  if (!said.length && existsSync(appLog)) said = about(readFileSync(appLog).subarray(logFrom).toString('utf8'))
+  const using = said.map(line => / OAuth client in (.+)$/.exec(line.trim())?.[1]).find(Boolean)
+  assert.ok(using, `the service says which OAuth client it signs in with: ${JSON.stringify(said)}`)
+  assert.equal(realpathSync(using), realpathSync(file), `the service signs in with the bundled client: ${JSON.stringify(said)}`)
+  assert.equal(said.length, 1, `and passes over no other: ${JSON.stringify(said)}`)
+  assert.equal(r.signIn.state, 'signed-out', 'nothing signed in')
+  console.log(`ok - bundled sign-in client: the service signs in with ${file}`)
+}
+
 await owned()
 // The packaged run checks the app's own service and runtime; reusing one started in a terminal is the same code.
 if (!packaged) await reused()
+await bundledClient()

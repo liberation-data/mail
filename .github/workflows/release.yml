@@ -268,7 +268,8 @@ jobs:
       # no Chromium sandbox (the unpacked tree has no setuid helper); elsewhere in the background. It must say the version.
       # Its store is in the runner's temp folder: on Windows outside the profile (D:\a\_temp), where the service must
       # make the folder the running user's alone, which e2e.mjs checks with icacls and Get-Acl, after first making it
-      # as Mail run as administrator would (owned by, and open to, the Administrators group).
+      # as Mail run as administrator would (owned by, and open to, the Administrators group). With a client bundled
+      # (MAIL_OAUTH_CLIENT_BUNDLED, #40), a second run checks its service signs in with that client.
       - name: Smoke-test the packaged app
         env:
           MAIL_E2E_APP: ${{ github.workspace }}/${{ matrix.app }}
