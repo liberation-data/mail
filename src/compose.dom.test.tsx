@@ -1,0 +1,166 @@
+// @vitest-environment happy-dom
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { App, desk } from './app'
+import { drafts } from './drafts'
+import { outbox } from './outbox'
+import { THREADS } from './data'
+
+/*
+ * Compose in a DOM (issue #50): a person writing in a real window of the app, over the made-up mail, whose drafts
+ * and Outbox are in memory. What drafts.test.ts checks of the store is taken as given here: these check that Compose
+ * hands it the right thing at the right moment.
+ */
+
+const open = (route = 'new') => {
+  let id = ''
+  act(() => {
+    id = desk.openInstance('compose', { route })
+    desk.setRoute(id, route)
+  })
+  return { id, form: () => [...document.querySelectorAll<HTMLElement>('form.compose')].at(-1)! }
+}
+const field = (form: HTMLElement, label: string) => within(form).getByLabelText<HTMLInputElement>(label)
+const type = (form: HTMLElement, label: string, value: string) => fireEvent.change(field(form, label), { target: { value } })
+const press = (within_: HTMLElement, name: string) => fireEvent.click(within(within_).getByRole('button', { name }))
+
+/** A moment on: a closing window keeps its draft just after it has gone (drafts.ts, `closing`). */
+const settle = () => act(() => new Promise(r => setTimeout(r, 20)))
+
+/** Types in the body as a browser does: the text changes in the page, and the editor reads it back. */
+async function write(form: HTMLElement, text: string) {
+  const body = form.querySelector<HTMLElement>('.ProseMirror')!
+  await act(async () => {
+    body.querySelector('p')!.textContent = text
+    await new Promise(r => setTimeout(r, 50))
+  })
+}
+
+describe('Compose, in its window', () => {
+  beforeEach(() => void render(<App />))
+  afterEach(async () => {
+    act(() => {
+      for (const id of [...desk.getState().stack]) if (id.startsWith('compose')) desk.close(id)
+    })
+    await settle()
+    cleanup()
+    for (const d of [...drafts.items]) await drafts.remove(d.id)
+    for (const q of [...outbox.items]) outbox.takeBack(q.message.sendId)
+  })
+
+  it('type, then close the window: the text is kept, in Drafts', async () => {
+    const { id, form } = open()
+    type(form(), 'To', 'tess@example.org')
+    type(form(), 'Subject', 'Saturday')
+    await write(form(), 'Hello Tess')
+    act(() => desk.close(id))
+    await waitFor(() => expect(drafts.items).toHaveLength(1))
+    expect(drafts.items[0]).toMatchObject({ to: 'tess@example.org', subject: 'Saturday', open: false, sendId: null })
+    expect(drafts.items[0]!.html).toContain('Hello Tess')
+  })
+
+  it('a window closed with nothing written leaves no draft; nor does a reply left as it opened', async () => {
+    const blank = open()
+    const reply = open(`reply:${THREADS[0]!.id}`)
+    expect(field(reply.form(), 'Subject').value).toMatch(/^Re: /)
+    act(() => desk.close(blank.id))
+    act(() => desk.close(reply.id))
+    await settle()
+    expect(drafts.items).toHaveLength(0)
+  })
+
+  it('only the message written, or its fields cleared again: what is there as the window closes decides', async () => {
+    const written = open()
+    await write(written.form(), 'Just this')
+    act(() => desk.close(written.id))
+    await waitFor(() => expect(drafts.items).toHaveLength(1))
+    expect(drafts.items[0]!.html).toContain('Just this')
+    await drafts.remove(drafts.items[0]!.id)
+
+    const cleared = open()
+    type(cleared.form(), 'Subject', 'Saturday')
+    await act(() => drafts.flushAll())
+    expect(drafts.items).toHaveLength(1)
+    type(cleared.form(), 'Subject', '')
+    act(() => desk.close(cleared.id))
+    await waitFor(() => expect(drafts.items).toHaveLength(0))
+  })
+
+  it('type, then quit before the save is due: the text is kept, still open, so it opens again at the next start', async () => {
+    const { form } = open()
+    type(form(), 'To', 'tess@example.org')
+    await write(form(), 'Half a thou')
+    expect(drafts.items).toHaveLength(0)
+    // The page going, as it does when Mail quits (app.tsx).
+    await act(async () => void window.dispatchEvent(new Event('pagehide')))
+    await waitFor(() => expect(drafts.items).toHaveLength(1))
+    expect(drafts.items[0]).toMatchObject({ to: 'tess@example.org', open: true })
+    expect(drafts.items[0]!.html).toContain('Half a thou')
+  })
+
+  it('a kept draft opened again has its fields and text, and keeps its id', async () => {
+    const first = open()
+    type(first.form(), 'To', 'tess@example.org')
+    type(first.form(), 'Subject', 'Saturday')
+    await write(first.form(), 'Hello Tess')
+    act(() => desk.close(first.id))
+    await waitFor(() => expect(drafts.items).toHaveLength(1))
+    expect(drafts.items[0]!.open).toBe(false)
+    const { id } = drafts.items[0]!
+    const again = open(`draft:${id}`)
+    expect(field(again.form(), 'To').value).toBe('tess@example.org')
+    expect(field(again.form(), 'Subject').value).toBe('Saturday')
+    expect(again.form().querySelector('.ProseMirror')!.textContent).toBe('Hello Tess')
+    // Listed as open at once, and to be saved as open, so it opens again at the next start too.
+    expect(drafts.items[0]!.open).toBe(true)
+    expect(drafts.dirty).toBe(true)
+    await act(() => drafts.flushAll())
+    expect(drafts.items.map(d => d.id)).toEqual([id])
+  })
+
+  it('Discard deletes the draft and closes the window; Undo keeps it again, in Drafts', async () => {
+    const { id, form } = open()
+    type(form(), 'To', 'tess@example.org')
+    await write(form(), 'Never mind')
+    await act(() => drafts.flushAll())
+    expect(drafts.items).toHaveLength(1)
+    press(form(), 'Discard')
+    await settle()
+    expect(desk.getState().stack).not.toContain(id)
+    expect(drafts.items).toHaveLength(0)
+    expect(screen.getByText('Draft discarded.')).toBeTruthy()
+    press(document.body, 'Undo')
+    await waitFor(() => expect(drafts.items).toHaveLength(1))
+    expect(drafts.items[0]).toMatchObject({ to: 'tess@example.org', open: false })
+    expect(drafts.items[0]!.html).toContain('Never mind')
+  })
+
+  it('Send saves the draft with the send id the Outbox sends with, so a restart before it goes is a retry', async () => {
+    const { id, form } = open()
+    type(form(), 'To', 'tess@example.org')
+    await write(form(), 'On my way')
+    await act(() => drafts.flushAll())
+    expect(drafts.items[0]!.sendId).toBeNull()
+    fireEvent.submit(form())
+    await settle()
+    expect(desk.getState().stack).not.toContain(id)
+    const [queued] = outbox.items
+    expect(queued!.message).toMatchObject({ to: 'tess@example.org', text: 'On my way' })
+    expect(queued!.message.sendId).toBeTruthy()
+    expect(drafts.items).toHaveLength(1)
+    // Open until the send succeeds, and not closed by its window going.
+    expect(drafts.items[0]).toMatchObject({ id: queued!.message.draft, sendId: queued!.message.sendId, open: true })
+    expect(drafts.items[0]!.html).toContain('On my way')
+  })
+
+  it('Send with no one to send to says so, and leaves the window and its text', async () => {
+    const { id, form } = open()
+    await write(form(), 'To whom?')
+    fireEvent.submit(form())
+    await settle()
+    expect(screen.getByText('Add someone to send this to.')).toBeTruthy()
+    expect(outbox.items).toHaveLength(0)
+    expect(desk.getState().stack).toContain(id)
+    expect(form().querySelector('.ProseMirror')!.textContent).toBe('To whom?')
+  })
+})
