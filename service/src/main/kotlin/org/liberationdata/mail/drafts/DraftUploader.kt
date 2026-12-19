@@ -30,6 +30,8 @@ import kotlin.concurrent.withLock
  *    yet uploaded, and at once once its window has closed; [flush] uploads every one due or not (quitting).
  *  - What is in the account's Drafts is kept on its own nodes ([DraftCopyNode]), which only this uploader and the
  *    account's send write. One whose draft is gone (discarded, sent), or goes from another account now, is removed.
+ *  - A draft with files isn't copied until the copy can hold them (#137, step 4): the copy it had is removed, as it would
+ *    look current without them, and one is made again once the files are taken off.
  *  - A draft opened from one made elsewhere ([DraftNode.adopt]) takes that one as its copy.
  *  - Before a copy is replaced it is checked; changed or gone elsewhere, the conflict rule decides (ARCHITECTURE).
  *    Every [checkEveryMillis] each closed draft whose copy is up to date is checked the same way (never on a flush:
@@ -139,10 +141,12 @@ class DraftUploader(
         }
 
         val drafts = store.drafts().filter { it.account == account }
-        val wanted = drafts.map { it.id }.toSet()
+        val (bare, filed) = drafts.partition { it.attachments.isEmpty() }
+        val wanted = bare.map { it.id }.toSet()
+        val withFiles = filed.map { it.id }.toSet()
         for (c in store.draftCopiesIn(account)) {
             if (stopped || refused) return next
-            if (c.draftId in wanted) continue
+            if (c.draftId in wanted || (c.messageId == null && c.draftId in withFiles)) continue
             if (waiting(c.draftId, now, all) == null) later(failures.getValue(c.draftId).second)
             else attempt(c.draftId, "removed from") { remove(c.draftId) }
             failures[c.draftId]?.let { later(it.second) }
@@ -163,7 +167,12 @@ class DraftUploader(
                     continue
                 }
             }
-            val kept = mine(d.id) ?: continue
+            val kept = copied(d.id)
+            if (kept == null) {
+                // Its files came after the copy it took was made: that one goes at once.
+                if (store.draftCopy(d.id, account)?.messageId != null && failures[d.id] == null) later(now)
+                continue
+            }
             if (!due(kept, store.draftCopy(d.id, account))) {
                 firstPending.remove(d.id)
                 continue
@@ -223,11 +232,14 @@ class DraftUploader(
     /** Draft [id] as kept now, if it goes from this account: its copy is wanted here. */
     private fun mine(id: String): DraftNode? = store.draft(id)?.takeIf { it.account == account }
 
+    /** [mine], if its copy can say all it does: one with files has none. */
+    private fun copied(id: String): DraftNode? = mine(id)?.takeIf { it.attachments.isEmpty() }
+
     /** Whether [d] says more than its copy [c] holds. */
     private fun due(d: DraftNode, c: DraftCopyNode?) = c == null || c.rev < d.rev
 
     private fun upload(id: String): Unit = lock.withLock {
-        val d = mine(id) ?: return
+        val d = copied(id) ?: return
         val c = store.draftCopy(id, account)
         if (!due(d, c)) return
         var h = c?.handle()
@@ -236,7 +248,7 @@ class DraftUploader(
         val state = h?.let(server::state)
         if (h != null && state == CopyState.SAME) {
             // Discarded, moved or signed out since it was asked: left as it is (a copy not wanted is removed next).
-            if (mine(id) == null || store.draftCopy(id, account) != c) return
+            if (copied(id) == null || store.draftCopy(id, account) != c) return
             return made(c!!, server.replace(h, copyOf(d, h.messageId)), d)
         }
         // Newer here, but saying what was sent there (a Discard undone before it could be looked for): nothing changed here.
@@ -252,7 +264,7 @@ class DraftUploader(
      */
     private fun create(d: DraftNode, before: DraftCopyNode?, messageId: String) {
         val c = store.transaction {
-            if (mine(d.id) == null || store.draftCopy(d.id, account) != before) null
+            if (copied(d.id) == null || store.draftCopy(d.id, account) != before) null
             else store.saveDraftCopy(DraftCopyNode(DraftCopyNode.idOf(d.id, account), d.id, account, messageId))
         } ?: return
         made(c, server.create(copyOf(d, messageId), messageId), d)
@@ -274,15 +286,16 @@ class DraftUploader(
         if (stored.isNotEmpty()) store.deleteMessages(stored.map { it.id }, forget)
     }
 
-    /** Removes draft [id]'s copy, the draft gone or going from another account. An Undo meanwhile makes a new one. */
+    /** Removes draft [id]'s copy, the draft gone, going from another account, or with files now. An Undo meanwhile makes a new one. */
     private fun remove(id: String): Unit = lock.withLock {
         val c = store.draftCopy(id, account) ?: return
-        if (mine(id) != null) return
+        if (copied(id) != null) return
         noteIfSent(c)
         // Undone, or signed out of, while it was asked.
-        if (mine(id) != null || store.draftCopy(id, account) != c) return
+        if (copied(id) != null || store.draftCopy(id, account) != c) return
         c.handle()?.let { server.remove(it) }
-        store.updateDraftCopy(c) { null }
+        // Still a draft here (with files), it keeps its node: the one made elsewhere it may have taken isn't looked for again.
+        store.updateDraftCopy(c) { if (mine(id) == null) null else it.unlinked(DraftCopyNode.NONE) }
     }
 
     /** The draft of copy [c] was discarded: noted if the copy was sent on another device before that, for an Undo. */

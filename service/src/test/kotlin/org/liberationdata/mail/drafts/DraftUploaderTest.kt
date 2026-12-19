@@ -502,6 +502,41 @@ class DraftUploaderTest {
     }
 
     @Test
+    fun `a draft with files isn't copied, the copy it had is removed, and it is copied again once they are gone`() {
+        fun save(rev: Long, vararg files: String) = store.saveDraftIfNewer(
+            DraftNode(id = id, rev = rev, account = acct, kind = "new", route = "new", html = "<p>v$rev</p>", attachments = files.toList(), open = false, modifiedAt = now),
+        )
+        save(1)
+        uploader.round()
+        assertEquals(listOf("create"), calls)
+        save(2, "f1")
+        uploader.round()
+        assertTrue(copies.isEmpty())
+        assertEquals(null, copy()!!.messageId)
+        uploader.round(all = true)
+        assertEquals(listOf("create", "remove"), calls)
+        assertEquals(listOf("f1"), store.draft(id)!!.attachments)
+        save(3)
+        uploader.round()
+        assertTrue("PHA+djM8L3A+" in copies.values.single())
+        assertEquals(listOf("create", "remove", "create"), calls)
+    }
+
+    @Test
+    fun `a draft made elsewhere, given files here, is taken and its copy removed, and not looked for again`() {
+        store.saveFetched(acct, listOf(Mapping.parse(acct, GmailMessage("web1", "gt-web", listOf("DRAFT"), "s", 1000, 100, "text/plain", mapOf("from" to "me@example.com", "subject" to "Plans")))))
+        val web = store.messages(listOf(Ids.message(acct, "web1"))).single()
+        store.readForTest(web, acct)
+        copies["web"] = "theirs"
+        adoptAs = CopyHandle("web", "web1", "<web@example.com>")
+        store.saveDraftIfNewer(DraftNode(id = id, rev = 1, account = acct, kind = "new", route = "new", attachments = listOf("f1"), adopt = web.id, open = false, modifiedAt = now))
+        assertEquals(now, uploader.round(), "the copy it took goes at once")
+        repeat(2) { uploader.round() }
+        assertEquals(listOf("adopt", "remove"), calls)
+        assertTrue(copies.isEmpty())
+    }
+
+    @Test
     fun `a copy the sync brings before its new message id is known is listed once, as the draft here`() {
         save(1, open = false)
         uploader.round()
