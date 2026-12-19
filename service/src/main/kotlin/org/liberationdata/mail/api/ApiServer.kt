@@ -625,12 +625,6 @@ class ApiServer(
     }
 
     /**
-     * Drafts whose message has been sent this run but whose tombstone couldn't be written (the store failing): a save
-     * that comes after the send, and says nothing new, is still refused, this run. Otherwise the tombstone does that, across restarts.
-     */
-    private val sentDrafts: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
-
-    /**
      * GET /api/drafts, PUT and DELETE /api/drafts/<id> (#42). Each change needs the secret. What they
      * say is never logged.
      */
@@ -642,13 +636,13 @@ class ApiServer(
         }
         if (!DRAFT_ID.matches(rest)) return send(ex, 404, mapOf("error" to "no such draft"))
         when (ex.requestMethod) {
-            "GET" -> store.draft(rest)?.let { send(ex, 200, it.json()) } ?: send(ex, 404, mapOf("error" to "no such draft"))
+            "GET" -> store.draft(rest)?.takeUnless(store::hasGone)?.let { send(ex, 200, it.json()) } ?: send(ex, 404, mapOf("error" to "no such draft"))
             "DELETE" -> {
                 if (!authorized(ex)) return send(ex, 403, mapOf("error" to "Only the Mail app can change drafts."))
                 val rev = params(ex.requestURI)["rev"]?.toLongOrNull()?.coerceAtLeast(0) ?: 0
                 // Sent this run though its tombstone couldn't be written then: the page's Discard after it (drafts.sent)
                 // leaves it sent, so no later save of it, after a restart too, is taken for an Undo.
-                val reason = if (rest in sentDrafts) DraftTombstoneNode.SENT else DraftTombstoneNode.DISCARDED
+                val reason = if (store.wentUnwritten(rest)) DraftTombstoneNode.SENT else DraftTombstoneNode.DISCARDED
                 send(ex, 200, mapOf("removed" to store.removeDraft(rest, reason, rev)))
                 // Its copy in the account's Drafts goes too (#43).
                 accounts?.draftsChanged()
@@ -682,7 +676,7 @@ class ApiServer(
                     when {
                         // Its message has gone: a save that was on its way, or a copy the page kept, must not bring it
                         // back, whatever its revision (it would be sent again); only words changed since are kept.
-                        (rest in sentDrafts || tombstone?.reason == DraftTombstoneNode.SENT) && !store.changedSinceSent(node) -> 409 to mapOf("error" to "This message has been sent.")
+                        (store.wentUnwritten(rest) || tombstone?.reason == DraftTombstoneNode.SENT) && !store.changedSinceSent(node) -> 409 to mapOf("error" to "This message has been sent.")
                         // Discarded, and sent as it is on another device: only words changed since are kept.
                         tombstone?.sentElsewhere != null && tombstone.sentElsewhere == node.says() -> 409 to mapOf("error" to "This message has been sent.")
                         // Discarded: a version written before (a late save, a copy) is refused; one newer than all of
@@ -752,10 +746,11 @@ class ApiServer(
             }
             // Sent: its draft goes now, whether or not the app is still there to say so. Never before: a send that
             // fails, or may not have gone, keeps it.
-            // A draft that can't be deleted is no reason to answer that the message wasn't sent: it comes back at the next
-            // start, its send then a retry, looked for before it is sent again.
+            // A draft that can't be deleted is no reason to answer that the message wasn't sent: the store
+            // knows it has gone, and removes it once it can (MailStore.hasGone). Mail stopped before that, it comes back at the
+            // next start, its send then a retry, looked for before it is sent again.
             request.draft?.let { draft ->
-                runCatching { store.removeSent(draft, SendNode(SendNode.idOf(account, request.sendId), account, request.sendId, SendNode.FILED, draft, sent.id, 0, request.digest(account))) }.onFailure { sentDrafts += draft }
+                runCatching { store.removeSent(draft, SendNode(SendNode.idOf(account, request.sendId), account, request.sendId, SendNode.FILED, draft, sent.id, 0, request.digest(account))) }
                 // A copy still in the account's Drafts (IMAP's; Gmail's drafts.send removed its own) goes now (#43).
                 accounts?.draftsChanged()
             }

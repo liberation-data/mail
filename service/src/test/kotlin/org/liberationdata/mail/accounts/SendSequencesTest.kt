@@ -348,7 +348,7 @@ class SendSequencesTest {
                 if (kept == null && went.none { it.words == m.words && it.from == m.from }) fail("${m.words} said sent, and other words went")
                 if (kept != null && kept["subject"] != m.words) fail("${m.words} kept as ${kept["subject"]}")
                 if (kept != null && m.sendId !in forgotten && handed.filter { it.sendId == m.sendId }.all { it.words == m.words && it.from == m.from }) fail("said to have been changed, and it wasn't")
-                if (kept == null && !diskFull && drafts().any { it["id"] == m.draft }) fail("said sent, and its draft is still there")
+                if (kept == null && drafts().any { it["id"] == m.draft }) fail("said sent, and its draft is still there")
                 if (kept != null && drafts().none { it["id"] == kept["id"] }) fail("said kept, and it isn't")
                 window -= m
                 mail.call("DELETE", "/api/drafts/${m.draft}?rev=${m.rev}")
@@ -551,6 +551,6 @@ class SendSequencesTest {
     }
 
     private companion object {
-        val SEEDS = listOf(4099, 4161, 4378, 4397, 4537)
+        val SEEDS = listOf(197, 214, 285, 4099, 4161, 4378, 4397, 4537)
     }
 }
