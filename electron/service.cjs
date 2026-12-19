@@ -17,6 +17,9 @@ const MEMORY_FLAGS = require('../package.json').mailService.jvm.memory;
 const MAIN_CLASS = 'org.liberationdata.mail.MainKt';
 const WATCH_CLASS = 'MailParentWatch';
 const DEFAULT_PORT = 5198;
+/** The oldest Java the service runs on (service/build.gradle.kts jvmTarget), and what to do without it. */
+const MIN_JAVA = 21;
+const NEEDS_JAVA = `Mail needs Java ${MIN_JAVA} or later. Install it, then try again; or set JAVA_HOME or MAIL_JAVA, then quit and open Mail again.`;
 
 /** The database and the OAuth token, as the service finds them (service/src/main/kotlin/.../Main.kt). */
 function paths(env = process.env, home = os.homedir()) {
@@ -145,9 +148,13 @@ function outputTail({ max = 40, width = 500, home = os.homedir(), platform = pro
   };
 }
 
-/** Why the service is no use: it exited (code, or the signal that stopped it) before it answered, and what it last said. */
+/**
+ * Why the service is no use: it exited (code, or the signal that stopped it) before it answered, and what it last said;
+ * first, what to do when another program holds the database (SQLite's SQLITE_BUSY).
+ */
 function exitedBeforeAnswer({ code, signal, port, output = '' }) {
-  const why = `The Mail service exited (${signal ?? `code ${code}`}) before it answered on port ${port}`;
+  const held = /SQLITE_BUSY|database is locked/.test(output) ? 'Another program is using Mail’s database. Close it, then try again.\n' : '';
+  const why = `${held}The Mail service exited (${signal ?? `code ${code}`}) before it answered on port ${port}`;
   return output ? `${why}. It said:\n${output}` : why;
 }
 
@@ -400,11 +407,13 @@ function serviceCommand({ env = process.env, roots, port, parentPid, sync = true
     throw new Error('The Mail service is not built. Run `npm run service:build` (or `cd service && ./gradlew installDist`).');
   }
   const java = env.MAIL_JAVA || files.java || (env.JAVA_HOME ? path.join(env.JAVA_HOME, 'bin', 'java') : 'java');
+  const found = version(java, { env, readFile });
+  if (found !== null && found < MIN_JAVA) throw new Error(`${java} is Java ${found}. ${NEEDS_JAVA}`);
   const main = files.watch.kind === 'source' ? [files.watch.file] : [WATCH_CLASS];
   return {
     command: java,
     args: [
-      ...jvmOptions({ env, version: version(java, { env, readFile }) }),
+      ...jvmOptions({ env, version: found }),
       '--enable-native-access=ALL-UNNAMED',
       '-Djava.awt.headless=true',
       '-cp', files.classpath.join(path.delimiter),
@@ -466,6 +475,7 @@ function stopChild(child, { graceMs = 5000 } = {}) {
 module.exports = {
   DEFAULT_PORT,
   MAIN_CLASS,
+  NEEDS_JAVA,
   OAUTH_CLIENT_FILE,
   WATCH_CLASS,
   commandLine,
