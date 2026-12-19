@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import { describe, expect, it, vi } from 'vitest'
 import { ORIGIN, appHandler } from './app-protocol.cjs'
 import {
-  LINUX_EDGE, SPLASH_FADE_MS, SPLASH_PAGE, SPLASH_SIZE, bringForward, fadeSteps, handOver, reopenAt, showWhenPainted,
+  LINUX_EDGE, PAINT_WAIT_MS, SPLASH_FADE_MS, SPLASH_PAGE, SPLASH_SIZE, bringForward, fadeSteps, handOver, reopenAt, showWhenPainted,
   splashEdge, splashOptions, splashUrl, startUp, watchSplash,
 } from './start-up.cjs'
 
@@ -35,6 +35,7 @@ function fakeWindow(name, steps = [], { visible = false } = {}) {
     destroyed = true
     win.emit('closed')
   }
+  win.webContents = new EventEmitter()
   win.isDestroyed = () => destroyed
   win.isVisible = () => shown
   win.isMinimized = () => false
@@ -158,6 +159,38 @@ describe('handOver: Mail’s window, made hidden, shown once its page has painte
     expect(steps.length).toBeGreaterThanOrEqual(8)
     expect(steps.at(-1)).toBe(0)
     expect(steps.every((step, i) => i === 0 || step < steps[i - 1])).toBe(true)
+  })
+
+  it('says so when Mail’s page stops before it painted, instead of the splash spinning on over a hidden window', () => {
+    const steps = []
+    const main = fakeWindow('main', steps)
+    const stopped = vi.fn()
+    handOver(main, { closeSplash: () => steps.push('splash close'), stopped })
+    main.webContents.emit('render-process-gone', {}, { reason: 'crashed' })
+    expect(stopped).toHaveBeenCalledWith({ reason: 'crashed' })
+    // Neither shown nor the splash closed: the failure is said in it.
+    main.emit('ready-to-show')
+    expect(steps).toEqual([])
+  })
+
+  it('shows Mail’s window anyway when its page hasn’t painted in time, never a splash forever', () => {
+    vi.useFakeTimers()
+    try {
+      const steps = []
+      const main = fakeWindow('main', steps)
+      const late = vi.fn()
+      handOver(main, { closeSplash: () => steps.push('splash close'), late })
+      vi.advanceTimersByTime(PAINT_WAIT_MS - 1)
+      expect(steps).toEqual([])
+      vi.advanceTimersByTime(1)
+      expect(steps).toEqual(['main maximize', 'main show', 'splash close'])
+      expect(late).toHaveBeenCalledTimes(1)
+      // Painted after all: nothing more.
+      main.emit('ready-to-show')
+      expect(steps).toHaveLength(3)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('keeps a test’s windows in the background (MAIL_TEST_WINDOWS=background), off the person’s focus', () => {

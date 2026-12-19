@@ -407,7 +407,7 @@ async function fadeSplash(win) {
  */
 function createWindow(url) {
   const win = new BrowserWindow({
-    // Shown once the page has painted (showWhenPainted): never an empty frame first.
+    // Shown once the page has painted (handOver): never an empty frame first.
     show: false,
     // The page names the window for what it shows (Desk's useDocumentTitle); until it has, the app's name.
     title: 'Liberation Mail',
@@ -482,6 +482,13 @@ function createWindow(url) {
     shown: () => {
       timings.windowShown ??= Math.round(performance.now());
       log(`Window shown, ${timings.windowShown} ms after launch`);
+    },
+    late: () => logError("Mail's page had not painted; showing its window anyway"),
+    // Mail's page stopped before it showed: said in the splash, as a failed start is; with none, a dialog.
+    stopped: details => {
+      if (quitting) return;
+      const error = new Error(`Mail's page stopped before it showed (${details?.reason ?? 'unknown'}).`);
+      void showFailure(error).catch(() => false).then(said => said || failed(error));
     },
   });
   log('Loading', url);

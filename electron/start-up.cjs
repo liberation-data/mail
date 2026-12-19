@@ -76,13 +76,18 @@ function splashUrl(failure = null, { edge = 0 } = {}) {
 function showWhenPainted(win, { background = false, maximize = true, shown = () => {} } = {}) {
   win.once('ready-to-show', () => {
     if (win.isDestroyed()) return;
-    if (background) win.showInactive();
-    else {
-      if (maximize) win.maximize();
-      win.show();
-    }
+    reveal(win, { background, maximize });
     shown();
   });
+}
+
+/** Shows a window: in the background for a test, else in front, maximized unless told not to (showWhenPainted). */
+function reveal(win, { background, maximize }) {
+  if (background) win.showInactive();
+  else {
+    if (maximize) win.maximize();
+    win.show();
+  }
 }
 
 /**
@@ -115,16 +120,41 @@ function watchSplash(win, { quit, fade = async () => {}, logError = () => {} }) 
 }
 
 /**
- * Mail's window, made with show: false and Mail's page loading in it: shown once that has painted (showWhenPainted,
- * maximized), then the splash closed (closeSplash), so there is never an empty main window, nor a moment with neither.
+ * How long Mail's window waits, hidden, for its page's first paint before it shows anyway (handOver): a page that never
+ * paints still ends the splash.
  */
-function handOver(win, { closeSplash, background = false, shown = () => {} }) {
-  showWhenPainted(win, {
-    background,
-    shown: () => {
-      shown();
-      void closeSplash();
-    },
+const PAINT_WAIT_MS = 10000;
+
+/**
+ * Mail's window, made with show: false and Mail's page loading in it: shown once that has painted (maximized), then the
+ * splash closed (closeSplash), so there is never an empty main window, nor a moment with neither. Not painted within
+ * waitMs, it shows anyway (late is told); its page stopped before then (render-process-gone), stopped(details) is told
+ * instead, to say so in the splash, and it stays hidden.
+ */
+function handOver(win, { closeSplash, background = false, shown = () => {}, late = () => {}, stopped = () => {}, waitMs = PAINT_WAIT_MS }) {
+  let settled = false;
+  const settle = () => {
+    if (settled) return false;
+    settled = true;
+    clearTimeout(timer);
+    return true;
+  };
+  const show = () => {
+    if (win.isDestroyed() || !settle()) return;
+    reveal(win, { background, maximize: true });
+    shown();
+    void closeSplash();
+  };
+  const timer = setTimeout(() => {
+    if (settled || win.isDestroyed()) return;
+    late();
+    show();
+  }, waitMs);
+  timer.unref?.();
+  win.once('ready-to-show', show);
+  win.once('closed', settle);
+  win.webContents.once('render-process-gone', (_event, details) => {
+    if (settle()) stopped(details);
   });
 }
 
@@ -192,6 +222,7 @@ function bringForward(windows, reopen) {
 
 module.exports = {
   LINUX_EDGE,
+  PAINT_WAIT_MS,
   SPLASH_FADE_MS,
   SPLASH_PAGE,
   SPLASH_SIZE,
