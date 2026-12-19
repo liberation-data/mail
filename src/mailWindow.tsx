@@ -269,11 +269,14 @@ export function MailWindow({
   const shown = shownRow(rows, selected, rowKey)
   /**
    * Before the person's own change takes `t` out of the list: if it is selected, the one below it is selected next:
-   * below it in its section (the next Top hit, then the first result not among them), as the list shows it.
+   * below it in its section (the next Top hit, then the first result not among them), as the list shows it, and shown
+   * in that section: the row acted on (`row`) becomes the one remembered, not the copy that was showing selected.
    * Only here: a conversation that leaves otherwise (sync) leaves nothing selected (selection.ts, issue #36).
    */
   const leaving = (t: Thread, row: string | null = shown) => {
-    if (t.id === selected) setAnchor(a => anchorLeaving(orderFrom(rows, listed, row), placed(a), listName))
+    if (t.id !== selected) return
+    setAnchor(a => anchorLeaving(orderFrom(rows, listed, row), placed(a), listName))
+    setRowKey(row)
   }
 
   // Reading marks read, in one place: when a conversation is what the reader shows, not the Media grid.
