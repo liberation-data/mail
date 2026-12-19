@@ -6,7 +6,7 @@ import { delimiter, join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import svc from './service.cjs'
 
-const { exitedBeforeAnswer, findRunning, freePort, holders, installDistJars, javaVersion, jvmOptions, mailCommand, outputTail, paths, serviceCommand, serviceReady, serviceStatus, signInFromError, stopChild, waitForService } = svc
+const { OAUTH_CLIENT_FILE, exitedBeforeAnswer, findRunning, freePort, holders, installDistJars, javaVersion, jvmOptions, mailCommand, outputTail, paths, serviceCommand, serviceReady, serviceStatus, signInFromError, stopChild, waitForService } = svc
 
 const scratch = () => mkdtempSync(join(tmpdir(), 'mail-electron-'))
 
@@ -87,6 +87,19 @@ describe('serviceCommand', () => {
     expect(env.MAIL_SERVICE_SECRET).toBeUndefined()
     // The run's secret goes to the service it starts, for its sends.
     expect(serviceCommand({ env: {}, roots: [root], port: 6000, parentPid: 42, secret: 'abc' }).env.MAIL_SERVICE_SECRET).toBe('abc')
+  })
+
+  it('passes the installer’s own OAuth client to the service when the staged service has one (#40)', () => {
+    const root = scratch()
+    mkdirSync(join(root, 'service', 'lib'), { recursive: true })
+    writeFileSync(join(root, 'service', 'classpath.txt'), 'mail-service.jar\n')
+    const bundled = env => serviceCommand({ env, roots: [root], port: 6000, parentPid: 42, version: () => 25 }).env
+    // None staged (a dry run without the secret, or a build from source): nothing passed.
+    expect(bundled({}).MAIL_BUNDLED_OAUTH_CLIENT).toBeUndefined()
+    writeFileSync(join(root, 'service', OAUTH_CLIENT_FILE), '{"installed":{"client_id":"made-up.apps.googleusercontent.com","client_secret":"made-up"}}')
+    expect(bundled({}).MAIL_BUNDLED_OAUTH_CLIENT).toBe(join(root, 'service', 'oauth-client.json'))
+    // A person's own client (MAIL_OAUTH_CLIENT) still goes to the service, which tries it first.
+    expect(bundled({ MAIL_OAUTH_CLIENT: '/mine.json' })).toMatchObject({ MAIL_OAUTH_CLIENT: '/mine.json', MAIL_BUNDLED_OAUTH_CLIENT: join(root, 'service', 'oauth-client.json') })
   })
 
   it('keeps an installed app’s sign-ins in the keyring: MAIL_SECRETS=file only from source or in an end-to-end run', () => {

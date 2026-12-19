@@ -199,6 +199,42 @@ jobs:
       - name: Build the service and its Java runtime
         run: npm run service:build
 
+      # #40: Mail's Google desktop OAuth client, written into the staged service (packed as resources/service/
+      # oauth-client.json; electron/service.cjs passes it to the service), so an installer signs in to Gmail without a
+      # client of the person's own. From the repository secret MAIL_OAUTH_CLIENT_JSON, read on a tag or main only: a
+      # branch's dry run builds without it and says so; a tag release fails without it. Checked first: JSON, a desktop
+      # ("installed") client, a client id of Google's. Google doesn't treat a desktop client's secret as confidential
+      # (every installer carries it; PKCE protects each sign-in), but it stays out of the log: masked, never printed.
+      - name: Bundle Mail's Google sign-in client
+        env:
+          RELEASE: ${{ needs.plan.outputs.release }}
+          MAIL_OAUTH_CLIENT_JSON: ${{ (github.ref_type == 'tag' || github.ref == 'refs/heads/main') && secrets.MAIL_OAUTH_CLIENT_JSON || '' }}
+        run: |
+          set +x
+          set -euo pipefail
+          if [ -z "$MAIL_OAUTH_CLIENT_JSON" ]; then
+            if [ "$RELEASE" = true ]; then
+              echo "::error::A release must carry Mail's Google sign-in client, but the MAIL_OAUTH_CLIENT_JSON secret is empty or missing (docs/DESKTOP.md, \"Releases\")."
+              exit 1
+            fi
+            echo "::notice title=No bundled sign-in client (${{ matrix.name }})::MAIL_OAUTH_CLIENT_JSON isn't read on $GITHUB_REF (only a tag or main), or isn't set: this build signs in only with a client of the person's own (~/.config/mail/client_secret.json)."
+            exit 0
+          fi
+          node -e '
+            const fail = why => { console.log(`::error::MAIL_OAUTH_CLIENT_JSON ${why}`); process.exit(1) };
+            let doc;
+            try { doc = JSON.parse(process.env.MAIL_OAUTH_CLIENT_JSON) } catch { fail("is not JSON") }
+            const c = doc && doc.installed;
+            if (!c || typeof c !== "object") fail("is not a desktop (installed) OAuth client: download it again for an app of type Desktop");
+            if (typeof c.client_id !== "string" || !/^[\w-]+\.apps\.googleusercontent\.com$/.test(c.client_id)) fail("has no client_id ending .apps.googleusercontent.com");
+            if (typeof c.client_secret !== "string" || !c.client_secret) fail("has no client_secret");
+            console.log(`::add-mask::${c.client_id}`);
+            console.log(`::add-mask::${c.client_secret}`);
+            require("fs").writeFileSync("electron/service/oauth-client.json", JSON.stringify(doc), { mode: 0o644 });
+          '
+          echo "MAIL_OAUTH_CLIENT_BUNDLED=true" >> "$GITHUB_ENV"
+          echo "Mail's Google sign-in client is bundled (electron/service/oauth-client.json)."
+
       # After the service is staged, so the tests that start the real staged JVM run rather than skip.
       - name: Test the UI and the app
         if: matrix.tests
@@ -237,6 +273,26 @@ jobs:
           MAIL_E2E_VERSION: ${{ needs.plan.outputs.version }}
           MAIL_E2E_DIR: ${{ runner.temp }}
         run: node electron/e2e.mjs
+
+      # The packaged app carries the client the step above wrote, byte for byte, and none when it wrote none (#40).
+      # Compared, never printed.
+      - name: Check the bundled sign-in client
+        env:
+          APP: ${{ matrix.app }}
+        run: |
+          set +x
+          set -euo pipefail
+          dir="$(dirname "$APP")"
+          if [ "$RUNNER_OS" = macOS ]; then resources="$dir/../Resources"; else resources="$dir/resources"; fi
+          packed="$resources/service/oauth-client.json"
+          if [ "${MAIL_OAUTH_CLIENT_BUNDLED:-}" = true ]; then
+            [ -f "$packed" ] || { echo "::error::The packaged app has no resources/service/oauth-client.json"; exit 1; }
+            cmp -s electron/service/oauth-client.json "$packed" || { echo "::error::The packaged app's oauth-client.json differs from the one bundled"; exit 1; }
+            echo "The packaged app carries Mail's Google sign-in client."
+          else
+            [ ! -e "$packed" ] || { echo "::error::The packaged app has an oauth-client.json, though none was bundled"; exit 1; }
+            echo "The packaged app carries no sign-in client, as none was bundled."
+          fi
 
       - name: Upload the installers
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

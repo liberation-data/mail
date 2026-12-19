@@ -5,7 +5,8 @@ import org.liberationdata.mail.pictures.HttpsMarkFetcher
 import org.liberationdata.mail.pictures.SystemTxtResolver
 import org.liberationdata.mail.accounts.openSecrets
 
-import org.liberationdata.mail.accounts.oauthClientAt
+import org.liberationdata.mail.accounts.findOAuthClient
+import org.liberationdata.mail.accounts.oauthClientFiles
 
 import org.liberationdata.mail.accounts.GoogleSignIn
 
@@ -72,8 +73,8 @@ import kotlin.system.exitProcess
 private val home: Path = Path.of(System.getProperty("user.home"))
 private val dbFile: Path = System.getenv("MAIL_DB")?.let(Path::of) ?: home.resolve(".local/share/mail/mail.db")
 private val tokenFile: Path = System.getenv("MAIL_TOKEN")?.let(Path::of) ?: home.resolve(".config/mail/token.json")
-/** Mail's OAuth client with Google, for signing in from the app: Google's client_secret.json for a desktop client. */
-private val clientFile: Path = System.getenv("MAIL_OAUTH_CLIENT")?.let(Path::of) ?: home.resolve(".config/mail/client_secret.json")
+/** Where Mail's OAuth client with Google may be, for signing in from the app (oauthClientFiles: the order they're tried). */
+private val clientFiles: List<Path> = oauthClientFiles(System::getenv, home)
 
 private val dataDir: Path get() = dbFile.toAbsolutePath().parent
 private val concurrency: Int get() = System.getenv("MAIL_GMAIL_CONCURRENCY")?.toInt() ?: 4
@@ -137,7 +138,7 @@ fun main(args: Array<String>) {
                 files = files,
                 index = index,
                 gmailFor = { GmailClient(OAuthToken(it), log = ::say) },
-                signIn = oauthClientAt(clientFile, ::say)?.let { GoogleSignIn(it) },
+                signIn = findOAuthClient(clientFiles, ::say)?.let { GoogleSignIn(it) },
                 concurrency = concurrency,
                 everyMillis = every,
                 sync = "--no-sync" !in opts,

@@ -234,3 +234,32 @@ fun oauthClientAt(file: Path, log: (String) -> Unit = ::println): OAuthClient? =
     log("Can't read Mail's Google client file $file (${e.javaClass.simpleName}): signing in is off until it's replaced")
     null
 }
+
+/**
+ * Where Mail's OAuth client may be, in the order they are tried (#40):
+ *
+ *   MAIL_OAUTH_CLIENT                     when set, that file alone (a test's, or one person's choice)
+ *   ~/.config/mail/client_secret.json     a person's own client, as before installers carried one: theirs wins
+ *   MAIL_BUNDLED_OAUTH_CLIENT             the client the installer carries (resources/service/oauth-client.json),
+ *                                         which the desktop app passes (electron/service.cjs)
+ */
+fun oauthClientFiles(env: (String) -> String?, home: Path): List<Path> {
+    env("MAIL_OAUTH_CLIENT")?.takeIf { it.isNotEmpty() }?.let { return listOf(Path.of(it)) }
+    return listOfNotNull(
+        home.resolve(".config/mail/client_secret.json"),
+        env("MAIL_BUNDLED_OAUTH_CLIENT")?.takeIf { it.isNotEmpty() }?.let(Path::of),
+    )
+}
+
+/**
+ * The first of [files] that holds a desktop client, or null (no sign-in, as without a client file). A file that is there
+ * but can't be read is logged (by [oauthClientAt]) and passed over. Logs which file is used, never what is in it.
+ */
+fun findOAuthClient(files: List<Path>, log: (String) -> Unit = ::println): OAuthClient? {
+    for (file in files) {
+        val client = oauthClientAt(file, log) ?: continue
+        log("Signing in to Google with the OAuth client in $file")
+        return client
+    }
+    return null
+}

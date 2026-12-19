@@ -267,6 +267,12 @@ async function findRunning(dbFile, { find = holders, argsOf = commandLine, statu
 }
 
 /**
+ * Mail's Google desktop OAuth client, as the release workflow writes it into the staged service (#40) and electron-builder
+ * packs it: resources/service/oauth-client.json. Not in the repository, nor in a build from source unless put there.
+ */
+const OAUTH_CLIENT_FILE = 'oauth-client.json';
+
+/**
  * Where the service's files are, first found of: the app's own (electron/service, staged by electron/build-service.sh,
  * and packed as resources/service), then service/'s installDist for a run from source. `roots` are the resources
  * folder when packaged, then the app's folder.
@@ -279,10 +285,12 @@ function serviceFiles({ roots, exists = fs.existsSync, readFile = fs.readFileSyn
     if (exists(lib) && exists(list)) {
       const jars = readFile(list, 'utf8').split(/\r?\n/).map(s => s.trim()).filter(Boolean);
       const jre = path.join(dir, 'jre', 'bin', process.platform === 'win32' ? 'java.exe' : 'java');
+      const client = path.join(dir, OAUTH_CLIENT_FILE);
       return {
         classpath: [...jars.map(jar => path.join(lib, jar)), path.join(dir, 'parent-watch.jar')],
         java: exists(jre) ? jre : null,
         watch: { kind: 'class' },
+        oauthClient: exists(client) ? client : null,
       };
     }
   }
@@ -373,6 +381,10 @@ function jvmOptions({ env = process.env, version = null } = {}) {
  *                    $JAVA_HOME/bin/java, else java on the PATH
  *   MAIL_JAVA_OPTS   JVM flags after the memory flags (jvmOptions), overriding them
  *
+ * The installer's own OAuth client (OAUTH_CLIENT_FILE), when the staged service has one, is passed as
+ * MAIL_BUNDLED_OAUTH_CLIENT: the service tries it after MAIL_OAUTH_CLIENT and ~/.config/mail/client_secret.json
+ * (oauthClientFiles in GoogleSignIn.kt), so a person's own client still wins.
+ *
  * The rest of the environment passes on: MAIL_DB, MAIL_TOKEN, MAIL_GMAIL_UNITS, MAIL_GMAIL_CONCURRENCY. On Linux
  * MALLOC_ARENA_MAX=2, unless set already: glibc's malloc otherwise keeps an arena of up to 64 MB per thread that
  * mallocs (SQLite's, the JVM's own), most of it never given back.
@@ -399,7 +411,13 @@ function serviceCommand({ env = process.env, roots, port, parentPid, sync = true
       'serve', '--port', String(port), ...(sync ? [] : ['--no-sync']),
     ],
     // The secret this run's sends carry (app-protocol.cjs adds it): the service sends nothing without it.
-    env: { ...(platform === 'linux' ? { MALLOC_ARENA_MAX: '2' } : {}), ...keyringOnly(env, packaged), MAIL_PARENT_PID: String(parentPid), ...(secret ? { MAIL_SERVICE_SECRET: secret } : {}) },
+    env: {
+      ...(platform === 'linux' ? { MALLOC_ARENA_MAX: '2' } : {}),
+      ...keyringOnly(env, packaged),
+      MAIL_PARENT_PID: String(parentPid),
+      ...(files.oauthClient ? { MAIL_BUNDLED_OAUTH_CLIENT: files.oauthClient } : {}),
+      ...(secret ? { MAIL_SERVICE_SECRET: secret } : {}),
+    },
   };
 }
 
@@ -441,6 +459,7 @@ function stopChild(child, { graceMs = 5000 } = {}) {
 module.exports = {
   DEFAULT_PORT,
   MAIN_CLASS,
+  OAUTH_CLIENT_FILE,
   WATCH_CLASS,
   commandLine,
   exitedBeforeAnswer,

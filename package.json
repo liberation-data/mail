@@ -112,7 +112,8 @@
           "lib/**/*",
           "jre/**/*",
           "classpath.txt",
-          "parent-watch.jar"
+          "parent-watch.jar",
+          "oauth-client.json"
         ]
       }
     ],
