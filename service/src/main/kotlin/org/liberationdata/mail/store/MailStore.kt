@@ -238,14 +238,14 @@ class MailStore(private val file: Path) : AutoCloseable {
 
     /**
      * Notes the files nothing names as free from [now], and forgets those free since [before] or earlier: never one
-     * named now. Gives the ids of every file still kept, for [OutgoingFiles.sweep] to remove any other from the disk.
+     * named now. One noted later than [now] (the clock was put back since) is noted again. Gives the ids of every file still kept, for [OutgoingFiles.sweep] to remove any other from the disk.
      */
     fun sweepOutgoing(now: Long, before: Long): Set<String> = transaction {
         val wanted = namedOutgoing()
         val (held, free) = allOutgoing().partition { it.id in wanted }
         named(held.filter { it.freeSince != null }.map { it.id })
         val (gone, waiting) = free.partition { f -> f.freeSince.let { it != null && it <= before } }
-        for (f in waiting) if (f.freeSince == null) saveOutgoing(f.copy(freeSince = now))
+        for (f in waiting) if (f.freeSince == null || f.freeSince > now) saveOutgoing(f.copy(freeSince = now))
         removeOutgoing(gone.map { it.id })
         (held + waiting).mapTo(HashSet()) { it.id }
     }

@@ -162,11 +162,12 @@ class OutgoingFilesMessageTest {
         reading.readNBytes((mail.size - 1).toInt())
         assertTrue(mail.giveUp())
         assertFailsWith<java.io.IOException> { reading.read() }
+        // Nor by a reading that only starts then.
+        assertFailsWith<java.io.IOException> { mail.open().readAllBytes() }
         assertFalse(mail.whole)
-        // Read again from the start (a try after it), it goes whole; then it may have gone, and is past giving up.
-        assertEquals(mail.size, mail.open().readAllBytes().size.toLong())
-        assertFalse(mail.giveUp())
-        assertTrue(mail.whole)
+        // Read to its end, it may have gone, and is past giving up.
+        val gone = written(file("y.bin")).also { it.bytes() }
+        assertFalse(gone.giveUp())
     }
 
     @Test

@@ -30,8 +30,27 @@ class WrittenMail internal constructor(val headers: ByteArray, private val body:
     @Volatile var failure: IOException? = null
         private set
 
-    /** Whether it surely didn't go: it wasn't read to its end. */
-    fun giveUp(): Boolean = !whole
+    private var givenUp = false
+
+    /**
+     * Whether it surely didn't go: it wasn't read to its end, and now never is. A client can still be reading, on a
+     * thread of its own, as its call fails: once this has said so, no reading gets the last bytes to hand over.
+     */
+    @Synchronized fun giveUp(): Boolean {
+        if (!whole) givenUp = true
+        return givenUp
+    }
+
+    /** The last bytes are about to be handed over. Throws when it has been given up. */
+    @Synchronized private fun ending() {
+        if (givenUp) throw IOException("given up")
+        whole = true
+    }
+
+    @Synchronized private fun begin() {
+        whole = false
+        failure = null
+    }
 
     /** All of it at once, for a small one. */
     fun bytes(): ByteArray = open().use { it.readAllBytes() }
@@ -46,8 +65,7 @@ class WrittenMail internal constructor(val headers: ByteArray, private val body:
         private var at = 0
 
         init {
-            whole = false
-            failure = null
+            begin()
         }
 
         private fun stop(why: IOException): Nothing {
@@ -96,10 +114,10 @@ class WrittenMail internal constructor(val headers: ByteArray, private val body:
             if (len == 0) return 0
             if (!more()) return -1
             val n = minOf(len, chunk.size - at)
+            // Said with its last bytes, not once the end is asked for: they may be all a server waits for.
+            if (at + n >= chunk.size && file == null && left.isEmpty()) ending()
             chunk.copyInto(b, off, at, at + n)
             at += n
-            // Said with its last bytes, not once the end is asked for: they may be all a server waits for.
-            if (at >= chunk.size && file == null && left.isEmpty()) whole = true
             return n
         }
 
