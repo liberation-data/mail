@@ -15,13 +15,13 @@ const DESKTOPS = {
 };
 
 /** True only when the desktop says so: another desktop, no such tool, an error or no answer in time is false. */
-function doNotDisturb({ platform = process.platform, env = process.env } = {}) {
+function doNotDisturb({ platform = process.platform, env = process.env, limit = LIMIT_MS } = {}) {
   // A list, as in ubuntu:GNOME.
   const name = platform === 'linux' && (env.XDG_CURRENT_DESKTOP ?? '').split(':').find(n => Object.hasOwn(DESKTOPS, n));
   if (!name) return Promise.resolve(false);
   const [tool, args, on] = DESKTOPS[name];
   return new Promise(resolve => {
-    execFile(tool, args, { env, timeout: LIMIT_MS, killSignal: 'SIGKILL' }, (error, stdout) => resolve(!error && stdout.trim() === on));
+    execFile(tool, args, { env, timeout: limit, killSignal: 'SIGKILL' }, (error, stdout) => resolve(!error && stdout.trim() === on));
   });
 }
 

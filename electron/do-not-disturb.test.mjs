@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { LIMIT_MS, doNotDisturb } from './do-not-disturb.cjs'
 
-describe.skipIf(process.platform === 'win32')('the system’s Do Not Disturb', () => {
+describe.skipIf(process.platform === 'win32')('the system’s Do Not Disturb', { timeout: 60_000 }, () => {
   let dir
   beforeEach(() => (dir = mkdtempSync(join(tmpdir(), 'mail-dnd-'))))
   afterEach(() => rmSync(dir, { recursive: true, force: true }))
@@ -14,7 +14,8 @@ describe.skipIf(process.platform === 'win32')('the system’s Do Not Disturb', (
   /** A stand-in that keeps what it was asked, then does `then`. */
   const tool = (name, then) => writeFileSync(join(dir, name), `#!/bin/sh\necho "$@" > '${dir}/asked'\n${then}\n`, { mode: 0o755 })
   const asked = () => readFileSync(join(dir, 'asked'), 'utf8').trim()
-  const ask = (desktop, platform = 'linux') => doNotDisturb({ platform, env: { PATH: dir, XDG_CURRENT_DESKTOP: desktop } })
+  /** The limit is far past the app's own, so a busy machine's slow start isn't taken for no answer. */
+  const ask = (desktop, platform = 'linux', limit = 10_000) => doNotDisturb({ platform, env: { PATH: dir, XDG_CURRENT_DESKTOP: desktop }, limit })
 
   it('GNOME: on when it shows no banners, also as Ubuntu names it', async () => {
     tool('gsettings', 'echo false')
@@ -45,7 +46,7 @@ describe.skipIf(process.platform === 'win32')('the system’s Do Not Disturb', (
   it('one too slow is stopped, and off', async () => {
     tool('gsettings', 'exec /bin/sleep 5')
     const from = Date.now()
-    expect(await ask('GNOME')).toBe(false)
+    expect(await ask('GNOME', 'linux', LIMIT_MS)).toBe(false)
     expect(Date.now() - from).toBeGreaterThanOrEqual(LIMIT_MS - 20)
     expect(Date.now() - from).toBeLessThan(4000)
   })
