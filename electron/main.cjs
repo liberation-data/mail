@@ -12,6 +12,7 @@ const { app, BrowserWindow, Menu, dialog, ipcMain, protocol, session, shell, sys
 const { createOutboxGuard } = require('./outbox-guard.cjs');
 const { createDraftFlush } = require('./draft-flush.cjs');
 const { createOpener } = require('./open-file.cjs');
+const { doNotDisturb } = require('./do-not-disturb.cjs');
 const { spawn } = require('child_process');
 const fs = require('fs');
 const os = require('os');
@@ -81,7 +82,7 @@ process.on('unhandledRejection', error => logError('Unhandled rejection:', error
 
 /** The service the window reads: its URL, the process when this app started it, and whether it syncs. */
 const service = { url: null, child: null, pid: null, owned: false, sync: false };
-let signIn = { state: 'unknown', reason: null };
+let signIn = { state: 'unknown', reason: null, refused: [] };
 let devServer = null;
 let page = `${ORIGIN}/`;
 let quitting = false;
@@ -111,15 +112,13 @@ const roots = () => (app.isPackaged ? [process.resourcesPath] : [__dirname, ROOT
 
 /**
  * The service's output, a line at a time, in the log and in tail (svc.outputTail, for the error if it stops before it
- * answers); a line that says the sign-in failed changes the state.
+ * answers).
  */
 function listen(child, source, tail = null) {
   const line = text => {
     if (!text.trim()) return;
     log(`[${source}]`, text);
     tail?.add(text);
-    const said = svc.signInFromError(text);
-    if (said) setSignIn(said);
   };
   for (const stream of [child.stdout, child.stderr]) {
     let rest = '';
@@ -134,7 +133,7 @@ function listen(child, source, tail = null) {
 }
 
 function setSignIn(next) {
-  if (next.state === signIn.state && next.reason === signIn.reason) return;
+  if (JSON.stringify(next) === JSON.stringify(signIn)) return;
   signIn = next;
   log('Sign-in:', next.state, next.reason ?? '');
   for (const win of BrowserWindow.getAllWindows()) win.webContents.send('mail:sign-in', signIn);
@@ -142,33 +141,35 @@ function setSignIn(next) {
 }
 
 /**
- * Says once, in a dialog that doesn't hold the app up, when Gmail stopped taking a sign-in: the window shows the mail
- * already stored, so without this a person would just see no new mail. (With no account signed in, the window itself
- * asks to sign in.)
+ * Says once for an account, in a dialog that doesn't hold the app up, when its provider stopped taking its sign-in: the
+ * window shows the mail already stored, so without this a person would just see no new mail. Open Settings shows the
+ * account's own Sign in again. (With no account signed in, the window itself asks to sign in.)
  */
-let told = null;
+let told = new Set();
 function tellSignIn() {
   // Not on Mail's window while hidden, painting (handOver tells once it shows): a dialog there may never be seen. Once
   // it has shown, minimized or hidden too: the dialog is there when it comes back.
-  if (!mainShown() || E2E || signIn.state !== 'expired' || told === signIn.state) return;
-  told = signIn.state;
-  void dialog.showMessageBox(mainWindow, {
-    type: 'info',
-    message: 'Gmail needs you to sign in again',
-    detail: `${signIn.reason}\n\nThe mail already on this computer is shown. To get new mail, open Settings, choose Accounts, click Add account, and sign in to this account again.`,
-    buttons: ['OK'],
+  if (!mainShown() || E2E || quitting) return;
+  const untold = signIn.refused.filter(a => !told.has(a.email));
+  // One signed in to again since is told again if that sign-in ends too.
+  told = new Set(signIn.refused.map(a => a.email));
+  if (!untold.length) return;
+  const win = mainWindow;
+  void dialog.showMessageBox(win, svc.signInQuestion(untold)).then(({ response }) => {
+    if (response !== 0 || win.isDestroyed() || quitting) return;
+    // Minimized or behind others when the dialog came: Settings is in it.
+    bringForward({ page: win, shown: true }, () => {});
+    win.webContents.send('mail:open-accounts');
   });
 }
 
-/** Signed in or out, as the service's accounts say: signed in when any account is. */
+/** Signed in or out, as the service's accounts say (svc.signInFromAccounts). */
 async function readAccounts() {
   if (!service.url) return;
   try {
     const res = await fetch(`${service.url}/api/accounts`, { signal: AbortSignal.timeout(5000) });
     const { accounts } = await res.json();
-    // An IMAP account whose password was refused still has its mail; Settings asks for a new password.
-    const any = Array.isArray(accounts) && accounts.some(a => a?.state === 'signed-in' || a?.state === 'refused');
-    if (signIn.state !== 'expired' || !any) setSignIn(any ? { state: 'signed-in', reason: null } : { state: 'signed-out', reason: 'Mail isn’t signed in to any account.' });
+    setSignIn(svc.signInFromAccounts(accounts));
   } catch (error) {
     log('Could not read the accounts:', error.message);
   }
@@ -189,7 +190,8 @@ async function startSignIn() {
     await shell.openExternal(url.toString());
     return { ok: true };
   } catch (error) {
-    return { error: `Mail couldn't start the sign-in (${error.message}).` };
+    log('Could not start the sign-in:', error.message);
+    return { error: 'Mail couldn’t start the sign-in. Try again in a moment.' };
   }
 }
 
@@ -205,8 +207,6 @@ async function startService() {
   if (found.reuse) {
     Object.assign(service, { url: found.reuse.url, pid: found.reuse.pid, owned: false });
     log('Using the Mail service already running on', db, 'at', found.reuse.url, `(pid ${found.reuse.pid})`);
-    const said = svc.signInFromError(found.reuse.status.lastError);
-    if (said) setSignIn(said);
     await readAccounts();
     return;
   }
@@ -300,24 +300,16 @@ async function serviceGone(code, signal, error = null) {
 }
 
 /**
- * The sign-in as the service's sync says it, every 30 s: Gmail can stop taking a token at any time (revoked, or a
- * testing project's 7 days up). A failed refresh marks it expired; a sync finished since marks it signed in again.
+ * The sign-in as the service says it, every 30 s: Gmail can stop taking a token at any time (revoked, or a testing
+ * project's 7 days up). The page hears of it at once (GET /api/events) and says so (mail:accounts-changed); this is for
+ * when there is no page, on a Mac with the window closed, or it missed that.
  */
-let expiredAt = null;
 function watchSignIn() {
   const timer = setInterval(async () => {
     if (!service.url) return;
-    // The light status: lastError and lastSyncAt, without the counts, which take a while in a large mailbox.
-    const status = await svc.serviceStatus(service.url, 10000, { light: true });
-    if (!status) return;
-    const said = svc.signInFromError(status.lastError);
-    if (said) {
-      expiredAt ??= Date.now();
-      setSignIn(said);
-    } else if (signIn.state === 'expired' && status.lastSyncAt && Date.parse(status.lastSyncAt) > expiredAt) {
-      expiredAt = null;
-      setSignIn({ state: 'signed-in', reason: null });
-    }
+    // The light status: without the counts, which take a while in a large mailbox, and without asking the keyring.
+    const refused = svc.refusedIn(await svc.serviceStatus(service.url, 10000, { light: true }));
+    if (refused && refused.join() !== signIn.refused.map(a => a.email.toLowerCase()).join()) await readAccounts();
   }, 30000);
   timer.unref();
 }
@@ -668,7 +660,7 @@ ipcMain.handle('mail:start-sign-in', async event => {
   if (result.error) log('Sign-in:', result.error);
   return result;
 });
-// The page says the accounts changed (a sign-in finished, or a sign-out): the app's sign-in state follows.
+// The page says the accounts changed (a sign-in finished or stopped working, or a sign-out): the app's sign-in state follows.
 ipcMain.on('mail:accounts-changed', event => {
   if (fromPage(event)) void readAccounts();
 });
@@ -694,6 +686,9 @@ ipcMain.handle('mail:open-file', async (event, id, name) => {
     return { error: 'Mail couldn’t open the file. Save it, then open it from your files.' };
   }
 });
+
+// New mail's sound is about to play (src/sounds.ts): a yes or no, whatever the page sends (do-not-disturb.cjs).
+ipcMain.handle('mail:do-not-disturb', event => fromPage(event) && doNotDisturb());
 
 /**
  * For electron/e2e.mjs: once the page has loaded and asked the service for its threads, what the app shows, as JSON

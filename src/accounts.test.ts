@@ -77,6 +77,18 @@ describe('accounts', () => {
     expect(signedIn({ accounts: [{ ...ada, state: 'signed-out' }, { ...ada, id: 'gmail:b@example.org', email: 'b@example.org' }], canSignIn: true, signIn: null })).toBe(true)
   })
 
+  it('an answer asked for before a sign-in that comes after never replaces the one that has it (#84)', async () => {
+    const { refreshAccounts } = await import('./accounts')
+    const open: ((r: Response) => void)[] = []
+    const later = (() => new Promise<Response>(r => open.push(r))) as unknown as typeof fetch
+    const both = [refreshAccounts(later), refreshAccounts(later)]
+    open[1]!(answer({ accounts: [ada], canSignIn: true, signIn: null }))
+    expect((await both[1])!.accounts).toEqual([ada])
+    open[0]!(answer({ accounts: [], canSignIn: true, signIn: null }))
+    // What is known, which was asked for since.
+    expect((await both[0])!.accounts).toEqual([ada])
+  })
+
   it('in a browser tab, says to sign in from the app', async () => {
     const { signIn } = await import('./accounts')
     expect((await signIn(service().fetcher, noWait)).error).toContain('Sign in from the Mail app')

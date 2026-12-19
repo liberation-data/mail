@@ -28,7 +28,7 @@ enum class SyncProblem(val json: String) {
             // The fetches run in a pool, so what went wrong may be a cause.
             for (c in generateSequence(e) { it.cause }.take(6)) return when {
                 c is SignInEndedException -> SIGN_IN
-                c is ImapSignInException -> if (c.refused) SIGN_IN else UNREACHABLE
+                c is ImapSignInException -> if (c.refused) SIGN_IN else if (c.putOff) FAILED else UNREACHABLE
                 // Before IOException, which it is: Gmail answered.
                 c is GmailException -> when {
                     c.status == 401 -> SIGN_IN

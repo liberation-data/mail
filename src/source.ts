@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from 'react'
 import { addPeople, knownPeople, ME } from './data'
-import type { Attachment, MailboxId, Message, Person, Thread } from './data'
-import { allThreads, dropThreadsExcept, mergeThreads, setBodies, setChangeSink, setSplitter, threadById } from './store'
+import type { Attachment, MailboxId, Message, Named, Person, Thread } from './data'
+import { allThreads, asking, dropThreadsBefore, mergeThreads, setBodies, setChangeSink, setSplitter, threadById } from './store'
 import type { Change, ViewId } from './store'
 import type { Filters, Hit } from './search'
 import type { MediaKind } from './others'
@@ -160,6 +160,17 @@ export function toAttachment(a: AttachmentJson): Attachment {
 }
 
 /**
+ * Someone it went to, by address alone: the service keeps no names from To and Cc, and gives the last one seen for the
+ * address in any mail, which may be what someone else calls them.
+ */
+const address = (p: PersonJson): Named => ({ email: p.email })
+/** The sender as the message's header has them, the name as it may be shown. */
+const named = (p: PersonJson): Named => {
+  const name = shownName(p.name ?? '').trim()
+  return { ...(name ? { name } : {}), email: p.email }
+}
+
+/**
  * The service's threads as the UI's: people become ids (the account's own address is ME), each message's body is
  * its snippet until its body is loaded (`loaded` false), and its listed files are attachments. A thread whose
  * messages the page left out keeps its latest.
@@ -194,7 +205,8 @@ export function toThreads(pages: readonly ThreadsJson[]): { threads: Thread[]; p
         const ids = [...new Set([...to.map(idOf), ...cc])]
         const attachments = files?.length ? files.map(toAttachment) : undefined
         const fromName = shownName(from?.name ?? '').trim() || undefined
-        return { id, from: idOf(from), ...(fromName ? { fromName } : {}), to: ids.length ? ids : [ME], ...(cc.length ? { cc } : {}), at: at(when), body: body ?? '', loaded: false, ...(attachments ? { attachments } : {}), ...(messageId ? { messageId } : {}), ...(picture && /^[0-9a-f]{64}$/.test(picture) ? { picture: senderPictureUrl(picture) } : {}) }
+        const header = { ...(from ? { from: named(from) } : {}), to: to.map(address), cc: copied.map(address) }
+        return { id, header, from: idOf(from), ...(fromName ? { fromName } : {}), to: ids.length ? ids : [ME], ...(cc.length ? { cc } : {}), at: at(when), body: body ?? '', loaded: false, ...(attachments ? { attachments } : {}), ...(messageId ? { messageId } : {}), ...(picture && /^[0-9a-f]{64}$/.test(picture) ? { picture: senderPictureUrl(picture) } : {}) }
       }
       const messages: Message[] = t.messages.length
         ? t.messages.map(m => ({ ...message(m.id, m.from, m.to, m.at, m.snippet, m.attachments, m.messageId, m.cc, m.picture), ...(typeof m.first === 'boolean' ? { first: m.first } : {}) }))
@@ -227,11 +239,17 @@ interface PlaceState {
   readonly loading: boolean
   /** Its first page failed when the service answered (an error, not a service still starting): said, not "Loading". */
   readonly failed?: boolean
+  /** When the first page its paging starts from was asked for (the store's `asking`); 0: none has come. */
+  readonly paged: number
+  /** When the page its count is from was asked for. */
+  readonly counted: number
+  /** Its first page holds the message Mail was left on (whereLeft.ts). */
+  readonly holdsLeft?: boolean
 }
 let places: Readonly<Record<string, PlaceState>> = {}
 const placeListeners = new Set<() => void>()
 const setPlace = (place: string, s: Partial<PlaceState>) => {
-  places = { ...places, [place]: { next: null, total: null, loading: false, ...places[place], ...s } }
+  places = { ...places, [place]: { next: null, total: null, loading: false, paged: 0, counted: 0, ...places[place], ...s } }
   for (const l of placeListeners) l()
 }
 const subscribePlaces = (l: () => void) => {
@@ -258,16 +276,17 @@ async function getJson<T>(fetcher: typeof fetch, url: string): Promise<T> {
   return (await res.json()) as T
 }
 
-/** For each fresh load of the first pages in flight, every thread taken meanwhile: none of them leaves when it ends. */
-const loads = new Set<Set<string>>()
-
-/** The threads of [pages] into the store, beside those it has; [removed] leave it. */
-const take = (pages: readonly ThreadsJson[], removed: readonly string[] = []) => {
+/** The threads of [pages], asked for at [asked] (`asking`), into the store, beside those it has; [removed] leave it. */
+const take = (pages: readonly ThreadsJson[], asked: number, removed: readonly string[] = []) => {
   const { threads, people } = toThreads(pages)
   addPeople(people)
-  for (const taken of loads) for (const t of threads) taken.add(t.id)
-  mergeThreads(threads, removed)
-  return threads
+  mergeThreads(threads, removed, asked)
+}
+
+/** A place's count as [page] has it, unless a page asked for later than [asked] has said. */
+const counts = (place: string, page: ThreadsJson, asked: number): Partial<PlaceState> => {
+  const s = places[place]
+  return asked < (s?.counted ?? 0) ? {} : { total: page.total ?? s?.total ?? null, totals: page.totals ?? s?.totals, counted: asked }
 }
 
 /**
@@ -275,27 +294,30 @@ const take = (pages: readonly ThreadsJson[], removed: readonly string[] = []) =>
  * Trash (issue #37). Unless [merge], what no first page holds then leaves (an account signed out of). Resolves false
  * when the service can't be reached.
  *
- * The place Mail was left in is asked for first, and the message selected there (whereLeft.ts) by its ids beside it, as
- * it may be far down: both are shown at once, so the window opens on it with no row moving.
+ * The place Mail was left in is asked for first, and its first page down through the message selected there
+ * (whereLeft.ts), with no gap above it; not again with [merge], which keeps what is here below the first page.
+ *
+ * With [restart], each place's next page is its second again: after a fresh load, as what was further down has left, or
+ * when changes may have been missed, which only asking again finds. Else a place goes on from where it was: every change
+ * since was fetched as it came, so what is held down to there is whole.
  */
-export async function loadFromService(fetcher: typeof fetch = fetch, merge = false): Promise<boolean> {
-  // What the first pages hold, and whatever else the window takes while they come (more of a place already shown, a
-  // search, changed threads): only what was here before and none of that holds leaves.
-  const taken = new Set<string>()
-  if (!merge) loads.add(taken)
+export async function loadFromService(fetcher: typeof fetch = fetch, merge = false, restart = !merge): Promise<boolean> {
+  // What was here before and neither the first pages nor anything asked for since holds (more of a place already
+  // shown, a search, changed threads) leaves.
+  const asked = asking()
   const left = merge ? null : whereLeft()
   const leftIn = left && placeOfId(left.place).view
-  // Gone, or not to be had: the place opens without it.
-  const chosen = left?.threads.length ? threadsByIds(left.threads, fetcher).catch(() => null) : null
   try {
     await Promise.all(
       [...PLACES].sort((a, b) => Number(b === leftIn) - Number(a === leftIn)).map(async place => {
         try {
-          const page = await getJson<ThreadsJson>(fetcher, `/api/threads?place=${place}&limit=${PAGE}`)
-          const held = new Set(page.threads.map(t => t.id))
-          const further = place === leftIn && !left!.threads.every(id => held.has(id)) ? await chosen : null
-          take(further ? [page, further] : [page])
-          setPlace(place, { next: page.next, total: page.total ?? null, totals: page.totals, loading: false, failed: false })
+          const threads = place === leftIn ? left!.threads : []
+          const through = threads.length ? `&through=${threads.map(encodeURIComponent).join(',')}` : ''
+          const page = await getJson<ThreadsJson>(fetcher, `/api/threads?place=${place}&limit=${PAGE}${through}`)
+          take([page], asked)
+          const paged = places[place]?.paged ?? 0
+          const first = !paged || (restart && asked > paged)
+          setPlace(place, { ...counts(place, page, asked), ...(first ? { next: page.next, loading: false, paged: asked } : {}), failed: false, holdsLeft: page.threads.some(t => threads.includes(t.id)) })
         } catch (e) {
           // The service answered with an error (fetch itself throws a TypeError when it can't be reached: still starting).
           if (!(e instanceof TypeError) && !places[place]) setPlace(place, { failed: true })
@@ -303,41 +325,45 @@ export async function loadFromService(fetcher: typeof fetch = fetch, merge = fal
         }
       }),
     )
-    if (!merge) dropThreadsExcept(taken)
+    if (!merge) dropThreadsBefore(asked)
     return true
   } catch (e) {
     console.warn('Mail service unavailable; trying again shortly.', e)
     return false
-  } finally {
-    loads.delete(taken)
   }
 }
 
-/** The next page of a place, older than what it has, as its list is scrolled to the end. Once at a time. */
+/**
+ * The next page of a place, older than what it has, as its list is scrolled to the end. Once at a time. One that brings
+ * nothing new, its paging having started again, leads on to the next: the list doesn't grow, so it may not ask again.
+ */
 export async function loadMore(place: ViewId, fetcher: typeof fetch = fetch): Promise<void> {
   const s = places[place]
   if (!s || s.loading || s.next == null) return
   setPlace(place, { loading: true })
+  // Its paging started again meanwhile: where this page ends is not where the next one starts.
+  const goesOn = () => places[place]?.paged === s.paged
+  const asked = asking()
   try {
     const page = await getJson<ThreadsJson>(fetcher, `/api/threads?place=${place}&limit=${PAGE}&before=${s.next}`)
-    take([page])
-    setPlace(place, { next: page.next, total: page.total ?? s.total, totals: page.totals ?? s.totals, loading: false })
+    const held = page.threads.every(t => threadById(t.id))
+    take([page], asked)
+    setPlace(place, { ...counts(place, page, asked), ...(goesOn() ? { next: page.next, loading: false } : {}) })
+    if (held) await loadMore(place, fetcher)
   } catch (e) {
     console.warn(`More of ${place} could not be loaded.`, e)
-    setPlace(place, { loading: false })
+    if (goesOn()) setPlace(place, { loading: false })
   }
 }
-
-const threadsByIds = (ids: readonly string[], fetcher: typeof fetch) =>
-  getJson<ThreadsJson>(fetcher, `/api/threads?ids=${ids.map(encodeURIComponent).join(',')}`)
 
 /** Threads fetched again by id, as the service says they changed; those gone (or now in no list) leave the store. */
 export async function refreshThreads(ids: readonly string[], fetcher: typeof fetch = fetch): Promise<void> {
   for (let i = 0; i < ids.length; i += 100) {
+    const asked = asking()
     const chunk = ids.slice(i, i + 100)
-    const page = await threadsByIds(chunk, fetcher)
+    const page = await getJson<ThreadsJson>(fetcher, `/api/threads?ids=${chunk.map(encodeURIComponent).join(',')}`)
     const shown = new Set(toThreads([page]).threads.map(t => t.id))
-    take([page], chunk.filter(id => !shown.has(id)))
+    take([page], asked, chunk.filter(id => !shown.has(id)))
   }
 }
 
@@ -385,6 +411,12 @@ export const subscribeMail = (l: () => void) => {
 /** How many times mail has come or changed since the window opened. */
 export const mailSeenNow = (): number => mailSeen
 
+/** Told when an account's sign-in changed: set by accounts.ts, which asks the service which. */
+let accountsTold: () => void = () => {}
+export const setAccountsTold = (told: () => void) => {
+  accountsTold = told
+}
+
 /** How long after mail changes each place is counted again (ms), and how often at most: the service counts every thread. */
 export const RECOUNT_AFTER = 60_000
 /** How soon a stream refused for good is asked for again (ms), as a browser does by itself after a drop. */
@@ -394,8 +426,13 @@ export const REOPEN_AFTER = 3000
  * Live changes from the service. New mail, mail gone and labels changed (`mail`) are fetched whatever they are;
  * bodies and files filled in (`content`) only for threads this window has. After the stream drops and comes back,
  * the first pages are loaded again, for what changed meanwhile; and within RECOUNT_AFTER of any change, for each place's
- * count, which a thread fetched by id doesn't bring, and for changes that couldn't be fetched. Mail the service says
- * has just arrived in the Inbox (`arrived`, beside its `mail`; the service's NewMail decides) is [newMail]'s: the sound.
+ * count, which a thread fetched by id doesn't bring, and for changes that couldn't be fetched; so too once after the
+ * stream first opens, for what changed between the first pages and it. After a drop, that first time, or a change that
+ * couldn't be fetched, each place's paging starts again too, as one further down may have been missed; else a place
+ * keeps its own. Mail the service says has just arrived in the Inbox (`arrived`, beside its `mail`; the service's
+ * NewMail decides) is [newMail]'s: the sound.
+ * An account's sign-in that stopped working, or works again (`accounts`), is [setAccountsTold]'s, as is each time the
+ * stream opens, for what changed while it wasn't.
  */
 export function connectEvents(
   fetcher: typeof fetch = fetch,
@@ -407,10 +444,21 @@ export function connectEvents(
   let stopped = false
   let reopening: ReturnType<typeof setTimeout> | undefined
   let recounting: ReturnType<typeof setTimeout> | undefined
+  /** A change may have been missed since the first pages were last loaded. */
+  let missed = false
+  const again = async () => {
+    const restart = missed
+    missed = false
+    const ok = await loadFromService(fetcher, true, restart)
+    if (ok) return sawMail()
+    missed ||= restart
+    recount()
+  }
   const recount = () => {
+    if (stopped) return
     recounting ??= setTimeout(() => {
       recounting = undefined
-      void loadFromService(fetcher, true).then(ok => (ok ? sawMail() : stopped || recount()))
+      void again()
     }, RECOUNT_AFTER)
   }
   const connect = () => {
@@ -423,15 +471,24 @@ export function connectEvents(
       recount()
       refreshThreads(wanted, fetcher)
         .then(sawMail)
-        .catch(err => console.warn('Changed threads could not be loaded.', err))
+        .catch(err => {
+          missed = true
+          recount()
+          console.warn('Changed threads could not be loaded.', err)
+        })
     })
+    es.addEventListener('accounts', () => accountsTold())
     es.addEventListener('error', () => {
       dropped = true
       // Closed (2): an answer that is no stream (the service away, 502 or 503), which a browser never asks again after.
       if (es.readyState === 2) reopening = setTimeout(connect, REOPEN_AFTER)
     })
     es.addEventListener('open', () => {
-      if (dropped) void loadFromService(fetcher, true).then(ok => ok && sawMail())
+      accountsTold()
+      missed = true
+      if (dropped) void again()
+      // The first time too, as something may have changed since the first pages were asked for, but without haste.
+      else recount()
       dropped = false
     })
   }
@@ -491,10 +548,11 @@ export async function searchService(filters: Filters, keep: ReadonlySet<string> 
   const from = !q && filters.from ? `&from=${encodeURIComponent(filters.from.ids.join(','))}` : ''
   // Filters narrow the hits here, after the service ranks them: ask for more when they will.
   const limit = filters.since || filters.from ? 200 : 60
+  const asked = asking()
   const res = await fetcher(`/api/search?q=${encodeURIComponent(q)}&limit=${limit}${files}${from}`, signal ? { signal } : undefined)
   if (!res.ok) throw new Error(`/api/search: HTTP ${res.status}`)
   const { hits } = (await res.json()) as { hits: readonly HitJson[] }
-  take([{ me, threads: hits.map(h => h.thread), next: null }])
+  take([{ me, threads: hits.map(h => h.thread), next: null }], asked)
   return toHits(hits, filters, keep)
 }
 
@@ -502,7 +560,8 @@ export async function searchService(filters: Filters, keep: ReadonlySet<string> 
 export function toHits(hits: readonly HitJson[], filters: Filters, keep?: ReadonlySet<string>): Hit[] {
   const out: Hit[] = []
   for (const h of hits) {
-    const thread = threadById(h.thread.id) ?? toThreads([{ me, threads: [h.thread], next: null }]).threads[0]
+    // As the store has it, which took the hits: not there, it is in no list, or gone since it was searched for.
+    const thread = threadById(h.thread.id)
     if (!thread || thread.mailbox === 'trash') continue
     if (filters.unread && !thread.unread && !keep?.has(thread.id)) continue
     if (filters.flagged && !thread.flagged) continue
@@ -555,12 +614,13 @@ export const mediaUrl = (kind: MediaKind, query: string, before: string | null =
 
 /** A page of Media's search; its threads join the store, so a file's message can be opened like any other. */
 export async function mediaPage(fetcher: typeof fetch, url: string, signal?: AbortSignal): Promise<MediaJson> {
+  const asked = asking()
   const res = await fetcher(url, signal ? { signal } : undefined)
   if (!res.ok) throw new Error(`/api/media: HTTP ${res.status}`)
   const page = (await res.json()) as MediaJson
   // Asked for no more (other words, Media left) by the time it came: nothing changes.
   if (signal?.aborted) throw new DOMException('Media search aborted.', 'AbortError')
-  take([{ me: page.me, mine: page.mine, threads: page.threads, next: null }])
+  take([{ me: page.me, mine: page.mine, threads: page.threads, next: null }], asked)
   return page
 }
 

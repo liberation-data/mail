@@ -97,6 +97,13 @@ class ApiAccountsTest {
     }
 
     @Test
+    fun `the light status says each account's sign-in, as the list does, for the app to read rather than an error's words`() {
+        @Suppress("UNCHECKED_CAST")
+        val each = call("GET", "/api/sync/status?light=1").second["accounts"] as List<Map<String, Any?>>
+        assertEquals(listOf("ada@example.org" to "signed-in", "bob@example.org" to "signed-in"), each.map { it["account"] to it["state"] })
+    }
+
+    @Test
     fun `changing accounts needs the app's secret`() {
         assertEquals(403, call("POST", "/api/accounts/sign-in", withSecret = false).first)
         assertEquals(403, call("PUT", "/api/accounts/$ada", """{"name":"Ada"}""", withSecret = false).first)

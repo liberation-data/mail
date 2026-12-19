@@ -93,6 +93,8 @@ class ThreadChanges(private val store: MailStore, private val gmail: GmailClient
                 "notification" -> modify(add = listOf(Gmail.UPDATES), remove = QUIET_CATEGORIES + Gmail.PERSONAL - Gmail.UPDATES)
             }
         } catch (e: GmailException) {
+            // The sign-in withdrawn: the caller says so, as a send does.
+            if (e.status == 401) throw e
             throw ChangeFailedException(if (e.status == 404) "That conversation is gone from Gmail." else "Gmail didn't make the change (HTTP ${e.status}).")
         } catch (e: SendTooSlowException) {
             throw ChangeFailedException(TOO_SLOW)

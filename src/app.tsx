@@ -15,6 +15,7 @@ import {
   menuAction,
   menuCommand,
   menuSeparator,
+  openSettings,
   Toggle,
   useCommand,
   useDeskApp,
@@ -33,7 +34,8 @@ import { QuickLook, quickLookTitle } from './quickLook'
 import { DOWNLOAD_CHOICES, setDownloadChoice, useDownloadChoice } from './attachments'
 import type { DownloadChoice } from './attachments'
 import { useCanUndo } from './store'
-import { archiveKey, Commands, MODELS, setPictureLookups } from './ui'
+import { modelDoes } from './models'
+import { archiveKey, Commands, isEditing, MODELS, setPictureLookups } from './ui'
 import { originalRoute, outbox, setComposeOpener } from './outbox'
 import { drafts, reopenDrafts } from './drafts'
 import { OutboxToasts } from './outboxView'
@@ -176,27 +178,33 @@ const quitItems = (): MenuItem[] => {
 const OLDER_KEYS = { 'mod+alt+f': Commands.findInMail, 'mod+alt+n': AppCommands.compose }
 
 const CLOSE_KEY = parseShortcut('mod+w')
-/** Keys that act once however long they are held: Ctrl+W on a message would go on to close Mail. */
-const ONCE_KEYS = [CLOSE_KEY, ...['mod+m', 'mod+n', 'mod+alt+n'].map(parseShortcut)]
+/**
+ * Keys that act once however long they are held: Ctrl+W on a message would go on to close Mail, Archive to file the
+ * conversations below, and Flag and Mark as unread to go back and forth. Undo repeats, as everywhere.
+ */
+const ONCE_KEYS = [CLOSE_KEY, ...['mod+m', 'mod+n', 'mod+alt+n', 'mod+shift+l', 'mod+shift+m', archiveKey()].map(parseShortcut)]
+/** Move to Trash's keys: Ctrl+Backspace, and either alone in the list. In a text field they are the field's, and repeat. */
+const TRASH_KEYS = ['Backspace', 'Delete']
+const actsOnce = (e: KeyboardEvent) => (TRASH_KEYS.includes(e.key) ? !isEditing() : ONCE_KEYS.some(k => matchesShortcut(e, k)))
 
 /**
- * An app's window keys, seen before Desk's menus or a Mac's menu bar, which leave a key the page has taken: a held one
- * acts once, and Close window closes an open menu, popover or sheet first, as Escape does, not the window under it.
+ * Mail's keys, seen before Desk's menus or a Mac's menu bar, which leave a key the page has taken: a held one acts
+ * once, and in an [app], Close window closes an open menu, popover or sheet first, as Escape does, not the window
+ * under it.
  */
-function useWindowKeys(on: boolean) {
+function useWindowKeys(app: boolean) {
   useEffect(() => {
-    if (!on) return
     const onKey = (e: KeyboardEvent) => {
       if (!e.key) return
-      if (e.repeat && ONCE_KEYS.some(k => matchesShortcut(e, k))) return e.preventDefault()
-      if (!matchesShortcut(e, CLOSE_KEY)) return
+      if (e.repeat && actsOnce(e)) return e.preventDefault()
+      if (!app || !matchesShortcut(e, CLOSE_KEY)) return
       // Desk's open layers listen for Escape on the document; it doesn't bubble, so nothing else takes it for its own.
       const front = document.querySelector(`[data-desk-window="${CSS.escape(focusedId(desk.getState()) ?? '')}"]`) ?? document.body
       if (!front.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', cancelable: true }))) e.preventDefault()
     }
     globalThis.addEventListener('keydown', onKey, true)
     return () => globalThis.removeEventListener('keydown', onKey, true)
-  }, [on])
+  }, [app])
 }
 
 function MailMenuBar() {
@@ -217,6 +225,11 @@ function MailMenuBar() {
   // which Desk's isInstalledApp takes for a tab: Electron's display-mode is a browser's.
   const installed = isInstalledApp() || Boolean((globalThis as { mailNative?: unknown }).mailNative)
   useWindowKeys(installed)
+  // Open Settings in the desktop app's dialog for a sign-in that stopped working: the account's own Sign in again.
+  useEffect(() => {
+    const native = (globalThis as { mailNative?: { onOpenAccounts?: (open: () => void) => () => void } }).mailNative
+    return native?.onOpenAccounts?.(() => openSettings(desk, 'accounts'))
+  }, [])
   const menus: Menu[] = [
     { id: 'app', label: 'Liberation Mail', emphasis: true, items: quitItems() },
     {
@@ -324,27 +337,29 @@ function BrowserTitle() {
 function ReadingSettings() {
   const newestFirst = useNewestFirst()
   const loadImages = useLoadImages()
+  // Real mail always groups conversations and marks what is shown as read: no switch for what can't be changed yet.
+  const demo = SOURCE === 'fake'
   const [threads, setThreads] = useState(true)
   const [markRead, setMarkRead] = useState(true)
   const [summaries, setSummaries] = useState(true)
   const [demoDownload, setDemoDownload] = useState<DownloadChoice>('recent')
   return (
     <div className="settings-rows">
-      <Toggle checked={threads} onChange={setThreads} label="Group messages into conversations" description="Replies show under the message they answer." />
+      {demo && <Toggle checked={threads} onChange={setThreads} label="Group messages into conversations" description="Replies show under the message they answer." />}
       <Toggle
         checked={newestFirst}
         onChange={setNewestFirst}
         label="Show the newest message first"
         description="The latest message in a conversation comes right under the subject. When this is off, messages read from the first, and the reader scrolls to what’s new."
       />
-      <Toggle checked={markRead} onChange={setMarkRead} label="Mark as read when shown" />
+      {demo && <Toggle checked={markRead} onChange={setMarkRead} label="Mark as read when shown" />}
       <Toggle
         checked={loadImages}
         onChange={setLoadImages}
         label="Load pictures from the web"
         description="In every message, without asking. Senders can tell when you open their mail, from their pictures being fetched."
       />
-      <Toggle checked={summaries} onChange={setSummaries} label="Summarise long conversations" description={`Written by ${MODELS.summary}, on this computer.`} />
+      {modelDoes('summary') && <Toggle checked={summaries} onChange={setSummaries} label="Summarise long conversations" description={`Written by ${MODELS.summary}, on this computer.`} />}
       {SOURCE === 'service' ? <ServiceDownloads /> : <Downloads value={demoDownload} onChange={setDemoDownload} error={null} />}
     </div>
   )
@@ -438,7 +453,7 @@ function QuietSettings() {
         checked={on}
         onChange={setOn}
         label="Move newsletters and notifications to Quiet"
-        description={`${MODELS.understand}, on this computer, decides from the sender and the message. Nothing is deleted.`}
+        description={`${MODELS.quiet}, on this computer, decides from the sender and the message. Nothing is deleted.`}
       />
     </div>
   )
@@ -521,7 +536,8 @@ const APP: DeskApp = {
     sections: [
       { id: 'accounts', title: 'Accounts', group: 'Liberation Mail', icon: <Icon name="person" />, content: SOURCE === 'service' ? <ServiceAccountsSettings /> : <AccountsSettings /> },
       { id: 'reading', title: 'Reading', group: 'Liberation Mail', icon: <Icon name="inbox" />, content: <ReadingSettings /> },
-      { id: 'quiet', title: 'Quiet', group: 'Liberation Mail', icon: <Icon name="quiet" />, content: <QuietSettings /> },
+      // With real mail Gmail sorts Quiet, and there is nothing to set.
+      ...(modelDoes('quiet') ? [{ id: 'quiet', title: 'Quiet', group: 'Liberation Mail', icon: <Icon name="quiet" />, content: <QuietSettings /> }] : []),
       { id: 'sounds', title: 'Sounds', group: 'Liberation Mail', icon: <Icon name="sound" />, content: <SoundsSettings /> },
       { id: 'models', title: 'On-device AI', group: 'Liberation Mail', icon: <Icon name="sparkle" />, content: SOURCE === 'service' ? <ServiceModelsSettings /> : <ModelsSettings /> },
       { id: 'privacy', title: 'Privacy', group: 'Liberation Mail', icon: <Icon name="lock" />, content: <PrivacySettings /> },

@@ -39,8 +39,16 @@ class SendingTest {
     /** Told when the made-up Gmail is asked for the send-as name (the last read before a new message goes). */
     @Volatile private var onSendAs: () -> Unit = {}
 
+    /** What the made-up Google answers a refresh with: never a token. */
+    @Volatile private var tokenError = "invalid_grant"
+
     init {
         server.createContext("/gmail") { ex -> ex.use { handle(it) } }
+        server.createContext("/refresh") { ex ->
+            val bytes = """{"error":"$tokenError"}""".toByteArray()
+            ex.sendResponseHeaders(if (tokenError == "invalid_grant") 400 else 503, bytes.size.toLong())
+            ex.responseBody.use { it.write(bytes) }
+        }
         server.start()
         store.saveAccount(AccountNode(id = acct, provider = "gmail", email = "me@example.com"))
         store.saveAccount(AccountNode(id = other, provider = "gmail", email = "someone@example.com"))
@@ -83,9 +91,9 @@ class SendingTest {
         ex.responseBody.use { it.write(bytes) }
     }
 
-    private fun outbox(within: java.time.Duration = java.time.Duration.ofSeconds(45)): GmailOutbox {
+    private fun outbox(within: java.time.Duration = java.time.Duration.ofSeconds(45), expiry: String = "2999-01-01T00:00:00Z"): GmailOutbox {
         val token = dir.resolve("token.json")
-        Files.writeString(token, """{"token":"t","refresh_token":"r","token_uri":"http://127.0.0.1:1/none","client_id":"c","client_secret":"s","expiry":"2999-01-01T00:00:00Z"}""")
+        Files.writeString(token, """{"token":"t","refresh_token":"r","token_uri":"http://127.0.0.1:${server.address.port}/refresh","client_id":"c","client_secret":"s","expiry":"$expiry"}""")
         val gmail = GmailClient(OAuthToken(token), RateLimiter(1e6, burst = 1e6), base = "http://127.0.0.1:${server.address.port}/gmail")
         return GmailOutbox(gmail, store, sent = { woken.incrementAndGet() }, within = within)
     }
@@ -212,5 +220,23 @@ class SendingTest {
         assertFailsWith<SendRefusedException> { box.send(acct, reply().copy(inReplyTo = Ids.message(other, "gm9"))) }
         assertFailsWith<SendRefusedException> { box.send(acct, reply().copy(inReplyTo = Ids.message(acct, "nope"))) }
         assertEquals(0, sends.size)
+    }
+
+    @Test
+    fun `Send again with the sign-in withdrawn says nothing was sent only of a message whose every try is known - with Google only down it stays uncertain`() {
+        val request = SendRequest(to = "tess@example.org", subject = "Hi", text = "Hello", html = "<p>Hello</p>", sendId = "0b5b1a52-6c6e-4c1f")
+        val inner = outbox(expiry = "2020-01-01T00:00:00Z")
+        val once = OnceOutbox(inner, inner::findSent)
+        assertFailsWith<SignInEndedException> { once.send(acct, request) }
+        assertFailsWith<SignInEndedException> { once.send(acct, request.copy(retry = true)) }
+        // After a restart nothing is known of the earlier try: it may have gone.
+        val restarted = OnceOutbox(inner, inner::findSent)
+        repeat(2) {
+            val e = assertFailsWith<SendUncertainException> { restarted.send(acct, request.copy(retry = true)) }
+            assertEquals("to look for it, Mail needs you to sign in to ${Ids.emailOf(acct)} again in Settings › Accounts", e.message)
+        }
+        tokenError = "internal_failure"
+        assertFailsWith<SendUncertainException> { once.send(acct, request.copy(retry = true)) }
+        assertTrue(sends.isEmpty())
     }
 }

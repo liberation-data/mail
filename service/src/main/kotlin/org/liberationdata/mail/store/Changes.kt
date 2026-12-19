@@ -7,13 +7,14 @@ import java.util.concurrent.CopyOnWriteArrayList
  * again, once the transaction that changed them has committed. [Kind.MAIL] is mail arriving, going or relabelled
  * (sync); [Kind.CONTENT] is bodies and attachments filled in (the background fetch), which only matters to a window
  * that already has the thread. [Kind.ARRIVED] is new mail just arrived in the Inbox (sync's NewMail, which sees to what
- * counts), beside its [Kind.MAIL]: what the window's sound for new mail goes by.
+ * counts), beside its [Kind.MAIL]: what the window's sound for new mail goes by. [Kind.ACCOUNTS] isn't the store's: its
+ * ids are accounts whose sign-in stopped working, or works again (AccountRun), for Settings to say so.
  */
 class Changes {
-    enum class Kind { MAIL, CONTENT, ARRIVED }
+    enum class Kind { MAIL, CONTENT, ARRIVED, ACCOUNTS }
 
     fun interface Listener {
-        fun changed(kind: Kind, threads: Set<String>)
+        fun changed(kind: Kind, ids: Set<String>)
     }
 
     private val listeners = CopyOnWriteArrayList<Listener>()
@@ -23,8 +24,8 @@ class Changes {
         return AutoCloseable { listeners -= l }
     }
 
-    fun publish(kind: Kind, threads: Set<String>) {
-        if (threads.isEmpty()) return
-        for (l in listeners) runCatching { l.changed(kind, threads) }
+    fun publish(kind: Kind, ids: Set<String>) {
+        if (ids.isEmpty()) return
+        for (l in listeners) runCatching { l.changed(kind, ids) }
     }
 }
