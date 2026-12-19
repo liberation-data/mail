@@ -20,7 +20,9 @@ import type { MenuItem } from '@liberation-data/desk/react'
 import { person } from './data'
 import type { Thread } from './data'
 import { Icon } from './icons'
-import { listCount, listEmpty, listRows, MessageList, orderFrom, rowStep, shownRow } from './list'
+import { listCount, listEmpty, MessageList } from './list'
+import { listRows, noRow, orderFrom, rowHint, rowMemo, rowStep, shownRow } from './rows'
+import type { RowEvent } from './rows'
 import type { RowAction } from './swipe'
 import { filesIn, filesMatching, foundIn, MediaGrid, mediaEmpty, threadsOf } from './others'
 import type { Found, MediaKind } from './others'
@@ -263,20 +265,20 @@ export function MailWindow({
   /** Chooses a conversation in the list as it is now. */
   const choose = (id: string | null) => setAnchor(anchorOn(id, listName))
   // The rows as the list shows them: a search's Top hits, then every conversation. A conversation in both is two rows;
-  // the selection is still the conversation (selection.ts), and `rowKey` says which of its rows the person chose.
+  // the selection is still the conversation (selection.ts), and which of its rows shows it is rows.ts's.
   const rows = useMemo(() => listRows(listed, topHits), [listed, topHits])
-  const [rowKey, setRowKey] = useState<string | null>(null)
-  const shown = shownRow(rows, selected, rowKey)
+  const [memo, setMemo] = useState(noRow)
+  const rowEvent = (e: RowEvent) => setMemo(m => rowMemo(m, e))
+  const shown = shownRow(rows, selected, rowHint(memo, selected))
   /**
-   * Before the person's own change takes `t` out of the list: if it is selected, the one below it is selected next:
-   * below it in its section (the next Top hit, then the first result not among them), as the list shows it, and shown
-   * in that section: the row acted on (`row`) becomes the one remembered, not the copy that was showing selected.
-   * Only here: a conversation that leaves otherwise (sync) leaves nothing selected (selection.ts, issue #36).
+   * Before the person's own change takes `t` out of the list from row `row`: if it is selected, the one below it in
+   * that row's section is selected next, and shown there (rows.ts). Only here: a conversation that leaves otherwise
+   * (sync) leaves nothing selected (selection.ts, issue #36).
    */
   const leaving = (t: Thread, row: string | null = shown) => {
     if (t.id !== selected) return
     setAnchor(a => anchorLeaving(orderFrom(rows, listed, row), placed(a), listName))
-    setRowKey(row)
+    rowEvent({ kind: 'leave', row })
   }
 
   // Reading marks read, in one place: when a conversation is what the reader shows, not the Media grid.
@@ -341,6 +343,7 @@ export function MailWindow({
     setAccount(null)
     setUnreadOnly(false)
     setAnchor(anchorInPlace(t))
+    rowEvent({ kind: 'place' })
     desk.focus('mail')
   })
 
@@ -392,6 +395,7 @@ export function MailWindow({
     setView(v)
     setAccount(acct)
     setAnchor(a => opening(a, listKey(placeId(v, acct), '', 'all', unreadOnly)))
+    rowEvent({ kind: 'place' })
     // Choosing Media again, while reading a message from it, goes back to the grid; like the mail search, Media's own
     // starts afresh.
     setReading(false)
@@ -462,10 +466,10 @@ export function MailWindow({
     if (next) open(next)
   }
 
-  /** Choosing a row (`row`: the list's row it was chosen in, see `shownRow`): in a media place, the grid gives way to the message. */
+  /** Choosing a conversation (`row`: the list's row it was chosen in, null outside the list; see rows.ts): in a media place, the grid gives way to the message. */
   const open = (id: string, row: string | null = null) => {
     choose(id)
-    setRowKey(row)
+    rowEvent({ kind: 'open', row })
     if (mediaPlace) setReading(true)
   }
 

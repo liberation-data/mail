@@ -11,6 +11,8 @@ import { SwipeRow } from './swipe'
 import type { RowAction } from './swipe'
 import { Avatar, snippet, when } from './ui'
 import { pictureUrl, useDownloadChoice } from './attachments'
+import { listRows, rowStep, shownRow, TOP_ROW } from './rows'
+import type { ListRow } from './rows'
 
 /*
  * The message list. Rows swipe as Apple Mail's do, in two steps: a short swipe opens a button, and a swipe
@@ -64,56 +66,6 @@ export function ListLoading({ place, after = LOADING_AFTER_MS }: { place: string
     </div>
   )
 }
-
-/**
- * A row of the list: a conversation, in its section. A search's Top hits are rows of their own (keys starting
- * [TOP_ROW]) though the same conversations are in the results below them too, as in Apple Mail: one conversation can
- * be two rows, and only the one chosen is shown selected.
- */
-export interface ListRow {
-  readonly key: string
-  readonly thread: Thread
-}
-
-/** The start of a Top hit's row key; a result's key is its conversation's id. */
-export const TOP_ROW = 'top:'
-
-/** The list's rows in order: the Top hits, then every conversation. */
-export const listRows = (threads: readonly Thread[], top: readonly Thread[] = []): ListRow[] => [
-  ...top.map(thread => ({ key: TOP_ROW + thread.id, thread })),
-  ...threads.map(thread => ({ key: thread.id, thread })),
-]
-
-/**
- * Which row shows the selected conversation: the row last chosen (`chosen`) while it holds it; else its row in the
- * section `chosen` was in (a Top hit stays in Top hits, a result in the results, as the conversation below one taken
- * out is selected); else its first row. Null when nothing is selected or no row holds it.
- */
-export function shownRow(rows: readonly ListRow[], selected: string | null, chosen: string | null = null): string | null {
-  if (!selected) return null
-  const holding = rows.filter(r => r.thread.id === selected)
-  const inSection = chosen === null ? undefined : holding.find(r => r.key.startsWith(TOP_ROW) === chosen.startsWith(TOP_ROW))
-  return (holding.find(r => r.key === chosen) ?? inSection ?? holding[0])?.key ?? null
-}
-
-/**
- * The row `by` rows from `from` (a row key), kept within the list; from none, the first row. `'start'` and `'end'`
- * are Home and End.
- */
-export function rowStep(rows: readonly ListRow[], from: string | null, by: number | 'start' | 'end'): ListRow | undefined {
-  if (by === 'start') return rows[0]
-  if (by === 'end') return rows.at(-1)
-  const i = rows.findIndex(r => r.key === from)
-  return rows[Math.max(0, Math.min(rows.length - 1, i + by))]
-}
-
-/**
- * The conversations in the order the one below a row taken out is chosen from: for a row in Top hits, the rows as
- * shown (Top hits, then the rest, each conversation once); for a result, `listed`, the results. By the row's own key,
- * not the selected row's: a conversation in both sections can be swiped in either, selected or not.
- */
-export const orderFrom = (rows: readonly ListRow[], listed: readonly Thread[], row: string | null): string[] =>
-  row?.startsWith(TOP_ROW) ? [...new Set(rows.map(r => r.thread.id))] : listed.map(t => t.id)
 
 /** `actions` gives each row its swipes; `onDelete` is Backspace/Delete on the selected row. */
 export interface ListProps {
