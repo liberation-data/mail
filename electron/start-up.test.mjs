@@ -4,9 +4,10 @@ import { describe, expect, it, vi } from 'vitest'
 import { ORIGIN, appHandler } from './app-protocol.cjs'
 import { createDraftFlush } from './draft-flush.cjs'
 import {
-  LINUX_EDGE, PAINT_WAIT_MS, SPLASH_FADE_MS, SPLASH_PAGE, SPLASH_SIZE, askGoneOn, bringForward, fadeSteps, handOver, oneStart, pageStep, reopenAt, showWhenPainted, shownPage,
+  LINUX_EDGE, PAINT_WAIT_MS, SPLASH_FADE_MS, SPLASH_PAGE, SPLASH_SIZE, askGoneOn, bringForward, fadeSteps, goneQuestion, handOver, oneStart, pageStep, reopenAt, showWhenPainted, shownPage,
   splashEdge, splashOptions, splashUrl, startUp, watchSplash,
 } from './start-up.cjs'
+import { exitedBeforeAnswer } from './service.cjs'
 
 /* #51: a dock click showed nothing until the service answered, seconds on a large mailbox. #57: a splash of its own. */
 
@@ -201,6 +202,20 @@ describe('Try again after a failed start (#56)', () => {
     quit = true
     expect(await again).toBe(false)
     expect(steps).toEqual(['splash starting', 'service starting'])
+  })
+})
+
+describe('goneQuestion: the service stopped while Mail is open', () => {
+  it('says how it stopped, then, when starting it again failed, why, with Start again still there to press', () => {
+    const buttons = ['Start again', 'Quit']
+    expect(goneQuestion({ code: null, signal: 'SIGKILL', log: '/tmp/mail.log' }))
+      .toMatchObject({ message: 'The Mail service stopped', detail: 'It exited (SIGKILL) while Mail was open. The log is at /tmp/mail.log.', buttons })
+    const error = new Error(exitedBeforeAnswer({ code: 1, signal: null, port: 6000, output: '[SQLITE_BUSY] The database file is locked\n\tat Main' }))
+    expect(goneQuestion({ code: null, signal: 'SIGKILL', error, log: '/tmp/mail.log' })).toMatchObject({
+      message: 'Mail could not start its service',
+      detail: 'Another program is using Mail’s database. Close it, then try again.\nThe Mail service exited (code 1) before it answered on port 6000.\n\nThe log is at /tmp/mail.log.',
+      buttons,
+    })
   })
 })
 

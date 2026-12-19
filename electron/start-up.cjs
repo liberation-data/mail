@@ -259,6 +259,24 @@ function askGoneOn({ page, shown = false, splash }) {
 }
 
 /**
+ * The question asked when the service stopped while Mail runs (main.cjs serviceGone): dialog.showMessageBox options.
+ * With an error, starting it again failed: its reason, which may say to try again, without the service's output
+ * (svc.exitedBeforeAnswer), up to 40 lines that could push the buttons off the screen and are in the log.
+ */
+function goneQuestion({ code, signal, error = null, log }) {
+  return {
+    type: 'warning',
+    message: error ? 'Mail could not start its service' : 'The Mail service stopped',
+    detail: error
+      ? `${error.message.split(' It said:\n')[0]}\n\nThe log is at ${log}.`
+      : `It exited (${signal ?? `code ${code}`}) while Mail was open. The log is at ${log}.`,
+    buttons: ['Start again', 'Quit'],
+    defaultId: 0,
+    cancelId: 1,
+  };
+}
+
+/**
  * What showPage (main.cjs) does once the service has answered: null when it has stopped since (answering false), as the
  * splash asks about that (askGoneOn) and opens Mail's window after; 'painting' with Mail's window not yet shown (shown:
  * handOver's), which handOver shows and then closes the splash; 'focus' once it has, minimized or hidden too, the splash
@@ -302,6 +320,7 @@ module.exports = {
   askGoneOn,
   bringForward,
   fadeSteps,
+  goneQuestion,
   handOver,
   oneStart,
   pageStep,

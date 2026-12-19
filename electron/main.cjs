@@ -19,7 +19,7 @@ const path = require('path');
 const { ORIGIN, PRIVILEGES, SCHEME, appHandler, guardWindow, ownPage } = require('./app-protocol.cjs');
 const { menuTemplate, offMacKey, pageItems, rebuildsBar, runKey, showsSublabels, windowTitle } = require('./native-menus.cjs');
 const svc = require('./service.cjs');
-const { SPLASH_FADE_MS, SPLASH_PAGE, TRY_AGAIN_MS, askGoneOn, bringForward, fadeSteps, handOver, oneStart, pageStep, reopenAt, showWhenPainted, shownPage, splashEdge, splashOptions, splashUrl, startUp, watchSplash } = require('./start-up.cjs');
+const { SPLASH_FADE_MS, SPLASH_PAGE, TRY_AGAIN_MS, askGoneOn, bringForward, fadeSteps, goneQuestion, handOver, oneStart, pageStep, reopenAt, showWhenPainted, shownPage, splashEdge, splashOptions, splashUrl, startUp, watchSplash } = require('./start-up.cjs');
 const spellcheck = require('./spellcheck.cjs');
 
 const isDev = process.env.ELECTRON_DEV === '1';
@@ -258,8 +258,11 @@ async function startService() {
   throw lastError;
 }
 
-/** The service this app started has stopped while the app runs: say so, and offer to start it again. */
-async function serviceGone(code, signal) {
+/**
+ * The service this app started has stopped while the app runs: say so, and offer to start it again; asked once more,
+ * with the reason (error), when that fails.
+ */
+async function serviceGone(code, signal, error = null) {
   Object.assign(service, { url: null, child: null, pid: null });
   if (quitting) return;
   // Mail's window closed (a Mac, where the app runs on): asked when it reopens, on the splash (reopen). Still hidden,
@@ -273,27 +276,22 @@ async function serviceGone(code, signal) {
     if (mainWindow === where.drop) mainWindow = null;
     where.drop.destroy();
   }
-  const options = {
-    type: 'warning',
-    message: 'The Mail service stopped',
-    detail: `It exited (${signal ?? `code ${code}`}) while Mail was open. The log is at ${logPath}.`,
-    buttons: ['Start again', 'Quit'],
-    defaultId: 0,
-    cancelId: 1,
-  };
+  const options = goneQuestion({ code, signal, error, log: logPath });
   const { response } = await (where.parent ? dialog.showMessageBox(where.parent, options) : dialog.showMessageBox(options));
   if (response !== 0) return app.quit();
   // On the splash: Mail's window follows it, or the failure is said in it, as at launch.
   if (where.onSplash) return void starts.again(openAgain, TRY_AGAIN_MS);
   try {
     await startService();
+    // Closed meanwhile and reopened on the splash (a Mac's dock): Mail's window follows it, as at launch.
+    if (!mainWindow && splash) return await showPage();
     // The page's requests already go to the new service (app-protocol.cjs reads its address each time): the reload
     // only refreshes what it shows, so it waits out an Outbox that would be lost with the page.
     if (!outboxGuard.waiting()) mainWindow?.webContents.reload();
-  } catch (error) {
+  } catch (failure) {
     // Quit meanwhile (the window closed, off a Mac): no failure.
     if (quitting) return;
-    dialog.showErrorBox('Mail could not start its service', `${error.message}\n\nThe log is at ${logPath}.`);
+    return serviceGone(code, signal, failure);
   }
 }
 
