@@ -301,7 +301,7 @@ jobs:
           fi
           printf '%s' "$APPLE_API_KEY_P8_BASE64" | base64 --decode > "$RUNNER_TEMP/notary-key.p8"
 
-      # sqlite-jdbc and JNA carry their Mac native libraries inside their jars, and copy them out at run time. Apple's
+      # sqlite-jdbc, JNA and jkeychain carry their Mac native libraries inside their jars, and copy them out at run time. Apple's
       # notary service looks inside jars and refuses an app holding a Mach-O there not signed with a Developer ID and a
       # timestamp, and the copy the JVM loads must pass library validation: each one is signed in place with Mail's
       # identity, before electron-builder packs the jars into the app.
@@ -317,16 +317,19 @@ jobs:
             # Listed once, into a variable: `unzip | grep -q` under pipefail fails when grep stops reading early (SIGPIPE),
             # which would skip the signed-jar check below.
             listing="$(unzip -Z1 "$jar")"
+            # Every Mach-O, whatever its name: jkeychain's is osxkeychain.so, and a name-based pick missed it.
+            rm -rf "$work" && mkdir -p "$work"
+            unzip -q "$jar" -x '*.class' -d "$work" || [ $? -eq 11 ]  # 11: a jar of classes only, nothing to extract
             entries=()
-            while IFS= read -r entry; do entries+=("$entry"); done < <(grep -E '\.(dylib|jnilib)$' <<<"$listing" || true)
+            while IFS= read -r -d '' f; do
+              case "$(file -b "$f")" in Mach-O*) entries+=("${f#"$work"/}") ;; esac
+            done < <(find "$work" -type f -print0)
             [ ${#entries[@]} -gt 0 ] || continue
             # A signed jar's digests would no longer match the changed entries, and the JVM would refuse it.
             if grep -qiE '^META-INF/[^/]+\.(SF|RSA|DSA|EC)$' <<<"$listing"; then
               echo "::error::$(basename "$jar") is a signed jar: re-signing its native libraries would break its signature"
               exit 1
             fi
-            rm -rf "$work" && mkdir -p "$work"
-            unzip -q "$jar" "${entries[@]}" -d "$work"
             for entry in "${entries[@]}"; do
               codesign --force --options runtime --timestamp --keychain "$MAC_KEYCHAIN" --sign "$APPLE_SIGNING_IDENTITY" "$work/$entry"
               codesign --verify --strict "$work/$entry"
@@ -484,11 +487,12 @@ jobs:
           codesign -d --entitlements - "$service/jre/bin/java"
           work="$RUNNER_TEMP/jar-natives-check"
           rm -rf "$work" && mkdir -p "$work"
-          # unzip exits 11 when a jar has no entry of one pattern, so its status isn't read: the count below is the check.
-          for jar in "$service"/lib/*.jar; do unzip -q -o "$jar" '*.dylib' '*.jnilib' -d "$work/$(basename "$jar")" 2>/dev/null || true; done
+          # Every Mach-O in every jar, whatever its name, as the signing step picks them.
+          for jar in "$service"/lib/*.jar; do unzip -q -o "$jar" -x '*.class' -d "$work/$(basename "$jar")" || [ $? -eq 11 ]; done
           checked=0
-          while IFS= read -r -d '' lib; do developer_id "$lib"; checked=$((checked + 1)); done \
-            < <(find "$work" -type f \( -name '*.dylib' -o -name '*.jnilib' \) -print0)
+          while IFS= read -r -d '' lib; do
+            case "$(file -b "$lib")" in Mach-O*) developer_id "$lib"; checked=$((checked + 1)) ;; esac
+          done < <(find "$work" -type f -print0)
           rm -rf "$work"
           if [ "$checked" -eq 0 ] || [ "$checked" -ne "${MAC_JAR_NATIVES:-0}" ]; then
             echo "::error::$checked native libraries found inside the app's jars, but ${MAC_JAR_NATIVES:-0} were signed"
