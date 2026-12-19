@@ -68,4 +68,56 @@ describe('the sounds for new and sent mail', () => {
     expect(unhandled).not.toHaveBeenCalled()
     process.off('unhandledRejection', unhandled)
   })
+
+  describe('with the system’s Do Not Disturb, which the desktop app tells (#87)', () => {
+    /** Lets the app's answer reach the sound. */
+    const answered = () => vi.advanceTimersByTimeAsync(0)
+
+    it('on, new mail is silent and a sent message is not', async () => {
+      const doNotDisturb = vi.fn(async () => true)
+      vi.stubGlobal('mailNative', { doNotDisturb })
+      playSound('newMail')
+      await answered()
+      expect(played).toEqual([])
+      playSound('sent')
+      expect(played).toHaveLength(1)
+      expect(doNotDisturb).toHaveBeenCalledOnce()
+    })
+
+    it('a sound held back isn’t played later, and holds up no other', async () => {
+      let on = true
+      vi.stubGlobal('mailNative', { doNotDisturb: async () => on })
+      playSound('newMail')
+      await answered()
+      on = false
+      await vi.advanceTimersByTimeAsync(100)
+      expect(played).toEqual([])
+      playSound('newMail')
+      await answered()
+      expect(played).toHaveLength(1)
+    })
+
+    it('off, a burst is still one sound, though all of it came before the answer', async () => {
+      vi.stubGlobal('mailNative', { doNotDisturb: async () => false })
+      playSound('newMail')
+      playSound('newMail')
+      await answered()
+      expect(played).toHaveLength(1)
+    })
+
+    it('turned off in Settings before the answer, nothing plays', async () => {
+      vi.stubGlobal('mailNative', { doNotDisturb: async () => false })
+      playSound('newMail')
+      sounds.setMuted(true)
+      await answered()
+      expect(played).toEqual([])
+    })
+
+    it('not told, new mail has its sound', async () => {
+      vi.stubGlobal('mailNative', { doNotDisturb: () => Promise.reject(new Error('no handler')) })
+      playSound('newMail')
+      await answered()
+      expect(played).toHaveLength(1)
+    })
+  })
 })

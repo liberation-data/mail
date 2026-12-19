@@ -13,6 +13,8 @@
 //   tryAgain()      the splash's, after a failed start: starts Mail again, in the splash (#56)
 //   openFile(id, name)  Quick Look's Open: the app fetches the attachment from the service, keeps it in a folder only
 //                   you can read, and opens it in the system's app for its kind; { ok } or { error } in words
+//   doNotDisturb()  whether the system's Do Not Disturb is on, true or false: false when it can't be told
+//                   (do-not-disturb.cjs)
 //   onFlushDrafts(fn)  closing the window or quitting: fn saves the drafts (a promise of the ids of those the service
 //                   didn't take); the app waits for it, a few seconds at most (draft-flush.cjs). Returns an unsubscribe
 //   window          a Desk HostWindow ({ minimize, zoom, close, state, onState }) for <MenuBar frame={…}>: the window
@@ -69,6 +71,7 @@ contextBridge.exposeInMainWorld('mailNative', {
   showLog: () => ipcRenderer.send('mail:show-log'),
   tryAgain: () => ipcRenderer.send('mail:try-again'),
   openFile: (id, name) => ipcRenderer.invoke('mail:open-file', String(id), String(name)),
+  doNotDisturb: () => ipcRenderer.invoke('mail:do-not-disturb'),
   // How many messages wait in the Outbox, so closing or quitting asks first.
   outbox: count => ipcRenderer.send('mail:outbox', count),
   // Answered once fn's promise settles, saved or not, with the ids of drafts not saved (for the log): the app waits a
