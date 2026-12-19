@@ -37,7 +37,7 @@ import kotlin.concurrent.withLock
  *
  * The message is the one Gmail's outbox sends ([Outgoing.rfc5322]): From with the account's name as set in Mail (an
  * IMAP account has no provider name for the person, so else the address alone), To and Cc, a reply's In-Reply-To and
- * References from the answered message as stored, and a Message-ID made from the send id. Those exact bytes go over
+ * References from the answered message as stored (or as it was, if it has been filed or deleted elsewhere since), and a Message-ID made from the send id. Those exact bytes go over
  * SMTP (Angus's transport, never Transport.send, which would rewrite the Message-ID) and, where the server doesn't
  * keep one itself, into Sent.
  *
@@ -98,7 +98,7 @@ class ImapOutbox(
             ?: throw SendRefusedException("Mail has no SMTP server for $email, so it can't send from it. Sign in to it again in Settings › Accounts and fill in its SMTP server.")
         val port = settings.smtpPort ?: if (settings.smtpSecurity == Security.STARTTLS) 587 else 465
         val reply = request.inReplyTo?.let { id ->
-            store.messages(listOf(id)).firstOrNull()?.takeIf { it.account == account }
+            store.answered(account, id, request.draft?.let(store::draft))
                 ?: throw SendRefusedException("The message this replies to isn't in this account.")
         }
         val message = request.message(

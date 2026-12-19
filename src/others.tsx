@@ -378,9 +378,13 @@ export function Compose() {
   // One opened again goes from the account it was written from (kept with its draft, or its Outbox entry), as it
   // answers the message it was written to; one begun elsewhere, from the account it was in.
   const answering = replying ? answeredMessage(thread) : undefined
-  const threadAccount = asWritten(restored?.message.account ?? kept?.account ?? (replying ? elsewhere?.account : null), (answering && accountHolding(answering.id)) ?? thread?.account)
+  // Neither changes once the message it answers is known: that one may be filed or deleted elsewhere (its conversation
+  // then gone from here, or holding others only) or followed by another, while To and the quote stay as it opened.
+  const opened = useRef<{ readonly answers?: string; readonly account?: string }>({})
+  if (thread && !opened.current.answers) opened.current = { answers: answering?.id, account: (answering && accountHolding(answering.id)) ?? thread.account }
+  const threadAccount = asWritten(restored?.message.account ?? kept?.account ?? (replying ? elsewhere?.account : null), opened.current.account)
   // The message it answers, as when it was written if it was (a kept draft, one from the Outbox, or one begun elsewhere).
-  const inReplyTo = replying ? asWritten(restored?.message.inReplyTo ?? kept?.inReplyTo ?? elsewhere?.inReplyTo, answering?.id) : null
+  const inReplyTo = replying ? asWritten(restored?.message.inReplyTo ?? kept?.inReplyTo ?? elsewhere?.inReplyTo, opened.current.answers) : null
   const from = fromAccount({ replying, threadAccount, chosen, startFrom, senders: senders.map(a => a.email) })
   const fromLabel = (email: string) => {
     const name = senders.find(a => a.email === email)?.name

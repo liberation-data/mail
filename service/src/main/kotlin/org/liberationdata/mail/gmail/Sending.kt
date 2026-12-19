@@ -90,8 +90,9 @@ fun interface Outbox {
 
 /**
  * Sends through Gmail as [account]'s address, with its display name from Gmail's send-as settings (a read). A reply
- * goes in the answered message's Gmail thread, with In-Reply-To and References from its headers, so it stays in the
- * conversation in Gmail and in everyone else's mail app. [sent] is told after each send (to sync sooner).
+ * goes in the answered message's Gmail thread, with In-Reply-To and References from its headers (as they were, if it has
+ * been deleted for good), so it stays in the conversation in Gmail and in everyone else's mail app. [sent] is told
+ * after each send (to sync sooner).
  */
 class GmailOutbox(
     private val gmail: GmailClient,
@@ -113,9 +114,12 @@ class GmailOutbox(
         val acct = store.account(account) ?: throw SendRefusedException("This account isn't set up yet.")
         val recipients = request.recipients()
         val reply = request.inReplyTo?.let { id ->
-            val m = store.messages(listOf(id)).firstOrNull()?.takeIf { it.account == account }
+            val m = store.answered(account, id, request.draft?.let(store::draft))
                 ?: throw SendRefusedException("The message this replies to isn't in this account.")
-            gmail.replyHeaders(m.providerId) ?: throw SendRefusedException("The message this replies to is gone from Gmail.")
+            m.providerId?.let { gmail.replyHeaders(it) }
+                // Deleted for good: as it was here. Its thread only while it holds something else: Gmail refuses one that is gone.
+                ?: m.messageId?.let { ReplyHeaders(it, m.references, m.thread?.takeIf { t -> store.holdsProviderThread(account, t, besides = id) }) }
+                ?: throw SendRefusedException("The message this replies to is gone from Gmail.")
         }
         val message = request.message(
             from = Address(acct.email, nameFor(acct.email) ?: displayName(acct.email)),

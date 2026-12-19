@@ -273,6 +273,33 @@ describe('Compose, in its window', () => {
     }
   })
 
+  it('a reply goes as the one it was opened as, from its account, though its message is then filed, deleted or followed by another', async () => {
+    const lunch: Thread = { ...THREADS[0]!, account: 'second@example.com', subject: 'Lunch', id: 't-lunch', messages: [
+      { id: 'm-first', from: 'sam', to: ['me'], at: '2026-12-19T01:00:00Z', body: 'Who is in?' },
+      { id: 'm-tess', from: 'tess', to: ['me'], at: '2026-12-19T02:00:00Z', body: 'Saturday?' },
+    ] }
+    const changes: [string, () => void][] = [
+      ['filed: another id, another thread', () => mergeThreads([{ ...lunch, id: 't-filed', messages: [{ ...lunch.messages[1]!, id: 'm-filed' }] }], ['t-lunch'])],
+      ['deleted: gone', () => mergeThreads([], ['t-lunch'])],
+      ['deleted: the rest of its conversation left', () => mergeThreads([{ ...lunch, messages: [lunch.messages[0]!] }])],
+      ['a newer message come', () => mergeThreads([{ ...lunch, messages: [...lunch.messages, { id: 'm-kai', from: 'kai', to: ['me'], at: '2026-12-19T03:00:00Z', body: 'Sunday' }] }])],
+    ]
+    for (const [what, change] of changes) {
+      act(() => mergeThreads([lunch], ['t-filed']))
+      const { form } = open('reply:t-lunch')
+      act(change)
+      await settle()
+      await write(form(), 'Yes')
+      fireEvent.submit(form())
+      await waitFor(() => expect(outbox.items).toHaveLength(1))
+      expect(outbox.items[0]!.message, what).toMatchObject({ to: 'tess@harbourside.example', inReplyTo: 'm-tess', account: 'second@example.com' })
+      expect(drafts.items[0], what).toMatchObject({ inReplyTo: 'm-tess', account: 'second@example.com' })
+      outbox.takeBack(outbox.items[0]!.message.sendId)
+      await drafts.remove(drafts.items[0]!.id)
+    }
+    act(() => mergeThreads([], ['t-lunch', 't-filed']))
+  })
+
   describe('a reply begun on another device', () => {
     const at = (n: number) => `2026-12-19T0${n}:00:00Z`
     const base = { ...THREADS[0]!, account: 'me@example.com', subject: 'Lunch' }
