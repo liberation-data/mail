@@ -1,0 +1,123 @@
+// @vitest-environment happy-dom
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { ThreadJson } from './source'
+
+/*
+ * What Mail says a model did (#103): with real mail (a made-up service) no model does anything yet, so none is named,
+ * and what would be its work, or a switch that changes nothing, isn't there. The made-up mailbox shows what is planned.
+ */
+
+const message = (id: string, name: string, snippet: string) => ({
+  id, from: { email: `${name.toLowerCase()}@example.org`, name }, to: [{ email: 'ada@example.org', name: null }], cc: [],
+  at: '2026-12-18T09:00:00Z', snippet, subject: null, hasAttachments: false, first: true,
+})
+const thread = (id: string, quiet: ThreadJson['quiet'], from: string, subject: string, snippet: string): ThreadJson => {
+  const m = message(`${id}:m`, from, snippet)
+  return { id, subject, mailbox: 'inbox', quiet, unread: false, flagged: false, hasAttachments: false, messageCount: 1, latest: m, messages: [m], account: 'ada@example.org' }
+}
+const ride = thread('gmail:ada@example.org:t:1', null, 'Kai', 'Saturday ride', 'We meet at the summit car park on Saturday')
+const news = thread('gmail:ada@example.org:t:2', 'newsletter', 'Grocer', 'This week', 'Stone fruit is back')
+
+const page = (threads: readonly ThreadJson[]) => ({ me: 'ada@example.org', mine: ['ada@example.org'], threads, next: null, total: threads.length })
+const service = async (url: string) => {
+  if (url === '/api/accounts') return Response.json({ accounts: [{ id: 'gmail:ada@example.org', email: 'ada@example.org', name: null, state: 'signed-in' }], canSignIn: true, signIn: null })
+  if (url.startsWith('/api/threads?place=')) return Response.json(page(url.includes('place=inbox&') ? [ride] : url.includes('place=quiet&') ? [news] : []))
+  if (url.startsWith('/api/search?')) {
+    const m = ride.messages[0]!
+    return Response.json({ hits: [{ thread: ride, score: 2, messageId: m.id, passage: m.snippet, from: m.from, at: m.at }] })
+  }
+  return new Response('{}', { status: 503 })
+}
+
+/** Mail, with real mail or the made-up mailbox. */
+async function open(source: 'service' | 'fake') {
+  vi.stubEnv('VITE_MAIL_SOURCE', source)
+  const { App, desk } = await import('./app')
+  render(<App />)
+  if (source === 'service') {
+    const { loadFromService } = await import('./source')
+    await act(async () => void (await loadFromService()))
+  }
+  await waitFor(() => expect(screen.getAllByRole('option').length).toBeGreaterThan(0))
+  const { openSettings } = await import('@liberation-data/desk/react')
+  return {
+    /** A page of Settings, as its words. */
+    page: async (id: string) => {
+      act(() => openSettings(desk, id))
+      await act(async () => {})
+      return document.querySelector<HTMLElement>('[data-desk-window="settings"]')!
+    },
+    compose: (route: string) => {
+      act(() => desk.setRoute(desk.openInstance('compose', { route }), route))
+      return [...document.querySelectorAll<HTMLElement>('form.compose')].at(-1)!
+    },
+  }
+}
+const ask = (q: string) => fireEvent.change(screen.getByLabelText('Search mail'), { target: { value: q } })
+const quietTip = () => {
+  fireEvent.click(screen.getByRole('button', { name: 'Why are these in Quiet?' }))
+  return document.body.textContent!
+}
+const A_MODEL = /Qwen|on this computer/
+
+describe('what Mail says a model did', () => {
+  beforeEach(() => {
+    vi.resetModules()
+    vi.stubGlobal('EventSource', undefined)
+    vi.stubGlobal('fetch', vi.fn(service))
+  })
+  afterEach(() => {
+    cleanup()
+    vi.unstubAllGlobals()
+    vi.unstubAllEnvs()
+  })
+
+  it('real mail: a question shows the passage found, with its sender and date, and names no model', async () => {
+    await open('service')
+    ask('where do we meet on saturday?')
+    const card = await screen.findByRole('complementary', { name: 'Best match' })
+    await waitFor(() => expect(card.textContent).toContain('We meet at the summit car park on Saturday'))
+    expect(card.textContent).toMatch(/From Kai, /)
+    expect(document.body.textContent).not.toMatch(A_MODEL)
+    expect(document.body.textContent).not.toMatch(/Answered|Understood/)
+    expect(screen.queryByRole('complementary', { name: 'Answer' })).toBeNull()
+  })
+
+  it('real mail: Quiet is Gmail’s own sorting, and says so', async () => {
+    await open('service')
+    const said = quietTip()
+    expect(said).toContain('Gmail puts these in its Promotions, Social, Updates and Forums categories, and Mail keeps those out of the Inbox. Nothing is hidden or deleted')
+    expect(said).not.toMatch(A_MODEL)
+  })
+
+  it('real mail: a reply has no Draft a reply, which would put in words no model wrote', async () => {
+    const { compose } = await open('service')
+    const form = compose(`reply:${ride.id}`)
+    expect(within(form).getByLabelText<HTMLInputElement>('Subject').value).toBe('Re: Saturday ride')
+    expect(within(form).getByRole('button', { name: 'Send' })).toBeTruthy()
+    expect(within(form).queryByRole('button', { name: /^Draft/ })).toBeNull()
+  })
+
+  it('real mail: Settings has no switch that changes nothing, and no page left empty by that', async () => {
+    const { page } = await open('service')
+    const reading = await page('reading')
+    expect(within(reading).getAllByRole('switch')).toHaveLength(2)
+    expect(reading.textContent).toMatch(/Show the newest message first.*Load pictures from the web/s)
+    expect(reading.textContent).not.toMatch(/Summarise|Group messages|Mark as read/)
+    expect(reading.textContent).toContain('On-device AI')
+    expect(within(reading).queryByText('Quiet')).toBeNull()
+  })
+
+  it('the made-up mailbox still shows what is planned', async () => {
+    const { page, compose } = await open('fake')
+    expect(quietTip()).toContain('Qwen3 4B, on this computer, moves mail that a sender sends to many people')
+    ask('where are we meeting saturday?')
+    expect(screen.getByRole('complementary', { name: 'Answer' }).textContent).toContain('Answered by Qwen3 4B, on this computer')
+    expect(document.body.textContent).toContain('Understood by Qwen3 4B, on this computer')
+    expect(within(compose('reply:t-ride')).getByRole('button', { name: 'Draft a reply' })).toBeTruthy()
+    const reading = await page('reading')
+    expect(reading.textContent).toMatch(/Group messages into conversations.*Mark as read when shown.*Summarise long conversations/s)
+    expect((await page('quiet')).textContent).toContain('Move newsletters and notifications to Quiet')
+  })
+})

@@ -1,6 +1,6 @@
 import { Button, CodeBlock } from '@liberation-data/desk/react'
-import { ROLE_LABELS, modelName, roleState, useModelsStatus } from './models'
-import type { ModelsStatus, RoleStatus } from './models'
+import { JOBS_WITH_REAL_MAIL, ROLE_LABELS, modelName, roleState, useModelsStatus } from './models'
+import type { ModelJob, ModelsStatus, RoleStatus } from './models'
 
 /** Settings › On-device AI with real mail: what the Mail service found of Fornax4j, and each role's model. */
 export function ServiceModelsSettings() {
@@ -14,17 +14,22 @@ export function ModelsStatusView({
   loaded,
   checking,
   onCheck,
+  jobs = JOBS_WITH_REAL_MAIL,
 }: {
   readonly status: ModelsStatus | null
   readonly loaded: boolean
   readonly checking: boolean
   readonly onCheck: () => void
+  /** What the models do so far: the rest are listed as planned, and nobody is asked to download a model for them. */
+  readonly jobs?: ReadonlySet<ModelJob>
 }) {
   if (!loaded) return <p className="desk-text-muted">Asking the Mail service…</p>
-  const missing = status?.state === 'running' ? status.roles.filter(r => r.available === false) : []
+  const missing = status?.state === 'running' ? status.roles.filter(r => r.available === false && jobs.has(r.role)) : []
+  const working = status?.roles.filter(r => jobs.has(r.role)) ?? []
+  const planned = status?.roles.filter(r => !jobs.has(r.role)) ?? []
   return (
     <div className="settings-rows models-status">
-      <Summary status={status} />
+      <Summary status={status} inUse={jobs.size > 0} />
       {status?.state !== 'running' && status?.state !== 'needs-update' && (
         <div className="models-check">
           <Button onClick={onCheck} disabled={checking}>
@@ -32,26 +37,32 @@ export function ModelsStatusView({
           </Button>
         </div>
       )}
-      {status && <RoleRows roles={status.roles} />}
+      {working.length > 0 && <RoleRows roles={working} />}
+      {planned.length > 0 && (
+        <div className="models-absent">
+          <p className="desk-text-small desk-text-muted">Planned, and not used by Mail yet:</p>
+          <RoleRows roles={planned} planned />
+        </div>
+      )}
       {missing.length > 0 && <MissingModels missing={missing} />}
     </div>
   )
 }
 
-function Summary({ status }: { readonly status: ModelsStatus | null }) {
+function Summary({ status, inUse }: { readonly status: ModelsStatus | null; readonly inUse: boolean }) {
   if (!status) return <p className="signin-status bad" role="status">Mail couldn’t reach its service to ask about its models.</p>
   switch (status.state) {
     case 'running':
       return (
         <p className="desk-text-small desk-text-muted" role="status">
-          Fornax4j{status.version ? ` ${status.version}` : ''} is running on this computer. These models do Mail’s AI here, and your mail is never sent
-          anywhere to be read.
+          Fornax4j{status.version ? ` ${status.version}` : ''} is running on this computer.{' '}
+          {inUse ? 'Its models do Mail’s AI here, and your' : 'Mail doesn’t use its models yet. Your'} mail is never sent anywhere to be read.
         </p>
       )
     case 'needs-update':
       return (
         <p className="signin-status bad" role="status">
-          This Fornax4j is newer than Mail can use. Update Liberation Mail to use its models.
+          This Fornax4j is newer than Mail can use. Update Liberation Mail to {inUse ? 'use' : 'see'} its models.
         </p>
       )
     default:
@@ -59,7 +70,10 @@ function Summary({ status }: { readonly status: ModelsStatus | null }) {
         <div className="models-absent" role="status">
           <p className="models-absent-title">Fornax4j isn’t running</p>
           <p className="desk-text-small desk-text-muted">
-            Mail’s AI runs on Fornax4j, on this computer. Open Fornax4j Studio and turn on Settings › Other apps › Let other apps use these models (it applies when
+            {inUse
+              ? 'Mail’s AI runs on Fornax4j, on this computer.'
+              : 'Mail doesn’t use a model yet, so it works the same without it. What is planned will run on Fornax4j, on this computer.'}{' '}
+            {inUse ? 'Open' : 'To see its models here, open'} Fornax4j Studio and turn on Settings › Other apps › Let other apps use these models (it applies when
             Studio next starts), or start it in a terminal. Mail looks for it every 30 seconds.
           </p>
           <CodeBlock code="fornax server" language="shell" label="Start Fornax4j in a terminal" />
@@ -68,7 +82,8 @@ function Summary({ status }: { readonly status: ModelsStatus | null }) {
   }
 }
 
-function RoleRows({ roles }: { readonly roles: readonly RoleStatus[] }) {
+/** Each role's model and its state: one not downloaded is a problem only when Mail uses it (not `planned`). */
+function RoleRows({ roles, planned = false }: { readonly roles: readonly RoleStatus[]; readonly planned?: boolean }) {
   const byRole = new Map(roles.map(r => [r.role, r]))
   return (
     <dl className="models">
@@ -81,7 +96,7 @@ function RoleRows({ roles }: { readonly roles: readonly RoleStatus[] }) {
             <dt>{label}</dt>
             <dd>
               <span className="models-name">{modelName(r)}</span>
-              {state && <span className={`models-state${r.available === false ? ' bad' : ''}`}>{state}</span>}
+              {state && <span className={`models-state${r.available === false && !planned ? ' bad' : ''}`}>{state}</span>}
             </dd>
           </div>
         )
