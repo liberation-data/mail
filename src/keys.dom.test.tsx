@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 const native = globalThis as { mailNative?: unknown }
 const press = (key: string, more: object = {}) =>
   act(() => void fireEvent.keyDown(document.activeElement ?? document.body, { key, code: `Key${key.toUpperCase()}`, ctrlKey: true, ...more }))
+const menu = () => screen.queryAllByRole('menu').length
 const composes = () => screen.queryAllByRole('textbox', { name: 'To' }).length
 
 describe('in the desktop app', () => {
@@ -31,6 +32,38 @@ describe('in the desktop app', () => {
     expect(composes()).toBe(0)
     expect(close).not.toHaveBeenCalled()
     press('w')
+    expect(close).toHaveBeenCalledOnce()
+  })
+
+  it('Ctrl+W held, or Ctrl+N, acts once: it doesn’t go on from the message to Mail', () => {
+    press('n')
+    press('n', { repeat: true })
+    expect(composes()).toBe(1)
+    press('w')
+    press('w', { repeat: true })
+    press('w', { repeat: true })
+    expect(composes()).toBe(0)
+    expect(close).not.toHaveBeenCalled()
+  })
+
+  it('with the message minimized, Mail is in front: Ctrl+W and Ctrl+M are the app’s window’s', () => {
+    press('n')
+    press('m')
+    expect(minimize).not.toHaveBeenCalled()
+    press('m')
+    expect(minimize).toHaveBeenCalledOnce()
+    press('w')
+    expect(close).toHaveBeenCalledOnce()
+  })
+
+  it('Ctrl+W with a menu open closes the menu, not Mail; File › Close window closes Mail', () => {
+    fireEvent.click(screen.getByRole('menuitem', { name: 'File' }))
+    expect(menu()).toBe(1)
+    press('w')
+    expect(menu()).toBe(0)
+    expect(close).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('menuitem', { name: 'File' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: /^Close window/ }))
     expect(close).toHaveBeenCalledOnce()
   })
 

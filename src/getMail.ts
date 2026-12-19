@@ -52,8 +52,10 @@ export function useGetMail(): { readonly run: () => void; readonly enabled: bool
     toast.show({ id: TOAST, message: 'Checking for new mail…', duration: 0 })
     const [failed] = await Promise.all([getMail(), new Promise(done => setTimeout(done, SHOWN_MS))])
     setChecking(false)
-    if (failed?.length === 0) return toast.dismiss(TOAST)
     const signIn = failed?.some(f => f.problem === 'sign-in')
+    // Settings then says the same of its sign-in, with the button that mends it; one turned away that works again is back.
+    if (signIn || (failed && accounts?.accounts.some(a => a.state === 'refused'))) void refreshAccounts()
+    if (failed?.length === 0) return toast.dismiss(TOAST)
     toast.show({
       id: TOAST,
       message: failed ? notChecked(failed) : 'Mail couldn’t check for new mail. Quit Mail and open it again.',
@@ -61,8 +63,6 @@ export function useGetMail(): { readonly run: () => void; readonly enabled: bool
       duration: 10_000,
       ...(signIn ? { action: { label: 'Settings…', onSelect: () => openSettings(desk, 'accounts') } } : {}),
     })
-    // Settings then says the same of its sign-in, with the button that mends it.
-    if (signIn) void refreshAccounts()
   }
   return { run: () => void check(), enabled: SOURCE === 'service' && !checking && Boolean(accounts?.accounts.some(hasSignIn)) }
 }

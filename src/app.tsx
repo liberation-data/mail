@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import type { ReactNode } from 'react'
-import { createDesk, DeskCommands, isHostWindow, isInstalledApp, localLayoutStore, windowType, WINDOW_SIZES } from '@liberation-data/desk'
+import { createDesk, DeskCommands, focusedId, isHostWindow, isInstalledApp, localLayoutStore, matchesShortcut, parseShortcut, windowType, WINDOW_SIZES } from '@liberation-data/desk'
 import type { HostWindow } from '@liberation-data/desk'
 import type { WindowLimits } from '@liberation-data/desk'
 import { EditorCommands } from '@liberation-data/desk/editor'
@@ -170,6 +170,30 @@ const quitItems = (): MenuItem[] => {
 /** Keys Mail had before (Find's, and New message's in the desktop app): they still work, and the menu shows the new. */
 const OLDER_KEYS = { 'mod+alt+f': Commands.findInMail, 'mod+alt+n': AppCommands.compose }
 
+const CLOSE_KEY = parseShortcut('mod+w')
+/** Keys that act once however long they are held: Ctrl+W on a message would go on to close Mail. */
+const ONCE_KEYS = [CLOSE_KEY, ...['mod+m', 'mod+n', 'mod+alt+n'].map(parseShortcut)]
+
+/**
+ * An app's window keys, seen before Desk's menus or a Mac's menu bar, which leave a key the page has taken: a held one
+ * acts once, and Close window closes an open menu, popover or sheet first, as Escape does, not the window under it.
+ */
+function useWindowKeys(on: boolean) {
+  useEffect(() => {
+    if (!on) return
+    const onKey = (e: KeyboardEvent) => {
+      if (!e.key) return
+      if (e.repeat && ONCE_KEYS.some(k => matchesShortcut(e, k))) return e.preventDefault()
+      if (!matchesShortcut(e, CLOSE_KEY)) return
+      // Desk's open layers listen for Escape on the document; it doesn't bubble, so nothing else takes it for its own.
+      const front = document.querySelector(`[data-desk-window="${CSS.escape(focusedId(desk.getState()) ?? '')}"]`) ?? document.body
+      if (!front.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', cancelable: true }))) e.preventDefault()
+    }
+    globalThis.addEventListener('keydown', onKey, true)
+    return () => globalThis.removeEventListener('keydown', onKey, true)
+  }, [on])
+}
+
 function MailMenuBar() {
   useShortcuts(OLDER_KEYS)
   useCommand(AppCommands.showMail, () => desk.open('mail'), { at: 'app' })
@@ -187,6 +211,7 @@ function MailMenuBar() {
   // ⌘N and ⌘R belong to the browser in a tab; an installed app takes them, as Apple Mail does. So does the desktop app,
   // which Desk's isInstalledApp takes for a tab: Electron's display-mode is a browser's.
   const installed = isInstalledApp() || Boolean((globalThis as { mailNative?: unknown }).mailNative)
+  useWindowKeys(installed)
   const menus: Menu[] = [
     { id: 'app', label: 'Liberation Mail', emphasis: true, items: quitItems() },
     {
@@ -199,7 +224,7 @@ function MailMenuBar() {
         menuCommand('Get new mail', Commands.getMail, installed ? { shortcut: 'mod+shift+n' } : {}),
         menuSeparator(),
         // The bare main window is the app's window itself, so closing it closes that.
-        closeNative() && isMainWindow(state.stack.at(-1) ?? '')
+        closeNative() && isMainWindow(focusedId(state) ?? '')
           ? menuCommand('Close window', AppCommands.closeMain, { shortcut: 'mod+w' })
           : menuCommand('Close window', DeskCommands.closeWindow, { shortcut: installed ? 'mod+w' : 'alt+w' }),
       ],
@@ -268,7 +293,7 @@ function MailMenuBar() {
       label: 'Window',
       items: () => [
         // The bare main window is the app's window itself: minimizing or maximizing it is the real window's.
-        ...(nativeWindow && isMainWindow(state.stack.at(-1) ?? '')
+        ...(nativeWindow && isMainWindow(focusedId(state) ?? '')
           ? [menuCommand('Minimize', AppCommands.minimizeMain, { shortcut: 'mod+m' }), menuAction('Maximize', () => nativeWindow.zoom())]
           : [
               menuCommand('Minimize', DeskCommands.minimizeWindow, { shortcut: 'mod+m' }),

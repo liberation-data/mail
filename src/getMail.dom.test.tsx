@@ -75,6 +75,16 @@ describe('Get new mail', () => {
     await waitFor(() => expect(document.querySelector('[data-desk-window="settings"]')?.textContent).toContain('ada@example.org'))
   })
 
+  it('an account turned away that then works is asked about again, so it is back in From', async () => {
+    accounts = [{ email: 'ada@example.org', state: 'refused' }]
+    await open()
+    const listed = () => vi.mocked(fetch).mock.calls.filter(([url]) => url === '/api/accounts').length
+    const before = listed()
+    press()
+    asked[0]!([])
+    await waitFor(() => expect(listed()).toBe(before + 1), { timeout: 3000 })
+  })
+
   it('says so when Mail’s own service doesn’t answer', async () => {
     await open()
     press()
