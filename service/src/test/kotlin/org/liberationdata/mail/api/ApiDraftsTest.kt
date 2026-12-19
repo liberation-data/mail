@@ -287,6 +287,31 @@ class ApiDraftsTest {
     }
 
     @Test
+    fun `a send whose tombstone couldn't be written stays sent, not discarded, after the page's Discard`() {
+        // The store fails as the send's tombstone is written: a damaged tombstone can't be read.
+        val damaging = Outbox { _, request ->
+            store.execForTest("CREATE (g:DraftTombstone {id: \$id})", mapOf("id" to draftId))
+            sent += request
+            "sent1"
+        }
+        val damagedPort = ServerSocket(0).use { it.localPort }
+        servers += ApiServer(store, null, damagedPort, outbox = damaging, secret = secret).also { it.start() }
+        call(damagedPort, "PUT", "/api/drafts/$draftId", draft(rev = 2))
+        assertEquals(200, send(damagedPort).first)
+        store.execForTest("MATCH (g:DraftTombstone {id: \$id}) DETACH DELETE g", mapOf("id" to draftId))
+        // The page's drafts.sent: its Discard names a revision above every save, but the message has gone.
+        assertEquals(200, call(damagedPort, "DELETE", "/api/drafts/$draftId?rev=9").first)
+        assertEquals("sent", store.draftTombstone(draftId)!!.reason)
+        servers.forEach { it.stop() }
+        servers.clear()
+        store.close()
+        store = MailStore(file)
+        val again = serve()
+        assertEquals(409, call(again, "PUT", "/api/drafts/$draftId", draft(rev = 10)).first)
+        assertTrue(listed(again).isEmpty())
+    }
+
+    @Test
     fun `a send of a draft never saved still leaves its tombstone`() {
         val port = serve()
         assertEquals(200, send(port).first)

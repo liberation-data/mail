@@ -582,6 +582,9 @@ class MailStore(file: Path) : AutoCloseable {
     private fun ids(cypher: String, batch: List<String>): List<String> =
         pm.query(QuerySpecification.withStatement(cypher).bind(mapOf("ids" to batch)).transform(String::class.java))
 
+    /** Runs a change as given, for tests that need the store in a state Mail never writes (a damaged node). */
+    internal fun execForTest(cypher: String, params: Map<String, Any?> = emptyMap()) = transaction { exec(cypher, params) }
+
     /** Forgets every conversation, for tests of [joinStoredConversations]. */
     internal fun clearConversationsForTest() = transaction { exec("MATCH (t:Thread) WHERE t.conversation IS NOT NULL SET t.conversation = null", emptyMap()) }
 

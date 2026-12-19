@@ -586,7 +586,10 @@ class ApiServer(
             "DELETE" -> {
                 if (!authorized(ex)) return send(ex, 403, mapOf("error" to "Only the Mail app can change drafts."))
                 val rev = params(ex.requestURI)["rev"]?.toLongOrNull()?.coerceAtLeast(0) ?: 0
-                send(ex, 200, mapOf("removed" to store.removeDraft(rest, DraftTombstoneNode.DISCARDED, rev)))
+                // Sent this run though its tombstone couldn't be written then: the page's Discard after it (drafts.sent)
+                // leaves it sent, so no later save of it, after a restart too, is taken for an Undo.
+                val reason = if (rest in sentDrafts) DraftTombstoneNode.SENT else DraftTombstoneNode.DISCARDED
+                send(ex, 200, mapOf("removed" to store.removeDraft(rest, reason, rev)))
             }
             "PUT" -> {
                 if (!authorized(ex)) return send(ex, 403, mapOf("error" to "Only the Mail app can change drafts."))

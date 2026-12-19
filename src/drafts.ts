@@ -14,7 +14,10 @@
  * and every 10 s while the draft is there; meanwhile its text is copied to the page's own storage (owner-only, in
  * the app's profile), so it survives Mail quitting with the service away, and is saved from there at the next start.
  * The copy is deleted once the service has it. One refused for good (409: sent; 422: its account isn't signed in;
- * 404, 410: gone) isn't tried again.
+ * 404, 410: gone) isn't tried again. A Discard the service can't take now is tried again the same way, in the same
+ * order as the draft's saves (so an Undo after it still lands after it), and noted here too (its id and revision), so
+ * a quit before the service answers doesn't bring the draft back: the next start makes it before anything is listed.
+ * An Undo calls it off.
  *
  * Which version is newest is never left to timing: each version saved carries a revision (`rev`), counted up here,
  * and the service keeps a save only over an older one (an older one is answered with what it keeps). A save answered
@@ -70,7 +73,8 @@ export interface DraftBackend {
   save(draft: Draft): Promise<Draft | null>
   /**
    * Discard (or forget one sent): `rev` is the newest revision given out for it, so a save of any version written
-   * before, landing late, is refused (410), and only a newer one (Undo) keeps it again.
+   * before, landing late, is refused (410), and only a newer one (Undo) keeps it again. Resolves once the service has
+   * answered for it (gone, or never there); rejects (`NotSavedYet`) when it couldn't be asked now: tried again.
    */
   remove(id: string, rev?: number): Promise<void>
 }
@@ -105,9 +109,12 @@ export function serviceBackend(fetcher: typeof fetch = fetch): DraftBackend {
     },
     async remove(id, rev) {
       try {
-        await fetcher(rev === undefined ? url(id) : `${url(id)}?rev=${rev}`, { method: 'DELETE', headers: { 'Content-Type': 'application/json' } })
-      } catch {
-        // The service is away: the draft is found again at the next start, and can be deleted then.
+        const signal = AbortSignal.timeout(SAVE_TIMEOUT_MS)
+        const res = await fetcher(rev === undefined ? url(id) : `${url(id)}?rev=${rev}`, { method: 'DELETE', headers: { 'Content-Type': 'application/json' }, signal })
+        // Any other answer settles it: removed (200), or nothing there to remove (404, 409, 410); asking again changes nothing.
+        if (res.status >= 500 || res.status === 408 || res.status === 429) throw new NotSavedYet(`HTTP ${res.status}`)
+      } catch (e) {
+        throw e instanceof NotSavedYet ? e : new NotSavedYet('not reached')
       }
     },
   }
@@ -155,9 +162,15 @@ export interface LocalCopies {
   put(draft: Draft): void
   remove(id: string): void
   list(): Draft[]
+  /** A Discard not yet answered by the service: its draft's id and the revision it names, made at the next start. */
+  putRemoval(id: string, rev: number): void
+  /** The Discard has been answered: forgotten, unless the one noted names a newer revision than `upTo`. */
+  removeRemoval(id: string, upTo?: number): void
+  removals(): { id: string; rev: number }[]
 }
 
 const COPY_KEY = 'mail.draftCopy:'
+const REMOVAL_KEY = 'mail.draftRemoval:'
 
 /** Copies in the page's localStorage: in the app's profile, which only its owner can read (the desktop app's is 0700). */
 export function storageCopies(storage: () => Storage | undefined = () => globalThis.localStorage): LocalCopies {
@@ -169,9 +182,39 @@ export function storageCopies(storage: () => Storage | undefined = () => globalT
       return otherwise
     }
   }
+  const removalRev = (s: Storage, key: string): number | null => {
+    try {
+      const v: unknown = JSON.parse(s.getItem(key) ?? '')
+      const rev = v && typeof v === 'object' ? (v as Record<string, unknown>).rev : undefined
+      return Number.isSafeInteger(rev) && (rev as number) >= 0 ? (rev as number) : null
+    } catch {
+      return null
+    }
+  }
   return {
     put: d => quietly(s => s.setItem(COPY_KEY + d.id, JSON.stringify(d)), undefined),
     remove: id => quietly(s => s.removeItem(COPY_KEY + id), undefined),
+    putRemoval: (id, rev) => quietly(s => s.setItem(REMOVAL_KEY + id, JSON.stringify({ rev })), undefined),
+    removeRemoval: (id, upTo = Infinity) =>
+      quietly(s => {
+        const rev = removalRev(s, REMOVAL_KEY + id)
+        if (rev === null || rev <= upTo) s.removeItem(REMOVAL_KEY + id)
+      }, undefined),
+    removals: () =>
+      quietly(s => {
+        const found: { id: string; rev: number }[] = []
+        const bad: string[] = []
+        for (let i = 0; i < s.length; i++) {
+          const key = s.key(i)
+          if (!key?.startsWith(REMOVAL_KEY)) continue
+          const id = key.slice(REMOVAL_KEY.length)
+          const rev = removalRev(s, key)
+          if (id && rev !== null) found.push({ id, rev })
+          else bad.push(key)
+        }
+        for (const key of bad) s.removeItem(key)
+        return found
+      }, []),
     list: () =>
       quietly(s => {
         const found: Draft[] = []
@@ -296,6 +339,16 @@ export function createDrafts({
   const unanswered = new Map<string, Draft>()
   /** The revision of each draft's copy here. */
   const copyRevs = new Map<string, number>()
+  /** Each Discard the service couldn't take: when it is tried again, and how many tries failed in a row. */
+  const removeTimers = new Map<string, ReturnType<typeof setTimeout>>()
+  const removeFailures = new Map<string, number>()
+  /** A Discard waiting to be tried again is called off (Undo): its draft is kept again, above the revision it named. */
+  const callOffRemoval = (id: string) => {
+    clearTimeout(removeTimers.get(id))
+    removeTimers.delete(id)
+    removeFailures.delete(id)
+    copies?.removeRemoval(id)
+  }
 
   const known = (id: string, rev: number) => revs.set(id, Math.max(revs.get(id) ?? 0, rev))
   /** The draft as read now, as its next revision. */
@@ -399,6 +452,34 @@ export function createDrafts({
     return step.then(() => (again && pending.get(id) === read && !gone.has(id) && !timers.has(id) ? save(id) : undefined))
   }
 
+  /**
+   * Asks the service to remove the draft, after its saves already asked for (the chain). Not answered: tried again
+   * after 1 s, 2 s, 5 s, then every 10 s, unless an Undo has called it off; noted here meanwhile, so the next start
+   * makes it.
+   */
+  const removal = (id: string, rev: number): Promise<void> =>
+    chain(id, async () => {
+      if (!gone.has(id)) return
+      try {
+        await backend.remove(id, rev)
+      } catch {
+        if (!gone.has(id) || removeTimers.has(id)) return
+        const failed = (removeFailures.get(id) ?? 0) + 1
+        removeFailures.set(id, failed)
+        removeTimers.set(
+          id,
+          setTimeout(() => {
+            removeTimers.delete(id)
+            void removal(id, rev)
+          }, RETRY_MS[Math.min(failed, RETRY_MS.length) - 1]),
+        )
+        return
+      }
+      removeFailures.delete(id)
+      // A newer Discard noted since (after an Undo) stays, for its own removal.
+      copies?.removeRemoval(id, rev)
+    })
+
   /** Discard: the draft deleted, with any save still to come. */
   const remove = (id: string): Promise<void> => {
     // The newest revision given out, read now: an Undo pressed before this reaches the service is above it.
@@ -406,13 +487,17 @@ export function createDrafts({
     gone.add(id)
     clearTimeout(timers.get(id))
     timers.delete(id)
+    clearTimeout(removeTimers.get(id))
+    removeTimers.delete(id)
     pending.delete(id)
     failures.delete(id)
     retries.delete(id)
     unanswered.delete(id)
     uncopy(id)
     drop(id)
-    return chain(id, () => backend.remove(id, rev))
+    // Noted before it is asked for, so a quit while it is on its way still makes it at the next start.
+    copies?.putRemoval(id, rev)
+    return removal(id, rev)
   }
 
   return {
@@ -422,6 +507,12 @@ export function createDrafts({
     get: (id: string): Draft | undefined => items.find(d => d.id === id),
     /** The drafts kept, read once at start (and again if asked). */
     async load(): Promise<readonly Draft[]> {
+      // Discards the service didn't have when Mail quit: made first, so their drafts are neither listed nor saved again
+      // from a copy here. Tried again as any Discard is when the service is still away.
+      // One already waiting or on its way this run (load asked again) is left to its own tries.
+      const replay = (copies?.removals() ?? []).filter(r => !(gone.has(r.id) && (removeTimers.has(r.id) || chains.has(r.id))))
+      for (const r of replay) known(r.id, r.rev)
+      await Promise.all(replay.map(r => remove(r.id)))
       const list = await backend.list()
       const signedIn = (await accounts?.().catch(() => null))?.map(a => a.toLowerCase()) ?? null
       // A draft opened again continues from its revision.
@@ -461,6 +552,8 @@ export function createDrafts({
     },
     /** A change to a draft: it is saved `delay` after the last one, as `read` gives it then. */
     change(id: string, read: () => DraftInput) {
+      // Undo of a Discard: one not yet made is called off; one on its way lands first, and this is saved above it.
+      if (gone.has(id)) callOffRemoval(id)
       gone.delete(id)
       retries.delete(id)
       pending.set(id, read)

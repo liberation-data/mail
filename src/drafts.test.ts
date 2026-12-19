@@ -336,11 +336,12 @@ function storage(): Storage {
   }
 }
 
-/** A backend over memory that can be away (its saves reject, as the service's do) or refuse (409). */
+/** A backend over memory that can be away (its saves and removals reject, as the service's do) or refuse (409). */
 function flaky() {
   const mem = memoryBackend()
   const state = { away: true, refuse: false, hang: false }
   const saves: string[] = []
+  const removes: [string, number | undefined][] = []
   const backend: DraftBackend = {
     list: () => (state.away ? Promise.reject(new NotSavedYet('away')) : mem.list()),
     save: d => {
@@ -349,9 +350,12 @@ function flaky() {
       if (state.refuse) return Promise.resolve(null)
       return state.away ? Promise.reject(new NotSavedYet('away')) : mem.save(d)
     },
-    remove: mem.remove,
+    remove: (id, rev) => {
+      removes.push([id, rev])
+      return state.away ? Promise.reject(new NotSavedYet('away')) : mem.remove(id, rev)
+    },
   }
-  return { mem, state, saves, backend }
+  return { mem, state, saves, removes, backend }
 }
 
 describe('drafts: the service away', () => {
@@ -404,7 +408,7 @@ describe('drafts: the service away', () => {
     expect(store.length).toBe(0)
   })
 
-  it('a draft discarded while the service is away is not tried again, and its copy goes', async () => {
+  it('a draft discarded while the service is away is not tried again, and its copy goes (its Discard noted instead)', async () => {
     const { saves, backend } = flaky()
     const store = storage()
     const drafts = createDrafts({ backend, copies: storageCopies(() => store) })
@@ -414,6 +418,96 @@ describe('drafts: the service away', () => {
     void drafts.remove('d-0000000000000001')
     await vi.advanceTimersByTimeAsync(60_000)
     expect(saves).toHaveLength(1)
+    expect(storageCopies(() => store).list()).toEqual([])
+    expect(storageCopies(() => store).removals()).toEqual([{ id: 'd-0000000000000001', rev: 1 }])
+  })
+
+  it('a Discard the service missed is tried again (1 s, 2 s, 5 s, then every 10 s) and made once it is back', async () => {
+    const { mem, state, removes, backend } = flaky()
+    state.away = false
+    const store = storage()
+    const drafts = createDrafts({ backend, copies: storageCopies(() => store) })
+    drafts.change('d-0000000000000001', () => draft())
+    await drafts.flush('d-0000000000000001')
+    expect(mem.kept.size).toBe(1)
+    state.away = true
+    await drafts.remove('d-0000000000000001')
+    expect(removes).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(1000)
+    await vi.advanceTimersByTimeAsync(2000)
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(removes).toHaveLength(4)
+    expect(mem.kept.size).toBe(1)
+    state.away = false
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(removes).toEqual(Array(5).fill(['d-0000000000000001', 1]))
+    expect(mem.kept.size).toBe(0)
+    expect(store.length).toBe(0)
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(removes).toHaveLength(5)
+  })
+
+  it('a Discard the service missed before Mail quit is made at the next start, before anything is listed', async () => {
+    const { mem, state, backend } = flaky()
+    state.away = false
+    const store = storage()
+    const drafts = createDrafts({ backend, copies: storageCopies(() => store) })
+    drafts.change('d-0000000000000001', () => draft({ open: false }))
+    await drafts.flush('d-0000000000000001')
+    state.away = true
+    await drafts.remove('d-0000000000000001')
+    await expect(drafts.flushAll()).resolves.toEqual([])
+
+    state.away = false
+    const next = createDrafts({ backend, copies: storageCopies(() => store) })
+    expect(await next.load()).toEqual([])
+    expect(mem.kept.size).toBe(0)
+    expect(store.length).toBe(0)
+    // Gone for good: the version kept before can't make it again.
+    expect(await mem.save(draft({ rev: 1 }))).toBeNull()
+  })
+
+  it('a Discard the service missed, then Undo: the draft is kept, above the revision the Discard named, and stays', async () => {
+    const { mem, state, removes, backend } = flaky()
+    state.away = false
+    const store = storage()
+    const drafts = createDrafts({ backend, copies: storageCopies(() => store) })
+    drafts.change('d-0000000000000001', () => draft())
+    await drafts.flush('d-0000000000000001')
+    state.away = true
+    await drafts.remove('d-0000000000000001')
+    drafts.change('d-0000000000000001', () => draft({ open: false }))
+    state.away = false
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(removes).toHaveLength(1)
+    expect(mem.kept.get('d-0000000000000001')).toMatchObject({ rev: 2, open: false })
+    expect(drafts.get('d-0000000000000001')).toMatchObject({ rev: 2, open: false })
+    expect(storageCopies(() => store).removals()).toEqual([])
+    // And at the next start it is listed.
+    const next = createDrafts({ backend, copies: storageCopies(() => store) })
+    expect((await next.load()).map(d => d.id)).toEqual(['d-0000000000000001'])
+  })
+
+  it('a Discard on its way when Undo is pressed lands first; the Undo is saved above it', async () => {
+    const mem = memoryBackend()
+    let answer: (ok: boolean) => void = () => {}
+    const backend: DraftBackend = {
+      ...mem,
+      remove: (id, rev) => new Promise((resolve, reject) => (answer = ok => (ok ? void mem.remove(id, rev).then(resolve) : reject(new NotSavedYet('away'))))),
+    }
+    const store = storage()
+    const drafts = createDrafts({ backend, copies: storageCopies(() => store) })
+    drafts.change('d-0000000000000001', () => draft())
+    await drafts.flush('d-0000000000000001')
+    const removed = drafts.remove('d-0000000000000001')
+    await vi.advanceTimersByTimeAsync(0)
+    drafts.change('d-0000000000000001', () => draft({ open: false }))
+    const undone = drafts.flush('d-0000000000000001')
+    answer(false)
+    await removed
+    await undone
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(mem.kept.get('d-0000000000000001')).toMatchObject({ rev: 2, open: false })
     expect(store.length).toBe(0)
   })
 
@@ -664,6 +758,13 @@ describe('drafts: the service', () => {
     for (const status of [409, 422, 404, 410, 400]) expect(await answering(status).save(draft())).toBeNull()
     for (const status of [500, 503, 408, 429]) await expect(answering(status).save(draft())).rejects.toBeInstanceOf(NotSavedYet)
     await expect(serviceBackend((async () => Promise.reject(new Error('away'))) as typeof fetch).save(draft())).rejects.toBeInstanceOf(NotSavedYet)
+  })
+
+  it('says a removal was answered (removed, or nothing there) by resolving, and one to try again by rejecting', async () => {
+    const answering = (status: number) => serviceBackend((async () => new Response('{}', { status })) as typeof fetch)
+    for (const status of [200, 404, 409, 410]) await expect(answering(status).remove('d-0000000000000001', 1)).resolves.toBeUndefined()
+    for (const status of [500, 503, 408, 429]) await expect(answering(status).remove('d-0000000000000001', 1)).rejects.toBeInstanceOf(NotSavedYet)
+    await expect(serviceBackend((async () => Promise.reject(new Error('away'))) as typeof fetch).remove('d-0000000000000001', 1)).rejects.toBeInstanceOf(NotSavedYet)
   })
 
   it('gives up waiting for a service that does not answer, so the save is tried again', async () => {
