@@ -4,6 +4,7 @@ import org.liberationdata.mail.gmail.GmailMessage
 import org.liberationdata.mail.gmail.Ids
 import org.liberationdata.mail.gmail.Mapping
 import org.liberationdata.mail.store.AccountNode
+import org.liberationdata.mail.store.Changes
 import org.liberationdata.mail.store.ContentFiles
 import org.liberationdata.mail.store.MailStore
 import java.net.URI
@@ -98,6 +99,21 @@ class SenderPicturesTest {
         now.addAndGet(SenderPictures.LOGO_MILLIS + 1)
         assertEquals(1, pictures.refresh(ada))
         assertEquals(2, fetched.size)
+    }
+
+    @Test
+    fun `a logo found is told to an open window as its threads changed, once, and a domain without one isn't`() {
+        mail(ada, "m1", "News <news@example.com>", pass("example.com"))
+        mail(ada, "m2", "News <news@example.net>", pass("example.net"))
+        mail(bob, "m3", "News <news@example.com>", pass("example.com"))
+        val told = mutableListOf<Pair<Changes.Kind, Set<String>>>()
+        store.changes.listen { kind, ids -> told += kind to ids }
+        pictures.refresh(ada)
+        assertEquals(listOf(Changes.Kind.CONTENT to store.messages(listOf(Ids.message(ada, "m1"))).map { it.threadId }.toSet()), told)
+        // Looked up again a week on, the same logo: nothing changed.
+        now.addAndGet(SenderPictures.LOGO_MILLIS + 1)
+        pictures.refresh(ada)
+        assertEquals(1, told.size)
     }
 
     @Test

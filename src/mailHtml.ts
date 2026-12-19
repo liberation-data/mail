@@ -113,5 +113,5 @@ export function passKeys(d: Document, frame: HTMLElement): void {
 type KeyPress = Pick<KeyboardEvent, 'key' | 'ctrlKey' | 'metaKey' | 'altKey' | 'shiftKey'>
 const isSelectAll = (e: KeyPress) => e.key?.toLowerCase() === 'a' && e.ctrlKey !== e.metaKey && !e.altKey && !e.shiftKey
 
-/** Keys a text field uses that are Mail's elsewhere (off a Mac, Archive is Ctrl+A): Select all, and delete a word or line. */
+/** Keys a text field uses before Mail does: Select all, and delete a word or line (Move to Trash elsewhere). */
 export const isFieldKey = (e: KeyPress) => isSelectAll(e) || (e.key === 'Backspace' && e.ctrlKey !== e.metaKey && !e.altKey && !e.shiftKey)

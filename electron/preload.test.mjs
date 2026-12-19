@@ -59,6 +59,14 @@ describe('preload: the menus and whether focus is in a text field', () => {
   })
 })
 
+describe('preload: the splash after a failed start', () => {
+  it('asks the app to try again, with nothing of the page’s (#56)', () => {
+    const { native, sent } = load()
+    native.tryAgain('ignored')
+    expect(sent).toEqual([['mail:try-again']])
+  })
+})
+
 describe('preload: saving drafts before closing or quitting', () => {
   it('answers the app once the page has saved, and when saving failed', async () => {
     const { native, sent, heard } = load()

@@ -26,6 +26,14 @@ none is part of Mail's own code or under its licence.
   pl-PL-3-0.bdic      Polish. GPL, LGPL, MPL or CC BY-SA, taken as MPL (README_pl_PL.txt).
   ru-RU-3-0.bdic      Russian, copyright 1997-2008 Alexander I. Lebedev. BSD-style (README_ru_RU.txt).
 
+The sounds for new and sent mail are src/assets/new-mail.mp3 and src/assets/sent.mp3. The plop of new-mail.mp3 and the
+wing flaps of sent.mp3 were made with MOSS-SoundEffect v2.0 (OpenMOSS-Team/MOSS-SoundEffect-v2.0, revision
+517659da401f2702565ddafda9379efc7ccfc6ab, https://huggingface.co/OpenMOSS-Team/MOSS-SoundEffect-v2.0), run on our own
+computer with openmoss: the plop is take 2 (seed 22), trimmed; the flaps are two of wings take 4 (seed 34), repeated,
+high-passed at 250 Hz, equalised, compressed and faded. The model's page gives its licence as Apache-2.0 and says
+nothing of the sounds made with it. The model itself is not part of Mail. The whistle in sent.mp3 is synthesised in
+code, made to resemble a wedge-tailed eagle's call; no recording was used.
+
 src/confusables.ts is generated (scripts/confusables.mjs) from Unicode's confusables.txt, Unicode Security
 Mechanisms (UTS #39) version 18.0.0, distributed under the Unicode License V3
 (https://www.unicode.org/license.txt), whose notice follows.

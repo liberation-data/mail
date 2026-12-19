@@ -71,6 +71,16 @@ describe('the Mail window', () => {
     expect(rows()).toBe(before)
   })
 
+  it('off a Mac, Ctrl+Shift+A archives; Ctrl+A in the list leaves the conversation alone (#85)', () => {
+    const rows = () => screen.getAllByRole('option').length
+    fireEvent.click(screen.getAllByRole('option')[0]!)
+    const before = rows()
+    key({ key: 'a', code: 'KeyA' })
+    expect(rows()).toBe(before)
+    key({ key: 'A', code: 'KeyA', shiftKey: true })
+    expect(rows()).toBe(before - 1)
+  })
+
   it('after a click in an HTML message, whose frame has the keyboard, Mail’s keys still work; Ctrl+A is the page’s', () => {
     // Apart from the app's own document, as a frame's page is: its keys reach the app only when passed on.
     const page = document.createElement('div')

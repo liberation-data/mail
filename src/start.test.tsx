@@ -37,18 +37,19 @@ describe('the splash', () => {
     expect(renderToStaticMarkup(<Splash failure={null} version="1" leaving />)).toContain('class="splash-window splash-leaving"')
   })
 
-  it('says a failed start in the splash: the error as written, what to do next, where the log is, Show log and Quit', () => {
+  it('says a failed start in the splash: the error as written, what to do next, where the log is, Show log, Quit and Try again', () => {
     const failure = startFailure(`?${new URLSearchParams({ error: 'The Mail service exited (code 1):\n<no Java>', log: '/tmp/liberation-mail-me.log', edge: '24' })}`)
     expect(failure).toEqual({ error: 'The Mail service exited (code 1):\n<no Java>', log: '/tmp/liberation-mail-me.log' })
-    const out = renderToStaticMarkup(<Splash failure={failure} version="1" onShowLog={() => {}} onQuit={() => {}} />)
+    const out = renderToStaticMarkup(<Splash failure={failure} version="1" onShowLog={() => {}} onQuit={() => {}} onTryAgain={() => {}} />)
     expect(out).toContain('role="alert"')
     expect(out).toContain('Mail couldn’t start')
     expect(out).toContain('The Mail service exited (code 1):\n&lt;no Java&gt;')
     // What to do next (HIG §2 Writing), the log as the way to find out why.
-    expect(out).toContain('Quit, then open Mail again. If it still can’t start, the log says why.')
+    expect(out).toContain('Try again. If Mail still can’t start, the log says why.')
     expect(out).toContain('The log is at /tmp/liberation-mail-me.log')
-    expect(out).toContain('Show log')
-    expect(out).toContain('Quit')
+    // Try again (#56) last and the one default, so Return presses it: it starts focused.
+    const buttons = [...out.matchAll(/<button([^>]*)>(.*?)<\/button>/g)].map(([, attributes, label]) => ({ label: label!.replace(/<[^>]*>/g, ''), isDefault: /autofocus/i.test(attributes!) }))
+    expect(buttons).toEqual([{ label: 'Show log', isDefault: false }, { label: 'Quit', isDefault: false }, { label: 'Try again', isDefault: true }])
     // Still Mail's splash, its name over the art; no longer starting.
     expect(out).toContain('<h1>Liberation Mail</h1>')
     expect(out).not.toContain('Starting Mail')
@@ -56,8 +57,8 @@ describe('the splash', () => {
   })
 
   it('says what to do after a failed start with no log too', () => {
-    const out = renderToStaticMarkup(<Splash failure={{ error: 'boom', log: null }} version="1" onQuit={() => {}} />)
-    expect(out).toContain('Quit, then open Mail again.</p>')
+    const out = renderToStaticMarkup(<Splash failure={{ error: 'boom', log: null }} version="1" onQuit={() => {}} onTryAgain={() => {}} />)
+    expect(out).toContain('<p>Try again.</p>')
     expect(out).not.toContain('the log')
     expect(out).not.toContain('Show log')
   })

@@ -2,7 +2,8 @@
 // artwork, its name, what is happening, the version), a small frameless window of its own, shown once it has painted;
 // then the Mail service, which can take seconds on a large mailbox; then Mail's window, made hidden with Mail's page
 // loading in it, shown once that has painted, and only then the splash faded out and closed. A start that fails says
-// so in the splash, with the log's path; a dialog only when there is no splash to say it in. Apart from main.cjs,
+// so in the splash, with the log's path, and can be tried again there (#56); a dialog only when there is no splash to
+// say it in. Apart from main.cjs,
 // which needs Electron, so a test can drive it (start-up.test.mjs).
 'use strict';
 
@@ -23,6 +24,9 @@ const LINUX_EDGE = 24;
 
 /** How long the splash fades out for once Mail's window shows; none when asked for less motion. */
 const SPLASH_FADE_MS = 150;
+
+/** How long the splash says Mail is starting, at least, once Try again is pressed: less reads as a flash. */
+const TRY_AGAIN_MS = 600;
 
 /** The splash's edge on a platform, for splashUrl. */
 const splashEdge = platform => (platform === 'linux' ? LINUX_EDGE : 0);
@@ -176,10 +180,12 @@ function fadeSteps(ms = SPLASH_FADE_MS) {
  * Starts Mail in that order. openSplash() makes the splash and loads its page, and is not waited on past that: start()
  * (the service, and anything else the page needs) begins at once. showPage() opens Mail's window once start() is done;
  * showFailure(error) puts a failed start in the splash, and failed(error) is told if there is no splash or that throws
- * too; neither when quitting() (the splash closed while the service started, which stops it). Each step's own error is
+ * too; neither when quitting() (the splash closed while the service started, which stops it). A failure is said no sooner
+ * than minMs after the start, so one that fails at once, tried again, still shows that it was. Each step's own error is
  * logged. True when Mail's page is shown.
  */
-async function startUp({ openSplash, start, showPage, showFailure, failed, logError = () => {}, quitting = () => false }) {
+async function startUp({ openSplash, start, showPage, showFailure, failed, logError = () => {}, quitting = () => false, minMs = 0 }) {
+  const from = Date.now();
   let opened = false;
   try {
     opened = openSplash() !== false;
@@ -191,6 +197,9 @@ async function startUp({ openSplash, start, showPage, showFailure, failed, logEr
   } catch (error) {
     if (quitting()) return false;
     logError('Failed to start:', error);
+    const left = from + minMs - Date.now();
+    if (left > 0) await new Promise(resolve => setTimeout(resolve, left));
+    if (quitting()) return false;
     try {
       if (opened && (await showFailure(error)) !== false) return false;
     } catch (shown) {
@@ -201,6 +210,21 @@ async function startUp({ openSplash, start, showPage, showFailure, failed, logEr
   }
   await showPage();
   return true;
+}
+
+/**
+ * Mail's starts (run, startUp's), never two at once: two would be two services on one database. begin() while one is
+ * going is that one. again() (Try again after a failed start, or Start again once the service stopped) waits for one
+ * still going, then starts afresh; asked twice, it starts once.
+ */
+function oneStart(run) {
+  let going = null;
+  const begin = (...args) => (going ??= run(...args).finally(() => (going = null)));
+  const again = async (...args) => {
+    await going?.catch(() => {});
+    return begin(...args);
+  };
+  return { begin, again };
 }
 
 /**
@@ -232,6 +256,24 @@ function askGoneOn({ page, shown = false, splash }) {
   if (page && (shown || !splash)) return { parent: parent(page), drop: null, onSplash: false };
   if (splash) return { parent: parent(splash), drop: page, onSplash: true };
   return null;
+}
+
+/**
+ * The question asked when the service stopped while Mail runs (main.cjs serviceGone): dialog.showMessageBox options.
+ * With an error, starting it again failed: its reason, which may say to try again, without the service's output
+ * (svc.exitedBeforeAnswer), up to 40 lines that could push the buttons off the screen and are in the log.
+ */
+function goneQuestion({ code, signal, error = null, log }) {
+  return {
+    type: 'warning',
+    message: error ? 'Mail could not start its service' : 'The Mail service stopped',
+    detail: error
+      ? `${error.message.split(' It said:\n')[0]}\n\nThe log is at ${log}.`
+      : `It exited (${signal ?? `code ${code}`}) while Mail was open. The log is at ${log}.`,
+    buttons: ['Start again', 'Quit'],
+    defaultId: 0,
+    cancelId: 1,
+  };
 }
 
 /**
@@ -274,10 +316,13 @@ module.exports = {
   SPLASH_FADE_MS,
   SPLASH_PAGE,
   SPLASH_SIZE,
+  TRY_AGAIN_MS,
   askGoneOn,
   bringForward,
   fadeSteps,
+  goneQuestion,
   handOver,
+  oneStart,
   pageStep,
   reopenAt,
   showWhenPainted,

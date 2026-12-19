@@ -3,12 +3,18 @@ package org.liberationdata.mail.sync
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpServer
+import org.liberationdata.mail.accounts.AccountList
+import org.liberationdata.mail.accounts.Accounts
+import org.liberationdata.mail.accounts.MemorySecrets
+import org.liberationdata.mail.accounts.SignedIn
 import org.liberationdata.mail.gmail.GmailClient
 import org.liberationdata.mail.gmail.Ids
 import org.liberationdata.mail.gmail.OAuthToken
 import org.liberationdata.mail.gmail.ParsedMessage
 import org.liberationdata.mail.gmail.RateLimiter
 import org.liberationdata.mail.store.AccountNode
+import org.liberationdata.mail.store.Changes
+import org.liberationdata.mail.store.ContentFiles
 import org.liberationdata.mail.store.MailStore
 import org.liberationdata.mail.store.MessageNode
 import org.liberationdata.mail.store.Place
@@ -127,6 +133,44 @@ class SyncEngineTest {
             assertEquals(listOf(Ids.message(acct, "m5")), store.copiesOf("m5@example.org"))
             assertEquals("m5@example.org", store.answers("m6@example.org"))
             assertEquals(0L, store.threadingUnreadCount(acct))
+        }
+    }
+
+    @Test
+    fun `a signed-in Gmail account's new mail is told as arrived, never its first sync's`() {
+        MailStore(dir.resolve("mail.db")).use { store ->
+            val told = Collections.synchronizedList(mutableListOf<String>())
+            store.changes.listen { kind, ids -> if (kind == Changes.Kind.ARRIVED) told += ids }
+            // Received as the first sync runs, but brought by it.
+            mailbox["m23"] = mailbox["m23"]!!.copy(second = listOf("INBOX", "UNREAD"), third = System.currentTimeMillis())
+            val accounts = Accounts(
+                store, MemorySecrets(), AccountList(dir.resolve("accounts.json")), ContentFiles(dir), null,
+                gmailFor = { GmailClient(OAuthToken(it), RateLimiter(1e6, burst = 1e6), base = "http://127.0.0.1:${server.address.port}/gmail") },
+                signIn = null, log = {},
+            )
+            accounts.migrate(dir.resolve("no-token.json"))
+            val token = json.createObjectNode().put("token", "t").put("refresh_token", "r").put("expiry", "2999-01-01T00:00:00Z").put("account", "me@example.com")
+            accounts.add(SignedIn("me@example.com", token))
+            val run = accounts.run(acct)!!
+            fun synced(historyId: String) {
+                val until = System.currentTimeMillis() + 10_000
+                while (store.account(acct)?.historyId != historyId || run.engine.progress.running) {
+                    assertTrue(System.currentTimeMillis() < until, "not synced to $historyId: ${run.engine.progress.lastError}")
+                    Thread.sleep(20)
+                }
+            }
+            try {
+                synced("500")
+                assertEquals(emptyList(), told.toList())
+                mailbox["m24"] = Triple("t12", listOf("INBOX", "UNREAD"), System.currentTimeMillis())
+                history = listOf(mapOf("id" to "501", "messagesAdded" to listOf(mapOf("message" to mapOf("id" to "m24", "threadId" to "t12")))))
+                historyId = 501
+                run.syncSoon()
+                synced("501")
+                assertEquals(listOf(Ids.thread(acct, "t12")), told.toList())
+            } finally {
+                assertTrue(accounts.remove(acct))
+            }
         }
     }
 
