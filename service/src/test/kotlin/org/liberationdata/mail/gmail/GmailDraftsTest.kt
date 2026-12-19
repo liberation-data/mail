@@ -528,6 +528,18 @@ class GmailDraftsTest {
     }
 
     @Test
+    fun `a draft made elsewhere from gmail_com is adopted by its googlemail_com account, the same mailbox`() {
+        val german = Ids.account("me@googlemail.com")
+        store.saveAccount(AccountNode(id = german, provider = "gmail", email = "me@googlemail.com"))
+        drafts["r-web"] = "m-web" to "Message-ID: <web-1@mail.gmail.com>\r\nSubject: From the web\r\n"
+        store.saveFetched(german, listOf(Mapping.parse(german, GmailMessage("m-web", "gt-web", listOf("DRAFT"), "s", 1000, 100, "text/plain", mapOf("from" to "Alex <me@gmail.com>", "subject" to "From the web", "message-id" to "<web-1@mail.gmail.com>")))))
+        val made = store.messages(listOf(Ids.message(german, "m-web"))).single().also { store.readForTest(it, german) }
+        store.saveDraftIfNewer(DraftNode(id = id, rev = 1, account = german, kind = "new", route = "new", subject = "Edited", html = "<p>edited</p>", open = true, modifiedAt = 0, adopt = made.id))
+        DraftUploader(german, store, GmailDrafts(gmail), log = { logged += it }, quietMillis = 0, maxWaitMillis = 0).round(all = true)
+        assertEquals(listOf("PUT /drafts/r-web"), writes())
+    }
+
+    @Test
     fun `Mail's copy edited elsewhere, keeping its Message-ID, is listed once this one goes (rule 3)`() {
         save(1)
         val up = uploader()

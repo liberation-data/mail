@@ -289,7 +289,7 @@ class DraftUploader(
     private fun copyHoldsAll(m: MessageNode, d: DraftNode): Boolean {
         if (!answersSame(m, d) || m.hasAttachments == true) return false
         // Written from another address of the account's (an alias): the copy would go from its own.
-        if (m.fromEmail != null && !m.fromEmail.equals(email, ignoreCase = true)) return false
+        if (m.fromEmail != null && mailbox(m.fromEmail) != mailbox(email)) return false
         val kept = listOf(d.to, d.cc, d.bcc).flatMap { Addresses.lenient(it) }.map { it.email.lowercase() }.toSet()
         if ((m.toEmails.orEmpty() + m.ccEmails.orEmpty()).any { it.lowercase() !in kept }) return false
         if (m.bodyFetched != true) return false
@@ -301,6 +301,9 @@ class DraftUploader(
             else -> false
         }
     }
+
+    /** [address], to compare: googlemail.com is gmail.com's other name, and Google may give either for one mailbox. */
+    private fun mailbox(address: String) = address.lowercase().let { if (it.endsWith("@googlemail.com")) it.substringBeforeLast('@') + "@gmail.com" else it }
 
     /**
      * Whether the copy of [d] says what [m] does of the message answered: nothing, or the same In-Reply-To ([d] answers
