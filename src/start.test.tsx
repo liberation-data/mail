@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { StartPage, startFailure } from './start'
+import { StartPage, startFailure, startMenus } from './start'
 
 /* #51: the desktop app's window while the Mail service starts, and where a start that failed says so. */
 
@@ -19,6 +19,24 @@ describe('the start page', () => {
     expect(out).toContain('Liberation Mail')
     expect(out).toContain('aria-label="Close"')
     expect(out).not.toContain('role="alert"')
+  })
+
+  it('gives its app menu the main page’s items, as they can be while starting: About and Settings… disabled, Quit', () => {
+    const quit = vi.fn()
+    const menus = startMenus(quit)
+    expect(menus).toHaveLength(1)
+    const [app] = menus
+    expect(app).toMatchObject({ id: 'app', label: 'Liberation Mail', emphasis: true })
+    const items = app!.items as readonly { type: string; label?: string; shortcut?: string; disabled?: unknown; onSelect?: () => void }[]
+    expect(items.map(i => i.type === 'separator' ? '-' : i.label)).toEqual(['About Liberation Mail', '-', 'Settings…', '-', 'Quit'])
+    expect(items[0]).toMatchObject({ disabled: true })
+    expect(items[2]).toMatchObject({ shortcut: 'mod+comma', disabled: true })
+    expect(items[4]).toMatchObject({ shortcut: 'mod+q' })
+    expect(items[4]!.disabled).toBeFalsy()
+    items[4]!.onSelect!()
+    expect(quit).toHaveBeenCalledTimes(1)
+    // In a browser tab, with nothing to quit: disabled, not hidden.
+    expect(startMenus(undefined)[0]!.items).toContainEqual(expect.objectContaining({ label: 'Quit', disabled: true }))
   })
 
   it('draws no menu bar on a Mac, whose window has the system’s title bar and menu bar', () => {

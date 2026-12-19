@@ -15,7 +15,7 @@ import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { createDesk, isHostWindow } from '@liberation-data/desk'
 import type { HostWindow } from '@liberation-data/desk'
-import { Button, DeskShell, Loading, MenuBar } from '@liberation-data/desk/react'
+import { Button, DeskShell, Loading, MenuBar, menuAction, menuSeparator } from '@liberation-data/desk/react'
 import type { Menu } from '@liberation-data/desk/react'
 import '@liberation-data/desk/desk.css'
 import './mail.css'
@@ -40,7 +40,26 @@ interface Native {
   showLog?: () => void
 }
 
-const MENUS: Menu[] = [{ id: 'app', label: 'Liberation Mail', emphasis: true, items: [] }]
+/**
+ * The app menu, off a Mac, as Mail's page has it (Desk puts About and Settings… there), with what can be done while
+ * starting: About and Settings… need Mail's page, so they are disabled, not hidden (HIG §5 Menus); Quit, with Ctrl+Q,
+ * which the app answers itself (native-menus.cjs offMacKey), closes the window, which quits off a Mac.
+ */
+export function startMenus(onQuit: (() => void) | undefined): Menu[] {
+  const later = () => {}
+  return [{
+    id: 'app',
+    label: 'Liberation Mail',
+    emphasis: true,
+    items: [
+      menuAction('About Liberation Mail', later, { disabled: true }),
+      menuSeparator(),
+      menuAction('Settings…', later, { shortcut: 'mod+comma', disabled: true }),
+      menuSeparator(),
+      menuAction('Quit', onQuit ?? later, { shortcut: 'mod+q', disabled: !onQuit }),
+    ],
+  }]
+}
 
 export function StartPage({ failure, frame, mac, onShowLog, onQuit }: {
   failure: StartFailure | null
@@ -53,7 +72,7 @@ export function StartPage({ failure, frame, mac, onShowLog, onQuit }: {
   return (
     <DeskShell desk={createDesk()} toasts={false}>
       <div className="app">
-        {!mac && <MenuBar menus={MENUS} shortcuts={false} {...(frame ? { frame } : {})} />}
+        {!mac && <MenuBar menus={startMenus(onQuit)} shortcuts={false} {...(frame ? { frame } : {})} />}
         <main className="start">
           {failure ? (
             <div className="start-failed" role="alert">
