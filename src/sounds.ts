@@ -6,7 +6,7 @@ import sent from './assets/sent.mp3?no-inline'
 /*
  * A sound for new mail and one for sent mail. The service says when mail has just arrived (source.ts's connectEvents), the
  * Outbox when a message has gone (app.tsx). Both play with the window hidden; the system's volume and mute apply by
- * themselves.
+ * themselves, and new mail's is held back while the system's Do Not Disturb is on, where the desktop app can tell (#87).
  */
 
 /**
@@ -25,13 +25,36 @@ const FILES: Record<Sound, string> = { newMail, sent }
 export const SOUND_GAP: Record<Sound, number> = { newMail: 10_000, sent: 3_000 }
 const played: Partial<Record<Sound, number>> = {}
 
-/** Plays a sound, when they are on, and not just after the last. One that can't play (no audio device) is silent. */
-export function playSound(sound: Sound): void {
-  const now = Date.now()
-  const since = now - (played[sound] ?? -Infinity)
+/** Sounds are on, and this one's last isn't just before. */
+function due(sound: Sound): boolean {
+  const since = Date.now() - (played[sound] ?? -Infinity)
   // A clock set back since (since < 0) holds nothing up.
-  if (sounds.muted() || (since >= 0 && since < SOUND_GAP[sound])) return
-  played[sound] = now
+  return !sounds.muted() && !(since >= 0 && since < SOUND_GAP[sound])
+}
+
+/** The desktop app's: whether the system's Do Not Disturb is on (electron/do-not-disturb.cjs). */
+interface Native {
+  doNotDisturb?: () => Promise<boolean>
+}
+
+/**
+ * Plays a sound, when they are on, and not just after the last. New mail's isn't played, then or later, while the
+ * system's Do Not Disturb is on; sent mail's is, as it answers what the person did.
+ */
+export function playSound(sound: Sound): void {
+  if (!due(sound)) return
+  const native = (globalThis as { mailNative?: Native }).mailNative
+  if (sound !== 'newMail' || !native?.doNotDisturb) return play(sound)
+  // Due still, once answered: more mail may have come and had its sound meanwhile.
+  const unlessOn = (on: boolean) => {
+    if (!on && due(sound)) play(sound)
+  }
+  native.doNotDisturb().then(unlessOn, () => unlessOn(false))
+}
+
+/** One that can't play (no audio device) is silent. */
+function play(sound: Sound): void {
+  played[sound] = Date.now()
   try {
     void Promise.resolve(new Audio(FILES[sound]).play()).catch(() => {})
   } catch {
