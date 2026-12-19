@@ -153,6 +153,8 @@ export const SAVE_AFTER_MS = 1000
 
 /** A failed save is tried again after these, the last repeated while the draft is there. */
 export const RETRY_MS: readonly number[] = [1000, 2000, 5000, 10_000]
+/** How long to wait after `failed` tries in a row have failed. */
+const retryAfter = (failed: number) => RETRY_MS[Math.min(failed, RETRY_MS.length) - 1]
 
 /**
  * Last-resort copies of drafts the service couldn't take: kept until it has, so a draft survives Mail quitting with
@@ -342,11 +344,14 @@ export function createDrafts({
   /** Each Discard the service couldn't take: when it is tried again, and how many tries failed in a row. */
   const removeTimers = new Map<string, ReturnType<typeof setTimeout>>()
   const removeFailures = new Map<string, number>()
+  /** The revision each draft's latest Discard names: an answer to an earlier one (before an Undo) arms no retry. */
+  const removeRevs = new Map<string, number>()
   /** A Discard waiting to be tried again is called off (Undo): its draft is kept again, above the revision it named. */
   const callOffRemoval = (id: string) => {
     clearTimeout(removeTimers.get(id))
     removeTimers.delete(id)
     removeFailures.delete(id)
+    removeRevs.delete(id)
     copies?.removeRemoval(id)
   }
 
@@ -424,7 +429,7 @@ export function createDrafts({
         }
         const failed = (failures.get(id) ?? 0) + 1
         failures.set(id, failed)
-        if (!timers.has(id)) timers.set(id, setTimeout(() => void save(id), RETRY_MS[Math.min(failed, RETRY_MS.length) - 1]))
+        if (!timers.has(id)) timers.set(id, setTimeout(() => void save(id), retryAfter(failed)))
         return
       }
       if (unanswered.get(id) === draft) unanswered.delete(id)
@@ -463,7 +468,7 @@ export function createDrafts({
       try {
         await backend.remove(id, rev)
       } catch {
-        if (!gone.has(id) || removeTimers.has(id)) return
+        if (!gone.has(id) || removeRevs.get(id) !== rev || removeTimers.has(id)) return
         const failed = (removeFailures.get(id) ?? 0) + 1
         removeFailures.set(id, failed)
         removeTimers.set(
@@ -471,11 +476,14 @@ export function createDrafts({
           setTimeout(() => {
             removeTimers.delete(id)
             void removal(id, rev)
-          }, RETRY_MS[Math.min(failed, RETRY_MS.length) - 1]),
+          }, retryAfter(failed)),
         )
         return
       }
-      removeFailures.delete(id)
+      if (removeRevs.get(id) === rev) {
+        removeFailures.delete(id)
+        removeRevs.delete(id)
+      }
       // A newer Discard noted since (after an Undo) stays, for its own removal.
       copies?.removeRemoval(id, rev)
     })
@@ -489,6 +497,8 @@ export function createDrafts({
     timers.delete(id)
     clearTimeout(removeTimers.get(id))
     removeTimers.delete(id)
+    removeFailures.delete(id)
+    removeRevs.set(id, rev)
     pending.delete(id)
     failures.delete(id)
     retries.delete(id)
@@ -512,6 +522,7 @@ export function createDrafts({
       // One already waiting or on its way this run (load asked again) is left to its own tries.
       const replay = (copies?.removals() ?? []).filter(r => !(gone.has(r.id) && (removeTimers.has(r.id) || chains.has(r.id))))
       for (const r of replay) known(r.id, r.rev)
+      // Waited for (each up to SAVE_TIMEOUT_MS): listing before would show a draft about to go.
       await Promise.all(replay.map(r => remove(r.id)))
       const list = await backend.list()
       const signedIn = (await accounts?.().catch(() => null))?.map(a => a.toLowerCase()) ?? null

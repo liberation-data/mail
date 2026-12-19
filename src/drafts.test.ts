@@ -488,6 +488,81 @@ describe('drafts: the service away', () => {
     expect((await next.load()).map(d => d.id)).toEqual(['d-0000000000000001'])
   })
 
+  it('Discard, Undo and Discard again while away: the first Discard answered late leaves the second noted and tried at its own revision', async () => {
+    const mem = memoryBackend()
+    await mem.save(draft())
+    const asked: number[] = []
+    const answers: Array<(ok: boolean) => void> = []
+    const backend: DraftBackend = {
+      ...mem,
+      save: () => Promise.reject(new NotSavedYet('away')),
+      remove: (id, rev) => {
+        asked.push(rev ?? 0)
+        return new Promise((resolve, reject) => answers.push(ok => (ok ? void mem.remove(id, rev).then(resolve) : reject(new NotSavedYet('away')))))
+      },
+    }
+    const store = storage()
+    const drafts = createDrafts({ backend, copies: storageCopies(() => store) })
+    await drafts.load()
+    void drafts.remove('d-0000000000000001')
+    await vi.advanceTimersByTimeAsync(0)
+    drafts.change('d-0000000000000001', () => draft({ open: false }))
+    void drafts.flush('d-0000000000000001')
+    void drafts.remove('d-0000000000000001')
+    // The first Discard's answer: away. It arms no retry of its own.
+    answers[0]!(false)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(asked).toEqual([1, 2])
+    expect(storageCopies(() => store).removals()).toEqual([{ id: 'd-0000000000000001', rev: 2 }])
+    answers[1]!(false)
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(asked).toEqual([1, 2, 2])
+    answers[2]!(true)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(storageCopies(() => store).removals()).toEqual([])
+    expect(mem.kept.size).toBe(0)
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(asked).toHaveLength(3)
+  })
+
+  it('a first Discard answered after a second was noted leaves the second\'s note', () => {
+    const store = storage()
+    const copies = storageCopies(() => store)
+    copies.putRemoval('d-0000000000000001', 2)
+    copies.removeRemoval('d-0000000000000001', 1)
+    expect(copies.removals()).toEqual([{ id: 'd-0000000000000001', rev: 2 }])
+    copies.removeRemoval('d-0000000000000001', 2)
+    expect(copies.removals()).toEqual([])
+  })
+
+  it('a damaged Discard note is dropped unread, and notes are not taken for copies', () => {
+    const store = storage()
+    store.setItem('mail.draftRemoval:a-0000000000000001', '{')
+    store.setItem('mail.draftRemoval:b-0000000000000001', '{"rev":-1}')
+    store.setItem('mail.draftRemoval:c-0000000000000001', '{"rev":1.5}')
+    store.setItem('mail.draftRemoval:', '{"rev":1}')
+    store.setItem('mail.draftRemoval:d-0000000000000001', '{"rev":3}')
+    const copies = storageCopies(() => store)
+    expect(copies.list()).toEqual([])
+    expect(copies.removals()).toEqual([{ id: 'd-0000000000000001', rev: 3 }])
+    expect(store.length).toBe(1)
+  })
+
+  it('loading again while a noted Discard waits to be tried again asks the service once', async () => {
+    const { state, removes, backend } = flaky()
+    const store = storage()
+    storageCopies(() => store).putRemoval('d-0000000000000001', 2)
+    const listing: DraftBackend = { ...backend, list: async () => [] }
+    const next = createDrafts({ backend: listing, copies: storageCopies(() => store) })
+    await next.load()
+    await next.load()
+    expect(removes).toEqual([['d-0000000000000001', 2]])
+    state.away = false
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(removes).toHaveLength(2)
+    expect(store.length).toBe(0)
+  })
+
   it('a Discard on its way when Undo is pressed lands first; the Undo is saved above it', async () => {
     const mem = memoryBackend()
     let answer: (ok: boolean) => void = () => {}
