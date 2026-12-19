@@ -65,6 +65,14 @@ describe('appHandler', () => {
     expect(await res.json()).toEqual({ threads: [] })
   })
 
+  it('never cuts the events stream off, as it does a slow answer: what came while it was away would have no sound', async () => {
+    const fetcher = vi.fn(async () => new Response('', { status: 200 }))
+    const handle = appHandler({ root, service: () => 'http://127.0.0.1:6123', fetcher })
+    await handle(new Request(`${ORIGIN}/api/events`))
+    await handle(new Request(`${ORIGIN}/api/threads?place=inbox`))
+    expect(fetcher.mock.calls.map(([, init]) => init.signal instanceof AbortSignal)).toEqual([false, true])
+  })
+
   it('sends with this run’s secret, which the page never gives or sees, and makes no other change', async () => {
     const fetcher = vi.fn(async () => new Response('{"id":"sent1"}', { status: 200, headers: { 'content-type': 'application/json' } }))
     const handle = appHandler({ root, service: () => 'http://127.0.0.1:6123', secret: 'the-secret', fetcher })

@@ -112,7 +112,8 @@ function appHandler({ root, service, secret = null, fetcher = fetch, readFile = 
             ...(write ? { 'content-type': request.headers.get('content-type') ?? '', ...(secret ? { 'x-mail-secret': secret } : {}) } : {}),
           },
           ...(read ? {} : { body: await request.arrayBuffer() }),
-          signal: AbortSignal.timeout(60000),
+          // The events stream stays open as long as the page: cut off, it would miss what comes before it is back.
+          ...(url.pathname === '/api/events' ? {} : { signal: AbortSignal.timeout(60000) }),
         });
         const headers = new Headers();
         for (const name of ['content-type', 'cache-control']) {
