@@ -4,7 +4,7 @@
  */
 import { useEffect, useState, useSyncExternalStore } from 'react'
 import type { DownloadChoice } from './attachments'
-import { loadFromService, SOURCE } from './source'
+import { loadFromService, setAccountsTold, SOURCE } from './source'
 import { setChangePlace } from './store'
 
 export interface AccountJson {
@@ -102,6 +102,9 @@ export function useAccounts(): AccountsJson | null {
 
 /** Signed in to at least one account (or the made-up mail, which needs none). */
 export const signedIn = (a: AccountsJson | null): boolean => SOURCE !== 'service' || Boolean(a?.accounts.some(hasSignIn))
+
+/** The service says a sign-in stopped working, or works again: Settings says so at once, and so does the app. */
+setAccountsTold(() => void refreshAccounts().then(now => now && native()?.accountsChanged?.()))
 
 /** After a sign-in or sign-out: the mail shown again from every account now signed in, and the app told. */
 async function changed(fetcher: typeof fetch) {

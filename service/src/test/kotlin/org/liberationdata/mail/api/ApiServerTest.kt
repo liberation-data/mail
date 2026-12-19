@@ -8,6 +8,7 @@ import org.liberationdata.mail.search.SearchIndex
 import org.liberationdata.mail.store.AccountNode
 import org.liberationdata.mail.store.AttachmentNode
 import org.liberationdata.mail.store.BodyNode
+import org.liberationdata.mail.store.Changes
 import org.liberationdata.mail.store.ContentFiles
 import org.liberationdata.mail.store.MailStore
 import org.liberationdata.mail.store.Samples
@@ -307,6 +308,10 @@ class ApiServerTest {
         val data = json.readValue(it.next().removePrefix("data: "), Map::class.java)
         assertEquals("mail", data["kind"])
         assertEquals(listOf(Ids.thread(acct, "t3"), Ids.thread(acct, "t9")), data["ids"])
+        // An account's sign-in is an event of its own name, which a page from before it never hears.
+        store.changes.publish(Changes.Kind.ACCOUNTS, setOf(acct))
+        while (!line.startsWith("event: accounts")) line = it.next().also { l -> assertTrue(l != "event: threads") }
+        assertEquals(mapOf("ids" to listOf(acct)), json.readValue(it.next().removePrefix("data: "), Map::class.java))
         lines.body().close()
     }
 

@@ -45,6 +45,7 @@ import org.liberationdata.mail.store.Thumbnailer
 import org.liberationdata.mail.sync.Download
 import org.liberationdata.mail.sync.ContentFetcher
 import org.liberationdata.mail.sync.MailSync
+import org.liberationdata.mail.sync.SyncProblem
 import java.io.IOException
 import java.net.InetSocketAddress
 import java.net.URI
@@ -82,10 +83,13 @@ import java.util.concurrent.TimeUnit
  *                                       message}], next: <before for the next page> | null }. Each file's message is
  *                                       among its thread's messages, however far back.
  *   GET /api/events                     Server-Sent Events: `threads` {kind: mail|content|arrived, ids} as threads
- *                                       change; arrived: new mail just in the Inbox, beside its mail (Changes.Kind)
+ *                                       change; arrived: new mail just in the Inbox, beside its mail (Changes.Kind);
+ *                                       `accounts` {ids} when an account's sign-in stopped working, or works again:
+ *                                       GET /api/accounts says which
  *   GET /api/ready                      {service: "mail", ready: true}, at once: that the service answers (counts nothing)
  *   GET /api/sync/status[?light=1]      counts, progress, the last historyId; light=1 without the counts (stored,
- *                                       places and content.stored null): lastError, lastSyncAt and the like, at once
+ *                                       places and content.stored null): each account's state (signed-in, signed-out, refused or
+ *                                       send-refused), lastError, lastSyncAt and the like, at once
  *   POST /api/sync                      Get new mail: every signed-in account's sync at once; answers once they are done,
  *                                       or after 45 s, with those not checked: {failed: [{account, problem}]}, problem
  *                                       being unreachable, sign-in, limited or failed
@@ -231,6 +235,8 @@ class ApiServer(
     private val models: Models? = null,
     /** Told of each list page read (GET /api/threads?place=…), so the start's work waits for the window's first ones. */
     private val firstPages: FirstPages? = null,
+    /** Told what kind of failure an answer says in words: an exception's class, never its message. */
+    private val log: (String) -> Unit = ::println,
 ) {
     /** The accounts whose mail is shown. */
     private fun shown(): Set<String> = accounts?.ids()?.toSet() ?: setOfNotNull(sync?.account ?: store.accounts().firstOrNull()?.id)
@@ -259,7 +265,8 @@ class ApiServer(
             } catch (_: IOException) {
                 // The window went away mid-answer.
             } catch (e: Exception) {
-                runCatching { send(ex, 500, mapOf("error" to (e.javaClass.simpleName))) }
+                log("${ex.requestMethod} ${ex.httpContext.path} failed (${e.javaClass.simpleName})")
+                runCatching { send(ex, 500, mapOf("error" to "Something went wrong in Mail. Try again in a moment.")) }
             } finally {
                 ex.close()
                 if (placePage) firstPages!!.end()
@@ -539,8 +546,14 @@ class ApiServer(
             } catch (e: ChangeFailedException) {
                 mapOf("id" to id, "error" to e.message)
             } catch (e: Exception) {
-                // Never a token or a body: the class only.
-                mapOf("id" to id, "error" to "Mail couldn't make the change (${e.javaClass.simpleName}).")
+                // Never a token or a body: the class only, and that in the log.
+                log("A change to ${Ids.emailOf(thread.account)} failed (${e.javaClass.simpleName})")
+                val service = accounts?.serviceOf(thread.account) ?: "Gmail"
+                mapOf("id" to id, "error" to when (SyncProblem.of(e)) {
+                    SyncProblem.SIGN_IN -> signInEnded(thread.account, service)
+                    SyncProblem.UNREACHABLE -> "Mail couldn't reach $service. Try again in a moment."
+                    else -> "Mail couldn't make the change. Try again in a moment."
+                })
             }
         }
         send(ex, 200, mapOf("failed" to failed))
@@ -689,22 +702,33 @@ class ApiServer(
         } catch (e: SendRefusedException) {
             send(ex, 400, mapOf("error" to e.message))
         } catch (e: SendUncertainException) {
+            log("A send from ${Ids.emailOf(account)} may have gone: ${e.message}${e.cause?.let { " (${it.javaClass.simpleName})" }.orEmpty()}")
             send(ex, 502, mapOf("error" to "Mail can't tell yet whether it went (${e.message}). Look in Sent; Send again won't send it twice.", "uncertain" to true))
         } catch (_: SendTooSlowException) {
             send(ex, 503, mapOf("error" to "$service was too slow to take it just now. Nothing was sent; try again in a moment."))
         } catch (e: GmailException) {
-            // 401 after a refresh, or 403 (not a rate limit: that is retried): the sign-in can't send, so waiting won't help.
-            val why = if (e.status == 401 || e.status == 403) "Mail's sign-in to Gmail may not allow sending; sign in again." else "Try again in a moment."
+            val problem = SyncProblem.of(e)
+            if (problem == SyncProblem.SIGN_IN) return send(ex, 502, mapOf("error" to signInEnded(account, service, ", so nothing was sent")))
+            // A 403 that isn't a rate limit: the sign-in can't send, so waiting won't help.
+            val why = if (e.status == 403 && problem != SyncProblem.LIMITED) "Mail's sign-in to Gmail may not allow sending; sign in again." else "Try again in a moment."
             send(ex, 502, mapOf("error" to "Gmail didn't send it (HTTP ${e.status}). $why"))
         } catch (e: NotSentException) {
             // A send that surely didn't go (an IMAP account's SMTP server), already in words.
             send(ex, 502, mapOf("error" to e.message))
         } catch (e: IOException) {
-            send(ex, 502, mapOf("error" to "Mail couldn't reach $service (${e.javaClass.simpleName}). Nothing was sent; try again."))
-        } catch (_: IllegalStateException) {
-            // OAuthToken's refresh, refused by Google (a revoked sign-in): before anything was sent.
-            send(ex, 502, mapOf("error" to "Google turned down Mail's sign-in, so nothing was sent. Sign in again."))
+            log("A send from ${Ids.emailOf(account)} couldn't reach $service (${e.javaClass.simpleName})")
+            send(ex, 502, mapOf("error" to "Mail couldn't reach $service. Nothing was sent; try again."))
+        } catch (e: IllegalStateException) {
+            // OAuthToken's refresh, before anything was sent: the sign-in withdrawn, or Google down for the moment.
+            if (SyncProblem.of(e) == SyncProblem.SIGN_IN) return send(ex, 502, mapOf("error" to signInEnded(account, service, ", so nothing was sent")))
+            send(ex, 502, mapOf("error" to "$service couldn't check Mail's sign-in just now. Nothing was sent; try again in a moment."))
         }
+    }
+
+    /** What to say when a send or a change finds [account]'s sign-in withdrawn; and a round soon, for Settings to say the same. */
+    private fun signInEnded(account: String, service: String, so: String = ""): String {
+        accounts?.run(account)?.syncSoon()
+        return "$service no longer accepts Mail's sign-in$so. Sign in to ${Ids.emailOf(account)} again in Settings › Accounts."
     }
 
     private fun shownThread(id: String, shown: Set<String>): ThreadNode? = store.thread(id)?.takeIf { it.account in shown && it.mailbox != null }
@@ -973,7 +997,7 @@ class ApiServer(
 
     /**
      * Server-Sent Events: a `threads` event names threads that changed, as each write commits (a burst is gathered
-     * for [coalesceMillis] into one), and a comment every [heartbeatMillis] keeps the stream open.
+     * for [coalesceMillis] into one), an `accounts` event the accounts whose sign-in changed, and a comment every [heartbeatMillis] keeps the stream open.
      */
     private fun events(ex: HttpExchange) {
         ex.responseHeaders.set("Content-Type", "text/event-stream; charset=utf-8")
@@ -997,7 +1021,9 @@ class ApiServer(
                 if (coalesceMillis > 0) Thread.sleep(coalesceMillis)
                 val burst = mutableListOf(first)
                 queue.drainTo(burst)
-                val byKind = burst.groupBy({ it.first }, { it.second }).mapValues { (_, v) -> v.flatten().toSortedSet() }
+                val byKind = burst.groupBy({ it.first }, { it.second }).mapValuesTo(mutableMapOf()) { (_, v) -> v.flatten().toSortedSet() }
+                // By a name of its own: a page from before it takes any `threads` event for mail.
+                byKind.remove(Changes.Kind.ACCOUNTS)?.let { write("event: accounts\ndata: ${json.writeValueAsString(mapOf("ids" to it))}\n\n") }
                 for ((kind, ids) in byKind) for (chunk in ids.chunked(200)) {
                     write("event: threads\ndata: ${json.writeValueAsString(mapOf("kind" to kind.name.lowercase(), "ids" to chunk))}\n\n")
                 }
@@ -1023,6 +1049,8 @@ class ApiServer(
         val c = contentOf(account)?.progress
         return mapOf(
             "account" to a?.email,
+            /** Whether its provider takes its sign-in ([AccountRun.state]); null when it has none, or does no work here. */
+            "state" to account?.let { accounts?.run(it)?.state },
             "phase" to a?.phase,
             "running" to (p?.running ?: false),
             "activity" to p?.phase,

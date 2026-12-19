@@ -6,7 +6,7 @@ import { delimiter, join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import svc from './service.cjs'
 
-const { OAUTH_CLIENT_FILE, exitedBeforeAnswer, findRunning, freePort, holders, installDistJars, javaVersion, jvmOptions, mailCommand, outputTail, paths, serviceCommand, serviceReady, serviceStatus, signInFromError, stopChild, waitForService } = svc
+const { OAUTH_CLIENT_FILE, exitedBeforeAnswer, findRunning, freePort, holders, installDistJars, javaVersion, jvmOptions, mailCommand, outputTail, paths, refusedIn, serviceCommand, serviceReady, serviceStatus, signInFromAccounts, signInQuestion, stopChild, waitForService } = svc
 
 const scratch = () => mkdtempSync(join(tmpdir(), 'mail-electron-'))
 
@@ -44,12 +44,55 @@ describe('paths', () => {
   })
 })
 
-describe('signInFromError', () => {
-  it('reads a refused refresh or a 401 as expired, and anything else as nothing to say', () => {
-    expect(signInFromError('IllegalStateException: Refreshing the OAuth token failed: HTTP 400 invalid_grant').state).toBe('expired')
-    expect(signInFromError('09:00:01 Sync failed: GmailException: HTTP 401 on /profile').state).toBe('expired')
-    expect(signInFromError('Sync failed: IOException: Connection reset')).toBeNull()
-    expect(signInFromError(null)).toBeNull()
+const refusedAda = { email: 'ada@example.org', provider: 'gmail', state: 'refused' }
+
+describe('signInFromAccounts', () => {
+  it('is signed in with any account that gets mail, one refused for sending only too', () => {
+    expect(signInFromAccounts([{ email: 'a@example.org', state: 'send-refused' }])).toEqual({ state: 'signed-in', reason: null, refused: [] })
+    expect(signInFromAccounts([{ email: 'a@example.org', state: 'signed-in' }, { email: 'b@example.org', state: 'signed-out' }]).state).toBe('signed-in')
+  })
+
+  it('is expired with an account the service says is refused, whatever the others are, and names it', () => {
+    const { state, refused } = signInFromAccounts([{ email: 'b@example.org', state: 'signed-in' }, refusedAda])
+    expect(state).toBe('expired')
+    expect(refused).toEqual([{ email: 'ada@example.org', provider: 'gmail' }])
+  })
+
+  it('is signed out with none, or only signed-out ones', () => {
+    for (const none of [[], undefined, [{ email: 'a@example.org', state: 'signed-out' }]]) expect(signInFromAccounts(none).state).toBe('signed-out')
+  })
+})
+
+describe('refusedIn', () => {
+  it('reads the accounts’ states, never an error’s words', () => {
+    const lastError = 'IllegalStateException: Refreshing the OAuth token failed: HTTP 503'
+    expect(refusedIn({ lastError, accounts: [{ account: 'Ada@example.org', state: 'signed-in', lastError }, { account: null, state: null }] })).toEqual([])
+    expect(refusedIn({ accounts: [{ account: 'Ada@example.org', state: 'refused' }, { account: 'b@example.org', state: 'send-refused' }] })).toEqual(['ada@example.org'])
+  })
+
+  it('is null from a service from before it said them', () => {
+    expect(refusedIn({ lastError: 'invalid_grant', accounts: [{ account: 'ada@example.org', lastError: 'invalid_grant' }] })).toBeNull()
+    expect(refusedIn({ lastError: null })).toBeNull()
+  })
+})
+
+describe('signInQuestion', () => {
+  it('names the account and whose server turned it away, and leads to Settings', () => {
+    expect(signInQuestion([refusedAda])).toEqual({
+      type: 'info',
+      message: 'Sign in to ada@example.org again',
+      detail: 'Gmail no longer accepts Mail’s sign-in, so no new mail comes in. The mail already on this computer is still shown.\n\nChoose Sign in again under this account in Settings › Accounts.',
+      buttons: ['Open Settings', 'Not now'],
+      defaultId: 0,
+      cancelId: 1,
+    })
+    expect(signInQuestion([{ ...refusedAda, provider: 'imap' }]).detail).toMatch(/^Its server turned down Mail’s password, so no new mail comes in\./)
+  })
+
+  it('asks once for several', () => {
+    const { message, detail } = signInQuestion([refusedAda, { email: 'b@example.org', provider: 'imap' }])
+    expect(message).toBe('Sign in to 2 accounts again')
+    expect(detail).toBe('No new mail comes in for ada@example.org and b@example.org, as their servers no longer accept Mail’s sign-in. The mail already on this computer is still shown.\n\nChoose Sign in again under each account in Settings › Accounts.')
   })
 })
 
@@ -402,17 +445,6 @@ describe('findRunning', () => {
     url = await listen(older)
     expect((await findRunning('/x/mail.db', { find: async () => [12], argsOf: serve(new URL(url).port) })).reuse).toMatchObject({ pid: 12, url, status: { running: false } })
   }, 20000)
-
-  it('still carries a reused serve’s lastError, so an expired sign-in shows, though its ready check names none', async () => {
-    const lastError = 'Refreshing the OAuth token failed: HTTP 400 invalid_grant'
-    const url = await listen(mailService({ ...STATUS, lastError }))
-    const serve = async () => ['java', 'org.liberationdata.mail.MainKt', 'serve', '--port', String(new URL(url).port)]
-    asked.length = 0
-    const found = await findRunning('/x/mail.db', { find: async () => [12], argsOf: serve })
-    expect(found.reuse.status.lastError).toBe(lastError)
-    // The light status: lastError without the counts.
-    expect(asked).toEqual(['/api/ready', '/api/sync/status?light=1'])
-  })
 
   it('refuses a process that is not Mail, whether it answers /api/ready with 404 or with another shape', async () => {
     for (const handler of [(_, res) => ((res.statusCode = 404), res.end()), (req, res) => res.end('{"ready":true,"running":true}')]) {

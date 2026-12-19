@@ -383,6 +383,12 @@ export const subscribeMail = (l: () => void) => {
 /** How many times mail has come or changed since the window opened. */
 export const mailSeenNow = (): number => mailSeen
 
+/** Told when an account's sign-in changed: set by accounts.ts, which asks the service which. */
+let accountsTold: () => void = () => {}
+export const setAccountsTold = (told: () => void) => {
+  accountsTold = told
+}
+
 /** How long after mail changes each place is counted again (ms), and how often at most: the service counts every thread. */
 export const RECOUNT_AFTER = 60_000
 /** How soon a stream refused for good is asked for again (ms), as a browser does by itself after a drop. */
@@ -394,6 +400,8 @@ export const REOPEN_AFTER = 3000
  * the first pages are loaded again, for what changed meanwhile; and within RECOUNT_AFTER of any change, for each place's
  * count, which a thread fetched by id doesn't bring, and for changes that couldn't be fetched. Mail the service says
  * has just arrived in the Inbox (`arrived`, beside its `mail`; the service's NewMail decides) is [newMail]'s: the sound.
+ * An account's sign-in that stopped working, or works again (`accounts`), is [setAccountsTold]'s, as is each time the
+ * stream opens, for what changed while it wasn't.
  */
 export function connectEvents(
   fetcher: typeof fetch = fetch,
@@ -423,12 +431,14 @@ export function connectEvents(
         .then(sawMail)
         .catch(err => console.warn('Changed threads could not be loaded.', err))
     })
+    es.addEventListener('accounts', () => accountsTold())
     es.addEventListener('error', () => {
       dropped = true
       // Closed (2): an answer that is no stream (the service away, 502 or 503), which a browser never asks again after.
       if (es.readyState === 2) reopening = setTimeout(connect, REOPEN_AFTER)
     })
     es.addEventListener('open', () => {
+      accountsTold()
       if (dropped) void loadFromService(fetcher, true).then(ok => ok && sawMail())
       dropped = false
     })

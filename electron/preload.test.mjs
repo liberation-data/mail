@@ -67,6 +67,16 @@ describe('preload: the splash after a failed start', () => {
   })
 })
 
+describe('preload: the sign-in dialog’s Open Settings', () => {
+  it('tells the page, with nothing of the app’s event, until it stops listening', () => {
+    const { native, heard } = load()
+    const told = []
+    native.onOpenAccounts((...args) => told.push(args))
+    heard['mail:open-accounts']({ sender: 'the app' })
+    expect(told).toEqual([[undefined]])
+  })
+})
+
 describe('preload: saving drafts before closing or quitting', () => {
   it('answers the app once the page has saved, and when saving failed', async () => {
     const { native, sent, heard } = load()
