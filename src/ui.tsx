@@ -35,6 +35,26 @@ export const Commands = {
   moveBack: 'mail.moveBack',
 } as const
 
+/**
+ * The commands about the conversation selected, which a Mail window answers for the one in its list. A row that isn't a
+ * conversation (a draft written here) answers them itself while it has the keyboard, as off, so that none reaches the
+ * conversation selected elsewhere in the window (#96); Move to Trash it answers in its own way.
+ */
+export const CONVERSATION_COMMANDS = [
+  Commands.reply,
+  Commands.replyAll,
+  Commands.forward,
+  Commands.next,
+  Commands.previous,
+  Commands.flag,
+  Commands.toggleRead,
+  Commands.archive,
+  Commands.expandAll,
+  Commands.collapseAll,
+  Commands.splitOff,
+  Commands.moveBack,
+] as const
+
 /** The bus topic for "show this thread in the mail window", from a person's page. Only the first Mail window answers. */
 export const SHOW_THREAD = 'mail.show'
 
