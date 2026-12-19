@@ -14,7 +14,7 @@ permissions:
 
 # A newer push to a pull request stops the run of the one before; main's each finish.
 concurrency:
-  group: test-${{ github.ref }}
+  group: test-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
