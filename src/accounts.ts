@@ -70,16 +70,25 @@ const set = (next: AccountsJson) => {
   listeners.forEach(l => l())
 }
 
+/** The requests made, and the one `known` is from: an answer to an earlier one never replaces it, however late (#84). */
+let asked = 0
+let knownFrom = 0
+
 /**
- * Asks the service again. Gives its answer, or null when it gave none: what was known before may be an earlier
- * sign-in's progress, which a sign-in waiting on its own mustn't take for its answer.
+ * Asks the service again. Gives its answer, or a later request's that came first; null when it gave none: what was
+ * known before may be an earlier sign-in's progress, which a sign-in waiting on its own mustn't take for its answer.
  */
 export async function refreshAccounts(fetcher: typeof fetch = fetch): Promise<AccountsJson | null> {
   if (SOURCE !== 'service') return null
+  const at = ++asked
   try {
     const res = await fetcher('/api/accounts')
     if (!res.ok) return null
-    set((await res.json()) as AccountsJson)
+    const next = (await res.json()) as AccountsJson
+    if (at > knownFrom) {
+      knownFrom = at
+      set(next)
+    }
     return known
   } catch {
     // The service is starting: asked again later.
