@@ -452,6 +452,14 @@ class ImapOutboxTest {
     }
 
     @Test
+    fun `a file changed as it goes stops the message, and the server never takes it`() {
+        val (a, _) = attach("a.bin", 300_000)
+        val out = ImapOutbox(connection(), store, acct, log = { logged += it }, filesOf = { ids -> files.forSending(ids).map { it.copy(sha256 = "0".repeat(64)) } })
+        assertContains(assertFailsWith<NotSentException> { out.send(acct, hello(a)) }.message!!, "“a.bin” isn't on this computer any more, or has changed")
+        assertTrue(received().isEmpty())
+    }
+
+    @Test
     fun `cut off part way through the files, it surely didn't go, and after its end it may have`() {
         val (a, _) = attach("a.bin", 12_000_000)
         val cut = withFiles(connection(settings.copy(smtpPort = smtpServer("250 ok", auth = "235 ok", cutAfter = 1000).first)))

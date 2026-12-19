@@ -453,7 +453,7 @@ class GmailClient(
                 upload?.failure?.let { throw it }
                 // No connection was made (this computer is offline, say): the request never left, so nothing was sent.
                 if (write && (e is ConnectException || e is HttpConnectTimeoutException)) throw e
-                if (write && upload?.whole == false) {
+                if (write && upload?.giveUp() == true) {
                     throw if (e is HttpTimeoutException) SendTooSlowException()
                     else NotSentException("Nothing was sent: the connection to Gmail was lost while the files were on their way. Try again in a moment.")
                 }

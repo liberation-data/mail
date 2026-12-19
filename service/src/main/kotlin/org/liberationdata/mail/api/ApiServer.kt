@@ -732,7 +732,6 @@ class ApiServer(
         to = to, cc = cc, bcc = bcc, subject = subject, html = html, attachments = attachments, sendId = sendId, open = open, modifiedAt = modifiedAt,
     )
 
-    /** POST /api/send: the secret first, then the body, then Gmail. Refusals say what to do, for Compose to show. */
     private fun OutgoingFileNode.json() = OutgoingJson(id, name, type, size, kind.json)
 
     /** /api/outgoing: the files to send ([OutgoingFiles]). Only an id gives one, and nothing here takes or gives a path. */
@@ -794,6 +793,7 @@ class ApiServer(
         }
     }
 
+    /** POST /api/send: the secret first, then the body, then Gmail. Refusals say what to do, for Compose to show. */
     private fun sendMail(ex: HttpExchange) {
         if (!authorized(ex)) {
             return send(ex, 403, mapOf("error" to "Sending needs the Mail app's own service. Quit any other Mail service and open Mail again."))

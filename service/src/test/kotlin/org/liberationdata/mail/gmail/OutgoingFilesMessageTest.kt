@@ -156,6 +156,20 @@ class OutgoingFilesMessageTest {
     }
 
     @Test
+    fun `once it is said not to have gone, its end is never handed over`() {
+        val mail = written(file("x.bin", Random(3).nextBytes(150_000)))
+        val reading = mail.open()
+        reading.readNBytes((mail.size - 1).toInt())
+        assertTrue(mail.giveUp())
+        assertFailsWith<java.io.IOException> { reading.read() }
+        assertFalse(mail.whole)
+        // Read again from the start (a try after it), it goes whole; then it may have gone, and is past giving up.
+        assertEquals(mail.size, mail.open().readAllBytes().size.toLong())
+        assertFalse(mail.giveUp())
+        assertTrue(mail.whole)
+    }
+
+    @Test
     fun `nothing is read past its time`() {
         val mail = written(file("x.bin", Random(3).nextBytes(150_000)))
         assertFailsWith<SendTooSlowException> { mail.open(until = System.nanoTime() - 1).readAllBytes() }

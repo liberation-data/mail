@@ -142,6 +142,17 @@ class SendingFilesTest {
     }
 
     @Test
+    fun `a file changed as it goes stops the upload, and Gmail never has a whole message`() {
+        val (a, _) = attach("a.bin", 6_000_000)
+        val token = dir.resolve("token.json").also { outbox() }
+        // As though it changed, its size kept, once it had been looked through.
+        val changed: FilesOf = { ids -> files.forSending(ids).map { it.copy(sha256 = "0".repeat(64)) } }
+        val out = GmailOutbox(GmailClient(OAuthToken(token), RateLimiter(1e6, burst = 1e6), base = "http://127.0.0.1:${server.address.port}/gmail/v1/users/me"), store, nameFor = { "Ada" }, filesOf = changed)
+        assertContains(assertFailsWith<NotSentException> { out.send(acct, request(a)) }.message!!, "“a.bin” isn't on this computer any more, or has changed")
+        assertTrue(asked.isEmpty())
+    }
+
+    @Test
     fun `nothing is sent without a file, nor with more of them than Gmail takes`() {
         val (a, _) = attach("a.bin", 10)
         Files.delete(files.file(a)!!.second)

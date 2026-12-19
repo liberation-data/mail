@@ -210,6 +210,17 @@ class OutgoingFilesTest {
     }
 
     @Test
+    fun `a clock put back starts a file's day again, not a year of it`() {
+        keep("loose.txt")
+        now += Duration.ofDays(365).toMillis()
+        assertEquals(0, files.sweep())
+        now -= Duration.ofDays(365).toMillis()
+        assertEquals(0, files.sweep())
+        days(1)
+        assertEquals(1, files.sweep())
+    }
+
+    @Test
     fun `a file on the disk that nothing records goes once it is a day old`() {
         val stray = dir.resolve("outgoing").resolve("0b5b1a52-6c6e-4c1f-8a7d-2e9f1c3b5a7d")
         Files.writeString(stray, "x")

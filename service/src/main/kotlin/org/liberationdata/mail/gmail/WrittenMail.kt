@@ -30,6 +30,9 @@ class WrittenMail internal constructor(val headers: ByteArray, private val body:
     @Volatile var failure: IOException? = null
         private set
 
+    /** Whether it surely didn't go: it wasn't read to its end. */
+    fun giveUp(): Boolean = !whole
+
     /** All of it at once, for a small one. */
     fun bytes(): ByteArray = open().use { it.readAllBytes() }
 
