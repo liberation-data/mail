@@ -34,6 +34,7 @@ import { QuickLook, quickLookTitle } from './quickLook'
 import { DOWNLOAD_CHOICES, setDownloadChoice, useDownloadChoice } from './attachments'
 import type { DownloadChoice } from './attachments'
 import { useCanUndo } from './store'
+import { modelDoes } from './models'
 import { archiveKey, Commands, isEditing, MODELS, setPictureLookups } from './ui'
 import { openedElsewhere, originalRoute, outbox, setComposeOpener } from './outbox'
 import { draftIdOf, drafts, reopenDrafts, serverDraftOf } from './drafts'
@@ -346,27 +347,29 @@ function BrowserTitle() {
 function ReadingSettings() {
   const newestFirst = useNewestFirst()
   const loadImages = useLoadImages()
+  // Real mail always groups conversations and marks what is shown as read: no switch for what can't be changed yet.
+  const demo = SOURCE === 'fake'
   const [threads, setThreads] = useState(true)
   const [markRead, setMarkRead] = useState(true)
   const [summaries, setSummaries] = useState(true)
   const [demoDownload, setDemoDownload] = useState<DownloadChoice>('recent')
   return (
     <div className="settings-rows">
-      <Toggle checked={threads} onChange={setThreads} label="Group messages into conversations" description="Replies show under the message they answer." />
+      {demo && <Toggle checked={threads} onChange={setThreads} label="Group messages into conversations" description="Replies show under the message they answer." />}
       <Toggle
         checked={newestFirst}
         onChange={setNewestFirst}
         label="Show the newest message first"
         description="The latest message in a conversation comes right under the subject. When this is off, messages read from the first, and the reader scrolls to what’s new."
       />
-      <Toggle checked={markRead} onChange={setMarkRead} label="Mark as read when shown" />
+      {demo && <Toggle checked={markRead} onChange={setMarkRead} label="Mark as read when shown" />}
       <Toggle
         checked={loadImages}
         onChange={setLoadImages}
         label="Load pictures from the web"
         description="In every message, without asking. Senders can tell when you open their mail, from their pictures being fetched."
       />
-      <Toggle checked={summaries} onChange={setSummaries} label="Summarise long conversations" description={`Written by ${MODELS.summary}, on this computer.`} />
+      {modelDoes('summary') && <Toggle checked={summaries} onChange={setSummaries} label="Summarise long conversations" description={`Written by ${MODELS.summary}, on this computer.`} />}
       {SOURCE === 'service' ? <ServiceDownloads /> : <Downloads value={demoDownload} onChange={setDemoDownload} error={null} />}
     </div>
   )
@@ -460,7 +463,7 @@ function QuietSettings() {
         checked={on}
         onChange={setOn}
         label="Move newsletters and notifications to Quiet"
-        description={`${MODELS.understand}, on this computer, decides from the sender and the message. Nothing is deleted.`}
+        description={`${MODELS.quiet}, on this computer, decides from the sender and the message. Nothing is deleted.`}
       />
     </div>
   )
@@ -543,7 +546,8 @@ const APP: DeskApp = {
     sections: [
       { id: 'accounts', title: 'Accounts', group: 'Liberation Mail', icon: <Icon name="person" />, content: SOURCE === 'service' ? <ServiceAccountsSettings /> : <AccountsSettings /> },
       { id: 'reading', title: 'Reading', group: 'Liberation Mail', icon: <Icon name="inbox" />, content: <ReadingSettings /> },
-      { id: 'quiet', title: 'Quiet', group: 'Liberation Mail', icon: <Icon name="quiet" />, content: <QuietSettings /> },
+      // With real mail Gmail sorts Quiet, and there is nothing to set.
+      ...(modelDoes('quiet') ? [{ id: 'quiet', title: 'Quiet', group: 'Liberation Mail', icon: <Icon name="quiet" />, content: <QuietSettings /> }] : []),
       { id: 'sounds', title: 'Sounds', group: 'Liberation Mail', icon: <Icon name="sound" />, content: <SoundsSettings /> },
       { id: 'models', title: 'On-device AI', group: 'Liberation Mail', icon: <Icon name="sparkle" />, content: SOURCE === 'service' ? <ServiceModelsSettings /> : <ModelsSettings /> },
       { id: 'privacy', title: 'Privacy', group: 'Liberation Mail', icon: <Icon name="lock" />, content: <PrivacySettings /> },

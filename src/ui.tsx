@@ -6,6 +6,8 @@ import type { Attachment, Message } from './data'
 import { Picture } from './art'
 import { Icon } from './icons'
 import { pictureUrl, useDownloadChoice } from './attachments'
+import { modelDoes } from './models'
+import type { ModelJob } from './models'
 
 /** Archive's key: ⌃⌘A on a Mac, as in Apple Mail. Elsewhere that would come out as Ctrl+A, which is Select All (#85). */
 export const archiveKey = (): string => (isApplePlatform() ? 'mod+ctrl+a' : 'mod+shift+a')
@@ -51,13 +53,15 @@ export const takePendingThread = () => {
 }
 
 /** The models the prototype names wherever AI acts; the real app reads them from Fornax4j. */
-export const MODELS = {
+export const MODELS: Readonly<Record<ModelJob, string>> = {
   understand: 'Qwen3 4B',
+  answer: 'Qwen3 4B',
+  quiet: 'Qwen3 4B',
   embed: 'Qwen3-Embedding 0.6B',
   vision: 'Qwen3-VL 4B',
   summary: 'Qwen3 4B',
   draft: 'Qwen3 4B',
-} as const
+}
 
 /** A text's user-perceived characters: "é" written as e and an accent is one, as is a flag or a Devanagari conjunct. */
 const graphemes = (s: string): string[] =>
@@ -183,12 +187,13 @@ export function When({ iso }: { readonly iso: string }) {
 /** A message's first words for a list, greeting dropped. */
 export const snippet = (m: Message) => m.body.replace(/\s+/g, ' ').replace(/^(Hi|Hey|Morning)[^,]*,\s*/i, '').slice(0, 140)
 
-/** Says which model did something, every time it shows: "Qwen3 4B, on this computer". */
-export function ModelNote({ model, what, children }: { readonly model: string; readonly what: string; readonly children?: ReactNode }) {
+/** Says which model did something, every time it shows: "Drafted by Qwen3 4B, on this computer". Nothing, when none did (modelDoes). */
+export function ModelNote({ job, what, children }: { readonly job: ModelJob; readonly what: string; readonly children?: ReactNode }) {
+  if (!modelDoes(job)) return null
   return (
     <span className="model-note">
       <Icon name="sparkle" size={12} />
-      {what} by {model}, on this computer{children}
+      {what} by {MODELS[job]}, on this computer{children}
     </span>
   )
 }
