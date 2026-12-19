@@ -1,0 +1,553 @@
+package org.liberationdata.mail.accounts
+
+import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
+import com.fasterxml.jackson.module.kotlin.readValue
+import com.icegreen.greenmail.util.GreenMail
+import com.icegreen.greenmail.util.ServerSetup
+import com.sun.net.httpserver.HttpServer
+import jakarta.mail.Flags
+import jakarta.mail.Session
+import jakarta.mail.internet.MimeMessage
+import org.liberationdata.mail.api.ApiServer
+import org.liberationdata.mail.gmail.GmailClient
+import org.liberationdata.mail.gmail.Ids
+import org.liberationdata.mail.gmail.OAuthToken
+import org.liberationdata.mail.gmail.Outgoing
+import org.liberationdata.mail.imap.ImapSettings
+import org.liberationdata.mail.imap.Presets
+import org.liberationdata.mail.imap.Security
+import org.liberationdata.mail.store.AccountNode
+import org.liberationdata.mail.store.ContentFiles
+import org.liberationdata.mail.store.MailStore
+import java.net.InetSocketAddress
+import java.net.ServerSocket
+import java.net.URI
+import java.net.http.HttpClient
+import java.net.http.HttpRequest
+import java.net.http.HttpResponse
+import java.nio.file.Files
+import java.nio.file.Path
+import java.util.Date
+import java.util.Properties
+import java.util.concurrent.CopyOnWriteArrayList
+import kotlin.io.path.deleteRecursively
+import kotlin.io.path.listDirectoryEntries
+import kotlin.io.path.name
+import kotlin.test.AfterTest
+import kotlin.test.Test
+import kotlin.test.assertContains
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertTrue
+
+/**
+ * A message is sent once whenever Mail stops: at each moment of a send, the store as it is on the disk then is what the
+ * next service starts on, and Send again (the window's, from the draft) is asked of that one. Through the API, against
+ * made-up servers on this computer: never a real mail server.
+ */
+class SendOnceTest {
+    /** A moment of a send, told by the made-up server it talks to. */
+    private enum class Moment { SIGNING_IN, HANDED_OVER, TAKEN }
+
+    private val json = jacksonObjectMapper()
+    private val dir = Files.createTempDirectory("send-once-test")
+    private val green = GreenMail(ServerSetup(0, "127.0.0.1", ServerSetup.PROTOCOL_IMAP).dynamicPort()).apply { start() }
+    private val email = "ada@example.org"
+    private val user = green.setUser(email, email, "made-up-app-password")
+    private val mailboxes = green.managers.imapHostManager.apply { createMailbox(user, "Sent") }
+    private val sentFolder get() = mailboxes.getFolder(user, "Sent")
+    private val logged = CopyOnWriteArrayList<String>()
+    private val closing = mutableListOf<() -> Unit>()
+    private val sendId = "0b5b1a52-6c6e-4c1f-8a7d-2e9f1c3b5a7d"
+    private val draftId = "7f1c2d9e-0a4b-4c55-9d1e-3b2a1f0e9c8d"
+
+    /** The messages a made-up server took, as handed to it. */
+    private val taken = CopyOnWriteArrayList<String>()
+
+    /** Called at each moment, once each: a test stops Mail there. */
+    private val at = java.util.concurrent.ConcurrentHashMap<Moment, () -> Unit>()
+    private fun reached(m: Moment) = at.remove(m)?.invoke() ?: Unit
+
+    /** Whether the server answers for the message it took, or closes the connection without a word. */
+    @Volatile private var answers = true
+
+    /** What the server says of a message at its end. */
+    @Volatile private var verdict = "250 ok"
+
+    @OptIn(kotlin.io.path.ExperimentalPathApi::class)
+    @AfterTest
+    fun stop() {
+        closing.asReversed().forEach { runCatching(it) }
+        green.stop()
+        dir.deleteRecursively()
+    }
+
+    /** A made-up SMTP server, which files what it takes in Sent itself if [files] (Zoho Mail does, iCloud Mail doesn't). */
+    private fun smtp(files: Boolean): Int {
+        val socket = ServerSocket(0)
+        closing += { socket.close() }
+        Thread {
+            while (true) (runCatching { socket.accept() }.getOrNull() ?: break).use { c ->
+                val input = c.getInputStream().bufferedReader()
+                fun say(line: String) = c.getOutputStream().run { write("$line\r\n".toByteArray()); flush() }
+                runCatching {
+                    say("220 fake ESMTP")
+                    while (true) {
+                        val line = input.readLine() ?: break
+                        if (line.startsWith("EHLO")) reached(Moment.SIGNING_IN)
+                        // Mail says goodbye once it has the answer and has kept it.
+                        if (line.startsWith("QUIT")) { reached(Moment.TAKEN); break }
+                        if (!line.startsWith("DATA")) { say("250 ok"); continue }
+                        say("354 go ahead")
+                        val text = generateSequence { input.readLine()?.takeIf { it != "." } }.joinToString("\r\n")
+                        if (verdict.startsWith("250")) {
+                            taken += text
+                            if (files) sentFolder.appendMessage(MimeMessage(Session.getInstance(Properties()), text.byteInputStream()), Flags(Flags.Flag.SEEN), Date())
+                        }
+                        reached(Moment.HANDED_OVER)
+                        if (!answers) break
+                        say(verdict)
+                    }
+                }
+            }
+        }.apply { isDaemon = true; start() }
+        return socket.localPort
+    }
+
+    /** Whether the made-up Gmail's search finds what it took. */
+    @Volatile private var gmailFinds = false
+
+    private fun gmail(): String {
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.executor = java.util.concurrent.Executors.newCachedThreadPool()
+        server.createContext("/") { ex ->
+            val path = ex.requestURI.path
+            val (status, body) = when {
+                path.endsWith("/settings/sendAs") -> 200.also { reached(Moment.SIGNING_IN) } to """{"sendAs":[]}"""
+                path.endsWith("/messages/send") -> {
+                    taken += String(ex.requestBody.readAllBytes())
+                    reached(Moment.HANDED_OVER)
+                    if (answers) 200 to """{"id":"gm1"}""" else 500 to "{}"
+                }
+                path.endsWith("/messages") -> 200 to if (gmailFinds && taken.isNotEmpty()) """{"messages":[{"id":"gm1"}]}""" else "{}"
+                else -> 404 to "{}"
+            }
+            ex.sendResponseHeaders(status, body.length.toLong())
+            ex.responseBody.use { it.write(body.toByteArray()) }
+        }
+        server.start()
+        closing += { server.stop(0) }
+        return "http://127.0.0.1:${server.address.port}"
+    }
+
+    /** The service, on the store in [home]. */
+    private inner class Service(val home: Path, val entry: AccountEntry, gmail: String?) {
+        val store = MailStore(home.resolve("mail.db"))
+        private val secrets = MemorySecrets()
+        private val list = AccountList(home.resolve("accounts.json"))
+        val accounts = Accounts(
+            store, secrets, list, ContentFiles(home), null,
+            gmailFor = { GmailClient(OAuthToken(it), base = gmail ?: error("no Gmail here")) }, signIn = null, sync = false, log = { logged += it },
+        )
+        private val secret = "s".repeat(64)
+        private val port = ServerSocket(0).use { it.localPort }
+        private val api = ApiServer(store, null, port, secret = secret, accounts = accounts, log = { logged += it })
+
+        init {
+            signIn()
+            api.start()
+            closing += { api.stop(); accounts.runs().forEach { it.stop() }; store.close() }
+        }
+
+        fun signIn() {
+            list.save(listOf(entry))
+            if (store.account(entry.id) == null) store.saveAccount(AccountNode(id = entry.id, provider = entry.provider, email = entry.email))
+            if (entry.provider == "imap") secrets.put(entry.secretName, "made-up-app-password")
+            else accounts.signIns.putToken(entry.email, json.createObjectNode().put("token", "t").put("refresh_token", "rt").put("expiry", "2999-01-01T00:00:00Z"))
+            accounts.startAll()
+        }
+
+        fun call(method: String, path: String, body: Any? = null): Pair<Int, Map<String, Any?>> {
+            val req = HttpRequest.newBuilder(URI.create("http://127.0.0.1:$port$path")).header("Content-Type", "application/json").header("X-Mail-Secret", secret)
+                .method(method, body?.let { HttpRequest.BodyPublishers.ofString(json.writeValueAsString(it)) } ?: HttpRequest.BodyPublishers.noBody())
+            val res = HttpClient.newHttpClient().send(req.build(), HttpResponse.BodyHandlers.ofString())
+            return res.statusCode() to json.readValue(res.body())
+        }
+
+        /** As Compose does when Send is pressed: the draft kept as it goes, then, after Undo's wait, the send. */
+        fun compose(rev: Int = 1, html: String = "<p>Friday works.</p>", open: Boolean = true, account: String = entry.email) =
+            call("PUT", "/api/drafts/$draftId", mapOf("id" to draftId, "rev" to rev, "account" to account, "kind" to "new", "route" to "new", "to" to "tess@example.com", "subject" to "Lunch", "html" to html, "sendId" to sendId, "open" to open))
+
+        fun send(vararg more: Pair<String, Any>) = call("POST", "/api/send", mapOf("to" to "tess@example.com", "subject" to "Lunch", "text" to "Friday works.", "html" to "<p>Friday works.</p>", "sendId" to sendId, "draft" to draftId, "account" to entry.email, *more))
+
+        fun sendAgain(vararg more: Pair<String, Any>) = send("retry" to true, *more)
+
+        @Suppress("UNCHECKED_CAST")
+        val drafts get() = call("GET", "/api/drafts").second["drafts"] as List<Map<String, Any?>>
+
+        /** What its sync does, each 2 minutes or when asked. */
+        fun round() = accounts.run(entry.id)!!.run { engine.run(); afterSync?.invoke { false } }
+    }
+
+    private fun imap(service: String, port: Int) = AccountEntry(
+        email, provider = "imap", imap = ImapSettings(service, null, "127.0.0.1", green.imap.port, Security.NONE, "127.0.0.1", port, Security.NONE, email),
+    )
+
+    private var homes = 0
+
+    /** The store as it is on the disk now, in a folder of its own: what a stop of the process at this moment leaves. */
+    private fun Service.stoppedNow(): Path = Files.createDirectories(dir.resolve("home-${++homes}")).also { to ->
+        for (f in home.listDirectoryEntries("mail.db*")) Files.copy(f, to.resolve(f.name))
+    }
+
+    private fun home() = Files.createDirectories(dir.resolve("home-${++homes}"))
+
+    /** Sends, with Mail stopped at [moment]: the service started after it. The one stopped is let go its way, and told nothing to. */
+    private fun stoppedAt(moment: Moment, entry: AccountEntry, gmail: String? = null): Service {
+        val first = Service(home(), entry, gmail)
+        first.compose()
+        var left: Path? = null
+        at[moment] = {
+            left = first.stoppedNow()
+            // Nothing the stopped one would do after reaches a server.
+            answers = false
+            if (moment != Moment.HANDED_OVER) error("stopped")
+        }
+        // The stopped one's file in Sent isn't made: its connection there has gone with it.
+        if (moment == Moment.TAKEN) green.managers.userManager.getUser(email).setPassword("gone")
+        first.send()
+        green.managers.userManager.getUser(email).setPassword("made-up-app-password")
+        answers = true
+        return Service(assertNotNull(left, "the send came to $moment"), entry, gmail)
+    }
+
+    private fun Pair<Int, Map<String, Any?>>.error() = second["error"] as String
+    private fun inSent() = sentFolder.messages.map { it.mimeMessage }
+
+    /** Told that it can't be known, every time, until the person asks for it all the same: then it goes, once. */
+    private fun Service.asksFirst(before: Int = 1) {
+        repeat(2) {
+            val (status, body) = sendAgain()
+            assertEquals(502, status)
+            assertEquals(true, body["uncertain"])
+            assertEquals(true, body["looked"])
+            assertEquals(
+                "The connection was lost, or Mail stopped, as it was being sent. " +
+                    "It isn't in Sent, which doesn't prove it didn't go. Send again in the Outbox sends it now, a second time if it did.",
+                body["error"],
+            )
+        }
+        assertEquals(before, taken.size)
+        assertEquals(1, drafts.size)
+        val (status, body) = sendAgain("anyway" to true)
+        assertEquals(200, status, body.toString())
+        assertEquals(null, body["already"])
+        assertEquals(before + 1, taken.size)
+        assertEquals(200, sendAgain("anyway" to true).first)
+        assertEquals(before + 1, taken.size)
+        assertTrue(drafts.isEmpty())
+    }
+
+    @Test
+    fun `iCloud - stopped before it was handed over, it is sent, and nothing is asked`() {
+        val next = stoppedAt(Moment.SIGNING_IN, imap(Presets.ICLOUD, smtp(files = false)))
+        assertTrue(taken.isEmpty())
+        assertEquals(1, next.drafts.size)
+        // Not even Sent need be looked in: it is known not to have gone.
+        assertEquals(200, next.sendAgain().first)
+        assertEquals(1, taken.size)
+        assertEquals(1, inSent().size)
+    }
+
+    @Test
+    fun `iCloud - stopped as it was handed over, it isn't sent again until the person says so`() =
+        stoppedAt(Moment.HANDED_OVER, imap(Presets.ICLOUD, smtp(files = false))).asksFirst()
+
+    @Test
+    fun `iCloud - its answer lost, then Mail started again, it isn't sent again until the person says so`() {
+        val entry = imap(Presets.ICLOUD, smtp(files = false))
+        val first = Service(home(), entry, null)
+        first.compose()
+        answers = false
+        assertContains(first.send().error(), "Look in Sent; Send again won't send it twice.")
+        answers = true
+        Service(first.stoppedNow(), entry, null).asksFirst()
+    }
+
+    @Test
+    fun `iCloud - stopped once it was taken, it is filed in Sent from its draft, and never sent again`() {
+        val next = stoppedAt(Moment.TAKEN, imap(Presets.ICLOUD, smtp(files = false)))
+        assertEquals(1, taken.size)
+        assertTrue(inSent().isEmpty())
+        // It went: its draft isn't opened again, nor kept again by a copy the window had.
+        assertTrue(next.drafts.isEmpty())
+        assertEquals(409, next.compose().first)
+        val (status, body) = next.sendAgain()
+        assertEquals(200, status)
+        assertEquals(true, body["already"])
+        assertTrue(next.drafts.isEmpty())
+        // The sync finds it unfiled, and files it: as it went, once.
+        repeat(2) { next.round() }
+        val copy = inSent().single()
+        assertEquals(Outgoing.messageIdFor(sendId, email), copy.messageID)
+        assertEquals("Lunch", copy.subject)
+        assertEquals(1, taken.size)
+        assertEquals(null, next.store.draft(draftId))
+        assertEquals(true, next.sendAgain().second["already"])
+        assertEquals(1, taken.size)
+    }
+
+    @Test
+    fun `iCloud - a connection lost as it was filed in Sent leaves it filed at the next round, its window told it went`() {
+        val mail = Service(home(), imap(Presets.ICLOUD, smtp(files = false)), null)
+        mail.compose()
+        // Taken over SMTP, then the IMAP server turns Mail away.
+        at[Moment.TAKEN] = { green.managers.userManager.getUser(email).setPassword("gone") }
+        assertEquals(200, mail.send().first)
+        green.managers.userManager.getUser(email).setPassword("made-up-app-password")
+        assertTrue(inSent().isEmpty())
+        // As the window does once told: it changes nothing.
+        assertEquals(200, mail.call("DELETE", "/api/drafts/$draftId?rev=1").first)
+        assertTrue(mail.drafts.isEmpty())
+        // Signed in again, as a refused password has it, and its next round.
+        mail.accounts.startAll()
+        mail.round()
+        assertEquals(1, inSent().size)
+        assertEquals(1, taken.size)
+        assertEquals(null, mail.store.draft(draftId))
+    }
+
+    @Test
+    fun `Zoho - stopped as it was handed over, it is found in Sent, and said to have gone`() {
+        val next = stoppedAt(Moment.HANDED_OVER, imap(Presets.ZOHO, smtp(files = true)))
+        val (status, body) = next.sendAgain()
+        assertEquals(200, status)
+        assertEquals(true, body["already"])
+        assertEquals(1, taken.size)
+        assertEquals(1, inSent().size)
+        assertTrue(next.drafts.isEmpty())
+    }
+
+    @Test
+    fun `Zoho - stopped once it was taken, no second copy is filed, and it is never sent again`() {
+        val next = stoppedAt(Moment.TAKEN, imap(Presets.ZOHO, smtp(files = true)))
+        assertTrue(next.drafts.isEmpty())
+        next.round()
+        assertEquals(1, inSent().size)
+        assertEquals(true, next.sendAgain().second["already"])
+        assertEquals(1, taken.size)
+    }
+
+    @Test
+    fun `Gmail - stopped before it was handed over, it is sent, and nothing is asked`() {
+        val next = stoppedAt(Moment.SIGNING_IN, AccountEntry("bob@example.org"), gmail())
+        taken.clear()
+        assertEquals(200, next.sendAgain().first)
+        assertEquals(1, taken.size)
+    }
+
+    @Test
+    fun `Gmail - stopped as it was handed over, it is found, or the person decides`() {
+        val next = stoppedAt(Moment.HANDED_OVER, AccountEntry("bob@example.org"), gmail())
+        // Gmail's search may lag, or Gmail may have given it another Message-ID.
+        assertEquals(502, next.sendAgain().first)
+        assertEquals(1, taken.size)
+        gmailFinds = true
+        assertEquals(mapOf<String, Any?>("id" to "gm1", "already" to true), next.sendAgain().second)
+        assertEquals(1, taken.size)
+        assertTrue(next.drafts.isEmpty())
+    }
+
+    @Test
+    fun `Gmail - its answer lost, then Mail started again, it isn't sent again until the person says so`() {
+        val gmail = gmail()
+        val entry = AccountEntry("bob@example.org")
+        val first = Service(home(), entry, gmail)
+        first.compose()
+        answers = false
+        assertEquals(502, first.send().first)
+        answers = true
+        Service(first.stoppedNow(), entry, gmail).asksFirst()
+    }
+
+    @Test
+    fun `stopped once it was sent, before the window heard, it is said to have gone`() {
+        for ((entry, gmail) in listOf(imap(Presets.ICLOUD, smtp(files = false)) to null, AccountEntry("bob@example.org") to gmail())) {
+            taken.clear()
+            val first = Service(home(), entry, gmail)
+            first.compose()
+            assertEquals(200, first.send().first)
+            val next = Service(first.stoppedNow(), entry, gmail)
+            assertTrue(next.drafts.isEmpty())
+            val (status, body) = next.sendAgain()
+            assertEquals(200 to true, status to body["already"])
+            assertEquals(1, taken.size)
+        }
+    }
+
+    @Test
+    fun `one the server turned down surely didn't go, and is sent after a restart with nothing asked`() {
+        val entry = imap(Presets.ICLOUD, smtp(files = false))
+        val first = Service(home(), entry, null)
+        first.compose()
+        verdict = "554 no"
+        assertContains(first.send().error(), "nothing was sent")
+        verdict = "250 ok"
+        assertEquals(200, Service(first.stoppedNow(), entry, null).sendAgain().first)
+        assertEquals(1, taken.size)
+    }
+
+    @Test
+    fun `sent all the same and turned down, the first try may still have gone, and that is said`() {
+        val next = stoppedAt(Moment.HANDED_OVER, imap(Presets.ICLOUD, smtp(files = false)))
+        assertEquals(true, next.sendAgain().second["looked"])
+        verdict = "554 no"
+        val (status, body) = next.sendAgain("anyway" to true)
+        assertEquals(502, status)
+        assertEquals(true, body["uncertain"])
+        assertEquals(true, body["looked"])
+        assertEquals(
+            "The first try's answer was lost, and sending it again didn't work. iCloud Mail turned the message down (SMTP 554). Try again later, or send it from iCloud Mail itself. " +
+                "It isn't in Sent, which doesn't prove it didn't go. Send again in the Outbox sends it now, a second time if it did.",
+            body["error"],
+        )
+        verdict = "250 ok"
+        assertEquals(true, next.sendAgain().second["looked"])
+        assertEquals(200, next.sendAgain("anyway" to true).first)
+        assertEquals(2, taken.size)
+    }
+
+    @Test
+    fun `one that can't be looked for isn't sent, whatever was asked`() {
+        val next = stoppedAt(Moment.HANDED_OVER, imap(Presets.ICLOUD, smtp(files = false)))
+        green.imap.stopService()
+        val (status, body) = next.sendAgain("anyway" to true)
+        assertEquals(502, status)
+        assertEquals(true, body["uncertain"])
+        assertFalse("looked" in body)
+        assertEquals(1, taken.size)
+    }
+
+    @Test
+    fun `one that may have gone isn't sent again unasked once its account is signed out of and in to again`() {
+        val mail = Service(home(), imap(Presets.ICLOUD, smtp(files = false)), null)
+        mail.compose()
+        answers = false
+        assertEquals(502, mail.send().first)
+        answers = true
+        assertTrue(mail.accounts.remove(mail.entry.id))
+        mail.signIn()
+        // The window's Outbox still has it.
+        assertEquals(true, mail.sendAgain().second["looked"])
+        assertEquals(1, taken.size)
+    }
+
+    /** Told that an earlier try went, and what was changed since kept as a draft of its own, not sent. */
+    @Suppress("UNCHECKED_CAST")
+    private fun Service.keepsChanged(answer: Pair<Int, Map<String, Any?>>, html: String) {
+        assertEquals(200 to true, answer.first to answer.second["already"])
+        val kept = answer.second["draft"] as Map<String, Any?>
+        assertEquals(listOf(html, "tess@example.com", "Lunch", null, false), listOf("html", "to", "subject", "sendId", "open").map { kept[it] })
+        assertTrue(kept["id"] != draftId)
+        assertEquals(listOf(kept), drafts)
+        assertEquals(1, taken.size)
+    }
+
+    @Test
+    fun `changed since the try that went, what was changed is kept as a draft of its own, once, after a restart too`() {
+        val entry = imap(Presets.ZOHO, smtp(files = true))
+        val changed = "<p>Saturday works.</p>"
+        val next = stoppedAt(Moment.HANDED_OVER, entry)
+        assertEquals(200, next.compose(rev = 2, html = changed).first)
+        // Stopped again before it is sent: what was handed over is still known.
+        val again = Service(next.stoppedNow(), entry, null)
+        val answer = again.sendAgain("html" to changed)
+        again.keepsChanged(answer, changed)
+        // The window didn't hear, and asks again; nor does a stop then lose it.
+        assertEquals(answer, again.sendAgain("html" to changed))
+        assertEquals(again.drafts, Service(again.stoppedNow(), entry, null).drafts)
+        // Sent as a message of its own.
+        val id = again.drafts.single()["id"] as String
+        assertEquals(200, again.call("POST", "/api/send", mapOf("to" to "tess@example.com", "subject" to "Lunch", "text" to "Saturday works.", "html" to changed, "sendId" to "5c1e7a52-6c6e-4c1f-8a7d-2e9f1c3b5a7d", "draft" to id, "account" to email)).first)
+        assertEquals(2, taken.size)
+        // Dealt with: an old window asking still doesn't make it again.
+        assertEquals(setOf("id", "already"), again.sendAgain("html" to changed).second.keys)
+        assertTrue(again.drafts.isEmpty())
+    }
+
+    @Test
+    fun `changed after it went, before the window heard that it had, the words are kept, and the copy in Sent is what went`() {
+        val changed = "<p>Saturday works.</p>"
+        val next = stoppedAt(Moment.TAKEN, imap(Presets.ICLOUD, smtp(files = false)))
+        // The same words saved again say nothing new; changed ones are a draft still, its window closed or not.
+        assertEquals(409, next.compose(rev = 2, open = false).first)
+        assertEquals(200, next.compose(rev = 3, html = changed, open = false).first)
+        assertEquals(changed, next.drafts.single()["html"])
+        next.round()
+        assertContains(inSent().single().inputStream.readAllBytes().decodeToString(), java.util.Base64.getEncoder().encodeToString("<p>Friday works.</p>".toByteArray()))
+        assertEquals(changed, next.drafts.single()["html"])
+        next.keepsChanged(next.sendAgain("html" to changed), changed)
+    }
+
+    @Test
+    fun `one that may have gone from an account since signed out of isn't sent from another after a restart until the person says so`() {
+        val gmail = gmail()
+        val bob = AccountEntry("bob@example.org")
+        val cara = AccountEntry("cara@example.org")
+        val mail = Service(home(), bob, gmail)
+        mail.compose()
+        answers = false
+        assertEquals(502, mail.send().first)
+        answers = true
+        mail.store.saveAccount(AccountNode(id = cara.id, provider = "gmail", email = cara.email))
+        mail.compose(rev = 2, account = cara.email)
+        mail.accounts.remove(bob.id)
+        assertEquals(1, mail.store.sends(sendId).size)
+        val next = Service(mail.stoppedNow(), cara, gmail)
+        assertEquals(true, next.sendAgain().second["looked"])
+        assertEquals(1, taken.size)
+    }
+
+    @Test
+    fun `signed out of while it is being sent, its answer lost, it isn't sent again unasked, nor said not to have gone`() {
+        val mail = Service(home(), AccountEntry("bob@example.org"), gmail())
+        mail.compose()
+        answers = false
+        at[Moment.SIGNING_IN] = { mail.accounts.remove(mail.entry.id) }
+        assertEquals(true, mail.send().second["uncertain"])
+        answers = true
+        val (status, body) = mail.sendAgain()
+        assertEquals(400, status)
+        assertEquals(mapOf("error" to "Mail isn't signed in to bob@example.org.", "uncertain" to true), body)
+        mail.signIn()
+        assertEquals(true, mail.sendAgain().second["looked"])
+        assertEquals(1, taken.size)
+    }
+
+    @Test
+    fun `asked for with its account signed out, it is said not to have gone only when that is sure`() {
+        val bob = AccountEntry("bob@example.org")
+        val mail = Service(home(), bob, gmail())
+        mail.accounts.remove(bob.id)
+        val sure = 400 to mapOf<String, Any?>("error" to "Mail isn't signed in to bob@example.org.")
+        assertEquals(sure, mail.send())
+        assertEquals(sure, mail.sendAgain())
+        // The service stopped meanwhile: what its earlier try came to is forgotten, with the account.
+        mail.accounts.startAll()
+        val next = Service(mail.stoppedNow(), bob, gmail())
+        next.accounts.remove(bob.id)
+        assertEquals(sure.first to sure.second + ("uncertain" to true), next.sendAgain())
+    }
+
+    @Test
+    fun `signing out forgets how its sends went, and nothing of a message is logged`() {
+        val mail = Service(home(), imap(Presets.ICLOUD, smtp(files = false)), null)
+        mail.compose()
+        assertEquals(200, mail.send().first)
+        assertEquals(1, mail.store.sends(sendId).size)
+        assertTrue(mail.accounts.remove(mail.entry.id))
+        assertTrue(mail.store.sends(sendId).isEmpty())
+        assertTrue(logged.none { "Lunch" in it || "Friday" in it || "tess@" in it || sendId in it }, logged.toString())
+    }
+}

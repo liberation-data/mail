@@ -3,6 +3,7 @@ import { addPeople, knownPeople, ME } from './data'
 import type { Attachment, MailboxId, Message, Named, Person, Thread } from './data'
 import { allThreads, asking, dropThreadsBefore, mergeThreads, newestFirst, setBodies, setChangeSink, setSplitter, threadById } from './store'
 import type { Change, ViewId } from './store'
+import type { Draft } from './drafts'
 import type { Filters, Hit } from './search'
 import type { MediaKind } from './others'
 import { inSpan } from './search'
@@ -709,15 +710,19 @@ export interface Outgoing {
   readonly sendId: string
   /** Sent before (a retry): a service that has forgotten that try looks for it (in Gmail, or an IMAP account's Sent) before sending. */
   readonly retry?: boolean
+  /** The person was told it may have gone and isn't in Sent (`looked`), and pressed Send again: sent all the same. */
+  readonly anyway?: boolean
   /** The draft it was written in (drafts.ts): the service forgets it once the message has been sent, and only then. */
   readonly draft?: string
 }
 
 /**
  * The outcome of a send. Not sent: `error` says why, for the person. `uncertain`: Gmail may have sent it before its
- * answer was lost, so it shouldn't simply be sent again. `already`: an earlier try had sent it.
+ * answer was lost, so it shouldn't simply be sent again. `looked`: it was looked for and isn't in Sent, so only the
+ * person can say whether to send it. `already`: an earlier try had sent it; `draft`: the draft of its own that what has
+ * been changed since is kept in.
  */
-export type SendResult = { readonly sent: true; readonly id: string; readonly already?: boolean } | { readonly sent: false; readonly error: string; readonly uncertain: boolean }
+export type SendResult = { readonly sent: true; readonly id: string; readonly already?: boolean; readonly draft?: Draft } | { readonly sent: false; readonly error: string; readonly uncertain: boolean; readonly looked?: boolean }
 
 /** Sends through the Mail service (POST /api/send). Never throws: a failure is a result Compose shows. */
 export async function sendMessage(message: Outgoing, fetcher: typeof fetch = fetch): Promise<SendResult> {
@@ -728,13 +733,13 @@ export async function sendMessage(message: Outgoing, fetcher: typeof fetch = fet
     // The request may have reached the service before the connection went.
     return { sent: false, error: "Mail lost touch with its service while sending. Look in Sent; Send again won't send it twice.", uncertain: true }
   }
-  const body = (await res.json().catch(() => ({}))) as { id?: string; already?: boolean; error?: string; uncertain?: boolean }
-  if (res.ok && body.id) return { sent: true, id: body.id, ...(body.already ? { already: true } : {}) }
+  const body = (await res.json().catch(() => ({}))) as { id?: string; already?: boolean; draft?: Draft; error?: string; uncertain?: boolean; looked?: boolean }
+  if (res.ok && body.id) return { sent: true, id: body.id, ...(body.already ? { already: true } : {}), ...(body.draft ? { draft: body.draft } : {}) }
   // A server error with no reason of the service's (a proxy's, a crash's) may have come after Gmail took it.
   if (body.error === undefined && res.status >= 500) {
     return { sent: false, error: `The Mail service didn't confirm it was sent (HTTP ${res.status}). Look in Sent; Send again won't send it twice.`, uncertain: true }
   }
-  return { sent: false, error: body.error ?? `The Mail service didn't send it (HTTP ${res.status}).`, uncertain: body.uncertain === true }
+  return { sent: false, error: body.error ?? `The Mail service didn't send it (HTTP ${res.status}).`, uncertain: body.uncertain === true, ...(body.looked ? { looked: true } : {}) }
 }
 
 /**

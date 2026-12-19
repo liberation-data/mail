@@ -10,6 +10,7 @@ import org.liberationdata.mail.gmail.OwnReplies
 import org.liberationdata.mail.gmail.Ids
 import org.liberationdata.mail.gmail.OnceOutbox
 import org.liberationdata.mail.gmail.Outbox
+import org.liberationdata.mail.gmail.SendRequest
 import org.liberationdata.mail.gmail.ThreadChanger
 import org.liberationdata.mail.gmail.ThreadChanges
 import org.liberationdata.mail.gmail.TokenStore
@@ -35,6 +36,7 @@ import org.liberationdata.mail.store.AccountNode
 import org.liberationdata.mail.store.Changes
 import org.liberationdata.mail.store.ContentFiles
 import org.liberationdata.mail.store.MailStore
+import org.liberationdata.mail.store.SendNode
 import org.liberationdata.mail.store.OwnerOnly
 import org.liberationdata.mail.sync.ContentFetcher
 import org.liberationdata.mail.sync.GmailContent
@@ -124,8 +126,9 @@ class AccountRun(
     /** An IMAP account's push: IDLE on the Inbox, waking the sync at once ([ImapIdle]); null for Gmail. */
     internal val idle: ImapIdle? = null,
     /**
-     * Run on the sync's thread after each round that worked: senders' pictures looked up ([SenderPictures.refresh]).
-     * None for an IMAP account, whose mail never has a DMARC domain ([org.liberationdata.mail.store.MessageNode.dmarcDomain]).
+     * Run on the sync's thread after each round that worked. Gmail's: senders' pictures looked up
+     * ([SenderPictures.refresh]); an IMAP account's mail never has a DMARC domain to look one up for
+     * ([org.liberationdata.mail.store.MessageNode.dmarcDomain]). An IMAP account's: copies in Sent left unmade ([ImapOutbox.fileWaiting]).
      */
     internal val afterSync: ((stop: () -> Boolean) -> Unit)? = null,
     /**
@@ -313,11 +316,11 @@ class Accounts(
     /** How often an IMAP account's IDLE is renewed ([ImapIdle.RENEW_MILLIS]); tests make it short. */
     private val idleRenewMillis: Long = ImapIdle.RENEW_MILLIS,
     private val log: (String) -> Unit = ::println,
-    /** How the sends went, kept when an account is signed in to again: its new outbox never sends again what may have gone. */
-    private val outcomes: OnceOutbox.Outcomes = OnceOutbox.Outcomes(),
+    /** How the sends went, kept in the store, through a restart and signing in to an account again: what may have gone is never sent again unasked. */
+    private val outcomes: OnceOutbox.Outcomes = OnceOutbox.Outcomes(store),
     /** Each account's outbox: Gmail's, sending each message once under the name set in Mail. Tests give their own. */
     private val outboxFor: (gmail: GmailClient, sent: () -> Unit, nameFor: (String) -> String?) -> Outbox = { gmail, sent, nameFor ->
-        val g = GmailOutbox(gmail, store, sent = sent, nameFor = nameFor)
+        val g = GmailOutbox(gmail, store, sent = sent, nameFor = nameFor, outcomes = outcomes)
         OnceOutbox(g, g::findSent, outcomes = outcomes)
     },
     /** The user's settings that the service acts on. */
@@ -460,12 +463,12 @@ class Accounts(
         val content = ContentFetcher(ImapContent(connection, store, id), store, files, index, concurrency = 2, log = log, download = { preferences.get().download() })
         val service = Presets.label(settings)
         // Sent over SMTP, its copy kept in Sent; each message once, as Gmail's (a lost answer looked for in Sent).
-        val imapOutbox = ImapOutbox(connection, store, id, nameFor = ::nameOf, log = log, syncSoon = { syncNow.offer(Unit) })
+        val imapOutbox = ImapOutbox(connection, store, id, nameFor = ::nameOf, log = log, syncSoon = { syncNow.offer(Unit) }, outcomes = outcomes)
         val outbox = OnceOutbox(imapOutbox, imapOutbox::findSent, service = service, outcomes = outcomes)
         // Push: a second connection of its own, waiting in IDLE on the Inbox, that wakes the sync when mail comes.
         val idleConnection = ImapConnection(settings, { signIns.get(entry.secretName) }, readTimeoutMillis = ImapIdle.READ_TIMEOUT_MILLIS)
         val idle = ImapIdle(idleConnection, wake = { syncNow.offer(Unit) }, log = log, renewMillis = idleRenewMillis)
-        run = AccountRun(id, entry.email, engine, content, outbox, ImapChanges(connection, store, id, log, syncSoon = { syncNow.offer(Unit) }), syncNow, everyMillis, log, onStop = connection::close, refused = { connection.refused }, sendRefused = { imapOutbox.refused }, idle = idle, startAfter = { firstPages.await(it) }, newMail = newMail, stateChanged = tellAccount(id))
+        run = AccountRun(id, entry.email, engine, content, outbox, ImapChanges(connection, store, id, log, syncSoon = { syncNow.offer(Unit) }), syncNow, everyMillis, log, onStop = connection::close, refused = { connection.refused }, sendRefused = { imapOutbox.refused }, idle = idle, afterSync = imapOutbox::fileWaiting, startAfter = { firstPages.await(it) }, newMail = newMail, stateChanged = tellAccount(id))
         runs[id] = run
         run.start(sync)
     }
@@ -628,7 +631,20 @@ class Accounts(
         return all().first { it.id == entry.id }
     }
 
+    /**
+     * Whether an earlier try of [request] may have gone, or did, so it can't be told as not sent, though [account] can't
+     * send now. A retry of which nothing is kept may have (signing out forgets); a first try surely hasn't, which is kept.
+     */
+    fun mayHaveGone(account: String, request: SendRequest): Boolean = try {
+        val known = outcomes.known(account, request.sendId.orEmpty())
+        if (known == null && !request.retry) outcomes.notGone(account, request)
+        if (known == null) request.retry else known.state != SendNode.BEGUN
+    } catch (_: Exception) {
+        true
+    }
+
     private fun forget(id: String) {
+        outcomes.forget(id)
         files.delete(store.removeAccount(id))
         index?.removeAccount(id)
     }

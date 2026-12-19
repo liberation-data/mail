@@ -116,8 +116,6 @@ class ImapAccountsTest {
         assertEquals(listOf("Hello"), store.threads(acct, Place.INBOX, 10, null).map { it.subject })
         assertEquals(listOf(acct), accounts.ids())
         assertEquals(acct, accounts.idOf("ADA@example.org"))
-        // IMAP mail never has a DMARC domain, so its rounds never ask the store for any to look up.
-        assertNull(accounts.run(acct)!!.afterSync)
     }
 
     @Test
@@ -252,8 +250,9 @@ class ImapAccountsTest {
     @Test
     fun `a send whose answer was lost isn't sent again after signing in again - an IMAP account's, and a Gmail one's`() {
         val handed = java.util.concurrent.atomic.AtomicInteger()
-        val request = SendRequest(to = "tess@example.com", subject = "Hi", text = "Hi", html = "<p>Hi</p>", sendId = "send-id-lost-then-signed-in")
         fun lostThenSignedIn(id: String, to: Accounts, signIn: () -> Unit) {
+            // A message of its own for each account: the same one would be known to have been tried from the other.
+            val request = SendRequest(to = "tess@example.com", subject = "Hi", text = "Hi", html = "<p>Hi</p>", sendId = "send-id-lost-from-$id")
             handed.set(0)
             signIn()
             assertFailsWith<SendUncertainException> { to.run(id)!!.outbox.send(id, request) }

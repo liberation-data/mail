@@ -376,6 +376,57 @@ data class DraftTombstoneNode(
     }
 }
 
+/**
+ * How far a send got ([org.liberationdata.mail.gmail.OnceOutbox]), kept so a restart knows it: ids, a state
+ * and a hash, nothing of the message. Goes with its account; else once it is old and its draft is gone ([MailStore.pruneSends]).
+ */
+@NodeFragment(labels = ["Send"])
+data class SendNode(
+    /** [idOf]. */
+    @NodeId @Unique val id: String,
+    @RangeIndex val account: String,
+    /** The send id Compose made; the Message-ID follows from it ([org.liberationdata.mail.gmail.Outgoing.messageIdFor]). */
+    val sendId: String,
+    /** [BEGUN], [LEFT], [SENT] or [FILED]. */
+    val state: String,
+    /** The draft it was written in, if any. */
+    val draft: String? = null,
+    /** The sent message's provider id, once known. */
+    val providerId: String? = null,
+    /** When it came to [state], epoch millis. */
+    val at: Long,
+    /**
+     * A hash of what was handed over ([digestOf]), to tell whether the message was changed since; [SEVERAL] when different
+     * versions were, and any of them may have gone. Null: not known.
+     */
+    val digest: String? = null,
+) {
+    /** The server took it. */
+    val went: Boolean get() = state == SENT || state == FILED
+
+    companion object {
+        /** Asked for, and surely not gone: not handed over yet, or turned down. */
+        const val BEGUN = "begun"
+        /** About to be handed over, or handed over with no answer: it may have gone. */
+        const val LEFT = "left"
+        /** The server took it; its copy isn't in Sent yet (IMAP), so the message is kept, as a draft never listed whose id is [id], to make it from. */
+        const val SENT = "sent"
+        /** The server took it, and nothing is left to do. */
+        const val FILED = "filed"
+
+        const val SEVERAL = ""
+
+        fun idOf(account: String, sendId: String) = "$account:s:$sendId"
+
+        /** A hash of what the person can change in the message [sendId]: who it is from and goes to, its subject, body and files. */
+        fun digestOf(sendId: String, account: String, to: String, cc: String, subject: String, html: String, files: List<String> = emptyList()): String {
+            val hash = java.security.MessageDigest.getInstance("SHA-256")
+            for (part in listOf(sendId, account, to.trim(), cc.trim(), subject, html) + files) hash.update("${part.length}:$part".toByteArray())
+            return hash.digest().joinToString("") { "%02x".format(it) }
+        }
+    }
+}
+
 object Attachments {
     /** A picture shown in the body this big or more is a photo (as phones send them), listed too; smaller is a logo. */
     const val INLINE_PHOTO_BYTES = 100_000L

@@ -5,9 +5,11 @@ import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import org.liberationdata.mail.sync.HistoryChange
 import java.io.IOException
+import java.net.ConnectException
 import java.net.URI
 import java.net.URLEncoder
 import java.net.http.HttpClient
+import java.net.http.HttpConnectTimeoutException
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
 import java.nio.charset.StandardCharsets
@@ -48,8 +50,11 @@ class HistoryExpiredException : RuntimeException("Gmail has no history from that
 
 class GmailException(val status: Int, message: String) : IOException(message)
 
-/** A send whose answer was lost: Gmail may or may not have sent it, so it isn't sent again. */
-class SendUncertainException(message: String, cause: Throwable? = null) : IOException(message, cause)
+/**
+ * A send whose answer was lost: Gmail may or may not have sent it, so it isn't sent again. [looked]: it was looked for
+ * and not found, so only the person can say whether to send it ([SendRequest.anyway]).
+ */
+class SendUncertainException(message: String, cause: Throwable? = null, val looked: Boolean = false) : IOException(message, cause)
 
 /** A send that ran out of time before it went to Gmail (it would still have been going after the app stopped waiting): nothing was sent. */
 class SendTooSlowException : IOException("Gmail was too slow to take it just now")
@@ -197,7 +202,7 @@ class GmailClient(
      * Sends [raw] (an RFC 5322 message, base64url: [Outgoing.raw]) as the account, in Gmail's thread [threadId] when
      * it is a reply. Gives Gmail's id for the sent message.
      *
-     * Never retried once it may have gone: a network failure or a 5xx throws [SendUncertainException], since Gmail
+     * Never retried once it may have gone: a connection lost (not one never made) or a 5xx throws [SendUncertainException], since Gmail
      * may have sent it before the answer was lost, and sending again would send it twice. Only an answer that says
      * it wasn't taken (429, a rate-limit 403, an expired token's 401) is tried again.
      *
@@ -320,6 +325,8 @@ class GmailClient(
             val res = try {
                 http.send(req, HttpResponse.BodyHandlers.ofString())
             } catch (e: IOException) {
+                // No connection was made (this computer is offline, say): the request never left, so nothing was sent.
+                if (write && (e is ConnectException || e is HttpConnectTimeoutException)) throw e
                 if (write) throw SendUncertainException("the connection to Gmail failed", e)
                 if (silentSince == null) silentSince = System.currentTimeMillis()
                 if (++attempt > retries) throw e

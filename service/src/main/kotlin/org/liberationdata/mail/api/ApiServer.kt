@@ -21,6 +21,8 @@ import org.liberationdata.mail.gmail.SendRefusedException
 import org.liberationdata.mail.gmail.SendRequest
 import org.liberationdata.mail.gmail.SendTooSlowException
 import org.liberationdata.mail.gmail.SendUncertainException
+import org.liberationdata.mail.gmail.asDraft
+import org.liberationdata.mail.gmail.digest
 import org.liberationdata.mail.html.HtmlSafety
 import org.liberationdata.mail.pictures.SvgSafety
 import org.liberationdata.mail.search.MediaKind
@@ -41,6 +43,7 @@ import org.liberationdata.mail.store.DraftTombstoneNode
 import org.liberationdata.mail.store.FileKind
 import org.liberationdata.mail.store.PageCache
 import org.liberationdata.mail.store.PageCursor
+import org.liberationdata.mail.store.SendNode
 import org.liberationdata.mail.store.Thumbnailer
 import org.liberationdata.mail.sync.Download
 import org.liberationdata.mail.sync.ContentFetcher
@@ -99,7 +102,8 @@ import java.util.concurrent.TimeUnit
  *                                       or after 45 s, with those not checked: {failed: [{account, problem}]}, problem
  *                                       being unreachable, sign-in, limited or failed
  *   POST /api/send                      sends a message (JSON: to, cc, subject, text, html, inReplyTo): through Gmail, or an IMAP account's SMTP; gives {id},
- *                                       and already: true when an earlier try had sent it
+ *                                       and already: true when an earlier try had sent it (with draft, the draft its words are kept in, when changed since); not sent, {error}, and
+ *                                       uncertain: true when it may have gone, looked: true when it was looked for too
  *   GET /api/models[?check=1]           Mail's local models: whether Fornax4j runs on this computer (state, version) and
  *                                       each role's model (id, title, available, loaded); check=1 looks again first.
  *                                       Never the server's token or URL.
@@ -605,7 +609,7 @@ class ApiServer(
 
     /**
      * Drafts whose message has been sent this run but whose tombstone couldn't be written (the store failing): a save
-     * that comes after the send is still refused, this run. Otherwise the tombstone does that, across restarts.
+     * that comes after the send, and says nothing new, is still refused, this run. Otherwise the tombstone does that, across restarts.
      */
     private val sentDrafts: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
 
@@ -654,11 +658,11 @@ class ApiServer(
                     val tombstone = store.draftTombstone(rest)
                     when {
                         // Its message has gone: a save that was on its way, or a copy the page kept, must not bring it
-                        // back, whatever its revision (it would be sent again).
-                        rest in sentDrafts || tombstone?.reason == DraftTombstoneNode.SENT -> 409 to mapOf("error" to "This message has been sent.")
+                        // back, whatever its revision (it would be sent again); only words changed since are kept.
+                        (rest in sentDrafts || tombstone?.reason == DraftTombstoneNode.SENT) && !store.changedSinceSent(node) -> 409 to mapOf("error" to "This message has been sent.")
                         // Discarded: a version written before (a late save, a copy) is refused; one newer than all of
                         // them is the page's Undo, kept again (and the tombstone lifted).
-                        tombstone != null && given.rev <= tombstone.rev -> 410 to mapOf("error" to "This draft was discarded.")
+                        tombstone?.reason == DraftTombstoneNode.DISCARDED && given.rev <= tombstone.rev -> 410 to mapOf("error" to "This draft was discarded.")
                         // Signed out (its drafts went with it), or never signed in: kept for no account, it would stay.
                         account != null && store.account(account) == null -> 422 to mapOf("error" to "This draft's account isn't signed in to Mail.")
                         // Kept if newer than the one kept; an older one (a retry, a slow save landing late) is answered with the kept one.
@@ -699,23 +703,39 @@ class ApiServer(
             ?: request.inReplyTo?.let(Ids::accountOf)
             ?: shown.firstOrNull()
             ?: return send(ex, 503, mapOf("error" to "Mail isn't signed in to any account."))
-        if (account !in shown) return send(ex, 400, mapOf("error" to "Mail isn't signed in to ${Ids.emailOf(account)}."))
+        // Nothing goes now; but an earlier try may have, and isn't said not to.
+        fun notNow(status: Int, why: String) = send(ex, status, mapOf("error" to why) + if (accounts?.mayHaveGone(account, request) == true) mapOf("uncertain" to true) else emptyMap())
+        if (account !in shown) return notNow(400, "Mail isn't signed in to ${Ids.emailOf(account)}.")
         val service = accounts?.serviceOf(account) ?: "Gmail"
-        val outbox = outboxOf(account) ?: return send(ex, 503, mapOf("error" to "Mail isn't connected to $service for ${Ids.emailOf(account)}. Sign in again in Settings."))
+        val outbox = outboxOf(account) ?: return notNow(503, "Mail isn't connected to $service for ${Ids.emailOf(account)}. Sign in again in Settings.")
         try {
             val sent = outbox.deliver(account, request)
+            // Changed since the try that went: those words are kept as a draft of their own, to send as a new message.
+            if (sent.edited) {
+                val draft = try {
+                    val id = java.util.UUID.nameUUIDFromBytes("${request.sendId}:${request.digest(account)}".toByteArray()).toString()
+                    store.keepEdited(request.asDraft(id, account, request.inReplyTo?.let { store.messages(listOf(it)).firstOrNull()?.threadId }), request.draft)
+                } catch (_: Exception) {
+                    // Left in the Outbox as it is, with nothing lost; asked again, this is tried again.
+                    return send(ex, 500, mapOf("error" to "An earlier try sent it as it was before you changed it, and Mail couldn't keep your changes as a draft. Check that this computer's disk has room, then press Send again.", "uncertain" to true))
+                }
+                return send(ex, 200, mapOf("id" to sent.id, "already" to true) + (draft?.let { mapOf("draft" to it.json()) }.orEmpty()))
+            }
             // Sent: its draft goes now, whether or not the app is still there to say so. Never before: a send that
             // fails, or may not have gone, keeps it.
             // A draft that can't be deleted is no reason to answer that the message wasn't sent: it comes back at the next
             // start, its send then a retry, looked for before it is sent again.
             request.draft?.let { draft ->
-                runCatching { store.removeDraft(draft, DraftTombstoneNode.SENT) }.onFailure { sentDrafts += draft }
+                runCatching { store.removeSent(draft, SendNode(SendNode.idOf(account, request.sendId), account, request.sendId, SendNode.FILED, draft, sent.id, 0, request.digest(account))) }.onFailure { sentDrafts += draft }
             }
             send(ex, 200, if (sent.already) mapOf("id" to sent.id, "already" to true) else mapOf("id" to sent.id))
         } catch (e: SendRefusedException) {
             send(ex, 400, mapOf("error" to e.message))
         } catch (e: SendUncertainException) {
-            log("A send from ${Ids.emailOf(account)} may have gone: ${e.message}${e.cause?.let { " (${it.javaClass.simpleName})" }.orEmpty()}")
+            // Looked for, its words can name who it goes to (an address the server turned down): not logged.
+            log("A send from ${Ids.emailOf(account)} may have gone: ${if (e.looked) "looked for, and not found" else e.message}${e.cause?.let { " (${it.javaClass.simpleName})" }.orEmpty()}")
+            // Not found: nothing more will tell, so the person decides. Send again is then that decision.
+            if (e.looked) return send(ex, 502, mapOf("error" to "${e.message}. Send again in the Outbox sends it now, a second time if it did.", "uncertain" to true, "looked" to true))
             send(ex, 502, mapOf("error" to "Mail can't tell yet whether it went (${e.message}). Look in Sent; Send again won't send it twice.", "uncertain" to true))
         } catch (_: SendTooSlowException) {
             send(ex, 503, mapOf("error" to "$service was too slow to take it just now. Nothing was sent; try again in a moment."))

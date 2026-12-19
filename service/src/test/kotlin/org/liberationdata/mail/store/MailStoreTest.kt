@@ -40,6 +40,35 @@ class MailStoreTest {
         MessageNode(id = Ids.message(acct, id), account = acct, providerId = id, threadId = Ids.thread(acct, thread), listOrder = order)
 
     @Test
+    fun `how a send went is forgotten once it is old and its draft is gone, and with its account`() {
+        fun sent(id: String, at: Long, state: String, draft: String?) = store.saveSend(SendNode(SendNode.idOf(acct, id), acct, id, state, draft, at = at))
+        store.saveDraftIfNewer(DraftNode(id = "d1", rev = 1, account = acct, kind = "new", route = "new", sendId = "s1", modifiedAt = 1))
+        sent("s1", 1, SendNode.LEFT, "d1")
+        sent("s2", 1, SendNode.FILED, "d2")
+        sent("s3", 1, SendNode.LEFT, null)
+        sent("s4", 9, SendNode.FILED, "d4")
+        store.pruneSends(before = 5)
+        // A draft kept may still be sent: what is known of it stays as long.
+        assertEquals(listOf(true, false, false, true), listOf("s1", "s2", "s3", "s4").map { store.sends(it).isNotEmpty() })
+        store.removeAccount(acct)
+        assertTrue(store.sends("s1").isEmpty())
+        // A send still going as its account was signed out of leaves nothing behind.
+        sent("s5", 9, SendNode.LEFT, null)
+        assertTrue(store.sends("s5").isEmpty())
+    }
+
+    @Test
+    fun `words changed in a message that went are told from what went, though that it went couldn't be written`() {
+        fun draft(rev: Long, html: String) = DraftNode(id = "d1", rev = rev, account = acct, kind = "new", route = "new", html = html, sendId = "s1", modifiedAt = 1)
+        val handed = SendNode.digestOf("s1", acct, "", "", "", "<p>Friday</p>")
+        for (state in listOf(SendNode.LEFT, SendNode.FILED)) {
+            store.saveSend(SendNode(SendNode.idOf(acct, "s1"), acct, "s1", state, "d1", at = 1, digest = handed))
+            store.removeDraft("d1", DraftTombstoneNode.SENT, rev = 1)
+            assertEquals(listOf(false, true), listOf("<p>Friday</p>", "<p>Saturday</p>").map { store.changedSinceSent(draft(2, it)) }, state)
+        }
+    }
+
+    @Test
     fun `stubs, then fetched messages, give threads by place`() {
         store.saveStubs(acct, listOf(stub("m3", "t2", 0), stub("m2", "t1", 1), stub("m1", "t1", 2)))
         assertEquals(listOf("m3", "m2", "m1"), store.unfetched(acct, 10).map { it.providerId })

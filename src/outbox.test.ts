@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createOutbox, originalRoute, reopen, setComposeOpener, takenBack } from './outbox'
+import type { Draft } from './drafts'
 import type { OutboxEvent } from './outbox'
 import type { Outgoing, SendResult } from './source'
 
@@ -76,6 +77,47 @@ describe('the Outbox', () => {
     await vi.advanceTimersByTimeAsync(0)
     expect(sent).toEqual([message(), { ...message(), retry: true }])
     expect(box.items).toHaveLength(0)
+  })
+
+  it('sends one that may have gone and was looked for only when Send again is pressed after that was said', async () => {
+    const lost: SendResult = { sent: false, error: 'lost', uncertain: true }
+    const looked: SendResult = { sent: false, error: "It isn't in Sent.", uncertain: true, looked: true }
+    const { box, sent } = make(lost, looked, looked, lost)
+    const id = message().sendId
+    box.add(item())
+    await vi.advanceTimersByTimeAsync(10_000)
+    // Only told it can't tell: Send again looks, and sends nothing of its own accord.
+    box.retry(id)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(sent.at(-1)).toEqual({ ...message(), retry: true })
+    expect(box.items[0]!.state).toEqual({ k: 'failed', error: "It isn't in Sent.", uncertain: true, looked: true })
+    // The rest of a double press, before it can have been read, isn't an answer to it.
+    const tries = sent.length
+    box.retry(id)
+    await vi.advanceTimersByTimeAsync(999)
+    expect(sent).toHaveLength(tries)
+    // Taken back to Compose and sent from there: it is asked again.
+    const back = box.takeBack(id)!
+    box.add({ message: back.message, route: back.route, toShown: back.toShown, tries: back.tries })
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(sent.at(-1)).toEqual({ ...message(), retry: true })
+    // Told so, and pressed: sent all the same. Lost again, the next press only looks.
+    await vi.advanceTimersByTimeAsync(1_000)
+    box.retry(id)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(sent.at(-1)).toEqual({ ...message(), retry: true, anyway: true })
+    box.retry(id)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(sent.at(-1)).toEqual({ ...message(), retry: true })
+    expect(box.items).toHaveLength(0)
+  })
+
+  it('hands on the draft kept of what was changed since the try that went', async () => {
+    const draft = { id: 'd2' } as Draft
+    const { box, events } = make({ sent: true, id: 's1', already: true, draft })
+    box.add(item())
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(events.at(-1)).toMatchObject({ kind: 'sent', already: true, draft })
   })
 
   it("keeps a message whose send threw as not sent, uncertain, so it isn't stuck going and can be tried again", async () => {

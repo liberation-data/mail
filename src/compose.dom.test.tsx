@@ -1,9 +1,11 @@
 // @vitest-environment happy-dom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { App, desk } from './app'
-import { drafts } from './drafts'
-import { outbox } from './outbox'
+import { closedDrafts, drafts } from './drafts'
+import type { Draft } from './drafts'
+import { outbox, reopen } from './outbox'
+import type { OutboxEvent } from './outbox'
 import { OutboxList } from './outboxView'
 import { THREADS } from './data'
 
@@ -36,6 +38,71 @@ async function write(form: HTMLElement, text: string) {
     await new Promise(r => setTimeout(r, 50))
   })
 }
+
+describe('what became of a message', () => {
+  afterEach(cleanup)
+
+  it("found to have gone before, it names nobody: To may have been changed since, and that didn't go", () => {
+    const watch = vi.spyOn(outbox, 'watch')
+    render(<App />)
+    const heard = watch.mock.calls.map(c => c[0])
+    watch.mockRestore()
+    const message = { to: 'new@example.org', subject: 'Hi', text: '', html: '', sendId: 'id-0000000000000009' }
+    act(() => heard.forEach(h => h({ kind: 'sent', already: true, item: { message, route: 'new', toShown: 'new@example.org', state: { k: 'sending' }, tries: 1 } })))
+    expect(screen.getByText(/An earlier try had sent this message/).textContent).toBe("An earlier try had sent this message, so it wasn't sent again. See it in Sent.")
+  })
+
+  it("Send again is disabled for the first second a person is told it may have gone, so a press then isn't ignored without a word", async () => {
+    vi.useFakeTimers()
+    const message = { to: 'tess@example.org', subject: 'Hi', text: '', html: '', sendId: 'id-0000000000000011' }
+    const told = (toldAt: number) => [{ message, route: 'new', toShown: 'tess@example.org', tries: 2, toldAt, state: { k: 'failed', error: 'Why.', uncertain: true, looked: true } as const }]
+    const items = vi.spyOn(outbox, 'items', 'get').mockReturnValue(told(Date.now()))
+    const button = () => screen.getByRole<HTMLButtonElement>('button', { name: 'Send again' })
+    try {
+      render(<OutboxList />)
+      expect(button().disabled).toBe(true)
+      act(() => void vi.advanceTimersByTime(1000))
+      expect(button().disabled).toBe(false)
+      cleanup()
+      // Told a while ago, and only looked at now.
+      items.mockReturnValue(told(Date.now() - 5000))
+      render(<OutboxList />)
+      expect(button().disabled).toBe(false)
+    } finally {
+      items.mockRestore()
+      vi.useRealTimers()
+    }
+  })
+
+  it("found to have gone before it was changed, the change is in Drafts, and the toast says so and opens it", async () => {
+    const watch = vi.spyOn(outbox, 'watch')
+    render(<App />)
+    const heard = watch.mock.calls.map(c => c[0])
+    watch.mockRestore()
+    const message = { to: 'new@example.org', subject: 'Hi', text: '', html: '<p>Friday, then.</p>', sendId: 'id-0000000000000010', draft: 'old-draft' }
+    const draft: Draft = {
+      id: 'new-draft', rev: 1, account: null, kind: 'new', route: 'new', threadId: null, inReplyTo: null, to: 'new@example.org', cc: '', bcc: '', subject: 'Hi',
+      html: '<p>Friday, then.</p>', attachments: [], sendId: null, open: false, modifiedAt: 1,
+    }
+    // app.tsx's own watcher was there before this one was spied on.
+    const kept = (e: OutboxEvent) => void (e.draft && drafts.add(e.draft))
+    const tell = () => act(() => [...heard, kept].forEach(h => h({ kind: 'sent', already: true, draft, item: { message, route: 'new', toShown: 'new@example.org', state: { k: 'sending' }, tries: 1 } })))
+    tell()
+    expect(closedDrafts(drafts.items, null).map(d => d.id)).toEqual(['new-draft'])
+    const toast = screen.getByText(/An earlier try had sent this message/)
+    expect(toast.textContent).toBe("An earlier try had sent this message, so it wasn't sent again. What you changed since didn't go: it's kept in Drafts, as a new message.")
+    fireEvent.click(within(toast.closest<HTMLElement>('.desk-toast')!).getByRole('button', { name: 'Open draft' }))
+    const form = document.querySelector<HTMLElement>('form.compose')!
+    expect(within(form).getByLabelText<HTMLInputElement>('To').value).toBe('new@example.org')
+    expect(form.textContent).toContain('Friday, then.')
+    // Open in its window now: the toast's button opens no second one.
+    tell()
+    act(() => drafts.opened('new-draft'))
+    fireEvent.click(screen.getByRole('button', { name: 'Open draft' }))
+    expect(document.querySelectorAll('form.compose')).toHaveLength(1)
+    fireEvent.click(within(form).getByRole('button', { name: 'Discard' }))
+  })
+})
 
 describe('Compose, in its window', () => {
   beforeEach(() => void render(<App />))
@@ -167,6 +234,38 @@ describe('Compose, in its window', () => {
     const again = open(`draft:${drafts.items[0]!.id}`)
     await settle()
     expect(bar(again.form())).toContain('Saturday')
+  })
+
+  it('taken back from the Outbox and sent as it was, it is the same message: not one changed since', async () => {
+    const { form } = open('reply:t-agent')
+    type(form(), 'To', 'tess@example.org')
+    await write(form(), 'Friday works')
+    fireEvent.submit(form())
+    const { message } = outbox.items[0]!
+    expect(message.html).toMatch(/Friday works.*<blockquote/s)
+    act(() => void reopen(message.sendId))
+    await settle()
+    fireEvent.submit(form())
+    expect(outbox.items.map(i => i.message)).toEqual([message])
+  })
+
+  it('spaces the editor drops as it opens a message again are no change of the person\'s, nor are they lost', async () => {
+    const { form } = open()
+    type(form(), 'To', 'tess@example.org')
+    await write(form(), 'Friday works.  See you there. ')
+    fireEvent.submit(form())
+    const { message } = outbox.items[0]!
+    expect(message.html).toBe('<p>Friday works.  See you there. </p>')
+    act(() => void reopen(message.sendId))
+    await settle()
+    fireEvent.submit(form())
+    expect(outbox.items.map(i => i.message.html)).toEqual([message.html])
+    // Changed, it is what the editor holds.
+    act(() => void reopen(message.sendId))
+    await settle()
+    await write(form(), 'Saturday works. ')
+    fireEvent.submit(form())
+    expect(outbox.items.map(i => i.message.html)).toEqual(['<p>Saturday works. </p>'])
   })
 
   it('a message in the Outbox: its buttons are named by what they do, and described by who it goes to and its subject', async () => {

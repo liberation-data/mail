@@ -8,6 +8,8 @@ import java.util.concurrent.TimeUnit
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
 
 /** Each message sent once, however often, and whenever, it is asked for. */
 class OnceOutboxTest {
@@ -80,7 +82,7 @@ class OnceOutboxTest {
         val once = OnceOutbox(inner(SendUncertainException("lost")), find = { account, id -> looked += account to id; found })
         assertFailsWith<SendUncertainException> { once.send("a", request) }
         // Not in Gmail (yet): still uncertain, and not sent again.
-        assertFailsWith<SendUncertainException> { once.send("a", request) }
+        assertTrue(assertFailsWith<SendUncertainException> { once.send("a", request) }.looked)
         assertEquals(1, sends.size)
         // Gmail has it: it was sent.
         found = "gm42"
@@ -98,7 +100,34 @@ class OnceOutboxTest {
     }
 
     @Test
-    fun `a retry this service has no outcome for (a restart, or a day later) is looked for before it is sent`() {
+    fun `one that may have gone and isn't found is sent when the person asks for it all the same, once for each time`() {
+        val once = OnceOutbox(inner(SendUncertainException("lost"), SendUncertainException("lost again")), find = { _, _ -> null })
+        // Asked for before anything was lost, it means nothing: the first try sends, and is the only one.
+        assertFailsWith<SendUncertainException> { once.send("a", request.copy(anyway = true)) }
+        assertFailsWith<SendUncertainException> { once.send("a", request.copy(retry = true)) }
+        assertEquals(1, sends.size)
+        // Lost again: the person's word was for that try only.
+        assertFalse(assertFailsWith<SendUncertainException> { once.send("a", request.copy(retry = true, anyway = true)) }.looked)
+        assertTrue(assertFailsWith<SendUncertainException> { once.send("a", request.copy(retry = true)) }.looked)
+        assertEquals(2, sends.size)
+        assertEquals(Delivered("sent1"), once.deliver("a", request.copy(retry = true, anyway = true)))
+        assertEquals(3, sends.size)
+    }
+
+    @Test
+    fun `asked for all the same, it is still looked for first, and not sent when it is found, or can't be looked for`() {
+        var lookup: () -> String? = { "gm42" }
+        val once = OnceOutbox(inner(SendUncertainException("lost")), find = { _, _ -> lookup() })
+        assertFailsWith<SendUncertainException> { once.send("a", request) }
+        lookup = { throw java.io.IOException("Gmail unreachable") }
+        assertFalse(assertFailsWith<SendUncertainException> { once.send("a", request.copy(retry = true, anyway = true)) }.looked)
+        lookup = { "gm42" }
+        assertEquals(Delivered("gm42", already = true), once.deliver("a", request.copy(retry = true, anyway = true)))
+        assertEquals(1, sends.size)
+    }
+
+    @Test
+    fun `a retry this service knows nothing of is looked for before it is sent`() {
         var found: String? = "gm42"
         val once = OnceOutbox(inner(), find = { _, _ -> found })
         assertEquals("gm42", once.send("a", request.copy(retry = true)))
@@ -117,7 +146,8 @@ class OnceOutboxTest {
         assertEquals(Delivered("sent1"), once.deliver("a", request))
         assertEquals(Delivered("sent1", already = true), once.deliver("a", request))
         // Looked for and found; looked for, not found, and so sent now.
-        assertEquals(Delivered("gm42", already = true), OnceOutbox(inner(), find = { _, _ -> "gm42" }).deliver("a", request.copy(retry = true)))
+        // Nothing is known of what that try said: what is there now may not have gone.
+        assertEquals(Delivered("gm42", already = true, edited = true), OnceOutbox(inner(), find = { _, _ -> "gm42" }).deliver("a", request.copy(retry = true)))
         assertEquals(Delivered("sent1"), OnceOutbox(inner(), find = { _, _ -> null }).deliver("a", request.copy(retry = true)))
         // An answer lost, then found.
         val lost = OnceOutbox(inner(SendUncertainException("lost")), find = { _, _ -> "gm43" })
@@ -169,14 +199,73 @@ class OnceOutboxTest {
     }
 
     @Test
-    fun `messages are told apart by their send id and account, and are forgotten after a day`() {
+    fun `messages are told apart by their send id, and are forgotten after 30 days`() {
         var now = 0L
-        val once = OnceOutbox(inner("s1", "s2", "s3", "s4"), find = { _, _ -> null }, clock = { now })
+        val once = OnceOutbox(inner("s1", "s2", "s3"), find = { _, _ -> null }, clock = { now }, outcomes = OnceOutbox.Outcomes(clock = { now }))
         assertEquals("s1", once.send("a", request))
         assertEquals("s2", once.send("a", request.copy(sendId = "7c1d2e3f-0a9b-4c8d")))
-        assertEquals("s3", once.send("b", request))
-        now += Duration.ofDays(1).toMillis() + 1
-        assertEquals("s4", once.send("a", request))
+        now += Duration.ofDays(30).toMillis() + 1
+        assertEquals("s3", once.send("a", request))
+    }
+
+    @Test
+    fun `one that may have gone from one account isn't sent from another until the person says so, nor one that went`() {
+        val once = OnceOutbox(inner(SendUncertainException("lost")), find = { _, _ -> null })
+        assertFailsWith<SendUncertainException> { once.send("gmail:a@example.org", request) }
+        // Edited, with another From.
+        val asked = assertFailsWith<SendUncertainException> { once.send("gmail:b@example.org", request.copy(retry = true)) }
+        assertTrue(asked.looked)
+        assertEquals("The connection was lost, or Mail stopped, as it was being sent. It may have gone from a@example.org: look in that account's Sent", asked.message)
+        assertEquals(1, sends.size)
+        assertEquals("sent1", once.send("gmail:b@example.org", request.copy(retry = true, anyway = true)))
+        assertEquals(Delivered("sent1", already = true, edited = true), once.deliver("gmail:a@example.org", request.copy(retry = true)))
+        assertEquals(2, sends.size)
+    }
+
+    @Test
+    fun `one turned down from one account is sent from another with nothing asked`() {
+        val once = OnceOutbox(inner(NotSentException("no")), find = { _, _ -> error("not needed") })
+        assertFailsWith<NotSentException> { once.send("gmail:a@example.org", request) }
+        assertEquals("sent1", once.send("gmail:b@example.org", request.copy(retry = true)))
+    }
+
+    @Test
+    fun `it says whether the message was changed since the try that went`() {
+        val changes = listOf(request.copy(to = "kai@example.org"), request.copy(cc = "kai@example.org"), request.copy(subject = "Hi again"), request.copy(html = "<p>Hello!</p>"))
+        val once = OnceOutbox(inner(), find = { _, _ -> null })
+        once.send("a", request)
+        for (changed in changes) assertEquals(Delivered("sent1", already = true, edited = true), once.deliver("a", changed), changed.toString())
+        assertEquals(Delivered("sent1", already = true, edited = true), once.deliver("b", request))
+        assertEquals(Delivered("sent1", already = true), once.deliver("a", request.copy(to = " tess@example.org ", retry = true)))
+        // Found by looking, after its answer was lost.
+        var found: String? = null
+        val lost = OnceOutbox(inner(SendUncertainException("lost"), SendUncertainException("lost")), find = { _, _ -> found })
+        assertFailsWith<SendUncertainException> { lost.send("a", request) }
+        // Two versions may each have gone: whichever is found, the other's words may not have.
+        assertFailsWith<SendUncertainException> { lost.send("a", changes[3].copy(anyway = true)) }
+        found = "gm1"
+        repeat(2) { assertEquals(Delivered("gm1", already = true, edited = true), lost.deliver("a", changes[3])) }
+        assertEquals(3, sends.size)
+    }
+
+    @Test
+    fun `asked for from another account, or changed, while it is still being sent, it isn't sent beside that, nor said to have gone as it is now`() {
+        for ((account, changed) in listOf("b" to request, "a" to request.copy(html = "<p>Changed</p>"))) {
+            sends.clear()
+            val gate = CountDownLatch(1)
+            val outcomes = OnceOutbox.Outcomes()
+            fun once() = OnceOutbox(inner(gate = gate), find = { _, _ -> null }, outcomes = outcomes)
+            val pool = Executors.newFixedThreadPool(2)
+            val first = pool.submit<Delivered> { once().deliver("a", request) }
+            while (sends.isEmpty()) Thread.sleep(5)
+            val second = pool.submit<Delivered> { once().deliver(account, changed.copy(retry = true)) }
+            Thread.sleep(100)
+            gate.countDown()
+            assertEquals(Delivered("sent1"), first.get(5, TimeUnit.SECONDS))
+            assertEquals(Delivered("sent1", already = true, edited = true), second.get(5, TimeUnit.SECONDS))
+            assertEquals(1, sends.size)
+            pool.shutdown()
+        }
     }
 
     @Test
