@@ -347,7 +347,8 @@ export function Compose() {
 
   const draft = () => {
     setDrafting(true)
-    const answered = answeredMessage(thread)
+    // Whoever the reply answers, not someone who has written since; no name once that message isn't here.
+    const answered = inReplyTo ? thread?.messages.find(m => m.id === inReplyTo) : answeredMessage(thread)
     // A pause like a small local model's: the draft streams in, above the quote.
     // The prototype's own threads have written drafts; real mail gets the stand-in, in the account's own name.
     const text =
