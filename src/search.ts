@@ -322,6 +322,10 @@ export function chips(f: Filters): string[] {
   ]
 }
 
+/** What a search that found nothing says: how to find more, of what was asked. With no topic there are no words to leave out. */
+export const nothingFound = (f: Filters): string =>
+  f.topic.length ? 'Nothing matches. Try fewer words.' : chips(f).length > 1 ? 'No mail matches all of these. Try fewer.' : 'No mail matches. Try another search.'
+
 /** The words to mark in a passage: each topic word, or the near word that stood in for it. */
 export function marks(text: string, topic: readonly string[]): string[] {
   const t = text.toLowerCase()

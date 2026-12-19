@@ -28,7 +28,7 @@ import { filesIn, filesMatching, foundIn, MediaGrid, mediaEmpty, threadsOf } fro
 import type { Found, MediaKind } from './others'
 import { Reader } from './reader'
 import type { CardActions } from './senderCard'
-import { ANSWERS, chips, foundLabel, hitSections, isQuestion, literal, marks, search, understand } from './search'
+import { ANSWERS, chips, foundLabel, hitSections, isQuestion, literal, marks, nothingFound, search, understand } from './search'
 import type { Filters, Hit } from './search'
 import { asConversations, backToInbox, moveBack, MOVE_BACK_LABEL, splitOff, SPLIT_LABEL, conversationById, conversationOf, markRead, moveTo, onChangeFailed, placeOf, readerThread, rowHolding, rowKept, rowThreads, setFlagged, setUnread, threadById, threadCount, threadsIn, undo, useThreads } from './store'
 import type { ViewId } from './store'
@@ -198,6 +198,8 @@ export function MailWindow({
   const searchesService = SOURCE === 'service' && searchFilters !== null && asksService(searchFilters)
   /** The service is still to answer this search. */
   const searching = searchesService && remote?.filters !== searchFilters
+  /** The service couldn't search: only what is here was, so "Nothing matches" isn't known. */
+  const searchFailed = searchesService && !searching && !remote?.hits
   useEffect(() => {
     if (!searchesService || !searchFilters) return
     const abort = new AbortController()
@@ -880,8 +882,10 @@ export function MailWindow({
           place: VIEWS[view],
           empty: nothingYet ? (
             <SearchWait />
+          ) : searchFailed ? (
+            <p>Mail couldn’t search all your mail. Try again in a moment.</p>
           ) : filters ? (
-            <p>Nothing matches. Try fewer words.</p>
+            <p>{nothingFound(filters)}</p>
           ) : unreadOnly ? (
             <p>No unread mail in {VIEWS[view]}.</p>
           ) : view === 'drafts' ? (
@@ -947,7 +951,7 @@ export function MailWindow({
         ) : undefined
       }
       items={files}
-      empty={mediaBrowse ? (mediaAsks ? mediaEmpty(mediaKind, mediaQuery) : listEmpty({ loaded: placeLoaded, failed: placeFailed, searching: false, place: VIEWS.media, empty: mediaEmpty(mediaKind, mediaQuery) })) : nothingYet ? null : undefined}
+      empty={mediaBrowse ? (mediaAsks ? mediaEmpty(mediaKind, mediaQuery) : listEmpty({ loaded: placeLoaded, failed: placeFailed, searching: false, place: VIEWS.media, empty: mediaEmpty(mediaKind, mediaQuery) })) : nothingYet || searchFailed ? null : undefined}
       // Narrowed, real mail: the next page of what the service found (none until its first answer), not of Media.
       onEndReached={mediaServed ? narrowedMedia.scrolledToEnd : mediaAsks ? undefined : more}
       // As a row chosen (`open`): the message takes the grid's place, and no row of the list's is remembered.

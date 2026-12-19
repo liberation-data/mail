@@ -465,7 +465,47 @@ describe('Mail opens where it was left', () => {
     expect(count()).toBe('0 found')
   })
 
-  it('a search the service fails ends with what is here (issue #135)', async () => {
+  it('nothing unread: its words fit a search that has none, once the service has answered (issue #135)', async () => {
+    await start()
+    const letGo = hold('/api/search')
+    await searchFor('unread')
+    expect(document.querySelector('.list-empty')?.textContent).toBe('')
+    await letGo()
+    await waitFor(() => expect(document.querySelector('.list-empty')?.textContent).toBe('No mail matches. Try another search.'))
+  })
+
+  it('a search left for another and typed again, and one cleared and typed again, each end with an answer (issue #135)', async () => {
+    await start()
+    const said = () => document.querySelector('.list-empty')?.textContent
+    const letGo = hold('/api/search')
+    await searchFor('elsewhere')
+    await waitFor(() => expect(searches()).toHaveLength(1))
+    await searchFor('elsewhere now')
+    await searchFor('elsewhere')
+    await waitFor(() => expect(searches()).toHaveLength(2))
+    expect(said()).not.toContain('Nothing matches')
+    await letGo()
+    await waitFor(() => expect(said()).toBe('Nothing matches. Try fewer words.'))
+    await searchFor('')
+    await searchFor('elsewhere')
+    expect(said()).toBe('')
+    await waitFor(() => expect(said()).toBe('Nothing matches. Try fewer words.'))
+    expect(searches()).toHaveLength(3)
+  })
+
+  it('Media in a search: the grid says nothing matches only once the service has answered, and the wait is said once (issue #135)', async () => {
+    await start()
+    const letGo = hold('/api/search')
+    await searchFor('elsewhere')
+    fireEvent.click(screen.getByRole('radio', { name: 'Media' }))
+    await waitFor(() => expect(screen.getAllByText('Searching all mail')).toHaveLength(1))
+    expect(screen.queryByText('No pictures or files match.')).toBeNull()
+    await letGo()
+    await waitFor(() => expect(screen.getByText('No pictures or files match.')).toBeTruthy())
+    expect(screen.queryByText('Searching all mail')).toBeNull()
+  })
+
+  it('a search the service fails ends with what is here, and with nothing here says so, not "Nothing matches" (issue #135)', async () => {
     await start()
     vi.spyOn(console, 'warn').mockImplementation(() => {})
     const real = vi.mocked(fetch).getMockImplementation()!
@@ -475,7 +515,7 @@ describe('Mail opens where it was left', () => {
     await settle()
     expect(listedNow()).toHaveLength(mail.length)
     await searchFor('elsewhere')
-    await waitFor(() => expect(document.querySelector('.list-empty')?.textContent).toBe('Nothing matches. Try fewer words.'))
+    await waitFor(() => expect(document.querySelector('.list-empty')?.textContent).toBe('Mail couldn’t search all your mail. Try again in a moment.'))
   })
 
   it('an unread search with words: one read while the service was asked stays, though its answer leaves it out (issue #135)', async () => {
