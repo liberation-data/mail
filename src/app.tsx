@@ -34,7 +34,7 @@ import { QuickLook, quickLookTitle } from './quickLook'
 import { DOWNLOAD_CHOICES, setDownloadChoice, useDownloadChoice } from './attachments'
 import type { DownloadChoice } from './attachments'
 import { useCanUndo } from './store'
-import { archiveKey, Commands, MODELS, setPictureLookups } from './ui'
+import { archiveKey, Commands, isEditing, MODELS, setPictureLookups } from './ui'
 import { openedElsewhere, originalRoute, outbox, setComposeOpener } from './outbox'
 import { draftIdOf, drafts, reopenDrafts, serverDraftOf } from './drafts'
 import { OutboxToasts } from './outboxView'
@@ -185,27 +185,33 @@ const quitItems = (): MenuItem[] => {
 const OLDER_KEYS = { 'mod+alt+f': Commands.findInMail, 'mod+alt+n': AppCommands.compose }
 
 const CLOSE_KEY = parseShortcut('mod+w')
-/** Keys that act once however long they are held: Ctrl+W on a message would go on to close Mail. */
-const ONCE_KEYS = [CLOSE_KEY, ...['mod+m', 'mod+n', 'mod+alt+n'].map(parseShortcut)]
+/**
+ * Keys that act once however long they are held: Ctrl+W on a message would go on to close Mail, Archive to file the
+ * conversations below, and Flag and Mark as unread to go back and forth. Undo repeats, as everywhere.
+ */
+const ONCE_KEYS = [CLOSE_KEY, ...['mod+m', 'mod+n', 'mod+alt+n', 'mod+shift+l', 'mod+shift+m', archiveKey()].map(parseShortcut)]
+/** Move to Trash's keys: Ctrl+Backspace, and either alone in the list. In a text field they are the field's, and repeat. */
+const TRASH_KEYS = ['Backspace', 'Delete']
+const actsOnce = (e: KeyboardEvent) => (TRASH_KEYS.includes(e.key) ? !isEditing() : ONCE_KEYS.some(k => matchesShortcut(e, k)))
 
 /**
- * An app's window keys, seen before Desk's menus or a Mac's menu bar, which leave a key the page has taken: a held one
- * acts once, and Close window closes an open menu, popover or sheet first, as Escape does, not the window under it.
+ * Mail's keys, seen before Desk's menus or a Mac's menu bar, which leave a key the page has taken: a held one acts
+ * once, and in an [app], Close window closes an open menu, popover or sheet first, as Escape does, not the window
+ * under it.
  */
-function useWindowKeys(on: boolean) {
+function useWindowKeys(app: boolean) {
   useEffect(() => {
-    if (!on) return
     const onKey = (e: KeyboardEvent) => {
       if (!e.key) return
-      if (e.repeat && ONCE_KEYS.some(k => matchesShortcut(e, k))) return e.preventDefault()
-      if (!matchesShortcut(e, CLOSE_KEY)) return
+      if (e.repeat && actsOnce(e)) return e.preventDefault()
+      if (!app || !matchesShortcut(e, CLOSE_KEY)) return
       // Desk's open layers listen for Escape on the document; it doesn't bubble, so nothing else takes it for its own.
       const front = document.querySelector(`[data-desk-window="${CSS.escape(focusedId(desk.getState()) ?? '')}"]`) ?? document.body
       if (!front.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', cancelable: true }))) e.preventDefault()
     }
     globalThis.addEventListener('keydown', onKey, true)
     return () => globalThis.removeEventListener('keydown', onKey, true)
-  }, [on])
+  }, [app])
 }
 
 function MailMenuBar() {
