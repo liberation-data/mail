@@ -190,13 +190,23 @@ class MailStore(file: Path) : AutoCloseable {
             .bind(mapOf("h" to hash)).transform(PictureNode::class.java),
     ).firstOrNull { it.account in accounts && it.file != null }
 
-    /** Keeps [p], replacing what was kept for its account and domain. Gives the file it replaced, if any, to delete. */
+    /** The threads with mail of [account] that passed DMARC for [domain]: those that show its logo. */
+    private fun threadsPassing(account: String, domain: String): List<String> = pm.query(
+        QuerySpecification.withStatement("MATCH (m:Message {dmarcDomain: \$d}) WHERE m.account = \$a RETURN DISTINCT m.threadId")
+            .bind(mapOf("d" to domain, "a" to account)).transform(String::class.java),
+    )
+
+    /**
+     * Keeps [p], replacing what was kept for its account and domain; an open window is told of a new logo's threads.
+     * Gives the file it replaced, if any, to delete.
+     */
     fun savePicture(p: PictureNode): String? = transaction {
         val before = pm.query(
             QuerySpecification.withStatement("MATCH (p:Picture {id: \$id}) RETURN properties(p)").bind(mapOf("id" to p.id)).transform(PictureNode::class.java),
         ).firstOrNull()
         exec("MATCH (p:Picture {id: \$id}) DETACH DELETE p", mapOf("id" to p.id))
         gom.saveAll(listOf(p))
+        if (p.hash != null && p.hash != before?.hash) changed(Changes.Kind.CONTENT, threadsPassing(p.account, p.domain))
         before?.file?.takeIf { it != p.file }
     }
 

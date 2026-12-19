@@ -4,9 +4,10 @@ import { describe, expect, it, vi } from 'vitest'
 import { ORIGIN, appHandler } from './app-protocol.cjs'
 import { createDraftFlush } from './draft-flush.cjs'
 import {
-  LINUX_EDGE, PAINT_WAIT_MS, SPLASH_FADE_MS, SPLASH_PAGE, SPLASH_SIZE, askGoneOn, bringForward, fadeSteps, handOver, pageStep, reopenAt, showWhenPainted, shownPage,
+  LINUX_EDGE, PAINT_WAIT_MS, SPLASH_FADE_MS, SPLASH_PAGE, SPLASH_SIZE, askGoneOn, bringForward, fadeSteps, goneQuestion, handOver, oneStart, pageStep, reopenAt, showWhenPainted, shownPage,
   splashEdge, splashOptions, splashUrl, startUp, watchSplash,
 } from './start-up.cjs'
+import { exitedBeforeAnswer } from './service.cjs'
 
 /* #51: a dock click showed nothing until the service answered, seconds on a large mailbox. #57: a splash of its own. */
 
@@ -116,6 +117,105 @@ describe('startUp: the splash first, then the service, then Mail’s window', ()
       failed: vi.fn(),
     })
     expect(steps).toEqual(['service', 'page'])
+  })
+})
+
+describe('Try again after a failed start (#56)', () => {
+  /** A run of startUp whose service the test answers or fails, on a splash that says each step. */
+  function mail({ quitting = () => false } = {}) {
+    const steps = []
+    const services = []
+    const starts = oneStart((openSplash, minMs = 0) => startUp({
+      openSplash, minMs, quitting,
+      start: () => {
+        const service = deferred()
+        services.push(service)
+        steps.push('service starting')
+        return service.promise
+      },
+      showPage: async () => steps.push('page'),
+      showFailure: async error => steps.push(`failed: ${error.message}`),
+      failed: error => steps.push(`dialog: ${error.message}`),
+    }))
+    return { steps, services, starts, splash: () => steps.push('splash starting') }
+  }
+
+  it('starts the service again in the same splash, says a second failure’s own reason, then opens Mail’s window once', async () => {
+    const { steps, services, starts, splash } = mail()
+    const first = starts.begin(splash)
+    services[0].reject(new Error('no Java'))
+    expect(await first).toBe(false)
+    const second = starts.again(splash)
+    await tick()
+    services[1].reject(new Error('database held'))
+    await second
+    const third = starts.again(splash)
+    await tick()
+    services[2].resolve()
+    expect(await third).toBe(true)
+    expect(steps).toEqual([
+      'splash starting', 'service starting', 'failed: no Java',
+      'splash starting', 'service starting', 'failed: database held',
+      'splash starting', 'service starting', 'page',
+    ])
+  })
+
+  it('never starts two services: pressed twice it starts once, and not before one still going has ended', async () => {
+    const { steps, services, starts, splash } = mail()
+    const first = starts.begin(splash)
+    expect(starts.begin(splash)).toBe(first)
+    const pressed = [starts.again(splash), starts.again(splash)]
+    await tick()
+    expect(services).toHaveLength(1)
+    services[0].reject(new Error('stopped'))
+    await first
+    await tick()
+    expect(services).toHaveLength(2)
+    services[1].resolve()
+    await Promise.all(pressed)
+    expect(services).toHaveLength(2)
+    expect(steps.filter(step => step === 'page')).toHaveLength(1)
+  })
+
+  it('says a failure at once only the first time: tried again, the splash says it is starting for a moment first', async () => {
+    vi.useFakeTimers()
+    try {
+      const { steps, services, starts, splash } = mail()
+      const again = starts.begin(splash, 600)
+      services[0].reject(new Error('not built'))
+      await vi.advanceTimersByTimeAsync(599)
+      expect(steps.at(-1)).toBe('service starting')
+      await vi.advanceTimersByTimeAsync(1)
+      await again
+      expect(steps.at(-1)).toBe('failed: not built')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('says nothing when Mail quits during that moment', async () => {
+    let quit = false
+    const { steps, services, starts, splash } = mail({ quitting: () => quit })
+    const again = starts.begin(splash, 20)
+    services[0].reject(new Error('not built'))
+    await tick()
+    quit = true
+    expect(await again).toBe(false)
+    expect(steps).toEqual(['splash starting', 'service starting'])
+  })
+})
+
+describe('goneQuestion: the service stopped while Mail is open', () => {
+  it('says how it stopped, then, when starting it again failed, why, with Start again still there to press', () => {
+    const buttons = ['Start again', 'Quit']
+    expect(goneQuestion({ code: null, signal: 'SIGKILL', log: '/tmp/mail.log' }))
+      .toMatchObject({ message: 'The Mail service stopped', detail: 'It exited (SIGKILL) while Mail was open. The log is at /tmp/mail.log.', buttons })
+    const error = new Error(exitedBeforeAnswer({ code: 1, signal: null, port: 6000, output: '[SQLITE_BUSY] The database file is locked\n\tat Main' }))
+    expect(goneQuestion({ code: null, signal: 'SIGKILL', error, log: '/tmp/mail.log' })).toMatchObject({
+      message: 'Mail could not start its service',
+      detail: 'Another program is using Mail’s database. Close it, then try again.\nThe Mail service exited (code 1) before it answered on port 6000.\n\nThe log is at /tmp/mail.log.',
+      buttons,
+    })
   })
 })
 

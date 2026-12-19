@@ -3,6 +3,7 @@ package org.liberationdata.mail.api
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import com.fasterxml.jackson.module.kotlin.readValue
 import org.liberationdata.mail.gmail.Ids
+import org.liberationdata.mail.gmail.OnceOutbox
 import org.liberationdata.mail.gmail.Outbox
 import org.liberationdata.mail.gmail.SendRefusedException
 import org.liberationdata.mail.gmail.SendRequest
@@ -73,6 +74,14 @@ class ApiSendTest {
         // A retry says so, for the outbox to look in Gmail before it sends.
         assertEquals(200, post(port, body = message.replace("}", ""","retry":true}""")).first)
         assertEquals(true, sent.last().second.retry)
+    }
+
+    @Test
+    fun `a retry that only finds an earlier try's message says it had gone already`() {
+        val port = serve(outbox = OnceOutbox(outbox, find = { _, _ -> null }))
+        assertEquals(200 to mapOf<String, Any?>("id" to "sent1"), post(port))
+        assertEquals(200 to mapOf<String, Any?>("id" to "sent1", "already" to true), post(port, body = message.replace("}", ""","retry":true}""")))
+        assertEquals(1, sent.size)
     }
 
     @Test

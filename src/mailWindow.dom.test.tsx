@@ -2,6 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { App, desk } from './app'
+import { passKeys } from './mailHtml'
 
 /* Search over the list, and New message at the top of the sidebar (#64), in the app's own window. */
 
@@ -58,6 +59,44 @@ describe('the Mail window', () => {
     mailbox(/^Media/)
     key({ key: 'f', code: 'KeyF' })
     expect(document.activeElement).toBe(screen.getByLabelText('Search Media'))
+  })
+
+  it('in a search field, Ctrl+A and Ctrl+Backspace are the field’s: the message selected stays', () => {
+    const rows = () => screen.getAllByRole('option').length
+    fireEvent.click(screen.getAllByRole('option')[0]!)
+    const before = rows()
+    act(() => search().focus())
+    expect(key({ key: 'a', code: 'KeyA' })).toBe(true)
+    expect(key({ key: 'Backspace', code: 'Backspace' })).toBe(true)
+    expect(rows()).toBe(before)
+  })
+
+  it('off a Mac, Ctrl+Shift+A archives; Ctrl+A in the list leaves the conversation alone (#85)', () => {
+    const rows = () => screen.getAllByRole('option').length
+    fireEvent.click(screen.getAllByRole('option')[0]!)
+    const before = rows()
+    key({ key: 'a', code: 'KeyA' })
+    expect(rows()).toBe(before)
+    key({ key: 'A', code: 'KeyA', shiftKey: true })
+    expect(rows()).toBe(before - 1)
+  })
+
+  it('after a click in an HTML message, whose frame has the keyboard, Mail’s keys still work; Ctrl+A is the page’s', () => {
+    // Apart from the app's own document, as a frame's page is: its keys reach the app only when passed on.
+    const page = document.createElement('div')
+    passKeys(page as unknown as Document, screen.getByRole('listbox'))
+    const before = screen.getAllByRole('option').length
+    fireEvent.click(screen.getAllByRole('option')[0]!)
+    const press = (init: KeyboardEventInit) => {
+      const e = new KeyboardEvent('keydown', { ctrlKey: true, bubbles: true, cancelable: true, ...init })
+      act(() => void page.dispatchEvent(e))
+      return !e.defaultPrevented
+    }
+    expect(press({ key: 'f', code: 'KeyF' })).toBe(false)
+    expect(document.activeElement).toBe(search())
+    expect(press({ key: 'a', code: 'KeyA' })).toBe(true)
+    expect(press({ key: 'c', code: 'KeyC' })).toBe(true)
+    expect(screen.getAllByRole('option')).toHaveLength(before)
   })
 
   it('while writing in Compose, Ctrl+F is left alone: the keyboard and the words stay', async () => {

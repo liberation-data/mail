@@ -32,10 +32,11 @@ import { ANSWERS, chips, foundLabel, hitSections, isQuestion, literal, marks, se
 import type { Filters, Hit } from './search'
 import { asConversations, backToInbox, moveBack, MOVE_BACK_LABEL, splitOff, SPLIT_LABEL, conversationById, conversationOf, markRead, moveTo, onChangeFailed, placeOf, readerThread, rowHolding, rowKept, rowThreads, setFlagged, setUnread, threadById, threadCount, threadsIn, undo, useThreads } from './store'
 import type { ViewId } from './store'
-import { Commands, isEditing, MODELS, ModelNote, peekPendingThread, SHOW_THREAD, takePendingThread, when } from './ui'
+import { archiveKey, Commands, isEditing, MODELS, ModelNote, peekPendingThread, SHOW_THREAD, takePendingThread, When } from './ui'
 import { loadMore, searchService, SOURCE, usePlaceFailed, usePlaceLoaded, usePlaceTotal } from './source'
 import { useNarrowedMedia } from './mediaQuery'
 import { anchorLeaving, anchorOn, listKey, opening, placeId, placeOfId, rowsPending as pendingRows, selectedIn, settled, unchosen } from './selection'
+import { isFieldKey } from './mailHtml'
 import { useOutbox } from './outbox'
 import { keepWhereLeft, whereLeft } from './whereLeft'
 import { answerRoute, newMessageRoute } from './compose'
@@ -483,7 +484,7 @@ export function MailWindow({
     menuAction('Reply all', () => onCompose(answerRoute('replyAll', t.id, answering)), { shortcut: 'mod+shift+r' }),
     menuAction('Forward', () => onCompose(answerRoute('forward', t.id, answering)), { shortcut: 'mod+shift+f' }),
     menuSeparator(),
-    ...(t.mailbox === 'archive' ? [] : [menuAction('Archive', () => archive(t, row), { shortcut: 'mod+ctrl+a' })]),
+    ...(t.mailbox === 'archive' ? [] : [menuAction('Archive', () => archive(t, row), { shortcut: archiveKey() })]),
     t.mailbox === 'trash' ? menuAction('Move to Inbox', () => move(t, 'inbox', row)) : menuAction('Move to Trash', () => trash(t, row), { shortcut: 'mod+backspace' }),
   ]
 
@@ -646,6 +647,7 @@ export function MailWindow({
             if (!e.target.value.trim()) setScope('all')
           }}
           onKeyDown={e => {
+            if (isFieldKey(e)) return e.stopPropagation()
             // A search window has no Open in window: it is one already.
             if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && query.trim() && !opened) {
               e.preventDefault()
@@ -753,7 +755,7 @@ export function MailWindow({
       <p>{ANSWERS[question.thread.id] ?? question.passage?.text}</p>
       <div className="answer-foot">
         <button type="button" className="link" onClick={() => open(question.thread.id)}>
-          From {person(question.passage?.from ?? question.thread.messages.at(-1)!.from).name}, {when(question.passage?.at ?? question.thread.messages.at(-1)!.at)}
+          From {person(question.passage?.from ?? question.thread.messages.at(-1)!.from).name}, <When iso={question.passage?.at ?? question.thread.messages.at(-1)!.at} />
         </button>
         <ModelNote model={MODELS.understand} what="Answered" />
       </div>
@@ -879,6 +881,7 @@ export function MailWindow({
                 value={mediaQuery}
                 onChange={e => setMediaQuery(e.target.value)}
                 onKeyDown={e => {
+                  if (isFieldKey(e)) return e.stopPropagation()
                   if (e.key === 'Escape' && mediaQuery) {
                     e.preventDefault()
                     setMediaQuery('')

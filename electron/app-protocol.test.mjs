@@ -10,6 +10,7 @@ const ui = () => {
   mkdirSync(join(root, 'assets'))
   writeFileSync(join(root, 'index.html'), '<!doctype html><title>Mail</title>')
   writeFileSync(join(root, 'assets', 'app.js'), 'console.log(1)')
+  writeFileSync(join(root, 'assets', 'sent.mp3'), 'ID3')
   writeFileSync(join(root, 'favicon.svg'), '<svg/>')
   return root
 }
@@ -46,6 +47,7 @@ describe('appHandler', () => {
     expect(res.headers.get('content-security-policy')).toContain("default-src 'self'")
     expect(await res.text()).toContain('<title>Mail</title>')
     expect((await handle(new Request(`${ORIGIN}/assets/app.js`))).headers.get('content-type')).toMatch(/javascript/)
+    expect((await handle(new Request(`${ORIGIN}/assets/sent.mp3`))).headers.get('content-type')).toBe('audio/mpeg')
     expect((await handle(new Request(`${ORIGIN}/nope.js`))).status).toBe(404)
     expect((await handle(new Request('mail-app://elsewhere/'))).status).toBe(404)
   })
@@ -61,6 +63,14 @@ describe('appHandler', () => {
     expect(res.status).toBe(200)
     expect(res.headers.get('set-cookie')).toBeNull()
     expect(await res.json()).toEqual({ threads: [] })
+  })
+
+  it('never cuts the events stream off, as it does a slow answer: what came while it was away would have no sound', async () => {
+    const fetcher = vi.fn(async () => new Response('', { status: 200 }))
+    const handle = appHandler({ root, service: () => 'http://127.0.0.1:6123', fetcher })
+    await handle(new Request(`${ORIGIN}/api/events`))
+    await handle(new Request(`${ORIGIN}/api/threads?place=inbox`))
+    expect(fetcher.mock.calls.map(([, init]) => init.signal instanceof AbortSignal)).toEqual([false, true])
   })
 
   it('sends with this run’s secret, which the page never gives or sees, and makes no other change', async () => {

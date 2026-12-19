@@ -1,8 +1,9 @@
 // start.tsx: the desktop app's splash while the Mail service starts (#51, #57). main.cjs opens it at once, a small
 // frameless window of its own, before the service, which can take seconds on a large mailbox: a dock click shows Mail
 // straight away, and a second click finds a window to bring forward. When the service answers, Mail's window opens on
-// Mail's page, hidden until that has painted, and then this one fades out and closes. A start that fails comes back
-// here, with ?error= and ?log=, and says so in the splash.
+// Mail's page, hidden until that has painted, and then this one fades out and closes. A start that fails says so in
+// the splash (mailSplashSay, or ?error= and ?log=); Try again (#56) starts it once more, and the splash is back at its
+// beginning.
 //
 // Mail's artwork fills it (an eagle soaring over red ranges at sunrise; the same light or dark, it is a picture), the
 // app's name and the website's tagline over its sky, and a footer on Desk's surface, as Mail's window is, saying what
@@ -51,9 +52,10 @@ interface Native {
   platform?: unknown
   window?: unknown
   showLog?: () => void
+  tryAgain?: () => void
 }
 
-export function Splash({ failure, version, edge = 0, leaving = false, onShowLog, onQuit }: {
+export function Splash({ failure, version, edge = 0, leaving = false, onShowLog, onQuit, onTryAgain }: {
   failure: StartFailure | null
   version: string
   /** Drawn this far inside the window, with corners and a shadow of its own (Linux); 0 fills the window. */
@@ -62,6 +64,7 @@ export function Splash({ failure, version, edge = 0, leaving = false, onShowLog,
   leaving?: boolean
   onShowLog?: () => void
   onQuit?: () => void
+  onTryAgain?: () => void
 }) {
   return (
     <DeskShell desk={createDesk()} toasts={false}>
@@ -77,11 +80,12 @@ export function Splash({ failure, version, edge = 0, leaving = false, onShowLog,
             <div className="splash-failed" role="alert">
               <h2>Mail couldn’t start</h2>
               <p className="start-error">{failure.error}</p>
-              <p>Quit, then open Mail again.{failure.log && ' If it still can’t start, the log says why.'}</p>
+              <p>Try again.{failure.log && ' If Mail still can’t start, the log says why.'}</p>
               {failure.log && <p className="start-log">The log is at {failure.log}</p>}
               <div className="start-actions">
                 {failure.log && onShowLog && <Button onClick={onShowLog}>Show log</Button>}
-                {onQuit && <Button intent="default" onClick={onQuit} autoFocus>Quit</Button>}
+                {onQuit && <Button onClick={onQuit}>Quit</Button>}
+                {onTryAgain && <Button intent="default" onClick={onTryAgain} autoFocus>Try again</Button>}
               </div>
             </div>
           ) : (
@@ -100,9 +104,15 @@ export function Splash({ failure, version, edge = 0, leaving = false, onShowLog,
 /** Less motion asked for: no fade out (and the progress line breathes in place, in mail.css). */
 const reducedMotion = () => typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches
 
-function SplashPage({ native }: { native: Native | undefined }) {
+export function SplashPage({ native }: { native: Native | undefined }) {
   const [leaving, setLeaving] = useState(false)
+  const [failure, setFailure] = useState(() => startFailure(location.search))
   useEffect(() => {
+    // main.cjs: a start that failed, or null once it is tried again. True: said here, so the page isn't loaded again.
+    ;(globalThis as { mailSplashSay?: (failure: StartFailure | null) => true }).mailSplashSay = failure => {
+      setFailure(failure)
+      return true
+    }
     // main.cjs, on Linux, once Mail's window has shown: the splash fades out, then the app closes the window.
     const leave = () => {
       if (reducedMotion()) return Promise.resolve()
@@ -114,11 +124,13 @@ function SplashPage({ native }: { native: Native | undefined }) {
   const quit = isHostWindow(native?.window) ? native.window : null
   return (
     <Splash
-      failure={startFailure(location.search)}
+      failure={failure}
       version={__MAIL_VERSION__}
       edge={splashEdge(location.search)}
       leaving={leaving}
       {...(native?.showLog ? { onShowLog: () => native.showLog?.() } : {})}
+      // The app puts the splash back to starting (main.cjs openAgain); one start, however often it is pressed.
+      {...(native?.tryAgain ? { onTryAgain: () => native.tryAgain?.() } : {})}
       // Closing the splash quits Mail (main.cjs), on a Mac too.
       {...(quit ? { onQuit: () => quit.close() } : {})}
     />
