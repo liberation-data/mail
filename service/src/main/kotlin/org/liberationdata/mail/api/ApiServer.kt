@@ -39,6 +39,7 @@ import org.liberationdata.mail.store.ThreadNode
 import org.liberationdata.mail.store.Drawn
 import org.liberationdata.mail.store.DraftNode
 import org.liberationdata.mail.store.DraftTombstoneNode
+import org.liberationdata.mail.store.Gmail
 import org.liberationdata.mail.store.FileKind
 import org.liberationdata.mail.store.PageCache
 import org.liberationdata.mail.store.Thumbnailer
@@ -142,6 +143,9 @@ data class MessageJson(
      */
     @get:com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
     val first: Boolean? = null,
+    /** A draft in the account's Drafts made elsewhere (#43; Mail's own copies aren't stored): opens in Compose. Only when true. */
+    @get:com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    val draft: Boolean? = null,
 )
 data class LatestJson(val id: String?, val from: PersonJson?, val to: List<PersonJson>, val at: String?, val snippet: String?)
 data class ThreadJson(
@@ -187,6 +191,12 @@ data class DraftJson(
     val sendId: String? = null,
     val open: Boolean = true,
     val modifiedAt: Long = 0,
+    /**
+     * A save only: the draft made elsewhere (in the account's Drafts, #43) it was opened from, by its message's id.
+     * The service adopts that one: this draft takes its place there. Never given back.
+     */
+    @get:com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    val server: String? = null,
 )
 /** A search's hit. For a file search, `files` are the ids of the thread's files it found. */
 data class HitJson(
@@ -590,6 +600,8 @@ class ApiServer(
                 // leaves it sent, so no later save of it, after a restart too, is taken for an Undo.
                 val reason = if (rest in sentDrafts) DraftTombstoneNode.SENT else DraftTombstoneNode.DISCARDED
                 send(ex, 200, mapOf("removed" to store.removeDraft(rest, reason, rev)))
+                // Its copy in the account's Drafts goes too (#43).
+                accounts?.draftsChanged()
             }
             "PUT" -> {
                 if (!authorized(ex)) return send(ex, 403, mapOf("error" to "Only the Mail app can change drafts."))
@@ -605,10 +617,12 @@ class ApiServer(
                     return send(ex, 400, mapOf("error" to "Not a draft Mail can keep."))
                 }
                 val account = given.account?.trim()?.takeIf { it.isNotEmpty() }?.let { accounts?.idOf(it) ?: Ids.account(it) }
+                // Opened from a draft made elsewhere: adopted only if it is one, in the account it goes from.
+                val adopt = given.server?.takeIf { id -> account != null && Ids.accountOf(id) == account && store.messages(listOf(id)).any { Gmail.DRAFT in it.labelIds.orEmpty() } }
                 val node = DraftNode(
                     id = rest, rev = given.rev, account = account, kind = given.kind, route = given.route.take(2048), threadId = given.threadId,
                     inReplyTo = given.inReplyTo, to = given.to, cc = given.cc, bcc = given.bcc, subject = given.subject, html = given.html,
-                    attachments = given.attachments, sendId = given.sendId, open = given.open, modifiedAt = System.currentTimeMillis(),
+                    attachments = given.attachments, sendId = given.sendId, open = given.open, modifiedAt = System.currentTimeMillis(), adopt = adopt,
                 )
                 // Checked and kept in one transaction, so a send or a sign-out between the two can't be undone by it.
                 val (status, answer) = store.transaction {
@@ -627,6 +641,8 @@ class ApiServer(
                     }
                 }
                 send(ex, status, answer)
+                // Its copy in the account's Drafts follows, in a while (#43).
+                if (status == 200) accounts?.draftsChanged()
             }
             else -> send(ex, 405, mapOf("error" to "GET, PUT or DELETE"))
         }
@@ -671,6 +687,8 @@ class ApiServer(
             // start, its send then a retry, looked for before it is sent again.
             request.draft?.let { draft ->
                 runCatching { store.removeDraft(draft, DraftTombstoneNode.SENT) }.onFailure { sentDrafts += draft }
+                // A copy still in the account's Drafts (IMAP's; Gmail's drafts.send removed its own) goes now (#43).
+                accounts?.draftsChanged()
             }
             send(ex, 200, mapOf("id" to id))
         } catch (e: SendRefusedException) {
@@ -741,6 +759,7 @@ class ApiServer(
                         messageId = m.messageId,
                         picture = m.dmarcDomain?.let { pictures[m.account to it] },
                         first = firsts?.let { m.id in it },
+                        draft = true.takeIf { Gmail.DRAFT in m.labelIds.orEmpty() },
                     )
                 },
             )

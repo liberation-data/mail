@@ -1,0 +1,63 @@
+package org.liberationdata.mail.gmail
+
+import org.liberationdata.mail.drafts.CopyHandle
+import org.liberationdata.mail.drafts.CopyMessage
+import org.liberationdata.mail.drafts.CopyState
+import org.liberationdata.mail.drafts.DraftServer
+import org.liberationdata.mail.drafts.DraftSignInRefused
+import org.liberationdata.mail.store.MessageNode
+import java.util.Base64
+
+/**
+ * A Gmail account's drafts (#43): a draft's copy is a Gmail draft, made with drafts.create, replaced with drafts.update
+ * (the same draft id, a new message id) and removed with drafts.delete. Changed elsewhere is another message under
+ * the draft id; gone is a 404. A sign-in Google turned down (a 401 after a refresh, a 403, a withdrawn grant) stops
+ * the uploader.
+ */
+class GmailDrafts(private val gmail: GmailClient) : DraftServer {
+    override fun state(h: CopyHandle): CopyState = call {
+        when (val now = gmail.draftMessage(h.id ?: return@call CopyState.GONE)) {
+            null -> CopyState.GONE
+            h.message -> CopyState.SAME
+            else -> CopyState.CHANGED
+        }
+    }
+
+    override fun find(messageId: String): CopyHandle? = call {
+        if (messageId.isBlank()) null else gmail.findDraft(messageId)?.let { CopyHandle(it.id, it.message, messageId) }
+    }
+
+    override fun create(m: CopyMessage, messageId: String): CopyHandle = call {
+        gmail.createDraft(raw(m), m.threadId).let { CopyHandle(it.id, it.message, messageId) }
+    }
+
+    override fun replace(h: CopyHandle, m: CopyMessage): CopyHandle = call {
+        gmail.updateDraft(h.id ?: throw java.io.IOException("no draft id"), raw(m), m.threadId).let { CopyHandle(it.id, it.message, h.messageId) }
+    }
+
+    override fun remove(h: CopyHandle) = call {
+        val id = h.id ?: find(h.messageId)?.id ?: return@call
+        gmail.deleteDraft(id)
+    }
+
+    override fun adopt(message: MessageNode): CopyHandle? = call {
+        val found = message.messageId?.let { gmail.findDraft(it) }?.takeIf { it.message == message.providerId }
+            ?: gmail.draftHolding(message.providerId)
+            ?: return@call null
+        CopyHandle(found.id, found.message, message.messageId ?: Outgoing.draftMessageId(message.account.substringAfter(':')))
+    }
+
+    override fun storedAs(h: CopyHandle): String? = h.message
+
+    private fun raw(m: CopyMessage) = Base64.getUrlEncoder().withoutPadding().encodeToString(m.rfc5322)
+
+    private fun <T> call(block: () -> T): T = try {
+        block()
+    } catch (e: GmailException) {
+        if (e.status == 401 || e.status == 403) throw DraftSignInRefused("Gmail HTTP ${e.status}")
+        throw e
+    } catch (_: IllegalStateException) {
+        // OAuthToken's refresh, turned down by Google: the grant was withdrawn.
+        throw DraftSignInRefused("Google turned down the sign-in")
+    }
+}

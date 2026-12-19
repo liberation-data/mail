@@ -31,6 +31,10 @@ data class OutgoingMessage(
     val references: List<String> = emptyList(),
     /** This message's own Message-ID ([Outgoing.messageIdFor]): how a send whose answer was lost is found again. */
     val messageId: String? = null,
+    /** Only a draft's copy in the account's Drafts (#43) carries Bcc: a message sent never shows it. */
+    val bcc: List<Address> = emptyList(),
+    /** A draft's copy (#43): it may have no one to go to yet. */
+    val draft: Boolean = false,
 )
 
 /** The To and Cc fields as typed, read with [Headers]' parser, each address checked before anything is sent. */
@@ -52,6 +56,19 @@ object Addresses {
         }
         return seen.values.toList()
     }
+
+    /**
+     * A draft's field as typed, for its copy in the account's Drafts (#43): the entries that are addresses, each once;
+     * one half typed is left out of the copy (the draft keeps it as typed).
+     */
+    fun lenient(field: String): List<Address> {
+        val seen = LinkedHashMap<String, Address>()
+        for (part in Headers.splitList(field.replace(';', ',')).map { it.trim() }.filter { it.isNotEmpty() }) {
+            val a = Headers.mailbox(part)?.takeIf { valid(it.email) } ?: continue
+            seen.putIfAbsent(a.email, a)
+        }
+        return seen.values.toList()
+    }
 }
 
 object Outgoing {
@@ -59,15 +76,23 @@ object Outgoing {
     fun messageIdFor(sendId: String, from: String): String = "<$sendId.mail@${from.substringAfter('@')}>"
     private val RFC_1123 = DateTimeFormatter.ofPattern("EEE, d MMM yyyy HH:mm:ss Z", Locale.ROOT)
 
+    /**
+     * The Message-ID of a draft's copy in [from]'s Drafts (#43): new for each copy made, kept through its replacements,
+     * so a copy whose answer was lost is found by it, and the sync knows the copy for Mail's own.
+     */
+    fun draftMessageId(from: String): String = "<d-${UUID.randomUUID()}.mail@${from.substringAfter('@')}>"
+
     /** The message as RFC 5322 text, CRLF line ends. [boundary] and [date] are fixed by tests; made up otherwise. */
     fun rfc5322(m: OutgoingMessage, date: ZonedDateTime = ZonedDateTime.now(), boundary: String = "mail-" + UUID.randomUUID()): String {
-        require(m.to.isNotEmpty() || m.cc.isNotEmpty()) { "a message needs someone to go to" }
-        // Checked here too, so no caller can put a line break or a second address into From, To or Cc.
-        (listOf(m.from) + m.to + m.cc).forEach { require(Addresses.valid(it.email)) { "not an email address: ${it.email}" } }
+        require(m.draft || m.to.isNotEmpty() || m.cc.isNotEmpty()) { "a message needs someone to go to" }
+        require(m.draft || m.bcc.isEmpty()) { "only a draft keeps Bcc" }
+        // Checked here too, so no caller can put a line break or a second address into From, To, Cc or Bcc.
+        (listOf(m.from) + m.to + m.cc + m.bcc).forEach { require(Addresses.valid(it.email)) { "not an email address: ${it.email}" } }
         val headers = buildList {
             add("From: ${address(m.from)}")
             if (m.to.isNotEmpty()) add("To: ${m.to.joinToString(",\r\n ") { address(it) }}")
             if (m.cc.isNotEmpty()) add("Cc: ${m.cc.joinToString(",\r\n ") { address(it) }}")
+            if (m.bcc.isNotEmpty()) add("Bcc: ${m.bcc.joinToString(",\r\n ") { address(it) }}")
             add("Subject: ${words(m.subject)}")
             add("Date: ${RFC_1123.format(date)}")
             m.messageId?.let { messageId(it) }?.let { add("Message-ID: $it") }

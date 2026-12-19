@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { asWritten, closedDrafts, createDrafts, draftIdOf, draftRoute, isBlank, liveDraft, memoryBackend, NotSavedYet, reopenDrafts, serviceBackend, storageCopies, textOf, triesBefore } from './drafts'
+import { asWritten, closedDrafts, createDrafts, draftIdOf, draftRoute, isBlank, isDraft, liveDraft, memoryBackend, NotSavedYet, reopenDrafts, serverDraftOf, serverDraftRoute, serviceBackend, storageCopies, textHtml, textOf, triesBefore } from './drafts'
 import { fromAccount } from './compose'
 import type { Draft, DraftBackend } from './drafts'
 import { createOutbox } from './outbox'
@@ -1028,5 +1028,27 @@ describe('drafts: a save answered with a newer version kept (stale)', () => {
       [1, '<p>Here</p>'],
       [6, '<p>Here, more</p>'],
     ])
+  })
+})
+
+describe('drafts: made elsewhere (#43)', () => {
+  it('opens one made elsewhere by its message id, and only that route', () => {
+    const id = 'gmail:me@example.com:m:web1'
+    expect(serverDraftOf(serverDraftRoute(id))).toBe(id)
+    expect(serverDraftOf(draftRoute('d1'))).toBeNull()
+    expect(serverDraftOf('server-draft:')).toBeNull()
+  })
+
+  it('a plain-text body becomes the editor\'s paragraphs, every character escaped', () => {
+    expect(textHtml('Hi <b>Tess</b> & co\nSee you')).toBe('<p>Hi &lt;b&gt;Tess&lt;/b&gt; &amp; co</p><p>See you</p>')
+    expect(textOf(textHtml('a < b'))).toBe('a < b')
+  })
+
+  it('a copy kept in storage may name the draft it came from, as text or nothing', () => {
+    const d = { id: 'd1', rev: 1, account: null, kind: 'new', route: 'new', threadId: null, inReplyTo: null, to: '', cc: '', bcc: '', subject: 'Hi', html: '', attachments: [], sendId: null, open: true, modifiedAt: 1 }
+    expect(isDraft(d)).toBe(true)
+    expect(isDraft({ ...d, server: 'gmail:me@example.com:m:web1' })).toBe(true)
+    expect(isDraft({ ...d, server: null })).toBe(true)
+    expect(isDraft({ ...d, server: 7 })).toBe(false)
   })
 })

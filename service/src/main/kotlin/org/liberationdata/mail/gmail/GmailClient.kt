@@ -56,11 +56,13 @@ data class ReplyHeaders(val messageId: String?, val references: List<String>, va
 
 /**
  * Gmail's REST API. Reads are GETs (profile, labels, messages.list, messages.get with format=metadata or format=full,
- * messages.attachments.get, history.list, threads.get with format=minimal). The writes are [send] (messages.send) and the label changes Mail's actions
- * make ([modifyThread], [modifyMessage], [trashThread], [untrashThread], and [trashMessage], [untrashMessage] for a
- * thread split here): nothing here deletes, whatever scope the
- * token has, and [WRITES] lists every write it may make, which a test holds it to. A label change can be made twice
- * to no harm, so it is retried after a dropped connection or a 5xx as well; a send is not (see [request]).
+ * messages.attachments.get, history.list, threads.get with format=minimal, drafts.get and drafts.list). The writes are
+ * [send] (messages.send), the label changes Mail's actions make ([modifyThread], [modifyMessage], [trashThread],
+ * [untrashThread], and [trashMessage], [untrashMessage] for a thread split here), and a draft's copy in the account's
+ * Drafts (#43: [createDraft], [updateDraft], [deleteDraft], [sendDraft]): the only thing deleted is one of Mail's own
+ * drafts' copies, whatever scope the token has, and [WRITES] lists every write it may make, which a test holds it to.
+ * A label change, a draft's update and its deletion can be made twice to no harm, so they are retried after a dropped
+ * connection or a 5xx as well; a send and a draft's making are not (see [request]).
  * Calls take their quota from [limiter], and a 429, a rate-limit 403 or a 5xx is retried with exponential backoff and
  * jitter, the whole pool paused meanwhile; a 401 refreshes the token once.
  */
@@ -196,6 +198,83 @@ class GmailClient(
         return answer.path("id").asText().ifBlank { throw SendUncertainException("Gmail's answer had no message id") }
     }
 
+    // ---- drafts (#43): a draft's copy in the account's Drafts ------------------------------------------------------
+
+    /** A draft in Gmail: its id, and the id of the message it holds now (a new one with each update). */
+    data class GmailDraft(val id: String, val message: String)
+
+    /** The message draft [id] holds now (drafts.get, minimal), or null when there is no such draft (404). */
+    fun draftMessage(id: String): String? = try {
+        get("/drafts/${enc(id)}${query("format" to "minimal", "fields" to "id,message(id)")}", 1).path("message").path("id").asText(null)
+    } catch (e: GmailException) {
+        if (e.status == 404) null else throw e
+    }
+
+    /** The draft whose message carries the Message-ID header [messageId] (drafts.list with a search), if any. */
+    fun findDraft(messageId: String): GmailDraft? {
+        val q = query("q" to "rfc822msgid:${messageId.trim().removePrefix("<").removeSuffix(">")}", "maxResults" to "1")
+        return get("/drafts$q", 5).path("drafts").firstOrNull()?.let(::draftOf)
+    }
+
+    /** The draft holding message [message] (drafts.list, page by page; at most [pages] of 500), if any. */
+    fun draftHolding(message: String, pages: Int = 10): GmailDraft? {
+        var token: String? = null
+        repeat(pages) {
+            val n = get("/drafts${query("maxResults" to "500", "pageToken" to token)}", 5)
+            n.path("drafts").map(::draftOf).firstOrNull { it.message == message }?.let { return it }
+            token = n.path("nextPageToken").asText(null) ?: return null
+        }
+        return null
+    }
+
+    /**
+     * drafts.create of [raw] (base64url RFC 5322), in [threadId] when it answers a conversation. Not tried again once it
+     * may have reached Gmail (a 5xx, a dropped connection: [SendUncertainException]); the caller finds it by Message-ID.
+     */
+    fun createDraft(raw: String, threadId: String?): GmailDraft =
+        draftOf(request("POST", "/drafts", DRAFT_UNITS, body = draftBody(null, raw, threadId)))
+
+    /** drafts.update of draft [id] with [raw]: the same draft, a new message. Made twice to no harm, so tried again. */
+    fun updateDraft(id: String, raw: String, threadId: String?): GmailDraft =
+        draftOf(request("PUT", "/drafts/${enc(id)}", DRAFT_UNITS, body = draftBody(id, raw, threadId), idempotent = true))
+
+    /** drafts.delete of draft [id]; one gone already (404) is no error. */
+    fun deleteDraft(id: String) {
+        try {
+            request("DELETE", "/drafts/${enc(id)}", DRAFT_UNITS, idempotent = true)
+        } catch (e: GmailException) {
+            if (e.status != 404) throw e
+        }
+    }
+
+    /**
+     * drafts.send of draft [id], as [raw] (the message as sending builds it): Gmail sends it and removes the draft. As
+     * [send]: never tried again once it may have gone, and not after [deadline]. Gives the sent message's id; a
+     * [GmailException] 404 when the draft is gone (nothing was sent).
+     */
+    fun sendDraft(id: String, raw: String, threadId: String?, deadline: Long? = null): String {
+        val answer = try {
+            request("POST", "/drafts/send", SEND_UNITS, urgent = true, body = draftBody(id, raw, threadId), deadline = deadline)
+        } catch (e: JsonProcessingException) {
+            throw SendUncertainException("Gmail's answer couldn't be read")
+        }
+        return answer.path("id").asText().ifBlank { throw SendUncertainException("Gmail's answer had no message id") }
+    }
+
+    private fun draftBody(id: String?, raw: String, threadId: String?): String = json.writeValueAsString(
+        buildMap {
+            id?.let { put("id", it) }
+            put("message", buildMap { put("raw", raw); threadId?.let { put("threadId", it) } })
+        },
+    )
+
+    private fun draftOf(n: JsonNode): GmailDraft {
+        val id = n.path("id").asText()
+        val message = n.path("message").path("id").asText()
+        if (id.isBlank() || message.isBlank()) throw IOException("Gmail's answer had no draft")
+        return GmailDraft(id, message)
+    }
+
     /** One page of history from [startHistoryId]; throws [HistoryExpiredException] when Gmail no longer has it. */
     fun history(startHistoryId: String, pageToken: String?): HistoryPage {
         val q = query("startHistoryId" to startHistoryId, "maxResults" to "500", "pageToken" to pageToken)
@@ -289,7 +368,9 @@ class GmailClient(
                 .header("Accept", "application/json")
                 .apply {
                     when {
-                        body == null -> GET()
+                        body == null && method == "GET" -> GET()
+                        // drafts.delete has no body.
+                        body == null -> method(method, HttpRequest.BodyPublishers.noBody())
                         // threads.trash and untrash take an empty body, as Gmail's reference says.
                         body.isEmpty() -> method(method, HttpRequest.BodyPublishers.noBody())
                         else -> header("Content-Type", "application/json").method(method, HttpRequest.BodyPublishers.ofString(body))
@@ -309,6 +390,11 @@ class GmailClient(
                 status == 200 -> {
                     limiter.speedUp()
                     return json.readTree(res.body())
+                }
+                // drafts.delete answers 204, nothing in it.
+                status == 204 -> {
+                    limiter.speedUp()
+                    return json.createObjectNode()
                 }
                 status == 401 && !refreshed -> { refreshed = true; token.accessToken(force = true) }
                 write && status >= 500 -> throw SendUncertainException("Gmail answered HTTP $status")
@@ -372,6 +458,12 @@ class GmailClient(
          */
         val WRITES: List<Regex> = listOf(
             Regex("POST /messages/send"),
+            // A draft's copy in the account's Drafts (#43): drafts.create, .update, .delete and .send. Gmail's draft
+            // ids are letters, digits and `-` (r-123…).
+            Regex("POST /drafts"),
+            Regex("PUT /drafts/[A-Za-z0-9-]+"),
+            Regex("DELETE /drafts/[A-Za-z0-9-]+"),
+            Regex("POST /drafts/send"),
             Regex("POST /threads/[A-Za-z0-9]+/(modify|trash|untrash)"),
             Regex("POST /messages/[A-Za-z0-9]+/(modify|trash|untrash)"),
         )
@@ -379,8 +471,11 @@ class GmailClient(
         /** threads.modify, threads.trash and threads.untrash cost 10 units; messages.modify, .trash and .untrash 5: the larger for all. */
         const val MODIFY_UNITS = 10
 
-        /** messages.send's quota cost. */
+        /** messages.send's quota cost, and drafts.send's. */
         const val SEND_UNITS = 100
+
+        /** drafts.create's and drafts.update's quota cost (15), and drafts.delete's (10): the larger for all. */
+        const val DRAFT_UNITS = 15
 
         private fun enc(s: String) = URLEncoder.encode(s, StandardCharsets.UTF_8)
 

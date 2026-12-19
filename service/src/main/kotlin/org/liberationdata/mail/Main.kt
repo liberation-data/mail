@@ -179,6 +179,8 @@ fun main(args: Array<String>) {
             // Fornax4j looked for again every 30 s: work held back for want of it goes on once it is found.
             val watch = ModelsWatch(models, found = modelWork::wake).start()
             Runtime.getRuntime().addShutdownHook(Thread {
+                // Quitting (the app's SIGTERM, 5 s before it kills): drafts not yet in their accounts' Drafts go now (#43).
+                runCatching { accounts.flushDrafts(3_000) }
                 watch.close()
                 modelWork.close()
             })

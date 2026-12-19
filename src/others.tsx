@@ -1,15 +1,15 @@
 import { useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { Button, menuAction, PopUpButton, TextField, useContextMenu, useDesk, usePublish, useToast, useWindowId, useWindowRoute } from '@liberation-data/desk/react'
-import { PEOPLE, person } from './data'
+import { ME, PEOPLE, person } from './data'
 import type { Attachment, Thread } from './data'
 import { Icon } from './icons'
-import { accountHolding, conversationById, latest, newestFirst, threadById, useThreads } from './store'
+import { accountHolding, conversationById, latest, messageHolding, newestFirst, threadById, useThreads } from './store'
 import { Editor } from '@liberation-data/desk/editor'
-import { answeredMessage, appendOriginal, standInDraft, replySubject, composeRoute, fromAccount, quotedOriginal, replyRecipients, startingBody, streamDraft } from './compose'
+import { answeredMessage, appendOriginal, standInDraft, replySubject, composeRoute, fromAccount, newMessageRoute, quotedOriginal, replyRecipients, startingBody, streamDraft } from './compose'
 import { loadBodies, SOURCE } from './source'
 import { originalRoute, outbox, takenBack } from './outbox'
-import { asWritten, draftIdOf, drafts, isBlank, liveDraft, triesBefore } from './drafts'
+import { asWritten, draftIdOf, drafts, isBlank, liveDraft, serverDraftOf, textHtml, triesBefore } from './drafts'
 import { deleteDraft } from './draftsView'
 import type { DraftInput } from './drafts'
 import { canSendFrom, useAccounts } from './accounts'
@@ -274,18 +274,35 @@ export function Compose() {
     const id = draftIdOf(route)
     return id ? drafts.get(id) : undefined
   })
+  // A draft made elsewhere (in the account's Drafts, #43), opened from the Drafts place: as it was written there. Saved
+  // once it is changed, naming it, so the service adopts it rather than keeping two.
+  const [elsewhere] = useState(() => {
+    const id = serverDraftOf(route)
+    const held = id ? messageHolding(id) : undefined
+    if (!id || !held) return undefined
+    const m = held.message
+    const cc = (m.cc ?? []).filter(p => p !== ME)
+    return {
+      id,
+      account: held.thread.account ?? null,
+      to: m.to.filter(p => p !== ME && !cc.includes(p)).join(', '),
+      cc: cc.join(', '),
+      subject: held.thread.subject,
+      html: m.html ?? textHtml(m.body),
+    }
+  })
   // The route it was first opened with ("reply:<thread>"): a draft saves it, to open again as the same reply.
-  const [firstRoute] = useState(() => restored?.route ?? kept?.route ?? originalRoute(route))
+  const [firstRoute] = useState(() => restored?.route ?? kept?.route ?? (elsewhere ? newMessageRoute(elsewhere.account) : originalRoute(route)))
   const { mode, threadId, account: startFrom, to: writeTo } = composeRoute(firstRoute)
   // Re-rendered as the store changes, so the original's body is quoted once it has loaded.
   useThreads()
   // The conversation as the reader showed it: a reply answers its newest message, whichever thread holds it.
   const thread = conversationById(threadId ?? null, mode === 'new' ? null : startFrom)
-  const [to, setTo] = useState(() => restored?.message.to ?? kept?.to ?? (writeTo || replyRecipients(mode, thread)))
-  const [subject, setSubject] = useState(() => restored?.message.subject ?? kept?.subject ?? replySubject(mode, thread))
+  const [to, setTo] = useState(() => restored?.message.to ?? kept?.to ?? elsewhere?.to ?? (writeTo || replyRecipients(mode, thread)))
+  const [subject, setSubject] = useState(() => restored?.message.subject ?? kept?.subject ?? elsewhere?.subject ?? replySubject(mode, thread))
   // A Compose window restored at launch opens before the mail has loaded: fill To and Subject once its thread
   // comes, leaving anything already typed in them.
-  const filled = useRef(Boolean(thread || restored || kept))
+  const filled = useRef(Boolean(thread || restored || kept || elsewhere))
   useEffect(() => {
     if (!thread || filled.current) return
     filled.current = true
@@ -385,7 +402,7 @@ export function Compose() {
   const changed = useRef(Boolean(restored || kept))
   // Sent or discarded: closing the window then leaves the draft to the Outbox, or deleted.
   const finished = useRef(false)
-  const html = useRef(restored?.message.html ?? kept?.html ?? null)
+  const html = useRef(restored?.message.html ?? kept?.html ?? elsewhere?.html ?? null)
   // Send pressed (now, or before it was kept): the draft carries its send id, so sending it after a restart is a retry.
   const pressedSend = useRef(Boolean(restored || kept?.sendId))
   const fields = useRef<Omit<DraftInput, 'html' | 'sendId'>>(null as unknown as Omit<DraftInput, 'html' | 'sendId'>)
@@ -397,12 +414,13 @@ export function Compose() {
     threadId: threadId ?? null,
     inReplyTo,
     to,
-    cc: kept?.cc ?? '',
+    cc: kept?.cc ?? elsewhere?.cc ?? '',
     bcc: kept?.bcc ?? '',
     subject,
     attachments: kept?.attachments ?? [],
     open: true,
     modifiedAt: 0,
+    server: kept?.server ?? elsewhere?.id ?? null,
   }
   // Read when saved: the body as the editor holds it then (typing in it doesn't re-render), else as it last changed,
   // and the send id once Send is pressed (Send saves before Compose renders again).
@@ -516,7 +534,7 @@ export function Compose() {
         labelHidden
         label="Message"
         placeholder="Write your message"
-        initial={restored ? { html: restored.message.html } : kept ? { html: kept.html } : startingBody('', original)}
+        initial={restored ? { html: restored.message.html } : kept ? { html: kept.html } : elsewhere ? { html: elsewhere.html } : startingBody('', original)}
         onChange={editor => {
           html.current = editor.html()
           if (!quoting.current) save()

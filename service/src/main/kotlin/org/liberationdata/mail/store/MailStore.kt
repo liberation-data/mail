@@ -108,6 +108,12 @@ class MailStore(file: Path) : AutoCloseable {
         for (batch in messages.chunked(500)) exec("UNWIND \$ids AS id MATCH (f:Attachment {messageId: id}) DETACH DELETE f", mapOf("ids" to batch))
         for (label in listOf("Message", "Thread", "Label", "Body", "Attachment", "ImapFolder", "Picture", "Split", "Draft")) exec("MATCH (n:$label) WHERE n.account = \$a DETACH DELETE n", mapOf("a" to id))
         exec("MATCH (a:Account {id: \$a}) DETACH DELETE a", mapOf("a" to id))
+        // Copies in this account's Drafts can't be changed any more (#43): removals owed there are forgotten, and a draft
+        // of another account whose copy was here makes a new one there.
+        for (g in owedDraftRemovals(id)) gom.save(g.copy(serverAccount = null, serverId = null, serverMessageId = null), nullPolicy = NullPolicy.CLEAR)
+        for (d in drafts().filter { it.serverAccount == id }) {
+            gom.save(d.copy(serverAccount = null, serverId = null, serverMessage = null, serverMessageId = null, serverRev = 0), nullPolicy = NullPolicy.CLEAR)
+        }
         dropUnheldMessageIds(linked)
         bodyFiles + files + pictureFiles
     }
@@ -130,11 +136,67 @@ class MailStore(file: Path) : AutoCloseable {
      */
     fun saveDraftIfNewer(d: DraftNode): DraftNode = transaction {
         val kept = draft(d.id)
-        if (kept != null && d.rev <= kept.rev) kept
-        else d.also {
-            gom.save(it, nullPolicy = NullPolicy.CLEAR)
-            exec("MATCH (g:DraftTombstone {id: \$id, reason: \$why}) DETACH DELETE g", mapOf("id" to d.id, "why" to DraftTombstoneNode.DISCARDED))
+        if (kept != null && d.rev <= kept.rev) return@transaction kept
+        // The copy on the server is the uploader's to change, never a save's (#43): kept as it was. An Undo takes on a
+        // removal still owed by its Discard, so the copy is replaced (or, gone, made again) rather than left behind.
+        val owed = if (kept == null) draftTombstone(d.id)?.takeIf { it.reason == DraftTombstoneNode.DISCARDED && it.serverAccount != null } else null
+        val saved = when {
+            kept != null -> d.copy(
+                serverAccount = kept.serverAccount, serverId = kept.serverId, serverMessage = kept.serverMessage, serverMessageId = kept.serverMessageId,
+                serverRev = kept.serverRev, adopt = if (kept.serverId != null || kept.serverMessageId != null) null else kept.adopt ?: d.adopt,
+            )
+            owed != null -> d.copy(serverAccount = owed.serverAccount, serverId = owed.serverId, serverMessage = null, serverMessageId = owed.serverMessageId, serverRev = 0, adopt = null)
+            else -> d.copy(serverAccount = null, serverId = null, serverMessage = null, serverMessageId = null, serverRev = 0)
         }
+        gom.save(saved, nullPolicy = NullPolicy.CLEAR)
+        exec("MATCH (g:DraftTombstone {id: \$id, reason: \$why}) DETACH DELETE g", mapOf("id" to d.id, "why" to DraftTombstoneNode.DISCARDED))
+        saved
+    }
+
+    /**
+     * Changes a kept draft's copy handle (#43; the uploader's and the send's only): [change] given the draft as kept now,
+     * written in the same transaction. Null, and nothing written, when there is no draft.
+     */
+    fun updateDraft(id: String, change: (DraftNode) -> DraftNode): DraftNode? = transaction {
+        val kept = draft(id) ?: return@transaction null
+        change(kept).also { gom.save(it, nullPolicy = NullPolicy.CLEAR) }
+    }
+
+    /**
+     * The copy [serverId] / [serverMessageId] in [account]'s Drafts of a draft that is gone (sent or discarded while it
+     * was being made): owed a removal, kept on its tombstone (one made if there is none).
+     */
+    fun oweDraftRemoval(id: String, account: String, serverId: String?, serverMessageId: String?) = transaction {
+        val g = draftTombstone(id) ?: DraftTombstoneNode(id = id, rev = 0, reason = DraftTombstoneNode.DISCARDED, at = System.currentTimeMillis())
+        gom.save(g.copy(serverAccount = account, serverId = serverId, serverMessageId = serverMessageId), nullPolicy = NullPolicy.CLEAR)
+    }
+
+    /** Tombstones whose copy in [account]'s Drafts is still to be removed. */
+    fun owedDraftRemovals(account: String): List<DraftTombstoneNode> = pm.query(
+        QuerySpecification.withStatement("MATCH (g:DraftTombstone) WHERE g.serverAccount = \$a RETURN properties(g)").bind(mapOf("a" to account)).transform(DraftTombstoneNode::class.java),
+    )
+
+    /** The copy of tombstone [id] has been removed from its account's Drafts (or can't be: signed out). */
+    fun draftRemovalDone(id: String) = transaction {
+        draftTombstone(id)?.let { gom.save(it.copy(serverAccount = null, serverId = null, serverMessageId = null), nullPolicy = NullPolicy.CLEAR) }
+    }
+
+    /** Provider ids and Message-IDs (bare, lower case) that are Mail's own copies of drafts in [account]'s Drafts. */
+    data class DraftCopies(val providerIds: Set<String>, val messageIds: Set<String>) {
+        val isEmpty get() = providerIds.isEmpty() && messageIds.isEmpty()
+
+        /** Whether [m] (a message the sync brings) is one of them: a draft whose id or Message-ID is a handle's. */
+        fun holds(m: MessageNode): Boolean =
+            Gmail.DRAFT in m.labelIds.orEmpty() && (m.providerId in providerIds || m.messageId?.let(::bareMessageId) in messageIds)
+    }
+
+    fun draftCopies(account: String): DraftCopies {
+        val drafts = drafts().filter { it.serverAccount == account }
+        val owed = owedDraftRemovals(account)
+        return DraftCopies(
+            providerIds = (drafts.flatMap { listOfNotNull(it.serverId, it.serverMessage) } + owed.mapNotNull { it.serverId }).toSet(),
+            messageIds = (drafts.mapNotNull { it.serverMessageId } + owed.mapNotNull { it.serverMessageId }).map(::bareMessageId).toSet(),
+        )
     }
 
     /** What is left of a draft removed by a send or a Discard ([removeDraft]), if it was. */
@@ -149,17 +211,24 @@ class MailStore(file: Path) : AutoCloseable {
      * saved (no draft, no revision given out: a Compose window closed untouched), which nothing can make again.
      * True if there was one.
      */
-    fun removeDraft(id: String, reason: String, rev: Long = 0, at: Long = System.currentTimeMillis()): Boolean = transaction {
+    fun removeDraft(id: String, reason: String, rev: Long = 0, at: Long = System.currentTimeMillis(), owesCopy: Boolean = true): Boolean = transaction {
         val kept = draft(id)
         val before = draftTombstone(id)
         if (kept != null) exec("MATCH (d:Draft {id: \$id}) DETACH DELETE d", mapOf("id" to id))
         if (kept == null && before == null && rev <= 0 && reason == DraftTombstoneNode.DISCARDED) return@transaction false
         val sent = reason == DraftTombstoneNode.SENT || before?.reason == DraftTombstoneNode.SENT
+        // Its copy in the account's Drafts (#43) is owed a removal, kept here until the uploader has made it: unless
+        // [owesCopy] is false (the copy was changed or removed elsewhere, and isn't Mail's to remove).
+        val copy = kept?.takeIf { owesCopy && it.serverAccount != null && (it.serverId != null || it.serverMessageId != null) }
         gom.save(
             DraftTombstoneNode(
                 id = id, rev = maxOf(rev, kept?.rev ?: 0, before?.rev ?: 0), reason = if (sent) DraftTombstoneNode.SENT else DraftTombstoneNode.DISCARDED,
                 at = at,
+                serverAccount = copy?.serverAccount ?: before?.serverAccount,
+                serverId = if (copy != null) copy.serverId else before?.serverId,
+                serverMessageId = if (copy != null) copy.serverMessageId else before?.serverMessageId,
             ),
+            nullPolicy = NullPolicy.CLEAR,
         )
         kept != null
     }
@@ -846,7 +915,13 @@ class MailStore(file: Path) : AutoCloseable {
      */
     fun saveFetched(account: String, fetched: List<ParsedMessage>) {
         if (fetched.isEmpty()) return
-        transaction { saveFetchedIn(account, fetched) }
+        transaction {
+            // Mail's own copies of its drafts in the account's Drafts (#43) aren't the server's drafts: not stored, so
+            // a draft isn't listed twice.
+            val copies = draftCopies(account)
+            val kept = if (copies.isEmpty) fetched else fetched.filterNot { copies.holds(it.node) }
+            if (kept.isNotEmpty()) saveFetchedIn(account, kept)
+        }
     }
 
     private fun saveFetchedIn(account: String, fetched: List<ParsedMessage>) {
@@ -1472,3 +1547,6 @@ fun MessageNode.facts() = MessageFacts(
 
 /** How threads from headers differ from Gmail's threads in one account: see [MailStore.threadingComparison]. */
 data class ThreadingComparison(val threads: Int, val joined: Int, val unlinked: Int)
+
+/** A Message-ID as compared: without its angle brackets and spaces, in lower case. */
+fun bareMessageId(id: String): String = id.trim().removePrefix("<").removeSuffix(">").trim().lowercase()

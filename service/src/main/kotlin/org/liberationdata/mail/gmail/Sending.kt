@@ -1,5 +1,6 @@
 package org.liberationdata.mail.gmail
 
+import org.liberationdata.mail.drafts.ServerDraftLocks
 import org.liberationdata.mail.store.MailStore
 
 /** What Compose sends: the fields as typed, the body as the editor gives both forms. */
@@ -122,9 +123,50 @@ class GmailOutbox(
             inReplyTo = reply?.messageId,
             references = reply?.references.orEmpty(),
         )
-        val id = gmail.send(Outgoing.raw(message), reply?.threadId, deadline)
+        val raw = Outgoing.raw(message)
+        val id = request.draft?.let { sendCopy(account, it, raw, reply?.threadId, deadline) } ?: gmail.send(raw, reply?.threadId, deadline)
         sent()
         return id
+    }
+
+    /**
+     * Sends draft [draft]'s copy in [account]'s Drafts (#43) with drafts.send, as [raw] (the message as sending builds
+     * it), so Gmail removes the copy as it sends: its handle is cleared, so nothing is owed. Null, nothing sent, when it
+     * has no copy there, the copy was changed elsewhere (it is the server's now: left alone and unlinked), the copy is
+     * gone (404), or the uploader is busy with it past a few seconds: the caller sends with messages.send, and a copy
+     * still linked is removed after (the tombstone owes it). Under the account's draft lock, so no upload crosses it.
+     */
+    private fun sendCopy(account: String, draft: String, raw: String, threadId: String?, deadline: Long): String? {
+        val linked = store.draft(draft)?.takeIf { it.serverAccount == account && it.serverId != null } ?: return null
+        val lock = ServerDraftLocks.of(account)
+        if (!lock.tryLock(DRAFT_LOCK_WAIT.toMillis(), java.util.concurrent.TimeUnit.MILLISECONDS)) return null
+        try {
+            val d = store.draft(draft)?.takeIf { it.serverAccount == account && it.serverId == linked.serverId } ?: return null
+            val copy = d.serverId!!
+            val unlink = { store.updateDraft(draft) { it.copy(serverAccount = null, serverId = null, serverMessage = null, serverMessageId = null) } }
+            val now = runCatching { gmail.draftMessage(copy) }.getOrElse { return null }
+            if (now != d.serverMessage) {
+                unlink()
+                return null
+            }
+            val id = try {
+                gmail.sendDraft(copy, raw, threadId, deadline)
+            } catch (e: GmailException) {
+                if (e.status != 404) throw e
+                unlink()
+                return null
+            }
+            // Gmail removed the copy as it sent it: nothing is owed.
+            runCatching { unlink() }
+            return id
+        } finally {
+            lock.unlock()
+        }
+    }
+
+    companion object {
+        /** How long a send waits for the uploader to finish with its draft before it sends without the copy. */
+        val DRAFT_LOCK_WAIT: java.time.Duration = java.time.Duration.ofSeconds(5)
     }
 
     /** The id of the message sent with [sendId] from [account], if Gmail has it (a search, a read); else null. */

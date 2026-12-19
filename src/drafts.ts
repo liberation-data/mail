@@ -1,8 +1,9 @@
 /*
  * Drafts (#42): each Compose window's message, saved to Mail's own store a second after typing stops and at once when
  * the window closes or Mail quits, so a restart loses nothing. Drafts that were open come back in Compose windows at
- * start; the rest are listed in Drafts. Nothing leaves the computer: the service keeps them in its store
- * (owner-only), never in Gmail's or an IMAP server's Drafts.
+ * start; the rest are listed in Drafts. The service keeps them in its store (owner-only), and copies each to its
+ * account's own Drafts a while after it changes (#43: the service's uploader, not this page). A draft made elsewhere
+ * is opened in Compose from the Drafts place; saved here, it names that one (`server`), which the service adopts.
  *
  * A draft goes when its message has been sent (the service forgets it as the send succeeds; `sent` here), on
  * Discard, and when its window closes with nothing in it. A send that fails keeps it. The service keeps a tombstone
@@ -57,6 +58,11 @@ export interface Draft {
   readonly open: boolean
   /** When it was last saved, epoch ms (the service's clock). */
   readonly modifiedAt: number
+  /**
+   * Opened from a draft made elsewhere (in the account's Drafts: #43), by its message's id: the service adopts that
+   * one, so this draft takes its place there rather than becoming a second.
+   */
+  readonly server?: string | null
 }
 
 /** A draft as Compose reads it: its revision is given as it is saved. */
@@ -253,7 +259,7 @@ export function isDraft(v: unknown): v is Draft {
     isString(d.kind) && DRAFT_KINDS.includes(d.kind) && isString(d.route) && isStringOrNull(d.threadId) &&
     isStringOrNull(d.inReplyTo) && isString(d.to) && isString(d.cc) && isString(d.bcc) && isString(d.subject) &&
     isString(d.html) && Array.isArray(d.attachments) && d.attachments.every(isString) && isStringOrNull(d.sendId) &&
-    typeof d.open === 'boolean' && Number.isFinite(d.modifiedAt)
+    typeof d.open === 'boolean' && Number.isFinite(d.modifiedAt) && (d.server === undefined || isStringOrNull(d.server))
   )
 }
 
@@ -267,6 +273,12 @@ export const sameContent = (a: Draft, b: Draft): boolean =>
   a.threadId === b.threadId && a.inReplyTo === b.inReplyTo && a.to === b.to && a.cc === b.cc && a.bcc === b.bcc &&
   a.subject === b.subject && a.html === b.html && a.sendId === b.sendId && a.open === b.open &&
   a.attachments.length === b.attachments.length && a.attachments.every((x, i) => x === b.attachments[i])
+
+/** Plain text as the editor's HTML: each line a paragraph, every character escaped. */
+export function textHtml(text: string): string {
+  const escape = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
+  return text.split(/\r?\n/).map(line => `<p>${escape(line)}</p>`).join('')
+}
 
 /** The words of a draft's HTML, for its row in Drafts and to tell whether it is blank. */
 export function textOf(html: string): string {
@@ -628,6 +640,10 @@ export type Drafts = ReturnType<typeof createDrafts>
 /** The Compose route that opens a kept draft. */
 export const draftRoute = (id: string) => `draft:${id}`
 export const draftIdOf = (route: string): string | null => (route.startsWith('draft:') ? route.slice(6) || null : null)
+
+/** The Compose route that opens a draft made elsewhere (#43), by its message's id. */
+export const serverDraftRoute = (messageId: string) => `server-draft:${messageId}`
+export const serverDraftOf = (route: string): string | null => (route.startsWith('server-draft:') ? route.slice(13) || null : null)
 
 /** Drafts not in a window: what the Drafts place lists, an account's only when one is shown. */
 export const closedDrafts = (list: readonly Draft[], account: string | null): readonly Draft[] =>

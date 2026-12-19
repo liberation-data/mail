@@ -314,8 +314,9 @@ data class PictureNode(
 )
 
 /**
- * A message being written in Compose (#42), saved as it is typed so it outlives a restart: never sent anywhere, and
- * never written to Gmail or an IMAP server's Drafts. Private: what it says is never logged (its id and counts only).
+ * A message being written in Compose (#42), saved as it is typed so it outlives a restart, and copied to its account's
+ * Drafts by the account's draft uploader (#43, [org.liberationdata.mail.drafts.DraftUploader]): this node is the
+ * source of truth, the copy follows it. Private: what it says is never logged (its id and counts only).
  * Removed when its message has been sent (by POST /api/send) and when it is discarded, each leaving a
  * [DraftTombstoneNode] ([MailStore.removeDraft]), and with its account.
  */
@@ -352,6 +353,19 @@ data class DraftNode(
     val open: Boolean = true,
     /** When it was last changed, epoch millis. */
     val modifiedAt: Long,
+    /**
+     * Its copy in an account's Drafts (#43), written only by the uploader and the send, never by a save: the account it
+     * is in (null: no copy, or one being made), Gmail's draft id or the IMAP copy's provider id, Gmail's message id of
+     * the copy (none for IMAP), the Message-ID header the copy carries (written before the copy is made, so a copy
+     * whose answer was lost is found by it), and the revision the copy holds.
+     */
+    val serverAccount: String? = null,
+    val serverId: String? = null,
+    val serverMessage: String? = null,
+    val serverMessageId: String? = null,
+    val serverRev: Long = 0,
+    /** A draft made elsewhere that this one was opened from, by its message's store id: adopted by the uploader. */
+    val adopt: String? = null,
 )
 
 /**
@@ -369,6 +383,13 @@ data class DraftTombstoneNode(
     val reason: String,
     /** When it was removed, epoch millis. */
     val at: Long,
+    /**
+     * Its copy in an account's Drafts still to be removed (#43): the account, the copy's id and its Message-ID, as on the
+     * [DraftNode]. Cleared once removed, and on signing out of that account.
+     */
+    val serverAccount: String? = null,
+    val serverId: String? = null,
+    val serverMessageId: String? = null,
 ) {
     companion object {
         const val SENT = "sent"

@@ -30,16 +30,16 @@ import { Reader } from './reader'
 import type { CardActions } from './senderCard'
 import { ANSWERS, chips, foundLabel, hitSections, isQuestion, literal, marks, search, understand } from './search'
 import type { Filters, Hit } from './search'
-import { asConversations, backToInbox, moveBack, MOVE_BACK_LABEL, splitOff, SPLIT_LABEL, conversationById, conversationOf, markRead, moveTo, onChangeFailed, placeOf, readerThread, rowHolding, rowKept, rowThreads, setFlagged, setUnread, threadById, threadCount, threadsIn, undo, useThreads } from './store'
+import { asConversations, backToInbox, messageHolding, moveBack, MOVE_BACK_LABEL, splitOff, SPLIT_LABEL, conversationById, conversationOf, markRead, moveTo, onChangeFailed, placeOf, readerThread, rowHolding, rowKept, rowThreads, setFlagged, setUnread, threadById, threadCount, threadsIn, undo, useThreads } from './store'
 import type { ViewId } from './store'
 import { Commands, isEditing, MODELS, ModelNote, peekPendingThread, SHOW_THREAD, takePendingThread, when } from './ui'
-import { loadMore, searchService, SOURCE, usePlaceFailed, usePlaceLoaded, usePlaceTotal } from './source'
+import { loadBodies, loadMore, searchService, SOURCE, usePlaceFailed, usePlaceLoaded, usePlaceTotal } from './source'
 import { useNarrowedMedia } from './mediaQuery'
 import { anchorLeaving, anchorOn, listKey, opening, placeId, placeOfId, rowsPending as pendingRows, selectedIn, settled, unchosen } from './selection'
 import { useOutbox } from './outbox'
 import { answerRoute, newMessageRoute } from './compose'
 import { OutboxList } from './outboxView'
-import { closedDrafts, drafts as savedDrafts, useDrafts } from './drafts'
+import { closedDrafts, drafts as savedDrafts, serverDraftRoute, useDrafts } from './drafts'
 import { DRAFTS_EMPTY, SavedDrafts } from './draftsView'
 import { accountLabels, hasSignIn, useAccounts } from './accounts'
 import type { Anchor } from './selection'
@@ -380,8 +380,16 @@ export function MailWindow({
         : { label: 'Trash', icon: <Icon name="trash" size={18} />, tone: 'bad', removes: true, run: () => trash(t, row) },
   })
 
+  // A draft made elsewhere (in the account's Drafts, #43): opened in Compose, its body read first so it opens whole.
+  const madeElsewhere = (t: Thread) => t.messages.findLast(m => m.draft)
+  const openDraft = (t: Thread) => {
+    const m = madeElsewhere(t)
+    if (m) void loadBodies(messageHolding(m.id)?.thread.id ?? t.id).then(() => onCompose(serverDraftRoute(m.id)))
+  }
+
   // A row's right-click menu: its actions, on that row, as the Message menu names them.
   const rowMenu = (t: Thread, row: string): MenuItem[] => [
+    ...(madeElsewhere(t) ? [menuAction('Open draft', () => openDraft(t)), menuSeparator()] : []),
     menuAction(t.unread ? 'Mark as read' : 'Mark as unread', () => announce(setUnread(rowThreads(t), !t.unread)), { shortcut: 'mod+shift+m' }),
     menuAction(t.flagged ? 'Unflag' : 'Flag', () => flag(t, row), { shortcut: 'mod+shift+l' }),
     menuSeparator(),

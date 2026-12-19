@@ -161,7 +161,9 @@ class ImapSync(
             }
 
             // What isn't stored yet, newest first.
-            val missing = onServer.keys.filter { it !in heldByUid }.sortedDescending()
+            // Mail's own copies of its drafts (#43) aren't the server's drafts: not fetched (nor stored: saveFetched).
+            val copies = if (role == Role.DRAFTS) store.draftCopies(account).providerIds else emptySet()
+            val missing = onServer.keys.filter { it !in heldByUid && ImapFolders.providerId(role, uidValidity, it) !in copies }.sortedDescending()
             if (missing.isNotEmpty() && before == null) log("${Presets.label(connection.settings)}: reading ${missing.size} messages in $name")
             var lastUid = maxOf(state!!.lastUid ?: 0, heldByUid.keys.maxOrNull() ?: 0)
             for (batch in missing.chunked(batchSize)) {

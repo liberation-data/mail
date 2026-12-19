@@ -1,0 +1,304 @@
+package org.liberationdata.mail.gmail
+
+import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
+import com.fasterxml.jackson.module.kotlin.readValue
+import com.sun.net.httpserver.HttpExchange
+import com.sun.net.httpserver.HttpServer
+import org.liberationdata.mail.drafts.DraftUploader
+import org.liberationdata.mail.store.AccountNode
+import org.liberationdata.mail.store.DraftNode
+import org.liberationdata.mail.store.DraftTombstoneNode
+import org.liberationdata.mail.store.MailStore
+import org.liberationdata.mail.store.Place
+import java.net.InetSocketAddress
+import java.net.URLDecoder
+import java.nio.charset.StandardCharsets
+import java.nio.file.Files
+import java.util.Base64
+import java.util.Collections
+import kotlin.test.AfterTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertNotEquals
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+/** A draft's copy in Gmail's drafts (#43), through a made-up Gmail on localhost that keeps drafts and records every request. */
+class GmailDraftsTest {
+    private val json = jacksonObjectMapper()
+    private val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+    private val dir = Files.createTempDirectory("gmail-drafts-test")
+    private val store = MailStore(dir.resolve("mail.db"))
+    private val acct = Ids.account("me@example.com")
+    private val id = "d0000000-0000-4000-8000-000000000001"
+
+    /** "METHOD /path" for every request. */
+    private val requests = Collections.synchronizedList(mutableListOf<String>())
+
+    /** Gmail's drafts: id to (message id, the message). */
+    private val drafts = Collections.synchronizedMap(LinkedHashMap<String, Pair<String, String>>())
+
+    /** Messages sent: their Message-ID header to Gmail's id. */
+    private val sent = Collections.synchronizedMap(LinkedHashMap<String, String>())
+
+    /** The statuses drafts.send answers with, in turn (500: it went, but the answer was lost); 200 once they run out. */
+    private val sendAnswers = Collections.synchronizedList(mutableListOf<Int>())
+    private var n = 0
+
+    init {
+        server.createContext("/gmail") { ex -> ex.use { handle(it) } }
+        server.start()
+        store.saveAccount(AccountNode(id = acct, provider = "gmail", email = "me@example.com"))
+    }
+
+    @AfterTest
+    fun stop() {
+        server.stop(0)
+        store.close()
+    }
+
+    private fun messageIdOf(rfc: String) = Regex("(?m)^Message-ID: (<[^>]+>)").find(rfc)?.groupValues?.get(1)
+
+    @Synchronized
+    private fun handle(ex: HttpExchange) {
+        val path = ex.requestURI.path.removePrefix("/gmail")
+        val query = ex.requestURI.rawQuery.orEmpty().split('&').filter { '=' in it }.associate { it.substringBefore('=') to URLDecoder.decode(it.substringAfter('='), StandardCharsets.UTF_8) }
+        requests += "${ex.requestMethod} $path"
+        fun body(): Map<String, Any?> = json.readValue(ex.requestBody.readAllBytes())
+        fun rawOf(b: Map<String, Any?>) = String(Base64.getUrlDecoder().decode(((b["message"] as Map<*, *>)["raw"] as String)))
+        fun draftJson(d: String) = mapOf("id" to d, "message" to mapOf("id" to drafts.getValue(d).first))
+        val draftPath = Regex("/drafts/([A-Za-z0-9-]+)").matchEntire(path)?.groupValues?.get(1)
+        val (status, answer) = when {
+            ex.requestMethod == "GET" && path == "/drafts" -> {
+                val q = query["q"]?.removePrefix("rfc822msgid:")
+                200 to mapOf("drafts" to drafts.keys.filter { q == null || messageIdOf(drafts.getValue(it).second)?.trim('<', '>') == q }.map(::draftJson))
+            }
+            ex.requestMethod == "POST" && path == "/drafts" -> {
+                val d = "r-${++n}"
+                drafts[d] = "m-$n" to rawOf(body())
+                200 to draftJson(d)
+            }
+            ex.requestMethod == "POST" && path == "/drafts/send" -> {
+                val b = body()
+                val d = b["id"] as String
+                if (d !in drafts) 404 to mapOf("error" to "no")
+                else {
+                    val status = if (sendAnswers.isEmpty()) 200 else sendAnswers.removeAt(0)
+                    if (status in 400..499) status to mapOf("error" to mapOf("code" to status))
+                    else {
+                        // Sent (also when the answer is lost: a 5xx), with the message as given; the draft gone.
+                        drafts.remove(d)
+                        val m = "sent-${++n}"
+                        sent[messageIdOf(rawOf(b))!!] = m
+                        status to mapOf("id" to m)
+                    }
+                }
+            }
+            ex.requestMethod == "POST" && path == "/messages/send" -> {
+                val raw = String(Base64.getUrlDecoder().decode(body()["raw"] as String))
+                val m = "sent-${++n}"
+                sent[messageIdOf(raw)!!] = m
+                200 to mapOf("id" to m)
+            }
+            ex.requestMethod == "GET" && path == "/messages" -> {
+                val q = query["q"].orEmpty().removePrefix("rfc822msgid:")
+                200 to mapOf("messages" to sent.entries.filter { it.key.trim('<', '>') == q }.map { mapOf("id" to it.value) })
+            }
+            ex.requestMethod == "GET" && path == "/settings/sendAs" -> 200 to mapOf("sendAs" to listOf(mapOf("sendAsEmail" to "me@example.com", "displayName" to "Alex Morgan")))
+            draftPath != null && ex.requestMethod == "GET" -> if (draftPath in drafts) 200 to draftJson(draftPath) else 404 to mapOf("error" to "no")
+            draftPath != null && ex.requestMethod == "PUT" -> if (draftPath in drafts) {
+                drafts[draftPath] = "m-${++n}" to rawOf(body())
+                200 to draftJson(draftPath)
+            } else 404 to mapOf("error" to "no")
+            draftPath != null && ex.requestMethod == "DELETE" -> if (drafts.remove(draftPath) != null) 204 to null else 404 to mapOf("error" to "no")
+            else -> 404 to mapOf("error" to "no")
+        }
+        if (answer == null) {
+            ex.sendResponseHeaders(status, -1)
+            return
+        }
+        val bytes = json.writeValueAsBytes(answer)
+        ex.sendResponseHeaders(status, bytes.size.toLong())
+        ex.responseBody.use { it.write(bytes) }
+    }
+
+    private val gmail by lazy {
+        val token = dir.resolve("token.json")
+        Files.writeString(token, """{"token":"t","refresh_token":"r","token_uri":"http://127.0.0.1:1/none","client_id":"c","client_secret":"s","expiry":"2999-01-01T00:00:00Z"}""")
+        GmailClient(OAuthToken(token), RateLimiter(1e6, burst = 1e6), base = "http://127.0.0.1:${server.address.port}/gmail")
+    }
+
+    private val logged = Collections.synchronizedList(mutableListOf<String>())
+    private fun uploader() = DraftUploader(acct, store, GmailDrafts(gmail), nameFor = { "Alex Morgan" }, log = { logged += it }, quietMillis = 0, maxWaitMillis = 0)
+
+    private fun outbox(): OnceOutbox {
+        val g = GmailOutbox(gmail, store)
+        return OnceOutbox(g, g::findSent)
+    }
+
+    private fun save(rev: Long, subject: String = "Plans", open: Boolean = false, draftId: String = id, adopt: String? = null, sendId: String? = null) = store.saveDraftIfNewer(
+        DraftNode(
+            id = draftId, rev = rev, account = acct, kind = "new", route = "new", to = "tess@example.org", bcc = "boss@example.com", subject = subject,
+            html = "<p>Draft $rev</p>", open = open, modifiedAt = 0, adopt = adopt, sendId = sendId,
+        ),
+    )
+
+    private fun writes() = requests.filter { !it.startsWith("GET ") }
+
+    private fun send(retry: Boolean = false, o: OnceOutbox = outbox()) = o.send(
+        acct, SendRequest(to = "tess@example.org", subject = "Plans", text = "Hi", html = "<p>Hi</p>", sendId = "0b5b1a52-6c6e-4c1f-draft", draft = id, retry = retry),
+    )
+
+    @Test
+    fun `a draft is made with drafts create, and its next revision updates the same draft`() {
+        save(1)
+        val up = uploader()
+        up.round()
+        assertEquals(listOf("POST /drafts"), writes())
+        val (message, raw) = drafts.getValue("r-1")
+        assertTrue("\r\nSubject: Plans\r\n" in raw && "\r\nBcc: boss@example.com\r\n" in raw && "\r\nTo: tess@example.org\r\n" in raw)
+        val kept = store.draft(id)!!
+        assertEquals("r-1", kept.serverId)
+        assertEquals(message, kept.serverMessage)
+        assertEquals(messageIdOf(raw), kept.serverMessageId)
+        assertEquals(1, kept.serverRev)
+
+        up.round()
+        assertEquals(1, writes().size)
+
+        save(2, subject = "Plans for Friday")
+        up.round()
+        // Checked, then replaced in place: still one Gmail draft, a new message, the same Message-ID.
+        assertEquals(listOf("POST /drafts", "PUT /drafts/r-1"), writes())
+        assertEquals(listOf("r-1"), drafts.keys.toList())
+        assertTrue("\r\nSubject: Plans for Friday\r\n" in drafts.getValue("r-1").second)
+        assertEquals(kept.serverMessageId, messageIdOf(drafts.getValue("r-1").second))
+        assertEquals(drafts.getValue("r-1").first, store.draft(id)!!.serverMessage)
+        assertTrue(writes().all { w -> GmailClient.WRITES.any { it.matches(w) } })
+    }
+
+    @Test
+    fun `Mail's own copy, brought by the sync, isn't stored as the server's draft`() {
+        save(1)
+        uploader().round()
+        val copy = GmailMessage(drafts.getValue("r-1").first, "gt-draft", listOf("DRAFT"), "s", 1000, 100, "text/plain", mapOf("from" to "me@example.com", "subject" to "Plans"))
+        val made = GmailMessage("m-phone", "gt-phone", listOf("DRAFT"), "s", 1000, 100, "text/plain", mapOf("from" to "me@example.com", "subject" to "From the phone"))
+        store.saveFetched(acct, listOf(Mapping.parse(acct, copy), Mapping.parse(acct, made)))
+        assertEquals(listOf("From the phone"), store.threads(acct, Place.DRAFTS, 10, null).map { it.subject })
+    }
+
+    @Test
+    fun `discard deletes the draft in Gmail`() {
+        save(1)
+        val up = uploader()
+        up.round()
+        store.removeDraft(id, DraftTombstoneNode.DISCARDED, rev = 1)
+        up.round()
+        assertEquals("DELETE /drafts/r-1", writes().last())
+        assertTrue(drafts.isEmpty())
+        assertNull(store.draftTombstone(id)!!.serverAccount)
+    }
+
+    @Test
+    fun `an uploaded draft is sent with drafts send, once, and nothing is owed after`() {
+        save(1, sendId = "0b5b1a52-6c6e-4c1f-draft")
+        val up = uploader()
+        up.round()
+        val o = outbox()
+        send(o = o)
+        assertEquals(listOf("POST /drafts", "POST /drafts/send"), writes())
+        // The message as sending makes it: its Message-ID from the send id.
+        assertEquals(setOf(Outgoing.messageIdFor("0b5b1a52-6c6e-4c1f-draft", "me@example.com")), sent.keys)
+        assertTrue(drafts.isEmpty())
+        assertNull(store.draft(id)!!.serverId)
+        // Asked again (a retry): still once.
+        send(o = o)
+        store.removeDraft(id, DraftTombstoneNode.SENT)
+        up.round()
+        assertEquals(listOf("POST /drafts", "POST /drafts/send"), writes())
+        assertNull(store.draftTombstone(id)!!.serverAccount)
+    }
+
+    @Test
+    fun `a draft not uploaded yet is sent with messages send`() {
+        save(1)
+        send()
+        assertEquals(listOf("POST /messages/send"), writes())
+    }
+
+    @Test
+    fun `drafts send whose answer was lost, then a retry, sends once`() {
+        save(1)
+        uploader().round()
+        sendAnswers += 500
+        val o = outbox()
+        assertFailsWith<SendUncertainException> { send(o = o) }
+        // The same run: it is looked for, found, not sent again.
+        assertEquals("sent-2", send(retry = true, o = o))
+        // After a restart (a new outbox): looked for first, found, not sent again.
+        assertEquals("sent-2", send(retry = true))
+        assertEquals(1, sent.size)
+        assertEquals(1, writes().count { it == "POST /drafts/send" || it == "POST /messages/send" })
+    }
+
+    @Test
+    fun `drafts send refused, then a retry, sends once`() {
+        save(1)
+        uploader().round()
+        // 400: Gmail took nothing; the draft is still there. The retry sends it with drafts.send, once.
+        sendAnswers += 400
+        val o = outbox()
+        assertFailsWith<GmailException> { send(o = o) }
+        assertTrue(sent.isEmpty())
+        send(retry = true, o = o)
+        assertEquals(1, sent.size)
+        assertEquals(2, writes().count { it == "POST /drafts/send" })
+        assertEquals(0, writes().count { it == "POST /messages/send" })
+    }
+
+    @Test
+    fun `a Gmail draft changed elsewhere, with this one changed too, keeps both`() {
+        save(1)
+        val up = uploader()
+        up.round()
+        // Edited in Gmail on the web: the same draft, another message.
+        drafts["r-1"] = "m-web" to "Subject: Edited on the web\r\n"
+        save(2, subject = "Edited here")
+        up.round()
+        assertEquals(listOf("POST /drafts", "POST /drafts"), writes())
+        assertEquals("m-web", drafts.getValue("r-1").first)
+        val after = store.draft(id)!!
+        assertEquals("r-2", after.serverId)
+        assertNotEquals(messageIdOf(drafts.getValue("r-2").second), null)
+        assertEquals(after.serverMessageId, messageIdOf(drafts.getValue("r-2").second))
+    }
+
+    @Test
+    fun `a Gmail draft sent elsewhere while this one is unchanged and closed goes from here too`() {
+        save(1)
+        val up = uploader()
+        up.round()
+        drafts.remove("r-1")
+        up.round(all = true)
+        assertNull(store.draft(id))
+        assertEquals(listOf("POST /drafts"), writes())
+    }
+
+    @Test
+    fun `a draft made elsewhere, edited here, is adopted and updated in place`() {
+        drafts["r-web"] = "m-web" to "Message-ID: <web-1@mail.gmail.com>\r\nSubject: From the web\r\n"
+        val made = GmailMessage("m-web", "gt-web", listOf("DRAFT"), "s", 1000, 100, "text/plain", mapOf("from" to "me@example.com", "subject" to "From the web", "message-id" to "<web-1@mail.gmail.com>"))
+        store.saveFetched(acct, listOf(Mapping.parse(acct, made)))
+        val listed = store.threads(acct, Place.DRAFTS, 10, null).single()
+        val message = store.messagesOf(listOf(listed.id)).single()
+        save(1, subject = "From the web, edited", adopt = message.id, open = true)
+        uploader().round(all = true)
+        assertEquals(listOf("PUT /drafts/r-web"), writes())
+        assertTrue(store.threads(acct, Place.DRAFTS, 10, null).isEmpty())
+        val kept = store.draft(id)!!
+        assertEquals("r-web", kept.serverId)
+        assertEquals(1, kept.serverRev)
+        assertTrue("\r\nSubject: From the web, edited\r\n" in drafts.getValue("r-web").second)
+    }
+}

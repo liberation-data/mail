@@ -87,6 +87,8 @@ export interface Message {
    * list page's thread before the reader loads the mark).
    */
   readonly first?: boolean
+  /** Real mail: a draft in the account's Drafts, made elsewhere (another device, the provider's web mail): opens in Compose (#43). */
+  readonly draft?: boolean
 }
 
 export interface Thread {

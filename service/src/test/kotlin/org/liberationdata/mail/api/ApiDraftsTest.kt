@@ -83,6 +83,40 @@ class ApiDraftsTest {
     )
 
     @Test
+    fun `a save names a draft made elsewhere to adopt, and never changes the copy's handle`() {
+        val port = serve()
+        fun gm(id: String, labels: List<String>) = org.liberationdata.mail.gmail.GmailMessage(id, "gt-$id", labels, "s", 1000, 100, "text/plain", mapOf("from" to "me@example.com", "subject" to "Plans"))
+        store.saveFetched(acct, listOf(org.liberationdata.mail.gmail.Mapping.parse(acct, gm("web1", listOf("DRAFT"))), org.liberationdata.mail.gmail.Mapping.parse(acct, gm("in1", listOf("INBOX")))))
+        val web = Ids.message(acct, "web1")
+        // Shown as a draft made elsewhere, for the page to open in Compose.
+        val (_, page) = call(port, "GET", "/api/threads?place=drafts")
+        @Suppress("UNCHECKED_CAST")
+        val shown = ((page["threads"] as List<Map<String, Any?>>).single()["messages"] as List<Map<String, Any?>>).single()
+        assertEquals(true, shown["draft"])
+        // Only a draft, in the account it goes from, is adopted; the answer never gives it back.
+        val (_, saved) = call(port, "PUT", "/api/drafts/$draftId", draft().dropLast(1) + ""","server":"$web"}""")
+        assertNull(saved["server"])
+        assertEquals(web, store.draft(draftId)!!.adopt)
+        val other = "7f1c2d9e-0a4b-4c55-9d1e-3b2a1f0e9c90"
+        call(port, "PUT", "/api/drafts/$other", draft(id = other).dropLast(1) + ""","server":"${Ids.message(acct, "in1")}"}""")
+        assertNull(store.draft(other)!!.adopt)
+        // The uploader's handle stays through the page's saves, which know nothing of it.
+        store.updateDraft(draftId) { it.copy(adopt = null, serverAccount = acct, serverId = "r-1", serverMessage = "m-1", serverMessageId = "<d-1.mail@example.com>", serverRev = 1) }
+        call(port, "PUT", "/api/drafts/$draftId", draft(rev = 2, html = "<p>Later</p>"))
+        val kept = store.draft(draftId)!!
+        assertEquals(listOf("r-1", "m-1", "<d-1.mail@example.com>"), listOf(kept.serverId, kept.serverMessage, kept.serverMessageId))
+        assertEquals(1, kept.serverRev)
+        assertEquals(2, kept.rev)
+        // Discarded, its copy is owed a removal; the Undo takes it on again, so the copy is replaced, not left behind.
+        call(port, "DELETE", "/api/drafts/$draftId?rev=2")
+        assertEquals("r-1", store.draftTombstone(draftId)!!.serverId)
+        call(port, "PUT", "/api/drafts/$draftId", draft(rev = 3))
+        assertEquals("r-1", store.draft(draftId)!!.serverId)
+        assertEquals(0, store.draft(draftId)!!.serverRev)
+        assertNull(store.draftTombstone(draftId))
+    }
+
+    @Test
     fun `a draft is kept, changed in place, listed and deleted`() {
         val port = serve()
         val (status, saved) = call(port, "PUT", "/api/drafts/$draftId", draft())

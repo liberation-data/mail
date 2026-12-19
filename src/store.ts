@@ -497,6 +497,13 @@ export function rowHolding(rows: readonly Thread[], id: string, threads: readonl
 /** The loaded thread holding message [id]: a conversation's messages come from several threads. */
 const threadHolding = (id: string): Thread | undefined => state.threads.find(t => t.messages.some(m => m.id === id))
 
+/** A message by its id, with the thread holding it. */
+export function messageHolding(id: string): { readonly thread: Thread; readonly message: Message } | undefined {
+  const thread = threadHolding(id)
+  const message = thread?.messages.find(m => m.id === id)
+  return thread && message ? { thread, message } : undefined
+}
+
 /** The account of the loaded thread holding message [id]: a conversation's messages come from threads of several. */
 export const accountHolding = (id: string): string | undefined => threadHolding(id)?.account
 
