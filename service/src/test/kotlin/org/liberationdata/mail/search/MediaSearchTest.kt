@@ -105,6 +105,22 @@ class MediaSearchTest {
     }
 
     @Test
+    fun `pages across accounts - one order, equal times by id, each file once`() {
+        // At the very times of the first account's files, so a page's end falls between the two accounts'.
+        mail(other, "o2", "there", 3000, "Bo <bo@example.net>", "Songs", listOf("b.zip" to "application/zip", "c.zip" to "application/zip"))
+        mail(other, "o3", "there", 1000, "Bo <bo@example.net>", "Songs", listOf("d.zip" to "application/zip"))
+        val both = setOf(acct, other)
+        val all = MediaSearch(store).find(both, MediaKind.ALL, "", 50).files.map { it.file }
+        assertEquals(10, all.size)
+        assertEquals(all.sortedWith(compareByDescending<AttachmentNode> { it.at }.thenByDescending { it.id }).map { it.id }, all.map { it.id })
+        for (batch in listOf(1, 3)) for (limit in listOf(1, 2, 3)) {
+            val search = MediaSearch(store, batch)
+            val pages = generateSequence(search.find(both, MediaKind.ALL, "", limit)) { p -> p.next?.let { search.find(both, MediaKind.ALL, "", limit, it) } }
+            assertEquals(all.map { it.id }, pages.flatMap { p -> p.files.map { it.file.id } }.toList(), "batch $batch, limit $limit")
+        }
+    }
+
+    @Test
     fun `a rare word reads a bounded number of files per request, then gives where to go on`() {
         // Reads at most 2 files a request: the first, of the newest two (no photos), is empty but not the end.
         val search = MediaSearch(store, batch = 1, scan = 2)

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { NOW, THREADS } from './data'
 import type { Thread } from './data'
-import { chips, foundLabel, hitSections, isQuestion, marks, search, sections, standOut, understand } from './search'
+import { chips, foundLabel, hitSections, isQuestion, marks, nothingFound, search, sections, standOut, understand } from './search'
 
 const ids = (q: string, threads: readonly Thread[] = THREADS) => search(threads, understand(q)).map(h => h.thread.id)
 
@@ -110,6 +110,12 @@ describe('chips', () => {
     expect(chips({ topic: [] })).toEqual([])
     expect(chips({ has: 'pdf', topic: [] })).toEqual(['Has PDFs'])
     expect(chips({ has: 'attachment', topic: [] })).toEqual(['Has attachments'])
+  })
+
+  it('a search with nothing found says what to try: fewer words only when it has words (#135)', () => {
+    expect(nothingFound(understand('unread kiwis'))).toBe('Nothing matches. Try fewer words.')
+    expect(nothingFound(understand('unread flagged'))).toBe('No mail matches all of these. Try fewer.')
+    expect(nothingFound(understand('unread'))).toBe('No mail matches. Try another search.')
   })
 })
 

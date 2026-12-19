@@ -25,8 +25,10 @@ import org.liberationdata.mail.gmail.asDraft
 import org.liberationdata.mail.gmail.digest
 import org.liberationdata.mail.html.HtmlSafety
 import org.liberationdata.mail.pictures.SvgSafety
+import org.liberationdata.mail.search.MailSearch
 import org.liberationdata.mail.search.MediaKind
 import org.liberationdata.mail.search.MediaSearch
+import org.liberationdata.mail.search.Narrow
 import org.liberationdata.mail.search.Search
 import org.liberationdata.mail.models.Models
 import org.liberationdata.mail.store.conversationOf
@@ -85,6 +87,10 @@ import java.util.concurrent.TimeUnit
  *   GET /api/search?q=<words>&limit=30  threads whose messages hold the words (bodies, subjects, senders), best first
  *   GET /api/search?q=<words>&files=1   threads with files found: by the file's name first, then files on messages
  *                                       that hold the words; each hit names its files
+ *   GET /api/search?q=…&from=<address>,…&since=<ISO time>&until=<ISO time>&unread=1&flagged=1&kind=photo|pdf|attachment
+ *                                       narrowed by any of these, before the limit ([MailSearch]): one message is from one
+ *                                       of the senders (20 at most), from `since` and before `until`, with a file of the
+ *                                       kind, in a thread that is unread, flagged. No words: newest first
  *   GET /api/media?kind=all|photo|document|file&q=<words>&limit=60&before=<cursor>
  *                                       Media's files of a kind holding every word (name, subject, sender), newest
  *                                       first ([MediaSearch]): { me, mine, threads: [ThreadJson], files: [{id, thread,
@@ -223,7 +229,7 @@ class ApiServer(
     private val port: Int,
     private val content: ContentFetcher? = null,
     private val files: ContentFiles? = null,
-    private val search: Search? = null,
+    search: Search? = null,
     /** How long an events stream stays quiet before a keep-alive comment, and how long it gathers a burst. */
     private val heartbeatMillis: Long = 25_000,
     private val coalesceMillis: Long = 300,
@@ -258,6 +264,7 @@ class ApiServer(
 
     private val json = jacksonObjectMapper()
     private val media = MediaSearch(store)
+    private val mailSearch = MailSearch(store, search)
     private lateinit var server: HttpServer
 
     fun start() {
@@ -349,13 +356,13 @@ class ApiServer(
             segments.size == 5 && segments[1] == "attachments" && segments[3] == "pages" -> page(ex, segments[2], segments[4], shown)
             segments == listOf("api", "search") -> {
                 val limit = (q["limit"]?.toIntOrNull() ?: 30).coerceIn(1, 200)
-                val from = q["from"].orEmpty().split(',').map { it.trim().lowercase() }.filter { '@' in it }.take(20)
-                val hits = when {
-                    q["q"].isNullOrBlank() && from.isNotEmpty() -> searchFrom(shown, from, limit)
-                    q["files"] == "1" -> searchFiles(shown, q["q"].orEmpty(), limit)
-                    else -> search(shown, q["q"].orEmpty(), limit)
+                val narrow = try {
+                    Narrow.of(q)
+                } catch (e: IllegalArgumentException) {
+                    return send(ex, 400, mapOf("error" to e.message))
                 }
-                send(ex, 200, mapOf("query" to q["q"], "hits" to hits))
+                val found = mailSearch.find(shown, q["q"].orEmpty(), narrow, limit, files = q["files"] == "1")
+                send(ex, 200, mapOf("query" to q["q"], "hits" to hits(found)))
             }
             segments == listOf("api", "media") -> {
                 val kind = MediaKind.of(q["kind"] ?: "all") ?: return send(ex, 400, mapOf("error" to "unknown kind"))
@@ -960,71 +967,14 @@ class ApiServer(
         ex.responseBody.use { it.write(bytes) }
     }
 
-    /** Threads for [query], best first: each thread once, scored by its best message, with that message's passage. */
-    private fun search(shown: Set<String>, query: String, limit: Int): List<HitJson> {
-        val s = search ?: return emptyList()
-        // Each hit in its message's thread now: a split moves messages to another thread, which the index doesn't know.
-        val found = s.search(query, limit * 5).let { hs -> val now = store.messages(hs.map { it.messageId }).associate { it.id to it.threadId }; hs.map { it.copy(threadId = now[it.messageId] ?: it.threadId) } }
-        val hits = found.groupBy { it.threadId }.mapValues { (_, v) -> v.maxBy { it.score } }
-        val threads = store.threadsById(hits.keys).filter { it.account in shown && it.mailbox != null && it.mailbox != "spam" }.associateBy { it.id }
-        val best = hits.values.filter { it.threadId in threads }.sortedByDescending { it.score }.take(limit)
-        val rendered = render(best.map { threads[it.threadId]!! }).associateBy { it.id }
-        val messages = store.messages(best.map { it.messageId }).associateBy { it.id }
+    /** A search's threads as hits: each with the messages that matched, however far back, as the app looks for them in it too. */
+    private fun hits(found: List<MailSearch.Found>): List<HitJson> {
+        val rendered = render(found.map { it.thread }, keep = found.flatMapTo(HashSet()) { it.messages }).associateBy { it.id }
+        val messages = store.messages(found.map { it.messageId }).associateBy { it.id }
         val people = store.people(messages.values.mapNotNull { it.fromEmail }.toSet())
-        return best.map { h ->
-            val m = messages[h.messageId]
-            HitJson(rendered[h.threadId]!!, h.score, h.messageId, h.passage, m?.fromEmail?.let { PersonJson(it, m.fromName ?: people[it]?.name) }, iso(m?.at))
-        }
-    }
-
-    /**
-     * Mail from [senders] (Show mail from this sender), newest first: each thread once, with the newest message from
-     * them as its passage's place. No words, so no score but order.
-     */
-    private fun searchFrom(shown: Set<String>, senders: List<String>, limit: Int): List<HitJson> {
-        val ids = LinkedHashSet<String>()
-        for (account in shown) for (email in senders) ids += store.threadsFrom(account, email, limit * 3)
-        val threads = store.threadsById(ids).filter { it.account in shown && it.mailbox != null && it.mailbox != "spam" }
-            .sortedWith(PageCursor.NEWEST_FIRST).take(limit)
-        val rendered = render(threads)
-        return rendered.mapIndexed { i, t ->
-            val m = t.messages.lastOrNull { it.from?.email in senders }
-            HitJson(t, (rendered.size - i).toDouble(), m?.id ?: t.latest.id.orEmpty(), null, m?.from, m?.at)
-        }
-    }
-
-    /**
-     * Threads with files for [query], best first. A file whose name holds the words counts fully; the files on a
-     * message whose text holds them count half, so "invoices" finds Invoice_0412.pdf before a PDF on a message that
-     * mentions invoices.
-     */
-    private fun searchFiles(shown: Set<String>, query: String, limit: Int): List<HitJson> {
-        val s = search ?: return emptyList()
-        data class Found(var score: Double, val files: LinkedHashSet<String>, var messageId: String, var passage: String?)
-        val found = LinkedHashMap<String, Found>()
-        fun add(threadId: String, messageId: String, score: Double, files: Collection<String>, passage: String?) {
-            if (files.isEmpty()) return
-            val f = found.getOrPut(threadId) { Found(score, LinkedHashSet(), messageId, passage) }
-            if (score > f.score) {
-                f.score = score; f.messageId = messageId; f.passage = passage
-            }
-            f.files += files
-        }
-        val fileHits = s.searchFiles(query, limit * 3)
-        val byText = s.search(query, limit * 3)
-        // Each in its message's thread now, as in [search].
-        val now = store.messages((fileHits.map { it.messageId } + byText.map { it.messageId }).distinct()).associate { it.id to it.threadId }
-        for (h in fileHits) add(now[h.messageId] ?: h.threadId, h.messageId, h.score, listOf(h.attachmentId), null)
-        val listed = store.attachmentsOf(byText.map { it.messageId }.distinct())
-        for (h in byText) add(now[h.messageId] ?: h.threadId, h.messageId, h.score * 0.5, listed[h.messageId].orEmpty().filter { it.listed == true }.map { it.id }, h.passage)
-        val threads = store.threadsById(found.keys).filter { it.account in shown && it.mailbox != null && it.mailbox != "spam" }.associateBy { it.id }
-        val best = found.entries.filter { it.key in threads }.sortedByDescending { it.value.score }.take(limit)
-        val rendered = render(best.map { threads[it.key]!! }).associateBy { it.id }
-        val messages = store.messages(best.map { it.value.messageId }).associateBy { it.id }
-        val people = store.people(messages.values.mapNotNull { it.fromEmail }.toSet())
-        return best.map { (tid, f) ->
+        return found.map { f ->
             val m = messages[f.messageId]
-            HitJson(rendered[tid]!!, f.score, f.messageId, f.passage, m?.fromEmail?.let { PersonJson(it, m.fromName ?: people[it]?.name) }, iso(m?.at), f.files.toList())
+            HitJson(rendered.getValue(f.thread.id), f.score, f.messageId, f.passage, m?.fromEmail?.let { PersonJson(it, m.fromName ?: people[it]?.name) }, iso(m?.at), f.files?.toList())
         }
     }
 
