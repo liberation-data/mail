@@ -7,6 +7,8 @@ import type { Filters, Hit } from './search'
 import type { MediaKind } from './others'
 import { inSpan } from './search'
 import { shownName } from './senderCheck'
+import { placeOfId } from './selection'
+import { whereLeft } from './whereLeft'
 import { playSound } from './sounds'
 
 /*
@@ -241,6 +243,8 @@ interface PlaceState {
   readonly paged: number
   /** When the page its count is from was asked for. */
   readonly counted: number
+  /** Its first page holds the message Mail was left on (whereLeft.ts). */
+  readonly holdsLeft?: boolean
 }
 let places: Readonly<Record<string, PlaceState>> = {}
 const placeListeners = new Set<() => void>()
@@ -290,6 +294,9 @@ const counts = (place: string, page: ThreadsJson, asked: number): Partial<PlaceS
  * Trash (issue #37). Unless [merge], what no first page holds then leaves (an account signed out of). Resolves false
  * when the service can't be reached.
  *
+ * The place Mail was left in is asked for first, and its first page down through the message selected there
+ * (whereLeft.ts), with no gap above it; not again with [merge], which keeps what is here below the first page.
+ *
  * With [restart], each place's next page is its second again: after a fresh load, as what was further down has left, or
  * when changes may have been missed, which only asking again finds. Else a place goes on from where it was: every change
  * since was fetched as it came, so what is held down to there is whole.
@@ -298,15 +305,19 @@ export async function loadFromService(fetcher: typeof fetch = fetch, merge = fal
   // What was here before and neither the first pages nor anything asked for since holds (more of a place already
   // shown, a search, changed threads) leaves.
   const asked = asking()
+  const left = merge ? null : whereLeft()
+  const leftIn = left && placeOfId(left.place).view
   try {
     await Promise.all(
-      PLACES.map(async place => {
+      [...PLACES].sort((a, b) => Number(b === leftIn) - Number(a === leftIn)).map(async place => {
         try {
-          const page = await getJson<ThreadsJson>(fetcher, `/api/threads?place=${place}&limit=${PAGE}`)
+          const threads = place === leftIn ? left!.threads : []
+          const through = threads.length ? `&through=${threads.map(encodeURIComponent).join(',')}` : ''
+          const page = await getJson<ThreadsJson>(fetcher, `/api/threads?place=${place}&limit=${PAGE}${through}`)
           take([page], asked)
           const paged = places[place]?.paged ?? 0
           const first = !paged || (restart && asked > paged)
-          setPlace(place, { ...counts(place, page, asked), ...(first ? { next: page.next, loading: false, paged: asked } : {}), failed: false })
+          setPlace(place, { ...counts(place, page, asked), ...(first ? { next: page.next, loading: false, paged: asked } : {}), failed: false, holdsLeft: page.threads.some(t => threads.includes(t.id)) })
         } catch (e) {
           // The service answered with an error (fetch itself throws a TypeError when it can't be reached: still starting).
           if (!(e instanceof TypeError) && !places[place]) setPlace(place, { failed: true })

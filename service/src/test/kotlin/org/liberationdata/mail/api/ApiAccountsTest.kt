@@ -83,6 +83,9 @@ class ApiAccountsTest {
         assertEquals(listOf("ada@example.org", "bob@example.org"), body["mine"])
         assertEquals(2, body["total"])
         assertEquals(mapOf("ada@example.org" to 1, "bob@example.org" to 1), body["totals"])
+        // Through a thread of one account: every account's newer mail above it too.
+        @Suppress("UNCHECKED_CAST") val through = call("GET", "/api/threads?place=inbox&limit=1&through=${Ids.thread(ada, "t1")}").second["threads"] as List<Map<String, Any?>>
+        assertEquals(threads.map { it["id"] }, through.map { it["id"] })
         assertEquals(200, call("GET", "/api/threads/${Ids.thread(ada, "t1")}").first)
     }
 
