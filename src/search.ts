@@ -1,4 +1,4 @@
-import { knownPeople, NOW, person } from './data'
+import { currentTime, knownPeople, person } from './data'
 import type { Attachment, Thread } from './data'
 import { newestFirst } from './store'
 
@@ -105,6 +105,7 @@ export function understand(query: string): Filters {
   const flagged = Boolean(take(/ (flagged|important|starred) /))
   let since: Filters['since']
   const day = 86_400_000
+  const NOW = currentTime()
   if (take(/ today /)) since = { label: 'Today', at: new Date(NOW.getTime() - 10 * 3_600_000) }
   else if (take(/ yesterday /)) since = { label: 'Since yesterday', at: new Date(NOW.getTime() - 34 * 3_600_000) }
   else if (take(/ (this|last|past) week /)) since = { label: 'Last 7 days', at: new Date(NOW.getTime() - 7 * day) }

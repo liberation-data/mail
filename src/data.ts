@@ -152,6 +152,10 @@ const ago = (hours: number): string => new Date(Date.UTC(2026, 11, 15, 9, 30) - 
 /** "Now" for the made-up mailbox is fixed, so its "2 hours ago" stays true; real mail from the service uses the clock. */
 export const NOW = import.meta.env?.VITE_MAIL_SOURCE === 'service' ? new Date() : new Date(Date.UTC(2026, 11, 15, 9, 30))
 
+/** The time now: the clock's with real mail (read at each call, so a window left open past midnight moves on), the
+ *  demo's fixed moment otherwise. */
+export const currentTime = (): Date => (import.meta.env?.VITE_MAIL_SOURCE === 'service' ? new Date() : NOW)
+
 const photo = (id: string, name: string, scene: Scene, caption: string, tags: string[]): Attachment => ({
   id,
   name,
