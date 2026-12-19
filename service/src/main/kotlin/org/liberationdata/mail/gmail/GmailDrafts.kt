@@ -10,7 +10,8 @@ import java.util.Base64
 
 /**
  * A Gmail account's drafts (#43): a draft's copy is a Gmail draft, made with drafts.create, replaced with drafts.update
- * (the same draft id, a new message id) and removed with drafts.delete. Changed elsewhere is another message under
+ * (the same draft id, a new message id) and removed with drafts.delete, only while it holds the message Mail last
+ * made (else it is the server's own draft since, and left). Changed elsewhere is another message under
  * the draft id; gone is a 404. A sign-in Google turned down (a 401 after a refresh, a 403, a withdrawn grant) stops
  * the uploader.
  */
@@ -37,6 +38,8 @@ class GmailDrafts(private val gmail: GmailClient) : DraftServer {
 
     override fun remove(h: CopyHandle) = call {
         val id = h.id ?: find(h.messageId)?.id ?: return@call
+        // Changed elsewhere since (another message under the draft id): the server's own draft now, left as it is.
+        if (h.message != null && gmail.draftMessage(id) != h.message) return@call
         gmail.deleteDraft(id)
     }
 
@@ -44,6 +47,8 @@ class GmailDrafts(private val gmail: GmailClient) : DraftServer {
         val found = message.messageId?.let { gmail.findDraft(it) }?.takeIf { it.message == message.providerId }
             ?: gmail.draftHolding(message.providerId)
             ?: return@call null
+        // A Bcc isn't stored, so Mail's copy would drop it: not adopted (both are kept).
+        if (gmail.hasHeader(found.message, "Bcc") != false) return@call null
         CopyHandle(found.id, found.message, message.messageId ?: Outgoing.draftMessageId(message.account.substringAfter(':')))
     }
 

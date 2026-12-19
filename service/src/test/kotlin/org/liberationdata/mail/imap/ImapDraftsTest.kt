@@ -93,12 +93,23 @@ class ImapDraftsTest {
     private val id = "d0000000-0000-4000-8000-000000000001"
 
     /** A draft another app put in Drafts, its Message-ID [messageId]. */
-    private fun elsewhere(subject: String, messageId: String, flags: Flags = Flags(Flags.Flag.DRAFT)) {
+    private fun elsewhere(subject: String, messageId: String, flags: Flags = Flags(Flags.Flag.DRAFT), bcc: String? = null, file: Boolean = false, replyTo: String? = null) {
         val m = MimeMessage(session).apply {
             setFrom(InternetAddress(email))
             setRecipients(Message.RecipientType.TO, "tess@example.com")
+            bcc?.let { setRecipients(Message.RecipientType.BCC, it) }
+            replyTo?.let { setHeader("In-Reply-To", it) }
             this.subject = subject
-            setText("written on the phone")
+            if (file) {
+                setContent(
+                    jakarta.mail.internet.MimeMultipart("mixed").apply {
+                        addBodyPart(jakarta.mail.internet.MimeBodyPart().apply { setText("written on the phone") })
+                        addBodyPart(jakarta.mail.internet.MimeBodyPart().apply { setText("a file", "utf-8"); fileName = "plan.txt" })
+                    },
+                )
+            } else {
+                setText("written on the phone")
+            }
             saveChanges()
             setHeader("Message-ID", messageId)
         }
@@ -285,5 +296,26 @@ class ImapDraftsTest {
         save(2, open = true)
         up.round(all = true)
         assertEquals(1, drafts().size)
+    }
+
+    @Test
+    fun `a draft made elsewhere holding what Mail's copy can't (a Bcc, a file, a reply's headers) isn't replaced, both are kept`() {
+        elsewhere("With a Bcc", "<phone-bcc@example.com>", bcc = "boss@example.com")
+        elsewhere("With a file", "<phone-file@example.com>", file = true)
+        elsewhere("A reply", "<phone-reply@example.com>", replyTo = "<earlier@example.com>")
+        sync()
+        val listed = store.threads(acct, Place.DRAFTS, 10, null)
+        assertEquals(3, listed.size)
+        for ((n, t) in listed.withIndex()) {
+            val m = store.messagesOf(listOf(t.id)).single()
+            store.saveDraftIfNewer(DraftNode(id = "d0000000-0000-4000-8000-00000000010$n", rev = 1, account = acct, kind = "new", route = "new", to = "tess@example.com", subject = "${m.subject}, edited", html = "<p>edited</p>", open = true, modifiedAt = 0, adopt = m.id))
+        }
+        uploader().round(all = true)
+        // Each server draft as it was, still listed; each edit a copy of its own.
+        assertEquals(
+            setOf("With a Bcc", "With a file", "A reply", "With a Bcc, edited", "With a file, edited", "A reply, edited"),
+            drafts().map { it.mimeMessage.subject }.toSet(),
+        )
+        assertEquals(3, store.threads(acct, Place.DRAFTS, 10, null).size)
     }
 }

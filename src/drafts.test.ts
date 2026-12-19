@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { asWritten, closedDrafts, createDrafts, draftIdOf, draftRoute, isBlank, isDraft, liveDraft, memoryBackend, NotSavedYet, reopenDrafts, serverDraftOf, serverDraftRoute, serviceBackend, storageCopies, textHtml, textOf, triesBefore } from './drafts'
+import { asWritten, closedDrafts, createDrafts, draftFromElsewhere, draftIdOf, draftRoute, isBlank, isDraft, liveDraft, memoryBackend, NotSavedYet, reopenDrafts, serverDraftOf, serverDraftRoute, serviceBackend, storageCopies, textHtml, textOf, triesBefore } from './drafts'
 import { fromAccount } from './compose'
 import type { Draft, DraftBackend } from './drafts'
 import { createOutbox } from './outbox'
@@ -1050,5 +1050,26 @@ describe('drafts: made elsewhere (#43)', () => {
     expect(isDraft({ ...d, server: 'gmail:me@example.com:m:web1' })).toBe(true)
     expect(isDraft({ ...d, server: null })).toBe(true)
     expect(isDraft({ ...d, server: 7 })).toBe(false)
+  })
+})
+
+describe('drafts: opened from one made elsewhere (#43)', () => {
+  const thread = { id: 't1', account: 'gmail:me@example.com', subject: 'From the phone' } as unknown as import('./data').Thread
+  const message = { id: 'gmail:me@example.com:m:web1', from: 'me', to: ['tess@example.org', 'sam@example.org'], cc: ['sam@example.org'], at: '', body: 'Hi Tess', html: '<p>Hi Tess</p>', loaded: true } as unknown as import('./data').Message
+
+  it('fills in from it, and names it to adopt', () => {
+    expect(draftFromElsewhere(message.id, { thread, message })).toEqual({
+      server: message.id, account: 'gmail:me@example.com', to: 'tess@example.org', cc: 'sam@example.org', subject: 'From the phone', html: '<p>Hi Tess</p>',
+    })
+  })
+
+  it("doesn't adopt one whose body hasn't come: the snippet would replace its text on the server", () => {
+    const snippet = { ...message, body: 'Hi Te', html: undefined, loaded: false }
+    expect(draftFromElsewhere(message.id, { thread, message: snippet })?.server).toBeNull()
+  })
+
+  it('is nothing for another route', () => {
+    expect(draftFromElsewhere(null, { thread, message })).toBeUndefined()
+    expect(draftFromElsewhere(message.id, undefined)).toBeUndefined()
   })
 })

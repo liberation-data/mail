@@ -122,4 +122,21 @@ class DraftUploaderTest {
         assertTrue(uploader.refused)
         assertEquals(0L, store.draft(id)!!.serverRev)
     }
+
+    @Test
+    fun `quitting uploads at once what isn't due yet, and a closed uploader does nothing more`() {
+        save(1)
+        val running = DraftUploader(acct, store, server, log = { logged += it }, clock = { now }).start()
+        try {
+            running.flush(10_000)
+            assertEquals(listOf("create"), calls)
+            assertEquals(1, store.draft(id)!!.serverRev)
+        } finally {
+            running.close()
+        }
+        save(2, open = false)
+        running.wake()
+        running.flush(1_000)
+        assertEquals(listOf("create"), calls)
+    }
 }

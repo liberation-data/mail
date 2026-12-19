@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { Button, menuAction, PopUpButton, TextField, useContextMenu, useDesk, usePublish, useToast, useWindowId, useWindowRoute } from '@liberation-data/desk/react'
-import { ME, PEOPLE, person } from './data'
+import { PEOPLE, person } from './data'
 import type { Attachment, Thread } from './data'
 import { Icon } from './icons'
 import { accountHolding, conversationById, latest, messageHolding, newestFirst, threadById, useThreads } from './store'
@@ -9,7 +9,7 @@ import { Editor } from '@liberation-data/desk/editor'
 import { answeredMessage, appendOriginal, standInDraft, replySubject, composeRoute, fromAccount, newMessageRoute, quotedOriginal, replyRecipients, startingBody, streamDraft } from './compose'
 import { loadBodies, SOURCE } from './source'
 import { originalRoute, outbox, takenBack } from './outbox'
-import { asWritten, draftIdOf, drafts, isBlank, liveDraft, serverDraftOf, textHtml, triesBefore } from './drafts'
+import { asWritten, draftFromElsewhere, draftIdOf, drafts, isBlank, liveDraft, serverDraftOf, triesBefore } from './drafts'
 import { deleteDraft } from './draftsView'
 import type { DraftInput } from './drafts'
 import { canSendFrom, useAccounts } from './accounts'
@@ -278,18 +278,7 @@ export function Compose() {
   // once it is changed, naming it, so the service adopts it rather than keeping two.
   const [elsewhere] = useState(() => {
     const id = serverDraftOf(route)
-    const held = id ? messageHolding(id) : undefined
-    if (!id || !held) return undefined
-    const m = held.message
-    const cc = (m.cc ?? []).filter(p => p !== ME)
-    return {
-      id,
-      account: held.thread.account ?? null,
-      to: m.to.filter(p => p !== ME && !cc.includes(p)).join(', '),
-      cc: cc.join(', '),
-      subject: held.thread.subject,
-      html: m.html ?? textHtml(m.body),
-    }
+    return draftFromElsewhere(id, id ? messageHolding(id) : undefined)
   })
   // The route it was first opened with ("reply:<thread>"): a draft saves it, to open again as the same reply.
   const [firstRoute] = useState(() => restored?.route ?? kept?.route ?? (elsewhere ? newMessageRoute(elsewhere.account) : originalRoute(route)))
@@ -420,7 +409,7 @@ export function Compose() {
     attachments: kept?.attachments ?? [],
     open: true,
     modifiedAt: 0,
-    server: kept?.server ?? elsewhere?.id ?? null,
+    server: kept?.server ?? elsewhere?.server ?? null,
   }
   // Read when saved: the body as the editor holds it then (typing in it doesn't re-render), else as it last changed,
   // and the send id once Send is pressed (Send saves before Compose renders again).

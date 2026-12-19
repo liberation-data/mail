@@ -230,7 +230,7 @@ class DraftUploader(
     /** The copy [h] of draft [id], at revision [rev], kept on the draft; the draft gone meanwhile, its removal owed. */
     private fun record(id: String, h: CopyHandle, rev: Long) {
         val kept = store.updateDraft(id) { it.copy(serverAccount = account, serverId = h.id, serverMessage = h.message, serverMessageId = h.messageId, serverRev = rev, adopt = null) }
-        if (kept == null) store.oweDraftRemoval(id, account, h.id, h.messageId)
+        if (kept == null) store.oweDraftRemoval(id, account, h.id, h.message, h.messageId)
         firstPending.remove(id)
         forgetStored(h)
     }
@@ -245,7 +245,7 @@ class DraftUploader(
     private fun removeOwed(g: DraftTombstoneNode): Unit = lock.withLock {
         val now = store.draftTombstone(g.id)?.takeIf { it.serverAccount == account } ?: return
         val mid = now.serverMessageId
-        if (now.serverId != null || mid != null) server.remove(CopyHandle(now.serverId, null, mid ?: ""))
+        if (now.serverId != null || mid != null) server.remove(CopyHandle(now.serverId, now.serverMessage, mid ?: ""))
         store.draftRemovalDone(g.id)
     }
 
@@ -259,7 +259,7 @@ class DraftUploader(
 
     private fun adopt(id: String): Unit = lock.withLock {
         val d = store.draft(id)?.takeIf { it.adopt != null && it.serverId == null && it.serverMessageId == null } ?: return
-        val m = store.messages(listOf(d.adopt!!)).firstOrNull()?.takeIf { it.account == account && d.account == account && Gmail.DRAFT in it.labelIds.orEmpty() }
+        val m = store.messages(listOf(d.adopt!!)).firstOrNull()?.takeIf { it.account == account && d.account == account && Gmail.DRAFT in it.labelIds.orEmpty() && copyHoldsAll(it) }
         val h = m?.let { server.adopt(it) }
         store.updateDraft(id) {
             if (h == null) it.copy(adopt = null)
@@ -268,6 +268,16 @@ class DraftUploader(
         // Now this computer's draft: listed once, as it.
         if (m != null && h != null) store.deleteMessages(listOf(m.id), forget)
     }
+
+    /**
+     * Whether Mail's copy can stand in for draft [m] made elsewhere without dropping anything: its copy holds only text
+     * and HTML (no files, no inline pictures) and isn't a reply (Compose opens one made elsewhere as a new message).
+     * Else it isn't adopted: the server's draft stays as it is, and this one is a copy of its own. A Bcc is the
+     * provider's to look for ([DraftServer.adopt]): it isn't stored.
+     */
+    private fun copyHoldsAll(m: org.liberationdata.mail.store.MessageNode): Boolean =
+        m.inReplyTo == null && m.references.isNullOrEmpty() && m.hasAttachments != true &&
+            (m.mimeType == null || m.mimeType.startsWith("text/") || m.mimeType == "multipart/alternative")
 
     /**
      * Each closed draft whose copy is up to date, checked: one changed or gone elsewhere is the server's to keep, so it

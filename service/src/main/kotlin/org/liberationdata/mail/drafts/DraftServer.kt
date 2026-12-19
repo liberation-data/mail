@@ -57,7 +57,10 @@ interface DraftServer {
     /** Removes the copy [h]; one gone already is no error. IMAP removes it by its UID only. */
     fun remove(h: CopyHandle)
 
-    /** The handle of a draft made elsewhere, stored as [message]; null when the server no longer has it. */
+    /**
+     * The handle of a draft made elsewhere, stored as [message]; null when the server no longer has it, or it has a
+     * Bcc (which Mail's copy, made from what is stored, would drop).
+     */
     fun adopt(message: MessageNode): CopyHandle?
 
     /** The provider id the sync stores the copy [h] under, if it is known. */

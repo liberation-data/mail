@@ -106,6 +106,17 @@ class GmailDraftsTest {
                 200 to mapOf("messages" to sent.entries.filter { it.key.trim('<', '>') == q }.map { mapOf("id" to it.value) })
             }
             ex.requestMethod == "GET" && path == "/settings/sendAs" -> 200 to mapOf("sendAs" to listOf(mapOf("sendAsEmail" to "me@example.com", "displayName" to "Alex Morgan")))
+            ex.requestMethod == "GET" && path.startsWith("/messages/") -> {
+                // messages.get, metadata: the headers asked for, from the draft holding the message.
+                val held = drafts.values.firstOrNull { it.first == path.removePrefix("/messages/") }
+                if (held == null) 404 to mapOf("error" to "no")
+                else {
+                    val asked = query.getOrDefault("metadataHeaders", "").lowercase()
+                    val headers = held.second.split("\r\n").takeWhile { it.isNotEmpty() }.filter { ':' in it && it.substringBefore(':').lowercase() == asked }
+                        .map { mapOf("name" to it.substringBefore(':'), "value" to it.substringAfter(':').trim()) }
+                    200 to mapOf("id" to held.first, "threadId" to "gt", "payload" to mapOf("headers" to headers))
+                }
+            }
             draftPath != null && ex.requestMethod == "GET" -> if (draftPath in drafts) 200 to draftJson(draftPath) else 404 to mapOf("error" to "no")
             draftPath != null && ex.requestMethod == "PUT" -> if (draftPath in drafts) {
                 drafts[draftPath] = "m-${++n}" to rawOf(body())
@@ -300,5 +311,48 @@ class GmailDraftsTest {
         assertEquals("r-web", kept.serverId)
         assertEquals(1, kept.serverRev)
         assertTrue("\r\nSubject: From the web, edited\r\n" in drafts.getValue("r-web").second)
+    }
+
+    @Test
+    fun `Mail's copy edited elsewhere, keeping its Message-ID, is listed once this one goes (rule 3)`() {
+        save(1)
+        val up = uploader()
+        up.round()
+        val mid = store.draft(id)!!.serverMessageId!!
+        // Edited in another app: the same draft, another message, the copy's Message-ID kept.
+        drafts["r-1"] = "m-web" to "Message-ID: $mid\r\nSubject: Edited on the web\r\n"
+        val web = GmailMessage("m-web", "gt-web", listOf("DRAFT"), "s", 1000, 100, "text/plain", mapOf("from" to "me@example.com", "subject" to "Edited on the web", "message-id" to mid))
+        store.saveFetched(acct, listOf(Mapping.parse(acct, web)))
+        up.round(all = true)
+        assertNull(store.draft(id))
+        // The server's version is the draft now: listed, not hidden as Mail's own copy.
+        assertEquals(listOf("Edited on the web"), store.threads(acct, Place.DRAFTS, 10, null).map { it.subject })
+    }
+
+    @Test
+    fun `a Discard here doesn't delete the Gmail draft changed elsewhere since`() {
+        save(1)
+        val up = uploader()
+        up.round()
+        drafts["r-1"] = "m-web" to "Subject: Edited on the phone\r\n"
+        store.removeDraft(id, DraftTombstoneNode.DISCARDED, rev = 1)
+        up.round()
+        assertEquals(listOf("POST /drafts"), writes())
+        assertEquals("m-web", drafts.getValue("r-1").first)
+        assertNull(store.draftTombstone(id)!!.serverAccount)
+    }
+
+    @Test
+    fun `a Gmail draft made elsewhere with a Bcc isn't replaced by a copy without it, both are kept`() {
+        drafts["r-web"] = "m-web" to "Message-ID: <web-2@mail.gmail.com>\r\nBcc: boss@example.com\r\nSubject: From the web\r\n"
+        val made = GmailMessage("m-web", "gt-web", listOf("DRAFT"), "s", 1000, 100, "text/plain", mapOf("from" to "me@example.com", "subject" to "From the web", "message-id" to "<web-2@mail.gmail.com>"))
+        store.saveFetched(acct, listOf(Mapping.parse(acct, made)))
+        val message = store.messagesOf(listOf(store.threads(acct, Place.DRAFTS, 10, null).single().id)).single()
+        save(1, subject = "From the web, edited", adopt = message.id, open = true)
+        uploader().round(all = true)
+        assertEquals(listOf("POST /drafts"), writes())
+        assertTrue("\r\nBcc: boss@example.com\r\n" in drafts.getValue("r-web").second)
+        assertEquals(1, store.threads(acct, Place.DRAFTS, 10, null).size)
+        assertNotEquals("r-web", store.draft(id)!!.serverId)
     }
 }

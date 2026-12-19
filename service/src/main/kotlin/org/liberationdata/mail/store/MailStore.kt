@@ -110,7 +110,7 @@ class MailStore(file: Path) : AutoCloseable {
         exec("MATCH (a:Account {id: \$a}) DETACH DELETE a", mapOf("a" to id))
         // Copies in this account's Drafts can't be changed any more (#43): removals owed there are forgotten, and a draft
         // of another account whose copy was here makes a new one there.
-        for (g in owedDraftRemovals(id)) gom.save(g.copy(serverAccount = null, serverId = null, serverMessageId = null), nullPolicy = NullPolicy.CLEAR)
+        for (g in owedDraftRemovals(id)) gom.save(g.copy(serverAccount = null, serverId = null, serverMessage = null, serverMessageId = null), nullPolicy = NullPolicy.CLEAR)
         for (d in drafts().filter { it.serverAccount == id }) {
             gom.save(d.copy(serverAccount = null, serverId = null, serverMessage = null, serverMessageId = null, serverRev = 0), nullPolicy = NullPolicy.CLEAR)
         }
@@ -145,7 +145,7 @@ class MailStore(file: Path) : AutoCloseable {
                 serverAccount = kept.serverAccount, serverId = kept.serverId, serverMessage = kept.serverMessage, serverMessageId = kept.serverMessageId,
                 serverRev = kept.serverRev, adopt = if (kept.serverId != null || kept.serverMessageId != null) null else kept.adopt ?: d.adopt,
             )
-            owed != null -> d.copy(serverAccount = owed.serverAccount, serverId = owed.serverId, serverMessage = null, serverMessageId = owed.serverMessageId, serverRev = 0, adopt = null)
+            owed != null -> d.copy(serverAccount = owed.serverAccount, serverId = owed.serverId, serverMessage = owed.serverMessage, serverMessageId = owed.serverMessageId, serverRev = 0, adopt = null)
             else -> d.copy(serverAccount = null, serverId = null, serverMessage = null, serverMessageId = null, serverRev = 0)
         }
         gom.save(saved, nullPolicy = NullPolicy.CLEAR)
@@ -163,12 +163,12 @@ class MailStore(file: Path) : AutoCloseable {
     }
 
     /**
-     * The copy [serverId] / [serverMessageId] in [account]'s Drafts of a draft that is gone (sent or discarded while it
+     * The copy [serverId] / [serverMessage] / [serverMessageId] in [account]'s Drafts of a draft that is gone (sent or discarded while it
      * was being made): owed a removal, kept on its tombstone (one made if there is none).
      */
-    fun oweDraftRemoval(id: String, account: String, serverId: String?, serverMessageId: String?) = transaction {
+    fun oweDraftRemoval(id: String, account: String, serverId: String?, serverMessage: String?, serverMessageId: String?) = transaction {
         val g = draftTombstone(id) ?: DraftTombstoneNode(id = id, rev = 0, reason = DraftTombstoneNode.DISCARDED, at = System.currentTimeMillis())
-        gom.save(g.copy(serverAccount = account, serverId = serverId, serverMessageId = serverMessageId), nullPolicy = NullPolicy.CLEAR)
+        gom.save(g.copy(serverAccount = account, serverId = serverId, serverMessage = serverMessage, serverMessageId = serverMessageId), nullPolicy = NullPolicy.CLEAR)
     }
 
     /** Tombstones whose copy in [account]'s Drafts is still to be removed. */
@@ -178,7 +178,7 @@ class MailStore(file: Path) : AutoCloseable {
 
     /** The copy of tombstone [id] has been removed from its account's Drafts (or can't be: signed out). */
     fun draftRemovalDone(id: String) = transaction {
-        draftTombstone(id)?.let { gom.save(it.copy(serverAccount = null, serverId = null, serverMessageId = null), nullPolicy = NullPolicy.CLEAR) }
+        draftTombstone(id)?.let { gom.save(it.copy(serverAccount = null, serverId = null, serverMessage = null, serverMessageId = null), nullPolicy = NullPolicy.CLEAR) }
     }
 
     /** Provider ids and Message-IDs (bare, lower case) that are Mail's own copies of drafts in [account]'s Drafts. */
@@ -194,8 +194,11 @@ class MailStore(file: Path) : AutoCloseable {
         val drafts = drafts().filter { it.serverAccount == account }
         val owed = owedDraftRemovals(account)
         return DraftCopies(
-            providerIds = (drafts.flatMap { listOfNotNull(it.serverId, it.serverMessage) } + owed.mapNotNull { it.serverId }).toSet(),
-            messageIds = (drafts.mapNotNull { it.serverMessageId } + owed.mapNotNull { it.serverMessageId }).map(::bareMessageId).toSet(),
+            providerIds = (drafts.flatMap { listOfNotNull(it.serverId, it.serverMessage) } + owed.flatMap { listOfNotNull(it.serverId, it.serverMessage) }).toSet(),
+            // By Message-ID only while the copy's id isn't known (being made, its answer lost): a message carrying it
+            // under another id is another app's version, the server's own draft (Gmail's sync never brings it again).
+            messageIds = (drafts.filter { it.serverId == null }.mapNotNull { it.serverMessageId } + owed.filter { it.serverId == null }.mapNotNull { it.serverMessageId })
+                .map(::bareMessageId).toSet(),
         )
     }
 
@@ -227,6 +230,7 @@ class MailStore(file: Path) : AutoCloseable {
                 serverAccount = copy?.serverAccount ?: before?.serverAccount,
                 serverId = if (copy != null) copy.serverId else before?.serverId,
                 serverMessageId = if (copy != null) copy.serverMessageId else before?.serverMessageId,
+                serverMessage = if (copy != null) copy.serverMessage else before?.serverMessage,
             ),
             nullPolicy = NullPolicy.CLEAR,
         )

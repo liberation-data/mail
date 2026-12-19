@@ -31,6 +31,8 @@ import { useSyncExternalStore } from 'react'
 import type { ComposeMode } from './compose'
 import { refreshAccounts } from './accounts'
 import { SOURCE } from './source'
+import { ME } from './data'
+import type { Message, Thread } from './data'
 
 export interface Draft {
   readonly id: string
@@ -644,6 +646,24 @@ export const draftIdOf = (route: string): string | null => (route.startsWith('dr
 /** The Compose route that opens a draft made elsewhere (#43), by its message's id. */
 export const serverDraftRoute = (messageId: string) => `server-draft:${messageId}`
 export const serverDraftOf = (route: string): string | null => (route.startsWith('server-draft:') ? route.slice(13) || null : null)
+
+/**
+ * Compose's fields from a draft made elsewhere (#43), [held] as the store holds its message, and the draft to adopt
+ * (`server`): none while its body hasn't come (the snippet), as its copy would put that in place of the whole text.
+ */
+export function draftFromElsewhere(id: string | null, held: { readonly thread: Thread; readonly message: Message } | undefined) {
+  if (!id || !held) return undefined
+  const m = held.message
+  const cc = (m.cc ?? []).filter(p => p !== ME)
+  return {
+    server: m.loaded === false ? null : id,
+    account: held.thread.account ?? null,
+    to: m.to.filter(p => p !== ME && !cc.includes(p)).join(', '),
+    cc: cc.join(', '),
+    subject: held.thread.subject,
+    html: m.html ?? textHtml(m.body),
+  }
+}
 
 /** Drafts not in a window: what the Drafts place lists, an account's only when one is shown. */
 export const closedDrafts = (list: readonly Draft[], account: string | null): readonly Draft[] =>

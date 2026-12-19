@@ -86,10 +86,13 @@ class ImapDrafts(
         }
     }
 
-    override fun adopt(message: MessageNode): CopyHandle? {
-        val (role, _, _) = ImapFolders.parse(message.providerId) ?: return null
-        if (role != Role.DRAFTS) return null
-        return CopyHandle(message.providerId, null, message.messageId?.let { "<${bareOf(it)}>" } ?: Outgoing.draftMessageId(Ids.emailOf(account)))
+    override fun adopt(message: MessageNode): CopyHandle? = call {
+        val (role, validity, uid) = ImapFolders.parse(message.providerId) ?: return@call null
+        if (role != Role.DRAFTS) return@call null
+        // A Bcc isn't stored, so Mail's copy would drop it: not adopted (both are kept).
+        val bcc = connection.folder(folder()) { f -> if (f.uidValidity == validity) f.getMessageByUID(uid)?.takeIf { !it.isExpunged }?.getHeader("Bcc") else null }
+        if (!bcc.isNullOrEmpty()) return@call null
+        CopyHandle(message.providerId, null, message.messageId?.let { "<${bareOf(it)}>" } ?: Outgoing.draftMessageId(Ids.emailOf(account)))
     }
 
     override fun storedAs(h: CopyHandle): String? = h.id

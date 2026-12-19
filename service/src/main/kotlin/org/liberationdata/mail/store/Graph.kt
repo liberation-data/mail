@@ -384,12 +384,14 @@ data class DraftTombstoneNode(
     /** When it was removed, epoch millis. */
     val at: Long,
     /**
-     * Its copy in an account's Drafts still to be removed (#43): the account, the copy's id and its Message-ID, as on the
+     * Its copy in an account's Drafts still to be removed (#43): the account, the copy's id, Gmail's message id of the
+     * copy (a Gmail draft holding another is the server's own since, and is left) and its Message-ID, as on the
      * [DraftNode]. Cleared once removed, and on signing out of that account.
      */
     val serverAccount: String? = null,
     val serverId: String? = null,
     val serverMessageId: String? = null,
+    val serverMessage: String? = null,
 ) {
     companion object {
         const val SENT = "sent"
