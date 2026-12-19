@@ -242,6 +242,23 @@ describe('the Mail window', () => {
       expect(places()).toEqual(before)
     })
 
+    it('never scrolls the drafts as it passes the keyboard on: a scroll shuts the right-click menu, and moves another draft under the pointer', () => {
+      const asked: unknown[] = []
+      for (const open of written()) {
+        const focus = open.focus.bind(open)
+        open.focus = options => {
+          asked.push(options)
+          focus(options)
+        }
+      }
+      fireEvent.contextMenu(written()[0]!)
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Delete draft' }))
+      expect(written()).toHaveLength(1)
+      expect(document.activeElement).toBe(written()[0])
+      // As the menu opens, as it gives the keyboard back, and on to the next draft.
+      expect(asked).toEqual([{ preventScroll: true }, { preventScroll: true }, { preventScroll: true }])
+    })
+
     it('every command is one a draft answers for the conversation, or one that is the same wherever the keyboard is', () => {
       const anywhere = [Commands.compose, Commands.getMail, Commands.unreadOnly, Commands.findInMail, Commands.undo, Commands.showMedia]
       expect([...CONVERSATION_COMMANDS, Commands.trash, ...anywhere].toSorted()).toEqual(Object.values(Commands).toSorted())

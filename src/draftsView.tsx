@@ -43,7 +43,8 @@ function DraftRow({ draft, onOpen, onDelete: deleteIt }: { readonly draft: Draft
     const li = row.current
     const next = (li?.nextElementSibling ?? li?.previousElementSibling)?.querySelector<HTMLElement>('.draft-open') ?? li?.closest('.list-pane')?.querySelector<HTMLElement>('.list')
     // Before the row goes: with the keyboard nowhere, a second press would act on the conversation below.
-    next?.focus()
+    // Not scrolled to: it takes this row's place, and a scroll first would put another draft's button under the pointer.
+    next?.focus({ preventScroll: true })
     deleteIt()
   }
   // With the keyboard here the menus and their keys act on this draft, or are off (#96).
@@ -59,8 +60,8 @@ function DraftRow({ draft, onOpen, onDelete: deleteIt }: { readonly draft: Draft
   const about = useId()
   return (
     // Takes the focus its closing menu gives back, and a click beside its words, and passes it to its button: left
-    // nowhere, the keys would act on the conversation below (#96).
-    <li ref={row} className="draft-row" data-draft={draft.id} tabIndex={-1} onFocus={e => e.target === e.currentTarget && e.currentTarget.querySelector<HTMLElement>('.draft-open')?.focus()} {...target}>
+    // nowhere, the keys would act on the conversation below (#96). Without a scroll, which would shut the menu opening.
+    <li ref={row} className="draft-row" data-draft={draft.id} tabIndex={-1} onFocus={e => e.target === e.currentTarget && e.currentTarget.querySelector<HTMLElement>('.draft-open')?.focus({ preventScroll: true })} {...target}>
       <button type="button" className="draft-open" aria-label="Open draft" aria-describedby={`${about}-line ${about}-subject`} onClick={onOpen}>
         <span id={`${about}-line`} className="draft-line">
           <span className="draft-to">{draftTo(draft)}</span>
