@@ -312,11 +312,14 @@ jobs:
           work="$RUNNER_TEMP/jar-natives"
           signed=0
           for jar in "$PWD"/electron/service/lib/*.jar; do
+            # Listed once, into a variable: `unzip | grep -q` under pipefail fails when grep stops reading early (SIGPIPE),
+            # which would skip the signed-jar check below.
+            listing="$(unzip -Z1 "$jar")"
             entries=()
-            while IFS= read -r entry; do entries+=("$entry"); done < <(unzip -Z1 "$jar" | grep -E '\.(dylib|jnilib)$' || true)
+            while IFS= read -r entry; do entries+=("$entry"); done < <(grep -E '\.(dylib|jnilib)$' <<<"$listing" || true)
             [ ${#entries[@]} -gt 0 ] || continue
             # A signed jar's digests would no longer match the changed entries, and the JVM would refuse it.
-            if unzip -Z1 "$jar" | grep -qiE '^META-INF/[^/]+\.(SF|RSA|DSA|EC)$'; then
+            if grep -qiE '^META-INF/[^/]+\.(SF|RSA|DSA|EC)$' <<<"$listing"; then
               echo "::error::$(basename "$jar") is a signed jar: re-signing its native libraries would break its signature"
               exit 1
             fi
@@ -448,7 +451,8 @@ jobs:
           developer_id() {
             codesign --verify --strict --verbose=2 \
               -R="=anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = \"$team\"" "$1"
-            if ! codesign -dvv "$1" 2>&1 | grep -q '^Timestamp='; then
+            # Read whole first: piped into grep -q, codesign's later lines can hit a closed pipe under pipefail.
+            if ! grep -q '^Timestamp=' <<<"$(codesign -dvv "$1" 2>&1)"; then
               echo "::error::$1 has no secure timestamp"
               exit 1
             fi
