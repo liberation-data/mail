@@ -666,12 +666,13 @@ describe('the service, live', () => {
       const again = source.loadFromService(f, true, true)
       await pages(of([top, end], '8:end'))
       await again
-      const late = source.loadThrough('inbox', ['low'], f)
+      const slow = held()
+      const late = source.loadThrough('inbox', ['low'], slow.f)
       const restart = source.loadFromService(f, true, true)
-      await answer(through, of([top, end, low], '1:low'))
-      await late
       await pages(of([top], '9:top'))
       await restart
+      await slow.answer(through, of([top, end, low], '1:low'))
+      await late
       expect(source.placeState('inbox')).toMatchObject({ next: '9:top', loading: false })
     })
 
