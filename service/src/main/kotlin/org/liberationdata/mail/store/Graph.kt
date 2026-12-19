@@ -109,6 +109,12 @@ data class MessageNode(
     /** The message it answers (In-Reply-To, or else the last of References), and all of References, in order. */
     val inReplyTo: String? = null,
     val references: List<String>? = null,
+    /**
+     * The one message its In-Reply-To names, by Message-ID, and only that header's: empty with none, or several; null
+     * on mail stored before Mail kept it (drafts' headers are read again for it, once).
+     * What a draft made elsewhere is a reply to ([MailStore.answeredBy]).
+     */
+    val answersId: String? = null,
     /** Its threading headers have been read (true even when it has none): those stored before were read again once. */
     val idsRead: Boolean? = null,
     /**

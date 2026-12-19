@@ -99,9 +99,10 @@ export interface Message {
   readonly draft?: boolean
   /**
    * Such a draft's own subject ('' for none) and addresses, as Compose opens it: the thread's subject is its
-   * conversation's, or "(no subject)", and in `to` the account's own addresses are ME, as is no one.
+   * conversation's, or "(no subject)", and in `to` the account's own addresses are ME, as is no one. `answers`: the
+   * message it is a reply to and that message's thread, by their ids, when its own account holds it.
    */
-  readonly written?: { readonly subject: string; readonly to: string; readonly cc: string }
+  readonly written?: { readonly subject: string; readonly to: string; readonly cc: string; readonly answers?: { readonly id: string; readonly thread: string } }
 }
 
 export interface Thread {

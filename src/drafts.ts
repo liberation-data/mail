@@ -28,6 +28,7 @@
  * revision.
  */
 import { useSyncExternalStore } from 'react'
+import { answerRoute, newMessageRoute } from './compose'
 import type { ComposeMode } from './compose'
 import { refreshAccounts } from './accounts'
 import { SOURCE } from './source'
@@ -777,6 +778,15 @@ export function editorLines(html: string): string {
 }
 
 /**
+ * The Compose route of a draft made elsewhere: a reply's, in its own account, to the message it answers when that
+ * account holds it (`written.answers`), else a new message's.
+ */
+export function elsewhereRoute({ thread, message }: { readonly thread: Thread; readonly message: Message }): string {
+  const answers = message.written?.answers
+  return answers && thread.account ? answerRoute('reply', answers.thread, thread.account) : newMessageRoute(thread.account ?? null)
+}
+
+/**
  * Compose's fields from a draft made elsewhere (#43), [held] as the store holds its message, and the draft to adopt
  * (`server`): none while its body hasn't come (the snippet), as its copy would put that in place of the whole text; nor
  * when it says anything Compose can't hold (`composeKeeps`), which the copy would lose: it stays, and this is a second draft.
@@ -788,6 +798,9 @@ export function draftFromElsewhere(id: string | null, held: { readonly thread: T
   return {
     server: m.loaded === false || !composeKeeps(m.html ?? '') ? null : id,
     account: held.thread.account ?? null,
+    route: elsewhereRoute(held),
+    // The message it names, whatever has come to its conversation since.
+    inReplyTo: m.written?.answers?.id ?? null,
     to: m.written?.to ?? m.to.filter(p => p !== ME && !cc.includes(p)).join(', '),
     cc: m.written?.cc ?? cc.join(', '),
     subject: m.written?.subject ?? held.thread.subject,

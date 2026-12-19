@@ -164,7 +164,12 @@ data class MessageJson(
     /** A draft in the account's Drafts made elsewhere (#43; Mail's own copies aren't stored): opens in Compose. Only when true. */
     @get:com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
     val draft: Boolean? = null,
+    /** Such a draft's: the message it is a reply to, when its account holds it ([MailStore.answeredBy]). Only then. */
+    @get:com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    val answers: AnsweredJson? = null,
 )
+/** The message a draft made elsewhere answers, and the thread it is in, by their ids. */
+data class AnsweredJson(val id: String, val thread: String)
 data class LatestJson(val id: String?, val from: PersonJson?, val to: List<PersonJson>, val at: String?, val snippet: String?)
 data class ThreadJson(
     val id: String,
@@ -804,6 +809,7 @@ class ApiServer(
         val pictures = pictureHashes(threads.map { it.account }.toSet())
         // Only messages known to have files are looked up: most have none.
         val atts = store.attachmentsOf(shown.values.flatten().filter { it.bodyFetched == true && it.hasAttachments == true }.map { it.id })
+        val answered = store.answeredBy(shown.values.flatten().filter { Gmail.DRAFT in it.labelIds.orEmpty() })
         val firsts = if (starts) store.conversationStarts(threads) else null
         return threads.map { t ->
             val ms = shown[t.id].orEmpty()
@@ -832,6 +838,7 @@ class ApiServer(
                         picture = m.dmarcDomain?.let { pictures[m.account to it] },
                         first = firsts?.let { m.id in it },
                         draft = true.takeIf { Gmail.DRAFT in m.labelIds.orEmpty() },
+                        answers = answered[m.id]?.let { AnsweredJson(it.id, it.threadId) },
                     )
                 },
             )

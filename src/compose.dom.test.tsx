@@ -392,6 +392,119 @@ describe('Compose, in its window', () => {
     }
   })
 
+  describe('a reply begun on another device', () => {
+    const at = (n: number) => `2026-12-19T0${n}:00:00Z`
+    const base = { ...THREADS[0]!, account: 'me@example.com', subject: 'Lunch' }
+    /** Tess's message, a newer one of Sam's in the same conversation, and the reply to Tess's, its quote in it. */
+    const lunch: Thread = { ...base, id: 'gmail:me@example.com:t:1', messages: [
+      { id: 'm-tess', from: 'tess@example.org', to: ['me'], at: at(1), body: 'Saturday?' },
+      { id: 'm-sam', from: 'sam@example.org', to: ['me'], at: at(2), body: 'Or Sunday?' },
+    ] }
+    const reply: Thread = { ...base, id: 't-reply', mailbox: 'drafts', messages: [{
+      id: 'm-reply', from: 'me', to: ['tess@example.org', 'kai@example.org'], cc: ['kai@example.org'], at: at(3), body: 'Yes. Saturday?', draft: true,
+      html: '<div>Yes.</div><div>Tess wrote:</div><blockquote>Saturday?</blockquote>',
+      written: { subject: 'RE: Lunch!', to: 'tess@example.org', cc: 'kai@example.org', answers: { id: 'm-tess', thread: lunch.id } },
+    }] }
+    const route = `reply@me@example.com:${lunch.id}`
+    const text = (form: HTMLElement) => form.querySelector('.ProseMirror')!.textContent
+    const bar = (form: HTMLElement) => form.closest('.desk-window')!.querySelector('.desk-titlebar')!.textContent
+    /** The reply it is, as written, its quote once. */
+    const isReply = (form: HTMLElement, body = 'Yes.Tess wrote:Saturday?') => {
+      expect(bar(form)).toMatch(/^Reply/)
+      expect(field(form, 'To').value).toBe('tess@example.org')
+      expect(field(form, 'Cc').value).toBe('kai@example.org')
+      expect(field(form, 'Subject').value).toBe('RE: Lunch!')
+      expect(text(form)).toBe(body)
+    }
+    beforeEach(() => act(() => mergeThreads([lunch, reply])))
+    afterEach(() => act(() => mergeThreads([], ['t-reply', lunch.id])))
+
+    it('opens as that reply, as written, its original not quoted again, though a newer message has come; opened alone, nothing is saved', async () => {
+      const { id, form } = open('server-draft:m-reply')
+      isReply(form())
+      // Its conversation told again: still not quoted.
+      act(() => mergeThreads([{ ...lunch, messages: lunch.messages.map(m => ({ ...m, body: `${m.body} ` })) }]))
+      await settle()
+      isReply(form())
+      expect(drafts.dirty).toBe(false)
+      act(() => desk.close(id))
+      await settle()
+      expect(drafts.items).toHaveLength(0)
+    })
+
+    it('one left without a quote on purpose isn’t given one, even as its conversation comes after it', async () => {
+      act(() => mergeThreads([{ ...reply, messages: [{ ...reply.messages[0]!, html: '<div>Yes.</div>' }] }], [lunch.id]))
+      const { form } = open('server-draft:m-reply')
+      isReply(form(), 'Yes.')
+      act(() => mergeThreads([lunch]))
+      await settle()
+      isReply(form(), 'Yes.')
+    })
+
+    it('stays the same reply once saved, taken over, sent, undone, sent again, and opened from Drafts', async () => {
+      // Plain text: the reader beside it draws HTML in a frame happy-dom hasn't got.
+      act(() => mergeThreads([{ ...reply, messages: [{ ...reply.messages[0]!, body: 'Yes.\nTess wrote:\n> Saturday?', html: undefined }] }]))
+      fireEvent.click(screen.getAllByText('Drafts')[0]!)
+      fireEvent.doubleClick(document.querySelector<HTMLElement>('#row-t-reply')!)
+      await waitFor(() => expect(document.querySelector('form.compose')).toBeTruthy())
+      const form = () => [...document.querySelectorAll<HTMLElement>('form.compose')].at(-1)!
+      await write(form(), 'Yes!')
+      await act(() => drafts.flushAll())
+      const asReply = { kind: 'reply', route, threadId: lunch.id, inReplyTo: 'm-tess', account: 'me@example.com' }
+      expect(drafts.items).toHaveLength(1)
+      expect(drafts.items[0]).toMatchObject({ ...asReply, server: 'm-reply', to: 'tess@example.org', cc: 'kai@example.org', subject: 'RE: Lunch!' })
+      // Taken over: its message goes from the store, its window still open.
+      act(() => mergeThreads([], ['t-reply']))
+      type(form(), 'Subject', 'RE: Lunch')
+      type(form(), 'Subject', 'RE: Lunch!')
+      await settle()
+      isReply(form(), 'Yes!Tess wrote:> Saturday?')
+      const isSent = async () => {
+        fireEvent.submit(form())
+        await waitFor(() => expect(outbox.items).toHaveLength(1))
+        expect(outbox.items[0]!.message).toMatchObject({ inReplyTo: 'm-tess', account: 'me@example.com', to: 'tess@example.org', cc: 'kai@example.org', subject: 'RE: Lunch!' })
+        return outbox.items[0]!.message.sendId
+      }
+      const sendId = await isSent()
+      act(() => void reopen(sendId))
+      isReply(form(), 'Yes!Tess wrote:> Saturday?')
+      expect(await isSent()).toBe(sendId)
+      act(() => void outbox.takeBack(sendId))
+      // As at the next start, or from Drafts: its conversation not loaded yet.
+      act(() => mergeThreads([], [lunch.id]))
+      const again = open(`draft:${drafts.items[0]!.id}`)
+      isReply(again.form(), 'Yes!Tess wrote:> Saturday?')
+      act(() => mergeThreads([lunch]))
+      await settle()
+      isReply(again.form(), 'Yes!Tess wrote:> Saturday?')
+      await act(() => drafts.flushAll())
+      expect(drafts.items[0]).toMatchObject(asReply)
+      await isSent()
+    })
+
+    it('one that answers no message its account holds is a new message, sent as one', async () => {
+      const { answers: _, ...written } = reply.messages[0]!.written!
+      act(() => mergeThreads([{ ...reply, messages: [{ ...reply.messages[0]!, id: 'm-alone', written }] }]))
+      const { form } = open('server-draft:m-alone')
+      expect(bar(form())).toMatch(/^New Message/)
+      fireEvent.submit(form())
+      await waitFor(() => expect(outbox.items).toHaveLength(1))
+      expect(outbox.items[0]!.message).not.toHaveProperty('inReplyTo')
+    })
+
+    it('a forward its provider marked as a reply keeps who it goes to (no one yet) and its words', async () => {
+      act(() => mergeThreads([{ ...reply, messages: [{ ...reply.messages[0]!, to: ['me'], cc: [], html: '<div>Forwarded message</div>', written: { subject: 'Fwd: Lunch', to: '', cc: '', answers: { id: 'm-tess', thread: lunch.id } } }] }]))
+      const { form } = open('server-draft:m-reply')
+      await settle()
+      expect(field(form(), 'To').value).toBe('')
+      expect(field(form(), 'Subject').value).toBe('Fwd: Lunch')
+      expect(text(form())).toBe('Forwarded message')
+      fireEvent.submit(form())
+      await settle()
+      expect(outbox.items).toHaveLength(0)
+    })
+  })
+
   describe('opening a draft from the Drafts place', () => {
     const made: Thread = { ...THREADS[0]!, id: 't-web', mailbox: 'drafts', subject: 'From the phone', messages: [{ id: 'm-web', from: 'me', to: ['tess@example.org'], at: '2026-12-19T08:00:00Z', body: 'Hi Tess', draft: true }] }
     const forms = () => document.querySelectorAll('form.compose')

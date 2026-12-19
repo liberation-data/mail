@@ -34,7 +34,7 @@ import { asConversations, backToInbox, messageHolding, moveBack, MOVE_BACK_LABEL
 import type { ViewId } from './store'
 import { modelDoes } from './models'
 import { archiveKey, Commands, isEditing, MODELS, ModelNote, peekPendingThread, SHOW_THREAD, takePendingThread, When } from './ui'
-import { loadBodies, loadMore, loadThrough, placeState, searchService, SOURCE, usePlaceFailed, usePlaceLoaded, usePlaceReaching, usePlaceTotal } from './source'
+import { loadBodies, loadDraft, loadMore, loadThrough, placeState, searchService, SOURCE, usePlaceFailed, usePlaceLoaded, usePlaceReaching, usePlaceTotal } from './source'
 import { useNarrowedMedia } from './mediaQuery'
 import { anchorLeaving, anchorOn, cameBack, choosing, leavingBehind, listKey, opening, placeId, placeOfId, rowsPending as pendingRows, selectedIn, settled, unchosen } from './selection'
 import { isFieldKey } from './mailHtml'
@@ -511,7 +511,7 @@ export function MailWindow({
     const m = madeElsewhere(t)
     if (!m || openingDraft === m.id) return
     setOpeningDraft(m.id)
-    void loadBodies(messageHolding(m.id)?.thread.id ?? t.id).then(() => {
+    void (SOURCE === 'service' ? loadDraft : loadBodies)(messageHolding(m.id)?.thread.id ?? t.id).then(() => {
       setOpeningDraft(now => (now === m.id ? null : now))
       // Not come: opened, it would show only its first words as if they were all of it. Gone meanwhile (sent, or a newer
       // version of it made, elsewhere): a blank message.

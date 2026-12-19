@@ -125,7 +125,7 @@ object Outgoing {
     }
 
     /** A Message-ID as `<id@host>`, or null when it isn't one or is too long for a line (nothing else may go into these headers). */
-    private fun messageId(id: String): String? {
+    internal fun messageId(id: String): String? {
         val bare = oneLine(id).trim().removePrefix("<").removeSuffix(">")
         return if (bare.isNotEmpty() && bare.length <= MAX_PLAIN && bare.none { it.isWhitespace() || it == '<' || it == '>' } && '@' in bare) "<$bare>" else null
     }
