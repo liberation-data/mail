@@ -25,7 +25,10 @@ export function deleteDraft(d: DraftInput, toast: ReturnType<typeof useToast>, d
   const takeBack = pushStep(label, () => {
     toast.dismiss(id)
     drafts.change(d.id, () => ({ ...d, open: false }))
-    void drafts.flush(d.id)
+    // Refused for good: its row goes again, which is said. Not when it was deleted again meanwhile: that says so itself.
+    void drafts.flush(d.id).then(() => {
+      if (!drafts.get(d.id) && !drafts.removed(d.id)) toast.show({ message: 'This draft can’t be brought back. It was already sent, or its account isn’t signed in.', tone: 'bad' })
+    })
     setTimeout(() => {
       const doc = globalThis.document
       if (!doc || (doc.activeElement && doc.activeElement !== doc.body)) return
