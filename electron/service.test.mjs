@@ -185,6 +185,13 @@ describe('serviceCommand', () => {
     expect(serviceCommand({ env: {}, roots: [root], port: 6000, parentPid: 42, platform: 'darwin' }).env.MALLOC_ARENA_MAX).toBeUndefined()
   })
 
+  it('says what to do when Java is too old, rather than start it; one whose version it can’t read is tried', () => {
+    const command = version => () => serviceCommand({ env: { MAIL_JAVA: '/old/bin/java' }, roots: [staged('25')], port: 6000, parentPid: 42, version: () => version })
+    expect(command(17)).toThrow('/old/bin/java is Java 17. Mail needs Java 21 or later. Install it, then try again; or set JAVA_HOME or MAIL_JAVA, then quit and open Mail again.')
+    expect(command(21)).not.toThrow()
+    expect(command(null)).not.toThrow()
+  })
+
   it('says how to build the service when there is none', () => {
     expect(() => serviceCommand({ env: {}, roots: [scratch()], port: 1, parentPid: 1 })).toThrow(/service:build/)
   })
@@ -338,6 +345,12 @@ describe('outputTail and exitedBeforeAnswer', () => {
     expect(exitedBeforeAnswer({ code: 1, signal: null, port: 6000, output: 'Exception in thread "main" java.lang.UnsupportedOperationException' }))
       .toBe('The Mail service exited (code 1) before it answered on port 6000. It said:\nException in thread "main" java.lang.UnsupportedOperationException')
     expect(exitedBeforeAnswer({ code: null, signal: 'SIGKILL', port: 6000, output: '' })).toBe('The Mail service exited (SIGKILL) before it answered on port 6000')
+  })
+
+  it('says first what to do when another program holds the database', () => {
+    const output = 'Exception in thread "main" org.sqlite.SQLiteException: [SQLITE_BUSY] The database file is locked (database is locked)'
+    expect(exitedBeforeAnswer({ code: 1, signal: null, port: 6000, output }))
+      .toBe(`Another program is using Mail’s database. Close it, then try again.\nThe Mail service exited (code 1) before it answered on port 6000. It said:\n${output}`)
   })
 
   it('puts a service’s last output in the error the wait fails with, as main.cjs wires them', async () => {
