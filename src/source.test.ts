@@ -492,8 +492,9 @@ describe('the service, live', () => {
         const waiting: (() => void)[] = []
         const { f } = fakeFetch({ '/api/threads?place=': () => page(['top'], null) })
         const byId: string[][] = []
+        const down = { on: false }
         const fetcher = ((url: string) => {
-          if (!url.startsWith('/api/threads?ids=')) return f(url)
+          if (!url.startsWith('/api/threads?ids=')) return down.on ? Promise.reject(new TypeError('away')) : f(url)
           const ids = decodeURIComponent(url.split('ids=')[1]!).split(',')
           byId.push(ids)
           return new Promise(r => waiting.push(() => r(new Response(JSON.stringify(page(ids, null))))))
@@ -512,7 +513,7 @@ describe('the service, live', () => {
           waiting.shift()!()
           await vi.advanceTimersByTimeAsync(0)
         }
-        return { byId, waiting, stop, tell, drop, answer }
+        return { byId, waiting, down, stop, tell, drop, answer }
       }
       beforeEach(() => {
         store.replaceThreads([])
@@ -535,6 +536,22 @@ describe('the service, live', () => {
         await drop()
         while (waiting.length) await answer()
         expect(byId.map(ids => ids.length)).toEqual([100, 100, 100, 50])
+        stop()
+      })
+
+      it('another drop meanwhile whose first pages fail: the earlier gives way, and all are asked for again later', async () => {
+        vi.spyOn(console, 'warn').mockImplementation(() => {})
+        const { byId, waiting, down, stop, drop, answer } = slow()
+        await drop()
+        down.on = true
+        await drop()
+        await answer()
+        expect(byId).toHaveLength(1)
+        down.on = false
+        await vi.advanceTimersByTimeAsync(source.RECOUNT_AFTER)
+        while (waiting.length) await answer()
+        expect(new Set(byId.flat())).toEqual(new Set(many))
+        expect(byId.slice(1).flat()).toHaveLength(250)
         stop()
       })
 
