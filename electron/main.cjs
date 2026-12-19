@@ -563,6 +563,11 @@ function setMenu(win = null, menus = [], inTextField = false) {
 }
 
 const fromPage = event => ownPage(event.senderFrame?.url, page);
+/**
+ * Mail's page, or the splash's own: its Quit and Show log are asked for too. The splash is always the app's
+ * (mail-app://mail), also in development, once `page` is Vite's address.
+ */
+const fromPageOrSplash = event => fromPage(event) || (event.sender === splash?.win.webContents && ownPage(event.senderFrame?.url, ORIGIN));
 
 // Drafts not yet saved: closing the window or quitting asks the page to save them first, and waits (draft-flush.cjs).
 const draftFlush = createDraftFlush();
@@ -597,17 +602,21 @@ function windowState(win) {
   return { focused: win.isFocused(), zoomed: win.isMaximized(), fullScreen: win.isFullScreen() };
 }
 
-// The page's own controls for its window (desk issue): only from Mail's page, only on the window it is in.
+// The app menu's Quit, where the page draws it (off a Mac): as Ctrl+Q, so messages waiting and drafts are seen to first.
+ipcMain.on('mail:quit', event => {
+  if (fromPage(event)) app.quit();
+});
+// The page's own controls for its window (desk issue): only from Mail's page or the splash's, only on the window it is in.
 ipcMain.on('mail:window', (event, act) => {
   const win = BrowserWindow.fromWebContents(event.sender);
-  if (!win || !fromPage(event)) return;
+  if (!win || !fromPageOrSplash(event)) return;
   if (act === 'minimize') win.minimize();
   else if (act === 'zoom') win.isMaximized() ? win.unmaximize() : win.maximize();
   else if (act === 'close') win.close();
 });
 ipcMain.on('mail:window-state', event => {
   const win = BrowserWindow.fromWebContents(event.sender);
-  event.returnValue = win && fromPage(event) ? windowState(win) : null;
+  event.returnValue = win && fromPageOrSplash(event) ? windowState(win) : null;
 });
 
 ipcMain.handle('mail:sign-in', event => (fromPage(event) ? signIn : null));
@@ -626,7 +635,7 @@ ipcMain.handle('mail:service', event => {
   return { port: service.url ? Number(new URL(service.url).port) : null, reused: !service.owned && !!service.url, syncing: service.owned ? service.sync : null };
 });
 ipcMain.on('mail:show-log', event => {
-  if (fromPage(event)) shell.showItemInFolder(logPath);
+  if (fromPageOrSplash(event)) shell.showItemInFolder(logPath);
 });
 // Quick Look's Open: the file fetched from the service by the app, kept owner-only, opened in the system's app for it.
 const opener = createOpener({ service: () => service.url, openPath: p => shell.openPath(p), log });
