@@ -294,14 +294,14 @@ class ApiDraftsTest {
     }
 
     @Test
-    fun `tombstones older than 30 days are pruned at start`() {
-        val day = 24 * 60 * 60 * 1000L
+    fun `tombstones are kept however old, so a copy the page kept that long can't bring a removed draft back`() {
+        val year = 365 * 24 * 60 * 60 * 1000L
         val old = "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d"
-        store.removeDraft(old, DraftTombstoneNode.DISCARDED, 3, at = System.currentTimeMillis() - 31 * day)
-        store.removeDraft(draftId, DraftTombstoneNode.SENT, 3, at = System.currentTimeMillis() - 29 * day)
-        serve()
-        assertNull(store.draftTombstone(old))
-        assertEquals("sent", store.draftTombstone(draftId)!!.reason)
+        store.removeDraft(old, DraftTombstoneNode.DISCARDED, 3, at = System.currentTimeMillis() - year)
+        store.removeDraft(draftId, DraftTombstoneNode.SENT, 3, at = System.currentTimeMillis() - year)
+        val port = serve()
+        assertEquals(410, call(port, "PUT", "/api/drafts/$old", draft(id = old, rev = 3)).first)
+        assertEquals(409, call(port, "PUT", "/api/drafts/$draftId", draft(rev = 3)).first)
     }
 
     @Test

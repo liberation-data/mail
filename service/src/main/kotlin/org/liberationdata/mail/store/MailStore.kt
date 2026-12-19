@@ -164,11 +164,6 @@ class MailStore(file: Path) : AutoCloseable {
         kept != null
     }
 
-    /** Forgets tombstones of drafts removed before [before] (epoch millis): a save that late isn't coming. How many. */
-    fun pruneDraftTombstones(before: Long): Long = transaction {
-        count("MATCH (g:DraftTombstone) WHERE g.at < \$t WITH collect(g) AS old FOREACH (g IN old | DETACH DELETE g) RETURN size(old)", mapOf("t" to before))
-    }
-
     // ---- sender pictures (BIMI logos) -----------------------------------------------------------------------------
 
     /** The domains an account's mail passed DMARC for ([MessageNode.dmarcDomain]), each once. */
@@ -1424,9 +1419,6 @@ class MailStore(file: Path) : AutoCloseable {
 
     companion object {
         const val DB = "mail"
-
-        /** How long a removed draft's tombstone is kept ([pruneDraftTombstones], at start). */
-        const val TOMBSTONE_DAYS = 30L
 
         /** The threads of each conversation in `$ids` that another thread names: `{a: conversation, b: thread}`. */
         internal const val MEMBERS_BY_CONVERSATION = "UNWIND \$ids AS id MATCH (t:Thread {conversation: id}) RETURN {a: id, b: t.id}"

@@ -357,7 +357,7 @@ data class DraftNode(
 /**
  * What is left of a draft removed by a send or a Discard (#42): its id, never its text. A save that comes after (a late
  * one, or a copy the page kept) is refused by it, so the draft isn't made again: always once its message was sent, and
- * after a Discard unless its revision is above [rev] (Undo). Pruned at start after [MailStore.TOMBSTONE_DAYS].
+ * after a Discard unless its revision is above [rev] (Undo). Never pruned: a copy the page kept may come any time later.
  */
 @NodeFragment(labels = ["DraftTombstone"])
 data class DraftTombstoneNode(

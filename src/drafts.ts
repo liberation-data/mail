@@ -159,12 +159,6 @@ export interface LocalCopies {
 
 const COPY_KEY = 'mail.draftCopy:'
 
-/**
- * A copy older than this is dropped at start, unread: the service keeps a removed draft's tombstone 30 days, so a copy
- * older than that could make a draft sent or discarded since again. A day under, for the time between the two.
- */
-export const COPY_MAX_AGE_MS = 29 * 24 * 60 * 60 * 1000
-
 /** Copies in the page's localStorage: in the app's profile, which only its owner can read (the desktop app's is 0700). */
 export function storageCopies(storage: () => Storage | undefined = () => globalThis.localStorage): LocalCopies {
   const quietly = <T>(f: (s: Storage) => T, otherwise: T): T => {
@@ -288,7 +282,7 @@ export function createDrafts({
   /** Each draft's change not yet saved: how to read it as it is now. */
   const pending = new Map<string, () => DraftInput>()
   const timers = new Map<string, ReturnType<typeof setTimeout>>()
-  /** Each draft's saves and removal, one after another, so a save on its way never makes a removed draft again. */
+  /** Each draft's saves and removal, one after another: a Discard's delete lands before its Undo's save, which it would delete. */
   const chains = new Map<string, Promise<unknown>>()
   /** Drafts discarded or sent: a save still to come for one is dropped. */
   const gone = new Set<string>()
@@ -443,9 +437,7 @@ export function createDrafts({
         // service's: the service may have had it after all, its answer lost. One for an account signed out since
         // couldn't be kept. Either way it is dropped.
         const older = c.rev <= (theirs.get(c.id) ?? 0)
-        // Kept here so long that its tombstone, if it was sent or discarded since, is gone at the service.
-        const stale = c.modifiedAt < Date.now() - COPY_MAX_AGE_MS
-        if (older || stale || (c.account && signedIn && !signedIn.includes(c.account.toLowerCase()))) {
+        if (older || (c.account && signedIn && !signedIn.includes(c.account.toLowerCase()))) {
           copies?.remove(c.id)
           continue
         }

@@ -25,7 +25,7 @@ const draft = (over: Partial<Draft> = {}): Draft => ({
   ...over,
 })
 
-/** A draft as copied here: when, as the page copies it (copies older than COPY_MAX_AGE_MS are dropped). */
+/** A draft as copied here: when, as the page copies it. */
 const copied = (over: Partial<Draft> = {}): Draft => draft({ modifiedAt: Date.now(), ...over })
 
 /** A backend that counts what it is asked, over memory. */
@@ -755,16 +755,16 @@ describe('drafts: removed for good (#42 tombstones)', () => {
     expect(store.length).toBe(0)
   })
 
-  it('a copy older than the service keeps tombstones is dropped at start, unread', async () => {
+  it('a copy kept here however long (Mail not started for weeks after a quit the service missed) is saved at start, not dropped', async () => {
     const { mem, saves, backend } = counting()
     const store = storage()
     vi.setSystemTime(Date.parse('2026-12-19T09:00:00Z'))
-    storageCopies(() => store).put(copied({ html: '<p>From long ago</p>', modifiedAt: Date.parse('2026-11-19T09:00:00Z') }))
+    storageCopies(() => store).put(copied({ html: '<p>From long ago</p>', modifiedAt: Date.parse('2026-10-19T09:00:00Z') }))
     storageCopies(() => store).put(copied({ id: 'f-0000000000000001', html: '<p>Recent</p>', modifiedAt: Date.parse('2026-12-01T09:00:00Z') }))
     const next = createDrafts({ backend, copies: storageCopies(() => store) })
-    expect((await next.load()).map(d => d.id)).toEqual(['f-0000000000000001'])
-    expect(saves.map(d => d.id)).toEqual(['f-0000000000000001'])
-    expect([...mem.kept.keys()]).toEqual(['f-0000000000000001'])
+    expect((await next.load()).map(d => d.id).sort()).toEqual(['d-0000000000000001', 'f-0000000000000001'])
+    expect(saves.map(d => d.id).sort()).toEqual(['d-0000000000000001', 'f-0000000000000001'])
+    expect(mem.kept.get('d-0000000000000001')?.html).toBe('<p>From long ago</p>')
     expect(store.length).toBe(0)
   })
 

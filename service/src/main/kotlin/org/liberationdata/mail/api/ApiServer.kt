@@ -103,7 +103,7 @@ import java.util.concurrent.TimeUnit
  *                                       newer than every version before (Undo's is); 422: its account isn't signed in
  *   DELETE /api/drafts/<id>?rev=<n>     forgets it (Discard), leaving its tombstone: `rev` is the newest revision the
  *                                       page gave out; a send that went (POST /api/send naming it as `draft`) forgets
- *                                       it too, for good. Tombstones are kept 30 days.
+ *                                       it too, for good. Tombstones are never pruned.
  *
  * A request whose Host is not this machine is refused, so a web page can't reach the API by DNS rebinding. Every
  * write (a send, a change to threads, an account change) also needs the secret the Mail app made for this run, in X-Mail-Secret, and a JSON body: a
@@ -241,8 +241,6 @@ class ApiServer(
     private lateinit var server: HttpServer
 
     fun start() {
-        // A save of a draft removed this long ago isn't coming: its tombstone goes.
-        runCatching { store.pruneDraftTombstones(System.currentTimeMillis() - TimeUnit.DAYS.toMillis(MailStore.TOMBSTONE_DAYS)) }
         server = HttpServer.create(InetSocketAddress("127.0.0.1", port), 0)
         // A thread each: an events stream holds its request open for as long as the window is.
         server.executor = Executors.newVirtualThreadPerTaskExecutor()
