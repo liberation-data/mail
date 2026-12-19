@@ -1,6 +1,6 @@
 import { knownPeople, NOW, person } from './data'
 import type { Attachment, Thread } from './data'
-import { newestFirst } from './store'
+import { latest, newestFirst } from './store'
 
 /*
  * Plain-English search, simulated. In the real app Qwen3 4B, held to a JSON schema, turns the words into
@@ -218,6 +218,86 @@ export function search(threads: readonly Thread[], filters: Filters, keep?: Read
   }
   return hits.sort((a, b) => b.score - a.score || newestFirst(a.thread, b.thread))
 }
+
+/*
+ * How results are shown, apart from how they are scored. Whatever scores them (the stand-in above, the service's
+ * BM25, embeddings later), results come here as a score each, higher being better, and are shown as Apple Mail
+ * shows them: a few Top hits, when some stand clearly above the rest, then every result newest first. The rule
+ * compares scores within one set of results only, never with a number fixed beforehand, so a new scorer, on
+ * whatever scale, plugs in unchanged.
+ */
+
+/** At most this many Top hits. */
+export const TOP_HITS = 3
+/** Fewer results than this fit on a screen, newest first, and have no Top hits: there is no "rest" to stand above. */
+export const TOP_HITS_MIN_RESULTS = 4
+/**
+ * How far above the rest a Top hit stands: its modified z-score (Iglewicz and Hoaglin's), the distance from the
+ * median score in robust standard deviations. 3.5 is their cut-off for an outlier: few results reach it by chance.
+ */
+export const TOP_HITS_Z = 3.5
+
+/** Results as shown: the Top hits (best first; none when no result stands out) and every result, newest first. */
+export interface Sections<T> {
+  readonly top: readonly T[]
+  readonly all: readonly T[]
+}
+
+const median = (xs: readonly number[]): number => {
+  const s = [...xs].sort((a, b) => a - b)
+  const mid = s.length >> 1
+  return s.length % 2 ? s[mid]! : (s[mid - 1]! + s[mid]!) / 2
+}
+
+/**
+ * How far each score stands above the rest, in robust standard deviations: (score − median) / spread, the spread
+ * being the median absolute deviation (× 1.4826, a standard deviation's worth for normal scores). When more than half
+ * the scores are the same, that is 0, and the mean absolute deviation (× 1.2533) stands in, as Iglewicz and Hoaglin
+ * advise; when every score is the same, nothing stands out (all 0). Unchanged by the scale or offset of the scores.
+ */
+export function standOut(scores: readonly number[]): number[] {
+  if (!scores.length) return []
+  const m = median(scores)
+  const dev = scores.map(s => Math.abs(s - m))
+  const mad = median(dev) * 1.4826
+  const spread = mad > 0 ? mad : (dev.reduce((a, b) => a + b, 0) / dev.length) * 1.2533
+  return scores.map(s => (spread > 0 ? (s - m) / spread : 0))
+}
+
+/**
+ * Scored results as sections: up to [TOP_HITS] Top hits, best first, each standing [TOP_HITS_Z] or more above the
+ * rest (`standOut`), when there are at least [TOP_HITS_MIN_RESULTS] results and `ranked` (a search with words: one
+ * by sender or date alone has nothing to rank); and every result, Top hits too, newest first by `at` (ISO times),
+ * then the better score, then `id`, so equal dates keep one order from search to search.
+ */
+export function sections<T extends { readonly score: number }>(
+  results: readonly T[],
+  at: (r: T) => string,
+  id: (r: T) => string,
+  ranked = true,
+): Sections<T> {
+  const newest = (a: T, b: T) => at(b).localeCompare(at(a)) || b.score - a.score || id(a).localeCompare(id(b))
+  const all = [...results].sort(newest)
+  if (!ranked || results.length < TOP_HITS_MIN_RESULTS) return { top: [], all }
+  const zs = standOut(results.map(r => r.score))
+  const z = new Map(results.map((r, i) => [r, zs[i]!] as const))
+  const top = all
+    .filter(r => z.get(r)! >= TOP_HITS_Z)
+    .sort((a, b) => b.score - a.score || newest(a, b))
+    .slice(0, TOP_HITS)
+  return { top, all }
+}
+
+/** Hits as sections (`sections`): by their thread's latest message, and its id. */
+export const hitSections = (hits: readonly Hit[], ranked: boolean): Sections<Hit> =>
+  sections(hits, h => latest(h.thread), h => h.thread.id, ranked)
+
+/**
+ * The count by the results: files in Media, else results, each once though a Top hit is also listed below
+ * (`sections.all` holds every result once).
+ */
+export const foundLabel = (scope: string, files: number, found: Sections<unknown> | null): string =>
+  scope === 'media' ? `${files} files` : `${found?.all.length ?? 0} found`
 
 /** The filters as words, for the chips under the search field. */
 export function chips(f: Filters): string[] {
