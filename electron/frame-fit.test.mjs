@@ -36,7 +36,19 @@ app.whenReady().then(() => {
 const linux = process.platform === 'linux'
 const canRun = process.platform !== 'darwin' && (!linux || spawnSync('which', ['xvfb-run']).status === 0)
 const temps = []
-afterAll(() => temps.forEach(d => rmSync(d, { recursive: true, force: true })))
+// Each run's own process group (xvfb-run, its Xvfb and Electron): killed on every way out, so no Xvfb is left behind.
+const groups = new Set()
+const sweep = () => {
+  for (const pid of groups) {
+    try { process.kill(-pid, 'SIGKILL') } catch { /* already gone */ }
+  }
+  groups.clear()
+}
+process.on('exit', sweep) // vitest ending the worker, whatever the test was doing
+afterAll(() => {
+  sweep()
+  temps.forEach(d => rmSync(d, { recursive: true, force: true }))
+})
 
 async function run() {
   const dir = mkdtempSync(join(tmpdir(), 'mail-frame-fit-'))
@@ -70,9 +82,12 @@ async function run() {
     const child = spawn(command, args, { env, stdio: ['ignore', 'ignore', 'pipe'], detached: true })
     let stderr = ''
     child.stderr.on('data', chunk => (stderr += chunk))
-    const timer = setTimeout(() => process.kill(-child.pid, 'SIGKILL'), 60000) // Electron with it, not only xvfb-run
+    groups.add(child.pid)
+    const timer = setTimeout(sweep, 60000) // Electron with it, not only xvfb-run
+    child.on('error', reject)
     child.on('exit', code => {
       clearTimeout(timer)
+      sweep() // an Xvfb that xvfb-run left behind goes with its group
       if (!existsSync(result)) return reject(new Error(`Electron exited (${code}) with no result:\n${stderr.slice(-4000)}`))
       resolve(JSON.parse(readFileSync(result, 'utf8')))
     })
