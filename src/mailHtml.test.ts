@@ -87,4 +87,28 @@ describe('a frame fitted once its message is parsed', () => {
     tick()
     expect(fitted).toBe(0)
   })
+
+  // The browser's own requestAnimationFrame, which throws "Illegal invocation" when called on another object (as a
+  // method of the frames given): it threw before the frame could ever be fitted (the Electron test, frame-fit).
+  it('calls the browser’s requestAnimationFrame as itself', () => {
+    const { frame, set } = setup()
+    const g = globalThis as unknown as Record<string, unknown>
+    const queued: (() => void)[] = []
+    const own = function (this: unknown, f: () => void) {
+      if (this !== undefined && this !== globalThis) throw new TypeError('Illegal invocation')
+      return queued.push(f)
+    }
+    const was = [g.requestAnimationFrame, g.cancelAnimationFrame]
+    g.requestAnimationFrame = own
+    g.cancelAnimationFrame = own
+    try {
+      let fitted = 0
+      whenParsed(frame, () => fitted++)
+      set({ URL: 'about:srcdoc', readyState: 'interactive' })
+      queued.splice(0).forEach(f => f())
+      expect(fitted).toBe(1)
+    } finally {
+      ;[g.requestAnimationFrame, g.cancelAnimationFrame] = was
+    }
+  })
 })

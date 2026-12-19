@@ -83,8 +83,9 @@ export function whenParsed(
   frame: HTMLIFrameElement,
   then: () => void,
   frames: { readonly request: (f: () => void) => number; readonly cancel: (id: number) => void } = {
-    request: requestAnimationFrame,
-    cancel: cancelAnimationFrame,
+    // Called as themselves: as methods of this object, the browser's throw "Illegal invocation".
+    request: f => requestAnimationFrame(f),
+    cancel: id => cancelAnimationFrame(id),
   },
 ): () => void {
   let id = 0
