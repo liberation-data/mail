@@ -1451,7 +1451,8 @@ img.quicklook-picture.photo {
 .saved-drafts ul { list-style: none; margin: 0; padding: 0; }
 .draft-row { display: flex; align-items: center; gap: var(--desk-space-2); padding-right: var(--desk-space-3); border-top: 1px solid var(--desk-rule); }
 .draft-row:first-child { border-top: none; }
-.draft-open { flex: 1; min-width: 0; min-height: 44px; display: flex; flex-direction: column; gap: var(--desk-space-1); padding: var(--desk-space-3) var(--desk-space-4); border: none; background: none; color: inherit; font: inherit; text-align: start; cursor: default; border-radius: var(--desk-radius-small, 6px); }
+/* Its focus ring, 2 px out, stays inside its row: a margin of 4 holds it, the padding keeps the text where it was. */
+.draft-open { flex: 1; min-width: 0; min-height: 44px; display: flex; flex-direction: column; gap: var(--desk-space-1); margin: var(--desk-space-1); padding: var(--desk-space-2) var(--desk-space-3); border: none; background: none; color: inherit; font: inherit; text-align: start; cursor: default; border-radius: var(--desk-radius-small, 6px); }
 .draft-open:hover { background: var(--desk-hover, color-mix(in srgb, currentColor 6%, transparent)); }
 .draft-open:focus-visible { outline: 2px solid var(--desk-accent); outline-offset: 2px; }
 .draft-line { display: flex; gap: var(--desk-space-2); align-items: baseline; }

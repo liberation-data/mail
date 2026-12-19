@@ -55,6 +55,15 @@ describe('Drafts: those kept on this computer', () => {
     expect(html.match(/aria-label="Delete draft"/g)).toHaveLength(2)
   })
 
+  it('names a row’s button in the app’s words, never the draft’s, which describe it instead (HIG §6)', async () => {
+    const { html } = await place([draft({ id: 'a-0000000000000001', to: 'Tess Calder <tess@example.org>', subject: 'Saturday' })])
+    const open = html.match(/<button[^>]*class="draft-open"[^>]*>/)![0]
+    expect(open).toContain('aria-label="Open draft"')
+    const ids = open.match(/aria-describedby="([^"]+)"/)![1]!.split(' ')
+    expect(ids).toHaveLength(2)
+    for (const id of ids) expect(html).toContain(`id="${id}"`)
+  })
+
   it('shows one account’s drafts in its own Drafts', async () => {
     const { text } = await place([draft({ id: 'a-0000000000000001', subject: 'Mine' }), draft({ id: 'b-0000000000000001', subject: 'Work', account: 'work@example.com' })], 'work@example.com')
     expect(text).toContain('Work')
@@ -74,13 +83,23 @@ describe('Delete draft, with Undo', () => {
     drafts.change('d-0000000000000001', () => draft({ subject: 'Saturday', open: true }))
     await drafts.flush('d-0000000000000001')
     let undo: (() => void) | undefined
-    const toast = { show: (t: { action?: { onSelect: () => void } }) => void (undo = t.action?.onSelect) } as unknown as Parameters<typeof deleteDraft>[1]
+    let said = ''
+    const toast = { show: (t: { message: string; action?: { onSelect: () => void } }) => void ((said = t.message), (undo = t.action?.onSelect)) } as unknown as Parameters<typeof deleteDraft>[1]
     deleteDraft(drafts.get('d-0000000000000001')!, toast, drafts)
+    expect(said).toBe('Draft deleted.')
     await Promise.resolve()
     expect(drafts.items).toEqual([])
     undo!()
     await drafts.flush('d-0000000000000001')
     expect(mem.kept.get('d-0000000000000001')).toMatchObject({ rev: 2, subject: 'Saturday', open: false })
     expect(drafts.get('d-0000000000000001')).toMatchObject({ rev: 2, open: false })
+  })
+
+  it('says the verb pressed: Compose’s Discard says discarded', () => {
+    const drafts = createDrafts({ backend: memoryBackend() })
+    let said = ''
+    const toast = { show: (t: { message: string }) => void (said = t.message) } as unknown as Parameters<typeof deleteDraft>[1]
+    deleteDraft(draft({ subject: 'Saturday' }), toast, drafts, 'Draft discarded.')
+    expect(said).toBe('Draft discarded.')
   })
 })

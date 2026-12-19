@@ -2,6 +2,7 @@
  * Drafts kept on this computer (drafts.ts), in the Drafts place: the messages being written that aren't open in a
  * Compose window. Opening one resumes it; Delete draft deletes it, with Undo.
  */
+import { useId, useRef } from 'react'
 import { Button, menuAction, useContextMenu, useToast } from '@liberation-data/desk/react'
 import { Icon } from './icons'
 import { closedDrafts, draftRoute, drafts as appDrafts, textOf, useDrafts } from './drafts'
@@ -11,40 +12,60 @@ import { when } from './ui'
 /** Who a draft goes to, as its row shows it. */
 export const draftTo = (d: Draft): string => d.to.trim() || 'No recipients'
 
-/** Deletes a draft, saying so with Undo, which keeps it again (in Drafts). */
-export function deleteDraft(d: DraftInput, toast: ReturnType<typeof useToast>, drafts: Drafts = appDrafts) {
+/**
+ * Deletes a draft, saying so with Undo, which keeps it again (in Drafts). `message` repeats the verb pressed: Delete
+ * draft's by default, Compose's Discard its own. Undo leaves the keyboard on the draft's row, when Drafts shows it,
+ * rather than nowhere as its toast goes.
+ */
+export function deleteDraft(d: DraftInput, toast: ReturnType<typeof useToast>, drafts: Drafts = appDrafts, message = 'Draft deleted.') {
   void drafts.remove(d.id)
   toast.show({
-    message: 'Draft deleted.',
+    message,
     action: {
       label: 'Undo',
       onSelect: () => {
         drafts.change(d.id, () => ({ ...d, open: false }))
         void drafts.flush(d.id)
+        setTimeout(() => {
+          const doc = globalThis.document
+          if (!doc || (doc.activeElement && doc.activeElement !== doc.body)) return
+          doc.querySelector<HTMLElement>(`.draft-row[data-draft="${CSS.escape(d.id)}"] .draft-open`)?.focus()
+        })
       },
     },
   })
 }
 
-function DraftRow({ draft, onOpen, onDelete }: { readonly draft: Draft; readonly onOpen: () => void; readonly onDelete: () => void }) {
+function DraftRow({ draft, onOpen, onDelete: deleteIt }: { readonly draft: Draft; readonly onOpen: () => void; readonly onDelete: () => void }) {
+  const row = useRef<HTMLLIElement>(null)
+  // The keyboard goes on to the next draft (else the one before, else the list below) rather than nowhere.
+  const onDelete = () => {
+    const li = row.current
+    const next = (li?.nextElementSibling ?? li?.previousElementSibling)?.querySelector<HTMLElement>('.draft-open') ?? li?.closest('.list-pane')?.querySelector<HTMLElement>('.list')
+    deleteIt()
+    setTimeout(() => next?.focus())
+  }
   const { target, menu } = useContextMenu({
     label: 'Draft',
     items: () => [menuAction('Open', onOpen), menuAction('Delete draft', onDelete)],
   })
   const words = textOf(draft.html)
+  // Named by the app, never by the draft's own words (HIG §6, Name the control, not its contents); what it holds
+  // describes it, so a screen reader still tells the drafts apart.
+  const about = useId()
   return (
-    <li className="draft-row" {...target}>
-      <button type="button" className="draft-open" onClick={onOpen}>
-        <span className="draft-line">
+    <li ref={row} className="draft-row" data-draft={draft.id} {...target}>
+      <button type="button" className="draft-open" aria-label="Open draft" aria-describedby={`${about}-line ${about}-subject`} onClick={onOpen}>
+        <span id={`${about}-line`} className="draft-line">
           <span className="draft-to">{draftTo(draft)}</span>
           <span className="draft-when">{when(new Date(draft.modifiedAt).toISOString())}</span>
         </span>
-        <span className="draft-subject">
+        <span id={`${about}-subject`} className="draft-subject">
           {draft.subject.trim() || 'No subject'}
           {words && <span className="draft-words"> — {words}</span>}
         </span>
       </button>
-      <Button size="small" intent="quiet" icon={<Icon name="trash" />} aria-label="Delete draft" onClick={onDelete} />
+      <Button size="small" intent="quiet" icon={<Icon name="trash" />} aria-label="Delete draft" aria-describedby={`${about}-line ${about}-subject`} onClick={onDelete} />
       {menu}
     </li>
   )
