@@ -642,6 +642,39 @@ describe('the service, live', () => {
       expect(asked.some(u => u.endsWith('before=400'))).toBe(false)
     })
 
+    it('the rows down to a message further down (#109): asked for only when it is below the pages here; paging goes on after them, unless it started again since', async () => {
+      const { f, answer, pages, asked } = held()
+      const at = (t: string) => ({ ...thread({}).latest, at: t })
+      const dated = (id: string, t: string) => ({ ...page([id], null).threads[0]!, latest: at(t), messages: [] })
+      const of = (threads: ThreadJson[], next: string | null) => ({ ...page([], next), threads })
+      const [top, end, low] = [dated('top', '2026-12-09T00:00:00.000Z'), dated('end', '2026-12-08T00:00:00.000Z'), dated('low', '2026-12-01T00:00:00.000Z')]
+      const start = source.loadFromService(f)
+      await pages(of([top, end], '8:end'))
+      await start
+      store.mergeThreads(toThreads([of([low], null)]).threads)
+      const through = '/api/threads?place=inbox&limit=100&through='
+      await source.loadThrough('inbox', ['end'], f)
+      await source.loadThrough('inbox', ['gone'], f)
+      expect(asked.filter(u => u.startsWith(through))).toEqual([])
+      const reach = source.loadThrough('inbox', ['low'], f)
+      // Nothing else is asked for meanwhile.
+      await source.loadMore('inbox', f)
+      await answer(through, of([top, end, low], '1:low'))
+      await reach
+      expect(source.placeState('inbox')).toMatchObject({ next: '1:low', loading: false, reaching: false })
+      expect(asked.filter(u => /before=|through=/.test(u))).toHaveLength(1)
+      const again = source.loadFromService(f, true, true)
+      await pages(of([top, end], '8:end'))
+      await again
+      const late = source.loadThrough('inbox', ['low'], f)
+      const restart = source.loadFromService(f, true, true)
+      await answer(through, of([top, end, low], '1:low'))
+      await late
+      await pages(of([top], '9:top'))
+      await restart
+      expect(source.placeState('inbox')).toMatchObject({ next: '9:top', loading: false })
+    })
+
     it('after a drop, when changes may have been missed, paging starts again; a page asked for before it doesn’t move it', async () => {
       const { f, answer, pages } = held()
       const start = source.loadFromService(f)

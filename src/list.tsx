@@ -89,6 +89,8 @@ export interface ListProps {
   readonly name?: string
   /** A search no row was chosen in yet: it starts at its top, though the message selected is further down it. */
   readonly atTop?: boolean
+  /** The rows between the list's pages and the selected one are on their way: in sight, it stays so as they come in. */
+  readonly reaching?: boolean
   readonly onDelete: () => void
   /** Scrolled near the end: real mail loads its next page. */
   readonly onEndReached?: () => void
@@ -99,7 +101,7 @@ export interface ListProps {
   readonly menu?: (t: Thread, row: string) => readonly MenuItem[]
 }
 
-export function MessageList({ threads, selected, selectedRow = null, onSelect, top = [], actions, extra, badge, detail, empty, label, name = label, atTop = false, onDelete, onEndReached, menu }: ListProps) {
+export function MessageList({ threads, selected, selectedRow = null, onSelect, top = [], actions, extra, badge, detail, empty, label, name = label, atTop = false, reaching = false, onDelete, onEndReached, menu }: ListProps) {
   const list = useRef<HTMLDivElement>(null)
   const download = useDownloadChoice()
   // One menu for the list: for the row right-clicked, else the selected one.
@@ -128,6 +130,15 @@ export function MessageList({ threads, selected, selectedRow = null, onSelect, t
     const at = options().map(r => ({ id: r.id, above: r.getBoundingClientRect().top - top, high: r.clientHeight }))
     behind.current = { ...drawn.current, inSight: at.filter(r => r.above + r.high > 0 && r.above < list.current!.clientHeight) }
   }
+  // Read here too, before the rows above it are drawn; scrolled away from meanwhile, the list is left where it is.
+  const reached = useRef(false)
+  const box = reached.current ? list.current?.getBoundingClientRect() : undefined
+  const chosen = box && list.current!.querySelector('[aria-selected="true"]')?.getBoundingClientRect()
+  const keep = Boolean(box && chosen && chosen.bottom > box.top && chosen.top < box.bottom)
+  useLayoutEffect(() => {
+    reached.current = reaching
+    if (keep) list.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' })
+  })
   // Keep the chosen row in view as the arrow keys move, and bring it there as Mail opens on it.
   useLayoutEffect(() => {
     const last = drawn.current

@@ -371,6 +371,59 @@ describe('Mail opens where it was left', () => {
     vi.mocked(fetch).mockImplementation(async (url, init) => (String(url).startsWith('/api/search') ? Response.json({ hits: hits() }) : real(url, init)))
   }
 
+  it('a message chosen in a search, below the pages loaded: leaving it, one run of rows to the message, kept in sight (issue #109)', async () => {
+    pageSize = 2
+    finds(3)
+    let inSight = true
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(() => (inSight ? { top: 0, bottom: 10 } : { top: 0, bottom: 0 }) as DOMRect)
+    const chosen = async () => {
+      localStorage.clear()
+      await start()
+      await searchFor('elsewhere')
+      await waitFor(() => expect(rows()).toHaveLength(1))
+      fireEvent.click(row('in3'))
+      const letGo = hold('/api/threads?place=inbox&limit=100&through=')
+      await searchFor('')
+      // Scrolled to its end: the pages above the message aren't asked for one by one.
+      fireEvent.scroll(screen.getByRole('listbox'))
+      await settle()
+      expect([pagesAfter(), listedNow(), selected()]).toEqual([0, ['in0', 'in1', 'in3'], ['in3']])
+      scrolled.length = 0
+      return async () => {
+        await letGo()
+        held = []
+      }
+    }
+    await (await chosen())()
+    expect([listedNow(), selected(), scrolled.map(short)]).toEqual([['in0', 'in1', 'in2', 'in3', 'in4'], ['in3'], ['in3']])
+    fireEvent.scroll(screen.getByRole('listbox'))
+    await settle()
+    expect([pagesAfter(), listedNow().at(-1)]).toEqual([1, 'in5'])
+    // Here now: a search over it and back asks for nothing.
+    await searchFor('elsewhere')
+    await searchFor('')
+    expect(asked.filter(a => a.includes('through='))).toHaveLength(1)
+
+    // The person scrolls away before they come: the list stays where it is.
+    const letGo = await chosen()
+    inSight = false
+    await letGo()
+    expect([listedNow(), selected(), scrolled]).toEqual([['in0', 'in1', 'in2', 'in3', 'in4'], ['in3'], []])
+  })
+
+  it('one chosen in a search further down than the service reaches stays selected and open, the list paged as before', async () => {
+    pageSize = 2
+    most = 3
+    finds(4)
+    await start()
+    await searchFor('elsewhere')
+    await waitFor(() => expect(rows()).toHaveLength(1))
+    fireEvent.click(row('in4'))
+    await searchFor('')
+    expect([listedNow(), selected(), pagesAfter()]).toEqual([['in0', 'in1', 'in2', 'in3', 'in4'], ['in4'], 1])
+    expect(reading()).toContain('in4')
+  })
+
   it('leaving a search selects what was selected before it, or the row that took its place, and reads nothing (issue #110)', async () => {
     mail[1]!.unread = mail[2]!.unread = mail[3]!.unread = true
     finds(1, 5)

@@ -34,7 +34,7 @@ import { asConversations, backToInbox, moveBack, MOVE_BACK_LABEL, splitOff, SPLI
 import type { ViewId } from './store'
 import { modelDoes } from './models'
 import { archiveKey, Commands, isEditing, MODELS, ModelNote, peekPendingThread, SHOW_THREAD, takePendingThread, When } from './ui'
-import { loadMore, placeState, searchService, SOURCE, usePlaceFailed, usePlaceLoaded, usePlaceTotal } from './source'
+import { loadMore, loadThrough, placeState, searchService, SOURCE, usePlaceFailed, usePlaceLoaded, usePlaceReaching, usePlaceTotal } from './source'
 import { useNarrowedMedia } from './mediaQuery'
 import { anchorLeaving, anchorOn, cameBack, choosing, leavingBehind, listKey, opening, placeId, placeOfId, rowsPending as pendingRows, selectedIn, settled, unchosen } from './selection'
 import { isFieldKey } from './mailHtml'
@@ -273,6 +273,7 @@ export function MailWindow({
   const placeTotal = usePlaceTotal(view, account)
   const placeLoaded = usePlaceLoaded(view)
   const placeFailed = usePlaceFailed(view)
+  const reaching = usePlaceReaching(view)
   // An account's own place, as Mail opens there, waits to be told the account is still signed in.
   const placeHere = placeLoaded && (account === null || accounts !== null)
   // The first page is here, down through the message Mail was left on (source.ts): selected before its rows are painted.
@@ -378,6 +379,12 @@ export function MailWindow({
     read()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selected, showGrid])
+
+  // A place gone to with a message further down than its pages go (chosen in a search, then left): its rows down to it.
+  useEffect(() => {
+    if (!filters && !mediaPlace && selectedRow) void loadThrough(view, rowThreads(selectedRow))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [listName])
 
   // Where Mail is, kept as it changes for the next time it opens: not a search, but the mailbox behind it as it was. Of
   // Media, the Outbox and Drafts only the place; and no message of an account being signed out of (its mail goes next).
@@ -818,6 +825,7 @@ export function MailWindow({
         label={filters ? 'Search results' : VIEWS[view]}
         name={listName}
         atTop={Boolean(filters) && choseIn !== listName}
+        reaching={reaching && !filters}
         threads={listed}
         top={topHits}
         selected={selected}

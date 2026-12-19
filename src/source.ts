@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from 'react'
 import { addPeople, knownPeople, ME } from './data'
 import type { Attachment, MailboxId, Message, Named, Person, Thread } from './data'
-import { allThreads, asking, dropThreadsBefore, mergeThreads, setBodies, setChangeSink, setSplitter, threadById } from './store'
+import { allThreads, asking, dropThreadsBefore, mergeThreads, newestFirst, setBodies, setChangeSink, setSplitter, threadById } from './store'
 import type { Change, ViewId } from './store'
 import type { Filters, Hit } from './search'
 import type { MediaKind } from './others'
@@ -235,9 +235,13 @@ export function toThreads(pages: readonly ThreadsJson[]): { threads: Thread[]; p
 
 interface PlaceState {
   readonly next: string | null
+  /** The last thread of its last page, as it came: what is further down may be here (a search's), but not the mail above it. */
+  readonly end?: Thread
   readonly total: number | null
   readonly totals?: Readonly<Record<string, number>>
   readonly loading: boolean
+  /** Its rows down to one further down are on their way (`loadThrough`). */
+  readonly reaching?: boolean
   /** Its first page failed when the service answered (an error, not a service still starting): said, not "Loading". */
   readonly failed?: boolean
   /** When the first page its paging starts from was asked for (the store's `asking`); 0: none has come. */
@@ -277,11 +281,12 @@ async function getJson<T>(fetcher: typeof fetch, url: string): Promise<T> {
   return (await res.json()) as T
 }
 
-/** The threads of [pages], asked for at [asked] (`asking`), into the store, beside those it has; [removed] leave it. */
-const take = (pages: readonly ThreadsJson[], asked: number, removed: readonly string[] = []) => {
+/** The threads of [pages], asked for at [asked] (`asking`), into the store, beside those it has; [removed] leave it. Gives them. */
+const take = (pages: readonly ThreadsJson[], asked: number, removed: readonly string[] = []): readonly Thread[] => {
   const { threads, people } = toThreads(pages)
   addPeople(people)
   mergeThreads(threads, removed, asked)
+  return threads
 }
 
 /** A place's count as [page] has it, unless a page asked for later than [asked] has said. */
@@ -315,10 +320,10 @@ export async function loadFromService(fetcher: typeof fetch = fetch, merge = fal
           const threads = place === leftIn ? left!.threads : []
           const through = threads.length ? `&through=${threads.map(encodeURIComponent).join(',')}` : ''
           const page = await getJson<ThreadsJson>(fetcher, `/api/threads?place=${place}&limit=${PAGE}${through}`)
-          take([page], asked)
+          const end = take([page], asked).at(-1)
           const paged = places[place]?.paged ?? 0
           const first = !paged || (restart && asked > paged)
-          setPlace(place, { ...counts(place, page, asked), ...(first ? { next: page.next, loading: false, paged: asked } : {}), failed: false, holdsLeft: page.threads.some(t => threads.includes(t.id)) })
+          setPlace(place, { ...counts(place, page, asked), ...(first ? { next: page.next, end, loading: false, paged: asked } : {}), failed: false, holdsLeft: page.threads.some(t => threads.includes(t.id)) })
         } catch (e) {
           // The service answered with an error (fetch itself throws a TypeError when it can't be reached: still starting).
           if (!(e instanceof TypeError) && !places[place]) setPlace(place, { failed: true })
@@ -348,14 +353,41 @@ export async function loadMore(place: ViewId, fetcher: typeof fetch = fetch): Pr
   try {
     const page = await getJson<ThreadsJson>(fetcher, `/api/threads?place=${place}&limit=${PAGE}&before=${encodeURIComponent(s.next)}`)
     const held = page.threads.every(t => threadById(t.id))
-    take([page], asked)
-    setPlace(place, { ...counts(place, page, asked), ...(goesOn() ? { next: page.next, loading: false } : {}) })
+    const end = take([page], asked).at(-1)
+    setPlace(place, { ...counts(place, page, asked), ...(goesOn() ? { next: page.next, end: end ?? s.end, loading: false } : {}) })
     if (held) await loadMore(place, fetcher)
   } catch (e) {
     console.warn(`More of ${place} could not be loaded.`, e)
     if (goesOn()) setPlace(place, { loading: false })
   }
 }
+
+/**
+ * A row chosen in a search, of the threads [ids], may be further down a place than its pages go: the mail above it isn't
+ * here. Its first page down through it is asked for (as at start, `through`), so the list is one run to it, and paging
+ * goes on after it. Further down than the service reaches, the list is paged as it was.
+ */
+export async function loadThrough(place: ViewId, ids: readonly string[], fetcher: typeof fetch = fetch): Promise<void> {
+  const s = places[place]
+  const newest = ids.flatMap(id => threadById(id) ?? []).sort(newestFirst)[0]
+  if (!s || s.reaching || s.next == null || !s.end || !newest || newestFirst(newest, s.end) <= 0) return
+  // As loading, so that scrolling asks for no page of the rows on their way.
+  setPlace(place, { loading: true, reaching: true })
+  const asked = asking()
+  let reached = false
+  try {
+    const page = await getJson<ThreadsJson>(fetcher, `/api/threads?place=${place}&limit=${PAGE}&through=${ids.map(encodeURIComponent).join(',')}`)
+    reached = page.threads.some(t => ids.includes(t.id))
+    const end = take([page], asked).at(-1)
+    // Unless its paging started again meanwhile, from a page asked for later.
+    setPlace(place, { ...counts(place, page, asked), ...(reached && asked > places[place]!.paged ? { next: page.next, end, paged: asked } : {}) })
+  } catch (e) {
+    console.warn(`${place} could not be loaded down to the message chosen.`, e)
+  }
+  setPlace(place, { loading: false, reaching: false })
+  if (!reached) await loadMore(place, fetcher)
+}
+export const usePlaceReaching = (place: ViewId): boolean => useSyncExternalStore(subscribePlaces, () => places[place]?.reaching === true)
 
 /** Threads fetched again by id, as the service says they changed; those gone (or now in no list) leave the store. */
 export async function refreshThreads(ids: readonly string[], fetcher: typeof fetch = fetch): Promise<void> {
