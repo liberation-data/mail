@@ -82,7 +82,7 @@ describe('a search’s Top hits and results', () => {
     const out = render(null)
     expect(out).toContain('role="group" aria-labelledby="list-section-top"')
     expect(out).toContain('class="desk-sidebar-heading list-section-heading">Top hits<')
-    expect(out).toContain('>Messages<')
+    expect(out).toContain('>All results<')
     const plain = render(null, null, [])
     expect(plain).not.toContain('Top hits')
     expect(plain).not.toContain('role="group"')

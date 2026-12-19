@@ -160,7 +160,7 @@ export function MessageList({ threads, selected, selectedRow = null, onSelect, t
       {top.length ? (
         <>
           <Section id="list-section-top" title="Top hits">{rows.filter(r => r.key.startsWith(TOP_ROW)).map(row)}</Section>
-          <Section id="list-section-all" title="Messages">{rows.filter(r => !r.key.startsWith(TOP_ROW)).map(row)}</Section>
+          <Section id="list-section-all" title="All results">{rows.filter(r => !r.key.startsWith(TOP_ROW)).map(row)}</Section>
         </>
       ) : (
         rows.map(row)
