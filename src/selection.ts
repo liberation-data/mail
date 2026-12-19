@@ -12,6 +12,9 @@
  *    the sidebar or a shortcut, the window starting) and its rows are here (not while its first page is to come);
  * 4. else nothing.
  *
+ * Mail opening where it was left (whereLeft.ts) is no opening of a list here: the window anchors on the message left
+ * there once it has come, or on nothing, and never picks a first row.
+ *
  * Only the person's own act starts a list on its first row: `opening` is called from the event handlers that open a
  * place, never from an effect reacting to the list. A list opened filtered to unread, or a search, starts with
  * nothing (Apple Mail: the filter reads nothing for you; each keystroke is a new search whose top hit would be read).

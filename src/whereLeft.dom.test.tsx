@@ -1,0 +1,409 @@
+// @vitest-environment happy-dom
+import { StrictMode } from 'react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { ThreadJson } from './source'
+
+/* Mail opens where it was left (#74): the app's own window, on real mail's path, against a made-up service. */
+
+const KEY = 'mail.whereLeft'
+const ADA = 'ada@example.org'
+const BOB = 'bob@example.org'
+type Made = { id: string; place: string; minute: number; unread?: boolean; account?: string; conversation?: string }
+
+describe('Mail opens where it was left', () => {
+  let mail: Made[]
+  let accounts: string[]
+  let asked: string[]
+  let pageSize: number
+  /** Requests whose address starts so wait until let go. */
+  let held: { prefix: string; go: () => void; wait: Promise<void> }[]
+  const scrolled: string[] = []
+
+  const hold = (prefix: string) => {
+    let go = () => {}
+    const wait = new Promise<void>(r => (go = r))
+    held.push({ prefix, go, wait })
+    return async () => {
+      await act(async () => {
+        go()
+        await new Promise(r => setTimeout(r, 20))
+      })
+    }
+  }
+  const made = ({ id, place, minute, unread = false, account = ADA, conversation }: Made): ThreadJson => {
+    const at = new Date(Date.UTC(2026, 0, 1, 0, minute)).toISOString()
+    const from = { email: 'zoe@example.net', name: 'Zoe' }
+    const to = [{ email: account, name: null }]
+    return {
+      id, subject: `About ${id}`, mailbox: place, quiet: null, unread, flagged: false, hasAttachments: false, messageCount: 1, account, conversation: conversation ?? id,
+      latest: { id: `${id}:m`, from, to, at, snippet: 'Hello' },
+      messages: [{ id: `${id}:m`, from, to, cc: [], at, snippet: 'Hello', subject: `About ${id}`, hasAttachments: false, first: true }],
+    }
+  }
+  const page = (url: string) => {
+    const q = new URL(url, 'http://mail').searchParams
+    const shown = mail.filter(t => accounts.includes(t.account ?? ADA))
+    const common = { me: accounts[0] ?? null, mine: accounts }
+    if (q.has('ids')) return { ...common, threads: shown.filter(t => q.get('ids')!.split(',').includes(t.id)).map(made), next: null }
+    const all = shown.filter(t => t.place === q.get('place')).sort((a, b) => b.minute - a.minute)
+    const from = all.filter(t => !q.has('before') || t.minute < Number(q.get('before')))
+    const threads = from.slice(0, pageSize)
+    return {
+      ...common, threads: threads.map(made), next: from.length > pageSize ? threads.at(-1)!.minute : null, total: all.length,
+      totals: Object.fromEntries(accounts.map(a => [a, all.filter(t => (t.account ?? ADA) === a).length])),
+    }
+  }
+
+  beforeEach(() => {
+    localStorage.clear()
+    // More of it than a page in the Inbox, each conversation read unless it says not.
+    mail = [...Array.from({ length: 6 }, (_, i) => ({ id: `gmail:${ADA}:t:in${i}`, place: 'inbox', minute: 100 - i })), ...['a', 'b', 'c'].map((x, i) => ({ id: `gmail:${ADA}:t:ar${x}`, place: 'archive', minute: 50 - i }))]
+    accounts = [ADA]
+    asked = []
+    held = []
+    pageSize = 100
+    vi.stubEnv('VITE_MAIL_SOURCE', 'service')
+    vi.stubGlobal('EventSource', undefined)
+    vi.stubGlobal('fetch', vi.fn(async (input: string, init?: RequestInit) => {
+      const url = decodeURIComponent(input)
+      asked.push(`${init?.method ?? 'GET'} ${url}`)
+      await held.find(h => url.startsWith(h.prefix))?.wait
+      if (url === '/api/accounts') return Response.json({ accounts: accounts.map(a => ({ id: `gmail:${a}`, email: a, name: null, state: 'signed-in' })), canSignIn: true, signIn: null })
+      if (init?.method === 'DELETE') {
+        accounts = accounts.filter(a => !url.endsWith(a))
+        return Response.json({ revoked: true })
+      }
+      if (url === '/api/threads/change') {
+        const { threads, unread } = JSON.parse(String(init!.body)) as { threads: string[]; unread?: boolean }
+        for (const t of mail) if (threads.includes(t.id) && unread !== undefined) t.unread = unread
+        return Response.json({ failed: [] })
+      }
+      if (url.startsWith('/api/threads?')) return Response.json(page(input))
+      if (url.endsWith('/bodies')) return Response.json({ messages: [] })
+      if (url.startsWith('/api/search')) return Response.json({ hits: [] })
+      return new Response('{}', { status: 404 })
+    }))
+    scrolled.length = 0
+    vi.spyOn(HTMLElement.prototype, 'scrollIntoView').mockImplementation(function (this: HTMLElement) {
+      if (this.dataset.thread) scrolled.push(this.dataset.thread)
+    })
+  })
+  afterEach(() => {
+    cleanup()
+    vi.unstubAllGlobals()
+    vi.unstubAllEnvs()
+    vi.restoreAllMocks()
+  })
+
+  const rows = () => [...document.querySelectorAll<HTMLElement>('[role="option"][data-thread]')]
+  const row = (id: string) => rows().find(r => r.dataset.thread!.endsWith(`:${id}`))!
+  const short = (id: string | undefined) => id?.split(':').at(-1)
+  const selected = () => rows().filter(r => r.getAttribute('aria-selected') === 'true').map(r => short(r.dataset.thread))
+  const settle = () => act(() => new Promise(r => setTimeout(r, 20)))
+  const heading = () => document.querySelector('.list-title h2')?.firstChild?.textContent
+  const reading = () => document.querySelector('.reader h1')?.textContent ?? null
+  const unread = (id: string) => row(id).dataset.unread === 'true'
+  const mailbox = (name: RegExp, at = 0) => fireEvent.click(within(screen.getByRole('navigation', { name: 'Mailboxes' })).getAllByRole('button', { name })[at]!)
+  const left = () => JSON.parse(localStorage.getItem(KEY) ?? 'null') as { place: string; threads: string[] } | null
+  const leave = (place: string, ...ids: string[]) => localStorage.setItem(KEY, JSON.stringify({ place, threads: ids.map(id => (id.includes(':') ? id : `gmail:${ADA}:t:${id}`)) }))
+  const markedRead = () => asked.filter(a => a.startsWith('POST /api/threads/change')).length
+
+  /** Mail started afresh (its modules too), as main.tsx starts it. */
+  const start = async (then: 'loaded' | 'loading' = 'loaded') => {
+    cleanup()
+    vi.resetModules()
+    asked = []
+    const { loadFromService } = await import('./source')
+    const { replaceThreads } = await import('./store')
+    const app = await import('./app')
+    replaceThreads([])
+    const loading = loadFromService()
+    render(<StrictMode><app.App /></StrictMode>)
+    if (then === 'loaded') await act(async () => void (await loading))
+    await settle()
+    return { ...app, loading }
+  }
+
+  it('the place and the message, whatever came above it, read in the reader and its row in view', async () => {
+    await start()
+    mailbox(/^Archive/)
+    fireEvent.click(row('arb'))
+    await settle()
+    expect(left()).toEqual({ place: 'archive', threads: [`gmail:${ADA}:t:arb`] })
+    mail.push({ id: `gmail:${ADA}:t:new`, place: 'archive', minute: 900, unread: true })
+    scrolled.length = 0
+    await start()
+    expect(heading()).toBe('Archive')
+    expect(selected()).toEqual(['arb'])
+    expect(reading()).toContain('arb')
+    expect(scrolled.map(short)).toContain('arb')
+    expect(unread('new')).toBe(true)
+    expect(markedRead()).toBe(0)
+  })
+
+  it('its place is asked for first, and never another place or message shown meanwhile', async () => {
+    leave('archive', 'arb')
+    const letGo = hold('/api/threads?place=archive')
+    await start('loading')
+    expect(asked.filter(a => a.includes('place='))[0]).toContain('place=archive')
+    expect(heading()).toBe('Archive')
+    expect([selected(), reading(), document.body.textContent!.includes('No message selected')]).toEqual([[], null, false])
+    expect(left()!.threads).toHaveLength(1)
+    await letGo()
+    expect([selected(), reading()]).toEqual([['arb'], 'About ' + `gmail:${ADA}:t:arb`])
+  })
+
+  it('a message below the first page is asked for by its id, shown with the page and no page more', async () => {
+    pageSize = 2
+    leave('inbox', 'in5')
+    const letGo = hold('/api/threads?ids=')
+    await start('loading')
+    // Not a list that then jumps: both come at once.
+    expect(selected()).toEqual([])
+    expect(screen.queryByText('Inbox is empty.')).toBeNull()
+    await letGo()
+    expect(rows().map(r => short(r.dataset.thread))).toEqual(['in0', 'in1', 'in5'])
+    expect(selected()).toEqual(['in5'])
+    const list = screen.getByRole('listbox')
+    // Scrolled to by Mail: no page is asked for. Scrolled by the person: the next, though nothing is below.
+    fireEvent.scroll(list)
+    await settle()
+    expect(asked.filter(a => a.includes('before='))).toEqual([])
+    // New mail above it: still in view.
+    const { refreshThreads } = await import('./source')
+    mail.push({ id: `gmail:${ADA}:t:new`, place: 'inbox', minute: 900 })
+    scrolled.length = 0
+    await act(() => refreshThreads([`gmail:${ADA}:t:new`]))
+    expect(scrolled.map(short)).toContain('in5')
+    scrolled.length = 0
+    fireEvent.wheel(list, { deltaY: 40 })
+    await settle()
+    expect(asked.filter(a => a.includes('before='))).toHaveLength(1)
+    expect(rows().map(r => short(r.dataset.thread))).toEqual(['new', 'in0', 'in1', 'in2', 'in3', 'in5'])
+    // The list is the person's from then on: rows coming in don't take it back to the one selected.
+    expect(scrolled).toEqual([])
+    expect(selected()).toEqual(['in5'])
+  })
+
+  it('a message gone, or moved to another place: the mailbox with nothing selected, then or later', async () => {
+    leave('inbox', 'nowhere')
+    await start()
+    expect([heading(), selected()]).toEqual(['Inbox', []])
+    expect(screen.getByText('No message selected')).toBeTruthy()
+    leave('inbox', 'arb')
+    await start()
+    expect([heading(), selected()]).toEqual(['Inbox', []])
+    expect(left()).toEqual({ place: 'inbox', threads: [] })
+    expect(markedRead()).toBe(0)
+    // Opened later, its place is like any other: the first row.
+    mailbox(/^Archive/)
+    await settle()
+    expect(selected()).toEqual(['ara'])
+  })
+
+  it('found by its threads: in a conversation that another thread has joined since, under another id', async () => {
+    mail[3]!.conversation = `gmail:${ADA}:t:in1`
+    leave('inbox', 'gone', 'in3')
+    await start()
+    expect([rows().length, selected(), reading()]).toEqual([5, ['in1'], `About gmail:${ADA}:t:in1`])
+  })
+
+  it('loaded again at start, as some place failed: the one far down stays', async () => {
+    pageSize = 2
+    leave('inbox', 'in5')
+    const real = vi.mocked(fetch).getMockImplementation()!
+    vi.mocked(fetch).mockImplementation(async (url, init) => (String(url).includes('place=trash') ? new Response('{}', { status: 500 }) : real(url, init)))
+    const { loading } = await start()
+    expect([await loading, selected()]).toEqual([false, ['in5']])
+    vi.mocked(fetch).mockImplementation(real)
+    const { loadFromService } = await import('./source')
+    await act(async () => void (await loadFromService()))
+    await settle()
+    expect(selected()).toEqual(['in5'])
+  })
+
+  it('a lookup that fails opens the place all the same', async () => {
+    leave('inbox', 'nowhere')
+    const real = vi.mocked(fetch).getMockImplementation()!
+    vi.mocked(fetch).mockImplementation(async (url, init) => (String(url).includes('ids=') ? new Response('{}', { status: 500 }) : real(url, init)))
+    await start()
+    expect(rows()).toHaveLength(6)
+    expect(selected()).toEqual([])
+  })
+
+  it('a place there is no more, or an account signed out of since: the Inbox, nothing selected', async () => {
+    accounts = [ADA, BOB]
+    for (const place of ['someday', 'outbox', 'archive|cy@example.org']) {
+      leave(place, `gmail:cy@example.org:t:x`)
+      await start()
+      expect([place, heading(), selected()]).toEqual([place, 'Inbox', []])
+      expect(left()).toEqual({ place: 'inbox', threads: [] })
+    }
+  })
+
+  it('one account’s own mailbox; with that account the only one left, every account’s', async () => {
+    accounts = [ADA, BOB]
+    mail.push({ id: `gmail:${BOB}:t:b1`, place: 'archive', minute: 60, account: BOB }, { id: `gmail:${BOB}:t:b2`, place: 'archive', minute: 20, account: BOB })
+    await start()
+    mailbox(/^Archive/, 2)
+    fireEvent.click(row('b2'))
+    await settle()
+    expect(left()).toEqual({ place: `archive|${BOB}`, threads: [`gmail:${BOB}:t:b2`] })
+    await start()
+    expect([heading(), rows().length, selected()]).toEqual(['Archive', 2, ['b2']])
+    accounts = [BOB]
+    await start()
+    expect([heading(), selected()]).toEqual(['Archive', ['b2']])
+    expect(left()!.place).toBe('archive')
+  })
+
+  it('coming back is not reading: one left unread stays so until it is chosen again', async () => {
+    mail[2]!.unread = true
+    leave('inbox', 'in2')
+    await start()
+    expect([selected(), unread('in2'), markedRead()]).toEqual([['in2'], true, 0])
+    // A search over it and back, another list that holds it: not choosing it.
+    fireEvent.change(screen.getByLabelText('Search mail'), { target: { value: 'in2' } })
+    await settle()
+    fireEvent.change(screen.getByLabelText('Search mail'), { target: { value: '' } })
+    await settle()
+    mailbox(/^Media/)
+    await settle()
+    mailbox(/^Inbox/)
+    await settle()
+    expect([selected(), unread('in2'), markedRead()]).toEqual([['in2'], true, 0])
+    fireEvent.click(row('in2'))
+    await settle()
+    expect([selected(), unread('in2'), markedRead()]).toEqual([['in2'], false, 1])
+  })
+
+  it('then another chosen is read, and so is it when chosen after', async () => {
+    mail[1]!.unread = mail[2]!.unread = true
+    leave('inbox', 'in2')
+    await start()
+    fireEvent.click(row('in1'))
+    await settle()
+    expect([unread('in1'), unread('in2')]).toEqual([false, true])
+    fireEvent.click(row('in2'))
+    await settle()
+    expect(unread('in2')).toBe(false)
+  })
+
+  it('what the person does first stands: a mailbox, a message, a search, a message being written', async () => {
+    const before = async (act: () => void) => {
+      leave('archive', 'arb')
+      const letGo = hold('/api/threads?place=archive')
+      const { desk } = await start('loading')
+      act()
+      await settle()
+      await letGo()
+      held = []
+      return desk
+    }
+    await before(() => mailbox(/^Inbox/))
+    expect([heading(), selected()]).toEqual(['Inbox', ['in0']])
+
+    // Rows another place's page brought before the list's own.
+    mail.push({ id: `gmail:${ADA}:t:early`, place: 'archive', minute: 70 })
+    await before(() => {})
+    expect(selected()).toEqual(['arb'])
+    leave('archive', 'arb')
+    const letGo = hold('/api/threads?place=archive')
+    await start('loading')
+    const { refreshThreads } = await import('./source')
+    await act(() => refreshThreads([`gmail:${ADA}:t:early`]))
+    fireEvent.click(row('early'))
+    await letGo()
+    held = []
+    expect(selected()).toEqual(['early'])
+
+    await before(() => fireEvent.change(screen.getByLabelText('Search mail'), { target: { value: 'About' } }))
+    expect(selected()).toEqual([])
+    fireEvent.change(screen.getByLabelText('Search mail'), { target: { value: '' } })
+    await settle()
+    expect([heading(), selected()]).toEqual(['Archive', []])
+
+    const desk = await before(() => fireEvent.click(screen.getByRole('button', { name: 'New message' })))
+    expect(desk.getState().stack.some(id => id.startsWith('compose'))).toBe(true)
+    expect([heading(), selected()]).toEqual(['Archive', []])
+  })
+
+  it('a search isn’t remembered, only the mailbox behind it', async () => {
+    leave('archive', 'arb')
+    await start()
+    fireEvent.change(screen.getByLabelText('Search mail'), { target: { value: 'About' } })
+    await settle()
+    fireEvent.click(row('in3'))
+    await settle()
+    expect(left()).toEqual({ place: 'archive', threads: [`gmail:${ADA}:t:arb`] })
+  })
+
+  it('Media and Drafts are places only: nothing in them is opened', async () => {
+    mail.push({ id: `gmail:${ADA}:t:d1`, place: 'drafts', minute: 10 })
+    await start()
+    mailbox(/^Media/)
+    await settle()
+    expect(left()).toEqual({ place: 'media', threads: [] })
+    await start()
+    expect(screen.getByLabelText('Search Media')).toBeTruthy()
+    mailbox(/^Drafts/)
+    await settle()
+    expect(left()).toEqual({ place: 'drafts', threads: [] })
+    await start()
+    expect([heading(), rows().length, selected()]).toEqual(['Drafts', 1, []])
+  })
+
+  it('a search in a window of its own neither opens there nor changes it', async () => {
+    leave('archive', 'arb')
+    const { desk } = await start()
+    act(() => {
+      const id = desk.openInstance('mail', { route: 'search:About' })
+      desk.setRoute(id, 'search:About')
+      desk.close('mail')
+    })
+    await settle()
+    expect(screen.getByLabelText<HTMLInputElement>('Search mail').value).toBe('About')
+    fireEvent.click(row('in3'))
+    mailbox(/^Sent/)
+    await settle()
+    expect(left()).toEqual({ place: 'archive', threads: [`gmail:${ADA}:t:arb`] })
+  })
+
+  it('signing out of an account forgets what names it, and of the last one everything', async () => {
+    accounts = [ADA, BOB]
+    await start()
+    fireEvent.click(row('in3'))
+    await settle()
+    const { signOut } = await import('./accounts')
+    await act(async () => void (await signOut(`gmail:${ADA}`)))
+    await settle()
+    expect(left()).toEqual({ place: 'inbox', threads: [] })
+    await act(async () => void (await signOut(`gmail:${BOB}`)))
+    await settle()
+    expect(localStorage.getItem(KEY)).toBeNull()
+  })
+
+  it('with nothing kept, or nothing readable, it opens as the first time', async () => {
+    for (const kept of [null, 'not JSON', '{"place":3}']) {
+      localStorage.clear()
+      if (kept) localStorage.setItem(KEY, kept)
+      await start()
+      expect([heading(), selected()]).toEqual(['Inbox', ['in0']])
+    }
+  })
+
+  it('the made-up mail opens on its welcome, and keeps nothing', async () => {
+    leave('archive', 'arb')
+    const kept = localStorage.getItem(KEY)
+    vi.stubEnv('VITE_MAIL_SOURCE', 'fake')
+    vi.resetModules()
+    const { App } = await import('./app')
+    render(<App />)
+    await settle()
+    expect([heading(), rows().some(r => r.dataset.thread === 't-banksia' && r.getAttribute('aria-selected') === 'true')]).toEqual(['Inbox', true])
+    mailbox(/^Sent/)
+    await settle()
+    expect(localStorage.getItem(KEY)).toBe(kept)
+  })
+})

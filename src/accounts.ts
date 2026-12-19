@@ -6,6 +6,7 @@ import { useEffect, useState, useSyncExternalStore } from 'react'
 import type { DownloadChoice } from './attachments'
 import { loadFromService, SOURCE } from './source'
 import { setChangePlace } from './store'
+import { forgetWhereLeft } from './whereLeft'
 
 export interface AccountJson {
   readonly id: string
@@ -170,7 +171,10 @@ export async function signOut(id: string, fetcher: typeof fetch = fetch): Promis
   if (typeof res === 'string') return { error: res, notice: null }
   // `revoked` false: Mail couldn't withdraw its access at Google, so the user can remove it there.
   const done = (await res.json().catch(() => null)) as { revoked?: boolean } | null
+  forgetWhereLeft(id)
   await changed(fetcher)
+  // The last account: whichever signs in next starts at its Inbox.
+  if (known && !known.accounts.some(hasSignIn)) forgetWhereLeft()
   return { error: null, notice: done?.revoked === false ? NOT_REVOKED : null }
 }
 

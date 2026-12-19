@@ -7,6 +7,8 @@ import type { Filters, Hit } from './search'
 import type { MediaKind } from './others'
 import { inSpan } from './search'
 import { shownName } from './senderCheck'
+import { placeOfId } from './selection'
+import { whereLeft } from './whereLeft'
 
 /*
  * Where the mail comes from. By default the made-up mailbox in data.ts, as the screenshots and tests use. With
@@ -271,18 +273,27 @@ const take = (pages: readonly ThreadsJson[], removed: readonly string[] = []) =>
  * Loads the first page of every place into the store, each shown as soon as it answers: the Inbox never waits for
  * Trash (issue #37). Unless [merge], what no first page holds then leaves (an account signed out of). Resolves false
  * when the service can't be reached.
+ *
+ * The place Mail was left in is asked for first, and the message selected there (whereLeft.ts) by its ids beside it, as
+ * it may be far down: both are shown at once, so the window opens on it with no row moving.
  */
 export async function loadFromService(fetcher: typeof fetch = fetch, merge = false): Promise<boolean> {
   // What the first pages hold, and whatever else the window takes while they come (more of a place already shown, a
   // search, changed threads): only what was here before and none of that holds leaves.
   const taken = new Set<string>()
   if (!merge) loads.add(taken)
+  const left = merge ? null : whereLeft()
+  const leftIn = left && placeOfId(left.place).view
+  // Gone, or not to be had: the place opens without it.
+  const chosen = left?.threads.length ? threadsByIds(left.threads, fetcher).catch(() => null) : null
   try {
     await Promise.all(
-      PLACES.map(async place => {
+      [...PLACES].sort((a, b) => Number(b === leftIn) - Number(a === leftIn)).map(async place => {
         try {
           const page = await getJson<ThreadsJson>(fetcher, `/api/threads?place=${place}&limit=${PAGE}`)
-          take([page])
+          const held = new Set(page.threads.map(t => t.id))
+          const further = place === leftIn && !left!.threads.every(id => held.has(id)) ? await chosen : null
+          take(further ? [page, further] : [page])
           setPlace(place, { next: page.next, total: page.total ?? null, totals: page.totals, loading: false, failed: false })
         } catch (e) {
           // The service answered with an error (fetch itself throws a TypeError when it can't be reached: still starting).
@@ -316,11 +327,14 @@ export async function loadMore(place: ViewId, fetcher: typeof fetch = fetch): Pr
   }
 }
 
+const threadsByIds = (ids: readonly string[], fetcher: typeof fetch) =>
+  getJson<ThreadsJson>(fetcher, `/api/threads?ids=${ids.map(encodeURIComponent).join(',')}`)
+
 /** Threads fetched again by id, as the service says they changed; those gone (or now in no list) leave the store. */
 export async function refreshThreads(ids: readonly string[], fetcher: typeof fetch = fetch): Promise<void> {
   for (let i = 0; i < ids.length; i += 100) {
     const chunk = ids.slice(i, i + 100)
-    const page = await getJson<ThreadsJson>(fetcher, `/api/threads?ids=${chunk.map(encodeURIComponent).join(',')}`)
+    const page = await threadsByIds(chunk, fetcher)
     const shown = new Set(toThreads([page]).threads.map(t => t.id))
     take([page], chunk.filter(id => !shown.has(id)))
   }

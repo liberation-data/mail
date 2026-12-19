@@ -93,9 +93,14 @@ export interface ListProps {
    * opening it, so Mark as unread isn't undone by the row being shown.
    */
   readonly menu?: (t: Thread, row: string) => readonly MenuItem[]
+  /**
+   * The selected row is the one Mail opened on: it stays in view as rows come in around it, until the person scrolls or
+   * presses a key here. Until then its being scrolled to asks for no page: it may be far below the first one.
+   */
+  readonly hold?: boolean
 }
 
-export function MessageList({ threads, selected, selectedRow = null, onSelect, top = [], actions, extra, badge, detail, empty, label, onDelete, onEndReached, menu }: ListProps) {
+export function MessageList({ threads, selected, selectedRow = null, onSelect, top = [], actions, extra, badge, detail, empty, label, onDelete, onEndReached, menu, hold = false }: ListProps) {
   const list = useRef<HTMLDivElement>(null)
   const download = useDownloadChoice()
   // One menu for the list: for the row right-clicked, else the selected one.
@@ -113,10 +118,24 @@ export function MessageList({ threads, selected, selectedRow = null, onSelect, t
   const rows = listRows(threads, top)
   const shown = shownRow(rows, selected, selectedRow)
 
-  // Keep the chosen row in view as the arrow keys move.
-  useLayoutEffect(() => {
-    list.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' })
-  }, [shown])
+  // Keep the chosen row in view as the arrow keys move; the row Mail opened on, as rows come in too (`hold`).
+  const moved = useRef(false)
+  const held = () => hold && !moved.current
+  const toChosen = () => list.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' })
+  useLayoutEffect(() => void toChosen(), [shown])
+  useLayoutEffect(() => void (held() && toChosen()), [threads])
+  const nearEnd = (el: HTMLElement) => {
+    if (onEndReached && el.scrollTop + el.clientHeight > el.scrollHeight - Math.max(800, el.clientHeight * 3)) onEndReached()
+  }
+  /** The person moves in the list: a row held at its very end can't be scrolled past, so more is asked for here. */
+  const move = (el: HTMLElement) => {
+    if (!held()) return
+    moved.current = true
+    // The browser keeps the row it was scrolled to in place as rows come in above it: a scroll, however small, makes that
+    // the first row in sight, so the next page comes in below what is being read.
+    el.scrollTop -= 1
+    nearEnd(el)
+  }
 
   if (!threads.length) return <div className="list-empty">{empty}</div>
 
@@ -141,6 +160,7 @@ export function MessageList({ threads, selected, selectedRow = null, onSelect, t
       tabIndex={0}
       aria-activedescendant={shown ? `row-${shown}` : undefined}
       onKeyDown={e => {
+        move(e.currentTarget)
         if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) menuFor.current = null
         context.target.onKeyDown(e)
         if (!e.defaultPrevented) onKeyDown(e)
@@ -149,12 +169,16 @@ export function MessageList({ threads, selected, selectedRow = null, onSelect, t
         menuFor.current = (e.target as HTMLElement).closest<HTMLElement>('[role=option]')?.id.replace(/^row-/, '') ?? null
         if (menuFor.current) context.target.onContextMenu(e)
       }}
-      onPointerDown={context.target.onPointerDown}
+      onPointerDown={e => {
+        // The scroll bar, or a row: nothing more is asked for yet, as rows coming in would move what is being pressed.
+        moved.current = true
+        context.target.onPointerDown(e)
+      }}
+      onWheel={e => move(e.currentTarget)}
       data-desk-context-menu
       // The next page is asked for three screens ahead, so a fling runs on into it rather than into the end.
       onScroll={e => {
-        const el = e.currentTarget
-        if (onEndReached && el.scrollTop + el.clientHeight > el.scrollHeight - Math.max(800, el.clientHeight * 3)) onEndReached()
+        if (!held()) nearEnd(e.currentTarget)
       }}
     >
       {top.length ? (
