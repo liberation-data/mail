@@ -518,6 +518,16 @@ class GmailDraftsTest {
     }
 
     @Test
+    fun `a reply begun elsewhere from another address of the account isn't replaced by one from its own`() {
+        val answered = received("m-in", mapOf("Message-ID" to "<in@example.org>"))
+        replyElsewhere(1, mapOf("in-reply-to" to "<in@example.org>", "from" to "Sales <sales@example.com>"), answered)
+        replyElsewhere(2, mapOf("in-reply-to" to "<in@example.org>", "from" to "Alex <Me@Example.com>"), answered)
+        uploader().round(all = true)
+        assertEquals(setOf("POST /drafts", "PUT /drafts/r-phone2"), writes().toSet())
+        assertEquals("m-phone1", drafts.getValue("r-phone1").first)
+    }
+
+    @Test
     fun `Mail's copy edited elsewhere, keeping its Message-ID, is listed once this one goes (rule 3)`() {
         save(1)
         val up = uploader()

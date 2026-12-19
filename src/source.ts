@@ -433,6 +433,16 @@ export function loadBodies(threadId: string, fetcher: typeof fetch = fetch): Pro
   return p
 }
 
+/**
+ * A draft made elsewhere, about to open in Compose: told again by the service, then its body. Its own thread isn't told
+ * as changed when the message it answers comes, or moves to another id (IMAP: filed on another device), and a reply
+ * naming one that has gone couldn't be sent. As it is here when the service can't be asked.
+ */
+export async function loadDraft(threadId: string, fetcher: typeof fetch = fetch): Promise<void> {
+  await loadStarts([threadId], fetcher)
+  await loadBodies(threadId, fetcher)
+}
+
 /** What each message gets from its body: the text (the snippet stays when there is none) and the safe HTML. */
 export function bodyPatches(messages: readonly BodyJson[]): Map<string, Partial<Message>> {
   return new Map(

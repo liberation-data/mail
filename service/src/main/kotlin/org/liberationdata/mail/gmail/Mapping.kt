@@ -91,7 +91,7 @@ fun MessageNode.withThreading(headers: Map<String, String>): MessageNode {
     return copy(
         messageId = Headers.messageIds(headers["message-id"]).firstOrNull(),
         inReplyTo = answers.firstOrNull() ?: all.lastOrNull(),
-        answersId = answers.singleOrNull(),
+        answersId = answers.singleOrNull().orEmpty(),
         references = references.ifEmpty { null },
         idsRead = true,
         subjectKey = Subjects.key(subject),

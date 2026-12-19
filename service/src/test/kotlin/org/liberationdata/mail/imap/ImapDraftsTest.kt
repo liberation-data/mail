@@ -10,6 +10,7 @@ import jakarta.mail.internet.MimeMessage
 import org.liberationdata.mail.drafts.DraftUploader
 import org.liberationdata.mail.drafts.readForTest
 import org.liberationdata.mail.gmail.Ids
+import org.liberationdata.mail.gmail.withThreading
 import org.liberationdata.mail.gmail.OnceOutbox
 import org.liberationdata.mail.gmail.SendRequest
 import org.liberationdata.mail.store.DraftNode
@@ -367,6 +368,23 @@ class ImapDraftsTest {
         assertEquals("<in@example.com>", copied.getHeader("In-Reply-To").single())
         assertEquals("<first@example.com> <in@example.com>", copied.getHeader("References").single().replace(Regex("\\s+"), " "))
         assertTrue(store.threads(acct, Place.DRAFTS, 10, null).isEmpty())
+    }
+
+    @Test
+    fun `a reply begun elsewhere, stored before Mail kept the message it answers, has its headers read again, once`() {
+        elsewhere("Re: Lunch", "<phone-reply@example.com>", replyTo = "<in@example.com>")
+        sync()
+        fun listed() = store.messagesOf(listOf(store.threads(acct, Place.DRAFTS, 10, null).single().id)).single()
+        val before = listed()
+        assertEquals("in@example.com", before.answersId)
+        store.execForTest("MATCH (m:Message {id: \$id}) SET m.answersId = null", mapOf("id" to before.id))
+        assertTrue(store.held(acct).single().answersUnread)
+        sync()
+        assertEquals(before, listed())
+        // One whose In-Reply-To names none, or several: read, so not asked for again.
+        store.saveThreading(listOf(before.withThreading(mapOf("message-id" to "<phone-reply@example.com>", "references" to "<in@example.com>"))))
+        assertEquals(false, store.held(acct).single().answersUnread)
+        assertTrue(store.answeredBy(listOf(listed())).isEmpty())
     }
 
     @Test

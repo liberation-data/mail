@@ -33,7 +33,7 @@ import type { Filters, Hit } from './search'
 import { asConversations, backToInbox, messageHolding, moveBack, MOVE_BACK_LABEL, splitOff, SPLIT_LABEL, conversationById, conversationOf, markRead, moveTo, onChangeFailed, placeOf, readerThread, rowHolding, rowKept, rowThreads, setFlagged, setUnread, threadById, threadCount, threadsIn, undo, useThreads } from './store'
 import type { ViewId } from './store'
 import { Commands, isEditing, MODELS, ModelNote, peekPendingThread, SHOW_THREAD, takePendingThread, when } from './ui'
-import { loadBodies, loadMore, searchService, SOURCE, usePlaceFailed, usePlaceLoaded, usePlaceTotal } from './source'
+import { loadBodies, loadDraft, loadMore, searchService, SOURCE, usePlaceFailed, usePlaceLoaded, usePlaceTotal } from './source'
 import { useNarrowedMedia } from './mediaQuery'
 import { anchorLeaving, anchorOn, listKey, opening, placeId, placeOfId, rowsPending as pendingRows, selectedIn, settled, unchosen } from './selection'
 import { useOutbox } from './outbox'
@@ -388,7 +388,7 @@ export function MailWindow({
     const m = madeElsewhere(t)
     if (!m || openingDraft === m.id) return
     setOpeningDraft(m.id)
-    void loadBodies(messageHolding(m.id)?.thread.id ?? t.id).then(() => {
+    void (SOURCE === 'service' ? loadDraft : loadBodies)(messageHolding(m.id)?.thread.id ?? t.id).then(() => {
       setOpeningDraft(now => (now === m.id ? null : now))
       // Not come: opened, it would show only its first words as if they were all of it. Gone meanwhile (sent, or a newer
       // version of it made, elsewhere): a blank message.

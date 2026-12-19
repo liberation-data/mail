@@ -268,15 +268,21 @@ class MailStore(file: Path) : AutoCloseable {
         transaction { exec("MATCH (f:ImapFolder {id: \$id}) DETACH DELETE f", mapOf("id" to id)) }
     }
 
-    /** One stored message's id, provider id and labels: what an IMAP sync compares with the server. */
-    data class Held(val id: String, val providerId: String, val labelIds: Set<String>)
+    /**
+     * One stored message's id, provider id and labels: what an IMAP sync compares with the server. [answersUnread]: a
+     * draft that answers something, stored before Mail kept what ([MessageNode.answersId]).
+     */
+    data class Held(val id: String, val providerId: String, val labelIds: Set<String>, val answersUnread: Boolean = false)
 
     /** Every message of [account] stored, as [Held]. */
     @Suppress("UNCHECKED_CAST")
     fun held(account: String): List<Held> = pm.query(
-        QuerySpecification.withStatement("MATCH (m:Message) WHERE m.account = \$a RETURN {id: m.id, p: m.providerId, l: m.labelIds}")
+        QuerySpecification.withStatement("MATCH (m:Message) WHERE m.account = \$a RETURN {id: m.id, p: m.providerId, l: m.labelIds, r: m.inReplyTo, a: m.answersId}")
             .bind(mapOf("a" to account)).transform(Map::class.java),
-    ).map { r -> Held(r["id"] as String, r["p"] as String, (r["l"] as? Collection<*>).orEmpty().map { it.toString() }.toSet()) }
+    ).map { r ->
+        val labels = (r["l"] as? Collection<*>).orEmpty().map { it.toString() }.toSet()
+        Held(r["id"] as String, r["p"] as String, labels, answersUnread = r["r"] != null && r["a"] == null && Gmail.DRAFT in labels)
+    }
 
     fun saveLabels(labels: Collection<LabelNode>) {
         if (labels.isNotEmpty()) transaction { gom.saveAll(labels) }
@@ -654,10 +660,10 @@ class MailStore(file: Path) : AutoCloseable {
      * one in the draft's thread.
      */
     fun answeredBy(drafts: Collection<MessageNode>): Map<String, MessageNode> {
-        val named = drafts.mapNotNull { it.answersId }.distinct()
+        val named = drafts.mapNotNull { it.answersId?.ifEmpty { null } }.distinct()
         if (named.isEmpty()) return emptyMap()
         val held = pm.query(
-            QuerySpecification.withStatement("UNWIND \$ids AS id MATCH (m:Message {messageId: id}) WHERE m.fetched = true RETURN properties(m)")
+            QuerySpecification.withStatement(BY_MESSAGE_ID)
                 .bind(mapOf("ids" to named)).transform(MessageNode::class.java),
         ).filter { Gmail.DRAFT !in it.labelIds.orEmpty() }.groupBy { it.account to it.messageId }
         return drafts.mapNotNull { d ->
@@ -665,11 +671,11 @@ class MailStore(file: Path) : AutoCloseable {
         }.toMap()
     }
 
-    /** Fetched messages of [account] whose threading headers haven't been read (stored before Mail kept them). */
+    /** Fetched messages of [account] whose threading headers haven't been read ([THREADING_UNREAD]). */
     fun threadingUnread(account: String, limit: Int): List<MessageNode> = pm.query(
         QuerySpecification.withStatement(
             """
-            MATCH (m:Message) WHERE m.account = ${'$'}account AND m.fetched = true AND m.idsRead IS NULL
+            MATCH (m:Message) WHERE m.account = ${'$'}account AND m.fetched = true AND $THREADING_UNREAD
             RETURN properties(m) ORDER BY m.listOrder LIMIT ${'$'}limit
             """.trimIndent(),
         ).bind(mapOf("account" to account, "limit" to limit)).transform(MessageNode::class.java),
@@ -895,7 +901,7 @@ class MailStore(file: Path) : AutoCloseable {
 
     /** How many fetched messages of [account] still wait for their threading headers. */
     fun threadingUnreadCount(account: String): Long = pm.query(
-        QuerySpecification.withStatement("MATCH (m:Message) WHERE m.account = \$account AND m.fetched = true AND m.idsRead IS NULL RETURN count(m)")
+        QuerySpecification.withStatement("MATCH (m:Message) WHERE m.account = \$account AND m.fetched = true AND $THREADING_UNREAD RETURN count(m)")
             .bind(mapOf("account" to account)).transform(Long::class.java),
     ).firstOrNull() ?: 0L
 
@@ -1496,6 +1502,15 @@ class MailStore(file: Path) : AutoCloseable {
         internal const val BY_SUBJECT = "UNWIND \$rows AS r MATCH (m:Message {subjectKey: r.k}) WHERE m.at >= r.lo AND m.at <= r.hi RETURN properties(m)"
         /** The thread whose id each conversation in `$ids` is, when it names none (a conversation by its own id). */
         internal const val MEMBERS_BY_ID = "UNWIND \$ids AS id MATCH (t:Thread {id: id}) WHERE t.conversation IS NULL RETURN {a: id, b: t.id}"
+
+        /** The fetched messages carrying each Message-ID in `$ids`, in any account ([answeredBy]). */
+        internal const val BY_MESSAGE_ID = "UNWIND \$ids AS id MATCH (m:Message {messageId: id}) WHERE m.fetched = true RETURN properties(m)"
+
+        /**
+         * Whether `m`'s threading headers haven't been read: stored before Mail kept them, or a draft that answers
+         * something stored before Mail kept what ([MessageNode.answersId]).
+         */
+        private const val THREADING_UNREAD = "(m.idsRead IS NULL OR (m.answersId IS NULL AND m.inReplyTo IS NOT NULL AND 'DRAFT' IN m.labelIds))"
 
         /** An account's threads in the mailbox (by the index on account), and its labels (few: a scan of them is cheap). */
         internal const val THREAD_COUNT = "MATCH (t:Thread {account: \$a}) WHERE t.mailbox IS NOT NULL RETURN count(t)"

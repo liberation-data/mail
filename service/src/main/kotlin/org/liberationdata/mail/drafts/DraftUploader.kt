@@ -288,6 +288,8 @@ class DraftUploader(
      */
     private fun copyHoldsAll(m: MessageNode, d: DraftNode): Boolean {
         if (!answersSame(m, d) || m.hasAttachments == true) return false
+        // Written from another address of the account's (an alias): the copy would go from its own.
+        if (m.fromEmail != null && !m.fromEmail.equals(email, ignoreCase = true)) return false
         val kept = listOf(d.to, d.cc, d.bcc).flatMap { Addresses.lenient(it) }.map { it.email.lowercase() }.toSet()
         if ((m.toEmails.orEmpty() + m.ccEmails.orEmpty()).any { it.lowercase() !in kept }) return false
         if (m.bodyFetched != true) return false

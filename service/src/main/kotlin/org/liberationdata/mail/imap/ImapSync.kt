@@ -9,6 +9,7 @@ import org.eclipse.angus.mail.imap.IMAPMessage
 import org.liberationdata.mail.gmail.GmailMessage
 import org.liberationdata.mail.gmail.Ids
 import org.liberationdata.mail.gmail.Mapping
+import org.liberationdata.mail.gmail.withThreading
 import org.liberationdata.mail.store.AccountNode
 import org.liberationdata.mail.store.ImapFolderNode
 import org.liberationdata.mail.store.MailStore
@@ -158,6 +159,13 @@ class ImapSync(
                 val relabel = heldByUid.mapNotNull { (uid, h) -> onServer[uid]!!.labels.takeIf { it != h.labelIds }?.let { h.id to it } }.toMap()
                 if (relabel.isNotEmpty()) store.setLabels(account, relabel)
                 onServer to heldByUid
+            }
+
+            // Drafts stored before Mail kept which message they answer: their headers are read again, once.
+            for (batch in heldByUid.filterValues { it.answersUnread }.entries.chunked(batchSize)) {
+                check()
+                val headers = fetchHeaders(f, role, uidValidity, batch.map { it.key }).associate { it.id to it.headers }
+                store.saveThreading(store.messages(batch.map { it.value.id }).mapNotNull { m -> headers[m.providerId]?.let(m::withThreading) })
             }
 
             // What isn't stored yet, newest first.
