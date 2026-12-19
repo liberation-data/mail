@@ -48,6 +48,12 @@ class GmailDraftsTest {
     private val sendAnswers = Collections.synchronizedList(mutableListOf<Int>())
     private var n = 0
 
+    /** Gmail's answer to every write of a draft instead, while set: its status and reason. */
+    @Volatile private var turnAway: Pair<Int, String>? = null
+
+    /** Run as drafts.send sends: what happens here meanwhile. */
+    @Volatile private var whileSending: () -> Unit = {}
+
     init {
         server.createContext("/gmail") { ex -> ex.use { handle(it) } }
         server.start()
@@ -72,6 +78,7 @@ class GmailDraftsTest {
         fun draftJson(d: String) = mapOf("id" to d, "message" to mapOf("id" to drafts.getValue(d).first))
         val draftPath = Regex("/drafts/([A-Za-z0-9-]+)").matchEntire(path)?.groupValues?.get(1)
         val (status, answer) = when {
+            turnAway != null && ex.requestMethod != "GET" -> turnAway!!.let { (status, reason) -> status to mapOf("error" to mapOf("errors" to listOf(mapOf("reason" to reason)))) }
             ex.requestMethod == "GET" && path == "/drafts" -> {
                 val q = query["q"]?.removePrefix("rfc822msgid:")
                 200 to mapOf("drafts" to drafts.keys.filter { q == null || messageIdOf(drafts.getValue(it).second)?.trim('<', '>') == q }.map(::draftJson))
@@ -90,6 +97,7 @@ class GmailDraftsTest {
                     if (status in 400..499) status to mapOf("error" to mapOf("code" to status))
                     else {
                         // Sent (also when the answer is lost: a 5xx), with the message as given; the draft gone.
+                        whileSending()
                         drafts.remove(d)
                         val m = "sent-${++n}"
                         sent[messageIdOf(rawOf(b))!!] = m
@@ -437,5 +445,48 @@ class GmailDraftsTest {
         assertEquals(listOf("POST /drafts"), writes())
         assertTrue("\r\nTo: me@example.com\r\n" in drafts.getValue("r-web").second)
         assertEquals(1, store.threads(acct, Place.DRAFTS, 10, null).size)
+    }
+
+    @Test
+    fun `Gmail's rate limit isn't a refused sign-in, so the copy is made later`() {
+        save(1)
+        turnAway = 403 to "userRateLimitExceeded"
+        val up = uploader()
+        up.round()
+        assertTrue(!up.refused)
+        turnAway = null
+        up.round(all = true)
+        assertEquals(1, drafts.size)
+        // A 403 for any other reason is one.
+        turnAway = 403 to "insufficientPermissions"
+        save(2)
+        up.round()
+        assertTrue(up.refused)
+    }
+
+    @Test
+    fun `a send leaves alone a copy made meanwhile in another account`() {
+        save(1)
+        uploader().round()
+        // Signed out as it is sent, the draft's copy now in another account.
+        whileSending = { store.updateDraft(id) { it.copy(serverAccount = "gmail:other@example.com", serverId = "r-other") } }
+        send()
+        assertEquals("r-other", store.draft(id)!!.serverId)
+    }
+
+    @Test
+    fun `Google's sign-in failing for a while isn't a refused sign-in, one it turns down is`() {
+        var status = 503
+        server.createContext("/token") { ex -> ex.use { it.sendResponseHeaders(status, -1) } }
+        val token = dir.resolve("expired.json")
+        Files.writeString(token, """{"token":"t","refresh_token":"r","token_uri":"http://127.0.0.1:${server.address.port}/token","client_id":"c","client_secret":"s","expiry":"2001-01-01T00:00:00Z"}""")
+        val client = GmailClient(OAuthToken(token), RateLimiter(1e6, burst = 1e6), base = "http://127.0.0.1:${server.address.port}/gmail")
+        val up = DraftUploader(acct, store, GmailDrafts(client), log = { logged += it }, quietMillis = 0)
+        save(1)
+        up.round()
+        assertTrue(!up.refused)
+        status = 400
+        up.round(all = true)
+        assertTrue(up.refused)
     }
 }

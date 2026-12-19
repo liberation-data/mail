@@ -581,8 +581,8 @@ class ApiServer(
     private val sentDrafts: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
 
     /**
-     * GET /api/drafts, PUT and DELETE /api/drafts/<id> (#42). Each change needs the secret. Drafts stay on this
-     * computer, and what they say is never logged.
+     * GET /api/drafts, PUT and DELETE /api/drafts/<id> (#42). Each change needs the secret. What they
+     * say is never logged.
      */
     private fun drafts(ex: HttpExchange) {
         val rest = ex.requestURI.rawPath.removePrefix("/api/drafts").removePrefix("/")

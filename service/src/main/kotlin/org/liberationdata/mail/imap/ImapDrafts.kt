@@ -52,7 +52,7 @@ class ImapDrafts(
             // Another UIDVALIDITY: these aren't the UIDs Mail knew, so nothing here says what became of the copy.
             if (f.uidValidity != validity) return@folder CopyState.MISSING
             when {
-                f.getMessageByUID(uid)?.takeIf { live(f, it) } != null -> CopyState.SAME
+                f.getMessageByUID(uid)?.takeIf { live(f, it) && carries(it, h) } != null -> CopyState.SAME
                 h.messageId.isNotBlank() && find(f, h.messageId) != null -> CopyState.CHANGED
                 else -> null
             }
@@ -128,13 +128,14 @@ class ImapDrafts(
 
     /**
      * Removes the copy [h] by its UID only: \Deleted, then UID EXPUNGE of it (UIDPLUS); without UIDPLUS, EXPUNGE only
-     * if nothing else in the folder is marked \Deleted. Gone already (another UIDVALIDITY, no such UID): nothing to do.
+     * if nothing else in the folder is marked \Deleted. Gone already (another UIDVALIDITY, no such UID, another message
+     * there): nothing to do.
      */
     private fun removeUid(name: String, h: CopyHandle) {
         val (_, validity, uid) = h.id?.let(ImapFolders::parse) ?: return
         connection.writable(name) { f ->
             if (f.uidValidity != validity) return@writable
-            val m = f.getMessageByUID(uid)?.takeIf { !it.isExpunged } ?: return@writable
+            val m = f.getMessageByUID(uid)?.takeIf { !it.isExpunged && carries(it, h) } ?: return@writable
             f.setFlags(arrayOf(m), Flags(Flags.Flag.DELETED), true)
             if (offers("UIDPLUS")) {
                 f.expunge(arrayOf(m))
@@ -161,6 +162,15 @@ class ImapDrafts(
         if (m.isExpunged) return false
         f.fetch(arrayOf(m), FetchProfile().apply { add(FetchProfile.Item.FLAGS) })
         return !m.isSet(Flags.Flag.DELETED)
+    }
+
+    /**
+     * Whether [m], at the UID of copy [h], isn't another message: folders made in the same second can share a
+     * UIDVALIDITY, so another one chosen as Drafts may have other mail at that UID. One with no Message-ID (adopted) is taken as it.
+     */
+    private fun carries(m: jakarta.mail.Message, h: CopyHandle): Boolean {
+        val ids = m.getHeader("Message-ID") ?: return true
+        return h.messageId.isBlank() || ids.any { bareMessageId(it) == bareMessageId(h.messageId) }
     }
 
     private fun bareOf(id: String) = id.trim().removePrefix("<").removeSuffix(">").trim()

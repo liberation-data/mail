@@ -5,6 +5,7 @@ import org.liberationdata.mail.gmail.Ids
 import org.liberationdata.mail.gmail.Mapping
 import org.liberationdata.mail.store.AccountNode
 import org.liberationdata.mail.store.DraftNode
+import org.liberationdata.mail.store.DraftTombstoneNode
 import org.liberationdata.mail.store.MailStore
 import org.liberationdata.mail.store.MessageNode
 import org.liberationdata.mail.store.Place
@@ -35,11 +36,17 @@ class DraftUploaderTest {
     /** Run as a copy is being made: what happens here meanwhile. */
     private var meanwhile: () -> Unit = {}
 
+    /** Run as a copy is being looked at, before the answer: what happens here meanwhile. */
+    private var whileAsked: () -> Unit = {}
+
     /** What the server finds for a draft made elsewhere. */
     private var adoptAs: CopyHandle? = null
 
     private val server = object : DraftServer {
-        override fun state(h: CopyHandle) = if (h.id in copies) CopyState.SAME else CopyState.MISSING
+        override fun state(h: CopyHandle): CopyState {
+            whileAsked()
+            return if (h.id in copies) CopyState.SAME else CopyState.MISSING
+        }
         override fun find(messageId: String): CopyHandle? =
             copies.entries.firstOrNull { "Message-ID: $messageId" in it.value }?.let { CopyHandle(it.key, null, messageId) }
         override fun create(m: CopyMessage, messageId: String): CopyHandle {
@@ -236,7 +243,7 @@ class DraftUploaderTest {
         val message = store.messagesOf(listOf(store.threads(acct, Place.DRAFTS, 10, null).single().id)).single()
         store.saveDraftIfNewer(DraftNode(id = id, rev = 1, account = acct, kind = "new", route = "new", subject = "From the web", html = "<p>v1</p>", modifiedAt = now, adopt = message.id))
         adoptAs = CopyHandle("r-web", "m-web", "<web-1@mail.gmail.com>")
-        meanwhile = { store.removeDraft(id, org.liberationdata.mail.store.DraftTombstoneNode.DISCARDED, 1) }
+        meanwhile = { store.removeDraft(id, DraftTombstoneNode.DISCARDED, 1) }
         uploader.round()
         assertEquals(listOf("adopt"), calls)
         // Not adopted: the server's draft is still its own, and listed.
@@ -264,5 +271,133 @@ class DraftUploaderTest {
         // Still linked: no second copy.
         second.round()
         assertEquals(listOf("create", "remove", "create"), calls)
+    }
+
+    private val other = Ids.account("other@example.com")
+
+    /** A second account signed in, with its own uploader. */
+    private fun second(): DraftUploader {
+        store.saveAccount(AccountNode(id = other, provider = "gmail", email = "other@example.com"))
+        return DraftUploader(other, store, server, log = { logged += it }, clock = { now })
+    }
+
+    /** While a call for the account is out: the draft's From is changed, the account signed out, the new one's copy made. */
+    private fun movesAndSignsOut(second: DraftUploader): () -> Unit = {
+        meanwhile = {}
+        whileAsked = {}
+        save(store.draft(id)!!.rev + 1, open = false, account = other)
+        uploader.close()
+        store.removeAccount(acct)
+        second.round()
+    }
+
+    @Test
+    fun `signed out while a copy is being made of a draft moved to another account, the copy made there stays linked`() {
+        val second = second()
+        save(1, open = false)
+        meanwhile = movesAndSignsOut(second)
+        uploader.round()
+        assertEquals(other, store.draft(id)!!.serverAccount)
+        // Its next revision still goes to the account it is in, in place.
+        save(3, open = false, account = other)
+        second.round()
+        assertEquals(listOf("create", "create", "replace"), calls)
+        assertEquals(3L, store.draft(id)!!.serverRev)
+    }
+
+    @Test
+    fun `signed out while a copy is being looked at, of a draft moved to another account, makes no copy and keeps the one made there`() {
+        val second = second()
+        save(1, open = false)
+        uploader.round()
+        copies.clear()
+        save(2, open = false)
+        whileAsked = movesAndSignsOut(second)
+        uploader.round()
+        assertEquals(listOf("create", "create"), calls)
+        assertEquals(other, store.draft(id)!!.serverAccount)
+        assertEquals(setOf("c2"), copies.keys)
+    }
+
+    @Test
+    fun `signed out while an unchanged draft's copy is checked, of one moved to another account, the copy made there stays linked`() {
+        val second = second()
+        save(1, open = false)
+        uploader.round()
+        copies.clear()
+        now += 5 * 60_000
+        whileAsked = movesAndSignsOut(second)
+        uploader.round()
+        assertEquals(other, store.draft(id)!!.serverAccount)
+        assertEquals("c2", store.draft(id)!!.serverId)
+    }
+
+    @Test
+    fun `a draft discarded while its missing copy is looked for isn't copied again`() {
+        save(1, open = false)
+        uploader.round()
+        copies.clear()
+        save(2, open = false)
+        whileAsked = { store.removeDraft(id, DraftTombstoneNode.DISCARDED, 2) }
+        uploader.round()
+        assertEquals(listOf("create"), calls)
+        assertTrue(copies.isEmpty())
+    }
+
+    @Test
+    fun `a draft moved to another account and back while this one was busy is copied here only once the other has removed its copy`() {
+        val second = second()
+        val busy = "d0000000-0000-4000-8000-000000000002"
+        save(1, open = false)
+        store.saveDraftIfNewer(DraftNode(id = busy, rev = 1, account = acct, kind = "new", route = "new", html = "<p>first</p>", open = false, modifiedAt = now + 1))
+        meanwhile = {
+            meanwhile = {}
+            save(2, open = false, account = other)
+            second.round()
+            save(3, open = false)
+        }
+        uploader.round()
+        assertEquals(other, store.draft(id)!!.serverAccount)
+        second.round()
+        uploader.round()
+        assertEquals(acct, store.draft(id)!!.serverAccount)
+        // One copy of each draft.
+        assertEquals(2, copies.size)
+    }
+
+    @Test
+    fun `a draft made elsewhere isn't adopted by one that drops its recipient while it is being adopted`() {
+        val made = GmailMessage("m-web", "gt-web", listOf("DRAFT"), "s", 1000, 100, "text/plain", mapOf("from" to "me@example.com", "to" to "tess@example.org", "subject" to "From the web", "message-id" to "<web-1@mail.gmail.com>"))
+        store.saveFetched(acct, listOf(Mapping.parse(acct, made)))
+        val message = store.messagesOf(listOf(store.threads(acct, Place.DRAFTS, 10, null).single().id)).single()
+        fun edit(rev: Long, to: String) = store.saveDraftIfNewer(DraftNode(id = id, rev = rev, account = acct, kind = "new", route = "new", to = to, subject = "From the web", html = "<p>v$rev</p>", modifiedAt = now, adopt = message.id))
+        edit(1, "tess@example.org")
+        adoptAs = CopyHandle("r-web", "m-web", "<web-1@mail.gmail.com>")
+        meanwhile = { edit(2, "") }
+        uploader.round()
+        assertEquals(listOf("adopt"), calls)
+        assertEquals(null, store.draft(id)!!.serverId)
+        assertEquals(1, store.threads(acct, Place.DRAFTS, 10, null).size)
+    }
+
+    @Test
+    fun `a removal made as its account signs out doesn't forget the one owed in another account since`() {
+        val second = second()
+        save(1, open = false)
+        uploader.round()
+        store.removeDraft(id, DraftTombstoneNode.DISCARDED, 1)
+        meanwhile = {
+            meanwhile = {}
+            uploader.close()
+            store.removeAccount(acct)
+            // Undone from the other account, copied there, and discarded again.
+            save(2, open = false, account = other)
+            second.round()
+            store.removeDraft(id, DraftTombstoneNode.DISCARDED, 2)
+        }
+        uploader.round()
+        assertEquals(listOf(id), store.owedDraftRemovals(other).map { it.id })
+        second.round()
+        assertTrue(copies.isEmpty())
     }
 }

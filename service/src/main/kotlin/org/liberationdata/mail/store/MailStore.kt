@@ -176,9 +176,9 @@ class MailStore(file: Path) : AutoCloseable {
         QuerySpecification.withStatement("MATCH (g:DraftTombstone) WHERE g.serverAccount = \$a RETURN properties(g)").bind(mapOf("a" to account)).transform(DraftTombstoneNode::class.java),
     )
 
-    /** The copy of tombstone [id] has been removed from its account's Drafts (or can't be: signed out). */
-    fun draftRemovalDone(id: String) = transaction {
-        draftTombstone(id)?.let { gom.save(it.copy(serverAccount = null, serverId = null, serverMessage = null, serverMessageId = null), nullPolicy = NullPolicy.CLEAR) }
+    /** The copy of tombstone [id] has been removed from [account]'s Drafts; one owed in another account since still is. */
+    fun draftRemovalDone(id: String, account: String) = transaction {
+        draftTombstone(id)?.takeIf { it.serverAccount == account }?.let { gom.save(it.copy(serverAccount = null, serverId = null, serverMessage = null, serverMessageId = null), nullPolicy = NullPolicy.CLEAR) }
     }
 
     /** Provider ids and Message-IDs (bare, lower case) that are Mail's own copies of drafts in [account]'s Drafts. */

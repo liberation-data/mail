@@ -143,7 +143,7 @@ class GmailOutbox(
         try {
             val d = store.draft(draft)?.takeIf { it.serverAccount == account && it.serverId == linked.serverId } ?: return null
             val copy = d.serverId!!
-            val unlink = { store.updateDraft(draft) { it.copy(serverAccount = null, serverId = null, serverMessage = null, serverMessageId = null) } }
+            val unlink = { store.updateDraft(draft) { if (it.serverAccount != account) it else it.copy(serverAccount = null, serverId = null, serverMessage = null, serverMessageId = null) } }
             val now = runCatching { gmail.draftMessage(copy) }.getOrElse { return null }
             if (now != d.serverMessage) {
                 unlink()

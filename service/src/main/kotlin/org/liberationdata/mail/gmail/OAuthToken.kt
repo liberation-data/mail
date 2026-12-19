@@ -37,6 +37,9 @@ class FileTokenStore(private val file: Path) : TokenStore {
     override fun describe() = "the OAuth token at $file"
 }
 
+/** Google answered a refresh with [status], not a token: a 5xx or 429 may pass, anything else turned the sign-in down. */
+class TokenRefreshException(val status: Int, message: String) : IllegalStateException(message)
+
 /**
  * The saved OAuth token, in the format Python's google-auth writes (`token`, `refresh_token`, `token_uri`,
  * `client_id`, `client_secret`, `scopes`, `expiry`), kept in a [TokenStore]. An access token near its expiry is
@@ -87,7 +90,7 @@ class OAuthToken(private val store: TokenStore, private val http: HttpClient = H
         if (res.statusCode() != 200) {
             // Google's error body names the error ("invalid_grant") and holds no secret; the request is not shown.
             val error = runCatching { json.readTree(res.body()).path("error").asText() }.getOrDefault("")
-            throw IllegalStateException("Refreshing the OAuth token failed: HTTP ${res.statusCode()} $error")
+            throw TokenRefreshException(res.statusCode(), "Refreshing the OAuth token failed: HTTP ${res.statusCode()} $error")
         }
         val body = json.readTree(res.body())
         val next = doc.deepCopy()

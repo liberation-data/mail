@@ -43,7 +43,8 @@ data class GmailMessage(
 /** Gmail said the history id is too old to list from: a full sync is needed. */
 class HistoryExpiredException : RuntimeException("Gmail has no history from that id")
 
-class GmailException(val status: Int, message: String) : IOException(message)
+/** [rateLimited]: turned away for the rate, not the sign-in, though a 403 may say either. */
+class GmailException(val status: Int, message: String, val rateLimited: Boolean = false) : IOException(message)
 
 /** A send whose answer was lost: Gmail may or may not have sent it, so it isn't sent again. */
 class SendUncertainException(message: String) : IOException(message)
@@ -418,7 +419,7 @@ class GmailClient(
                 status == 401 && !refreshed -> { refreshed = true; token.accessToken(force = true) }
                 write && status >= 500 -> throw SendUncertainException("Gmail answered HTTP $status")
                 status == 429 || status >= 500 || (status == 403 && rateLimited(res.body())) -> {
-                    if (++attempt > retries) throw GmailException(status, "Gmail HTTP $status ${reason(res.body())} after $retries attempts")
+                    if (++attempt > retries) throw GmailException(status, "Gmail HTTP $status ${reason(res.body())} after $retries attempts", rateLimited = status == 403 || status == 429)
                     if (status != 500 && status != 503) { limiter.slowDown(); explainOnce(res.body()) }
                     backoff(attempt, "HTTP $status ${reason(res.body())}", deadline)
                 }

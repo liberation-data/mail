@@ -396,4 +396,47 @@ class ImapDraftsTest {
         assertKeptUnlinked()
         assertEquals(1, drafts().size)
     }
+
+    /**
+     * A copy in Drafts, then another folder (made the same second, so of the same UIDVALIDITY) taking its name, with
+     * another app's draft at the copy's UID.
+     */
+    private fun anotherDraftsWithTheSameUids(): DraftUploader {
+        var made = 0
+        while (true) {
+            made++
+            hosts.createMailbox(user, "Two $made")
+            hosts.getFolder(user, "Drafts")?.let { hosts.deleteMailbox(user, "Drafts") }
+            if (folder("Drafts").uidValidity == folder("Two $made").uidValidity) break
+        }
+        save(1)
+        val up = uploader()
+        up.round()
+        val uid = drafts().single().uid
+        hosts.renameMailbox(user, "Drafts", "Old Drafts")
+        hosts.renameMailbox(user, "Two $made", "Drafts")
+        elsewhere("From the phone", "<phone-1@example.com>")
+        assertEquals(uid, drafts().single().uid)
+        return up
+    }
+
+    @Test
+    fun `another folder chosen as Drafts under the same UIDVALIDITY, a Discard never removes the mail at the copy's UID there`() {
+        val up = anotherDraftsWithTheSameUids()
+        store.removeDraft(id, DraftTombstoneNode.DISCARDED, 1)
+        up.round()
+        assertEquals(listOf("From the phone"), drafts().map { it.mimeMessage.subject })
+    }
+
+    @Test
+    fun `another folder chosen as Drafts under the same UIDVALIDITY, the mail at the copy's UID there isn't replaced, and is listed`() {
+        val up = anotherDraftsWithTheSameUids()
+        up.round()
+        assertKeptUnlinked()
+        save(2, subject = "Plans, again")
+        up.round()
+        assertEquals(setOf("From the phone", "Plans, again"), drafts().map { it.mimeMessage.subject }.toSet())
+        sync()
+        assertEquals(listOf("From the phone"), store.threads(acct, Place.DRAFTS, 10, null).map { it.subject })
+    }
 }
