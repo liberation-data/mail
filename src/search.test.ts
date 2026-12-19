@@ -330,6 +330,15 @@ describe('Top hits, then newest first (issue #44)', () => {
     expect(split([...pack, r('best', 40, 2)], false).top).toEqual([])
   })
 
+  it('a score that is not a number (a scorer’s 0/0) neither stands out nor hides the others that do', () => {
+    const rs = [...Array.from({ length: 8 }, (_, i) => r(`q${i}`, 2, i + 1)), r('own', 4, 1)]
+    for (const bad of [NaN, Infinity, undefined as unknown as number]) {
+      const { top, all } = split([...rs, r('bad', bad, 5)])
+      expect(ids(top)).toEqual(['own'])
+      expect(all).toHaveLength(rs.length + 1)
+    }
+  })
+
   it('standOut is 0 for every score when all are the same', () => {
     expect(standOut([3, 3, 3, 3])).toEqual([0, 0, 0, 0])
     expect(standOut([])).toEqual([])

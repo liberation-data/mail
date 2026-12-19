@@ -255,14 +255,16 @@ const median = (xs: readonly number[]): number => {
  * being the median absolute deviation (× 1.4826, a standard deviation's worth for normal scores). When more than half
  * the scores are the same, that is 0, and the mean absolute deviation (× 1.2533) stands in, as Iglewicz and Hoaglin
  * advise; when every score is the same, nothing stands out (all 0). Unchanged by the scale or offset of the scores.
+ * A score that is not a finite number (a scorer's 0/0) is left out of the measure and stands at 0.
  */
 export function standOut(scores: readonly number[]): number[] {
-  if (!scores.length) return []
-  const m = median(scores)
-  const dev = scores.map(s => Math.abs(s - m))
+  const known = scores.filter(Number.isFinite)
+  if (!known.length) return scores.map(() => 0)
+  const m = median(known)
+  const dev = known.map(s => Math.abs(s - m))
   const mad = median(dev) * 1.4826
   const spread = mad > 0 ? mad : (dev.reduce((a, b) => a + b, 0) / dev.length) * 1.2533
-  return scores.map(s => (spread > 0 ? (s - m) / spread : 0))
+  return scores.map(s => (spread > 0 && Number.isFinite(s) ? (s - m) / spread : 0))
 }
 
 /**

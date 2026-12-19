@@ -771,10 +771,8 @@ export function MailWindow({
       empty={mediaBrowse ? (mediaAsks ? mediaEmpty(mediaKind, mediaQuery) : listEmpty({ loaded: placeLoaded, failed: placeFailed, searching: false, place: VIEWS.media, empty: mediaEmpty(mediaKind, mediaQuery) })) : undefined}
       // Narrowed, real mail: the next page of what the service found (none until its first answer), not of Media.
       onEndReached={mediaServed ? narrowedMedia.scrolledToEnd : mediaAsks ? undefined : more}
-      onOpen={f => {
-        choose(f.thread.id)
-        setReading(true)
-      }}
+      // As a row chosen (`open`): the message takes the grid's place, and no row of the list's is remembered.
+      onOpen={f => open(f.thread.id)}
     />
   ) : (
     <Reader
