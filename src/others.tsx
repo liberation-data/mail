@@ -9,7 +9,7 @@ import { Editor } from '@liberation-data/desk/editor'
 import { answeredMessage, appendOriginal, standInDraft, replySubject, composeRoute, fromAccount, quotedOriginal, replyRecipients, startingBody, streamDraft } from './compose'
 import { loadBodies, SOURCE } from './source'
 import { originalRoute, outbox, takenBack } from './outbox'
-import { draftIdOf, drafts, isBlank, liveDraft, triesBefore } from './drafts'
+import { answers, draftIdOf, drafts, isBlank, liveDraft, triesBefore } from './drafts'
 import { deleteDraft } from './draftsView'
 import type { Draft } from './drafts'
 import { canSendFrom, useAccounts } from './accounts'
@@ -363,6 +363,8 @@ export function Compose() {
   // A reply's own thread is the one holding the message it answers: a conversation's newest may be another account's.
   const answering = replying ? answeredMessage(thread) : undefined
   const threadAccount = (answering && accountHolding(answering.id)) ?? thread?.account
+  // The message it answers, as when it was written if it was (a kept draft, or one from the Outbox).
+  const inReplyTo = replying ? answers(restored?.message.inReplyTo ?? kept?.inReplyTo, answering?.id) : null
   const from = fromAccount({ replying, threadAccount, chosen, startFrom, senders: senders.map(a => a.email) })
   const fromLabel = (email: string) => {
     const name = senders.find(a => a.email === email)?.name
@@ -391,7 +393,7 @@ export function Compose() {
     kind: mode,
     route: firstRoute,
     threadId: threadId ?? null,
-    inReplyTo: (replying ? answeredMessage(thread)?.id : undefined) ?? kept?.inReplyTo ?? null,
+    inReplyTo,
     to,
     cc: kept?.cc ?? '',
     bcc: kept?.bcc ?? '',
@@ -436,7 +438,6 @@ export function Compose() {
       return
     }
     const editor = body.current
-    const answered = mode === 'reply' || mode === 'replyAll' ? answeredMessage(thread) : undefined
     takenBack.delete(sendId.current)
     // Kept as it was sent, open, until the send succeeds: Mail stopping before then opens it again at the next start.
     finished.current = true
@@ -452,7 +453,7 @@ export function Compose() {
         html: editor?.html() ?? '',
         sendId: sendId.current,
         draft: draftId.current,
-        ...(answered ? { inReplyTo: answered.id } : {}),
+        ...(inReplyTo ? { inReplyTo } : {}),
         ...(from ? { account: from } : {}),
       },
       route: firstRoute,

@@ -121,6 +121,13 @@ export function textOf(html: string): string {
 export const triesBefore = (d: Pick<Draft, 'sendId'> | undefined): number => (d?.sendId ? 1 : 0)
 
 /**
+ * The message a reply answers: the one it answered when it was written (`before`: kept with its draft, or in its
+ * Outbox entry), else the conversation's as it is `now`. So a reply opened again goes as the reply it was, though its
+ * conversation isn't loaded or has had a newer message since.
+ */
+export const answers = (before: string | null | undefined, now: string | undefined): string | null => before ?? now ?? null
+
+/**
  * Compose's draft as it is when read (saved): the fields of its last render, and what changes without one, read then:
  * the body as the editor holds it (typing in it doesn't re-render Compose) and the send id once Send is pressed (Send
  * saves the draft before anything renders again).

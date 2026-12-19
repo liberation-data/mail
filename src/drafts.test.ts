@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { closedDrafts, createDrafts, draftIdOf, draftRoute, isBlank, liveDraft, memoryBackend, reopenDrafts, serviceBackend, textOf, triesBefore } from './drafts'
+import { answers, closedDrafts, createDrafts, draftIdOf, draftRoute, isBlank, liveDraft, memoryBackend, reopenDrafts, serviceBackend, textOf, triesBefore } from './drafts'
 import type { Draft, DraftBackend } from './drafts'
 import { createOutbox } from './outbox'
 import type { Outgoing, SendResult } from './source'
@@ -251,6 +251,17 @@ describe('drafts: Send', () => {
     box2.add({ message: { to: back.to, subject: back.subject, text: 'Hello', html: back.html, sendId: back.sendId!, draft: back.id }, route: back.route, toShown: back.to, tries: triesBefore(back) })
     await vi.advanceTimersByTimeAsync(10_000)
     expect(asked.map(m => [m.sendId, m.retry])).toEqual([['s-0000000000000001', true]])
+  })
+
+  it('a reply opened again answers the message it answered when written, though its conversation is not loaded or has a newer message', () => {
+    // Its conversation isn't in the mail loaded (archived, or not loaded yet at start): still sent as the reply it is.
+    expect(answers(draft({ inReplyTo: 'm1' }).inReplyTo, undefined)).toBe('m1')
+    // A newer message came in since: it still answers (and quotes) the one it was written to.
+    expect(answers('m1', 'm2')).toBe('m1')
+    // A reply written now, or one saved before its conversation had loaded: the conversation's as it is now.
+    expect(answers(undefined, 'm2')).toBe('m2')
+    expect(answers(null, 'm2')).toBe('m2')
+    expect(answers(null, undefined)).toBeNull()
   })
 
   it('a draft never sent has no send id, and its first send is no retry', () => {
