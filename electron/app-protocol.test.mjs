@@ -77,11 +77,15 @@ describe('appHandler', () => {
     // Reads never carry it.
     await handle(new Request(`${ORIGIN}/api/threads`))
     expect(fetcher.mock.calls[1][1].headers).toEqual({ accept: 'application/json' })
+    // Get new mail: the same way, with nothing in it.
+    expect((await handle(new Request(`${ORIGIN}/api/sync`, { method: 'POST' }))).status).toBe(200)
+    expect(fetcher.mock.calls[2][0]).toBe('http://127.0.0.1:6123/api/sync')
+    expect(fetcher.mock.calls[2][1].headers['x-mail-secret']).toBe('the-secret')
     // Any other write is refused here, before the service.
     for (const [path, method] of [['/api/threads', 'POST'], ['/api/send', 'PUT'], ['/api/send', 'DELETE'], ['/index.html', 'POST']]) {
       expect((await handle(new Request(`${ORIGIN}${path}`, { method, body: method === 'DELETE' ? null : '{}' }))).status).toBe(405)
     }
-    expect(fetcher).toHaveBeenCalledTimes(2)
+    expect(fetcher).toHaveBeenCalledTimes(3)
   })
 
   it('changes threads with the secret (POST /api/threads/change), and nothing else under /api/threads', async () => {

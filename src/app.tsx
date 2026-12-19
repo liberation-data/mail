@@ -37,6 +37,7 @@ import { originalRoute, outbox, setComposeOpener } from './outbox'
 import { drafts, reopenDrafts } from './drafts'
 import { OutboxToasts } from './outboxView'
 import { signedIn, useAccounts, usePreferences } from './accounts'
+import { useGetMail } from './getMail'
 import { SOURCE } from './source'
 import { ServiceAccountsSettings, Welcome } from './accountsView'
 import { ServiceModelsSettings } from './modelsView'
@@ -171,12 +172,15 @@ function MailMenuBar() {
   useCommand(AppCommands.showMail, () => desk.open('mail'), { at: 'app' })
   // A Mail window in front answers first, starting from the account it shows; anywhere else, a plain new message.
   useCommand(AppCommands.compose, () => compose('new'), { at: 'app' })
+  const getMail = useGetMail()
+  useCommand(Commands.getMail, getMail.run, { at: 'app', enabled: getMail.enabled })
   const state = useDeskState()
   const look = useLook()
   const app = useDeskApp()
   const canUndo = useCanUndo()
   // ⌘N and ⌘R belong to the browser in a tab; an installed app takes them, as Apple Mail does.
   const installed = isInstalledApp()
+  const desktopApp = Boolean((globalThis as { mailNative?: unknown }).mailNative)
   const menus: Menu[] = [
     { id: 'app', label: 'Liberation Mail', emphasis: true, items: quitItems() },
     {
@@ -185,6 +189,8 @@ function MailMenuBar() {
       items: [
         // In a browser tab ⌘N is the browser's (a new window), so the tab uses a key no browser takes.
         menuCommand('New message', AppCommands.compose, { shortcut: installed ? 'mod+n' : 'mod+alt+n' }),
+        // Apple Mail's key. In a browser tab it is the browser's (a private window), so there it shows none.
+        menuCommand('Get new mail', Commands.getMail, installed || desktopApp ? { shortcut: 'mod+shift+n' } : {}),
         menuSeparator(),
         menuCommand('Close window', DeskCommands.closeWindow, { shortcut: installed ? 'mod+w' : 'alt+w' }),
       ],

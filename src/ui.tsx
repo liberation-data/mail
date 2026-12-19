@@ -9,6 +9,7 @@ import { pictureUrl, useDownloadChoice } from './attachments'
 /** Commands the menus and keys send; the window in front answers them. */
 export const Commands = {
   compose: 'mail.compose',
+  getMail: 'mail.getMail',
   reply: 'mail.reply',
   replyAll: 'mail.replyAll',
   forward: 'mail.forward',

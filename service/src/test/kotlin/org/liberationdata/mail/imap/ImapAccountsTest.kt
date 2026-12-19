@@ -9,6 +9,7 @@ import jakarta.mail.Message
 import jakarta.mail.Session
 import jakarta.mail.internet.InternetAddress
 import jakarta.mail.internet.MimeMessage
+import org.liberationdata.mail.accounts.AccountEntry
 import org.liberationdata.mail.accounts.AccountList
 import org.liberationdata.mail.accounts.AccountView
 import org.liberationdata.mail.accounts.Accounts
@@ -114,6 +115,43 @@ class ImapAccountsTest {
         assertEquals(acct, accounts.idOf("ADA@example.org"))
         // IMAP mail never has a DMARC domain, so its rounds never ask the store for any to look up.
         assertNull(accounts.run(acct)!!.afterSync)
+    }
+
+    @Test
+    fun `Get new mail brings in what came since, and names an account that has no sign-in or can't be reached`() {
+        val syncing = Accounts(
+            store, secrets, AccountList(dir.resolve("syncing.json")), ContentFiles(dir), null,
+            gmailFor = { GmailClient(OAuthToken(it)) }, signIn = null, everyMillis = 600_000, log = {},
+        )
+        val port = ServerSocket(0).use { it.localPort }
+        val server = ApiServer(store, null, port, secret = secret, accounts = syncing)
+        server.start()
+        fun ask(): Any? {
+            val req = HttpRequest.newBuilder(URI.create("http://127.0.0.1:$port/api/sync")).header("X-Mail-Secret", secret).POST(HttpRequest.BodyPublishers.noBody()).build()
+            return json.readValue<Map<String, Any?>>(http.send(req, HttpResponse.BodyHandlers.ofString()).body())["failed"]
+        }
+        try {
+            syncing.addImap(request(), password)
+            assertEquals(emptyList<Any>(), ask())
+            val inbox = green.managers.imapHostManager.getInbox(user)
+            val m = MimeMessage(Session.getInstance(Properties())).apply {
+                setFrom(InternetAddress("tess@example.com"))
+                subject = "Since"
+                setText("New.")
+                saveChanges()
+            }
+            inbox.appendMessage(m, Flags(), Date(1_700_000_001_000))
+            assertEquals(emptyList<Any>(), ask())
+            assertTrue("Since" in store.threads(acct, Place.INBOX, 10, null).map { it.subject })
+            // Listed with no sign-in (the keyring lost it): named, as it can't be checked.
+            AccountList(dir.resolve("syncing.json")).update { it + AccountEntry("bob@example.org") }
+            assertEquals(listOf(mapOf("account" to "bob@example.org", "problem" to "sign-in")), ask())
+            green.stop()
+            assertEquals(listOf(mapOf("account" to email, "problem" to "unreachable"), mapOf("account" to "bob@example.org", "problem" to "sign-in")), ask())
+        } finally {
+            server.stop()
+            syncing.runs().forEach { it.stop() }
+        }
     }
 
     @Test
