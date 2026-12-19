@@ -36,6 +36,7 @@ import { Commands, isEditing, MODELS, ModelNote, peekPendingThread, SHOW_THREAD,
 import { loadMore, searchService, SOURCE, usePlaceFailed, usePlaceLoaded, usePlaceTotal } from './source'
 import { useNarrowedMedia } from './mediaQuery'
 import { anchorLeaving, anchorOn, listKey, opening, placeId, placeOfId, rowsPending as pendingRows, selectedIn, settled, unchosen } from './selection'
+import { isFieldKey } from './mailHtml'
 import { useOutbox } from './outbox'
 import { answerRoute, newMessageRoute } from './compose'
 import { OutboxList } from './outboxView'
@@ -553,6 +554,7 @@ export function MailWindow({
             if (!e.target.value.trim()) setScope('all')
           }}
           onKeyDown={e => {
+            if (isFieldKey(e)) return e.stopPropagation()
             // A search window has no Open in window: it is one already.
             if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && query.trim() && !opened) {
               e.preventDefault()
@@ -785,6 +787,7 @@ export function MailWindow({
                 value={mediaQuery}
                 onChange={e => setMediaQuery(e.target.value)}
                 onKeyDown={e => {
+                  if (isFieldKey(e)) return e.stopPropagation()
                   if (e.key === 'Escape' && mediaQuery) {
                     e.preventDefault()
                     setMediaQuery('')

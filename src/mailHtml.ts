@@ -98,3 +98,20 @@ export function whenParsed(
   check()
   return () => frames.cancel(id)
 }
+
+/**
+ * A key with Ctrl, ⌘ or Alt pressed in a message's page [d] goes on to Mail, as if pressed on its [frame]: a frame keeps
+ * its keys to itself, so after a click in a message Ctrl+R, Ctrl+N or Ctrl+W did nothing. Ctrl+A stays the page's own.
+ */
+export function passKeys(d: Document, frame: HTMLElement): void {
+  d.addEventListener('keydown', e => {
+    if (!(e.ctrlKey || e.metaKey || e.altKey) || isSelectAll(e)) return
+    if (!frame.dispatchEvent(new KeyboardEvent('keydown', e))) e.preventDefault()
+  })
+}
+
+type KeyPress = Pick<KeyboardEvent, 'key' | 'ctrlKey' | 'metaKey' | 'altKey' | 'shiftKey'>
+const isSelectAll = (e: KeyPress) => e.key?.toLowerCase() === 'a' && e.ctrlKey !== e.metaKey && !e.altKey && !e.shiftKey
+
+/** Keys a text field uses that are Mail's elsewhere (off a Mac, Archive is Ctrl+A): Select all, and delete a word or line. */
+export const isFieldKey = (e: KeyPress) => isSelectAll(e) || (e.key === 'Backspace' && e.ctrlKey !== e.metaKey && !e.altKey && !e.shiftKey)

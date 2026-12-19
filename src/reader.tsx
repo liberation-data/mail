@@ -4,7 +4,7 @@ import type { MenuItem } from '@liberation-data/desk/react'
 import { person, ME } from './data'
 import type { Message, Thread } from './data'
 import { Icon } from './icons'
-import { SANDBOX, srcdoc, whenParsed } from './mailHtml'
+import { passKeys, SANDBOX, srcdoc, whenParsed } from './mailHtml'
 import { opensWith } from './quotes'
 import { PlainBody } from './plainView'
 import { inReadingOrder, useLoadImages, useNewestFirst } from './readingPrefs'
@@ -51,6 +51,7 @@ function MailHtml({ html, remote }: { readonly html: string; readonly remote: bo
     const d = frame.current?.contentDocument
     if (!d?.body || d === attached.current) return
     attached.current = d
+    if (frame.current) passKeys(d, frame.current)
     // Pictures arrive after the frame loads; each one may make it taller.
     for (const img of d.images) img.addEventListener('load', fit)
     observer.current?.disconnect()
