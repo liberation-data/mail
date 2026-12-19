@@ -1,12 +1,12 @@
 import { useSyncExternalStore } from 'react'
-import { addPeople, knownPeople, ME } from './data'
+import { addPeople, knownPeople, ME, ownAddresses, setOwnAddresses } from './data'
 import type { Attachment, MailboxId, Message, Named, Person, Thread } from './data'
 import { allThreads, asking, dropThreadsBefore, mergeThreads, newestFirst, setBodies, setChangeSink, setSplitter, threadById, threadsBefore } from './store'
 import type { Change, ViewId } from './store'
 import type { Draft } from './drafts'
 import type { Filters, Hit } from './search'
 import type { MediaKind } from './others'
-import { inSpan } from './search'
+import { inSpan, isFrom } from './search'
 import { shownName } from './senderCheck'
 import { placeOfId } from './selection'
 import { whereLeft } from './whereLeft'
@@ -181,6 +181,7 @@ export function toThreads(pages: readonly ThreadsJson[]): { threads: Thread[]; p
   me = pages.find(p => p.me)?.me?.toLowerCase() ?? me
   const said = pages.find(p => p.mine)?.mine
   if (said) mine = new Set(said.map(e => e.toLowerCase()))
+  setOwnAddresses(me ? [me, ...mine] : mine)
   const people = new Map<string, Person>()
   const idOf = (p: PersonJson | null): string => {
     if (!p) {
@@ -587,6 +588,13 @@ export function bodyPatches(messages: readonly BodyJson[]): Map<string, Partial<
 
 // ---- search ----------------------------------------------------------------------------------------------------
 
+/** The addresses a search is for mail from, as the service knows them (it takes 20): yours are under ME here, the one named or each. */
+export const searchedFrom = (filters: Filters): readonly string[] => {
+  if (!filters.from) return []
+  const { label, ids } = filters.from
+  return ids.flatMap(id => (id !== ME ? [id] : ownAddresses().has(label) ? [label] : [...ownAddresses()])).filter(a => a.includes('@')).slice(0, 20)
+}
+
 /**
  * A search over every body, subject and sender (the service's full-text index), for the topic's words; the other
  * filters (who from, unread, flagged, since, kind of file) narrow the hits here. The threads found join the store, so
@@ -597,7 +605,8 @@ export async function searchService(filters: Filters, keep: ReadonlySet<string> 
   // Looking for files: the service finds them by name too, not only by the words of their messages.
   const files = filters.has ? '&files=1' : ''
   // No words, only senders (Show mail from this sender): the service lists their mail, newest first.
-  const from = !q && filters.from ? `&from=${encodeURIComponent(filters.from.ids.join(','))}` : ''
+  const addresses = searchedFrom(filters)
+  const from = !q && addresses.length ? `&from=${encodeURIComponent(addresses.join(','))}` : ''
   // Filters narrow the hits here, after the service ranks them: ask for more when they will.
   const limit = filters.since || filters.from ? 200 : 60
   const asked = asking()
@@ -618,7 +627,7 @@ export function toHits(hits: readonly HitJson[], filters: Filters, keep?: Readon
     if (filters.unread && !thread.unread && !keep?.has(thread.id)) continue
     if (filters.flagged && !thread.flagged) continue
     const from = h.from ? ((h.from.email.toLowerCase() === me || mine.has(h.from.email.toLowerCase())) ? ME : h.from.email.toLowerCase()) : UNKNOWN
-    if (filters.from && !thread.messages.some(m => filters.from!.ids.includes(m.from))) continue
+    if (filters.from && !thread.messages.some(m => isFrom(m, filters.from!))) continue
     if (filters.since && !thread.messages.some(m => inSpan(new Date(m.at), filters.since!))) continue
     const found = h.files ? new Set(h.files) : null
     const files = thread.messages

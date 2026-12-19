@@ -33,6 +33,17 @@ describe('understand', () => {
     expect(understand('from the bank').from?.ids).toEqual(['bank', 'lookalike'])
   })
 
+  it('"from me" is the mail you sent, not names with "me" in them (#133)', () => {
+    expect(understand('from me about brakes')).toEqual({ from: { label: 'Me', ids: ['me'] }, topic: ['brakes'] })
+    expect(understand('From me, this week').since?.label).toBe('Last 7 days')
+    // "my" goes with the word after it.
+    expect(understand('from my brother').from?.ids).toEqual(['sam'])
+    expect(understand('from melanie').from).toBeUndefined()
+    const sent = search(THREADS, understand('from me'))
+    expect(sent.length).toBeGreaterThan(0)
+    expect(sent.every(h => h.thread.messages.some(m => m.from === 'me'))).toBe(true)
+  })
+
   it('names a sender shared by several people by the word typed', () => {
     expect(understand('from northwind').from).toEqual({ label: 'Northwind', ids: ['noah', 'priya'] })
   })
