@@ -22,7 +22,7 @@ import {
   useLook,
   windowMenuItems,
 } from '@liberation-data/desk/react'
-import type { DeskApp, Menu, MenuHost } from '@liberation-data/desk/react'
+import type { DeskApp, Menu, MenuHost, MenuItem } from '@liberation-data/desk/react'
 import { person } from './data'
 import { Icon } from './icons'
 import { MailWindow } from './mailWindow'
@@ -155,6 +155,13 @@ const nativeMenus: MenuHost | null = (() => {
 const isMainWindow = (id: string) => id === 'mail'
 const bareMain = Boolean(nativeWindow || nativeMenus)
 
+/** Off a Mac the page draws the app menu, so its Quit asks the desktop app; a Mac's own bar has one, and a tab none. */
+const quitItems = (): MenuItem[] => {
+  const native = (globalThis as { mailNative?: { platform?: unknown; quit?: () => void } }).mailNative
+  if (!native?.quit || native.platform === 'darwin') return []
+  return [menuSeparator(), menuAction('Quit', () => native.quit?.(), { shortcut: 'mod+q' })]
+}
+
 function MailMenuBar() {
   useCommand(AppCommands.showMail, () => desk.open('mail'), { at: 'app' })
   // A Mail window in front answers first, starting from the account it shows; anywhere else, a plain new message.
@@ -166,7 +173,7 @@ function MailMenuBar() {
   // ⌘N and ⌘R belong to the browser in a tab; an installed app takes them, as Apple Mail does.
   const installed = isInstalledApp()
   const menus: Menu[] = [
-    { id: 'app', label: 'Liberation Mail', emphasis: true, items: [] },
+    { id: 'app', label: 'Liberation Mail', emphasis: true, items: quitItems() },
     {
       id: 'file',
       label: 'File',
