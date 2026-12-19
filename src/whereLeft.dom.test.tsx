@@ -263,6 +263,49 @@ describe('Mail opens where it was left', () => {
     expect([selected(), scrolled]).toEqual([['in4'], []])
   })
 
+  it('a search from one far down, found by the service: its top, though its row is among the results', async () => {
+    leave('inbox', 'in3')
+    await start()
+    const real = vi.mocked(fetch).getMockImplementation()!
+    const hits = [0, 1, 3].map(i => ({ thread: made(mail[i]!), score: 9 - i, passage: 'Hello', from: null, at: null }))
+    vi.mocked(fetch).mockImplementation(async (url, init) => (String(url).startsWith('/api/search') ? Response.json({ hits }) : real(url, init)))
+    screen.getByRole('listbox').scrollTop = 500
+    scrolled.length = 0
+    // None of the words are in the mail here, so the list is empty until the service answers.
+    fireEvent.change(screen.getByLabelText('Search mail'), { target: { value: 'elsewhere' } })
+    await settle()
+    expect(rows()).toHaveLength(0)
+    await waitFor(() => expect(selected()).toEqual(['in3']))
+    expect([screen.getByRole('listbox').scrollTop, scrolled]).toEqual([0, []])
+  })
+
+  it('a finger that scrolls, at one far down: the next page is asked for, though nothing is below', async () => {
+    pageSize = 2
+    leave('inbox', 'in5')
+    await start()
+    fireEvent.pointerDown(row('in5'), { pointerType: 'touch' })
+    expect(asked.filter(a => a.includes('before='))).toEqual([])
+    // The browser takes the finger over to scroll.
+    fireEvent.pointerCancel(row('in5'), { pointerType: 'touch' })
+    await settle()
+    expect(asked.filter(a => a.includes('before='))).toHaveLength(1)
+  })
+
+  it('gone on from outside the list (Previous message), then with a key: its row still in view as the mail between comes in', async () => {
+    pageSize = 2
+    leave('inbox', 'in5')
+    await start()
+    fireEvent.keyDown(document.body, { key: 'ArrowUp', code: 'ArrowUp', ctrlKey: true, altKey: true })
+    await settle()
+    expect(selected()).toEqual(['in1'])
+    const letGo = hold('/api/threads?place=inbox')
+    fireEvent.keyDown(screen.getByRole('listbox'), { key: 'ArrowUp' })
+    await settle()
+    scrolled.length = 0
+    await letGo()
+    expect([rows().length, selected(), scrolled.map(short)]).toEqual([5, ['in0'], ['in0']])
+  })
+
   it('where nothing was left, rows coming in don’t scroll the list, though clicked and gone on from with a key', async () => {
     await start()
     const list = screen.getByRole('listbox')

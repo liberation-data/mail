@@ -823,7 +823,7 @@ export function MailWindow({
             </span>
           ) : null
         }
-        hold={broughtBack && !filters}
+        hold={filters && back.size ? 'top' : broughtBack ? 'row' : undefined}
         empty={listEmpty({
           loaded: placeHere,
           failed: placeFailed,

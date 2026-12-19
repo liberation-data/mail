@@ -94,13 +94,14 @@ export interface ListProps {
    */
   readonly menu?: (t: Thread, row: string) => readonly MenuItem[]
   /**
-   * The selected row is the one Mail opened on: it stays in view as rows come in around it, until the person scrolls or
-   * presses a key here. Until then its being scrolled to asks for no page: it may be far below the first one.
+   * What stays in view as rows come in, until the person scrolls or presses a key here: the selected row, the one Mail
+   * opened on, or the top, in a search made from there. Until then its being scrolled to asks for no page: the row may be
+   * far below the first one.
    */
-  readonly hold?: boolean
+  readonly hold?: 'row' | 'top' | undefined
 }
 
-export function MessageList({ threads, selected, selectedRow = null, onSelect, top = [], actions, extra, badge, detail, empty, label, onDelete, onEndReached, menu, hold = false }: ListProps) {
+export function MessageList({ threads, selected, selectedRow = null, onSelect, top = [], actions, extra, badge, detail, empty, label, onDelete, onEndReached, menu, hold }: ListProps) {
   const list = useRef<HTMLDivElement>(null)
   const download = useDownloadChoice()
   // One menu for the list: for the row right-clicked, else the selected one.
@@ -121,25 +122,27 @@ export function MessageList({ threads, selected, selectedRow = null, onSelect, t
   // Keep the chosen row in view as the arrow keys move; the row Mail opened on, as rows come in too (`hold`), and after
   // it for as long as the person goes by arrow keys: they go on from the chosen row, so it must not be pushed out of sight.
   const moved = useRef<'scroll' | 'arrow' | null>(null)
+  // Another list (a search, another mailbox) is one they have not moved in yet.
+  useLayoutEffect(() => void (moved.current = null), [label])
   const held = () => hold && !moved.current
   const toChosen = () => list.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' })
-  useLayoutEffect(() => void toChosen(), [shown])
-  // In another list (a search, another mailbox) they go on from nothing: it starts as any does, a search at its top.
+  useLayoutEffect(() => void (hold === 'top' && held() ? null : toChosen()), [shown])
   useLayoutEffect(() => {
-    if (moved.current) moved.current = 'scroll'
-  }, [label])
-  useLayoutEffect(() => void ((held() || moved.current === 'arrow') && toChosen()), [threads])
+    // The browser keeps the place scrolled to in the mailbox, far down, though a search was empty in between.
+    if (hold === 'top' && held()) list.current?.scrollTo({ top: 0 })
+    else if (held() || moved.current === 'arrow') toChosen()
+  }, [threads])
   // Pages held back (`hold`) and not asked for since, though the row was clicked or another chosen.
   const owed = useRef(false)
   useEffect(() => {
     if (hold) owed.current = true
-  }, [hold])
+  }, [hold, label])
   const nearEnd = (el: HTMLElement) => {
     if (onEndReached && el.scrollTop + el.clientHeight > el.scrollHeight - Math.max(800, el.clientHeight * 3)) onEndReached()
   }
   /** The person moves in the list: a row held at its very end can't be scrolled past, so more is asked for here. */
   const move = (el: HTMLElement, by: 'scroll' | 'arrow') => {
-    if (held() || moved.current) moved.current = by
+    if (owed.current || moved.current) moved.current = by
     if (!owed.current) return
     owed.current = false
     // The browser keeps the row it was scrolled to in place as rows come in above it: a scroll, however small, makes that
@@ -184,9 +187,11 @@ export function MessageList({ threads, selected, selectedRow = null, onSelect, t
       }}
       onPointerDown={e => {
         // The scroll bar, or a row: nothing more is asked for yet, as rows coming in would move what is being pressed.
-        if (held() || moved.current) moved.current = 'scroll'
+        if (owed.current || moved.current) moved.current = 'scroll'
         context.target.onPointerDown(e)
       }}
+      // A finger the browser takes to scroll with: at the list's very end that scrolls nothing. A sideways one is the row's.
+      onPointerCancel={e => move(e.currentTarget, 'scroll')}
       // Sideways swipes a row (swipe.tsx), which rows coming in would move from under the fingers.
       onWheel={e => {
         if (!e.defaultPrevented && Math.abs(e.deltaY) > Math.abs(e.deltaX)) move(e.currentTarget, 'scroll')
