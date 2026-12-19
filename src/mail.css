@@ -210,6 +210,17 @@ textarea {
   overscroll-behavior-x: none;
 }
 
+/* A search's Top hits and its results: Desk's sidebar heading (small, uppercase, muted), lined up with the rows'
+   text (past the unread gutter) and set apart by space, not a rule; the second section's heading has more space above. */
+.list-section-heading {
+  margin: 0;
+  padding: var(--desk-space-3) var(--desk-space-3) var(--desk-space-1) calc(var(--desk-space-1) + 14px + var(--desk-space-2));
+}
+
+.list-section + .list-section .list-section-heading {
+  padding-block-start: var(--desk-space-5);
+}
+
 .list-empty {
   padding: var(--desk-space-6) var(--desk-space-4);
   text-align: center;
