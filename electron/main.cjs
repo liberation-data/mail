@@ -18,7 +18,7 @@ const path = require('path');
 const { ORIGIN, PRIVILEGES, SCHEME, appHandler, guardWindow, ownPage } = require('./app-protocol.cjs');
 const { menuTemplate, offMacKey, pageItems, rebuildsBar, runKey, showsSublabels, windowTitle } = require('./native-menus.cjs');
 const svc = require('./service.cjs');
-const { START_PAGE, reopenAt, showWhenPainted, startPageUrl, startUp } = require('./start-up.cjs');
+const { START_PAGE, bringForward, reopenAt, showWhenPainted, startPageUrl, startUp } = require('./start-up.cjs');
 const spellcheck = require('./spellcheck.cjs');
 
 const isDev = process.env.ELECTRON_DEV === '1';
@@ -58,13 +58,9 @@ if (!app.requestSingleInstanceLock()) {
   log('Already running; leaving it to that instance');
   app.exit(0);
 }
-// The window is there from the first moment, the service still starting or not (start-up.cjs).
-app.on('second-instance', () => {
-  const win = mainWindow ?? BrowserWindow.getAllWindows()[0];
-  if (!win) return;
-  if (win.isMinimized()) win.restore();
-  win.focus();
-});
+// The window is there from the first moment, the service still starting or not (start-up.cjs); on a Mac, with it
+// closed, a second launch reopens it as the dock does (reopen).
+app.on('second-instance', () => bringForward(mainWindow ?? BrowserWindow.getAllWindows()[0], reopen));
 
 // Spellcheck's dictionaries are the app's own, put where Chromium looks before it first does: it never downloads one
 // (spellcheck.cjs).
@@ -93,6 +89,8 @@ let mainWindow = null;
 let starting = null;
 /** The service answers and Mail's page is known: a window opens on it (activate). */
 let started = false;
+/** The service stopped while the window was closed (a Mac): asked about when it reopens (reopen). */
+let stoppedUnseen = null;
 /** When the window first showed and when the service answered, in ms from launch: logged, and for e2e.mjs (#51). */
 const timings = { windowShown: null, serviceAnswered: null };
 
@@ -204,9 +202,9 @@ async function startService() {
   const fixed = Number(process.env.MAIL_SERVICE_PORT) || null;
   let lastError = null;
   for (let attempt = 1; attempt <= (fixed ? 1 : 2); attempt++) {
-    // Quit while it started (the window closed): no other JVM.
-    if (quitting) throw new Error('Mail quit while its service started');
     const port = fixed ?? (await svc.freePort());
+    // Quit while it started (the window closed), the port's wait included: no other JVM.
+    if (quitting) throw new Error('Mail quit while its service started');
     const { command, args, env } = svc.serviceCommand({ roots: roots(), port, parentPid: process.pid, sync, secret: SECRET, packaged: app.isPackaged });
     log('Starting the Mail service:', command, args.join(' '));
     const child = spawn(command, args, { env, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -249,8 +247,14 @@ async function startService() {
 /** The service this app started has stopped while the app runs: say so, and offer to start it again. */
 async function serviceGone(code, signal) {
   Object.assign(service, { url: null, child: null, pid: null });
-  if (quitting || !mainWindow) return;
-  const { response } = await dialog.showMessageBox(mainWindow, {
+  if (quitting) return;
+  // The window closed (a Mac, where the app runs on): asked when it reopens, on the start page (reopen).
+  if (!mainWindow) {
+    stoppedUnseen = { code, signal };
+    return;
+  }
+  const win = mainWindow;
+  const { response } = await dialog.showMessageBox(win, {
     type: 'warning',
     message: 'The Mail service stopped',
     detail: `It exited (${signal ?? `code ${code}`}) while Mail was open. The log is at ${logPath}.`,
@@ -259,12 +263,18 @@ async function serviceGone(code, signal) {
     cancelId: 1,
   });
   if (response !== 0) return app.quit();
+  // Reopened on the start page (reopen): Mail's page follows it, or the failure is said in it, as at launch.
+  const fromStart = !win.isDestroyed() && onStartPage(win);
   try {
     await startService();
+    if (fromStart) return await showPage();
     // The page's requests already go to the new service (app-protocol.cjs reads its address each time): the reload
     // only refreshes what it shows, so it waits out an Outbox that would be lost with the page.
     if (!outboxGuard.waiting()) mainWindow?.webContents.reload();
   } catch (error) {
+    // Quit meanwhile (the window closed, off a Mac): no failure.
+    if (quitting) return;
+    if (fromStart && (await showFailure(error).catch(() => false))) return;
     dialog.showErrorBox('Mail could not start its service', `${error.message}\n\nThe log is at ${logPath}.`);
   }
 }
@@ -419,6 +429,27 @@ function navigateFromPage(contents, url) {
     contents.on('did-fail-load', failed);
     contents.executeJavaScript(`location.replace(${JSON.stringify(url)})`).catch(error => (off(), reject(error)));
   });
+}
+
+/** The window shows the start page (starting, or a failed start), not Mail's. */
+function onStartPage(win) {
+  return win.webContents.getURL().split('?')[0] === startPageUrl();
+}
+
+/**
+ * A failed start in the window: the error, the log's path, and Quit (closing it quits, on a Mac too). False with no
+ * window to say it in, or in an end-to-end run, which has no one to read it: its result says it instead.
+ */
+async function showFailure(error) {
+  const win = mainWindow;
+  if (E2E || !win || win.isDestroyed()) return false;
+  win.once('closed', () => app.quit());
+  await settled(win);
+  if (win.isDestroyed()) return true;
+  log('Showing the failed start in the window');
+  await win.loadURL(startPageUrl({ error: error?.message ?? String(error), log: logPath }));
+  if (!win.isVisible()) win.show();
+  return true;
 }
 
 /** Until what the window is loading has loaded: a load cut short by the next fails with ERR_ABORTED. */
@@ -596,19 +627,7 @@ app.whenReady().then(async () => {
       started = true;
     },
     showPage,
-    // In the window: the error, the log's path, and Quit (closing it quits, on a Mac too). An end-to-end run has no
-    // one to read it: its result says it instead.
-    showFailure: async error => {
-      const win = mainWindow;
-      if (E2E || !win || win.isDestroyed()) return false;
-      win.once('closed', () => app.quit());
-      await settled(win);
-      if (win.isDestroyed()) return true;
-      log('Showing the failed start in the window');
-      await win.loadURL(startPageUrl({ error: error?.message ?? String(error), log: logPath }));
-      if (!win.isVisible()) win.show();
-      return true;
-    },
+    showFailure,
     failed,
     logError,
     quitting: () => quitting,
@@ -619,13 +638,27 @@ app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit();
 });
 
-// Closed while the service started, the window comes back on the start page, and Mail's page follows in it (showPage).
-app.on('activate', () => {
+/**
+ * The dock (activate) or a second launch, on a Mac with the window closed: it comes back. Closed while the service
+ * started, on the start page, and Mail's page follows in it (showPage). Closed when the service then stopped, on the
+ * start page too, which asks to start it again as Mail's page would have (serviceGone).
+ */
+function reopen() {
   if (quitting || !app.isReady()) return;
   const startPage = fs.existsSync(path.join(__dirname, 'ui', START_PAGE));
-  const url = reopenAt({ windows: BrowserWindow.getAllWindows().length, started: started && !!service.url, startPage, page });
-  if (url) createWindow(url);
-});
+  const url = reopenAt({ windows: BrowserWindow.getAllWindows().length, started: started && !!service.url, stopped: !!stoppedUnseen, startPage, page });
+  if (!url) return;
+  const win = createWindow(url);
+  // Asked once it shows: closed before that, the next reopen asks instead.
+  if (stoppedUnseen) {
+    win.once('show', () => {
+      const gone = stoppedUnseen;
+      stoppedUnseen = null;
+      if (gone) void serviceGone(gone.code, gone.signal);
+    });
+  }
+}
+app.on('activate', reopen);
 
 /*
  * Quitting stops what this app started, and waits for the service to have exited (SIGTERM, then SIGKILL after 5 s), so

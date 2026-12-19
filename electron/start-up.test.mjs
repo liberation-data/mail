@@ -2,7 +2,7 @@ import { EventEmitter } from 'node:events'
 import { readFileSync } from 'node:fs'
 import { describe, expect, it, vi } from 'vitest'
 import { ORIGIN, appHandler } from './app-protocol.cjs'
-import { START_PAGE, reopenAt, showWhenPainted, startPageUrl, startUp } from './start-up.cjs'
+import { START_PAGE, bringForward, reopenAt, showWhenPainted, startPageUrl, startUp } from './start-up.cjs'
 
 /* #51: a dock click showed nothing until the service answered, seconds on a large mailbox. */
 
@@ -103,6 +103,32 @@ describe('reopenAt: the dock (activate, a Mac) with no window open', () => {
   })
   it('waits for Mail’s page with no start page built', () => {
     expect(reopenAt({ windows: 0, started: false, startPage: false, page })).toBe(null)
+  })
+  it('reopens on the start page after the service stopped with the window closed, never on a page that waits for it', () => {
+    // Mail's page, started earlier, would show a dead service; the start page then asks to start it again (serviceGone).
+    expect(reopenAt({ windows: 0, started: true, stopped: true, startPage: true, page })).toBe(startPageUrl())
+    expect(reopenAt({ windows: 0, started: true, stopped: true, startPage: false, page })).toBe(page)
+    expect(reopenAt({ windows: 1, started: true, stopped: true, startPage: true, page })).toBe(null)
+  })
+})
+
+describe('bringForward: a second launch', () => {
+  const win = (minimized = false) => {
+    const calls = []
+    return { calls, isDestroyed: () => false, isMinimized: () => minimized, restore: () => calls.push('restore'), focus: () => calls.push('focus') }
+  }
+  it('brings the window forward, restored if minimized, and opens nothing more', () => {
+    const reopen = vi.fn()
+    const open = win(true)
+    bringForward(open, reopen)
+    expect(open.calls).toEqual(['restore', 'focus'])
+    expect(reopen).not.toHaveBeenCalled()
+  })
+  it('with the window closed (a Mac), reopens it as the dock does', () => {
+    const reopen = vi.fn()
+    bringForward(undefined, reopen)
+    bringForward({ ...win(), isDestroyed: () => true }, reopen)
+    expect(reopen).toHaveBeenCalledTimes(2)
   })
 })
 

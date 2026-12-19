@@ -69,13 +69,26 @@ async function startUp({ openWindow, start, showPage, showFailure, failed, logEr
 }
 
 /**
- * Where the dock (activate, on a Mac, where the app runs on with its window closed) opens a window, or null for none:
- * only with no window open; Mail's page once started, else the start page, which Mail's page then follows in.
+ * Where the dock (activate, on a Mac, where the app runs on with its window closed) or a second launch opens a window,
+ * or null for none: only with no window open; Mail's page once started, else the start page, which Mail's page then
+ * follows in. A service that stopped while the window was closed (stopped) reopens on the start page too, which then
+ * asks to start it again, as Mail's page would have (main.cjs serviceGone); with no start page built, on Mail's page.
  */
-function reopenAt({ windows, started, startPage, page }) {
+function reopenAt({ windows, started, stopped = false, startPage, page }) {
   if (windows > 0) return null;
+  if (stopped) return startPage ? startPageUrl() : page;
   if (started) return page;
   return startPage ? startPageUrl() : null;
 }
 
-module.exports = { START_PAGE, reopenAt, showWhenPainted, startPageUrl, startUp };
+/**
+ * A second launch (second-instance): the window this app has, brought forward; with none (a Mac, its window closed),
+ * reopened as the dock would (reopen, which goes by reopenAt).
+ */
+function bringForward(win, reopen) {
+  if (!win || win.isDestroyed()) return reopen();
+  if (win.isMinimized()) win.restore();
+  win.focus();
+}
+
+module.exports = { START_PAGE, bringForward, reopenAt, showWhenPainted, startPageUrl, startUp };
