@@ -1,18 +1,66 @@
-// start-up.cjs: the order Mail starts in, as a person sees it (#51). The window comes first, on the start page
-// (start.html: Desk's chrome and "Starting Mail"), shown once it has painted; then the Mail service, which can take
-// seconds on a large mailbox; then Mail's page, in the same window. A start that fails says so in that window, with
-// the log's path; a dialog only when there is no window to say it in. Apart from main.cjs, which needs Electron, so a
-// test can drive it (start-up.test.mjs).
+// start-up.cjs: the order Mail starts in, as a person sees it (#51, #57). A splash comes first (start.html: Mail's
+// artwork, its name, what is happening, the version), a small frameless window of its own, shown once it has painted;
+// then the Mail service, which can take seconds on a large mailbox; then Mail's window, made hidden with Mail's page
+// loading in it, shown once that has painted, and only then the splash faded out and closed. A start that fails says
+// so in the splash, with the log's path; a dialog only when there is no splash to say it in. Apart from main.cjs,
+// which needs Electron, so a test can drive it (start-up.test.mjs).
 'use strict';
 
 const { ORIGIN } = require('./app-protocol.cjs');
 
-/** The start page, in the built UI beside index.html (vite.config.ts). */
-const START_PAGE = 'start.html';
+/** The splash's page, in the built UI beside index.html (vite.config.ts). */
+const SPLASH_PAGE = 'start.html';
 
-/** The start page's address: starting, or, given an error, the start that failed and where the log is. */
-function startPageUrl(failure = null) {
-  const url = new URL(`${ORIGIN}/${START_PAGE}`);
+/** The splash as a person sees it, in CSS pixels. */
+const SPLASH_SIZE = { width: 640, height: 400 };
+
+/**
+ * Around the splash on Linux, where it draws its own rounded corners and shadow: a transparent window, this much
+ * bigger on each side than the splash, for the shadow to fall in (Mutter draws none for a window with an alpha
+ * channel). The page reads it from its address (splashUrl), so the two agree.
+ */
+const LINUX_EDGE = 24;
+
+/** How long the splash fades out for once Mail's window shows; none when asked for less motion. */
+const SPLASH_FADE_MS = 150;
+
+/** The splash's edge on a platform, for splashUrl. */
+const splashEdge = platform => (platform === 'linux' ? LINUX_EDGE : 0);
+
+/**
+ * The splash's window on a platform. A Mac rounds a frameless window's corners and shadows it itself, and Windows 11
+ * does as well (Windows 10 draws it square, with its shadow); on Linux the window is transparent and the page draws
+ * the corners and the shadow (start.tsx, mail.css). It has no taskbar entry on Windows; on Linux it keeps one, as
+ * GNOME counts only windows with one as the app's (Shell's window tracker): without it the launch's feedback would end
+ * with nothing to show for it, and the dock would offer to launch Mail again. A Mac's dock icon is the app's anyway.
+ * Not resizable, not maximizable, never full screen: it is the size of its art.
+ */
+function splashOptions(platform) {
+  const edge = splashEdge(platform);
+  return {
+    width: SPLASH_SIZE.width + 2 * edge,
+    height: SPLASH_SIZE.height + 2 * edge,
+    useContentSize: true,
+    center: true,
+    frame: false,
+    resizable: false,
+    minimizable: false,
+    maximizable: false,
+    fullscreenable: false,
+    show: false,
+    title: 'Liberation Mail',
+    skipTaskbar: platform === 'win32',
+    ...(platform === 'linux' ? { transparent: true, backgroundColor: '#00000000', hasShadow: false } : { hasShadow: true }),
+  };
+}
+
+/**
+ * The splash's address: starting, or, given an error, the start that failed and where the log is. With an edge (Linux:
+ * splashOptions), the page draws the splash that far inside the window, with its own corners and shadow.
+ */
+function splashUrl(failure = null, { edge = 0 } = {}) {
+  const url = new URL(`${ORIGIN}/${SPLASH_PAGE}`);
+  if (edge) url.searchParams.set('edge', String(edge));
   if (failure) {
     url.searchParams.set('error', String(failure.error ?? 'Mail could not start'));
     if (failure.log) url.searchParams.set('log', failure.log);
@@ -22,15 +70,15 @@ function startPageUrl(failure = null) {
 
 /**
  * Shows a window made with show: false once its first page has painted, so it never flashes empty: in the background
- * for a test (MAIL_TEST_WINDOWS=background), which keeps it off the person's screen and their focus; else maximized,
- * in front. Says when, for the log.
+ * for a test (MAIL_TEST_WINDOWS=background), which keeps it off the person's screen and their focus; else in front,
+ * maximized unless told not to (the splash). Says when, for the log.
  */
-function showWhenPainted(win, { background = false, shown = () => {} } = {}) {
+function showWhenPainted(win, { background = false, maximize = true, shown = () => {} } = {}) {
   win.once('ready-to-show', () => {
     if (win.isDestroyed()) return;
     if (background) win.showInactive();
     else {
-      win.maximize();
+      if (maximize) win.maximize();
       win.show();
     }
     shown();
@@ -38,18 +86,67 @@ function showWhenPainted(win, { background = false, shown = () => {} } = {}) {
 }
 
 /**
- * Starts Mail in that order. openWindow() makes the window and loads the start page into it, and is not waited on past
- * that: start() (the service, and anything else the page needs) begins at once. showPage() loads Mail's page once
- * start() is done; showFailure(error) puts a failed start in the window, and failed(error) is told if there is no
- * window or that throws too; neither when quitting() (the window closed while the service started, which stops it).
- * Each step's own error is logged. True when Mail's page is shown.
+ * The splash, watched: closed by the person (Ctrl+Q, Alt+F4, Quit after a failed start) it quits Mail, on a Mac too,
+ * which stops a service still starting (main.cjs before-quit); closed by close(), once Mail's window has shown, it
+ * doesn't. close() fades it out first (fade(), main.cjs: the window's opacity, or on Linux the page's), and closes it
+ * whether or not that worked.
  */
-async function startUp({ openWindow, start, showPage, showFailure, failed, logError = () => {}, quitting = () => false }) {
+function watchSplash(win, { quit, fade = async () => {}, logError = () => {} }) {
+  let handedOver = false;
+  win.once('closed', () => {
+    if (!handedOver) quit();
+  });
+  return {
+    win,
+    get handedOver() {
+      return handedOver;
+    },
+    async close() {
+      if (handedOver) return;
+      handedOver = true;
+      try {
+        if (!win.isDestroyed()) await fade(win);
+      } catch (error) {
+        logError('Could not fade the splash out:', error);
+      }
+      if (!win.isDestroyed()) win.close();
+    },
+  };
+}
+
+/**
+ * Mail's window, made with show: false and Mail's page loading in it: shown once that has painted (showWhenPainted,
+ * maximized), then the splash closed (closeSplash), so there is never an empty main window, nor a moment with neither.
+ */
+function handOver(win, { closeSplash, background = false, shown = () => {} }) {
+  showWhenPainted(win, {
+    background,
+    shown: () => {
+      shown();
+      void closeSplash();
+    },
+  });
+}
+
+/** The steps of a fade from opaque to clear over ms, about one a frame (60 Hz), for a window's setOpacity. */
+function fadeSteps(ms = SPLASH_FADE_MS) {
+  const count = Math.max(1, Math.round(ms / 16));
+  return Array.from({ length: count }, (_, i) => Number((1 - (i + 1) / count).toFixed(3)));
+}
+
+/**
+ * Starts Mail in that order. openSplash() makes the splash and loads its page, and is not waited on past that: start()
+ * (the service, and anything else the page needs) begins at once. showPage() opens Mail's window once start() is done;
+ * showFailure(error) puts a failed start in the splash, and failed(error) is told if there is no splash or that throws
+ * too; neither when quitting() (the splash closed while the service started, which stops it). Each step's own error is
+ * logged. True when Mail's page is shown.
+ */
+async function startUp({ openSplash, start, showPage, showFailure, failed, logError = () => {}, quitting = () => false }) {
   let opened = false;
   try {
-    opened = openWindow() !== false;
+    opened = openSplash() !== false;
   } catch (error) {
-    logError('Could not open the window:', error);
+    logError('Could not open the splash:', error);
   }
   try {
     await start();
@@ -59,7 +156,7 @@ async function startUp({ openWindow, start, showPage, showFailure, failed, logEr
     try {
       if (opened && (await showFailure(error)) !== false) return false;
     } catch (shown) {
-      logError('Could not show the failure in the window:', shown);
+      logError('Could not show the failure in the splash:', shown);
     }
     failed(error);
     return false;
@@ -69,26 +166,43 @@ async function startUp({ openWindow, start, showPage, showFailure, failed, logEr
 }
 
 /**
- * Where the dock (activate, on a Mac, where the app runs on with its window closed) or a second launch opens a window,
- * or null for none: only with no window open; Mail's page once started, else the start page, which Mail's page then
- * follows in. A service that stopped while the window was closed (stopped) reopens on the start page too, which then
- * asks to start it again, as Mail's page would have (main.cjs serviceGone); with no start page built, on Mail's page.
+ * What the dock (activate, on a Mac, where the app runs on with its window closed) or a second launch opens, or null
+ * for nothing: only with no window open; Mail's window ('page') once started, else the splash ('splash'). A service
+ * that stopped while the window was closed (stopped) reopens on the splash too, which then asks to start it again, as
+ * Mail's window would have (main.cjs serviceGone); with no splash built, on Mail's page.
  */
-function reopenAt({ windows, started, stopped = false, startPage, page }) {
+function reopenAt({ windows, started, stopped = false, splash }) {
   if (windows > 0) return null;
-  if (stopped) return startPage ? startPageUrl() : page;
-  if (started) return page;
-  return startPage ? startPageUrl() : null;
+  if (stopped) return splash ? 'splash' : 'page';
+  if (started) return 'page';
+  return splash ? 'splash' : null;
 }
 
 /**
- * A second launch (second-instance): the window this app has, brought forward; with none (a Mac, its window closed),
- * reopened as the dock would (reopen, which goes by reopenAt).
+ * A second launch (second-instance): the window this app shows, brought forward (the splash while Mail's window is
+ * still hidden, painting); with none (a Mac, its window closed), reopened as the dock would (reopen, by reopenAt).
  */
-function bringForward(win, reopen) {
-  if (!win || win.isDestroyed()) return reopen();
+function bringForward(windows, reopen) {
+  const open = windows.filter(win => win && !win.isDestroyed());
+  const win = open.find(w => w.isVisible()) ?? open[0];
+  if (!win) return reopen();
   if (win.isMinimized()) win.restore();
   win.focus();
 }
 
-module.exports = { START_PAGE, bringForward, reopenAt, showWhenPainted, startPageUrl, startUp };
+module.exports = {
+  LINUX_EDGE,
+  SPLASH_FADE_MS,
+  SPLASH_PAGE,
+  SPLASH_SIZE,
+  bringForward,
+  fadeSteps,
+  handOver,
+  reopenAt,
+  showWhenPainted,
+  splashEdge,
+  splashOptions,
+  splashUrl,
+  startUp,
+  watchSplash,
+};

@@ -2,9 +2,12 @@ import { EventEmitter } from 'node:events'
 import { readFileSync } from 'node:fs'
 import { describe, expect, it, vi } from 'vitest'
 import { ORIGIN, appHandler } from './app-protocol.cjs'
-import { START_PAGE, bringForward, reopenAt, showWhenPainted, startPageUrl, startUp } from './start-up.cjs'
+import {
+  LINUX_EDGE, SPLASH_FADE_MS, SPLASH_PAGE, SPLASH_SIZE, bringForward, fadeSteps, handOver, reopenAt, showWhenPainted,
+  splashEdge, splashOptions, splashUrl, startUp, watchSplash,
+} from './start-up.cjs'
 
-/* #51: a dock click showed nothing until the service answered, seconds on a large mailbox. */
+/* #51: a dock click showed nothing until the service answered, seconds on a large mailbox. #57: a splash of its own. */
 
 /** A start whose service answers when the test says. */
 function deferred() {
@@ -15,60 +18,83 @@ function deferred() {
 
 const tick = () => new Promise(resolve => setTimeout(resolve))
 
-describe('startUp: the window first, then the service, then Mail’s page', () => {
-  it('opens the window before the service is waited for, and loads Mail’s page only once it answers', async () => {
+/** A BrowserWindow, as far as start-up.cjs uses one: says what was done to it, in steps (shared, to see the order). */
+function fakeWindow(name, steps = [], { visible = false } = {}) {
+  const win = new EventEmitter()
+  win.calls = []
+  let destroyed = false
+  let shown = visible
+  const did = call => (win.calls.push(call), steps.push(`${name} ${call}`))
+  win.show = () => ((shown = true), did('show'))
+  win.showInactive = () => ((shown = true), did('showInactive'))
+  win.maximize = () => did('maximize')
+  win.focus = () => did('focus')
+  win.restore = () => did('restore')
+  win.close = () => {
+    did('close')
+    destroyed = true
+    win.emit('closed')
+  }
+  win.isDestroyed = () => destroyed
+  win.isVisible = () => shown
+  win.isMinimized = () => false
+  return win
+}
+
+describe('startUp: the splash first, then the service, then Mail’s window', () => {
+  it('opens the splash before the service is waited for, and Mail’s window only once it answers', async () => {
     const steps = []
     const service = deferred()
     const started = startUp({
-      openWindow: () => steps.push('window'),
+      openSplash: () => steps.push('splash'),
       start: () => (steps.push('service starting'), service.promise),
       showPage: async () => steps.push('page'),
       showFailure: vi.fn(),
       failed: vi.fn(),
     })
     await tick()
-    expect(steps).toEqual(['window', 'service starting'])
+    expect(steps).toEqual(['splash', 'service starting'])
     service.resolve()
     expect(await started).toBe(true)
-    expect(steps).toEqual(['window', 'service starting', 'page'])
+    expect(steps).toEqual(['splash', 'service starting', 'page'])
   })
 
-  it('says a failed start in the window, with no dialog', async () => {
+  it('says a failed start in the splash, with no dialog and no Mail window', async () => {
     const showFailure = vi.fn(async () => true)
     const failed = vi.fn()
     const showPage = vi.fn()
     const error = new Error('The Mail service could not start: no Java')
-    expect(await startUp({ openWindow: () => true, start: async () => { throw error }, showPage, showFailure, failed })).toBe(false)
+    expect(await startUp({ openSplash: () => true, start: async () => { throw error }, showPage, showFailure, failed })).toBe(false)
     expect(showFailure).toHaveBeenCalledWith(error)
     expect(failed).not.toHaveBeenCalled()
     expect(showPage).not.toHaveBeenCalled()
   })
 
-  it('falls back to the dialog only when there is no window to say it in', async () => {
+  it('falls back to the dialog only when there is no splash to say it in', async () => {
     const error = new Error('no service')
     const logError = vi.fn()
-    for (const openWindow of [() => false, () => { throw new Error('no display') }]) {
+    for (const openSplash of [() => false, () => { throw new Error('no display') }]) {
       const showFailure = vi.fn(async () => true)
       const failed = vi.fn()
-      await startUp({ openWindow, start: async () => { throw error }, showPage: vi.fn(), showFailure, failed, logError })
+      await startUp({ openSplash, start: async () => { throw error }, showPage: vi.fn(), showFailure, failed, logError })
       expect(showFailure).not.toHaveBeenCalled()
       expect(failed).toHaveBeenCalledWith(error)
     }
-    // A window that can't show it (closed meanwhile, an end-to-end run) or that throws: the dialog too.
+    // A splash that can't show it (closed meanwhile, an end-to-end run) or that throws: the dialog too.
     for (const showFailure of [vi.fn(async () => false), vi.fn(async () => { throw new Error('gone') })]) {
       const failed = vi.fn()
-      await startUp({ openWindow: () => true, start: async () => { throw error }, showPage: vi.fn(), showFailure, failed, logError })
+      await startUp({ openSplash: () => true, start: async () => { throw error }, showPage: vi.fn(), showFailure, failed, logError })
       expect(failed).toHaveBeenCalledWith(error)
     }
-    expect(logError).toHaveBeenCalledWith('Could not open the window:', expect.any(Error))
+    expect(logError).toHaveBeenCalledWith('Could not open the splash:', expect.any(Error))
   })
 
-  it('says nothing of a start cut short by quitting: closing the window while it starts is no failure', async () => {
+  it('says nothing of a start cut short by quitting: closing the splash while it starts is no failure', async () => {
     const showFailure = vi.fn(async () => true)
     const failed = vi.fn()
     const showPage = vi.fn()
     const result = await startUp({
-      openWindow: () => true,
+      openSplash: () => true,
       start: async () => { throw new Error('The Mail service exited (SIGTERM)') },
       showPage, showFailure, failed, quitting: () => true,
     })
@@ -78,10 +104,10 @@ describe('startUp: the window first, then the service, then Mail’s page', () =
     expect(showPage).not.toHaveBeenCalled()
   })
 
-  it('still starts the service when the window could not be made, and shows the page after', async () => {
+  it('still starts the service when the splash could not be made, and shows Mail’s window after', async () => {
     const steps = []
     await startUp({
-      openWindow: () => { throw new Error('no display') },
+      openSplash: () => { throw new Error('no display') },
       start: async () => steps.push('service'),
       showPage: async () => steps.push('page'),
       showFailure: vi.fn(),
@@ -91,86 +117,160 @@ describe('startUp: the window first, then the service, then Mail’s page', () =
   })
 })
 
+describe('handOver: Mail’s window, made hidden, shown once its page has painted, then the splash closed', () => {
+  it('never shows an empty main window, shows it maximized when painted, and only then closes the splash', async () => {
+    const steps = []
+    const quit = vi.fn()
+    const splash = watchSplash(fakeWindow('splash', steps, { visible: true }), { quit })
+    const main = fakeWindow('main', steps)
+    const shown = vi.fn()
+    handOver(main, { closeSplash: () => splash.close(), shown })
+    // Made with show: false, Mail's page loading: nothing shown, the splash still up.
+    expect(steps).toEqual([])
+    main.emit('ready-to-show')
+    await tick()
+    expect(steps).toEqual(['main maximize', 'main show', 'splash close'])
+    expect(shown).toHaveBeenCalledTimes(1)
+    // Closed by the hand-over, the splash doesn't quit Mail.
+    expect(quit).not.toHaveBeenCalled()
+  })
+
+  it('fades the splash out before closing it, and closes it even if the fade fails', async () => {
+    const steps = []
+    const fade = vi.fn(async () => steps.push('fade'))
+    const splash = watchSplash(fakeWindow('splash', steps, { visible: true }), { quit: vi.fn(), fade })
+    await splash.close()
+    expect(steps).toEqual(['fade', 'splash close'])
+    // Once: a second close does nothing more.
+    await splash.close()
+    expect(fade).toHaveBeenCalledTimes(1)
+
+    const logError = vi.fn()
+    const broken = watchSplash(fakeWindow('other', steps, { visible: true }), { quit: vi.fn(), fade: async () => { throw new Error('gone') }, logError })
+    await broken.close()
+    expect(steps.at(-1)).toBe('other close')
+    expect(logError).toHaveBeenCalledWith('Could not fade the splash out:', expect.any(Error))
+  })
+
+  it('fades in about a frame’s steps, down to clear', () => {
+    expect(SPLASH_FADE_MS).toBe(150)
+    const steps = fadeSteps(SPLASH_FADE_MS)
+    expect(steps.length).toBeGreaterThanOrEqual(8)
+    expect(steps.at(-1)).toBe(0)
+    expect(steps.every((step, i) => i === 0 || step < steps[i - 1])).toBe(true)
+  })
+
+  it('keeps a test’s windows in the background (MAIL_TEST_WINDOWS=background), off the person’s focus', () => {
+    const steps = []
+    const main = fakeWindow('main', steps)
+    handOver(main, { closeSplash: () => {}, background: true })
+    main.emit('ready-to-show')
+    expect(steps).toEqual(['main showInactive'])
+  })
+})
+
+describe('watchSplash: closing the splash quits', () => {
+  it('quits when the person closes it while Mail starts or after a failed start (Ctrl+Q, Alt+F4, Quit)', () => {
+    const quit = vi.fn()
+    const win = fakeWindow('splash', [], { visible: true })
+    watchSplash(win, { quit })
+    win.close()
+    expect(quit).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('the splash’s window', () => {
+  it('is 640×400, frameless, centred, not resizable, shown only once painted, on every platform', () => {
+    for (const platform of ['linux', 'darwin', 'win32']) {
+      const options = splashOptions(platform)
+      expect(options).toMatchObject({ frame: false, center: true, resizable: false, maximizable: false, fullscreenable: false, show: false, useContentSize: true })
+      const edge = splashEdge(platform)
+      expect([options.width - 2 * edge, options.height - 2 * edge]).toEqual([SPLASH_SIZE.width, SPLASH_SIZE.height])
+      expect(SPLASH_SIZE).toEqual({ width: 640, height: 400 })
+    }
+  })
+
+  it('is transparent on Linux, the page drawing its corners and shadow inside the edge; the system’s elsewhere', () => {
+    expect(splashOptions('linux')).toMatchObject({ transparent: true, backgroundColor: '#00000000', hasShadow: false, width: 640 + 2 * LINUX_EDGE })
+    for (const platform of ['darwin', 'win32']) {
+      expect(splashOptions(platform).transparent).toBeUndefined()
+      expect(splashOptions(platform).hasShadow).toBe(true)
+      expect(splashEdge(platform)).toBe(0)
+    }
+  })
+
+  it('has no taskbar entry on Windows, but keeps it on Linux, where GNOME counts only such windows as the app’s', () => {
+    expect(splashOptions('win32').skipTaskbar).toBe(true)
+    expect(splashOptions('linux').skipTaskbar).toBe(false)
+  })
+
+  it('shows once painted, in front but not maximized', () => {
+    const win = fakeWindow('splash')
+    const shown = vi.fn()
+    showWhenPainted(win, { maximize: false, shown })
+    expect(win.calls).toEqual([])
+    win.emit('ready-to-show')
+    expect(win.calls).toEqual(['show'])
+    expect(shown).toHaveBeenCalledTimes(1)
+    // Once: a failure loaded into it later doesn't show it again.
+    win.emit('ready-to-show')
+    expect(win.calls).toEqual(['show'])
+  })
+})
+
 describe('reopenAt: the dock (activate, a Mac) with no window open', () => {
-  const page = `${ORIGIN}/`
-  it('reopens on the start page while the service starts, so a dock click is answered then too', () => {
-    expect(reopenAt({ windows: 0, started: false, startPage: true, page })).toBe(startPageUrl())
+  it('reopens on the splash before the service has started (none built: nothing yet)', () => {
+    expect(reopenAt({ windows: 0, started: false, splash: true })).toBe('splash')
+    expect(reopenAt({ windows: 0, started: false, splash: false })).toBe(null)
   })
-  it('reopens on Mail’s page once started, and never over a window still open', () => {
-    expect(reopenAt({ windows: 0, started: true, startPage: true, page })).toBe(page)
-    expect(reopenAt({ windows: 1, started: true, startPage: true, page })).toBe(null)
-    expect(reopenAt({ windows: 1, started: false, startPage: true, page })).toBe(null)
+  it('reopens Mail’s window once started, and never over a window still open', () => {
+    expect(reopenAt({ windows: 0, started: true, splash: true })).toBe('page')
+    expect(reopenAt({ windows: 1, started: true, splash: true })).toBe(null)
+    expect(reopenAt({ windows: 1, started: false, splash: true })).toBe(null)
   })
-  it('waits for Mail’s page with no start page built', () => {
-    expect(reopenAt({ windows: 0, started: false, startPage: false, page })).toBe(null)
-  })
-  it('reopens on the start page after the service stopped with the window closed, never on a page that waits for it', () => {
-    // Mail's page, started earlier, would show a dead service; the start page then asks to start it again (serviceGone).
-    expect(reopenAt({ windows: 0, started: true, stopped: true, startPage: true, page })).toBe(startPageUrl())
-    expect(reopenAt({ windows: 0, started: true, stopped: true, startPage: false, page })).toBe(page)
-    expect(reopenAt({ windows: 1, started: true, stopped: true, startPage: true, page })).toBe(null)
+  it('reopens on the splash after the service stopped with the window closed, never on a page that waits for it', () => {
+    // Mail's page, started earlier, would show a dead service; the splash then asks to start it again (serviceGone).
+    expect(reopenAt({ windows: 0, started: true, stopped: true, splash: true })).toBe('splash')
+    expect(reopenAt({ windows: 0, started: true, stopped: true, splash: false })).toBe('page')
+    expect(reopenAt({ windows: 1, started: true, stopped: true, splash: true })).toBe(null)
   })
 })
 
 describe('bringForward: a second launch', () => {
-  const win = (minimized = false) => {
-    const calls = []
-    return { calls, isDestroyed: () => false, isMinimized: () => minimized, restore: () => calls.push('restore'), focus: () => calls.push('focus') }
-  }
-  it('brings the window forward, restored if minimized, and opens nothing more', () => {
+  it('brings the window shown forward: the splash while Mail’s window is still hidden, painting', () => {
     const reopen = vi.fn()
-    const open = win(true)
-    bringForward(open, reopen)
-    expect(open.calls).toEqual(['restore', 'focus'])
+    const main = fakeWindow('main')
+    const splash = fakeWindow('splash', [], { visible: true })
+    bringForward([main, splash], reopen)
+    expect(splash.calls).toEqual(['focus'])
+    expect(main.calls).toEqual([])
     expect(reopen).not.toHaveBeenCalled()
   })
-  it('with the window closed (a Mac), reopens it as the dock does', () => {
+  it('brings Mail’s window forward once shown, restored if minimized', () => {
+    const main = fakeWindow('main', [], { visible: true })
+    main.isMinimized = () => true
+    bringForward([main, null, undefined], vi.fn())
+    expect(main.calls).toEqual(['restore', 'focus'])
+  })
+  it('with no window (a Mac, Mail’s window closed), reopens as the dock does', () => {
     const reopen = vi.fn()
-    bringForward(undefined, reopen)
-    bringForward({ ...win(), isDestroyed: () => true }, reopen)
+    bringForward([], reopen)
+    const gone = fakeWindow('gone')
+    gone.close()
+    bringForward([null, gone], reopen)
     expect(reopen).toHaveBeenCalledTimes(2)
   })
 })
 
-/** A BrowserWindow, as far as showWhenPainted uses one. */
-function fakeWindow() {
-  const win = new EventEmitter()
-  win.calls = []
-  for (const name of ['show', 'showInactive', 'maximize']) win[name] = () => win.calls.push(name)
-  win.isDestroyed = () => false
-  return win
-}
-
-describe('showWhenPainted', () => {
-  it('shows the window, maximized and in front, once its page has painted, never before', () => {
-    const win = fakeWindow()
-    const shown = vi.fn()
-    showWhenPainted(win, { shown })
-    expect(win.calls).toEqual([])
-    win.emit('ready-to-show')
-    expect(win.calls).toEqual(['maximize', 'show'])
-    expect(shown).toHaveBeenCalledTimes(1)
-    // Once: Mail's page following in the same window doesn't show it again.
-    win.emit('ready-to-show')
-    expect(win.calls).toEqual(['maximize', 'show'])
-  })
-
-  it('keeps a test’s window in the background (MAIL_TEST_WINDOWS=background), off the person’s focus', () => {
-    const win = fakeWindow()
-    showWhenPainted(win, { background: true })
-    win.emit('ready-to-show')
-    expect(win.calls).toEqual(['showInactive'])
-  })
-})
-
-describe('the start page', () => {
-  it('is the built UI’s start.html on the app’s own origin, starting or failed with the log’s path', () => {
-    expect(startPageUrl()).toBe(`${ORIGIN}/${START_PAGE}`)
-    const failed = new URL(startPageUrl({ error: 'The Mail service exited (code 1) & said "no"', log: '/tmp/liberation-mail-me.log' }))
+describe('the splash’s page', () => {
+  it('is the built UI’s start.html on the app’s own origin: starting, or failed with the log’s path, and its edge', () => {
+    expect(splashUrl()).toBe(`${ORIGIN}/${SPLASH_PAGE}`)
+    const failed = new URL(splashUrl({ error: 'The Mail service exited (code 1) & said "no"', log: '/tmp/liberation-mail-me.log' }, { edge: LINUX_EDGE }))
     expect(failed.origin === 'null' ? `${failed.protocol}//${failed.host}` : failed.origin).toBe(ORIGIN)
-    expect(failed.pathname).toBe(`/${START_PAGE}`)
+    expect(failed.pathname).toBe(`/${SPLASH_PAGE}`)
     expect(failed.searchParams.get('error')).toBe('The Mail service exited (code 1) & said "no"')
     expect(failed.searchParams.get('log')).toBe('/tmp/liberation-mail-me.log')
+    expect(failed.searchParams.get('edge')).toBe(String(LINUX_EDGE))
   })
 
   it('is built beside Mail’s page and served as it is, with the same policy', async () => {
@@ -178,7 +278,7 @@ describe('the start page', () => {
     expect(vite).toMatch(/start: 'start\.html'/)
     const root = new URL('..', import.meta.url).pathname
     const handle = appHandler({ root, service: () => null })
-    const res = await handle(new Request(startPageUrl({ error: 'x' })))
+    const res = await handle(new Request(splashUrl({ error: 'x' })))
     expect(res.status).toBe(200)
     expect(res.headers.get('content-security-policy')).toContain("default-src 'self'")
     expect(await res.text()).toContain('/src/start.tsx')

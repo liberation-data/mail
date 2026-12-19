@@ -20,7 +20,7 @@ export default defineConfig(({ mode }) => {
       },
     ],
     build: {
-      // Mail's page, and the desktop app's start page: its window while the Mail service starts (start.tsx, #51).
+      // Mail's page, and the desktop app's splash while the Mail service starts (start.tsx, #51, #57).
       rolldownOptions: { input: { main: 'index.html', start: 'start.html' } },
     },
     server: {

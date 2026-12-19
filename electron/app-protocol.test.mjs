@@ -188,7 +188,7 @@ describe('guardWindow', () => {
     expect(open.mock.calls).toEqual([['https://example.com/'], ['mailto:someone@example.com']])
   })
 
-  it('keeps the window on the page as it is now, given a function: the start page comes before it is known (#51)', () => {
+  it('keeps the window on the page as it is now, given a function: the splash comes before it is known (#51)', () => {
     const contents = new EventEmitter()
     contents.setWindowOpenHandler = () => {}
     let page = `${ORIGIN}/`
