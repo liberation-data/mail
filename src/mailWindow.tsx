@@ -34,7 +34,7 @@ import { asConversations, backToInbox, moveBack, MOVE_BACK_LABEL, splitOff, SPLI
 import type { ViewId } from './store'
 import { modelDoes } from './models'
 import { archiveKey, Commands, isEditing, MODELS, ModelNote, peekPendingThread, SHOW_THREAD, takePendingThread, When } from './ui'
-import { loadMore, searchService, SOURCE, usePlaceFailed, usePlaceLoaded, usePlaceTotal } from './source'
+import { loadMore, placeState, searchService, SOURCE, usePlaceFailed, usePlaceLoaded, usePlaceTotal } from './source'
 import { useNarrowedMedia } from './mediaQuery'
 import { anchorLeaving, anchorOn, listKey, opening, placeId, placeOfId, rowsPending as pendingRows, selectedIn, settled, unchosen } from './selection'
 import { isFieldKey } from './mailHtml'
@@ -273,10 +273,11 @@ export function MailWindow({
   const placeFailed = usePlaceFailed(view)
   // An account's own place, as Mail opens there, waits to be told the account is still signed in.
   const placeHere = placeLoaded && (account === null || accounts !== null)
-  // The first page is here, and with it the message Mail was left on, however far down (source.ts): selected in the same
-  // render as its rows. Not among them: gone, or moved to another place, so nothing is.
+  // The first page is here, down through the message Mail was left on (source.ts): selected in the same render as its
+  // rows. Not in that page: gone, moved to another place or too far down, so nothing is, though another place's page or a
+  // search may have brought it, with the mail above it not here.
   if (returning && placeLoaded) {
-    const row = listed.find(t => rowKept(t, back))
+    const row = placeState(view)?.holdsLeft ? listed.find(t => rowKept(t, back)) : undefined
     setReturning(false)
     if (!row) setBack(NONE)
     setAnchor(anchorOn(row?.id ?? null, listName))
@@ -319,7 +320,7 @@ export function MailWindow({
 
   useWindowNote(filters ? 'Search' : showOutbox ? 'Outbox' : account && accounts ? `${VIEWS[view]} — ${labels.get(account) ?? account}` : VIEWS[view])
 
-  // The search a row was chosen in, or taken out of: it no longer stays at its top (list.tsx, `hold`).
+  // The search a row was chosen in, or taken out of: it no longer starts at its top (list.tsx, `atTop`).
   const [choseIn, setChoseIn] = useState<string | null>(null)
   if (choseIn !== null && choseIn !== listName) setChoseIn(null)
   /** Chooses a conversation in the list as it is now. */
@@ -804,6 +805,7 @@ export function MailWindow({
       <MessageList
         label={filters ? 'Search results' : VIEWS[view]}
         name={listName}
+        atTop={Boolean(filters) && choseIn !== listName}
         threads={listed}
         top={topHits}
         selected={selected}
@@ -833,7 +835,6 @@ export function MailWindow({
             </span>
           ) : null
         }
-        hold={filters ? (choseIn === listName ? undefined : 'top') : broughtBack ? 'row' : undefined}
         empty={listEmpty({
           loaded: placeHere,
           failed: placeFailed,

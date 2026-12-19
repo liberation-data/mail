@@ -16,6 +16,8 @@ describe('Mail opens where it was left', () => {
   let accounts: string[]
   let asked: string[]
   let pageSize: number
+  /** The furthest down a first page reaches for a message (`through`); null: a service from before it. */
+  let most: number | null
   /** Requests whose address starts so wait until let go. */
   let held: { prefix: string; go: () => void; wait: Promise<void> }[]
   const scrolled: string[] = []
@@ -48,9 +50,11 @@ describe('Mail opens where it was left', () => {
     if (q.has('ids')) return { ...common, threads: shown.filter(t => q.get('ids')!.split(',').includes(t.id)).map(made), next: null }
     const all = shown.filter(t => t.place === q.get('place')).sort((a, b) => b.minute - a.minute)
     const from = all.filter(t => !q.has('before') || t.minute < Number(q.get('before')))
-    const threads = from.slice(0, pageSize)
+    const at = most === null ? -1 : all.findIndex(t => q.get('through')?.split(',').includes(t.id))
+    const size = at >= 0 && at < most! ? Math.max(pageSize, at + 2) : pageSize
+    const threads = from.slice(0, size)
     return {
-      ...common, threads: threads.map(made), next: from.length > pageSize ? threads.at(-1)!.minute : null, total: all.length,
+      ...common, threads: threads.map(made), next: from.length > size ? threads.at(-1)!.minute : null, total: all.length,
       totals: Object.fromEntries(accounts.map(a => [a, all.filter(t => (t.account ?? ADA) === a).length])),
     }
   }
@@ -63,6 +67,7 @@ describe('Mail opens where it was left', () => {
     asked = []
     held = []
     pageSize = 100
+    most = 500
     vi.stubEnv('VITE_MAIL_SOURCE', 'service')
     vi.stubGlobal('EventSource', undefined)
     vi.stubGlobal('fetch', vi.fn(async (input: string, init?: RequestInit) => {
@@ -154,93 +159,61 @@ describe('Mail opens where it was left', () => {
     expect([selected(), reading()]).toEqual([['arb'], 'About ' + `gmail:${ADA}:t:arb`])
   })
 
-  it('a message below the first page is asked for by its id, shown with the page and no page more', async () => {
+  const listedNow = () => rows().map(r => short(r.dataset.thread))
+  const pagesAfter = () => asked.filter(a => a.includes('before=')).length
+
+  it('a message below the first page: the page reaches through it, with none missing above, and the next starts after', async () => {
     pageSize = 2
-    leave('inbox', 'in5')
-    const letGo = hold('/api/threads?ids=')
+    leave('inbox', 'in3')
+    const letGo = hold('/api/threads?place=inbox')
     await start('loading')
-    // Not a list that then jumps: both come at once.
-    expect(selected()).toEqual([])
-    expect(screen.queryByText('Inbox is empty.')).toBeNull()
+    expect([selected(), screen.queryByText('Inbox is empty.')]).toEqual([[], null])
+    scrolled.length = 0
     await letGo()
-    expect(rows().map(r => short(r.dataset.thread))).toEqual(['in0', 'in1', 'in5'])
-    expect(selected()).toEqual(['in5'])
-    const list = screen.getByRole('listbox')
-    // Scrolled to by Mail: no page is asked for. Scrolled by the person: the next, though nothing is below.
-    fireEvent.scroll(list)
-    await settle()
-    expect(asked.filter(a => a.includes('before='))).toEqual([])
-    // New mail above it: still in view.
+    expect([listedNow(), selected(), [...new Set(scrolled.map(short))]]).toEqual([['in0', 'in1', 'in2', 'in3', 'in4'], ['in3'], ['in3']])
+    expect(asked.filter(a => a.includes('ids='))).toEqual([])
+    // Brought into view once: the list is the person's from then on.
     const { refreshThreads } = await import('./source')
     mail.push({ id: `gmail:${ADA}:t:new`, place: 'inbox', minute: 900 })
     scrolled.length = 0
     await act(() => refreshThreads([`gmail:${ADA}:t:new`]))
-    expect(scrolled.map(short)).toContain('in5')
-    scrolled.length = 0
-    fireEvent.wheel(list, { deltaY: 40 })
-    await settle()
-    expect(asked.filter(a => a.includes('before='))).toHaveLength(1)
-    expect(rows().map(r => short(r.dataset.thread))).toEqual(['new', 'in0', 'in1', 'in2', 'in3', 'in5'])
-    // The list is the person's from then on: rows coming in don't take it back to the one selected.
     expect(scrolled).toEqual([])
-    expect(selected()).toEqual(['in5'])
+    fireEvent.scroll(screen.getByRole('listbox'))
+    await settle()
+    expect([pagesAfter(), listedNow()]).toEqual([1, ['new', 'in0', 'in1', 'in2', 'in3', 'in4', 'in5']])
   })
 
-  it('clicked first, then scrolled: the next page is asked for all the same', async () => {
+  it('the first thing done there goes to its neighbours: the next newer message, the one below it', async () => {
     pageSize = 2
-    leave('inbox', 'in5')
-    await start()
-    fireEvent.pointerDown(row('in5'))
-    fireEvent.click(row('in5'))
-    await settle()
-    expect(asked.filter(a => a.includes('before='))).toEqual([])
-    // At the list's very end a wheel scrolls nothing, so no scroll event asks for it.
-    fireEvent.wheel(screen.getByRole('listbox'), { deltaY: 40 })
-    await settle()
-    expect(asked.filter(a => a.includes('before='))).toHaveLength(1)
-    // Once: from then on the list's own scrolling asks.
-    fireEvent.wheel(screen.getByRole('listbox'), { deltaY: 40 })
-    await settle()
-    expect(asked.filter(a => a.includes('before='))).toHaveLength(1)
+    const act1 = async (act: () => void) => {
+      leave('inbox', 'in3')
+      await start()
+      act()
+      await settle()
+      return selected()
+    }
+    expect(await act1(() => fireEvent.keyDown(screen.getByRole('listbox'), { key: 'ArrowUp' }))).toEqual(['in2'])
+    expect(await act1(() => fireEvent.keyDown(screen.getByRole('listbox'), { key: 'ArrowDown' }))).toEqual(['in4'])
+    const del = () => {
+      mail[3]!.place = 'trash'
+      fireEvent.keyDown(screen.getByRole('listbox'), { key: 'Delete' })
+    }
+    expect(await act1(del)).toEqual(['in4'])
   })
 
-  it('gone on from with a key: the mail between comes in with its row still in view', async () => {
+  it('too far down, or from a service from before: the plain first page, and selected only if it is there', async () => {
     pageSize = 2
-    leave('inbox', 'in5')
+    // Flagged as well, so another place's page brings it: still not there, as the mail above it isn't.
+    const real = vi.mocked(fetch).getMockImplementation()!
+    vi.mocked(fetch).mockImplementation(async (url, init) => (String(url).includes('place=flagged') ? Response.json({ ...page('/?place=none'), threads: [made(mail[3]!)] }) : real(url, init)))
+    for (most of [3, null]) {
+      leave('inbox', 'in3')
+      await start()
+      expect([listedNow(), selected(), left()]).toEqual([['in0', 'in1', 'in3'], [], { place: 'inbox', threads: [] }])
+    }
+    leave('inbox', 'in1')
     await start()
-    const list = screen.getByRole('listbox')
-    scrolled.length = 0
-    fireEvent.keyDown(list, { key: 'ArrowDown' })
-    await settle()
-    expect(rows().map(r => short(r.dataset.thread))).toEqual(['in0', 'in1', 'in2', 'in3', 'in5'])
-    expect([selected(), [...new Set(scrolled.map(short))]]).toEqual([['in5'], ['in5']])
-    // That scroll asks for the next page, until none is missing above it.
-    fireEvent.scroll(list)
-    await settle()
-    fireEvent.keyDown(list, { key: 'ArrowUp' })
-    await settle()
-    expect(selected()).toEqual(['in4'])
-    // Scrolled by hand from then on, the list is left where it is.
-    fireEvent.wheel(list, { deltaY: -40 })
-    scrolled.length = 0
-    const { refreshThreads } = await import('./source')
-    mail.push({ id: `gmail:${ADA}:t:new`, place: 'inbox', minute: 900 })
-    await act(() => refreshThreads([`gmail:${ADA}:t:new`]))
-    expect(scrolled).toEqual([])
-  })
-
-  it('a key that moves nothing, or a swipe, at one far down: no page comes in under it', async () => {
-    pageSize = 2
-    leave('inbox', 'in5')
-    await start()
-    const list = screen.getByRole('listbox')
-    fireEvent.keyDown(list, { key: 'Control' })
-    fireEvent.wheel(row('in5'), { deltaX: 30, deltaY: 2 })
-    await settle()
-    expect(asked.filter(a => a.includes('before='))).toEqual([])
-    fireEvent.keyDown(list, { key: 'PageDown' })
-    await settle()
-    expect(asked.filter(a => a.includes('before='))).toHaveLength(1)
+    expect(selected()).toEqual(['in1'])
   })
 
   it('a search starts at its top, not at the message Mail opened on, nor at one gone on to', async () => {
@@ -356,73 +329,6 @@ describe('Mail opens where it was left', () => {
     expect([selected(), scrolled.map(short)]).toEqual([['in2'], ['in2']])
   })
 
-  it('one chosen in a search, far down its mailbox: left for it, its row still in view as the mail between comes in', async () => {
-    pageSize = 2
-    leave('inbox', 'in5')
-    await start()
-    const search = (value: string) => fireEvent.change(screen.getByLabelText('Search mail'), { target: { value } })
-    vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(100)
-    search('About')
-    await settle()
-    fireEvent.pointerDown(row('in1'))
-    fireEvent.click(row('in1'))
-    fireEvent.pointerDown(row('in5'))
-    fireEvent.click(row('in5'))
-    await settle()
-    const letGo = hold('/api/threads?place=inbox')
-    search('')
-    await settle()
-    fireEvent.scroll(screen.getByRole('listbox'))
-    scrolled.length = 0
-    await letGo()
-    expect([rows().length, scrolled.map(short)]).toEqual([5, ['in5']])
-  })
-
-  it('clicked, then a search scrolled and left: back at the one far down, a wheel still asks for the next page', async () => {
-    pageSize = 2
-    leave('inbox', 'in5')
-    await start()
-    fireEvent.pointerDown(row('in5'))
-    fireEvent.click(row('in5'))
-    fireEvent.change(screen.getByLabelText('Search mail'), { target: { value: 'About' } })
-    await settle()
-    fireEvent.wheel(screen.getByRole('listbox'), { deltaY: 40 })
-    fireEvent.scroll(screen.getByRole('listbox'))
-    fireEvent.change(screen.getByLabelText('Search mail'), { target: { value: '' } })
-    await settle()
-    expect(asked.filter(a => a.includes('before='))).toEqual([])
-    fireEvent.wheel(screen.getByRole('listbox'), { deltaY: 40 })
-    await settle()
-    expect(asked.filter(a => a.includes('before='))).toHaveLength(1)
-  })
-
-  it('a finger that scrolls, at one far down: the next page is asked for, though nothing is below', async () => {
-    pageSize = 2
-    leave('inbox', 'in5')
-    await start()
-    fireEvent.pointerDown(row('in5'), { pointerType: 'touch' })
-    expect(asked.filter(a => a.includes('before='))).toEqual([])
-    // The browser takes the finger over to scroll.
-    fireEvent.pointerCancel(row('in5'), { pointerType: 'touch' })
-    await settle()
-    expect(asked.filter(a => a.includes('before='))).toHaveLength(1)
-  })
-
-  it('gone on from outside the list (Previous message), then with a key: its row still in view as the mail between comes in', async () => {
-    pageSize = 2
-    leave('inbox', 'in5')
-    await start()
-    fireEvent.keyDown(document.body, { key: 'ArrowUp', code: 'ArrowUp', ctrlKey: true, altKey: true })
-    await settle()
-    expect(selected()).toEqual(['in1'])
-    const letGo = hold('/api/threads?place=inbox')
-    fireEvent.keyDown(screen.getByRole('listbox'), { key: 'ArrowUp' })
-    await settle()
-    scrolled.length = 0
-    await letGo()
-    expect([rows().length, selected(), scrolled.map(short)]).toEqual([5, ['in0'], ['in0']])
-  })
-
   it('where nothing was left, rows coming in don’t scroll the list, though clicked and gone on from with a key', async () => {
     await start()
     const list = screen.getByRole('listbox')
@@ -473,15 +379,6 @@ describe('Mail opens where it was left', () => {
     await act(async () => void (await loadFromService()))
     await settle()
     expect(selected()).toEqual(['in5'])
-  })
-
-  it('a lookup that fails opens the place all the same', async () => {
-    leave('inbox', 'nowhere')
-    const real = vi.mocked(fetch).getMockImplementation()!
-    vi.mocked(fetch).mockImplementation(async (url, init) => (String(url).includes('ids=') ? new Response('{}', { status: 500 }) : real(url, init)))
-    await start()
-    expect(rows()).toHaveLength(6)
-    expect(selected()).toEqual([])
   })
 
   it('a place there is no more, or an account signed out of since: the Inbox, nothing selected', async () => {

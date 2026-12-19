@@ -66,6 +66,9 @@ import java.util.concurrent.TimeUnit
  *   GET /api/threads?place=inbox|quiet|flagged|sent|drafts|archive|trash|media&limit=100&before=<epoch ms>
  *       { me, mine, threads: [ThreadJson], next: <before for the next page> | null, total: <threads in the place>,
  *         totals: { <account address>: <its threads in the place> } }
+ *   GET /api/threads?place=…&through=<id>,<id>…
+ *                                       the first page, made as long as it takes to hold the newest of those threads and
+ *                                       some after it; `through` false, and the plain page: none is there, or too far down
  *   GET /api/threads?ids=<id>,<id>…     those threads, wherever they are; `missing` names the ids that are gone
  *   GET /api/threads/<id>               one thread, every message's headers, snippet and files
  *   GET /api/threads/<id>/bodies        its messages' bodies: text, and HTML made safe (HtmlSafety); those not
@@ -321,7 +324,7 @@ class ApiServer(
             segments == listOf("api", "threads") -> {
                 val place = Place.of(q["place"] ?: "inbox") ?: return send(ex, 400, mapOf("error" to "unknown place"))
                 val limit = (q["limit"]?.toIntOrNull() ?: 100).coerceIn(1, 500)
-                send(ex, 200, listPage(shown, place, limit, q["before"]?.toLongOrNull()))
+                send(ex, 200, listPage(shown, place, limit, q["before"]?.toLongOrNull(), q["through"].orEmpty().split(',').filter { it.isNotBlank() }.take(500)))
             }
             segments.size == 3 && segments[1] == "threads" -> {
                 val t = shownThread(segments[2], shown) ?: return send(ex, 404, mapOf("error" to "no such thread"))
@@ -369,20 +372,26 @@ class ApiServer(
         }
     }
 
-    /** A page of [place]'s list, as GET /api/threads?place= answers it. */
-    private fun listPage(shown: Set<String>, place: Place, limit: Int, before: Long?): Map<String, Any?> {
-        // Every account's, newest first: each account's newest [limit], merged.
-        val threads = shown.flatMap { store.threads(it, place, limit, before) }.sortedByDescending { it.lastAt ?: 0 }.take(limit)
-        // Each account's own count too, by address, for its mailboxes in the sidebar (Inbox under each account).
-        val totals = shown.associate { Ids.emailOf(it) to store.placeCount(it, place) }
+    /** A page of [place]'s list, as GET /api/threads?place= answers it: [limit] threads, or as many as it takes to reach one of [through]. */
+    private fun listPage(shown: Set<String>, place: Place, limit: Int, before: Long?, through: List<String> = emptyList()): Map<String, Any?> {
+        val at = if (through.isEmpty() || before != null) null else store.timeIn(shown, place, through)
+        // Each account's own count too, by address, for its mailboxes in the sidebar (Inbox under each account), and how
+        // many of them are down to [at].
+        val counts = shown.map { if (at == null) store.placeCount(it, place) to 0L else store.placeCountTo(it, place, at) }
+        val totals = shown.map(Ids::emailOf).zip(counts) { email, n -> email to n.first }.toMap()
+        val rows = counts.sumOf { it.second }
+        val reached = at != null && rows <= THROUGH_MOST
+        val size = if (reached) maxOf(limit, rows.toInt() + THROUGH_AFTER) else limit
+        // Every account's, newest first: each account's newest [limit], or its own down to [at] and those after, merged.
+        val threads = shown.zip(counts).flatMap { (a, n) -> store.threads(a, place, if (reached) maxOf(limit, n.second.toInt() + THROUGH_AFTER) else limit, before) }.sortedByDescending { it.lastAt ?: 0 }.take(size)
         return mapOf(
             "me" to mine(shown).firstOrNull(),
             "mine" to mine(shown),
             "threads" to render(threads),
-            "next" to if (threads.size == limit) threads.last().lastAt else null,
+            "next" to if (threads.size == size) threads.last().lastAt else null,
             "total" to totals.values.sum(),
             "totals" to totals,
-        )
+        ) + if (through.isEmpty()) emptyMap() else mapOf("through" to reached)
     }
 
     /**
@@ -1093,6 +1102,13 @@ class ApiServer(
         /** A send id, and a draft's id: Compose makes both (UUIDs). */
         private val SEND_ID = Regex("[A-Za-z0-9-]{16,64}")
         private val DRAFT_ID = SEND_ID
+        /**
+         * The furthest down a place's first page reaches for a thread asked for (`through`). Of a store of 50,000
+         * messages, Mail draws one through row 500 about 0.1 s later than a plain page, through row 1,000 about 0.27 s.
+         */
+        const val THROUGH_MOST = 500
+        /** Rows after that message, for the next one to be there. */
+        const val THROUGH_AFTER = 50
         private val DRAFT_KINDS = setOf("new", "reply", "replyAll", "forward")
     }
 
