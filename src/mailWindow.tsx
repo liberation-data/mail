@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import type { ReactNode } from 'react'
 import {
@@ -104,15 +104,15 @@ function Marked({ text, words }: { readonly text: string; readonly words: readon
 /** No threads. */
 const NONE: ReadonlySet<string> = new Set()
 
-/** Where Mail was left, for a window with no thread asked for (whereLeft.ts): a place it no longer has is the Inbox. */
+/** Where Mail was left, for a window with no thread asked for (whereLeft.ts): a place it no longer has is the Inbox, as is the Outbox, which starts empty. */
 function leftAt() {
   // The made-up mail always opens on its welcome.
   const left = SOURCE === 'service' && !threadById(peekPendingThread()) ? whereLeft() : null
   if (!left) return null
   const { view, account } = placeOfId(left.place)
   return Object.hasOwn(VIEWS, view)
-    ? { view: view as ViewId, account, outbox: false, threads: new Set(left.threads) }
-    : { view: 'inbox' as const, account: null, outbox: view === 'outbox', threads: NONE }
+    ? { view: view as ViewId, account, threads: new Set(left.threads) }
+    : { view: 'inbox' as const, account: null, threads: NONE }
 }
 
 export function MailWindow({
@@ -273,15 +273,18 @@ export function MailWindow({
   const placeFailed = usePlaceFailed(view)
   // An account's own place, as Mail opens there, waits to be told the account is still signed in.
   const placeHere = placeLoaded && (account === null || accounts !== null)
-  // The first page is here, down through the message Mail was left on (source.ts): selected in the same render as its
-  // rows. Not in that page: gone, moved to another place or too far down, so nothing is, though another place's page or a
+  // The first page is here, down through the message Mail was left on (source.ts): selected before its rows are painted.
+  // Not in that page: gone, moved to another place or too far down, so nothing is, though another place's page or a
   // search may have brought it, with the mail above it not here.
-  if (returning && placeLoaded) {
+  // In an effect: an anchor set while rendering is lost when an update to it from before waits its turn (React).
+  useLayoutEffect(() => {
+    if (!returning || !placeLoaded) return
     const row = placeState(view)?.holdsLeft ? listed.find(t => rowKept(t, back)) : undefined
     setReturning(false)
     if (!row) setBack(NONE)
     setAnchor(anchorOn(row?.id ?? null, listName))
-  }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [returning, placeLoaded])
   // The list's rows are still to come: with real mail, a place's first page (an empty place the service counts none in
   // is empty; an unread list, which never picks a first row, never waits). No first row is picked meanwhile, and none read: see `settled` below. A search picks none at all.
   const rowsPending = SOURCE === 'service' && pendingRows({ loaded: placeLoaded, rows: listed.length, total: placeTotal, searching: Boolean(filters), unreadOnly })
@@ -295,11 +298,11 @@ export function MailWindow({
   const keptHere = view === 'drafts' && !filters ? closedDrafts(draftsHere, account).length : 0
   // The Outbox is a place in the sidebar only while it holds something, as in Apple Mail.
   const queued = useOutbox()
-  const [inOutbox, setInOutbox] = useState(left?.outbox ?? false)
+  const [inOutbox, setInOutbox] = useState(false)
   useEffect(() => {
     if (queued.length === 0) setInOutbox(false)
   }, [queued.length])
-  const showOutbox = inOutbox && queued.length > 0 && !filters
+  const showOutbox = inOutbox && !filters
   // In the Outbox no conversation is shown, so none is acted on (Delete, Archive, Reply…); nor on Media's grid, which
   // has no list beside it.
   const thread = showOutbox || (mediaBrowse && showGrid) ? undefined : readerThread(listed.find(t => t.id === selected), hits ? null : account)
@@ -501,7 +504,8 @@ export function MailWindow({
   /** The person opens a place (the sidebar, a shortcut): the only list change that picks its first row (selection.ts). */
   const goTo = (v: ViewId, acct: string | null = null) => {
     clearSearch()
-    theirs()
+    // Not the mailbox already shown: the message Mail was left on still comes.
+    if (v !== view || acct !== account) theirs()
     setInOutbox(false)
     setView(v)
     setAccount(acct)

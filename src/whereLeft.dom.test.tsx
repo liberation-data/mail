@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { StrictMode } from 'react'
+import { createRoot } from 'react-dom/client'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ThreadJson } from './source'
@@ -157,6 +158,34 @@ describe('Mail opens where it was left', () => {
     expect(left()!.threads).toHaveLength(1)
     await letGo()
     expect([selected(), reading()]).toEqual([['arb'], 'About ' + `gmail:${ADA}:t:arb`])
+  })
+
+  it('stays selected, though its place answers before anything else has', async () => {
+    leave('archive', 'arb')
+    let letGo = () => {}
+    const real = vi.mocked(fetch).getMockImplementation()!
+    vi.mocked(fetch).mockImplementation(async (url, init) => {
+      await new Promise<void>(r => String(url).startsWith('/api/threads?place=archive') && (letGo = r))
+      return real(url, init)
+    })
+    // As React runs in the app: its updates wait their turn, as they don't in act.
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', false)
+    vi.resetModules()
+    const { loadFromService } = await import('./source')
+    const { replaceThreads } = await import('./store')
+    const { App } = await import('./app')
+    replaceThreads([])
+    void loadFromService()
+    const root = createRoot(document.body.appendChild(document.createElement('div')))
+    root.render(<App />)
+    const wait = () => new Promise(r => setTimeout(r, 100))
+    await wait()
+    letGo()
+    await wait()
+    const now = [selected(), left()!.threads.map(short)]
+    root.unmount()
+    document.body.replaceChildren()
+    expect(now).toEqual([['arb'], ['arb']])
   })
 
   const listedNow = () => rows().map(r => short(r.dataset.thread))
@@ -487,6 +516,10 @@ describe('Mail opens where it was left', () => {
     fireEvent.change(screen.getByLabelText('Search mail'), { target: { value: '' } })
     await settle()
     expect([heading(), selected()]).toEqual(['Archive', []])
+
+    // The mailbox already shown, chosen: no other place, so the message still comes.
+    await before(() => mailbox(/^Archive/))
+    expect([heading(), selected()]).toEqual(['Archive', ['arb']])
 
     const desk = await before(() => fireEvent.click(screen.getByRole('button', { name: 'New message' })))
     expect(desk.getState().stack.some(id => id.startsWith('compose'))).toBe(true)
