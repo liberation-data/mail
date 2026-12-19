@@ -308,8 +308,10 @@ const take = (pages: readonly ThreadsJson[], asked: number, removed: readonly st
   const { threads, people } = toThreads(pages)
   addPeople(people)
   mergeThreads(threads, removed, asked)
-  const late = threads.filter(t => (filledIn.get(t.id) ?? 0) > asked && threadById(t.id)).map(t => t.id)
-  for (const t of threads) filledIn.delete(t.id)
+  // One not here still was too old to be taken (the store's `known`): another answer on its way may yet bring it.
+  const here = threads.map(t => t.id).filter(id => filledIn.has(id) && threadById(id))
+  const late = here.filter(id => filledIn.get(id)! > asked)
+  for (const id of here) filledIn.delete(id)
   if (late.length) askFilled(late)
   return threads
 }

@@ -639,6 +639,24 @@ describe('the service, live', () => {
       stop()
     })
 
+    it('filled in, then brought by an answer too old to be taken: one taken after it is still asked for again', async () => {
+      const { f, asked, answer, pages } = held()
+      const { mail, filled, stop } = stream(f)
+      const searching = source.searchService({ topic: ['t1'] }, undefined, f)
+      const loading = source.loadFromService(f)
+      await pages(page([], null))
+      await loading
+      mail('t1')
+      filled('t1')
+      await answer('/api/search', { hits: page(['t1'], null).threads.map(thread => ({ thread, messages: [] })) })
+      await searching
+      expect(there('t1')).toBeUndefined()
+      await answer('/api/threads?ids=t1', page(['t1'], null))
+      expect(there('t1')).toBeDefined()
+      expect(asked.filter(u => u.includes('ids='))).toEqual(['/api/threads?ids=t1', '/api/threads?ids=t1'])
+      stop()
+    })
+
     it('a whole mailbox filled in meanwhile: the newest are kept for a page on its way', async () => {
       const { f, asked, pages } = held()
       const { filled, stop } = stream(f)
