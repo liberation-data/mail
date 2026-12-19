@@ -1079,9 +1079,20 @@ describe('drafts: opened from one made elsewhere (#43)', () => {
     for (const html of ['<table><tr><td>10</td></tr></table>', '<p>10<sup>6</sup></p>', '<p>H<sub>2</sub>O</p>', '<p><s>No</s> Yes</p>', '<p><del>No</del></p>', '<p><strike>No</strike></p>', '<p><span style="text-decoration: line-through">No</span></p>']) {
       expect(draftFromElsewhere(message.id, { thread, message: { ...message, html } })?.server, html).toBeNull()
     }
-    for (const html of ['<span style="color:red">Hi</span>', '<p><strong>Hi</strong> <small>there</small></p>']) {
-      expect(draftFromElsewhere(message.id, { thread, message: { ...message, html } })?.server, html).toBe(message.id)
-    }
+  })
+
+  it('adopts only one Compose holds all of: anything else, thought of or not, would be dropped from the server’s', () => {
+    const server = (html: string) => draftFromElsewhere(message.id, { thread, message: { ...message, html } })?.server
+    for (const html of [
+      '<div dir="ltr">Hi Tess<br><br></div>',
+      '<div class="gmail_quote"><blockquote class="gmail_quote">a &lt; b</blockquote></div>',
+      '<p><b>Hi</b> <i>there</i>, <a href="https://example.org/a?b=1&amp;c=2" target="_blank">see</a> or <a href="mailto:sam@example.org">write</a></p>',
+      '<ol start="3"><li>One<ul><li>Two</li></ul></li></ol>',
+    ]) expect(server(html), html).toBe(message.id)
+    for (const html of [
+      '<span style="color:red">Hi</span>', '<p><small>Hi</small></p>', '<p><u>Hi</u></p>', '<h1>Hi</h1>', '<hr>', '<pre>a  b</pre>', '<font color="red">Hi</font>',
+      '<p align="center">Hi</p>', '<p dir="rtl">Hi</p>', '<a href="tel:123">Call</a>', '<p><a href="ftp://example.org/">Get</a></p>', '<new-tag>Hi</new-tag>', '<p>Hi</p><!-- x -->',
+    ]) expect(server(html), html).toBeNull()
   })
 
   it("has its own subject, not its conversation's, and none when it has none", () => {

@@ -659,22 +659,39 @@ export const draftIdOf = (route: string): string | null => (route.startsWith('dr
 export const serverDraftRoute = (messageId: string) => `server-draft:${messageId}`
 export const serverDraftOf = (route: string): string | null => (route.startsWith('server-draft:') ? route.slice(13) || null : null)
 
-/** What a draft's HTML may hold that Compose can't, changing what it says: 10⁶ would read 106, and struck-out words as meant. */
-const LOST = /<(img|table|s|strike|del|sub|sup)\b|line-through/i
+/** A tag as the service writes it (HtmlSafety: attributes in double quotes), with its name and attributes. */
+const TAG = /<\/?([a-z][a-z0-9]*)((?:\s+[a-z-]+(?:="[^"]*")?)*)\s*\/?>/gi
+/** What Compose's editor keeps (desk/editor's schema), and the wrappers that say nothing. */
+const KEPT_TAGS = new Set(['html', 'body', 'p', 'div', 'span', 'br', 'blockquote', 'ul', 'ol', 'li', 'a', 'b', 'strong', 'i', 'em'])
+const KEPT_ATTRIBUTE = /^(?:class|id|title|lang|rel|target)(?:=|$)|^dir="(?:ltr|auto)"$|^href="(?:https?:|mailto:)|^start="\d{1,9}"$/i
+
+/**
+ * Whether Compose holds all of a draft's HTML: its tags and attributes are all ones it keeps. Anything else (a picture,
+ * a table, a colour, a tag not thought of) is something a copy of it would drop.
+ */
+export function composeKeeps(html: string): boolean {
+  let kept = true
+  const rest = html.replace(TAG, (_tag, name: string, attributes: string) => {
+    kept &&= KEPT_TAGS.has(name.toLowerCase()) && (attributes.match(/[a-z-]+(?:="[^"]*")?/gi) ?? []).every(a => KEPT_ATTRIBUTE.test(a))
+    return ''
+  })
+  return kept && !rest.includes('<')
+}
+
 /** A table's cells, each a line of its own: Compose has no tables, and would run 10 and 20 together as 1020. */
 const cellsApart = (html: string) => html.replace(/<t[dh]\b[^>]*>/gi, '$&<div>').replace(/<\/t[dh]>/gi, '</div>$&')
 
 /**
  * Compose's fields from a draft made elsewhere (#43), [held] as the store holds its message, and the draft to adopt
  * (`server`): none while its body hasn't come (the snippet), as its copy would put that in place of the whole text; nor
- * when Compose can't hold what it says (LOST: a picture from the web, as a signature's logo), which the copy would drop.
+ * when it holds anything Compose can't (`composeKeeps`), which the copy would drop: it stays, and this is a second draft.
  */
 export function draftFromElsewhere(id: string | null, held: { readonly thread: Thread; readonly message: Message } | undefined) {
   if (!id || !held) return undefined
   const m = held.message
   const cc = (m.cc ?? []).filter(p => p !== ME)
   return {
-    server: m.loaded === false || LOST.test(m.html ?? '') ? null : id,
+    server: m.loaded === false || !composeKeeps(m.html ?? '') ? null : id,
     account: held.thread.account ?? null,
     to: m.written?.to ?? m.to.filter(p => p !== ME && !cc.includes(p)).join(', '),
     cc: m.written?.cc ?? cc.join(', '),
