@@ -177,6 +177,26 @@ async function runApp(dir, name, extraEnv = {}) {
   return json
 }
 
+/**
+ * Spellcheck's dictionaries (spellcheck.cjs): off a Mac, the app's own, loaded with nothing downloaded; a language it
+ * doesn't ship was asked only of the bundled folder, and failed there. A Mac uses the system's spellchecker and ships none.
+ */
+function checkSpellcheck(s) {
+  if (process.platform === 'darwin') {
+    assert.deepEqual(s.bundled, [], 'a Mac ships no dictionaries')
+    console.log('ok - spellcheck: the system’s, no dictionaries shipped')
+    return
+  }
+  assert.ok(s.bundled.includes('en-US'), `the app ships its dictionaries: ${s.bundled.join(' ')}`)
+  assert.deepEqual(s.failures, s.downloads, 'every language Chromium would download failed on this computer')
+  for (const language of s.languages) {
+    assert.ok(s.initialized.includes(language) || s.failures.includes(language), `spellcheck settled ${language}: ${JSON.stringify(s)}`)
+    assert.ok(!s.initialized.includes(language) || !s.downloads.includes(language), `${language} loaded with no download`)
+  }
+  if (s.languages.includes('en-US')) assert.ok(s.initialized.includes('en-US'), `en-US loaded from the bundled dictionary: ${JSON.stringify(s)}`)
+  console.log(`ok - spellcheck: ${s.languages.join(' ')}; loaded ${s.initialized.join(' ') || 'none'}, none downloaded${s.failures.length ? `, none for ${s.failures.join(' ')}` : ''}`)
+}
+
 async function owned() {
   const dir = mkdtempSync(join(base, 'mail-e2e-'))
   if (windows) madeAsAdministrator(dir)
@@ -192,6 +212,7 @@ async function owned() {
   if (process.platform !== 'darwin') assert.ok(r.menubar, 'off a Mac the page draws Desk’s menu bar')
   assert.equal(r.packaged, !!packaged, packaged ? 'the packaged app runs as packaged' : 'the app runs from source')
   if (process.env.MAIL_E2E_VERSION) assert.equal(r.version, process.env.MAIL_E2E_VERSION, 'the app says the version it was built as')
+  checkSpellcheck(r.spellcheck)
   const deadline = Date.now() + 10000
   while (alive(r.servicePid) && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 200))
   assert.equal(alive(r.servicePid), false, `the service (pid ${r.servicePid}) stopped when the app quit`)

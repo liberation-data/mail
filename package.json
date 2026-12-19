@@ -134,7 +134,13 @@
           "GenericName": "Mail Client",
           "Comment": "Your mail, on this computer"
         }
-      }
+      },
+      "extraResources": [
+        {
+          "from": "electron/dictionaries",
+          "to": "dictionaries"
+        }
+      ]
     },
     "deb": {
       "packageName": "liberation-mail"
@@ -157,6 +163,12 @@
     "win": {
       "target": [
         "nsis"
+      ],
+      "extraResources": [
+        {
+          "from": "electron/dictionaries",
+          "to": "dictionaries"
+        }
       ],
       "artifactName": "liberation-mail-win-${arch}.${ext}"
     }
