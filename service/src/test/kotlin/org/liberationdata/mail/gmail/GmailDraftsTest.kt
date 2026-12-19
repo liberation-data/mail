@@ -47,7 +47,7 @@ class GmailDraftsTest {
     /** Messages sent: their Message-ID header to Gmail's id. */
     private val sent = Collections.synchronizedMap(LinkedHashMap<String, String>())
 
-    /** The statuses drafts.send answers with, in turn (500: it went, but the answer was lost); 200 once they run out. */
+    /** The statuses drafts.send answers with, in turn (500: it went, but the answer was lost; 0: no answer, the connection closed); 200 once they run out. */
     private val sendAnswers = Collections.synchronizedList(mutableListOf<Int>())
     private var n = 0
 
@@ -138,6 +138,7 @@ class GmailDraftsTest {
             draftPath != null && ex.requestMethod == "DELETE" -> if (drafts.remove(draftPath) != null) 204 to null else 404 to mapOf("error" to "no")
             else -> 404 to mapOf("error" to "no")
         }
+        if (status == 0) return ex.close()
         if (answer == null) {
             ex.sendResponseHeaders(status, -1)
             return
@@ -290,6 +291,14 @@ class GmailDraftsTest {
         assertEquals("sent-2", send(retry = true))
         assertEquals(1, sent.size)
         assertEquals(1, writes().count { it == "POST /drafts/send" || it == "POST /messages/send" })
+    }
+
+    @Test
+    fun `drafts send whose connection was lost says so in words, with no exception's class name`() {
+        save(1)
+        uploader().round()
+        sendAnswers += 0
+        assertEquals("the connection to Gmail failed", assertFailsWith<SendUncertainException> { send() }.message)
     }
 
     @Test
@@ -542,11 +551,20 @@ class GmailDraftsTest {
         turnAway = null
         up.round(all = true)
         assertEquals(1, drafts.size)
-        // A 403 for any other reason is one.
+        // Nor is a 403 for another reason (a sync round that met it wouldn't say to sign in again): tried again later.
         turnAway = 403 to "insufficientPermissions"
         save(2)
         up.round()
-        assertTrue(up.refused)
+        assertTrue(!up.refused)
+        // A 401 after a refresh is one.
+        val token = dir.resolve("renewed.json")
+        server.createContext("/renew") { ex -> ex.use { val b = """{"access_token":"t2"}""".toByteArray(); it.sendResponseHeaders(200, b.size.toLong()); it.responseBody.write(b) } }
+        Files.writeString(token, """{"token":"t","refresh_token":"r","token_uri":"http://127.0.0.1:${server.address.port}/renew","client_id":"c","client_secret":"s","expiry":"2999-01-01T00:00:00Z"}""")
+        val client = GmailClient(OAuthToken(token), RateLimiter(1e6, burst = 1e6), base = "http://127.0.0.1:${server.address.port}/gmail")
+        turnAway = 401 to "authError"
+        val turnedDown = DraftUploader(acct, store, GmailDrafts(client), log = { logged += it }, quietMillis = 0, maxWaitMillis = 0)
+        turnedDown.round()
+        assertTrue(turnedDown.refused)
     }
 
     @Test
@@ -565,9 +583,10 @@ class GmailDraftsTest {
     }
 
     @Test
-    fun `Google's sign-in failing for a while isn't a refused sign-in, one it turns down is`() {
+    fun `Google's sign-in failing isn't a refused sign-in, one it withdrew is`() {
         var status = 503
-        server.createContext("/token") { ex -> ex.use { it.sendResponseHeaders(status, -1) } }
+        var error = "internal_failure"
+        server.createContext("/token") { ex -> ex.use { val b = """{"error":"$error"}""".toByteArray(); it.sendResponseHeaders(status, b.size.toLong()); it.responseBody.write(b) } }
         val token = dir.resolve("expired.json")
         Files.writeString(token, """{"token":"t","refresh_token":"r","token_uri":"http://127.0.0.1:${server.address.port}/token","client_id":"c","client_secret":"s","expiry":"2001-01-01T00:00:00Z"}""")
         val client = GmailClient(OAuthToken(token), RateLimiter(1e6, burst = 1e6), base = "http://127.0.0.1:${server.address.port}/gmail")
@@ -575,7 +594,12 @@ class GmailDraftsTest {
         save(1)
         up.round()
         assertTrue(!up.refused)
+        // Any answer but that the sign-in is withdrawn, a 4xx too, may pass.
         status = 400
+        error = "invalid_request"
+        up.round(all = true)
+        assertTrue(!up.refused)
+        error = "invalid_grant"
         up.round(all = true)
         assertTrue(up.refused)
     }

@@ -20,9 +20,11 @@ import org.liberationdata.mail.api.ApiServer
 import org.liberationdata.mail.gmail.GmailClient
 import org.liberationdata.mail.gmail.Ids
 import org.liberationdata.mail.gmail.OAuthToken
+import org.liberationdata.mail.gmail.Outgoing
 import org.liberationdata.mail.gmail.SendRequest
 import org.liberationdata.mail.gmail.SendUncertainException
 import org.liberationdata.mail.store.ContentFiles
+import org.liberationdata.mail.store.DraftNode
 import org.liberationdata.mail.store.MailStore
 import org.liberationdata.mail.store.Place
 import org.liberationdata.mail.sync.SyncProblem
@@ -299,6 +301,76 @@ class ImapAccountsTest {
             lostThenSignedIn(Ids.account("bob@example.org"), other) { other.add(SignedIn("bob@example.org", token)) }
         } finally {
             gmail.stop(0)
+        }
+    }
+
+    @Test
+    fun `a draft whose send's answer was lost goes from here and from Drafts, once found in Sent after signing in again`() {
+        for (name in listOf("Sent", "Drafts")) green.managers.imapHostManager.createMailbox(user, name)
+        val onServer = green.managers.imapHostManager.getFolder(user, "Drafts")
+        val id = "d0000000-0000-4000-8000-000000000001"
+        val sendId = "send-id-lost-with-a-draft"
+        val syncing = Accounts(
+            store, secrets, AccountList(dir.resolve("drafting.json")), ContentFiles(dir), null,
+            gmailFor = { GmailClient(OAuthToken(it)) }, signIn = null, everyMillis = 600_000, log = {},
+        )
+        val port = ServerSocket(0).use { it.localPort }
+        val server = ApiServer(store, null, port, secret = secret, accounts = syncing)
+        server.start()
+        fun send(retry: Boolean): Pair<Int, Map<String, Any?>> {
+            val body = mapOf("to" to "tess@example.com", "subject" to "Hi", "text" to "Hi", "html" to "<p>Hi</p>", "sendId" to sendId, "account" to email, "draft" to id, "retry" to retry)
+            val req = HttpRequest.newBuilder(URI.create("http://127.0.0.1:$port/api/send")).header("X-Mail-Secret", secret).header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(body))).build()
+            return http.send(req, HttpResponse.BodyHandlers.ofString()).let { it.statusCode() to json.readValue(it.body()) }
+        }
+        fun until(what: String, test: () -> Boolean) {
+            val end = System.nanoTime() + 10_000_000_000
+            while (!test() && System.nanoTime() < end) Thread.sleep(20)
+            assertTrue(test(), what)
+        }
+        // Takes the message, then closes the connection without a word.
+        ServerSocket(0).use { smtp ->
+            Thread {
+                while (true) (runCatching { smtp.accept() }.getOrNull() ?: break).use { c ->
+                    val input = c.getInputStream().bufferedReader(Charsets.US_ASCII)
+                    fun say(line: String) { c.getOutputStream().write("$line\r\n".toByteArray()); c.getOutputStream().flush() }
+                    say("220 fake ESMTP")
+                    while (true) {
+                        if (!(input.readLine() ?: break).startsWith("DATA")) { say("250 ok"); continue }
+                        say("354 go ahead")
+                        while (input.readLine().let { it != null && it != "." }) Unit
+                        break
+                    }
+                }
+            }.apply { isDaemon = true; start() }
+            val request = request().copy(smtpHost = "127.0.0.1", smtpPort = smtp.localPort, smtpSecurity = Security.NONE)
+            try {
+                syncing.addImap(request, password)
+                store.saveDraftIfNewer(DraftNode(id = id, rev = 1, account = acct, kind = "new", route = "new", to = "tess@example.com", subject = "Hi", html = "<p>Hi</p>", open = false, modifiedAt = 0, sendId = sendId))
+                syncing.draftsChanged()
+                until("the draft copied to Drafts") { onServer.messages.size == 1 }
+                val (status, lost) = send(retry = false)
+                assertEquals(502, status)
+                assertEquals(true, lost["uncertain"])
+                assertNotNull(store.draft(id))
+                syncing.addImap(request, password)
+                // It had gone, and the server files it in Sent.
+                green.managers.imapHostManager.getFolder(user, "Sent").appendMessage(MimeMessage(Session.getInstance(Properties())).apply {
+                    setFrom(InternetAddress(email))
+                    subject = "Hi"
+                    setText("Hi")
+                    saveChanges()
+                    setHeader("Message-ID", Outgoing.messageIdFor(sendId, email))
+                }, Flags(), Date(1_700_000_002_000))
+                val (found, answer) = send(retry = true)
+                assertEquals(200, found)
+                assertEquals(true, answer["already"])
+                assertNull(store.draft(id))
+                until("its copy gone from Drafts") { onServer.messages.isEmpty() }
+            } finally {
+                server.stop()
+                syncing.runs().forEach { it.stop() }
+            }
         }
     }
 

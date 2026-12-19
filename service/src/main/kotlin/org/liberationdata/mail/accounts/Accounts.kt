@@ -187,6 +187,7 @@ class AccountRun(
                     newMail?.roundDone(started)
                     signInEnded = null
                     tellState()
+                    drafts?.signInWorks()
                     ended = begun
                     // Left for after the next round when one is asked for meanwhile: new mail goes first.
                     afterSync?.invoke { stopped || syncNow.isNotEmpty() }
@@ -214,7 +215,7 @@ class AccountRun(
         }, "content $email").apply { isDaemon = true }
         threads.forEach(Thread::start)
         idle?.start()
-        drafts?.start()
+        drafts?.start(askRound = { syncSoon() })
     }
 
     /** Syncs now, not at the next round: after a send, so it shows in its thread. */

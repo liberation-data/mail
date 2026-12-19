@@ -229,6 +229,37 @@ class ImapDraftsTest {
     }
 
     @Test
+    fun `a sign-in the IMAP server puts off isn't a refused one, so the draft is copied later`() {
+        save(1)
+        var answer = ""
+        java.net.ServerSocket(0).use { socket ->
+            Thread {
+                while (true) (runCatching { socket.accept() }.getOrNull() ?: break).use { c ->
+                    val input = c.getInputStream().bufferedReader(Charsets.US_ASCII)
+                    fun say(line: String) { c.getOutputStream().write("$line\r\n".toByteArray()); c.getOutputStream().flush() }
+                    say("* OK fake")
+                    while (true) {
+                        val (tag, command) = (input.readLine() ?: break).split(' ').let { it[0] to it.getOrElse(1) { "" }.uppercase() }
+                        if (command == "CAPABILITY") say("* CAPABILITY IMAP4rev1")
+                        say(if (command == "LOGIN") "$tag NO $answer" else "$tag OK")
+                    }
+                }
+            }.apply { isDaemon = true; start() }
+            fun refused(): Boolean = ImapConnection(settings.copy(imapPort = socket.localPort), { password }).use { c ->
+                DraftUploader(acct, store, ImapDrafts(c, store, acct), log = { logged += it }, quietMillis = 0, maxWaitMillis = 0).let { it.round(); it.refused }
+            }
+            for (forNow in listOf("[UNAVAILABLE] Temporary authentication failure", "[LIMIT] Maximum number of connections from user+IP exceeded", "[ALERT] Too many simultaneous connections. (Failure)")) {
+                answer = forNow
+                assertFalse(refused(), forNow)
+            }
+            answer = "[AUTHENTICATIONFAILED] Invalid credentials"
+            assertTrue(refused())
+        }
+        uploader().round()
+        assertEquals(1, drafts().size)
+    }
+
+    @Test
     fun `a sent draft's copy is removed after the send succeeds`() {
         save(1)
         val up = uploader()
