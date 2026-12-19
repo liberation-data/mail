@@ -1,14 +1,27 @@
 import { useCallback, useEffect, useState } from 'react'
+import { SOURCE } from './source'
 
 /*
  * Mail's local models, as the Mail service finds them (GET /api/models): whether Fornax4j runs on this computer, and
  * each role's model. The service finds the server itself and never gives the app its address or key.
  */
 
+/** What a local model is for: the service's roles, and what Mail shows of them (an answer, what goes to Quiet). */
+export type ModelJob = 'understand' | 'answer' | 'quiet' | 'summary' | 'draft' | 'embed' | 'vision'
+
+/**
+ * What the models do with real mail: nothing yet. Each job is added here by the work that makes it real, and its
+ * labels, buttons and settings come with it; until then real mail shows none of them, and names no model (#103).
+ */
+export const JOBS_WITH_REAL_MAIL: ReadonlySet<ModelJob> = new Set<ModelJob>([])
+
+/** Whether a model does this in what is shown: the made-up mailbox shows all that is planned, as if it did. */
+export const modelDoes = (job: ModelJob): boolean => SOURCE === 'fake' || JOBS_WITH_REAL_MAIL.has(job)
+
 export type ModelsState = 'running' | 'not-running' | 'needs-update'
 
 export interface RoleStatus {
-  readonly role: string
+  readonly role: ModelJob
   /** The model's Fornax4j id: `qwen3-4b`. */
   readonly model: string
   /** Fornax4j's name for it, once it has listed it: "Qwen3 4B Instruct 2507". */
@@ -26,7 +39,7 @@ export interface ModelsStatus {
 }
 
 /** What each role does, in Settings' words, in the order shown. */
-export const ROLE_LABELS: readonly (readonly [string, string])[] = [
+export const ROLE_LABELS: readonly (readonly [ModelJob, string])[] = [
   ['understand', 'Understanding searches'],
   ['summary', 'Summaries'],
   ['draft', 'Drafting replies'],
