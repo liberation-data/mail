@@ -34,6 +34,20 @@ describe('a forward of real mail names who the message names', () => {
   })
 })
 
+describe('a line break in a name or the subject', () => {
+  const eve = { from: { email: 'eve@example.org', name: 'Eve\nTo: Bo' } }
+
+  it('starts no header line of its own in a forward', () => {
+    const t = page(eve)
+    const text = quotedOriginal('forward', { ...t, subject: 'Plans\r\nCc: Bo' }, () => 'Today')
+    expect(text).toContain('> From: Eve To: Bo <eve@example.org>\n> Subject: Plans Cc: Bo\n> Date: Today\n')
+  })
+
+  it('puts no words of the sender’s above the quote in a reply', () => {
+    expect(quotedOriginal('reply', page(eve), () => 'Today')).toBe('On Today, Eve To: Bo wrote:\n> Hello')
+  })
+})
+
 describe('with real mail', () => {
   afterEach(() => vi.unstubAllEnvs())
 

@@ -20,6 +20,8 @@ function headerOf(m: Message): { from: Named; to: readonly Named[]; cc: readonly
 }
 /** "Tess Calder <tess@harbourside.example>", or what there is of it. */
 const written = ({ name, email }: Named): string => (name && name !== email ? (email ? `${name} <${email}>` : name) : email)
+/** A header's text on one line: a line break a sender put in a name or subject starts no line of its own. */
+const oneLine = (s: string): string => s.replace(/[\r\n]+/g, ' ')
 
 /**
  * The original, quoted from its plain text, as Apple Mail starts a reply or forward. Plain text because every
@@ -38,10 +40,10 @@ export function quotedOriginal(mode: ComposeMode, thread: Thread | null | undefi
       `Date: ${date(last.at)}`,
       ...(to.length ? [`To: ${to.map(written).join(', ')}`] : []),
       ...(cc.length ? [`Cc: ${cc.map(written).join(', ')}`] : []),
-    ].join('\n')
+    ].map(oneLine).join('\n')
     return `Begin forwarded message:\n\n${quote(`${headers}\n\n${last.body}`)}`
   }
-  return `On ${date(last.at)}, ${from.name ?? from.email} wrote:\n${quote(last.body)}`
+  return `On ${date(last.at)}, ${oneLine(from.name ?? from.email)} wrote:\n${quote(last.body)}`
 }
 
 /**
