@@ -1586,21 +1586,21 @@ img.quicklook-picture.photo {
  */
 .splash-title {
   position: absolute;
-  inset: 28px auto auto 32px;
+  inset: var(--desk-space-5) auto auto var(--desk-space-5);
   color: #231a3f;
 }
 
 .splash-title h1 {
   margin: 0;
-  font-size: 34px;
-  font-weight: 700;
+  font-size: var(--desk-text-hero);
+  font-weight: 600;
   letter-spacing: -0.01em;
   line-height: 1.15;
 }
 
 .splash-title p {
-  margin: 4px 0 0;
-  font-size: 15px;
+  margin: var(--desk-space-1) 0 0;
+  font-size: var(--desk-text-lead);
   font-weight: 500;
 }
 
@@ -1614,7 +1614,7 @@ img.quicklook-picture.photo {
   gap: var(--desk-space-4);
   box-sizing: border-box;
   min-height: var(--splash-footer);
-  padding: 12px 20px;
+  padding: var(--desk-space-3) var(--desk-space-5);
   background: var(--desk-surface);
   color: var(--desk-ink);
   --desk-muted: var(--desk-ink);
@@ -1624,12 +1624,12 @@ img.quicklook-picture.photo {
   align-items: flex-start;
   line-height: 20px;
   min-height: 0;
-  gap: 2px;
+  gap: var(--desk-space-1);
   padding: 0;
   text-align: start;
 }
 
-/* The progress line says it is busy; the words say what. */
+/* The progress line says it is busy (breathing, under less motion, as Desk's ring does); the words say what. */
 .splash-loading .desk-spinner-ring {
   display: none;
 }
@@ -1650,7 +1650,11 @@ img.quicklook-picture.photo {
   font-variant-numeric: tabular-nums;
 }
 
-/* Indeterminate: a short accent run along the bottom edge, from one side to the other, with no track under it. */
+/*
+ * Indeterminate: a short accent run along the bottom edge, from one side to the other, with no track under it. At an even
+ * pace, as Desk's ring turns: with Desk's ease it crossed in a third of the cycle, then crept at the right edge and was
+ * gone for half a second, which reads as stopped.
+ */
 .splash-progress {
   position: absolute;
   inset: auto 0 0 0;
@@ -1664,7 +1668,7 @@ img.quicklook-picture.photo {
   inset: 0 auto 0 0;
   width: 30%;
   background: var(--desk-accent);
-  animation: splash-progress 1.6s var(--desk-ease) infinite;
+  animation: splash-progress 1.6s linear infinite;
 }
 
 @keyframes splash-progress {
@@ -1681,7 +1685,7 @@ img.quicklook-picture.photo {
   display: flex;
   flex-direction: column;
   gap: var(--desk-space-2);
-  padding: var(--desk-space-4) 20px;
+  padding: var(--desk-space-4) var(--desk-space-5);
   background: var(--desk-surface);
   color: var(--desk-ink);
   overflow: auto;
@@ -1705,7 +1709,8 @@ img.quicklook-picture.photo {
 
 @media (prefers-reduced-motion: reduce) {
   .splash-window { transition: none; }
-  .splash-progress { display: none; }
+  /* Nothing travels: the whole line breathes, Desk's reduced-motion ring (desk.css), so the wait never looks stopped. */
+  .splash-progress::before { width: 100%; animation: desk-spinner-breathe 1.8s ease-in-out infinite; }
 }
 
 @media (forced-colors: active) {

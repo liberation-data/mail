@@ -97,7 +97,7 @@ export function Splash({ failure, version, edge = 0, leaving = false, onShowLog,
   )
 }
 
-/** Less motion asked for: no fade out (and no progress line, in mail.css). */
+/** Less motion asked for: no fade out (and the progress line breathes in place, in mail.css). */
 const reducedMotion = () => typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches
 
 function SplashPage({ native }: { native: Native | undefined }) {

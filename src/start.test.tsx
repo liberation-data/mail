@@ -67,10 +67,15 @@ describe('the splash', () => {
     for (const search of ['', '?edge=', '?edge=-3', '?edge=2.5', '?edge=900', '?edge=x']) expect(splashEdge(search)).toBe(0)
   })
 
-  it('shows no progress line and no fade under reduced motion, and keeps its edge in forced colours', () => {
+  it('under reduced motion fades nothing out and breathes its progress line in place, and keeps its edge in forced colours', () => {
     const css = readFileSync(new URL('./mail.css', import.meta.url), 'utf8')
     const reduced = css.slice(css.indexOf('@media (prefers-reduced-motion: reduce) {\n  .splash-window'))
-    expect(reduced).toMatch(/^@media \(prefers-reduced-motion: reduce\) \{\n {2}\.splash-window \{ transition: none; \}\n {2}\.splash-progress \{ display: none; \}/)
+    expect(reduced).toMatch(/^@media \(prefers-reduced-motion: reduce\) \{\n {2}\.splash-window \{ transition: none; \}\n(?: {2}\/\*.*\*\/\n)? {2}\.splash-progress::before \{ width: 100%; animation: desk-spinner-breathe [^;]+; \}/)
+    // Desk's own reduced-motion keyframes, which the breathing line borrows, still exist.
+    const desk = readFileSync(new URL('../node_modules/@liberation-data/desk/dist/desk.css', import.meta.url), 'utf8')
+    expect(desk).toContain('@keyframes desk-spinner-breathe')
+    // At an even pace: an eased run lingers at the edge and is gone for a third of each cycle.
+    expect(css).toMatch(/animation: splash-progress [\d.]+s linear infinite;/)
     expect(css).toMatch(/\.splash-own-edge \{ outline: 1px solid CanvasText/)
     // No view transition any more: the splash and Mail's window are two windows.
     expect(css).not.toContain('@view-transition')
