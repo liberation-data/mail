@@ -826,9 +826,11 @@ class ApiServer(
         return ms.map { m ->
             val b = bodies[m.id]
             val byCid = atts[m.id].orEmpty().filter { it.contentId != null }.associateBy { it.contentId!!.lowercase() }
-            val safe = b?.htmlFile?.let { files?.html(it) }
-                ?.let { html -> HtmlSafety.sanitize(html) { cid -> byCid[cid.lowercase()]?.let { contentUrl(it.id) } } }
-            BodyJson(m.id, b?.text, safe?.html, safe?.remoteImages == true, fetched[m.id] != null)
+            val html = b?.htmlFile?.let { files?.html(it) }
+            // A blank text part beside the HTML says nothing: the HTML's words, or a forward would hold only the snippet.
+            val text = b?.text?.takeUnless(String::isBlank) ?: html?.let { HtmlSafety.text(it).take(ContentFetcher.MAX_TEXT) } ?: b?.text
+            val safe = html?.let { HtmlSafety.sanitize(it) { cid -> byCid[cid.lowercase()]?.let { contentUrl(it.id) } } }
+            BodyJson(m.id, text, safe?.html, safe?.remoteImages == true, fetched[m.id] != null)
         }
     }
 

@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from 'react'
 import { addPeople, knownPeople, ME } from './data'
-import type { Attachment, MailboxId, Message, Person, Thread } from './data'
+import type { Attachment, MailboxId, Message, Named, Person, Thread } from './data'
 import { allThreads, dropThreadsExcept, mergeThreads, setBodies, setChangeSink, setSplitter, threadById } from './store'
 import type { Change, ViewId } from './store'
 import type { Filters, Hit } from './search'
@@ -158,6 +158,17 @@ export function toAttachment(a: AttachmentJson): Attachment {
 }
 
 /**
+ * Someone it went to, by address alone: the service keeps no names from To and Cc, and gives the last one seen for the
+ * address in any mail, which may be what someone else calls them.
+ */
+const address = (p: PersonJson): Named => ({ email: p.email })
+/** The sender as the message's header has them, the name as it may be shown. */
+const named = (p: PersonJson): Named => {
+  const name = shownName(p.name ?? '').trim()
+  return { ...(name ? { name } : {}), email: p.email }
+}
+
+/**
  * The service's threads as the UI's: people become ids (the account's own address is ME), each message's body is
  * its snippet until its body is loaded (`loaded` false), and its listed files are attachments. A thread whose
  * messages the page left out keeps its latest.
@@ -192,7 +203,8 @@ export function toThreads(pages: readonly ThreadsJson[]): { threads: Thread[]; p
         const ids = [...new Set([...to.map(idOf), ...cc])]
         const attachments = files?.length ? files.map(toAttachment) : undefined
         const fromName = shownName(from?.name ?? '').trim() || undefined
-        return { id, from: idOf(from), ...(fromName ? { fromName } : {}), to: ids.length ? ids : [ME], ...(cc.length ? { cc } : {}), at: at(when), body: body ?? '', loaded: false, ...(attachments ? { attachments } : {}), ...(messageId ? { messageId } : {}), ...(picture && /^[0-9a-f]{64}$/.test(picture) ? { picture: senderPictureUrl(picture) } : {}) }
+        const header = { ...(from ? { from: named(from) } : {}), to: to.map(address), cc: copied.map(address) }
+        return { id, header, from: idOf(from), ...(fromName ? { fromName } : {}), to: ids.length ? ids : [ME], ...(cc.length ? { cc } : {}), at: at(when), body: body ?? '', loaded: false, ...(attachments ? { attachments } : {}), ...(messageId ? { messageId } : {}), ...(picture && /^[0-9a-f]{64}$/.test(picture) ? { picture: senderPictureUrl(picture) } : {}) }
       }
       const messages: Message[] = t.messages.length
         ? t.messages.map(m => ({ ...message(m.id, m.from, m.to, m.at, m.snippet, m.attachments, m.messageId, m.cc, m.picture), ...(typeof m.first === 'boolean' ? { first: m.first } : {}) }))
