@@ -364,7 +364,7 @@ class ImapOutboxTest {
      * (null: closes the connection without a word, as a lost one would). Counts the messages handed over. With [auth],
      * it offers AUTH PLAIN and answers the sign-in with that (empty: closes the connection; "silent": says nothing).
      */
-    private fun smtpServer(afterData: String?, rcpt: String = "250 ok", auth: String? = null): Pair<Int, java.util.concurrent.atomic.AtomicInteger> {
+    private fun smtpServer(afterData: String?, rcpt: String = "250 ok", auth: String? = null, size: String? = null, cutAfter: Int = Int.MAX_VALUE): Pair<Int, java.util.concurrent.atomic.AtomicInteger> {
         val socket = ServerSocket(0)
         val handed = java.util.concurrent.atomic.AtomicInteger()
         Thread {
@@ -378,12 +378,15 @@ class ImapOutboxTest {
                         say("220 fake ESMTP")
                         while (true) {
                             val line = input.readLine() ?: break
+                            if (line.startsWith("MAIL")) senders += line
                             when {
-                                line.startsWith("EHLO") -> { say("250-fake"); if (auth != null) say("250-AUTH PLAIN"); say("250 8BITMIME") }
+                                line.startsWith("EHLO") -> { say("250-fake"); if (auth != null) say("250-AUTH PLAIN"); if (size != null) say("250-SIZE $size"); say("250 8BITMIME") }
                                 line.startsWith("AUTH") && auth != null -> if (auth == "") break else if (auth != "silent") say(auth)
                                 line.startsWith("DATA") -> {
                                     say("354 go ahead")
-                                    while (input.readLine().let { it != null && it != "." }) Unit
+                                    var lines = 0
+                                    while (input.readLine().let { it != null && it != "." } && ++lines < cutAfter) Unit
+                                    if (lines >= cutAfter) { c.setSoLinger(true, 0); break }
                                     handed.incrementAndGet()
                                     if (afterData == null) break else say(afterData)
                                 }
@@ -400,7 +403,64 @@ class ImapOutboxTest {
         return socket.localPort to handed
     }
 
+    /** What the made-up servers heard of who a message is from. */
+    private val senders = java.util.concurrent.CopyOnWriteArrayList<String>()
+
     private val closers = mutableListOf<() -> Unit>()
+
+    private val files by lazy { org.liberationdata.mail.store.OutgoingFiles(store, dir) }
+    private fun withFiles(c: ImapConnection = connection()) =
+        ImapOutbox(c, store, acct, nameFor = { "Ada" }, log = { logged += it }, sentChecks = listOf(Duration.ofMillis(50)), filesOf = files::forSending)
+    private fun attach(name: String, size: Int) = kotlin.random.Random(size).nextBytes(size).let { files.keep(name, it.inputStream()).id to it }
+    private fun hello(vararg ids: String) = SendRequest(to = "tess@example.com", subject = "Plans", text = "Hi", html = "<p>Hi</p>", sendId = "send-id-0123456789", attachments = ids.toList())
+    private fun filesIn(m: MimeMessage) = (m.content as MimeMultipart).let { p -> (1 until p.count).map { i -> p.getBodyPart(i).let { it.fileName to it.inputStream.readAllBytes().toList() } } }
+
+    @Test
+    fun `files go over SMTP, and are on the copy in Sent`() {
+        folder("Sent")
+        val (a, one) = attach("Πρόγραμμα.bin", 300_000)
+        val (b, two) = attach("empty.bin", 0)
+        withFiles().send(acct, hello(a, b))
+        val expected = listOf("Πρόγραμμα.bin" to one.toList(), "empty.bin" to two.toList())
+        assertEquals(expected, filesIn(received().single()))
+        assertEquals(expected, filesIn(sent().single().mimeMessage))
+    }
+
+    @Test
+    fun `a message over what the server takes isn't handed over, and one within it says its size`() {
+        val (port, handed) = smtpServer("250 ok", auth = "235 ok", size = "200000")
+        val out = withFiles(connection(settings.copy(smtpPort = port)))
+        val limit = out.filesLimit(acct)!!
+        assertTrue(limit in 90_000..146_000, "$limit")
+        val (fits, _) = attach("fits.bin", limit.toInt())
+        val (big, _) = attach("big.bin", 160_000)
+        val e = assertFailsWith<SendRefusedException> { out.send(acct, hello(big)) }
+        assertEquals("The message is 0.2 MB with its files, and 127.0.0.1 takes 0.2 MB at most, so nothing was sent. Remove a file, or send it another way.", e.message)
+        assertEquals(0, handed.get())
+        assertTrue(senders.isEmpty())
+        folder("Sent")
+        out.send(acct, hello(fits))
+        assertEquals(1, handed.get())
+        assertContains(senders.single(), Regex(" SIZE=1\\d{5}$"))
+    }
+
+    @Test
+    fun `a server that says no limit, or doesn't answer, has none known`() {
+        assertNull(withFiles(connection(settings.copy(smtpPort = smtpServer("250 ok").first))).filesLimit(acct))
+        assertNull(withFiles(connection(settings.copy(smtpPort = smtpServer("250 ok", size = "0").first))).filesLimit(acct))
+        assertNull(withFiles(connection(settings.copy(smtpPort = 1))).filesLimit(acct))
+    }
+
+    @Test
+    fun `cut off part way through the files, it surely didn't go, and after its end it may have`() {
+        val (a, _) = attach("a.bin", 12_000_000)
+        val cut = withFiles(connection(settings.copy(smtpPort = smtpServer("250 ok", auth = "235 ok", cutAfter = 1000).first)))
+        assertContains(assertFailsWith<NotSentException> { cut.send(acct, hello(a)) }.message!!, "lost while the files were on their way")
+        val lost = withFiles(connection(settings.copy(smtpPort = smtpServer(null, auth = "235 ok").first)))
+        assertFailsWith<SendUncertainException> { lost.send(acct, hello(a)) }
+        val full = withFiles(connection(settings.copy(smtpPort = smtpServer("552 too big", auth = "235 ok").first)))
+        assertContains(assertFailsWith<SendRefusedException> { full.send(acct, hello(a)) }.message!!, "as too big (SMTP 552), so nothing was sent.")
+    }
 
     @AfterTest
     fun closeServers() = closers.forEach { it() }

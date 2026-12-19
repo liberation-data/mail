@@ -4,7 +4,10 @@ import com.fasterxml.jackson.core.JsonProcessingException
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import org.liberationdata.mail.sync.HistoryChange
+import java.io.ByteArrayInputStream
 import java.io.IOException
+import java.io.InputStream
+import java.io.SequenceInputStream
 import java.net.ConnectException
 import java.net.URI
 import java.net.URLEncoder
@@ -12,8 +15,12 @@ import java.net.http.HttpClient
 import java.net.http.HttpConnectTimeoutException
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
+import java.net.http.HttpTimeoutException
 import java.nio.charset.StandardCharsets
 import java.time.Duration
+import java.util.Base64
+import java.util.Collections
+import java.util.UUID
 import java.util.concurrent.ThreadLocalRandom
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.locks.ReentrantLock
@@ -222,27 +229,34 @@ class GmailClient(
     }
 
     /**
-     * Sends [raw] (an RFC 5322 message, base64url: [Outgoing.raw]) as the account, in Gmail's thread [threadId] when
-     * it is a reply. Gives Gmail's id for the sent message.
+     * Sends [mail] as the account, in Gmail's thread [threadId] when it is a reply. Gives Gmail's id for the sent
+     * message. One over [UPLOAD_OVER] goes to the upload address, its files read from the disk as it goes; a smaller one
+     * in the JSON itself, as `raw` (base64url).
      *
      * Never retried once it may have gone: a connection lost (not one never made) or a 5xx throws [SendUncertainException], since Gmail
-     * may have sent it before the answer was lost, and sending again would send it twice. Only an answer that says
+     * may have sent it before the answer was lost, and sending again would send it twice. (An upload that stopped before
+     * its end surely didn't: Gmail never had a whole message.) Only an answer that says
      * it wasn't taken (429, a rate-limit 403, an expired token's 401) is tried again.
      *
      * [deadline] (System.nanoTime) is when the app stops waiting for the answer: no try starts after it
      * ([SendTooSlowException], nothing sent), and a try's answer is waited for only until then (uncertain once it
      * has gone), so the message can't go after the app has said it may not have.
      */
-    fun send(raw: String, threadId: String?, deadline: Long? = null): String {
-        val body = json.writeValueAsString(buildMap { put("raw", raw); threadId?.let { put("threadId", it) } })
+    fun send(mail: WrittenMail, threadId: String?, deadline: Long? = null): String {
+        val upload = mail.takeIf { it.size > UPLOAD_OVER }
+        val body = json.writeValueAsString(messageJson(if (upload == null) raw(mail) else null, threadId))
         // Gmail took it (HTTP 200): an answer that can't be read doesn't mean it wasn't sent.
         val answer = try {
-            request("POST", "/messages/send", SEND_UNITS, urgent = true, body = body, deadline = deadline)
+            request("POST", "/messages/send", SEND_UNITS, urgent = true, body = body, deadline = deadline, upload = upload)
         } catch (e: JsonProcessingException) {
             throw SendUncertainException("Gmail's answer couldn't be read")
         }
         return answer.path("id").asText().ifBlank { throw SendUncertainException("Gmail's answer had no message id") }
     }
+
+    private fun raw(mail: WrittenMail) = Base64.getUrlEncoder().withoutPadding().encodeToString(mail.bytes())
+
+    private fun messageJson(raw: String?, threadId: String?): Map<String, String> = buildMap { raw?.let { put("raw", it) }; threadId?.let { put("threadId", it) } }
 
     // ---- drafts (#43): a draft's copy in the account's Drafts ------------------------------------------------------
 
@@ -294,24 +308,26 @@ class GmailClient(
     }
 
     /**
-     * drafts.send of draft [id], as [raw] (the message as sending builds it): Gmail sends it and removes the draft
+     * drafts.send of draft [id], as [mail] (the message as sending builds it): Gmail sends it and removes the draft
      * (Gmail's drafts guide, "Send drafts": a message supplied in the request is what is sent, not the stored copy). As
      * [send]: never tried again once it may have gone, and not after [deadline]. Gives the sent message's id; a
      * [GmailException] 404 when the draft is gone (nothing was sent).
      */
-    fun sendDraft(id: String, raw: String, threadId: String?, deadline: Long? = null): String {
+    fun sendDraft(id: String, mail: WrittenMail, threadId: String?, deadline: Long? = null): String {
+        val upload = mail.takeIf { it.size > UPLOAD_OVER }
+        val body = draftBody(id, if (upload == null) raw(mail) else null, threadId)
         val answer = try {
-            request("POST", "/drafts/send", SEND_UNITS, urgent = true, body = draftBody(id, raw, threadId), deadline = deadline)
+            request("POST", "/drafts/send", SEND_UNITS, urgent = true, body = body, deadline = deadline, upload = upload)
         } catch (e: JsonProcessingException) {
             throw SendUncertainException("Gmail's answer couldn't be read")
         }
         return answer.path("id").asText().ifBlank { throw SendUncertainException("Gmail's answer had no message id") }
     }
 
-    private fun draftBody(id: String?, raw: String, threadId: String?): String = json.writeValueAsString(
+    private fun draftBody(id: String?, raw: String?, threadId: String?): String = json.writeValueAsString(
         buildMap {
             id?.let { put("id", it) }
-            put("message", buildMap { put("raw", raw); threadId?.let { put("threadId", it) } })
+            put("message", messageJson(raw, threadId))
         },
     )
 
@@ -390,10 +406,14 @@ class GmailClient(
     /**
      * One call to Gmail. A GET, or an [idempotent] write (a label change), is retried on a dropped connection, a 429
      * or a 5xx; any other write (a send) is never retried once it may have reached Gmail.
+     *
+     * With [upload], the message itself goes to Gmail's upload address, after [body] (the JSON about it), in one
+     * multipart/related request (uploadType=multipart: one request is one try, as any send), and it has until
+     * [deadline], not a minute.
      */
     private fun request(
         method: String, path: String, cost: Int, urgent: Boolean = false, body: String? = null, deadline: Long? = null,
-        idempotent: Boolean = false,
+        idempotent: Boolean = false, upload: WrittenMail? = null,
     ): JsonNode {
         require(method == "GET" || WRITES.any { it.matches("$method ${path.substringBefore('?')}") }) { "not a write this client makes: $method $path" }
         val write = method != "GET" && !idempotent
@@ -410,12 +430,13 @@ class GmailClient(
             val bearer = token.accessToken()
             val left = deadline?.let { Duration.ofNanos(it - System.nanoTime()) }
             if (left != null && left.toMillis() < 1) throw SendTooSlowException()
-            val req = HttpRequest.newBuilder(URI.create(base + path))
-                .timeout(minOf(Duration.ofSeconds(60), left ?: Duration.ofSeconds(60)))
+            val req = HttpRequest.newBuilder(URI.create(if (upload == null) base + path else "$uploadBase$path?uploadType=multipart"))
+                .timeout(if (upload != null && left != null) left else minOf(Duration.ofSeconds(60), left ?: Duration.ofSeconds(60)))
                 .header("Authorization", "Bearer $bearer")
                 .header("Accept", "application/json")
                 .apply {
                     when {
+                        upload != null -> related(upload, body.orEmpty()).let { (type, publisher) -> header("Content-Type", type).method(method, publisher) }
                         body == null && method == "GET" -> GET()
                         // drafts.delete has no body.
                         body == null -> method(method, HttpRequest.BodyPublishers.noBody())
@@ -428,8 +449,14 @@ class GmailClient(
             val res = try {
                 http.send(req, HttpResponse.BodyHandlers.ofString())
             } catch (e: IOException) {
+                // A file wasn't as it was recorded: the rest wasn't handed over, so Gmail never had a whole message.
+                upload?.failure?.let { throw it }
                 // No connection was made (this computer is offline, say): the request never left, so nothing was sent.
                 if (write && (e is ConnectException || e is HttpConnectTimeoutException)) throw e
+                if (write && upload?.whole == false) {
+                    throw if (e is HttpTimeoutException) SendTooSlowException()
+                    else NotSentException("Nothing was sent: the connection to Gmail was lost while the files were on their way. Try again in a moment.")
+                }
                 if (write) throw SendUncertainException("the connection to Gmail failed", e)
                 if (silentSince == null) silentSince = System.currentTimeMillis()
                 if (++attempt > retries) throw e
@@ -458,6 +485,28 @@ class GmailClient(
                 else -> throw GmailException(status, "Gmail HTTP $status: ${reason(res.body())}")
             }
         }
+    }
+
+    /** [base]'s upload address: the same path under /upload. */
+    private val uploadBase = URI.create(base).let { "${it.scheme}://${it.rawAuthority}/upload${it.rawPath}" }
+
+    /** An upload's request: its Content-Type, and its body, [about] (JSON) then [mail], read as it is sent. */
+    private fun related(mail: WrittenMail, about: String): Pair<String, HttpRequest.BodyPublisher> {
+        val boundary = "upload-" + UUID.randomUUID()
+        val before = "--$boundary\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n$about\r\n--$boundary\r\nContent-Type: message/rfc822\r\n\r\n".toByteArray()
+        val after = "\r\n--$boundary--\r\n".toByteArray()
+        val publisher = HttpRequest.BodyPublishers.ofInputStream {
+            SequenceInputStream(Collections.enumeration(listOf(ByteArrayInputStream(before), Ending(mail.open()), ByteArrayInputStream(after))))
+        }
+        // Its length said beforehand: a body that stops short is then a broken request, never a shorter message.
+        return "multipart/related; boundary=\"$boundary\"" to HttpRequest.BodyPublishers.fromPublisher(publisher, before.size + mail.size + after.size)
+    }
+
+    /** [from], ending where it fails: the client takes the body for too short, and [WrittenMail.failure] says why. */
+    private class Ending(private val from: InputStream) : InputStream() {
+        override fun read(): Int = try { from.read() } catch (_: IOException) { -1 }
+        override fun read(b: ByteArray, off: Int, len: Int): Int = try { from.read(b, off, len) } catch (_: IOException) { -1 }
+        override fun close() = from.close()
     }
 
     /**
@@ -528,6 +577,9 @@ class GmailClient(
 
         /** threads.modify, threads.trash and threads.untrash cost 10 units; messages.modify, .trash and .untrash 5: the larger for all. */
         const val MODIFY_UNITS = 10
+
+        /** A message bigger than this goes by the upload address, which Gmail's guide is for past 5 MB. */
+        const val UPLOAD_OVER = 5_000_000L
 
         /** messages.send's quota cost, and drafts.send's. */
         const val SEND_UNITS = 100

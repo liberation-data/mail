@@ -70,6 +70,8 @@ class ImapConnection(
         p["$k.port"] = settings.imapPort.toString()
         p["$k.connectiontimeout"] = connectTimeoutMillis.toString()
         p["$k.timeout"] = readTimeoutMillis.toString()
+        // A message bigger than this is written to the server as it is read (an APPEND with files), not held whole first.
+        p["$k.appendbuffersize"] = (64 * 1024).toString()
         // Reading never sets \Seen: bodies are fetched with BODY.PEEK.
         p["$k.peek"] = "true"
         if (settings.imapSecurity == Security.SSL) p["$k.ssl.checkserveridentity"] = "true"

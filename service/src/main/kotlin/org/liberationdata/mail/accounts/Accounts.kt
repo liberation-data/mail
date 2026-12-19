@@ -39,6 +39,7 @@ import org.liberationdata.mail.store.AccountNode
 import org.liberationdata.mail.store.Changes
 import org.liberationdata.mail.store.ContentFiles
 import org.liberationdata.mail.store.MailStore
+import org.liberationdata.mail.store.OutgoingFiles
 import org.liberationdata.mail.store.SendNode
 import org.liberationdata.mail.store.OwnerOnly
 import org.liberationdata.mail.sync.ContentFetcher
@@ -327,9 +328,11 @@ class Accounts(
     private val log: (String) -> Unit = ::println,
     /** How the sends went, kept in the store, through a restart and signing in to an account again: what may have gone is never sent again unasked. */
     private val outcomes: OnceOutbox.Outcomes = OnceOutbox.Outcomes(store),
+    /** The files to send (#137), whichever account they go from. */
+    val outgoing: OutgoingFiles = OutgoingFiles(store, files.root),
     /** Each account's outbox: Gmail's, sending each message once under the name set in Mail. Tests give their own. */
     private val outboxFor: (gmail: GmailClient, sent: () -> Unit, nameFor: (String) -> String?) -> Outbox = { gmail, sent, nameFor ->
-        val g = GmailOutbox(gmail, store, sent = sent, nameFor = nameFor, outcomes = outcomes)
+        val g = GmailOutbox(gmail, store, sent = sent, nameFor = nameFor, outcomes = outcomes, filesOf = outgoing::forSending)
         OnceOutbox(g, g::findSent, outcomes = outcomes)
     },
     /** The user's settings that the service acts on. */
@@ -473,7 +476,7 @@ class Accounts(
         val content = ContentFetcher(ImapContent(connection, store, id), store, files, index, concurrency = 2, log = log, download = { preferences.get().download() })
         val service = Presets.label(settings)
         // Sent over SMTP, its copy kept in Sent; each message once, as Gmail's (a lost answer looked for in Sent).
-        val imapOutbox = ImapOutbox(connection, store, id, nameFor = ::nameOf, log = log, syncSoon = { syncNow.offer(Unit) }, outcomes = outcomes)
+        val imapOutbox = ImapOutbox(connection, store, id, nameFor = ::nameOf, log = log, syncSoon = { syncNow.offer(Unit) }, outcomes = outcomes, filesOf = outgoing::forSending)
         val outbox = OnceOutbox(imapOutbox, imapOutbox::findSent, service = service, outcomes = outcomes)
         // Push: a second connection of its own, waiting in IDLE on the Inbox, that wakes the sync when mail comes.
         val idleConnection = ImapConnection(settings, { signIns.get(entry.secretName) }, readTimeoutMillis = ImapIdle.READ_TIMEOUT_MILLIS)

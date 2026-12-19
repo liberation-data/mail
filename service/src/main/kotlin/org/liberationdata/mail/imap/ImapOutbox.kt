@@ -13,16 +13,21 @@ import org.eclipse.angus.mail.smtp.SMTPAddressFailedException
 import org.eclipse.angus.mail.smtp.SMTPSendFailedException
 import org.eclipse.angus.mail.smtp.SMTPTransport
 import org.liberationdata.mail.gmail.Address
+import org.liberationdata.mail.gmail.FilesOf
 import org.liberationdata.mail.gmail.Ids
 import org.liberationdata.mail.gmail.Mapping
+import org.liberationdata.mail.gmail.NO_FILES
 import org.liberationdata.mail.gmail.NotSentException
 import org.liberationdata.mail.gmail.OnceOutbox
 import org.liberationdata.mail.gmail.Outbox
 import org.liberationdata.mail.gmail.Outgoing
 import org.liberationdata.mail.gmail.SendRefusedException
 import org.liberationdata.mail.gmail.SendRequest
+import org.liberationdata.mail.gmail.SendTime
 import org.liberationdata.mail.gmail.SendTooSlowException
 import org.liberationdata.mail.gmail.SendUncertainException
+import org.liberationdata.mail.gmail.WrittenMail
+import org.liberationdata.mail.gmail.megabytes
 import org.liberationdata.mail.gmail.message
 import org.liberationdata.mail.gmail.recipients
 import org.liberationdata.mail.html.HtmlSafety
@@ -30,7 +35,7 @@ import org.liberationdata.mail.store.DraftNode
 import org.liberationdata.mail.store.MailStore
 import org.liberationdata.mail.store.SendNode
 import java.io.ByteArrayInputStream
-import java.nio.charset.StandardCharsets
+import java.io.OutputStream
 import java.time.Duration
 import java.time.Instant
 import java.time.ZoneId
@@ -41,7 +46,7 @@ import kotlin.concurrent.withLock
 /*
  * Sending from an IMAP account (Zoho Mail, iCloud Mail, any server): SMTP, then a copy in Sent.
  *
- * The message is the one Gmail's outbox sends ([Outgoing.rfc5322]): From with the account's name as set in Mail (an
+ * The message is the one Gmail's outbox sends ([Outgoing.written]): From with the account's name as set in Mail (an
  * IMAP account has no provider name for the person, so else the address alone), To and Cc, a reply's In-Reply-To and
  * References from the answered message as stored (or as it was, if it has been filed or deleted elsewhere since), and a Message-ID made from the send id. Those exact bytes go over
  * SMTP (Angus's transport, never Transport.send, which would rewrite the Message-ID) and, where the server doesn't
@@ -56,6 +61,10 @@ import kotlin.concurrent.withLock
  * files its copy later than the last look leaves two copies in Sent; it is never left with none. The copy is made
  * while the send's time allows; past that, it carries on in the background, and the send is answered. Not made (Mail
  * stopped, or the connection went), it is made after a later sync round from the message, which is kept until then ([fileWaiting]).
+ *
+ * Files (#137) are read from the disk as the message is handed over, and again for its copy in Sent. A message over what
+ * the server says it takes (SIZE, RFC 1870, asked anew with each connection) isn't handed over at all. One that stops
+ * part way (a file not as it was, no time left, the connection gone) was never whole there, so it surely didn't go.
  *
  * The password is the account's app password (the same as IMAP), read from the keyring as the send connects. iCloud's
  * SMTP signs in with the whole address, whatever IMAP signs in with. A password the server turns down for good (5xx, as
@@ -89,6 +98,7 @@ class ImapOutbox(
     private val sentChecks: List<Duration>? = null,
     /** Told as a message is about to go, when the server has taken it, and when its copy is in Sent. */
     private val outcomes: OnceOutbox.Outcomes = OnceOutbox.Outcomes(),
+    private val filesOf: FilesOf = NO_FILES,
 ) : Outbox {
     private val settings get() = connection.settings
     private val service get() = Presets.label(settings)
@@ -100,12 +110,39 @@ class ImapOutbox(
     /** The SMTP server turned down the password Mail has: nothing is sent until the account is signed in to again. */
     val refused: Boolean get() = refusedPassword != null
 
+    /** The most bytes a message may have, as the SMTP server last said (SIZE): 0, no limit; null, not known. */
+    @Volatile private var takes: Long? = null
+
+    private val port get() = settings.smtpPort ?: if (settings.smtpSecurity == Security.STARTTLS) 587 else 465
+
+    /** [takes] less what base64 adds; asked now if it isn't known, without signing in. Null: no limit said, or no answer. */
+    override fun filesLimit(account: String): Long? {
+        if (takes == null) settings.smtpHost?.let { host ->
+            val transport = session(host, port, signIn = false).getTransport(protocol) as SMTPTransport
+            try {
+                transport.connect(host, port, null, null)
+                takes = sizeOf(transport)
+            } catch (e: MessagingException) {
+                log("$service: couldn't ask how large a message may be (${(e.cause ?: e).javaClass.simpleName})")
+            } finally {
+                runCatching { transport.close() }
+            }
+        }
+        return takes?.takeIf { it > 0 }?.let(WrittenMail::filesWithin)
+    }
+
+    private fun sizeOf(transport: SMTPTransport): Long = transport.getExtensionParameter("SIZE")?.trim()?.toLongOrNull()?.coerceAtLeast(0) ?: 0
+
     override fun send(account: String, request: SendRequest): String {
-        val deadline = System.nanoTime() + within.toNanos()
+        val started = System.nanoTime()
         val recipients = request.recipients()
         val host = settings.smtpHost
             ?: throw SendRefusedException("Mail has no SMTP server for $email, so it can't send from it. Sign in to it again in Settings › Accounts and fill in its SMTP server.")
-        val port = settings.smtpPort ?: if (settings.smtpSecurity == Security.STARTTLS) 587 else 465
+        val files = filesOf(request.attachments)
+        val more = SendTime.forFiles(files)
+        val deadline = started + (within + more).toNanos()
+        // The server may look through the files before it answers.
+        val answer = stepTimeout + more.dividedBy(4)
         val reply = request.inReplyTo?.let { id ->
             store.answered(account, id, request.draft?.let(store::draft))
                 ?: throw SendRefusedException("The message this replies to isn't in this account.")
@@ -117,15 +154,16 @@ class ImapOutbox(
             references = reply?.references.orEmpty(),
             // Always one, with or without a send id: the copy in Sent is found by it.
             messageId = Outgoing.messageIdFor(request.sendId ?: UUID.randomUUID().toString(), email),
+            files = files,
         )
-        val bytes = Outgoing.rfc5322(message).toByteArray(StandardCharsets.UTF_8)
+        val mail = Outgoing.written(message)
         // IMAP turned the password down already: SMTP, with the same one, would too.
         if (connection.refused) throw SendRefusedException(REFUSED.format(service))
         val password = connection.password() ?: throw SendRefusedException("Mail has no password for $email. Sign in to it again in Settings › Accounts.")
         if (refusedPassword == password.hashCode()) throw SendRefusedException(refusedWords())
 
-        val session = session(host, port)
-        val mime = MimeMessage(session, ByteArrayInputStream(bytes))
+        val session = session(host, port, answer)
+        val mime = mime(session, mail)
         val to = (recipients.to + recipients.cc).map { InternetAddress(it.email) }.toTypedArray()
         val transport = session.getTransport(protocol) as SMTPTransport
         try {
@@ -147,11 +185,19 @@ class ImapOutbox(
                 log("$service: couldn't sign in to send (${(e.cause ?: e).javaClass.simpleName})")
                 throw NotSentException("Nothing was sent: " + ImapConnection.explain(e, settings, host, port).message)
             }
+            takes = sizeOf(transport)
+            takes?.takeIf { it > 0 && mail.size > it }?.let {
+                val why = "The message is ${megabytes(mail.size)}${if (files.isEmpty()) "" else " with its files"}, and $service takes ${megabytes(it)} at most, so nothing was sent."
+                throw SendRefusedException(if (files.isEmpty()) why else "$why Remove a file, or send it another way.")
+            }
+            // Said with the sender's address, so a server that has no room for it says so before it is handed over.
+            if (mail.hasFiles && transport.supportsExtension("SIZE")) session.properties["mail.$protocol.mailextension"] = "SIZE=${mail.size}"
             // From here it may go: kept first, so a stop from now on is never taken for a message not sent.
             outcomes.leaving(account, request)
             // Too little time left to hand it over and hear back: it could go after the app has stopped waiting.
-            if (System.nanoTime() > deadline - stepTimeout.toNanos() * 2) throw SendTooSlowException()
+            if (System.nanoTime() > deadline - (stepTimeout.multipliedBy(2) + more).toNanos()) throw SendTooSlowException()
             try {
+                (mime as? FilesMime)?.until = deadline - answer.toNanos()
                 transport.sendMessage(mime, to)
             } catch (e: SendFailedException) {
                 // Turned down before it was taken (an address, the sender, or the message at its end): it didn't go.
@@ -161,22 +207,46 @@ class ImapOutbox(
                 val codes = chain.mapNotNull { (it as? SMTPSendFailedException)?.returnCode ?: (it as? SMTPAddressFailedException)?.returnCode } +
                     listOfNotNull(transport.lastReturnCode.takeIf { chain.none { c -> c is SMTPSendFailedException || c is SMTPAddressFailedException } })
                 if (codes.isEmpty() || codes.any { it !in 400..599 }) {
+                    stoppedShort(mail)
                     throw SendUncertainException("the connection to $service was lost while sending")
                 }
                 val bad = e.invalidAddresses.orEmpty().map { (it as? InternetAddress)?.address ?: it.toString() }
                 val code = codes.first()
-                throw if (bad.isNotEmpty()) SendRefusedException("$service wouldn't send to ${bad.joinToString(", ")}. Check the address; nothing was sent.")
+                throw if (code == 552 && mail.hasFiles) SendRefusedException("$service turned the message down as too big (SMTP 552), so nothing was sent. Remove a file, or send it another way.")
+                else if (bad.isNotEmpty()) SendRefusedException("$service wouldn't send to ${bad.joinToString(", ")}. Check the address; nothing was sent.")
                 else NotSentException("$service turned the message down (SMTP $code), so nothing was sent. Try again later, or send it from $service itself.")
             } catch (e: MessagingException) {
+                stoppedShort(mail)
                 // The connection went while the message was being handed over: it may have gone.
                 throw SendUncertainException("the connection to $service was lost while sending", e.cause ?: e)
             }
             outcomes.taken(account, request, filed = false)
+            (mime as? FilesMime)?.until = null
         } finally {
             runCatching { transport.close() }
         }
         log("Sent a message from $email through $service")
-        return fileInSent(request, mime, message.messageId!!, deadline)
+        return fileInSent(request, mime, message.messageId!!, minOf(deadline, System.nanoTime() + within.toNanos()))
+    }
+
+    /** A message with files that wasn't handed over to its end: the server never had it whole, so it surely didn't go. */
+    private fun stoppedShort(mail: WrittenMail) {
+        if (!mail.hasFiles) return
+        mail.failure?.let { throw it }
+        if (!mail.whole) throw NotSentException("Nothing was sent: the connection to $service was lost while the files were on their way. Try again in a moment.")
+    }
+
+    private fun mime(session: Session, mail: WrittenMail): MimeMessage =
+        if (mail.hasFiles) FilesMime(session, mail) else MimeMessage(session, ByteArrayInputStream(mail.bytes()))
+
+    /** [mail] for Angus, which asks a message to write itself: its body read from the disk each time, not past [until] (System.nanoTime). */
+    private class FilesMime(session: Session, private val mail: WrittenMail) : MimeMessage(session, ByteArrayInputStream(mail.headers)) {
+        @Volatile var until: Long? = null
+
+        override fun writeTo(os: OutputStream, ignoreList: Array<String>?) {
+            mail.open(until).use { it.copyTo(os, 64 * 1024) }
+            os.flush()
+        }
     }
 
     /**
@@ -225,6 +295,7 @@ class ImapOutbox(
                 val request = SendRequest(
                     to = draft?.to.orEmpty(), cc = draft?.cc, subject = draft?.subject.orEmpty(), text = HtmlSafety.text(draft?.html.orEmpty()), html = draft?.html.orEmpty(),
                     inReplyTo = draft?.inReplyTo, sendId = sent.sendId, draft = sent.draft,
+                    attachments = draft?.attachments.orEmpty(),
                 )
                 val id = if (draft == null || System.currentTimeMillis() - sent.at > GIVE_UP.toMillis()) {
                     log("$service: the copy of a sent message can't be made, so it isn't in Sent unless the server put it there")
@@ -240,9 +311,9 @@ class ImapOutbox(
     /** [request], as kept in [draft], as the message [sent] was: the same Message-ID, answering the same message, dated when it went. */
     private fun copy(request: SendRequest, sent: SendNode, draft: DraftNode): MimeMessage {
         val reply = request.inReplyTo?.let { store.answered(account, it, draft) }
-        val message = request.message(Address(email, nameFor(email)), request.recipients(), reply?.messageId, reply?.references.orEmpty())
+        val message = request.message(Address(email, nameFor(email)), request.recipients(), reply?.messageId, reply?.references.orEmpty(), files = filesOf(request.attachments))
         val date = Instant.ofEpochMilli(sent.at).atZone(ZoneId.systemDefault())
-        return MimeMessage(Session.getInstance(Properties()), ByteArrayInputStream(Outgoing.rfc5322(message, date).toByteArray(StandardCharsets.UTF_8)))
+        return mime(Session.getInstance(Properties()), Outgoing.written(message, date))
     }
 
     private fun file(mime: MimeMessage, messageId: String, checks: List<Duration> = sentChecks ?: checksFor(settings.service)): String? {
@@ -304,17 +375,18 @@ class ImapOutbox(
 
     private val protocol get() = if (settings.smtpSecurity == Security.SSL) "smtps" else "smtp"
 
-    private fun session(host: String, port: Int): Session {
+    /** [step]: how long the server may take to answer. [signIn] false: for asking what it takes only ([filesLimit]). */
+    private fun session(host: String, port: Int, step: Duration = stepTimeout, signIn: Boolean = true): Session {
         val p = Properties()
         val k = "mail.$protocol"
         p["mail.transport.protocol"] = protocol
         p["$k.host"] = host
         p["$k.port"] = port.toString()
-        p["$k.auth"] = "true"
+        p["$k.auth"] = signIn.toString()
         // The envelope's sender: the account's own address, as in From.
         p["$k.from"] = email
         p["$k.connectiontimeout"] = connectTimeout.toMillis().toString()
-        p["$k.timeout"] = stepTimeout.toMillis().toString()
+        p["$k.timeout"] = step.toMillis().toString()
         p["$k.writetimeout"] = stepTimeout.toMillis().toString()
         when (settings.smtpSecurity) {
             Security.SSL -> p["$k.ssl.checkserveridentity"] = "true"

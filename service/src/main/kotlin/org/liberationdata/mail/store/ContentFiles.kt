@@ -91,5 +91,7 @@ class ContentFiles(val root: Path) {
         const val BODIES = "bodies"
         const val FILES = "files"
         const val PICTURES = "pictures"
+        /** Files to send ([OutgoingFiles]), named by their ids. */
+        const val OUTGOING = "outgoing"
     }
 }
