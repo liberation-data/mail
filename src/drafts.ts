@@ -640,6 +640,8 @@ export function createDrafts({
       return pending.size > 0
     },
     remove,
+    /** Whether it was deleted or sent from here, and not kept again since. */
+    removed: (id: string): boolean => gone.has(id),
     /**
      * Its message was sent: forgotten here. The service forgot it as the send succeeded; it is asked again, as a
      * service from before drafts, or the made-up mail's memory, wouldn't have.
