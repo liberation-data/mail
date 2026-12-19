@@ -4,8 +4,9 @@
 // Never the real mailbox: a database, token and OAuth client path in a temp folder, so no account is signed in and
 // nothing goes to Gmail.
 //
-//   1. the app starts its own service, the page loads in service mode and reaches it through mail-app://mail/api, the
-//      window is titled by the page, and quitting leaves no JVM;
+//   1. the app starts its own service, its window showing (the start page) before the service answers (#51), the page
+//      loads in service mode and reaches it through mail-app://mail/api, the window is titled by the page, and quitting
+//      leaves no JVM;
 //   2. with a Mail service already serving that database, the app uses it, and leaves it running at quit;
 //   3. with Mail's own OAuth client bundled (#40, release.yml writes service/oauth-client.json), the service it starts
 //      signs in with that one, when no MAIL_OAUTH_CLIENT is set and the home folder has no client of the person's own
@@ -219,6 +220,11 @@ async function owned() {
   assert.equal(r.packaged, !!packaged, packaged ? 'the packaged app runs as packaged' : 'the app runs from source')
   if (process.env.MAIL_E2E_VERSION) assert.equal(r.version, process.env.MAIL_E2E_VERSION, 'the app says the version it was built as')
   checkSpellcheck(r.spellcheck)
+  // The window first, on the start page, while the service starts: seconds of a JVM, against a window's first paint.
+  const { windowShown, serviceAnswered } = r.timings ?? {}
+  assert.ok(Number.isFinite(windowShown) && Number.isFinite(serviceAnswered), `the app says when: ${JSON.stringify(r.timings)}`)
+  assert.ok(windowShown < serviceAnswered, `the window showed (${windowShown} ms) before the service answered (${serviceAnswered} ms)`)
+  console.log(`ok - start: the window showed ${windowShown} ms after launch, the service answered at ${serviceAnswered} ms`)
   const deadline = Date.now() + 10000
   while (alive(r.servicePid) && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 200))
   assert.equal(alive(r.servicePid), false, `the service (pid ${r.servicePid}) stopped when the app quit`)

@@ -81,7 +81,7 @@ The API:
 
 ## The desktop app
 
-`electron/` is Mail as a desktop app, in the house pattern of Drivine Studio and Fornax4j Studio. It starts the Mail service on a free port on 127.0.0.1 (or uses the one already serving the same database, and leaves that running), waits for it to answer, and opens a window on the UI in service mode; the page's `/api/*` goes to the service through the app, so the page needs no port. Quitting stops the service it started; so does killing the app (`electron/MailParentWatch.java` stops the JVM once the app's pid has gone). See [docs/DESKTOP.md](docs/DESKTOP.md).
+`electron/` is Mail as a desktop app, in the house pattern of Drivine Studio and Fornax4j Studio. It opens its window at once on a start page, starts the Mail service behind it on a free port on 127.0.0.1 (or uses the one already serving the same database, and leaves that running), and once the service answers shows the UI in service mode in that window; the page's `/api/*` goes to the service through the app, so the page needs no port. Quitting stops the service it started; so does killing the app (`electron/MailParentWatch.java` stops the JVM once the app's pid has gone). See [docs/DESKTOP.md](docs/DESKTOP.md).
 
 ```
 npm run service:build      # the service's jars and a jlinked Java runtime, in electron/service

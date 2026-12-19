@@ -12,6 +12,13 @@ describe('the Linux launcher', () => {
     expect(pkg.build.linux.syncDesktopName).toBe(true)
   })
 
+  it('asks for startup notification, so the dock shows Mail launching until its window comes (#51)', () => {
+    // electron-builder writes StartupWMClass from desktopName by itself, but StartupNotify only when asked; both are
+    // said here, so the entry never depends on what it guesses.
+    expect(pkg.build.linux.desktop.entry.StartupNotify).toBe('true')
+    expect(pkg.build.linux.desktop.entry.StartupWMClass).toBe(pkg.desktopName.replace(/\.desktop$/, ''))
+  })
+
   it('is the entry the packages install, named as the executable', () => {
     expect(pkg.build.linux.executableName ?? pkg.name).toBe(pkg.desktopName.replace(/\.desktop$/, ''))
   })

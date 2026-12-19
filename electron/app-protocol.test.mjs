@@ -187,4 +187,18 @@ describe('guardWindow', () => {
     expect(leave.preventDefault).toHaveBeenCalled()
     expect(open.mock.calls).toEqual([['https://example.com/'], ['mailto:someone@example.com']])
   })
+
+  it('keeps the window on the page as it is now, given a function: the start page comes before it is known (#51)', () => {
+    const contents = new EventEmitter()
+    contents.setWindowOpenHandler = () => {}
+    let page = `${ORIGIN}/`
+    guardWindow(contents, () => page, vi.fn())
+    page = 'http://localhost:5199/'
+    const dev = { url: 'http://localhost:5199/inbox', preventDefault: vi.fn() }
+    contents.emit('will-navigate', dev)
+    expect(dev.preventDefault).not.toHaveBeenCalled()
+    const app = { url: `${ORIGIN}/x`, preventDefault: vi.fn() }
+    contents.emit('will-navigate', app)
+    expect(app.preventDefault).toHaveBeenCalled()
+  })
 })
