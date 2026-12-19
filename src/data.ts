@@ -65,7 +65,7 @@ export interface Message {
    * (GitHub sends as "<whoever acted> <notifications@github.com>"), so the person's one name would be wrong.
    */
   readonly fromName?: string
-  /** Real mail: who it is from and went to as its header says, you among them (as ids, you are only ME): a forward says so. */
+  /** Real mail: who it is from, by name, and the addresses it went to, yours among them (as ids, you are only ME): a forward says so. */
   readonly header?: { readonly from?: Named; readonly to: readonly Named[]; readonly cc: readonly Named[] }
   /** Everyone it went to: To and Cc together, as replies and the list use it. */
   readonly to: readonly string[]

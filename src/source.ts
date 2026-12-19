@@ -157,7 +157,12 @@ export function toAttachment(a: AttachmentJson): Attachment {
   }
 }
 
-/** Someone as the message's header has them, the name as it may be shown. */
+/**
+ * Someone it went to, by address alone: the service keeps no names from To and Cc, and gives the last one seen for the
+ * address in any mail, which may be what someone else calls them.
+ */
+const address = (p: PersonJson): Named => ({ email: p.email })
+/** The sender as the message's header has them, the name as it may be shown. */
 const named = (p: PersonJson): Named => {
   const name = shownName(p.name ?? '').trim()
   return { ...(name ? { name } : {}), email: p.email }
@@ -198,7 +203,7 @@ export function toThreads(pages: readonly ThreadsJson[]): { threads: Thread[]; p
         const ids = [...new Set([...to.map(idOf), ...cc])]
         const attachments = files?.length ? files.map(toAttachment) : undefined
         const fromName = shownName(from?.name ?? '').trim() || undefined
-        const header = { ...(from ? { from: named(from) } : {}), to: to.map(named), cc: copied.map(named) }
+        const header = { ...(from ? { from: named(from) } : {}), to: to.map(address), cc: copied.map(address) }
         return { id, header, from: idOf(from), ...(fromName ? { fromName } : {}), to: ids.length ? ids : [ME], ...(cc.length ? { cc } : {}), at: at(when), body: body ?? '', loaded: false, ...(attachments ? { attachments } : {}), ...(messageId ? { messageId } : {}), ...(picture && /^[0-9a-f]{64}$/.test(picture) ? { picture: senderPictureUrl(picture) } : {}) }
       }
       const messages: Message[] = t.messages.length
