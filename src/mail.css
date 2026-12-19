@@ -1604,16 +1604,19 @@ img.quicklook-picture.photo {
   font-weight: 500;
 }
 
-/* What is happening and the version, on Desk's surface as Mail's window is: no tint from the art. */
+/*
+ * What is happening and the version, on Desk's surface as Mail's window is: no tint from the art. One row, always as
+ * high: what a slow start adds goes beside "Starting Mail", in room that was there, so nothing moves (#63).
+ */
 .splash-footer {
   position: absolute;
   inset: auto 0 0 0;
   display: flex;
-  align-items: flex-end;
+  align-items: center;
   justify-content: space-between;
   gap: var(--desk-space-4);
   box-sizing: border-box;
-  min-height: var(--splash-footer);
+  height: var(--splash-footer);
   padding: var(--desk-space-3) var(--desk-space-5);
   background: var(--desk-surface);
   color: var(--desk-ink);
@@ -1621,12 +1624,14 @@ img.quicklook-picture.photo {
 }
 
 .splash-loading.desk-loading {
-  align-items: flex-start;
+  flex-direction: row;
+  align-items: baseline;
   line-height: 20px;
   min-height: 0;
-  gap: var(--desk-space-1);
+  gap: var(--desk-space-4);
   padding: 0;
   text-align: start;
+  white-space: nowrap;
 }
 
 /* The progress line says it is busy (breathing, under less motion, as Desk's ring does); the words say what. */
@@ -1640,7 +1645,7 @@ img.quicklook-picture.photo {
 }
 
 .splash-loading .desk-loading-slow {
-  max-width: 46ch;
+  max-width: none;
   opacity: 1;
 }
 
