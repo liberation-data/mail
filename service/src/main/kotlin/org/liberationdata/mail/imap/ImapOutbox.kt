@@ -327,11 +327,12 @@ class ImapOutbox(
             uid = connection.folder(name) { f -> find(f, messageId) }
             if (uid != null) break
         }
+        // Not under the changes' lock: with files it can take minutes, and the account's changes and sync would wait for it.
+        // A sync that sees it first keeps it as the message it is, under the same id.
+        val id = uid ?: append(name, mime, messageId) ?: return null
         // Held as a change is, so the sync never compares Sent with the store halfway through.
         return connection.changing.withLock {
             try {
-                if (uid == null) uid = append(name, mime, messageId)
-                val id = uid ?: return@withLock null
                 connection.folder(name) { f ->
                     val fetched = ImapSync.fetchHeaders(f, Role.SENT, f.uidValidity, listOf(id))
                     store.saveFetched(account, fetched.map { Mapping.parse(account, it) })
@@ -343,11 +344,13 @@ class ImapOutbox(
         }
     }
 
-    /** APPENDs [mime] to [name], \Seen: its UID from APPENDUID (UIDPLUS), else found by its Message-ID. */
+    /**
+     * APPENDs [mime] to [name], \Seen: its UID from APPENDUID (UIDPLUS), else found by its Message-ID. On the open folder's
+     * own connection: on the store's, which is asked whether it still works before any use, all the account's reading would wait for it.
+     */
     private fun append(name: String, mime: MimeMessage, messageId: String): Long? {
         mime.setFlags(Flags(Flags.Flag.SEEN), true)
-        val folder = connection.store().getFolder(name) as IMAPFolder
-        val appended = folder.appendUIDMessages(arrayOf(mime))?.firstOrNull()?.uid?.takeIf { it > 0 }
+        val appended = connection.folder(name) { f -> f.appendUIDMessages(arrayOf(mime))?.firstOrNull()?.uid?.takeIf { it > 0 } }
         return appended ?: connection.folder(name) { f -> find(f, messageId) }
     }
 
