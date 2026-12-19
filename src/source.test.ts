@@ -594,7 +594,8 @@ describe('the service, live', () => {
       const listeners: Record<string, (e: unknown) => void> = {}
       const es = { addEventListener: (k: string, l: (e: unknown) => void) => (listeners[k] = l), close: vi.fn() }
       const stop = source.connectEvents(f, () => es as unknown as EventSource, () => {})
-      return { listeners, stop, mail: (...ids: string[]) => listeners.threads!({ data: JSON.stringify({ kind: 'mail', ids }) }) }
+      const tell = (kind: string) => (...ids: string[]) => listeners.threads!({ data: JSON.stringify({ kind, ids }) })
+      return { listeners, stop, mail: tell('mail'), filled: tell('content') }
     }
     const there = (id: string) => store.threadById(id)
     beforeEach(() => store.replaceThreads([]))
@@ -615,6 +616,40 @@ describe('the service, live', () => {
       // Asked for once they were saved, the service's word is taken, whatever it is.
       await answer('/api/threads?ids=t1', page(['t1'], null))
       expect(there('t1')!.mailbox).toBe('inbox')
+    })
+
+    it('files filled in while a conversation was on its way are asked for once it has come, as it was before them (#126)', async () => {
+      const { f, asked, answer, pages } = held()
+      const { filled, stop } = stream(f)
+      const byId = () => asked.filter(u => u.includes('ids='))
+      const loading = source.loadFromService(f)
+      filled('t1', 'elsewhere')
+      expect(byId()).toEqual([])
+      await pages(page(['t1', 't2'], null))
+      await loading
+      expect(byId()).toEqual(['/api/threads?ids=t1'])
+      const with1 = page(['t1'], null)
+      await answer('/api/threads?ids=t1', { ...with1, threads: with1.threads.map(t => ({ ...t, subject: 'Filled in' })) })
+      expect(there('t1')!.subject).toBe('Filled in')
+      // Once; and not one asked for after it was filled in, which came with them.
+      const later = source.refreshThreads(['elsewhere'], f)
+      await answer('/api/threads?ids=elsewhere', page(['elsewhere'], null))
+      await later
+      expect(byId()).toEqual(['/api/threads?ids=t1', '/api/threads?ids=elsewhere'])
+      stop()
+    })
+
+    it('a whole mailbox filled in meanwhile: the newest are kept for a page on its way', async () => {
+      const { f, asked, pages } = held()
+      const { filled, stop } = stream(f)
+      const loading = source.loadFromService(f)
+      filled('first')
+      filled(...Array.from({ length: source.FILLED_KEPT - 1 }, (_, i) => `x${i}`))
+      filled('last')
+      await pages(page(['first', 'last'], null))
+      await loading
+      expect(asked.filter(u => u.includes('ids='))).toEqual(['/api/threads?ids=last'])
+      stop()
     })
 
     it('a first page that comes while a change is being saved leaves it, and so does one after it failed', async () => {
