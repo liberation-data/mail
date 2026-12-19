@@ -481,15 +481,24 @@ export function connectEvents(
   let recounting: ReturnType<typeof setTimeout> | undefined
   /** A change may have been missed since the first pages were last loaded. */
   let missed = false
+  /** When the latest run that asks for all held was begun (`asking`): an earlier one still asking leaves them to it. */
+  let latest = 0
   const again = async () => {
     const restart = missed
     missed = false
     const asked = asking()
+    if (restart) latest = asked
     if (await loadFromService(fetcher, true, restart)) {
       sawMail()
       if (!restart) return
       try {
-        return await refreshThreads(threadsBefore(asked), fetcher)
+        // A request's worth at a time: what came by itself meanwhile isn't asked for again.
+        for (let held = threadsBefore(asked); held.length && latest === asked && !stopped; held = threadsBefore(asked)) {
+          await refreshThreads(held.slice(0, PAGE), fetcher)
+          // Media again too: its threads come with its files' messages, however old, which these leave out.
+          sawMail()
+        }
+        return
       } catch (err) {
         console.warn('Threads further down could not be asked for again.', err)
       }

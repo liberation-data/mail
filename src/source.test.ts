@@ -473,6 +473,79 @@ describe('the service, live', () => {
       expect(store.threadById('gone')).toBeUndefined()
       stop()
     })
+
+    it('Media is told once they came too, as they replace the threads it had, an old file’s message among them', async () => {
+      const { stop, drop } = setUp(wanted => page(wanted.filter(id => id !== 'gone'), null))
+      const had: number[] = []
+      const quiet = source.subscribeMail(() => had.push(store.allThreads().length))
+      await drop()
+      await vi.advanceTimersByTimeAsync(source.MAIL_SEEN_EVERY)
+      expect(had.at(-1)).toBe(2)
+      quiet()
+      stop()
+    })
+
+    describe('more held than one request takes', () => {
+      const many = Array.from({ length: 250 }, (_, i) => `h${i}`)
+      /** Each request by id waits until `answer` lets the oldest go. */
+      const slow = () => {
+        const waiting: (() => void)[] = []
+        const { f } = fakeFetch({ '/api/threads?place=': () => page(['top'], null) })
+        const byId: string[][] = []
+        const fetcher = ((url: string) => {
+          if (!url.startsWith('/api/threads?ids=')) return f(url)
+          const ids = decodeURIComponent(url.split('ids=')[1]!).split(',')
+          byId.push(ids)
+          return new Promise(r => waiting.push(() => r(new Response(JSON.stringify(page(ids, null))))))
+        }) as typeof fetch
+        const listeners: Record<string, (e: unknown) => void> = {}
+        const stop = source.connectEvents(fetcher, () => ({ addEventListener: (k: string, l: (e: unknown) => void) => (listeners[k] = l), close: vi.fn() }) as unknown as EventSource)
+        const tell = async (kind: string, e: unknown = {}) => {
+          listeners[kind]!(e)
+          await vi.advanceTimersByTimeAsync(0)
+        }
+        const drop = async () => {
+          await tell('error')
+          await tell('open')
+        }
+        const answer = async () => {
+          waiting.shift()!()
+          await vi.advanceTimersByTimeAsync(0)
+        }
+        return { byId, waiting, stop, tell, drop, answer }
+      }
+      beforeEach(() => {
+        store.replaceThreads([])
+        store.mergeThreads(toThreads([page(many, null)]).threads)
+      })
+
+      it('all are asked for, each once, but not one an event brought meanwhile', async () => {
+        const { byId, waiting, stop, tell, drop, answer } = slow()
+        await drop()
+        await tell('threads', { data: JSON.stringify({ kind: 'mail', ids: ['h249'] }) })
+        while (waiting.length) await answer()
+        expect(byId.map(ids => ids.length).sort((a, b) => a - b)).toEqual([1, 49, 100, 100])
+        expect(new Set(byId.flat())).toEqual(new Set(many))
+        stop()
+      })
+
+      it('another drop meanwhile: the later run asks for them all, and the earlier asks no more', async () => {
+        const { byId, waiting, stop, drop, answer } = slow()
+        await drop()
+        await drop()
+        while (waiting.length) await answer()
+        expect(byId.map(ids => ids.length)).toEqual([100, 100, 100, 50])
+        stop()
+      })
+
+      it('stopped meanwhile: nothing more is asked', async () => {
+        const { byId, stop, drop, answer } = slow()
+        await drop()
+        stop()
+        await answer()
+        expect(byId).toHaveLength(1)
+      })
+    })
   })
 
   describe('answers in order (#84)', () => {
