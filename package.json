@@ -3,7 +3,7 @@
   "productName": "Liberation Mail",
   "desktopName": "liberation-mail.desktop",
   "version": "0.1.0",
-  "description": "A Mac-like mail app on Desk, Drivine and Fornax4j. Prototype: made-up mail, simulated AI.",
+  "description": "Mail that stays on your computer, for Gmail and IMAP accounts.",
   "main": "electron/main.cjs",
   "scripts": {
     "dev": "vite",

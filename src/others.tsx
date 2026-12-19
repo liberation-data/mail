@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
-import { Button, menuAction, PopUpButton, TextField, useContextMenu, useDesk, usePublish, useToast, useWindowId, useWindowRoute } from '@liberation-data/desk/react'
+import { Button, menuAction, PopUpButton, TextField, useContextMenu, useDesk, usePublish, useToast, useWindowId, useWindowNote, useWindowRoute } from '@liberation-data/desk/react'
 import { PEOPLE, person } from './data'
 import type { Attachment, Thread } from './data'
 import { Icon } from './icons'
@@ -292,6 +292,9 @@ export function Compose() {
   // Cc only comes with a draft made elsewhere: its field shows then, so no one is sent to, or left out, unseen.
   const [cc, setCc] = useState(() => restored?.message.cc ?? kept?.cc ?? elsewhere?.cc ?? '')
   const [hasCc] = useState(cc !== '')
+  // The title bar says which message this is, beside New Message, Reply or Forward: with several open, or a draft opened
+  // again, the name alone doesn't (HIG §3, a window's note).
+  useWindowNote(subject.trim() || undefined)
   // A Compose window restored at launch opens before the mail has loaded: fill To and Subject once its thread
   // comes, leaving anything already typed in them.
   const filled = useRef(Boolean(thread || restored || kept || elsewhere))

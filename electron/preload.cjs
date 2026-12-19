@@ -7,6 +7,7 @@
 //   onSignIn(fn)    told of each change; returns an unsubscribe
 //   menus           a Desk MenuHost ({ publish, onSelect }), for <MenuBar host={…}> on a Mac, where the app's menu bar
 //                   is the system's (native-menus.cjs). Off a Mac the page draws Desk's own and needs none
+//   quit()          quits Mail, as Ctrl+Q does: the app menu's Quit where the page draws the menu bar
 //   showLog()       shows the app's log file in the file manager
 //   openFile(id, name)  Quick Look's Open: the app fetches the attachment from the service, keeps it in a folder only
 //                   you can read, and opens it in the system's app for its kind; { ok } or { error } in words
@@ -61,6 +62,7 @@ contextBridge.exposeInMainWorld('mailNative', {
     },
     onSelect: listener => hear('mail:menu', listener),
   },
+  quit: () => ipcRenderer.send('mail:quit'),
   showLog: () => ipcRenderer.send('mail:show-log'),
   openFile: (id, name) => ipcRenderer.invoke('mail:open-file', String(id), String(name)),
   // How many messages wait in the Outbox, so closing or quitting asks first.

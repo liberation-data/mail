@@ -103,11 +103,14 @@ export function OutboxList() {
       {items.map(item => {
         const id = item.message.sendId
         const failed = item.state.k === 'failed'
+        // The buttons are named by the app, never by the message's own words (HIG §6, Name the control, not its
+        // contents); who it goes to and its subject describe them, so a screen reader still tells the rows apart.
+        const about = `outbox-${id}-to outbox-${id}-subject`
         return (
           <li key={id} className="outbox-row">
             <div className="outbox-text">
-              <div className="outbox-to">{item.toShown}</div>
-              <div className="outbox-subject">{item.message.subject || 'No subject'}</div>
+              <div id={`outbox-${id}-to`} className="outbox-to">{item.toShown}</div>
+              <div id={`outbox-${id}-subject`} className="outbox-subject">{item.message.subject || 'No subject'}</div>
               {/* Not a live region: its countdown would be read out each second; the toasts say what happens. */}
               <div className={failed ? 'outbox-status bad' : 'outbox-status'}>
                 {outboxStatus(item, now)}
@@ -115,16 +118,16 @@ export function OutboxList() {
             </div>
             <div className="outbox-actions">
               {item.state.k === 'waiting' && (
-                <Button size="small" aria-label={`Undo: ${item.message.subject || 'No subject'}, to ${item.toShown}`} onClick={() => reopen(id)}>
+                <Button size="small" aria-describedby={about} onClick={() => reopen(id)}>
                   Undo
                 </Button>
               )}
               {failed && (
                 <>
-                  <Button size="small" aria-label={`Edit: ${item.message.subject || 'No subject'}, to ${item.toShown}`} onClick={() => reopen(id)}>
+                  <Button size="small" aria-describedby={about} onClick={() => reopen(id)}>
                     Edit
                   </Button>
-                  <Button size="small" icon={<Icon name="sent" />} aria-label={`Send again: ${item.message.subject || 'No subject'}, to ${item.toShown}`} onClick={() => outbox.retry(id)}>
+                  <Button size="small" icon={<Icon name="sent" />} aria-describedby={about} onClick={() => outbox.retry(id)}>
                     Send again
                   </Button>
                 </>
