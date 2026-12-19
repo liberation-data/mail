@@ -19,7 +19,7 @@ const path = require('path');
 const { ORIGIN, PRIVILEGES, SCHEME, appHandler, guardWindow, ownPage } = require('./app-protocol.cjs');
 const { menuTemplate, offMacKey, pageItems, rebuildsBar, runKey, showsSublabels, windowTitle } = require('./native-menus.cjs');
 const svc = require('./service.cjs');
-const { SPLASH_FADE_MS, SPLASH_PAGE, askGoneOn, bringForward, fadeSteps, handOver, reopenAt, showWhenPainted, splashEdge, splashOptions, splashUrl, startUp, watchSplash } = require('./start-up.cjs');
+const { SPLASH_FADE_MS, SPLASH_PAGE, askGoneOn, bringForward, fadeSteps, handOver, pageStep, reopenAt, showWhenPainted, splashEdge, splashOptions, splashUrl, startUp, watchSplash } = require('./start-up.cjs');
 const spellcheck = require('./spellcheck.cjs');
 
 const isDev = process.env.ELECTRON_DEV === '1';
@@ -142,7 +142,8 @@ function setSignIn(next) {
  */
 let told = null;
 function tellSignIn() {
-  if (!mainWindow || E2E || signIn.state !== 'expired' || told === signIn.state) return;
+  // Not on Mail's window while hidden, painting (handOver tells once it shows): a dialog there may never be seen.
+  if (!mainWindow || !mainWindow.isVisible() || E2E || signIn.state !== 'expired' || told === signIn.state) return;
   told = signIn.state;
   void dialog.showMessageBox(mainWindow, {
     type: 'info',
@@ -488,6 +489,7 @@ function createWindow(url) {
     shown: () => {
       timings.windowShown ??= Math.round(performance.now());
       log(`Window shown, ${timings.windowShown} ms after launch`);
+      tellSignIn();
     },
     late: () => logError("Mail's page had not painted; showing its window anyway"),
     // Mail's page stopped before it showed: said in the splash, as a failed start is; with none, a dialog.
@@ -526,12 +528,16 @@ function settled(win) {
 
 /**
  * Mail's window, made hidden on Mail's page and shown once it has painted, the splash closing after it (createWindow).
- * Not when the splash was closed meanwhile (Mail is quitting), nor over a window already open. Then, for e2e.mjs, what
- * it shows.
+ * Not when the splash was closed meanwhile (Mail is quitting), nor over a window already open (pageStep), nor once the
+ * service has stopped since it answered (the splash asks, serviceGone). Then, for e2e.mjs, what it shows.
  */
 async function showPage() {
   if (quitting) return;
-  if (mainWindow && !mainWindow.isDestroyed()) {
+  const step = pageStep({ page: mainWindow, answering: !!service.url });
+  // The service stopped since it answered: the splash asks (serviceGone); with none to ask on, Mail's window asks.
+  if (!step) return void (stoppedUnseen && reopen());
+  if (step === 'painting') return;
+  if (step === 'focus') {
     mainWindow.focus();
     return void splash?.close();
   }

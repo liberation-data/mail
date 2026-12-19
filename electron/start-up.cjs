@@ -226,6 +226,17 @@ function askGoneOn({ page, splash }) {
 }
 
 /**
+ * What showPage (main.cjs) does once the service has answered: null when it has stopped since (answering false), as the
+ * splash asks about that (askGoneOn) and opens Mail's window after; 'painting' with Mail's window still hidden, which
+ * handOver shows and then closes the splash; 'focus' with it shown, the splash closed; else 'create' it.
+ */
+function pageStep({ page, answering }) {
+  if (!answering) return null;
+  if (page && !page.isDestroyed()) return page.isVisible() ? 'focus' : 'painting';
+  return 'create';
+}
+
+/**
  * A second launch (second-instance): the window this app shows, brought forward (the splash while Mail's window is
  * still hidden, painting); with none (a Mac, its window closed), reopened as the dock would (reopen, by reopenAt).
  */
@@ -247,6 +258,7 @@ module.exports = {
   bringForward,
   fadeSteps,
   handOver,
+  pageStep,
   reopenAt,
   showWhenPainted,
   splashEdge,

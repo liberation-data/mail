@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import { describe, expect, it, vi } from 'vitest'
 import { ORIGIN, appHandler } from './app-protocol.cjs'
 import {
-  LINUX_EDGE, PAINT_WAIT_MS, SPLASH_FADE_MS, SPLASH_PAGE, SPLASH_SIZE, askGoneOn, bringForward, fadeSteps, handOver, reopenAt, showWhenPainted,
+  LINUX_EDGE, PAINT_WAIT_MS, SPLASH_FADE_MS, SPLASH_PAGE, SPLASH_SIZE, askGoneOn, bringForward, fadeSteps, handOver, pageStep, reopenAt, showWhenPainted,
   splashEdge, splashOptions, splashUrl, startUp, watchSplash,
 } from './start-up.cjs'
 
@@ -319,6 +319,23 @@ describe('askGoneOn: the service stopped while Mail runs', () => {
     gone.close()
     expect(askGoneOn({ page: null, splash: undefined })).toBe(null)
     expect(askGoneOn({ page: gone, splash: gone })).toBe(null)
+  })
+})
+
+describe('pageStep: Mail’s window once the service has answered', () => {
+  it('creates it, or with it shown focuses it and closes the splash', () => {
+    expect(pageStep({ page: null, answering: true })).toBe('create')
+    const gone = fakeWindow('gone')
+    gone.close()
+    expect(pageStep({ page: gone, answering: true })).toBe('create')
+    expect(pageStep({ page: fakeWindow('main', [], { visible: true }), answering: true })).toBe('focus')
+  })
+  it('never closes the splash over Mail’s window still hidden, painting: handOver does once it shows', () => {
+    expect(pageStep({ page: fakeWindow('main'), answering: true })).toBe('painting')
+  })
+  it('opens nothing on a service that stopped since it answered: the splash asks, and opens it after', () => {
+    expect(pageStep({ page: null, answering: false })).toBe(null)
+    expect(pageStep({ page: fakeWindow('main', [], { visible: true }), answering: false })).toBe(null)
   })
 })
 
