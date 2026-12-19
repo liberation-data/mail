@@ -525,6 +525,28 @@ class SendOnceTest {
     }
 
     @Test
+    fun `a draft sent on another device, deleted here before Mail knew, isn't kept again by Undo unless its words changed`() {
+        val mail = Service(home(), imap(Presets.ZOHO, smtp(files = true)), null)
+        mail.compose(open = false)
+        mail.copyDrafts()
+        // Sent there as it is: out of Drafts, and in Sent under the same Message-ID.
+        val copy = inDrafts().single()
+        mailboxes.getFolder(user, "Drafts").deleteAllMessages()
+        sentFolder.appendMessage(MimeMessage(Session.getInstance(Properties()), copy.byteInputStream()), Flags(Flags.Flag.SEEN), Date())
+        assertEquals(200, mail.call("DELETE", "/api/drafts/$draftId?rev=1").first)
+        val undone = mail.compose(rev = 2, open = false)
+        assertEquals(409 to "This message has been sent.", undone.first to undone.error())
+        assertTrue(mail.drafts.isEmpty())
+        mail.copyDrafts()
+        assertTrue(inDrafts().isEmpty())
+        // Once its copy has been seen to, too.
+        assertEquals(409, mail.compose(rev = 3, open = false).first)
+        assertEquals(200, mail.compose(rev = 4, html = "<p>Saturday works.</p>", open = false).first)
+        mail.copyDrafts()
+        assertContains(inDrafts().single(), encoded("<p>Saturday works.</p>"))
+    }
+
+    @Test
     fun `changed since the try that went, Drafts holds what was changed, once, and not what went`() {
         val changed = "<p>Saturday works.</p>"
         for (stop in listOf(false, true)) {

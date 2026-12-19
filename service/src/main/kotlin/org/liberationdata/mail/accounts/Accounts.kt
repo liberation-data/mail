@@ -506,6 +506,9 @@ class Accounts(
     /** A draft was kept, discarded or sent (#43): each account's uploader reads the store again. */
     fun draftsChanged() = runs.values.forEach { it.drafts?.wake() }
 
+    /** Before the discarded draft [id] of [account] is kept again (Undo): whether another device sent it ([DraftUploader.lookForSent]). */
+    fun lookForSentDraft(account: String, id: String) = runs[account]?.drafts?.lookForSent(id)
+
     /** Quitting: every account's drafts not yet in its Drafts go now, [millis] at most for all of them together. */
     fun flushDrafts(millis: Long) {
         val until = System.currentTimeMillis() + millis

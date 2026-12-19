@@ -366,6 +366,9 @@ data class DraftNode(
 ) {
     /** [SendNode.digestOf] what it says, as the message [sendId], from [from] if it names no account. */
     fun sendDigest(sendId: String, from: String) = SendNode.digestOf(sendId, account ?: from, to, cc, subject, html, attachments)
+
+    /** A hash of what it says, as its copy in an account's Drafts holds it ([DraftCopyNode.says]): whatever its revision, window or send. */
+    fun says() = SendNode.digestOf("", account.orEmpty(), to, cc, subject, html, listOf(bcc.trim()) + attachments)
 }
 
 /**
@@ -394,9 +397,11 @@ data class DraftCopyNode(
     val serverMessage: String? = null,
     /** The draft's revision the copy holds (unlinked: held), copied again once the draft's is above it; [NONE] for none. */
     val rev: Long = NONE,
+    /** [DraftNode.says] of the draft as the copy holds it: one kept again since (Undo) may say the same at a newer revision. */
+    val says: String? = null,
 ) {
     /** No longer naming a copy on the server; the draft makes a new one once it changes past [rev]. */
-    fun unlinked(rev: Long = this.rev) = copy(messageId = null, serverId = null, serverMessage = null, rev = rev)
+    fun unlinked(rev: Long = this.rev) = copy(messageId = null, serverId = null, serverMessage = null, rev = rev, says = null)
 
     companion object {
         const val NONE = -1L
@@ -419,6 +424,13 @@ data class DraftTombstoneNode(
     val reason: String,
     /** When it was removed, epoch millis. */
     val at: Long,
+    /**
+     * Discarded, its copy found sent on another device ([DraftCopyNode.says] of what went): an Undo keeps it again only
+     * if it says something else, or the message could be sent a second time.
+     */
+    val sentElsewhere: String? = null,
+    /** The draft's [DraftNode.adopt], for an Undo. */
+    val adopt: String? = null,
 ) {
     companion object {
         const val SENT = "sent"

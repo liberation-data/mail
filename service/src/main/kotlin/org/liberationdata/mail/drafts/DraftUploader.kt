@@ -232,11 +232,14 @@ class DraftUploader(
         var h = c?.handle()
         // A copy whose making's answer was lost: found by its Message-ID, it is ours; not found, it is made now.
         if (h != null && h.id == null) h = server.find(h.messageId) ?: return create(d, c, c!!.messageId!!)
-        if (h != null && server.state(h) == CopyState.SAME) {
+        val state = h?.let(server::state)
+        if (h != null && state == CopyState.SAME) {
             // Discarded, moved or signed out since it was asked: left as it is (a copy not wanted is removed next).
             if (mine(id) == null || store.draftCopy(id, account) != c) return
-            return made(c!!, server.replace(h, copyOf(d, h.messageId)), d.rev)
+            return made(c!!, server.replace(h, copyOf(d, h.messageId)), d)
         }
+        // Newer here, but saying what was sent there (a Discard undone before it could be looked for): nothing changed here.
+        if (state == CopyState.SENT && !d.open && c!!.says == d.says()) return finishedElsewhere(c)
         // None yet; or changed, sent or missing elsewhere, and changed here since: both are kept. The server's stays as
         // it is, and this one is a new copy.
         create(d, c, Outgoing.draftMessageId(email))
@@ -251,16 +254,16 @@ class DraftUploader(
             if (mine(d.id) == null || store.draftCopy(d.id, account) != before) null
             else store.saveDraftCopy(DraftCopyNode(DraftCopyNode.idOf(d.id, account), d.id, account, messageId))
         } ?: return
-        made(c, server.create(copyOf(d, messageId), messageId), d.rev)
+        made(c, server.create(copyOf(d, messageId), messageId), d)
     }
 
     /**
-     * Copy [c] is made or replaced, as [h], at revision [rev]. Its draft may have gone meanwhile: the next round removes
+     * Copy [c] is made or replaced, as [h], from [d]. Its draft may have gone meanwhile: the next round removes
      * it. The account signed out meanwhile ([c] gone), it stays in its Drafts, the only text left, the server's own draft.
      */
-    private fun made(c: DraftCopyNode, h: CopyHandle, rev: Long) {
+    private fun made(c: DraftCopyNode, h: CopyHandle, d: DraftNode) {
         firstPending.remove(c.draftId)
-        if (store.updateDraftCopy(c) { it.copy(serverId = h.id, serverMessage = h.message, rev = rev) }) forgetStored(h)
+        if (store.updateDraftCopy(c) { it.copy(serverId = h.id, serverMessage = h.message, rev = d.rev, says = d.says()) }) forgetStored(h)
     }
 
     /** The sync may have stored the copy before its handle was kept: it isn't the server's draft, so it goes. */
@@ -274,8 +277,33 @@ class DraftUploader(
     private fun remove(id: String): Unit = lock.withLock {
         val c = store.draftCopy(id, account) ?: return
         if (mine(id) != null) return
+        noteIfSent(c)
+        // Undone, or signed out of, while it was asked.
+        if (mine(id) != null || store.draftCopy(id, account) != c) return
         c.handle()?.let { server.remove(it) }
         store.updateDraftCopy(c) { null }
+    }
+
+    /** The draft of copy [c] was discarded: noted if the copy was sent on another device before that, for an Undo. */
+    private fun noteIfSent(c: DraftCopyNode) {
+        val says = c.says ?: return
+        val h = c.handle()?.takeIf { it.id != null } ?: return
+        if (store.draftTombstone(c.draftId)?.reason == DraftTombstoneNode.DISCARDED && server.state(h) == CopyState.SENT) store.noteSentElsewhere(c.draftId, says)
+    }
+
+    /**
+     * An Undo of draft [id]'s Discard is about to be kept: its copy, if not looked at and removed yet, is looked at first
+     * ([noteIfSent]). Not reached in time, or its Drafts away, the draft is kept, and [upload] looks before it copies it.
+     */
+    fun lookForSent(id: String) {
+        if (stopped || refused || !lock.tryLock(LOOK_WAIT_MILLIS, TimeUnit.MILLISECONDS)) return
+        try {
+            if (store.draft(id) == null) store.draftCopy(id, account)?.let(::noteIfSent)
+        } catch (e: Exception) {
+            log("Drafts: draft $id is kept again without its copy looked at (${e.javaClass.simpleName})")
+        } finally {
+            lock.unlock()
+        }
     }
 
     /**
@@ -372,7 +400,7 @@ class DraftUploader(
     private fun finishedElsewhere(c: DraftCopyNode): Unit = store.transaction {
         val d = mine(c.draftId)
         // Changed or opened here meanwhile: kept, and copied anew once it changes.
-        val goes = d != null && !d.open && !due(d, c)
+        val goes = d != null && !d.open && (!due(d, c) || c.says == d.says())
         if (store.updateDraftCopy(c) { if (goes) null else it.unlinked() } && goes) {
             store.removeDraft(c.draftId, DraftTombstoneNode.DISCARDED)
             log("Drafts: draft ${c.draftId} was changed or sent in the account's Drafts elsewhere, so it is removed here")
@@ -399,5 +427,10 @@ class DraftUploader(
         )
         val thread = reply?.let { store.thread(it.threadId)?.providerId }
         return CopyMessage(Outgoing.rfc5322(message).toByteArray(StandardCharsets.UTF_8), thread)
+    }
+
+    private companion object {
+        /** How long an Undo waits for the uploader's call under way, inside the page's 10 s for a save. */
+        const val LOOK_WAIT_MILLIS = 5_000L
     }
 }

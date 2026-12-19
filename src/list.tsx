@@ -27,7 +27,7 @@ export const LOADING_AFTER_MS = 1000
 
 /**
  * What an empty list shows: while its first page is on its way ([loaded] false), that mail is loading, never [empty]'s
- * words, which would say there is no mail (HIG §7, issue #37). Searching shows [empty] at once: its wait is the search's.
+ * words, which would say there is no mail (HIG §7, issue #37). In a search it is [empty] at once: its wait is SearchWait.
  */
 export function listEmpty({ loaded, failed = false, searching, place, empty }: { loaded: boolean; failed?: boolean; searching: boolean; place: string; empty: ReactNode }): ReactNode {
   if (loaded || searching) return empty
@@ -41,11 +41,24 @@ export function listEmpty({ loaded, failed = false, searching, place, empty }: {
  */
 export const listCount = (loaded: boolean, count: ReactNode): ReactNode => (loaded ? <span className="list-count">{count}</span> : null)
 
-/**
- * A list's first page on its way: nothing for the first [after] ms (blank, not "empty"), then Desk's Loading, which
- * says what is taking the time once the wait passes a few seconds.
- */
+/** A list's first page on its way. */
 export function ListLoading({ place, after = LOADING_AFTER_MS }: { place: string; after?: number }) {
+  return <Waiting label={`Loading ${place}`} slow="Mail is still reading the mail on this computer. A large mailbox takes longer just after Mail opens." after={after} />
+}
+
+/** How long a search may take before it says it is searching: the moment after typing stops, and the answer most take. */
+export const SEARCHING_AFTER_MS = 500
+
+/** A search with nothing found yet, the service still to answer: never "Nothing matches" (issue #135). */
+export function SearchWait({ after = SEARCHING_AFTER_MS }: { after?: number }) {
+  return <Waiting label="Searching all mail" slow="Mail is looking through all the mail on this computer. A large mailbox takes longer." after={after} />
+}
+
+/**
+ * Rows on their way: nothing for the first [after] ms (blank, not "empty"), then Desk's Loading, which says what is
+ * taking the time ([slow]) once the wait passes a few seconds.
+ */
+function Waiting({ label, slow, after }: { label: string; slow: string; after: number }) {
   const [shown, setShown] = useState(after <= 0)
   useEffect(() => {
     if (after <= 0) return
@@ -57,10 +70,10 @@ export function ListLoading({ place, after = LOADING_AFTER_MS }: { place: string
     <div className="list-loading" aria-busy={shown ? undefined : true}>
       {shown && (
         <Loading
-          label={`Loading ${place}`}
+          label={label}
           size="regular"
           slowAfterMs={2000}
-          slow="Mail is still reading the mail on this computer. A large mailbox takes longer just after Mail opens."
+          slow={slow}
         />
       )}
     </div>

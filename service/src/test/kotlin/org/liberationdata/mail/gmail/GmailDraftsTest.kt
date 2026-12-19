@@ -574,6 +574,39 @@ class GmailDraftsTest {
     }
 
     @Test
+    fun `a Discard undone brings back the draft and its copy in Gmail, written here or begun elsewhere, adopted yet or not`() {
+        for ((i, from) in listOf("here", "elsewhere", "elsewhere, not adopted yet").withIndex()) {
+            drafts.clear()
+            val draftId = "d0000000-0000-4000-8000-00000000004$i"
+            var adopt: String? = null
+            if (from != "here") {
+                drafts["r-web$i"] = "m-web$i" to "Message-ID: <web-$i@mail.gmail.com>\r\nSubject: Plans\r\n"
+                val made = GmailMessage("m-web$i", "gt-web$i", listOf("DRAFT"), "s", 1000, 100, "text/plain", mapOf("from" to "me@example.com", "subject" to "Plans", "message-id" to "<web-$i@mail.gmail.com>"))
+                store.saveFetched(acct, listOf(Mapping.parse(acct, made)))
+                adopt = store.messagesOf(listOf(store.threads(acct, Place.DRAFTS, 10, null).single().id)).single().also { store.readForTest(it, acct) }.id
+            }
+            val up = uploader()
+            save(1, draftId = draftId, adopt = adopt)
+            if ("not adopted" !in from) {
+                up.round()
+                assertEquals(1, drafts.size, from)
+            }
+            store.removeDraft(draftId, DraftTombstoneNode.DISCARDED, rev = 1)
+            up.round()
+            if ("not adopted" !in from) assertTrue(drafts.isEmpty(), from)
+            // As the page keeps it again: it isn't told what the draft was opened from.
+            save(2, draftId = draftId)
+            up.round()
+            up.round()
+            assertEquals(2, store.draft(draftId)!!.rev, from)
+            assertEquals(copy(draftId)!!.serverId, drafts.keys.single(), from)
+            assertTrue(store.threads(acct, Place.DRAFTS, 10, null).isEmpty(), from)
+            store.removeDraft(draftId, DraftTombstoneNode.DISCARDED, rev = 2)
+            up.round()
+        }
+    }
+
+    @Test
     fun `Mail's copy edited elsewhere, keeping its Message-ID, is listed once this one goes (rule 3)`() {
         save(1)
         val up = uploader()
