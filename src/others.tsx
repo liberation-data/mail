@@ -9,7 +9,7 @@ import { Editor } from '@liberation-data/desk/editor'
 import { answeredMessage, appendOriginal, standInDraft, replySubject, composeRoute, fromAccount, quotedOriginal, replyRecipients, startingBody, streamDraft } from './compose'
 import { loadBodies, SOURCE } from './source'
 import { originalRoute, outbox, takenBack } from './outbox'
-import { draftIdOf, drafts, isBlank } from './drafts'
+import { draftIdOf, drafts, isBlank, liveDraft, triesBefore } from './drafts'
 import { deleteDraft } from './draftsView'
 import type { Draft } from './drafts'
 import { canSendFrom, useAccounts } from './accounts'
@@ -382,8 +382,10 @@ export function Compose() {
   // Sent or discarded: closing the window then leaves the draft to the Outbox, or deleted.
   const finished = useRef(false)
   const html = useRef(restored?.message.html ?? kept?.html ?? null)
-  const now = useRef<Draft>(null as unknown as Draft)
-  now.current = {
+  // Send pressed (now, or before it was kept): the draft carries its send id, so sending it after a restart is a retry.
+  const pressedSend = useRef(Boolean(restored || kept?.sendId))
+  const fields = useRef<Omit<Draft, 'html'>>(null as unknown as Omit<Draft, 'html'>)
+  fields.current = {
     id: draftId.current,
     account: from,
     kind: mode,
@@ -394,16 +396,17 @@ export function Compose() {
     cc: kept?.cc ?? '',
     bcc: kept?.bcc ?? '',
     subject,
-    html: html.current ?? body.current?.html() ?? '',
     attachments: kept?.attachments ?? [],
-    sendId: sendId.current,
+    sendId: pressedSend.current ? sendId.current : null,
     open: true,
     modifiedAt: 0,
   }
+  // Read when saved: the body as the editor holds it then (typing in it doesn't re-render), else as it last changed.
+  const now = liveDraft(fields, () => body.current?.html() ?? html.current ?? '')
   /** The person changed something: saved a second after the last change, as it is then (`now`, read when saved). */
   const save = () => {
     changed.current = true
-    drafts.change(draftId.current, () => now.current)
+    drafts.change(draftId.current, now)
   }
   // Opened from Drafts: in a window again, so it is opened again at the next start.
   useEffect(() => {
@@ -413,7 +416,7 @@ export function Compose() {
     return () =>
       drafts.closing(draftId.current, () => {
         if (finished.current || !changed.current) return
-        const last = now.current
+        const last = now()
         if (isBlank(last)) void drafts.remove(last.id)
         else {
           drafts.change(last.id, () => ({ ...last, open: false }))
@@ -437,8 +440,9 @@ export function Compose() {
     takenBack.delete(sendId.current)
     // Kept as it was sent, open, until the send succeeds: Mail stopping before then opens it again at the next start.
     finished.current = true
+    pressedSend.current = true
     html.current = editor?.html() ?? html.current
-    drafts.change(draftId.current, () => now.current)
+    drafts.change(draftId.current, now)
     void drafts.flush(draftId.current)
     outbox.add({
       message: {
@@ -453,7 +457,7 @@ export function Compose() {
       },
       route: firstRoute,
       toShown: to,
-      tries: restored?.tries ?? 0,
+      tries: restored?.tries ?? triesBefore(kept),
     })
     if (id) desk.close(id)
   }
@@ -531,7 +535,7 @@ export function Compose() {
           onClick={() => {
             // The draft goes with it, as Apple Mail's Delete Draft, with Undo (it is then kept in Drafts).
             finished.current = true
-            if (changed.current && !isBlank(now.current)) deleteDraft(now.current, toast)
+            if (changed.current && !isBlank(now())) deleteDraft(now(), toast)
             else void drafts.remove(draftId.current)
             if (id) desk.close(id)
           }}

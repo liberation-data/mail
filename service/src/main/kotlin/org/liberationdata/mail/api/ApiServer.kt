@@ -640,9 +640,11 @@ class ApiServer(
             val id = outbox.send(account, request)
             // Sent: its draft goes now, whether or not the app is still there to say so. Never before: a send that
             // fails, or may not have gone, keeps it.
+            // A draft that can't be deleted is no reason to answer that the message wasn't sent: it comes back at the next
+            // start, its send then a retry, looked for before it is sent again.
             request.draft?.let { draft ->
                 sentDrafts += draft
-                store.deleteDraft(draft)
+                runCatching { store.deleteDraft(draft) }
             }
             send(ex, 200, mapOf("id" to id))
         } catch (e: SendRefusedException) {

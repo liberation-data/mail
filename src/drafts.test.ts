@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { closedDrafts, createDrafts, draftIdOf, draftRoute, isBlank, memoryBackend, reopenDrafts, serviceBackend, textOf } from './drafts'
+import { closedDrafts, createDrafts, draftIdOf, draftRoute, isBlank, liveDraft, memoryBackend, reopenDrafts, serviceBackend, textOf, triesBefore } from './drafts'
 import type { Draft, DraftBackend } from './drafts'
 import { createOutbox } from './outbox'
-import type { SendResult } from './source'
+import type { Outgoing, SendResult } from './source'
 
 const draft = (over: Partial<Draft> = {}): Draft => ({
   id: 'd-0000000000000001',
@@ -220,6 +220,40 @@ describe('drafts: Send', () => {
     await vi.advanceTimersByTimeAsync(0)
     expect(sent).toEqual(['s-0000000000000001'])
     expect(mem.kept.size).toBe(0)
+  })
+  it('a send whose answer was lost before Mail stopped: the draft that comes back is sent as a retry, looked for first', async () => {
+    const mem = memoryBackend()
+    const before = createDrafts({ backend: mem })
+    // The send went, but Mail stopped before its answer (or the draft's deletion) came back.
+    const box = createOutbox({ send: () => new Promise<SendResult>(() => {}), undoSeconds: 10 })
+    await sendFrom(before, box, draft())
+    await vi.advanceTimersByTimeAsync(10_000)
+
+    const after = createDrafts({ backend: mem })
+    const opened: string[] = []
+    await reopenDrafts(after, r => opened.push(r), { done: false })
+    const back = after.get(draftIdOf(opened[0]!)!)!
+    const asked: Outgoing[] = []
+    const box2 = createOutbox({ send: async m => (asked.push(m), { sent: true, id: 'gm1' }), undoSeconds: 10 })
+    box2.add({ message: { to: back.to, subject: back.subject, text: 'Hello', html: back.html, sendId: back.sendId!, draft: back.id }, route: back.route, toShown: back.to, tries: triesBefore(back) })
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(asked.map(m => [m.sendId, m.retry])).toEqual([['s-0000000000000001', true]])
+  })
+
+  it('a draft never sent has no send id, and its first send is no retry', () => {
+    expect(triesBefore(draft({ sendId: null }))).toBe(0)
+    expect(triesBefore(undefined)).toBe(0)
+  })
+})
+
+describe('drafts: Compose reads the draft when it is saved', () => {
+  it('takes the body as the editor holds it then, not as it was at the last render (typing does not re-render Compose)', () => {
+    const fields = { current: { ...draft(), html: undefined } as unknown as Omit<Draft, 'html'> }
+    let editor = '<p>H</p>'
+    const read = liveDraft(fields, () => editor)
+    editor = '<p>Hello Tess, see you at</p>'
+    fields.current = { ...fields.current, subject: 'Re: Hi again' }
+    expect(read()).toMatchObject({ html: '<p>Hello Tess, see you at</p>', subject: 'Re: Hi again' })
   })
 })
 

@@ -29,7 +29,7 @@ export interface Draft {
   readonly html: string
   /** Files added, by the ids of files Mail already holds. */
   readonly attachments: readonly string[]
-  /** The send id Compose made, kept so a send after a restart still goes once. */
+  /** The send id Compose made, once Send has been pressed (null before): a send after a restart is then a retry, so it goes once. */
   readonly sendId: string | null
   /** In a Compose window (or waiting in the Outbox): opened again at start. False: listed in Drafts. */
   readonly open: boolean
@@ -112,6 +112,19 @@ export function textOf(html: string): string {
     .replace(/\s+/g, ' ')
     .trim()
 }
+
+/**
+ * Tries a kept draft's message has had: one when Send was pressed for it (only then does it carry a send id), so
+ * sending it again after a restart is a retry, which the service looks for before sending (the earlier try may have
+ * gone, its answer lost); none otherwise.
+ */
+export const triesBefore = (d: Pick<Draft, 'sendId'> | undefined): number => (d?.sendId ? 1 : 0)
+
+/**
+ * Compose's draft as it is when read (saved): the fields of its last render, and the body as the editor holds it
+ * then, since typing in the body doesn't re-render Compose.
+ */
+export const liveDraft = (fields: { readonly current: Omit<Draft, 'html'> }, html: () => string) => (): Draft => ({ ...fields.current, html: html() })
 
 /** The drafts of one app: the list, and each window's saves. Made separately in tests, with their own backend and clock. */
 export function createDrafts({ backend, delay = SAVE_AFTER_MS }: { backend: DraftBackend; delay?: number }) {
