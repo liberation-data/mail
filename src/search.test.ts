@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { NOW, THREADS } from './data'
 import type { Thread } from './data'
-import { chips, foundLabel, hitSections, isQuestion, marks, search, sections, standOut, understand } from './search'
+import { chips, foundLabel, hitSections, isQuestion, marks, nothingFound, search, sections, standOut, understand } from './search'
 
 const ids = (q: string, threads: readonly Thread[] = THREADS) => search(threads, understand(q)).map(h => h.thread.id)
 
@@ -31,6 +31,17 @@ describe('understand', () => {
     expect(understand('from my brother').from?.ids).toEqual(['sam'])
     // The look-alike sender borrows the bank's name, so a search by the name finds it too, as real mail's would.
     expect(understand('from the bank').from?.ids).toEqual(['bank', 'lookalike'])
+  })
+
+  it('"from me" is the mail you sent, not names with "me" in them (#133)', () => {
+    expect(understand('from me about brakes')).toEqual({ from: { label: 'Me', ids: ['me'] }, topic: ['brakes'] })
+    expect(understand('From me, this week').since?.label).toBe('Last 7 days')
+    // "my" goes with the word after it.
+    expect(understand('from my brother').from?.ids).toEqual(['sam'])
+    expect(understand('from melanie').from).toBeUndefined()
+    const sent = search(THREADS, understand('from me'))
+    expect(sent.length).toBeGreaterThan(0)
+    expect(sent.every(h => h.thread.messages.some(m => m.from === 'me'))).toBe(true)
   })
 
   it('names a sender shared by several people by the word typed', () => {
@@ -99,6 +110,12 @@ describe('chips', () => {
     expect(chips({ topic: [] })).toEqual([])
     expect(chips({ has: 'pdf', topic: [] })).toEqual(['Has PDFs'])
     expect(chips({ has: 'attachment', topic: [] })).toEqual(['Has attachments'])
+  })
+
+  it('a search with nothing found says what to try: fewer words only when it has words (#135)', () => {
+    expect(nothingFound(understand('unread kiwis'))).toBe('Nothing matches. Try fewer words.')
+    expect(nothingFound(understand('unread flagged'))).toBe('No mail matches all of these. Try fewer.')
+    expect(nothingFound(understand('unread'))).toBe('No mail matches. Try another search.')
   })
 })
 

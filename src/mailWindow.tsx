@@ -20,7 +20,7 @@ import type { MenuItem } from '@liberation-data/desk/react'
 import { person } from './data'
 import type { Thread } from './data'
 import { Icon } from './icons'
-import { listCount, listEmpty, MessageList } from './list'
+import { listCount, listEmpty, MessageList, SearchWait } from './list'
 import { listRows, noRow, orderFrom, rowHint, rowMemo, rowStep, shownRow } from './rows'
 import type { RowEvent } from './rows'
 import type { RowAction } from './swipe'
@@ -28,13 +28,13 @@ import { filesIn, filesMatching, foundIn, MediaGrid, mediaEmpty, threadsOf } fro
 import type { Found, MediaKind } from './others'
 import { Reader } from './reader'
 import type { CardActions } from './senderCard'
-import { ANSWERS, chips, foundLabel, hitSections, isQuestion, literal, marks, search, understand } from './search'
+import { ANSWERS, chips, foundLabel, hitSections, isQuestion, literal, marks, nothingFound, search, understand } from './search'
 import type { Filters, Hit } from './search'
 import { asConversations, backToInbox, messageHolding, moveBack, MOVE_BACK_LABEL, splitOff, SPLIT_LABEL, conversationById, conversationOf, markRead, moveTo, onChangeFailed, placeOf, readerThread, rowHolding, rowKept, rowThreads, setFlagged, setUnread, threadById, threadCount, threadsIn, undo, useThreads } from './store'
 import type { ViewId } from './store'
 import { modelDoes } from './models'
 import { archiveKey, Commands, isEditing, MODELS, ModelNote, peekPendingThread, SHOW_THREAD, takePendingThread, When } from './ui'
-import { loadBodies, loadDraft, loadMore, loadThrough, placeState, searchService, SOURCE, usePlaceFailed, usePlaceLoaded, usePlaceReaching, usePlaceTotal } from './source'
+import { asksService, loadBodies, loadDraft, loadMore, loadThrough, placeState, searchService, SOURCE, usePlaceFailed, usePlaceLoaded, usePlaceReaching, usePlaceTotal } from './source'
 import { useNarrowedMedia } from './mediaQuery'
 import { anchorLeaving, anchorOn, cameBack, choosing, leavingBehind, listKey, opening, placeId, placeOfId, rowsPending as pendingRows, selectedIn, settled, unchosen } from './selection'
 import { isFieldKey } from './mailHtml'
@@ -192,17 +192,25 @@ export function MailWindow({
   )
   // `kept`: in an unread search, the result being read stays, or reading it would empty the list one by one.
   const localHits = useMemo(() => (searchFilters ? search(threads, searchFilters, kept) : null), [threads, searchFilters, kept])
-  // Real mail: the topic's words are searched in every body by the service, a moment after typing stops; the
-  // threads already here are searched meanwhile.
-  const [remote, setRemote] = useState<{ readonly filters: Filters; readonly hits: readonly Hit[] } | null>(null)
-  const searchesService = SOURCE === 'service' && Boolean(searchFilters?.topic.length)
+  // Real mail: the service searches all of it, by words and by what narrows them, a moment after typing stops; the
+  // threads already here are searched meanwhile. `hits` null: it couldn't, and what is here is all there is.
+  const [remote, setRemote] = useState<{ readonly filters: Filters; readonly hits: readonly Hit[] | null } | null>(null)
+  const searchesService = SOURCE === 'service' && searchFilters !== null && asksService(searchFilters)
+  /** The service is still to answer this search. */
+  const searching = searchesService && remote?.filters !== searchFilters
+  /** The service couldn't search: only what is here was, so "Nothing matches" isn't known. */
+  const searchFailed = searchesService && !searching && !remote?.hits
   useEffect(() => {
     if (!searchesService || !searchFilters) return
     const abort = new AbortController()
     const timer = setTimeout(() => {
       searchService(searchFilters, kept, fetch, abort.signal)
         .then(found => setRemote({ filters: searchFilters, hits: found }))
-        .catch(e => abort.signal.aborted || console.warn('Search failed.', e))
+        .catch(e => {
+          if (abort.signal.aborted) return
+          console.warn('Search failed.', e)
+          setRemote({ filters: searchFilters, hits: null })
+        })
     }, 180)
     return () => {
       clearTimeout(timer)
@@ -212,10 +220,16 @@ export function MailWindow({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [searchesService, searchFilters])
   const hits = useMemo(() => {
-    if (!searchesService || remote?.filters !== searchFilters) return localHits
+    // With no words, what the service found is in the store, so among the threads here: its answer alone would lose
+    // what is here but not in it (an unread one below the sender's newest 200).
+    if (!searchesService || !searchFilters?.topic.length || remote?.filters !== searchFilters || !remote.hits) return localHits
     // The threads as they are now (read since, flagged since), not as they were found.
-    return remote.hits.map(h => ({ ...h, thread: threads.find(t => t.id === h.thread.id) ?? h.thread }))
-  }, [searchesService, remote, searchFilters, localHits, threads])
+    const served = remote.hits.map(h => ({ ...h, thread: threads.find(t => t.id === h.thread.id) ?? h.thread }))
+    if (!searchFilters.unread) return served
+    // The one being read was no longer unread to the service: it stays, below what the service ranked.
+    const reading = (localHits ?? []).filter(h => kept.has(h.thread.id) && !served.some(s => s.thread.id === h.thread.id))
+    return [...served, ...reading.map(h => ({ ...h, score: 0 }))]
+  }, [searchesService, remote, searchFilters, localHits, threads, kept])
   const hitOf = (t: Thread): Hit | undefined => hits?.find(h => h.thread.id === t.id)
   // As shown: Top hits, for a search with words, then every result newest first (search.ts, `sections`).
   const found = useMemo(() => (hits ? hitSections(hits, Boolean(searchFilters?.topic.length)) : null), [hits, searchFilters])
@@ -257,6 +271,8 @@ export function MailWindow({
     return filesIn(found.all.map(h => h.thread), new Set(found.all.flatMap(h => h.matched.map(a => a.id))))
   }, [mediaPlace, mediaServed, found, threads, mediaKind, mediaQuery])
   const showGrid = mediaPlace && !reading
+  /** Nothing found yet, and the service still to answer: not "Nothing matches", nor "0 found". */
+  const nothingYet = searching && !(scope === 'media' ? files : listed).length
 
   const listName = listKey(placeId(view, account), query, scope, unreadOnly)
   /**
@@ -599,7 +615,11 @@ export function MailWindow({
   useCommand(Commands.forward, () => answerWith('forward'), { enabled: Boolean(thread) })
   useCommand(Commands.next, () => step(1), { enabled: (mediaBrowse ? files : listed).length > 0 && !showOutbox })
   useCommand(Commands.previous, () => step(-1), { enabled: (mediaBrowse ? files : listed).length > 0 && !showOutbox })
-  useCommand(Commands.undo, () => undo(), { enabled: () => !isEditing() })
+  // The toast for what it takes back goes with it: its Undo would take back the step before (issue #131).
+  const takeBack = () => {
+    if (undo()) toast.dismiss('undo')
+  }
+  useCommand(Commands.undo, takeBack, { enabled: () => !isEditing() })
 
   const step = (by: number) => {
     // The list's rows, as ↓ and ↑ go them: a search's Top hits, then its results.
@@ -721,7 +741,7 @@ export function MailWindow({
             {/* What was searched: every account's mail, whichever mailbox the search began in. */}
             <h2>
               All mail
-              <span className="list-count">{foundLabel(scope, files.length, found)}</span>
+              {listCount(!nothingYet, foundLabel(scope, files.length, found))}
             </h2>
             <SegmentedControl
               size="small"
@@ -887,8 +907,12 @@ export function MailWindow({
           failed: placeFailed,
           searching: Boolean(filters),
           place: VIEWS[view],
-          empty: filters ? (
-            <p>Nothing matches. Try fewer words.</p>
+          empty: nothingYet ? (
+            <SearchWait />
+          ) : searchFailed ? (
+            <p>Mail couldn’t search all your mail. Try again in a moment.</p>
+          ) : filters ? (
+            <p>{nothingFound(filters)}</p>
           ) : unreadOnly ? (
             <p>No unread mail in {VIEWS[view]}.</p>
           ) : view === 'drafts' ? (
@@ -954,7 +978,7 @@ export function MailWindow({
         ) : undefined
       }
       items={files}
-      empty={mediaBrowse ? (mediaAsks ? mediaEmpty(mediaKind, mediaQuery) : listEmpty({ loaded: placeLoaded, failed: placeFailed, searching: false, place: VIEWS.media, empty: mediaEmpty(mediaKind, mediaQuery) })) : undefined}
+      empty={mediaBrowse ? (mediaAsks ? mediaEmpty(mediaKind, mediaQuery) : listEmpty({ loaded: placeLoaded, failed: placeFailed, searching: false, place: VIEWS.media, empty: mediaEmpty(mediaKind, mediaQuery) })) : nothingYet || searchFailed ? null : undefined}
       // Narrowed, real mail: the next page of what the service found (none until its first answer), not of Media.
       onEndReached={mediaServed ? narrowedMedia.scrolledToEnd : mediaAsks ? undefined : more}
       // As a row chosen (`open`): the message takes the grid's place, and no row of the list's is remembered.

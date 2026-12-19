@@ -7,33 +7,32 @@ import { Button, menuAction, useCommand, useContextMenu, useToast } from '@liber
 import { Icon } from './icons'
 import { closedDrafts, draftRoute, drafts as appDrafts, textOf, useDrafts } from './drafts'
 import type { Draft, DraftInput, Drafts } from './drafts'
+import { pushStep } from './store'
 import { Commands, CONVERSATION_COMMANDS, When } from './ui'
 
 /** Who a draft goes to, as its row shows it. */
 export const draftTo = (d: Draft): string => d.to.trim() || 'No recipients'
 
 /**
- * Deletes a draft, saying so with Undo, which keeps it again (in Drafts). `message` repeats the verb pressed: Delete
- * draft's by default, Compose's Discard its own. Undo leaves the keyboard on the draft's row, when Drafts shows it,
- * rather than nowhere as its toast goes.
+ * Deletes a draft, saying so with Undo, which keeps it again (in Drafts); so does Edit › Undo, in its turn (#114).
+ * `message` repeats the verb pressed: Delete draft's by default, Compose's Discard its own. Undo leaves the keyboard on
+ * the draft's row, when Drafts shows it, rather than nowhere as its toast goes.
  */
-export function deleteDraft(d: DraftInput, toast: ReturnType<typeof useToast>, drafts: Drafts = appDrafts, message = 'Draft deleted.') {
+export function deleteDraft(d: DraftInput, toast: ReturnType<typeof useToast>, drafts: Drafts = appDrafts, message = 'Draft deleted.', label = 'Delete draft') {
   void drafts.remove(d.id)
-  toast.show({
-    message,
-    action: {
-      label: 'Undo',
-      onSelect: () => {
-        drafts.change(d.id, () => ({ ...d, open: false }))
-        void drafts.flush(d.id)
-        setTimeout(() => {
-          const doc = globalThis.document
-          if (!doc || (doc.activeElement && doc.activeElement !== doc.body)) return
-          doc.querySelector<HTMLElement>(`.draft-row[data-draft="${CSS.escape(d.id)}"] .draft-open`)?.focus()
-        })
-      },
-    },
+  // In place of the last step's toast (mailWindow.tsx's `announce`), whose Undo takes back whatever was done last: now this.
+  const id = 'undo'
+  const takeBack = pushStep(label, () => {
+    toast.dismiss(id)
+    drafts.change(d.id, () => ({ ...d, open: false }))
+    void drafts.flush(d.id)
+    setTimeout(() => {
+      const doc = globalThis.document
+      if (!doc || (doc.activeElement && doc.activeElement !== doc.body)) return
+      doc.querySelector<HTMLElement>(`.draft-row[data-draft="${CSS.escape(d.id)}"] .draft-open`)?.focus()
+    })
   })
+  toast.show({ id, message, action: { label: 'Undo', onSelect: takeBack } })
 }
 
 function DraftRow({ draft, onOpen, onDelete: deleteIt }: { readonly draft: Draft; readonly onOpen: () => void; readonly onDelete: () => void }) {

@@ -1,12 +1,12 @@
 import { useSyncExternalStore } from 'react'
-import { addPeople, knownPeople, ME } from './data'
+import { addPeople, knownPeople, ME, ownAddresses, setOwnAddresses } from './data'
 import type { Attachment, MailboxId, Message, Named, Person, Thread } from './data'
-import { allThreads, asking, dropThreadsBefore, mergeThreads, newestFirst, setBodies, setChangeSink, setSplitter, threadById } from './store'
+import { allThreads, asking, dropThreadsBefore, mergeThreads, newestFirst, setBodies, setChangeSink, setSplitter, threadById, threadsBefore } from './store'
 import type { Change, ViewId } from './store'
 import type { Draft } from './drafts'
 import type { Filters, Hit } from './search'
 import type { MediaKind } from './others'
-import { inSpan } from './search'
+import { matching } from './search'
 import { shownName } from './senderCheck'
 import { placeOfId } from './selection'
 import { whereLeft } from './whereLeft'
@@ -187,6 +187,7 @@ export function toThreads(pages: readonly ThreadsJson[]): { threads: Thread[]; p
   me = pages.find(p => p.me)?.me?.toLowerCase() ?? me
   const said = pages.find(p => p.mine)?.mine
   if (said) mine = new Set(said.map(e => e.toLowerCase()))
+  setOwnAddresses(me ? [me, ...mine] : mine)
   const people = new Map<string, Person>()
   const idOf = (p: PersonJson | null): string => {
     if (!p) {
@@ -288,11 +289,37 @@ async function getJson<T>(fetcher: typeof fetch, url: string): Promise<T> {
   return (await res.json()) as T
 }
 
+/**
+ * Threads whose bodies and files were filled in while this window didn't have them, each with when it was told (the
+ * store's `asking`): one on its way then, asked for before, comes without them, and is asked for again (issue #126).
+ * The newest FILLED_KEPT: what is on its way was asked for moments ago, while a first sync fills in a whole mailbox.
+ */
+const filledIn = new Map<string, number>()
+export const FILLED_KEPT = 5000
+const filledElsewhere = (ids: readonly string[]) => {
+  const told = asking()
+  for (const id of ids) {
+    filledIn.delete(id)
+    filledIn.set(id, told)
+  }
+  for (const id of filledIn.keys()) {
+    if (filledIn.size <= FILLED_KEPT) break
+    filledIn.delete(id)
+  }
+}
+/** Asks again for threads that came as they were before they were filled in: `connectEvents` sets it, as it is told of both. */
+let askFilled: (ids: readonly string[]) => void = () => {}
+
 /** The threads of [pages], asked for at [asked] (`asking`), into the store, beside those it has; [removed] leave it. Gives them. */
 const take = (pages: readonly ThreadsJson[], asked: number, removed: readonly string[] = []): readonly Thread[] => {
   const { threads, people } = toThreads(pages)
   addPeople(people)
   mergeThreads(threads, removed, asked)
+  // One not here still was too old to be taken (the store's `known`): another answer on its way may yet bring it.
+  const here = threads.map(t => t.id).filter(id => filledIn.has(id) && threadById(id))
+  const late = here.filter(id => filledIn.get(id)! > asked)
+  for (const id of here) filledIn.delete(id)
+  if (late.length) askFilled(late)
   return threads
 }
 
@@ -464,12 +491,14 @@ export const REOPEN_AFTER = 3000
 
 /**
  * Live changes from the service. New mail, mail gone and labels changed (`mail`) are fetched whatever they are;
- * bodies and files filled in (`content`) only for threads this window has. After the stream drops and comes back,
+ * bodies and files filled in (`content`) only for threads this window has, or whose page was on its way when they
+ * were, once it has come (`filledIn`). After the stream drops and comes back,
  * the first pages are loaded again, for what changed meanwhile; and within RECOUNT_AFTER of any change, for each place's
  * count, which a thread fetched by id doesn't bring, and for changes that couldn't be fetched; so too once after the
  * stream first opens, for what changed between the first pages and it. After a drop, that first time, or a change that
- * couldn't be fetched, each place's paging starts again too, as one further down may have been missed; else a place
- * keeps its own. Mail the service says has just arrived in the Inbox (`arrived`, beside its `mail`; the service's
+ * couldn't be fetched, each place's paging starts again too, as one further down may have been missed, and what is held
+ * below the first pages is asked for again by id, so a thread deleted or changed meanwhile doesn't stay as it was; else
+ * a place keeps its own. Mail the service says has just arrived in the Inbox (`arrived`, beside its `mail`; the service's
  * NewMail decides) is [newMail]'s: the sound.
  * An account's sign-in that stopped working, or works again (`accounts`), is [setAccountsTold]'s, as is each time the
  * stream opens, for what changed while it wasn't.
@@ -486,11 +515,28 @@ export function connectEvents(
   let recounting: ReturnType<typeof setTimeout> | undefined
   /** A change may have been missed since the first pages were last loaded. */
   let missed = false
+  /** When the latest run that asks for all held was begun (`asking`): an earlier one still asking leaves them to it. */
+  let latest = 0
   const again = async () => {
     const restart = missed
     missed = false
-    const ok = await loadFromService(fetcher, true, restart)
-    if (ok) return sawMail()
+    const asked = asking()
+    if (restart) latest = asked
+    if (await loadFromService(fetcher, true, restart)) {
+      sawMail()
+      if (!restart) return
+      try {
+        // A request's worth at a time: what came by itself meanwhile isn't asked for again.
+        for (let held = threadsBefore(asked); held.length && latest === asked && !stopped; held = threadsBefore(asked)) {
+          await refreshThreads(held.slice(0, PAGE), fetcher)
+          // Media again too: its threads come with its files' messages, however old, which these leave out.
+          sawMail()
+        }
+        return
+      } catch (err) {
+        console.warn('Threads further down could not be asked for again.', err)
+      }
+    }
     missed ||= restart
     recount()
   }
@@ -501,25 +547,30 @@ export function connectEvents(
       void again()
     }, RECOUNT_AFTER)
   }
+  /** Asks for threads the service says changed. */
+  const changed = (ids: readonly string[]) => {
+    if (stopped || !ids.length) return
+    recount()
+    refreshThreads(ids, fetcher)
+      .then(() => {
+        sawMail()
+        // Opened before the service could fetch its bodies: they may be what came.
+        for (const id of ids) if (unfetched.has(id)) void loadBodies(id, fetcher)
+      })
+      .catch(err => {
+        missed = true
+        recount()
+        console.warn('Changed threads could not be loaded.', err)
+      })
+  }
+  askFilled = changed
   const connect = () => {
     es = open('/api/events')
     es.addEventListener('threads', e => {
       const { kind, ids } = JSON.parse((e as MessageEvent<string>).data) as { kind: 'mail' | 'content' | 'arrived'; ids: string[] }
       if (kind === 'arrived') return newMail()
-      const wanted = kind === 'mail' ? ids : ids.filter(id => threadById(id))
-      if (!wanted.length) return
-      recount()
-      refreshThreads(wanted, fetcher)
-        .then(() => {
-          sawMail()
-          // Opened before the service could fetch its bodies: they may be what came.
-          for (const id of wanted) if (unfetched.has(id)) void loadBodies(id, fetcher)
-        })
-        .catch(err => {
-          missed = true
-          recount()
-          console.warn('Changed threads could not be loaded.', err)
-        })
+      if (kind === 'content') filledElsewhere(ids.filter(id => !threadById(id)))
+      changed(kind === 'mail' ? ids : ids.filter(id => threadById(id)))
     })
     es.addEventListener('accounts', () => accountsTold())
     es.addEventListener('error', () => {
@@ -596,28 +647,57 @@ export function bodyPatches(messages: readonly BodyJson[]): Map<string, Partial<
 
 // ---- search ----------------------------------------------------------------------------------------------------
 
+/** The addresses a search is for mail from, as the service knows them: yours are under ME here, the one named or each. */
+const searchedFrom = (filters: Filters): readonly string[] => {
+  if (!filters.from) return []
+  const { label, ids } = filters.from
+  return ids.flatMap(id => (id !== ME ? [id] : ownAddresses().has(label) ? [label] : [...ownAddresses()])).filter(a => a.includes('@'))
+}
+
+/** How many addresses the service takes in one search. */
+const MOST_SENDERS = 20
+
+/** What narrows a search, as the service takes it (GET /api/search); '' when nothing does. */
+const narrowing = (filters: Filters): string => {
+  const from = searchedFrom(filters)
+  const { since } = filters
+  return Object.entries({
+    // Of more senders than it takes: with words all their mail is searched, and the hits narrowed here.
+    from: filters.topic.length && from.length > MOST_SENDERS ? '' : from.slice(0, MOST_SENDERS).join(','),
+    since: since?.at.toISOString(),
+    until: since?.until?.toISOString(),
+    unread: filters.unread && '1',
+    flagged: filters.flagged && '1',
+    kind: filters.has,
+  })
+    .map(([name, value]) => (value ? `&${name}=${encodeURIComponent(value)}` : ''))
+    .join('')
+}
+
+/** Whether there is anything to ask the service for: words, or what narrows a search. */
+export const asksService = (filters: Filters): boolean => filters.topic.length > 0 || narrowing(filters) !== ''
+
 /**
- * A search over every body, subject and sender (the service's full-text index), for the topic's words; the other
- * filters (who from, unread, flagged, since, kind of file) narrow the hits here. The threads found join the store, so
- * they can be opened like any other.
+ * A search of all the mail, by the service: the topic's words in every body, subject and sender (its full-text index),
+ * best first, narrowed by the other filters (who from, unread, flagged, since, kind of file); with no words, the newest
+ * mail they leave. The threads found join the store, so they can be opened like any other.
  */
 export async function searchService(filters: Filters, keep: ReadonlySet<string> | undefined, fetcher: typeof fetch = fetch, signal?: AbortSignal): Promise<Hit[]> {
   const q = filters.topic.join(' ')
   // Looking for files: the service finds them by name too, not only by the words of their messages.
   const files = filters.has ? '&files=1' : ''
-  // No words, only senders (Show mail from this sender): the service lists their mail, newest first.
-  const from = !q && filters.from ? `&from=${encodeURIComponent(filters.from.ids.join(','))}` : ''
-  // Filters narrow the hits here, after the service ranks them: ask for more when they will.
-  const limit = filters.since || filters.from ? 200 : 60
+  const narrowed = narrowing(filters)
+  // More when anything narrows them: an older service ignores it, and the hits are narrowed here after it ranks them.
+  const limit = narrowed || filters.from ? 200 : 60
   const asked = asking()
-  const res = await fetcher(`/api/search?q=${encodeURIComponent(q)}&limit=${limit}${files}${from}`, signal ? { signal } : undefined)
+  const res = await fetcher(`/api/search?q=${encodeURIComponent(q)}&limit=${limit}${files}${narrowed}`, signal ? { signal } : undefined)
   if (!res.ok) throw new Error(`/api/search: HTTP ${res.status}`)
   const { hits } = (await res.json()) as { hits: readonly HitJson[] }
   take([{ me, threads: hits.map(h => h.thread), next: null }], asked)
   return toHits(hits, filters, keep)
 }
 
-/** The service's hits as the UI's, narrowed by the filters a full-text search doesn't apply. */
+/** The service's hits as the UI's, narrowed as `search` does: an older service doesn't, nor does one know what changed here since. */
 export function toHits(hits: readonly HitJson[], filters: Filters, keep?: ReadonlySet<string>): Hit[] {
   const out: Hit[] = []
   for (const h of hits) {
@@ -627,10 +707,10 @@ export function toHits(hits: readonly HitJson[], filters: Filters, keep?: Readon
     if (filters.unread && !thread.unread && !keep?.has(thread.id)) continue
     if (filters.flagged && !thread.flagged) continue
     const from = h.from ? ((h.from.email.toLowerCase() === me || mine.has(h.from.email.toLowerCase())) ? ME : h.from.email.toLowerCase()) : UNKNOWN
-    if (filters.from && !thread.messages.some(m => filters.from!.ids.includes(m.from))) continue
-    if (filters.since && !thread.messages.some(m => inSpan(new Date(m.at), filters.since!))) continue
+    const messages = matching(thread, filters)
+    if (!messages.length) continue
     const found = h.files ? new Set(h.files) : null
-    const files = thread.messages
+    const files = messages
       .flatMap(m => m.attachments ?? [])
       .filter(a => !found || found.has(a.id))
       .filter(a => !filters.has || filters.has === 'attachment' || a.kind === filters.has)

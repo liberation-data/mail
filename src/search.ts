@@ -1,5 +1,5 @@
-import { currentTime, knownPeople, person } from './data'
-import type { Attachment, Thread } from './data'
+import { currentTime, knownPeople, ME, ownAddresses, person } from './data'
+import type { Attachment, Message, Thread } from './data'
 import { latest, newestFirst } from './store'
 
 /*
@@ -72,8 +72,8 @@ export function understand(query: string): Filters {
     const email = address[1]!
     query = ` ${query.toLowerCase()} `.replace(address[0], ' ')
     const ids = knownPeople().filter(p => p.email.toLowerCase() === email).map(p => p.id)
-    // Real mail's people are their addresses, so one not met yet is still that address.
-    from = { label: email, ids: ids.length ? ids : [email] }
+    // Real mail's people are their addresses, so one not met yet is still that address; your own are ME.
+    from = { label: email, ids: ownAddresses().has(email) ? [ME] : ids.length ? ids : [email] }
   }
   let q = ` ${query.toLowerCase().replace(/[?.,!]/g, ' ')} `
   const take = (re: RegExp): RegExpMatchArray | null => {
@@ -81,6 +81,8 @@ export function understand(query: string): Filters {
     if (m) q = q.replace(m[0], ' ')
     return m
   }
+  // "from me": the mail you sent, not a name with "me" in it (James).
+  if (!from && take(/ from (me|myself)(?= )/)) from = { label: 'Me', ids: [ME] }
   // "from a friend", "from my brother": the sender is the word after the article, not "a" (in every name).
   const f = from ? null : q.match(/ from (?:(?:the|a|an|my) )?([a-z&'.-]+(?: [a-z&'.-]+)?)/)
   if (f) {
@@ -183,6 +185,14 @@ function closeness(text: string, topic: readonly string[]): number {
 /** What a picture or file is searched by: the vision model's caption and tags. */
 const described = (a: Attachment) => `${a.caption ?? ''} ${a.tags.join(' ')}`
 
+/** Whether a message is from whom a search names: by one of your own addresses, from that one, not the others ME has. */
+export const isFrom = (m: Message, from: NonNullable<Filters['from']>): boolean =>
+  from.ids.includes(m.from) && (m.from !== ME || !ownAddresses().has(from.label) || m.header?.from?.email.toLowerCase() === from.label)
+
+/** The messages of a thread with the sender and the date a search asks for, each with both. */
+export const matching = (thread: Thread, filters: Filters): readonly Message[] =>
+  thread.messages.filter(m => (!filters.from || isFrom(m, filters.from)) && (!filters.since || inSpan(new Date(m.at), filters.since)))
+
 /**
  * The threads that match, best first. `keep` names threads that stay in an unread search though they have
  * since been read (the one being shown), so showing a result doesn't make it vanish.
@@ -193,9 +203,7 @@ export function search(threads: readonly Thread[], filters: Filters, keep?: Read
     if (thread.mailbox === 'trash') continue
     if (filters.unread && !thread.unread && !keep?.has(thread.id)) continue
     if (filters.flagged && !thread.flagged) continue
-    const messages = thread.messages.filter(
-      m => (!filters.from || filters.from.ids.includes(m.from)) && (!filters.since || inSpan(new Date(m.at), filters.since)),
-    )
+    const messages = matching(thread, filters)
     if (!messages.length) continue
     const files = messages.flatMap(m => m.attachments ?? []).filter(a => !filters.has || filters.has === 'attachment' || a.kind === filters.has)
     if (filters.has && !files.length) continue
@@ -313,6 +321,10 @@ export function chips(f: Filters): string[] {
     ...(f.topic.length ? [`About: ${f.topic.join(' ')}`] : []),
   ]
 }
+
+/** What a search that found nothing says: how to find more, of what was asked. With no topic there are no words to leave out. */
+export const nothingFound = (f: Filters): string =>
+  f.topic.length ? 'Nothing matches. Try fewer words.' : chips(f).length > 1 ? 'No mail matches all of these. Try fewer.' : 'No mail matches. Try another search.'
 
 /** The words to mark in a passage: each topic word, or the near word that stood in for it. */
 export function marks(text: string, topic: readonly string[]): string[] {
