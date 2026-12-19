@@ -78,7 +78,11 @@ class HtmlSafetyTest {
             """<p>Call <a href="tel:555">555</a></p>""", """<p><a href="ftp://example.org/">Get</a></p>""", """<ol><li>a</li><li value="5">b</li></ol>""",
             """<div><ol reversed><li>a</li></ol></div>""", "<p hidden>x</p>", "<p>a<svg></svg></p>", """<a href="sms:555">Text</a>""",
         )) assertTrue(""" data-dropped=""""" in clean(html).html, html)
-        for (html in listOf("""<p onclick="x()"><a href="https://example.org">a</a> <a href="MAILTO:a@example.org">b</a></p>""", """<div data-smartmail="gmail_signature">Al</div>""", "<ol><li>a</li></ol>")) {
+        for (html in listOf("""<p onclick="x()"><a href="https://example.org">a</a> <a href="MAILTO:a@example.org">b</a></p>""", """<div data-smartmail="gmail_signature">Al</div>""", "<ol><li>a</li></ol>",
+            // An iPhone's and Outlook's own, which say nothing.
+            """<body dir="auto">See you <a href="x-apple-data-detectors://0" x-apple-data-detectors="true">Saturday</a><br id="lineBreakAtBeginningOfSignature"><div dir="ltr">Sent from my iPhone</div></body>""",
+            """<!--[if gte mso 9]><xml></xml><![endif]--><div class="WordSection1"><p class="MsoListParagraph"><![if !supportLists]><span style="mso-list:Ignore">1.</span><![endif]><a name="_MailAutoSig">Hi</a><o:p>&nbsp;</o:p></p></div>""",
+        )) {
             assertFalse("data-dropped" in clean(html).html, html)
         }
     }

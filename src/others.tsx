@@ -9,7 +9,7 @@ import { Editor } from '@liberation-data/desk/editor'
 import { answeredMessage, appendOriginal, standInDraft, replySubject, composeRoute, fromAccount, newMessageRoute, quotedOriginal, replyRecipients, startingBody, streamDraft } from './compose'
 import { loadBodies, SOURCE } from './source'
 import { originalRoute, outbox, takenBack } from './outbox'
-import { asWritten, draftFromElsewhere, draftIdOf, drafts, isBlank, liveDraft, serverDraftOf, triesBefore } from './drafts'
+import { asWritten, draftFromElsewhere, draftIdOf, drafts, editorLines, isBlank, liveDraft, serverDraftOf, triesBefore } from './drafts'
 import { deleteDraft } from './draftsView'
 import type { DraftInput } from './drafts'
 import { canSendFrom, useAccounts } from './accounts'
@@ -278,7 +278,8 @@ export function Compose() {
   // once it is changed, naming it, so the service adopts it rather than keeping two.
   const [elsewhere] = useState(() => {
     const id = serverDraftOf(route)
-    return draftFromElsewhere(id, id ? messageHolding(id) : undefined)
+    const made = draftFromElsewhere(id, id ? messageHolding(id) : undefined)
+    return made && { ...made, html: editorLines(made.html) }
   })
   // The route it was first opened with ("reply:<thread>"): a draft saves it, to open again as the same reply.
   const [firstRoute] = useState(() => restored?.route ?? kept?.route ?? (elsewhere ? newMessageRoute(elsewhere.account) : originalRoute(route)))

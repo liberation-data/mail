@@ -365,6 +365,16 @@ describe('Compose, in its window', () => {
     })
   })
 
+  it('a draft made elsewhere opens with its lines as written: none run together, no empty one added', () => {
+    const made: Thread = { ...THREADS[0]!, id: 't-web', mailbox: 'drafts', subject: 'Prices', messages: [{ id: 'm-web', from: 'me', to: ['tess@example.org'], at: '2026-12-19T08:00:00Z', body: '10 20', html: '<div class="mail-body"><div dir="ltr"><font face="Arial">Pay 10<br></font>20</div></div>', draft: true }] }
+    act(() => mergeThreads([made]))
+    const { form } = open('server-draft:m-web')
+    const lines = form().querySelector('.ProseMirror')!
+    expect(lines.children).toHaveLength(1)
+    expect(lines.querySelector('p')!.innerHTML).toBe('Pay 10<br>20')
+    act(() => void mergeThreads([], ['t-web']))
+  })
+
   it("a draft made elsewhere with a table keeps its cells apart in the message", () => {
     const made: Thread = { ...THREADS[0]!, id: 't-web', mailbox: 'drafts', subject: 'Prices', messages: [{ id: 'm-web', from: 'me', to: ['tess@example.org'], at: '2026-12-19T08:00:00Z', body: '10 20', html: '<table><tbody><tr><td>10</td><th width="9">20</th></tr><tr><td>30</td></tr></tbody></table>', draft: true }] }
     act(() => mergeThreads([made]))

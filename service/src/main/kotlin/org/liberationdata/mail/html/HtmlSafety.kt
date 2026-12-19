@@ -43,7 +43,8 @@ object HtmlSafety {
         .addProtocols("img", "src", "cid", "data")
         .preserveRelativeLinks(true)
 
-    private val keptLink = Regex("""^\s*(https?|mailto):""", RegexOption.IGNORE_CASE)
+    /** Links kept, or that say nothing: the iPhone's own, put on a date or an address it found in the text. */
+    private val keptLink = Regex("""^\s*(https?|mailto|x-apple-data-detectors):""", RegexOption.IGNORE_CASE)
     private const val DROPPED = "li[value], ol[reversed], [hidden], svg, math, video, audio, iframe, object, embed, input, textarea, select"
 
     private val remoteUrl = Regex("""url\(\s*['"]?\s*(https?:|//)""", RegexOption.IGNORE_CASE)

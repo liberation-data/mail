@@ -1092,10 +1092,14 @@ describe('drafts: opened from one made elsewhere (#43)', () => {
       '<div style="overflow-wrap: break-word; -webkit-nbsp-mode: space; line-break: after-white-space;">Hi Tess<div><br></div><div>Alex</div></div>',
       '<span style="color:red">Hi</span>', '<p><small>Hi</small> <u>there</u></p>', '<h1 align="center">Hi</h1><hr><p>Tess</p>', '<font color="red" face="Arial">Hi</font>',
       '<style>p.x { margin: 0cm; vertical-align: baseline }</style><p class="x" style="text-decoration: underline">Hi</p>',
+      // Outlook's web mail and desktop app; words a style sheet could hold; words pasted from Google Docs into Gmail.
+      '<style style="display:none;"> P {margin-top:0;margin-bottom:0;} </style><div class="elementToProof">Hi</div>',
+      '<style>\n<!--\n /* Style Definitions */\n p.MsoNormal {margin:0cm;}\n-->\n</style><div class="WordSection1">\n<p class="MsoNormal">Hi</p></div>',
+      '<p>The content: a line-through here, display: none there</p>', '<p><span style="vertical-align:baseline;white-space:pre-wrap">Hi there</span></p>',
     ]) expect(server(html), html).toBe(message.id)
     for (const html of [
       '<pre>a  b</pre>', '<center>Hi</center>Tess', '<p style="display: none">Hi</p>', '<p>10<span style="vertical-align:super">6</span></p>', '<div style="white-space: pre-wrap">a  b</div>',
-      '<style>.x { text-decoration: line-through }</style><p class="x">No</p>', '<p dir="rtl">Hi</p>', '<a href="tel:123">Call</a>', '<p><a href="ftp://example.org/">Get</a></p>', '<new-tag>Hi</new-tag>', '<p>Hi</p><!-- x -->',
+      '<style>.x { text-decoration: line-through }</style><p class="x">No</p>', '<ol style="list-style-type: lower-alpha"><li>Hi</li></ol>', '<style>pre, .x { white-space: pre }</style><p class="x">a\nb</p>', '<p dir="rtl">Hi</p>', '<a href="tel:123">Call</a>', '<p><a href="ftp://example.org/">Get</a></p>', '<new-tag>Hi</new-tag>', '<p>Hi</p><!-- x -->',
     ]) expect(server(html), html).toBeNull()
   })
 
@@ -1103,7 +1107,7 @@ describe('drafts: opened from one made elsewhere (#43)', () => {
     const server = (html: string) => draftFromElsewhere(message.id, { thread, message: { ...message, html } })?.server
     for (const html of [
       '<ol><li><ol><li>One</li></ol></li><li>Two</li></ol>', '<ol><ol><li>One</li></ol><li>Two</li></ol>', '<ol>\n<li> <b><ul><li>One</li></ul></b></li><li>Two</li></ol>',
-      '<ol><li><blockquote>One</blockquote></li><li>Two</li></ol>',
+      '<ol><li><blockquote>One</blockquote></li><li>Two</li></ol>', '<ol><li><div><ol><li>One</li></ol></div></li><li>Two</li></ol>',
     ]) expect(server(html), html).toBeNull()
     for (const html of [
       '<ol><li>One<ol><li>In it</li></ol></li><li>Two</li></ol>', '<ol><li>One</li><ol><li>In it</li></ol><li>Two</li></ol>', '<ol><li><p>One</p><blockquote>Said</blockquote></li></ol>',

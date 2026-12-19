@@ -668,11 +668,16 @@ const TAG = /<\/?([a-z][a-z0-9]*)((?:\s+[a-z-]+(?:="[^"]*")?)*)\s*\/?>/gi
  */
 const KEPT_TAGS = new Set([
   'html', 'body', 'p', 'div', 'span', 'br', 'blockquote', 'ul', 'ol', 'li', 'a', 'b', 'strong', 'i', 'em',
-  'font', 'u', 'small', 'big', 'mark', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'hr', 'address', 'section', 'article', 'header', 'footer', 'code', 'tt', 'abbr', 'style',
+  'font', 'u', 'small', 'big', 'mark', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'hr', 'address', 'section', 'article', 'header', 'footer', 'code', 'tt', 'abbr',
 ])
 const KEPT_ATTRIBUTE = /^(?:class|id|title|lang|rel|target|style|align|valign|width|height|bgcolor|border|color|face|size)(?:=|$)|^dir="(?:ltr|auto)"$|^href="(?:https?:|mailto:)|^start="\d{1,9}"$/i
-/** Styles that change what the words say, not how they look: struck out, hidden, raised or lowered, their spaces kept, right to left. */
-const SAYS = /line-through|display\s*:\s*none|visibility\s*:\s*(?:hidden|collapse)|vertical-align\s*:\s*(?:super|sub)|white-space(?:-collapse)?\s*:\s*(?:pre|break-spaces)|direction\s*:\s*rtl|[^-]content\s*:/i
+/** A style sheet; and all a draft's styles, its sheets' and its tags' (not a sheet's own tag, which Outlook's web mail hides). */
+const SHEET = /<style\b[^>]*>([\s\S]*?)<\/style>/gi
+const stylesOf = (html: string) => [...html.matchAll(SHEET)].map(m => m[1]).concat(html.replace(SHEET, '').match(/\sstyle="[^"]*"/gi) ?? []).join('\n')
+/** Styles that change what the words say, not how they look: struck out, hidden, raised or lowered, right to left, a list lettered. */
+const SAYS = /line-through|display\s*:\s*none|visibility\s*:\s*(?:hidden|collapse)|vertical-align\s*:\s*(?:super|sub)|direction\s*:\s*rtl|[^-]content\s*:|list-style(?:-type)?\s*:[^;"}]*(?:alpha|roman|latin|greek)/i
+/** Spaces and line ends kept as written: they say something only where there are some a page would run together. */
+const SPACED = /white-space(?:-collapse)?\s*:\s*(?:pre|break-spaces)/i
 
 /**
  * Whether Compose holds all that a draft's HTML says: its tags and attributes are all ones it keeps, or only style the
@@ -680,14 +685,16 @@ const SAYS = /line-through|display\s*:\s*none|visibility\s*:\s*(?:hidden|collaps
  * of, what the service dropped: `data-dropped`) is something a copy of it would lose.
  */
 export function composeKeeps(html: string): boolean {
-  let kept = !SAYS.test(html)
+  const styles = stylesOf(html)
+  let kept = !SAYS.test(styles)
   // A list's or an item's start, nothing in it yet: a list or a quote there, Compose takes out of the list, which it cuts in two.
   let bare = false
   let end = 0
-  const rest = html.replace(TAG, (tag: string, name: string, attributes: string, at: number) => {
+  const body = html.replace(SHEET, '')
+  const rest = body.replace(TAG, (tag: string, name: string, attributes: string, at: number) => {
     const n = name.toLowerCase()
     kept &&= KEPT_TAGS.has(n) && (attributes.match(/[a-z-]+(?:="[^"]*")?/gi) ?? []).every(a => KEPT_ATTRIBUTE.test(a))
-    if (['p', 'div', 'br'].includes(n) || html.slice(end, at).trim()) bare = false
+    if (['p', 'br'].includes(n) || body.slice(end, at).trim()) bare = false
     end = at + tag.length
     if (!tag.startsWith('</')) {
       if (bare && ['ul', 'ol', 'blockquote'].includes(n)) kept = false
@@ -695,11 +702,71 @@ export function composeKeeps(html: string): boolean {
     }
     return ''
   })
-  return kept && !rest.includes('<')
+  return kept && !rest.includes('<') && !(SPACED.test(styles) && /[\n\t]| {2}/.test(rest))
 }
 
 /** A table's cells, each a line of its own: Compose has no tables, and would run 10 and 20 together as 1020. */
 const cellsApart = (html: string) => html.replace(/<t[dh]\b[^>]*>/gi, '$&<div>').replace(/<\/t[dh]>/gi, '</div>$&')
+
+const BLOCK = /^(?:address|article|blockquote|body|center|div|d[dlt]|fig(?:ure|caption)|footer|h[1-6r]|header|li|main|[ou]l|p|pre|section|table|tbody|thead|tfoot|t[rdh]|caption)$/i
+/** Whether a block starts (or, looking `back`, ends) before any words or line break from `node` on, among its siblings; null: nothing there. */
+function blockNext(node: Node | null, back = false): boolean | null {
+  for (let n = node; n; n = back ? n.previousSibling : n.nextSibling) {
+    if (n.nodeType === 3 ? !/[^ \t\r\n\f]/.test(n.nodeValue ?? '') : n.nodeType !== 1 || n.nodeName === 'STYLE') continue
+    if (n.nodeType === 3 || /^(?:br|img)$/i.test(n.nodeName)) return false
+    if (BLOCK.test(n.nodeName)) return true
+    const within = blockNext(back ? n.lastChild : n.firstChild, back)
+    if (within !== null) return within
+  }
+  return null
+}
+
+/**
+ * A draft made elsewhere's HTML with its lines as a browser draws them, for Compose's editor, which otherwise draws an
+ * empty line for each wrapper around other blocks (the service's own is one, so each time a draft was opened added one)
+ * and for a <br> before a block, and runs words together at one that ends a <font>. Needs a page's DOM.
+ */
+export function editorLines(html: string): string {
+  const { body } = new DOMParser().parseFromString(html, 'text/html')
+  const become = (el: Element, name: string) => {
+    const to = body.ownerDocument.createElement(name)
+    for (const a of el.attributes) to.setAttribute(a.name, a.value)
+    to.append(...el.childNodes)
+    el.replaceWith(to)
+  }
+  // Words drawn as a block are a line of their own, whatever their tag.
+  for (const el of body.querySelectorAll<HTMLElement>('[style]')) {
+    if (BLOCK.test(el.nodeName) || !/^(?:block|table|flex|grid|list-item)$/.test(el.style.display)) continue
+    const line = body.ownerDocument.createElement('div')
+    el.replaceWith(line)
+    line.append(el)
+  }
+  // Inline, as a <span> is, which the editor knows to be.
+  for (const el of body.querySelectorAll('font, big, mark, tt, ins, del, strike, kbd, samp, var')) become(el, 'span')
+  // A <div> with nothing in it draws no line, nor does one around other blocks, only its words do: to the editor, a section.
+  for (const el of body.querySelectorAll('div')) if (blockNext(el.firstChild) === null) become(el, 'section')
+  const ends: [Element, boolean][] = []
+  for (const br of body.querySelectorAll('br')) {
+    /** What is beside it on its line: words or another break (false), a block, or its own block's edge (null). */
+    const beside = (back: boolean): boolean | null => {
+      for (let n: Node = br; ; n = n.parentNode!) {
+        const found = blockNext(back ? n.previousSibling : n.nextSibling, back)
+        if (found !== null || BLOCK.test(n.parentNode!.nodeName)) return found
+      }
+    }
+    const before = beside(true)
+    const after = beside(false)
+    // One that ends a line of words draws none; one alone between blocks is an empty line.
+    if (after !== false) ends.push([br, before !== false && (before ?? after) !== null])
+  }
+  for (const [br, alone] of ends) {
+    if (alone) br.replaceWith(body.ownerDocument.createElement('p'))
+    // Last in its block, the editor drops it itself: left, so the one before it isn't taken for the last.
+    else if (br.nextSibling || !BLOCK.test(br.parentNode!.nodeName)) br.remove()
+  }
+  for (const el of body.querySelectorAll('div')) if ([...el.querySelectorAll('*')].some(e => BLOCK.test(e.nodeName))) become(el, 'section')
+  return body.innerHTML
+}
 
 /**
  * Compose's fields from a draft made elsewhere (#43), [held] as the store holds its message, and the draft to adopt
