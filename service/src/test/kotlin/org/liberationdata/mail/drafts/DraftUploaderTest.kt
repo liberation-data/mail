@@ -26,14 +26,23 @@ class DraftUploaderTest {
     private var failWith: Exception? = null
     private var n = 0
 
+    /** Thrown once a copy has been made: its answer lost. */
+    private var lostAnswer: Exception? = null
+
+    /** Run as a copy is being made: what happens here meanwhile. */
+    private var meanwhile: () -> Unit = {}
+
     private val server = object : DraftServer {
         override fun state(h: CopyHandle) = if (h.id in copies) CopyState.SAME else CopyState.MISSING
-        override fun find(messageId: String): CopyHandle? = null
+        override fun find(messageId: String): CopyHandle? =
+            copies.entries.firstOrNull { "Message-ID: $messageId" in it.value }?.let { CopyHandle(it.key, null, messageId) }
         override fun create(m: CopyMessage, messageId: String): CopyHandle {
             calls += "create"
             failWith?.let { throw it }
+            meanwhile()
             val c = "c${++n}"
             copies[c] = String(m.rfc5322)
+            lostAnswer?.let { lostAnswer = null; throw it }
             return CopyHandle(c, null, messageId)
         }
         override fun replace(h: CopyHandle, m: CopyMessage): CopyHandle {
@@ -60,8 +69,8 @@ class DraftUploaderTest {
     @AfterTest
     fun stop() = store.close()
 
-    private fun save(rev: Long, open: Boolean = true, subject: String = "Secret plans") =
-        store.saveDraftIfNewer(DraftNode(id = id, rev = rev, account = acct, kind = "new", route = "new", subject = subject, html = "<p>v$rev</p>", open = open, modifiedAt = now))
+    private fun save(rev: Long, open: Boolean = true, subject: String = "Secret plans", account: String = acct) =
+        store.saveDraftIfNewer(DraftNode(id = id, rev = rev, account = account, kind = "new", route = "new", subject = subject, html = "<p>v$rev</p>", open = open, modifiedAt = now))
 
     @Test
     fun `typing uploads 15 s after the last change, and at least every 60 s, a closed window at once`() {
@@ -138,5 +147,56 @@ class DraftUploaderTest {
         running.wake()
         running.flush(1_000)
         assertEquals(listOf("create"), calls)
+    }
+
+    @Test
+    fun `signed out while a copy is being made, no removal of it is owed, so signing in again leaves it in the account's Drafts`() {
+        save(1, open = false)
+        // Signing out deletes the account's drafts here; their copies stay in the account's Drafts, the only text left.
+        meanwhile = { store.removeAccount(acct) }
+        uploader.round()
+        assertEquals(listOf("create"), calls)
+        assertTrue(store.owedDraftRemovals(acct).isEmpty())
+        // Signed in again: its uploader removes nothing.
+        store.saveAccount(AccountNode(id = acct, provider = "gmail", email = "me@example.com"))
+        DraftUploader(acct, store, server, log = { logged += it }, clock = { now }).round()
+        assertEquals(listOf("create"), calls)
+        assertEquals(1, copies.size)
+    }
+
+    @Test
+    fun `a copy whose making's answer was lost is found by its Message-ID and replaced, not made twice`() {
+        save(1, open = false)
+        lostAnswer = IOException("connection reset")
+        uploader.round()
+        assertEquals(1, copies.size)
+        assertEquals(0L, store.draft(id)!!.serverRev)
+        now += 30_000
+        uploader.round()
+        assertEquals(listOf("create", "replace"), calls)
+        assertEquals(1, copies.size)
+        assertEquals(1L, store.draft(id)!!.serverRev)
+    }
+
+    @Test
+    fun `a draft whose From changes to another account has its copy removed from the old one's Drafts and made in the new one's`() {
+        val other = Ids.account("other@example.com")
+        store.saveAccount(AccountNode(id = other, provider = "gmail", email = "other@example.com"))
+        val second = DraftUploader(other, store, server, log = { logged += it }, clock = { now })
+        save(1, open = false)
+        uploader.round()
+        assertEquals(setOf("c1"), copies.keys)
+        save(2, open = false, account = other)
+        // Made in the new account only once the old one has removed its copy.
+        second.round()
+        assertEquals(listOf("create"), calls)
+        uploader.round()
+        assertEquals(listOf("create", "remove"), calls)
+        assertTrue(copies.isEmpty())
+        second.round()
+        assertEquals(listOf("create", "remove", "create"), calls)
+        assertEquals(setOf("c2"), copies.keys)
+        assertEquals(other, store.draft(id)!!.serverAccount)
+        assertEquals(2L, store.draft(id)!!.serverRev)
     }
 }

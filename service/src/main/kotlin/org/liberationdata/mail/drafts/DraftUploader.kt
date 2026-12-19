@@ -229,10 +229,13 @@ class DraftUploader(
         return server.create(copyOf(d, mid), mid)
     }
 
-    /** The copy [h] of draft [id], at revision [rev], kept on the draft; the draft gone meanwhile, its removal owed. */
+    /**
+     * The copy [h] of draft [id], at revision [rev], kept on the draft; the draft gone meanwhile (sent, discarded), its
+     * removal owed. Not when the account was signed out meanwhile: its copies stay in its Drafts, the only text left.
+     */
     private fun record(id: String, h: CopyHandle, rev: Long) {
         val kept = store.updateDraft(id) { it.copy(serverAccount = account, serverId = h.id, serverMessage = h.message, serverMessageId = h.messageId, serverRev = rev, adopt = null) }
-        if (kept == null) store.oweDraftRemoval(id, account, h.id, h.message, h.messageId)
+        if (kept == null && store.account(account) != null) store.oweDraftRemoval(id, account, h.id, h.message, h.messageId)
         firstPending.remove(id)
         forgetStored(h)
     }
