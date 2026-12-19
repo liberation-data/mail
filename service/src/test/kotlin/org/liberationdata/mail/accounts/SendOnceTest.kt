@@ -491,6 +491,56 @@ class SendOnceTest {
     }
 
     @Test
+    fun `one that may have gone from an account since signed out of isn't sent from another after a restart until the person says so`() {
+        val gmail = gmail()
+        val bob = AccountEntry("bob@example.org")
+        val cara = AccountEntry("cara@example.org")
+        val mail = Service(home(), bob, gmail)
+        mail.compose()
+        answers = false
+        assertEquals(502, mail.send().first)
+        answers = true
+        mail.store.saveAccount(AccountNode(id = cara.id, provider = "gmail", email = cara.email))
+        mail.compose(rev = 2, account = cara.email)
+        mail.accounts.remove(bob.id)
+        assertEquals(1, mail.store.sends(sendId).size)
+        val next = Service(mail.stoppedNow(), cara, gmail)
+        assertEquals(true, next.sendAgain().second["looked"])
+        assertEquals(1, taken.size)
+    }
+
+    @Test
+    fun `signed out of while it is being sent, its answer lost, it isn't sent again unasked, nor said not to have gone`() {
+        val mail = Service(home(), AccountEntry("bob@example.org"), gmail())
+        mail.compose()
+        answers = false
+        at[Moment.SIGNING_IN] = { mail.accounts.remove(mail.entry.id) }
+        assertEquals(true, mail.send().second["uncertain"])
+        answers = true
+        val (status, body) = mail.sendAgain()
+        assertEquals(400, status)
+        assertEquals(mapOf("error" to "Mail isn't signed in to bob@example.org.", "uncertain" to true), body)
+        mail.signIn()
+        assertEquals(true, mail.sendAgain().second["looked"])
+        assertEquals(1, taken.size)
+    }
+
+    @Test
+    fun `asked for with its account signed out, it is said not to have gone only when that is sure`() {
+        val bob = AccountEntry("bob@example.org")
+        val mail = Service(home(), bob, gmail())
+        mail.accounts.remove(bob.id)
+        val sure = 400 to mapOf<String, Any?>("error" to "Mail isn't signed in to bob@example.org.")
+        assertEquals(sure, mail.send())
+        assertEquals(sure, mail.sendAgain())
+        // The service stopped meanwhile: what its earlier try came to is forgotten, with the account.
+        mail.accounts.startAll()
+        val next = Service(mail.stoppedNow(), bob, gmail())
+        next.accounts.remove(bob.id)
+        assertEquals(sure.first to sure.second + ("uncertain" to true), next.sendAgain())
+    }
+
+    @Test
     fun `signing out forgets how its sends went, and nothing of a message is logged`() {
         val mail = Service(home(), imap(Presets.ICLOUD, smtp(files = false)), null)
         mail.compose()

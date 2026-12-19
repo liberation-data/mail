@@ -10,6 +10,7 @@ import org.liberationdata.mail.gmail.OwnReplies
 import org.liberationdata.mail.gmail.Ids
 import org.liberationdata.mail.gmail.OnceOutbox
 import org.liberationdata.mail.gmail.Outbox
+import org.liberationdata.mail.gmail.SendRequest
 import org.liberationdata.mail.gmail.ThreadChanger
 import org.liberationdata.mail.gmail.ThreadChanges
 import org.liberationdata.mail.gmail.TokenStore
@@ -35,6 +36,7 @@ import org.liberationdata.mail.store.AccountNode
 import org.liberationdata.mail.store.Changes
 import org.liberationdata.mail.store.ContentFiles
 import org.liberationdata.mail.store.MailStore
+import org.liberationdata.mail.store.SendNode
 import org.liberationdata.mail.store.OwnerOnly
 import org.liberationdata.mail.sync.ContentFetcher
 import org.liberationdata.mail.sync.GmailContent
@@ -627,6 +629,18 @@ class Accounts(
         start(list.all().first { it.email == email })
         log("Signed in as $email (${Presets.label(settings)})")
         return all().first { it.id == entry.id }
+    }
+
+    /**
+     * Whether an earlier try of [request] may have gone, or did, so it can't be told as not sent, though [account] can't
+     * send now. A retry of which nothing is kept may have (signing out forgets); a first try surely hasn't, which is kept.
+     */
+    fun mayHaveGone(account: String, request: SendRequest): Boolean = try {
+        val known = outcomes.known(account, request.sendId.orEmpty())
+        if (known == null && !request.retry) outcomes.notGone(account, request)
+        if (known == null) request.retry else known.state != SendNode.BEGUN
+    } catch (_: Exception) {
+        true
     }
 
     private fun forget(id: String) {

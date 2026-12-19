@@ -249,8 +249,8 @@ class OnceOutboxTest {
     }
 
     @Test
-    fun `changed while it is still being sent, it isn't said to have gone as it is now`() {
-        for ((account, changed) in listOf("a" to request.copy(html = "<p>Changed</p>"))) {
+    fun `asked for from another account, or changed, while it is still being sent, it isn't sent beside that, nor said to have gone as it is now`() {
+        for ((account, changed) in listOf("b" to request, "a" to request.copy(html = "<p>Changed</p>"))) {
             sends.clear()
             val gate = CountDownLatch(1)
             val outcomes = OnceOutbox.Outcomes()

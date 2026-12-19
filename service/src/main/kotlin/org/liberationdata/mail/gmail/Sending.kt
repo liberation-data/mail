@@ -175,7 +175,7 @@ class GmailOutbox(
 /**
  * Sends each message once, however often it is asked: the guard against sending twice, which timeouts alone can't
  * give, since the app, its proxy and Gmail each give up on their own clocks. A request is known by its
- * account and [SendRequest.sendId] (one without an id isn't guarded). How far each got is kept in the store ([Outcomes],
+ * [SendRequest.sendId], whichever account it goes from (one without an id isn't guarded). How far each got is kept in the store ([Outcomes],
  * [SendNode]), so a restart of the service, however sudden, changes none of this:
  *  - The first request for a message sends it.
  *  - A request while that send is still going waits for its outcome ([wait]), and doesn't send.
@@ -213,7 +213,7 @@ class OnceOutbox(
 
     /**
      * How each message's send went, by its account and send id: in [store], written before the moment it matters, so it
-     * outlives the service; with none (tests), in memory. [attempts] are this run's, going or gone.
+     * outlives the service, and in memory, so it outlives signing out. [attempts] are this run's, going or gone, by send id.
      */
     class Outcomes(private val store: MailStore? = null, private val clock: () -> Long = System::currentTimeMillis) {
         internal val attempts = java.util.concurrent.ConcurrentHashMap<String, Attempt>()
@@ -236,7 +236,9 @@ class OnceOutbox(
         private fun keep(account: String, request: SendRequest, state: String, id: String? = null, digest: String? = request.digest(account)) {
             val sendId = request.sendId ?: return
             val node = SendNode(SendNode.idOf(account, sendId), account, sendId, state, request.draft, id, clock(), digest)
-            if (store != null) store.saveSend(node, if (state == SendNode.SENT) request.asDraft(node.id, account) else null) else memory[node.id] = node
+            store?.saveSend(node, if (state == SendNode.SENT) request.asDraft(node.id, account) else null)
+            // Not only in the store: that keeps nothing for an account signed out of meanwhile.
+            memory[node.id] = node
         }
 
         /** [request] surely hasn't gone: it is about to be tried, or was turned down. */
@@ -292,11 +294,19 @@ class OnceOutbox(
 
         /**
          * Signed out of [account]: nothing of its sends stays in the store ([MailStore.removeAccount]). The window's Outbox
-         * can still hold one, for when it is signed in to again, so how far each got is remembered until Mail stops.
+         * can still hold one, for when it is signed in to again, so how far each got is remembered until Mail stops. One that
+         * may have gone, and whose draft goes from another account now (From changed in Edit), is kept as that one's: its
+         * draft stays, and sent from there it is asked about still.
          */
         fun forget(account: String) {
-            attempts.keys.removeIf { it.startsWith("$account:s:") }
-            runCatching { store?.sendsOf(account) }.getOrNull()?.forEach { memory[it.id] = it }
+            val store = store ?: return
+            for (s in runCatching { store.sendsOf(account) }.getOrDefault(emptyList())) runCatching {
+                memory.putIfAbsent(s.id, s)
+                val other = s.draft?.let(store::draft)?.account?.takeIf { it != account } ?: return@runCatching
+                if (s.state != SendNode.BEGUN && store.sends(s.sendId).none { it.account == other && it.state != SendNode.BEGUN }) {
+                    store.saveSend(s.copy(id = SendNode.idOf(other, s.sendId), account = other, state = if (s.went) SendNode.FILED else SendNode.LEFT))
+                }
+            }
         }
     }
 
@@ -311,7 +321,7 @@ class OnceOutbox(
         val now = clock()
         outcomes.prune(now - keep.toMillis())
         val mine = Attempt(java.util.concurrent.CompletableFuture(), now)
-        val earlier = attempts.putIfAbsent(SendNode.idOf(account, sendId), mine) ?: return first(mine, account, sendId, request, asked)
+        val earlier = attempts.putIfAbsent(sendId, mine) ?: return first(mine, account, sendId, request, asked)
         val done = earlier.outcome.isDone
         val gone = try {
             earlier.outcome.get(wait.toMillis(), java.util.concurrent.TimeUnit.MILLISECONDS)
@@ -357,7 +367,7 @@ class OnceOutbox(
             // A failed lookup says nothing new; a send that surely failed may be tried again.
             if (sending && !lost) if (e is SendUncertainException) runCatching { outcomes.leaving(account, request) } else outcomes.notGone(account, request)
             val told = if (lost && e !is SendUncertainException) stillLost(e, notFound(account, from)) else e
-            attempts.remove(SendNode.idOf(account, sendId), mine)
+            attempts.remove(sendId, mine)
             mine.outcome.completeExceptionally(told)
             throw told
         }

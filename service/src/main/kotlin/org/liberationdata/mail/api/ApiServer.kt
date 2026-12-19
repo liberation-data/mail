@@ -703,9 +703,11 @@ class ApiServer(
             ?: request.inReplyTo?.let(Ids::accountOf)
             ?: shown.firstOrNull()
             ?: return send(ex, 503, mapOf("error" to "Mail isn't signed in to any account."))
-        if (account !in shown) return send(ex, 400, mapOf("error" to "Mail isn't signed in to ${Ids.emailOf(account)}."))
+        // Nothing goes now; but an earlier try may have, and isn't said not to.
+        fun notNow(status: Int, why: String) = send(ex, status, mapOf("error" to why) + if (accounts?.mayHaveGone(account, request) == true) mapOf("uncertain" to true) else emptyMap())
+        if (account !in shown) return notNow(400, "Mail isn't signed in to ${Ids.emailOf(account)}.")
         val service = accounts?.serviceOf(account) ?: "Gmail"
-        val outbox = outboxOf(account) ?: return send(ex, 503, mapOf("error" to "Mail isn't connected to $service for ${Ids.emailOf(account)}. Sign in again in Settings."))
+        val outbox = outboxOf(account) ?: return notNow(503, "Mail isn't connected to $service for ${Ids.emailOf(account)}. Sign in again in Settings.")
         try {
             val sent = outbox.deliver(account, request)
             // Changed since the try that went: those words are kept as a draft of their own, to send as a new message.

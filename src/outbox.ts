@@ -18,7 +18,7 @@ import type { Draft } from './drafts'
 export const UNDO_SECONDS = 10
 
 /** How long after the person is told a message may have gone Send again does nothing: the rest of a double press, not their answer. */
-const UNREAD_MS = 1000
+export const UNREAD_MS = 1000
 
 export type OutboxState =
   | { readonly k: 'waiting'; readonly until: number }

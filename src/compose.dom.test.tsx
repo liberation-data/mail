@@ -52,6 +52,28 @@ describe('what became of a message', () => {
     expect(screen.getByText(/An earlier try had sent this message/).textContent).toBe("An earlier try had sent this message, so it wasn't sent again. See it in Sent.")
   })
 
+  it("Send again is disabled for the first second a person is told it may have gone, so a press then isn't ignored without a word", async () => {
+    vi.useFakeTimers()
+    const message = { to: 'tess@example.org', subject: 'Hi', text: '', html: '', sendId: 'id-0000000000000011' }
+    const told = (toldAt: number) => [{ message, route: 'new', toShown: 'tess@example.org', tries: 2, toldAt, state: { k: 'failed', error: 'Why.', uncertain: true, looked: true } as const }]
+    const items = vi.spyOn(outbox, 'items', 'get').mockReturnValue(told(Date.now()))
+    const button = () => screen.getByRole<HTMLButtonElement>('button', { name: 'Send again' })
+    try {
+      render(<OutboxList />)
+      expect(button().disabled).toBe(true)
+      act(() => void vi.advanceTimersByTime(1000))
+      expect(button().disabled).toBe(false)
+      cleanup()
+      // Told a while ago, and only looked at now.
+      items.mockReturnValue(told(Date.now() - 5000))
+      render(<OutboxList />)
+      expect(button().disabled).toBe(false)
+    } finally {
+      items.mockRestore()
+      vi.useRealTimers()
+    }
+  })
+
   it("found to have gone before it was changed, the change is in Drafts, and the toast says so and opens it", async () => {
     const watch = vi.spyOn(outbox, 'watch')
     render(<App />)

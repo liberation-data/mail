@@ -5,7 +5,7 @@
 import { useEffect, useState } from 'react'
 import { Button, useToast } from '@liberation-data/desk/react'
 import { Icon } from './icons'
-import { openKept, outbox, reopen, UNDO_SECONDS, useOutbox } from './outbox'
+import { openKept, outbox, reopen, UNDO_SECONDS, UNREAD_MS, useOutbox } from './outbox'
 import { SOURCE } from './source'
 import type { Queued } from './outbox'
 
@@ -86,6 +86,24 @@ export function outboxStatus(item: Queued, now: number): string {
   }
 }
 
+/**
+ * Send again: disabled for UNREAD_MS after it is shown to have been looked for and not found, as outbox.retry does nothing
+ * then. Counted from when that is on the screen, however slow the computer.
+ */
+function SendAgain({ item, about }: { readonly item: Queued; readonly about: string }) {
+  const [ready, setReady] = useState(() => item.state.k !== 'failed' || !item.state.looked || Date.now() - (item.toldAt ?? 0) >= UNREAD_MS)
+  useEffect(() => {
+    if (ready) return
+    const timer = setTimeout(() => setReady(true), UNREAD_MS)
+    return () => clearTimeout(timer)
+  }, [ready])
+  return (
+    <Button size="small" icon={<Icon name="sent" />} aria-describedby={about} disabled={!ready} onClick={() => outbox.retry(item.message.sendId)}>
+      Send again
+    </Button>
+  )
+}
+
 /** The Outbox's list: each message with what it is doing, and Undo, Edit or Send again. */
 export function OutboxList() {
   const items = useOutbox()
@@ -135,9 +153,7 @@ export function OutboxList() {
                   <Button size="small" aria-describedby={about} onClick={() => reopen(id)}>
                     Edit
                   </Button>
-                  <Button size="small" icon={<Icon name="sent" />} aria-describedby={about} onClick={() => outbox.retry(id)}>
-                    Send again
-                  </Button>
+                  <SendAgain item={item} about={about} />
                 </>
               )}
             </div>
