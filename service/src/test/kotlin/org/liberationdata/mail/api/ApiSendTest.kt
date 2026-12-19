@@ -141,6 +141,12 @@ class ApiSendTest {
         assertEquals(502, status)
         assertEquals(true, body["uncertain"])
         assertTrue((body["error"] as String).contains("Look in Sent; Send again won't send it twice"))
+        assertTrue("looked" !in body)
+        // Looked for and not there: the person is asked.
+        fails = SendUncertainException("the connection was lost", looked = true)
+        val (_, asked) = post(port)
+        assertEquals(true to true, asked["uncertain"] to asked["looked"])
+        assertEquals("Mail can't tell whether it went: the connection was lost. It isn't in Sent, which doesn't prove it didn't go. Send again sends it now, a second time if it did.", asked["error"])
         fails = org.liberationdata.mail.gmail.SendTooSlowException()
         val (slowStatus, slow) = post(port)
         assertEquals(503, slowStatus)

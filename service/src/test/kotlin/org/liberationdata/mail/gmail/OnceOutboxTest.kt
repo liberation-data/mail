@@ -8,6 +8,8 @@ import java.util.concurrent.TimeUnit
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
 
 /** Each message sent once, however often, and whenever, it is asked for. */
 class OnceOutboxTest {
@@ -80,7 +82,7 @@ class OnceOutboxTest {
         val once = OnceOutbox(inner(SendUncertainException("lost")), find = { account, id -> looked += account to id; found })
         assertFailsWith<SendUncertainException> { once.send("a", request) }
         // Not in Gmail (yet): still uncertain, and not sent again.
-        assertFailsWith<SendUncertainException> { once.send("a", request) }
+        assertTrue(assertFailsWith<SendUncertainException> { once.send("a", request) }.looked)
         assertEquals(1, sends.size)
         // Gmail has it: it was sent.
         found = "gm42"
@@ -98,7 +100,34 @@ class OnceOutboxTest {
     }
 
     @Test
-    fun `a retry this service has no outcome for (a restart, or a day later) is looked for before it is sent`() {
+    fun `one that may have gone and isn't found is sent when the person asks for it all the same, once for each time`() {
+        val once = OnceOutbox(inner(SendUncertainException("lost"), SendUncertainException("lost again")), find = { _, _ -> null })
+        // Asked for before anything was lost, it means nothing: the first try sends, and is the only one.
+        assertFailsWith<SendUncertainException> { once.send("a", request.copy(anyway = true)) }
+        assertFailsWith<SendUncertainException> { once.send("a", request.copy(retry = true)) }
+        assertEquals(1, sends.size)
+        // Lost again: the person's word was for that try only.
+        assertFalse(assertFailsWith<SendUncertainException> { once.send("a", request.copy(retry = true, anyway = true)) }.looked)
+        assertTrue(assertFailsWith<SendUncertainException> { once.send("a", request.copy(retry = true)) }.looked)
+        assertEquals(2, sends.size)
+        assertEquals(Delivered("sent1"), once.deliver("a", request.copy(retry = true, anyway = true)))
+        assertEquals(3, sends.size)
+    }
+
+    @Test
+    fun `asked for all the same, it is still looked for first, and not sent when it is found, or can't be looked for`() {
+        var lookup: () -> String? = { "gm42" }
+        val once = OnceOutbox(inner(SendUncertainException("lost")), find = { _, _ -> lookup() })
+        assertFailsWith<SendUncertainException> { once.send("a", request) }
+        lookup = { throw java.io.IOException("Gmail unreachable") }
+        assertFalse(assertFailsWith<SendUncertainException> { once.send("a", request.copy(retry = true, anyway = true)) }.looked)
+        lookup = { "gm42" }
+        assertEquals(Delivered("gm42", already = true), once.deliver("a", request.copy(retry = true, anyway = true)))
+        assertEquals(1, sends.size)
+    }
+
+    @Test
+    fun `a retry this service knows nothing of is looked for before it is sent`() {
         var found: String? = "gm42"
         val once = OnceOutbox(inner(), find = { _, _ -> found })
         assertEquals("gm42", once.send("a", request.copy(retry = true)))
@@ -169,13 +198,13 @@ class OnceOutboxTest {
     }
 
     @Test
-    fun `messages are told apart by their send id and account, and are forgotten after a day`() {
+    fun `messages are told apart by their send id and account, and are forgotten after 30 days`() {
         var now = 0L
-        val once = OnceOutbox(inner("s1", "s2", "s3", "s4"), find = { _, _ -> null }, clock = { now })
+        val once = OnceOutbox(inner("s1", "s2", "s3", "s4"), find = { _, _ -> null }, clock = { now }, outcomes = OnceOutbox.Outcomes(clock = { now }))
         assertEquals("s1", once.send("a", request))
         assertEquals("s2", once.send("a", request.copy(sendId = "7c1d2e3f-0a9b-4c8d")))
         assertEquals("s3", once.send("b", request))
-        now += Duration.ofDays(1).toMillis() + 1
+        now += Duration.ofDays(30).toMillis() + 1
         assertEquals("s4", once.send("a", request))
     }
 

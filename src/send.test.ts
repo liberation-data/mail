@@ -22,6 +22,9 @@ describe('sendMessage', () => {
   it("says when Gmail may have sent it, so it isn't simply sent again", async () => {
     const result = await sendMessage(message, answer(502, { error: "Gmail didn't confirm…", uncertain: true }))
     expect(result).toEqual({ sent: false, error: "Gmail didn't confirm…", uncertain: true })
+    // Looked for and not found: the person is asked.
+    const looked = await sendMessage(message, answer(502, { error: "It isn't in Sent…", uncertain: true, looked: true }))
+    expect(looked).toEqual({ sent: false, error: "It isn't in Sent…", uncertain: true, looked: true })
   })
 
   it('treats a lost connection or a server error with no reason as uncertain, and other answers with no reason plainly', async () => {

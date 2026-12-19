@@ -99,7 +99,8 @@ import java.util.concurrent.TimeUnit
  *                                       or after 45 s, with those not checked: {failed: [{account, problem}]}, problem
  *                                       being unreachable, sign-in, limited or failed
  *   POST /api/send                      sends a message (JSON: to, cc, subject, text, html, inReplyTo): through Gmail, or an IMAP account's SMTP; gives {id},
- *                                       and already: true when an earlier try had sent it
+ *                                       and already: true when an earlier try had sent it; not sent, {error}, and
+ *                                       uncertain: true when it may have gone, looked: true when it was looked for too
  *   GET /api/models[?check=1]           Mail's local models: whether Fornax4j runs on this computer (state, version) and
  *                                       each role's model (id, title, available, loaded); check=1 looks again first.
  *                                       Never the server's token or URL.
@@ -716,6 +717,8 @@ class ApiServer(
             send(ex, 400, mapOf("error" to e.message))
         } catch (e: SendUncertainException) {
             log("A send from ${Ids.emailOf(account)} may have gone: ${e.message}${e.cause?.let { " (${it.javaClass.simpleName})" }.orEmpty()}")
+            // Looked for and not found: nothing more will tell, so the person decides. Send again is then that decision.
+            if (e.looked) return send(ex, 502, mapOf("error" to "Mail can't tell whether it went: ${e.message}. It isn't in Sent, which doesn't prove it didn't go. Send again sends it now, a second time if it did.", "uncertain" to true, "looked" to true))
             send(ex, 502, mapOf("error" to "Mail can't tell yet whether it went (${e.message}). Look in Sent; Send again won't send it twice.", "uncertain" to true))
         } catch (_: SendTooSlowException) {
             send(ex, 503, mapOf("error" to "$service was too slow to take it just now. Nothing was sent; try again in a moment."))

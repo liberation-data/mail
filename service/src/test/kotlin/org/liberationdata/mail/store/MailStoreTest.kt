@@ -40,6 +40,24 @@ class MailStoreTest {
         MessageNode(id = Ids.message(acct, id), account = acct, providerId = id, threadId = Ids.thread(acct, thread), listOrder = order)
 
     @Test
+    fun `how a send went is forgotten once it is old and its draft is gone, and with its account`() {
+        fun sent(id: String, at: Long, state: String, draft: String?) = store.saveSend(SendNode(SendNode.idOf(acct, id), acct, id, state, draft, at = at))
+        store.saveDraftIfNewer(DraftNode(id = "d1", rev = 1, account = acct, kind = "new", route = "new", sendId = "s1", modifiedAt = 1))
+        sent("s1", 1, SendNode.LEFT, "d1")
+        sent("s2", 1, SendNode.FILED, "d2")
+        sent("s3", 1, SendNode.LEFT, null)
+        sent("s4", 9, SendNode.FILED, "d4")
+        store.pruneSends(before = 5)
+        // A draft kept may still be sent: what is known of it stays as long.
+        assertEquals(listOf(true, false, false, true), listOf("s1", "s2", "s3", "s4").map { store.send(acct, it) != null })
+        store.removeAccount(acct)
+        assertNull(store.send(acct, "s1"))
+        // A send still going as its account was signed out of leaves nothing behind.
+        sent("s5", 9, SendNode.LEFT, null)
+        assertNull(store.send(acct, "s5"))
+    }
+
+    @Test
     fun `stubs, then fetched messages, give threads by place`() {
         store.saveStubs(acct, listOf(stub("m3", "t2", 0), stub("m2", "t1", 1), stub("m1", "t1", 2)))
         assertEquals(listOf("m3", "m2", "m1"), store.unfetched(acct, 10).map { it.providerId })

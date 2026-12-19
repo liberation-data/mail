@@ -78,6 +78,33 @@ describe('the Outbox', () => {
     expect(box.items).toHaveLength(0)
   })
 
+  it('sends one that may have gone and was looked for only when Send again is pressed after that was said', async () => {
+    const lost: SendResult = { sent: false, error: 'lost', uncertain: true }
+    const looked: SendResult = { sent: false, error: "It isn't in Sent.", uncertain: true, looked: true }
+    const { box, sent } = make(lost, looked, looked, lost)
+    const id = message().sendId
+    box.add(item())
+    await vi.advanceTimersByTimeAsync(10_000)
+    // Only told it can't tell: Send again looks, and sends nothing of its own accord.
+    box.retry(id)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(sent.at(-1)).toEqual({ ...message(), retry: true })
+    expect(box.items[0]!.state).toEqual({ k: 'failed', error: "It isn't in Sent.", uncertain: true, looked: true })
+    // Taken back to Compose and sent from there: it is asked again.
+    const back = box.takeBack(id)!
+    box.add({ message: back.message, route: back.route, toShown: back.toShown, tries: back.tries })
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(sent.at(-1)).toEqual({ ...message(), retry: true })
+    // Told so, and pressed: sent all the same. Lost again, the next press only looks.
+    box.retry(id)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(sent.at(-1)).toEqual({ ...message(), retry: true, anyway: true })
+    box.retry(id)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(sent.at(-1)).toEqual({ ...message(), retry: true })
+    expect(box.items).toHaveLength(0)
+  })
+
   it("keeps a message whose send threw as not sent, uncertain, so it isn't stuck going and can be tried again", async () => {
     const send = vi.fn(async () => {
       throw new TypeError('body is null')

@@ -24,7 +24,7 @@ import kotlin.concurrent.withLock
  * API reads alongside, outside any transaction, which on SQLite's write-ahead log never waits for a writer. Each
  * write's changed threads are published on [changes] once it commits.
  */
-class MailStore(file: Path) : AutoCloseable {
+class MailStore(private val file: Path) : AutoCloseable {
 
     private val drivine = Drivine(DataSourceMap(mapOf(DB to ConnectionProperties(type = DatabaseType.SQLITE, databaseName = file.toString()))))
     private val gom = drivine.graphObjectManager(DB)
@@ -32,7 +32,7 @@ class MailStore(file: Path) : AutoCloseable {
 
     init {
         val catalog = SchemaCatalog.fromFragments(
-            AccountNode::class, MessageNode::class, MessageIdNode::class, ThreadNode::class, PersonNode::class, LabelNode::class, AttachmentNode::class, BodyNode::class, ImapFolderNode::class, PictureNode::class, SplitNode::class, DraftNode::class, DraftTombstoneNode::class,
+            AccountNode::class, MessageNode::class, MessageIdNode::class, ThreadNode::class, PersonNode::class, LabelNode::class, AttachmentNode::class, BodyNode::class, ImapFolderNode::class, PictureNode::class, SplitNode::class, DraftNode::class, DraftTombstoneNode::class, SendNode::class,
         ).forDatabase(DB)
         SchemaManager(drivine.persistenceManagerFactory, drivine.databaseRegistry, listOf(catalog)).enforce()
     }
@@ -106,18 +106,61 @@ class MailStore(file: Path) : AutoCloseable {
         val pictureFiles = pictures(id).mapNotNull { it.file }
         val linked = messageIdsOf(messages)
         for (batch in messages.chunked(500)) exec("UNWIND \$ids AS id MATCH (f:Attachment {messageId: id}) DETACH DELETE f", mapOf("ids" to batch))
-        for (label in listOf("Message", "Thread", "Label", "Body", "Attachment", "ImapFolder", "Picture", "Split", "Draft")) exec("MATCH (n:$label) WHERE n.account = \$a DETACH DELETE n", mapOf("a" to id))
+        for (label in listOf("Message", "Thread", "Label", "Body", "Attachment", "ImapFolder", "Picture", "Split", "Draft", "Send")) exec("MATCH (n:$label) WHERE n.account = \$a DETACH DELETE n", mapOf("a" to id))
         exec("MATCH (a:Account {id: \$a}) DETACH DELETE a", mapOf("a" to id))
         dropUnheldMessageIds(linked)
         bodyFiles + files + pictureFiles
     }
 
+    // ---- sends: how far each got ------------------------------------------------------------------------------------
+
+    /** How far the message [sendId] from [account] got, if anything is kept of it. */
+    fun send(account: String, sendId: String): SendNode? = pm.query(
+        QuerySpecification.withStatement("MATCH (s:Send {id: \$id}) RETURN properties(s)").bind(mapOf("id" to SendNode.idOf(account, sendId))).transform(SendNode::class.java),
+    ).firstOrNull()
+
+    /**
+     * Keeps [s], unless its account has been signed out of. One the server took ([SendNode.went]) takes its draft with
+     * it, in the same write, so nothing can open or send that draft again ([removeDraft]).
+     */
+    fun saveSend(s: SendNode) = transaction {
+        if (account(s.account) == null) return@transaction
+        gom.save(s, nullPolicy = NullPolicy.CLEAR)
+        if (s.went) s.draft?.let { removeDraft(it, DraftTombstoneNode.SENT) }
+    }
+
+    /** The messages that went and whose copy isn't in Sent yet, as far as is known. */
+    fun sendsToFile(): List<SendNode> = pm.query(
+        QuerySpecification.withStatement("MATCH (s:Send {state: \$state}) RETURN properties(s)").bind(mapOf("state" to SendNode.SENT)).transform(SendNode::class.java),
+    )
+
+    /** Forgets the sends last heard of before [before], but not one whose draft is still kept: it may be sent yet. */
+    fun pruneSends(before: Long) = transaction {
+        val old = pm.query(
+            QuerySpecification.withStatement("MATCH (s:Send) WHERE s.at < \$before RETURN properties(s)").bind(mapOf("before" to before)).transform(SendNode::class.java),
+        )
+        for (s in old) if (s.draft == null || draft(s.draft) == null) exec("MATCH (s:Send {id: \$id}) DETACH DELETE s", mapOf("id" to s.id))
+    }
+
+    /**
+     * What has been written so far put on the disk itself, where a power cut doesn't lose it: SQLite, as Drivine sets it
+     * (write-ahead log, synchronous NORMAL), leaves that to the system. Only the log is opened: SQLite's locks are on its
+     * other files, and would be lost as one of those was closed here.
+     */
+    fun flushToDisk() {
+        val log = file.resolveSibling("${file.fileName}-wal")
+        runCatching { java.nio.channels.FileChannel.open(log, java.nio.file.StandardOpenOption.WRITE).use { it.force(false) } }
+    }
+
     // ---- drafts (#42) ----------------------------------------------------------------------------------------------
 
-    /** Every draft kept, the most recently changed first. */
-    fun drafts(): List<DraftNode> = pm.query(
-        QuerySpecification.withStatement("MATCH (d:Draft) RETURN properties(d)").transform(DraftNode::class.java),
-    ).sortedByDescending { it.modifiedAt }
+    /** Every draft kept, the most recently changed first; not one whose message has gone, kept only for its copy in Sent ([removeDraft]). */
+    fun drafts(): List<DraftNode> {
+        val gone = sendsToFile().mapNotNull { it.draft }.toSet()
+        return pm.query(
+            QuerySpecification.withStatement("MATCH (d:Draft) RETURN properties(d)").transform(DraftNode::class.java),
+        ).filter { it.id !in gone }.sortedByDescending { it.modifiedAt }
+    }
 
     fun draft(id: String): DraftNode? = pm.query(
         QuerySpecification.withStatement("MATCH (d:Draft {id: \$id}) RETURN properties(d)").bind(mapOf("id" to id)).transform(DraftNode::class.java),
@@ -147,12 +190,13 @@ class MailStore(file: Path) : AutoCloseable {
      * draft's, [rev] (the newest the page had given out) and an earlier tombstone's; sent once either removal was a
      * send. Left though there was no draft, as a save may still be on its way; but not for a Discard of one never
      * saved (no draft, no revision given out: a Compose window closed untouched), which nothing can make again.
-     * True if there was one.
+     * One sent whose copy isn't in Sent yet ([SendNode.SENT]) has its tombstone, but stays, unlisted, for the copy to be
+     * made from, until that is done ([saveSend]). True if there was one.
      */
     fun removeDraft(id: String, reason: String, rev: Long = 0, at: Long = System.currentTimeMillis()): Boolean = transaction {
         val kept = draft(id)
         val before = draftTombstone(id)
-        if (kept != null) exec("MATCH (d:Draft {id: \$id}) DETACH DELETE d", mapOf("id" to id))
+        if (kept != null && sendsToFile().none { it.draft == id }) exec("MATCH (d:Draft {id: \$id}) DETACH DELETE d", mapOf("id" to id))
         if (kept == null && before == null && rev <= 0 && reason == DraftTombstoneNode.DISCARDED) return@transaction false
         val sent = reason == DraftTombstoneNode.SENT || before?.reason == DraftTombstoneNode.SENT
         gom.save(

@@ -5,7 +5,8 @@
  *
  * It belongs to the app, not to a window, so a message keeps going after its Compose window has closed. Each message
  * keeps its sendId for every try, so the service sends it once however often it is tried (OnceOutbox); a try after
- * the first says so (`retry`), so a service that has forgotten it looks for it first (in Gmail, or an IMAP account's Sent).
+ * the first says so (`retry`), so a service that knows nothing of it looks for it first (in Gmail, or an IMAP account's
+ * Sent). One that may have gone and isn't found there is sent again only if the person, told so, presses Send again.
  */
 import { useSyncExternalStore } from 'react'
 import { sendMessage, SOURCE } from './source'
@@ -18,7 +19,7 @@ export const UNDO_SECONDS = 10
 export type OutboxState =
   | { readonly k: 'waiting'; readonly until: number }
   | { readonly k: 'sending' }
-  | { readonly k: 'failed'; readonly error: string; readonly uncertain: boolean }
+  | { readonly k: 'failed'; readonly error: string; readonly uncertain: boolean; readonly looked?: boolean }
 
 /** A message in the Outbox: what goes, and the Compose route it came from, to reopen it as it was. */
 export interface Queued {
@@ -30,6 +31,8 @@ export interface Queued {
   readonly state: OutboxState
   /** Tries made so far: the second and later are retries. */
   readonly tries: number
+  /** Send again was pressed on one said to have been looked for and not found: this try sends it whether or not it went. */
+  readonly anyway?: boolean
 }
 
 /**
@@ -65,7 +68,7 @@ export function createOutbox({ send = sendMessage as Send, now = () => Date.now(
     if (!item || item.state.k !== 'waiting') return
     update(sendId, i => ({ ...i, state: { k: 'sending' } }))
     // A send that throws may have gone: it is kept as not sent, uncertain, never left 'sending' with nothing to do.
-    const message: Outgoing = { ...item.message, ...(item.tries > 0 ? { retry: true } : {}) }
+    const message: Outgoing = { ...item.message, ...(item.tries > 0 ? { retry: true } : {}), ...(item.anyway ? { anyway: true } : {}) }
     const result: SendResult = await Promise.resolve()
       .then(() => send(message))
       .catch(() => ({
@@ -80,7 +83,12 @@ export function createOutbox({ send = sendMessage as Send, now = () => Date.now(
       watchers.forEach(w => w({ kind: 'sent', item: now, ...(result.already ? { already: true } : {}) }))
       return
     }
-    const failed: Queued = { ...now, tries: now.tries + 1, state: { k: 'failed', error: result.error, uncertain: result.uncertain } }
+    const failed: Queued = {
+      ...now,
+      tries: now.tries + 1,
+      anyway: false,
+      state: { k: 'failed', error: result.error, uncertain: result.uncertain, ...(result.looked ? { looked: true } : {}) },
+    }
     update(sendId, () => failed)
     watchers.forEach(w => w({ kind: 'failed', item: failed }))
   }
@@ -111,9 +119,12 @@ export function createOutbox({ send = sendMessage as Send, now = () => Date.now(
       watchers.forEach(w => w({ kind: 'taken', item }))
       return item
     },
-    /** A message that wasn't sent, tried again now. */
+    /** A message that wasn't sent, tried again now; one that may have gone, only as its words say (`anyway`). */
     retry(sendId: string) {
-      if (find(sendId)?.state.k === 'failed') wait(sendId, 0)
+      const state = find(sendId)?.state
+      if (state?.k !== 'failed') return
+      update(sendId, i => ({ ...i, anyway: state.looked === true }))
+      wait(sendId, 0)
     },
     get items() {
       return items

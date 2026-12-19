@@ -376,6 +376,43 @@ data class DraftTombstoneNode(
     }
 }
 
+/**
+ * How far a send got ([org.liberationdata.mail.gmail.OnceOutbox]), kept so a restart knows it: ids and a state, nothing
+ * of the message. Goes with its account; else once it is old and its draft is gone ([MailStore.pruneSends]).
+ */
+@NodeFragment(labels = ["Send"])
+data class SendNode(
+    /** [idOf]. */
+    @NodeId @Unique val id: String,
+    @RangeIndex val account: String,
+    /** The send id Compose made; the Message-ID follows from it ([org.liberationdata.mail.gmail.Outgoing.messageIdFor]). */
+    val sendId: String,
+    /** [BEGUN], [LEFT], [SENT] or [FILED]. */
+    val state: String,
+    /** The draft it was written in, if any. */
+    val draft: String? = null,
+    /** The sent message's provider id, once known. */
+    val providerId: String? = null,
+    /** When it came to [state], epoch millis. */
+    val at: Long,
+) {
+    /** The server took it. */
+    val went: Boolean get() = state == SENT || state == FILED
+
+    companion object {
+        /** Asked for, and surely not gone: not handed over yet, or turned down. */
+        const val BEGUN = "begun"
+        /** About to be handed over, or handed over with no answer: it may have gone. */
+        const val LEFT = "left"
+        /** The server took it; its copy isn't in Sent yet (IMAP), so its draft is kept, unlisted, to make it from. */
+        const val SENT = "sent"
+        /** The server took it, and nothing is left to do. */
+        const val FILED = "filed"
+
+        fun idOf(account: String, sendId: String) = "$account:s:$sendId"
+    }
+}
+
 object Attachments {
     /** A picture shown in the body this big or more is a photo (as phones send them), listed too; smaller is a logo. */
     const val INLINE_PHOTO_BYTES = 100_000L

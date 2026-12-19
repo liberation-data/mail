@@ -1,6 +1,7 @@
 package org.liberationdata.mail.gmail
 
 import org.liberationdata.mail.store.MailStore
+import org.liberationdata.mail.store.SendNode
 import org.liberationdata.mail.sync.SyncProblem
 
 /** What Compose sends: the fields as typed, the body as the editor gives both forms. */
@@ -18,10 +19,15 @@ data class SendRequest(
      */
     val sendId: String? = null,
     /**
-     * Compose has asked for this message before: when this service has no outcome for it (restarted since, or a
-     * day has passed), [OnceOutbox] looks for it in Gmail before sending, so an earlier try that went isn't sent again.
+     * Compose has asked for this message before: when this service knows nothing of it, [OnceOutbox] looks for it in
+     * Gmail before sending, so an earlier try that went isn't sent again.
      */
     val retry: Boolean = false,
+    /**
+     * The person was told that an earlier try may have gone and wasn't found ([SendUncertainException.looked]), and
+     * asked for it to be sent all the same. Means nothing for a message in any other state.
+     */
+    val anyway: Boolean = false,
     /** The address to send from, one of the accounts signed in; none: a reply's own account, else the first. */
     val account: String? = null,
     /** The draft it was written in (#42): forgotten once the message has been sent, and kept if it wasn't. */
@@ -111,6 +117,8 @@ class GmailOutbox(
     private val within: java.time.Duration = java.time.Duration.ofSeconds(45),
     /** The name set in Mail for an address, if any: it comes before Gmail's own. */
     private val nameFor: (String) -> String? = { null },
+    /** Told as a message is about to go. */
+    private val outcomes: OnceOutbox.Outcomes = OnceOutbox.Outcomes(),
 ) : Outbox {
     @Volatile private var name: Pair<String, String?>? = null
 
@@ -129,6 +137,7 @@ class GmailOutbox(
             inReplyTo = reply?.messageId,
             references = reply?.references.orEmpty(),
         )
+        outcomes.leaving(account, request)
         val id = gmail.send(Outgoing.raw(message), reply?.threadId, deadline)
         sent()
         return id
@@ -153,19 +162,20 @@ class GmailOutbox(
 /**
  * Sends each message once, however often it is asked: the guard against sending twice, which timeouts alone can't
  * give, since the app, its proxy and Gmail each give up on their own clocks. A request is known by its account and
- * [SendRequest.sendId] (one without an id isn't guarded).
+ * [SendRequest.sendId] (one without an id isn't guarded). How far each got is kept in the store ([Outcomes],
+ * [SendNode]), so a restart of the service, however sudden, changes none of this:
  *  - The first request for a message sends it.
  *  - A request while that send is still going waits for its outcome ([wait]), and doesn't send.
  *  - A request after it was sent gives the sent message's id again.
- *  - After a send that surely failed (refused, too slow, Gmail said no), it may be sent again.
- *  - After a send whose answer was lost ([SendUncertainException]), it is looked for by its Message-ID ([find]: in
- *    Gmail, or an IMAP account's Sent folder); found, it was sent; not found, Mail still can't know, and it stays
- *    uncertain: never sent blind.
+ *  - One that surely didn't go (refused, too slow, Gmail said no, or Mail stopped before handing it over) is sent.
+ *  - One whose answer was lost ([SendUncertainException], or Mail stopped as it was handed over) is looked for by its
+ *    Message-ID ([find]: in Gmail, or an IMAP account's Sent folder); found, it was sent; not found, Mail still can't
+ *    know (iCloud Mail files nothing in Sent itself, and Gmail's search may lag), and it stays uncertain: never sent
+ *    blind, only when the person, told so, asks for it ([SendRequest.anyway]).
  *  - A lookup that fails leaves it uncertain: it is never told as surely not sent. With the sign-in ended it asks to
- *    sign in again; only when every try is known here not to have gone ([notSent]) is the send left to say so itself.
- * Outcomes are kept for a day, in memory ([outcomes]): a restart of the service forgets them. A [SendRequest.retry] with no
- * outcome kept is looked for first ([find]), and sent only when it isn't found: a guard as good as that search by
- * Message-ID, which in Gmail may lag a just-sent message or miss one whose Message-ID Gmail replaced.
+ *    sign in again.
+ * A [SendRequest.retry] of which nothing is kept (it never reached the service, or is from before this was kept) is
+ * looked for first ([find]), and sent only when it isn't found: a guard as good as that search.
  */
 class OnceOutbox(
     private val inner: Outbox,
@@ -176,25 +186,96 @@ class OnceOutbox(
      * before the send's own 45 s ([GmailOutbox]), and together they must end inside the 60 s the app waits.
      */
     private val startWithin: java.time.Duration = java.time.Duration.ofSeconds(10),
-    private val keep: java.time.Duration = java.time.Duration.ofDays(1),
+    private val keep: java.time.Duration = java.time.Duration.ofDays(30),
     private val clock: () -> Long = System::currentTimeMillis,
     /** Whom [find] asks, for the words when it can't be asked: Gmail, or the IMAP account's service. */
     private val service: String = "Gmail",
-    /** Given by [org.liberationdata.mail.accounts.Accounts], so that signing in again (a new outbox) forgets no lost answer. */
-    outcomes: Outcomes = Outcomes(),
+    /** Given by [org.liberationdata.mail.accounts.Accounts], and to [inner], which says when a message leaves. */
+    private val outcomes: Outcomes = Outcomes(),
 ) : Outbox {
     internal class Attempt(val outcome: java.util.concurrent.CompletableFuture<String>, val at: Long)
 
-    /** How each message's tries went, by its account and send id. */
-    class Outcomes {
+    /**
+     * How each message's send went, by its account and send id: in [store], written before the moment it matters, so it
+     * outlives the service; with none (tests), in memory. [attempts] are this run's, going or gone.
+     */
+    class Outcomes(private val store: MailStore? = null, private val clock: () -> Long = System::currentTimeMillis) {
         internal val attempts = java.util.concurrent.ConcurrentHashMap<String, Attempt>()
+        private val memory = java.util.concurrent.ConcurrentHashMap<String, SendNode>()
 
-        /** The messages whose every try is known not to have gone: tried first here (or looked for first), and surely failed. */
-        internal val notSent: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+        /** The messages whose copy in Sent the outbox that sent them is making now. */
+        private val filing: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+
+        /** What is kept of the message [sendId]; null: nothing. Not read (the store failing), nothing may be taken from that. */
+        internal fun known(account: String, sendId: String): SendNode? = try {
+            if (store != null) store.send(account, sendId) else memory[SendNode.idOf(account, sendId)]
+        } catch (e: Exception) {
+            throw SendUncertainException("Mail couldn't read its store on this computer", e)
+        }
+
+        private fun keep(account: String, request: SendRequest, state: String, id: String? = null) {
+            val sendId = request.sendId ?: return
+            val node = SendNode(SendNode.idOf(account, sendId), account, sendId, state, request.draft, id, clock())
+            if (store != null) store.saveSend(node) else memory[node.id] = node
+        }
+
+        /** [request] surely hasn't gone: it is about to be tried, or was turned down. */
+        internal fun notGone(account: String, request: SendRequest) {
+            // Not kept (the disk full, say), [leaving] stops it, or the message is asked about once too often: never sent twice.
+            runCatching { keep(account, request, SendNode.BEGUN) }
+        }
+
+        /**
+         * [request] is about to be handed over: from now on it may have gone. Told by the outbox that sends it, just
+         * before. Throws [NotSentException] when that can't be kept: sent all the same, a restart could send it again.
+         */
+        fun leaving(account: String, request: SendRequest) {
+            try {
+                keep(account, request, SendNode.LEFT)
+            } catch (e: Exception) {
+                throw NotSentException("Nothing was sent: Mail couldn't write to its store on this computer. Check that its disk has room, then try again.")
+            }
+            store?.flushToDisk()
+        }
+
+        /**
+         * The server took [request], as [id] if that is known; [filed] when nothing is left to do, else the outbox makes
+         * its copy in Sent now, and says [stoppedFiling] after. Never throws: it went, whatever can be kept of that
+         * ([leaving]'s state stays, then).
+         */
+        fun taken(account: String, request: SendRequest, id: String? = null, filed: Boolean = true) {
+            if (!filed) request.sendId?.let { filing += SendNode.idOf(account, it) }
+            runCatching { keep(account, request, if (filed) SendNode.FILED else SendNode.SENT, id) }
+        }
+
+        /** [request]'s outbox has made its copy in Sent, or given up: one not made is left to [toFile]. */
+        fun stoppedFiling(account: String, request: SendRequest) {
+            request.sendId?.let { filing -= SendNode.idOf(account, it) }
+        }
+
+        /** [request]'s outbox has sent it, as [id]: kept, unless it said more of it itself. Never throws. */
+        internal fun sent(account: String, request: SendRequest, id: String) {
+            if (runCatching { known(account, request.sendId!!)?.went }.getOrNull() != true) taken(account, request, id)
+        }
+
+        /** The messages from [account] that went and whose copy in Sent isn't made, nor being made. */
+        fun toFile(account: String): List<SendNode> =
+            (store?.sendsToFile() ?: memory.values.filter { it.state == SendNode.SENT }).filter { it.account == account && it.id !in filing }
+
+        internal fun prune(before: Long) {
+            attempts.entries.removeIf { it.value.at < before }
+            memory.values.removeIf { it.at < before }
+            runCatching { store?.pruneSends(before) }
+        }
+
+        /** Signed out of [account]: nothing of its sends is kept (the store's go with it, [MailStore.removeAccount]). */
+        fun forget(account: String) {
+            attempts.keys.removeIf { it.startsWith("$account:s:") }
+            memory.values.removeIf { it.account == account }
+        }
     }
 
     private val attempts = outcomes.attempts
-    private val notSent = outcomes.notSent
 
     override fun send(account: String, request: SendRequest): String = deliver(account, request).id
 
@@ -202,9 +283,9 @@ class OnceOutbox(
 
     private fun deliver(account: String, request: SendRequest, asked: Long): Delivered {
         val sendId = request.sendId ?: return inner.deliver(account, request)
-        val key = "$account\u0000$sendId"
+        val key = SendNode.idOf(account, sendId)
         val now = clock()
-        attempts.entries.removeIf { now - it.value.at > keep.toMillis() }
+        outcomes.prune(now - keep.toMillis())
         val mine = Attempt(java.util.concurrent.CompletableFuture(), now)
         val earlier = attempts.putIfAbsent(key, mine) ?: return first(key, mine, account, sendId, request, asked)
         val gone = earlier.outcome.isDone
@@ -212,46 +293,57 @@ class OnceOutbox(
             earlier.outcome.get(wait.toMillis(), java.util.concurrent.TimeUnit.MILLISECONDS)
         } catch (_: java.util.concurrent.TimeoutException) {
             throw SendUncertainException("it is still being sent")
-        } catch (e: java.util.concurrent.ExecutionException) {
-            when (val cause = e.cause) {
-                // The answer was lost: Gmail is the only one who knows.
-                is SendUncertainException -> return look(account, sendId)?.let { Delivered(it, already = true) } ?: throw cause
-                // It surely wasn't sent, and that outcome is gone: this request may send it.
-                else -> return deliver(account, request, asked)
-            }
+        } catch (_: java.util.concurrent.ExecutionException) {
+            // That try is over, and what it left is kept: this request goes by it. Being sent anyway was asked of that try.
+            return deliver(account, request.copy(anyway = false), asked)
         }
         return Delivered(id, already = gone)
     }
 
     private fun first(key: String, mine: Attempt, account: String, sendId: String, request: SendRequest, asked: Long): Delivered {
         var sending = false
+        var lost = false
         return try {
-            val found = if (request.retry) look(account, sendId, knownNotSent = key in notSent) else null
+            val known = outcomes.known(account, sendId)
+            lost = known?.state == SendNode.LEFT
+            val found = when {
+                known?.went == true -> known.providerId ?: Outgoing.messageIdFor(sendId, Ids.emailOf(account))
+                lost || (known == null && request.retry) -> look(account, sendId)?.also { outcomes.taken(account, request, it) }
+                else -> null
+            }
             val id = found ?: run {
+                if (lost && !request.anyway) throw SendUncertainException("the connection was lost, or Mail stopped, as it was handed over", looked = true)
                 // Too late to start: it could still be going after the app has stopped waiting. Nothing was sent.
                 if (clock() - asked > startWithin.toMillis()) throw SendTooSlowException()
+                // One that may have gone already stays so, whatever becomes of this try.
+                if (!lost) outcomes.notGone(account, request)
                 sending = true
                 inner.send(account, request)
             }
-            notSent -= key
+            if (sending) outcomes.sent(account, request, id)
             mine.outcome.complete(id)
             Delivered(id, already = found != null)
         } catch (e: Exception) {
-            // Only a send's lost answer is kept; anything else (a failed lookup included) sent nothing here, so a retry may.
-            val lost = sending && e is SendUncertainException
-            if (lost) notSent -= key else if (sending) notSent += key
-            if (!lost) attempts.remove(key, mine)
-            mine.outcome.completeExceptionally(e)
-            throw e
+            // A failed lookup says nothing new; a send that surely failed may be tried again.
+            if (sending && !lost) if (e is SendUncertainException) runCatching { outcomes.leaving(account, request) } else outcomes.notGone(account, request)
+            val told = if (lost && e !is SendUncertainException) stillLost(e) else e
+            attempts.remove(key, mine)
+            mine.outcome.completeExceptionally(told)
+            throw told
         }
     }
 
+    /** This try surely didn't go, for [e], but an earlier one may have: never told as not sent. */
+    private fun stillLost(e: Exception): SendUncertainException {
+        val why = (e as? NotSentException ?: e as? SendRefusedException)?.message?.trimEnd('.') ?: "$service didn't take it"
+        return SendUncertainException("the first try's answer was lost, and sending it again didn't work. $why", e, looked = true)
+    }
+
     /** [find], with a failure to ask the provider told as uncertain: it says nothing about whether the message went. */
-    private fun look(account: String, sendId: String, knownNotSent: Boolean = false): String? = try {
+    private fun look(account: String, sendId: String): String? = try {
         find(account, sendId)
     } catch (e: Exception) {
         if (SyncProblem.of(e) != SyncProblem.SIGN_IN) throw SendUncertainException("$service couldn't be asked just now", e)
-        if (!knownNotSent) throw SendUncertainException("to look for it, Mail needs you to sign in to ${Ids.emailOf(account)} again in Settings › Accounts", e)
-        null
+        throw SendUncertainException("to look for it, Mail needs you to sign in to ${Ids.emailOf(account)} again in Settings › Accounts", e)
     }
 }

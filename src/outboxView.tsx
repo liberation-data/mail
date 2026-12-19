@@ -19,7 +19,7 @@ export function OutboxToasts() {
   const toast = useToast()
   useEffect(
     () =>
-      outbox.watch(({ kind, item }) => {
+      outbox.watch(({ kind, item, already }) => {
         const id = toastId(item)
         if (kind === 'added') {
           toast.show({
@@ -33,11 +33,13 @@ export function OutboxToasts() {
           toast.dismiss(id)
         } else if (kind === 'sent') {
           const prototype = SOURCE === 'service' ? '' : ' (a prototype: nothing left this computer)'
-          toast.show({ id, message: `Sent to ${item.toShown}${prototype}`, tone: 'ok', duration: 3000 })
+          // Found to have gone before: said so, as what was changed in it since didn't go.
+          const message = already ? `Already sent to ${item.toShown}, so it wasn't sent again` : `Sent to ${item.toShown}${prototype}`
+          toast.show({ id, message, tone: 'ok', duration: 3000 })
         } else if (item.state.k === 'failed') {
           toast.show({
             id,
-            message: `Not sent to ${item.toShown}. ${item.state.error}`,
+            message: `${item.state.uncertain ? 'May have been sent' : 'Not sent'} to ${item.toShown}. ${item.state.error}`,
             tone: 'bad',
             action: { label: 'Edit', onSelect: () => void reopen(item.message.sendId) },
             // One Mail can't be sure about stays until it is read.
@@ -74,7 +76,7 @@ export function outboxStatus(item: Queued, now: number): string {
     case 'sending':
       return 'Sending…'
     case 'failed':
-      return `Not sent. ${item.state.error}`
+      return `${item.state.uncertain ? 'May have been sent' : 'Not sent'}. ${item.state.error}`
   }
 }
 

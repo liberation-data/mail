@@ -48,8 +48,11 @@ class HistoryExpiredException : RuntimeException("Gmail has no history from that
 
 class GmailException(val status: Int, message: String) : IOException(message)
 
-/** A send whose answer was lost: Gmail may or may not have sent it, so it isn't sent again. */
-class SendUncertainException(message: String, cause: Throwable? = null) : IOException(message, cause)
+/**
+ * A send whose answer was lost: Gmail may or may not have sent it, so it isn't sent again. [looked]: it was looked for
+ * and not found, so only the person can say whether to send it ([SendRequest.anyway]).
+ */
+class SendUncertainException(message: String, cause: Throwable? = null, val looked: Boolean = false) : IOException(message, cause)
 
 /** A send that ran out of time before it went to Gmail (it would still have been going after the app stopped waiting): nothing was sent. */
 class SendTooSlowException : IOException("Gmail was too slow to take it just now")

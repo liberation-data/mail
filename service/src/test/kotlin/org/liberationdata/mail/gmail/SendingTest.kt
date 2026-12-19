@@ -209,6 +209,16 @@ class SendingTest {
     }
 
     @Test
+    fun `a send Mail can't keep a note of isn't handed over - a restart could send it again`() {
+        val outcomes = OnceOutbox.Outcomes(MailStore(dir.resolve("closed.db")).apply { close() })
+        val token = dir.resolve("token.json").also { outbox() }
+        val gmail = GmailClient(OAuthToken(token), RateLimiter(1e6, burst = 1e6), base = "http://127.0.0.1:${server.address.port}/gmail")
+        val e = assertFailsWith<NotSentException> { GmailOutbox(gmail, store, outcomes = outcomes).send(acct, reply().copy(sendId = "0b5b1a52-6c6e-4c1f")) }
+        assertTrue(e.message!!.startsWith("Nothing was sent: Mail couldn't write to its store"))
+        assertEquals(0, sends.size)
+    }
+
+    @Test
     fun `what can't be sent says why, and sends nothing`() {
         val box = outbox()
         assertEquals(
@@ -223,7 +233,7 @@ class SendingTest {
     }
 
     @Test
-    fun `Send again with the sign-in withdrawn says nothing was sent only of a message whose every try is known - with Google only down it stays uncertain`() {
+    fun `Send again with the sign-in withdrawn says nothing was sent only of a message whose every try is known`() {
         val request = SendRequest(to = "tess@example.org", subject = "Hi", text = "Hello", html = "<p>Hello</p>", sendId = "0b5b1a52-6c6e-4c1f")
         val inner = outbox(expiry = "2020-01-01T00:00:00Z")
         val once = OnceOutbox(inner, inner::findSent)
@@ -235,8 +245,9 @@ class SendingTest {
             val e = assertFailsWith<SendUncertainException> { restarted.send(acct, request.copy(retry = true)) }
             assertEquals("to look for it, Mail needs you to sign in to ${Ids.emailOf(acct)} again in Settings › Accounts", e.message)
         }
+        // With Google only down, too, every try made here is known not to have gone: nothing to look for.
         tokenError = "internal_failure"
-        assertFailsWith<SendUncertainException> { once.send(acct, request.copy(retry = true)) }
+        assertFailsWith<IllegalStateException> { once.send(acct, request.copy(retry = true)) }
         assertTrue(sends.isEmpty())
     }
 }

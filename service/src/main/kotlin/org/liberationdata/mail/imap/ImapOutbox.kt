@@ -16,6 +16,7 @@ import org.liberationdata.mail.gmail.Address
 import org.liberationdata.mail.gmail.Ids
 import org.liberationdata.mail.gmail.Mapping
 import org.liberationdata.mail.gmail.NotSentException
+import org.liberationdata.mail.gmail.OnceOutbox
 import org.liberationdata.mail.gmail.Outbox
 import org.liberationdata.mail.gmail.Outgoing
 import org.liberationdata.mail.gmail.SendRefusedException
@@ -24,10 +25,14 @@ import org.liberationdata.mail.gmail.SendTooSlowException
 import org.liberationdata.mail.gmail.SendUncertainException
 import org.liberationdata.mail.gmail.message
 import org.liberationdata.mail.gmail.recipients
+import org.liberationdata.mail.html.HtmlSafety
 import org.liberationdata.mail.store.MailStore
+import org.liberationdata.mail.store.SendNode
 import java.io.ByteArrayInputStream
 import java.nio.charset.StandardCharsets
 import java.time.Duration
+import java.time.Instant
+import java.time.ZoneId
 import java.util.Properties
 import java.util.UUID
 import kotlin.concurrent.withLock
@@ -48,7 +53,8 @@ import kotlin.concurrent.withLock
  * the exact bytes it sent, marked \Seen. Either way the store gets that copy from Sent at once (its UID from
  * APPENDUID, or the search), so it shows in Sent and in its conversation before the outbox says it went. A server that
  * files its copy later than the last look leaves two copies in Sent; it is never left with none. The copy is made
- * while the send's time allows; past that, it carries on in the background, and the send is answered.
+ * while the send's time allows; past that, it carries on in the background, and the send is answered. Not made (Mail
+ * stopped, or the connection went), it is made after a later sync round from the draft, which is kept until then ([fileWaiting]).
  *
  * The password is the account's app password (the same as IMAP), read from the keyring as the send connects. iCloud's
  * SMTP signs in with the whole address, whatever IMAP signs in with. A password the server turns down for good (5xx, as
@@ -80,6 +86,8 @@ class ImapOutbox(
     private val stepTimeout: Duration = Duration.ofSeconds(15),
     /** The waits before each look in Sent for the server's own copy; null: by the service ([checksFor]). */
     private val sentChecks: List<Duration>? = null,
+    /** Told as a message is about to go, when the server has taken it, and when its copy is in Sent. */
+    private val outcomes: OnceOutbox.Outcomes = OnceOutbox.Outcomes(),
 ) : Outbox {
     private val settings get() = connection.settings
     private val service get() = Presets.label(settings)
@@ -138,6 +146,8 @@ class ImapOutbox(
                 log("$service: couldn't sign in to send (${(e.cause ?: e).javaClass.simpleName})")
                 throw NotSentException("Nothing was sent: " + ImapConnection.explain(e, settings, host, port).message)
             }
+            // From here it may go: kept first, so a stop from now on is never taken for a message not sent.
+            outcomes.leaving(account, request)
             // Too little time left to hand it over and hear back: it could go after the app has stopped waiting.
             if (System.nanoTime() > deadline - stepTimeout.toNanos() * 2) throw SendTooSlowException()
             try {
@@ -160,11 +170,12 @@ class ImapOutbox(
                 // The connection went while the message was being handed over: it may have gone.
                 throw SendUncertainException("the connection to $service was lost while sending", e.cause ?: e)
             }
+            outcomes.taken(account, request, filed = false)
         } finally {
             runCatching { transport.close() }
         }
         log("Sent a message from $email through $service")
-        return fileInSent(mime, message.messageId!!, deadline)
+        return fileInSent(request, mime, message.messageId!!, deadline)
     }
 
     /**
@@ -179,16 +190,18 @@ class ImapOutbox(
     /**
      * Puts the sent message in Sent unless the server did ([find] first, as [sentChecks] or [checksFor] say), and in the
      * store; gives its provider id there, or its Message-ID when that isn't known in time. Never throws: the message
-     * went, and a copy that couldn't be kept is logged and left to the sync.
+     * went, and a copy that couldn't be kept is logged and left to [fileWaiting].
      */
-    private fun fileInSent(mime: MimeMessage, messageId: String, deadline: Long): String {
+    private fun fileInSent(request: SendRequest, mime: MimeMessage, messageId: String, deadline: Long): String {
         val filed = java.util.concurrent.atomic.AtomicReference<String?>()
         val work = Thread({
             try {
                 filed.set(file(mime, messageId))
+                outcomes.taken(account, request, filed.get())
             } catch (e: Exception) {
                 log("$service: the copy of a sent message couldn't be kept in Sent (${e.javaClass.simpleName})")
             } finally {
+                outcomes.stoppedFiling(account, request)
                 syncSoon()
             }
         }, "sent copy $email").apply { isDaemon = true }
@@ -197,13 +210,47 @@ class ImapOutbox(
         return filed.get() ?: messageId
     }
 
-    private fun file(mime: MimeMessage, messageId: String): String? {
+    /**
+     * Makes the copies in Sent that a stop, or a lost connection, left unmade: run on the sync's thread after a round
+     * that worked. Each is looked for first, as after a send; not there, it is made from its draft, as Compose kept it
+     * when Send was pressed (nothing has changed it since: [MailStore.removeDraft]). Never throws: one that can't be
+     * made is tried again after the next round, for a week.
+     */
+    fun fileWaiting(stop: () -> Boolean) {
+        for (sent in runCatching { outcomes.toFile(account) }.getOrDefault(emptyList())) {
+            if (stop()) return
+            try {
+                val draft = sent.draft?.let(store::draft)
+                val request = SendRequest(
+                    to = draft?.to.orEmpty(), cc = draft?.cc, subject = draft?.subject.orEmpty(), text = HtmlSafety.text(draft?.html.orEmpty()), html = draft?.html.orEmpty(),
+                    inReplyTo = draft?.inReplyTo, sendId = sent.sendId, draft = sent.draft,
+                )
+                val id = if (draft == null || System.currentTimeMillis() - sent.at > GIVE_UP.toMillis()) {
+                    log("$service: the copy of a sent message can't be made, so it isn't in Sent unless the server put it there")
+                    null
+                } else file(copy(request, sent), Outgoing.messageIdFor(sent.sendId, email), listOf(Duration.ZERO))
+                outcomes.taken(account, request, id)
+            } catch (e: Exception) {
+                log("$service: the copy of a sent message couldn't be kept in Sent yet (${e.javaClass.simpleName})")
+            }
+        }
+    }
+
+    /** [request], kept in its draft, as the message [sent] was: the same Message-ID, dated when it went. */
+    private fun copy(request: SendRequest, sent: SendNode): MimeMessage {
+        val reply = request.inReplyTo?.let { store.messages(listOf(it)).firstOrNull() }
+        val message = request.message(Address(email, nameFor(email)), request.recipients(), reply?.messageId, reply?.references.orEmpty())
+        val date = Instant.ofEpochMilli(sent.at).atZone(ZoneId.systemDefault())
+        return MimeMessage(Session.getInstance(Properties()), ByteArrayInputStream(Outgoing.rfc5322(message, date).toByteArray(StandardCharsets.UTF_8)))
+    }
+
+    private fun file(mime: MimeMessage, messageId: String, checks: List<Duration> = sentChecks ?: checksFor(settings.service)): String? {
         val name = sentFolder() ?: run {
             log("$service has no Sent folder Mail can find, so the sent message's copy isn't kept there")
             return null
         }
         var uid: Long? = null
-        for (wait in sentChecks ?: checksFor(settings.service)) {
+        for (wait in checks) {
             Thread.sleep(wait.toMillis())
             uid = connection.folder(name) { f -> find(f, messageId) }
             if (uid != null) break
@@ -286,6 +333,9 @@ class ImapOutbox(
     }
 
     companion object {
+        /** How long a copy in Sent that can't be made is tried for. */
+        private val GIVE_UP: Duration = Duration.ofDays(7)
+
         const val REFUSED = "%s turned down Mail's password for this account, so nothing was sent. Sign in to it again in Settings › Accounts with a new app password."
 
         /**
