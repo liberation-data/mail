@@ -11,13 +11,14 @@ function load() {
     closest() { return this.textField ? this : null }
   }
   const sent = []
+  const invoked = []
   const listeners = {}
   const document = { activeElement: new Element(false) }
   const exposed = {}
   const heard = {}
   const electron = {
     contextBridge: { exposeInMainWorld: (name, api) => (exposed[name] = api) },
-    ipcRenderer: { send: (channel, ...args) => sent.push([channel, ...args]), sendSync: () => null, on: (channel, fn) => (heard[channel] = fn), removeListener() {}, invoke() {} },
+    ipcRenderer: { send: (channel, ...args) => sent.push([channel, ...args]), sendSync: () => null, on: (channel, fn) => (heard[channel] = fn), removeListener() {}, invoke: (...args) => void invoked.push(args) },
   }
   const window = { addEventListener: (type, fn) => (listeners[type] = fn) }
   runInNewContext(source, { require: () => electron, process: { platform: 'darwin' }, window, document, Element, setTimeout: fn => fn() })
@@ -27,7 +28,7 @@ function load() {
     if (from !== document.activeElement) listeners.focusout?.()
     if (textField !== null) listeners.focusin?.()
   }
-  return { native: exposed.mailNative, menus: () => sent.filter(([c]) => c === 'mail:menus'), focus, sent, heard }
+  return { native: exposed.mailNative, menus: () => sent.filter(([c]) => c === 'mail:menus'), focus, sent, invoked, heard }
 }
 
 describe('preload: the menus and whether focus is in a text field', () => {
@@ -64,6 +65,14 @@ describe('preload: the splash after a failed start', () => {
     const { native, sent } = load()
     native.tryAgain('ignored')
     expect(sent).toEqual([['mail:try-again']])
+  })
+})
+
+describe('preload: the system’s Do Not Disturb', () => {
+  it('asks the app, with nothing of the page’s: it can’t say what is run (#87)', () => {
+    const { native, invoked } = load()
+    native.doNotDisturb('ignored')
+    expect(invoked).toEqual([['mail:do-not-disturb']])
   })
 })
 
