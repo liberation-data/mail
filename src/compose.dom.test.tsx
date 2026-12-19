@@ -125,9 +125,8 @@ describe('Compose, in its window', () => {
     await act(() => drafts.flushAll())
     expect(drafts.items).toHaveLength(1)
     press(form(), 'Discard')
-    await settle()
+    await waitFor(() => expect(drafts.items).toHaveLength(0))
     expect(desk.getState().stack).not.toContain(id)
-    expect(drafts.items).toHaveLength(0)
     expect(screen.getByText('Draft discarded.')).toBeTruthy()
     press(document.body, 'Undo')
     await waitFor(() => expect(drafts.items).toHaveLength(1))
@@ -142,6 +141,7 @@ describe('Compose, in its window', () => {
     await act(() => drafts.flushAll())
     expect(drafts.items[0]!.sendId).toBeNull()
     fireEvent.submit(form())
+    await waitFor(() => expect(outbox.items).toHaveLength(1))
     await settle()
     expect(desk.getState().stack).not.toContain(id)
     const [queued] = outbox.items
