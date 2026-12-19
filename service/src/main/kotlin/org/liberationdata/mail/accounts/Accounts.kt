@@ -313,10 +313,12 @@ class Accounts(
     /** How often an IMAP account's IDLE is renewed ([ImapIdle.RENEW_MILLIS]); tests make it short. */
     private val idleRenewMillis: Long = ImapIdle.RENEW_MILLIS,
     private val log: (String) -> Unit = ::println,
+    /** How the sends went, kept when an account is signed in to again: its new outbox never sends again what may have gone. */
+    private val outcomes: OnceOutbox.Outcomes = OnceOutbox.Outcomes(),
     /** Each account's outbox: Gmail's, sending each message once under the name set in Mail. Tests give their own. */
     private val outboxFor: (gmail: GmailClient, sent: () -> Unit, nameFor: (String) -> String?) -> Outbox = { gmail, sent, nameFor ->
         val g = GmailOutbox(gmail, store, sent = sent, nameFor = nameFor)
-        OnceOutbox(g, g::findSent)
+        OnceOutbox(g, g::findSent, outcomes = outcomes)
     },
     /** The user's settings that the service acts on. */
     val preferences: Preferences = Preferences(null),
@@ -459,7 +461,7 @@ class Accounts(
         val service = Presets.label(settings)
         // Sent over SMTP, its copy kept in Sent; each message once, as Gmail's (a lost answer looked for in Sent).
         val imapOutbox = ImapOutbox(connection, store, id, nameFor = ::nameOf, log = log, syncSoon = { syncNow.offer(Unit) })
-        val outbox = OnceOutbox(imapOutbox, imapOutbox::findSent, service = service)
+        val outbox = OnceOutbox(imapOutbox, imapOutbox::findSent, service = service, outcomes = outcomes)
         // Push: a second connection of its own, waiting in IDLE on the Inbox, that wakes the sync when mail comes.
         val idleConnection = ImapConnection(settings, { signIns.get(entry.secretName) }, readTimeoutMillis = ImapIdle.READ_TIMEOUT_MILLIS)
         val idle = ImapIdle(idleConnection, wake = { syncNow.offer(Unit) }, log = log, renewMillis = idleRenewMillis)

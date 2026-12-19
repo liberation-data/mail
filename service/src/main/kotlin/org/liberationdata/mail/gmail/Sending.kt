@@ -163,7 +163,7 @@ class GmailOutbox(
  *    uncertain: never sent blind.
  *  - A lookup that fails leaves it uncertain: it is never told as surely not sent. With the sign-in ended it asks to
  *    sign in again; only when every try is known here not to have gone ([notSent]) is the send left to say so itself.
- * Outcomes are kept for a day, in memory: a restart of the service forgets them. A [SendRequest.retry] with no
+ * Outcomes are kept for a day, in memory ([outcomes]): a restart of the service forgets them. A [SendRequest.retry] with no
  * outcome kept is looked for first ([find]), and sent only when it isn't found: a guard as good as that search by
  * Message-ID, which in Gmail may lag a just-sent message or miss one whose Message-ID Gmail replaced.
  */
@@ -180,13 +180,21 @@ class OnceOutbox(
     private val clock: () -> Long = System::currentTimeMillis,
     /** Whom [find] asks, for the words when it can't be asked: Gmail, or the IMAP account's service. */
     private val service: String = "Gmail",
+    /** Given by [org.liberationdata.mail.accounts.Accounts], so that signing in again (a new outbox) forgets no lost answer. */
+    outcomes: Outcomes = Outcomes(),
 ) : Outbox {
-    private class Attempt(val outcome: java.util.concurrent.CompletableFuture<String>, val at: Long)
+    internal class Attempt(val outcome: java.util.concurrent.CompletableFuture<String>, val at: Long)
 
-    private val attempts = java.util.concurrent.ConcurrentHashMap<String, Attempt>()
+    /** How each message's tries went, by its account and send id. */
+    class Outcomes {
+        internal val attempts = java.util.concurrent.ConcurrentHashMap<String, Attempt>()
 
-    /** The messages whose every try is known not to have gone: tried first here (or looked for first), and surely failed. */
-    private val notSent: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+        /** The messages whose every try is known not to have gone: tried first here (or looked for first), and surely failed. */
+        internal val notSent: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+    }
+
+    private val attempts = outcomes.attempts
+    private val notSent = outcomes.notSent
 
     override fun send(account: String, request: SendRequest): String = deliver(account, request).id
 

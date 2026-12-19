@@ -20,6 +20,8 @@ import org.liberationdata.mail.api.ApiServer
 import org.liberationdata.mail.gmail.GmailClient
 import org.liberationdata.mail.gmail.Ids
 import org.liberationdata.mail.gmail.OAuthToken
+import org.liberationdata.mail.gmail.SendRequest
+import org.liberationdata.mail.gmail.SendUncertainException
 import org.liberationdata.mail.store.ContentFiles
 import org.liberationdata.mail.store.MailStore
 import org.liberationdata.mail.store.Place
@@ -245,6 +247,59 @@ class ImapAccountsTest {
         accounts.run(acct)!!.engine.run()
         assertEquals(listOf("Hello"), store.threads(acct, Place.INBOX, 10, null).map { it.subject })
         assertFalse(logged.any { "changed-at-the-provider" in it })
+    }
+
+    @Test
+    fun `a send whose answer was lost isn't sent again after signing in again - an IMAP account's, and a Gmail one's`() {
+        val handed = java.util.concurrent.atomic.AtomicInteger()
+        val request = SendRequest(to = "tess@example.com", subject = "Hi", text = "Hi", html = "<p>Hi</p>", sendId = "send-id-lost-then-signed-in")
+        fun lostThenSignedIn(id: String, to: Accounts, signIn: () -> Unit) {
+            handed.set(0)
+            signIn()
+            assertFailsWith<SendUncertainException> { to.run(id)!!.outbox.send(id, request) }
+            signIn()
+            // Not in Sent, which on some servers (iCloud Mail) says nothing: it may still have gone.
+            assertFailsWith<SendUncertainException> { to.run(id)!!.outbox.send(id, request.copy(retry = true)) }
+            assertEquals(1, handed.get())
+        }
+        // Takes the message, then closes the connection without a word.
+        ServerSocket(0).use { smtp ->
+            Thread {
+                while (true) (runCatching { smtp.accept() }.getOrNull() ?: break).use { c ->
+                    val input = c.getInputStream().bufferedReader(Charsets.US_ASCII)
+                    fun say(line: String) { c.getOutputStream().write("$line\r\n".toByteArray()); c.getOutputStream().flush() }
+                    say("220 fake ESMTP")
+                    while (true) {
+                        if (!(input.readLine() ?: break).startsWith("DATA")) { say("250 ok"); continue }
+                        say("354 go ahead")
+                        while (input.readLine().let { it != null && it != "." }) Unit
+                        handed.incrementAndGet()
+                        break
+                    }
+                }
+            }.apply { isDaemon = true; start() }
+            green.managers.imapHostManager.createMailbox(user, "Sent")
+            lostThenSignedIn(acct, accounts) { accounts.addImap(request().copy(smtpHost = "127.0.0.1", smtpPort = smtp.localPort, smtpSecurity = Security.NONE), password) }
+        }
+        val gmail = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0)
+        gmail.createContext("/") { ex ->
+            val send = ex.requestURI.path.endsWith("/messages/send")
+            if (send) handed.incrementAndGet()
+            ex.sendResponseHeaders(if (send) 500 else 200, 2)
+            ex.responseBody.use { it.write("{}".toByteArray()) }
+        }
+        gmail.start()
+        try {
+            val other = Accounts(
+                store, MemorySecrets(), AccountList(dir.resolve("other.json")), ContentFiles(dir), null,
+                gmailFor = { GmailClient(OAuthToken(it), base = "http://127.0.0.1:${gmail.address.port}") }, signIn = null, sync = false, log = {},
+            )
+            other.migrate(dir.resolve("no-token.json"))
+            val token = json.createObjectNode().put("token", "t").put("refresh_token", "rt").put("expiry", "2999-01-01T00:00:00Z")
+            lostThenSignedIn(Ids.account("bob@example.org"), other) { other.add(SignedIn("bob@example.org", token)) }
+        } finally {
+            gmail.stop(0)
+        }
     }
 
     @Test
