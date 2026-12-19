@@ -394,8 +394,11 @@ export function Compose() {
   // What the editor made of it as it opened (double spaces and spaces at a line's end go): nothing the person changed,
   // so until they do the body is as it was, and the service doesn't take it for changed since an earlier try.
   const reopened = useRef<string>(undefined)
+  // And what a new one opened with (the original it quotes) is its body until it changes: closed with only To or
+  // Subject changed, it is saved once the editor has gone.
   useEffect(() => {
     if (opened !== null) reopened.current ??= body.current?.html()
+    else html.current ??= body.current?.html() ?? null
   }, [opened])
   /** The body as the editor holds it; null with no editor. */
   const written = (): string | null => {

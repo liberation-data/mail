@@ -154,6 +154,25 @@ describe('Compose, in its window', () => {
     await waitFor(() => expect(drafts.items).toHaveLength(0))
   })
 
+  it.each(['reply', 'forward'])('a %s closed with only its fields changed keeps the original below it', async mode => {
+    for (const saved of [false, true]) {
+      const { id, form } = open(`${mode}:${THREADS[0]!.id}`)
+      const shown = form().querySelector('.ProseMirror')!.textContent!
+      expect(shown.trim()).not.toBe('')
+      type(form(), 'To', 'tess@example.org')
+      // Closed before the save due a second later, and after it.
+      if (saved) await act(() => drafts.flushAll())
+      act(() => desk.close(id))
+      await waitFor(() => expect(drafts.items.map(d => d.open)).toEqual([false]))
+      expect(drafts.items[0]!.to).toBe('tess@example.org')
+      const again = open(`draft:${drafts.items[0]!.id}`)
+      expect(again.form().querySelector('.ProseMirror')!.textContent).toBe(shown)
+      act(() => desk.close(again.id))
+      await settle()
+      await drafts.remove(drafts.items[0]!.id)
+    }
+  })
+
   it('type, then quit before the save is due: the text is kept, still open, so it opens again at the next start', async () => {
     const { form } = open()
     type(form(), 'To', 'tess@example.org')
