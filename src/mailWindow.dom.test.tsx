@@ -240,6 +240,18 @@ describe('the Mail window', () => {
       expect(written()).toHaveLength(2)
     })
 
+    it('Ctrl+Z takes the toast of what it takes back with it, whose Undo would take back the step before (#131)', () => {
+      mailbox(/^Inbox/)
+      for (const _ of [1, 2]) {
+        fireEvent.click(screen.getAllByRole('option')[0]!)
+        key({ key: 'A', code: 'KeyA', shiftKey: true })
+      }
+      expect(screen.getByText('Archived')).toBeTruthy()
+      key({ key: 'z', code: 'KeyZ' })
+      expect(screen.queryByText('Archived')).toBeNull()
+      key({ key: 'z', code: 'KeyZ' })
+    })
+
     it('its toast’s Undo takes it back, not what was archived before, and it is then no longer a step for Ctrl+Z', () => {
       const inbox = () => allThreads().filter(t => t.mailbox === 'inbox').length
       mailbox(/^Inbox/)
