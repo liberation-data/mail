@@ -94,7 +94,7 @@ npm run package:linux:installers   # release/liberation-mail-linux-x86_64.rpm, -
 
 Spellcheck in compose follows the system's languages and never downloads a dictionary: on Linux and Windows the app ships its own (English, German, French, Dutch, Swedish, Polish, Russian; licences in NOTICE), and a language it doesn't ship goes unchecked; a Mac uses the system's spellchecker. See docs/DESKTOP.md, "Spellcheck".
 
-Releases are built by CI from a version tag, into a draft GitHub Release a person publishes: docs/DESKTOP.md, "Releases".
+Releases are built by CI from a version tag, into a draft GitHub Release a person publishes: docs/DESKTOP.md, "Releases". The Mac app is signed with Developer ID and notarized; the Windows installer is unsigned for now (SmartScreen: More info › Run anyway); the Linux packages are signed by the package repository: docs/DESKTOP.md, "Signing".
 
 With no account signed in, the window shows Sign in with Google instead of the mail; when Gmail stops taking a sign-in, a dialog says so and points to Settings › Accounts.
 

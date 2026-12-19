@@ -90,7 +90,39 @@ To cut a release, tag a commit on main `vX.Y.Z` (the patch number only goes up: 
 
 CI never publishes. A person reads the draft (notes, files, sums), may try an installer, and presses Publish. A dry run is the same workflow run by hand (Actions › Release › Run workflow) on any branch: it builds, tests and sums package.json's version, keeps the files as the run's artifacts for 14 days (each leg's as `installers-<platform>`, and all of them with their sums as `liberation-mail-<version>`), and makes no release.
 
-**Unsigned, for now** (#19 signs them): a Mac build is ad-hoc signed, without the hardened runtime, so it starts, but macOS asks before the first open of a download (System Settings › Privacy & Security › Open Anyway); Windows' installer is unsigned, so SmartScreen warns (More info › Run anyway). The workflow reads no signing secret; its Package step marks where #19's go. The Linux packages need no signing to install, and aren't yet in the shared package repository.
+**Signing** (#19) is in the next section.
+
+## Signing
+
+**Mac: signed with Developer ID and notarized.** On a tag, or a run on main, the Mac legs run in the `apple-signing` GitHub environment, as Fornax4j Studio's `macos-signed.yml` and Drivine's `sign-notarize-macos` action do. Its deployment branches are main and `v*` tags, and it holds eight secrets:
+
+| Secret | What it is |
+| --- | --- |
+| `APPLE_DEVELOPER_ID_P12_BASE64` | the Developer ID Application certificate and its key, a `.p12`, base64 |
+| `APPLE_DEVELOPER_ID_P12_PASSWORD` | the `.p12`'s password |
+| `APPLE_SIGNING_IDENTITY` | the identity's full name, `Developer ID Application: Name (TEAMID)` |
+| `APPLE_TEAM_ID` | the team id |
+| `APPLE_API_KEY_P8_BASE64` | an App Store Connect API key (`.p8`), base64, for notarytool |
+| `APPLE_API_KEY_ID` | that key's id |
+| `APPLE_API_ISSUER_ID` | its issuer id |
+| `KEYCHAIN_PASSWORD` | any long random string: the password of the keychain the job makes |
+
+With all eight, each Mac leg:
+
+1. checks for them before it builds (a tag release fails here without them: no unsigned Mac file goes into a release);
+2. after the build and its tests, makes a keychain of its own in the runner's temp folder and imports the certificate into it (deleted, with the decoded `.p12` and `.p8`, whatever happens, as soon as the dmg is stapled, so no signing key is on the runner when the app is checked and started);
+3. signs the Mac native libraries inside the service's jars (sqlite-jdbc's and JNA's), which the JVM copies out and loads, and which Apple's notary service looks for inside jars (it fails if it finds none, or if such a jar is itself signed, as rewriting it would break that signature);
+4. packages with electron-builder, which signs every Mach-O in the app with the hardened runtime, a timestamp and `electron/build/entitlements.mac.plist` (Electron and its helpers, and the jlinked runtime's `java`, `jspawnhelper` and dylibs), notarizes it with notarytool and staples it, then makes the dmg and zip from the stapled app;
+5. signs, notarizes and staples the dmg;
+6. verifies: `codesign --verify --deep --strict` on the app, `spctl -a -vv -t exec` and `xcrun stapler validate` on it, `stapler validate` and `spctl -a -t open` on the dmg, `stapler validate` and `spctl -t exec` on the zip's app, the app's team against `APPLE_TEAM_ID`, and the runtime's `java` and `libjvm.dylib` and the jars' libraries (as many as step 3 signed) signed with a Developer ID of that team and a secure timestamp (an ad-hoc signature fails); then the start test runs the signed app.
+
+The entitlements are the ones Electron and HotSpot need under the hardened runtime, as Fornax4j Studio's: `allow-jit` and `allow-unsigned-executable-memory` (both write code at run time) and `disable-library-validation` (the JVM loads the native libraries sqlite-jdbc and JNA copy out of their jars).
+
+A run by hand on another branch, or on main or in a fork without the secrets, builds the Mac app unsigned and says so in the log (a notice on the run): ad-hoc signed, without the hardened runtime, so it starts, but macOS asks before the first open of a download (System Settings › Privacy & Security › Open Anyway). Such a run makes no release.
+
+**Windows: unsigned, for now.** There is no Windows code-signing certificate yet, so SmartScreen warns on the installer's first run: **More info › Run anyway**.
+
+**Linux: signed by the package repository.** This workflow doesn't sign the rpm, deb or AppImage. The shared package repository (which doesn't carry Mail yet) signs what it serves with its own key, which dnf and apt check on install; a package downloaded from the release installs without a signature, as a downloaded rpm or deb always may.
 
 ## Tests
 
