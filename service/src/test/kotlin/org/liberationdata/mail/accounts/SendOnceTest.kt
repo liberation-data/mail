@@ -537,6 +537,7 @@ class SendOnceTest {
             mail.store.saveFetched(entry.id, listOf(Mapping.parse(entry.id, GmailMessage("inbox.1.99", "inbox.1.99", listOf("INBOX"), "s", 1000, 100, "text/plain", headers))))
             val answered = Ids.message(entry.id, "inbox.1.99")
             fun MailStore.forget() = deleteMessages(listOf(answered))
+            fun unfolded(header: String) = header.replace(Regex("\\r?\\n "), " ")
             val reply = mapOf("inReplyTo" to answered, "to" to "tess@example.com", "subject" to "Re: Lunch", "html" to "<p>Friday works.</p>", "sendId" to sendId, "account" to email)
             mail.call("PUT", "/api/drafts/$draftId", reply + mapOf("id" to draftId, "rev" to 1, "kind" to "reply", "route" to "reply:t", "open" to true)).also { assertEquals(200, it.first) }
             if (goes == "before it is sent") mail.store.forget()
@@ -550,8 +551,8 @@ class SendOnceTest {
             next.round()
             val copy = inSent().single()
             for ((name, value) in mapOf("In-Reply-To" to "<q1@example.com>", "References" to "<q0@example.com> <q1@example.com>")) {
-                assertContains(taken.single(), "$name: $value", message = goes)
-                assertEquals(value, copy.getHeader(name)?.single(), goes)
+                assertContains(unfolded(taken.single()), "$name: $value", message = goes)
+                assertEquals(value, copy.getHeader(name)?.single()?.let(::unfolded), goes)
             }
         }
     }
