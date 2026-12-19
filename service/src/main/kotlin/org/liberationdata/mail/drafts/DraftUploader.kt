@@ -35,7 +35,7 @@ import kotlin.concurrent.withLock
  *    quitting removes nothing here).
  *
  * Failures never touch the draft: each is tried again after [retryMillis] (by draft), and a refused sign-in stops the
- * uploader until the account's next run. The log names draft ids, counts and the kind of error only.
+ * uploader until the account's sync works again ([signInWorks]) or its next run. The log names draft ids, counts and the kind of error only.
  */
 class DraftUploader(
     val account: String,
@@ -65,19 +65,29 @@ class DraftUploader(
 
     @Volatile private var stopped = false
 
-    /** The account's sign-in was refused: nothing more is uploaded this run. */
+    /** The account's sign-in was refused: nothing more is uploaded until it works again ([signInWorks]). */
     @Volatile var refused = false
         private set
 
     @Volatile private var thread: Thread? = null
+    private var askRound: () -> Unit = {}
 
-    fun start(): DraftUploader {
+    /** [askRound]: asks the account's sync for a round soon, when the sign-in is refused here, for Settings to say the same. */
+    fun start(askRound: () -> Unit = {}): DraftUploader {
+        this.askRound = askRound
         thread = Thread({ loop() }, "drafts ${Ids.providerOf(account)}").apply { isDaemon = true; start() }
         return this
     }
 
     /** A draft was kept, discarded or sent: the uploader reads the store again. */
     fun wake() {
+        wake.offer(Unit)
+    }
+
+    /** A sync round worked, so the account's sign-in does: a refusal here has passed, and drafts are copied again. */
+    fun signInWorks() {
+        if (!refused) return
+        refused = false
         wake.offer(Unit)
     }
 
@@ -98,7 +108,12 @@ class DraftUploader(
     }
 
     private fun loop() {
-        while (!stopped && !refused) {
+        while (!stopped) {
+            if (refused) {
+                generateSequence { flushes.poll() }.forEach { it.complete(Unit) }
+                wake.take()
+                continue
+            }
             val asked = generateSequence { flushes.poll() }.toList()
             val next = try {
                 round(all = asked.isNotEmpty())
@@ -107,7 +122,7 @@ class DraftUploader(
                 clock() + retryMillis.first()
             }
             asked.forEach { it.complete(Unit) }
-            if (stopped || refused) break
+            if (stopped || refused) continue
             wake.poll(maxOf(1, next - clock()), TimeUnit.MILLISECONDS)
             wake.clear()
         }
@@ -184,7 +199,10 @@ class DraftUploader(
             failures.remove(id)
         } catch (e: DraftSignInRefused) {
             refused = true
-            log("Drafts: the account's sign-in was turned down, so drafts stay on this computer until it is signed in to again")
+            // Waits its turn as any failure, should the sync's rounds work while this is still turned down.
+            fail(id, e, "", quiet = true)
+            log("Drafts: the account's sign-in was turned down, so drafts stay on this computer until it works again")
+            askRound()
         } catch (e: NoDraftsFolder) {
             fail(id, e, "Drafts: the account has no Drafts folder Mail can find; draft $id stays on this computer only", quiet = failures.containsKey(id))
         } catch (e: Exception) {

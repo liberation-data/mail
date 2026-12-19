@@ -46,11 +46,10 @@ data class GmailMessage(
 /** Gmail said the history id is too old to list from: a full sync is needed. */
 class HistoryExpiredException : RuntimeException("Gmail has no history from that id")
 
-/** [rateLimited]: turned away for the rate, not the sign-in, though a 403 may say either. */
-class GmailException(val status: Int, message: String, val rateLimited: Boolean = false) : IOException(message)
+class GmailException(val status: Int, message: String) : IOException(message)
 
 /** A send whose answer was lost: Gmail may or may not have sent it, so it isn't sent again. */
-class SendUncertainException(message: String) : IOException(message)
+class SendUncertainException(message: String, cause: Throwable? = null) : IOException(message, cause)
 
 /** A send that ran out of time before it went to Gmail (it would still have been going after the app stopped waiting): nothing was sent. */
 class SendTooSlowException : IOException("Gmail was too slow to take it just now")
@@ -421,7 +420,7 @@ class GmailClient(
             val res = try {
                 http.send(req, HttpResponse.BodyHandlers.ofString())
             } catch (e: IOException) {
-                if (write) throw SendUncertainException("the connection to Gmail failed (${e.javaClass.simpleName})")
+                if (write) throw SendUncertainException("the connection to Gmail failed", e)
                 if (silentSince == null) silentSince = System.currentTimeMillis()
                 if (++attempt > retries) throw e
                 backoff(attempt, "network: ${e.javaClass.simpleName}", deadline, nudge)
@@ -442,7 +441,7 @@ class GmailClient(
                 status == 401 && !refreshed -> { refreshed = true; token.accessToken(force = true) }
                 write && status >= 500 -> throw SendUncertainException("Gmail answered HTTP $status")
                 status == 429 || status >= 500 || (status == 403 && rateLimited(res.body())) -> {
-                    if (++attempt > retries) throw GmailException(status, "Gmail HTTP $status ${reason(res.body())} after $retries attempts", rateLimited = status == 403 || status == 429)
+                    if (++attempt > retries) throw GmailException(status, "Gmail HTTP $status ${reason(res.body())} after $retries attempts")
                     if (status != 500 && status != 503) { limiter.slowDown(); explainOnce(res.body()) }
                     backoff(attempt, "HTTP $status ${reason(res.body())}", deadline)
                 }

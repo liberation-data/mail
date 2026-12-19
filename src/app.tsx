@@ -15,6 +15,7 @@ import {
   menuAction,
   menuCommand,
   menuSeparator,
+  openSettings,
   Toggle,
   useCommand,
   useDeskApp,
@@ -225,6 +226,11 @@ function MailMenuBar() {
   // which Desk's isInstalledApp takes for a tab: Electron's display-mode is a browser's.
   const installed = isInstalledApp() || Boolean((globalThis as { mailNative?: unknown }).mailNative)
   useWindowKeys(installed)
+  // Open Settings in the desktop app's dialog for a sign-in that stopped working: the account's own Sign in again.
+  useEffect(() => {
+    const native = (globalThis as { mailNative?: { onOpenAccounts?: (open: () => void) => () => void } }).mailNative
+    return native?.onOpenAccounts?.(() => openSettings(desk, 'accounts'))
+  }, [])
   const menus: Menu[] = [
     { id: 'app', label: 'Liberation Mail', emphasis: true, items: quitItems() },
     {

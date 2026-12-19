@@ -93,7 +93,7 @@ class OnceOutboxTest {
     fun `a lookup that fails after a lost answer is still uncertain, never a sure failure`() {
         val once = OnceOutbox(inner(SendUncertainException("lost")), find = { _, _ -> throw java.io.IOException("Gmail unreachable") })
         assertFailsWith<SendUncertainException> { once.send("a", request) }
-        assertFailsWith<SendUncertainException> { once.send("a", request) }
+        assertEquals("Gmail couldn't be asked just now", assertFailsWith<SendUncertainException> { once.send("a", request) }.message)
         assertEquals(1, sends.size)
     }
 

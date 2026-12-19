@@ -23,7 +23,10 @@ class ImapSignInException(
     val refused: Boolean,
     /** No password is stored for the account (nothing was sent to the server); [refused] too, so nothing retries it. */
     val noPassword: Boolean = false,
-) : Exception(message)
+    /** The server answered, but put the sign-in off for now (too many connections, say): not [refused]. */
+    val putOff: Boolean = false,
+    cause: Throwable? = null,
+) : Exception(message, cause)
 
 /**
  * One account's IMAP server: a connection made on first use and made again when the server drops it. The sync and
@@ -39,10 +42,17 @@ class ImapConnection(
     internal val password: () -> String?,
     private val connectTimeoutMillis: Int = 20_000,
     private val readTimeoutMillis: Int = 60_000,
+    /**
+     * How long a sign-in the server put off isn't asked for again: a batch of bodies would each sign in, one after
+     * another, to a server that has just said it has too many connections.
+     */
+    private val putOffMillis: Long = 10_000,
 ) : AutoCloseable {
     private var store: IMAPStore? = null
     /** A hash of the password the server last turned down, if it did. */
     @Volatile private var refusedPassword: Int? = null
+    /** The server's last putting off of a sign-in, and when (System.nanoTime). */
+    private var putOff: Pair<ImapSignInException, Long>? = null
 
     /** The server turned down the password Mail has: nothing more comes in until the account is signed in to again. */
     val refused: Boolean get() = refusedPassword != null
@@ -82,11 +92,13 @@ class ImapConnection(
         // only a new one, from signing in again.
         val tried = pw.hashCode()
         refusedPassword?.let { if (it == tried) throw ImapSignInException(REFUSED_AGAIN.format(Presets.label(settings)), refused = true) }
+        putOff?.let { (why, at) -> if (System.nanoTime() - at < putOffMillis * 1_000_000) throw why }
         try {
             s.connect(settings.imapHost, settings.imapPort, settings.username, pw)
         } catch (e: MessagingException) {
             val why = explain(e, settings)
-            if (e is AuthenticationFailedException) refusedPassword = tried
+            if (why.refused) refusedPassword = tried
+            else if (why.putOff) putOff = why to System.nanoTime()
             throw why
         }
         store = s
@@ -200,6 +212,8 @@ class ImapConnection(
 
     companion object {
         const val REOPEN_AFTER = 500
+        /** RFC 5530's codes for it, and what servers with no code say of too many connections (Gmail's IMAP: `[ALERT] Too many simultaneous connections`; Zoho Mail: `…exceed the maximum number of simultaneous IMAP connections allowed`). */
+        private val PUT_OFF = Regex("""^\s*\[(UNAVAILABLE|LIMIT)\b|(too many|maximum number of) (\w+ ){0,2}connections""", RegexOption.IGNORE_CASE)
         const val REFUSED_AGAIN = "%s turned down Mail's password for this account. Sign in to it again in Settings › Accounts with a new app password."
 
         /**
@@ -233,6 +247,9 @@ class ImapConnection(
             val causes = generateSequence<Throwable>(e) { it.cause }.take(6).toList()
             val who = Presets.label(s)
             return when {
+                // The server couldn't check it for now, or has too many connections: neither says anything of the password.
+                e is AuthenticationFailedException && PUT_OFF.containsMatchIn(e.message.orEmpty()) ->
+                    ImapSignInException("$who couldn't check Mail's sign-in just now. Try again in a moment.", refused = false, putOff = true)
                 e is AuthenticationFailedException -> ImapSignInException(
                     when (s.service) {
                         Presets.ICLOUD -> "iCloud Mail turned down the address and password. Use an app-specific password made at account.apple.com (Sign-In and Security › App-Specific Passwords), not your Apple Account password, and check the address."
@@ -246,7 +263,7 @@ class ImapConnection(
                 causes.any { it is SocketTimeoutException } -> ImapSignInException("$host didn't answer in time. Check your internet connection and try again.", refused = false)
                 e is MailConnectException || causes.any { it is ConnectException } ->
                     ImapSignInException("Mail couldn't connect to $host on port $port. Check the server's name and port, and your internet connection.", refused = false)
-                else -> ImapSignInException("$who didn't let Mail sign in (${e.javaClass.simpleName}). Check the settings and try again.", refused = false)
+                else -> ImapSignInException("$who didn't let Mail sign in. Check the settings and try again.", refused = false, cause = e)
             }
         }
     }
