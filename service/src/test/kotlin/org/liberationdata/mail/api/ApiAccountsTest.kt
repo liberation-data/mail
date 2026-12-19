@@ -106,6 +106,13 @@ class ApiAccountsTest {
     }
 
     @Test
+    fun `Get new mail needs the app's secret, and says nothing failed when none is syncing`() {
+        assertEquals(403, call("POST", "/api/sync", withSecret = false).first)
+        assertEquals(200 to mapOf<String, Any?>("failed" to emptyList<Any>()), call("POST", "/api/sync"))
+        assertEquals(404, call("GET", "/api/sync").first)
+    }
+
+    @Test
     fun `names an account, and signs out of one, whose mail then goes from the lists`() {
         val (status, renamed) = call("PUT", "/api/accounts/$ada", """{"name":"Ada Lovelace"}""")
         assertEquals(200, status)

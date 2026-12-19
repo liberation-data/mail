@@ -39,9 +39,11 @@ import org.liberationdata.mail.sync.GmailContent
 import org.liberationdata.mail.sync.MailSync
 import org.liberationdata.mail.sync.NewMail
 import org.liberationdata.mail.sync.SyncEngine
+import org.liberationdata.mail.sync.SyncProblem
 import org.liberationdata.mail.sync.SyncStoppedException
 import java.nio.file.Files
 import java.nio.file.Path
+import java.time.Duration
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.LinkedBlockingQueue
@@ -136,22 +138,44 @@ class AccountRun(
         private set
     private val threads = mutableListOf<Thread>()
 
+    /** Sync rounds begun and ended: how [checked] knows the round asked for. Only the sync's thread writes them. */
+    @Volatile private var begun = 0
+    @Volatile private var ended = 0
+    /** Why the last round failed; null when it worked, and while one runs. */
+    @Volatile private var problem: SyncProblem? = null
+    /** Whether the provider turned its sign-in down in the last round to say, Gmail's too; kept while the next one runs. */
+    @Volatile var signInEnded = false
+        private set
+
     /** Starts its sync and content fetch; with [sync] false, neither (the API alone: its outbox still sends). */
     fun start(sync: Boolean) {
         if (!sync) return
         threads += Thread({
             startAfter { stopped }
             while (!stopped) {
+                problem = null
+                begun++
                 try {
                     val started = System.currentTimeMillis()
                     engine.run()
                     newMail?.roundDone(started)
-                    afterSync?.invoke { stopped }
+                    signInEnded = false
+                    ended = begun
+                    // Left for after the next round when one is asked for meanwhile: new mail goes first.
+                    afterSync?.invoke { stopped || syncNow.isNotEmpty() }
                 } catch (_: SyncStoppedException) {
                     break
                 } catch (e: Exception) {
+                    problem = SyncProblem.of(e)
+                    if (problem == SyncProblem.SIGN_IN) signInEnded = true
                     log("Sync failed for $email: ${e.javaClass.simpleName}: ${e.message}")
                 }
+                ended = begun
+                // Turned away (a rate limit, its sign-in): what was asked for meanwhile waits for the usual round too.
+                if (problem?.waits == true) syncNow.clear()
+                // That may have taken [stop]'s wake with it.
+                if (stopped) break
+                // Asked for while the round ran, however often: one more round, as it may have passed the Inbox already.
                 syncNow.poll(everyMillis, TimeUnit.MILLISECONDS)
                 syncNow.clear()
             }
@@ -166,6 +190,35 @@ class AccountRun(
 
     /** Syncs now, not at the next round: after a send, so it shows in its thread. */
     fun syncSoon() = syncNow.offer(Unit)
+
+    /**
+     * Get new mail: a round at once, or one more after the one running, and no more wait for a server that couldn't be
+     * reached. Not when the provider turned the last round away ([SyncProblem.waits]). Gives the round to ask [checked]
+     * about; null when it doesn't sync (`--no-sync`).
+     */
+    fun checkNow(): Int? {
+        if (threads.isEmpty()) return null
+        val round = begun + 1
+        if (problem?.waits != true) {
+            engine.retryNow()
+            syncSoon()
+        }
+        return round
+    }
+
+    /** Whether the [round] that [checkNow] gave is over, or won't come to anything: its server still doesn't answer. */
+    fun checked(round: Int): Boolean =
+        stopped || ended >= round || problem?.waits == true || engine.silentSince.let { it != null && System.currentTimeMillis() - it >= SILENT_MILLIS }
+
+    /** What kept [round] from bringing mail, as far as is known now; null: nothing, or it was stopped (signed out of). */
+    fun problemOf(round: Int): SyncProblem? = when {
+        stopped -> null
+        problem != null || ended >= round -> problem
+        engine.silentSince != null -> SyncProblem.UNREACHABLE
+        // Waited for, and still at its first question: a dead connection, or a rate limit waited out.
+        engine.progress.running && engine.progress.phase in ASKING -> SyncProblem.FAILED
+        else -> null
+    }
 
     /**
      * Stops its sync and fetch, and waits up to [wait] for them to end, so nothing more of it is written; then ends the
@@ -187,6 +240,14 @@ class AccountRun(
 
     /** Waits for its threads to end, however long that takes. */
     fun join() = threads.forEach(Thread::join)
+
+    private companion object {
+        /** How long a server asked again doesn't answer before Get new mail says so: past one dropped connection. */
+        const val SILENT_MILLIS = 3_000L
+
+        /** A running round's phases before its server has answered: Gmail's ([SyncEngine]), an IMAP server's ([ImapSync]). */
+        val ASKING = setOf("idle", "folders")
+    }
 }
 
 /** The latest sign-in, for the app to follow: waiting for the browser, signed in (as [email]), or failed ([error]). */
@@ -194,7 +255,7 @@ data class SignInState(val state: String, val email: String? = null, val error: 
 
 /**
  * An account as the API shows it. `state`: signed-in; signed-out (its sign-in is gone from the keyring); refused
- * (its IMAP server turned down the password Mail has: signing in again with a new one resumes it); or send-refused
+ * (its IMAP server turned down the password Mail has, or Google its sign-in: signing in again resumes it); or send-refused
  * (its SMTP server turned it down: new mail still comes in, and it stays in From, but nothing is sent until it is
  * signed in to again).
  * `provider`: gmail or imap; `service`, for IMAP: zoho, icloud or other; `region`, for Zoho: its data centre;
@@ -383,7 +444,7 @@ class Accounts(
     fun all(): List<AccountView> = list.all().map {
         val state = when {
             signIns.get(it.secretName) == null -> "signed-out"
-            runs[it.id]?.refused?.invoke() == true -> "refused"
+            runs[it.id]?.let { run -> run.refused() || run.signInEnded } == true -> "refused"
             runs[it.id]?.sendRefused?.invoke() == true -> "send-refused"
             else -> "signed-in"
         }
@@ -402,6 +463,24 @@ class Accounts(
     fun serviceOf(id: String): String = list.all().firstOrNull { it.id == id }?.imap?.let(Presets::label) ?: "Gmail"
 
     fun runs(): Collection<AccountRun> = runs.values
+
+    /**
+     * Get new mail: every signed-in account's sync at once, waited for up to [within] (a first sync takes longer, and
+     * goes on). Gives the accounts not checked, by address, and why; empty when all is well.
+     */
+    fun checkNow(within: Duration = Duration.ofSeconds(45)): Map<String, SyncProblem> {
+        val entries = list.all()
+        val asked = entries.mapNotNull { e -> runs[e.id]?.let { run -> run.checkNow()?.let { e.email to (run to it) } } }.toMap()
+        val until = System.nanoTime() + within.toNanos()
+        while (asked.values.any { (run, round) -> !run.checked(round) } && System.nanoTime() < until) Thread.sleep(50)
+        return entries.mapNotNull { e ->
+            val problem = asked[e.email].let { run ->
+                if (run != null) run.first.problemOf(run.second)
+                else SyncProblem.SIGN_IN.takeIf { runCatching { signIns.get(e.secretName) }.getOrNull() == null }
+            }
+            problem?.let { e.email to it }
+        }.toMap()
+    }
 
     /**
      * The name [email]'s mail goes out under: the account's own, else the one name for every account, else null (the

@@ -1,3 +1,4 @@
+import { isApplePlatform } from '@liberation-data/desk'
 import { useState, useSyncExternalStore } from 'react'
 import type { ReactNode } from 'react'
 import { currentTime, person } from './data'
@@ -6,9 +7,13 @@ import { Picture } from './art'
 import { Icon } from './icons'
 import { pictureUrl, useDownloadChoice } from './attachments'
 
+/** Archive's key: ⌃⌘A on a Mac, as in Apple Mail. Elsewhere that would come out as Ctrl+A, which is Select All (#85). */
+export const archiveKey = (): string => (isApplePlatform() ? 'mod+ctrl+a' : 'mod+shift+a')
+
 /** Commands the menus and keys send; the window in front answers them. */
 export const Commands = {
   compose: 'mail.compose',
+  getMail: 'mail.getMail',
   reply: 'mail.reply',
   replyAll: 'mail.replyAll',
   forward: 'mail.forward',

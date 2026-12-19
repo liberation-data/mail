@@ -72,9 +72,39 @@ textarea {
   flex-direction: column;
 }
 
-.mail-side > * {
+.mail-side > .desk-sidebar {
   flex: 1;
   min-block-size: 0;
+}
+
+/* New message, on the row of the search field and the reader's buttons: the padding a Desk toolbar has, above a control
+   of its height. The mailboxes scroll under it. */
+.mail-side-head {
+  flex: none;
+  container-type: inline-size;
+  padding: var(--desk-space-2) var(--desk-space-2) 0;
+  font-size: var(--desk-text-body);
+}
+
+.mail-side-head > .desk-button {
+  inline-size: 100%;
+}
+
+.new-message-label {
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* A sidebar too narrow for both (a small window, large text) keeps the words rather than the icon. */
+@container (inline-size < 9.7em) {
+  .mail-side-head > .desk-button {
+    padding-inline: var(--desk-space-1);
+  }
+
+  .mail-side-head .desk-button-icon {
+    display: none;
+  }
 }
 
 /* ---- List ---- */
@@ -91,16 +121,18 @@ textarea {
   display: flex;
   flex-direction: column;
   gap: var(--desk-space-2);
-  padding: var(--desk-space-3) var(--desk-space-3) var(--desk-space-2);
+  padding: var(--desk-space-2) var(--desk-space-3);
   border-block-end: 1px solid var(--desk-rule);
 }
 
 .search {
+  box-sizing: border-box;
   display: flex;
   align-items: center;
   gap: var(--desk-space-2);
   padding: 0 var(--desk-space-2);
-  block-size: var(--desk-control-height);
+  min-block-size: var(--desk-control-height);
+  border: 1px solid var(--desk-control-edge, color-mix(in srgb, var(--desk-ink) 55%, var(--desk-surface)));
   border-radius: var(--desk-control-radius);
   background: color-mix(in srgb, var(--desk-ink) 6%, transparent);
   color: var(--desk-muted);
@@ -114,6 +146,7 @@ textarea {
 .search input {
   flex: 1;
   min-inline-size: 0;
+  padding-block: 0;
   border: 0;
   background: none;
   outline: none;
@@ -148,6 +181,11 @@ textarea {
   display: flex;
   flex-direction: column;
   gap: var(--desk-space-1);
+}
+
+/* In a narrow list the scope goes under what was searched. */
+.understood .list-title {
+  flex-wrap: wrap;
 }
 
 .chips {
@@ -509,7 +547,11 @@ textarea {
   inset-block-start: 0;
   z-index: 1;
   display: flex;
+  align-items: center;
   gap: var(--desk-space-1);
+  /* As tall as the row beside it with New message and the search field: a Desk toolbar's height, more in large text. */
+  box-sizing: border-box;
+  min-block-size: calc(max(var(--desk-control-height), var(--desk-text-body) * 1.45 + 2px) + var(--desk-space-2) * 2 + 1px);
   padding: var(--desk-space-2) var(--desk-space-4);
   background: color-mix(in srgb, var(--desk-page, var(--desk-surface)) 85%, transparent);
   backdrop-filter: blur(12px);
@@ -1115,7 +1157,7 @@ img.quicklook-picture.photo {
   display: flex;
   gap: var(--desk-space-3);
   align-items: center;
-  padding: var(--desk-space-3) var(--desk-space-4);
+  padding: var(--desk-space-2) var(--desk-space-4);
   background: color-mix(in srgb, var(--desk-page, var(--desk-surface)) 85%, transparent);
   backdrop-filter: blur(12px);
   border-block-end: 1px solid var(--desk-rule);
@@ -1358,12 +1400,6 @@ img.quicklook-picture.photo {
 
 /* ---- Search in place ---- */
 
-.found {
-  margin-inline-start: auto;
-  font-size: var(--desk-text-caption);
-  color: var(--desk-muted);
-}
-
 .passage mark {
   background: color-mix(in srgb, var(--mail-flag) 30%, transparent);
   color: inherit;
@@ -1427,21 +1463,6 @@ img.quicklook-picture.photo {
 .icon-button:focus-visible {
   outline: 2px solid var(--desk-accent);
   outline-offset: 2px;
-}
-
-.list-tools {
-  display: flex;
-  align-items: center;
-  gap: var(--desk-space-2);
-}
-
-.list-tools .search {
-  flex: 1;
-  min-inline-size: 0; /* the field gives way, so the labelled button stays whole at the list's narrowest */
-}
-
-.list-tools > button {
-  flex: none;
 }
 
 /* The Outbox: messages waiting to go, or not sent. */

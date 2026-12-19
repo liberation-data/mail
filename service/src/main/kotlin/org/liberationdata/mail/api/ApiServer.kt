@@ -86,6 +86,9 @@ import java.util.concurrent.TimeUnit
  *   GET /api/ready                      {service: "mail", ready: true}, at once: that the service answers (counts nothing)
  *   GET /api/sync/status[?light=1]      counts, progress, the last historyId; light=1 without the counts (stored,
  *                                       places and content.stored null): lastError, lastSyncAt and the like, at once
+ *   POST /api/sync                      Get new mail: every signed-in account's sync at once; answers once they are done,
+ *                                       or after 45 s, with those not checked: {failed: [{account, problem}]}, problem
+ *                                       being unreachable, sign-in, limited or failed
  *   POST /api/send                      sends a message (JSON: to, cc, subject, text, html, inReplyTo): through Gmail, or an IMAP account's SMTP; gives {id},
  *                                       and already: true when an earlier try had sent it
  *   GET /api/models[?check=1]           Mail's local models: whether Fornax4j runs on this computer (state, version) and
@@ -273,6 +276,7 @@ class ApiServer(
         // Answered before anything is read or counted: the app waits on it at start, however large the mailbox.
         if (ex.requestMethod == "GET" && ex.requestURI.rawPath == "/api/ready") return send(ex, 200, mapOf("service" to "mail", "ready" to true))
         if (ex.requestMethod == "POST" && ex.requestURI.rawPath == "/api/send") return sendMail(ex)
+        if (ex.requestMethod == "POST" && ex.requestURI.rawPath == "/api/sync") return syncNow(ex)
         if (ex.requestMethod == "POST" && ex.requestURI.rawPath == "/api/threads/change") return changeThreads(ex)
         if (ex.requestMethod == "POST" && ex.requestURI.rawPath == "/api/conversations/split") return splitConversation(ex)
         if (ex.requestMethod == "POST" && ex.requestURI.rawPath == "/api/conversations/rejoin") return rejoinConversation(ex)
@@ -499,6 +503,13 @@ class ApiServer(
             for (run in accounts.runs()) run.content.wake()
         }
         send(ex, 200, accounts.preferences.get().shown())
+    }
+
+    /** POST /api/sync: Get new mail ([Accounts.checkNow]). Needs the secret, as a write does; no body. */
+    private fun syncNow(ex: HttpExchange) {
+        if (!authorized(ex)) return send(ex, 403, mapOf("error" to "Only the Mail app can ask for new mail."))
+        val accounts = accounts ?: return send(ex, 503, mapOf("error" to "This Mail service doesn't manage accounts."))
+        send(ex, 200, mapOf("failed" to accounts.checkNow().map { (email, problem) -> mapOf("account" to email, "problem" to problem.json) }))
     }
 
     /**

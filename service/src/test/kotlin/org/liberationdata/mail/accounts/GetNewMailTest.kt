@@ -1,0 +1,323 @@
+package org.liberationdata.mail.accounts
+
+import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
+import com.sun.net.httpserver.HttpServer
+import jakarta.mail.FolderClosedException
+import jakarta.mail.MessagingException
+import org.liberationdata.mail.gmail.GmailClient
+import org.liberationdata.mail.gmail.GmailException
+import org.liberationdata.mail.gmail.Ids
+import org.liberationdata.mail.gmail.OAuthToken
+import org.liberationdata.mail.gmail.Outbox
+import org.liberationdata.mail.gmail.RateLimiter
+import org.liberationdata.mail.gmail.SignInEndedException
+import org.liberationdata.mail.gmail.ThreadChanges
+import org.liberationdata.mail.imap.ImapSignInException
+import org.liberationdata.mail.store.ContentFiles
+import org.liberationdata.mail.store.MailStore
+import org.liberationdata.mail.sync.ContentFetcher
+import org.liberationdata.mail.sync.GmailContent
+import org.liberationdata.mail.sync.MailSync
+import org.liberationdata.mail.sync.Progress
+import org.liberationdata.mail.sync.SyncProblem
+import java.io.IOException
+import java.net.InetSocketAddress
+import java.net.ServerSocket
+import java.net.UnknownHostException
+import java.nio.file.Files
+import java.time.Duration
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.Executors
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.Semaphore
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.concurrent.thread
+import kotlin.test.AfterTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+/** Get new mail (#75): which rounds a press starts, what it wakes, and what it says. No provider: rounds are made up, or a Gmail on localhost. */
+class GetNewMailTest {
+    private val dir = Files.createTempDirectory("get-new-mail")
+    private val store = MailStore(dir.resolve("mail.db"))
+    private val acct = Ids.account("me@example.com")
+    private val runs = mutableListOf<AccountRun>()
+
+    @AfterTest
+    fun close() {
+        runs.forEach { it.stop(5_000) }
+        store.close()
+    }
+
+    /** Rounds that each wait for [go], then end as [outcome] says. */
+    private class Rounds : MailSync {
+        override val progress = Progress()
+        override val account = "gmail:me@example.com"
+        val started = AtomicInteger()
+        val go = Semaphore(0)
+        val woken = AtomicInteger()
+        @Volatile var outcome: Throwable? = null
+        @Volatile override var silentSince: Long? = null
+        override fun retryNow() {
+            woken.incrementAndGet()
+        }
+        override fun run() {
+            started.incrementAndGet()
+            go.acquire()
+            outcome?.let { throw it }
+        }
+    }
+
+    private fun gmail(base: String = "http://127.0.0.1:1/gmail"): GmailClient {
+        val token = dir.resolve("token.json")
+        Files.writeString(token, """{"token":"t","refresh_token":"r","token_uri":"http://127.0.0.1:1/none","client_id":"c","client_secret":"s","expiry":"2999-01-01T00:00:00Z"}""")
+        return GmailClient(OAuthToken(token), RateLimiter(1e6, burst = 1e6), base = base)
+    }
+
+    private fun run(engine: MailSync, afterSync: ((() -> Boolean) -> Unit)? = null): AccountRun {
+        val gmail = gmail()
+        val content = ContentFetcher(GmailContent(gmail), store, ContentFiles(dir.resolve("data")), null, concurrency = 1, log = {})
+        return AccountRun(acct, "me@example.com", engine, content, Outbox { _, _ -> "sent" }, ThreadChanges(store, gmail), LinkedBlockingQueue(), 600_000, {}, afterSync = afterSync)
+            .also { runs += it; it.start(sync = true) }
+    }
+
+    private fun until(what: String, test: () -> Boolean) {
+        val end = System.nanoTime() + 10_000_000_000
+        while (!test() && System.nanoTime() < end) Thread.sleep(10)
+        assertTrue(test(), what)
+    }
+
+    @Test
+    fun `a press while the sync waits starts a round at once, and is done when it ends`() {
+        val rounds = Rounds()
+        val run = run(rounds)
+        rounds.go.release()
+        until("the first round") { run.checked(1) }
+        val round = assertNotNull(run.checkNow())
+        until("a round at once, not after ten minutes") { rounds.started.get() == 2 }
+        assertFalse(run.checked(round))
+        rounds.go.release()
+        until("its end") { run.checked(round) }
+        assertNull(run.problemOf(round))
+    }
+
+    @Test
+    fun `presses while a round runs bring one more after it, however many`() {
+        val rounds = Rounds()
+        val run = run(rounds)
+        until("the first round") { rounds.started.get() == 1 }
+        // The running round may have passed the Inbox already, so its end isn't the answer.
+        val asked = List(20) { assertNotNull(run.checkNow()) }
+        assertEquals(setOf(2), asked.toSet())
+        rounds.go.release(10)
+        until("the round asked for") { run.checked(2) }
+        Thread.sleep(300)
+        assertEquals(2, rounds.started.get(), "one more, not one a press")
+    }
+
+    @Test
+    fun `a server that couldn't be reached is asked again, and named while it still can't`() {
+        val rounds = Rounds().apply { outcome = UnknownHostException("gmail.googleapis.com"); go.release(10) }
+        val run = run(rounds)
+        until("the first round") { run.checked(1) }
+        val round = assertNotNull(run.checkNow())
+        until("asked again") { rounds.started.get() == 2 && run.checked(round) }
+        assertEquals(1, rounds.woken.get())
+        assertEquals(SyncProblem.UNREACHABLE, run.problemOf(round))
+        rounds.outcome = null
+        val next = assertNotNull(run.checkNow())
+        until("reached") { run.checked(next) }
+        assertNull(run.problemOf(next), "an earlier failure isn't this press's")
+    }
+
+    @Test
+    fun `a round that keeps trying a silent server is called unreachable after a few seconds, not once it gives up`() {
+        val rounds = Rounds()
+        val run = run(rounds)
+        until("the first round") { rounds.started.get() == 1 }
+        rounds.silentSince = System.currentTimeMillis()
+        val round = assertNotNull(run.checkNow())
+        assertFalse(run.checked(round), "one dropped connection is nothing to tell")
+        rounds.silentSince = System.currentTimeMillis() - 60_000
+        assertTrue(run.checked(round))
+        assertEquals(SyncProblem.UNREACHABLE, run.problemOf(round))
+        rounds.go.release(10)
+    }
+
+    @Test
+    fun `an account turned away for a rate limit or its sign-in isn't asked again sooner`() {
+        for ((outcome, problem) in listOf(GmailException(429, "Gmail HTTP 429") to SyncProblem.LIMITED, ImapSignInException("no", refused = true) to SyncProblem.SIGN_IN)) {
+            val rounds = Rounds().apply { this.outcome = outcome }
+            val run = run(rounds)
+            until("the first round") { rounds.started.get() == 1 }
+            // Pressed before it ended, too: its answer holds for that press.
+            val during = assertNotNull(run.checkNow())
+            rounds.go.release(10)
+            until("turned away") { run.checked(during) }
+            val woken = rounds.woken.get()
+            repeat(5) { assertEquals(problem, run.problemOf(assertNotNull(run.checkNow()))) }
+            Thread.sleep(300)
+            assertEquals(1, rounds.started.get(), "$problem: no round before the usual one")
+            assertEquals(woken, rounds.woken.get())
+        }
+    }
+
+    @Test
+    fun `looking up senders' pictures gives way to new mail, and doesn't hold up the answer`() {
+        val rounds = Rounds().apply { go.release(10) }
+        val run = run(rounds) { stop -> while (!stop()) Thread.sleep(5) }
+        until("checked, though pictures are still looked up") { run.checked(1) }
+        val round = assertNotNull(run.checkNow())
+        until("the next round") { run.checked(round) }
+        assertEquals(2, rounds.started.get())
+    }
+
+    @Test
+    fun `stopped during a round that is turned away, the sync ends then, not at its next usual round`() {
+        val rounds = Rounds().apply { outcome = GmailException(429, "Gmail HTTP 429") }
+        val run = run(rounds)
+        until("the first round") { rounds.started.get() == 1 }
+        var ended: Boolean? = null
+        val stopping = thread { ended = run.stop(5_000) }
+        until("stopping") { run.stopped }
+        Thread.sleep(200)
+        rounds.go.release()
+        stopping.join()
+        assertEquals(true, ended)
+    }
+
+    @Test
+    fun `waited for long enough, a server that never answered is named, a round still bringing mail in isn't`() {
+        val rounds = Rounds()
+        val run = run(rounds)
+        until("the first round") { rounds.started.get() == 1 }
+        val round = assertNotNull(run.checkNow())
+        rounds.progress.running = true
+        for ((phase, problem) in listOf("idle" to SyncProblem.FAILED, "folders" to SyncProblem.FAILED, "fetching" to null, "incremental" to null)) {
+            rounds.progress.phase = phase
+            assertEquals(problem, run.problemOf(round), phase)
+        }
+        rounds.go.release(10)
+    }
+
+    @Test
+    fun `a Gmail sign-in withdrawn shows as refused in Settings, and an account signed out meanwhile isn't named`() {
+        val answer = CountDownLatch(1)
+        val google = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        google.executor = Executors.newVirtualThreadPerTaskExecutor()
+        google.createContext("/") { ex ->
+            if (ex.requestURI.path == "/ada") answer.await()
+            val bytes = """{"error":"invalid_grant"}""".toByteArray()
+            ex.sendResponseHeaders(400, bytes.size.toLong())
+            ex.responseBody.use { it.write(bytes) }
+        }
+        google.start()
+        val accounts = Accounts(
+            store, MemorySecrets(), AccountList(dir.resolve("accounts.json")), ContentFiles(dir), null,
+            gmailFor = { GmailClient(OAuthToken(it), base = "http://127.0.0.1:1/gmail") }, signIn = null, everyMillis = 600_000, log = {},
+        )
+        try {
+            for (who in listOf("ada", "bob")) accounts.add(SignedIn("$who@example.org", jacksonObjectMapper().createObjectNode()
+                .put("refresh_token", "r").put("token_uri", "http://127.0.0.1:${google.address.port}/$who").put("client_id", "c").put("client_secret", "s")))
+            val bob = Ids.account("bob@example.org")
+            until("bob turned away") { accounts.all().first { it.id == bob }.state == "refused" }
+            assertEquals("signed-in", accounts.all().first { it.id != bob }.state)
+            assertEquals(SyncProblem.SIGN_IN, accounts.checkNow(Duration.ofMillis(100))["bob@example.org"])
+            var failed: Map<String, SyncProblem>? = null
+            val check = thread { failed = accounts.checkNow(Duration.ofSeconds(3)) }
+            Thread.sleep(300)
+            accounts.remove(bob)
+            check.join()
+            assertEquals(mapOf("ada@example.org" to SyncProblem.FAILED), failed)
+        } finally {
+            answer.countDown()
+            accounts.runs().forEach { it.stop(5_000) }
+            google.stop(0)
+        }
+    }
+
+    @Test
+    fun `an account that doesn't sync isn't asked`() {
+        val rounds = Rounds()
+        val gmail = gmail()
+        val content = ContentFetcher(GmailContent(gmail), store, ContentFiles(dir.resolve("data")), null, concurrency = 1, log = {})
+        val run = AccountRun(acct, "me@example.com", rounds, content, Outbox { _, _ -> "sent" }, ThreadChanges(store, gmail), LinkedBlockingQueue(), 600_000, {})
+        assertNull(run.checkNow())
+        assertEquals(0, rounds.woken.get())
+    }
+
+    @Test
+    fun `what went wrong is told from how the round ended, its cause included`() {
+        for ((e, problem) in listOf(
+            UnknownHostException("x") to SyncProblem.UNREACHABLE,
+            ExecutionException(IOException("reset")) to SyncProblem.UNREACHABLE,
+            MessagingException("no connection", IOException("reset")) to SyncProblem.UNREACHABLE,
+            FolderClosedException(null) to SyncProblem.UNREACHABLE,
+            ImapSignInException("off", refused = false) to SyncProblem.UNREACHABLE,
+            ImapSignInException("no", refused = true) to SyncProblem.SIGN_IN,
+            SignInEndedException("invalid_grant") to SyncProblem.SIGN_IN,
+            GmailException(401, "Gmail HTTP 401") to SyncProblem.SIGN_IN,
+            GmailException(403, "Gmail HTTP 403 userRateLimitExceeded after 8 attempts") to SyncProblem.LIMITED,
+            GmailException(403, "Gmail HTTP 403 forbidden") to SyncProblem.FAILED,
+            GmailException(503, "Gmail HTTP 503") to SyncProblem.FAILED,
+            IllegalStateException("a bug") to SyncProblem.FAILED,
+        )) assertEquals(problem, SyncProblem.of(e), "$e")
+    }
+
+    @Test
+    fun `Gmail's wait after a lost network ends when asked`() {
+        // A port nothing listens on at first: each try fails at once, and the waits between grow to a minute.
+        val port = ServerSocket(0).use { it.localPort }
+        val gmail = gmail("http://127.0.0.1:$port/gmail")
+        var done = 0L
+        val call = thread { gmail.profile(); done = System.nanoTime() }
+        until("no answer") { gmail.silentSince != null }
+        Thread.sleep(6_000) // Into the third wait, with a second or more of it left.
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", port), 0)
+        server.createContext("/gmail") { ex ->
+            val bytes = jacksonObjectMapper().writeValueAsBytes(mapOf("emailAddress" to "me@example.com", "messagesTotal" to 0, "threadsTotal" to 0, "historyId" to "1"))
+            ex.sendResponseHeaders(200, bytes.size.toLong())
+            ex.responseBody.use { it.write(bytes) }
+        }
+        server.start()
+        try {
+            val asked = System.nanoTime()
+            gmail.retryNow()
+            call.join(20_000)
+            assertTrue(done != 0L && done - asked < 900_000_000, "tried again at once")
+            assertNull(gmail.silentSince)
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
+    fun `Gmail's wait after a rate limit isn't cut short`() {
+        val asks = AtomicInteger()
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/gmail") { ex ->
+            asks.incrementAndGet()
+            ex.sendResponseHeaders(429, -1)
+            ex.close()
+        }
+        server.start()
+        val gmail = gmail("http://127.0.0.1:${server.address.port}/gmail")
+        val call = thread { runCatching { gmail.profile() } }
+        try {
+            until("turned away a few times") { asks.get() == 3 }
+            repeat(50) { gmail.retryNow(); Thread.sleep(10) }
+            assertEquals(3, asks.get(), "the wait is 4 s or more by now")
+            assertNull(gmail.silentSince, "Gmail answered")
+        } finally {
+            call.interrupt()
+            call.join(5_000)
+            server.stop(0)
+        }
+    }
+}

@@ -32,10 +32,11 @@ import { ANSWERS, chips, foundLabel, hitSections, isQuestion, literal, marks, se
 import type { Filters, Hit } from './search'
 import { asConversations, backToInbox, moveBack, MOVE_BACK_LABEL, splitOff, SPLIT_LABEL, conversationById, conversationOf, markRead, moveTo, onChangeFailed, placeOf, readerThread, rowHolding, rowKept, rowThreads, setFlagged, setUnread, threadById, threadCount, threadsIn, undo, useThreads } from './store'
 import type { ViewId } from './store'
-import { Commands, isEditing, MODELS, ModelNote, peekPendingThread, SHOW_THREAD, takePendingThread, When } from './ui'
+import { archiveKey, Commands, isEditing, MODELS, ModelNote, peekPendingThread, SHOW_THREAD, takePendingThread, When } from './ui'
 import { loadMore, searchService, SOURCE, usePlaceFailed, usePlaceLoaded, usePlaceTotal } from './source'
 import { useNarrowedMedia } from './mediaQuery'
 import { anchorLeaving, anchorOn, listKey, opening, placeId, placeOfId, rowsPending as pendingRows, selectedIn, settled, unchosen } from './selection'
+import { isFieldKey } from './mailHtml'
 import { useOutbox } from './outbox'
 import { answerRoute, newMessageRoute } from './compose'
 import { OutboxList } from './outboxView'
@@ -80,6 +81,12 @@ const ICONS: Record<ViewId, Parameters<typeof Icon>[0]['name']> = {
 }
 
 type Scope = 'all' | 'messages' | 'media'
+
+/** Find: to the search field, with what is in it selected, so typing starts a new search. */
+const findIn = (field: HTMLInputElement | null) => {
+  field?.focus()
+  field?.select()
+}
 
 /** The words of a passage, with the ones that matched marked. */
 function Marked({ text, words }: { readonly text: string; readonly words: readonly string[] }) {
@@ -389,7 +396,7 @@ export function MailWindow({
     menuAction('Reply all', () => onCompose(answerRoute('replyAll', t.id, answering)), { shortcut: 'mod+shift+r' }),
     menuAction('Forward', () => onCompose(answerRoute('forward', t.id, answering)), { shortcut: 'mod+shift+f' }),
     menuSeparator(),
-    ...(t.mailbox === 'archive' ? [] : [menuAction('Archive', () => archive(t, row), { shortcut: 'mod+ctrl+a' })]),
+    ...(t.mailbox === 'archive' ? [] : [menuAction('Archive', () => archive(t, row), { shortcut: archiveKey() })]),
     t.mailbox === 'trash' ? menuAction('Move to Inbox', () => move(t, 'inbox', row)) : menuAction('Move to Trash', () => trash(t, row), { shortcut: 'mod+backspace' }),
   ]
 
@@ -415,9 +422,9 @@ export function MailWindow({
   useCommand(Commands.unreadOnly, () => setUnreadOnly(u => !u))
   // Media's grid has no mail search beside it: Find searches Media.
   useCommand(Commands.findInMail, () => {
-    if (!mediaBrowse) return searchField.current?.focus()
+    if (!mediaBrowse) return findIn(searchField.current)
     flushSync(() => setReading(false))
-    mediaSearch.current?.focus()
+    findIn(mediaSearch.current)
   })
   useCommand(Commands.showMedia, () => goTo('media'))
   // New message, the button or File › New message with this window in front, starts from the account it shows.
@@ -486,6 +493,12 @@ export function MailWindow({
 
   const sidebar = (
     <div className="mail-side">
+      {/* A plain button, not the accent's: Return doesn't press it, and the mailbox chosen is what the accent marks (HIG §6). */}
+      <div className="mail-side-head">
+        <Button icon={<Icon name="compose" />} onClick={newMessage}>
+          <span className="new-message-label">New message</span>
+        </Button>
+      </div>
       <Sidebar
         label="Mailboxes"
         value={showOutbox ? 'outbox' : filters ? '' : placeId(view, account)}
@@ -527,50 +540,46 @@ export function MailWindow({
 
   const header = (
     <div className="list-head">
-      <div className="list-tools">
-        <div className="search">
-          <Icon name="search" />
-          <input
-            ref={searchField}
-            type="search"
-            aria-label="Search mail"
-            placeholder={SOURCE === 'service' ? 'Search' : 'Search in plain words'}
-            value={query}
-            onChange={e => {
-              setQuery(e.target.value)
-              // A new search starts on All.
-              if (!e.target.value.trim()) setScope('all')
-            }}
-            onKeyDown={e => {
-              // A search window has no Open in window: it is one already.
-              if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && query.trim() && !opened) {
-                e.preventDefault()
-                onSearchWindow(query.trim())
-                clearSearch()
-                return
-              }
-              // ↓ goes to the results, choosing the first when none is: a search picks none by itself (selection.ts).
-              if (e.key === 'ArrowDown') {
-                e.preventDefault()
-                const results = e.currentTarget.closest('.list-pane')?.querySelector<HTMLElement>('[role="listbox"]')
-                results?.focus()
-                if (results && !selected && rows[0]) open(rows[0].thread.id, rows[0].key)
-              }
-            }}
-          />
-        </div>
-        <Button intent="quiet" size="small" icon={<Icon name="compose" />} onClick={newMessage}>
-          New message
-        </Button>
+      <div className="search">
+        <Icon name="search" />
+        <input
+          ref={searchField}
+          type="search"
+          aria-label="Search mail"
+          placeholder={SOURCE === 'service' ? 'Search' : 'Search in plain words'}
+          value={query}
+          onChange={e => {
+            setQuery(e.target.value)
+            // A new search starts on All.
+            if (!e.target.value.trim()) setScope('all')
+          }}
+          onKeyDown={e => {
+            if (isFieldKey(e)) return e.stopPropagation()
+            // A search window has no Open in window: it is one already.
+            if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && query.trim() && !opened) {
+              e.preventDefault()
+              onSearchWindow(query.trim())
+              clearSearch()
+              return
+            }
+            // ↓ goes to the results, choosing the first when none is: a search picks none by itself (selection.ts).
+            if (e.key === 'ArrowDown') {
+              e.preventDefault()
+              const results = e.currentTarget.closest('.list-pane')?.querySelector<HTMLElement>('[role="listbox"]')
+              results?.focus()
+              if (results && !selected && rows[0]) open(rows[0].thread.id, rows[0].key)
+            }
+          }}
+        />
       </div>
       {filters ? (
         <div className="understood" aria-live="polite">
-          <div className="chips">
-            {chips(filters).map(c => (
-              <span key={c} className="chip">{c}</span>
-            ))}
-          </div>
           <div className="list-title">
+            {/* What was searched: every account's mail, whichever mailbox the search began in. */}
+            <h2>
+              All mail
+              <span className="list-count">{foundLabel(scope, files.length, found)}</span>
+            </h2>
             <SegmentedControl
               size="small"
               label="Show"
@@ -582,7 +591,13 @@ export function MailWindow({
                 { value: 'media', label: 'Media' },
               ]}
             />
-            <span className="found">{foundLabel(scope, files.length, found)}</span>
+          </div>
+          <div className="list-title">
+            <div className="chips">
+              {chips(filters).map(c => (
+                <span key={c} className="chip">{c}</span>
+              ))}
+            </div>
             {!opened && (
               <Button
                 intent="quiet"
@@ -772,6 +787,7 @@ export function MailWindow({
                 value={mediaQuery}
                 onChange={e => setMediaQuery(e.target.value)}
                 onKeyDown={e => {
+                  if (isFieldKey(e)) return e.stopPropagation()
                   if (e.key === 'Escape' && mediaQuery) {
                     e.preventDefault()
                     setMediaQuery('')
