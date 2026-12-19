@@ -132,6 +132,19 @@ describe('the service, live', () => {
     store = await import('./store')
   })
 
+  it('hands a page\'s end back whole, whatever its thread\'s id holds (an address with a +, a &)', async () => {
+    const cursor = '1000:gmail:ada+work&co@example.org:t:1'
+    const { f, asked } = fakeFetch({
+      [`/api/threads?place=inbox&limit=100&before=${encodeURIComponent(cursor)}`]: () => page(['old1'], null),
+      '/api/threads?place=inbox': url => (url.includes('before=') ? page([], null) : page(['new1'], cursor)),
+      '/api/threads?place=': () => page([], null),
+    })
+    await source.loadFromService(f)
+    await source.loadMore('inbox', f)
+    expect(store.threadById('old1')).toBeDefined()
+    expect(asked.filter(u => u.includes('before='))).toEqual([`/api/threads?place=inbox&limit=100&before=${encodeURIComponent(cursor)}`])
+  })
+
   it('loads the first page of each place, then the next as a list is scrolled, once at a time', async () => {
     const { f, asked } = fakeFetch({
       '/api/threads?place=inbox&limit=100&before=1000': () => page(['old1', 'old2'], null),
