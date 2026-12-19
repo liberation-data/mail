@@ -782,6 +782,30 @@ describe('A forward whose text is still on its way (#86)', () => {
     expect(text(again.form())).not.toContain('Not this')
   })
 
+  it('a draft kept without it finds its message again in whichever thread of the conversation holds it', async () => {
+    const other = { ...thread(), id: 't-first', conversation: 't-first', messages: [{ id: 'm-first', from: 'tess', to: ['me'], at: '2026-12-18T01:00:00Z', body: 'Before it', loaded: true }] }
+    act(() => mergeThreads([other, { ...thread(), conversation: 't-first' }]))
+    const first = open('forward:t-first')
+    await write(first.form(), 'See below')
+    act(() => desk.close(first.id))
+    await waitFor(() => expect(drafts.items).toHaveLength(1))
+    await answer(body(null, false))
+    // After a restart neither thread is here: each is asked for by its own id.
+    act(() => mergeThreads([], ['t-first', 't-fwd']))
+    const bodies = globalThis.fetch
+    const json = (id: string, m: string) => ({ id, conversation: 't-first', subject: 'Lease', mailbox: 'inbox', quiet: null, unread: false, flagged: false, hasAttachments: false, messageCount: 1,
+      latest: { id: m, from: null, to: [], at: '2026-12-19T01:00:00Z', snippet: 'The whole' },
+      messages: [{ id: m, from: { email: 'tess@harbourside.example', name: 'Tess Calder' }, to: [], at: '2026-12-19T01:00:00Z', snippet: 'The whole' }] })
+    const held = [json('t-first', 'm-first'), json('t-fwd', 'm-fwd')]
+    vi.stubGlobal('fetch', (url: string) => (String(url).endsWith('/bodies') ? bodies(url) : Promise.resolve(Response.json({ me: null, threads: held.filter(t => url.endsWith(`=${t.id}`)), next: null }))))
+    const again = open(`draft:${drafts.items[0]!.id}`)
+    press(again.form(), 'Include it')
+    await settle()
+    await answer(body(words))
+    expect(text(again.form())).toContain(words)
+    act(() => mergeThreads([], ['t-first']))
+  })
+
   it('a draft kept without it isn’t sent so by Send, only by Send without it', async () => {
     const first = await forward()
     fireEvent.submit(first.form())

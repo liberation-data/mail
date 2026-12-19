@@ -107,10 +107,12 @@ export const answerRoute = (mode: Exclude<ComposeMode, 'new'>, threadId: string,
 /**
  * A forward's [route], naming the message it forwards: kept with its draft, so one opened again never takes the text of
  * another that has come to the conversation since. By its Message-ID, which stays though the message is filed elsewhere.
+ * And by the [thread] holding it, when given: the conversation's id may be another thread's, which asked for alone hasn't it.
  */
-export const forwardRoute = (route: string, m: Pick<Message, 'id' | 'messageId'>): string =>
+export const forwardRoute = (route: string, m: Pick<Message, 'id' | 'messageId'>, thread?: string): string =>
   // A draft's route is kept up to 2,048 characters.
-  route.replace(/^forward(?:=[^@:]*)?(?=[@:])/, `forward=${encodeURIComponent(m.messageId && m.messageId.length <= 300 ? m.messageId : m.id)}`)
+  route.replace(/^forward(?:=[^@:]*)?(@[^:]*)?:(.*)$/s, (_, by: string | undefined, id: string) =>
+    `forward=${encodeURIComponent(m.messageId && m.messageId.length <= 300 ? m.messageId : m.id)}${by ?? ''}:${thread ?? id}`)
 
 /**
  * A new message's route, starting from [account] when one's mailbox is showing, or (the sender card's New message)

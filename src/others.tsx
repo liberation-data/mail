@@ -344,10 +344,11 @@ export function Compose() {
   // A reply's own thread is the one holding the message it answers: a conversation's newest may be another account's.
   // None of this changes once its conversation is here: the message it answers may be filed or deleted elsewhere (its
   // conversation then gone from here, or holding others only) or followed by another, while To stays as it opened.
-  const opened = useRef<{ readonly answers?: string; readonly account?: string; readonly last?: Message } | null>(null)
+  const opened = useRef<{ readonly answers?: string; readonly account?: string; readonly last?: Message; readonly lastIn?: string } | null>(null)
   if (thread && !opened.current) {
     const answering = replying ? answeredMessage(thread) : undefined
-    opened.current = { answers: answering?.id, account: (answering && accountHolding(answering.id)) ?? thread.account, last: newestThen(thread) }
+    const last = newestThen(thread)
+    opened.current = { answers: answering?.id, account: (answering && accountHolding(answering.id)) ?? thread.account, last, lastIn: last && messageHolding(last.id)?.thread.id }
   }
   // Quoted: the conversation up to the message that was its newest then (or that one's copy in another account).
   const isLast = (m: Message) => {
@@ -356,7 +357,7 @@ export function Compose() {
     return m.id === last?.id || Boolean(m.messageId && m.messageId === last?.messageId)
   }
   const upTo = thread?.messages.findIndex(isLast) ?? -1
-  const namedRoute = mode === 'forward' && opened.current?.last ? forwardRoute(firstRoute, opened.current.last) : firstRoute
+  const namedRoute = mode === 'forward' && opened.current?.last ? forwardRoute(firstRoute, opened.current.last, opened.current.lastIn) : firstRoute
   const original = quotedOriginal(mode, thread && { ...thread, messages: thread.messages.slice(0, upTo + 1) }, fullDate)
 
   // Replying before the original's body has loaded (real mail): load it, and quote it below what is there once it comes.
