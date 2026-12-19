@@ -87,7 +87,7 @@ class FornaxModelsTest {
         else -> 404 to """{"error": {"message": "not found", "type": "invalid_request_error", "param": null, "code": null}}"""
     }
 
-    private fun writeServerJson(format: Int = 1, p: Int = port) = Files.writeString(Files.createDirectories(dir.resolve("test-box")).also { Files.setPosixFilePermissions(it, java.nio.file.attribute.PosixFilePermissions.fromString("rwx------")) }.resolve("server.json"),
+    private fun writeServerJson(format: Int = 1, p: Int = port) = Files.writeString(Files.createDirectories(dir.resolve("hosts/test-box")).also { Files.setPosixFilePermissions(it, java.nio.file.attribute.PosixFilePermissions.fromString("rwx------")) }.resolve("server.json"),
         """{"format": $format, "url": "http://127.0.0.1:$p", "port": $p, "pid": ${ProcessHandle.current().pid()}, "version": "0.4.5", "token": "$token", "started": "2026-12-18T05:12:09Z"}""")
         .also { Files.setPosixFilePermissions(it, java.nio.file.attribute.PosixFilePermissions.fromString("rw-------")) }
 
@@ -176,7 +176,7 @@ class FornaxModelsTest {
         val gone = java.net.ServerSocket(0).use { it.localPort }
         writeServerJson(p = gone)
         assertFailsWith<ModelsException.NoServer> { models().chat(Role.SUMMARY, listOf(Message.user("x")), schema) }
-        assertTrue(Files.exists(dir.resolve("test-box").resolve("server.json")))
+        assertTrue(Files.exists(dir.resolve("hosts/test-box").resolve("server.json")))
     }
 
     @Test
@@ -320,7 +320,7 @@ class FornaxModelsTest {
         val status = m.status(check = true)
         assertEquals(true, status.roles.single { it.role == "summary" }.available, "aliases match in any case")
         assertEquals(false, status.roles.single { it.role == "draft" }.available)
-        Files.delete(dir.resolve("test-box").resolve("server.json"))
+        Files.delete(dir.resolve("hosts/test-box").resolve("server.json"))
         assertEquals(ModelsStatus.RUNNING, m.status().state, "what was found last, without looking")
         val none = m.status(check = true)
         assertEquals(ModelsStatus.NOT_RUNNING, none.state)

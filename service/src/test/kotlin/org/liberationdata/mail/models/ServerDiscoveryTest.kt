@@ -18,7 +18,7 @@ import kotlin.test.assertTrue
 class ServerDiscoveryTest {
     private val dir: Path = Files.createTempDirectory("fornax-discovery")
     /** This machine's folder in [dir], for the host name the tests give. */
-    private val hostDir: Path = dir.resolve("test-box")
+    private val hostDir: Path = dir.resolve("hosts/test-box")
     private val token = "kM3vSECRETtokenDoNotLog_abcdefghijklmnopqrstu"
     private val logs = java.util.Collections.synchronizedList(mutableListOf<String>())
     /** Each attestation asked: the url, and the key's Bearer header (to check which key it was; the fake sends nothing). */
@@ -81,32 +81,32 @@ class ServerDiscoveryTest {
 
     @Test
     fun `linux follows XDG_DATA_HOME only when it is absolute`() {
-        assertEquals(Path.of("/data/fornax/server/test-box/server.json"), discovery(mapOf("XDG_DATA_HOME" to "/data")).file())
-        assertEquals(Path.of("/home/ada/.local/share/fornax/server/test-box/server.json"), discovery(mapOf("XDG_DATA_HOME" to "data")).file())
-        assertEquals(Path.of("/home/ada/.local/share/fornax/server/test-box/server.json"), discovery(mapOf("XDG_DATA_HOME" to " ")).file())
-        assertEquals(Path.of("/home/ada/.local/share/fornax/server/test-box/server.json"), discovery(emptyMap()).file())
-        assertEquals(Path.of("/home/ada/.local/share/fornax/server/test-box/server.json"), discovery(emptyMap(), os = "FreeBSD").file())
+        assertEquals(Path.of("/data/fornax/server/hosts/test-box/server.json"), discovery(mapOf("XDG_DATA_HOME" to "/data")).file())
+        assertEquals(Path.of("/home/ada/.local/share/fornax/server/hosts/test-box/server.json"), discovery(mapOf("XDG_DATA_HOME" to "data")).file())
+        assertEquals(Path.of("/home/ada/.local/share/fornax/server/hosts/test-box/server.json"), discovery(mapOf("XDG_DATA_HOME" to " ")).file())
+        assertEquals(Path.of("/home/ada/.local/share/fornax/server/hosts/test-box/server.json"), discovery(emptyMap()).file())
+        assertEquals(Path.of("/home/ada/.local/share/fornax/server/hosts/test-box/server.json"), discovery(emptyMap(), os = "FreeBSD").file())
     }
 
     @Test
     fun `macOS and Windows have their own places`() {
-        assertEquals(Path.of("/Users/ada/Library/Application Support/fornax/server/test-box/server.json"),
+        assertEquals(Path.of("/Users/ada/Library/Application Support/fornax/server/hosts/test-box/server.json"),
             discovery(mapOf("XDG_DATA_HOME" to "/data"), os = "Mac OS X", home = "/Users/ada").file())
-        assertEquals(Path.of("C:\\Users\\ada\\AppData\\Local", "fornax", "server", "test-box", "server.json"),
+        assertEquals(Path.of("C:\\Users\\ada\\AppData\\Local", "fornax", "server", "hosts", "test-box", "server.json"),
             discovery(mapOf("LOCALAPPDATA" to "C:\\Users\\ada\\AppData\\Local"), os = "Windows 11", home = "C:\\Users\\ada").file())
-        assertEquals(Path.of("D:\\ada", "AppData", "Local", "fornax", "server", "test-box", "server.json"),
+        assertEquals(Path.of("D:\\ada", "AppData", "Local", "fornax", "server", "hosts", "test-box", "server.json"),
             discovery(mapOf("USERPROFILE" to "D:\\ada"), os = "Windows 11", home = "C:\\Users\\ada").file())
-        assertEquals(Path.of("C:\\Users\\ada", "AppData", "Local", "fornax", "server", "test-box", "server.json"),
+        assertEquals(Path.of("C:\\Users\\ada", "AppData", "Local", "fornax", "server", "hosts", "test-box", "server.json"),
             discovery(emptyMap(), os = "Windows 11", home = "C:\\Users\\ada").file())
     }
 
     @Test
     fun `FORNAX_DATA_DIR moves the whole folder on every system, and blank is unset`() {
         for (os in listOf("Linux", "Mac OS X", "Windows 11")) {
-            assertEquals(Path.of("/elsewhere/test-box/server.json"),
+            assertEquals(Path.of("/elsewhere/hosts/test-box/server.json"),
                 discovery(mapOf("FORNAX_DATA_DIR" to "/elsewhere", "XDG_DATA_HOME" to "/data", "LOCALAPPDATA" to "/local"), os = os).file())
         }
-        assertEquals(Path.of("/home/ada/.local/share/fornax/server/test-box/server.json"), discovery(mapOf("FORNAX_DATA_DIR" to "  ")).file())
+        assertEquals(Path.of("/home/ada/.local/share/fornax/server/hosts/test-box/server.json"), discovery(mapOf("FORNAX_DATA_DIR" to "  ")).file())
     }
 
     @Test
@@ -340,8 +340,16 @@ class ServerDiscoveryTest {
         assertEquals(folderOwned(hostDir, "bob"), discovery(owners = mapOf(host to BOB)).find())
         assertEquals(folderOwned(hostDir, "root"), discovery(owners = mapOf(host to ROOT)).find())
         assertEquals(pathOwned(hostDir, data, "bob"), discovery(owners = mapOf(data to BOB)).find())
+        // hosts/ is a folder on the way, the <host> folder looked up in it: root's is fine, another user's is not.
+        val hosts = host.parent
+        assertEquals(pathOwned(hostDir, hosts, "bob"), discovery(owners = mapOf(hosts to BOB)).find())
         assertTrue(attestAsked.isEmpty())
         assertIs<Found.Running>(discovery(owners = mapOf(data to ROOT)).find())
+        assertIs<Found.Running>(discovery(owners = mapOf(hosts to ROOT)).find())
+        // A root-owned sticky hosts/ (as /tmp) is passed through, the user's own <host> folder in it checked next.
+        chmod("1777", hosts)
+        assertIs<Found.Running>(discovery(owners = mapOf(hosts to ROOT)).find())
+        assertEquals(folderOwned(hostDir, "bob"), discovery(owners = mapOf(hosts to ROOT, host to BOB)).find())
     }
 
     @Test
@@ -355,31 +363,31 @@ class ServerDiscoveryTest {
     @Test
     fun `a data dir reached through a link another user owns is refused, through the user's own link it is found`() {
         val elsewhere = Files.createTempDirectory("fornax-elsewhere").resolve("data")
-        write(file(), folder = elsewhere.resolve("test-box"))
+        write(file(), folder = elsewhere.resolve("hosts/test-box"))
         Files.setPosixFilePermissions(elsewhere, PosixFilePermissions.fromString("rwxr-xr-x"))
         val link = Files.createSymbolicLink(dir.resolve("link"), elsewhere)
         val env = mapOf("FORNAX_DATA_DIR" to link.toString())
-        assertEquals(linkOwned(link.resolve("test-box"), link, "bob"), discovery(env, owners = mapOf(link to BOB)).find())
+        assertEquals(linkOwned(link.resolve("hosts/test-box"), link, "bob"), discovery(env, owners = mapOf(link to BOB)).find())
         // The <host> folder as a link of another user's.
-        val hostLink = Files.createSymbolicLink(Files.createDirectories(dir.resolve("viahost")).also { Files.setPosixFilePermissions(it, PosixFilePermissions.fromString("rwx------")) }.resolve("test-box"), elsewhere.resolve("test-box"))
-        assertEquals(linkOwned(hostLink, hostLink, "bob"), discovery(mapOf("FORNAX_DATA_DIR" to hostLink.parent.toString()), owners = mapOf(hostLink to BOB)).find())
+        val hostLink = Files.createSymbolicLink(Files.createDirectories(dir.resolve("viahost/hosts")).also { Files.setPosixFilePermissions(it, PosixFilePermissions.fromString("rwx------")) }.resolve("test-box"), elsewhere.resolve("hosts/test-box"))
+        assertEquals(linkOwned(hostLink, hostLink, "bob"), discovery(mapOf("FORNAX_DATA_DIR" to hostLink.parent.parent.toString()), owners = mapOf(hostLink to BOB)).find())
         assertTrue(attestAsked.isEmpty())
         assertIs<Found.Running>(discovery(env).find())
-        assertIs<Found.Running>(discovery(mapOf("FORNAX_DATA_DIR" to hostLink.parent.toString())).find())
+        assertIs<Found.Running>(discovery(mapOf("FORNAX_DATA_DIR" to hostLink.parent.parent.toString())).find())
         // The folders where the link leads are checked too: a shared folder there is refused.
         Files.setPosixFilePermissions(elsewhere, PosixFilePermissions.fromString("rwxrwxr-x"))
-        assertEquals(pathWrites(link.resolve("test-box"), elsewhere.toRealPath(), "group"), discovery(env).find())
+        assertEquals(pathWrites(link.resolve("hosts/test-box"), elsewhere.toRealPath(), "group"), discovery(env).find())
     }
 
     @Test
     fun `a link another user owns is refused wherever the resolution meets it, in a link's target too, relative or not`() {
         val base = dir.toRealPath()
-        write(file(), folder = base.resolve("real/data/test-box"))
+        write(file(), folder = base.resolve("real/data/hosts/test-box"))
         // outer -> hop/data (relative, the user's own); hop -> real (bob's): bob could point hop anywhere at any time.
         val hop = Files.createSymbolicLink(base.resolve("hop"), base.resolve("real"))
         val outer = Files.createSymbolicLink(base.resolve("outer"), Path.of("hop/data"))
         val env = mapOf("FORNAX_DATA_DIR" to outer.toString())
-        assertEquals(linkOwned(outer.resolve("test-box"), hop, "bob"), discovery(env, owners = mapOf(hop to BOB)).find())
+        assertEquals(linkOwned(outer.resolve("hosts/test-box"), hop, "bob"), discovery(env, owners = mapOf(hop to BOB)).find())
         assertTrue(attestAsked.isEmpty())
         assertIs<Found.Running>(discovery(env).find())
     }
@@ -387,16 +395,16 @@ class ServerDiscoveryTest {
     @Test
     fun `every folder a name is looked up in is checked, not only where the path really is`() {
         val base = dir.toRealPath()
-        write(file(), folder = base.resolve("me/data/test-box"))
+        write(file(), folder = base.resolve("me/data/hosts/test-box"))
         // `..` through another user's folder: bob could make x a link (his own) between the checks and the read.
         val bob = Files.createDirectories(base.resolve("bob/x")).parent
         val climb = mapOf("FORNAX_DATA_DIR" to "$bob/x/../../me/data")
-        assertEquals(pathOwned(Path.of("$bob/x/../../me/data/test-box"), bob, "bob"), discovery(climb, owners = mapOf(bob to BOB)).find())
+        assertEquals(pathOwned(Path.of("$bob/x/../../me/data/hosts/test-box"), bob, "bob"), discovery(climb, owners = mapOf(bob to BOB)).find())
         // The user's own link, in a folder others may write: they could replace the link (with their own) at any time.
         val shared = Files.createDirectories(base.resolve("shared"))
         Files.createSymbolicLink(shared.resolve("l"), base.resolve("me"))
         chmod("0770", shared)
-        assertEquals(pathWrites(Path.of("$shared/l/data/test-box"), shared, "group"), discovery(mapOf("FORNAX_DATA_DIR" to "$shared/l/data")).find())
+        assertEquals(pathWrites(Path.of("$shared/l/data/hosts/test-box"), shared, "group"), discovery(mapOf("FORNAX_DATA_DIR" to "$shared/l/data")).find())
         assertTrue(attestAsked.isEmpty())
         // Put right, both are found.
         chmod("0700", shared)
@@ -406,7 +414,7 @@ class ServerDiscoveryTest {
 
     @Test
     fun `a relative data dir is taken from the working folder, as fornax-api takes it, and walked like any other`() {
-        assertEquals(Path.of("fornax-data-not-here/test-box/server.json"), discovery(mapOf("FORNAX_DATA_DIR" to "fornax-data-not-here")).file())
+        assertEquals(Path.of("fornax-data-not-here/hosts/test-box/server.json"), discovery(mapOf("FORNAX_DATA_DIR" to "fornax-data-not-here")).file())
         assertIs<Found.NotRunning>(discovery(mapOf("FORNAX_DATA_DIR" to "fornax-data-not-here")).find())
         assertTrue(attestAsked.isEmpty())
     }
@@ -425,7 +433,7 @@ class ServerDiscoveryTest {
     @Test
     fun `links that loop, dangle, lead to a file or climb above the root are no server, never a hang or a crash`() {
         val base = dir.toRealPath()
-        write(file(), folder = base.resolve("real/data/test-box"))
+        write(file(), folder = base.resolve("real/data/hosts/test-box"))
         fun via(link: Path) = discovery(mapOf("FORNAX_DATA_DIR" to link.toString())).find()
         val a = base.resolve("a"); val b = base.resolve("b")
         Files.createSymbolicLink(a, b); Files.createSymbolicLink(b, a)
@@ -450,7 +458,7 @@ class ServerDiscoveryTest {
         val realHome = Files.createDirectories(base.resolve("var/home/$user"))
         Files.createSymbolicLink(base.resolve("home"), Path.of("var/home"))
         val home = base.resolve("home/$user")
-        val named = home.resolve(".local/share/fornax/server/test-box")
+        val named = home.resolve(".local/share/fornax/server/hosts/test-box")
         write(file(), folder = named)
         chmod("0700", realHome)
         chmod("0755", realHome.parent, realHome.parent.parent)
@@ -475,21 +483,21 @@ class ServerDiscoveryTest {
         val pv = Files.createDirectories(base.resolve("private/var/folders/xx"))
         val mine = Files.createDirectories(pv.resolve("me"))
         Files.createSymbolicLink(base.resolve("var"), Path.of("private/var"))
-        write(file(), folder = mine.resolve("fornax/test-box"))
+        write(file(), folder = mine.resolve("fornax/hosts/test-box"))
         chmod("0700", mine)
         val root = listOf(base.resolve("var"), base.resolve("private"), base.resolve("private/var"), base.resolve("private/var/folders"), pv).associateWith { ROOT }
         assertIs<Found.Running>(discovery(mapOf("FORNAX_DATA_DIR" to "$base/var/folders/xx/me/fornax"), os = "Mac OS X", home = home, owners = root).find())
         // /run/user/<uid>: root's 0755 folders, the user's 0700 one.
         val run = Files.createDirectories(base.resolve("run/user/1000"))
         chmod("0700", run)
-        write(file(), folder = run.resolve("fornax/test-box"))
+        write(file(), folder = run.resolve("fornax/hosts/test-box"))
         assertIs<Found.Running>(discovery(mapOf("FORNAX_DATA_DIR" to "$run/fornax"), home = home,
             owners = mapOf(base.resolve("run") to ROOT, base.resolve("run/user") to ROOT)).find())
         // /tmp/<user>: the user's 0700 folder in root's sticky 1777 one, named through a `..` too.
         val tmp = Files.createDirectories(base.resolve("tmp"))
         val tmpMine = Files.createDirectories(tmp.resolve(user))
         chmod("0700", tmpMine)
-        write(file(), folder = tmpMine.resolve("fornax/test-box"))
+        write(file(), folder = tmpMine.resolve("fornax/hosts/test-box"))
         chmod("1777", tmp)
         assertIs<Found.Running>(discovery(mapOf("FORNAX_DATA_DIR" to "$tmpMine/fornax"), home = home, owners = mapOf(tmp to ROOT)).find())
         assertIs<Found.Running>(discovery(mapOf("FORNAX_DATA_DIR" to "$tmpMine/../$user/fornax"), home = home, owners = mapOf(tmp to ROOT)).find())
@@ -499,7 +507,7 @@ class ServerDiscoveryTest {
     @Test
     fun `links whose targets name earlier links twice are walked as the kernel walks them, bounded`() {
         val base = dir.toRealPath()
-        write(file(), folder = base.resolve("real/data/test-box"))
+        write(file(), folder = base.resolve("real/data/hosts/test-box"))
         // l(i) -> l(i-1)/../l(i-1): 2^(i+1) - 1 links followed to resolve l(i); the OS gives up past 40.
         Files.createSymbolicLink(base.resolve("l0"), Path.of("real"))
         for (i in 1..30) Files.createSymbolicLink(base.resolve("l$i"), Path.of("l${i - 1}/../l${i - 1}"))
@@ -637,16 +645,17 @@ class ServerDiscoveryTest {
     @Test
     fun `the folder swapped for another while server_json is read needs a parent others may write, which is refused first`() {
         write(file())
-        // To swap the <host> folder the other user needs to write the data directory it is in.
+        // To swap the <host> folder the other user needs to write the hosts folder it is in.
+        val hosts = hostDir.parent
         for (mode in listOf("rwxrwx---", "rwxrwxrwx")) {
-            Files.setPosixFilePermissions(dir, PosixFilePermissions.fromString(mode))
+            Files.setPosixFilePermissions(hosts, PosixFilePermissions.fromString(mode))
             val aside = dir.resolve("aside")
             val d = racing {
                 Files.move(hostDir, aside)
                 evil(Files.createDirectories(hostDir))
                 return@racing { hostDir.toFile().deleteRecursively(); Files.move(aside, hostDir) }
             }
-            assertEquals(pathWrites(hostDir, dir.toRealPath(), if (mode == "rwxrwx---") "group" else "group and others"), d.find(), mode)
+            assertEquals(pathWrites(hostDir, hosts.toRealPath(), if (mode == "rwxrwx---") "group" else "group and others"), d.find(), mode)
         }
         assertEquals(0, swaps.get())
         assertTrue(attestAsked.isEmpty())
@@ -659,15 +668,15 @@ class ServerDiscoveryTest {
             // /tmp/…/home/<user>/.local/share/fornax/server/<host>/server.json, every folder from / down checked.
             val home = Files.createTempDirectory("fornax-home").resolve("home").resolve(user)
             val data = home.resolve(".local/share/fornax/server")
-            write(file(), folder = data.resolve("test-box"))
-            val chain = generateSequence(data.resolve("test-box")) { it.parent }.takeWhile { it != home }.toList()
+            write(file(), folder = data.resolve("hosts/test-box"))
+            val chain = generateSequence(data.resolve("hosts/test-box")) { it.parent }.takeWhile { it != home }.toList()
             for (d in chain) Files.setPosixFilePermissions(d, PosixFilePermissions.fromString("rwxr-xr-x"))
             Files.setPosixFilePermissions(home, PosixFilePermissions.fromString(homeMode))
             Files.setPosixFilePermissions(home.parent, PosixFilePermissions.fromString("rwxr-xr-x"))
             val found = discovery(env = emptyMap(), home = home.toString()).find()
             assertIs<Found.Running>(found, "$homeMode: $found")
             // umask 002: group-writable is refused, whichever folder, home and its parent included, with the folder and its chmod.
-            val named = data.resolve("test-box")
+            val named = data.resolve("hosts/test-box")
             for (d in chain + listOf(home, home.parent)) { // (a Path is Iterable: `+ home` would add its names)
                 val was = Files.getPosixFilePermissions(d)
                 Files.setPosixFilePermissions(d, PosixFilePermissions.fromString("rwxrwxr-x"))
@@ -691,8 +700,9 @@ class ServerDiscoveryTest {
         attests = true
         discovery().find()
         assertEquals(text, Files.readString(hostDir.resolve("server.json")))
+        assertEquals(listOf("hosts"), Files.list(dir).use { s -> s.map { it.fileName.toString() }.toList() })
         assertEquals(listOf("server.json"), Files.list(hostDir).use { s -> s.map { it.fileName.toString() }.toList() })
-        assertEquals(listOf("test-box"), Files.list(dir).use { s -> s.map { it.fileName.toString() }.toList() })
+        assertEquals(listOf("test-box"), Files.list(hostDir.parent).use { s -> s.map { it.fileName.toString() }.toList() })
     }
 
     @Test
@@ -763,19 +773,39 @@ class ServerDiscoveryTest {
     }
 
     @Test
+    fun `a file in the host's folder straight under the data directory, the layout before hosts, is not read`() {
+        write(file(), folder = dir.resolve("test-box"))
+        assertEquals(Found.NotRunning(ServerDiscovery.NO_FILE), discovery().find())
+        assertTrue(attestAsked.isEmpty())
+    }
+
+    @Test
+    fun `a hosts folder its group or others may write is refused by name with its chmod, as anyone could swap the host folder in it`() {
+        write(file())
+        val hosts = dir.resolve("hosts")
+        for ((mode, who) in listOf("rwxrwxr-x" to "group", "rwxr-xrwx" to "others", "rwxrwxrwx" to "group and others")) {
+            Files.setPosixFilePermissions(hosts, PosixFilePermissions.fromString(mode))
+            assertEquals(pathWrites(hostDir, hosts.toRealPath(), who), discovery().find(), mode)
+        }
+        assertTrue(attestAsked.isEmpty())
+        Files.setPosixFilePermissions(hosts, PosixFilePermissions.fromString("rwxr-xr-x"))
+        assertIs<Found.Running>(discovery().find())
+    }
+
+    @Test
     fun `each machine has its own folder, and another machine's server is not this one's`() {
-        write(file(url = "http://127.0.0.1:54154"), folder = dir.resolve("other-box"))
+        write(file(url = "http://127.0.0.1:54154"), folder = dir.resolve("hosts/other-box"))
         assertIs<Found.NotRunning>(discovery().find())
         assertIs<Found.Running>(discovery(host = "OTHER-BOX.lan").find())
-        assertEquals(dir.resolve("sidepiece").resolve("server.json"), discovery(host = "sidepiece.tail8c7b6f.ts.net").file())
+        assertEquals(dir.resolve("hosts/sidepiece").resolve("server.json"), discovery(host = "sidepiece.tail8c7b6f.ts.net").file())
     }
 
     @Test
     fun `an empty host name is localhost, and one that can't be read finds no server and says why`() {
-        assertEquals(dir.resolve("localhost").resolve("server.json"), discovery(host = "").file())
-        assertEquals(dir.resolve("localhost").resolve("server.json"), discovery(host = " \n").file())
-        assertEquals(dir.resolve("localhost").resolve("server.json"), discovery(host = ".local").file())
-        write(file(), folder = dir.resolve("localhost"))
+        assertEquals(dir.resolve("hosts/localhost").resolve("server.json"), discovery(host = "").file())
+        assertEquals(dir.resolve("hosts/localhost").resolve("server.json"), discovery(host = " \n").file())
+        assertEquals(dir.resolve("hosts/localhost").resolve("server.json"), discovery(host = ".local").file())
+        write(file(), folder = dir.resolve("hosts/localhost"))
         assertIs<Found.Running>(discovery(host = "").find())
         attestAsked.clear()
         // gethostname() couldn't be asked at all: not "localhost", whose server may be another machine's (a shared home).

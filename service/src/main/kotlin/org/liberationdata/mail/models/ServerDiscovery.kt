@@ -26,20 +26,23 @@ import java.util.concurrent.TimeoutException
 
 /*
  * Finding the Fornax4j server on this computer, by its discovery file, exactly as Fornax4j's contract says it
- * (liberation-data/fornax#939, part 1, as changed 2026-12-18; binding):
+ * (liberation-data/fornax#939, part 1, with its hosts/ layout; binding):
  *
- *   - server.json is in this machine's folder of the server's data directory, <data dir>/<host>/server.json (pins stay
- *     in the data directory itself; there is no fallback to <data dir>/server.json, which never shipped). The data
- *     directory: FORNAX_DATA_DIR when set (and not blank), else $XDG_DATA_HOME/fornax/server (XDG_DATA_HOME only when
- *     absolute) or ~/.local/share/fornax/server on Linux and others, ~/Library/Application Support/fornax/server on
- *     macOS, %LOCALAPPDATA%\fornax\server (or %USERPROFILE%\AppData\Local\fornax\server) on Windows. <host> is the OS
- *     host name, as gethostname() gives it, never looked up in DNS ([osHostName]; not on Windows yet, fornax4j#1029),
- *     normalised ([normalizeHost]); one that can't be read at all is no server (never `localhost`, never HOSTNAME).
+ *   - server.json is in this machine's folder in the data directory's hosts folder, <data dir>/hosts/<host>/server.json,
+ *     so a host folder never shares a name with the server's own folders (plugins/, videos/; pins stay in the data
+ *     directory itself). No release had another layout, so neither <data dir>/<host>/server.json nor
+ *     <data dir>/server.json is ever read. The data directory: FORNAX_DATA_DIR when set (and not blank), else
+ *     $XDG_DATA_HOME/fornax/server (XDG_DATA_HOME only when absolute) or ~/.local/share/fornax/server on Linux and
+ *     others, ~/Library/Application Support/fornax/server on macOS, %LOCALAPPDATA%\fornax\server (or
+ *     %USERPROFILE%\AppData\Local\fornax\server) on Windows. <host> is the OS host name, as gethostname() gives it,
+ *     never looked up in DNS ([osHostName]; not on Windows yet, fornax4j#1029), normalised ([normalizeHost]); one that
+ *     can't be read at all is no server (never `localhost`, never HOSTNAME).
  *   - Only "format": 1 is read. A newer format is a Fornax4j this Mail can't read ("Mail needs an update"); a missing
  *     file, another format or a damaged one is no server. Fields this reader doesn't know are ignored.
- *   - Other users on this computer are kept out as OpenSSH's StrictModes keeps them out of ~/.ssh, by the rule fornax-api's
- *     own reader holds to (its shared StrictModes; fornax4j PR #1041, for issue #1039): the <host> folder's path is resolved name by name as
- *     the kernel resolves it, and every folder a name is looked up in, from / down, and every link followed (in a link's
+ *   - Other users on this computer are kept out as OpenSSH's StrictModes keeps them out of ~/.ssh, by the rule
+ *     fornax-api's own reader holds to (its shared StrictModes; fornax4j PR #1041, for issue #1039): the <host> folder's
+ *     path is resolved name by name as the kernel resolves it, and every folder a name is looked up in, from / down
+ *     (hosts/ among them: <host> is looked up in it), and every link followed (in a link's
  *     target too), has to be the user's or root's and writable by neither its group nor others; a sticky folder (as
  *     /tmp) is passed through, as there only an entry's owner can rename it, and that entry is checked next ([walk]).
  *     The <host> folder itself has to be the user's (not root's) and writable by neither group nor others, sticky or
@@ -140,10 +143,10 @@ class ServerDiscovery(
     }
 
     /**
-     * <data dir>/<host>/server.json: the host name is read each time (it is cheap, and it can change). Null when it can't
+     * <data dir>/hosts/<host>/server.json: the host name is read each time (it is cheap, and it can change). Null when it can't
      * be read at all: not `localhost`, whose folder may be another machine's (a data directory shared over NFS).
      */
-    fun file(): Path? = runCatching { hostName() }.getOrNull()?.let { dataDir().resolve(normalizeHost(it)).resolve("server.json") }
+    fun file(): Path? = runCatching { hostName() }.getOrNull()?.let { dataDir().resolve(HOSTS).resolve(normalizeHost(it)).resolve("server.json") }
 
     /** Reads the file and checks the server it names is the one answering. Never writes or deletes anything. */
     fun find(): Found {
@@ -354,6 +357,8 @@ class ServerDiscovery(
 
     companion object {
         const val FORMAT = 1
+        /** The data directory's folder that holds one folder per machine (fornax#939). */
+        const val HOSTS = "hosts"
         /** The most of the file read: far more than a discovery file takes (fornax-api's limit too). */
         const val MAX_BYTES = 64 shl 10
         /** How long server.json's read is waited for: a discovery file is a few hundred bytes on a local disk. */
@@ -384,7 +389,7 @@ class ServerDiscovery(
         const val NO_HOST_NAME = "this computer's host name can't be read (neither /proc/sys/kernel/hostname nor /bin/hostname gives it), so where its server.json is isn't known"
 
         /**
-         * A host name as the name of its folder in the data directory, the same in every language that reads the file
+         * A host name as the name of its folder in the data directory's hosts folder, the same in every language that reads the file
          * (fornax#939): the first label, before the first `.`; ASCII letters lowercased (only ASCII: languages lowercase
          * the rest differently, the Kelvin sign is `k` to some); each code point outside [a-z0-9-] replaced by one `-`;
          * `localhost` when nothing is left. A first step strips ASCII whitespace only (U+0009 to U+000D and U+0020) from
