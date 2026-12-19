@@ -4,7 +4,7 @@ import type { EditorState, Transaction } from 'prosemirror-state'
 import { undo, undoDepth } from 'prosemirror-history'
 import { Fragment } from 'prosemirror-model'
 import { editorState, fromPlainText, insertQuotation, toHTML, toPlainText } from '@liberation-data/desk/editor'
-import { answeredMessage, answerRoute, appendOriginal, forwardRoute, quoteStart, streamDraft, replySubject, replyRecipients, composeRoute, fromAccount, newMessageRoute, quotedOriginal, startingBody } from './compose'
+import { answeredMessage, answerRoute, appendOriginal, forwardRoute, quoteStart, streamDraft, replySubject, replyRecipients, composeRoute, fromAccount, newMessageRoute, quotedOriginal, startingBody, withoutText } from './compose'
 import { addPeople } from './data'
 import type { Thread } from './data'
 
@@ -128,6 +128,11 @@ describe('composeRoute', () => {
     const route = forwardRoute(answerRoute('forward', 'gmail:me@x.example:t1', 'me@x.example'), { id: 'm1', messageId: '<a:b$&@mail.example>' })
     expect(composeRoute(route)).toEqual({ mode: 'forward', threadId: 'gmail:me@x.example:t1', account: 'me@x.example', message: '<a:b$&@mail.example>' })
     expect(forwardRoute(route, { id: 'm1', messageId: '<a:b$&@mail.example>' })).toBe(route)
+    // One whose text isn't in its draft says so, until it names its message again.
+    expect(composeRoute(withoutText(route))).toEqual({ ...composeRoute(route), without: true })
+    expect(forwardRoute(withoutText(route), { id: 'm1', messageId: '<a:b$&@mail.example>' })).toBe(route)
+    expect(withoutText(withoutText(route))).toBe(withoutText(route))
+    expect(composeRoute(withoutText('forward@me@x.example:gmail:t1'))).toEqual({ mode: 'forward', threadId: 'gmail:t1', account: 'me@x.example', without: true })
     expect(composeRoute(forwardRoute('forward:t1', { id: 'gmail:m1' }))).toEqual({ mode: 'forward', threadId: 't1', account: null, message: 'gmail:m1' })
   })
 

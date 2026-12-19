@@ -806,6 +806,56 @@ describe('A forward whose text is still on its way (#86)', () => {
     act(() => mergeThreads([], ['t-first']))
   })
 
+  it('a draft kept without it says so though what was typed holds a quote of its own', async () => {
+    const first = await forward()
+    await act(async () => {
+      first.form().querySelector('.ProseMirror')!.innerHTML = '<p>See below</p><blockquote><p>What Sam said</p></blockquote>'
+      await new Promise(r => setTimeout(r, 50))
+    })
+    act(() => desk.close(first.id))
+    await waitFor(() => expect(drafts.items).toHaveLength(1))
+    expect(drafts.items[0]!.html).toContain('<blockquote')
+    const again = open(`draft:${drafts.items[0]!.id}`)
+    fireEvent.submit(again.form())
+    expect(outbox.items).toHaveLength(0)
+    expect(within(again.form()).getByText(/you’re forwarding isn’t included/)).toBeTruthy()
+    press(again.form(), 'Include it')
+    await answer(body(words))
+    act(() => desk.close(again.id))
+    await settle()
+    const whole = open(`draft:${drafts.items[0]!.id}`)
+    expect(within(whole.form()).queryByText(/you’re forwarding/)).toBeNull()
+    fireEvent.submit(whole.form())
+    expect(outbox.items[0]!.message.text).toContain(words)
+  })
+
+  it('Undo takes back what was typed, never the forwarded text that came meanwhile', async () => {
+    const { form } = await forward()
+    await answer(body(words))
+    const editor = form().querySelector<HTMLElement>('.ProseMirror')!
+    for (let i = 0; i < 4; i++) fireEvent.keyDown(editor, { key: 'z', code: 'KeyZ', keyCode: 90, ctrlKey: true })
+    expect(text(form())).not.toContain('See below')
+    expect(text(form())).toContain(words)
+  })
+
+  it('a draft kept without it finds its message filed on another device meanwhile, under a new id, in its conversation', async () => {
+    const messageId = '<lease@harbourside.example>'
+    const other = { ...thread(), id: 't-first', conversation: 't-first', messages: [{ id: 'm-first', from: 'tess', to: ['me'], at: '2026-12-18T01:00:00Z', body: 'Before it', loaded: true }] }
+    act(() => mergeThreads([other, { ...thread({ messageId }), conversation: 't-first' }]))
+    const first = open('forward:t-first')
+    await write(first.form(), 'See below')
+    act(() => desk.close(first.id))
+    await waitFor(() => expect(drafts.items).toHaveLength(1))
+    await answer(body(null, false))
+    act(() => mergeThreads([{ ...thread({ id: 'm-filed', messageId, body: words, loaded: true }), id: 't-filed', conversation: 't-first' }], ['t-fwd']))
+    const again = open(`draft:${drafts.items[0]!.id}`)
+    press(again.form(), 'Include it')
+    await settle()
+    expect(text(again.form())).toContain(words)
+    expect(text(again.form())).not.toContain('Before it')
+    act(() => mergeThreads([], ['t-first', 't-filed']))
+  })
+
   it('a draft kept without it isn’t sent so by Send, only by Send without it', async () => {
     const first = await forward()
     fireEvent.submit(first.form())

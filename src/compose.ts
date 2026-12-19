@@ -76,9 +76,9 @@ export const appendOriginal = (state: EditorState, original: string): Transactio
  * message's route may name the account (its address) to start from instead, "new:<address>": the account
  * whose mailbox was showing. A reply's or forward's may name that account too, "<mode>@<address>:<thread id>"
  * ([answerRoute]); one without it (any saved before) reads the whole conversation. A forward's, once its conversation is
- * here, names the message it forwards (`message`, [forwardRoute]).
+ * here, names the message it forwards (`message`, [forwardRoute]), and says whether its text isn't in it yet (`without`, [withoutText]).
  */
-export function composeRoute(route: string): { mode: ComposeMode; threadId: string | null; account: string | null; to?: string; message?: string } {
+export function composeRoute(route: string): { mode: ComposeMode; threadId: string | null; account: string | null; to?: string; message?: string; without?: boolean } {
   const at = route.indexOf(':')
   let named = at < 0 ? route : route.slice(0, at)
   const rest = at < 0 ? null : route.slice(at + 1) || null
@@ -97,16 +97,19 @@ export function composeRoute(route: string): { mode: ComposeMode; threadId: stri
   }
   // A forward of one message: "forward=<its Message-ID or id, URI-encoded>", the same.
   let message: string | undefined
+  let without = false
   if (named.startsWith('forward=')) {
     const end = named.includes('@') ? named.indexOf('@') : named.length
-    message = decoded(named.slice(8, end))
+    const m = named.slice(8, end)
+    without = m.endsWith('+')
+    message = decoded(without ? m.slice(0, -1) : m)
     named = `forward${named.slice(end)}`
   }
   const by = named.indexOf('@')
   const kind = by < 0 ? named : named.slice(0, by)
   const scope = by < 0 ? null : named.slice(by + 1) || null
   const mode: ComposeMode = kind === 'reply' || kind === 'replyAll' || kind === 'forward' ? kind : 'new'
-  return mode === 'new' ? { mode, threadId: null, account: named === 'new' ? rest : null, ...(to ? { to } : {}) } : { mode, threadId: rest, account: scope, ...(message ? { message } : {}) }
+  return mode === 'new' ? { mode, threadId: null, account: named === 'new' ? rest : null, ...(to ? { to } : {}) } : { mode, threadId: rest, account: scope, ...(message ? { message } : {}), ...(without ? { without } : {}) }
 }
 
 /**
@@ -125,6 +128,9 @@ export const forwardRoute = (route: string, m: Pick<Message, 'id' | 'messageId'>
   // A draft's route is kept up to 2,048 characters.
   route.replace(/^forward(?:=[^@:]*)?(@[^:]*)?:(.*)$/s, (_, by: string | undefined, id: string) =>
     `forward=${encodeURIComponent(m.messageId && m.messageId.length <= 300 ? m.messageId : m.id)}${by ?? ''}:${thread ?? id}`)
+
+/** A forward's [route], saying that its draft hasn't the forwarded text: a quote among what was typed isn't it. A `+`, which [forwardRoute] encodes in an id. */
+export const withoutText = (route: string): string => route.replace(/^forward(?:=([^@:+]*)\+?)?(?=[@:])/, (_, message = '') => `forward=${message}+`)
 
 /**
  * A new message's route, starting from [account] when one's mailbox is showing, or (the sender card's New message)

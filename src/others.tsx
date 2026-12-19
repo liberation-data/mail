@@ -7,7 +7,7 @@ import type { Attachment, Message, Thread } from './data'
 import { Icon } from './icons'
 import { accountHolding, conversationById, latest, messageHolding, newestFirst, threadById, useThreads } from './store'
 import { Editor } from '@liberation-data/desk/editor'
-import { answeredMessage, appendOriginal, standInDraft, replySubject, composeRoute, forwardRoute, fromAccount, holdsForwarded, quotedOriginal, replyRecipients, startingBody, streamDraft, TEXT_KEPT } from './compose'
+import { answeredMessage, appendOriginal, standInDraft, replySubject, composeRoute, forwardRoute, fromAccount, holdsForwarded, quotedOriginal, replyRecipients, startingBody, streamDraft, TEXT_KEPT, withoutText } from './compose'
 import { loadBodies, loadForwarded, SOURCE } from './source'
 import type { NoText } from './source'
 import { originalRoute, outbox, takenBack } from './outbox'
@@ -311,9 +311,12 @@ export function Compose() {
   })
   // The route it was first opened with ("reply:<thread>"): a draft saves it, to open again as the same reply.
   const [firstRoute] = useState(() => restored?.route ?? kept?.route ?? elsewhere?.route ?? originalRoute(route))
-  const { mode, threadId, account: startFrom, to: writeTo, message: forwards } = composeRoute(firstRoute)
+  const { mode, threadId: named, account: startFrom, to: writeTo, message: forwards, without } = composeRoute(firstRoute)
   // Re-rendered as the store changes, so the original's body is quoted once it has loaded.
   useThreads()
+  // The thread a forward's draft names may have gone, its message filed on another device: the conversation it was begun
+  // in may hold it still, under another id.
+  const threadId = forwards && kept?.threadId && !conversationById(named, startFrom) && conversationById(kept.threadId, startFrom) ? kept.threadId : named
   // The conversation as the reader showed it: a reply answers its newest message, whichever thread holds it.
   const thread = conversationById(threadId ?? null, mode === 'new' ? null : startFrom)
   const [to, setTo] = useState(() => restored?.message.to ?? kept?.to ?? elsewhere?.to ?? (writeTo || replyRecipients(mode, thread)))
@@ -367,8 +370,9 @@ export function Compose() {
     if (toLoad && SOURCE === 'service') for (const id of toLoad.split('\n')) void loadBodies(id)
   }, [toLoad])
   // A forward's text (below): in the message, or why not (`left`: a draft kept without it), or on its way.
-  const keptWithout = mode === 'forward' && kept !== undefined && !holdsForwarded(kept.html)
+  const keptWithout = mode === 'forward' && kept !== undefined && (without || !holdsForwarded(kept.html))
   const [textIn, setTextIn] = useState(mode !== 'forward' || (!keptWithout && (original !== '' || Boolean(restored || kept))))
+  const keptRoute = textIn ? namedRoute : withoutText(namedRoute)
   const [noText, setNoText] = useState<NoText | 'left' | null>(keptWithout ? 'left' : null)
   const [fetching, setFetching] = useState(false)
   // Send pressed before the text was here: it goes once it is. `told`: what the person had read isn't included.
@@ -386,7 +390,9 @@ export function Compose() {
     quoted.current = true
     quoting.current = true
     try {
-      editor.view.dispatch(appendOriginal(editor.view.state, original))
+      const add = appendOriginal(editor.view.state, original)
+      // Undo takes a reply's quote back, but a forwarded text only goes when the person deletes it.
+      editor.view.dispatch(mode === 'forward' ? add.setMeta('addToHistory', false) : add)
     } finally {
       quoting.current = false
     }
@@ -507,8 +513,8 @@ export function Compose() {
     id: draftId.current,
     account: from,
     kind: mode,
-    route: namedRoute,
-    threadId: threadId ?? null,
+    route: keptRoute,
+    threadId: kept?.threadId ?? threadId ?? null,
     inReplyTo,
     to,
     cc,
@@ -589,7 +595,7 @@ export function Compose() {
         ...(inReplyTo ? { inReplyTo } : {}),
         ...(from ? { account: from } : {}),
       },
-      route: namedRoute,
+      route: keptRoute,
       toShown: to,
       tries: restored?.tries ?? triesBefore(kept),
     })
