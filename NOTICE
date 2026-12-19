@@ -9,9 +9,10 @@ Liberation Mail names it only to say which mail service it works with.
 The desktop app for Linux and Windows ships spellcheck dictionaries (electron/dictionaries; in the app,
 resources/dictionaries): Hunspell dictionaries in Chromium's .bdic form, unmodified, from Chromium's
 hunspell_dictionaries (https://chromium.googlesource.com/chromium/deps/hunspell_dictionaries, commit
-cee14e319bb7603a1157bb4d1e216be64ee82b77), where their source (.dic, .aff, .dic_delta) is. Each one's README_*.txt
+cee14e319bb7603a1157bb4d1e216be64ee82b77), where their source (.dic, .aff, .dic_delta) is; the SOURCE file shipped beside
+them says so too. Each one's README_*.txt
 beside it holds its copyright notice and licence; the licence texts are COPYING (LGPL 2.1 and 3.0), COPYING.LGPL,
-COPYING.LESSER, COPYING.MPL (MPL 1.1) and MPL-2.0.txt. Words Chromium added (.dic_delta) are under its
+COPYING.LESSER, COPYING.MPL (MPL 1.1) and MPL-2.0.txt. Words Chromium added (.dic_delta: all but nl-NL and sv-SE have some) are under its
 GPL 2.0/LGPL 2.1/MPL 1.1 tri-licence, taken here as LGPL 2.1 or MPL 1.1 (README.chromium). Mail uses them as they are;
 none is part of Mail's own code or under its licence.
 
@@ -23,8 +24,7 @@ none is part of Mail's own code or under its licence.
   nl-NL-3-0.bdic      Dutch, by OpenTaal. Revised BSD or CC BY 3.0, taken as revised BSD (README_nl_NL.txt).
   sv-SE-3-0.bdic      Swedish, copyright 2003-2012 Göran Andersson. LGPL 3.0 (README_sv_SE.txt).
   pl-PL-3-0.bdic      Polish. GPL, LGPL, MPL or CC BY-SA, taken as MPL (README_pl_PL.txt).
-  ru-RU-3-0.bdic      Russian, copyright 1997-2008 Alexander I. Lebedev. BSD-style (README_ru_RU.txt); modified by
-                      Chromium (added words).
+  ru-RU-3-0.bdic      Russian, copyright 1997-2008 Alexander I. Lebedev. BSD-style (README_ru_RU.txt).
 
 src/confusables.ts is generated (scripts/confusables.mjs) from Unicode's confusables.txt, Unicode Security
 Mechanisms (UTS #39) version 18.0.0, distributed under the Unicode License V3

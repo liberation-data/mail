@@ -37,9 +37,33 @@ function bdicFiles(dir, fsImpl = fs) {
 const languageOf = file => file.replace(/-\d+-\d+\.bdic$/, '');
 
 /**
- * Copies each bundled .bdic that the profile's Dictionaries folder lacks, or holds at another size (a copy cut short),
- * into it: through a temp file and a rename, so Chromium never reads half a file. Returns the files copied. Must run
- * before the app is ready, ahead of Chromium's first look.
+ * A .bdic's first 32 bytes: its header, which holds the MD5 digest of the rest (Chromium's BDict). Two files with the
+ * same size and header hold the same words; reading the header is all a start costs, not 18 MB.
+ */
+function header(file, fsImpl = fs) {
+  const fd = fsImpl.openSync(file, 'r');
+  try {
+    const buffer = Buffer.alloc(32);
+    return buffer.subarray(0, fsImpl.readSync(fd, buffer, 0, 32, 0));
+  } finally {
+    fsImpl.closeSync(fd);
+  }
+}
+
+/** Whether the profile already holds this bundled file: the same size and header (so the same words). */
+function same(source, target, fsImpl = fs) {
+  try {
+    return fsImpl.statSync(target).size === fsImpl.statSync(source).size && header(target, fsImpl).equals(header(source, fsImpl));
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Copies each bundled .bdic that the profile's Dictionaries folder lacks, or holds with other words (a copy cut short,
+ * an older download), into it: through a temp file and a rename, so Chromium never reads half a file, and a copy that
+ * fails (a full disk) leaves no temp file behind. Returns the files copied. Must run before the app is ready, ahead of
+ * Chromium's first look.
  */
 function seedDictionaries(from, userData, fsImpl = fs) {
   const to = path.join(userData, 'Dictionaries');
@@ -50,14 +74,15 @@ function seedDictionaries(from, userData, fsImpl = fs) {
   for (const name of files) {
     const source = path.join(from, name);
     const target = path.join(to, name);
-    let have = null;
-    try {
-      have = fsImpl.statSync(target).size;
-    } catch {}
-    if (have === fsImpl.statSync(source).size) continue;
+    if (same(source, target, fsImpl)) continue;
     const temp = `${target}.${process.pid}.tmp`;
-    fsImpl.copyFileSync(source, temp);
-    fsImpl.renameSync(temp, target);
+    try {
+      fsImpl.copyFileSync(source, temp);
+      fsImpl.renameSync(temp, target);
+    } catch (error) {
+      fsImpl.rmSync(temp, { force: true });
+      throw error;
+    }
     copied.push(name);
   }
   return copied;

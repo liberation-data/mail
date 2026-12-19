@@ -4,12 +4,13 @@
 // language loads without a download, and a misspelling gets a suggestion from the bundled dictionary.
 import { spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
+import * as fs from 'node:fs'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, describe, expect, it } from 'vitest'
-import { DICTIONARIES } from '../scripts/dictionaries.mjs'
+import { COMMIT, DICTIONARIES, REPO } from '../scripts/dictionaries.mjs'
 
 const require = createRequire(import.meta.url)
 const spellcheck = require('./spellcheck.cjs')
@@ -29,6 +30,11 @@ describe('spellcheck: the bundled dictionaries', () => {
     const sums = readFileSync(join(bundled, 'SHA256SUMS'), 'utf8').trim().split('\n').map(line => line.split(/\s+/))
     expect(sums.map(([, name]) => name).sort()).toEqual(readdirSync(bundled).filter(n => n !== 'SHA256SUMS').sort())
     for (const [sum, name] of sums) expect(createHash('sha256').update(readFileSync(join(bundled, name))).digest('hex'), name).toBe(sum)
+  })
+
+  it('says, beside the dictionaries the app ships, where their source is (LGPL and MPL ask it)', () => {
+    const source = readFileSync(join(bundled, 'SOURCE'), 'utf8')
+    expect(source).toContain(`${REPO}/+/${COMMIT}`)
   })
 
   it('names a language by its file, as Electron does', () => {
@@ -75,6 +81,26 @@ describe('spellcheck: copying them into the profile', () => {
     expect(readFileSync(join(userData, 'Dictionaries', 'fr-FR-3-0.bdic'), 'utf8')).toBe('mots')
     expect(spellcheck.seedDictionaries(from, userData)).toEqual([])
     expect(readdirSync(join(userData, 'Dictionaries')).filter(n => n.endsWith('.tmp'))).toEqual([])
+  })
+
+  it('replaces one of the right size but other words (an older or damaged copy)', () => {
+    const from = source()
+    const userData = temp()
+    spellcheck.seedDictionaries(from, userData)
+    writeFileSync(join(userData, 'Dictionaries', 'fr-FR-3-0.bdic'), 'mot!')
+    expect(spellcheck.seedDictionaries(from, userData)).toEqual(['fr-FR-3-0.bdic'])
+    expect(readFileSync(join(userData, 'Dictionaries', 'fr-FR-3-0.bdic'), 'utf8')).toBe('mots')
+  })
+
+  it('leaves no half-written temp file when a copy fails (a full disk)', () => {
+    const from = source()
+    const userData = temp()
+    const full = { ...fs, copyFileSync: (_from, to) => {
+      fs.writeFileSync(to, 'e')
+      throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' })
+    } }
+    expect(() => spellcheck.seedDictionaries(from, userData, full)).toThrow(/ENOSPC/)
+    expect(readdirSync(join(userData, 'Dictionaries'))).toEqual([])
   })
 
   it('does nothing on a Mac, or with no bundled folder', () => {
