@@ -72,3 +72,28 @@ export function srcdoc(html: string, opts: { readonly origin: string; readonly i
   const body = opts.images ? withRemoteImages(html) : html
   return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${csp}"><meta name="referrer" content="no-referrer"><base target="_blank"><style>${BASE}</style></head><body>${body}</body></html>`
 }
+
+/**
+ * Calls [then] once a frame's message is parsed: its page can be measured, though its pictures may not have arrived.
+ * The frame's load event waits for every picture, and a picture the message carries (`cid:`) may first be fetched
+ * from the mail server, so a frame fitted only at load kept its first height (two lines) until the picture came.
+ * Checks each animation frame; gives a stop.
+ */
+export function whenParsed(
+  frame: HTMLIFrameElement,
+  then: () => void,
+  frames: { readonly request: (f: () => void) => number; readonly cancel: (id: number) => void } = {
+    request: requestAnimationFrame,
+    cancel: cancelAnimationFrame,
+  },
+): () => void {
+  let id = 0
+  const check = () => {
+    // Not the empty page a frame starts with: the message's own, past parsing.
+    const d = frame.contentDocument
+    if (d?.URL === 'about:srcdoc' && d.readyState !== 'loading') then()
+    else id = frames.request(check)
+  }
+  check()
+  return () => frames.cancel(id)
+}
