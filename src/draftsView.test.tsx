@@ -38,14 +38,14 @@ async function place(list: Draft[], account: string | null = null) {
   return { html, text: html.replace(/<[^>]+>/g, ' ').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/\s+/g, ' ').trim() }
 }
 
-describe('Drafts: those kept on this computer', () => {
+describe('Drafts: those written here', () => {
   it('lists the drafts not open, each with who it goes to, its subject and its words, and a way to delete it', async () => {
     const { text, html } = await place([
       draft({ id: 'a-0000000000000001', to: 'Tess Calder <tess@example.org>', subject: 'Saturday', html: '<p>See you at 10:15</p>' }),
       draft({ id: 'b-0000000000000001', open: true, subject: 'Still in its window' }),
       draft({ id: 'c-0000000000000001' }),
     ])
-    expect(text).toContain('On this computer')
+    expect(text).toContain('Written here')
     expect(text).toContain('Tess Calder <tess@example.org>')
     expect(text).toContain('Saturday — See you at 10:15')
     expect(text).not.toContain('Still in its window')
