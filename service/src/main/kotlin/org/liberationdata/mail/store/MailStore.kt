@@ -1414,6 +1414,21 @@ class MailStore(file: Path) : AutoCloseable {
 
     fun placeCount(account: String, place: Place): Long = count(placeCountCypher(place), mapOf("a" to account))
 
+    /** [placeCount], and how many of those are from [at] (epoch millis) or later, in one pass. */
+    fun placeCountTo(account: String, place: Place, at: Long): Pair<Long, Long> {
+        val m: List<Map<*, *>> = pm.query(
+            QuerySpecification.withStatement("MATCH (t:Thread {account: \$a}) WHERE ${placeWhere(place)} WITH t.lastAt >= \$at AS to, count(t) AS n RETURN {to: to, n: n}")
+                .bind(mapOf("a" to account, "at" to at)).transform(Map::class.java),
+        )
+        return m.total() to m.total { it["to"] == true }
+    }
+
+    /** The time [place] lists the first of [ids] at (the newest of them it lists, in any of [accounts]); null: it lists none. */
+    fun timeIn(accounts: Collection<String>, place: Place, ids: Collection<String>): Long? = pm.query(
+        QuerySpecification.withStatement("UNWIND \$ids AS id MATCH (t:Thread {id: id}) WHERE t.account IN \$a AND ${placeWhere(place)} AND t.lastAt IS NOT NULL RETURN t.lastAt")
+            .bind(mapOf("ids" to ids.toList(), "a" to accounts.toList())).transform(Long::class.javaObjectType),
+    ).maxOrNull()
+
     private fun messageGroups(account: String) = groups(MESSAGE_GROUPS, account)
 
     /** The rows of a grouped count ([MESSAGE_GROUPS], [ATTACHMENT_GROUPS]): the values grouped by, and `n`. */

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import type { ReactNode } from 'react'
 import {
@@ -34,11 +34,12 @@ import { asConversations, backToInbox, moveBack, MOVE_BACK_LABEL, splitOff, SPLI
 import type { ViewId } from './store'
 import { modelDoes } from './models'
 import { archiveKey, Commands, isEditing, MODELS, ModelNote, peekPendingThread, SHOW_THREAD, takePendingThread, When } from './ui'
-import { loadMore, searchService, SOURCE, usePlaceFailed, usePlaceLoaded, usePlaceTotal } from './source'
+import { loadMore, placeState, searchService, SOURCE, usePlaceFailed, usePlaceLoaded, usePlaceTotal } from './source'
 import { useNarrowedMedia } from './mediaQuery'
 import { anchorLeaving, anchorOn, listKey, opening, placeId, placeOfId, rowsPending as pendingRows, selectedIn, settled, unchosen } from './selection'
 import { isFieldKey } from './mailHtml'
 import { useOutbox } from './outbox'
+import { keepWhereLeft, keptSinceStart, whereLeft } from './whereLeft'
 import { answerRoute, newMessageRoute } from './compose'
 import { OutboxList } from './outboxView'
 import { closedDrafts, drafts as savedDrafts, useDrafts } from './drafts'
@@ -100,8 +101,22 @@ function Marked({ text, words }: { readonly text: string; readonly words: readon
   )
 }
 
+/** No threads. */
+const NONE: ReadonlySet<string> = new Set()
+
+/** Where Mail was left, for a window with no thread asked for (whereLeft.ts): a place it no longer has is the Inbox, as is the Outbox, which starts empty. */
+function leftAt() {
+  // The made-up mail always opens on its welcome.
+  const left = SOURCE === 'service' && !threadById(peekPendingThread()) ? whereLeft() : null
+  if (!left) return null
+  const { view, account } = placeOfId(left.place)
+  return Object.hasOwn(VIEWS, view)
+    ? { view: view as ViewId, account, threads: new Set(left.threads), here: keptSinceStart() }
+    : { view: 'inbox' as const, account: null, threads: NONE, here: false }
+}
+
 export function MailWindow({
-  onCompose,
+  onCompose: openCompose,
   onSearchWindow,
 }: {
   readonly onCompose: (route: string) => void
@@ -119,12 +134,15 @@ export function MailWindow({
   const labels = useMemo(() => accountLabels(signedIn), [signedIn.join(',')])
   // A change Gmail refused is already back as it was: say so.
   useEffect(() => onChangeFailed(message => toast.show({ message, tone: 'bad' })), [toast])
+  // Mail opens where it was left (#74); a search window neither opens there nor changes it.
+  const [left] = useState(() => (opened ? null : leftAt()))
   const [view, setView] = useState<ViewId>(() => {
+    if (left) return left.view
     const t = opened ? undefined : threadById(peekPendingThread())
     return t ? placeOf(t) : 'inbox'
   })
   // One account's mailbox (its address), chosen under that account in the sidebar; null: every account's together.
-  const [account, setAccount] = useState<string | null>(null)
+  const [account, setAccount] = useState<string | null>(left?.account ?? null)
   // Its section goes when it signs out, or when it is the only one left: back to every account's (below).
   const accountShown = account !== null && signedIn.length > 1 && signedIn.includes(account)
   const [unreadOnly, setUnreadOnly] = useState(false)
@@ -134,15 +152,31 @@ export function MailWindow({
   // A person's page may have asked for one before this window opened.
   /** An anchor on a thread's conversation in its own place. */
   const anchorInPlace = (t: Thread): Anchor => anchorOn(conversationOf(t), listKey(placeOf(t), '', 'all', false))
-  // Otherwise the window starting opens its list: the first row, by its id once there is one (see `settled` below); a
-  // search window, nothing. The made-up mail opens on its welcome.
+  // Opened where it was left, nothing until that message is here (`returning`). Otherwise the window starting opens its
+  // list: the first row, by its id once there is one (see `settled` below); a search window, nothing. The made-up mail
+  // opens on its welcome.
   const [anchor, setAnchor] = useState<Anchor>(() => {
     const asked = opened ? null : takePendingThread()
     const t = asked ? threadById(asked) : undefined
     if (t) return anchorInPlace(t)
+    if (left) return anchorOn(null, listKey(placeId(left.view, left.account), '', 'all', false))
     const welcome = opened ? undefined : threadById('t-banksia')
     return welcome ? anchorInPlace(welcome) : opening(unchosen, listKey(placeId('inbox', null), opened, 'all', false))
   })
+  // The message Mail was left on is still to come with its place's first page: until then nothing is selected, and
+  // whatever the person does first stands (`theirs`).
+  const [returning, setReturning] = useState(Boolean(left?.threads.size))
+  // The threads of the message Mail opened on, until one is chosen: coming back is not reading, so it stays as it was left.
+  const [back, setBack] = useState<ReadonlySet<string>>(left?.threads ?? NONE)
+  const theirs = () => {
+    if (!returning) return
+    setReturning(false)
+    setBack(NONE)
+  }
+  const onCompose = (route: string) => {
+    theirs()
+    openCompose(route)
+  }
   // In a media place, the reading pane shows the grid until a message is opened from it.
   const [reading, setReading] = useState(false)
   // A row read while the unread filter is on stays until the selection moves, as Apple Mail's do: its threads.
@@ -237,6 +271,21 @@ export function MailWindow({
   const placeTotal = usePlaceTotal(view, account)
   const placeLoaded = usePlaceLoaded(view)
   const placeFailed = usePlaceFailed(view)
+  // An account's own place, as Mail opens there, waits to be told the account is still signed in.
+  const placeHere = placeLoaded && (account === null || accounts !== null)
+  // The first page is here, down through the message Mail was left on (source.ts): selected before its rows are painted.
+  // Not in that page: gone, moved to another place or too far down, so nothing is, though another place's page or a
+  // search may have brought it, with the mail above it not here.
+  // The window closed and opened again (`here`): chosen in that list since Mail started, so not only in a first page.
+  // In an effect: an anchor set while rendering is lost when an update to it from before waits its turn (React).
+  useLayoutEffect(() => {
+    if (!returning || !placeLoaded) return
+    const row = left?.here || placeState(view)?.holdsLeft ? listed.find(t => rowKept(t, back)) : undefined
+    setReturning(false)
+    if (!row) setBack(NONE)
+    setAnchor(anchorOn(row?.id ?? null, listName))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [returning, placeLoaded])
   // The list's rows are still to come: with real mail, a place's first page (an empty place the service counts none in
   // is empty; an unread list, which never picks a first row, never waits). No first row is picked meanwhile, and none read: see `settled` below. A search picks none at all.
   const rowsPending = SOURCE === 'service' && pendingRows({ loaded: placeLoaded, rows: listed.length, total: placeTotal, searching: Boolean(filters), unreadOnly })
@@ -273,10 +322,18 @@ export function MailWindow({
   const quietUnread = threadsIn(threads, 'quiet').filter(t => t.unread).length
   const question = filters && scope === 'all' && isQuestion(query) ? hits?.[0] : undefined
 
-  useWindowNote(filters ? 'Search' : showOutbox ? 'Outbox' : account ? `${VIEWS[view]} — ${labels.get(account) ?? account}` : VIEWS[view])
+  useWindowNote(filters ? 'Search' : showOutbox ? 'Outbox' : account && accounts ? `${VIEWS[view]} — ${labels.get(account) ?? account}` : VIEWS[view])
 
+  // The search a row was chosen in, or taken out of: it no longer starts at its top (list.tsx, `atTop`).
+  const [choseIn, setChoseIn] = useState<string | null>(null)
+  if (choseIn !== null && choseIn !== listName) setChoseIn(null)
   /** Chooses a conversation in the list as it is now. */
-  const choose = (id: string | null) => setAnchor(anchorOn(id, listName))
+  const choose = (id: string | null) => {
+    theirs()
+    setChoseIn(listName)
+    setBack(NONE)
+    setAnchor(anchorOn(id, listName))
+  }
   // The rows as the list shows them: a search's Top hits, then every conversation. A conversation in both is two rows;
   // the selection is still the conversation (selection.ts), and which of its rows shows it is rows.ts's.
   const rows = useMemo(() => listRows(listed, topHits), [listed, topHits])
@@ -289,22 +346,46 @@ export function MailWindow({
    * (sync) leaves nothing selected (selection.ts, issue #36).
    */
   const leaving = (t: Thread, row: string | null = shown) => {
+    theirs()
     if (t.id !== selected) return
+    setChoseIn(listName)
     setAnchor(a => anchorLeaving(orderFrom(rows, listed, row), placed(a), listName))
     rowEvent({ kind: 'leave', row })
   }
 
   // Reading marks read, in one place: when a conversation is what the reader shows, not the Media grid.
   // One that was unread stays in an unread list until the selection moves (`kept`).
-  useEffect(() => {
+  const selectedRow = listed.find(t => t.id === selected)
+  // Not the one Mail opened on: that is read when it is chosen (`open`).
+  const broughtBack = Boolean(selectedRow && rowKept(selectedRow, back))
+  const read = () => {
     if (!selected || showGrid) return
-    const row = listed.find(t => t.id === selected)
+    const row = selectedRow
     if (conversationById(selected)?.unread) {
       setKept(new Set(row ? rowThreads(row) : [selected]))
       markRead(selected)
     } else if (!(row ? rowKept(row, kept) : kept.has(selected))) setKept(new Set())
+  }
+  useEffect(() => {
+    if (broughtBack) return
+    if (selected) setBack(NONE)
+    read()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selected, showGrid])
+
+  // Where Mail is, kept as it changes for the next time it opens: not a search, but the mailbox behind it as it was. Of
+  // Media, the Outbox and Drafts only the place; and no message of an account being signed out of (its mail goes next).
+  // Nor before the place has come: waiting for the first sign-in is not being left in an Inbox with nothing selected.
+  const gone = (id: string) => {
+    const of = threadById(id)?.account
+    return Boolean(accounts && of && !signedIn.some(email => email.toLowerCase() === of))
+  }
+  const placeNow = showOutbox ? 'outbox' : placeId(view, account)
+  const threadsNow = selectedRow && !showOutbox && view !== 'media' && view !== 'drafts' ? rowThreads(selectedRow).filter(id => !gone(id)).join('\n') : ''
+  const keeps = SOURCE === 'service' && !opened && !filters && !returning && placeLoaded
+  useEffect(() => {
+    if (keeps) keepWhereLeft({ place: placeNow, threads: threadsNow ? threadsNow.split('\n') : [] })
+  }, [keeps, placeNow, threadsNow])
 
   // Leaving the list lets go of it: back in Unread, or in another place, a conversation read here is gone, as in
   // Apple Mail. And coming back to a list is not a removal from it: the selection doesn't slide onto the next
@@ -332,12 +413,28 @@ export function MailWindow({
 
   // Back to every account's as an account's section goes: a list the person didn't open, so no first row of it is
   // picked and read (selection.ts: only `opening` picks one).
+  const accountSeen = useRef(false)
   useEffect(() => {
-    if (account !== null && accounts && !accountShown) setAccount(null)
+    if (account === null || !accounts) return
+    if (accountShown) {
+      accountSeen.current = true
+      return
+    }
+    // Mail was left in an account it is no longer signed in to: the Inbox, nothing selected.
+    if (!accountSeen.current && !signedIn.includes(account)) {
+      theirs()
+      setView('inbox')
+    }
+    setAccount(null)
   }, [account, accounts, accountShown])
 
   // A new search, kind or place starts on its grid again.
   useEffect(() => setReading(false), [query, scope, view])
+
+  const showUnreadOnly = (on: boolean) => {
+    theirs()
+    setUnreadOnly(on)
+  }
 
   /** Leaves the search; the next one starts on All. */
   const clearSearch = () => {
@@ -355,6 +452,10 @@ export function MailWindow({
     setView(placeOf(t))
     setAccount(null)
     setUnreadOnly(false)
+    theirs()
+    // The message Mail opened on, asked for: read now, as in `open`.
+    if (broughtBack && rowHolding([selectedRow!], t.id)) read()
+    setBack(NONE)
     setAnchor(anchorInPlace(t))
     rowEvent({ kind: 'place' })
     desk.focus('mail')
@@ -404,6 +505,8 @@ export function MailWindow({
   /** The person opens a place (the sidebar, a shortcut): the only list change that picks its first row (selection.ts). */
   const goTo = (v: ViewId, acct: string | null = null) => {
     clearSearch()
+    // Not the mailbox already shown: the message Mail was left on still comes.
+    if (v !== view || acct !== account) theirs()
     setInOutbox(false)
     setView(v)
     setAccount(acct)
@@ -420,7 +523,7 @@ export function MailWindow({
   useCommand(Commands.archive, () => thread && archive(thread), { enabled: Boolean(thread && thread.mailbox !== 'archive') })
   useCommand(Commands.flag, () => thread && flag(thread), { enabled: Boolean(thread) })
   useCommand(Commands.toggleRead, () => thread && announce(setUnread(rowThreads(thread), !thread.unread)), { enabled: Boolean(thread) })
-  useCommand(Commands.unreadOnly, () => setUnreadOnly(u => !u))
+  useCommand(Commands.unreadOnly, () => showUnreadOnly(!unreadOnly))
   // Media's grid has no mail search beside it: Find searches Media.
   useCommand(Commands.findInMail, () => {
     if (!mediaBrowse) return findIn(searchField.current)
@@ -481,6 +584,8 @@ export function MailWindow({
 
   /** Choosing a conversation (`row`: the list's row it was chosen in, null outside the list; see rows.ts): in a media place, the grid gives way to the message. */
   const open = (id: string, row: string | null = null) => {
+    // The message Mail opened on, chosen again: read now, as the selection doesn't change.
+    if (id === selected && broughtBack) read()
     choose(id)
     rowEvent({ kind: 'open', row })
     if (mediaPlace) setReading(true)
@@ -509,6 +614,7 @@ export function MailWindow({
             return goTo(v as ViewId, acct)
           }
           clearSearch()
+          theirs()
           setInOutbox(true)
         }}
         sections={[
@@ -550,6 +656,7 @@ export function MailWindow({
           placeholder={SOURCE === 'service' ? 'Search' : 'Search in plain words'}
           value={query}
           onChange={e => {
+            theirs()
             setQuery(e.target.value)
             // A new search starts on All.
             if (!e.target.value.trim()) setScope('all')
@@ -626,14 +733,14 @@ export function MailWindow({
         <div className="list-title">
           <h2>
             {VIEWS[view]}
-            {listCount(placeLoaded, view === 'media' ? `${files.length} files` : shownCount + keptHere)}
+            {listCount(placeHere, view === 'media' ? `${files.length} files` : shownCount + keptHere)}
           </h2>
           {view !== 'media' && (
             <SegmentedControl
               size="small"
               label="Show"
               value={unreadOnly ? 'unread' : 'all'}
-              onChange={v => setUnreadOnly(v === 'unread')}
+              onChange={v => showUnreadOnly(v === 'unread')}
               options={[
                 { value: 'all', label: 'All' },
                 { value: 'unread', label: 'Unread' },
@@ -702,6 +809,8 @@ export function MailWindow({
       {view === 'drafts' && !filters && <SavedDrafts account={account} onOpen={onCompose} />}
       <MessageList
         label={filters ? 'Search results' : VIEWS[view]}
+        name={listName}
+        atTop={Boolean(filters) && choseIn !== listName}
         threads={listed}
         top={topHits}
         selected={selected}
@@ -732,7 +841,7 @@ export function MailWindow({
           ) : null
         }
         empty={listEmpty({
-          loaded: placeLoaded,
+          loaded: placeHere,
           failed: placeFailed,
           searching: Boolean(filters),
           place: VIEWS[view],
@@ -818,8 +927,9 @@ export function MailWindow({
       onMoveBack={moveMessageBack}
       actions={cardActions}
       back={mediaPlace ? { label: filters ? 'Matching Media' : 'Media', onBack: () => setReading(false) } : undefined}
-      // The list is loading its first page: the reader stays blank until it has a row to show (issue #37).
-      waiting={rowsPending && !showOutbox}
+      // The list is loading its first page: the reader stays blank until it has a row to show (issue #37),
+      // or the message Mail was left on.
+      waiting={(rowsPending || returning) && !showOutbox}
     />
   )
 

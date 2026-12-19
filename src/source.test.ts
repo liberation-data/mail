@@ -239,6 +239,38 @@ describe('the service, live', () => {
     expect(source.placeState('inbox')?.totals).toEqual({ 'ada@example.org': 3, 'bob@example.org': 2 })
   })
 
+  it('a first page down through the message Mail was left on is asked for once, at start; the place’s paging goes on after it, and past it when started again', async () => {
+    const ids = (from: number, to: number) => Array.from({ length: to - from }, (_, i) => `t${from + i}`)
+    // Rows t0 to t999, t<i> before every cursor up to i.
+    const { f, asked } = fakeFetch({
+      '/api/threads?place=inbox': url => {
+        const q = new URL(url, 'http://mail').searchParams
+        const from = Number(q.get('before') ?? 0)
+        const to = q.has('through') ? 850 : from + 100
+        return page(ids(from, to), to < 1000 ? to : null)
+      },
+      '/api/threads?place=': () => page([], null),
+    })
+    vi.stubGlobal('localStorage', { getItem: () => JSON.stringify({ place: 'inbox', threads: ['t799', 't,9'] }) })
+    try {
+      await source.loadFromService(f)
+      expect(asked[0]).toBe('/api/threads?place=inbox&limit=100&through=t799,t%2C9')
+      expect(source.placeState('inbox')).toMatchObject({ next: 850, holdsLeft: true })
+      // Its count again: the plain first page, and the rest stays.
+      await source.loadFromService(f, true)
+      expect(source.placeState('inbox')?.next).toBe(850)
+      // As changes may have been missed, the paging starts again: on past every page held, to the first with more.
+      await source.loadFromService(f, true, true)
+      expect(source.placeState('inbox')?.next).toBe(100)
+      expect(store.threadById('t849')).toBeDefined()
+      await source.loadMore('inbox', f)
+      expect([store.threadById('t899')?.id, source.placeState('inbox')?.next]).toEqual(['t899', 900])
+      expect(asked.filter(u => u.includes('through=')).length).toBe(1)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('takes changes as the service sends them: new mail always, content only for threads it has', async () => {
     const { f, asked } = fakeFetch({
       '/api/threads?ids=': url => {
