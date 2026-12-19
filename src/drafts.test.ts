@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { answers, closedDrafts, createDrafts, draftIdOf, draftRoute, isBlank, liveDraft, memoryBackend, reopenDrafts, serviceBackend, textOf, triesBefore } from './drafts'
+import { asWritten, closedDrafts, createDrafts, draftIdOf, draftRoute, isBlank, liveDraft, memoryBackend, NotSavedYet, reopenDrafts, serviceBackend, storageCopies, textOf, triesBefore } from './drafts'
+import { fromAccount } from './compose'
 import type { Draft, DraftBackend } from './drafts'
 import { createOutbox } from './outbox'
 import type { Outgoing, SendResult } from './source'
@@ -255,13 +256,24 @@ describe('drafts: Send', () => {
 
   it('a reply opened again answers the message it answered when written, though its conversation is not loaded or has a newer message', () => {
     // Its conversation isn't in the mail loaded (archived, or not loaded yet at start): still sent as the reply it is.
-    expect(answers(draft({ inReplyTo: 'm1' }).inReplyTo, undefined)).toBe('m1')
+    expect(asWritten(draft({ inReplyTo: 'm1' }).inReplyTo, undefined)).toBe('m1')
     // A newer message came in since: it still answers (and quotes) the one it was written to.
-    expect(answers('m1', 'm2')).toBe('m1')
+    expect(asWritten('m1', 'm2')).toBe('m1')
     // A reply written now, or one saved before its conversation had loaded: the conversation's as it is now.
-    expect(answers(undefined, 'm2')).toBe('m2')
-    expect(answers(null, 'm2')).toBe('m2')
-    expect(answers(null, undefined)).toBeNull()
+    expect(asWritten(undefined, 'm2')).toBe('m2')
+    expect(asWritten(null, 'm2')).toBe('m2')
+    expect(asWritten(null, undefined)).toBeNull()
+  })
+
+  it('a reply opened again goes from the account it was written from, though its conversation now says another', () => {
+    const senders = ['me@example.com', 'me@work.example']
+    const from = (kept: string | null, live: string | undefined) =>
+      fromAccount({ replying: true, threadAccount: asWritten(kept, live), chosen: kept, startFrom: null, senders })
+    expect(from('me@example.com', 'me@work.example')).toBe('me@example.com')
+    // Its conversation not loaded: still the account it was written from.
+    expect(from('me@example.com', undefined)).toBe('me@example.com')
+    // Saved before any account was known: the conversation's.
+    expect(from(null, 'me@work.example')).toBe('me@work.example')
   })
 
   it('a draft never sent has no send id, and its first send is no retry', () => {
@@ -305,6 +317,146 @@ describe('drafts: what is in one', () => {
   })
 })
 
+/** localStorage as the page has it, in memory. */
+function storage(): Storage {
+  const m = new Map<string, string>()
+  return {
+    get length() {
+      return m.size
+    },
+    key: (i: number) => [...m.keys()][i] ?? null,
+    getItem: (k: string) => m.get(k) ?? null,
+    setItem: (k: string, v: string) => void m.set(k, v),
+    removeItem: (k: string) => void m.delete(k),
+    clear: () => m.clear(),
+  }
+}
+
+/** A backend over memory that can be away (its saves reject, as the service's do) or refuse (409). */
+function flaky() {
+  const mem = memoryBackend()
+  const state = { away: true, refuse: false, hang: false }
+  const saves: string[] = []
+  const backend: DraftBackend = {
+    list: () => (state.away ? Promise.reject(new NotSavedYet('away')) : mem.list()),
+    save: d => {
+      saves.push(d.html)
+      if (state.hang) return new Promise(() => {})
+      if (state.refuse) return Promise.resolve(null)
+      return state.away ? Promise.reject(new NotSavedYet('away')) : mem.save(d)
+    },
+    remove: mem.remove,
+  }
+  return { mem, state, saves, backend }
+}
+
+describe('drafts: the service away', () => {
+  beforeEach(() => vi.useFakeTimers())
+  afterEach(() => vi.useRealTimers())
+
+  it('a save that failed stays waiting and is tried again (1 s, 2 s, 5 s, then every 10 s), saving the latest text once the service is back', async () => {
+    const { mem, state, saves, backend } = flaky()
+    const store = storage()
+    const drafts = createDrafts({ backend, copies: storageCopies(() => store) })
+    let now = draft({ html: '<p>Hello</p>' })
+    drafts.change(now.id, () => now)
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(saves).toEqual(['<p>Hello</p>'])
+    expect(drafts.dirty).toBe(true)
+    const shownAt = drafts.get(now.id)!.modifiedAt
+    // Kept here meanwhile.
+    expect(storageCopies(() => store).list().map(d => d.html)).toEqual(['<p>Hello</p>'])
+    await vi.advanceTimersByTimeAsync(1000)
+    await vi.advanceTimersByTimeAsync(2000)
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(saves).toHaveLength(4)
+    await vi.advanceTimersByTimeAsync(10_000)
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(saves).toHaveLength(6)
+    // Trying again is no change: Drafts still shows when it was last changed.
+    expect(drafts.get(now.id)!.modifiedAt).toBe(shownAt)
+    // Typed on while it is away; then it comes back.
+    now = { ...now, html: '<p>Hello Tess, see you Friday</p>' }
+    state.away = false
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(mem.kept.get(now.id)?.html).toBe('<p>Hello Tess, see you Friday</p>')
+    expect(drafts.dirty).toBe(false)
+    expect(store.length).toBe(0)
+    // Saved: nothing more is tried.
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(saves).toHaveLength(7)
+  })
+
+  it('a save refused for good (its message sent: 409) is not tried again', async () => {
+    const { state, saves, backend } = flaky()
+    state.away = false
+    state.refuse = true
+    const store = storage()
+    const drafts = createDrafts({ backend, copies: storageCopies(() => store) })
+    drafts.change('d-0000000000000001', () => draft())
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(saves).toHaveLength(1)
+    expect(drafts.dirty).toBe(false)
+    expect(store.length).toBe(0)
+  })
+
+  it('a draft discarded while the service is away is not tried again, and its copy goes', async () => {
+    const { saves, backend } = flaky()
+    const store = storage()
+    const drafts = createDrafts({ backend, copies: storageCopies(() => store) })
+    drafts.change('d-0000000000000001', () => draft())
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(store.length).toBe(1)
+    void drafts.remove('d-0000000000000001')
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(saves).toHaveLength(1)
+    expect(store.length).toBe(0)
+  })
+
+  it('quitting with the service away keeps the text here, says which drafts, and saves it at the next start', async () => {
+    const { mem, state, backend } = flaky()
+    const store = storage()
+    const drafts = createDrafts({ backend, copies: storageCopies(() => store) })
+    const typed = draft({ html: '<p>Hello Tess, the plan for Friday</p>' })
+    drafts.change(typed.id, () => typed)
+    await expect(drafts.flushAll()).resolves.toEqual([typed.id])
+    expect(storageCopies(() => store).list().map(d => d.html)).toEqual([typed.html])
+
+    // The next start, the service back: the draft opens again as it was typed, and the service has it.
+    state.away = false
+    const next = createDrafts({ backend, copies: storageCopies(() => store) })
+    const opened: string[] = []
+    expect(await reopenDrafts(next, r => opened.push(r), { done: false })).toBe(1)
+    expect(opened).toEqual([draftRoute(typed.id)])
+    expect(next.get(typed.id)?.html).toBe(typed.html)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(mem.kept.get(typed.id)?.html).toBe(typed.html)
+    expect(store.length).toBe(0)
+  })
+
+  it('quitting with a service that does not answer: the text is copied before the save is asked for', async () => {
+    const { state, backend } = flaky()
+    state.away = false
+    state.hang = true
+    const store = storage()
+    const drafts = createDrafts({ backend, copies: storageCopies(() => store) })
+    const typed = draft({ html: '<p>Typed just before quitting</p>' })
+    drafts.change(typed.id, () => typed)
+    void drafts.flushAll()
+    expect(storageCopies(() => store).list().map(d => d.html)).toEqual([typed.html])
+  })
+
+  it('quitting with the service there leaves no copy', async () => {
+    const { state, backend } = flaky()
+    state.away = false
+    const store = storage()
+    const drafts = createDrafts({ backend, copies: storageCopies(() => store) })
+    drafts.change('d-0000000000000001', () => draft())
+    await expect(drafts.flushAll()).resolves.toEqual([])
+    expect(store.length).toBe(0)
+  })
+})
+
 describe('drafts: the service', () => {
   it('lists, saves and deletes through /api/drafts', async () => {
     const calls: [string, RequestInit | undefined][] = []
@@ -325,8 +477,22 @@ describe('drafts: the service', () => {
     expect(calls[1]![1]!.headers).toEqual({ 'Content-Type': 'application/json' })
   })
 
-  it('says a save was not kept, rather than throw, when the service refuses it or is away', async () => {
-    expect(await serviceBackend((async () => new Response('{}', { status: 409 })) as typeof fetch).save(draft())).toBeNull()
-    expect(await serviceBackend((async () => Promise.reject(new Error('away'))) as typeof fetch).save(draft())).toBeNull()
+  it('says a save was refused for good (sent, gone) with null, and one to try again (away, failing) by rejecting', async () => {
+    const answering = (status: number) => serviceBackend((async () => new Response('{}', { status })) as typeof fetch)
+    for (const status of [409, 404, 410, 400]) expect(await answering(status).save(draft())).toBeNull()
+    for (const status of [500, 503, 408, 429]) await expect(answering(status).save(draft())).rejects.toBeInstanceOf(NotSavedYet)
+    await expect(serviceBackend((async () => Promise.reject(new Error('away'))) as typeof fetch).save(draft())).rejects.toBeInstanceOf(NotSavedYet)
+  })
+
+  it('gives up waiting for a service that does not answer, so the save is tried again', async () => {
+    const asked: RequestInit[] = []
+    const hung = (async (_url: string, init: RequestInit) => {
+      asked.push(init)
+      return new Promise((_, reject) => init.signal?.addEventListener('abort', () => reject(init.signal?.reason)))
+    }) as unknown as typeof fetch
+    const saving = serviceBackend(hung).save(draft())
+    expect(asked[0]!.signal).toBeInstanceOf(AbortSignal)
+    asked[0]!.signal!.dispatchEvent(new Event('abort'))
+    await expect(saving).rejects.toBeInstanceOf(NotSavedYet)
   })
 })

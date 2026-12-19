@@ -7,9 +7,14 @@
 /** The longest closing or quitting waits for the page. */
 const FLUSH_TIMEOUT_MS = 3000;
 
+/** A draft id as the page makes them, for the log: anything else the page says isn't written there. */
+const DRAFT_ID = /^[A-Za-z0-9-]{1,64}$/;
+
 /**
- * Asks pages to save their drafts. `flush(webContents)` sends 'mail:flush-drafts' with a number and resolves true once
- * the page answers it (`done(number)`, from 'mail:drafts-flushed'), false after `timeoutMs`, or at once with no page.
+ * Asks pages to save their drafts. `flush(webContents)` sends 'mail:flush-drafts' with a number and resolves
+ * `{ answered: true, unsaved }` once the page answers it (`done(number, unsaved)`, from 'mail:drafts-flushed': the ids
+ * of drafts the service didn't take, kept in the page's own storage until it does), `{ answered: false }` after
+ * `timeoutMs`, or at once with no page.
  */
 function createDraftFlush({ timeoutMs = FLUSH_TIMEOUT_MS, timers = { setTimeout, clearTimeout } } = {}) {
   let next = 0;
@@ -17,28 +22,30 @@ function createDraftFlush({ timeoutMs = FLUSH_TIMEOUT_MS, timers = { setTimeout,
   const waiting = new Map();
   return {
     flush(webContents) {
-      if (!webContents || webContents.isDestroyed?.()) return Promise.resolve(false);
+      if (!webContents || webContents.isDestroyed?.()) return Promise.resolve({ answered: false, unsaved: [] });
       const id = ++next;
       return new Promise(resolve => {
         let timer = null;
-        const end = saved => {
+        const end = result => {
           if (!waiting.has(id)) return;
           timers.clearTimeout(timer);
           waiting.delete(id);
-          resolve(saved);
+          resolve(result);
         };
         waiting.set(id, end);
-        timer = timers.setTimeout(() => end(false), timeoutMs);
+        const unanswered = () => end({ answered: false, unsaved: [] });
+        timer = timers.setTimeout(unanswered, timeoutMs);
         try {
           webContents.send('mail:flush-drafts', id);
         } catch {
-          end(false);
+          unanswered();
         }
       });
     },
-    /** The page's answer: its drafts are saved. Any other number is ignored. */
-    done(id) {
-      waiting.get(id)?.(true);
+    /** The page's answer: its drafts are saved, but for `unsaved` (ids only kept). Any other number is ignored. */
+    done(id, unsaved) {
+      const ids = Array.isArray(unsaved) ? unsaved.filter(u => typeof u === 'string' && DRAFT_ID.test(u)).slice(0, 50) : [];
+      waiting.get(id)?.({ answered: true, unsaved: ids });
     },
     /** How many flushes wait for an answer. */
     get pending() {

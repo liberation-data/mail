@@ -9,7 +9,7 @@ import { Editor } from '@liberation-data/desk/editor'
 import { answeredMessage, appendOriginal, standInDraft, replySubject, composeRoute, fromAccount, quotedOriginal, replyRecipients, startingBody, streamDraft } from './compose'
 import { loadBodies, SOURCE } from './source'
 import { originalRoute, outbox, takenBack } from './outbox'
-import { answers, draftIdOf, drafts, isBlank, liveDraft, triesBefore } from './drafts'
+import { asWritten, draftIdOf, drafts, isBlank, liveDraft, triesBefore } from './drafts'
 import { deleteDraft } from './draftsView'
 import type { Draft } from './drafts'
 import { canSendFrom, useAccounts } from './accounts'
@@ -361,10 +361,12 @@ export function Compose() {
   const replying = mode === 'reply' || mode === 'replyAll'
   const [chosen, setChosen] = useState<string | null>(() => restored?.message.account ?? kept?.account ?? null)
   // A reply's own thread is the one holding the message it answers: a conversation's newest may be another account's.
+  // One opened again goes from the account it was written from (kept with its draft, or its Outbox entry), as it
+  // answers the message it was written to.
   const answering = replying ? answeredMessage(thread) : undefined
-  const threadAccount = (answering && accountHolding(answering.id)) ?? thread?.account
+  const threadAccount = asWritten(restored?.message.account ?? kept?.account, (answering && accountHolding(answering.id)) ?? thread?.account)
   // The message it answers, as when it was written if it was (a kept draft, or one from the Outbox).
-  const inReplyTo = replying ? answers(restored?.message.inReplyTo ?? kept?.inReplyTo, answering?.id) : null
+  const inReplyTo = replying ? asWritten(restored?.message.inReplyTo ?? kept?.inReplyTo, answering?.id) : null
   const from = fromAccount({ replying, threadAccount, chosen, startFrom, senders: senders.map(a => a.email) })
   const fromLabel = (email: string) => {
     const name = senders.find(a => a.email === email)?.name

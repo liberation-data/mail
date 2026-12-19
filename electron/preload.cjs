@@ -10,8 +10,8 @@
 //   showLog()       shows the app's log file in the file manager
 //   openFile(id, name)  Quick Look's Open: the app fetches the attachment from the service, keeps it in a folder only
 //                   you can read, and opens it in the system's app for its kind; { ok } or { error } in words
-//   onFlushDrafts(fn)  closing the window or quitting: fn saves the drafts (a promise); the app waits for it, a few
-//                   seconds at most (draft-flush.cjs). Returns an unsubscribe
+//   onFlushDrafts(fn)  closing the window or quitting: fn saves the drafts (a promise of the ids of those the service
+//                   didn't take); the app waits for it, a few seconds at most (draft-flush.cjs). Returns an unsubscribe
 //   window          a Desk HostWindow ({ minimize, zoom, close, state, onState }) for <MenuBar frame={…}>: the window
 //                   has no system title bar (desk issue), so the page's menu bar drags it and draws its controls
 const { contextBridge, ipcRenderer } = require('electron');
@@ -65,13 +65,14 @@ contextBridge.exposeInMainWorld('mailNative', {
   openFile: (id, name) => ipcRenderer.invoke('mail:open-file', String(id), String(name)),
   // How many messages wait in the Outbox, so closing or quitting asks first.
   outbox: count => ipcRenderer.send('mail:outbox', count),
-  // Answered once fn's promise settles, saved or not: the app waits a few seconds at most anyway.
+  // Answered once fn's promise settles, saved or not, with the ids of drafts not saved (for the log): the app waits a
+  // few seconds at most anyway.
   onFlushDrafts: listener =>
     hear('mail:flush-drafts', id => {
       Promise.resolve()
         .then(() => listener())
-        .catch(() => {})
-        .finally(() => ipcRenderer.send('mail:drafts-flushed', id));
+        .then(unsaved => (Array.isArray(unsaved) ? unsaved.filter(u => typeof u === 'string') : []), () => [])
+        .then(unsaved => ipcRenderer.send('mail:drafts-flushed', id, unsaved));
     }),
   window: {
     minimize: () => ipcRenderer.send('mail:window', 'minimize'),

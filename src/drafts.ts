@@ -6,6 +6,11 @@
  *
  * A draft goes when its message has been sent (the service forgets it as the send succeeds; `forget` here), on
  * Discard, and when its window closes with nothing in it. A send that fails keeps it.
+ *
+ * A save the service can't take now (away, too slow, a 5xx) is tried again, as the draft is then, after 1 s, 2 s, 5 s
+ * and every 10 s while the draft is there; meanwhile its text is copied to the page's own storage (owner-only, in
+ * the app's profile), so it survives Mail quitting with the service away, and is saved from there at the next start.
+ * The copy is deleted once the service has it. One refused for good (409: sent; 404, 410: gone) isn't tried again.
  */
 import { useSyncExternalStore } from 'react'
 import type { ComposeMode } from './compose'
@@ -40,10 +45,19 @@ export interface Draft {
 /** Where drafts are kept: the service, or (the made-up mail, and tests) memory. */
 export interface DraftBackend {
   list(): Promise<Draft[]>
-  /** The draft as kept, or null if it wasn't (the service refused it, or couldn't be reached). */
+  /**
+   * The draft as kept, or null when it is refused for good (409: its message was sent; 404, 410: it is gone; one the
+   * service can't keep). Rejects (`NotSavedYet`) when it couldn't be saved now (away, too slow, a 5xx): tried again.
+   */
   save(draft: Draft): Promise<Draft | null>
   remove(id: string): Promise<void>
 }
+
+/** A save that couldn't be made now, and is tried again: the service away, too slow, or failing (5xx, 408, 429). */
+export class NotSavedYet extends Error {}
+
+/** How long a save waits for the service. */
+export const SAVE_TIMEOUT_MS = 10_000
 
 /** The Mail service's drafts (GET /api/drafts, PUT and DELETE /api/drafts/<id>). */
 export function serviceBackend(fetcher: typeof fetch = fetch): DraftBackend {
@@ -58,10 +72,13 @@ export function serviceBackend(fetcher: typeof fetch = fetch): DraftBackend {
       try {
         // keepalive: a save made as the page goes (pagehide) still reaches the service.
         const body = JSON.stringify(draft)
-        const res = await fetcher(url(draft.id), { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body, keepalive: body.length < 60_000 })
-        return res.ok ? ((await res.json()) as Draft) : null
-      } catch {
+        const signal = AbortSignal.timeout(SAVE_TIMEOUT_MS)
+        const res = await fetcher(url(draft.id), { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body, keepalive: body.length < 60_000, signal })
+        if (res.ok) return (await res.json()) as Draft
+        if (res.status >= 500 || res.status === 408 || res.status === 429) throw new NotSavedYet(`HTTP ${res.status}`)
         return null
+      } catch (e) {
+        throw e instanceof NotSavedYet ? e : new NotSavedYet('not reached')
       }
     },
     async remove(id) {
@@ -94,6 +111,52 @@ export function memoryBackend(now = () => Date.now()): DraftBackend & { readonly
 /** How long after the last change a draft is saved. */
 export const SAVE_AFTER_MS = 1000
 
+/** A failed save is tried again after these, the last repeated while the draft is there. */
+export const RETRY_MS: readonly number[] = [1000, 2000, 5000, 10_000]
+
+/**
+ * Last-resort copies of drafts the service couldn't take: kept until it has, so a draft survives Mail quitting with
+ * the service away. Never thrown from (storage full, or none).
+ */
+export interface LocalCopies {
+  put(draft: Draft): void
+  remove(id: string): void
+  list(): Draft[]
+}
+
+const COPY_KEY = 'mail.draftCopy:'
+
+/** Copies in the page's localStorage: in the app's profile, which only its owner can read (the desktop app's is 0700). */
+export function storageCopies(storage: () => Storage | undefined = () => globalThis.localStorage): LocalCopies {
+  const quietly = <T>(f: (s: Storage) => T, otherwise: T): T => {
+    try {
+      const s = storage()
+      return s ? f(s) : otherwise
+    } catch {
+      return otherwise
+    }
+  }
+  return {
+    put: d => quietly(s => s.setItem(COPY_KEY + d.id, JSON.stringify(d)), undefined),
+    remove: id => quietly(s => s.removeItem(COPY_KEY + id), undefined),
+    list: () =>
+      quietly(s => {
+        const found: Draft[] = []
+        for (let i = 0; i < s.length; i++) {
+          const key = s.key(i)
+          if (!key?.startsWith(COPY_KEY)) continue
+          try {
+            const d = JSON.parse(s.getItem(key) ?? '') as Draft
+            if (d && typeof d === 'object' && d.id === key.slice(COPY_KEY.length) && typeof d.html === 'string') found.push(d)
+          } catch {
+            // Not one of ours as it should be: left alone.
+          }
+        }
+        return found
+      }, []),
+  }
+}
+
 /** Nothing written in it: no one to send to, no subject, no words, no files. */
 export const isBlank = (d: Pick<Draft, 'to' | 'cc' | 'bcc' | 'subject' | 'html' | 'attachments'>): boolean =>
   !d.to.trim() && !d.cc.trim() && !d.bcc.trim() && !d.subject.trim() && !d.attachments.length && !textOf(d.html).trim()
@@ -121,11 +184,11 @@ export function textOf(html: string): string {
 export const triesBefore = (d: Pick<Draft, 'sendId'> | undefined): number => (d?.sendId ? 1 : 0)
 
 /**
- * The message a reply answers: the one it answered when it was written (`before`: kept with its draft, or in its
- * Outbox entry), else the conversation's as it is `now`. So a reply opened again goes as the reply it was, though its
- * conversation isn't loaded or has had a newer message since.
+ * What a reply was written with (the message it answers, the account it goes from): as when it was written
+ * (`before`: kept with its draft, or in its Outbox entry), else the conversation's as it is `now`. So a reply opened
+ * again goes as the reply it was, though its conversation isn't loaded or has had a newer message since.
  */
-export const answers = (before: string | null | undefined, now: string | undefined): string | null => before ?? now ?? null
+export const asWritten = (before: string | null | undefined, now: string | null | undefined): string | null => before ?? now ?? null
 
 /**
  * Compose's draft as it is when read (saved): the fields of its last render, and what changes without one, read then:
@@ -137,7 +200,7 @@ export const liveDraft =
   (): Draft => ({ ...fields.current, ...live() })
 
 /** The drafts of one app: the list, and each window's saves. Made separately in tests, with their own backend and clock. */
-export function createDrafts({ backend, delay = SAVE_AFTER_MS }: { backend: DraftBackend; delay?: number }) {
+export function createDrafts({ backend, delay = SAVE_AFTER_MS, copies }: { backend: DraftBackend; delay?: number; copies?: LocalCopies }) {
   let items: readonly Draft[] = []
   const listeners = new Set<() => void>()
   /** Each draft's change not yet saved: how to read it as it is now. */
@@ -147,6 +210,29 @@ export function createDrafts({ backend, delay = SAVE_AFTER_MS }: { backend: Draf
   const chains = new Map<string, Promise<unknown>>()
   /** Drafts discarded or sent: a save still to come for one is dropped. */
   const gone = new Set<string>()
+  /** Each draft's saves that failed in a row, for how long to wait before the next try. */
+  const failures = new Map<string, number>()
+  /** Drafts waiting only for a failed save to be tried again (no change since): not shown as changed again. */
+  const retries = new Set<string>()
+  /**
+   * Each draft's last local copy (a count, and the save it copies if it is one on its way): a save removes the copy
+   * only if it read the draft after the copy was made, or is the save copied.
+   */
+  const copied = new Map<string, { readonly made: number; readonly of?: Draft }>()
+  let copiesMade = 0
+  /** Each draft's save on its way, as it was read: copied if Mail quits before the service has answered it. */
+  const saving = new Map<string, Draft>()
+  const copy = (d: Draft, of?: Draft) => {
+    if (!copies) return
+    copies.put({ ...d, modifiedAt: Math.max(d.modifiedAt, Date.now()) })
+    copied.set(d.id, { made: ++copiesMade, of })
+  }
+  const uncopy = (id: string, readAfter = Infinity, saved?: Draft) => {
+    const c = copied.get(id)
+    if (c && c.made > readAfter && c.of !== saved) return
+    copied.delete(id)
+    copies?.remove(id)
+  }
   /** Windows closing, each draft's last step: run a moment later, unless the window comes back (React's StrictMode remounts). */
   const closings = new Map<string, { readonly timer: ReturnType<typeof setTimeout>; readonly run: () => void }>()
   const runClosings = () => {
@@ -177,11 +263,33 @@ export function createDrafts({ backend, delay = SAVE_AFTER_MS }: { backend: Draf
     pending.delete(id)
     if (!read || gone.has(id)) return chains.get(id)?.then(() => {}) ?? Promise.resolve()
     const draft = read()
-    // Shown at once, the service's time following once it is kept.
-    put({ ...draft, modifiedAt: Math.max(draft.modifiedAt, Date.now()) })
+    const readAfter = copiesMade
+    saving.set(id, draft)
+    // Shown at once, the service's time following once it is kept; a try again changes nothing to show.
+    if (!retries.delete(id)) put({ ...draft, modifiedAt: Math.max(draft.modifiedAt, Date.now()) })
     return chain(id, async () => {
       if (gone.has(id)) return
-      const kept = await backend.save(draft)
+      let kept: Draft | null
+      try {
+        kept = await backend.save(draft)
+      } catch {
+        if (saving.get(id) === draft) saving.delete(id)
+        if (gone.has(id)) return
+        // Kept here until the service has it, and tried again as it is then (a newer change is saved as its own).
+        copy(pending.get(id)?.() ?? draft)
+        if (!pending.has(id)) {
+          pending.set(id, read)
+          retries.add(id)
+        }
+        const failed = (failures.get(id) ?? 0) + 1
+        failures.set(id, failed)
+        if (!timers.has(id)) timers.set(id, setTimeout(() => void save(id), RETRY_MS[Math.min(failed, RETRY_MS.length) - 1]))
+        return
+      }
+      if (saving.get(id) === draft) saving.delete(id)
+      failures.delete(id)
+      // Kept, or refused for good (sent, gone): either way no copy is needed.
+      uncopy(id, readAfter, draft)
       if (kept && !gone.has(id)) put(kept)
     })
   }
@@ -192,6 +300,10 @@ export function createDrafts({ backend, delay = SAVE_AFTER_MS }: { backend: Draf
     clearTimeout(timers.get(id))
     timers.delete(id)
     pending.delete(id)
+    failures.delete(id)
+    retries.delete(id)
+    saving.delete(id)
+    uncopy(id)
     drop(id)
     return chain(id, () => backend.remove(id))
   }
@@ -204,23 +316,45 @@ export function createDrafts({ backend, delay = SAVE_AFTER_MS }: { backend: Draf
     /** The drafts kept, read once at start (and again if asked). */
     async load(): Promise<readonly Draft[]> {
       const list = await backend.list()
-      // A draft changed here since is newer than what was read.
-      set([...list.filter(d => !pending.has(d.id) && !gone.has(d.id) && !items.some(x => x.id === d.id)), ...items].sort((a, b) => b.modifiedAt - a.modifiedAt))
+      // A draft changed here since is newer than what was read; a copy kept here when the service was away (Mail quit
+      // before it came back) is newer than the service's, and is saved to it now.
+      const fresh = (d: Draft) => !pending.has(d.id) && !gone.has(d.id) && !items.some(x => x.id === d.id)
+      const kept = (copies?.list() ?? []).filter(fresh)
+      for (const d of kept) {
+        copied.set(d.id, { made: ++copiesMade })
+        pending.set(d.id, () => d)
+        timers.set(d.id, setTimeout(() => void save(d.id), 0))
+      }
+      const copiedIds = new Set(kept.map(d => d.id))
+      set([...kept, ...list.filter(d => fresh(d) && !copiedIds.has(d.id)), ...items].sort((a, b) => b.modifiedAt - a.modifiedAt))
       return items
     },
     /** A change to a draft: it is saved `delay` after the last one, as `read` gives it then. */
     change(id: string, read: () => Draft) {
       gone.delete(id)
+      retries.delete(id)
       pending.set(id, read)
       clearTimeout(timers.get(id))
       timers.set(id, setTimeout(() => void save(id), delay))
     },
     /** Saves a draft's change now (its window closing, a send): resolves once it is kept. */
     flush: (id: string) => save(id),
-    /** Every change not yet saved, now (Mail quitting, the page going): resolves once all are kept. */
-    flushAll(): Promise<void> {
+    /**
+     * Every change not yet saved, now (Mail quitting, the page going), each copied here first in case the service
+     * doesn't answer in time. Resolves once each is kept or has failed, with the ids of those the service didn't take.
+     */
+    flushAll(): Promise<string[]> {
       runClosings()
-      return Promise.all([...new Set([...pending.keys(), ...chains.keys()])].map(id => save(id))).then(() => {})
+      for (const id of new Set([...pending.keys(), ...saving.keys()])) {
+        const read = pending.get(id)
+        const onItsWay = saving.get(id)
+        if (gone.has(id)) continue
+        if (read) copy(read())
+        else if (onItsWay) copy(onItsWay, onItsWay)
+      }
+      return Promise.all([...new Set([...pending.keys(), ...chains.keys()])].map(id => save(id))).then(() =>
+        [...pending.keys()].filter(id => !gone.has(id)),
+      )
     },
     /** A window showing the draft has opened: listed as open at once, and a closing of it just before is called off. */
     opened(id: string) {
@@ -295,4 +429,4 @@ export async function reopenDrafts(drafts: Drafts, open: (route: string) => void
 }
 
 /** The app's drafts: the service's with real mail; the made-up mail's are kept only while the page is open. */
-export const drafts = createDrafts({ backend: SOURCE === 'service' ? serviceBackend() : memoryBackend() })
+export const drafts = createDrafts(SOURCE === 'service' ? { backend: serviceBackend(), copies: storageCopies() } : { backend: memoryBackend() })

@@ -334,8 +334,8 @@ function createWindow() {
     if (!outboxGuard.mayLeave(quitting ? 'quit' : 'close')) return event.preventDefault();
     if (draftsSaved || quitSaved) return;
     event.preventDefault();
-    void draftFlush.flush(win.webContents).then(saved => {
-      if (!saved) log('Closing: the page did not confirm its drafts were saved');
+    void draftFlush.flush(win.webContents).then(flushed => {
+      logFlush('Closing', flushed);
       draftsSaved = true;
       if (!win.isDestroyed()) win.close();
     });
@@ -404,9 +404,14 @@ const fromPage = event => ownPage(event.senderFrame?.url, page);
 
 // Drafts not yet saved: closing the window or quitting asks the page to save them first, and waits (draft-flush.cjs).
 const draftFlush = createDraftFlush();
-ipcMain.on('mail:drafts-flushed', (event, id) => {
-  if (fromPage(event)) draftFlush.done(id);
+ipcMain.on('mail:drafts-flushed', (event, id, unsaved) => {
+  if (fromPage(event)) draftFlush.done(id, unsaved);
 });
+/** What a flush left unsaved, in the log by draft id only. */
+const logFlush = (when, { answered, unsaved }) => {
+  if (!answered) log(`${when}: the page did not confirm its drafts were saved`);
+  else if (unsaved.length) log(`${when}: the Mail service didn't take ${unsaved.length} draft(s), kept in the page's storage until it does:`, unsaved.join(' '));
+};
 /** Quitting has had the page save its drafts: its window closes without asking again. */
 let quitSaved = false;
 
@@ -547,9 +552,9 @@ app.on('before-quit', event => {
   quitting = true;
   log('Quitting');
   // The page's drafts saved first, while the service is still there to keep them.
-  draftFlush.flush(mainWindow?.webContents).then(saved => {
+  draftFlush.flush(mainWindow?.webContents).then(flushed => {
     quitSaved = true;
-    if (!saved && mainWindow) log('Quitting: the page did not confirm its drafts were saved');
+    if (mainWindow) logFlush('Quitting', flushed);
     devServer?.kill('SIGTERM');
     const child = service.owned ? service.child : null;
     if (child) log('Stopping the Mail service', `(pid ${child.pid})`);

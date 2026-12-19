@@ -19,7 +19,7 @@ describe('saving drafts before closing or quitting', () => {
   it('waits for the page to say its drafts are saved', async () => {
     const f = createDraftFlush()
     const p = page(id => queueMicrotask(() => f.done(id)))
-    await expect(f.flush(p)).resolves.toBe(true)
+    await expect(f.flush(p)).resolves.toEqual({ answered: true, unsaved: [] })
     expect(p.sent).toEqual([['mail:flush-drafts', 1]])
     expect(f.pending).toBe(0)
   })
@@ -32,7 +32,7 @@ describe('saving drafts before closing or quitting', () => {
       vi.advanceTimersByTime(2999)
       expect(f.pending).toBe(1)
       vi.advanceTimersByTime(1)
-      await expect(flushed).resolves.toBe(false)
+      await expect(flushed).resolves.toEqual({ answered: false, unsaved: [] })
       expect(f.pending).toBe(0)
     } finally {
       vi.useRealTimers()
@@ -41,14 +41,21 @@ describe('saving drafts before closing or quitting', () => {
 
   it('goes on at once with no page, or a page that is gone', async () => {
     const f = createDraftFlush()
-    await expect(f.flush(null)).resolves.toBe(false)
-    await expect(f.flush({ isDestroyed: () => true, send() {} })).resolves.toBe(false)
-    await expect(f.flush({ isDestroyed: () => false, send() { throw new Error('gone') } })).resolves.toBe(false)
+    const none = { answered: false, unsaved: [] }
+    await expect(f.flush(null)).resolves.toEqual(none)
+    await expect(f.flush({ isDestroyed: () => true, send() {} })).resolves.toEqual(none)
+    await expect(f.flush({ isDestroyed: () => false, send() { throw new Error('gone') } })).resolves.toEqual(none)
   })
 
   it('takes only the answer to its own question', async () => {
     const f = createDraftFlush({ timeoutMs: 50 })
     const p = page(() => f.done(99))
-    await expect(f.flush(p)).resolves.toBe(false)
+    await expect(f.flush(p)).resolves.toEqual({ answered: false, unsaved: [] })
+  })
+
+  it('passes on the ids of drafts the service did not take, and nothing else the page says, for the log', async () => {
+    const f = createDraftFlush()
+    const p = page(id => queueMicrotask(() => f.done(id, ['d-0000000000000001', 'Dear Tess, the plan', 7, 'x'.repeat(65)])))
+    await expect(f.flush(p)).resolves.toEqual({ answered: true, unsaved: ['d-0000000000000001'] })
   })
 })

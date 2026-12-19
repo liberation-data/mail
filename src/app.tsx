@@ -74,7 +74,7 @@ live.mailDrafts = (() => {
   const offSent = outbox.watch(({ kind, item }) => {
     if (kind === 'sent' && item.message.draft) void drafts.sent(item.message.draft)
   })
-  const native = (globalThis as { mailNative?: { onFlushDrafts?: (save: () => Promise<void>) => () => void } }).mailNative
+  const native = (globalThis as { mailNative?: { onFlushDrafts?: (save: () => Promise<string[]>) => () => void } }).mailNative
   const offFlush = native?.onFlushDrafts?.(() => drafts.flushAll())
   const away = () => void drafts.flushAll()
   globalThis.addEventListener?.('pagehide', away)

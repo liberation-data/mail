@@ -69,11 +69,17 @@ describe('preload: saving drafts before closing or quitting', () => {
     expect(sent.filter(([c]) => c === 'mail:drafts-flushed')).toEqual([])
     saved()
     await new Promise(r => setImmediate(r))
-    expect(sent.filter(([c]) => c === 'mail:drafts-flushed')).toEqual([['mail:drafts-flushed', 4]])
+    expect(sent.filter(([c]) => c === 'mail:drafts-flushed')).toEqual([['mail:drafts-flushed', 4, []]])
+
+    // The service away: the ids of the drafts it didn't take, for the app's log.
+    native.onFlushDrafts(() => Promise.resolve(['d-0000000000000001', 7]))
+    heard['mail:flush-drafts']({}, 6)
+    await new Promise(r => setImmediate(r))
+    expect(sent.filter(([c]) => c === 'mail:drafts-flushed').at(-1)).toEqual(['mail:drafts-flushed', 6, ['d-0000000000000001']])
 
     native.onFlushDrafts(() => Promise.reject(new Error('service away')))
     heard['mail:flush-drafts']({}, 5)
     await new Promise(r => setImmediate(r))
-    expect(sent.filter(([c]) => c === 'mail:drafts-flushed').at(-1)).toEqual(['mail:drafts-flushed', 5])
+    expect(sent.filter(([c]) => c === 'mail:drafts-flushed').at(-1)).toEqual(['mail:drafts-flushed', 5, []])
   })
 })
