@@ -728,7 +728,7 @@ describe('Compose, in its window', () => {
     const plain = (sent: string) => {
       const page = new DOMParser().parseFromString(sent, 'text/html').body
       expect(new Set([...page.querySelectorAll('*')].map(e => e.localName))).toEqual(new Set(['p', 'strong', 'a', 'ul', 'li']))
-      expect(new Set([...page.querySelectorAll('*')].flatMap(e => [...e.attributes].map(a => a.name)))).toEqual(new Set(['href']))
+      expect(new Set([...page.querySelectorAll('*')].flatMap(e => [...e.attributes].map(a => a.name)))).toEqual(new Set(['href', 'rel'])) // The editor's own `rel`, as on any link.
     }
     const { form } = open('server-draft:m-web')
     fireEvent.submit(form())
