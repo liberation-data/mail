@@ -124,17 +124,18 @@ class ImapOutbox(
                 transport.connect(host, port, smtpUsername(), password)
             } catch (e: AuthenticationFailedException) {
                 // Only a permanent refusal (5xx, as 535) says the password is wrong; a 4xx (454: try again later) is
-                // the server's trouble, not this send's, and so is a connection lost meanwhile (Angus's code -1): nothing
-                // went, and the next send tries again. The exception's message is the server's own words, so the code is
+                // the server's trouble, not this send's, and so is a connection lost meanwhile (Angus's code -1, or 0 when it
+                // failed or the answer didn't come in time): nothing went, and the next send tries again. The exception's message is the server's own words, so the code is
                 // read from the transport.
                 val code = transport.lastReturnCode
-                if (code == -1) throw NotSentException("Nothing was sent: $service couldn't take Mail's sign-in just now. Try again in a moment.")
+                if (code <= 0) throw NotSentException("Nothing was sent: $service couldn't take Mail's sign-in just now. Try again in a moment.")
                 if (code in 400..499) throw NotSentException("Nothing was sent: $service couldn't take Mail's sign-in just now (SMTP $code). Try again in a moment.")
                 refusedPassword = password.hashCode()
                 // The round then tells the window ([org.liberationdata.mail.accounts.AccountRun.state]).
                 syncSoon()
                 throw SendRefusedException(refusedWords())
             } catch (e: MessagingException) {
+                log("$service: couldn't sign in to send (${(e.cause ?: e).javaClass.simpleName})")
                 throw NotSentException("Nothing was sent: " + ImapConnection.explain(e, settings, host, port).message)
             }
             // Too little time left to hand it over and hear back: it could go after the app has stopped waiting.
@@ -149,7 +150,7 @@ class ImapOutbox(
                 val codes = chain.mapNotNull { (it as? SMTPSendFailedException)?.returnCode ?: (it as? SMTPAddressFailedException)?.returnCode } +
                     listOfNotNull(transport.lastReturnCode.takeIf { chain.none { c -> c is SMTPSendFailedException || c is SMTPAddressFailedException } })
                 if (codes.isEmpty() || codes.any { it !in 400..599 }) {
-                    throw SendUncertainException("the connection to $service was lost while sending (no reply)")
+                    throw SendUncertainException("the connection to $service was lost while sending")
                 }
                 val bad = e.invalidAddresses.orEmpty().map { (it as? InternetAddress)?.address ?: it.toString() }
                 val code = codes.first()
@@ -157,7 +158,7 @@ class ImapOutbox(
                 else NotSentException("$service turned the message down (SMTP $code), so nothing was sent. Try again later, or send it from $service itself.")
             } catch (e: MessagingException) {
                 // The connection went while the message was being handed over: it may have gone.
-                throw SendUncertainException("the connection to $service was lost while sending (${(e.cause ?: e).javaClass.simpleName})")
+                throw SendUncertainException("the connection to $service was lost while sending", e.cause ?: e)
             }
         } finally {
             runCatching { transport.close() }

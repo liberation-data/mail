@@ -173,7 +173,7 @@ class ApiSendTest {
         assertEquals(ended, said(GmailException(401, "Gmail HTTP 401: authError")))
         // Google down, or no connection to it.
         assertEquals("Gmail couldn't check Mail's sign-in just now. Nothing was sent; try again in a moment.", said(IllegalStateException("Refreshing the OAuth token failed: HTTP 503 ")))
-        assertEquals("Mail couldn't reach Gmail (ConnectException). Nothing was sent; try again.", said(java.net.ConnectException()))
+        assertEquals("Mail couldn't reach Gmail. Nothing was sent; try again.", said(java.net.ConnectException()))
         // A rate limit that outlasted the tries is a 403 too.
         assertEquals("Gmail didn't send it (HTTP 403). Try again in a moment.", said(GmailException(403, "Gmail HTTP 403 userRateLimitExceeded after 2 attempts")))
     }

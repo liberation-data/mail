@@ -21,6 +21,7 @@ import org.liberationdata.mail.imap.ImapOutbox
 import org.liberationdata.mail.imap.ImapRequest
 import org.liberationdata.mail.imap.ImapSettings
 import org.liberationdata.mail.imap.ImapSettingsException
+import org.liberationdata.mail.imap.ImapSignInException
 import org.liberationdata.mail.imap.ImapSync
 import org.liberationdata.mail.imap.Presets
 import org.liberationdata.mail.pictures.CrlFetcher
@@ -146,12 +147,13 @@ class AccountRun(
     @Volatile private var ended = 0
     /** Why the last round failed; null when it worked, and while one runs. */
     @Volatile private var problem: SyncProblem? = null
-    /** Whether the provider turned its sign-in down in the last round to say, Gmail's too; kept while the next one runs. */
-    @Volatile private var signInEnded = false
+    /** The [state] of a sign-in the last round to say found ended: refused (Gmail's too), or signed-out with no password kept (a locked keyring: no server refused it). Kept while the next one runs. */
+    @Volatile private var signInEnded: String? = null
 
-    /** Whether its provider takes the sign-in Mail has, as the API says it ([AccountView]): signed-in, refused or send-refused. */
+    /** Whether its provider takes the sign-in Mail has, as the API says it ([AccountView]): signed-in, signed-out, refused or send-refused. */
     val state: String get() = when {
-        refused() || signInEnded -> "refused"
+        refused() -> "refused"
+        signInEnded != null -> signInEnded!!
         sendRefused() -> "send-refused"
         else -> "signed-in"
     }
@@ -178,7 +180,7 @@ class AccountRun(
                     val started = System.currentTimeMillis()
                     engine.run()
                     newMail?.roundDone(started)
-                    signInEnded = false
+                    signInEnded = null
                     tellState()
                     ended = begun
                     // Left for after the next round when one is asked for meanwhile: new mail goes first.
@@ -187,9 +189,9 @@ class AccountRun(
                     break
                 } catch (e: Exception) {
                     problem = SyncProblem.of(e)
-                    if (problem == SyncProblem.SIGN_IN) signInEnded = true
+                    if (problem == SyncProblem.SIGN_IN) signInEnded = if ((e as? ImapSignInException)?.noPassword == true) "signed-out" else "refused"
                     tellState()
-                    log("Sync failed for $email: ${e.javaClass.simpleName}: ${e.message}")
+                    log("Sync failed for $email: ${e.javaClass.simpleName}: ${e.message}${e.cause?.let { " (${it.javaClass.simpleName})" }.orEmpty()}")
                 }
                 ended = begun
                 // Turned away (a rate limit, its sign-in): what was asked for meanwhile waits for the usual round too.
@@ -539,9 +541,10 @@ class Accounts(
         signInState = SignInState("waiting")
         return google.start { result ->
             val added = result.mapCatching { add(it) }
+            added.exceptionOrNull()?.let { log("A sign-in didn't finish (${(it.cause ?: it).javaClass.simpleName})") }
             if (latest === attempt) signInState = added.fold(
                 { SignInState("signed-in", email = it.email) },
-                { SignInState("failed", error = (it as? SignInFailed)?.message ?: "Mail couldn't finish signing in (${it.javaClass.simpleName}).") },
+                { SignInState("failed", error = (it as? SignInFailed)?.message ?: "Mail couldn't finish signing in. Try again in a moment.") },
             )
             done(added)
         }

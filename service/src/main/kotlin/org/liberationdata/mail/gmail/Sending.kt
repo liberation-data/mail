@@ -242,6 +242,6 @@ class OnceOutbox(
     private fun look(account: String, sendId: String): String? = try {
         find(account, sendId)
     } catch (e: Exception) {
-        throw SendUncertainException("$service couldn't be asked whether it went: ${e.javaClass.simpleName}")
+        throw SendUncertainException("$service couldn't be asked just now", e)
     }
 }

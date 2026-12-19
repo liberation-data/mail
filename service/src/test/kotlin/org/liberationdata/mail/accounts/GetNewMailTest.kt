@@ -277,6 +277,20 @@ class GetNewMailTest {
     }
 
     @Test
+    fun `a password that can't be read from the keyring is signed out, not one its server turned down`() {
+        val rounds = Rounds().apply { outcome = ImapSignInException("Mail has no password", refused = true, noPassword = true) }
+        val run = run(rounds, everyMillis = 10)
+        rounds.go.release(1)
+        until("the next round") { rounds.started.get() == 2 }
+        assertEquals("signed-out", run.state)
+        // The keyring unlocked again.
+        rounds.outcome = null
+        rounds.go.release(1)
+        until("the round after") { rounds.started.get() == 3 }
+        assertEquals("signed-in", run.state)
+    }
+
+    @Test
     fun `an account that doesn't sync isn't asked`() {
         val rounds = Rounds()
         val gmail = gmail()

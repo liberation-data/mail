@@ -88,7 +88,7 @@ import java.util.concurrent.TimeUnit
  *                                       GET /api/accounts says which
  *   GET /api/ready                      {service: "mail", ready: true}, at once: that the service answers (counts nothing)
  *   GET /api/sync/status[?light=1]      counts, progress, the last historyId; light=1 without the counts (stored,
- *                                       places and content.stored null): each account's state (signed-in, refused or
+ *                                       places and content.stored null): each account's state (signed-in, signed-out, refused or
  *                                       send-refused), lastError, lastSyncAt and the like, at once
  *   POST /api/sync                      Get new mail: every signed-in account's sync at once; answers once they are done,
  *                                       or after 45 s, with those not checked: {failed: [{account, problem}]}, problem
@@ -235,6 +235,8 @@ class ApiServer(
     private val models: Models? = null,
     /** Told of each list page read (GET /api/threads?place=…), so the start's work waits for the window's first ones. */
     private val firstPages: FirstPages? = null,
+    /** Told what kind of failure an answer says in words: an exception's class, never its message. */
+    private val log: (String) -> Unit = ::println,
 ) {
     /** The accounts whose mail is shown. */
     private fun shown(): Set<String> = accounts?.ids()?.toSet() ?: setOfNotNull(sync?.account ?: store.accounts().firstOrNull()?.id)
@@ -263,7 +265,8 @@ class ApiServer(
             } catch (_: IOException) {
                 // The window went away mid-answer.
             } catch (e: Exception) {
-                runCatching { send(ex, 500, mapOf("error" to (e.javaClass.simpleName))) }
+                log("${ex.requestMethod} ${ex.httpContext.path} failed (${e.javaClass.simpleName})")
+                runCatching { send(ex, 500, mapOf("error" to "Something went wrong in Mail. Try again in a moment.")) }
             } finally {
                 ex.close()
                 if (placePage) firstPages!!.end()
@@ -543,8 +546,14 @@ class ApiServer(
             } catch (e: ChangeFailedException) {
                 mapOf("id" to id, "error" to e.message)
             } catch (e: Exception) {
-                // Never a token or a body: the class only.
-                mapOf("id" to id, "error" to "Mail couldn't make the change (${e.javaClass.simpleName}).")
+                // Never a token or a body: the class only, and that in the log.
+                log("A change to ${Ids.emailOf(thread.account)} failed (${e.javaClass.simpleName})")
+                val service = accounts?.serviceOf(thread.account) ?: "Gmail"
+                mapOf("id" to id, "error" to when (SyncProblem.of(e)) {
+                    SyncProblem.SIGN_IN -> signInEnded(thread.account, service)
+                    SyncProblem.UNREACHABLE -> "Mail couldn't reach $service. Try again in a moment."
+                    else -> "Mail couldn't make the change. Try again in a moment."
+                })
             }
         }
         send(ex, 200, mapOf("failed" to failed))
@@ -693,12 +702,13 @@ class ApiServer(
         } catch (e: SendRefusedException) {
             send(ex, 400, mapOf("error" to e.message))
         } catch (e: SendUncertainException) {
+            log("A send from ${Ids.emailOf(account)} may have gone: ${e.message}${e.cause?.let { " (${it.javaClass.simpleName})" }.orEmpty()}")
             send(ex, 502, mapOf("error" to "Mail can't tell yet whether it went (${e.message}). Look in Sent; Send again won't send it twice.", "uncertain" to true))
         } catch (_: SendTooSlowException) {
             send(ex, 503, mapOf("error" to "$service was too slow to take it just now. Nothing was sent; try again in a moment."))
         } catch (e: GmailException) {
             val problem = SyncProblem.of(e)
-            if (problem == SyncProblem.SIGN_IN) return signInEnded(ex, account, service)
+            if (problem == SyncProblem.SIGN_IN) return send(ex, 502, mapOf("error" to signInEnded(account, service, ", so nothing was sent")))
             // A 403 that isn't a rate limit: the sign-in can't send, so waiting won't help.
             val why = if (e.status == 403 && problem != SyncProblem.LIMITED) "Mail's sign-in to Gmail may not allow sending; sign in again." else "Try again in a moment."
             send(ex, 502, mapOf("error" to "Gmail didn't send it (HTTP ${e.status}). $why"))
@@ -706,18 +716,19 @@ class ApiServer(
             // A send that surely didn't go (an IMAP account's SMTP server), already in words.
             send(ex, 502, mapOf("error" to e.message))
         } catch (e: IOException) {
-            send(ex, 502, mapOf("error" to "Mail couldn't reach $service (${e.javaClass.simpleName}). Nothing was sent; try again."))
+            log("A send from ${Ids.emailOf(account)} couldn't reach $service (${e.javaClass.simpleName})")
+            send(ex, 502, mapOf("error" to "Mail couldn't reach $service. Nothing was sent; try again."))
         } catch (e: IllegalStateException) {
             // OAuthToken's refresh, before anything was sent: the sign-in withdrawn, or Google down for the moment.
-            if (SyncProblem.of(e) == SyncProblem.SIGN_IN) return signInEnded(ex, account, service)
+            if (SyncProblem.of(e) == SyncProblem.SIGN_IN) return send(ex, 502, mapOf("error" to signInEnded(account, service, ", so nothing was sent")))
             send(ex, 502, mapOf("error" to "$service couldn't check Mail's sign-in just now. Nothing was sent; try again in a moment."))
         }
     }
 
-    /** A send that found [account]'s sign-in withdrawn: said so, and a round soon, for Settings to say the same. */
-    private fun signInEnded(ex: HttpExchange, account: String, service: String) {
+    /** What to say when a send or a change finds [account]'s sign-in withdrawn; and a round soon, for Settings to say the same. */
+    private fun signInEnded(account: String, service: String, so: String = ""): String {
         accounts?.run(account)?.syncSoon()
-        send(ex, 502, mapOf("error" to "$service no longer accepts Mail's sign-in, so nothing was sent. Sign in to ${Ids.emailOf(account)} again in Settings › Accounts."))
+        return "$service no longer accepts Mail's sign-in$so. Sign in to ${Ids.emailOf(account)} again in Settings › Accounts."
     }
 
     private fun shownThread(id: String, shown: Set<String>): ThreadNode? = store.thread(id)?.takeIf { it.account in shown && it.mailbox != null }

@@ -148,14 +148,17 @@ let told = new Set();
 function tellSignIn() {
   // Not on Mail's window while hidden, painting (handOver tells once it shows): a dialog there may never be seen. Once
   // it has shown, minimized or hidden too: the dialog is there when it comes back.
-  if (!mainShown() || E2E) return;
+  if (!mainShown() || E2E || quitting) return;
   const untold = signIn.refused.filter(a => !told.has(a.email));
   // One signed in to again since is told again if that sign-in ends too.
   told = new Set(signIn.refused.map(a => a.email));
   if (!untold.length) return;
   const win = mainWindow;
   void dialog.showMessageBox(win, svc.signInQuestion(untold)).then(({ response }) => {
-    if (response === 0 && !win.isDestroyed()) win.webContents.send('mail:open-accounts');
+    if (response !== 0 || win.isDestroyed() || quitting) return;
+    // Minimized or behind others when the dialog came: Settings is in it.
+    bringForward({ page: win, shown: true }, () => {});
+    win.webContents.send('mail:open-accounts');
   });
 }
 
@@ -186,7 +189,8 @@ async function startSignIn() {
     await shell.openExternal(url.toString());
     return { ok: true };
   } catch (error) {
-    return { error: `Mail couldn't start the sign-in (${error.message}).` };
+    log('Could not start the sign-in:', error.message);
+    return { error: 'Mail couldn’t start the sign-in. Try again in a moment.' };
   }
 }
 

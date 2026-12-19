@@ -180,6 +180,7 @@ class ImapAccountsTest {
     @Test
     fun `a sign-in the IMAP server can't check for now isn't the password turned down, and is tried again`() {
         var answer = "[UNAVAILABLE] Temporary authentication failure"
+        val asked = java.util.concurrent.atomic.AtomicInteger()
         ServerSocket(0).use { socket ->
             Thread {
                 while (true) {
@@ -193,7 +194,7 @@ class ImapAccountsTest {
                             val (tag, command) = (input.readLine() ?: break).split(' ').let { it[0] to it.getOrElse(1) { "" }.uppercase() }
                             when (command) {
                                 "CAPABILITY" -> { say("* CAPABILITY IMAP4rev1"); say("$tag OK") }
-                                "LOGIN" -> say("$tag NO $answer")
+                                "LOGIN" -> { asked.incrementAndGet(); say("$tag NO $answer") }
                                 else -> say("$tag OK")
                             }
                         }
@@ -201,8 +202,9 @@ class ImapAccountsTest {
                 }
             }.apply { isDaemon = true; start() }
             val settings = ImapSettings(Presets.OTHER, null, "127.0.0.1", socket.localPort, Security.NONE, username = email)
-            ImapConnection(settings, { password }).use { c ->
-                repeat(2) {
+            ImapConnection(settings, { password }, putOffMillis = 0).use { c ->
+                for (forNow in listOf(answer, "[ALERT] Too many simultaneous connections. (Failure)", "[LIMIT] Maximum number of connections from user+IP exceeded")) {
+                    answer = forNow
                     val e = assertFailsWith<ImapSignInException> { c.store() }
                     assertEquals("127.0.0.1 couldn't check Mail's sign-in just now. Try again in a moment.", e.message)
                     assertFalse(e.refused || c.refused)
@@ -211,6 +213,11 @@ class ImapAccountsTest {
                 assertTrue(assertFailsWith<ImapSignInException> { c.store() }.refused)
                 assertTrue(c.refused)
             }
+            // Many asking at once (a batch of bodies): one sign-in, not one each.
+            answer = "[UNAVAILABLE] Temporary authentication failure"
+            asked.set(0)
+            ImapConnection(settings, { password }).use { c -> repeat(20) { assertFalse(assertFailsWith<ImapSignInException> { c.store() }.refused) } }
+            assertEquals(1, asked.get())
         }
     }
 
