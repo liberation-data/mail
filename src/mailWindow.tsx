@@ -34,7 +34,7 @@ import { asConversations, backToInbox, moveBack, MOVE_BACK_LABEL, splitOff, SPLI
 import type { ViewId } from './store'
 import { modelDoes } from './models'
 import { archiveKey, Commands, isEditing, MODELS, ModelNote, peekPendingThread, SHOW_THREAD, takePendingThread, When } from './ui'
-import { loadMore, loadThrough, placeState, searchService, SOURCE, usePlaceFailed, usePlaceLoaded, usePlaceReaching, usePlaceTotal } from './source'
+import { loadMore, loadThrough, placeState, searchedFrom, searchService, SOURCE, usePlaceFailed, usePlaceLoaded, usePlaceReaching, usePlaceTotal } from './source'
 import { useNarrowedMedia } from './mediaQuery'
 import { anchorLeaving, anchorOn, cameBack, choosing, leavingBehind, listKey, opening, placeId, placeOfId, rowsPending as pendingRows, selectedIn, settled, unchosen } from './selection'
 import { isFieldKey } from './mailHtml'
@@ -192,10 +192,10 @@ export function MailWindow({
   )
   // `kept`: in an unread search, the result being read stays, or reading it would empty the list one by one.
   const localHits = useMemo(() => (searchFilters ? search(threads, searchFilters, kept) : null), [threads, searchFilters, kept])
-  // Real mail: the topic's words are searched in every body by the service, a moment after typing stops; the
-  // threads already here are searched meanwhile.
+  // Real mail: the topic's words are searched in every body by the service, and with none, a sender's mail listed, a
+  // moment after typing stops; the threads already here are searched meanwhile.
   const [remote, setRemote] = useState<{ readonly filters: Filters; readonly hits: readonly Hit[] } | null>(null)
-  const searchesService = SOURCE === 'service' && Boolean(searchFilters?.topic.length)
+  const searchesService = SOURCE === 'service' && searchFilters !== null && (searchFilters.topic.length > 0 || searchedFrom(searchFilters).length > 0)
   useEffect(() => {
     if (!searchesService || !searchFilters) return
     const abort = new AbortController()

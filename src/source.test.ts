@@ -1012,6 +1012,24 @@ describe('the service, live', () => {
     expect(asked.filter(u => u.endsWith('/bodies')).length).toBe(1)
   })
 
+  it('mail from you: asked for by your addresses, as "from me" or by one of them (#133)', async () => {
+    const sent = (id: string, email: string): HitJson => {
+      const t = thread({ id })
+      const from = { email, name: 'You' }
+      return { thread: { ...t, messages: t.messages!.map(m => ({ ...m, from })) }, score: 1, messageId: `${id}-m1`, passage: null, from, at: null }
+    }
+    const { f, asked } = fakeFetch({
+      '/api/threads?place=': () => ({ ...page([], null), me: 'me@example.org', mine: ['me@example.org', 'Work@example.org'] }),
+      '/api/search': url => ({ hits: url.includes('me%40') ? [sent('h1', 'me@example.org'), sent('h2', 'work@example.org')] : [sent('h2', 'work@example.org')] }),
+    })
+    await source.loadFromService(f)
+    const { understand } = await import('./search')
+    const search = async (q: string) => (await source.searchService(understand(q), undefined, f)).map(h => h.thread.id)
+    expect(await search('from me')).toEqual(['h1', 'h2'])
+    expect(await search('from:work@example.org')).toEqual(['h2'])
+    expect(asked.filter(u => u.startsWith('/api/search')).map(u => decodeURIComponent(u.split('&from=')[1]!))).toEqual(['me@example.org,work@example.org', 'work@example.org'])
+  })
+
   it('searches every body on the service, narrowed here by what it does not filter', async () => {
     const hit = (id: string, over: Partial<ThreadJson> = {}): HitJson => ({
       thread: thread({ id, ...over }),

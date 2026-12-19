@@ -1,4 +1,4 @@
-import { currentTime, knownPeople, person } from './data'
+import { currentTime, knownPeople, ME, ownAddresses, person } from './data'
 import type { Attachment, Thread } from './data'
 import { latest, newestFirst } from './store'
 
@@ -72,8 +72,8 @@ export function understand(query: string): Filters {
     const email = address[1]!
     query = ` ${query.toLowerCase()} `.replace(address[0], ' ')
     const ids = knownPeople().filter(p => p.email.toLowerCase() === email).map(p => p.id)
-    // Real mail's people are their addresses, so one not met yet is still that address.
-    from = { label: email, ids: ids.length ? ids : [email] }
+    // Real mail's people are their addresses, so one not met yet is still that address; your own are ME.
+    from = { label: email, ids: ownAddresses().has(email) ? [ME] : ids.length ? ids : [email] }
   }
   let q = ` ${query.toLowerCase().replace(/[?.,!]/g, ' ')} `
   const take = (re: RegExp): RegExpMatchArray | null => {
@@ -81,6 +81,8 @@ export function understand(query: string): Filters {
     if (m) q = q.replace(m[0], ' ')
     return m
   }
+  // "from me": the mail you sent, not a name with "me" in it (James).
+  if (!from && take(/ from (me|myself)(?= )/)) from = { label: 'Me', ids: [ME] }
   // "from a friend", "from my brother": the sender is the word after the article, not "a" (in every name).
   const f = from ? null : q.match(/ from (?:(?:the|a|an|my) )?([a-z&'.-]+(?: [a-z&'.-]+)?)/)
   if (f) {

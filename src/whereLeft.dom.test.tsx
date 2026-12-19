@@ -424,6 +424,15 @@ describe('Mail opens where it was left', () => {
     expect(reading()).toContain('in4')
   })
 
+  it('a search for a sender alone asks the service, which has their mail below the pages loaded too (issue #134)', async () => {
+    pageSize = 2
+    finds(0, 1, 5)
+    await start()
+    await searchFor('from:zoe@example.net')
+    await waitFor(() => expect(rows().map(r => short(r.dataset.thread))).toContain('in5'))
+    expect(vi.mocked(fetch).mock.calls.map(c => decodeURIComponent(String(c[0]))).filter(u => u.startsWith('/api/search'))).toEqual(['/api/search?q=&limit=200&from=zoe@example.net'])
+  })
+
   it('leaving a search selects what was selected before it, or the row that took its place, and reads nothing (issue #110)', async () => {
     mail[1]!.unread = mail[2]!.unread = mail[3]!.unread = true
     finds(1, 5)
