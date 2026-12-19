@@ -8,9 +8,18 @@ import type { Node as PMNode, Slice } from 'prosemirror-model'
 import { Plugin, PluginKey } from 'prosemirror-state'
 import type { EditorState, Transaction } from 'prosemirror-state'
 import { ME, person } from './data'
-import type { Thread } from './data'
+import type { Message, Named, Thread } from './data'
 
 export type ComposeMode = 'new' | 'reply' | 'replyAll' | 'forward'
+
+/** Who [m] is from and went to, by its own header; the made-up mail has none, and its people say. */
+function headerOf(m: Message): { from: Named; to: readonly Named[]; cc: readonly Named[] } {
+  if (m.header) return { ...m.header, from: m.header.from ?? { name: 'Unknown sender', email: '' } }
+  const cc = m.cc ?? []
+  return { from: { ...person(m.from), ...(m.fromName ? { name: m.fromName } : {}) }, to: m.to.filter(id => !cc.includes(id)).map(person), cc: cc.map(person) }
+}
+/** "Tess Calder <tess@harbourside.example>", or what there is of it. */
+const written = ({ name, email }: Named): string => (name && name !== email ? (email ? `${name} <${email}>` : name) : email)
 
 /**
  * The original, quoted from its plain text, as Apple Mail starts a reply or forward. Plain text because every
@@ -21,17 +30,18 @@ export type ComposeMode = 'new' | 'reply' | 'replyAll' | 'forward'
 export function quotedOriginal(mode: ComposeMode, thread: Thread | null | undefined, date: (iso: string) => string): string {
   const last = thread?.messages.at(-1)
   if (!thread || !last || mode === 'new' || last.loaded === false) return ''
-  const from = last.fromName ?? person(last.from).name
+  const { from, to, cc } = headerOf(last)
   if (mode === 'forward') {
     const headers = [
-      `From: ${from} <${person(last.from).email}>`,
+      `From: ${written(from)}`,
       `Subject: ${thread.subject}`,
       `Date: ${date(last.at)}`,
-      `To: ${last.to.map(x => person(x).name).join(', ')}`,
+      ...(to.length ? [`To: ${to.map(written).join(', ')}`] : []),
+      ...(cc.length ? [`Cc: ${cc.map(written).join(', ')}`] : []),
     ].join('\n')
     return `Begin forwarded message:\n\n${quote(`${headers}\n\n${last.body}`)}`
   }
-  return `On ${date(last.at)}, ${from} wrote:\n${quote(last.body)}`
+  return `On ${date(last.at)}, ${from.name ?? from.email} wrote:\n${quote(last.body)}`
 }
 
 /**
