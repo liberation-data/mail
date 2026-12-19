@@ -12,6 +12,14 @@ import type { Message, Named, Thread } from './data'
 
 export type ComposeMode = 'new' | 'reply' | 'replyAll' | 'forward'
 
+const FORWARD_LINE = 'Begin forwarded message:'
+
+/** Whether a forward's kept text [html] holds the message it forwards, as [quotedOriginal] puts it there (its first line may have been deleted). */
+export const holdsForwarded = (html: string): boolean => html.includes(FORWARD_LINE) || html.includes('<blockquote')
+
+/** As much of a message's text as the Mail service keeps (ContentFetcher.MAX_TEXT): one this long was cut there. */
+export const TEXT_KEPT = 100_000
+
 /** Who [m] is from and went to, by its own header; the made-up mail has none, and its people say. */
 function headerOf(m: Message): { from: Named; to: readonly Named[]; cc: readonly Named[] } {
   if (m.header) return { ...m.header, from: m.header.from ?? { name: 'Unknown sender', email: '' } }
@@ -27,11 +35,11 @@ const oneLine = (s: string): string => s.replace(/[\r\n]+/g, ' ')
  * The original, quoted from its plain text, as Apple Mail starts a reply or forward. Plain text because every
  * message has it and it quotes exactly; desk/editor's fromHTML is only best-effort on other clients' HTML.
  * Empty for a new message, and while the message's body is still loading (`loaded` false): its text is then only
- * the snippet, which must not pass for the whole message. `date` formats the message's time, as the reader shows it.
+ * the snippet, which must not pass for the whole message. Nor for a forward whose text the mail server no longer gives. `date` formats the message's time, as the reader shows it.
  */
 export function quotedOriginal(mode: ComposeMode, thread: Thread | null | undefined, date: (iso: string) => string): string {
   const last = thread?.messages.at(-1)
-  if (!thread || !last || mode === 'new' || last.loaded === false) return ''
+  if (!thread || !last || mode === 'new' || last.loaded === false || (mode === 'forward' && last.bodyless && last.body)) return ''
   const { from, to, cc } = headerOf(last)
   if (mode === 'forward') {
     const headers = [
@@ -41,7 +49,7 @@ export function quotedOriginal(mode: ComposeMode, thread: Thread | null | undefi
       ...(to.length ? [`To: ${to.map(written).join(', ')}`] : []),
       ...(cc.length ? [`Cc: ${cc.map(written).join(', ')}`] : []),
     ].map(oneLine).join('\n')
-    return `Begin forwarded message:\n\n${quote(`${headers}\n\n${last.body}`)}`
+    return `${FORWARD_LINE}\n\n${quote(`${headers}\n\n${last.body}`)}`
   }
   return `On ${date(last.at)}, ${oneLine(from.name ?? from.email)} wrote:\n${quote(last.body)}`
 }
@@ -67,27 +75,41 @@ export const appendOriginal = (state: EditorState, original: string): Transactio
  * everything after the first colon, since real mail's thread ids have colons of their own ("gmail:…"). A new
  * message's route may name the account (its address) to start from instead, "new:<address>": the account
  * whose mailbox was showing. A reply's or forward's may name that account too, "<mode>@<address>:<thread id>"
- * ([answerRoute]); one without it (any saved before) reads the whole conversation.
+ * ([answerRoute]); one without it (any saved before) reads the whole conversation. A forward's, once its conversation is
+ * here, names the message it forwards (`message`, [forwardRoute]), and says whether its text isn't in it yet (`without`, [withoutText]).
  */
-export function composeRoute(route: string): { mode: ComposeMode; threadId: string | null; account: string | null; to?: string } {
+export function composeRoute(route: string): { mode: ComposeMode; threadId: string | null; account: string | null; to?: string; message?: string; without?: boolean } {
   const at = route.indexOf(':')
   let named = at < 0 ? route : route.slice(0, at)
   const rest = at < 0 ? null : route.slice(at + 1) || null
+  const decoded = (s: string) => {
+    try {
+      return decodeURIComponent(s) || undefined
+    } catch {
+      return undefined
+    }
+  }
   // A new message to someone: "new=<their address, URI-encoded>", so it holds no colon or @ of its own.
   let to: string | undefined
   if (named.startsWith('new=')) {
-    try {
-      to = decodeURIComponent(named.slice(4)) || undefined
-    } catch {
-      to = undefined
-    }
+    to = decoded(named.slice(4))
     named = 'new'
+  }
+  // A forward of one message: "forward=<its Message-ID or id, URI-encoded>", the same.
+  let message: string | undefined
+  let without = false
+  if (named.startsWith('forward=')) {
+    const end = named.includes('@') ? named.indexOf('@') : named.length
+    const m = named.slice(8, end)
+    without = m.endsWith('+')
+    message = decoded(without ? m.slice(0, -1) : m)
+    named = `forward${named.slice(end)}`
   }
   const by = named.indexOf('@')
   const kind = by < 0 ? named : named.slice(0, by)
   const scope = by < 0 ? null : named.slice(by + 1) || null
   const mode: ComposeMode = kind === 'reply' || kind === 'replyAll' || kind === 'forward' ? kind : 'new'
-  return mode === 'new' ? { mode, threadId: null, account: named === 'new' ? rest : null, ...(to ? { to } : {}) } : { mode, threadId: rest, account: scope }
+  return mode === 'new' ? { mode, threadId: null, account: named === 'new' ? rest : null, ...(to ? { to } : {}) } : { mode, threadId: rest, account: scope, ...(message ? { message } : {}), ...(without ? { without } : {}) }
 }
 
 /**
@@ -96,6 +118,19 @@ export function composeRoute(route: string): { mode: ComposeMode; threadId: stri
  */
 export const answerRoute = (mode: Exclude<ComposeMode, 'new'>, threadId: string, account: string | null): string =>
   account ? `${mode}@${account}:${threadId}` : `${mode}:${threadId}`
+
+/**
+ * A forward's [route], naming the message it forwards: kept with its draft, so one opened again never takes the text of
+ * another that has come to the conversation since. By its Message-ID, which stays though the message is filed elsewhere.
+ * And by the [thread] holding it, when given: the conversation's id may be another thread's, which asked for alone hasn't it.
+ */
+export const forwardRoute = (route: string, m: Pick<Message, 'id' | 'messageId'>, thread?: string): string =>
+  // A draft's route is kept up to 2,048 characters.
+  route.replace(/^forward(?:=[^@:]*)?(@[^:]*)?:(.*)$/s, (_, by: string | undefined, id: string) =>
+    `forward=${encodeURIComponent(m.messageId && m.messageId.length <= 300 ? m.messageId : m.id)}${by ?? ''}:${thread ?? id}`)
+
+/** A forward's [route], saying that its draft hasn't the forwarded text: a quote among what was typed isn't it. A `+`, which [forwardRoute] encodes in an id. */
+export const withoutText = (route: string): string => route.replace(/^forward(?:=([^@:+]*)\+?)?(?=[@:])/, (_, message = '') => `forward=${message}+`)
 
 /**
  * A new message's route, starting from [account] when one's mailbox is showing, or (the sender card's New message)
