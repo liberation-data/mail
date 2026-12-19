@@ -639,11 +639,15 @@ class SendOnceTest {
     }
 
     /** Sent from a draft copied to the account's Drafts, the disk full since the server took it: it went, and its draft couldn't be removed. */
-    private fun sentWithDiskFull(): Service {
+    private fun sentWithDiskFull(withFile: Boolean = false): Service {
         val mail = Service(home(), imap(Presets.ICLOUD, smtp(files = false)), null)
         mail.compose(open = false)
         mail.copyDrafts()
         assertEquals(1, inDrafts().size)
+        if (withFile) {
+            attached = listOf(mail.attach("Πλάνο.bin", content))
+            mail.compose(rev = 2, open = false)
+        }
         at[Moment.HANDED_OVER] = { diskFull(mail.home, true) }
         assertEquals(200, mail.send().first)
         assertNotNull(mail.store.draft(draftId), "its draft couldn't be removed")
@@ -666,6 +670,48 @@ class SendOnceTest {
         val next = Service(mail.stoppedNow(), mail.entry, null)
         assertTrue(next.drafts.isEmpty())
         assertEquals(409, next.compose(rev = 2).first)
+        assertEquals(1, taken.size)
+    }
+
+    /** The files kept once the day has passed in which one nothing names still is. */
+    private fun Service.filesLeft(of: List<String>): List<String> {
+        store.sweepOutgoing(Long.MAX_VALUE, 0)
+        store.sweepOutgoing(Long.MAX_VALUE, Long.MAX_VALUE)
+        return store.outgoing(of).map { it.id }
+    }
+
+    @Test
+    fun `with a file - its draft not removed as the disk was full, the file stays till it is, and then goes`() {
+        val mail = sentWithDiskFull(withFile = true)
+        assertTrue(mail.drafts.isEmpty())
+        mail.copyDrafts()
+        assertTrue(inDrafts().isEmpty())
+        assertEquals(attached, mail.filesLeft(attached))
+        diskFull(mail.home, false)
+        assertTrue(mail.drafts.isEmpty())
+        assertNull(mail.store.draft(draftId))
+        assertEquals(emptyList(), mail.filesLeft(attached))
+        assertEquals(listOf(theFile), takenFiles())
+        assertEquals(theFile, filesIn(inSent().single()))
+        // It is known to have gone by the next service too: nothing is looked for.
+        sentFolder.deleteAllMessages()
+        assertEquals(200 to true, Service(mail.stoppedNow(), mail.entry, null).sendAgain().let { it.first to it.second["already"] })
+        assertEquals(1, taken.size)
+    }
+
+    @Test
+    fun `with a file - its draft not removed as the disk was full, only its file changed since, it is kept with the file it has now`() {
+        val mail = sentWithDiskFull(withFile = true)
+        diskFull(mail.home, false)
+        val went = attached
+        attached = listOf(mail.attach("other.txt", "made-up".toByteArray()))
+        assertEquals(200, mail.compose(rev = 3, open = false).first)
+        assertEquals(attached, mail.drafts.single()["attachments"])
+        assertEquals(409, mail.compose(rev = 4, open = false, attachments = went).first)
+        assertEquals(attached, mail.drafts.single()["attachments"])
+        assertEquals(attached, mail.filesLeft(went + attached))
+        val kept = mail.sendAgain().second["draft"] as Map<*, *>
+        assertEquals(attached, kept["attachments"])
         assertEquals(1, taken.size)
     }
 

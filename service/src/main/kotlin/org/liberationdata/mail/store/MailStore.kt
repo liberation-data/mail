@@ -178,9 +178,21 @@ class MailStore(private val file: Path) : AutoCloseable {
     /** Whether draft [d], still in the store, is of a message that went, and says nothing else: not to be listed, opened or copied. */
     fun hasGone(d: DraftNode): Boolean = unwritten[d.id]?.let { !changedSince(it, d) } == true
 
-    /** Removes the drafts of messages that went, as the send would have, if the store can be written again. One changed since stays, and what went stays known. */
+    /**
+     * Removes the drafts of messages that went, and keeps that they did, as the send would have, if the store can be written
+     * again: until then its files are kept, as of one that may be sent again. One changed since stays, and what went stays known.
+     */
     private fun removeUnwritten() {
-        for ((id, s) in unwritten) if (runCatching { removeSent(id, s) }.isSuccess && draft(id) == null) unwritten.remove(id, s)
+        for ((id, s) in unwritten) {
+            val written = runCatching {
+                transaction {
+                    // One kept as gone already may still wait for its copy in Sent.
+                    if (sends(s.sendId).none { it.id == s.id && it.went }) saveSend(s.copy(state = SendNode.FILED))
+                    removeSent(id, s)
+                }
+            }
+            if (written.isSuccess && draft(id) == null) unwritten.remove(id, s)
+        }
     }
 
     /**
