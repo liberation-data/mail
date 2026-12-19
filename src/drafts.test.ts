@@ -1096,10 +1096,12 @@ describe('drafts: opened from one made elsewhere (#43)', () => {
       '<style style="display:none;"> P {margin-top:0;margin-bottom:0;} </style><div class="elementToProof">Hi</div>',
       '<style>\n<!--\n /* Style Definitions */\n p.MsoNormal {margin:0cm;}\n-->\n</style><div class="WordSection1">\n<p class="MsoNormal">Hi</p></div>',
       '<p>The content: a line-through here, display: none there</p>', '<p><span style="vertical-align:baseline;white-space:pre-wrap">Hi there</span></p>',
+      // Gmail ends its HTML with a line end; Outlook's desktop app names the numbers and bullets a list has anyway.
+      '<div class="mail-body"><div dir="ltr"><span style="white-space:pre-wrap">Hi there</span></div>\r\n</div>', '<ol start="1" type="1"><li>Hi</li></ol><ul type="disc"><li>Tess</li></ul>',
     ]) expect(server(html), html).toBe(message.id)
     for (const html of [
       '<pre>a  b</pre>', '<center>Hi</center>Tess', '<p style="display: none">Hi</p>', '<p>10<span style="vertical-align:super">6</span></p>', '<div style="white-space: pre-wrap">a  b</div>',
-      '<style>.x { text-decoration: line-through }</style><p class="x">No</p>', '<ol style="list-style-type: lower-alpha"><li>Hi</li></ol>', '<style>pre, .x { white-space: pre }</style><p class="x">a\nb</p>', '<p dir="rtl">Hi</p>', '<a href="tel:123">Call</a>', '<p><a href="ftp://example.org/">Get</a></p>', '<new-tag>Hi</new-tag>', '<p>Hi</p><!-- x -->',
+      '<style>.x { text-decoration: line-through }</style><p class="x">No</p>', '<ol style="list-style-type: lower-alpha"><li>Hi</li></ol>', '<ol type="a"><li>Hi</li></ol>', '<style>pre, .x { white-space: pre }</style><p class="x">a\nb</p>', '<p dir="rtl">Hi</p>', '<a href="tel:123">Call</a>', '<p><a href="ftp://example.org/">Get</a></p>', '<new-tag>Hi</new-tag>', '<p>Hi</p><!-- x -->',
     ]) expect(server(html), html).toBeNull()
   })
 

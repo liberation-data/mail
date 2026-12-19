@@ -670,7 +670,7 @@ const KEPT_TAGS = new Set([
   'html', 'body', 'p', 'div', 'span', 'br', 'blockquote', 'ul', 'ol', 'li', 'a', 'b', 'strong', 'i', 'em',
   'font', 'u', 'small', 'big', 'mark', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'hr', 'address', 'section', 'article', 'header', 'footer', 'code', 'tt', 'abbr',
 ])
-const KEPT_ATTRIBUTE = /^(?:class|id|title|lang|rel|target|style|align|valign|width|height|bgcolor|border|color|face|size)(?:=|$)|^dir="(?:ltr|auto)"$|^href="(?:https?:|mailto:)|^start="\d{1,9}"$/i
+const KEPT_ATTRIBUTE = /^(?:class|id|title|lang|rel|target|style|align|valign|width|height|bgcolor|border|color|face|size)(?:=|$)|^dir="(?:ltr|auto)"$|^href="(?:https?:|mailto:)|^start="\d{1,9}"$|^type="(?:1|disc|circle|square)"$/i
 /** A style sheet; and all a draft's styles, its sheets' and its tags' (not a sheet's own tag, which Outlook's web mail hides). */
 const SHEET = /<style\b[^>]*>([\s\S]*?)<\/style>/gi
 const stylesOf = (html: string) => [...html.matchAll(SHEET)].map(m => m[1]).concat(html.replace(SHEET, '').match(/\sstyle="[^"]*"/gi) ?? []).join('\n')
@@ -702,7 +702,7 @@ export function composeKeeps(html: string): boolean {
     }
     return ''
   })
-  return kept && !rest.includes('<') && !(SPACED.test(styles) && /[\n\t]| {2}/.test(rest))
+  return kept && !rest.includes('<') && !(SPACED.test(styles) && /[\n\t]| {2}/.test(rest.trimEnd()))
 }
 
 /** A table's cells, each a line of its own: Compose has no tables, and would run 10 and 20 together as 1020. */
@@ -741,8 +741,11 @@ export function editorLines(html: string): string {
     el.replaceWith(line)
     line.append(el)
   }
-  // Inline, as a <span> is, which the editor knows to be.
+  // Set back from bold: the editor knows it by its number (a <b> so styled, by its name).
+  for (const el of body.querySelectorAll<HTMLElement>('[style]')) if (el.nodeName !== 'B' && el.style.fontWeight === 'normal') el.style.fontWeight = '400'
+  // Inline, as a <span> is, which the editor knows to be; and blocks it doesn't know to be.
   for (const el of body.querySelectorAll('font, big, mark, tt, ins, del, strike, kbd, samp, var')) become(el, 'span')
+  for (const el of body.querySelectorAll('center, main')) become(el, 'div')
   // A <div> with nothing in it draws no line, nor does one around other blocks, only its words do: to the editor, a section.
   for (const el of body.querySelectorAll('div')) if (blockNext(el.firstChild) === null) become(el, 'section')
   const ends: [Element, boolean][] = []
@@ -756,8 +759,8 @@ export function editorLines(html: string): string {
     }
     const before = beside(true)
     const after = beside(false)
-    // One that ends a line of words draws none; one alone between blocks is an empty line.
-    if (after !== false) ends.push([br, before !== false && (before ?? after) !== null])
+    // One that ends a line of words draws none; one alone between blocks, or in an item, is an empty line.
+    if (after !== false) ends.push([br, before !== false && ((before ?? after) !== null || !br.closest('p'))])
   }
   for (const [br, alone] of ends) {
     if (alone) br.replaceWith(body.ownerDocument.createElement('p'))

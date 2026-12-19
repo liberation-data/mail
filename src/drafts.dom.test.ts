@@ -32,6 +32,14 @@ describe('the lines of a draft made elsewhere, opened', () => {
   it('stay apart where one ends inside a font, or is words drawn as a block', () => {
     for (const tag of ['font', 'big', 'mark', 'tt', 'u', 'span']) expect(words(opened(`<${tag}>Pay 10<br></${tag}><${tag}>20 each</${tag}>`)), tag).toEqual(['Pay 10', '20 each'])
     expect(words(opened('<span style="display: block">10</span><a href="https://example.org/" style="display: block">20</a>30'))).toEqual(['10', '20 <https://example.org/>', '30'])
+    for (const tag of ['center', 'main']) expect(words(opened(`10<${tag}>20</${tag}>30`)), tag).toEqual(['10', '20', '30'])
+  })
+
+  it('keep their numbers after an empty item with a list in it, and words set back from bold stay so', () => {
+    expect(opened('<ol><li><br></li><ol><li>In it</li></ol><li>Two</li></ol>')).toBe('<ol><li><p><br></p><ol><li><p>In it</p></li></ol></li><li><p>Two</p></li></ol>')
+    // Apple Mail's.
+    expect(opened('<b>Now <span style="font-weight: normal;">or later</span></b>')).toBe('<p><strong>Now </strong>or later</p>')
+    expect(opened('<b style="font-weight:normal">Pasted</b>')).toBe('<p>Pasted</p>')
   })
 })
 
