@@ -85,6 +85,8 @@ export interface ListProps {
   readonly detail?: (t: Thread) => ReactNode
   readonly empty: ReactNode
   readonly label: string
+  /** Which list this is (selection.ts, `listKey`), as two mailboxes or searches can have one label. */
+  readonly name?: string
   readonly onDelete: () => void
   /** Scrolled near the end: real mail loads its next page. */
   readonly onEndReached?: () => void
@@ -95,13 +97,13 @@ export interface ListProps {
   readonly menu?: (t: Thread, row: string) => readonly MenuItem[]
   /**
    * What stays in view as rows come in, until the person scrolls or presses a key here: the selected row, the one Mail
-   * opened on, or the top, in a search made from there. Until then its being scrolled to asks for no page: the row may be
-   * far below the first one.
+   * opened on, or the top, in a search no row was chosen in yet. Until then its being scrolled to asks for no page: the
+   * row may be far below the first one.
    */
   readonly hold?: 'row' | 'top' | undefined
 }
 
-export function MessageList({ threads, selected, selectedRow = null, onSelect, top = [], actions, extra, badge, detail, empty, label, onDelete, onEndReached, menu, hold }: ListProps) {
+export function MessageList({ threads, selected, selectedRow = null, onSelect, top = [], actions, extra, badge, detail, empty, label, name = label, onDelete, onEndReached, menu, hold }: ListProps) {
   const list = useRef<HTMLDivElement>(null)
   const download = useDownloadChoice()
   // One menu for the list: for the row right-clicked, else the selected one.
@@ -122,11 +124,46 @@ export function MessageList({ threads, selected, selectedRow = null, onSelect, t
   // Keep the chosen row in view as the arrow keys move; the row Mail opened on, as rows come in too (`hold`), and after
   // it for as long as the person goes by arrow keys: they go on from the chosen row, so it must not be pushed out of sight.
   const moved = useRef<'scroll' | 'arrow' | null>(null)
-  // Another list (a search, another mailbox) is one they have not moved in yet.
-  useLayoutEffect(() => void (moved.current = null), [label])
   const held = () => hold && !moved.current
   const toChosen = () => list.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' })
-  useLayoutEffect(() => void (hold === 'top' && held() ? null : toChosen()), [shown])
+  const options = () => [...(list.current?.querySelectorAll('[role="option"]') ?? [])]
+  const above = (row: Element) => row.getBoundingClientRect().top - list.current!.getBoundingClientRect().top
+  // The list as last drawn, and, while searching, the mailbox the search began in: leaving it shows that as it was, by
+  // its first row in sight (`at`), as a place in pixels is another row once rows not yet drawn have their real heights.
+  const drawn = useRef({ name, shown: null as string | null })
+  const behind = useRef<(typeof drawn.current & { moved: typeof moved.current; at: { id: string; above: number } | null; inSight: boolean }) | null>(null)
+  if (hold === 'top' && name !== drawn.current.name && !behind.current) {
+    // Read here, as its rows are gone once this is drawn.
+    const seen = options().filter(r => above(r) + r.clientHeight > 0 && above(r) < list.current!.clientHeight)
+    const first = seen[0]
+    behind.current = { ...drawn.current, moved: moved.current, at: first ? { id: first.id, above: above(first) } : null, inSight: seen.some(r => r.getAttribute('aria-selected') === 'true') }
+  }
+  useLayoutEffect(() => {
+    const last = drawn.current
+    drawn.current = { name, shown }
+    let chosen = shown !== last.shown
+    if (name !== last.name) {
+      // Another list (a search, another mailbox) is one they have not moved in yet.
+      moved.current = null
+      if (hold !== 'top') {
+        const back = name === behind.current?.name ? behind.current : null
+        behind.current = null
+        moved.current = back?.moved ?? null
+        const at = back?.at
+        const row = at && options().find(r => r.id === at.id)
+        if (row) {
+          // Scrolled to, so it is drawn first: set by its place alone, rows above it drawn after push it along.
+          row.scrollIntoView({ block: 'start' })
+          list.current!.scrollTop -= at.above
+          // In sight before, it is still, though mail the search found came in above it.
+          chosen = shown !== back.shown || back.inSight
+        }
+        // It may be below pages not here yet: kept in view as they come in above it, as after an arrow key.
+        if (back && chosen) moved.current = 'arrow'
+      }
+    }
+    if (chosen && !(hold === 'top' && held())) toChosen()
+  }, [name, shown])
   useLayoutEffect(() => {
     // The browser keeps the place scrolled to in the mailbox, far down, though a search was empty in between.
     if (hold === 'top' && held()) list.current?.scrollTo({ top: 0 })
@@ -135,15 +172,16 @@ export function MessageList({ threads, selected, selectedRow = null, onSelect, t
   // Pages held back (`hold`) and not asked for since, though the row was clicked or another chosen.
   const owed = useRef(false)
   useEffect(() => {
-    if (hold) owed.current = true
-  }, [hold, label])
+    if (hold === 'row') owed.current = true
+  }, [hold, name])
   const nearEnd = (el: HTMLElement) => {
     if (onEndReached && el.scrollTop + el.clientHeight > el.scrollHeight - Math.max(800, el.clientHeight * 3)) onEndReached()
   }
   /** The person moves in the list: a row held at its very end can't be scrolled past, so more is asked for here. */
   const move = (el: HTMLElement, by: 'scroll' | 'arrow') => {
-    if (owed.current || moved.current) moved.current = by
-    if (!owed.current) return
+    if (hold || owed.current || moved.current) moved.current = by
+    // A search asks for no pages: what the mailbox behind it is owed stays so.
+    if (!owed.current || !onEndReached) return
     owed.current = false
     // The browser keeps the row it was scrolled to in place as rows come in above it: a scroll, however small, makes that
     // the first row in sight, so the next page comes in below what is being read.
@@ -187,7 +225,7 @@ export function MessageList({ threads, selected, selectedRow = null, onSelect, t
       }}
       onPointerDown={e => {
         // The scroll bar, or a row: nothing more is asked for yet, as rows coming in would move what is being pressed.
-        if (owed.current || moved.current) moved.current = 'scroll'
+        if (hold || owed.current || moved.current) moved.current = 'scroll'
         context.target.onPointerDown(e)
       }}
       // A finger the browser takes to scroll with: at the list's very end that scrolls nothing. A sideways one is the row's.
@@ -199,7 +237,7 @@ export function MessageList({ threads, selected, selectedRow = null, onSelect, t
       data-desk-context-menu
       // The next page is asked for three screens ahead, so a fling runs on into it rather than into the end.
       onScroll={e => {
-        if (held()) return
+        if (held() || !onEndReached) return
         owed.current = false
         nearEnd(e.currentTarget)
       }}

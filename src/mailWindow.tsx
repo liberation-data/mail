@@ -318,9 +318,13 @@ export function MailWindow({
 
   useWindowNote(filters ? 'Search' : showOutbox ? 'Outbox' : account && accounts ? `${VIEWS[view]} — ${labels.get(account) ?? account}` : VIEWS[view])
 
+  // The search a row was chosen in, or taken out of: it no longer stays at its top (list.tsx, `hold`).
+  const [choseIn, setChoseIn] = useState<string | null>(null)
+  if (choseIn !== null && choseIn !== listName) setChoseIn(null)
   /** Chooses a conversation in the list as it is now. */
   const choose = (id: string | null) => {
     theirs()
+    setChoseIn(listName)
     setBack(NONE)
     setAnchor(anchorOn(id, listName))
   }
@@ -338,6 +342,7 @@ export function MailWindow({
   const leaving = (t: Thread, row: string | null = shown) => {
     theirs()
     if (t.id !== selected) return
+    setChoseIn(listName)
     setAnchor(a => anchorLeaving(orderFrom(rows, listed, row), placed(a), listName))
     rowEvent({ kind: 'leave', row })
   }
@@ -794,6 +799,7 @@ export function MailWindow({
       {view === 'drafts' && !filters && <SavedDrafts account={account} onOpen={onCompose} />}
       <MessageList
         label={filters ? 'Search results' : VIEWS[view]}
+        name={listName}
         threads={listed}
         top={topHits}
         selected={selected}
@@ -823,7 +829,7 @@ export function MailWindow({
             </span>
           ) : null
         }
-        hold={filters && back.size ? 'top' : broughtBack ? 'row' : undefined}
+        hold={filters ? (choseIn === listName ? undefined : 'top') : broughtBack ? 'row' : undefined}
         empty={listEmpty({
           loaded: placeHere,
           failed: placeFailed,

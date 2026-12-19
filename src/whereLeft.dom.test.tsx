@@ -279,6 +279,123 @@ describe('Mail opens where it was left', () => {
     expect([screen.getByRole('listbox').scrollTop, scrolled]).toEqual([0, []])
   })
 
+  it('a search from an ordinary mailbox, scrolled far: at its top, each new one too; leaving it, the mailbox where it was', async () => {
+    await start()
+    const list = () => screen.getByRole('listbox')
+    const scrollTo = (top: number) => {
+      fireEvent.wheel(list(), { deltaY: 40 })
+      list().scrollTop = top
+      fireEvent.scroll(list())
+    }
+    const search = async (value: string) => {
+      scrolled.length = 0
+      fireEvent.change(screen.getByLabelText('Search mail'), { target: { value } })
+      await settle()
+    }
+    // Rows 200 high, and, as rows not drawn yet only have a guessed height, 300 high once back from a search.
+    let high = 200
+    vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockImplementation(() => high)
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      return { top: this.dataset.thread ? rows().indexOf(this) * high - list().scrollTop : 0 } as DOMRect
+    })
+    vi.mocked(HTMLElement.prototype.scrollIntoView).mockImplementation(function (this: HTMLElement, o) {
+      if ((o as ScrollIntoViewOptions).block === 'start') list().scrollTop = rows().indexOf(this) * high
+      else scrolled.push(this.dataset.thread!)
+    })
+    scrollTo(500)
+    await search('About')
+    high = 300
+    expect([selected(), list().scrollTop, scrolled]).toEqual([['in0'], 0, []])
+    // Other words, after scrolling: another search.
+    scrollTo(300)
+    await search('Hello')
+    expect([list().scrollTop, scrolled]).toEqual([0, []])
+    // Not scrolled back, though rows come in, once it is scrolled.
+    scrollTo(200)
+    const { refreshThreads } = await import('./source')
+    mail.push({ id: `gmail:${ADA}:t:new`, place: 'inbox', minute: 900 })
+    await act(() => refreshThreads([`gmail:${ADA}:t:new`]))
+    expect([list().scrollTop, scrolled]).toEqual([200, []])
+    await search('')
+    // The third row, 100 of it above, as it was; the new one is above it too.
+    expect([selected(), list().scrollTop, scrolled]).toEqual([['in0'], 3 * high + 100, []])
+    // Another message chosen in the search: in view in the mailbox.
+    await search('About')
+    fireEvent.click(row('in4'))
+    await settle()
+    await search('')
+    expect([selected(), [...new Set(scrolled.map(short))]]).toEqual([['in4'], ['in4']])
+    // One in sight stays in sight, though mail the search found comes in above it.
+    scrollTo(rows().indexOf(row('in4')) * high - 100)
+    await search('About')
+    await search('')
+    expect([selected(), [...new Set(scrolled.map(short))]]).toEqual([['in4'], ['in4']])
+  })
+
+  it('Next message and Archive in a search not moved in: the row gone on to is scrolled to, and stays so', async () => {
+    await start()
+    const { refreshThreads } = await import('./source')
+    const key = async (k: string, mods: object) => {
+      scrolled.length = 0
+      fireEvent.keyDown(document.body, { key: k, code: k, ctrlKey: true, ...mods })
+      await settle()
+    }
+    fireEvent.change(screen.getByLabelText('Search mail'), { target: { value: 'About' } })
+    await settle()
+    await key('ArrowDown', { altKey: true })
+    expect([selected(), scrolled.map(short)]).toEqual([['in1'], ['in1']])
+    screen.getByRole('listbox').scrollTop = 300
+    mail.push({ id: `gmail:${ADA}:t:new`, place: 'inbox', minute: 900 })
+    await act(() => refreshThreads([`gmail:${ADA}:t:new`]))
+    expect(screen.getByRole('listbox').scrollTop).toBe(300)
+    fireEvent.change(screen.getByLabelText('Search mail'), { target: { value: 'Hello' } })
+    await settle()
+    expect([selected(), screen.getByRole('listbox').scrollTop]).toEqual([['in1'], 0])
+    mail[1]!.place = 'trash'
+    await key('Backspace', {})
+    expect([selected(), scrolled.map(short)]).toEqual([['in2'], ['in2']])
+  })
+
+  it('one chosen in a search, far down its mailbox: left for it, its row still in view as the mail between comes in', async () => {
+    pageSize = 2
+    leave('inbox', 'in5')
+    await start()
+    const search = (value: string) => fireEvent.change(screen.getByLabelText('Search mail'), { target: { value } })
+    vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(100)
+    search('About')
+    await settle()
+    fireEvent.pointerDown(row('in1'))
+    fireEvent.click(row('in1'))
+    fireEvent.pointerDown(row('in5'))
+    fireEvent.click(row('in5'))
+    await settle()
+    const letGo = hold('/api/threads?place=inbox')
+    search('')
+    await settle()
+    fireEvent.scroll(screen.getByRole('listbox'))
+    scrolled.length = 0
+    await letGo()
+    expect([rows().length, scrolled.map(short)]).toEqual([5, ['in5']])
+  })
+
+  it('clicked, then a search scrolled and left: back at the one far down, a wheel still asks for the next page', async () => {
+    pageSize = 2
+    leave('inbox', 'in5')
+    await start()
+    fireEvent.pointerDown(row('in5'))
+    fireEvent.click(row('in5'))
+    fireEvent.change(screen.getByLabelText('Search mail'), { target: { value: 'About' } })
+    await settle()
+    fireEvent.wheel(screen.getByRole('listbox'), { deltaY: 40 })
+    fireEvent.scroll(screen.getByRole('listbox'))
+    fireEvent.change(screen.getByLabelText('Search mail'), { target: { value: '' } })
+    await settle()
+    expect(asked.filter(a => a.includes('before='))).toEqual([])
+    fireEvent.wheel(screen.getByRole('listbox'), { deltaY: 40 })
+    await settle()
+    expect(asked.filter(a => a.includes('before='))).toHaveLength(1)
+  })
+
   it('a finger that scrolls, at one far down: the next page is asked for, though nothing is below', async () => {
     pageSize = 2
     leave('inbox', 'in5')
