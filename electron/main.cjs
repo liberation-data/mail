@@ -19,7 +19,7 @@ const path = require('path');
 const { ORIGIN, PRIVILEGES, SCHEME, appHandler, guardWindow, ownPage } = require('./app-protocol.cjs');
 const { menuTemplate, offMacKey, pageItems, rebuildsBar, runKey, showsSublabels, windowTitle } = require('./native-menus.cjs');
 const svc = require('./service.cjs');
-const { SPLASH_FADE_MS, SPLASH_PAGE, askGoneOn, bringForward, fadeSteps, handOver, pageStep, reopenAt, showWhenPainted, splashEdge, splashOptions, splashUrl, startUp, watchSplash } = require('./start-up.cjs');
+const { SPLASH_FADE_MS, SPLASH_PAGE, askGoneOn, bringForward, fadeSteps, handOver, pageStep, reopenAt, showWhenPainted, shownPage, splashEdge, splashOptions, splashUrl, startUp, watchSplash } = require('./start-up.cjs');
 const spellcheck = require('./spellcheck.cjs');
 
 const isDev = process.env.ELECTRON_DEV === '1';
@@ -61,7 +61,7 @@ if (!app.requestSingleInstanceLock()) {
 }
 // A window is there from the first moment, the splash while the service starts (start-up.cjs); on a Mac, with Mail's
 // window closed, a second launch reopens it as the dock does (reopen).
-app.on('second-instance', () => bringForward([mainWindow, splash?.win, ...BrowserWindow.getAllWindows()], reopen));
+app.on('second-instance', () => bringForward({ page: mainWindow, shown: mainShown(), splash: splash?.win }, reopen));
 
 // Spellcheck's dictionaries are the app's own, put where Chromium looks before it first does: it never downloads one
 // (spellcheck.cjs).
@@ -88,6 +88,8 @@ let quitting = false;
 let mainWindow = null;
 /** Mail's window has shown (handOver): its own, as isVisible() is false again once it is minimized or hidden. */
 let mainHandOver = null;
+/** Mail's window has shown, minimized or hidden since too (start-up.cjs shownPage): not while hidden, painting. */
+const mainShown = () => !!shownPage(mainWindow, mainHandOver?.shown);
 /** The splash (start-up.cjs watchSplash), while Mail starts or says it couldn't; null once closed. */
 let splash = null;
 /** The service this app is starting, until it answers: the splash can close (and Mail quit) meanwhile (#51). */
@@ -146,7 +148,7 @@ let told = null;
 function tellSignIn() {
   // Not on Mail's window while hidden, painting (handOver tells once it shows): a dialog there may never be seen. Once
   // it has shown, minimized or hidden too: the dialog is there when it comes back.
-  if (!mainWindow || !mainHandOver?.shown || E2E || signIn.state !== 'expired' || told === signIn.state) return;
+  if (!mainShown() || E2E || signIn.state !== 'expired' || told === signIn.state) return;
   told = signIn.state;
   void dialog.showMessageBox(mainWindow, {
     type: 'info',
@@ -260,7 +262,7 @@ async function serviceGone(code, signal) {
   if (quitting) return;
   // Mail's window closed (a Mac, where the app runs on): asked when it reopens, on the splash (reopen). Still hidden,
   // painting on a service now gone: dropped, and asked on the splash, which Mail's window follows as at launch.
-  const where = askGoneOn({ page: mainWindow, splash: splash?.win });
+  const where = askGoneOn({ page: mainWindow, shown: mainShown(), splash: splash?.win });
   if (!where) {
     stoppedUnseen = { code, signal };
     return;
@@ -537,7 +539,7 @@ function settled(win) {
  */
 async function showPage() {
   if (quitting) return;
-  const step = pageStep({ page: mainWindow, answering: !!service.url });
+  const step = pageStep({ page: mainWindow, shown: mainShown(), answering: !!service.url });
   // The service stopped since it answered: the splash asks (serviceGone); with none to ask on, Mail's window asks.
   if (!step) return void (stoppedUnseen && reopen());
   if (step === 'painting') return;
@@ -759,10 +761,12 @@ app.on('before-quit', event => {
   if (quitting) return;
   quitting = true;
   log('Quitting');
-  // The page's drafts saved first, while the service is still there to keep them.
-  draftFlush.flush(mainWindow?.webContents).then(flushed => {
+  // The page's drafts saved first, while the service is still there to keep them. Only a page that has shown has any
+  // (shownPage): quitting doesn't wait up to FLUSH_TIMEOUT_MS on one still hidden, painting.
+  const flushing = shownPage(mainWindow, mainHandOver?.shown);
+  draftFlush.flush(flushing?.webContents).then(flushed => {
     quitSaved = true;
-    if (mainWindow) logFlush('Quitting', flushed);
+    if (flushing) logFlush('Quitting', flushed);
     devServer?.kill('SIGTERM');
     const child = (service.owned ? service.child : null) ?? starting;
     if (child) log('Stopping the Mail service', `(pid ${child.pid})`);

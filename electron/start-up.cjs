@@ -217,40 +217,52 @@ function reopenAt({ windows, started, stopped = false, splash }) {
 }
 
 /**
- * Where a service that stopped while Mail runs is asked about (main.cjs serviceGone), given Mail's window (page) and the
- * splash, either null or closed: null with neither, to ask when one reopens. Mail's window once shown is asked on, and
- * reloaded after; still hidden, painting, it is dropped (drop) and the splash asked on instead, Mail's window then
- * following it as at launch (onSplash), as a dialog on a hidden window may never be seen. The dialog's parent is the
- * window asked on if it shows, else none (parent null), so it is seen either way.
+ * Where a service that stopped while Mail runs is asked about (main.cjs serviceGone), given Mail's window (page),
+ * whether it has shown (handOver's shown, still so once minimized or hidden) and the splash, either null or closed:
+ * null with neither, to ask when one reopens. Mail's window once shown is asked on, and reloaded after; still hidden,
+ * painting, it is dropped (drop) and the splash asked on instead, Mail's window then following it as at launch
+ * (onSplash), as a dialog on a hidden window may never be seen. The dialog's parent is the window asked on if the person
+ * can see it now (isVisible), else none (parent null), so it is seen either way.
  */
-function askGoneOn({ page, splash }) {
+function askGoneOn({ page, shown = false, splash }) {
   const open = win => (win && !win.isDestroyed() ? win : null);
   page = open(page);
   splash = open(splash);
   const parent = win => (win.isVisible() ? win : null);
-  if (page && (page.isVisible() || !splash)) return { parent: parent(page), drop: null, onSplash: false };
+  if (page && (shown || !splash)) return { parent: parent(page), drop: null, onSplash: false };
   if (splash) return { parent: parent(splash), drop: page, onSplash: true };
   return null;
 }
 
 /**
  * What showPage (main.cjs) does once the service has answered: null when it has stopped since (answering false), as the
- * splash asks about that (askGoneOn) and opens Mail's window after; 'painting' with Mail's window still hidden, which
- * handOver shows and then closes the splash; 'focus' with it shown, the splash closed; else 'create' it.
+ * splash asks about that (askGoneOn) and opens Mail's window after; 'painting' with Mail's window not yet shown (shown:
+ * handOver's), which handOver shows and then closes the splash; 'focus' once it has, minimized or hidden too, the splash
+ * closed; else 'create' it.
  */
-function pageStep({ page, answering }) {
+function pageStep({ page, shown = false, answering }) {
   if (!answering) return null;
-  if (page && !page.isDestroyed()) return page.isVisible() ? 'focus' : 'painting';
+  if (page && !page.isDestroyed()) return shown ? 'focus' : 'painting';
   return 'create';
 }
 
 /**
- * A second launch (second-instance): the window this app shows, brought forward (the splash while Mail's window is
- * still hidden, painting); with none (a Mac, its window closed), reopened as the dock would (reopen, by reopenAt).
+ * Mail's window if it has shown (shown: handOver's), minimized or hidden since too, else null: still hidden, painting,
+ * behind the splash, or closed. What a dialog, a second launch, and quitting's draft flush are aimed at (main.cjs): a
+ * page never shown has had no Compose window, so it has no draft to save, only copies it may be saving from its own
+ * storage, which stay there until the service has them (src/drafts.ts). isVisible() is only whether it can be seen now.
  */
-function bringForward(windows, reopen) {
-  const open = windows.filter(win => win && !win.isDestroyed());
-  const win = open.find(w => w.isVisible()) ?? open[0];
+function shownPage(page, shown) {
+  return shown && page && !page.isDestroyed() ? page : null;
+}
+
+/**
+ * A second launch (second-instance): Mail's window once it has shown (shown: handOver's), restored if minimized, else
+ * the splash (Mail's window still hidden, painting, is never shown early); with neither (a Mac, its window closed),
+ * reopened as the dock would (reopen, by reopenAt).
+ */
+function bringForward({ page, shown = false, splash }, reopen) {
+  const win = shownPage(page, shown) ?? (splash && !splash.isDestroyed() ? splash : null);
   if (!win) return reopen();
   if (win.isMinimized()) win.restore();
   win.focus();
@@ -269,6 +281,7 @@ module.exports = {
   pageStep,
   reopenAt,
   showWhenPainted,
+  shownPage,
   splashEdge,
   splashOptions,
   splashUrl,

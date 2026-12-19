@@ -2,8 +2,9 @@ import { EventEmitter } from 'node:events'
 import { readFileSync } from 'node:fs'
 import { describe, expect, it, vi } from 'vitest'
 import { ORIGIN, appHandler } from './app-protocol.cjs'
+import { createDraftFlush } from './draft-flush.cjs'
 import {
-  LINUX_EDGE, PAINT_WAIT_MS, SPLASH_FADE_MS, SPLASH_PAGE, SPLASH_SIZE, askGoneOn, bringForward, fadeSteps, handOver, pageStep, reopenAt, showWhenPainted,
+  LINUX_EDGE, PAINT_WAIT_MS, SPLASH_FADE_MS, SPLASH_PAGE, SPLASH_SIZE, askGoneOn, bringForward, fadeSteps, handOver, pageStep, reopenAt, showWhenPainted, shownPage,
   splashEdge, splashOptions, splashUrl, startUp, watchSplash,
 } from './start-up.cjs'
 
@@ -287,29 +288,61 @@ describe('reopenAt: the dock (activate, a Mac) with no window open', () => {
   })
 })
 
+describe('shownPage: Mail’s window once it has shown', () => {
+  it('is Mail’s window once shown, minimized or hidden too (isVisible false); null while hidden, painting, or closed', () => {
+    const main = fakeWindow('main')
+    expect(shownPage(main, true)).toBe(main)
+    expect(shownPage(main, false)).toBe(null)
+    expect(shownPage(null, true)).toBe(null)
+    main.close()
+    expect(shownPage(main, true)).toBe(null)
+  })
+  it('gives quitting no page to flush drafts to while Mail’s window has never shown: it answers at once, not after waiting', async () => {
+    const send = vi.fn()
+    const main = fakeWindow('main')
+    main.webContents.send = send
+    main.webContents.isDestroyed = () => false
+    const draftFlush = createDraftFlush({ timeoutMs: 60_000 })
+    const handed = handOver(main, { closeSplash: vi.fn(), waitMs: 60_000 })
+    await expect(draftFlush.flush(shownPage(main, handed.shown)?.webContents)).resolves.toEqual({ answered: false, unsaved: [] })
+    expect(send).not.toHaveBeenCalled()
+    main.emit('ready-to-show')
+    expect(shownPage(main, handed.shown)).toBe(main)
+    const flushed = draftFlush.flush(shownPage(main, handed.shown)?.webContents)
+    expect(send).toHaveBeenCalledWith('mail:flush-drafts', 1)
+    draftFlush.done(1, [])
+    await expect(flushed).resolves.toEqual({ answered: true, unsaved: [] })
+  })
+})
+
 describe('bringForward: a second launch', () => {
-  it('brings the window shown forward: the splash while Mail’s window is still hidden, painting', () => {
+  it('brings the splash forward while Mail’s window is still hidden, painting, never showing that early', () => {
     const reopen = vi.fn()
     const main = fakeWindow('main')
     const splash = fakeWindow('splash', [], { visible: true })
-    bringForward([main, splash], reopen)
+    bringForward({ page: main, shown: false, splash }, reopen)
     expect(splash.calls).toEqual(['focus'])
     expect(main.calls).toEqual([])
     expect(reopen).not.toHaveBeenCalled()
   })
-  it('brings Mail’s window forward once shown, restored if minimized', () => {
-    const main = fakeWindow('main', [], { visible: true })
+  it('brings Mail’s window forward once shown, restored if minimized (isVisible false), over a splash still fading', () => {
+    const main = fakeWindow('main')
     main.isMinimized = () => true
-    bringForward([main, null, undefined], vi.fn())
+    const splash = fakeWindow('splash', [], { visible: true })
+    bringForward({ page: main, shown: true, splash }, vi.fn())
     expect(main.calls).toEqual(['restore', 'focus'])
+    expect(splash.calls).toEqual([])
   })
-  it('with no window (a Mac, Mail’s window closed), reopens as the dock does', () => {
+  it('with no window (a Mac, Mail’s window closed), reopens as the dock does; nor shows a hidden one with no splash', () => {
     const reopen = vi.fn()
-    bringForward([], reopen)
+    bringForward({ page: null, splash: null }, reopen)
     const gone = fakeWindow('gone')
     gone.close()
-    bringForward([null, gone], reopen)
-    expect(reopen).toHaveBeenCalledTimes(2)
+    bringForward({ page: gone, shown: true, splash: gone }, reopen)
+    const hidden = fakeWindow('main')
+    bringForward({ page: hidden, shown: false, splash: null }, reopen)
+    expect(hidden.calls).toEqual([])
+    expect(reopen).toHaveBeenCalledTimes(3)
   })
 })
 
@@ -317,18 +350,23 @@ describe('askGoneOn: the service stopped while Mail runs', () => {
   it('asks on Mail’s window once shown, which then reloads', () => {
     const main = fakeWindow('main', [], { visible: true })
     const splash = fakeWindow('splash', [], { visible: true }) // fading out
-    expect(askGoneOn({ page: main, splash })).toEqual({ parent: main, drop: null, onSplash: false })
-    expect(askGoneOn({ page: main, splash: null })).toEqual({ parent: main, drop: null, onSplash: false })
+    expect(askGoneOn({ page: main, shown: true, splash })).toEqual({ parent: main, drop: null, onSplash: false })
+    expect(askGoneOn({ page: main, shown: true, splash: null })).toEqual({ parent: main, drop: null, onSplash: false })
+  })
+  it('keeps Mail’s window once shown though minimized or hidden (isVisible false), the dialog then on no window', () => {
+    const main = fakeWindow('main')
+    const splash = fakeWindow('splash', [], { visible: true }) // fading out
+    expect(askGoneOn({ page: main, shown: true, splash })).toEqual({ parent: null, drop: null, onSplash: false })
   })
   it('asks on the splash, never on Mail’s window still hidden, painting, which is dropped and follows as at launch', () => {
     const main = fakeWindow('main')
     const splash = fakeWindow('splash', [], { visible: true })
-    expect(askGoneOn({ page: main, splash })).toEqual({ parent: splash, drop: main, onSplash: true })
+    expect(askGoneOn({ page: main, shown: false, splash })).toEqual({ parent: splash, drop: main, onSplash: true })
     expect(askGoneOn({ page: null, splash })).toEqual({ parent: splash, drop: null, onSplash: true })
   })
   it('parents the dialog to no window rather than one not shown, so it is seen', () => {
     const main = fakeWindow('main')
-    expect(askGoneOn({ page: main, splash: null })).toEqual({ parent: null, drop: null, onSplash: false })
+    expect(askGoneOn({ page: main, shown: false, splash: null })).toEqual({ parent: null, drop: null, onSplash: false })
     const splash = fakeWindow('splash')
     expect(askGoneOn({ page: null, splash })).toEqual({ parent: null, drop: null, onSplash: true })
   })
@@ -336,24 +374,25 @@ describe('askGoneOn: the service stopped while Mail runs', () => {
     const gone = fakeWindow('gone')
     gone.close()
     expect(askGoneOn({ page: null, splash: undefined })).toBe(null)
-    expect(askGoneOn({ page: gone, splash: gone })).toBe(null)
+    expect(askGoneOn({ page: gone, shown: true, splash: gone })).toBe(null)
   })
 })
 
 describe('pageStep: Mail’s window once the service has answered', () => {
-  it('creates it, or with it shown focuses it and closes the splash', () => {
+  it('creates it, or once shown (minimized or hidden too) focuses it and closes the splash', () => {
     expect(pageStep({ page: null, answering: true })).toBe('create')
     const gone = fakeWindow('gone')
     gone.close()
-    expect(pageStep({ page: gone, answering: true })).toBe('create')
-    expect(pageStep({ page: fakeWindow('main', [], { visible: true }), answering: true })).toBe('focus')
+    expect(pageStep({ page: gone, shown: true, answering: true })).toBe('create')
+    expect(pageStep({ page: fakeWindow('main', [], { visible: true }), shown: true, answering: true })).toBe('focus')
+    expect(pageStep({ page: fakeWindow('main'), shown: true, answering: true })).toBe('focus')
   })
   it('never closes the splash over Mail’s window still hidden, painting: handOver does once it shows', () => {
-    expect(pageStep({ page: fakeWindow('main'), answering: true })).toBe('painting')
+    expect(pageStep({ page: fakeWindow('main'), shown: false, answering: true })).toBe('painting')
   })
   it('opens nothing on a service that stopped since it answered: the splash asks, and opens it after', () => {
     expect(pageStep({ page: null, answering: false })).toBe(null)
-    expect(pageStep({ page: fakeWindow('main', [], { visible: true }), answering: false })).toBe(null)
+    expect(pageStep({ page: fakeWindow('main', [], { visible: true }), shown: true, answering: false })).toBe(null)
   })
 })
 
