@@ -60,6 +60,20 @@ export const replaceThreads = (threads: readonly Thread[]) => {
  */
 const touched = new Set<string>()
 
+/**
+ * The order of what is known of each thread: an answer of the service's counts from when it was asked for (`asking`,
+ * taken as its request begins), a change made here from when it was saved. What was asked for earlier than what is
+ * known of a thread never replaces it, however late it comes: not with an old state, nor back once it is gone, as a
+ * thread that left keeps its place in the order. Asked for later, it is taken, so one restored comes back. A change not
+ * saved yet needs no place: it is `touched`. A count, not a clock: one window asks, and no two askings are the same.
+ */
+let order = 0
+export const asking = (): number => ++order
+const known = new Map<string, number>()
+/** What was asked for before this says nothing: every thread was loaded afresh since (an account signed out of). */
+let afresh = 0
+const knownAt = (id: string): number => Math.max(known.get(id) ?? 0, afresh)
+
 /** A thread's state as Gmail keeps it: what a change sends to the service (its ThreadChange). */
 export interface Change {
   readonly unread?: boolean
@@ -174,6 +188,8 @@ function save(steps: readonly { readonly from: Thread; readonly to: Thread }[]) 
         for (const id of settled) {
           inFlight.delete(id)
           touched.delete(id)
+          // An answer asked for before now may hold it as it was before the change.
+          known.set(id, asking())
         }
         // Each settled thread is loaded again, as Gmail now holds it: a change that failed part-way (out of the Trash,
         // then not into the Inbox), or one Gmail made differently (an archived Promotions thread back to the Inbox
@@ -187,25 +203,31 @@ function save(steps: readonly { readonly from: Thread; readonly to: Thread }[]) 
 /**
  * Threads from the service merged in, as more pages, changes and search results come: new ones are added, known ones
  * replaced, but a body already shown stays, and so does what this window changed (see `touched`). `removed` are gone.
- * Not a step: Undo is untouched.
+ * Only where nothing newer than [asked] is known (see `known`). Not a step: Undo is untouched.
  */
-export function mergeThreads(incoming: readonly Thread[], removed: readonly string[] = []) {
+export function mergeThreads(incoming: readonly Thread[], removed: readonly string[] = [], asked = asking()) {
   if (!incoming.length && !removed.length) return
   const byId = new Map(state.threads.map(t => [t.id, t]))
-  const gone = new Set(removed)
+  const gone = new Set(removed.filter(id => asked >= knownAt(id)))
   for (const t of incoming) {
     const old = byId.get(t.id)
-    byId.set(t.id, old ? keepLocal(old, t) : t)
+    if (asked >= knownAt(t.id)) {
+      byId.set(t.id, old ? keepLocal(old, t) : t)
+      known.set(t.id, asked)
+    } else if (old) byId.set(t.id, withStarts(old, t))
   }
+  for (const id of gone) known.set(id, asked)
   set({ ...state, threads: [...byId.values()].filter(t => !gone.has(t.id)) })
 }
 
 /**
- * Every thread but [held] leaves: after the first pages are loaded again, what none of them holds (an account signed
- * out of). When any leaves, undo starts afresh, as with [replaceThreads]: what it would undo may be gone.
+ * Every thread last known from before [asked] leaves, and no answer asked for before it is taken any more: after the
+ * first pages are loaded afresh, what neither they nor anything since holds (an account signed out of). When any
+ * leaves, undo starts afresh, as with [replaceThreads]: what it would undo may be gone.
  */
-export function dropThreadsExcept(held: ReadonlySet<string>) {
-  const threads = state.threads.filter(t => held.has(t.id))
+export function dropThreadsBefore(asked: number) {
+  afresh = Math.max(afresh, asked)
+  const threads = state.threads.filter(t => (known.get(t.id) ?? 0) >= asked)
   if (threads.length < state.threads.length) set({ ...state, threads, undo: [] })
 }
 
@@ -217,6 +239,13 @@ function keepLocal(old: Thread, next: Thread): Thread {
   })
   const local = touched.has(old.id) ? { mailbox: old.mailbox, flagged: old.flagged, unread: old.unread, quiet: old.quiet, also: old.also } : {}
   return { ...next, ...local, messages }
+}
+
+/** [old] with the `first` marks an earlier answer has and it lacks: a list page, which leaves them out, came between. */
+function withStarts(old: Thread, earlier: Thread): Thread {
+  const starts = new Map(earlier.messages.map(m => [m.id, m.first]))
+  if (!old.messages.some(m => m.first === undefined && starts.get(m.id) !== undefined)) return old
+  return { ...old, messages: old.messages.map(m => (m.first === undefined ? { ...m, first: starts.get(m.id) } : m)) }
 }
 
 /** Bodies (and the files of each message) come for a thread's messages: not a step. */

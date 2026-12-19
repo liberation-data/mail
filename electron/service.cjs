@@ -30,18 +30,41 @@ function paths(env = process.env, home = os.homedir()) {
 }
 
 /**
- * The sign-in state a sync error says, or null when it says nothing about signing in: the service's lastError
- * (GET /api/sync/status) or a line of its log. A refused refresh (invalid_grant: revoked, or expired as a testing
- * project's tokens are after 7 days) and Gmail's 401 mean signing in again.
+ * The app's sign-in state, by the service's accounts (GET /api/accounts): the service decides what ends a sign-in, so
+ * nothing here reads an error's words. `expired` with any account it says is `refused` (Google withdrew its sign-in, or
+ * its server turned the password down), named in `refused`; one `send-refused` still gets mail, so it is signed in.
  */
-function signInFromError(text) {
-  if (typeof text !== 'string' || !text) return null;
-  if (/Refreshing the OAuth token failed|invalid_grant|No OAuth token|HTTP 401\b/.test(text)) {
-    return { state: 'expired', reason: 'Gmail no longer accepts this computer’s sign-in, so new mail isn’t coming in. The mail already here is shown.' };
-  }
-  return null;
+function signInFromAccounts(accounts) {
+  const list = Array.isArray(accounts) ? accounts : [];
+  const refused = list.filter(a => a?.state === 'refused').map(({ email, provider = 'gmail' }) => ({ email, provider }));
+  if (refused.length) return { state: 'expired', reason: 'No new mail comes in for an account until it is signed in to again.', refused };
+  if (list.some(a => a && a.state !== 'signed-out')) return { state: 'signed-in', reason: null, refused };
+  return { state: 'signed-out', reason: 'Mail isn’t signed in to any account.', refused };
 }
 
+/** The addresses of the accounts a status (GET /api/sync/status) says are refused; null from a service from before it said. */
+function refusedIn(status) {
+  const each = Array.isArray(status?.accounts) ? status.accounts : [];
+  if (!each.some(a => typeof a?.state === 'string')) return null;
+  return each.filter(a => a?.state === 'refused').map(a => String(a.account).toLowerCase());
+}
+
+/** The dialog for accounts to sign in to again (signInFromAccounts' `refused`): Open Settings leads to Sign in again there. */
+function signInQuestion(refused) {
+  const one = refused.length === 1 ? refused[0] : null;
+  const names = new Intl.ListFormat('en', { type: 'conjunction' }).format(refused.map(a => a.email));
+  const why = !one
+    ? `No new mail comes in for ${names}, as their servers no longer accept Mail’s sign-in.`
+    : `${one.provider === 'imap' ? 'Its server turned down Mail’s password' : 'Gmail no longer accepts Mail’s sign-in'}, so no new mail comes in.`;
+  return {
+    type: 'info',
+    message: one ? `Sign in to ${one.email} again` : `Sign in to ${refused.length} accounts again`,
+    detail: `${why} The mail already on this computer is still shown.\n\nChoose Sign in again under ${one ? 'this' : 'each'} account in Settings › Accounts.`,
+    buttons: ['Open Settings', 'Not now'],
+    defaultId: 0,
+    cancelId: 1,
+  };
+}
 
 /** A port nothing listens on just now, on 127.0.0.1: one the system gave out and took back. */
 function freePort() {
@@ -59,8 +82,8 @@ function freePort() {
 /**
  * The Mail service's status at url (http://127.0.0.1:<port>), or null when nothing answers there within timeoutMs,
  * or what answers is not a Mail service. Bounded, since a process that holds the port but never answers would
- * otherwise keep the app waiting for ever. light asks for the status without its counts (?light=1): the sync's state,
- * lastError and lastSyncAt, read at once however large the mailbox; a service from before light=1 counts anyway.
+ * otherwise keep the app waiting for ever. light asks for the status without its counts (?light=1): each account's
+ * state, lastError and lastSyncAt, read at once however large the mailbox; a service from before light=1 counts anyway.
  */
 // Ten seconds: the full status counts every account's mail, which can take a while in a large mailbox.
 async function serviceStatus(url, timeoutMs = 10000, { light = false } = {}) {
@@ -93,13 +116,9 @@ async function serviceReady(url, timeoutMs = 2000) {
 /**
  * What a Mail service at url says it is: its ready check, at once, else (a service from before /api/ready) its
  * status. So one whose status counts slowly is still known, and so is an older one left running across an upgrade.
- * A ready one's light status is asked too, briefly: its lastError tells a sign-in that has expired; a slow one just
- * adds none.
  */
 async function serviceAnswers(url) {
-  const ready = await serviceReady(url);
-  if (!ready) return serviceStatus(url, 10000, { light: true });
-  return { ...(await serviceStatus(url, 1500, { light: true })), ...ready };
+  return (await serviceReady(url)) ?? serviceStatus(url, 10000, { light: true });
 }
 
 /**
@@ -489,11 +508,13 @@ module.exports = {
   mailCommand,
   outputTail,
   paths,
+  refusedIn,
   serviceCommand,
   serviceFiles,
   serviceReady,
   serviceStatus,
-  signInFromError,
+  signInFromAccounts,
+  signInQuestion,
   stopChild,
   waitForService,
 };

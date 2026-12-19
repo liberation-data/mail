@@ -51,6 +51,12 @@ export interface Attachment {
   readonly tags: readonly string[]
 }
 
+/** Someone as a message's header names them: the name may be missing. */
+export interface Named {
+  readonly name?: string
+  readonly email: string
+}
+
 export interface Message {
   readonly id: string
   readonly from: string
@@ -59,6 +65,8 @@ export interface Message {
    * (GitHub sends as "<whoever acted> <notifications@github.com>"), so the person's one name would be wrong.
    */
   readonly fromName?: string
+  /** Real mail: who it is from, by name, and the addresses it went to, yours among them (as ids, you are only ME): a forward says so. */
+  readonly header?: { readonly from?: Named; readonly to: readonly Named[]; readonly cc: readonly Named[] }
   /** Everyone it went to: To and Cc together, as replies and the list use it. */
   readonly to: readonly string[]
   /** Those of `to` who were Cc, for the reader to show apart. */
@@ -152,10 +160,15 @@ const OTHERS = new Map<string, Person>()
 export const addPeople = (people: readonly Person[]) => {
   for (const p of people) OTHERS.set(p.id, p)
 }
-/** Everyone a search can name: the service's people once it has named any, else the made-up ones. */
-export const knownPeople = (): readonly Person[] => (OTHERS.size ? [PEOPLE[0]!, ...OTHERS.values()] : PEOPLE)
+const realMail = () => import.meta.env?.VITE_MAIL_SOURCE === 'service'
+/** Everyone a search can name: with real mail the service's people only, else the made-up ones too. */
+export const knownPeople = (): readonly Person[] => (realMail() ? [...OTHERS.values()] : OTHERS.size ? [PEOPLE[0]!, ...OTHERS.values()] : PEOPLE)
 
-export const person = (id: string): Person => PEOPLE.find(p => p.id === id) ?? OTHERS.get(id) ?? PEOPLE[0]!
+/** With real mail, never one of the made-up people: you are "Me", and someone not named yet is their address. */
+export const person = (id: string): Person => {
+  if (!realMail()) return PEOPLE.find(p => p.id === id) ?? OTHERS.get(id) ?? PEOPLE[0]!
+  return OTHERS.get(id) ?? (id === ME ? { id, name: 'Me', email: '', hue: 210 } : { id, name: id, email: id.includes('@') ? id : '', hue: 0 })
+}
 
 /** Hours before "now" (Tue 15 Dec 2026, 7:30 pm), as an ISO time. */
 const ago = (hours: number): string => new Date(Date.UTC(2026, 11, 15, 9, 30) - hours * 3_600_000).toISOString()
