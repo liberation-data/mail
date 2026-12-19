@@ -12,6 +12,7 @@ const { app, BrowserWindow, Menu, dialog, ipcMain, protocol, session, shell, sys
 const { createOutboxGuard } = require('./outbox-guard.cjs');
 const { createDraftFlush } = require('./draft-flush.cjs');
 const { createOpener } = require('./open-file.cjs');
+const { doNotDisturb } = require('./do-not-disturb.cjs');
 const { spawn } = require('child_process');
 const fs = require('fs');
 const os = require('os');
@@ -685,6 +686,9 @@ ipcMain.handle('mail:open-file', async (event, id, name) => {
     return { error: 'Mail couldn’t open the file. Save it, then open it from your files.' };
   }
 });
+
+// New mail's sound is about to play (src/sounds.ts): a yes or no, whatever the page sends (do-not-disturb.cjs).
+ipcMain.handle('mail:do-not-disturb', event => fromPage(event) && doNotDisturb());
 
 /**
  * For electron/e2e.mjs: once the page has loaded and asked the service for its threads, what the app shows, as JSON
