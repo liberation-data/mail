@@ -46,6 +46,16 @@ describe('in the desktop app', () => {
     expect(close).not.toHaveBeenCalled()
   })
 
+  it('Archive held files one conversation, not the next ones too (#88)', () => {
+    const rows = () => screen.getAllByRole('option').length
+    fireEvent.click(screen.getAllByRole('option')[0]!)
+    const before = rows()
+    press('a', { shiftKey: true })
+    press('a', { shiftKey: true, repeat: true })
+    press('a', { shiftKey: true, repeat: true })
+    expect(rows()).toBe(before - 1)
+  })
+
   it('with the message minimized, Mail is in front: Ctrl+W and Ctrl+M are the app’s window’s', () => {
     press('n')
     press('m')
