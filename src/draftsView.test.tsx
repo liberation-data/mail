@@ -95,6 +95,26 @@ describe('Delete draft, with Undo', () => {
     expect(drafts.get('d-0000000000000001')).toMatchObject({ rev: 2, open: false })
   })
 
+  it('says so when Undo can’t keep it again (sent meanwhile, on another device), but not for one deleted again', async () => {
+    for (const again of [false, true]) {
+      const mem = memoryBackend()
+      let refuse = false
+      const drafts = createDrafts({ backend: { ...mem, save: async d => (refuse ? null : mem.save(d)) } })
+      drafts.change('d-0000000000000001', () => draft({ subject: 'Saturday' }))
+      await drafts.flush('d-0000000000000001')
+      refuse = true
+      const said: string[] = []
+      let undo: (() => void) | undefined
+      const toast = { show: (t: { message: string; action?: { onSelect: () => void } }) => void (said.push(t.message), (undo = t.action?.onSelect)), dismiss: () => {} } as unknown as Parameters<typeof deleteDraft>[1]
+      deleteDraft(drafts.get('d-0000000000000001')!, toast, drafts)
+      undo!()
+      if (again) deleteDraft(drafts.get('d-0000000000000001')!, toast, drafts)
+      await new Promise(done => setTimeout(done))
+      expect(drafts.items).toEqual([])
+      expect(said.slice(1)).toEqual([again ? 'Draft deleted.' : 'This draft can’t be brought back. It was already sent, or its account isn’t signed in.'])
+    }
+  })
+
   it('says the verb pressed: Compose’s Discard says discarded', () => {
     const drafts = createDrafts({ backend: memoryBackend() })
     let said = ''
