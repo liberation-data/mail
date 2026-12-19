@@ -220,6 +220,9 @@ export function mergeThreads(incoming: readonly Thread[], removed: readonly stri
   set({ ...state, threads: [...byId.values()].filter(t => !gone.has(t.id)) })
 }
 
+/** The threads here last known from before [asked]: what was asked for since didn't bring. */
+export const threadsBefore = (asked: number): readonly string[] => state.threads.filter(t => knownAt(t.id) < asked).map(t => t.id)
+
 /**
  * Every thread last known from before [asked] leaves, and no answer asked for before it is taken any more: after the
  * first pages are loaded afresh, what neither they nor anything since holds (an account signed out of). When any

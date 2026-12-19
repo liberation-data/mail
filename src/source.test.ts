@@ -416,6 +416,65 @@ describe('the service, live', () => {
     }
   })
 
+  describe('what was missed while the stream was down (#93)', () => {
+    const setUp = (byId: (ids: string[]) => ThreadsJson | null) => {
+      const { f, asked } = fakeFetch({
+        '/api/threads?ids=': url => byId(decodeURIComponent(url.split('ids=')[1]!).split(',')),
+        '/api/threads?place=inbox': () => page(['top'], null),
+        '/api/threads?place=': () => page([], null),
+      })
+      const listeners: Record<string, (e: unknown) => void> = {}
+      const es = { addEventListener: (k: string, l: (e: unknown) => void) => (listeners[k] = l), close: vi.fn() }
+      const stop = source.connectEvents(f, () => es as unknown as EventSource)
+      const ids = () => asked.filter(u => u.startsWith('/api/threads?ids=')).map(u => decodeURIComponent(u.split('ids=')[1]!).split(','))
+      const drop = async () => {
+        listeners.error!({})
+        listeners.open!({})
+        await vi.advanceTimersByTimeAsync(0)
+      }
+      return { stop, ids, drop }
+    }
+    beforeEach(() => {
+      vi.useFakeTimers()
+      store.replaceThreads([])
+      store.mergeThreads(toThreads([page(['top', 'kept', 'gone'], null)]).threads)
+    })
+    afterEach(() => {
+      vi.restoreAllMocks()
+      vi.useRealTimers()
+    })
+
+    it('a conversation deleted meanwhile, below the first page, leaves; the rest stay, and the first page isn’t asked for twice', async () => {
+      const { stop, ids, drop } = setUp(wanted => page(wanted.filter(id => id !== 'gone'), null))
+      await drop()
+      expect(ids()).toEqual([['kept', 'gone']])
+      expect(store.allThreads().map(t => t.id).sort()).toEqual(['kept', 'top'])
+      stop()
+    })
+
+    it('one put in the Trash here meanwhile, its saving still on its way, stays there', async () => {
+      store.setChangeSink(() => new Promise(() => {}), () => {})
+      store.moveTo(['kept'], 'trash')
+      const { stop, drop } = setUp(wanted => page(wanted, null))
+      await drop()
+      expect(store.threadById('kept')!.mailbox).toBe('trash')
+      stop()
+    })
+
+    it('no answer: nothing leaves, and they are asked for again later', async () => {
+      vi.spyOn(console, 'warn').mockImplementation(() => {})
+      let away = true
+      const { stop, ids, drop } = setUp(wanted => (away ? null : page(wanted.filter(id => id !== 'gone'), null)))
+      await drop()
+      expect(store.allThreads()).toHaveLength(3)
+      away = false
+      await vi.advanceTimersByTimeAsync(source.RECOUNT_AFTER)
+      expect(ids()).toHaveLength(2)
+      expect(store.threadById('gone')).toBeUndefined()
+      stop()
+    })
+  })
+
   describe('answers in order (#84)', () => {
     /** A fetch whose answers wait until told: `answer(prefix, body)` answers the oldest request still open for it. */
     const held = () => {
@@ -771,6 +830,7 @@ describe('the service, live', () => {
     it('mail that came after the first pages and before the stream opened comes within a minute, and further down on scrolling', async () => {
       let inbox = ['t1']
       const { f, asked } = fakeFetch({
+        '/api/threads?ids=': url => page(decodeURIComponent(url.split('ids=')[1]!).split(','), null),
         '/api/threads?place=inbox&limit=100&before=1000': () => page(['old1'], '500'),
         '/api/threads?place=': () => page(inbox, '1000'),
       })
