@@ -119,20 +119,12 @@ jobs:
               release/*.deb
               release/*.AppImage
             tests: false
+          # Apple silicon only: macOS 26 was the last to run on Intel Macs (#124).
           - name: mac-arm64
             runner: macos-15
             builder: --mac --arm64
             app: release/mac-arm64/Liberation Mail.app/Contents/MacOS/Liberation Mail
             bundle: release/mac-arm64/Liberation Mail.app
-            files: |
-              release/*.dmg
-              release/*.zip
-            tests: false
-          - name: mac-x64
-            runner: macos-15-intel
-            builder: --mac --x64
-            app: release/mac/Liberation Mail.app/Contents/MacOS/Liberation Mail
-            bundle: release/mac/Liberation Mail.app
             files: |
               release/*.dmg
               release/*.zip
