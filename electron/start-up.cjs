@@ -129,10 +129,12 @@ const PAINT_WAIT_MS = 10000;
  * Mail's window, made with show: false and Mail's page loading in it: shown once that has painted (maximized), then the
  * splash closed (closeSplash), so there is never an empty main window, nor a moment with neither. Not painted within
  * waitMs, it shows anyway (late is told); its page stopped before then (render-process-gone), stopped(details) is told
- * instead, to say so in the splash, and it stays hidden.
+ * instead, to say so in the splash, and it stays hidden. Gives { shown }: whether it has shown, which stays so once
+ * minimized or hidden (Cmd+H), when isVisible() is false again (main.cjs tellSignIn).
  */
 function handOver(win, { closeSplash, background = false, shown = () => {}, late = () => {}, stopped = () => {}, waitMs = PAINT_WAIT_MS }) {
   let settled = false;
+  let didShow = false;
   const settle = () => {
     if (settled) return false;
     settled = true;
@@ -142,6 +144,7 @@ function handOver(win, { closeSplash, background = false, shown = () => {}, late
   const show = () => {
     if (win.isDestroyed() || !settle()) return;
     reveal(win, { background, maximize: true });
+    didShow = true;
     shown();
     void closeSplash();
   };
@@ -156,6 +159,11 @@ function handOver(win, { closeSplash, background = false, shown = () => {}, late
   win.webContents.once('render-process-gone', (_event, details) => {
     if (settle()) stopped(details);
   });
+  return {
+    get shown() {
+      return didShow;
+    },
+  };
 }
 
 /** The steps of a fade from opaque to clear over ms, about one a frame (60 Hz), for a window's setOpacity. */

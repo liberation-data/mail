@@ -193,6 +193,24 @@ describe('handOver: Mail’s window, made hidden, shown once its page has painte
     }
   })
 
+  it('says Mail’s window has shown, and still so once minimized or hidden (Cmd+H), when isVisible is false again', () => {
+    const main = fakeWindow('main')
+    const handed = handOver(main, { closeSplash: () => {}, shown: () => expect(handed.shown).toBe(true) })
+    expect(handed.shown).toBe(false)
+    main.emit('ready-to-show')
+    expect(handed.shown).toBe(true)
+    main.isVisible = () => false
+    expect(handed.shown).toBe(true)
+  })
+
+  it('never says a window whose page stopped before it painted has shown', () => {
+    const main = fakeWindow('main')
+    const handed = handOver(main, { closeSplash: () => {} })
+    main.webContents.emit('render-process-gone', {}, { reason: 'crashed' })
+    main.emit('ready-to-show')
+    expect(handed.shown).toBe(false)
+  })
+
   it('keeps a test’s windows in the background (MAIL_TEST_WINDOWS=background), off the person’s focus', () => {
     const steps = []
     const main = fakeWindow('main', steps)

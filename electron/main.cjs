@@ -86,6 +86,8 @@ let devServer = null;
 let page = `${ORIGIN}/`;
 let quitting = false;
 let mainWindow = null;
+/** Mail's window has shown (handOver): its own, as isVisible() is false again once it is minimized or hidden. */
+let mainHandOver = null;
 /** The splash (start-up.cjs watchSplash), while Mail starts or says it couldn't; null once closed. */
 let splash = null;
 /** The service this app is starting, until it answers: the splash can close (and Mail quit) meanwhile (#51). */
@@ -142,8 +144,9 @@ function setSignIn(next) {
  */
 let told = null;
 function tellSignIn() {
-  // Not on Mail's window while hidden, painting (handOver tells once it shows): a dialog there may never be seen.
-  if (!mainWindow || !mainWindow.isVisible() || E2E || signIn.state !== 'expired' || told === signIn.state) return;
+  // Not on Mail's window while hidden, painting (handOver tells once it shows): a dialog there may never be seen. Once
+  // it has shown, minimized or hidden too: the dialog is there when it comes back.
+  if (!mainWindow || !mainHandOver?.shown || E2E || signIn.state !== 'expired' || told === signIn.state) return;
   told = signIn.state;
   void dialog.showMessageBox(mainWindow, {
     type: 'info',
@@ -431,6 +434,7 @@ function createWindow(url) {
     webPreferences: { contextIsolation: true, sandbox: true, preload: path.join(__dirname, 'preload.cjs') },
   });
   mainWindow = win;
+  mainHandOver = null;
   outboxGuard.reset();
   // Its Outbox lives in its page: closing it with messages waiting asks first. Then its drafts are saved (a few
   // seconds at most) before the page goes.
@@ -483,7 +487,7 @@ function createWindow(url) {
     });
   }
 
-  handOver(win, {
+  mainHandOver = handOver(win, {
     background,
     closeSplash: () => splash?.close(),
     shown: () => {
