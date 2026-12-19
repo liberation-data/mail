@@ -10,6 +10,7 @@ const ui = () => {
   mkdirSync(join(root, 'assets'))
   writeFileSync(join(root, 'index.html'), '<!doctype html><title>Mail</title>')
   writeFileSync(join(root, 'assets', 'app.js'), 'console.log(1)')
+  writeFileSync(join(root, 'assets', 'sent.mp3'), 'ID3')
   writeFileSync(join(root, 'favicon.svg'), '<svg/>')
   return root
 }
@@ -46,6 +47,7 @@ describe('appHandler', () => {
     expect(res.headers.get('content-security-policy')).toContain("default-src 'self'")
     expect(await res.text()).toContain('<title>Mail</title>')
     expect((await handle(new Request(`${ORIGIN}/assets/app.js`))).headers.get('content-type')).toMatch(/javascript/)
+    expect((await handle(new Request(`${ORIGIN}/assets/sent.mp3`))).headers.get('content-type')).toBe('audio/mpeg')
     expect((await handle(new Request(`${ORIGIN}/nope.js`))).status).toBe(404)
     expect((await handle(new Request('mail-app://elsewhere/'))).status).toBe(404)
   })

@@ -11,6 +11,7 @@ import {
   DeskShell,
   MenuBar,
   RadioGroup,
+  SoundsToggle,
   menuAction,
   menuCommand,
   menuSeparator,
@@ -40,6 +41,7 @@ import { SOURCE } from './source'
 import { ServiceAccountsSettings, Welcome } from './accountsView'
 import { ServiceModelsSettings } from './modelsView'
 import { setLoadImages, setNewestFirst, useLoadImages, useNewestFirst } from './readingPrefs'
+import { playSound, sounds } from './sounds'
 import appIcon from './app-icon.png'
 
 // Each kind of window opens where it was last left (Compose where the last message was written), kept in this browser.
@@ -64,15 +66,18 @@ const compose = (route: string) => {
 setComposeOpener(compose)
 
 /*
- * Drafts (drafts.ts): a message sent is no draft any more; Mail quitting or its window closing (the desktop app asks,
+ * Drafts (drafts.ts): a message sent is no draft any more (and has its sound, sounds.ts); Mail quitting or its window closing (the desktop app asks,
  * and waits a few seconds at most), or the page going, saves what hasn't been yet. Hot reload runs this again: what
  * the last run started is stopped first.
  */
 const live = globalThis as { mailDrafts?: () => void; mailDraftsReopened?: { done: boolean } }
 live.mailDrafts?.()
 live.mailDrafts = (() => {
-  const offSent = outbox.watch(({ kind, item }) => {
-    if (kind === 'sent' && item.message.draft) void drafts.sent(item.message.draft)
+  const offSent = outbox.watch(({ kind, item, already }) => {
+    if (kind !== 'sent') return
+    if (item.message.draft) void drafts.sent(item.message.draft)
+    // The message has gone, now: not one a retry finds was sent before.
+    if (!already) playSound('sent')
   })
   const native = (globalThis as { mailNative?: { onFlushDrafts?: (save: () => Promise<string[]>) => () => void } }).mailNative
   const offFlush = native?.onFlushDrafts?.(() => drafts.flushAll())
@@ -394,6 +399,18 @@ function QuietSettings() {
   )
 }
 
+function SoundsSettings() {
+  return (
+    <div className="settings-rows">
+      <SoundsToggle
+        fx={sounds}
+        label="Play sounds for new and sent mail"
+        description="One when new mail reaches the Inbox, another when a message you sent has gone. Mail in Quiet makes no sound."
+      />
+    </div>
+  )
+}
+
 function ModelsSettings() {
   const rows: [string, string][] = [
     ['Understanding searches', MODELS.understand],
@@ -460,6 +477,7 @@ const APP: DeskApp = {
       { id: 'accounts', title: 'Accounts', group: 'Liberation Mail', icon: <Icon name="person" />, content: SOURCE === 'service' ? <ServiceAccountsSettings /> : <AccountsSettings /> },
       { id: 'reading', title: 'Reading', group: 'Liberation Mail', icon: <Icon name="inbox" />, content: <ReadingSettings /> },
       { id: 'quiet', title: 'Quiet', group: 'Liberation Mail', icon: <Icon name="quiet" />, content: <QuietSettings /> },
+      { id: 'sounds', title: 'Sounds', group: 'Liberation Mail', icon: <Icon name="sound" />, content: <SoundsSettings /> },
       { id: 'models', title: 'On-device AI', group: 'Liberation Mail', icon: <Icon name="sparkle" />, content: SOURCE === 'service' ? <ServiceModelsSettings /> : <ModelsSettings /> },
       { id: 'privacy', title: 'Privacy', group: 'Liberation Mail', icon: <Icon name="lock" />, content: <PrivacySettings /> },
     ],

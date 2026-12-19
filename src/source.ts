@@ -7,6 +7,7 @@ import type { Filters, Hit } from './search'
 import type { MediaKind } from './others'
 import { inSpan } from './search'
 import { shownName } from './senderCheck'
+import { playSound } from './sounds'
 
 /*
  * Where the mail comes from. By default the made-up mailbox in data.ts, as the screenshots and tests use. With
@@ -373,16 +374,19 @@ export const mailSeenNow = (): number => mailSeen
 /**
  * Live changes from the service. New mail, mail gone and labels changed (`mail`) are fetched whatever they are;
  * bodies and files filled in (`content`) only for threads this window has. After the stream drops and comes back,
- * the first pages are loaded again, for what changed meanwhile.
+ * the first pages are loaded again, for what changed meanwhile. Mail the service says has just arrived in the Inbox
+ * (`arrived`, beside its `mail`; the service's NewMail decides) is [newMail]'s: the sound.
  */
 export function connectEvents(
   fetcher: typeof fetch = fetch,
   open: (url: string) => EventSource = url => new EventSource(url),
+  newMail: () => void = () => playSound('newMail'),
 ): () => void {
   const es = open('/api/events')
   let dropped = false
   es.addEventListener('threads', e => {
-    const { kind, ids } = JSON.parse((e as MessageEvent<string>).data) as { kind: 'mail' | 'content'; ids: string[] }
+    const { kind, ids } = JSON.parse((e as MessageEvent<string>).data) as { kind: 'mail' | 'content' | 'arrived'; ids: string[] }
+    if (kind === 'arrived') return newMail()
     const wanted = kind === 'mail' ? ids : ids.filter(id => threadById(id))
     if (wanted.length)
       refreshThreads(wanted, fetcher)
@@ -577,9 +581,9 @@ export interface Outgoing {
 
 /**
  * The outcome of a send. Not sent: `error` says why, for the person. `uncertain`: Gmail may have sent it before its
- * answer was lost, so it shouldn't simply be sent again.
+ * answer was lost, so it shouldn't simply be sent again. `already`: an earlier try had sent it.
  */
-export type SendResult = { readonly sent: true; readonly id: string } | { readonly sent: false; readonly error: string; readonly uncertain: boolean }
+export type SendResult = { readonly sent: true; readonly id: string; readonly already?: boolean } | { readonly sent: false; readonly error: string; readonly uncertain: boolean }
 
 /** Sends through the Mail service (POST /api/send). Never throws: a failure is a result Compose shows. */
 export async function sendMessage(message: Outgoing, fetcher: typeof fetch = fetch): Promise<SendResult> {
@@ -590,8 +594,8 @@ export async function sendMessage(message: Outgoing, fetcher: typeof fetch = fet
     // The request may have reached the service before the connection went.
     return { sent: false, error: "Mail lost touch with its service while sending. Look in Sent; Send again won't send it twice.", uncertain: true }
   }
-  const body = (await res.json().catch(() => ({}))) as { id?: string; error?: string; uncertain?: boolean }
-  if (res.ok && body.id) return { sent: true, id: body.id }
+  const body = (await res.json().catch(() => ({}))) as { id?: string; already?: boolean; error?: string; uncertain?: boolean }
+  if (res.ok && body.id) return { sent: true, id: body.id, ...(body.already ? { already: true } : {}) }
   // A server error with no reason of the service's (a proxy's, a crash's) may have come after Gmail took it.
   if (body.error === undefined && res.status >= 500) {
     return { sent: false, error: `The Mail service didn't confirm it was sent (HTTP ${res.status}). Look in Sent; Send again won't send it twice.`, uncertain: true }

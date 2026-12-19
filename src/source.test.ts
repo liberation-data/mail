@@ -268,6 +268,29 @@ describe('the service, live', () => {
     expect(es.close).toHaveBeenCalled()
   })
 
+  it('mail the service says just arrived has the sound, and nothing else does: not mail changed, nor the pages again after a drop', async () => {
+    const { f, asked } = fakeFetch({
+      '/api/threads?ids=': url => page(decodeURIComponent(url.split('ids=')[1]!).split(','), null),
+      '/api/threads?place=': () => page(['t1'], null),
+    })
+    await source.loadFromService(f)
+    const listeners: Record<string, (e: unknown) => void> = {}
+    const es = { addEventListener: (k: string, l: (e: unknown) => void) => (listeners[k] = l), close: vi.fn() }
+    const newMail = vi.fn()
+    source.connectEvents(f, () => es as unknown as EventSource, newMail)
+    listeners.threads!({ data: JSON.stringify({ kind: 'mail', ids: ['t9'] }) })
+    listeners.threads!({ data: JSON.stringify({ kind: 'content', ids: ['t1'] }) })
+    listeners.error!({})
+    listeners.open!({})
+    await vi.waitFor(() => expect(store.threadById('t9')).toBeDefined())
+    expect(newMail).not.toHaveBeenCalled()
+    const before = asked.length
+    listeners.threads!({ data: JSON.stringify({ kind: 'arrived', ids: ['t9'] }) })
+    expect(newMail).toHaveBeenCalledOnce()
+    // Its threads come with their own `mail` event: nothing is asked for again.
+    expect(asked.slice(before).some(u => u.startsWith('/api/threads?ids='))).toBe(false)
+  })
+
   it("a thread's bodies come when it is opened, once", async () => {
     const { f, asked } = fakeFetch({
       '/api/threads?place=': () => page(['t1'], null),
