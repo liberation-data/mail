@@ -278,7 +278,11 @@ async function serviceGone(code, signal, error = null) {
   }
   const options = goneQuestion({ code, signal, error, log: logPath });
   const { response } = await (where.parent ? dialog.showMessageBox(where.parent, options) : dialog.showMessageBox(options));
-  if (response !== 0) return app.quit();
+  if (response !== 0) {
+    app.quit();
+    // Quit stopped by the Outbox's own question (Cancel): the service is still gone, so ask again.
+    return quitting ? undefined : serviceGone(code, signal, error);
+  }
   // On the splash: Mail's window follows it, or the failure is said in it, as at launch.
   if (where.onSplash) return void starts.again(openAgain, TRY_AGAIN_MS);
   try {
