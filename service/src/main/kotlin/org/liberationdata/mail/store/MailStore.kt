@@ -169,7 +169,7 @@ class MailStore(private val file: Path) : AutoCloseable {
     }
 
     /** Whether the message of draft [id] went and that isn't written yet. */
-    fun wentUnwritten(id: String) = id in unwritten
+    fun wentUnwritten(id: String) = unwritten.containsKey(id)
 
     /** Whether draft [d], still in the store, is of a message that went, and says nothing else: not to be listed, opened or copied. */
     fun hasGone(d: DraftNode): Boolean = unwritten[d.id]?.let { !changedSince(it, d) } == true
