@@ -233,7 +233,7 @@ class DraftUploader(
             return made(c!!, server.replace(h, copyOf(d, h.messageId)), d)
         }
         // Newer here, but saying what was sent there (a Discard undone before it could be looked for): nothing changed here.
-        if (state == CopyState.SENT && !d.open && c!!.says == d.says()) return finishedElsewhere(c)
+        if (state == CopyState.SENT && !d.open && c!!.says == d.says()) return finishedElsewhere(c, sent = true)
         // None yet; or changed, sent or missing elsewhere, and changed here since: both are kept. The server's stays as
         // it is, and this one is a new copy.
         create(d, c, Outgoing.draftMessageId(email))
@@ -359,9 +359,9 @@ class DraftUploader(
                 lock.withLock {
                     val c = store.draftCopy(listed.draftId, account) ?: return@withLock
                     if (mine(c.draftId)?.takeIf { !it.open && !due(it, c) } == null) return@withLock
-                    when (server.state(c.handle()?.takeIf { it.id != null } ?: return@withLock)) {
+                    when (val state = server.state(c.handle()?.takeIf { it.id != null } ?: return@withLock)) {
                         CopyState.SAME -> Unit
-                        CopyState.CHANGED, CopyState.SENT -> finishedElsewhere(c)
+                        CopyState.CHANGED, CopyState.SENT -> finishedElsewhere(c, sent = state == CopyState.SENT)
                         CopyState.MISSING -> if (store.updateDraftCopy(c) { it.unlinked() }) {
                             log("Drafts: draft ${c.draftId}'s copy isn't in the account's Drafts where Mail left it, and nothing says it was sent or changed there, so it is kept here")
                         }
@@ -371,13 +371,14 @@ class DraftUploader(
         }
     }
 
-    /** Copy [c] was changed or sent elsewhere, its draft unchanged here when it was looked at: rule 3. */
-    private fun finishedElsewhere(c: DraftCopyNode): Unit = store.transaction {
+    /** Copy [c] was changed or sent elsewhere, its draft unchanged here when it was looked at: rule 3. [sent] is noted too: the page may list it a while yet, to be deleted and undone. */
+    private fun finishedElsewhere(c: DraftCopyNode, sent: Boolean): Unit = store.transaction {
         val d = mine(c.draftId)
         // Changed or opened here meanwhile: kept, and copied anew once it changes.
         val goes = d != null && !d.open && (!due(d, c) || c.says == d.says())
         if (store.updateDraftCopy(c) { if (goes) null else it.unlinked() } && goes) {
             store.removeDraft(c.draftId, DraftTombstoneNode.DISCARDED)
+            if (sent) c.says?.let { store.noteSentElsewhere(c.draftId, it) }
             log("Drafts: draft ${c.draftId} was changed or sent in the account's Drafts elsewhere, so it is removed here")
         }
     }
