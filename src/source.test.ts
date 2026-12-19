@@ -1067,9 +1067,50 @@ describe('the service, live', () => {
     const { f, asked } = fakeFetch({ '/api/search': () => ({ hits: [] }) })
     await source.searchService({ from: { label: 'ada@example.org', ids: ['ada@example.org'] }, topic: [] }, undefined, f)
     expect(asked).toEqual(['/api/search?q=&limit=200&from=ada%40example.org'])
-    // With words too, the words are searched and the sender narrows here, as before.
     await source.searchService({ from: { label: 'Ada', ids: ['ada@example.org'] }, topic: ['kiwi'] }, undefined, f)
-    expect(asked[1]).toBe('/api/search?q=kiwi&limit=200')
+    expect(asked[1]).toBe('/api/search?q=kiwi&limit=200&from=ada%40example.org')
+    // More senders than it takes: with words, the first 20's mail would leave the others' out, so they narrow here.
+    const ids = Array.from({ length: 21 }, (_, i) => `person${i}@example.org`)
+    await source.searchService({ from: { label: 'Example', ids }, topic: ['kiwi'] }, undefined, f)
+    expect(asked[2]).toBe('/api/search?q=kiwi&limit=200')
+  })
+
+  it('asks the service to narrow by all a search names, with words and without (#135)', async () => {
+    const { f, asked } = fakeFetch({ '/api/search': () => ({ hits: [] }) })
+    const june = { label: 'June', at: new Date('2026-06-01T00:00:00Z'), until: new Date('2026-07-01T00:00:00Z') }
+    const ada = { label: 'ada@example.org', ids: ['ada@example.org'] }
+    for (const topic of [[], ['kiwi']]) {
+      await source.searchService({ topic, from: ada, since: june, unread: true, flagged: true, has: 'photo' }, undefined, f)
+      const url = new URL(asked.at(-1)!, 'http://mail')
+      expect(Object.fromEntries(url.searchParams)).toEqual({
+        q: topic.join(' '), limit: '200', files: '1', from: 'ada@example.org', since: '2026-06-01T00:00:00.000Z', until: '2026-07-01T00:00:00.000Z', unread: '1', flagged: '1', kind: 'photo',
+      })
+    }
+    await source.searchService({ topic: [], since: { label: 'Since June', at: june.at } }, undefined, f)
+    expect(asked.at(-1)).toBe('/api/search?q=&limit=200&since=2026-06-01T00%3A00%3A00.000Z')
+    const nothing = { label: 'Someone', ids: ['p-1'] }
+    expect([{ topic: ['kiwi'] }, { topic: [], unread: true }, { topic: [], flagged: true }, { topic: [], since: june }, { topic: [], has: 'pdf' as const }, { topic: [], from: ada }].map(source.asksService)).toEqual(Array(6).fill(true))
+    expect([{ topic: [] }, { topic: [], from: nothing }].map(source.asksService)).toEqual([false, false])
+  })
+
+  it('an older service, which narrows by none of it: its hits are narrowed here, one message meeting the sender, the date and the kind', async () => {
+    const message = (id: string, email: string, at: string, kind?: string) => ({
+      ...thread({}).messages[0]!, id, at, from: { email, name: null },
+      ...(kind ? { hasAttachments: true, attachments: [{ id: `${id}:a`, name: 'x', mimeType: '', size: 3, inline: false, local: true, kind }] } : {}),
+    })
+    const hit = (id: string, messages: ReturnType<typeof message>[], over: Partial<ThreadJson> = {}): HitJson => ({ thread: thread({ id, messages, ...over }), score: 1, messageId: messages[0]!.id, passage: null, from: null, at: null })
+    const [ada, bo] = ['ada@example.org', 'bo@example.net']
+    const hits = [
+      hit('both', [message('m1', ada, '2026-06-10T09:00:00.000Z', 'pdf')]),
+      hit('apart', [message('m2', ada, '2026-05-10T09:00:00.000Z', 'pdf'), message('m3', bo, '2026-06-10T09:00:00.000Z', 'pdf')]),
+      hit('other kind', [message('m4', ada, '2026-06-10T09:00:00.000Z', 'photo')]),
+      hit('read', [message('m5', ada, '2026-06-10T09:00:00.000Z', 'pdf')], { unread: false }),
+    ]
+    const { f } = fakeFetch({ '/api/search': () => ({ hits }) })
+    const found = await source.searchService({
+      topic: ['kiwi'], unread: true, has: 'pdf', from: { label: ada!, ids: [ada!] }, since: { label: 'June', at: new Date('2026-06-01T00:00:00Z'), until: new Date('2026-07-01T00:00:00Z') },
+    }, undefined, f)
+    expect(found.map(h => h.thread.id)).toEqual(['both'])
   })
 })
 

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { listCount, listEmpty, ListLoading, MessageList } from './list'
+import { listCount, listEmpty, ListLoading, MessageList, SearchWait } from './list'
 import { ReaderEmpty } from './reader'
 
 /* Issue #37: at start a place's list is empty until its first page comes, and must not read as "no mail" meanwhile. */
@@ -53,6 +53,16 @@ describe('an empty list: loading or empty', () => {
 
   it('a search says what it found at once: its own wait is the search’s', () => {
     expect(list(false, true)).toContain('Inbox is empty.')
+  })
+
+  it('a search still waiting for its answer is blank for a moment, then says it is searching (#135)', () => {
+    const blank = renderToStaticMarkup(<SearchWait />)
+    expect(blank).toContain('aria-busy="true"')
+    expect(blank).not.toContain('role="status"')
+    const out = renderToStaticMarkup(<SearchWait after={0} />)
+    expect(out).toContain('role="status"')
+    expect(out).toContain('Searching all mail')
+    expect(out).not.toContain('aria-busy')
   })
 
   it('a place’s count waits for its own first page: rows other places brought never make one (nor a failed page)', () => {

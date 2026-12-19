@@ -6,7 +6,7 @@ import type { Change, ViewId } from './store'
 import type { Draft } from './drafts'
 import type { Filters, Hit } from './search'
 import type { MediaKind } from './others'
-import { inSpan, isFrom } from './search'
+import { matching } from './search'
 import { shownName } from './senderCheck'
 import { placeOfId } from './selection'
 import { whereLeft } from './whereLeft'
@@ -588,36 +588,57 @@ export function bodyPatches(messages: readonly BodyJson[]): Map<string, Partial<
 
 // ---- search ----------------------------------------------------------------------------------------------------
 
-/** The addresses a search is for mail from, as the service knows them (it takes 20): yours are under ME here, the one named or each. */
-export const searchedFrom = (filters: Filters): readonly string[] => {
+/** The addresses a search is for mail from, as the service knows them: yours are under ME here, the one named or each. */
+const searchedFrom = (filters: Filters): readonly string[] => {
   if (!filters.from) return []
   const { label, ids } = filters.from
-  return ids.flatMap(id => (id !== ME ? [id] : ownAddresses().has(label) ? [label] : [...ownAddresses()])).filter(a => a.includes('@')).slice(0, 20)
+  return ids.flatMap(id => (id !== ME ? [id] : ownAddresses().has(label) ? [label] : [...ownAddresses()])).filter(a => a.includes('@'))
 }
 
+/** How many addresses the service takes in one search. */
+const MOST_SENDERS = 20
+
+/** What narrows a search, as the service takes it (GET /api/search); '' when nothing does. */
+const narrowing = (filters: Filters): string => {
+  const from = searchedFrom(filters)
+  const { since } = filters
+  return Object.entries({
+    // Of more senders than it takes: with words all their mail is searched, and the hits narrowed here.
+    from: filters.topic.length && from.length > MOST_SENDERS ? '' : from.slice(0, MOST_SENDERS).join(','),
+    since: since?.at.toISOString(),
+    until: since?.until?.toISOString(),
+    unread: filters.unread && '1',
+    flagged: filters.flagged && '1',
+    kind: filters.has,
+  })
+    .map(([name, value]) => (value ? `&${name}=${encodeURIComponent(value)}` : ''))
+    .join('')
+}
+
+/** Whether there is anything to ask the service for: words, or what narrows a search. */
+export const asksService = (filters: Filters): boolean => filters.topic.length > 0 || narrowing(filters) !== ''
+
 /**
- * A search over every body, subject and sender (the service's full-text index), for the topic's words; the other
- * filters (who from, unread, flagged, since, kind of file) narrow the hits here. The threads found join the store, so
- * they can be opened like any other.
+ * A search of all the mail, by the service: the topic's words in every body, subject and sender (its full-text index),
+ * best first, narrowed by the other filters (who from, unread, flagged, since, kind of file); with no words, the newest
+ * mail they leave. The threads found join the store, so they can be opened like any other.
  */
 export async function searchService(filters: Filters, keep: ReadonlySet<string> | undefined, fetcher: typeof fetch = fetch, signal?: AbortSignal): Promise<Hit[]> {
   const q = filters.topic.join(' ')
   // Looking for files: the service finds them by name too, not only by the words of their messages.
   const files = filters.has ? '&files=1' : ''
-  // No words, only senders (Show mail from this sender): the service lists their mail, newest first.
-  const addresses = searchedFrom(filters)
-  const from = !q && addresses.length ? `&from=${encodeURIComponent(addresses.join(','))}` : ''
-  // Filters narrow the hits here, after the service ranks them: ask for more when they will.
-  const limit = filters.since || filters.from ? 200 : 60
+  const narrowed = narrowing(filters)
+  // More when anything narrows them: an older service ignores it, and the hits are narrowed here after it ranks them.
+  const limit = narrowed || filters.from ? 200 : 60
   const asked = asking()
-  const res = await fetcher(`/api/search?q=${encodeURIComponent(q)}&limit=${limit}${files}${from}`, signal ? { signal } : undefined)
+  const res = await fetcher(`/api/search?q=${encodeURIComponent(q)}&limit=${limit}${files}${narrowed}`, signal ? { signal } : undefined)
   if (!res.ok) throw new Error(`/api/search: HTTP ${res.status}`)
   const { hits } = (await res.json()) as { hits: readonly HitJson[] }
   take([{ me, threads: hits.map(h => h.thread), next: null }], asked)
   return toHits(hits, filters, keep)
 }
 
-/** The service's hits as the UI's, narrowed by the filters a full-text search doesn't apply. */
+/** The service's hits as the UI's, narrowed as `search` does: an older service doesn't, nor does one know what changed here since. */
 export function toHits(hits: readonly HitJson[], filters: Filters, keep?: ReadonlySet<string>): Hit[] {
   const out: Hit[] = []
   for (const h of hits) {
@@ -627,10 +648,10 @@ export function toHits(hits: readonly HitJson[], filters: Filters, keep?: Readon
     if (filters.unread && !thread.unread && !keep?.has(thread.id)) continue
     if (filters.flagged && !thread.flagged) continue
     const from = h.from ? ((h.from.email.toLowerCase() === me || mine.has(h.from.email.toLowerCase())) ? ME : h.from.email.toLowerCase()) : UNKNOWN
-    if (filters.from && !thread.messages.some(m => isFrom(m, filters.from!))) continue
-    if (filters.since && !thread.messages.some(m => inSpan(new Date(m.at), filters.since!))) continue
+    const messages = matching(thread, filters)
+    if (!messages.length) continue
     const found = h.files ? new Set(h.files) : null
-    const files = thread.messages
+    const files = messages
       .flatMap(m => m.attachments ?? [])
       .filter(a => !found || found.has(a.id))
       .filter(a => !filters.has || filters.has === 'attachment' || a.kind === filters.has)

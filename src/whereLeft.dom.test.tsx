@@ -368,7 +368,10 @@ describe('Mail opens where it was left', () => {
   const finds = (...at: number[]) => {
     const real = vi.mocked(fetch).getMockImplementation()!
     const hits = () => at.map(i => ({ thread: made(mail[i]!), score: 9 - i, passage: 'Hello', from: null, at: null }))
-    vi.mocked(fetch).mockImplementation(async (url, init) => (String(url).startsWith('/api/search') ? Response.json({ hits: hits() }) : real(url, init)))
+    vi.mocked(fetch).mockImplementation(async (url, init) => {
+      const answer = await real(url, init)
+      return String(url).startsWith('/api/search') ? Response.json({ hits: hits() }) : answer
+    })
   }
 
   it('a message chosen in a search, below the pages loaded: leaving it, one run of rows to the message, kept in sight (issue #109)', async () => {
@@ -431,6 +434,63 @@ describe('Mail opens where it was left', () => {
     await searchFor('from:zoe@example.net')
     await waitFor(() => expect(rows().map(r => short(r.dataset.thread))).toContain('in5'))
     expect(vi.mocked(fetch).mock.calls.map(c => decodeURIComponent(String(c[0]))).filter(u => u.startsWith('/api/search'))).toEqual(['/api/search?q=&limit=200&from=zoe@example.net'])
+  })
+
+  const searches = () => vi.mocked(fetch).mock.calls.map(c => decodeURIComponent(String(c[0]))).filter(u => u.startsWith('/api/search'))
+
+  it('a search with no words asks the service for what is below the pages loaded: unread, flagged, a date (issue #135)', async () => {
+    pageSize = 2
+    mail[5]!.unread = true
+    finds(5)
+    await start()
+    await searchFor('unread')
+    await waitFor(() => expect(listedNow()).toEqual(['in5']))
+    await searchFor('flagged since may')
+    await waitFor(() => expect(searches()).toHaveLength(2))
+    expect(searches()[0]).toBe('/api/search?q=&limit=200&unread=1')
+    expect(searches()[1]).toMatch(/^\/api\/search\?q=&limit=200&since=\d{4}-05-01T00:00:00.000Z&flagged=1$/)
+  })
+
+  it('nothing found yet says it is searching, after a moment, never "Nothing matches"; then what the service says (issue #135)', async () => {
+    await start()
+    const letGo = hold('/api/search')
+    const said = () => document.querySelector('.list-empty')?.textContent
+    const count = () => document.querySelector('.understood .list-count')?.textContent
+    await searchFor('elsewhere')
+    expect([said(), count()]).toEqual(['', undefined])
+    await waitFor(() => expect(said()).toContain('Searching all mail'))
+    expect(count()).toBeUndefined()
+    await letGo()
+    await waitFor(() => expect(said()).toBe('Nothing matches. Try fewer words.'))
+    expect(count()).toBe('0 found')
+  })
+
+  it('a search the service fails ends with what is here (issue #135)', async () => {
+    await start()
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const real = vi.mocked(fetch).getMockImplementation()!
+    vi.mocked(fetch).mockImplementation(async (url, init) => (String(url).startsWith('/api/search') ? new Response('{}', { status: 500 }) : real(url, init)))
+    await searchFor('hello')
+    await waitFor(() => expect(searches()).toHaveLength(1))
+    await settle()
+    expect(listedNow()).toHaveLength(mail.length)
+    await searchFor('elsewhere')
+    await waitFor(() => expect(document.querySelector('.list-empty')?.textContent).toBe('Nothing matches. Try fewer words.'))
+  })
+
+  it('an unread search with words: one read while the service was asked stays, though its answer leaves it out (issue #135)', async () => {
+    mail[2]!.unread = mail[4]!.unread = true
+    await start()
+    finds(4)
+    const letGo = hold('/api/search')
+    await searchFor('unread hello')
+    await waitFor(() => expect(searches()).toHaveLength(1))
+    expect(listedNow()).toEqual(['in2', 'in4'])
+    fireEvent.click(row('in2'))
+    await settle()
+    await letGo()
+    await settle()
+    expect([listedNow(), selected(), unread('in2')]).toEqual([['in2', 'in4'], ['in2'], false])
   })
 
   it("what is here already stays when the service's answer lacks it: an unread one below a sender's newest 200", async () => {
