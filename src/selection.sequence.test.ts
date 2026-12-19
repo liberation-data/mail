@@ -277,6 +277,9 @@ function run(sequence: string[], loading: Base[] = []): Sim {
   return s
 }
 
+// The tests that try every sequence take seconds by design: 6 to 8 on a busy CI runner, over Vitest's 5 (issue #116).
+const EVERY_SEQUENCE_MS = 60_000
+
 describe('the selection over sequences of events (issue #36)', () => {
   it.each([
     // The cases earlier passes found, and the ones the rules exist for.
@@ -361,7 +364,7 @@ describe('the selection over sequences of events (issue #36)', () => {
     }
     walk([])
     expect(count).toBeGreaterThan(100_000)
-  })
+  }, EVERY_SEQUENCE_MS)
 
   it('leaves a search as it should, after any four events in one', () => {
     const inside = names.filter(n => n !== 'Escape' && !n.startsWith('open') && n !== 'Trash first page')
@@ -371,5 +374,5 @@ describe('the selection over sequences of events (issue #36)', () => {
       if (left) for (const n of inside) walk([...prefix, n], left - 1)
     }
     for (const start of [['type a search'], ['Trash', 'type more'], ['click 2nd row', 'type more']]) walk(start, 4)
-  })
+  }, EVERY_SEQUENCE_MS)
 })
