@@ -86,7 +86,7 @@ export function Splash({ failure, version, edge = 0, leaving = false, onShowLog,
             </div>
           ) : (
             <footer className="splash-footer">
-              <Loading label="Starting Mail" slow="Mail is opening your mailbox. A large one takes a few seconds." size="small" className="splash-loading" />
+              <Loading label="Starting Mail" slow="Opening your mailbox. A large one takes a few seconds." size="small" className="splash-loading" />
               <span className="splash-version">Version {version}</span>
               <span className="splash-progress" aria-hidden="true" />
             </footer>

@@ -8,7 +8,7 @@ A Mac-like mail app built on [Desk](https://github.com/liberation-data/desk), [D
 npm install
 npm run dev          # http://localhost:5199
 npm run typecheck
-npm test             # vitest: the search and store logic
+npm test             # vitest: the UI's logic, and its components (*.dom.test.tsx in a DOM, with happy-dom)
 node scripts/shots.mjs shots    # screenshots in a headless Chrome (dev server running)
 ```
 

@@ -27,6 +27,12 @@ describe('the splash', () => {
     expect(linux).toContain('<main class="splash splash-own-edge">')
   })
 
+  it('keeps its footer one row, as high when a slow start says more, so nothing moves (#63)', () => {
+    const css = readFileSync(new URL('./mail.css', import.meta.url), 'utf8')
+    expect(css).toMatch(/\.splash-footer \{[^}]*\n {2}height: var\(--splash-footer\);/)
+    expect(css).toMatch(/\.splash-loading\.desk-loading \{[^}]*flex-direction: row;[^}]*white-space: nowrap;/)
+  })
+
   it('fades out once Mail’s window has shown', () => {
     expect(renderToStaticMarkup(<Splash failure={null} version="1" leaving />)).toContain('class="splash-window splash-leaving"')
   })
