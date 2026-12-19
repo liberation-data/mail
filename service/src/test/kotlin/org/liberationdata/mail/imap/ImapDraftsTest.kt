@@ -10,6 +10,7 @@ import jakarta.mail.internet.MimeMessage
 import org.liberationdata.mail.drafts.DraftUploader
 import org.liberationdata.mail.drafts.readForTest
 import org.liberationdata.mail.gmail.Ids
+import org.liberationdata.mail.gmail.withThreading
 import org.liberationdata.mail.gmail.OnceOutbox
 import org.liberationdata.mail.gmail.SendRequest
 import org.liberationdata.mail.store.DraftNode
@@ -368,6 +369,53 @@ class ImapDraftsTest {
             drafts().map { it.mimeMessage.subject }.toSet(),
         )
         assertEquals(3, store.threads(acct, Place.DRAFTS, 10, null).size)
+    }
+
+    @Test
+    fun `a reply begun elsewhere is adopted by a reply to the same message, its copy keeping In-Reply-To`() {
+        // Mail to oneself: a copy in the Inbox and one in Sent, either of which the reply may answer.
+        for (name in listOf("INBOX", "Sent")) folder(name).appendMessage(
+            MimeMessage(session).apply {
+                setFrom(InternetAddress("tess@example.com"))
+                setRecipients(Message.RecipientType.TO, email)
+                subject = "Lunch"
+                setText("Saturday?")
+                setHeader("References", "<first@example.com>")
+                saveChanges()
+                setHeader("Message-ID", "<in@example.com>")
+            },
+            Flags(), Date(),
+        )
+        elsewhere("Re: Lunch", "<phone-reply@example.com>", replyTo = "<in@example.com>")
+        sync()
+        val listed = store.messagesOf(listOf(store.threads(acct, Place.DRAFTS, 10, null).single().id)).single { it.subject == "Re: Lunch" }.also { store.readForTest(it, acct) }
+        val answered = store.messages(store.copiesOf("in@example.com"))
+        assertEquals(2, answered.size)
+        store.saveDraftIfNewer(DraftNode(id = id, rev = 1, account = acct, kind = "reply", route = "reply:t", inReplyTo = answered.last().id, to = "tess@example.com", subject = "Re: Lunch, edited", html = "<p>edited</p>", open = true, modifiedAt = 0, adopt = listed.id))
+        uploader().round(all = true)
+        val copied = drafts().single().mimeMessage
+        assertEquals("Re: Lunch, edited", copied.subject)
+        assertEquals("<phone-reply@example.com>", copied.messageID)
+        assertEquals("<in@example.com>", copied.getHeader("In-Reply-To").single())
+        assertEquals("<first@example.com> <in@example.com>", copied.getHeader("References").single().replace(Regex("\\s+"), " "))
+        assertTrue(store.threads(acct, Place.DRAFTS, 10, null).isEmpty())
+    }
+
+    @Test
+    fun `a reply begun elsewhere, stored before Mail kept the message it answers, has its headers read again, once`() {
+        elsewhere("Re: Lunch", "<phone-reply@example.com>", replyTo = "<in@example.com>")
+        sync()
+        fun listed() = store.messagesOf(listOf(store.threads(acct, Place.DRAFTS, 10, null).single().id)).single()
+        val before = listed()
+        assertEquals("in@example.com", before.answersId)
+        store.execForTest("MATCH (m:Message {id: \$id}) SET m.answersId = null", mapOf("id" to before.id))
+        assertTrue(store.held(acct).single().answersUnread)
+        sync()
+        assertEquals(before, listed())
+        // One whose In-Reply-To names none, or several: read, so not asked for again.
+        store.saveThreading(listOf(before.withThreading(mapOf("message-id" to "<phone-reply@example.com>", "references" to "<in@example.com>"))))
+        assertEquals(false, store.held(acct).single().answersUnread)
+        assertTrue(store.answeredBy(listOf(listed())).isEmpty())
     }
 
     @Test

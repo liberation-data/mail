@@ -53,6 +53,10 @@ describe('the Mail service as a source', () => {
     const [t] = toThreads([{ me: 'me@example.com', threads: [thread({ subject: null, messages: [m, { ...m, id: 'm3', draft: undefined }] })], next: null }]).threads
     expect(t!.messages[0]).toMatchObject({ draft: true, written: { subject: '', to: 'Me@example.com, ada@example.org', cc: 'bo@example.net' } })
     expect(t!.messages[1]).not.toHaveProperty('written')
+    expect(t!.messages[0]!.written).not.toHaveProperty('answers')
+    // The message it is a reply to, as the service names it.
+    const answers = { id: 'gmail:me@example.com:m:1', thread: 'gmail:me@example.com:t:1' }
+    expect(toThreads([{ me: 'me@example.com', threads: [thread({ messages: [{ ...m, answers }] })], next: null }]).threads[0]!.messages[0]!.written?.answers).toEqual(answers)
     expect(draftFromElsewhere('m1', { thread: t!, message: t!.messages[0]! })).toMatchObject({ to: 'Me@example.com, ada@example.org', cc: 'bo@example.net', subject: '' })
   })
 
@@ -1641,6 +1645,34 @@ describe('the first message of a conversation', () => {
     answer()
     await first
     expect(asked).toEqual(['/api/threads?ids=t1,t2'])
+  })
+})
+
+describe('a draft made elsewhere, opened', () => {
+  it('names the message it answers as the service holds it now: come, or moved on its server, since the draft was listed', async () => {
+    const { loadDraft } = await import('./source')
+    const { mergeThreads, threadById } = await import('./store')
+    const d = { ...thread({}).messages[0]!, id: 'm-reply', draft: true }
+    const listed = thread({ id: 't-reply', messages: [{ ...d, answers: { id: 'old', thread: 't-old' } }] })
+    const now = { ...listed, messages: [{ ...d, answers: { id: 'new', thread: 't-new' } }] }
+    const page = (t: typeof listed) => ({ me: 'me@example.com', threads: [t], next: null, missing: [] })
+    mergeThreads(toThreads([page(listed)]).threads)
+    const asked: string[] = []
+    let down = false
+    const f = (async (url: RequestInfo | URL) => {
+      asked.push(String(url))
+      if (down) throw new TypeError('Failed to fetch')
+      return new Response(JSON.stringify(String(url).endsWith('/bodies') ? { messages: [{ id: 'm-reply', text: 'Yes', html: null, fetched: true, remoteImages: false }] } : page(now)), { status: 200 })
+    }) as typeof fetch
+    await loadDraft('t-reply', f)
+    expect(asked).toEqual(['/api/threads?ids=t-reply', '/api/threads/t-reply/bodies'])
+    const held = () => threadById('t-reply')!.messages[0]!
+    expect(held()).toMatchObject({ body: 'Yes', loaded: true, written: { answers: { id: 'new', thread: 't-new' } } })
+    // The service away: opened as it is here.
+    down = true
+    await loadDraft('t-reply', f)
+    expect(held()).toMatchObject({ body: 'Yes', loaded: true })
+    mergeThreads([], ['t-reply'])
   })
 })
 
