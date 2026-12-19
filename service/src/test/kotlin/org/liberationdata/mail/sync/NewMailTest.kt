@@ -59,6 +59,15 @@ class NewMailTest {
     }
 
     @Test
+    fun `a draft written on another device is not new mail, whatever its labels and its From`() {
+        newMail.roundDone(before)
+        assertEquals(emptyList(), arrived(
+            msg("draft", from = "me@work.example", labels = listOf("DRAFT")),
+            msg("alias", from = "Me <sales@work.example>", labels = listOf("DRAFT", "INBOX", "UNREAD")),
+        ))
+    }
+
+    @Test
     fun `old mail a round brings, moved back or read again, is not new`() {
         newMail.roundDone(before)
         assertEquals(emptyList(), arrived(msg("old", at = before - hour)))

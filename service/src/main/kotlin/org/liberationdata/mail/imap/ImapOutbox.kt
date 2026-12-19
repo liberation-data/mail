@@ -243,11 +243,7 @@ class ImapOutbox(
     }
 
     /** The Sent folder: as the sync found it, else as the server lists it now. */
-    private fun sentFolder(): String? =
-        store.imapFolders(account).firstOrNull { it.role == Role.SENT.id }?.name
-            ?: ImapFolders.choose(connection.store().defaultFolder.list("*").map { f ->
-                ListedFolder(f.fullName, runCatching { f.separator }.getOrNull(), (f as? IMAPFolder)?.attributes?.toSet().orEmpty())
-            })[Role.SENT]
+    private fun sentFolder(): String? = ImapFolders.named(connection, store, account, Role.SENT)
 
     /** iCloud's SMTP signs in with the whole address, also where its IMAP takes the address's own part. */
     private fun smtpUsername() = if (settings.service == Presets.ICLOUD) email else settings.username

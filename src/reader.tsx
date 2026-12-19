@@ -235,6 +235,7 @@ export function Reader({
   thread,
   wasUnread,
   onReply,
+  draft,
   onSplit,
   onMoveBack,
   actions,
@@ -245,6 +246,8 @@ export function Reader({
   /** Unread when it was chosen: choosing marks it read before it gets here. */
   readonly wasUnread?: boolean
   readonly onReply: (mode: 'reply' | 'replyAll' | 'forward') => void
+  /** It holds a draft made elsewhere (#43): opens it in Compose, saying so while its text is fetched. */
+  readonly draft?: { readonly opening: boolean; readonly onOpen: () => void } | undefined
   /** Move to a new conversation, for a message: none, and the reader offers it nowhere. */
   readonly onSplit?: (id: string) => void
   /** Move back to the original conversation, for a message in a conversation split off another. */
@@ -347,6 +350,12 @@ export function Reader({
         {back && (
           <>
             <Button intent="quiet" size="small" onClick={back.onBack} aria-label={`Back to ${back.label}`}>‹ {back.label}</Button>
+            <span className="tools-rule" aria-hidden="true" />
+          </>
+        )}
+        {draft && (
+          <>
+            <Button intent="quiet" size="small" icon={<Icon name="compose" />} onClick={draft.onOpen}>{draft.opening ? 'Opening…' : 'Open draft'}</Button>
             <span className="tools-rule" aria-hidden="true" />
           </>
         )}

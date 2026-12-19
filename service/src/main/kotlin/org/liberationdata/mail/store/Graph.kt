@@ -314,8 +314,8 @@ data class PictureNode(
 )
 
 /**
- * A message being written in Compose (#42), saved as it is typed so it outlives a restart: never sent anywhere, and
- * never written to Gmail or an IMAP server's Drafts. Private: what it says is never logged (its id and counts only).
+ * A message being written in Compose (#42), saved as it is typed so it outlives a restart, and copied to its account's
+ * Drafts by the account's draft uploader (#43, [DraftCopyNode]): this node is the source of truth, the copy follows it. Private: what it says is never logged (its id and counts only).
  * Removed when its message has been sent (by POST /api/send) and when it is discarded, each leaving a
  * [DraftTombstoneNode] ([MailStore.removeDraft]), and with its account.
  */
@@ -352,7 +352,48 @@ data class DraftNode(
     val open: Boolean = true,
     /** When it was last changed, epoch millis. */
     val modifiedAt: Long,
+    /**
+     * A draft made elsewhere that this one was opened from, by its message's store id: adopted by the uploader, which
+     * looks at it once, while the account has no [DraftCopyNode] of this draft.
+     */
+    val adopt: String? = null,
 )
+
+/**
+ * The copy of a draft in one account's own Drafts (#43): one for each draft and account, so accounts never share one.
+ * Written only by that account's uploader ([org.liberationdata.mail.drafts.DraftUploader]) and its Gmail send, under
+ * the account's draft lock, and deleted with the account; never by a save, a Discard or an Undo. It outlives its draft:
+ * one whose draft is gone, or goes from another account now, is the uploader's to remove from the server, then here.
+ *
+ * Every write after a call to the server is made only while the node is still there with the [messageId] the call was
+ * made with ([MailStore.updateDraftCopy]), so an answer that comes after a sign-out, or a sign-in again, changes nothing.
+ */
+@NodeFragment(labels = ["DraftCopy"])
+data class DraftCopyNode(
+    /** [idOf] its draft and account. */
+    @NodeId @Unique val id: String,
+    val draftId: String,
+    @RangeIndex val account: String,
+    /**
+     * The Message-ID header the copy carries, written before the copy is made, so one whose answer was lost is found by
+     * it. Null: unlinked, no copy here is Mail's (it was finished or lost elsewhere, sent, or a draft wasn't adopted).
+     */
+    val messageId: String? = null,
+    /** Gmail's draft id, or the IMAP copy's provider id; null until the copy is known to be made. */
+    val serverId: String? = null,
+    /** Gmail's message id of the copy; none for IMAP. */
+    val serverMessage: String? = null,
+    /** The draft's revision the copy holds (unlinked: held), copied again once the draft's is above it; [NONE] for none. */
+    val rev: Long = NONE,
+) {
+    /** No longer naming a copy on the server; the draft makes a new one once it changes past [rev]. */
+    fun unlinked(rev: Long = this.rev) = copy(messageId = null, serverId = null, serverMessage = null, rev = rev)
+
+    companion object {
+        const val NONE = -1L
+        fun idOf(draftId: String, account: String) = "$account:d:$draftId"
+    }
+}
 
 /**
  * What is left of a draft removed by a send or a Discard (#42): its id, never its text. A save that comes after (a late

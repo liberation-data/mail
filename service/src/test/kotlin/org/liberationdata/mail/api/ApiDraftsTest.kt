@@ -7,6 +7,7 @@ import org.liberationdata.mail.gmail.Outbox
 import org.liberationdata.mail.gmail.SendRequest
 import org.liberationdata.mail.gmail.SendUncertainException
 import org.liberationdata.mail.store.AccountNode
+import org.liberationdata.mail.store.DraftCopyNode
 import org.liberationdata.mail.store.DraftTombstoneNode
 import org.liberationdata.mail.store.MailStore
 import java.net.ServerSocket
@@ -81,6 +82,37 @@ class ApiDraftsTest {
         port, "POST", "/api/send",
         """{"to":"tess@example.org","subject":"Re: Hi","text":"Hello","html":"<p>Hello</p>","sendId":"$sendId","draft":"$draftId"${if (retry) ""","retry":true""" else ""}}""",
     )
+
+    @Test
+    fun `a save names a draft made elsewhere to adopt, and no save, Discard or Undo changes its copy`() {
+        val port = serve()
+        fun gm(id: String, labels: List<String>) = org.liberationdata.mail.gmail.GmailMessage(id, "gt-$id", labels, "s", 1000, 100, "text/plain", mapOf("from" to "me@example.com", "subject" to "Plans"))
+        store.saveFetched(acct, listOf(org.liberationdata.mail.gmail.Mapping.parse(acct, gm("web1", listOf("DRAFT"))), org.liberationdata.mail.gmail.Mapping.parse(acct, gm("in1", listOf("INBOX")))))
+        val web = Ids.message(acct, "web1")
+        // Shown as a draft made elsewhere, for the page to open in Compose.
+        val (_, page) = call(port, "GET", "/api/threads?place=drafts")
+        @Suppress("UNCHECKED_CAST")
+        val shown = ((page["threads"] as List<Map<String, Any?>>).single()["messages"] as List<Map<String, Any?>>).single()
+        assertEquals(true, shown["draft"])
+        // Only a draft, in the account it goes from, is adopted; the answer never gives it back.
+        val (_, saved) = call(port, "PUT", "/api/drafts/$draftId", draft().dropLast(1) + ""","server":"$web"}""")
+        assertNull(saved["server"])
+        assertEquals(web, store.draft(draftId)!!.adopt)
+        val other = "7f1c2d9e-0a4b-4c55-9d1e-3b2a1f0e9c90"
+        call(port, "PUT", "/api/drafts/$other", draft(id = other).dropLast(1) + ""","server":"${Ids.message(acct, "in1")}"}""")
+        assertNull(store.draft(other)!!.adopt)
+        // The uploader's: it stays as it is through the page's saves, a Discard and its Undo, which know nothing of it.
+        val copy = store.saveDraftCopy(DraftCopyNode(DraftCopyNode.idOf(draftId, acct), draftId, acct, "<d-1.mail@example.com>", "r-1", "m-1", 1))
+        call(port, "PUT", "/api/drafts/$draftId", draft(rev = 2, html = "<p>Later</p>"))
+        assertEquals(2, store.draft(draftId)!!.rev)
+        assertEquals(copy, store.draftCopy(draftId, acct))
+        call(port, "DELETE", "/api/drafts/$draftId?rev=2")
+        assertNull(store.draft(draftId))
+        assertEquals(copy, store.draftCopy(draftId, acct))
+        call(port, "PUT", "/api/drafts/$draftId", draft(rev = 3))
+        assertEquals(copy, store.draftCopy(draftId, acct))
+        assertNull(store.draftTombstone(draftId))
+    }
 
     @Test
     fun `a draft is kept, changed in place, listed and deleted`() {

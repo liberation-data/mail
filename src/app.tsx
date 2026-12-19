@@ -37,7 +37,7 @@ import { useCanUndo } from './store'
 import { modelDoes } from './models'
 import { archiveKey, Commands, isEditing, MODELS, setPictureLookups } from './ui'
 import { originalRoute, outbox, setComposeOpener } from './outbox'
-import { drafts, reopenDrafts } from './drafts'
+import { draftIdOf, drafts, reopenDrafts, serverDraftOf } from './drafts'
 import { OutboxToasts } from './outboxView'
 import { signedIn, useAccounts, usePreferences } from './accounts'
 import { useGetMail } from './getMail'
@@ -62,6 +62,12 @@ const LIMITS: Record<Kind, WindowLimits | null> = {
 }
 
 const compose = (route: string) => {
+  // A draft already in a window comes to the front, rather than open twice and become two.
+  if (draftIdOf(route) || serverDraftOf(route)) {
+    const { stack, routes } = desk.getState()
+    const up = stack.find(w => routes?.[w] === route)
+    if (up) return desk.focus(up)
+  }
   // A second message is a second window.
   const id = desk.openInstance('compose', { route })
   desk.setRoute(id, route)
@@ -290,6 +296,8 @@ function MailMenuBar() {
       id: 'message',
       label: 'Message',
       items: [
+        menuCommand('Open draft', Commands.openDraft),
+        menuSeparator(),
         menuCommand('Reply', Commands.reply, installed ? { shortcut: 'mod+r' } : {}),
         menuCommand('Reply all', Commands.replyAll, { shortcut: 'mod+shift+r' }),
         menuCommand('Forward', Commands.forward, { shortcut: 'mod+shift+f' }),

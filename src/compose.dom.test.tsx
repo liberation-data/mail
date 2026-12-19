@@ -1,11 +1,13 @@
 // @vitest-environment happy-dom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { App, desk } from './app'
 import { drafts } from './drafts'
-import { outbox } from './outbox'
+import { outbox, reopen } from './outbox'
 import { OutboxList } from './outboxView'
-import { THREADS } from './data'
+import { person, THREADS } from './data'
+import type { Thread } from './data'
+import { mergeThreads } from './store'
 
 /*
  * Compose in a DOM (issue #50): a person writing in a real window of the app, over the made-up mail, whose drafts
@@ -190,5 +192,208 @@ describe('Compose, in its window', () => {
     expect(outbox.items).toHaveLength(0)
     expect(desk.getState().stack).toContain(id)
     expect(form().querySelector('.ProseMirror')!.textContent).toBe('To whom?')
+  })
+
+  it('a draft made elsewhere shows its Cc, and is sent to it, after Undo Send too', async () => {
+    const made: Thread = { ...THREADS[0]!, id: 't-web', mailbox: 'drafts', subject: 'From the phone', messages: [{ id: 'm-web', from: 'me', to: ['tess@example.org', 'sam@example.org'], cc: ['sam@example.org'], at: '2026-12-19T08:00:00Z', body: 'Hi both', draft: true }] }
+    act(() => mergeThreads([made]))
+    const { form } = open('server-draft:m-web')
+    expect(field(form(), 'To').value).toBe('tess@example.org')
+    expect(field(form(), 'Cc').value).toBe('sam@example.org')
+    fireEvent.submit(form())
+    await waitFor(() => expect(outbox.items).toHaveLength(1))
+    const sendId = outbox.items[0]!.message.sendId
+    expect(outbox.items[0]!.message).toMatchObject({ to: 'tess@example.org', cc: 'sam@example.org' })
+    act(() => void reopen(sendId))
+    expect(field(form(), 'Cc').value).toBe('sam@example.org')
+    type(form(), 'Cc', '')
+    fireEvent.submit(form())
+    await waitFor(() => expect(outbox.items).toHaveLength(1))
+    expect(outbox.items[0]!.message.cc).toBeUndefined()
+    act(() => mergeThreads([], ['t-web']))
+  })
+
+  it('a draft made elsewhere, changed and closed, opens again with its Cc, and is sent to it', async () => {
+    const made: Thread = { ...THREADS[0]!, id: 't-web', mailbox: 'drafts', subject: 'From the phone', messages: [{ id: 'm-web', from: 'me', to: ['tess@example.org'], cc: ['sam@example.org'], at: '2026-12-19T08:00:00Z', body: 'Hi both', draft: true }] }
+    act(() => mergeThreads([made]))
+    const first = open('server-draft:m-web')
+    type(first.form(), 'Subject', 'Changed')
+    act(() => desk.close(first.id))
+    await waitFor(() => expect(drafts.items).toHaveLength(1))
+    expect(drafts.items[0]).toMatchObject({ cc: 'sam@example.org', server: 'm-web', open: false })
+    const again = open(`draft:${drafts.items[0]!.id}`)
+    expect(field(again.form(), 'Cc').value).toBe('sam@example.org')
+    fireEvent.submit(again.form())
+    await waitFor(() => expect(outbox.items).toHaveLength(1))
+    expect(outbox.items[0]!.message).toMatchObject({ cc: 'sam@example.org', subject: 'Changed' })
+    act(() => mergeThreads([], ['t-web']))
+  })
+
+  it("a draft made elsewhere whose text doesn't come isn't opened with its first words alone", async () => {
+    const made: Thread = { ...THREADS[0]!, id: 't-web', mailbox: 'drafts', subject: 'From the phone', messages: [{ id: 'm-web', from: 'me', to: ['tess@example.org'], at: '2026-12-19T08:00:00Z', body: 'Hi Te', draft: true, loaded: false }] }
+    act(() => mergeThreads([made]))
+    let fetched = false
+    vi.stubGlobal('fetch', async () => Response.json({ messages: [{ id: 'm-web', text: fetched ? 'Hi Tess' : null, html: null, remoteImages: false, fetched }] }))
+    const refreshed = vi.spyOn(drafts, 'refresh')
+    try {
+      fireEvent.click(screen.getAllByText('Drafts')[0]!)
+      // Showing Drafts also asks for the drafts kept here again: one may have been finished on another device.
+      await waitFor(() => expect(refreshed).toHaveBeenCalled())
+      const openDraft = () => {
+        fireEvent.contextMenu(screen.getAllByText('From the phone')[0]!)
+        fireEvent.click(screen.getByRole('menuitem', { name: 'Open draft' }))
+      }
+      openDraft()
+      await waitFor(() => expect(screen.getByText(/Mail couldn’t get this draft’s text/)).toBeTruthy())
+      expect(document.querySelector('form.compose')).toBeNull()
+      fetched = true
+      openDraft()
+      await waitFor(() => expect(document.querySelector('form.compose .ProseMirror')?.textContent).toBe('Hi Tess'))
+    } finally {
+      refreshed.mockRestore()
+      vi.unstubAllGlobals()
+      act(() => mergeThreads([], ['t-web']))
+    }
+  })
+  it("a draft made elsewhere that went while its text was asked for isn't opened as a blank message", async () => {
+    const made: Thread = { ...THREADS[0]!, id: 't-web', mailbox: 'drafts', subject: 'From the phone', messages: [{ id: 'm-web', from: 'me', to: ['tess@example.org'], at: '2026-12-19T08:00:00Z', body: 'Hi Te', draft: true, loaded: false }] }
+    act(() => mergeThreads([made]))
+    vi.stubGlobal('fetch', async () => {
+      act(() => mergeThreads([], ['t-web']))
+      return Response.json({ messages: [] })
+    })
+    try {
+      fireEvent.click(screen.getAllByText('Drafts')[0]!)
+      fireEvent.contextMenu(screen.getAllByText('From the phone')[0]!)
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Open draft' }))
+      await waitFor(() => expect(screen.getByText(/changed, sent or deleted on another device/)).toBeTruthy())
+      expect(document.querySelector('form.compose')).toBeNull()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  describe('opening a draft from the Drafts place', () => {
+    const made: Thread = { ...THREADS[0]!, id: 't-web', mailbox: 'drafts', subject: 'From the phone', messages: [{ id: 'm-web', from: 'me', to: ['tess@example.org'], at: '2026-12-19T08:00:00Z', body: 'Hi Tess', draft: true }] }
+    const forms = () => document.querySelectorAll('form.compose')
+    const row = () => document.querySelector<HTMLElement>('#row-t-web')!
+    const list = () => row().closest<HTMLElement>('[role="listbox"]')!
+    beforeEach(() => {
+      act(() => mergeThreads([made]))
+      fireEvent.click(screen.getAllByText('Drafts')[0]!)
+    })
+    afterEach(() => act(() => void mergeThreads([], ['t-web'])))
+
+    it('a click on one made elsewhere reads it, a double-click opens it, its text ready to go on with, and again brings its window forward', async () => {
+      fireEvent.click(row())
+      await settle()
+      expect(row().getAttribute('aria-selected')).toBe('true')
+      expect(forms()).toHaveLength(0)
+      fireEvent.doubleClick(row())
+      await waitFor(() => expect(forms()).toHaveLength(1))
+      expect(forms()[0]!.querySelector('.ProseMirror')!.textContent).toBe('Hi Tess')
+      await waitFor(() => expect(document.activeElement?.classList.contains('ProseMirror')).toBe(true))
+      act(() => desk.focus('mail'))
+      fireEvent.doubleClick(row())
+      await settle()
+      expect(forms()).toHaveLength(1)
+      expect(desk.getState().stack.at(-1)).toMatch(/^compose/)
+    })
+
+    it('Return on it opens it; held down, or with a modifier, it does not', async () => {
+      fireEvent.click(row())
+      fireEvent.keyDown(list(), { key: 'Enter', repeat: true })
+      fireEvent.keyDown(list(), { key: 'Enter', ctrlKey: true })
+      await settle()
+      expect(forms()).toHaveLength(0)
+      fireEvent.keyDown(list(), { key: 'Enter' })
+      await waitFor(() => expect(forms()).toHaveLength(1))
+    })
+
+    it('the Message menu opens it, and shows the command dimmed on mail that holds no draft', async () => {
+      const item = async () => {
+        fireEvent.click(screen.getByRole('menuitem', { name: 'Message' }))
+        return screen.findByRole('menuitem', { name: 'Open draft' })
+      }
+      fireEvent.click(row())
+      await settle()
+      fireEvent.click(await item())
+      await waitFor(() => expect(forms()).toHaveLength(1))
+      act(() => desk.close(desk.getState().stack.at(-1)!))
+      fireEvent.click(screen.getAllByText('Inbox')[0]!)
+      await settle()
+      expect((await item()).getAttribute('aria-disabled')).toBe('true')
+    })
+
+    it('the button above the message opens it; mail that holds no draft has none, and a double-click there opens nothing', async () => {
+      fireEvent.click(row())
+      fireEvent.click(await screen.findByRole('button', { name: 'Open draft' }))
+      await waitFor(() => expect(forms()).toHaveLength(1))
+      act(() => desk.close(desk.getState().stack.at(-1)!))
+      fireEvent.click(screen.getAllByText('Inbox')[0]!)
+      await settle()
+      expect(screen.queryByRole('button', { name: 'Open draft' })).toBeNull()
+      const mail = document.querySelector<HTMLElement>('.row')!
+      fireEvent.doubleClick(mail)
+      fireEvent.keyDown(mail.closest('[role="listbox"]')!, { key: 'Enter' })
+      await settle()
+      expect(forms()).toHaveLength(0)
+    })
+
+    it('says where each was written only while both kinds are there; a double-click on one written here opens that one alone', async () => {
+      expect(screen.queryByText('Written elsewhere')).toBeNull()
+      for (const n of [1, 2]) {
+        const { id, form } = open()
+        type(form(), 'Subject', `Here ${n}`)
+        act(() => desk.close(id))
+        await waitFor(() => expect(drafts.items).toHaveLength(n))
+      }
+      expect(screen.getByRole('heading', { name: 'Written here' })).toBeTruthy()
+      expect(screen.getByRole('heading', { name: 'Written elsewhere' })).toBeTruthy()
+      // The browser's second press of a double-click lands on the row that moved up.
+      const first = document.querySelector<HTMLElement>('.draft-open')!
+      fireEvent.click(first, { detail: 1 })
+      await waitFor(() => expect(document.querySelectorAll('.draft-open')).toHaveLength(1))
+      fireEvent.click(document.querySelector<HTMLElement>('.draft-open')!, { detail: 2 })
+      await settle()
+      expect(forms()).toHaveLength(1)
+    })
+
+    it('one made elsewhere to no one yet says so', () => {
+      act(() => mergeThreads([{ ...made, messages: [{ ...made.messages[0]!, to: ['me'], written: { subject: '', to: '', cc: '' } }] }]))
+      expect(row().textContent).toContain('No recipients')
+    })
+  })
+
+  it('a draft made elsewhere in a conversation is neither quoted, forwarded nor answered: nothing in it was sent', async () => {
+    act(() => mergeThreads([{ ...THREADS[0]!, id: 't-half', subject: 'Lease', messages: [
+      { id: 'm-tess', from: 'tess', to: ['me'], at: '2026-12-19T01:00:00Z', body: 'Shall we sign?' },
+      { id: 'm-half', from: 'me', to: ['sam'], at: '2026-12-19T02:00:00Z', body: 'Between us, offer less', draft: true },
+    ] }]))
+    for (const mode of ['replyAll', 'forward']) {
+      const { form } = open(`${mode}:t-half`)
+      expect(field(form(), 'To').value).not.toContain(person('sam').email)
+      expect(form().querySelector('.ProseMirror')!.textContent).toContain('Shall we sign?')
+      expect(form().querySelector('.ProseMirror')!.textContent).not.toContain('offer less')
+    }
+    act(() => mergeThreads([], ['t-half']))
+  })
+
+  it('a draft made elsewhere opens with its lines as written: none run together, no empty one added', () => {
+    const made: Thread = { ...THREADS[0]!, id: 't-web', mailbox: 'drafts', subject: 'Prices', messages: [{ id: 'm-web', from: 'me', to: ['tess@example.org'], at: '2026-12-19T08:00:00Z', body: '10 20', html: '<div class="mail-body"><div dir="ltr"><font face="Arial">Pay 10<br></font>20</div></div>', draft: true }] }
+    act(() => mergeThreads([made]))
+    const { form } = open('server-draft:m-web')
+    const lines = form().querySelector('.ProseMirror')!
+    expect(lines.children).toHaveLength(1)
+    expect(lines.querySelector('p')!.innerHTML).toBe('Pay 10<br>20')
+    act(() => void mergeThreads([], ['t-web']))
+  })
+
+  it("a draft made elsewhere with a table keeps its cells apart in the message", () => {
+    const made: Thread = { ...THREADS[0]!, id: 't-web', mailbox: 'drafts', subject: 'Prices', messages: [{ id: 'm-web', from: 'me', to: ['tess@example.org'], at: '2026-12-19T08:00:00Z', body: '10 20', html: '<table><tbody><tr><td>10</td><th width="9">20</th></tr><tr><td>30</td></tr></tbody></table>', draft: true }] }
+    act(() => mergeThreads([made]))
+    const { form } = open('server-draft:m-web')
+    expect([...form().querySelectorAll('.ProseMirror p')].map(p => p.textContent)).toEqual(['10', '20', '30'])
+    act(() => mergeThreads([], ['t-web']))
   })
 })
