@@ -19,7 +19,7 @@ const path = require('path');
 const { ORIGIN, PRIVILEGES, SCHEME, appHandler, guardWindow, ownPage } = require('./app-protocol.cjs');
 const { menuTemplate, offMacKey, pageItems, rebuildsBar, runKey, showsSublabels, windowTitle } = require('./native-menus.cjs');
 const svc = require('./service.cjs');
-const { SPLASH_FADE_MS, SPLASH_PAGE, bringForward, fadeSteps, handOver, reopenAt, showWhenPainted, splashEdge, splashOptions, splashUrl, startUp, watchSplash } = require('./start-up.cjs');
+const { SPLASH_FADE_MS, SPLASH_PAGE, askGoneOn, bringForward, fadeSteps, handOver, reopenAt, showWhenPainted, splashEdge, splashOptions, splashUrl, startUp, watchSplash } = require('./start-up.cjs');
 const spellcheck = require('./spellcheck.cjs');
 
 const isDev = process.env.ELECTRON_DEV === '1';
@@ -254,23 +254,29 @@ async function startService() {
 async function serviceGone(code, signal) {
   Object.assign(service, { url: null, child: null, pid: null });
   if (quitting) return;
-  // Mail's window closed (a Mac, where the app runs on): asked when it reopens, on the splash (reopen).
-  const win = mainWindow ?? splash?.win;
-  if (!win) {
+  // Mail's window closed (a Mac, where the app runs on): asked when it reopens, on the splash (reopen). Still hidden,
+  // painting on a service now gone: dropped, and asked on the splash, which Mail's window follows as at launch.
+  const where = askGoneOn({ page: mainWindow, splash: splash?.win });
+  if (!where) {
     stoppedUnseen = { code, signal };
     return;
   }
-  const { response } = await dialog.showMessageBox(win, {
+  if (where.drop) {
+    if (mainWindow === where.drop) mainWindow = null;
+    where.drop.destroy();
+  }
+  const options = {
     type: 'warning',
     message: 'The Mail service stopped',
     detail: `It exited (${signal ?? `code ${code}`}) while Mail was open. The log is at ${logPath}.`,
     buttons: ['Start again', 'Quit'],
     defaultId: 0,
     cancelId: 1,
-  });
+  };
+  const { response } = await (where.parent ? dialog.showMessageBox(where.parent, options) : dialog.showMessageBox(options));
   if (response !== 0) return app.quit();
-  // Reopened on the splash (reopen): Mail's window follows it, or the failure is said in it, as at launch.
-  const fromSplash = win !== mainWindow;
+  // On the splash: Mail's window follows it, or the failure is said in it, as at launch.
+  const fromSplash = where.onSplash;
   try {
     await startService();
     if (fromSplash) return await showPage();

@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import { describe, expect, it, vi } from 'vitest'
 import { ORIGIN, appHandler } from './app-protocol.cjs'
 import {
-  LINUX_EDGE, PAINT_WAIT_MS, SPLASH_FADE_MS, SPLASH_PAGE, SPLASH_SIZE, bringForward, fadeSteps, handOver, reopenAt, showWhenPainted,
+  LINUX_EDGE, PAINT_WAIT_MS, SPLASH_FADE_MS, SPLASH_PAGE, SPLASH_SIZE, askGoneOn, bringForward, fadeSteps, handOver, reopenAt, showWhenPainted,
   splashEdge, splashOptions, splashUrl, startUp, watchSplash,
 } from './start-up.cjs'
 
@@ -292,6 +292,33 @@ describe('bringForward: a second launch', () => {
     gone.close()
     bringForward([null, gone], reopen)
     expect(reopen).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe('askGoneOn: the service stopped while Mail runs', () => {
+  it('asks on Mail’s window once shown, which then reloads', () => {
+    const main = fakeWindow('main', [], { visible: true })
+    const splash = fakeWindow('splash', [], { visible: true }) // fading out
+    expect(askGoneOn({ page: main, splash })).toEqual({ parent: main, drop: null, onSplash: false })
+    expect(askGoneOn({ page: main, splash: null })).toEqual({ parent: main, drop: null, onSplash: false })
+  })
+  it('asks on the splash, never on Mail’s window still hidden, painting, which is dropped and follows as at launch', () => {
+    const main = fakeWindow('main')
+    const splash = fakeWindow('splash', [], { visible: true })
+    expect(askGoneOn({ page: main, splash })).toEqual({ parent: splash, drop: main, onSplash: true })
+    expect(askGoneOn({ page: null, splash })).toEqual({ parent: splash, drop: null, onSplash: true })
+  })
+  it('parents the dialog to no window rather than one not shown, so it is seen', () => {
+    const main = fakeWindow('main')
+    expect(askGoneOn({ page: main, splash: null })).toEqual({ parent: null, drop: null, onSplash: false })
+    const splash = fakeWindow('splash')
+    expect(askGoneOn({ page: null, splash })).toEqual({ parent: null, drop: null, onSplash: true })
+  })
+  it('asks nothing with no window open (a Mac, Mail’s window closed): asked when one reopens', () => {
+    const gone = fakeWindow('gone')
+    gone.close()
+    expect(askGoneOn({ page: null, splash: undefined })).toBe(null)
+    expect(askGoneOn({ page: gone, splash: gone })).toBe(null)
   })
 })
 

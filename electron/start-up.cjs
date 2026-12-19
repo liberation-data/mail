@@ -209,6 +209,23 @@ function reopenAt({ windows, started, stopped = false, splash }) {
 }
 
 /**
+ * Where a service that stopped while Mail runs is asked about (main.cjs serviceGone), given Mail's window (page) and the
+ * splash, either null or closed: null with neither, to ask when one reopens. Mail's window once shown is asked on, and
+ * reloaded after; still hidden, painting, it is dropped (drop) and the splash asked on instead, Mail's window then
+ * following it as at launch (onSplash), as a dialog on a hidden window may never be seen. The dialog's parent is the
+ * window asked on if it shows, else none (parent null), so it is seen either way.
+ */
+function askGoneOn({ page, splash }) {
+  const open = win => (win && !win.isDestroyed() ? win : null);
+  page = open(page);
+  splash = open(splash);
+  const parent = win => (win.isVisible() ? win : null);
+  if (page && (page.isVisible() || !splash)) return { parent: parent(page), drop: null, onSplash: false };
+  if (splash) return { parent: parent(splash), drop: page, onSplash: true };
+  return null;
+}
+
+/**
  * A second launch (second-instance): the window this app shows, brought forward (the splash while Mail's window is
  * still hidden, painting); with none (a Mac, its window closed), reopened as the dock would (reopen, by reopenAt).
  */
@@ -226,6 +243,7 @@ module.exports = {
   SPLASH_FADE_MS,
   SPLASH_PAGE,
   SPLASH_SIZE,
+  askGoneOn,
   bringForward,
   fadeSteps,
   handOver,
