@@ -92,10 +92,11 @@ class ImapDraftsTest {
 
     /** The draft is still here, no longer naming a copy, its revision as uploaded. */
     private fun assertKeptUnlinked() {
-        val kept = assertNotNull(store.draft(id))
+        assertNotNull(store.draft(id))
+        val kept = copy()!!
         assertNull(kept.serverId)
-        assertNull(kept.serverMessageId)
-        assertEquals(1, kept.serverRev)
+        assertNull(kept.messageId)
+        assertEquals(1, kept.rev)
     }
 
     private fun save(rev: Long, subject: String = "Plans", open: Boolean = false, adopt: String? = null) = store.saveDraftIfNewer(
@@ -106,6 +107,9 @@ class ImapDraftsTest {
     )
 
     private val id = "d0000000-0000-4000-8000-000000000001"
+
+    /** The draft's copy in the account, as the store knows it. */
+    private fun copy(draftId: String = id) = store.draftCopy(draftId, acct)
 
     /** A draft another app put in Drafts, its Message-ID [messageId]. */
     private fun elsewhere(subject: String, messageId: String, flags: Flags = Flags(Flags.Flag.DRAFT), bcc: String? = null, file: Boolean = false, replyTo: String? = null) {
@@ -143,11 +147,10 @@ class ImapDraftsTest {
         // Bcc kept in the copy; what isn't an address yet left out of it.
         assertEquals("boss@example.com", (mime.getRecipients(Message.RecipientType.BCC).single() as InternetAddress).address)
         assertEquals(listOf("tess@example.com"), mime.getRecipients(Message.RecipientType.TO).map { (it as InternetAddress).address })
-        val kept = store.draft(id)!!
-        assertEquals(acct, kept.serverAccount)
-        assertEquals(1, kept.serverRev)
+        val kept = copy()!!
+        assertEquals(1, kept.rev)
         assertEquals(ImapFolders.providerId(Role.DRAFTS, folder("Drafts").uidValidity, first.uid), kept.serverId)
-        assertEquals(kept.serverMessageId, mime.getHeader("Message-ID").single())
+        assertEquals(kept.messageId, mime.getHeader("Message-ID").single())
 
         // Nothing changed: nothing uploaded again.
         up.round()
@@ -160,9 +163,9 @@ class ImapDraftsTest {
         assertNotEquals(first.uid, second.uid)
         // Gone, not left marked: GreenMail offers UIDPLUS, so the old UID alone was expunged.
         assertTrue(folder("Drafts").messages.none { it.uid == first.uid })
-        val after = store.draft(id)!!
-        assertEquals(2, after.serverRev)
-        assertEquals(kept.serverMessageId, after.serverMessageId)
+        val after = copy()!!
+        assertEquals(2, after.rev)
+        assertEquals(kept.messageId, after.messageId)
         // Nothing of what it says in the log.
         assertTrue(logged.none { "Plans" in it || "tess" in it })
     }
@@ -172,7 +175,7 @@ class ImapDraftsTest {
         elsewhere("Another app's", "<other@example.com>", Flags().apply { add(Flags.Flag.DRAFT); add(Flags.Flag.DELETED) })
         save(1)
         uploader().round()
-        val old = store.draft(id)!!.serverId!!
+        val old = copy()!!.serverId!!
         save(2)
         uploader().round()
         // UID EXPUNGE of the old copy only: the other app's deleted message is still there for it to expunge.
@@ -182,7 +185,7 @@ class ImapDraftsTest {
         assertEquals(1, drafts().size)
 
         // Without UIDPLUS: no EXPUNGE while anything else is marked deleted; the old copy is left marked, and taken as gone.
-        val before = store.draft(id)!!.serverId!!
+        val before = copy()!!.serverId!!
         save(3)
         uploader(lacking = setOf("UIDPLUS")).round()
         val again = folder("Drafts").messages
@@ -200,29 +203,28 @@ class ImapDraftsTest {
         uploader(lacking = setOf("UIDPLUS")).round()
         assertTrue(folder("Drafts").messages.none { it.uid == old })
         assertEquals(1, folder("Drafts").messages.size)
-        assertEquals(drafts().single().uid, ImapFolders.parse(store.draft(id)!!.serverId!!)!!.third)
+        assertEquals(drafts().single().uid, ImapFolders.parse(copy()!!.serverId!!)!!.third)
     }
 
     @Test
-    fun `a discarded draft's copy is removed, and the removal owed survives until it is made`() {
+    fun `a discarded draft's copy is removed, and is known until it has been`() {
         save(1)
         val up = uploader()
         up.round()
         assertEquals(1, drafts().size)
         store.removeDraft(id, DraftTombstoneNode.DISCARDED, rev = 1)
-        assertEquals(acct, store.draftTombstone(id)!!.serverAccount)
-        // The server out of reach: the removal is still owed, and tried again later; the log says only the kind of error.
+        // The server out of reach: the copy is still to be removed, and tried again later; the log says only the kind of error.
         val closed = java.net.ServerSocket(0).use { it.localPort }
         val away = ImapConnection(settings.copy(imapPort = closed), { password }, connectTimeoutMillis = 2_000)
         val unreachable = DraftUploader(acct, store, ImapDrafts(away, store, acct), log = { logged += it }, quietMillis = 0, maxWaitMillis = 0)
         unreachable.round()
         away.close()
-        assertEquals(acct, store.draftTombstone(id)!!.serverAccount)
+        assertNotNull(copy()?.serverId)
         assertEquals(1, drafts().size)
         assertTrue(logged.any { "couldn't be removed from" in it && "trying again" in it })
         up.round()
         assertTrue(drafts().isEmpty())
-        assertNull(store.draftTombstone(id)!!.serverAccount)
+        assertNull(copy())
     }
 
     @Test
@@ -254,10 +256,9 @@ class ImapDraftsTest {
         val other = "d0000000-0000-4000-8000-000000000002"
         store.saveDraftIfNewer(DraftNode(id = other, rev = 1, account = acct, kind = "new", route = "new", to = "tess@example.com", subject = "From the phone, edited", html = "<p>edited</p>", open = true, modifiedAt = 0, adopt = phone.id))
         uploader().round(all = true)
-        val adopted = store.draft(other)!!
-        assertNull(adopted.adopt)
-        assertEquals(1, adopted.serverRev)
-        assertEquals("<phone-1@example.com>", adopted.serverMessageId)
+        val adopted = copy(other)!!
+        assertEquals(1, adopted.rev)
+        assertEquals("<phone-1@example.com>", adopted.messageId)
         // Listed once, as this computer's draft; on the server, its new version in place of the old.
         assertTrue(store.threads(acct, Place.DRAFTS, 10, null).isEmpty())
         assertEquals(setOf("Plans", "From the phone, edited"), drafts().map { it.mimeMessage.subject }.toSet())
@@ -269,16 +270,16 @@ class ImapDraftsTest {
     fun `a copy changed elsewhere while this one changed too keeps both`() {
         save(1)
         uploader().round()
-        val ours = store.draft(id)!!
+        val ours = copy()!!
         // Another device saves its version: a new message with the same Message-ID in place of Mail's UID.
-        elsewhere("Edited on the phone", ours.serverMessageId!!)
+        elsewhere("Edited on the phone", ours.messageId!!)
         expunge(ImapFolders.parse(ours.serverId!!)!!.third)
         save(2, subject = "Edited here")
         uploader().round()
         assertEquals(setOf("Edited on the phone", "Edited here"), drafts().map { it.mimeMessage.subject }.toSet())
-        val after = store.draft(id)!!
-        assertNotEquals(ours.serverMessageId, after.serverMessageId)
-        assertEquals(2, after.serverRev)
+        val after = copy()!!
+        assertNotEquals(ours.messageId, after.messageId)
+        assertEquals(2, after.rev)
     }
 
     @Test
@@ -286,16 +287,16 @@ class ImapDraftsTest {
         save(1)
         val up = uploader()
         up.round()
-        val ours = store.draft(id)!!
-        elsewhere("Edited on the phone", ours.serverMessageId!!)
+        val ours = copy()!!
+        elsewhere("Edited on the phone", ours.messageId!!)
         expunge(ImapFolders.parse(ours.serverId!!)!!.third)
         // Quitting's flush checks nothing: still here.
         up.round(all = true)
-        assertNotNull(store.draft(id)?.serverId)
+        assertNotNull(copy()?.serverId)
         up.round()
         // Removed here, nothing removed there.
         assertNull(store.draft(id))
-        assertNull(store.draftTombstone(id)!!.serverAccount)
+        assertNull(copy())
         assertEquals(listOf("Edited on the phone"), drafts().map { it.mimeMessage.subject })
         sync()
         assertEquals(listOf("Edited on the phone"), store.threads(acct, Place.DRAFTS, 10, null).map { it.subject })
@@ -338,6 +339,20 @@ class ImapDraftsTest {
     }
 
     @Test
+    fun `a draft made elsewhere that has gone from the server isn't adopted, and its edit here is a copy of its own`() {
+        elsewhere("From the phone", "<phone-1@example.com>")
+        sync()
+        val phone = store.messagesOf(listOf(store.threads(acct, Place.DRAFTS, 10, null).single().id)).single()
+        // Deleted on the phone, not synced yet here.
+        expunge(drafts().single().uid)
+        assertNull(ImapDrafts(connection, store, acct).adopt(phone))
+        save(1, subject = "From the phone, edited", adopt = phone.id)
+        uploader().round()
+        assertEquals(listOf("From the phone, edited"), drafts().map { it.mimeMessage.subject })
+        assertNotEquals("<phone-1@example.com>", copy()!!.messageId)
+    }
+
+    @Test
     fun `a copy sent by another app (its Message-ID in Sent, its UID gone) takes the draft from here`() {
         save(1)
         val up = uploader()
@@ -347,7 +362,7 @@ class ImapDraftsTest {
         expunge(copy.uid)
         up.round()
         assertNull(store.draft(id))
-        assertNull(store.draftTombstone(id)!!.serverAccount)
+        assertNull(copy())
     }
 
     @Test

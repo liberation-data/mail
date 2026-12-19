@@ -7,6 +7,7 @@ import org.liberationdata.mail.gmail.Outbox
 import org.liberationdata.mail.gmail.SendRequest
 import org.liberationdata.mail.gmail.SendUncertainException
 import org.liberationdata.mail.store.AccountNode
+import org.liberationdata.mail.store.DraftCopyNode
 import org.liberationdata.mail.store.DraftTombstoneNode
 import org.liberationdata.mail.store.MailStore
 import java.net.ServerSocket
@@ -83,7 +84,7 @@ class ApiDraftsTest {
     )
 
     @Test
-    fun `a save names a draft made elsewhere to adopt, and never changes the copy's handle`() {
+    fun `a save names a draft made elsewhere to adopt, and no save, Discard or Undo changes its copy`() {
         val port = serve()
         fun gm(id: String, labels: List<String>) = org.liberationdata.mail.gmail.GmailMessage(id, "gt-$id", labels, "s", 1000, 100, "text/plain", mapOf("from" to "me@example.com", "subject" to "Plans"))
         store.saveFetched(acct, listOf(org.liberationdata.mail.gmail.Mapping.parse(acct, gm("web1", listOf("DRAFT"))), org.liberationdata.mail.gmail.Mapping.parse(acct, gm("in1", listOf("INBOX")))))
@@ -100,19 +101,16 @@ class ApiDraftsTest {
         val other = "7f1c2d9e-0a4b-4c55-9d1e-3b2a1f0e9c90"
         call(port, "PUT", "/api/drafts/$other", draft(id = other).dropLast(1) + ""","server":"${Ids.message(acct, "in1")}"}""")
         assertNull(store.draft(other)!!.adopt)
-        // The uploader's handle stays through the page's saves, which know nothing of it.
-        store.updateDraft(draftId) { it.copy(adopt = null, serverAccount = acct, serverId = "r-1", serverMessage = "m-1", serverMessageId = "<d-1.mail@example.com>", serverRev = 1) }
+        // The uploader's: it stays as it is through the page's saves, a Discard and its Undo, which know nothing of it.
+        val copy = store.saveDraftCopy(DraftCopyNode(DraftCopyNode.idOf(draftId, acct), draftId, acct, "<d-1.mail@example.com>", "r-1", "m-1", 1))
         call(port, "PUT", "/api/drafts/$draftId", draft(rev = 2, html = "<p>Later</p>"))
-        val kept = store.draft(draftId)!!
-        assertEquals(listOf("r-1", "m-1", "<d-1.mail@example.com>"), listOf(kept.serverId, kept.serverMessage, kept.serverMessageId))
-        assertEquals(1, kept.serverRev)
-        assertEquals(2, kept.rev)
-        // Discarded, its copy is owed a removal; the Undo takes it on again, so the copy is replaced, not left behind.
+        assertEquals(2, store.draft(draftId)!!.rev)
+        assertEquals(copy, store.draftCopy(draftId, acct))
         call(port, "DELETE", "/api/drafts/$draftId?rev=2")
-        assertEquals("r-1", store.draftTombstone(draftId)!!.serverId)
+        assertNull(store.draft(draftId))
+        assertEquals(copy, store.draftCopy(draftId, acct))
         call(port, "PUT", "/api/drafts/$draftId", draft(rev = 3))
-        assertEquals("r-1", store.draft(draftId)!!.serverId)
-        assertEquals(0, store.draft(draftId)!!.serverRev)
+        assertEquals(copy, store.draftCopy(draftId, acct))
         assertNull(store.draftTombstone(draftId))
     }
 

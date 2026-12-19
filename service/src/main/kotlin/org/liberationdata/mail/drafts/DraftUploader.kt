@@ -6,6 +6,7 @@ import org.liberationdata.mail.gmail.Ids
 import org.liberationdata.mail.gmail.Outgoing
 import org.liberationdata.mail.gmail.OutgoingMessage
 import org.liberationdata.mail.html.HtmlSafety
+import org.liberationdata.mail.store.DraftCopyNode
 import org.liberationdata.mail.store.DraftNode
 import org.liberationdata.mail.store.DraftTombstoneNode
 import org.liberationdata.mail.store.Gmail
@@ -24,9 +25,9 @@ import kotlin.concurrent.withLock
  *
  *  - A draft is uploaded [quietMillis] after it was last kept, at most [maxWaitMillis] after its first revision not
  *    yet uploaded, and at once once its window has closed; [flush] uploads every one due or not (quitting).
- *  - Removals owed (a tombstone's handle: Discard; an IMAP send) are made; a copy in this account of a draft now
- *    sent from another is removed here.
- *  - A draft opened from one made elsewhere ([DraftNode.adopt]) takes that one's handle.
+ *  - What is in the account's Drafts is kept on its own nodes ([DraftCopyNode]), which only this uploader and the
+ *    account's send write. One whose draft is gone (discarded, sent), or goes from another account now, is removed.
+ *  - A draft opened from one made elsewhere ([DraftNode.adopt]) takes that one as its copy.
  *  - Before a copy is replaced it is checked; changed or gone elsewhere, the conflict rule decides (ARCHITECTURE).
  *    Every [checkEveryMillis] each closed draft whose copy is up to date is checked the same way (never on a flush:
  *    quitting removes nothing here).
@@ -56,7 +57,7 @@ class DraftUploader(
     /** When each draft's oldest revision not yet uploaded was first seen. */
     private val firstPending = HashMap<String, Long>()
 
-    /** Failures by draft (or tombstone) id: how many in a row, and when to try again. */
+    /** Failures by draft id: how many in a row, and when to try again. */
     private val failures = HashMap<String, Pair<Int, Long>>()
     private var lastCheck = 0L
 
@@ -78,7 +79,7 @@ class DraftUploader(
         wake.offer(Unit)
     }
 
-    /** Uploads every draft not yet uploaded and makes the removals owed, now; waits [millis] at most. */
+    /** Uploads every draft not yet uploaded and removes the copies no longer wanted, now; waits [millis] at most. */
     fun flush(millis: Long) {
         if (thread == null || stopped || refused) return
         val done = CompletableFuture<Unit>()
@@ -119,39 +120,28 @@ class DraftUploader(
             next = minOf(next, at)
         }
 
-        for (g in store.owedDraftRemovals(account)) {
+        val drafts = store.drafts().filter { it.account == account }
+        val wanted = drafts.map { it.id }.toSet()
+        for (c in store.draftCopiesIn(account)) {
             if (stopped || refused) return next
-            if (waiting(g.id, now, all) == null) {
-                later(failures.getValue(g.id).second)
-                continue
-            }
-            attempt(g.id, "removed from") { removeOwed(g) }
-            failures[g.id]?.let { later(it.second) }
+            if (c.draftId in wanted) continue
+            if (waiting(c.draftId, now, all) == null) later(failures.getValue(c.draftId).second)
+            else attempt(c.draftId, "removed from") { remove(c.draftId) }
+            failures[c.draftId]?.let { later(it.second) }
         }
 
-        val drafts = store.drafts()
-        firstPending.keys.retainAll(drafts.filter { it.account == account }.map { it.id }.toSet())
+        firstPending.keys.retainAll(wanted)
         for (d in drafts) {
             if (stopped || refused) return next
-            // Its copy is here but it now goes from another account: the copy goes from here (the other makes its own).
-            if (d.serverAccount == account && d.account != account) {
-                if (waiting(d.id, now, all) == null) later(failures.getValue(d.id).second)
-                else attempt(d.id, "moved from") { moveAway(d.id) }
-                failures[d.id]?.let { later(it.second) }
-                continue
-            }
-            if (d.account != account) continue
-            // Its copy is still in the account it went from before: made here once that one has removed it.
-            if (d.serverAccount != null && d.serverAccount != account) continue
-            if (d.adopt != null && d.serverId == null && d.serverMessageId == null) {
+            if (d.adopt != null && store.draftCopy(d.id, account) == null) {
                 if (waiting(d.id, now, all) == null) {
                     later(failures.getValue(d.id).second)
                     continue
                 }
                 attempt(d.id, "adopted from") { adopt(d.id) }
             }
-            val kept = store.draft(d.id) ?: continue
-            if (kept.rev <= kept.serverRev) {
+            val kept = mine(d.id) ?: continue
+            if (!due(kept, store.draftCopy(d.id, account))) {
                 firstPending.remove(d.id)
                 continue
             }
@@ -204,63 +194,48 @@ class DraftUploader(
 
     // ---- the work, each under the account's draft lock --------------------------------------------------------------
 
+    /** Draft [id] as kept now, if it goes from this account: its copy is wanted here. */
+    private fun mine(id: String): DraftNode? = store.draft(id)?.takeIf { it.account == account }
+
+    /** Whether [d] says more than its copy [c] holds. */
+    private fun due(d: DraftNode, c: DraftCopyNode?) = c == null || c.rev < d.rev
+
     private fun upload(id: String): Unit = lock.withLock {
-        val d = store.draft(id)?.takeIf { copiedHere(it) && it.rev > it.serverRev } ?: return
-        var h = handleOf(d)
+        val d = mine(id) ?: return
+        val c = store.draftCopy(id, account)
+        if (!due(d, c)) return
+        var h = c?.handle()
         // A copy whose making's answer was lost: found by its Message-ID, it is ours; not found, it is made now.
-        if (h != null && h.id == null) h = server.find(h.messageId)
-        val made = if (h?.id != null) {
-            when (server.state(h)) {
-                CopyState.SAME -> server.replace(h, copyOf(d, h.messageId))
-                // Changed, sent or missing elsewhere, and changed here since (rev > serverRev): both are kept. The
-                // server's stays as it is; this one is a new copy.
-                CopyState.CHANGED, CopyState.SENT, CopyState.MISSING -> create(d, fresh = true) ?: return
-            }
-        } else {
-            create(d, fresh = false) ?: return
+        if (h != null && h.id == null) h = server.find(h.messageId) ?: return create(d, c, c!!.messageId!!)
+        if (h != null && server.state(h) == CopyState.SAME) {
+            // Discarded, moved or signed out since it was asked: left as it is (a copy not wanted is removed next).
+            if (mine(id) == null || store.draftCopy(id, account) != c) return
+            return made(c!!, server.replace(h, copyOf(d, h.messageId)), d.rev)
         }
-        record(d.id, made, d.rev)
-    }
-
-    /** Whether draft [d]'s copy is this account's to make: it goes from here, and no copy is left in another account. */
-    private fun copiedHere(d: DraftNode) = d.account == account && (d.serverAccount == null || d.serverAccount == account)
-
-    /**
-     * A new copy of [d], its Message-ID written to the store before it is made ([fresh]: a new one, not [d]'s own).
-     * Null, none made, when the draft went or moved to another account while the server was asked about its copy.
-     */
-    private fun create(d: DraftNode, fresh: Boolean): CopyHandle? {
-        val mid = d.serverMessageId?.takeIf { !fresh && d.serverAccount == account } ?: Outgoing.draftMessageId(email)
-        val kept = store.updateDraft(d.id) { if (!copiedHere(it)) it else it.copy(serverAccount = account, serverId = null, serverMessage = null, serverMessageId = mid) }
-        if (kept == null || !copiedHere(kept)) return null
-        return server.create(copyOf(d, mid), mid)
+        // None yet; or changed, sent or missing elsewhere, and changed here since: both are kept. The server's stays as
+        // it is, and this one is a new copy.
+        create(d, c, Outgoing.draftMessageId(email))
     }
 
     /**
-     * The copy [h] of draft [id], at revision [rev], kept on the draft; the draft gone meanwhile (sent, discarded), its
-     * removal owed. Not when the account was signed out meanwhile (this run stopped: perhaps signed in to again since):
-     * its copies stay in its Drafts, the only text left, listed as the server's drafts, and a draft that goes from
-     * another account by then keeps the copy made there. One transaction, so no Undo or sign-out comes in between.
+     * Makes a copy of [d] carrying [messageId], written to its node first, in place of [before]. None is made when the
+     * draft went, or goes from another account, or its copy isn't [before] any more: the server was asked about it since.
      */
-    private fun record(id: String, h: CopyHandle, rev: Long) {
-        val ours = store.transaction {
-            // Signing out clears the handle: one still this account's is the copy just made or replaced.
-            val kept = store.updateDraft(id) {
-                if (it.serverAccount != account) it
-                else it.copy(serverId = h.id, serverMessage = h.message, serverMessageId = h.messageId, serverRev = rev, adopt = null)
-            }
-            when {
-                kept != null -> kept.serverAccount == account
-                // A sign-out stops the run before it deletes the account's drafts.
-                stopped || store.account(account) == null -> false
-                else -> {
-                    store.oweDraftRemoval(id, account, h.id, h.message, h.messageId)
-                    true
-                }
-            }
-        }
-        firstPending.remove(id)
-        if (ours) forgetStored(h)
+    private fun create(d: DraftNode, before: DraftCopyNode?, messageId: String) {
+        val c = store.transaction {
+            if (mine(d.id) == null || store.draftCopy(d.id, account) != before) null
+            else store.saveDraftCopy(DraftCopyNode(DraftCopyNode.idOf(d.id, account), d.id, account, messageId))
+        } ?: return
+        made(c, server.create(copyOf(d, messageId), messageId), d.rev)
+    }
+
+    /**
+     * Copy [c] is made or replaced, as [h], at revision [rev]. Its draft may have gone meanwhile: the next round removes
+     * it. The account signed out meanwhile ([c] gone), it stays in its Drafts, the only text left, the server's own draft.
+     */
+    private fun made(c: DraftCopyNode, h: CopyHandle, rev: Long) {
+        firstPending.remove(c.draftId)
+        if (store.updateDraftCopy(c) { it.copy(serverId = h.id, serverMessage = h.message, rev = rev) }) forgetStored(h)
     }
 
     /** The sync may have stored the copy before its handle was kept: it isn't the server's draft, so it goes. */
@@ -270,34 +245,32 @@ class DraftUploader(
         if (stored.isNotEmpty()) store.deleteMessages(stored.map { it.id }, forget)
     }
 
-    private fun removeOwed(g: DraftTombstoneNode): Unit = lock.withLock {
-        val now = store.draftTombstone(g.id)?.takeIf { it.serverAccount == account } ?: return
-        val mid = now.serverMessageId
-        if (now.serverId != null || mid != null) server.remove(CopyHandle(now.serverId, now.serverMessage, mid ?: ""))
-        store.draftRemovalDone(g.id, account)
+    /** Removes draft [id]'s copy, the draft gone or going from another account. An Undo meanwhile makes a new one. */
+    private fun remove(id: String): Unit = lock.withLock {
+        val c = store.draftCopy(id, account) ?: return
+        if (mine(id) != null) return
+        c.handle()?.let { server.remove(it) }
+        store.updateDraftCopy(c) { null }
     }
 
-    private fun moveAway(id: String): Unit = lock.withLock {
-        val d = store.draft(id)?.takeIf { it.serverAccount == account && it.account != account } ?: return
-        handleOf(d)?.let { server.remove(it) }
-        // Only while the copy is still this account's: signed out meanwhile, the account it goes from may have made its own.
-        store.updateDraft(id) { if (it.serverAccount != account) it else it.copy(serverAccount = null, serverId = null, serverMessage = null, serverMessageId = null, serverRev = 0) }
-        // The account it goes from now makes its copy.
-        firstPending.remove(id)
-    }
-
+    /**
+     * Draft [id] takes the draft made elsewhere it was opened from as its copy; or, when it can't, an unlinked one, so
+     * it isn't asked again and is copied as any other.
+     */
     private fun adopt(id: String): Unit = lock.withLock {
-        val d = store.draft(id)?.takeIf { it.adopt != null && it.serverId == null && it.serverMessageId == null } ?: return
-        val m = store.messages(listOf(d.adopt!!)).firstOrNull()?.takeIf { it.account == account && d.account == account && Gmail.DRAFT in it.labelIds.orEmpty() && copyHoldsAll(it, d) }
+        val d = mine(id)?.takeIf { it.adopt != null && store.draftCopy(id, account) == null } ?: return
+        val m = store.messages(listOf(d.adopt!!)).firstOrNull()?.takeIf { it.account == account && Gmail.DRAFT in it.labelIds.orEmpty() && copyHoldsAll(it, d) }
         val h = m?.let { server.adopt(it) }
-        val kept = store.updateDraft(id) {
-            // As it is now: its From or an address may have changed while the server was asked.
-            if (m == null || h == null || it.account != account || !copyHoldsAll(m, it)) it.copy(adopt = null)
-            else it.copy(adopt = null, serverAccount = account, serverId = h.id, serverMessage = h.message, serverMessageId = h.messageId, serverRev = 0)
+        val adopted = store.transaction {
+            // As it is now: gone, or its From or an address changed, while the server was asked.
+            val now = mine(id)?.takeIf { store.draftCopy(id, account) == null } ?: return@transaction false
+            val none = DraftCopyNode(DraftCopyNode.idOf(id, account), id, account)
+            val ours = m != null && h != null && copyHoldsAll(m, now)
+            store.saveDraftCopy(if (ours) none.copy(messageId = h!!.messageId, serverId = h.id, serverMessage = h.message) else none)
+            ours
         }
-        // Now this computer's draft: listed once, as it. Not when the draft went meanwhile (discarded, sent, signed out):
-        // then nothing took its place, and it stays the server's draft, listed.
-        if (m != null && h != null && kept?.serverId == h.id) store.deleteMessages(listOf(m.id), forget)
+        // Now this computer's draft: listed once, as it. Not adopted, it stays the server's draft, listed.
+        if (adopted) store.deleteMessages(listOf(m!!.id), forget)
     }
 
     /**
@@ -330,18 +303,18 @@ class DraftUploader(
      * never checked here.
      */
     private fun check() {
-        val linked = store.drafts().filter { it.account == account && it.serverAccount == account && it.serverId != null && it.rev <= it.serverRev && !it.open }
-        for (d in linked) {
+        for (listed in store.draftCopiesIn(account)) {
             if (stopped || refused) return
-            attempt(d.id, "checked in") {
+            if (listed.serverId == null) continue
+            attempt(listed.draftId, "checked in") {
                 lock.withLock {
-                    val h = store.draft(d.id)?.takeIf { it.serverId == d.serverId && it.rev == d.rev }?.let(::handleOf) ?: return@withLock
-                    when (server.state(h)) {
+                    val c = store.draftCopy(listed.draftId, account) ?: return@withLock
+                    if (mine(c.draftId)?.takeIf { !it.open && !due(it, c) } == null) return@withLock
+                    when (server.state(c.handle()?.takeIf { it.id != null } ?: return@withLock)) {
                         CopyState.SAME -> Unit
-                        CopyState.CHANGED, CopyState.SENT -> settleElsewhere(d.id, d.rev)
-                        CopyState.MISSING -> {
-                            unlink(d.id, d.rev)
-                            log("Drafts: draft ${d.id}'s copy isn't in the account's Drafts where Mail left it, and nothing says it was sent or changed there, so it is kept here")
+                        CopyState.CHANGED, CopyState.SENT -> finishedElsewhere(c)
+                        CopyState.MISSING -> if (store.updateDraftCopy(c) { it.unlinked() }) {
+                            log("Drafts: draft ${c.draftId}'s copy isn't in the account's Drafts where Mail left it, and nothing says it was sent or changed there, so it is kept here")
                         }
                     }
                 }
@@ -349,24 +322,18 @@ class DraftUploader(
         }
     }
 
-    /** Draft [id]'s copy was changed or sent elsewhere while it was unchanged here at [rev]: rule 3. */
-    private fun settleElsewhere(id: String, rev: Long): Unit = store.transaction {
-        val now = store.draft(id) ?: return@transaction
-        if (now.rev == rev && !now.open) {
-            store.removeDraft(id, DraftTombstoneNode.DISCARDED, owesCopy = false)
-            log("Drafts: draft $id was changed or sent in the account's Drafts elsewhere, so it is removed here")
-        } else {
-            unlink(id, rev)
+    /** Copy [c] was changed or sent elsewhere, its draft unchanged here when it was looked at: rule 3. */
+    private fun finishedElsewhere(c: DraftCopyNode): Unit = store.transaction {
+        val d = mine(c.draftId)
+        // Changed or opened here meanwhile: kept, and copied anew once it changes.
+        val goes = d != null && !d.open && !due(d, c)
+        if (store.updateDraftCopy(c) { if (goes) null else it.unlinked() } && goes) {
+            store.removeDraft(c.draftId, DraftTombstoneNode.DISCARDED)
+            log("Drafts: draft ${c.draftId} was changed or sent in the account's Drafts elsewhere, so it is removed here")
         }
     }
 
-    /** Draft [id] no longer names a copy in this account: it makes a new one once it changes past [rev]. */
-    private fun unlink(id: String, rev: Long) {
-        store.updateDraft(id) { if (it.serverAccount != account) it else it.copy(serverAccount = null, serverId = null, serverMessage = null, serverMessageId = null, serverRev = rev) }
-    }
-
-    private fun handleOf(d: DraftNode): CopyHandle? =
-        if (d.serverAccount == account && (d.serverId != null || d.serverMessageId != null)) CopyHandle(d.serverId, d.serverMessage, d.serverMessageId ?: "") else null
+    private fun DraftCopyNode.handle(): CopyHandle? = messageId?.let { CopyHandle(serverId, serverMessage, it) }
 
     /** The copy's message: as a send would write it, with Bcc, recipients that aren't addresses yet left out. */
     private fun copyOf(d: DraftNode, messageId: String): CopyMessage {

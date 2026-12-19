@@ -131,21 +131,22 @@ class GmailOutbox(
 
     /**
      * Sends draft [draft]'s copy in [account]'s Drafts (#43) with drafts.send, as [raw] (the message as sending builds
-     * it), so Gmail removes the copy as it sends: its handle is cleared, so nothing is owed. Null, nothing sent, when it
+     * it), so Gmail removes the copy as it sends: it is unlinked, so there is nothing to remove after. Null, nothing sent, when it
      * has no copy there, the copy was changed elsewhere (it is the server's now: left alone and unlinked), the copy is
      * gone (404), or the uploader is busy with it past a few seconds: the caller sends with messages.send, and a copy
-     * still linked is removed after (the tombstone owes it). Under the account's draft lock, so no upload crosses it.
+     * still linked is removed after, its draft gone. Under the account's draft lock, so no upload crosses it.
      */
     private fun sendCopy(account: String, draft: String, raw: String, threadId: String?, deadline: Long): String? {
-        val linked = store.draft(draft)?.takeIf { it.serverAccount == account && it.serverId != null } ?: return null
+        if (store.draftCopy(draft, account)?.serverId == null) return null
         val lock = ServerDraftLocks.of(account)
         if (!lock.tryLock(DRAFT_LOCK_WAIT.toMillis(), java.util.concurrent.TimeUnit.MILLISECONDS)) return null
         try {
-            val d = store.draft(draft)?.takeIf { it.serverAccount == account && it.serverId == linked.serverId } ?: return null
-            val copy = d.serverId!!
-            val unlink = { store.updateDraft(draft) { if (it.serverAccount != account) it else it.copy(serverAccount = null, serverId = null, serverMessage = null, serverMessageId = null) } }
+            val d = store.draft(draft) ?: return null
+            val c = store.draftCopy(draft, account) ?: return null
+            val copy = c.serverId ?: return null
+            val unlink = { store.updateDraftCopy(c) { it.unlinked() } }
             val now = runCatching { gmail.draftMessage(copy) }.getOrElse { return null }
-            if (now != d.serverMessage) {
+            if (now != c.serverMessage) {
                 unlink()
                 return null
             }
@@ -156,8 +157,8 @@ class GmailOutbox(
                 unlink()
                 return null
             }
-            // Gmail removed the copy as it sent it: nothing is owed.
-            runCatching { unlink() }
+            // Gmail removed the copy as it sent it; what was sent needs no copy again.
+            runCatching { store.updateDraftCopy(c) { it.unlinked(d.rev) } }
             return id
         } finally {
             lock.unlock()

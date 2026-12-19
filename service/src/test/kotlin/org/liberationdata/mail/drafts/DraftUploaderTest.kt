@@ -4,6 +4,7 @@ import org.liberationdata.mail.gmail.GmailMessage
 import org.liberationdata.mail.gmail.Ids
 import org.liberationdata.mail.gmail.Mapping
 import org.liberationdata.mail.store.AccountNode
+import org.liberationdata.mail.store.DraftCopyNode
 import org.liberationdata.mail.store.DraftNode
 import org.liberationdata.mail.store.DraftTombstoneNode
 import org.liberationdata.mail.store.MailStore
@@ -39,13 +40,19 @@ class DraftUploaderTest {
     /** Run as a copy is being looked at, before the answer: what happens here meanwhile. */
     private var whileAsked: () -> Unit = {}
 
+    /** What became of a copy no longer there. */
+    private var goneAs = CopyState.MISSING
+
+    /** Gmail's message id of a replacement: the sync stores it under that. */
+    private var replacedAs: String? = null
+
     /** What the server finds for a draft made elsewhere. */
     private var adoptAs: CopyHandle? = null
 
     private val server = object : DraftServer {
         override fun state(h: CopyHandle): CopyState {
             whileAsked()
-            return if (h.id in copies) CopyState.SAME else CopyState.MISSING
+            return if (h.id in copies) CopyState.SAME else goneAs
         }
         override fun find(messageId: String): CopyHandle? =
             copies.entries.firstOrNull { "Message-ID: $messageId" in it.value }?.let { CopyHandle(it.key, null, messageId) }
@@ -62,7 +69,8 @@ class DraftUploaderTest {
             calls += "replace"
             failWith?.let { throw it }
             copies[h.id!!] = String(m.rfc5322)
-            return h
+            meanwhile()
+            return h.copy(message = replacedAs)
         }
         override fun remove(h: CopyHandle) {
             calls += "remove"
@@ -74,10 +82,13 @@ class DraftUploaderTest {
             meanwhile()
             return adoptAs
         }
-        override fun storedAs(h: CopyHandle): String? = null
+        override fun storedAs(h: CopyHandle): String? = h.message
     }
 
     private val logged = mutableListOf<String>()
+
+    /** The draft's copy in [account], as the store knows it. */
+    private fun copy(account: String = acct) = store.draftCopy(id, account)
     private val uploader = DraftUploader(acct, store, server, log = { logged += it }, clock = { now })
 
     init {
@@ -106,7 +117,7 @@ class DraftUploaderTest {
         save(7)
         uploader.round()
         assertEquals(listOf("create"), calls)
-        assertEquals(7, store.draft(id)!!.serverRev)
+        assertEquals(7L, copy()!!.rev)
         // Then quiet for 15 s after the last change.
         now += 1_000
         save(8)
@@ -137,7 +148,7 @@ class DraftUploaderTest {
         failWith = null
         uploader.round()
         assertEquals(2, calls.size)
-        assertEquals(1, store.draft(id)!!.serverRev)
+        assertEquals(1L, copy()!!.rev)
         assertTrue(logged.isNotEmpty() && logged.none { "Secret" in it })
     }
 
@@ -147,7 +158,7 @@ class DraftUploaderTest {
         failWith = DraftSignInRefused("no")
         uploader.round()
         assertTrue(uploader.refused)
-        assertEquals(0L, store.draft(id)!!.serverRev)
+        assertEquals(DraftCopyNode.NONE, copy()!!.rev)
     }
 
     @Test
@@ -157,7 +168,7 @@ class DraftUploaderTest {
         try {
             running.flush(10_000)
             assertEquals(listOf("create"), calls)
-            assertEquals(1, store.draft(id)!!.serverRev)
+            assertEquals(1L, copy()!!.rev)
         } finally {
             running.close()
         }
@@ -168,13 +179,13 @@ class DraftUploaderTest {
     }
 
     @Test
-    fun `signed out while a copy is being made, no removal of it is owed, so signing in again leaves it in the account's Drafts`() {
+    fun `signed out while a copy is being made, it isn't Mail's to remove, so signing in again leaves it in the account's Drafts`() {
         save(1, open = false)
         // Signing out deletes the account's drafts here; their copies stay in the account's Drafts, the only text left.
         meanwhile = { store.removeAccount(acct) }
         uploader.round()
         assertEquals(listOf("create"), calls)
-        assertTrue(store.owedDraftRemovals(acct).isEmpty())
+        assertTrue(store.draftCopiesIn(acct).isEmpty())
         // Signed in again: its uploader removes nothing.
         store.saveAccount(AccountNode(id = acct, provider = "gmail", email = "me@example.com"))
         DraftUploader(acct, store, server, log = { logged += it }, clock = { now }).round()
@@ -188,12 +199,12 @@ class DraftUploaderTest {
         lostAnswer = IOException("connection reset")
         uploader.round()
         assertEquals(1, copies.size)
-        assertEquals(0L, store.draft(id)!!.serverRev)
+        assertEquals(DraftCopyNode.NONE, copy()!!.rev)
         now += 30_000
         uploader.round()
         assertEquals(listOf("create", "replace"), calls)
         assertEquals(1, copies.size)
-        assertEquals(1L, store.draft(id)!!.serverRev)
+        assertEquals(1L, copy()!!.rev)
     }
 
     @Test
@@ -205,21 +216,18 @@ class DraftUploaderTest {
         uploader.round()
         assertEquals(setOf("c1"), copies.keys)
         save(2, open = false, account = other)
-        // Made in the new account only once the old one has removed its copy.
+        // Neither account waits for the other.
         second.round()
-        assertEquals(listOf("create"), calls)
+        assertEquals(listOf("create", "create"), calls)
         uploader.round()
-        assertEquals(listOf("create", "remove"), calls)
-        assertTrue(copies.isEmpty())
-        second.round()
-        assertEquals(listOf("create", "remove", "create"), calls)
+        assertEquals(listOf("create", "create", "remove"), calls)
         assertEquals(setOf("c2"), copies.keys)
-        assertEquals(other, store.draft(id)!!.serverAccount)
-        assertEquals(2L, store.draft(id)!!.serverRev)
+        assertEquals(null, copy())
+        assertEquals(2L, copy(other)!!.rev)
     }
 
     @Test
-    fun `signed out and in again while a copy is being made, no removal of it is owed, so the new run leaves it in the account's Drafts`() {
+    fun `signed out and in again while a copy is being made, it isn't Mail's to remove, so the new run leaves it in the account's Drafts`() {
         save(1, open = false)
         // The run stops, the account's drafts here go with it, and it is signed in to again, all before the copy's answer.
         meanwhile = {
@@ -229,7 +237,7 @@ class DraftUploaderTest {
         }
         uploader.round()
         assertEquals(listOf("create"), calls)
-        assertTrue(store.owedDraftRemovals(acct).isEmpty())
+        assertTrue(store.draftCopiesIn(acct).isEmpty())
         meanwhile = {}
         DraftUploader(acct, store, server, log = { logged += it }, clock = { now }).round()
         assertEquals(listOf("create"), calls)
@@ -267,7 +275,7 @@ class DraftUploaderTest {
         }
         uploader.round()
         assertEquals(listOf("create", "remove", "create"), calls)
-        assertEquals(other, store.draft(id)!!.serverAccount)
+        assertEquals("c2", copy(other)!!.serverId)
         // Still linked: no second copy.
         second.round()
         assertEquals(listOf("create", "remove", "create"), calls)
@@ -297,12 +305,12 @@ class DraftUploaderTest {
         save(1, open = false)
         meanwhile = movesAndSignsOut(second)
         uploader.round()
-        assertEquals(other, store.draft(id)!!.serverAccount)
+        assertEquals(2L, copy(other)!!.rev)
         // Its next revision still goes to the account it is in, in place.
         save(3, open = false, account = other)
         second.round()
         assertEquals(listOf("create", "create", "replace"), calls)
-        assertEquals(3L, store.draft(id)!!.serverRev)
+        assertEquals(3L, copy(other)!!.rev)
     }
 
     @Test
@@ -315,7 +323,7 @@ class DraftUploaderTest {
         whileAsked = movesAndSignsOut(second)
         uploader.round()
         assertEquals(listOf("create", "create"), calls)
-        assertEquals(other, store.draft(id)!!.serverAccount)
+        assertEquals("c2", copy(other)!!.serverId)
         assertEquals(setOf("c2"), copies.keys)
     }
 
@@ -328,8 +336,7 @@ class DraftUploaderTest {
         now += 5 * 60_000
         whileAsked = movesAndSignsOut(second)
         uploader.round()
-        assertEquals(other, store.draft(id)!!.serverAccount)
-        assertEquals("c2", store.draft(id)!!.serverId)
+        assertEquals("c2", copy(other)!!.serverId)
     }
 
     @Test
@@ -345,7 +352,7 @@ class DraftUploaderTest {
     }
 
     @Test
-    fun `a draft moved to another account and back while this one was busy is copied here only once the other has removed its copy`() {
+    fun `a draft moved to another account and back while this one was busy ends with one copy, here`() {
         val second = second()
         val busy = "d0000000-0000-4000-8000-000000000002"
         save(1, open = false)
@@ -357,10 +364,10 @@ class DraftUploaderTest {
             save(3, open = false)
         }
         uploader.round()
-        assertEquals(other, store.draft(id)!!.serverAccount)
         second.round()
         uploader.round()
-        assertEquals(acct, store.draft(id)!!.serverAccount)
+        assertEquals(null, copy(other))
+        assertEquals(3L, copy()!!.rev)
         // One copy of each draft.
         assertEquals(2, copies.size)
     }
@@ -376,12 +383,12 @@ class DraftUploaderTest {
         meanwhile = { edit(2, "") }
         uploader.round()
         assertEquals(listOf("adopt"), calls)
-        assertEquals(null, store.draft(id)!!.serverId)
+        assertEquals(null, copy()!!.messageId)
         assertEquals(1, store.threads(acct, Place.DRAFTS, 10, null).size)
     }
 
     @Test
-    fun `a removal made as its account signs out doesn't forget the one owed in another account since`() {
+    fun `a removal made as its account signs out doesn't forget the copy to remove in another account since`() {
         val second = second()
         save(1, open = false)
         uploader.round()
@@ -396,8 +403,53 @@ class DraftUploaderTest {
             store.removeDraft(id, DraftTombstoneNode.DISCARDED, 2)
         }
         uploader.round()
-        assertEquals(listOf(id), store.owedDraftRemovals(other).map { it.id })
+        assertEquals(listOf(id), store.draftCopiesIn(other).map { it.draftId })
         second.round()
         assertTrue(copies.isEmpty())
+    }
+
+    @Test
+    fun `a draft discarded while its copy is being made has it removed, and one undone while it is removed has a new one made`() {
+        save(1, open = false)
+        meanwhile = { store.removeDraft(id, DraftTombstoneNode.DISCARDED, 1) }
+        uploader.round()
+        assertEquals(setOf("c1"), copies.keys)
+        meanwhile = { meanwhile = {}; save(2, open = false) }
+        uploader.round()
+        assertEquals(null, copy())
+        uploader.round()
+        assertEquals(listOf("create", "remove", "create"), calls)
+        assertEquals(setOf("c2"), copies.keys)
+        assertEquals(2L, copy()!!.rev)
+    }
+
+    @Test
+    fun `a draft changed here as its copy is found sent elsewhere is kept, and copied anew`() {
+        save(1, open = false)
+        uploader.round()
+        copies.clear()
+        goneAs = CopyState.SENT
+        now += 5 * 60_000
+        whileAsked = { whileAsked = {}; save(2, open = false) }
+        uploader.round()
+        assertEquals("<p>v2</p>", store.draft(id)!!.html)
+        uploader.round()
+        assertEquals(listOf("create", "create"), calls)
+        assertEquals(2L, copy()!!.rev)
+    }
+
+    @Test
+    fun `a copy the sync brings before its new message id is known is listed once, as the draft here`() {
+        save(1, open = false)
+        uploader.round()
+        save(2, open = false)
+        replacedAs = "m-new"
+        meanwhile = {
+            store.saveFetched(acct, listOf(Mapping.parse(acct, GmailMessage("m-new", "gt-new", listOf("DRAFT"), "s", 1000, 100, "text/plain", mapOf("from" to "me@example.com", "subject" to "Secret plans")))))
+            assertEquals(1, store.threads(acct, Place.DRAFTS, 10, null).size)
+        }
+        uploader.round()
+        assertEquals("m-new", copy()!!.serverMessage)
+        assertTrue(store.threads(acct, Place.DRAFTS, 10, null).isEmpty())
     }
 }

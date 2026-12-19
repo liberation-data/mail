@@ -8,6 +8,7 @@ import org.liberationdata.mail.drafts.DraftUploader
 import org.liberationdata.mail.store.AccountNode
 import org.liberationdata.mail.store.AttachmentNode
 import org.liberationdata.mail.store.BodyNode
+import org.liberationdata.mail.store.DraftCopyNode
 import org.liberationdata.mail.store.DraftNode
 import org.liberationdata.mail.store.DraftTombstoneNode
 import org.liberationdata.mail.store.MailStore
@@ -166,6 +167,9 @@ class GmailDraftsTest {
         ),
     )
 
+    /** The draft's copy in the account, as the store knows it. */
+    private fun copy(draftId: String = id) = store.draftCopy(draftId, acct)
+
     private fun writes() = requests.filter { !it.startsWith("GET ") }
 
     private fun send(retry: Boolean = false, o: OnceOutbox = outbox()) = o.send(
@@ -180,11 +184,11 @@ class GmailDraftsTest {
         assertEquals(listOf("POST /drafts"), writes())
         val (message, raw) = drafts.getValue("r-1")
         assertTrue("\r\nSubject: Plans\r\n" in raw && "\r\nBcc: boss@example.com\r\n" in raw && "\r\nTo: tess@example.org\r\n" in raw)
-        val kept = store.draft(id)!!
+        val kept = copy()!!
         assertEquals("r-1", kept.serverId)
         assertEquals(message, kept.serverMessage)
-        assertEquals(messageIdOf(raw), kept.serverMessageId)
-        assertEquals(1, kept.serverRev)
+        assertEquals(messageIdOf(raw), kept.messageId)
+        assertEquals(1, kept.rev)
 
         up.round()
         assertEquals(1, writes().size)
@@ -195,8 +199,8 @@ class GmailDraftsTest {
         assertEquals(listOf("POST /drafts", "PUT /drafts/r-1"), writes())
         assertEquals(listOf("r-1"), drafts.keys.toList())
         assertTrue("\r\nSubject: Plans for Friday\r\n" in drafts.getValue("r-1").second)
-        assertEquals(kept.serverMessageId, messageIdOf(drafts.getValue("r-1").second))
-        assertEquals(drafts.getValue("r-1").first, store.draft(id)!!.serverMessage)
+        assertEquals(kept.messageId, messageIdOf(drafts.getValue("r-1").second))
+        assertEquals(drafts.getValue("r-1").first, copy()!!.serverMessage)
         assertTrue(writes().all { w -> GmailClient.WRITES.any { it.matches(w) } })
     }
 
@@ -219,11 +223,11 @@ class GmailDraftsTest {
         up.round()
         assertEquals("DELETE /drafts/r-1", writes().last())
         assertTrue(drafts.isEmpty())
-        assertNull(store.draftTombstone(id)!!.serverAccount)
+        assertNull(copy())
     }
 
     @Test
-    fun `an uploaded draft is sent with drafts send, once, and nothing is owed after`() {
+    fun `an uploaded draft is sent with drafts send, once, and nothing is removed after`() {
         save(1, sendId = "0b5b1a52-6c6e-4c1f-draft")
         val up = uploader()
         up.round()
@@ -233,13 +237,13 @@ class GmailDraftsTest {
         // The message as sending makes it: its Message-ID from the send id.
         assertEquals(setOf(Outgoing.messageIdFor("0b5b1a52-6c6e-4c1f-draft", "me@example.com")), sent.keys)
         assertTrue(drafts.isEmpty())
-        assertNull(store.draft(id)!!.serverId)
+        assertNull(copy()!!.serverId)
         // Asked again (a retry): still once.
         send(o = o)
         store.removeDraft(id, DraftTombstoneNode.SENT)
         up.round()
         assertEquals(listOf("POST /drafts", "POST /drafts/send"), writes())
-        assertNull(store.draftTombstone(id)!!.serverAccount)
+        assertNull(copy())
     }
 
     @Test
@@ -290,10 +294,10 @@ class GmailDraftsTest {
         up.round()
         assertEquals(listOf("POST /drafts", "POST /drafts"), writes())
         assertEquals("m-web", drafts.getValue("r-1").first)
-        val after = store.draft(id)!!
+        val after = copy()!!
         assertEquals("r-2", after.serverId)
         assertNotEquals(messageIdOf(drafts.getValue("r-2").second), null)
-        assertEquals(after.serverMessageId, messageIdOf(drafts.getValue("r-2").second))
+        assertEquals(after.messageId, messageIdOf(drafts.getValue("r-2").second))
     }
 
     @Test
@@ -302,11 +306,11 @@ class GmailDraftsTest {
         val up = uploader()
         up.round()
         // Sent from Gmail on the web: the draft gone, a sent message carrying its Message-ID.
-        sent[store.draft(id)!!.serverMessageId!!] = "sent-web"
+        sent[copy()!!.messageId!!] = "sent-web"
         drafts.remove("r-1")
         up.round()
         assertNull(store.draft(id))
-        assertNull(store.draftTombstone(id)!!.serverAccount)
+        assertNull(copy())
         assertEquals(listOf("POST /drafts"), writes())
     }
 
@@ -318,17 +322,18 @@ class GmailDraftsTest {
         drafts.remove("r-1")
         up.round()
         // Nothing says it was finished elsewhere: kept, no longer naming a copy.
-        val kept = store.draft(id)!!
+        assertEquals("<p>Draft 1</p>", store.draft(id)!!.html)
+        val kept = copy()!!
         assertNull(kept.serverId)
-        assertNull(kept.serverMessageId)
-        assertEquals(1, kept.serverRev)
+        assertNull(kept.messageId)
+        assertEquals(1, kept.rev)
         assertTrue(logged.none { "Plans" in it })
         up.round()
         assertEquals(listOf("POST /drafts"), writes())
         save(2, subject = "Plans, again")
         up.round()
         assertEquals(listOf("POST /drafts", "POST /drafts"), writes())
-        assertEquals(store.draft(id)!!.serverId, drafts.keys.single())
+        assertEquals(copy()!!.serverId, drafts.keys.single())
     }
 
     @Test
@@ -336,11 +341,11 @@ class GmailDraftsTest {
         save(1)
         val up = uploader()
         up.round()
-        sent[store.draft(id)!!.serverMessageId!!] = "sent-web"
+        sent[copy()!!.messageId!!] = "sent-web"
         drafts.remove("r-1")
         up.round(all = true)
         // Still here and still linked: no check at quit.
-        assertEquals("r-1", store.draft(id)!!.serverId)
+        assertEquals("r-1", copy()!!.serverId)
         up.round()
         assertNull(store.draft(id))
     }
@@ -356,9 +361,9 @@ class GmailDraftsTest {
         uploader().round(all = true)
         assertEquals(listOf("PUT /drafts/r-web"), writes())
         assertTrue(store.threads(acct, Place.DRAFTS, 10, null).isEmpty())
-        val kept = store.draft(id)!!
+        val kept = copy()!!
         assertEquals("r-web", kept.serverId)
-        assertEquals(1, kept.serverRev)
+        assertEquals(1, kept.rev)
         assertTrue("\r\nSubject: From the web, edited\r\n" in drafts.getValue("r-web").second)
     }
 
@@ -367,7 +372,7 @@ class GmailDraftsTest {
         save(1)
         val up = uploader()
         up.round()
-        val mid = store.draft(id)!!.serverMessageId!!
+        val mid = copy()!!.messageId!!
         // Edited in another app: the same draft, another message, the copy's Message-ID kept.
         drafts["r-1"] = "m-web" to "Message-ID: $mid\r\nSubject: Edited on the web\r\n"
         val web = GmailMessage("m-web", "gt-web", listOf("DRAFT"), "s", 1000, 100, "text/plain", mapOf("from" to "me@example.com", "subject" to "Edited on the web", "message-id" to mid))
@@ -388,7 +393,7 @@ class GmailDraftsTest {
         up.round()
         assertEquals(listOf("POST /drafts"), writes())
         assertEquals("m-web", drafts.getValue("r-1").first)
-        assertNull(store.draftTombstone(id)!!.serverAccount)
+        assertNull(copy())
     }
 
     @Test
@@ -402,7 +407,7 @@ class GmailDraftsTest {
         assertEquals(listOf("POST /drafts"), writes())
         assertTrue("\r\nBcc: boss@example.com\r\n" in drafts.getValue("r-web").second)
         assertEquals(1, store.threads(acct, Place.DRAFTS, 10, null).size)
-        assertNotEquals("r-web", store.draft(id)!!.serverId)
+        assertNotEquals("r-web", copy()!!.serverId)
     }
 
     /** A draft made in Gmail on the web as [made] (multipart/alternative), stored, and one here opened from it: its draft id. */
@@ -430,7 +435,7 @@ class GmailDraftsTest {
         assertEquals(listOf("POST /drafts", "POST /drafts", "PUT /drafts/$plain").sorted(), writes().sorted())
         assertTrue("Subject: From the web\r\n" in drafts.getValue(unread).second)
         assertTrue("Subject: From the web\r\n" in drafts.getValue(pictured).second)
-        assertEquals(plain, store.draft("d0000000-0000-4000-8000-000000000013")!!.serverId)
+        assertEquals(plain, copy("d0000000-0000-4000-8000-000000000013")!!.serverId)
     }
 
     @Test
@@ -465,13 +470,18 @@ class GmailDraftsTest {
     }
 
     @Test
-    fun `a send leaves alone a copy made meanwhile in another account`() {
+    fun `signed out and in again as its copy is sent, the send's answer leaves alone the copy made since`() {
         save(1)
         uploader().round()
-        // Signed out as it is sent, the draft's copy now in another account.
-        whileSending = { store.updateDraft(id) { it.copy(serverAccount = "gmail:other@example.com", serverId = "r-other") } }
+        val since = DraftCopyNode(DraftCopyNode.idOf(id, acct), id, acct, "<d-since.mail@example.com>", "r-since", "m-since", 2)
+        whileSending = {
+            store.removeAccount(acct)
+            store.saveAccount(AccountNode(id = acct, provider = "gmail", email = "me@example.com"))
+            save(2)
+            store.saveDraftCopy(since)
+        }
         send()
-        assertEquals("r-other", store.draft(id)!!.serverId)
+        assertEquals(since, copy())
     }
 
     @Test
