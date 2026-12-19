@@ -99,6 +99,8 @@ class ImapOutbox(
     /** Told as a message is about to go, when the server has taken it, and when its copy is in Sent. */
     private val outcomes: OnceOutbox.Outcomes = OnceOutbox.Outcomes(),
     private val filesOf: FilesOf = NO_FILES,
+    /** How long a copy with files that couldn't be put in Sent waits for its next try, twice as long after each, a day at most: each can send all of it again. */
+    private val copyAgain: Duration = Duration.ofMinutes(10),
 ) : Outbox {
     private val settings get() = connection.settings
     private val service get() = Presets.label(settings)
@@ -270,6 +272,7 @@ class ImapOutbox(
                 filed.set(file(mime, messageId))
                 outcomes.taken(account, request, filed.get())
             } catch (e: Exception) {
+                request.sendId?.let { couldNotFile(SendNode.idOf(account, it), request.attachments) }
                 log("$service: the copy of a sent message couldn't be kept in Sent (${e.javaClass.simpleName})")
             } finally {
                 outcomes.stoppedFiling(account, request)
@@ -281,30 +284,60 @@ class ImapOutbox(
         return filed.get() ?: messageId
     }
 
+    /** The copies with files that couldn't be put in Sent, by their sends' ids: how often, and when last (System.nanoTime). */
+    private val notFiled = java.util.concurrent.ConcurrentHashMap<String, Pair<Int, Long>>()
+
+    private fun couldNotFile(id: String, files: List<String>) {
+        if (files.isNotEmpty()) notFiled.compute(id) { _, before -> (before?.first ?: 0) + 1 to System.nanoTime() }
+    }
+
+    /** Whether the copy of [sent] may be tried now ([copyAgain]). */
+    private fun due(sent: SendNode): Boolean {
+        val (times, last) = notFiled[sent.id] ?: return true
+        return System.nanoTime() - last >= minOf(copyAgain.multipliedBy(1L shl minOf(times - 1, 10)), Duration.ofDays(1)).toNanos()
+    }
+
+    @Volatile private var filingWaiting: Thread? = null
+
     /**
-     * Makes the copies in Sent that a stop, or a lost connection, left unmade: run on the sync's thread after a round
+     * Makes the copies in Sent that a stop, or a lost connection, left unmade: asked by the sync after a round
      * that worked. Each is looked for first, as after a send; not there, it is made from the message as it was sent,
      * kept for this ([MailStore.saveSend]). Never throws: one that can't be
-     * made is tried again after the next round, for a week.
+     * made is tried again after the next round, for a week (one with files after longer: [copyAgain]). On a thread of its own, waited for
+     * only [ASIDE], and not once [stop] says so: with files it can take minutes, and new mail doesn't wait for it.
      */
     fun fileWaiting(stop: () -> Boolean) {
-        for (sent in runCatching { outcomes.toFile(account) }.getOrDefault(emptyList())) {
-            if (stop()) return
-            try {
-                val draft = store.draft(sent.id)
-                val request = SendRequest(
-                    to = draft?.to.orEmpty(), cc = draft?.cc, subject = draft?.subject.orEmpty(), text = HtmlSafety.text(draft?.html.orEmpty()), html = draft?.html.orEmpty(),
-                    inReplyTo = draft?.inReplyTo, sendId = sent.sendId, draft = sent.draft,
-                    attachments = draft?.attachments.orEmpty(),
-                )
-                val id = if (draft == null || System.currentTimeMillis() - sent.at > GIVE_UP.toMillis()) {
-                    log("$service: the copy of a sent message can't be made, so it isn't in Sent unless the server put it there")
-                    null
-                } else file(copy(request, sent, draft), Outgoing.messageIdFor(sent.sendId, email), listOf(Duration.ZERO))
-                outcomes.taken(account, request, id, digest = sent.digest)
-            } catch (e: Exception) {
-                log("$service: the copy of a sent message couldn't be kept in Sent yet (${e.javaClass.simpleName})")
-            }
+        if (filingWaiting?.isAlive == true) return
+        val waiting = runCatching { outcomes.toFile(account) }.getOrDefault(emptyList()).filter(::due)
+        if (waiting.isEmpty() || stop()) return
+        val work = Thread({ for (sent in waiting) if (stop()) break else fileNow(sent) }, "sent copies $email").apply { isDaemon = true }
+        filingWaiting = work
+        work.start()
+        val until = System.nanoTime() + ASIDE.toNanos()
+        while (work.isAlive && !stop() && System.nanoTime() < until) work.join(50)
+    }
+
+    private fun fileNow(sent: SendNode) {
+        // Made by the send itself, or by the run before a sign-in again, which is still at it.
+        if (!outcomes.startFiling(sent)) return
+        try {
+            val draft = store.draft(sent.id)
+            val request = SendRequest(
+                to = draft?.to.orEmpty(), cc = draft?.cc, subject = draft?.subject.orEmpty(), text = HtmlSafety.text(draft?.html.orEmpty()), html = draft?.html.orEmpty(),
+                inReplyTo = draft?.inReplyTo, sendId = sent.sendId, draft = sent.draft,
+                attachments = draft?.attachments.orEmpty(),
+            )
+            val id = if (draft == null || System.currentTimeMillis() - sent.at > GIVE_UP.toMillis()) {
+                log("$service: the copy of a sent message can't be made, so it isn't in Sent unless the server put it there")
+                null
+            } else file(copy(request, sent, draft), Outgoing.messageIdFor(sent.sendId, email), listOf(Duration.ZERO))
+            outcomes.taken(account, request, id, digest = sent.digest)
+            notFiled.remove(sent.id)
+        } catch (e: Exception) {
+            couldNotFile(sent.id, sent.files.orEmpty())
+            log("$service: the copy of a sent message couldn't be kept in Sent yet (${e.javaClass.simpleName})")
+        } finally {
+            outcomes.stoppedFiling(sent)
         }
     }
 
@@ -407,6 +440,9 @@ class ImapOutbox(
     companion object {
         /** How long a copy in Sent that can't be made is tried for. */
         private val GIVE_UP: Duration = Duration.ofDays(7)
+
+        /** How long the sync waits for the copies left unmade ([fileWaiting]). */
+        private val ASIDE: Duration = Duration.ofSeconds(10)
 
         const val REFUSED = "%s turned down Mail's password for this account, so nothing was sent. Sign in to it again in Settings › Accounts with a new app password."
 
