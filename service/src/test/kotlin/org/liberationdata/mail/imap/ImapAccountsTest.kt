@@ -23,6 +23,7 @@ import org.liberationdata.mail.gmail.OAuthToken
 import org.liberationdata.mail.store.ContentFiles
 import org.liberationdata.mail.store.MailStore
 import org.liberationdata.mail.store.Place
+import org.liberationdata.mail.sync.SyncProblem
 import java.net.ServerSocket
 import java.net.URI
 import java.net.http.HttpClient
@@ -203,11 +204,15 @@ class ImapAccountsTest {
             }.apply { isDaemon = true; start() }
             val settings = ImapSettings(Presets.OTHER, null, "127.0.0.1", socket.localPort, Security.NONE, username = email)
             ImapConnection(settings, { password }, putOffMillis = 0).use { c ->
-                for (forNow in listOf(answer, "[ALERT] Too many simultaneous connections. (Failure)", "[LIMIT] Maximum number of connections from user+IP exceeded")) {
+                for (forNow in listOf(answer, "[ALERT] Too many simultaneous connections. (Failure)", "[LIMIT] Maximum number of connections from user+IP exceeded",
+                    // Zoho Mail's own words.
+                    "Your account is temporarily blocked for IMAP use. This may happen if you exceed the maximum number of simultaneous IMAP connections allowed. Kindly try after some time.")) {
                     answer = forNow
                     val e = assertFailsWith<ImapSignInException> { c.store() }
                     assertEquals("127.0.0.1 couldn't check Mail's sign-in just now. Try again in a moment.", e.message)
                     assertFalse(e.refused || c.refused)
+                    // Get new mail doesn't say to check the internet connection: the server answered.
+                    assertEquals(SyncProblem.FAILED, SyncProblem.of(e))
                 }
                 answer = "[AUTHENTICATIONFAILED] Invalid credentials"
                 assertTrue(assertFailsWith<ImapSignInException> { c.store() }.refused)

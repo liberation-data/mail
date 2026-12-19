@@ -23,6 +23,8 @@ class ImapSignInException(
     val refused: Boolean,
     /** No password is stored for the account (nothing was sent to the server); [refused] too, so nothing retries it. */
     val noPassword: Boolean = false,
+    /** The server answered, but put the sign-in off for now (too many connections, say): not [refused]. */
+    val putOff: Boolean = false,
     cause: Throwable? = null,
 ) : Exception(message, cause)
 
@@ -96,7 +98,7 @@ class ImapConnection(
         } catch (e: MessagingException) {
             val why = explain(e, settings)
             if (why.refused) refusedPassword = tried
-            else if (e is AuthenticationFailedException) putOff = why to System.nanoTime()
+            else if (why.putOff) putOff = why to System.nanoTime()
             throw why
         }
         store = s
@@ -210,8 +212,8 @@ class ImapConnection(
 
     companion object {
         const val REOPEN_AFTER = 500
-        /** RFC 5530's codes for it, and what servers with no code say of too many connections (Gmail's IMAP: `[ALERT] Too many simultaneous connections`). */
-        private val PUT_OFF = Regex("""^\s*\[(UNAVAILABLE|LIMIT)\b|too many (\w+ )?connections|maximum number of connections""", RegexOption.IGNORE_CASE)
+        /** RFC 5530's codes for it, and what servers with no code say of too many connections (Gmail's IMAP: `[ALERT] Too many simultaneous connections`; Zoho Mail: `…exceed the maximum number of simultaneous IMAP connections allowed`). */
+        private val PUT_OFF = Regex("""^\s*\[(UNAVAILABLE|LIMIT)\b|(too many|maximum number of) (\w+ ){0,2}connections""", RegexOption.IGNORE_CASE)
         const val REFUSED_AGAIN = "%s turned down Mail's password for this account. Sign in to it again in Settings › Accounts with a new app password."
 
         /**
@@ -247,7 +249,7 @@ class ImapConnection(
             return when {
                 // The server couldn't check it for now, or has too many connections: neither says anything of the password.
                 e is AuthenticationFailedException && PUT_OFF.containsMatchIn(e.message.orEmpty()) ->
-                    ImapSignInException("$who couldn't check Mail's sign-in just now. Try again in a moment.", refused = false)
+                    ImapSignInException("$who couldn't check Mail's sign-in just now. Try again in a moment.", refused = false, putOff = true)
                 e is AuthenticationFailedException -> ImapSignInException(
                     when (s.service) {
                         Presets.ICLOUD -> "iCloud Mail turned down the address and password. Use an app-specific password made at account.apple.com (Sign-In and Security › App-Specific Passwords), not your Apple Account password, and check the address."

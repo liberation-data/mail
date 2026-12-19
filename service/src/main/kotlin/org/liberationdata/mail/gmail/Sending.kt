@@ -1,6 +1,7 @@
 package org.liberationdata.mail.gmail
 
 import org.liberationdata.mail.store.MailStore
+import org.liberationdata.mail.sync.SyncProblem
 
 /** What Compose sends: the fields as typed, the body as the editor gives both forms. */
 data class SendRequest(
@@ -133,18 +134,10 @@ class GmailOutbox(
         return id
     }
 
-    /**
-     * The id of the message sent with [sendId] from [account], if Gmail has it (a search, a read); else null. Null too
-     * with the sign-in withdrawn: [send] then says so before anything goes, so a retry asks to sign in again rather than
-     * say it may have gone. (A send whose answer was lost stays uncertain.)
-     */
+    /** The id of the message sent with [sendId] from [account], if Gmail has it (a search, a read); else null. */
     fun findSent(account: String, sendId: String): String? {
         val email = store.account(account)?.email ?: return null
-        return try {
-            gmail.findByMessageId(Outgoing.messageIdFor(sendId, email))
-        } catch (_: SignInEndedException) {
-            null
-        }
+        return gmail.findByMessageId(Outgoing.messageIdFor(sendId, email))
     }
 
     /** The name Gmail sends as for [email], read once; none if Gmail has none, and then the address alone shows. */
@@ -168,7 +161,8 @@ class GmailOutbox(
  *  - After a send whose answer was lost ([SendUncertainException]), it is looked for by its Message-ID ([find]: in
  *    Gmail, or an IMAP account's Sent folder); found, it was sent; not found, Mail still can't know, and it stays
  *    uncertain: never sent blind.
- *  - A lookup that fails leaves it uncertain: it is never told as surely not sent.
+ *  - A lookup that fails leaves it uncertain: it is never told as surely not sent. With the sign-in ended it asks to
+ *    sign in again; only when every try is known here not to have gone ([notSent]) is the send left to say so itself.
  * Outcomes are kept for a day, in memory: a restart of the service forgets them. A [SendRequest.retry] with no
  * outcome kept is looked for first ([find]), and sent only when it isn't found: a guard as good as that search by
  * Message-ID, which in Gmail may lag a just-sent message or miss one whose Message-ID Gmail replaced.
@@ -190,6 +184,9 @@ class OnceOutbox(
     private class Attempt(val outcome: java.util.concurrent.CompletableFuture<String>, val at: Long)
 
     private val attempts = java.util.concurrent.ConcurrentHashMap<String, Attempt>()
+
+    /** The messages whose every try is known not to have gone: tried first here (or looked for first), and surely failed. */
+    private val notSent: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
 
     override fun send(account: String, request: SendRequest): String = deliver(account, request).id
 
@@ -221,27 +218,32 @@ class OnceOutbox(
     private fun first(key: String, mine: Attempt, account: String, sendId: String, request: SendRequest, asked: Long): Delivered {
         var sending = false
         return try {
-            val found = if (request.retry) look(account, sendId) else null
+            val found = if (request.retry) look(account, sendId, knownNotSent = key in notSent) else null
             val id = found ?: run {
                 // Too late to start: it could still be going after the app has stopped waiting. Nothing was sent.
                 if (clock() - asked > startWithin.toMillis()) throw SendTooSlowException()
                 sending = true
                 inner.send(account, request)
             }
+            notSent -= key
             mine.outcome.complete(id)
             Delivered(id, already = found != null)
         } catch (e: Exception) {
             // Only a send's lost answer is kept; anything else (a failed lookup included) sent nothing here, so a retry may.
-            if (!(sending && e is SendUncertainException)) attempts.remove(key, mine)
+            val lost = sending && e is SendUncertainException
+            if (lost) notSent -= key else if (sending) notSent += key
+            if (!lost) attempts.remove(key, mine)
             mine.outcome.completeExceptionally(e)
             throw e
         }
     }
 
     /** [find], with a failure to ask the provider told as uncertain: it says nothing about whether the message went. */
-    private fun look(account: String, sendId: String): String? = try {
+    private fun look(account: String, sendId: String, knownNotSent: Boolean = false): String? = try {
         find(account, sendId)
     } catch (e: Exception) {
-        throw SendUncertainException("$service couldn't be asked just now", e)
+        if (SyncProblem.of(e) != SyncProblem.SIGN_IN) throw SendUncertainException("$service couldn't be asked just now", e)
+        if (!knownNotSent) throw SendUncertainException("to look for it, Mail needs you to sign in to ${Ids.emailOf(account)} again in Settings › Accounts", e)
+        null
     }
 }

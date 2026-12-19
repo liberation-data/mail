@@ -223,16 +223,22 @@ class ImapOutboxTest {
     }
 
     @Test
-    fun `a retry from an account whose IMAP password was turned down is refused in words, not left uncertain`() {
+    fun `a retry from an account whose IMAP password was turned down asks to sign in again, never saying nothing was sent of a try it knows nothing of`() {
         folder("Sent")
         val c = connection(pw = "not-the-password")
         assertFailsWith<ImapSignInException> { c.store() }
         assertTrue(c.refused)
         val inner = outbox(c)
         val once = OnceOutbox(inner, inner::findSent, service = "the server")
-        val request = SendRequest(to = "tess@example.com", subject = "Hello", text = "Hi.", html = "<p>Hi.</p>", sendId = "send-id-imap-refused", retry = true)
-        val e = assertFailsWith<SendRefusedException> { once.send(acct, request) }
-        assertContains(e.message!!, "Sign in to it again")
+        val request = SendRequest(to = "tess@example.com", subject = "Hello", text = "Hi.", html = "<p>Hi.</p>", sendId = "send-id-imap-refused")
+        // An earlier try before a restart may have gone, and Sent can't be looked in.
+        val lost = assertFailsWith<SendUncertainException> { once.send(acct, request.copy(sendId = "send-id-before-restart", retry = true)) }
+        assertEquals("to look for it, Mail needs you to sign in to $email again in Settings › Accounts", lost.message)
+        // Every try made here surely didn't go: its retry says so.
+        for (retry in listOf(false, true)) {
+            val e = assertFailsWith<SendRefusedException> { once.send(acct, request.copy(retry = retry)) }
+            assertContains(e.message!!, "nothing was sent. Sign in to it again")
+        }
         assertTrue(received().isEmpty())
     }
 

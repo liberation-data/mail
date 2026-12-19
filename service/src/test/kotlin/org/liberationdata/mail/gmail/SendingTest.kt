@@ -223,13 +223,20 @@ class SendingTest {
     }
 
     @Test
-    fun `Send again with the sign-in withdrawn says so, not that the message may have gone - with Google only down it stays uncertain`() {
-        val request = SendRequest(to = "tess@example.org", subject = "Hi", text = "Hello", html = "<p>Hello</p>", sendId = "0b5b1a52-6c6e-4c1f", retry = true)
+    fun `Send again with the sign-in withdrawn says nothing was sent only of a message whose every try is known - with Google only down it stays uncertain`() {
+        val request = SendRequest(to = "tess@example.org", subject = "Hi", text = "Hello", html = "<p>Hello</p>", sendId = "0b5b1a52-6c6e-4c1f")
         val inner = outbox(expiry = "2020-01-01T00:00:00Z")
         val once = OnceOutbox(inner, inner::findSent)
         assertFailsWith<SignInEndedException> { once.send(acct, request) }
+        assertFailsWith<SignInEndedException> { once.send(acct, request.copy(retry = true)) }
+        // After a restart nothing is known of the earlier try: it may have gone.
+        val restarted = OnceOutbox(inner, inner::findSent)
+        repeat(2) {
+            val e = assertFailsWith<SendUncertainException> { restarted.send(acct, request.copy(retry = true)) }
+            assertEquals("to look for it, Mail needs you to sign in to ${Ids.emailOf(acct)} again in Settings › Accounts", e.message)
+        }
         tokenError = "internal_failure"
-        assertFailsWith<SendUncertainException> { once.send(acct, request) }
+        assertFailsWith<SendUncertainException> { once.send(acct, request.copy(retry = true)) }
         assertTrue(sends.isEmpty())
     }
 }

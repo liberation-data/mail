@@ -172,9 +172,6 @@ class ImapOutbox(
      * null. For [org.liberationdata.mail.gmail.OnceOutbox], after a send whose answer was lost.
      */
     fun findSent(account: String, sendId: String): String? {
-        // IMAP turned the password down: Sent can't be looked in, and [send] refuses in words before anything goes, so
-        // a retry is told to sign in again rather than left uncertain. (A send whose answer was lost stays uncertain.)
-        if (connection.refused) return null
         val name = sentFolder() ?: return null
         return connection.folder(name) { f -> find(f, Outgoing.messageIdFor(sendId, Ids.emailOf(account)))?.let { ImapFolders.providerId(Role.SENT, f.uidValidity, it) } }
     }

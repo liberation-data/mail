@@ -406,10 +406,11 @@ class Accounts(
     /**
      * Starts the work of every account signed in. Never at the same time as [add] or [remove]. One that can't start (its
      * keyring entry damaged) doesn't stop the rest; only the error's kind is logged, as its message may quote the entry.
+     * [idle]: only those with no work started.
      */
     @Synchronized
-    fun startAll() {
-        for (e in list.all()) try {
+    fun startAll(idle: Boolean = false) {
+        for (e in list.all()) if (!idle || !runs.containsKey(e.id)) try {
             if (signIns.get(e.secretName) != null) start(e)
         } catch (x: Exception) {
             log("Couldn't start ${e.email}: its sign-in can't be read (${x.javaClass.simpleName}). Sign in to it again.")
@@ -491,6 +492,8 @@ class Accounts(
      */
     fun checkNow(within: Duration = Duration.ofSeconds(45)): Map<String, SyncProblem> {
         val entries = list.all()
+        // One whose sign-in couldn't be read at the start (a locked keyring) and can be now: nothing else would start it.
+        if (entries.any { !runs.containsKey(it.id) }) startAll(idle = true)
         val asked = entries.mapNotNull { e -> runs[e.id]?.let { run -> run.checkNow()?.let { e.email to (run to it) } } }.toMap()
         val until = System.nanoTime() + within.toNanos()
         while (asked.values.any { (run, round) -> !run.checked(round) } && System.nanoTime() < until) Thread.sleep(50)
