@@ -132,7 +132,7 @@ const renderWindow = (id: string): ReactNode => {
   }
 }
 
-const AppCommands = { compose: Commands.compose, showMail: 'mail.showMail' } as const
+const AppCommands = { compose: Commands.compose, showMail: 'mail.showMail', closeMain: 'mail.closeMain', minimizeMain: 'mail.minimizeMain' } as const
 
 /**
  * The desktop app's real window, when it has no title bar of the system's (desk issue): on Linux the menu bar is its
@@ -153,6 +153,9 @@ const nativeMenus: MenuHost | null = (() => {
   return native?.platform === 'darwin' && native.menus ? native.menus : null
 })()
 
+/** The desktop app's window, on every platform: closing the main window closes it, not only what it shows. */
+const closeNative = (): (() => void) | undefined => (globalThis as { mailNative?: { window?: { close?: () => void } } }).mailNative?.window?.close
+
 /** The main window: the one Mail opens with, drawn bare in the desktop app's own window, whose frame is enough. */
 const isMainWindow = (id: string) => id === 'mail'
 const bareMain = Boolean(nativeWindow || nativeMenus)
@@ -164,23 +167,26 @@ const quitItems = (): MenuItem[] => {
   return [menuSeparator(), menuAction('Quit', () => native.quit?.(), { shortcut: 'mod+q' })]
 }
 
-/** Find's key before ⌘F was: it still works, and the menu shows the one. */
-const OLDER_KEYS = { 'mod+alt+f': Commands.findInMail }
+/** Keys Mail had before (Find's, and New message's in the desktop app): they still work, and the menu shows the new. */
+const OLDER_KEYS = { 'mod+alt+f': Commands.findInMail, 'mod+alt+n': AppCommands.compose }
 
 function MailMenuBar() {
   useShortcuts(OLDER_KEYS)
   useCommand(AppCommands.showMail, () => desk.open('mail'), { at: 'app' })
   // A Mail window in front answers first, starting from the account it shows; anywhere else, a plain new message.
   useCommand(AppCommands.compose, () => compose('new'), { at: 'app' })
+  // Commands, not menu actions, as Desk binds only a command's key.
+  useCommand(AppCommands.closeMain, () => closeNative()?.(), { at: 'app' })
+  useCommand(AppCommands.minimizeMain, () => nativeWindow?.minimize(), { at: 'app' })
   const getMail = useGetMail()
   useCommand(Commands.getMail, getMail.run, { at: 'app', enabled: getMail.enabled })
   const state = useDeskState()
   const look = useLook()
   const app = useDeskApp()
   const canUndo = useCanUndo()
-  // ⌘N and ⌘R belong to the browser in a tab; an installed app takes them, as Apple Mail does.
-  const installed = isInstalledApp()
-  const desktopApp = Boolean((globalThis as { mailNative?: unknown }).mailNative)
+  // ⌘N and ⌘R belong to the browser in a tab; an installed app takes them, as Apple Mail does. So does the desktop app,
+  // which Desk's isInstalledApp takes for a tab: Electron's display-mode is a browser's.
+  const installed = isInstalledApp() || Boolean((globalThis as { mailNative?: unknown }).mailNative)
   const menus: Menu[] = [
     { id: 'app', label: 'Liberation Mail', emphasis: true, items: quitItems() },
     {
@@ -190,9 +196,12 @@ function MailMenuBar() {
         // In a browser tab ⌘N is the browser's (a new window), so the tab uses a key no browser takes.
         menuCommand('New message', AppCommands.compose, { shortcut: installed ? 'mod+n' : 'mod+alt+n' }),
         // Apple Mail's key. In a browser tab it is the browser's (a private window), so there it shows none.
-        menuCommand('Get new mail', Commands.getMail, installed || desktopApp ? { shortcut: 'mod+shift+n' } : {}),
+        menuCommand('Get new mail', Commands.getMail, installed ? { shortcut: 'mod+shift+n' } : {}),
         menuSeparator(),
-        menuCommand('Close window', DeskCommands.closeWindow, { shortcut: installed ? 'mod+w' : 'alt+w' }),
+        // The bare main window is the app's window itself, so closing it closes that.
+        closeNative() && isMainWindow(state.stack.at(-1) ?? '')
+          ? menuCommand('Close window', AppCommands.closeMain, { shortcut: 'mod+w' })
+          : menuCommand('Close window', DeskCommands.closeWindow, { shortcut: installed ? 'mod+w' : 'alt+w' }),
       ],
     },
     {
@@ -260,7 +269,7 @@ function MailMenuBar() {
       items: () => [
         // The bare main window is the app's window itself: minimizing or maximizing it is the real window's.
         ...(nativeWindow && isMainWindow(state.stack.at(-1) ?? '')
-          ? [menuAction('Minimize', () => nativeWindow.minimize(), { shortcut: 'mod+m' }), menuAction('Maximize', () => nativeWindow.zoom())]
+          ? [menuCommand('Minimize', AppCommands.minimizeMain, { shortcut: 'mod+m' }), menuAction('Maximize', () => nativeWindow.zoom())]
           : [
               menuCommand('Minimize', DeskCommands.minimizeWindow, { shortcut: 'mod+m' }),
               menuCommand(look === 'mac' ? 'Zoom' : 'Maximize', DeskCommands.zoomWindow),
