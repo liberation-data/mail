@@ -4,6 +4,12 @@ import { policy, QUOTE_START, SANDBOX, srcdoc, withRemoteImages } from './mailHt
 const html = '<p>Hi</p><img data-remote-src="https://track.example/p.gif" width="1"><img src="/api/attachments/a1/content">'
 
 describe('HTML mail in its frame', () => {
+  it("keeps the reader's margin when a message's body sets none (its body attributes merge onto ours)", () => {
+    const doc = srcdoc('<html><body style="margin:0;padding:0"><style>body { padding: 0 !important }</style><p>Hi</p></body></html>', { origin: 'http://localhost', images: false })
+    expect(doc).toMatch(/html \{ padding: 12px 16px !important; \}/)
+    expect(doc).not.toMatch(/body \{[^}]*padding: 12px/)
+  })
+
   it('runs nothing: the sandbox has no scripts', () => {
     expect(SANDBOX.split(' ')).not.toContain('allow-scripts')
     expect(SANDBOX.split(' ')).toContain('allow-popups')

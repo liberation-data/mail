@@ -38,8 +38,12 @@ function MailHtml({ html, remote }: { readonly html: string; readonly remote: bo
   useEffect(() => () => observer.current?.disconnect(), [])
   const fit = () => {
     const d = frame.current?.contentDocument
-    // The height of everything shown, including what overflows a body of fixed height.
-    if (d?.body) setHeight(Math.max(40, Math.ceil(Math.max(d.body.getBoundingClientRect().height, d.body.scrollHeight))))
+    // The height of everything shown, including what overflows a body of fixed height, and the page's own margin
+    // around the body (its padding).
+    if (d?.body) {
+      const pad = d.documentElement.getBoundingClientRect().height - d.body.getBoundingClientRect().height
+      setHeight(Math.max(40, Math.ceil(Math.max(d.body.getBoundingClientRect().height, d.body.scrollHeight) + Math.max(0, pad))))
+    }
   }
   const loaded = () => {
     fit()

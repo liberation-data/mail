@@ -38,9 +38,16 @@ export const QUOTE_START = ['.gmail_quote:not(.gmail_quote .gmail_quote)', '.moz
  */
 const BASE = `
   :root { color-scheme: light; }
-  html, body { margin: 0; padding: 0; background: #fff; }
+  /* White on the body only: a body's background (this one, or a message's own) then fills the whole page, margin
+     included. */
+  html { margin: 0; }
+  body { margin: 0; padding: 0; background: #fff; }
+  /* The reader's margin is the page's, not the body's: a message's own <body style="padding:0"> is merged onto this
+     body when it is parsed, and its own styles come after these, so a body padding was lost (text against the edge).
+     Nothing a message says reaches html's padding; its background still fills it. */
+  html { padding: 12px 16px !important; }
   body { font: 14px/1.5 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Cantarell, Roboto, "Helvetica Neue", sans-serif;
-    color: #1d1d1f; overflow-wrap: break-word; padding: 12px 16px; }
+    color: #1d1d1f; overflow-wrap: break-word; }
   img { max-width: 100%; height: auto; }
   /* A newsletter's "height: 100%" on the page would make it as tall as this frame, which is sized to fit the page:
      the frame would never grow. The page takes the height of what it holds. */
