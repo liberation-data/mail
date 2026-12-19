@@ -31,6 +31,7 @@ import org.liberationdata.mail.pictures.SenderPictures
 import org.liberationdata.mail.pictures.TxtResolver
 import org.liberationdata.mail.search.SearchIndex
 import org.liberationdata.mail.store.AccountNode
+import org.liberationdata.mail.store.Changes
 import org.liberationdata.mail.store.ContentFiles
 import org.liberationdata.mail.store.MailStore
 import org.liberationdata.mail.store.OwnerOnly
@@ -133,6 +134,8 @@ class AccountRun(
     private val startAfter: (stop: () -> Boolean) -> Unit = {},
     /** Told of each round that worked: what is received from then on is new mail ([NewMail]). */
     private val newMail: NewMail? = null,
+    /** Told after a round when [state] is no longer what it was after the one before. */
+    private val stateChanged: () -> Unit = {},
 ) {
     @Volatile var stopped = false
         private set
@@ -144,8 +147,24 @@ class AccountRun(
     /** Why the last round failed; null when it worked, and while one runs. */
     @Volatile private var problem: SyncProblem? = null
     /** Whether the provider turned its sign-in down in the last round to say, Gmail's too; kept while the next one runs. */
-    @Volatile var signInEnded = false
-        private set
+    @Volatile private var signInEnded = false
+
+    /** Whether its provider takes the sign-in Mail has, as the API says it ([AccountView]): signed-in, refused or send-refused. */
+    val state: String get() = when {
+        refused() || signInEnded -> "refused"
+        sendRefused() -> "send-refused"
+        else -> "signed-in"
+    }
+
+    /** [state] as last told ([tellState]). Only the sync's thread uses it. */
+    private var told = state
+
+    private fun tellState() {
+        val now = state
+        if (now == told) return
+        told = now
+        stateChanged()
+    }
 
     /** Starts its sync and content fetch; with [sync] false, neither (the API alone: its outbox still sends). */
     fun start(sync: Boolean) {
@@ -160,6 +179,7 @@ class AccountRun(
                     engine.run()
                     newMail?.roundDone(started)
                     signInEnded = false
+                    tellState()
                     ended = begun
                     // Left for after the next round when one is asked for meanwhile: new mail goes first.
                     afterSync?.invoke { stopped || syncNow.isNotEmpty() }
@@ -168,6 +188,7 @@ class AccountRun(
                 } catch (e: Exception) {
                     problem = SyncProblem.of(e)
                     if (problem == SyncProblem.SIGN_IN) signInEnded = true
+                    tellState()
                     log("Sync failed for $email: ${e.javaClass.simpleName}: ${e.message}")
                 }
                 ended = begun
@@ -406,10 +427,13 @@ class Accounts(
         val engine = SyncEngine(gmail, store, concurrency = concurrency, log = log, stop = { run?.stopped == true }, arrived = { a, messages -> newMail.arrived(messages); own.arrived(a, messages) }, forget = ::forgetMessages)
         val content = ContentFetcher(gmail, store, files, index, concurrency = concurrency, log = log, download = { preferences.get().download() })
         val outbox = outboxFor(gmail, { syncNow.offer(Unit) }, ::nameOf)
-        run = AccountRun(id, email, engine, content, outbox, ThreadChanges(store, gmail), syncNow, everyMillis, log, afterSync = picturesAfterSync(id), startAfter = { firstPages.await(it) }, newMail = newMail)
+        run = AccountRun(id, email, engine, content, outbox, ThreadChanges(store, gmail), syncNow, everyMillis, log, afterSync = picturesAfterSync(id), startAfter = { firstPages.await(it) }, newMail = newMail, stateChanged = tellAccount(id))
         runs[id] = run
         run.start(sync)
     }
+
+    /** Tells the window (`GET /api/events`) that [id]'s [AccountRun.state] changed. */
+    private fun tellAccount(id: String): () -> Unit = { store.changes.publish(Changes.Kind.ACCOUNTS, setOf(id)) }
 
     /** Every address of Mail's accounts, signed in or out (still the user's own), lowercased. */
     private fun ownAddresses(): Set<String> = list.all().map { it.email.trim().lowercase() }.toSet()
@@ -436,18 +460,13 @@ class Accounts(
         // Push: a second connection of its own, waiting in IDLE on the Inbox, that wakes the sync when mail comes.
         val idleConnection = ImapConnection(settings, { signIns.get(entry.secretName) }, readTimeoutMillis = ImapIdle.READ_TIMEOUT_MILLIS)
         val idle = ImapIdle(idleConnection, wake = { syncNow.offer(Unit) }, log = log, renewMillis = idleRenewMillis)
-        run = AccountRun(id, entry.email, engine, content, outbox, ImapChanges(connection, store, id, log, syncSoon = { syncNow.offer(Unit) }), syncNow, everyMillis, log, onStop = connection::close, refused = { connection.refused }, sendRefused = { imapOutbox.refused }, idle = idle, startAfter = { firstPages.await(it) }, newMail = newMail)
+        run = AccountRun(id, entry.email, engine, content, outbox, ImapChanges(connection, store, id, log, syncSoon = { syncNow.offer(Unit) }), syncNow, everyMillis, log, onStop = connection::close, refused = { connection.refused }, sendRefused = { imapOutbox.refused }, idle = idle, startAfter = { firstPages.await(it) }, newMail = newMail, stateChanged = tellAccount(id))
         runs[id] = run
         run.start(sync)
     }
 
     fun all(): List<AccountView> = list.all().map {
-        val state = when {
-            signIns.get(it.secretName) == null -> "signed-out"
-            runs[it.id]?.let { run -> run.refused() || run.signInEnded } == true -> "refused"
-            runs[it.id]?.sendRefused?.invoke() == true -> "send-refused"
-            else -> "signed-in"
-        }
+        val state = if (signIns.get(it.secretName) == null) "signed-out" else runs[it.id]?.state ?: "signed-in"
         AccountView(it.id, it.email, it.name, state, it.provider, it.imap?.service, it.imap?.region, it.imap?.takeIf { s -> s.service == Presets.OTHER })
     }
 

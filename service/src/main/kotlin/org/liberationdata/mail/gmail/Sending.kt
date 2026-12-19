@@ -133,10 +133,18 @@ class GmailOutbox(
         return id
     }
 
-    /** The id of the message sent with [sendId] from [account], if Gmail has it (a search, a read); else null. */
+    /**
+     * The id of the message sent with [sendId] from [account], if Gmail has it (a search, a read); else null. Null too
+     * with the sign-in withdrawn: [send] then says so before anything goes, so a retry asks to sign in again rather than
+     * say it may have gone. (A send whose answer was lost stays uncertain.)
+     */
     fun findSent(account: String, sendId: String): String? {
         val email = store.account(account)?.email ?: return null
-        return gmail.findByMessageId(Outgoing.messageIdFor(sendId, email))
+        return try {
+            gmail.findByMessageId(Outgoing.messageIdFor(sendId, email))
+        } catch (_: SignInEndedException) {
+            null
+        }
     }
 
     /** The name Gmail sends as for [email], read once; none if Gmail has none, and then the address alone shows. */

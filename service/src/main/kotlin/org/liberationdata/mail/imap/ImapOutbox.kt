@@ -71,7 +71,7 @@ class ImapOutbox(
     /** The name set in Mail for an address, if any. */
     private val nameFor: (String) -> String? = { null },
     private val log: (String) -> Unit = ::println,
-    /** Asks the account's sync to run now: after a send, for mail it brings (a copy to oneself in the Inbox). */
+    /** Asks the account's sync to run now: after a send, for mail it brings (a copy to oneself in the Inbox), or a password turned down. */
     private val syncSoon: () -> Unit = {},
     /** How long a send may take here, the copy in Sent included where it can: as Gmail's, inside the app's 60 s. */
     private val within: Duration = Duration.ofSeconds(45),
@@ -124,11 +124,15 @@ class ImapOutbox(
                 transport.connect(host, port, smtpUsername(), password)
             } catch (e: AuthenticationFailedException) {
                 // Only a permanent refusal (5xx, as 535) says the password is wrong; a 4xx (454: try again later) is
-                // the server's trouble, not this send's: nothing went, and the next send tries again. The exception's
-                // message is the server's own words, so the code is read from the transport.
+                // the server's trouble, not this send's, and so is a connection lost meanwhile (Angus's code -1): nothing
+                // went, and the next send tries again. The exception's message is the server's own words, so the code is
+                // read from the transport.
                 val code = transport.lastReturnCode
+                if (code == -1) throw NotSentException("Nothing was sent: $service couldn't take Mail's sign-in just now. Try again in a moment.")
                 if (code in 400..499) throw NotSentException("Nothing was sent: $service couldn't take Mail's sign-in just now (SMTP $code). Try again in a moment.")
                 refusedPassword = password.hashCode()
+                // The round then tells the window ([org.liberationdata.mail.accounts.AccountRun.state]).
+                syncSoon()
                 throw SendRefusedException(refusedWords())
             } catch (e: MessagingException) {
                 throw NotSentException("Nothing was sent: " + ImapConnection.explain(e, settings, host, port).message)

@@ -178,6 +178,43 @@ class ImapAccountsTest {
     }
 
     @Test
+    fun `a sign-in the IMAP server can't check for now isn't the password turned down, and is tried again`() {
+        var answer = "[UNAVAILABLE] Temporary authentication failure"
+        ServerSocket(0).use { socket ->
+            Thread {
+                while (true) {
+                    val c = runCatching { socket.accept() }.getOrNull() ?: break
+                    c.use {
+                        val input = c.getInputStream().bufferedReader(Charsets.US_ASCII)
+                        val out = c.getOutputStream()
+                        fun say(line: String) { out.write("$line\r\n".toByteArray()); out.flush() }
+                        say("* OK fake")
+                        while (true) {
+                            val (tag, command) = (input.readLine() ?: break).split(' ').let { it[0] to it.getOrElse(1) { "" }.uppercase() }
+                            when (command) {
+                                "CAPABILITY" -> { say("* CAPABILITY IMAP4rev1"); say("$tag OK") }
+                                "LOGIN" -> say("$tag NO $answer")
+                                else -> say("$tag OK")
+                            }
+                        }
+                    }
+                }
+            }.apply { isDaemon = true; start() }
+            val settings = ImapSettings(Presets.OTHER, null, "127.0.0.1", socket.localPort, Security.NONE, username = email)
+            ImapConnection(settings, { password }).use { c ->
+                repeat(2) {
+                    val e = assertFailsWith<ImapSignInException> { c.store() }
+                    assertEquals("127.0.0.1 couldn't check Mail's sign-in just now. Try again in a moment.", e.message)
+                    assertFalse(e.refused || c.refused)
+                }
+                answer = "[AUTHENTICATIONFAILED] Invalid credentials"
+                assertTrue(assertFailsWith<ImapSignInException> { c.store() }.refused)
+                assertTrue(c.refused)
+            }
+        }
+    }
+
+    @Test
     fun `a refused password shows as refused, and signing in again with a new one replaces it and syncs again`() {
         accounts.addImap(request(), password)
         assertEquals("signed-in", accounts.all().single().state)

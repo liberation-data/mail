@@ -86,7 +86,7 @@ class ImapConnection(
             s.connect(settings.imapHost, settings.imapPort, settings.username, pw)
         } catch (e: MessagingException) {
             val why = explain(e, settings)
-            if (e is AuthenticationFailedException) refusedPassword = tried
+            if (why.refused) refusedPassword = tried
             throw why
         }
         store = s
@@ -233,6 +233,9 @@ class ImapConnection(
             val causes = generateSequence<Throwable>(e) { it.cause }.take(6).toList()
             val who = Presets.label(s)
             return when {
+                // RFC 5530: the server couldn't check it for now, which says nothing of the password.
+                e is AuthenticationFailedException && e.message.orEmpty().trimStart().startsWith("[UNAVAILABLE]", ignoreCase = true) ->
+                    ImapSignInException("$who couldn't check Mail's sign-in just now. Try again in a moment.", refused = false)
                 e is AuthenticationFailedException -> ImapSignInException(
                     when (s.service) {
                         Presets.ICLOUD -> "iCloud Mail turned down the address and password. Use an app-specific password made at account.apple.com (Sign-In and Security › App-Specific Passwords), not your Apple Account password, and check the address."

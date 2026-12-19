@@ -2,12 +2,14 @@ package org.liberationdata.mail.api
 
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import com.fasterxml.jackson.module.kotlin.readValue
+import org.liberationdata.mail.gmail.GmailException
 import org.liberationdata.mail.gmail.Ids
 import org.liberationdata.mail.gmail.OnceOutbox
 import org.liberationdata.mail.gmail.Outbox
 import org.liberationdata.mail.gmail.SendRefusedException
 import org.liberationdata.mail.gmail.SendRequest
 import org.liberationdata.mail.gmail.SendUncertainException
+import org.liberationdata.mail.gmail.SignInEndedException
 import org.liberationdata.mail.store.AccountNode
 import org.liberationdata.mail.store.MailStore
 import java.net.ServerSocket
@@ -154,6 +156,26 @@ class ApiSendTest {
         assertEquals(502, status)
         assertTrue((body["error"] as String).contains("sign-in"), body["error"] as String)
         assertTrue("uncertain" !in body)
+    }
+
+    @Test
+    fun `only a sign-in Google withdrew asks to sign in again - a failure of the moment asks to try again`() {
+        val port = serve()
+        fun said(e: Exception): String {
+            fails = e
+            val (status, body) = post(port)
+            assertEquals(502, status)
+            assertTrue("uncertain" !in body)
+            return body["error"] as String
+        }
+        val ended = "Gmail no longer accepts Mail's sign-in, so nothing was sent. Sign in to me@example.com again in Settings › Accounts."
+        assertEquals(ended, said(SignInEndedException("Refreshing the OAuth token failed: HTTP 400 invalid_grant")))
+        assertEquals(ended, said(GmailException(401, "Gmail HTTP 401: authError")))
+        // Google down, or no connection to it.
+        assertEquals("Gmail couldn't check Mail's sign-in just now. Nothing was sent; try again in a moment.", said(IllegalStateException("Refreshing the OAuth token failed: HTTP 503 ")))
+        assertEquals("Mail couldn't reach Gmail (ConnectException). Nothing was sent; try again.", said(java.net.ConnectException()))
+        // A rate limit that outlasted the tries is a 403 too.
+        assertEquals("Gmail didn't send it (HTTP 403). Try again in a moment.", said(GmailException(403, "Gmail HTTP 403 userRateLimitExceeded after 2 attempts")))
     }
 
     @Test
