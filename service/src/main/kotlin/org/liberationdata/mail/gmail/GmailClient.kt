@@ -162,9 +162,12 @@ class GmailClient(
             .firstOrNull { it.path("sendAsEmail").asText().equals(email, ignoreCase = true) }
             ?.path("displayName")?.asText(null)?.takeIf { it.isNotBlank() }
 
-    /** The id of the message whose Message-ID header is [messageId] (a search, a read), or null when none is found. */
+    /**
+     * The id of the message whose Message-ID header is [messageId] (a search, a read), or null when none is found. Never a
+     * draft: one that drafts.send put the message in and then didn't send carries it too, and hasn't gone (#43).
+     */
     fun findByMessageId(messageId: String): String? {
-        val q = query("q" to "rfc822msgid:${messageId.removePrefix("<").removeSuffix(">")}", "includeSpamTrash" to "true", "maxResults" to "1", "fields" to "messages(id)")
+        val q = query("q" to "rfc822msgid:${messageId.removePrefix("<").removeSuffix(">")} -in:drafts", "includeSpamTrash" to "true", "maxResults" to "1", "fields" to "messages(id)")
         return get("/messages$q", 5, urgent = true).path("messages").firstOrNull()?.path("id")?.asText()
     }
 
