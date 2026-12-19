@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
-import { Button, menuAction, PopUpButton, TextField, useContextMenu, useDesk, usePublish, useToast, useWindowId, useWindowRoute } from '@liberation-data/desk/react'
+import { Button, menuAction, PopUpButton, TextField, useContextMenu, useDesk, usePublish, useToast, useWindowId, useWindowNote, useWindowRoute } from '@liberation-data/desk/react'
 import { PEOPLE, person } from './data'
 import type { Attachment, Thread } from './data'
 import { Icon } from './icons'
@@ -283,6 +283,9 @@ export function Compose() {
   const thread = conversationById(threadId ?? null, mode === 'new' ? null : startFrom)
   const [to, setTo] = useState(() => restored?.message.to ?? kept?.to ?? (writeTo || replyRecipients(mode, thread)))
   const [subject, setSubject] = useState(() => restored?.message.subject ?? kept?.subject ?? replySubject(mode, thread))
+  // The title bar says which message this is, beside New Message, Reply or Forward: with several open, or a draft opened
+  // again, the name alone doesn't (HIG §3, a window's note).
+  useWindowNote(subject.trim() || undefined)
   // A Compose window restored at launch opens before the mail has loaded: fill To and Subject once its thread
   // comes, leaving anything already typed in them.
   const filled = useRef(Boolean(thread || restored || kept))
