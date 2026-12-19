@@ -36,7 +36,7 @@ import { modelDoes } from './models'
 import { archiveKey, Commands, isEditing, MODELS, ModelNote, peekPendingThread, SHOW_THREAD, takePendingThread, When } from './ui'
 import { loadMore, placeState, searchService, SOURCE, usePlaceFailed, usePlaceLoaded, usePlaceTotal } from './source'
 import { useNarrowedMedia } from './mediaQuery'
-import { anchorLeaving, anchorOn, listKey, opening, placeId, placeOfId, rowsPending as pendingRows, selectedIn, settled, unchosen } from './selection'
+import { anchorLeaving, anchorOn, cameBack, choosing, leavingBehind, listKey, opening, placeId, placeOfId, rowsPending as pendingRows, selectedIn, settled, unchosen } from './selection'
 import { isFieldKey } from './mailHtml'
 import { useOutbox } from './outbox'
 import { keepWhereLeft, keptSinceStart, whereLeft } from './whereLeft'
@@ -222,12 +222,13 @@ export function MailWindow({
   // Media shows files, newest first, with no Top hits.
   const topHits: readonly Thread[] = useMemo(() => (found && scope !== 'media' ? found.top.map(h => h.thread) : []), [found, scope])
 
-  const listed: readonly Thread[] = useMemo(() => {
-    if (found) return found.all.map(h => h.thread)
+  /** The place's own rows: the list, or what a search leaves for. */
+  const inPlace: readonly Thread[] = useMemo(() => {
     // One row for each conversation: in an account's own mailbox, of that account's threads only.
     const inView = asConversations(inAccount(threadsIn(threads, view), account))
     return unreadOnly ? inView.filter(t => t.unread || rowKept(t, kept)) : inView
-  }, [found, threads, view, account, unreadOnly, kept])
+  }, [threads, view, account, unreadOnly, kept])
+  const listed: readonly Thread[] = useMemo(() => (found ? found.all.map(h => h.thread) : inPlace), [found, inPlace])
 
   const mediaPlace = filters ? scope === 'media' : view === 'media'
   // Media chosen in the sidebar, not a mail search's Media: the grid takes the list's place, with its own kind and
@@ -260,13 +261,14 @@ export function MailWindow({
   const listName = listKey(placeId(view, account), query, scope, unreadOnly)
   /**
    * The anchor on the rows now holding what it names: a thread chosen in Media's grid is one of a row's, and a row's
-   * id changes when another thread joins its conversation.
+   * id changes when another thread joins its conversation. So too what the place behind a search has selected.
    */
-  const placed = (a: Anchor): Anchor => {
-    const row = (x: string | null) => (x && !listed.some(t => t.id === x) ? rowHolding(listed, x) : undefined)
+  const placed = (a: Anchor, rows = listed): Anchor => {
+    const row = (x: string | null) => (x && !rows.some(t => t.id === x) ? rowHolding(rows, x) : undefined)
     const id = row(a.id)
     const next = row(a.next)
-    return id || next ? { ...a, id: id ?? a.id, next: next ?? a.next } : a
+    const behind = a.behind && placed(a.behind, inPlace)
+    return id || next || behind !== a.behind ? { ...a, id: id ?? a.id, next: next ?? a.next, behind } : a
   }
   const placeTotal = usePlaceTotal(view, account)
   const placeLoaded = usePlaceLoaded(view)
@@ -332,7 +334,7 @@ export function MailWindow({
     theirs()
     setChoseIn(listName)
     setBack(NONE)
-    setAnchor(anchorOn(id, listName))
+    setAnchor(a => choosing(a, id, listName))
   }
   // The rows as the list shows them: a search's Top hits, then every conversation. A conversation in both is two rows;
   // the selection is still the conversation (selection.ts), and which of its rows shows it is rows.ts's.
@@ -347,6 +349,7 @@ export function MailWindow({
    */
   const leaving = (t: Thread, row: string | null = shown) => {
     theirs()
+    if (filters) setAnchor(a => leavingBehind(inPlace.map(r => r.id), placed(a), rowHolding(inPlace, t.id)))
     if (t.id !== selected) return
     setChoseIn(listName)
     setAnchor(a => anchorLeaving(orderFrom(rows, listed, row), placed(a), listName))
@@ -367,7 +370,10 @@ export function MailWindow({
     } else if (!(row ? rowKept(row, kept) : kept.has(selected))) setKept(new Set())
   }
   useEffect(() => {
-    if (broughtBack) return
+    // Back from a search, what was selected before it: nor is that read until it is chosen.
+    const returned = selectedRow && cameBack(anchor, listName)
+    if (returned) setBack(new Set(rowThreads(selectedRow)))
+    if (returned || broughtBack) return
     if (selected) setBack(NONE)
     read()
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -389,12 +395,13 @@ export function MailWindow({
 
   // Leaving the list lets go of it: back in Unread, or in another place, a conversation read here is gone, as in
   // Apple Mail. And coming back to a list is not a removal from it: the selection doesn't slide onto the next
-  // conversation (which, in Unread, would mark it read unasked), so the conversation to go on to is let go.
+  // conversation (which, in Unread, would mark it read unasked), so the conversation to go on to is let go,
+  // and, in a search, what was selected in the place it began in.
   const listChanges = useRef(0)
   useEffect(() => {
     if (listChanges.current++ === 0) return
     setKept(new Set())
-    setAnchor(a => (a.next ? { ...a, next: null } : a))
+    setAnchor(a => (a.next || a.behind ? { ...a, next: null, behind: null } : a))
   }, [unreadOnly, view, account])
 
   // What the list shows selected becomes the chosen one (selection.ts, `settled`): a first row picked in a place the
@@ -405,11 +412,11 @@ export function MailWindow({
     const ids = listed.map(t => t.id)
     setAnchor(a => {
       const at = placed(a)
-      const next = settled(ids, at, listName, rowsPending)
+      const next = settled(ids, at, listName, rowsPending, inPlace.map(t => t.id))
       return next === at ? a : next
     })
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [listed, listName, anchor, rowsPending])
+  }, [listed, inPlace, listName, anchor, rowsPending])
 
   // Back to every account's as an account's section goes: a list the person didn't open, so no first row of it is
   // picked and read (selection.ts: only `opening` picks one).
@@ -547,7 +554,7 @@ export function MailWindow({
     const holder = threads.find(t => t.messages.some(m => m.id === id))?.id
     void moveBack(id).then(done => {
       if ('error' in done) return toast.show({ message: done.error, tone: 'bad' })
-      if (holder) setAnchor(a => (a.id === chosen ? anchorOn(holder, a.list) : a))
+      if (holder) setAnchor(a => (a.id === chosen ? choosing(a, holder, a.list) : a))
       announce(done.label)
     })
   }

@@ -359,6 +359,44 @@ describe('Mail opens where it was left', () => {
     expect([selected(), scrolled.map(short)]).toEqual([['in2'], ['in2']])
   })
 
+  /** Searches for `value`; '' leaves the search. */
+  const searchFor = async (value: string) => {
+    fireEvent.change(screen.getByLabelText('Search mail'), { target: { value } })
+    await settle()
+  }
+  /** The service finds these, whatever the words. */
+  const finds = (...at: number[]) => {
+    const real = vi.mocked(fetch).getMockImplementation()!
+    const hits = () => at.map(i => ({ thread: made(mail[i]!), score: 9 - i, passage: 'Hello', from: null, at: null }))
+    vi.mocked(fetch).mockImplementation(async (url, init) => (String(url).startsWith('/api/search') ? Response.json({ hits: hits() }) : real(url, init)))
+  }
+
+  it('leaving a search selects what was selected before it, or the row that took its place, and reads nothing (issue #110)', async () => {
+    mail[1]!.unread = mail[2]!.unread = mail[3]!.unread = true
+    finds(1, 5)
+    await start()
+    const trash = async (at: number) => {
+      mail[at]!.place = 'trash'
+      fireEvent.keyDown(document.body, { key: 'Backspace', code: 'Backspace', ctrlKey: true })
+      await settle()
+    }
+    await trash(0)
+    expect([selected(), unread('in1')]).toEqual([['in1'], false])
+    await searchFor('nothing at all like it')
+    await searchFor('')
+    expect([selected(), left()!.threads.map(short)]).toEqual([['in1'], ['in1']])
+    // Taken out in the search: the one below it in the Inbox, not the next result, and unread until it is chosen.
+    await searchFor('elsewhere')
+    await waitFor(() => expect(selected()).toEqual(['in1']))
+    await trash(1)
+    const marked = markedRead()
+    await searchFor('')
+    expect([selected(), unread('in2'), markedRead(), left()!.threads.map(short)]).toEqual([['in2'], true, marked, ['in2']])
+    fireEvent.click(row('in2'))
+    await settle()
+    expect(unread('in2')).toBe(false)
+  })
+
   it('where nothing was left, rows coming in don’t scroll the list, though clicked and gone on from with a key', async () => {
     await start()
     const list = screen.getByRole('listbox')

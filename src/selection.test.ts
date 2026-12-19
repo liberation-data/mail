@@ -100,7 +100,7 @@ describe('selectedIn', () => {
 
 describe('anchorOn', () => {
   it('names the conversation and its list, with nothing to slide to', () => {
-    expect(anchorOn('c', inbox)).toEqual({ id: 'c', list: inbox, next: null, first: false })
+    expect(anchorOn('c', inbox)).toEqual({ id: 'c', list: inbox, next: null, first: false, behind: null })
   })
 })
 
@@ -141,7 +141,7 @@ describe('the window starting (issue #36)', () => {
     const search = listKey('inbox', 'invoice', 'all', false)
     expect(selectedIn(['local', 'other'], anchorOn('b', inbox), search)).toBeNull()
     expect(selectedIn(['b', 'other'], anchorOn('b', inbox), search)).toBe('b')
-    expect(settled(['local'], anchorOn('b', inbox), search)).toEqual(anchorOn('b', search))
+    expect(settled(['local'], anchorOn('b', inbox), search)).toEqual({ ...anchorOn('b', search), behind: anchorOn('b', inbox) })
     expect(selectedIn(['found', 'local'], anchorOn('b', search), search)).toBeNull()
     // A search window opens on its search: nothing.
     expect(selectedIn(['top'], opening(unchosen, search), search)).toBeNull()
