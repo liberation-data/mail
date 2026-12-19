@@ -17,7 +17,7 @@ interface Step {
   readonly before: readonly Thread[]
   /** The step is itself about read state. */
   readonly unread: boolean
-  /** A step that changes how threads are grouped (Move to a new conversation) takes itself back: no `before` to put back. */
+  /** A step that changes how threads are grouped (Move to a new conversation), or none (a draft deleted), takes itself back: no `before` to put back. */
   readonly revert?: () => void
 }
 

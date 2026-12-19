@@ -15,12 +15,13 @@ export const draftTo = (d: Draft): string => d.to.trim() || 'No recipients'
 
 /**
  * Deletes a draft, saying so with Undo, which keeps it again (in Drafts); so does Edit › Undo, in its turn (#114).
- * `message` repeats the verb pressed: Delete draft's by default, Compose's Discard its own. Undo leaves the keyboard on the draft's row, when Drafts shows it,
- * rather than nowhere as its toast goes.
+ * `message` repeats the verb pressed: Delete draft's by default, Compose's Discard its own. Undo leaves the keyboard on
+ * the draft's row, when Drafts shows it, rather than nowhere as its toast goes.
  */
 export function deleteDraft(d: DraftInput, toast: ReturnType<typeof useToast>, drafts: Drafts = appDrafts, message = 'Draft deleted.', label = 'Delete draft') {
   void drafts.remove(d.id)
-  const id = `draft-deleted-${d.id}`
+  // In place of the last step's toast (mailWindow.tsx's `announce`), whose Undo takes back whatever was done last: now this.
+  const id = 'undo'
   const takeBack = pushStep(label, () => {
     toast.dismiss(id)
     drafts.change(d.id, () => ({ ...d, open: false }))
