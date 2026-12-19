@@ -1,25 +1,32 @@
-// start.tsx: the desktop app's window while the Mail service starts (#51). main.cjs opens the window on this page at
-// once, before the service, which can take seconds on a large mailbox: a dock click shows Mail straight away, and a
-// second click finds a window to bring forward. When the service answers, the app loads Mail's page in the same
-// window; a start that fails comes back here, with ?error= and ?log=, and says so in the window.
+// start.tsx: the desktop app's splash while the Mail service starts (#51, #57). main.cjs opens it at once, a small
+// frameless window of its own, before the service, which can take seconds on a large mailbox: a dock click shows Mail
+// straight away, and a second click finds a window to bring forward. When the service answers, Mail's window opens on
+// Mail's page, hidden until that has painted, and then this one fades out and closes. A start that fails comes back
+// here, with ?error= and ?log=, and says so in the splash.
 //
-// The window as Mail's page draws it, with nothing in it yet: off a Mac Desk's menu bar is the frame (dragging the
-// window, its controls at the end), as in app.tsx; on a Mac the system's title bar and menu bar are used. A desk of its
-// own, remembering nothing: the start page leaves Mail's windows as they were. In the middle, Mail's artwork (an eagle
-// over red ranges at sunrise) as a card, "Starting Mail" on a frosted strip over its lower part; Mail's page fades in
-// over it (mail.css, @view-transition).
+// Mail's artwork fills it (an eagle soaring over red ranges at sunrise; the same light or dark, it is a picture), the
+// app's name and the website's tagline over its sky, and a footer on Desk's surface, as Mail's window is, saying what
+// is happening (Desk's Loading) and the version; a thin progress line along its bottom edge. Dragging the art moves the
+// window. On Linux the window is transparent and the page draws the corners and the shadow, ?edge= pixels inside it
+// (main.cjs, start-up.cjs splashOptions); a Mac and Windows draw their own.
 //
-// The artwork is the Mail page's of liberation-data.com: src/assets/mail/hero-red-ranges.jpg in
-// liberation-data/liberation-data.github.io (2048×1152), here 1200 px wide as WebP (assets/start-art.webp).
-import { StrictMode } from 'react'
+// The artwork was made for Mail with an image model: 1536×1024, cropped to the splash's 16:10 and kept at twice its
+// size, 1280×800, as WebP (assets/splash-art.webp).
+import { StrictMode, useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { createDesk, isHostWindow } from '@liberation-data/desk'
-import type { HostWindow } from '@liberation-data/desk'
-import { Button, DeskShell, Loading, MenuBar, menuAction, menuSeparator } from '@liberation-data/desk/react'
-import type { Menu } from '@liberation-data/desk/react'
+import { Button, DeskShell, Loading } from '@liberation-data/desk/react'
 import '@liberation-data/desk/desk.css'
 import './mail.css'
-import art from './assets/start-art.webp'
+import art from './assets/splash-art.webp'
+
+declare const __MAIL_VERSION__: string
+
+/** The website's tagline (liberation-data.com/mail). */
+export const TAGLINE = 'Your mail. A little more intelligent.'
+
+/** How long the splash fades out once Mail's window has shown (start-up.cjs SPLASH_FADE_MS). */
+const FADE_MS = 150
 
 /** A start that failed: what went wrong, and where the app's log is. */
 export interface StartFailure {
@@ -34,67 +41,55 @@ export function startFailure(search: string): StartFailure | null {
   return error === null ? null : { error, log: params.get('log') }
 }
 
+/** How far inside the window the splash is drawn, with its own corners and shadow: ?edge=, Linux only (main.cjs). */
+export function splashEdge(search: string): number {
+  const edge = Number(new URLSearchParams(search).get('edge'))
+  return Number.isInteger(edge) && edge > 0 && edge <= 64 ? edge : 0
+}
+
 interface Native {
   platform?: unknown
   window?: unknown
   showLog?: () => void
 }
 
-/**
- * The app menu, off a Mac, as Mail's page has it (Desk puts About and Settings… there), with what can be done while
- * starting: About and Settings… need Mail's page, so they are disabled, not hidden (HIG §5 Menus); Quit, with Ctrl+Q,
- * which the app answers itself (native-menus.cjs offMacKey), closes the window, which quits off a Mac.
- */
-export function startMenus(onQuit: (() => void) | undefined): Menu[] {
-  const later = () => {}
-  return [{
-    id: 'app',
-    label: 'Liberation Mail',
-    emphasis: true,
-    items: [
-      menuAction('About Liberation Mail', later, { disabled: true }),
-      menuSeparator(),
-      menuAction('Settings…', later, { shortcut: 'mod+comma', disabled: true }),
-      menuSeparator(),
-      menuAction('Quit', onQuit ?? later, { shortcut: 'mod+q', disabled: !onQuit }),
-    ],
-  }]
-}
-
-export function StartPage({ failure, frame, mac, onShowLog, onQuit }: {
+export function Splash({ failure, version, edge = 0, leaving = false, onShowLog, onQuit }: {
   failure: StartFailure | null
-  /** The window this page is the frame of, off a Mac (app.tsx nativeWindow); null in a browser tab or on a Mac. */
-  frame: HostWindow | null
-  mac: boolean
+  version: string
+  /** Drawn this far inside the window, with corners and a shadow of its own (Linux); 0 fills the window. */
+  edge?: number
+  /** Fading out, Mail's window having shown. */
+  leaving?: boolean
   onShowLog?: () => void
   onQuit?: () => void
 }) {
   return (
     <DeskShell desk={createDesk()} toasts={false}>
-      <div className="app">
-        {!mac && <MenuBar menus={startMenus(onQuit)} shortcuts={false} {...(frame ? { frame } : {})} />}
-        <main className="start">
+      <div className={leaving ? 'splash-window splash-leaving' : 'splash-window'} style={edge ? { padding: edge } : undefined}>
+        <main className={edge ? 'splash splash-own-edge' : 'splash'}>
+          {/* Decorative: the words say what it is. */}
+          <img className="splash-art" src={art} alt="" width={1280} height={800} draggable={false} />
+          <div className="splash-title">
+            <h1>Liberation Mail</h1>
+            <p>{TAGLINE}</p>
+          </div>
           {failure ? (
-            <div className="start-failed" role="alert">
-              <div className="start-message">
-                <h1>Mail couldn’t start</h1>
-                <p className="start-error">{failure.error}</p>
-                <p>Quit, then open Mail again.{failure.log && ' If it still can’t start, the log says why.'}</p>
-                {failure.log && <p className="start-log">The log is at {failure.log}</p>}
-              </div>
+            <div className="splash-failed" role="alert">
+              <h2>Mail couldn’t start</h2>
+              <p className="start-error">{failure.error}</p>
+              <p>Quit, then open Mail again.{failure.log && ' If it still can’t start, the log says why.'}</p>
+              {failure.log && <p className="start-log">The log is at {failure.log}</p>}
               <div className="start-actions">
                 {failure.log && onShowLog && <Button onClick={onShowLog}>Show log</Button>}
                 {onQuit && <Button intent="default" onClick={onQuit} autoFocus>Quit</Button>}
               </div>
             </div>
           ) : (
-            <figure className="start-card">
-              {/* Decorative: the strip says what is happening. */}
-              <img src={art} alt="" width={1200} height={675} draggable={false} />
-              <figcaption className="start-strip">
-                <Loading label="Starting Mail" slow="Mail is opening your mailbox. A large one takes a few seconds." size="regular" className="start-loading" />
-              </figcaption>
-            </figure>
+            <footer className="splash-footer">
+              <Loading label="Starting Mail" slow="Mail is opening your mailbox. A large one takes a few seconds." size="small" className="splash-loading" />
+              <span className="splash-version">Version {version}</span>
+              <span className="splash-progress" aria-hidden="true" />
+            </footer>
           )}
         </main>
       </div>
@@ -102,21 +97,40 @@ export function StartPage({ failure, frame, mac, onShowLog, onQuit }: {
   )
 }
 
+/** Less motion asked for: no fade out (and the progress line breathes in place, in mail.css). */
+const reducedMotion = () => typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches
+
+function SplashPage({ native }: { native: Native | undefined }) {
+  const [leaving, setLeaving] = useState(false)
+  useEffect(() => {
+    // main.cjs, on Linux, once Mail's window has shown: the splash fades out, then the app closes the window.
+    const leave = () => {
+      if (reducedMotion()) return Promise.resolve()
+      setLeaving(true)
+      return new Promise<void>(resolve => setTimeout(resolve, FADE_MS))
+    }
+    ;(globalThis as { mailSplashLeave?: () => Promise<void> }).mailSplashLeave = leave
+  }, [])
+  const quit = isHostWindow(native?.window) ? native.window : null
+  return (
+    <Splash
+      failure={startFailure(location.search)}
+      version={__MAIL_VERSION__}
+      edge={splashEdge(location.search)}
+      leaving={leaving}
+      {...(native?.showLog ? { onShowLog: () => native.showLog?.() } : {})}
+      // Closing the splash quits Mail (main.cjs), on a Mac too.
+      {...(quit ? { onQuit: () => quit.close() } : {})}
+    />
+  )
+}
+
 const container = typeof document === 'undefined' ? null : document.getElementById('root')
 if (container) {
   const native = (globalThis as { mailNative?: Native }).mailNative
-  const frame = native?.platform === 'linux' && isHostWindow(native.window) ? native.window : null
-  const quit = frame ?? (isHostWindow(native?.window) ? native.window : null)
   createRoot(container).render(
     <StrictMode>
-      <StartPage
-        failure={startFailure(location.search)}
-        frame={frame}
-        mac={native?.platform === 'darwin'}
-        {...(native?.showLog ? { onShowLog: () => native.showLog?.() } : {})}
-        // Closing the window of a start that failed quits Mail (main.cjs), on a Mac too.
-        {...(quit ? { onQuit: () => quit.close() } : {})}
-      />
+      <SplashPage native={native} />
     </StrictMode>,
   )
 }

@@ -1,54 +1,40 @@
-import { describe, expect, it, vi } from 'vitest'
+import { readFileSync } from 'node:fs'
+import { describe, expect, it } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { StartPage, startFailure, startMenus } from './start'
+import { Splash, TAGLINE, splashEdge, startFailure } from './start'
 
-/* #51: the desktop app's window while the Mail service starts, and where a start that failed says so. */
+/* #51, #57: the desktop app's splash while the Mail service starts, and where a start that failed says so. */
 
-const frame = { minimize: vi.fn(), zoom: vi.fn(), close: vi.fn(), state: () => ({ focused: true, zoomed: false, fullScreen: false }), onState: () => () => {} }
-
-describe('the start page', () => {
-  it('says Mail is starting, busy, in the window as Mail’s page draws it: Desk’s menu bar its frame, with its controls', () => {
-    const out = renderToStaticMarkup(<StartPage failure={null} frame={frame} mac={false} />)
-    expect(out).toContain('Starting Mail')
-    expect(out).toContain('role="status"')
-    expect(out).toContain('desk-spinner-ring')
-    // Mail's artwork as a card, decorative; the words on the frosted strip over it.
-    expect(out).toMatch(/<figure class="start-card"><img src="[^"]*start-art[^"]*\.webp" alt=""/)
-    expect(out).toMatch(/<figcaption class="start-strip">.*Starting Mail/)
-    expect(out).toContain('role="menubar"')
-    expect(out).toContain('Liberation Mail')
-    expect(out).toContain('aria-label="Close"')
+describe('the splash', () => {
+  it('shows Mail’s artwork, its name and the website’s tagline, says Mail is starting (busy, read aloud) and the version', () => {
+    const out = renderToStaticMarkup(<Splash failure={null} version="1.2.3" />)
+    // Decorative: the words say what it is.
+    expect(out).toMatch(/<img class="splash-art" src="[^"]*splash-art[^"]*\.webp" alt=""/)
+    expect(out).toContain('<h1>Liberation Mail</h1>')
+    expect(TAGLINE).toBe('Your mail. A little more intelligent.')
+    expect(out).toContain(`<p>${TAGLINE}</p>`)
+    expect(out).toMatch(/<footer class="splash-footer">.*role="status".*Starting Mail.*Version 1\.2\.3/)
+    expect(out).toContain('class="splash-progress" aria-hidden="true"')
     expect(out).not.toContain('role="alert"')
-  })
-
-  it('gives its app menu the main page’s items, as they can be while starting: About and Settings… disabled, Quit', () => {
-    const quit = vi.fn()
-    const menus = startMenus(quit)
-    expect(menus).toHaveLength(1)
-    const [app] = menus
-    expect(app).toMatchObject({ id: 'app', label: 'Liberation Mail', emphasis: true })
-    const items = app!.items as readonly { type: string; label?: string; shortcut?: string; disabled?: unknown; onSelect?: () => void }[]
-    expect(items.map(i => i.type === 'separator' ? '-' : i.label)).toEqual(['About Liberation Mail', '-', 'Settings…', '-', 'Quit'])
-    expect(items[0]).toMatchObject({ disabled: true })
-    expect(items[2]).toMatchObject({ shortcut: 'mod+comma', disabled: true })
-    expect(items[4]).toMatchObject({ shortcut: 'mod+q' })
-    expect(items[4]!.disabled).toBeFalsy()
-    items[4]!.onSelect!()
-    expect(quit).toHaveBeenCalledTimes(1)
-    // In a browser tab, with nothing to quit: disabled, not hidden.
-    expect(startMenus(undefined)[0]!.items).toContainEqual(expect.objectContaining({ label: 'Quit', disabled: true }))
-  })
-
-  it('draws no menu bar on a Mac, whose window has the system’s title bar and menu bar', () => {
-    const out = renderToStaticMarkup(<StartPage failure={null} frame={null} mac />)
-    expect(out).toContain('Starting Mail')
+    // No window chrome of its own: it is a splash, not Mail's window.
     expect(out).not.toContain('role="menubar"')
   })
 
-  it('says a failed start in the window: the error as written, where the log is, Show log and Quit', () => {
-    const failure = startFailure(`?${new URLSearchParams({ error: 'The Mail service exited (code 1):\n<no Java>', log: '/tmp/liberation-mail-me.log' })}`)
+  it('fills its window where the system draws the corners (a Mac, Windows), and draws its own inside the edge on Linux', () => {
+    expect(renderToStaticMarkup(<Splash failure={null} version="1" />)).toContain('<main class="splash">')
+    const linux = renderToStaticMarkup(<Splash failure={null} version="1" edge={24} />)
+    expect(linux).toContain('<div class="splash-window" style="padding:24px">')
+    expect(linux).toContain('<main class="splash splash-own-edge">')
+  })
+
+  it('fades out once Mail’s window has shown', () => {
+    expect(renderToStaticMarkup(<Splash failure={null} version="1" leaving />)).toContain('class="splash-window splash-leaving"')
+  })
+
+  it('says a failed start in the splash: the error as written, what to do next, where the log is, Show log and Quit', () => {
+    const failure = startFailure(`?${new URLSearchParams({ error: 'The Mail service exited (code 1):\n<no Java>', log: '/tmp/liberation-mail-me.log', edge: '24' })}`)
     expect(failure).toEqual({ error: 'The Mail service exited (code 1):\n<no Java>', log: '/tmp/liberation-mail-me.log' })
-    const out = renderToStaticMarkup(<StartPage failure={failure} frame={frame} mac={false} onShowLog={() => {}} onQuit={() => {}} />)
+    const out = renderToStaticMarkup(<Splash failure={failure} version="1" onShowLog={() => {}} onQuit={() => {}} />)
     expect(out).toContain('role="alert"')
     expect(out).toContain('Mail couldn’t start')
     expect(out).toContain('The Mail service exited (code 1):\n&lt;no Java&gt;')
@@ -57,18 +43,41 @@ describe('the start page', () => {
     expect(out).toContain('The log is at /tmp/liberation-mail-me.log')
     expect(out).toContain('Show log')
     expect(out).toContain('Quit')
+    // Still Mail's splash, its name over the art; no longer starting.
+    expect(out).toContain('<h1>Liberation Mail</h1>')
     expect(out).not.toContain('Starting Mail')
+    expect(out).not.toContain('splash-progress')
   })
 
   it('says what to do after a failed start with no log too', () => {
-    const out = renderToStaticMarkup(<StartPage failure={{ error: 'boom', log: null }} frame={null} mac onQuit={() => {}} />)
+    const out = renderToStaticMarkup(<Splash failure={{ error: 'boom', log: null }} version="1" onQuit={() => {}} />)
     expect(out).toContain('Quit, then open Mail again.</p>')
     expect(out).not.toContain('the log')
+    expect(out).not.toContain('Show log')
   })
 
   it('is starting when the address says no error', () => {
     expect(startFailure('')).toBeNull()
     expect(startFailure('?log=/tmp/x.log')).toBeNull()
     expect(startFailure('?error=boom')).toEqual({ error: 'boom', log: null })
+  })
+
+  it('reads its edge from the address, only as a small whole number', () => {
+    expect(splashEdge('?edge=24')).toBe(24)
+    for (const search of ['', '?edge=', '?edge=-3', '?edge=2.5', '?edge=900', '?edge=x']) expect(splashEdge(search)).toBe(0)
+  })
+
+  it('under reduced motion fades nothing out and breathes its progress line in place, and keeps its edge in forced colours', () => {
+    const css = readFileSync(new URL('./mail.css', import.meta.url), 'utf8')
+    const reduced = css.slice(css.indexOf('@media (prefers-reduced-motion: reduce) {\n  .splash-window'))
+    expect(reduced).toMatch(/^@media \(prefers-reduced-motion: reduce\) \{\n {2}\.splash-window \{ transition: none; \}\n(?: {2}\/\*.*\*\/\n)? {2}\.splash-progress::before \{ width: 100%; animation: desk-spinner-breathe [^;]+; \}/)
+    // Desk's own reduced-motion keyframes, which the breathing line borrows, still exist.
+    const desk = readFileSync(new URL('../node_modules/@liberation-data/desk/dist/desk.css', import.meta.url), 'utf8')
+    expect(desk).toContain('@keyframes desk-spinner-breathe')
+    // At an even pace: an eased run lingers at the edge and is gone for a third of each cycle.
+    expect(css).toMatch(/animation: splash-progress [\d.]+s linear infinite;/)
+    expect(css).toMatch(/\.splash-own-edge \{ outline: 1px solid CanvasText/)
+    // No view transition any more: the splash and Mail's window are two windows.
+    expect(css).not.toContain('@view-transition')
   })
 })

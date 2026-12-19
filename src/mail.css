@@ -1523,126 +1523,201 @@ img.quicklook-picture.photo {
 .app-password-help ol { margin: 0; padding-left: var(--desk-space-5); }
 .account-kind { margin: 0; }
 
-/* The desktop app's window while the Mail service starts (start.tsx, #51): the bare main window's body, with nothing in
-   it yet, and where a start that failed says so. */
-.start {
-  flex: 1;
-  min-height: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background: var(--desk-surface);
-}
-
-/* Mail's artwork as a card, a little see-through on the window's body. */
-.start-card {
-  position: relative;
-  width: min(560px, 80vw);
-  aspect-ratio: 16 / 9;
-  margin: 0;
-  border-radius: var(--desk-radius);
+/*
+ * The desktop app's splash while the Mail service starts (start.tsx, #51, #57), and where a start that failed says so:
+ * Mail's artwork filling a 640×400 window, the name and tagline over its sky, a footer on Desk's surface, as Mail's
+ * window is, and a thin progress line along the bottom edge. On Linux the window is transparent and the splash is drawn
+ * inside it with its own corners and shadow (.splash-own-edge); a Mac and Windows round and shadow the window themselves.
+ */
+:root.splash-page,
+:root.splash-page body {
+  background: transparent;
   overflow: hidden;
-  box-shadow: var(--desk-shadow-floating);
 }
 
-.start-card img {
-  display: block;
-  width: 100%;
+.splash-window {
+  box-sizing: border-box;
   height: 100%;
-  object-fit: cover;
-  opacity: 0.92;
+  transition: opacity 150ms var(--desk-ease);
+}
+
+/* Mail's window has shown: the splash fades out before the app closes it (main.cjs fadeSplash). */
+.splash-window.splash-leaving {
+  opacity: 0;
+}
+
+.splash {
+  position: relative;
+  height: 100%;
+  overflow: hidden;
+  isolation: isolate;
+  background: #c9b8e6;
+  /* The footer's height while starting: the art ends where it begins. */
+  --splash-footer: 44px;
   user-select: none;
+  /* Dragging the art moves the window; the failure's buttons and words are its own (below). */
+  -webkit-app-region: drag;
 }
 
 /*
- * The frosted strip over the card's lower part: glass, with a panel of the surface under the words (HIG §2 Materials),
- * whose text is ink, never muted. 60% holds ink at 4.5:1 or better over every pixel of the artwork there, light and
- * dark, even unblurred (measured: the least is 48% light, 58% dark); the blur only adds to it.
+ * Its own corners and shadow: the outer ring is dark and drawn outside the clip, so the antialiased corner meets a
+ * shadow, never the clear window (a light hairline), and nothing sits on the bottom edge but the art and the footer.
  */
-.start-strip {
+.splash-own-edge {
+  border-radius: 12px;
+  box-shadow: 0 0 0 1px rgb(0 0 0 / 22%), 0 10px 22px rgb(0 0 0 / 30%);
+}
+
+.splash-art {
   position: absolute;
-  inset: auto 0 0 0;
-  --desk-muted: var(--desk-ink);
-  background: color-mix(in srgb, var(--desk-surface) 60%, transparent);
-  /* Unprefixed last: the CSS minifier keeps only the last of the two, and Chromium draws only this one. */
-  -webkit-backdrop-filter: blur(28px) saturate(170%);
-  backdrop-filter: blur(28px) saturate(170%);
-  border-top: 1px solid color-mix(in srgb, var(--desk-surface) 40%, transparent);
+  inset: 0 0 var(--splash-footer) 0;
+  width: 100%;
+  height: calc(100% - var(--splash-footer));
+  object-fit: cover;
+  /* The ranges and the sun above the footer, the eagle's wingtip in: what is cropped is mostly sky. */
+  object-position: center 80%;
+  pointer-events: none;
 }
 
-/* The spinner and its words on one line, the note for a slow start under them. */
-.start-loading.desk-loading {
-  flex-flow: row wrap;
-  justify-content: center;
-  align-items: center;
-  min-height: 0;
-  gap: var(--desk-space-1) var(--desk-space-2);
-  padding: var(--desk-space-3) var(--desk-space-4);
+/*
+ * The art is the same light or dark (it is a picture), and so are the words over its sky: deep indigo, 7.5:1 or better
+ * against every pixel behind them, no scrim needed (measured on the 1280×800 art as cropped here: the sky there is
+ * 0.44–0.56 relative luminance; white would be 2.2:1 at best).
+ */
+.splash-title {
+  position: absolute;
+  inset: var(--desk-space-5) auto auto var(--desk-space-5);
+  color: #231a3f;
 }
 
-.start-loading .desk-loading-label {
+.splash-title h1 {
+  margin: 0;
+  font-size: var(--desk-text-hero);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  line-height: 1.15;
+}
+
+.splash-title p {
+  margin: var(--desk-space-1) 0 0;
+  font-size: var(--desk-text-lead);
   font-weight: 500;
 }
 
-.start-loading .desk-loading-slow {
-  flex-basis: 100%;
-  max-width: none;
+/* What is happening and the version, on Desk's surface as Mail's window is: no tint from the art. */
+.splash-footer {
+  position: absolute;
+  inset: auto 0 0 0;
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: var(--desk-space-4);
+  box-sizing: border-box;
+  min-height: var(--splash-footer);
+  padding: var(--desk-space-3) var(--desk-space-5);
+  background: var(--desk-surface);
+  color: var(--desk-ink);
+  --desk-muted: var(--desk-ink);
+}
+
+.splash-loading.desk-loading {
+  align-items: flex-start;
+  line-height: 20px;
+  min-height: 0;
+  gap: var(--desk-space-1);
+  padding: 0;
+  text-align: start;
+}
+
+/* The progress line says it is busy (breathing, under less motion, as Desk's ring does); the words say what. */
+.splash-loading .desk-spinner-ring {
+  display: none;
+}
+
+.splash-loading .desk-loading-label {
   font-size: var(--desk-text-small);
+  font-weight: 500;
 }
 
-@media (prefers-reduced-transparency: reduce) {
-  .start-card img { opacity: 1; }
-  .start-strip { background: var(--desk-surface); -webkit-backdrop-filter: none; backdrop-filter: none; }
+.splash-loading .desk-loading-slow {
+  max-width: 46ch;
+  opacity: 1;
 }
 
-@media (forced-colors: active) {
-  .start-card { outline: 1px solid CanvasText; }
-  .start-strip { background: Canvas; border-top-color: CanvasText; }
+.splash-version {
+  flex: none;
+  font-size: var(--desk-text-small);
+  font-variant-numeric: tabular-nums;
 }
 
 /*
- * From the start page to Mail's page, a crossfade (main.cjs navigates the window from the page itself, the same origin,
- * so the browser draws it): 200 ms, Desk's ease; asked for less motion, 100 ms.
+ * Indeterminate: a short accent run along the bottom edge, from one side to the other, with no track under it. At an even
+ * pace, as Desk's ring turns: with Desk's ease it crossed in a third of the cycle, then crept at the right edge and was
+ * gone for half a second, which reads as stopped.
  */
-@view-transition {
-  navigation: auto;
+.splash-progress {
+  position: absolute;
+  inset: auto 0 0 0;
+  height: 2px;
+  overflow: hidden;
 }
 
-::view-transition-old(root),
-::view-transition-new(root) {
-  animation-duration: 200ms;
-  animation-timing-function: var(--desk-ease);
+.splash-progress::before {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 30%;
+  background: var(--desk-accent);
+  animation: splash-progress 1.6s linear infinite;
 }
 
-@media (prefers-reduced-motion: reduce) {
-  ::view-transition-old(root),
-  ::view-transition-new(root) {
-    animation-duration: 100ms;
-  }
+@keyframes splash-progress {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(340%); }
 }
 
-.start-failed {
-  padding: var(--desk-space-5);
+/* A failed start, on Desk's surface over the art's lower part, under the name. */
+.splash-failed {
+  position: absolute;
+  inset: auto 0 0 0;
+  max-height: calc(100% - 104px);
+  box-sizing: border-box;
   display: flex;
   flex-direction: column;
-  gap: var(--desk-space-5);
-  max-width: var(--desk-measure);
+  gap: var(--desk-space-2);
+  padding: var(--desk-space-4) var(--desk-space-5);
+  background: var(--desk-surface);
+  color: var(--desk-ink);
+  overflow: auto;
+  -webkit-app-region: no-drag;
+  user-select: text;
 }
 
-.start-message {
-  display: flex;
-  flex-direction: column;
-  gap: var(--desk-space-3);
-}
-
-.start-failed h1 {
+.splash-failed h2 {
   margin: 0;
   font-size: var(--desk-text-title);
   font-weight: 600;
 }
 
-.start-failed p {
+.splash-failed p {
   margin: 0;
+}
+
+.splash-failed .start-error {
+  max-height: 5.5em;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .splash-window { transition: none; }
+  /* Nothing travels: the whole line breathes, Desk's reduced-motion ring (desk.css), so the wait never looks stopped. */
+  .splash-progress::before { width: 100%; animation: desk-spinner-breathe 1.8s ease-in-out infinite; }
+}
+
+@media (forced-colors: active) {
+  .splash-own-edge { outline: 1px solid CanvasText; outline-offset: -1px; }
+  .splash-title { color: CanvasText; background: Canvas; padding: 4px 8px; }
+  .splash-footer, .splash-failed { background: Canvas; color: CanvasText; border-top: 1px solid CanvasText; }
+  .splash-progress::before { background: Highlight; }
 }
 
 /* The service's own words, often a path or a command's output: kept as written, and selectable to copy. */
