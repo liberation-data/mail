@@ -266,11 +266,103 @@ describe('Compose, in its window', () => {
       fireEvent.click(screen.getAllByText('Drafts')[0]!)
       fireEvent.contextMenu(screen.getAllByText('From the phone')[0]!)
       fireEvent.click(screen.getByRole('menuitem', { name: 'Open draft' }))
-      await waitFor(() => expect(screen.getByText(/Mail couldn’t get this draft’s text/)).toBeTruthy())
+      await waitFor(() => expect(screen.getByText(/changed, sent or deleted on another device/)).toBeTruthy())
       expect(document.querySelector('form.compose')).toBeNull()
     } finally {
       vi.unstubAllGlobals()
     }
+  })
+
+  describe('opening a draft from the Drafts place', () => {
+    const made: Thread = { ...THREADS[0]!, id: 't-web', mailbox: 'drafts', subject: 'From the phone', messages: [{ id: 'm-web', from: 'me', to: ['tess@example.org'], at: '2026-12-19T08:00:00Z', body: 'Hi Tess', draft: true }] }
+    const forms = () => document.querySelectorAll('form.compose')
+    const row = () => document.querySelector<HTMLElement>('#row-t-web')!
+    const list = () => row().closest<HTMLElement>('[role="listbox"]')!
+    beforeEach(() => {
+      act(() => mergeThreads([made]))
+      fireEvent.click(screen.getAllByText('Drafts')[0]!)
+    })
+    afterEach(() => act(() => void mergeThreads([], ['t-web'])))
+
+    it('a click on one made elsewhere reads it, a double-click opens it, its text ready to go on with, and again brings its window forward', async () => {
+      fireEvent.click(row())
+      await settle()
+      expect(row().getAttribute('aria-selected')).toBe('true')
+      expect(forms()).toHaveLength(0)
+      fireEvent.doubleClick(row())
+      await waitFor(() => expect(forms()).toHaveLength(1))
+      expect(forms()[0]!.querySelector('.ProseMirror')!.textContent).toBe('Hi Tess')
+      await waitFor(() => expect(document.activeElement?.classList.contains('ProseMirror')).toBe(true))
+      act(() => desk.focus('mail'))
+      fireEvent.doubleClick(row())
+      await settle()
+      expect(forms()).toHaveLength(1)
+      expect(desk.getState().stack.at(-1)).toMatch(/^compose/)
+    })
+
+    it('Return on it opens it; held down, or with a modifier, it does not', async () => {
+      fireEvent.click(row())
+      fireEvent.keyDown(list(), { key: 'Enter', repeat: true })
+      fireEvent.keyDown(list(), { key: 'Enter', ctrlKey: true })
+      await settle()
+      expect(forms()).toHaveLength(0)
+      fireEvent.keyDown(list(), { key: 'Enter' })
+      await waitFor(() => expect(forms()).toHaveLength(1))
+    })
+
+    it('the Message menu opens it, and shows the command dimmed on mail that holds no draft', async () => {
+      const item = async () => {
+        fireEvent.click(screen.getByRole('menuitem', { name: 'Message' }))
+        return screen.findByRole('menuitem', { name: 'Open draft' })
+      }
+      fireEvent.click(row())
+      await settle()
+      fireEvent.click(await item())
+      await waitFor(() => expect(forms()).toHaveLength(1))
+      act(() => desk.close(desk.getState().stack.at(-1)!))
+      fireEvent.click(screen.getAllByText('Inbox')[0]!)
+      await settle()
+      expect((await item()).getAttribute('aria-disabled')).toBe('true')
+    })
+
+    it('the button above the message opens it; mail that holds no draft has none, and a double-click there opens nothing', async () => {
+      fireEvent.click(row())
+      fireEvent.click(await screen.findByRole('button', { name: 'Open draft' }))
+      await waitFor(() => expect(forms()).toHaveLength(1))
+      act(() => desk.close(desk.getState().stack.at(-1)!))
+      fireEvent.click(screen.getAllByText('Inbox')[0]!)
+      await settle()
+      expect(screen.queryByRole('button', { name: 'Open draft' })).toBeNull()
+      const mail = document.querySelector<HTMLElement>('.row')!
+      fireEvent.doubleClick(mail)
+      fireEvent.keyDown(mail.closest('[role="listbox"]')!, { key: 'Enter' })
+      await settle()
+      expect(forms()).toHaveLength(0)
+    })
+
+    it('says where each was written only while both kinds are there; a double-click on one written here opens that one alone', async () => {
+      expect(screen.queryByText('Written elsewhere')).toBeNull()
+      for (const n of [1, 2]) {
+        const { id, form } = open()
+        type(form(), 'Subject', `Here ${n}`)
+        act(() => desk.close(id))
+        await waitFor(() => expect(drafts.items).toHaveLength(n))
+      }
+      expect(screen.getByRole('heading', { name: 'Written here' })).toBeTruthy()
+      expect(screen.getByRole('heading', { name: 'Written elsewhere' })).toBeTruthy()
+      // The browser's second press of a double-click lands on the row that moved up.
+      const first = document.querySelector<HTMLElement>('.draft-open')!
+      fireEvent.click(first, { detail: 1 })
+      await waitFor(() => expect(document.querySelectorAll('.draft-open')).toHaveLength(1))
+      fireEvent.click(document.querySelector<HTMLElement>('.draft-open')!, { detail: 2 })
+      await settle()
+      expect(forms()).toHaveLength(1)
+    })
+
+    it('one made elsewhere to no one yet says so', () => {
+      act(() => mergeThreads([{ ...made, messages: [{ ...made.messages[0]!, to: ['me'], written: { subject: '', to: '', cc: '' } }] }]))
+      expect(row().textContent).toContain('No recipients')
+    })
   })
 
   it("a draft made elsewhere with a table keeps its cells apart in the message", () => {

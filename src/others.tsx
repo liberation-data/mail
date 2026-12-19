@@ -545,7 +545,7 @@ export function Compose() {
           html.current = editor.html()
           if (!quoting.current) save()
         }}
-        autoFocus={Boolean(thread || restored || kept)}
+        autoFocus={Boolean(thread || restored || kept || elsewhere)}
         className="compose-body"
       />
       <div className="compose-foot">

@@ -1,5 +1,5 @@
 /*
- * Drafts kept on this computer (drafts.ts), in the Drafts place: the messages being written that aren't open in a
+ * Drafts written here (drafts.ts), in the Drafts place: the messages being written that aren't open in a
  * Compose window. Opening one resumes it; Delete draft deletes it, with Undo.
  */
 import { useEffect, useId, useRef } from 'react'
@@ -55,7 +55,10 @@ function DraftRow({ draft, onOpen, onDelete: deleteIt }: { readonly draft: Draft
   const about = useId()
   return (
     <li ref={row} className="draft-row" data-draft={draft.id} {...target}>
-      <button type="button" className="draft-open" aria-label="Open draft" aria-describedby={`${about}-line ${about}-subject`} onClick={onOpen}>
+      <button type="button" className="draft-open" aria-label="Open draft" aria-describedby={`${about}-line ${about}-subject`}
+        // A double-click, as opens a draft in the list below, is one: its row goes as it opens, and the second press would open the next.
+        onClick={e => e.detail <= 1 && onOpen()}
+      >
         <span id={`${about}-line`} className="draft-line">
           <span className="draft-to">{draftTo(draft)}</span>
           <span className="draft-when">{when(new Date(draft.modifiedAt).toISOString())}</span>
@@ -72,9 +75,9 @@ function DraftRow({ draft, onOpen, onDelete: deleteIt }: { readonly draft: Draft
 }
 
 /**
- * The drafts kept on this computer and not open, an account's only when one is shown (`account`, its address), above
- * the account's own Drafts from its mail server. Nothing when there are none: the list below says whether Drafts is
- * empty.
+ * The drafts written here and not open, an account's only when one is shown (`account`, its address), above those
+ * written elsewhere, from the account's own Drafts. Headed by where each was written, not where it is kept: these are
+ * copied to the account too (#43). Nothing when there are none: the list below says whether Drafts is empty.
  */
 export function SavedDrafts({ account, onOpen, drafts = appDrafts }: { readonly account: string | null; readonly onOpen: (route: string) => void; readonly drafts?: Drafts }) {
   const toast = useToast()
@@ -90,7 +93,7 @@ export function SavedDrafts({ account, onOpen, drafts = appDrafts }: { readonly 
   return (
     <section className="saved-drafts" aria-labelledby="saved-drafts-title">
       <h3 id="saved-drafts-title" className="saved-drafts-title">
-        On this computer
+        Written here
       </h3>
       <ul aria-labelledby="saved-drafts-title">
         {list.map(d => (
@@ -100,6 +103,9 @@ export function SavedDrafts({ account, onOpen, drafts = appDrafts }: { readonly 
     </section>
   )
 }
+
+/** The heading of the drafts below these, made on another device or in the provider's web mail: only while both groups show. */
+export const ELSEWHERE_TITLE = 'Written elsewhere'
 
 /** Drafts' empty state, when neither this computer nor the mail server holds one. */
 export const DRAFTS_EMPTY = 'No drafts. A message you start writing is kept here until you send it, even if Mail closes.'
