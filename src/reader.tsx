@@ -10,7 +10,7 @@ import { PlainBody } from './plainView'
 import { inReadingOrder, useLoadImages, useNewestFirst } from './readingPrefs'
 import { loadBodies, loadStarts, SOURCE } from './source'
 import { accountHolding, canMoveBack, canSplit, MOVE_BACK_LABEL, SPLIT_LABEL, threadsShowing } from './store'
-import { Avatar, Commands, FileThumb, fullDate, MODELS, ModelNote, snippet, When } from './ui'
+import { Avatar, Commands, FileThumb, fullDate, ModelNote, snippet, When } from './ui'
 import { openQuickLook } from './quickLook'
 import { SenderName, SentFrom, useBrands, useSenderClaim } from './senderCard'
 import type { CardActions } from './senderCard'
@@ -378,7 +378,7 @@ export function Reader({
       {thread.summary && (
         <aside className="summary" aria-label="Summary">
           <p>{thread.summary}</p>
-          <ModelNote model={MODELS.summary} what="Summarised" />
+          <ModelNote job="summary" what="Summarised" />
         </aside>
       )}
       <ol className="messages" ref={list}>
@@ -435,7 +435,7 @@ export function Reader({
       {/* Only made-up pictures are described yet, as in Media's foot (others.tsx). */}
       {thread.messages.some(m => m.attachments?.some(a => a.kind === 'photo' && a.caption)) && (
         <p className="reader-foot">
-          <ModelNote model={MODELS.vision} what="Pictures described" />
+          <ModelNote job="vision" what="Pictures described" />
         </p>
       )}
     </article>

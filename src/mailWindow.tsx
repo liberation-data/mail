@@ -32,6 +32,7 @@ import { ANSWERS, chips, foundLabel, hitSections, isQuestion, literal, marks, se
 import type { Filters, Hit } from './search'
 import { asConversations, backToInbox, messageHolding, moveBack, MOVE_BACK_LABEL, splitOff, SPLIT_LABEL, conversationById, conversationOf, markRead, moveTo, onChangeFailed, placeOf, readerThread, rowHolding, rowKept, rowThreads, setFlagged, setUnread, threadById, threadCount, threadsIn, undo, useThreads } from './store'
 import type { ViewId } from './store'
+import { modelDoes } from './models'
 import { archiveKey, Commands, isEditing, MODELS, ModelNote, peekPendingThread, SHOW_THREAD, takePendingThread, When } from './ui'
 import { loadBodies, loadMore, searchService, SOURCE, usePlaceFailed, usePlaceLoaded, usePlaceTotal } from './source'
 import { useNarrowedMedia } from './mediaQuery'
@@ -633,7 +634,7 @@ export function MailWindow({
               </Button>
             )}
           </div>
-          <ModelNote model={MODELS.understand} what="Understood" />
+          <ModelNote job="understand" what="Understood" />
         </div>
       ) : showOutbox ? (
         <div className="list-title">
@@ -669,23 +670,26 @@ export function MailWindow({
             {quietCount} newsletters and notifications in Quiet{quietUnread ? `, ${quietUnread} unread` : ''}
           </button>
           <InfoTip label="Why are these in Quiet?" align="end">
-            {MODELS.understand}, on this computer, moves mail that a sender sends to many people (newsletters, receipts, alerts) out of the
-            Inbox, so the Inbox is people writing to you. Nothing is hidden or deleted: Quiet keeps them, and Move to Inbox brings one
-            back.
+            {modelDoes('quiet')
+              ? `${MODELS.quiet}, on this computer, moves mail that a sender sends to many people (newsletters, receipts, alerts) out of the Inbox, so the Inbox is people writing to you.`
+              : 'Gmail puts these in its Promotions, Social, Updates and Forums categories, and Mail keeps those out of the Inbox.'}{' '}
+            Nothing is hidden or deleted: Quiet keeps them, and Move to Inbox brings one back.
           </InfoTip>
         </div>
       )}
     </div>
   )
 
-  const answer = question && (
-    <aside className="answer" aria-label="Answer">
-      <p>{ANSWERS[question.thread.id] ?? question.passage?.text}</p>
+  // A mail found by its subject alone can have no words to show (a picture and nothing else): then no card, only the results.
+  const answerText = question && (ANSWERS[question.thread.id] ?? question.passage?.text)?.trim()
+  const answer = question && answerText && (
+    <aside className="answer" aria-label={modelDoes('answer') ? 'Answer' : 'Best match'}>
+      <p>{answerText}</p>
       <div className="answer-foot">
         <button type="button" className="link" onClick={() => open(question.thread.id)}>
           From {person(question.passage?.from ?? question.thread.messages.at(-1)!.from).name}, <When iso={question.passage?.at ?? question.thread.messages.at(-1)!.at} />
         </button>
-        <ModelNote model={MODELS.understand} what="Answered" />
+        <ModelNote job="answer" what="Answered" />
       </div>
     </aside>
   )

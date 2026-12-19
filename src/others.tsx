@@ -14,7 +14,8 @@ import { deleteDraft } from './draftsView'
 import type { DraftInput } from './drafts'
 import { canSendFrom, useAccounts } from './accounts'
 import type { EditorHandle } from '@liberation-data/desk/editor'
-import { askForThread, Avatar, FileThumb, fullDate, MODELS, ModelNote, SHOW_THREAD, When } from './ui'
+import { modelDoes } from './models'
+import { askForThread, Avatar, FileThumb, fullDate, ModelNote, SHOW_THREAD, When } from './ui'
 import { pictureUrl, useDownloadChoice } from './attachments'
 import { openQuickLook } from './quickLook'
 
@@ -171,7 +172,7 @@ export function MediaGrid({
       {/* Only made-up pictures are described yet: real ones wait for the vision model. */}
       {items.some(f => f.file.caption) && (
         <p className="gallery-foot">
-          <ModelNote model={MODELS.vision} what="Pictures described" />
+          <ModelNote job="vision" what="Pictures described" />
         </p>
       )}
     </div>
@@ -550,12 +551,12 @@ export function Compose() {
         className="compose-body"
       />
       <div className="compose-foot">
-        {thread && mode !== 'forward' && (
+        {modelDoes('draft') && thread && mode !== 'forward' && (
           <span className="compose-ai">
             <Button size="small" intent="quiet" icon={<Icon name="sparkle" />} onClick={draft} disabled={drafting}>
               {drafting ? 'Drafting…' : drafted ? 'Draft again' : 'Draft a reply'}
             </Button>
-            {(drafting || drafted) && <ModelNote model={MODELS.draft} what={drafting ? 'Writing' : 'Drafted'} />}
+            {(drafting || drafted) && <ModelNote job="draft" what={drafting ? 'Writing' : 'Drafted'} />}
           </span>
         )}
         <span className="grow" />
