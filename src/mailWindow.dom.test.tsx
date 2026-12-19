@@ -216,6 +216,42 @@ describe('the Mail window', () => {
       expect(written()).toHaveLength(2)
     })
 
+    it('Ctrl+Z takes back what was done last: the draft deleted, then the conversation archived before it (#114)', async () => {
+      const inbox = () => allThreads().filter(t => t.mailbox === 'inbox').length
+      mailbox(/^Inbox/)
+      const before = inbox()
+      fireEvent.click(screen.getAllByRole('option')[0]!)
+      key({ key: 'A', code: 'KeyA', shiftKey: true })
+      expect(inbox()).toBe(before - 1)
+      mailbox(/^Drafts/)
+      act(() => written()[0]!.focus())
+      key({ key: 'Backspace', code: 'Backspace' })
+      expect(written()).toHaveLength(1)
+      const undoButton = screen.getAllByRole('button', { name: 'Undo' }).at(-1)!
+      key({ key: 'z', code: 'KeyZ' })
+      expect(written()).toHaveLength(2)
+      expect(inbox()).toBe(before - 1)
+      // Its toast goes with it, and a press that was on its way does nothing more.
+      expect(screen.queryByText('Draft deleted.')).toBeNull()
+      fireEvent.click(undoButton)
+      expect(inbox()).toBe(before - 1)
+      key({ key: 'z', code: 'KeyZ' })
+      expect(inbox()).toBe(before)
+      expect(written()).toHaveLength(2)
+    })
+
+    it('taken back with its toast’s Undo, it is no longer a step: Ctrl+Z goes on to the one before', () => {
+      const steps = () => document.querySelector('.desk-menubar')
+      mailbox(/^Drafts/)
+      act(() => written()[0]!.focus())
+      key({ key: 'Backspace', code: 'Backspace' })
+      fireEvent.click(screen.getAllByRole('button', { name: 'Undo' }).at(-1)!)
+      expect(written()).toHaveLength(2)
+      key({ key: 'z', code: 'KeyZ' })
+      expect(written()).toHaveLength(2)
+      expect(steps()).toBeTruthy()
+    })
+
     it('pressed again before anything else runs, it deletes the next draft, not the conversation below', () => {
       const before = places()
       act(() => written()[0]!.focus())
