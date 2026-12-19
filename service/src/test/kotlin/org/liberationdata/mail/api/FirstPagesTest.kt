@@ -92,6 +92,9 @@ class FirstPagesTest {
             server.warm()
             assertFalse(pages.isOpen, "only a place's page counts, and the service's own warming of the Inbox is none")
             assertEquals(200, get("/api/threads?place=inbox&limit=100").statusCode())
+            // The gate opens once the exchange is closed, which can be just after the client has read the page.
+            val deadline = System.nanoTime() + 5_000_000_000
+            while (!pages.isOpen && System.nanoTime() < deadline) Thread.sleep(10)
             assertTrue(pages.isOpen)
         } finally {
             server.stop()
