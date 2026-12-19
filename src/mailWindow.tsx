@@ -659,9 +659,11 @@ export function MailWindow({
     </div>
   )
 
-  const answer = question && (
+  // A mail found by its subject alone can have no words to show (a picture and nothing else): then no card, only the results.
+  const answerText = question && (ANSWERS[question.thread.id] ?? question.passage?.text)?.trim()
+  const answer = question && answerText && (
     <aside className="answer" aria-label={modelDoes('answer') ? 'Answer' : 'Best match'}>
-      <p>{ANSWERS[question.thread.id] ?? question.passage?.text}</p>
+      <p>{answerText}</p>
       <div className="answer-foot">
         <button type="button" className="link" onClick={() => open(question.thread.id)}>
           From {person(question.passage?.from ?? question.thread.messages.at(-1)!.from).name}, <When iso={question.passage?.at ?? question.thread.messages.at(-1)!.at} />

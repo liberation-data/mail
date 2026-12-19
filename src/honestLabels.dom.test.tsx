@@ -84,6 +84,25 @@ describe('what Mail says a model did', () => {
     expect(screen.queryByRole('complementary', { name: 'Answer' })).toBeNull()
   })
 
+  it('real mail: a question whose best match has no words of its own (a picture, found by its subject) shows no empty card', async () => {
+    const wordless = { ...ride, messages: [{ ...ride.messages[0]!, snippet: '' }], latest: { ...ride.messages[0]!, snippet: '' } }
+    const asked = vi.fn((url: string) => {
+      if (url.startsWith('/api/threads?place=inbox&')) return Promise.resolve(Response.json(page([wordless])))
+      if (url.startsWith('/api/search?')) return Promise.resolve(Response.json({ hits: [{ thread: wordless, score: 2, messageId: wordless.messages[0]!.id, passage: null, from: wordless.messages[0]!.from, at: wordless.messages[0]!.at }] }))
+      return service(url)
+    })
+    vi.stubGlobal('fetch', asked)
+    await open('service')
+    ask('when is the saturday ride?')
+    const noCard = () => expect(screen.queryByRole('complementary', { name: 'Best match' })).toBeNull()
+    // The results from the mail already here, then the service's.
+    noCard()
+    await waitFor(() => expect(asked.mock.calls.some(([url]) => url.startsWith('/api/search?'))).toBe(true))
+    await act(async () => {})
+    noCard()
+    expect(within(screen.getByRole('listbox', { name: 'Search results' })).getAllByRole('option')).toHaveLength(1)
+  })
+
   it('real mail: Quiet is Gmail’s own sorting, and says so', async () => {
     await open('service')
     const said = quietTip()
