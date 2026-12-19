@@ -6,6 +6,7 @@ import { drafts } from './drafts'
 import { passKeys } from './mailHtml'
 import { outbox } from './outbox'
 import { allThreads } from './store'
+import { Commands, CONVERSATION_COMMANDS } from './ui'
 
 /* Search over the list, and New message at the top of the sidebar (#64), in the app's own window. */
 
@@ -213,6 +214,37 @@ describe('the Mail window', () => {
       expect(screen.getByText('Draft deleted.')).toBeTruthy()
       fireEvent.click(screen.getByRole('button', { name: 'Undo' }))
       expect(written()).toHaveLength(2)
+    })
+
+    it('pressed again before anything else runs, it deletes the next draft, not the conversation below', () => {
+      const before = places()
+      act(() => written()[0]!.focus())
+      key(TRASH)
+      key(TRASH)
+      expect(written()).toEqual([])
+      expect(places()).toEqual(before)
+      expect(document.activeElement).toBe(screen.getByRole('listbox'))
+    })
+
+    it('after its right-click menu is closed, or a click beside its words, the keyboard is on that draft', async () => {
+      const before = places()
+      const [, second] = screen.getAllByRole('listitem').filter(li => li.matches('.draft-row'))
+      fireEvent.contextMenu(second!)
+      const menu = screen.getByRole('menu', { name: 'Draft' })
+      await act(async () => void fireEvent.keyDown(menu, { key: 'Escape' }))
+      expect(screen.queryByRole('menu')).toBeNull()
+      expect(document.activeElement).toBe(written()[1])
+      act(() => screen.getByRole('listbox').focus())
+      act(() => second!.focus())
+      expect(document.activeElement).toBe(written()[1])
+      key(TRASH)
+      expect(written()).toHaveLength(1)
+      expect(places()).toEqual(before)
+    })
+
+    it('every command is one a draft answers for the conversation, or one that is the same wherever the keyboard is', () => {
+      const anywhere = [Commands.compose, Commands.getMail, Commands.unreadOnly, Commands.findInMail, Commands.undo, Commands.showMedia]
+      expect([...CONVERSATION_COMMANDS, Commands.trash, ...anywhere].toSorted()).toEqual(Object.values(Commands).toSorted())
     })
 
     it('with the keyboard in the list below, they act on the conversation selected there', () => {

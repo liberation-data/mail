@@ -42,8 +42,9 @@ function DraftRow({ draft, onOpen, onDelete: deleteIt }: { readonly draft: Draft
   const onDelete = () => {
     const li = row.current
     const next = (li?.nextElementSibling ?? li?.previousElementSibling)?.querySelector<HTMLElement>('.draft-open') ?? li?.closest('.list-pane')?.querySelector<HTMLElement>('.list')
+    // Before the row goes: with the keyboard nowhere, a second press would act on the conversation below.
+    next?.focus()
     deleteIt()
-    setTimeout(() => next?.focus())
   }
   // With the keyboard here the menus and their keys act on this draft, or are off (#96).
   useCommand(Commands.trash, onDelete, { at: row })
@@ -57,7 +58,9 @@ function DraftRow({ draft, onOpen, onDelete: deleteIt }: { readonly draft: Draft
   // describes it, so a screen reader still tells the drafts apart.
   const about = useId()
   return (
-    <li ref={row} className="draft-row" data-draft={draft.id} {...target}>
+    // Takes the focus its closing menu gives back, and a click beside its words, and passes it to its button: left
+    // nowhere, the keys would act on the conversation below (#96).
+    <li ref={row} className="draft-row" data-draft={draft.id} tabIndex={-1} onFocus={e => e.target === e.currentTarget && e.currentTarget.querySelector<HTMLElement>('.draft-open')?.focus()} {...target}>
       <button type="button" className="draft-open" aria-label="Open draft" aria-describedby={`${about}-line ${about}-subject`} onClick={onOpen}>
         <span id={`${about}-line`} className="draft-line">
           <span className="draft-to">{draftTo(draft)}</span>
