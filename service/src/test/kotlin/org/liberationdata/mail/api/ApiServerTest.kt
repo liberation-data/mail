@@ -196,6 +196,16 @@ class ApiServerTest {
         assertTrue("""src="/api/attachments/${enc("${Ids.message(acct, "m2")}:a:2")}/content"""" in html, html)
     }
 
+    @Suppress("UNCHECKED_CAST")
+    @Test
+    fun `a message whose text part is blank has the words of its HTML, not only its snippet`() {
+        val m4 = Ids.message(acct, "m4")
+        val html = files.saveHtml(m4, "<p>Every word,</p><p>to the last.</p>")
+        store.saveContent(listOf(MailStore.Content(m4, Ids.thread(acct, "t3"), BodyNode(id = m4, threadId = Ids.thread(acct, "t3"), account = acct, text = "\r\n", plain = true, htmlFile = html), emptyList())))
+        val m = (get("/api/threads/${enc(Ids.thread(acct, "t3"))}/bodies").second["messages"] as List<Map<String, Any?>>).single()
+        assertEquals("Every word,\nto the last.", m["text"])
+    }
+
     @Test
     fun `files are served so they can do no harm here`() {
         val m2 = Ids.message(acct, "m2")
