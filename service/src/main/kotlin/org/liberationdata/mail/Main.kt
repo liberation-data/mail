@@ -176,6 +176,16 @@ fun main(args: Array<String>) {
                     Thumbs(store, files, ::say).backlog()
                 }.onFailure { say("Thumbnails for files kept before stopped: ${it.javaClass.simpleName}") }
             }
+            // Files to send that no draft or message names any more, removed a day after: at start, once it is over, and daily.
+            Thread.ofPlatform().daemon().name("outgoing-sweep").priority(Thread.MIN_PRIORITY).start {
+                Thread.sleep(120_000)
+                while (true) {
+                    runCatching { accounts.outgoing.sweep() }
+                        .onSuccess { if (it > 0) say("Removed $it files that were attached and no longer are") }
+                        .onFailure { say("Removing files no longer attached stopped: ${it.javaClass.simpleName}") }
+                    Thread.sleep(24 * 60 * 60_000L)
+                }
+            }
             // Fornax4j looked for again every 30 s: work held back for want of it goes on once it is found.
             val watch = ModelsWatch(models, found = modelWork::wake).start()
             Runtime.getRuntime().addShutdownHook(Thread {

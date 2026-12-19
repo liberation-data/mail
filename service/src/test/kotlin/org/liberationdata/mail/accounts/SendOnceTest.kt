@@ -192,10 +192,17 @@ class SendOnceTest {
         }
 
         /** As Compose does when Send is pressed: the draft kept as it goes, then, after Undo's wait, the send. */
-        fun compose(rev: Int = 1, html: String = "<p>Friday works.</p>", open: Boolean = true, account: String = entry.email) =
-            call("PUT", "/api/drafts/$draftId", mapOf("id" to draftId, "rev" to rev, "account" to account, "kind" to "new", "route" to "new", "to" to "tess@example.com", "subject" to "Lunch", "html" to html, "sendId" to sendId, "open" to open))
+        fun compose(rev: Int = 1, html: String = "<p>Friday works.</p>", open: Boolean = true, account: String = entry.email, attachments: List<String> = attached) =
+            call("PUT", "/api/drafts/$draftId", mapOf("id" to draftId, "rev" to rev, "account" to account, "kind" to "new", "route" to "new", "to" to "tess@example.com", "subject" to "Lunch", "html" to html, "attachments" to attachments, "sendId" to sendId, "open" to open))
 
-        fun send(vararg more: Pair<String, Any>) = call("POST", "/api/send", mapOf("to" to "tess@example.com", "subject" to "Lunch", "text" to "Friday works.", "html" to "<p>Friday works.</p>", "sendId" to sendId, "draft" to draftId, "account" to entry.email, *more))
+        /** A file attached in Compose. */
+        fun attach(name: String, content: ByteArray): String {
+            val req = HttpRequest.newBuilder(URI.create("http://127.0.0.1:$port/api/outgoing?name=${java.net.URLEncoder.encode(name, Charsets.UTF_8)}")).header("X-Mail-Secret", secret)
+                .POST(HttpRequest.BodyPublishers.ofByteArray(content)).build()
+            return json.readTree(HttpClient.newHttpClient().send(req, HttpResponse.BodyHandlers.ofString()).body())["id"].asText()
+        }
+
+        fun send(vararg more: Pair<String, Any>) = call("POST", "/api/send", mapOf("to" to "tess@example.com", "subject" to "Lunch", "text" to "Friday works.", "html" to "<p>Friday works.</p>", "sendId" to sendId, "attachments" to attached, "draft" to draftId, "account" to entry.email, *more))
 
         fun sendAgain(vararg more: Pair<String, Any>) = send("retry" to true, *more)
 
@@ -215,16 +222,26 @@ class SendOnceTest {
 
     private var homes = 0
 
+    /** The files on the message, by id, once a test has attached some. */
+    @Volatile private var attached = emptyList<String>()
+    private val content = kotlin.random.Random(1).nextBytes(150_000)
+
+    private fun filesIn(m: MimeMessage) = (m.content as jakarta.mail.internet.MimeMultipart).let { p -> (1 until p.count).map { i -> p.getBodyPart(i).let { it.fileName to it.inputStream.readAllBytes().toList() } } }
+    private val theFile get() = listOf("Πλάνο.bin" to content.toList())
+    private fun takenFiles() = taken.map { filesIn(MimeMessage(Session.getInstance(Properties()), (if (it.startsWith("{")) String(Base64.getUrlDecoder().decode(json.readTree(it).findValue("raw").asText())) else it).byteInputStream())) }
+
     /** The store as it is on the disk now, in a folder of its own: what a stop of the process at this moment leaves. */
     private fun Service.stoppedNow(): Path = Files.createDirectories(dir.resolve("home-${++homes}")).also { to ->
         for (f in home.listDirectoryEntries("mail.db*")) Files.copy(f, to.resolve(f.name))
+        home.resolve("outgoing").toFile().copyRecursively(to.resolve("outgoing").toFile())
     }
 
     private fun home() = Files.createDirectories(dir.resolve("home-${++homes}"))
 
     /** Sends, with Mail stopped at [moment], its draft [copied] to the account's Drafts before: the service started after it. The one stopped is let go its way, and told nothing to. */
-    private fun stoppedAt(moment: Moment, entry: AccountEntry, gmail: String? = null, copied: Boolean = false): Service {
+    private fun stoppedAt(moment: Moment, entry: AccountEntry, gmail: String? = null, copied: Boolean = false, withFile: Boolean = false): Service {
         val first = Service(home(), entry, gmail)
+        if (withFile) attached = listOf(first.attach("Πλάνο.bin", content))
         first.compose()
         if (copied) first.copyDrafts()
         var left: Path? = null
@@ -391,6 +408,87 @@ class SendOnceTest {
         assertEquals(502, first.send().first)
         answers = true
         Service(first.stoppedNow(), entry, gmail).asksFirst()
+    }
+
+    @Test
+    fun `with a file - stopped before it was handed over, it is sent with it`() {
+        for ((entry, gmail) in listOf(imap(Presets.ICLOUD, smtp(files = false)) to null, AccountEntry("bob@example.org") to gmail())) {
+            taken.clear()
+            val next = stoppedAt(Moment.SIGNING_IN, entry, gmail, withFile = true)
+            taken.clear()
+            assertEquals(attached, next.drafts.single()["attachments"])
+            assertEquals(200, next.sendAgain().first)
+            assertEquals(listOf(theFile), takenFiles())
+        }
+        assertEquals(theFile, filesIn(inSent().single()))
+    }
+
+    @Test
+    fun `with a file - stopped as it was handed over, it isn't sent again until the person says so, and then with it`() {
+        stoppedAt(Moment.HANDED_OVER, imap(Presets.ICLOUD, smtp(files = false)), withFile = true).asksFirst()
+        assertEquals(listOf(theFile, theFile), takenFiles())
+        assertEquals(theFile, filesIn(inSent().single()))
+    }
+
+    @Test
+    fun `with a file - stopped once it was taken, its copy in Sent has the file, which then goes`() {
+        val next = stoppedAt(Moment.TAKEN, imap(Presets.ICLOUD, smtp(files = false)), withFile = true)
+        assertTrue(next.drafts.isEmpty())
+        // No draft of the person's names it now; the message still to be filed does.
+        assertEquals(0, next.accounts.outgoing.sweep())
+        assertEquals(true, next.sendAgain().second["already"])
+        repeat(2) { next.round() }
+        assertEquals(theFile, filesIn(inSent().single()))
+        assertEquals(listOf(theFile), takenFiles())
+        assertTrue(next.store.sweepOutgoing(Long.MAX_VALUE, 0).isNotEmpty())
+        assertTrue(next.store.sweepOutgoing(Long.MAX_VALUE, Long.MAX_VALUE).isEmpty())
+    }
+
+    @Test
+    fun `changed only by its file since the try that went, it is said to have been, and kept as a draft with the file it has now`() {
+        for ((entry, gmail) in listOf(imap(Presets.ZOHO, smtp(files = true)) to null, AccountEntry("bob@example.org") to gmail())) {
+            taken.clear()
+            gmailFinds = true
+            val mail = Service(home(), entry, gmail)
+            attached = listOf(mail.attach("Πλάνο.bin", content))
+            mail.compose()
+            answers = false
+            mail.send()
+            answers = true
+            for (now in listOf(emptyList(), listOf(mail.attach("other.txt", "made-up".toByteArray())))) {
+                attached = now
+                assertEquals(200, mail.compose(rev = 2 + now.size).first)
+                val (status, body) = mail.sendAgain()
+                assertEquals(200, status, body.toString())
+                @Suppress("UNCHECKED_CAST")
+                assertEquals(now, (body["draft"] as Map<String, Any?>)["attachments"])
+            }
+            assertEquals(listOf(theFile), takenFiles())
+        }
+    }
+
+    @Test
+    fun `a file gone from the disk is said by name, and nothing is sent without it`() {
+        val mail = Service(home(), imap(Presets.ICLOUD, smtp(files = false)), null)
+        attached = listOf(mail.attach("Plan.txt", "made-up".toByteArray()))
+        mail.compose()
+        Files.delete(mail.home.resolve("outgoing").resolve(attached.single()))
+        val (status, body) = mail.send()
+        assertEquals(400 to "“Plan.txt” isn't on this computer any more, or has changed since it was attached, so nothing was sent. Remove it and attach it again.", status to body["error"])
+        assertEquals(null, body["uncertain"])
+        assertTrue(taken.isEmpty())
+        assertEquals(1, mail.drafts.size)
+        assertTrue(logged.none { "Plan" in it }, logged.toString())
+    }
+
+    @Test
+    fun `signing out takes its draft's file off this computer too`() {
+        val mail = Service(home(), imap(Presets.ICLOUD, smtp(files = false)), null)
+        attached = listOf(mail.attach("Plan.txt", "made-up".toByteArray()))
+        mail.compose()
+        assertTrue(Files.exists(mail.home.resolve("outgoing").resolve(attached.single())))
+        assertTrue(mail.accounts.remove(mail.entry.id))
+        assertEquals(0, mail.home.resolve("outgoing").listDirectoryEntries().size)
     }
 
     @Test
