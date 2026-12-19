@@ -263,6 +263,11 @@ describe('an IMAP account whose password was refused', () => {
     expect(signInProblem({ ...refused, state: 'signed-in' })).toBeNull()
   })
 
+  it('a Gmail account whose sign-in Google no longer takes has no password to ask for', async () => {
+    const { signInProblem } = await import('./accounts')
+    expect(signInProblem({ ...refused, provider: 'gmail', service: null })).toBe('Gmail no longer accepts Mail’s sign-in, so no new mail comes in. Sign in again.')
+  })
+
   it('signs in again with its address, service and data centre filled in, and the password empty', async () => {
     const { signInAgainForm } = await import('./accounts')
     const form = signInAgainForm(refused)

@@ -32,8 +32,11 @@ export interface Queued {
   readonly tries: number
 }
 
-/** What happened to a message, for the window that shows the Outbox to tell: taken back is Undo Send or Edit. */
-export type OutboxEvent = { readonly kind: 'added' | 'sent' | 'failed' | 'taken'; readonly item: Queued }
+/**
+ * What happened to a message, for the window that shows the Outbox to tell: taken back is Undo Send or Edit. `already`,
+ * with sent: an earlier try had sent it, and this one only found that out.
+ */
+export type OutboxEvent = { readonly kind: 'added' | 'sent' | 'failed' | 'taken'; readonly item: Queued; readonly already?: boolean }
 
 type Send = (message: Outgoing) => Promise<SendResult>
 
@@ -74,7 +77,7 @@ export function createOutbox({ send = sendMessage as Send, now = () => Date.now(
     if (!now) return
     if (result.sent) {
       remove(sendId)
-      watchers.forEach(w => w({ kind: 'sent', item: now }))
+      watchers.forEach(w => w({ kind: 'sent', item: now, ...(result.already ? { already: true } : {}) }))
       return
     }
     const failed: Queued = { ...now, tries: now.tries + 1, state: { k: 'failed', error: result.error, uncertain: result.uncertain } }

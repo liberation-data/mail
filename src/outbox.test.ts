@@ -35,6 +35,15 @@ describe('the Outbox', () => {
     expect(events.map(e => e.kind)).toEqual(['added', 'sent'])
   })
 
+  it('says when a retry only found that an earlier try had sent it', async () => {
+    const { box, events } = make({ sent: false, error: 'lost', uncertain: true }, { sent: true, id: 'gm1', already: true })
+    box.add(item())
+    await vi.advanceTimersByTimeAsync(10_000)
+    box.retry(message().sendId)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(events.map(e => [e.kind, e.already])).toEqual([['added', undefined], ['failed', undefined], ['sent', true]])
+  })
+
   it('gives a message back on Undo, and never sends it', async () => {
     const { box, sent } = make()
     box.add(item())

@@ -9,6 +9,7 @@
 //                   is the system's (native-menus.cjs). Off a Mac the page draws Desk's own and needs none
 //   quit()          quits Mail, as Ctrl+Q does: the app menu's Quit where the page draws the menu bar
 //   showLog()       shows the app's log file in the file manager
+//   tryAgain()      the splash's, after a failed start: starts Mail again, in the splash (#56)
 //   openFile(id, name)  Quick Look's Open: the app fetches the attachment from the service, keeps it in a folder only
 //                   you can read, and opens it in the system's app for its kind; { ok } or { error } in words
 //   onFlushDrafts(fn)  closing the window or quitting: fn saves the drafts (a promise of the ids of those the service
@@ -64,6 +65,7 @@ contextBridge.exposeInMainWorld('mailNative', {
   },
   quit: () => ipcRenderer.send('mail:quit'),
   showLog: () => ipcRenderer.send('mail:show-log'),
+  tryAgain: () => ipcRenderer.send('mail:try-again'),
   openFile: (id, name) => ipcRenderer.invoke('mail:open-file', String(id), String(name)),
   // How many messages wait in the Outbox, so closing or quitting asks first.
   outbox: count => ipcRenderer.send('mail:outbox', count),

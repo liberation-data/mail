@@ -9,6 +9,7 @@ import org.eclipse.angus.mail.imap.IMAPMessage
 import org.liberationdata.mail.gmail.GmailMessage
 import org.liberationdata.mail.gmail.Ids
 import org.liberationdata.mail.gmail.Mapping
+import org.liberationdata.mail.gmail.ParsedMessage
 import org.liberationdata.mail.store.AccountNode
 import org.liberationdata.mail.store.ImapFolderNode
 import org.liberationdata.mail.store.MailStore
@@ -46,6 +47,8 @@ class ImapSync(
     private val clock: () -> Long = System::currentTimeMillis,
     /** Deleted messages' files and search entries taken away: see [ForgetMessages]. */
     private val forget: ForgetMessages = { _, _ -> },
+    /** Told of the messages each round brings, once they are stored: see [org.liberationdata.mail.sync.NewMail]. */
+    private val arrived: (List<ParsedMessage>) -> Unit = {},
 ) : MailSync {
     override val progress = Progress()
     override val account: String = Ids.account(email, "imap")
@@ -168,8 +171,9 @@ class ImapSync(
             var lastUid = maxOf(state!!.lastUid ?: 0, heldByUid.keys.maxOrNull() ?: 0)
             for (batch in missing.chunked(batchSize)) {
                 check()
-                val fetched = fetchHeaders(f, role, uidValidity, batch)
-                store.saveFetched(account, fetched.map { Mapping.parse(account, it) })
+                val fetched = fetchHeaders(f, role, uidValidity, batch).map { Mapping.parse(account, it) }
+                store.saveFetched(account, fetched)
+                arrived(fetched)
                 progress.fetchedThisRun.addAndGet(fetched.size.toLong())
                 lastUid = maxOf(lastUid, batch.max())
                 state = state!!.copy(lastUid = lastUid, lastSyncAt = clock())
