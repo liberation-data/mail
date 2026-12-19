@@ -1042,6 +1042,8 @@ describe('drafts: made elsewhere (#43)', () => {
   it('a plain-text body becomes the editor\'s paragraphs, every character escaped', () => {
     expect(textHtml('Hi <b>Tess</b> & co\nSee you')).toBe('<p>Hi &lt;b&gt;Tess&lt;/b&gt; &amp; co</p><p>See you</p>')
     expect(textOf(textHtml('a < b'))).toBe('a < b')
+    // Indents and columns, which HTML would run together.
+    expect(textHtml('  if x\n\ty  = 1')).toBe('<p>\u00a0 if x</p><p>\u00a0\u00a0\u00a0 y\u00a0 = 1</p>')
   })
 
   it('a copy kept in storage may name the draft it came from, as text or nothing', () => {
@@ -1073,6 +1075,20 @@ describe('drafts: opened from one made elsewhere (#43)', () => {
     expect(draftFromElsewhere(message.id, { thread, message: logo })).toMatchObject({ server: null, html: logo.html })
   })
 
+  it("doesn't adopt one with a table, struck-out or raised text: Compose would make 10|20 and 10⁶ read as 10 20 and 106", () => {
+    for (const html of ['<table><tr><td>10</td></tr></table>', '<p>10<sup>6</sup></p>', '<p>H<sub>2</sub>O</p>', '<p><s>No</s> Yes</p>', '<p><del>No</del></p>', '<p><strike>No</strike></p>', '<p><span style="text-decoration: line-through">No</span></p>']) {
+      expect(draftFromElsewhere(message.id, { thread, message: { ...message, html } })?.server, html).toBeNull()
+    }
+    for (const html of ['<span style="color:red">Hi</span>', '<p><strong>Hi</strong> <small>there</small></p>']) {
+      expect(draftFromElsewhere(message.id, { thread, message: { ...message, html } })?.server, html).toBe(message.id)
+    }
+  })
+
+  it("has its own subject, not its conversation's, and none when it has none", () => {
+    expect(draftFromElsewhere(message.id, { thread, message: { ...message, written: { subject: 'Fwd: From the phone', to: '', cc: '' } } })?.subject).toBe('Fwd: From the phone')
+    expect(draftFromElsewhere(message.id, { thread: { ...thread, subject: '(no subject)' }, message: { ...message, written: { subject: '', to: '', cc: '' } } })?.subject).toBe('')
+  })
+
   it('is nothing for another route', () => {
     expect(draftFromElsewhere(null, { thread, message })).toBeUndefined()
     expect(draftFromElsewhere(message.id, undefined)).toBeUndefined()
@@ -1091,5 +1107,28 @@ describe('drafts: one finished on another device (#43)', () => {
     await drafts.refresh()
     expect(drafts.items.map(d => d.id).sort()).toEqual(ids.slice(1))
     await drafts.remove(ids[2]!)
+  })
+  it('asking for the list undoes nothing done while it is asked for: a Discard, its Undo, a save, one opened', async () => {
+    const mem = memoryBackend()
+    const ids = ['a-0000000000000001', 'b-0000000000000001', 'c-0000000000000001', 'd-0000000000000001']
+    for (const id of ids) mem.kept.set(id, draft({ id, open: false, modifiedAt: 1 }))
+    let answer = (_: Draft[]) => {}
+    let asking = false
+    const drafts = createDrafts({ backend: { ...mem, list: () => (asking ? new Promise(r => (answer = r)) : mem.list()) } })
+    await drafts.load()
+    asking = true
+    const asked = drafts.refresh()
+    const [discarded, undone, saved, opened] = ids as [string, string, string, string]
+    await drafts.remove(discarded)
+    await drafts.remove(undone)
+    for (const id of [undone, saved]) {
+      drafts.change(id, () => draft({ id, open: false, subject: 'Newer' }))
+      await drafts.flush(id)
+    }
+    drafts.opened(opened)
+    // The service's list as it was before any of it, holding none but the one discarded.
+    answer([draft({ id: discarded, open: false })])
+    await asked
+    expect(drafts.items.map(d => d.id).sort()).toEqual([undone, saved, opened])
   })
 })

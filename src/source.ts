@@ -142,6 +142,8 @@ export const thumbUrl = (id: string) => `/api/attachments/${encodeURIComponent(i
 /** A PDF's pages for Quick Look: how many (`/pages`), and each drawn (`/pages/<n>`). */
 export const pagesUrl = (id: string, n?: number) => `/api/attachments/${encodeURIComponent(id)}/pages${n === undefined ? '' : `/${n}`}`
 
+const addresses = (people: readonly PersonJson[]): string => people.map(p => p.email).join(', ')
+
 const KINDS: ReadonlySet<Attachment['kind']> = new Set(['photo', 'pdf', 'text', 'file'])
 
 export function toAttachment(a: AttachmentJson): Attachment {
@@ -196,7 +198,7 @@ export function toThreads(pages: readonly ThreadsJson[]): { threads: Thread[]; p
         return { id, from: idOf(from), ...(fromName ? { fromName } : {}), to: ids.length ? ids : [ME], ...(cc.length ? { cc } : {}), at: at(when), body: body ?? '', loaded: false, ...(attachments ? { attachments } : {}), ...(messageId ? { messageId } : {}), ...(picture && /^[0-9a-f]{64}$/.test(picture) ? { picture: senderPictureUrl(picture) } : {}) }
       }
       const messages: Message[] = t.messages.length
-        ? t.messages.map(m => ({ ...message(m.id, m.from, m.to, m.at, m.snippet, m.attachments, m.messageId, m.cc, m.picture), ...(typeof m.first === 'boolean' ? { first: m.first } : {}), ...(m.draft === true ? { draft: true } : {}) }))
+        ? t.messages.map(m => ({ ...message(m.id, m.from, m.to, m.at, m.snippet, m.attachments, m.messageId, m.cc, m.picture), ...(typeof m.first === 'boolean' ? { first: m.first } : {}), ...(m.draft === true ? { draft: true, written: { subject: m.subject ?? '', to: addresses(m.to), cc: addresses(m.cc) } } : {}) }))
         : [message(t.latest.id ?? `${t.id}:latest`, t.latest.from, t.latest.to, t.latest.at, t.latest.snippet)]
       const also = [...(t.inSent && t.mailbox !== 'sent' ? ['sent' as const] : []), ...(t.inDrafts && t.mailbox !== 'drafts' ? ['drafts' as const] : [])]
       threads.push({
@@ -388,7 +390,11 @@ export function connectEvents(
     const wanted = kind === 'mail' ? ids : ids.filter(id => threadById(id))
     if (wanted.length)
       refreshThreads(wanted, fetcher)
-        .then(sawMail)
+        .then(() => {
+          sawMail()
+          // Opened before the service could fetch its bodies: they may be what came.
+          for (const id of wanted) if (unfetched.has(id)) void loadBodies(id, fetcher)
+        })
         .catch(err => console.warn('Changed threads could not be loaded.', err))
   })
   es.addEventListener('error', () => {
@@ -404,6 +410,8 @@ export function connectEvents(
 // ---- bodies ----------------------------------------------------------------------------------------------------
 
 const bodiesLoading = new Map<string, Promise<void>>()
+/** Threads opened with a body the service couldn't fetch then: asked for again once it says content came (`connectEvents`). */
+const unfetched = new Set<string>()
 
 /** The bodies of a thread's messages, once: the service fetches any it hasn't yet, ahead of its background work. */
 export function loadBodies(threadId: string, fetcher: typeof fetch = fetch): Promise<void> {
@@ -412,7 +420,11 @@ export function loadBodies(threadId: string, fetcher: typeof fetch = fetch): Pro
   const running = bodiesLoading.get(threadId)
   if (running) return running
   const p = getJson<{ messages: readonly BodyJson[] }>(fetcher, `/api/threads/${encodeURIComponent(threadId)}/bodies`)
-    .then(({ messages }) => setBodies(threadId, bodyPatches(messages)))
+    .then(({ messages }) => {
+      setBodies(threadId, bodyPatches(messages))
+      if (messages.some(b => !b.fetched)) unfetched.add(threadId)
+      else unfetched.delete(threadId)
+    })
     .catch(e => console.warn('Bodies could not be loaded.', e))
     .finally(() => bodiesLoading.delete(threadId))
   bodiesLoading.set(threadId, p)
@@ -427,7 +439,7 @@ export function bodyPatches(messages: readonly BodyJson[]): Map<string, Partial<
       {
         ...(b.text ? { body: b.text } : {}),
         ...(b.html ? { html: b.html, remoteImages: b.remoteImages } : {}),
-        // Not fetched now (the server away): still the snippet, and asked for again when the thread is next opened.
+        // Not fetched now (the server away): still the snippet, and asked for again when the thread is next opened, or the service has it.
         loaded: b.fetched,
       },
     ]),

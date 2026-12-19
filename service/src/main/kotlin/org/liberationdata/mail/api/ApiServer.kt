@@ -803,14 +803,16 @@ class ApiServer(
         val ms = store.messagesOf(listOf(t.id)).filter { shownIn(it, t) }.takeLast(500)
         runCatching { contentOf(t.account)?.bodiesNow(ms.map { it.id }) }
         val bodies = store.bodies(ms.map { it.id })
-        val fetched = store.messages(ms.map { it.id }).associate { it.id to it.bodyFetched }
+        // One whose body can't be had (gone, or refused: false) has its snippet, all there is to read; a draft doesn't count as
+        // fetched then, as Compose would open those first words as the whole of it.
+        val fetched = store.messages(ms.map { it.id }).associate { it.id to (it.bodyFetched == true || (it.bodyFetched == false && Gmail.DRAFT !in it.labelIds.orEmpty())) }
         val atts = store.attachmentsOf(ms.map { it.id })
         return ms.map { m ->
             val b = bodies[m.id]
             val byCid = atts[m.id].orEmpty().filter { it.contentId != null }.associateBy { it.contentId!!.lowercase() }
             val safe = b?.htmlFile?.let { files?.html(it) }
                 ?.let { html -> HtmlSafety.sanitize(html) { cid -> byCid[cid.lowercase()]?.let { contentUrl(it.id) } } }
-            BodyJson(m.id, b?.text, safe?.html, safe?.remoteImages == true, fetched[m.id] != null)
+            BodyJson(m.id, b?.text, safe?.html, safe?.remoteImages == true, fetched[m.id] == true)
         }
     }
 

@@ -89,6 +89,11 @@ export interface Message {
   readonly first?: boolean
   /** Real mail: a draft in the account's Drafts, made elsewhere (another device, the provider's web mail): opens in Compose (#43). */
   readonly draft?: boolean
+  /**
+   * Such a draft's own subject ('' for none) and addresses, as Compose opens it: the thread's subject is its
+   * conversation's, or "(no subject)", and in `to` the account's own addresses are ME, as is no one.
+   */
+  readonly written?: { readonly subject: string; readonly to: string; readonly cc: string }
 }
 
 export interface Thread {

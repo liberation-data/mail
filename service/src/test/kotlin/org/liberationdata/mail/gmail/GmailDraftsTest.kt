@@ -480,7 +480,7 @@ class GmailDraftsTest {
 
     @Test
     fun `a draft made elsewhere to an address this one dropped isn't replaced by it, both are kept`() {
-        // Written on the phone to the account's own address, which Compose can't tell from no one and leaves out.
+        // Written on the phone to the account's own address, taken out of To here.
         drafts["r-web"] = "m-web" to "Message-ID: <web-3@mail.gmail.com>\r\nTo: me@example.com\r\nSubject: Note to self\r\n"
         val made = GmailMessage("m-web", "gt-web", listOf("DRAFT"), "s", 1000, 100, "text/plain", mapOf("from" to "me@example.com", "to" to "me@example.com", "subject" to "Note to self", "message-id" to "<web-3@mail.gmail.com>"))
         store.saveFetched(acct, listOf(Mapping.parse(acct, made)))

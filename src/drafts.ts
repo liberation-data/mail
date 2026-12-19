@@ -276,10 +276,11 @@ export const sameContent = (a: Draft, b: Draft): boolean =>
   a.subject === b.subject && a.html === b.html && a.sendId === b.sendId && a.open === b.open &&
   a.attachments.length === b.attachments.length && a.attachments.every((x, i) => x === b.attachments[i])
 
-/** Plain text as the editor's HTML: each line a paragraph, every character escaped. */
+/** Plain text as the editor's HTML: each line a paragraph, every character escaped, its indents and columns kept. */
 export function textHtml(text: string): string {
   const escape = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
-  return text.split(/\r?\n/).map(line => `<p>${escape(line)}</p>`).join('')
+  const spaced = (s: string) => s.replace(/\t/g, '    ').replace(/^ | (?= )/g, '\u00a0')
+  return text.split(/\r?\n/).map(line => `<p>${escape(spaced(line))}</p>`).join('')
 }
 
 /** The words of a draft's HTML, for its row in Drafts and to tell whether it is blank. */
@@ -658,22 +659,27 @@ export const draftIdOf = (route: string): string | null => (route.startsWith('dr
 export const serverDraftRoute = (messageId: string) => `server-draft:${messageId}`
 export const serverDraftOf = (route: string): string | null => (route.startsWith('server-draft:') ? route.slice(13) || null : null)
 
+/** What a draft's HTML may hold that Compose can't, changing what it says: 10⁶ would read 106, and struck-out words as meant. */
+const LOST = /<(img|table|s|strike|del|sub|sup)\b|line-through/i
+/** A table's cells, each a line of its own: Compose has no tables, and would run 10 and 20 together as 1020. */
+const cellsApart = (html: string) => html.replace(/<t[dh]\b[^>]*>/gi, '$&<div>').replace(/<\/t[dh]>/gi, '</div>$&')
+
 /**
  * Compose's fields from a draft made elsewhere (#43), [held] as the store holds its message, and the draft to adopt
  * (`server`): none while its body hasn't come (the snippet), as its copy would put that in place of the whole text; nor
- * when it shows a picture from the web (a signature's logo), which Compose can't hold and the copy would drop.
+ * when Compose can't hold what it says (LOST: a picture from the web, as a signature's logo), which the copy would drop.
  */
 export function draftFromElsewhere(id: string | null, held: { readonly thread: Thread; readonly message: Message } | undefined) {
   if (!id || !held) return undefined
   const m = held.message
   const cc = (m.cc ?? []).filter(p => p !== ME)
   return {
-    server: m.loaded === false || /<img\b/i.test(m.html ?? '') ? null : id,
+    server: m.loaded === false || LOST.test(m.html ?? '') ? null : id,
     account: held.thread.account ?? null,
-    to: m.to.filter(p => p !== ME && !cc.includes(p)).join(', '),
-    cc: cc.join(', '),
-    subject: held.thread.subject,
-    html: m.html ?? textHtml(m.body),
+    to: m.written?.to ?? m.to.filter(p => p !== ME && !cc.includes(p)).join(', '),
+    cc: m.written?.cc ?? cc.join(', '),
+    subject: m.written?.subject ?? held.thread.subject,
+    html: m.html ? cellsApart(m.html) : textHtml(m.body),
   }
 }
 

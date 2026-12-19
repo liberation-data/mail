@@ -213,6 +213,22 @@ describe('Compose, in its window', () => {
     act(() => mergeThreads([], ['t-web']))
   })
 
+  it('a draft made elsewhere, changed and closed, opens again with its Cc, and is sent to it', async () => {
+    const made: Thread = { ...THREADS[0]!, id: 't-web', mailbox: 'drafts', subject: 'From the phone', messages: [{ id: 'm-web', from: 'me', to: ['tess@example.org'], cc: ['sam@example.org'], at: '2026-12-19T08:00:00Z', body: 'Hi both', draft: true }] }
+    act(() => mergeThreads([made]))
+    const first = open('server-draft:m-web')
+    type(first.form(), 'Subject', 'Changed')
+    act(() => desk.close(first.id))
+    await waitFor(() => expect(drafts.items).toHaveLength(1))
+    expect(drafts.items[0]).toMatchObject({ cc: 'sam@example.org', server: 'm-web', open: false })
+    const again = open(`draft:${drafts.items[0]!.id}`)
+    expect(field(again.form(), 'Cc').value).toBe('sam@example.org')
+    fireEvent.submit(again.form())
+    await waitFor(() => expect(outbox.items).toHaveLength(1))
+    expect(outbox.items[0]!.message).toMatchObject({ cc: 'sam@example.org', subject: 'Changed' })
+    act(() => mergeThreads([], ['t-web']))
+  })
+
   it("a draft made elsewhere whose text doesn't come isn't opened with its first words alone", async () => {
     const made: Thread = { ...THREADS[0]!, id: 't-web', mailbox: 'drafts', subject: 'From the phone', messages: [{ id: 'm-web', from: 'me', to: ['tess@example.org'], at: '2026-12-19T08:00:00Z', body: 'Hi Te', draft: true, loaded: false }] }
     act(() => mergeThreads([made]))
@@ -238,5 +254,30 @@ describe('Compose, in its window', () => {
       vi.unstubAllGlobals()
       act(() => mergeThreads([], ['t-web']))
     }
+  })
+  it("a draft made elsewhere that went while its text was asked for isn't opened as a blank message", async () => {
+    const made: Thread = { ...THREADS[0]!, id: 't-web', mailbox: 'drafts', subject: 'From the phone', messages: [{ id: 'm-web', from: 'me', to: ['tess@example.org'], at: '2026-12-19T08:00:00Z', body: 'Hi Te', draft: true, loaded: false }] }
+    act(() => mergeThreads([made]))
+    vi.stubGlobal('fetch', async () => {
+      act(() => mergeThreads([], ['t-web']))
+      return Response.json({ messages: [] })
+    })
+    try {
+      fireEvent.click(screen.getAllByText('Drafts')[0]!)
+      fireEvent.contextMenu(screen.getAllByText('From the phone')[0]!)
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Open draft' }))
+      await waitFor(() => expect(screen.getByText(/Mail couldn’t get this draft’s text/)).toBeTruthy())
+      expect(document.querySelector('form.compose')).toBeNull()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it("a draft made elsewhere with a table keeps its cells apart in the message", () => {
+    const made: Thread = { ...THREADS[0]!, id: 't-web', mailbox: 'drafts', subject: 'Prices', messages: [{ id: 'm-web', from: 'me', to: ['tess@example.org'], at: '2026-12-19T08:00:00Z', body: '10 20', html: '<table><tbody><tr><td>10</td><th width="9">20</th></tr><tr><td>30</td></tr></tbody></table>', draft: true }] }
+    act(() => mergeThreads([made]))
+    const { form } = open('server-draft:m-web')
+    expect([...form().querySelectorAll('.ProseMirror p')].map(p => p.textContent)).toEqual(['10', '20', '30'])
+    act(() => mergeThreads([], ['t-web']))
   })
 })

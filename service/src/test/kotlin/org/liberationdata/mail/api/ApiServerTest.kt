@@ -196,6 +196,17 @@ class ApiServerTest {
         assertTrue("""src="/api/attachments/${enc("${Ids.message(acct, "m2")}:a:2")}/content"""" in html, html)
     }
 
+    @Suppress("UNCHECKED_CAST")
+    @Test
+    fun `a message whose body can't be had counts as fetched, so its snippet is all there is, but a draft doesn't, so it isn't opened as if whole`() {
+        val parsed = Mapping.parse(acct, GmailMessage("d1", "t4", listOf("DRAFT"), "Hi Te", 4000, 100, "text/plain", mapOf("from" to "me@example.com", "subject" to "From the phone")))
+        store.saveFetched(acct, listOf(parsed))
+        store.markBodyless(listOf(Ids.message(acct, "d1"), Ids.message(acct, "m4")))
+        fun fetched(thread: String) = (get("/api/threads/${enc(Ids.thread(acct, thread))}/bodies").second["messages"] as List<Map<String, Any?>>).single()["fetched"]
+        assertEquals(true, fetched("t3"))
+        assertEquals(false, fetched("t4"))
+    }
+
     @Test
     fun `files are served so they can do no harm here`() {
         val m2 = Ids.message(acct, "m2")

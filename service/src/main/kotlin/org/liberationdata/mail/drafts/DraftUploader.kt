@@ -277,8 +277,7 @@ class DraftUploader(
     /**
      * Whether Mail's copy can stand in for draft [m] made elsewhere without dropping anything: its copy holds only text
      * and HTML (no files, no inline pictures), isn't a reply (Compose opens one made elsewhere as a new message), and
-     * every address [m] goes to is still one draft [d] goes to (the page can't tell a draft to the account's own address
-     * from one to no one, and leaves the address out). Else it isn't adopted: the server's draft stays as it is, and this one is a copy of its own. A Bcc is the
+     * every address [m] goes to is still one draft [d] goes to. Else it isn't adopted: the server's draft stays as it is, and this one is a copy of its own. A Bcc is the
      * provider's to look for ([DraftServer.adopt]): it isn't stored.
      *
      * Its body must have been read, and whole ([ContentFetcher.MAX_TEXT]): else Compose had only the start of it, and
