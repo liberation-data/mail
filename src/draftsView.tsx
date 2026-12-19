@@ -3,11 +3,11 @@
  * Compose window. Opening one resumes it; Delete draft deletes it, with Undo.
  */
 import { useId, useRef } from 'react'
-import { Button, menuAction, useContextMenu, useToast } from '@liberation-data/desk/react'
+import { Button, menuAction, useCommand, useContextMenu, useToast } from '@liberation-data/desk/react'
 import { Icon } from './icons'
 import { closedDrafts, draftRoute, drafts as appDrafts, textOf, useDrafts } from './drafts'
 import type { Draft, DraftInput, Drafts } from './drafts'
-import { When } from './ui'
+import { Commands, CONVERSATION_COMMANDS, When } from './ui'
 
 /** Who a draft goes to, as its row shows it. */
 export const draftTo = (d: Draft): string => d.to.trim() || 'No recipients'
@@ -45,6 +45,9 @@ function DraftRow({ draft, onOpen, onDelete: deleteIt }: { readonly draft: Draft
     deleteIt()
     setTimeout(() => next?.focus())
   }
+  // With the keyboard here the menus and their keys act on this draft, or are off (#96).
+  useCommand(Commands.trash, onDelete, { at: row })
+  for (const command of CONVERSATION_COMMANDS) useCommand(command, () => {}, { at: row, enabled: false })
   const { target, menu } = useContextMenu({
     label: 'Draft',
     items: () => [menuAction('Open', onOpen), menuAction('Delete draft', onDelete)],

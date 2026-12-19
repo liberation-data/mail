@@ -2,7 +2,9 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { App, desk } from './app'
+import { drafts } from './drafts'
 import { passKeys } from './mailHtml'
+import { outbox } from './outbox'
 import { allThreads } from './store'
 
 /* Search over the list, and New message at the top of the sidebar (#64), in the app's own window. */
@@ -154,6 +156,94 @@ describe('the Mail window', () => {
       for (const repeat of [false, true, true]) act(() => void page.dispatchEvent(new KeyboardEvent('keydown', { ...ARCHIVE, ctrlKey: true, bubbles: true, cancelable: true, repeat })))
       expect(rows()).toBe(before - 1)
       undo()
+    })
+  })
+
+  describe('in Drafts and the Outbox, the Message menu and its keys act on what has the keyboard (#96)', () => {
+    const TRASH = { key: 'Backspace', code: 'Backspace' }
+    const places = () => allThreads().map(t => [t.id, t.mailbox, t.flagged, t.unread])
+    const written = () => screen.queryAllByRole('button', { name: 'Open draft' })
+    const selected = () => screen.queryByRole('option', { selected: true })?.id
+    /** The Message menu's items that can be chosen, opened by the pointer, which leaves the keyboard where it is. */
+    const offered = () => {
+      const title = screen.getByRole('menuitem', { name: 'Message' })
+      fireEvent.click(title)
+      const on = within(screen.getByRole('menu')).getAllByRole('menuitem').filter(i => i.getAttribute('aria-disabled') !== 'true').map(i => i.textContent)
+      fireEvent.click(title)
+      return on
+    }
+    const keep = (id: string, subject: string) =>
+      drafts.change(id, () => ({ id, account: null, kind: 'new', route: 'new', threadId: null, inReplyTo: null, to: '', cc: '', bcc: '', subject, html: '<p>Words</p>', attachments: [], sendId: null, open: false, modifiedAt: 1 }))
+
+    beforeEach(async () => {
+      keep('a-0000000000000001', 'One')
+      keep('b-0000000000000001', 'Two')
+      await act(() => drafts.flushAll())
+      fireEvent.click(screen.getAllByRole('option')[0]!)
+      mailbox(/^Drafts/)
+    })
+    afterEach(() => act(() => drafts.items.forEach(d => void drafts.remove(d.id))))
+
+    it('on a draft written here, only Move to Trash can act, and deletes it as its button does, with Undo', async () => {
+      // The conversation selected below it, which they acted on.
+      const below = selected()
+      expect(below).toBeTruthy()
+      const before = places()
+      act(() => written()[0]!.focus())
+      expect(offered()).toEqual([expect.stringMatching(/^Move to Trash/)])
+      for (const init of [
+        { key: 'A', code: 'KeyA', shiftKey: true },
+        { key: 'L', code: 'KeyL', shiftKey: true },
+        { key: 'M', code: 'KeyM', shiftKey: true },
+        { key: 'R', code: 'KeyR', shiftKey: true },
+        { key: 'F', code: 'KeyF', shiftKey: true },
+        { key: 'ArrowDown', code: 'ArrowDown', altKey: true },
+      ]) key(init)
+      expect(places()).toEqual(before)
+      expect(composing()).toEqual([])
+      expect(selected()).toBe(below)
+      expect(written()).toHaveLength(2)
+
+      // Held, it deletes one.
+      key(TRASH)
+      key({ ...TRASH, repeat: true })
+      expect(written()).toHaveLength(1)
+      expect(places()).toEqual(before)
+      await waitFor(() => expect(document.activeElement).toBe(written()[0]))
+      expect(screen.getByText('Draft deleted.')).toBeTruthy()
+      fireEvent.click(screen.getByRole('button', { name: 'Undo' }))
+      expect(written()).toHaveLength(2)
+    })
+
+    it('with the keyboard in the list below, they act on the conversation selected there', () => {
+      act(() => screen.getByRole('listbox').focus())
+      const at = selected()!.replace(/^row-/, '')
+      expect(offered()).toEqual(expect.arrayContaining([expect.stringMatching(/^Archive/), expect.stringMatching(/^Reply/)]))
+      key(TRASH)
+      expect(allThreads().find(t => t.id === at)!.mailbox).toBe('trash')
+      expect(written()).toHaveLength(2)
+      key({ key: 'z', code: 'KeyZ' })
+    })
+
+    it('with nothing selected, and in the Outbox, none can act: not on the conversation chosen in the mailbox before', () => {
+      const before = places()
+      const none = () => {
+        expect(selected()).toBeUndefined()
+        expect(offered()).toEqual([])
+        key(TRASH)
+        key({ key: 'A', code: 'KeyA', shiftKey: true })
+        expect(places()).toEqual(before)
+      }
+      // Unread picks nothing, and no draft in the made-up mail is unread.
+      fireEvent.click(screen.getByRole('radio', { name: 'Unread' }))
+      none()
+      fireEvent.click(screen.getByRole('radio', { name: 'All' }))
+      mailbox(/^Inbox/)
+      fireEvent.click(screen.getAllByRole('option')[0]!)
+      act(() => outbox.add({ message: { to: 'tess@example.org', subject: 'Hi', text: 'Hello', html: '<p>Hello</p>', sendId: 'id-0000000000000001' }, route: 'new', toShown: 'Tess Calder' }))
+      mailbox(/^Outbox/)
+      none()
+      act(() => void outbox.takeBack('id-0000000000000001'))
     })
   })
 
