@@ -212,7 +212,9 @@ export function MailWindow({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [searchesService, searchFilters])
   const hits = useMemo(() => {
-    if (!searchesService || remote?.filters !== searchFilters) return localHits
+    // With no words, what the service found is in the store, so among the threads here: its answer alone would lose
+    // what is here but not in it (an unread one below the sender's newest 200).
+    if (!searchesService || !searchFilters?.topic.length || remote?.filters !== searchFilters) return localHits
     // The threads as they are now (read since, flagged since), not as they were found.
     return remote.hits.map(h => ({ ...h, thread: threads.find(t => t.id === h.thread.id) ?? h.thread }))
   }, [searchesService, remote, searchFilters, localHits, threads])

@@ -433,6 +433,17 @@ describe('Mail opens where it was left', () => {
     expect(vi.mocked(fetch).mock.calls.map(c => decodeURIComponent(String(c[0]))).filter(u => u.startsWith('/api/search'))).toEqual(['/api/search?q=&limit=200&from=zoe@example.net'])
   })
 
+  it("what is here already stays when the service's answer lacks it: an unread one below a sender's newest 200", async () => {
+    mail[4]!.unread = true
+    finds(0, 1)
+    await start()
+    await searchFor('unread from:zoe@example.net')
+    expect(listedNow()).toEqual(['in4'])
+    await waitFor(() => expect(vi.mocked(fetch).mock.calls.some(c => String(c[0]).startsWith('/api/search'))).toBe(true))
+    await settle()
+    expect(listedNow()).toEqual(['in4'])
+  })
+
   it('leaving a search selects what was selected before it, or the row that took its place, and reads nothing (issue #110)', async () => {
     mail[1]!.unread = mail[2]!.unread = mail[3]!.unread = true
     finds(1, 5)

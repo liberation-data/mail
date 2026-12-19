@@ -6,7 +6,7 @@ import type { Change, ViewId } from './store'
 import type { Draft } from './drafts'
 import type { Filters, Hit } from './search'
 import type { MediaKind } from './others'
-import { inSpan } from './search'
+import { inSpan, isFrom } from './search'
 import { shownName } from './senderCheck'
 import { placeOfId } from './selection'
 import { whereLeft } from './whereLeft'
@@ -588,11 +588,11 @@ export function bodyPatches(messages: readonly BodyJson[]): Map<string, Partial<
 
 // ---- search ----------------------------------------------------------------------------------------------------
 
-/** The addresses a search is for mail from, as the service knows them: yours are under ME here, the one named or each. */
+/** The addresses a search is for mail from, as the service knows them (it takes 20): yours are under ME here, the one named or each. */
 export const searchedFrom = (filters: Filters): readonly string[] => {
   if (!filters.from) return []
   const { label, ids } = filters.from
-  return ids.flatMap(id => (id !== ME ? [id] : ownAddresses().has(label) ? [label] : [...ownAddresses()])).filter(a => a.includes('@'))
+  return ids.flatMap(id => (id !== ME ? [id] : ownAddresses().has(label) ? [label] : [...ownAddresses()])).filter(a => a.includes('@')).slice(0, 20)
 }
 
 /**
@@ -627,7 +627,7 @@ export function toHits(hits: readonly HitJson[], filters: Filters, keep?: Readon
     if (filters.unread && !thread.unread && !keep?.has(thread.id)) continue
     if (filters.flagged && !thread.flagged) continue
     const from = h.from ? ((h.from.email.toLowerCase() === me || mine.has(h.from.email.toLowerCase())) ? ME : h.from.email.toLowerCase()) : UNKNOWN
-    if (filters.from && !thread.messages.some(m => filters.from!.ids.includes(m.from))) continue
+    if (filters.from && !thread.messages.some(m => isFrom(m, filters.from!))) continue
     if (filters.since && !thread.messages.some(m => inSpan(new Date(m.at), filters.since!))) continue
     const found = h.files ? new Set(h.files) : null
     const files = thread.messages

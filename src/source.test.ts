@@ -1020,7 +1020,7 @@ describe('the service, live', () => {
     }
     const { f, asked } = fakeFetch({
       '/api/threads?place=': () => ({ ...page([], null), me: 'me@example.org', mine: ['me@example.org', 'Work@example.org'] }),
-      '/api/search': url => ({ hits: url.includes('me%40') ? [sent('h1', 'me@example.org'), sent('h2', 'work@example.org')] : [sent('h2', 'work@example.org')] }),
+      '/api/search': url => ({ hits: url.includes('me%40') || url.includes('q=kiwi') ? [sent('h1', 'me@example.org'), sent('h2', 'work@example.org')] : [sent('h2', 'work@example.org')] }),
     })
     await source.loadFromService(f)
     const { understand } = await import('./search')
@@ -1028,6 +1028,18 @@ describe('the service, live', () => {
     expect(await search('from me')).toEqual(['h1', 'h2'])
     expect(await search('from:work@example.org')).toEqual(['h2'])
     expect(asked.filter(u => u.startsWith('/api/search')).map(u => decodeURIComponent(u.split('&from=')[1]!))).toEqual(['me@example.org,work@example.org', 'work@example.org'])
+    // With words too, and in the threads already here: from that address only.
+    expect(await search('from:work@example.org kiwi')).toEqual(['h2'])
+    const { search: here } = await import('./search')
+    expect(here(store.allThreads(), understand('from:work@example.org')).map(h => h.thread.id)).toEqual(['h2'])
+    expect(here(store.allThreads(), understand('from me')).length).toBe(2)
+  })
+
+  it('asks for the 20 addresses the service takes, however many senders a word names', async () => {
+    const { f, asked } = fakeFetch({ '/api/search': () => ({ hits: [] }) })
+    const ids = Array.from({ length: 900 }, (_, i) => `person${i}@example.org`)
+    await source.searchService({ from: { label: 'Example', ids }, topic: [] }, undefined, f)
+    expect(decodeURIComponent(asked[0]!.split('&from=')[1]!).split(',')).toEqual(ids.slice(0, 20))
   })
 
   it('searches every body on the service, narrowed here by what it does not filter', async () => {

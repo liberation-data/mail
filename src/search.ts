@@ -1,5 +1,5 @@
 import { currentTime, knownPeople, ME, ownAddresses, person } from './data'
-import type { Attachment, Thread } from './data'
+import type { Attachment, Message, Thread } from './data'
 import { latest, newestFirst } from './store'
 
 /*
@@ -185,6 +185,10 @@ function closeness(text: string, topic: readonly string[]): number {
 /** What a picture or file is searched by: the vision model's caption and tags. */
 const described = (a: Attachment) => `${a.caption ?? ''} ${a.tags.join(' ')}`
 
+/** Whether a message is from whom a search names: by one of your own addresses, from that one, not the others ME has. */
+export const isFrom = (m: Message, from: NonNullable<Filters['from']>): boolean =>
+  from.ids.includes(m.from) && (m.from !== ME || !ownAddresses().has(from.label) || m.header?.from?.email.toLowerCase() === from.label)
+
 /**
  * The threads that match, best first. `keep` names threads that stay in an unread search though they have
  * since been read (the one being shown), so showing a result doesn't make it vanish.
@@ -196,7 +200,7 @@ export function search(threads: readonly Thread[], filters: Filters, keep?: Read
     if (filters.unread && !thread.unread && !keep?.has(thread.id)) continue
     if (filters.flagged && !thread.flagged) continue
     const messages = thread.messages.filter(
-      m => (!filters.from || filters.from.ids.includes(m.from)) && (!filters.since || inSpan(new Date(m.at), filters.since)),
+      m => (!filters.from || isFrom(m, filters.from)) && (!filters.since || inSpan(new Date(m.at), filters.since)),
     )
     if (!messages.length) continue
     const files = messages.flatMap(m => m.attachments ?? []).filter(a => !filters.has || filters.has === 'attachment' || a.kind === filters.has)
