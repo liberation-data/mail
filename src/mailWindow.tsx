@@ -434,6 +434,9 @@ export function MailWindow({
   useEffect(() => {
     const ids = listed.map(t => t.id)
     setAnchor(a => {
+      // Changed since this render: a key pressed as it was drawn, before this ran. These rows are the ones before it,
+      // and would let go of the conversation it goes on to; the render it brings settles it by its own (#129).
+      if (a !== anchor) return a
       const at = placed(a)
       const next = settled(ids, at, listName, rowsPending, inPlace.map(t => t.id))
       return next === at ? a : next

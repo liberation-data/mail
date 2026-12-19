@@ -544,6 +544,32 @@ describe('Mail opens where it was left', () => {
     expect(listedNow()).toEqual(['in4'])
   })
 
+  it.each([0, 1, 2, 4])('Delete %i ms after a search is drawn: the place behind it goes on to the next message (issue #129)', async ms => {
+    finds(1, 5)
+    await start()
+    fireEvent.click(row('in1'))
+    await settle()
+    // As the search's rows are drawn, and before React runs that drawing's effects: as a key pressed just then.
+    let pressed = false
+    const drawn = new MutationObserver(() => {
+      if (pressed || selected()[0] !== 'in1' || rows().length !== 2) return
+      pressed = true
+      const press = (left: number): unknown => {
+        if (left) return setTimeout(() => press(left - 1), 1)
+        mail[1]!.place = 'trash'
+        return document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Backspace', code: 'Backspace', ctrlKey: true, bubbles: true, cancelable: true }))
+      }
+      press(ms)
+    })
+    drawn.observe(document.body, { subtree: true, childList: true, attributes: true })
+    fireEvent.change(screen.getByLabelText('Search mail'), { target: { value: 'elsewhere' } })
+    await waitFor(() => expect(mail[1]!.place).toBe('trash'))
+    drawn.disconnect()
+    await settle()
+    await searchFor('')
+    expect(selected()).toEqual(['in2'])
+  })
+
   it('leaving a search selects what was selected before it, or the row that took its place, and reads nothing (issue #110)', async () => {
     mail[1]!.unread = mail[2]!.unread = mail[3]!.unread = true
     finds(1, 5)
