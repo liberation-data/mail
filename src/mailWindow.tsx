@@ -20,7 +20,7 @@ import type { MenuItem } from '@liberation-data/desk/react'
 import { person } from './data'
 import type { Thread } from './data'
 import { Icon } from './icons'
-import { listCount, listEmpty, listRows, MessageList, rowStep, shownRow, TOP_ROW } from './list'
+import { listCount, listEmpty, listRows, MessageList, orderFrom, rowStep, shownRow } from './list'
 import type { RowAction } from './swipe'
 import { filesIn, filesMatching, foundIn, MediaGrid, mediaEmpty, threadsOf } from './others'
 import type { Found, MediaKind } from './others'
@@ -272,9 +272,8 @@ export function MailWindow({
    * below it in its section (the next Top hit, then the first result not among them), as the list shows it.
    * Only here: a conversation that leaves otherwise (sync) leaves nothing selected (selection.ts, issue #36).
    */
-  const leaving = (t: Thread) => {
-    const order = shown?.startsWith(TOP_ROW) ? [...new Set(rows.map(r => r.thread.id))] : listed.map(x => x.id)
-    if (t.id === selected) setAnchor(a => anchorLeaving(order, placed(a), listName))
+  const leaving = (t: Thread, row: string | null = shown) => {
+    if (t.id === selected) setAnchor(a => anchorLeaving(orderFrom(rows, listed, row), placed(a), listName))
   }
 
   // Reading marks read, in one place: when a conversation is what the reader shows, not the Media grid.
@@ -351,36 +350,36 @@ export function MailWindow({
     })
 
   /** Moves a thread out of the list, with Undo; the selection moves to the next. */
-  const move = (t: Thread, to: Parameters<typeof moveTo>[1]) => {
-    leaving(t)
+  const move = (t: Thread, to: Parameters<typeof moveTo>[1], row?: string) => {
+    leaving(t, row)
     announce(moveTo(rowThreads(t), to))
   }
-  const trash = (t: Thread) => move(t, 'trash')
-  const archive = (t: Thread) => move(t, 'archive')
-  const flag = (t: Thread) => {
-    leaving(t)
+  const trash = (t: Thread, row?: string) => move(t, 'trash', row)
+  const archive = (t: Thread, row?: string) => move(t, 'archive', row)
+  const flag = (t: Thread, row?: string) => {
+    leaving(t, row)
     announce(setFlagged(rowThreads(t), !t.flagged) === 'Flag' ? 'Flagged' : 'Unflagged')
   }
 
-  const actions = (t: Thread): { leading: RowAction; trailing: RowAction } => ({
-    leading: { label: t.flagged ? 'Unflag' : 'Flag', icon: <Icon name="flag" size={18} />, tone: 'flag', removes: false, run: () => flag(t) },
+  const actions = (t: Thread, row: string): { leading: RowAction; trailing: RowAction } => ({
+    leading: { label: t.flagged ? 'Unflag' : 'Flag', icon: <Icon name="flag" size={18} />, tone: 'flag', removes: false, run: () => flag(t, row) },
     trailing:
       t.mailbox === 'trash'
-        ? { label: 'Inbox', icon: <Icon name="inbox" size={18} />, tone: 'neutral', removes: true, run: () => move(t, 'inbox') }
-        : { label: 'Trash', icon: <Icon name="trash" size={18} />, tone: 'bad', removes: true, run: () => trash(t) },
+        ? { label: 'Inbox', icon: <Icon name="inbox" size={18} />, tone: 'neutral', removes: true, run: () => move(t, 'inbox', row) }
+        : { label: 'Trash', icon: <Icon name="trash" size={18} />, tone: 'bad', removes: true, run: () => trash(t, row) },
   })
 
   // A row's right-click menu: its actions, on that row, as the Message menu names them.
-  const rowMenu = (t: Thread): MenuItem[] => [
+  const rowMenu = (t: Thread, row: string): MenuItem[] => [
     menuAction(t.unread ? 'Mark as read' : 'Mark as unread', () => announce(setUnread(rowThreads(t), !t.unread)), { shortcut: 'mod+shift+m' }),
-    menuAction(t.flagged ? 'Unflag' : 'Flag', () => flag(t), { shortcut: 'mod+shift+l' }),
+    menuAction(t.flagged ? 'Unflag' : 'Flag', () => flag(t, row), { shortcut: 'mod+shift+l' }),
     menuSeparator(),
     menuAction('Reply', () => onCompose(answerRoute('reply', t.id, answering))),
     menuAction('Reply all', () => onCompose(answerRoute('replyAll', t.id, answering)), { shortcut: 'mod+shift+r' }),
     menuAction('Forward', () => onCompose(answerRoute('forward', t.id, answering)), { shortcut: 'mod+shift+f' }),
     menuSeparator(),
-    ...(t.mailbox === 'archive' ? [] : [menuAction('Archive', () => archive(t), { shortcut: 'mod+ctrl+a' })]),
-    t.mailbox === 'trash' ? menuAction('Move to Inbox', () => move(t, 'inbox')) : menuAction('Move to Trash', () => trash(t), { shortcut: 'mod+backspace' }),
+    ...(t.mailbox === 'archive' ? [] : [menuAction('Archive', () => archive(t, row), { shortcut: 'mod+ctrl+a' })]),
+    t.mailbox === 'trash' ? menuAction('Move to Inbox', () => move(t, 'inbox', row)) : menuAction('Move to Trash', () => trash(t, row), { shortcut: 'mod+backspace' }),
   ]
 
   /** The person opens a place (the sidebar, a shortcut): the only list change that picks its first row (selection.ts). */
@@ -682,7 +681,7 @@ export function MailWindow({
         onEndReached={more}
         detail={filters ? detail : undefined}
         extra={hits ? (scope !== 'messages' ? t => hitOf(t)?.matched : undefined) : view === 'media' ? t => t.messages.flatMap(m => m.attachments ?? []) : undefined}
-        badge={t =>
+        badge={(t, row) =>
           view === 'quiet' && !filters && t.quiet ? (
             <span className="reason">
               {t.quiet === 'newsletter' ? 'Newsletter' : 'Notification'}
@@ -691,7 +690,7 @@ export function MailWindow({
                 className="link"
                 onClick={e => {
                   e.stopPropagation()
-                  leaving(t)
+                  leaving(t, row)
                   announce(backToInbox(rowThreads(t)))
                 }}
               >

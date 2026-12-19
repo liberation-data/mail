@@ -107,6 +107,14 @@ export function rowStep(rows: readonly ListRow[], from: string | null, by: numbe
   return rows[Math.max(0, Math.min(rows.length - 1, i + by))]
 }
 
+/**
+ * The conversations in the order the one below a row taken out is chosen from: for a row in Top hits, the rows as
+ * shown (Top hits, then the rest, each conversation once); for a result, `listed`, the results. By the row's own key,
+ * not the selected row's: a conversation in both sections can be swiped in either, selected or not.
+ */
+export const orderFrom = (rows: readonly ListRow[], listed: readonly Thread[], row: string | null): string[] =>
+  row?.startsWith(TOP_ROW) ? [...new Set(rows.map(r => r.thread.id))] : listed.map(t => t.id)
+
 /** `actions` gives each row its swipes; `onDelete` is Backspace/Delete on the selected row. */
 export interface ListProps {
   readonly threads: readonly Thread[]
@@ -117,10 +125,10 @@ export interface ListProps {
   readonly onSelect: (id: string, row: string) => void
   /** A search's Top hits, shown above `threads` under headings of their own; `threads` still holds them. */
   readonly top?: readonly Thread[]
-  readonly actions: (t: Thread) => { leading: RowAction; trailing: RowAction }
+  readonly actions: (t: Thread, row: string) => { leading: RowAction; trailing: RowAction }
   /** Pictures or files to show under a row, as search results do. */
   readonly extra?: (t: Thread) => readonly Attachment[] | undefined
-  readonly badge?: (t: Thread) => ReactNode
+  readonly badge?: (t: Thread, row: string) => ReactNode
   /** In place of the snippet: a search result's matching passage. */
   readonly detail?: (t: Thread) => ReactNode
   readonly empty: ReactNode
@@ -132,7 +140,7 @@ export interface ListProps {
    * A row's right-click menu (or the selected row's, from the Menu key or Shift+F10). It acts on that row without
    * opening it, so Mark as unread isn't undone by the row being shown.
    */
-  readonly menu?: (t: Thread) => readonly MenuItem[]
+  readonly menu?: (t: Thread, row: string) => readonly MenuItem[]
 }
 
 export function MessageList({ threads, selected, selectedRow = null, onSelect, top = [], actions, extra, badge, detail, empty, label, onDelete, onEndReached, menu }: ListProps) {
@@ -144,8 +152,9 @@ export function MessageList({ threads, selected, selectedRow = null, onSelect, t
     label: 'Message actions',
     disabled: !menu,
     items: () => {
-      const t = threads.find(x => x.id === (menuFor.current ?? selected))
-      return t && menu ? menu(t) : []
+      const key = menuFor.current ?? shown
+      const t = rows.find(r => r.key === key)?.thread
+      return t && key && menu ? menu(t, key) : []
     },
   })
 
@@ -185,7 +194,7 @@ export function MessageList({ threads, selected, selectedRow = null, onSelect, t
         if (!e.defaultPrevented) onKeyDown(e)
       }}
       onContextMenu={e => {
-        menuFor.current = (e.target as HTMLElement).closest<HTMLElement>('[role=option]')?.dataset.thread ?? null
+        menuFor.current = (e.target as HTMLElement).closest<HTMLElement>('[role=option]')?.id.replace(/^row-/, '') ?? null
         if (menuFor.current) context.target.onContextMenu(e)
       }}
       onPointerDown={context.target.onPointerDown}
@@ -220,7 +229,7 @@ export function MessageList({ threads, selected, selectedRow = null, onSelect, t
     const fromName = outgoing ? `To ${person(last.to[0]!).name}` : senderName ?? person(senders.at(-1)!).name
     const files = t.messages.flatMap(m => m.attachments ?? [])
     const pictures = extra?.(t)
-    const a = actions(t)
+    const a = actions(t, key)
     return (
       <div key={key} id={`row-${key}`} data-thread={t.id} role="option" aria-selected={key === shown} className="row" data-unread={t.unread || undefined} onClick={() => onSelect(t.id, key)}>
         <SwipeRow leading={a.leading} trailing={a.trailing}>
@@ -243,7 +252,7 @@ export function MessageList({ threads, selected, selectedRow = null, onSelect, t
               </div>
               <div className="row-subject">
                 {t.subject}
-                {badge?.(t)}
+                {badge?.(t, key)}
               </div>
               {detail?.(t) ?? <div className="row-snippet">{t.mailbox === 'drafts' ? <em>Draft: </em> : null}{snippet(last)}</div>}
               {pictures && pictures.length > 0 && (

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { THREADS } from './data'
 import type { Thread } from './data'
-import { listRows, MessageList, rowStep, shownRow, TOP_ROW } from './list'
+import { listRows, MessageList, orderFrom, rowStep, shownRow, TOP_ROW } from './list'
 import { anchorOn, listKey, selectedIn, settled } from './selection'
 import { filesIn } from './others'
 
@@ -86,6 +86,25 @@ describe('a search’s Top hits and results', () => {
     expect(plain).not.toContain('Top hits')
     expect(plain).not.toContain('role="group"')
     expect(plain.match(/role="option"/g)).toHaveLength(results.length)
+  })
+})
+
+describe('the conversation below one taken out', () => {
+  it('is picked in the swiped row’s own section, whichever copy is selected', () => {
+    // a is in both sections; swiping its Top hit goes on through Top hits, its result through the results.
+    expect(orderFrom(rows, results, TOP_ROW + a.id)).toEqual([c.id, a.id, b.id, d.id])
+    expect(orderFrom(rows, results, a.id)).toEqual(results.map(t => t.id))
+    expect(orderFrom(rows, results, null)).toEqual(results.map(t => t.id))
+  })
+
+  it('reaches the swipe: each row hands its own key to its actions', () => {
+    const seen: string[] = []
+    renderToStaticMarkup(
+      <MessageList threads={results} top={top} selected={a.id} selectedRow={a.id} onSelect={() => {}}
+        actions={(_t, row) => (seen.push(row), { leading: { label: 'Flag', run: () => {} }, trailing: { label: 'Trash', run: () => {} } }) as never}
+        label="Search results" onDelete={() => {}} empty={<p />} />,
+    )
+    expect(seen).toEqual(keys)
   })
 })
 
