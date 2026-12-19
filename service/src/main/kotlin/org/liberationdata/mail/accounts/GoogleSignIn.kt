@@ -228,12 +228,13 @@ private inline fun <T> HttpExchange.use(block: () -> T): T = try {
  * Reads a client secret file if it is there: the app's sign-in needs one. A file that can't be read leaves the
  * service running without sign-in, and is logged by its error's class alone (a parser's message can quote the file).
  */
-fun oauthClientAt(file: Path, log: (String) -> Unit = ::println): OAuthClient? = if (!Files.isRegularFile(file)) null else try {
-    OAuthClient.load(file)
-} catch (e: Exception) {
-    log("Can't read Mail's Google client file $file (${e.javaClass.simpleName}): signing in is off until it's replaced")
-    null
-}
+fun oauthClientAt(file: Path, then: String = "signing in is off until it's replaced", log: (String) -> Unit = ::println): OAuthClient? =
+    if (!Files.isRegularFile(file)) null else try {
+        OAuthClient.load(file)
+    } catch (e: Exception) {
+        log("Can't read Mail's Google client file $file (${e.javaClass.simpleName}): $then")
+        null
+    }
 
 /**
  * Where Mail's OAuth client may be, in the order they are tried (#40):
@@ -253,13 +254,16 @@ fun oauthClientFiles(env: (String) -> String?, home: Path): List<Path> {
 
 /**
  * The first of [files] that holds a desktop client, or null (no sign-in, as without a client file). A file that is there
- * but can't be read is logged (by [oauthClientAt]) and passed over. Logs which file is used, never what is in it.
+ * but can't be read is logged (by [oauthClientAt]) as passed over, and when none is left, that signing in is off. Logs
+ * which file is used, never what is in it.
  */
 fun findOAuthClient(files: List<Path>, log: (String) -> Unit = ::println): OAuthClient? {
+    var unreadable = false
     for (file in files) {
-        val client = oauthClientAt(file, log) ?: continue
+        val client = oauthClientAt(file, then = "passed over") { unreadable = true; log(it) } ?: continue
         log("Signing in to Google with the OAuth client in $file")
         return client
     }
+    if (unreadable) log("No readable Google client file: signing in is off until one is replaced")
     return null
 }

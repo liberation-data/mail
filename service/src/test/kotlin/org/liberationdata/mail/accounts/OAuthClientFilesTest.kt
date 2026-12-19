@@ -70,7 +70,23 @@ class OAuthClientFilesTest {
         val log = mutableListOf<String>()
         assertEquals("bundled", found(env("MAIL_BUNDLED_OAUTH_CLIENT" to bundled.toString()), log))
         assertTrue(log.first().startsWith("Can't read Mail's Google client file $own"))
+        // Says it was passed over, not that signing in is off: the bundled client signs in.
+        assertTrue("passed over" in log.first(), log.first())
+        assertFalse(log.any { "signing in is off" in it }, log.toString())
+        assertEquals("Signing in to Google with the OAuth client in $bundled", log.last())
         assertFalse(log.any { "made-up" in it })
+    }
+
+    @Test
+    fun `with every client there damaged, the log says signing in is off`() {
+        own.parent.createDirectories()
+        own.writeText("not json")
+        bundled.parent.createDirectories()
+        bundled.writeText("not json either")
+        val log = mutableListOf<String>()
+        assertNull(found(env("MAIL_BUNDLED_OAUTH_CLIENT" to bundled.toString()), log))
+        assertEquals(3, log.size, log.toString())
+        assertTrue("signing in is off" in log.last(), log.last())
     }
 
     @Test

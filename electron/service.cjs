@@ -383,7 +383,8 @@ function jvmOptions({ env = process.env, version = null } = {}) {
  *
  * The installer's own OAuth client (OAUTH_CLIENT_FILE), when the staged service has one, is passed as
  * MAIL_BUNDLED_OAUTH_CLIENT: the service tries it after MAIL_OAUTH_CLIENT and ~/.config/mail/client_secret.json
- * (oauthClientFiles in GoogleSignIn.kt), so a person's own client still wins.
+ * (oauthClientFiles in GoogleSignIn.kt), so a person's own client still wins. One in the app's own environment is
+ * never passed on.
  *
  * The rest of the environment passes on: MAIL_DB, MAIL_TOKEN, MAIL_GMAIL_UNITS, MAIL_GMAIL_CONCURRENCY. On Linux
  * MALLOC_ARENA_MAX=2, unless set already: glibc's malloc otherwise keeps an arena of up to 64 MB per thread that
@@ -413,7 +414,7 @@ function serviceCommand({ env = process.env, roots, port, parentPid, sync = true
     // The secret this run's sends carry (app-protocol.cjs adds it): the service sends nothing without it.
     env: {
       ...(platform === 'linux' ? { MALLOC_ARENA_MAX: '2' } : {}),
-      ...keyringOnly(env, packaged),
+      ...withoutOuterClient(keyringOnly(env, packaged)),
       MAIL_PARENT_PID: String(parentPid),
       ...(files.oauthClient ? { MAIL_BUNDLED_OAUTH_CLIENT: files.oauthClient } : {}),
       ...(secret ? { MAIL_SERVICE_SECRET: secret } : {}),
@@ -425,6 +426,12 @@ function serviceCommand({ env = process.env, roots, port, parentPid, sync = true
 function keyringOnly(env, packaged) {
   if (!packaged || env.MAIL_E2E || env.MAIL_SECRETS !== 'file') return env;
   const { MAIL_SECRETS: _, ...rest } = env;
+  return rest;
+}
+
+/** env without MAIL_BUNDLED_OAUTH_CLIENT: that one is the app's own (serviceCommand), never passed on from outside. */
+function withoutOuterClient(env) {
+  const { MAIL_BUNDLED_OAUTH_CLIENT: _, ...rest } = env;
   return rest;
 }
 

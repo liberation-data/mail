@@ -227,7 +227,9 @@ jobs:
             const c = doc && doc.installed;
             if (!c || typeof c !== "object") fail("is not a desktop (installed) OAuth client: download it again for an app of type Desktop");
             if (typeof c.client_id !== "string" || !/^[\w-]+\.apps\.googleusercontent\.com$/.test(c.client_id)) fail("has no client_id ending .apps.googleusercontent.com");
-            if (typeof c.client_secret !== "string" || !c.client_secret) fail("has no client_secret");
+            // Letters, digits, _ and - only (as Google issues them): a line break would end ::add-mask:: early and print
+            // the rest, and a quote or backslash would appear JSON-escaped in the file, a form the mask does not cover.
+            if (typeof c.client_secret !== "string" || !/^[\w-]+$/.test(c.client_secret)) fail("has no client_secret of letters, digits, _ and -");
             console.log(`::add-mask::${c.client_id}`);
             console.log(`::add-mask::${c.client_secret}`);
             require("fs").writeFileSync("electron/service/oauth-client.json", JSON.stringify(doc), { mode: 0o644 });

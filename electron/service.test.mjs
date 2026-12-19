@@ -96,8 +96,11 @@ describe('serviceCommand', () => {
     const bundled = env => serviceCommand({ env, roots: [root], port: 6000, parentPid: 42, version: () => 25 }).env
     // None staged (a dry run without the secret, or a build from source): nothing passed.
     expect(bundled({}).MAIL_BUNDLED_OAUTH_CLIENT).toBeUndefined()
+    // The variable is the app's own: one from the app's environment never reaches the service.
+    expect(bundled({ MAIL_BUNDLED_OAUTH_CLIENT: '/elsewhere.json' }).MAIL_BUNDLED_OAUTH_CLIENT).toBeUndefined()
     writeFileSync(join(root, 'service', OAUTH_CLIENT_FILE), '{"installed":{"client_id":"made-up.apps.googleusercontent.com","client_secret":"made-up"}}')
     expect(bundled({}).MAIL_BUNDLED_OAUTH_CLIENT).toBe(join(root, 'service', 'oauth-client.json'))
+    expect(bundled({ MAIL_BUNDLED_OAUTH_CLIENT: '/elsewhere.json' }).MAIL_BUNDLED_OAUTH_CLIENT).toBe(join(root, 'service', 'oauth-client.json'))
     // A person's own client (MAIL_OAUTH_CLIENT) still goes to the service, which tries it first.
     expect(bundled({ MAIL_OAUTH_CLIENT: '/mine.json' })).toMatchObject({ MAIL_OAUTH_CLIENT: '/mine.json', MAIL_BUNDLED_OAUTH_CLIENT: join(root, 'service', 'oauth-client.json') })
   })
