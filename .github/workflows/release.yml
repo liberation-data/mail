@@ -292,7 +292,9 @@ jobs:
           rm -f "$p12"
           # codesign may use the key without the unlock prompt.
           security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASSWORD" "$keychain" > /dev/null
-          found="$(security find-identity -v -p codesigning "$keychain" | grep -c 'Developer ID Application' || true)"
+          # Read whole, so a failing find-identity fails here, not hidden by grep's `|| true` (no match is a count of 0).
+          identities="$(security find-identity -v -p codesigning "$keychain")"
+          found="$(grep -c 'Developer ID Application' <<<"$identities" || true)"
           if [ "$found" -lt 1 ]; then
             echo "::error::No valid Developer ID Application identity in the imported certificate"
             exit 1
@@ -335,6 +337,8 @@ jobs:
           done
           rm -rf "$work"
           echo "$signed native libraries signed inside the jars"
+          # The verify step checks that many inside the packaged app, no fewer.
+          echo "MAC_JAR_NATIVES=$signed" >> "$GITHUB_ENV"
           # sqlite-jdbc's and JNA's at least: none found means the jars moved, not that there is nothing to sign.
           if [ "$signed" -eq 0 ]; then
             echo "::error::no Mac native library found inside electron/service/lib/*.jar"
@@ -421,13 +425,15 @@ jobs:
           if [ -n "${MAC_KEYCHAIN:-}" ]; then security delete-keychain "$MAC_KEYCHAIN" 2>/dev/null || true; fi
           rm -f "$RUNNER_TEMP/developer-id.p12" "$RUNNER_TEMP/notary-key.p8" "$RUNNER_TEMP/notarize-dmg.json"
 
-      # Real gates, no `|| true`: the app's whole signature (every nested Mach-O), Gatekeeper's verdict on the app, the
-      # stapled tickets, the runtime's java with its entitlements, and the libraries signed inside the jars. The start
-      # test after this then runs the signed app, on its signed Java runtime under the hardened runtime.
+      # Real gates: the app's whole signature (every nested Mach-O), Gatekeeper's verdict on the app, the dmg and the
+      # zip's app, the stapled tickets, the team (the apple-signing environment's own), the runtime's java with its
+      # entitlements, and the libraries signed inside the jars (as many as were signed). The start test after this then
+      # runs the signed app, on its signed Java runtime under the hardened runtime.
       - name: Verify the Mac signatures and notarization
         if: runner.os == 'macOS'
         env:
           BUNDLE: ${{ matrix.bundle }}
+          EXPECTED_TEAM: ${{ env.MAC_SIGNED == 'true' && secrets.APPLE_TEAM_ID || '' }}
         run: |
           set -euo pipefail
           if [ "${MAC_SIGNED:-}" != true ]; then
@@ -441,11 +447,24 @@ jobs:
             xcrun stapler validate "$dmg"
             spctl -a -vv -t open --context context:primary-signature "$dmg"
           done
+          # The zip is released too: its app must be the stapled, notarized one.
+          for zip in release/*.zip; do
+            unzipped="$(mktemp -d "$RUNNER_TEMP/zip-check.XXXXXX")"
+            ditto -x -k "$zip" "$unzipped"
+            apps=("$unzipped"/*.app)
+            xcrun stapler validate "${apps[0]}"
+            spctl -a -vv -t exec "${apps[0]}"
+            rm -rf "$unzipped"
+          done
           # codesign --verify alone passes an ad-hoc signature (arm64's linker leaves one on every binary), so each piece
           # must be signed by a Developer ID Application certificate of the app's own team, with a secure timestamp.
           team="$(codesign -dv "$BUNDLE" 2>&1 | sed -n 's/^TeamIdentifier=//p')"
           if [ -z "$team" ] || [ "$team" = "not set" ]; then
             echo "::error::$BUNDLE has no team identifier: not signed with a Developer ID"
+            exit 1
+          fi
+          if [ "$team" != "$EXPECTED_TEAM" ]; then
+            echo "::error::$BUNDLE is signed by team $team, not the apple-signing environment's APPLE_TEAM_ID"
             exit 1
           fi
           developer_id() {
@@ -464,13 +483,14 @@ jobs:
           codesign -d --entitlements - "$service/jre/bin/java"
           work="$RUNNER_TEMP/jar-natives-check"
           rm -rf "$work" && mkdir -p "$work"
+          # unzip exits 11 when a jar has no entry of one pattern, so its status isn't read: the count below is the check.
           for jar in "$service"/lib/*.jar; do unzip -q -o "$jar" '*.dylib' '*.jnilib' -d "$work/$(basename "$jar")" 2>/dev/null || true; done
           checked=0
           while IFS= read -r -d '' lib; do developer_id "$lib"; checked=$((checked + 1)); done \
             < <(find "$work" -type f \( -name '*.dylib' -o -name '*.jnilib' \) -print0)
           rm -rf "$work"
-          if [ "$checked" -eq 0 ]; then
-            echo "::error::no native library found inside the app's jars to check"
+          if [ "$checked" -eq 0 ] || [ "$checked" -ne "${MAC_JAR_NATIVES:-0}" ]; then
+            echo "::error::$checked native libraries found inside the app's jars, but ${MAC_JAR_NATIVES:-0} were signed"
             exit 1
           fi
           echo "$checked native libraries inside the jars: Developer ID, team $team, timestamped"
