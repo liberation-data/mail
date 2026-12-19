@@ -4,7 +4,7 @@
  */
 import { useEffect, useState, useSyncExternalStore } from 'react'
 import type { DownloadChoice } from './attachments'
-import { loadFromService, SOURCE } from './source'
+import { loadFromService, setAccountsTold, SOURCE } from './source'
 import { setChangePlace } from './store'
 
 export interface AccountJson {
@@ -70,16 +70,25 @@ const set = (next: AccountsJson) => {
   listeners.forEach(l => l())
 }
 
+/** The requests made, and the one `known` is from: an answer to an earlier one never replaces it, however late (#84). */
+let asked = 0
+let knownFrom = 0
+
 /**
- * Asks the service again. Gives its answer, or null when it gave none: what was known before may be an earlier
- * sign-in's progress, which a sign-in waiting on its own mustn't take for its answer.
+ * Asks the service again. Gives its answer, or a later request's that came first; null when it gave none: what was
+ * known before may be an earlier sign-in's progress, which a sign-in waiting on its own mustn't take for its answer.
  */
 export async function refreshAccounts(fetcher: typeof fetch = fetch): Promise<AccountsJson | null> {
   if (SOURCE !== 'service') return null
+  const at = ++asked
   try {
     const res = await fetcher('/api/accounts')
     if (!res.ok) return null
-    set((await res.json()) as AccountsJson)
+    const next = (await res.json()) as AccountsJson
+    if (at > knownFrom) {
+      knownFrom = at
+      set(next)
+    }
     return known
   } catch {
     // The service is starting: asked again later.
@@ -102,6 +111,9 @@ export function useAccounts(): AccountsJson | null {
 
 /** Signed in to at least one account (or the made-up mail, which needs none). */
 export const signedIn = (a: AccountsJson | null): boolean => SOURCE !== 'service' || Boolean(a?.accounts.some(hasSignIn))
+
+/** The service says a sign-in stopped working, or works again: Settings says so at once, and so does the app. */
+setAccountsTold(() => void refreshAccounts().then(now => now && native()?.accountsChanged?.()))
 
 /** After a sign-in or sign-out: the mail shown again from every account now signed in, and the app told. */
 async function changed(fetcher: typeof fetch) {

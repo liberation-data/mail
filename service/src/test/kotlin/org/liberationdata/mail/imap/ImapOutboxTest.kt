@@ -90,7 +90,8 @@ class ImapOutboxTest {
         c: ImapConnection = connection(),
         checks: List<Duration> = listOf(Duration.ofMillis(50)),
         name: String? = "Ada Lovelace",
-    ) = ImapOutbox(c, store, acct, nameFor = { name }, log = { logged += it }, syncSoon = { syncAsked++ }, sentChecks = checks)
+        step: Duration = Duration.ofSeconds(15),
+    ) = ImapOutbox(c, store, acct, stepTimeout = step, nameFor = { name }, log = { logged += it }, syncSoon = { syncAsked++ }, sentChecks = checks)
 
     private fun folder(name: String) = if (name == "INBOX") hosts.getInbox(user) else (hosts.getFolder(user, name) ?: hosts.createMailbox(user, name))
 
@@ -313,16 +314,22 @@ class ImapOutboxTest {
     }
 
     @Test
-    fun `a retry from an account whose IMAP password was turned down is refused in words, not left uncertain`() {
+    fun `a retry from an account whose IMAP password was turned down asks to sign in again, never saying nothing was sent of a try it knows nothing of`() {
         folder("Sent")
         val c = connection(pw = "not-the-password")
         assertFailsWith<ImapSignInException> { c.store() }
         assertTrue(c.refused)
         val inner = outbox(c)
         val once = OnceOutbox(inner, inner::findSent, service = "the server")
-        val request = SendRequest(to = "tess@example.com", subject = "Hello", text = "Hi.", html = "<p>Hi.</p>", sendId = "send-id-imap-refused", retry = true)
-        val e = assertFailsWith<SendRefusedException> { once.send(acct, request) }
-        assertContains(e.message!!, "Sign in to it again")
+        val request = SendRequest(to = "tess@example.com", subject = "Hello", text = "Hi.", html = "<p>Hi.</p>", sendId = "send-id-imap-refused")
+        // An earlier try before a restart may have gone, and Sent can't be looked in.
+        val lost = assertFailsWith<SendUncertainException> { once.send(acct, request.copy(sendId = "send-id-before-restart", retry = true)) }
+        assertEquals("to look for it, Mail needs you to sign in to $email again in Settings › Accounts", lost.message)
+        // Every try made here surely didn't go: its retry says so.
+        for (retry in listOf(false, true)) {
+            val e = assertFailsWith<SendRefusedException> { once.send(acct, request.copy(retry = retry)) }
+            assertContains(e.message!!, "nothing was sent. Sign in to it again")
+        }
         assertTrue(received().isEmpty())
     }
 
@@ -355,7 +362,7 @@ class ImapOutboxTest {
     /**
      * A made-up SMTP server on this computer that takes the message and then, after its end, answers [afterData]
      * (null: closes the connection without a word, as a lost one would). Counts the messages handed over. With [auth],
-     * it offers AUTH PLAIN and answers the sign-in with that.
+     * it offers AUTH PLAIN and answers the sign-in with that (empty: closes the connection; "silent": says nothing).
      */
     private fun smtpServer(afterData: String?, rcpt: String = "250 ok", auth: String? = null): Pair<Int, java.util.concurrent.atomic.AtomicInteger> {
         val socket = ServerSocket(0)
@@ -373,7 +380,7 @@ class ImapOutboxTest {
                             val line = input.readLine() ?: break
                             when {
                                 line.startsWith("EHLO") -> { say("250-fake"); if (auth != null) say("250-AUTH PLAIN"); say("250 8BITMIME") }
-                                line.startsWith("AUTH") && auth != null -> say(auth)
+                                line.startsWith("AUTH") && auth != null -> if (auth == "") break else if (auth != "silent") say(auth)
                                 line.startsWith("DATA") -> {
                                     say("354 go ahead")
                                     while (input.readLine().let { it != null && it != "." }) Unit
@@ -427,6 +434,17 @@ class ImapOutboxTest {
     }
 
     @Test
+    fun `a connection lost or silent during the SMTP sign-in sent nothing, and doesn't call the password refused`() = listOf("", "silent").forEach { auth ->
+        val (port, handed) = smtpServer(afterData = "250 ok", auth = auth)
+        val out = outbox(connection(settings.copy(smtpPort = port)), step = Duration.ofMillis(500))
+        val request = SendRequest(to = "tess@example.com", subject = "Hello", text = "Hi.", html = "<p>Hi.</p>", sendId = "send-id-auth-lost")
+        val e = assertFailsWith<NotSentException> { out.send(acct, request) }
+        assertEquals("Nothing was sent: 127.0.0.1 couldn't take Mail's sign-in just now. Try again in a moment.", e.message)
+        assertFalse(out.refused)
+        assertEquals(0, handed.get())
+    }
+
+    @Test
     fun `a sign-in the SMTP server turns down for good marks the password refused`() {
         val (port, handed) = smtpServer(afterData = "250 ok", auth = "535 5.7.8 Authentication credentials invalid")
         val out = outbox(connection(settings.copy(smtpPort = port)))
@@ -434,6 +452,8 @@ class ImapOutboxTest {
         val e = assertFailsWith<SendRefusedException> { out.send(acct, request) }
         assertContains(e.message!!, "turned down Mail's username and password")
         assertTrue(out.refused)
+        // A round soon, which tells the window the account can't send.
+        assertEquals(1, syncAsked)
         assertEquals(0, handed.get())
     }
 

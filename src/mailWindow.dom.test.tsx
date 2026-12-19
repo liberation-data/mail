@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { App, desk } from './app'
 import { passKeys } from './mailHtml'
+import { allThreads } from './store'
 
 /* Search over the list, and New message at the top of the sidebar (#64), in the app's own window. */
 
@@ -79,6 +80,81 @@ describe('the Mail window', () => {
     expect(rows()).toBe(before)
     key({ key: 'A', code: 'KeyA', shiftKey: true })
     expect(rows()).toBe(before - 1)
+  })
+
+  describe('a key held (#88)', () => {
+    const rows = () => screen.getAllByRole('option').length
+    const hold = (init: KeyboardEventInit) => [false, true, true].map(repeat => key({ ...init, repeat }))
+    const undo = (repeat = false) => key({ key: 'z', code: 'KeyZ', repeat })
+    /** The first conversation chosen, and the list with the keyboard; answers how many rows it has. */
+    const chosen = () => {
+      fireEvent.click(screen.getAllByRole('option')[0]!)
+      act(() => screen.getByRole('listbox').focus())
+      return rows()
+    }
+    const ARCHIVE = { key: 'A', code: 'KeyA', shiftKey: true }
+
+    it.each([
+      ['Archive', ARCHIVE],
+      ['Move to Trash', { key: 'Backspace', code: 'Backspace' }],
+      ['Delete in the list', { key: 'Delete', code: 'Delete', ctrlKey: false }],
+      ['Backspace in the list', { key: 'Backspace', code: 'Backspace', ctrlKey: false }],
+      ['Shift+Delete in the list', { key: 'Delete', code: 'Delete', ctrlKey: false, shiftKey: true }],
+    ])('%s files one conversation for each press', (_, init) => {
+      const before = chosen()
+      expect(hold(init)).toEqual([false, false, false])
+      expect(rows()).toBe(before - 1)
+      hold(init)
+      expect(rows()).toBe(before - 2)
+      undo()
+      undo()
+      expect(rows()).toBe(before)
+    })
+
+    it.each([
+      ['Flag', { key: 'L', code: 'KeyL', shiftKey: true }, () => allThreads().filter(t => t.flagged).length],
+      ['Mark as read or unread', { key: 'M', code: 'KeyM', shiftKey: true }, () => allThreads().filter(t => t.unread).length],
+    ] as const)('%s changes once: it doesn’t go back and forth', (_, init, count) => {
+      chosen()
+      const before = count()
+      key(init)
+      expect(Math.abs(count() - before)).toBe(1)
+      key({ ...init, repeat: true })
+      expect(Math.abs(count() - before)).toBe(1)
+      undo()
+      expect(count()).toBe(before)
+    })
+
+    it('Undo held takes back one step after another', () => {
+      const before = chosen()
+      key(ARCHIVE)
+      key(ARCHIVE)
+      expect(rows()).toBe(before - 2)
+      undo()
+      undo(true)
+      expect(rows()).toBe(before)
+    })
+
+    it('in a text field, Ctrl+Backspace and Backspace held stay the field’s; Archive held still acts once', () => {
+      const before = chosen()
+      act(() => search().focus())
+      expect(hold({ key: 'Backspace', code: 'Backspace' })).toEqual([true, true, true])
+      expect(hold({ key: 'Backspace', code: 'Backspace', ctrlKey: false })).toEqual([true, true, true])
+      expect(rows()).toBe(before)
+      hold(ARCHIVE)
+      expect(rows()).toBe(before - 1)
+      act(() => search().blur())
+      undo()
+    })
+
+    it('held in a message’s page, Archive acts once', () => {
+      const before = chosen()
+      const page = document.createElement('div')
+      passKeys(page as unknown as Document, screen.getByRole('listbox'))
+      for (const repeat of [false, true, true]) act(() => void page.dispatchEvent(new KeyboardEvent('keydown', { ...ARCHIVE, ctrlKey: true, bubbles: true, cancelable: true, repeat })))
+      expect(rows()).toBe(before - 1)
+      undo()
+    })
   })
 
   it('after a click in an HTML message, whose frame has the keyboard, Mail’s keys still work; Ctrl+A is the page’s', () => {

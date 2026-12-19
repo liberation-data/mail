@@ -4,6 +4,12 @@ import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import com.sun.net.httpserver.HttpServer
 import jakarta.mail.FolderClosedException
 import jakarta.mail.MessagingException
+import org.liberationdata.mail.drafts.CopyHandle
+import org.liberationdata.mail.drafts.CopyMessage
+import org.liberationdata.mail.drafts.CopyState
+import org.liberationdata.mail.drafts.DraftServer
+import org.liberationdata.mail.drafts.DraftSignInRefused
+import org.liberationdata.mail.drafts.DraftUploader
 import org.liberationdata.mail.gmail.GmailClient
 import org.liberationdata.mail.gmail.GmailException
 import org.liberationdata.mail.gmail.Ids
@@ -13,8 +19,11 @@ import org.liberationdata.mail.gmail.RateLimiter
 import org.liberationdata.mail.gmail.SignInEndedException
 import org.liberationdata.mail.gmail.ThreadChanges
 import org.liberationdata.mail.imap.ImapSignInException
+import org.liberationdata.mail.store.Changes
 import org.liberationdata.mail.store.ContentFiles
+import org.liberationdata.mail.store.DraftNode
 import org.liberationdata.mail.store.MailStore
+import org.liberationdata.mail.store.MessageNode
 import org.liberationdata.mail.sync.ContentFetcher
 import org.liberationdata.mail.sync.GmailContent
 import org.liberationdata.mail.sync.MailSync
@@ -80,10 +89,10 @@ class GetNewMailTest {
         return GmailClient(OAuthToken(token), RateLimiter(1e6, burst = 1e6), base = base)
     }
 
-    private fun run(engine: MailSync, afterSync: ((() -> Boolean) -> Unit)? = null): AccountRun {
+    private fun run(engine: MailSync, everyMillis: Long = 600_000, sendRefused: () -> Boolean = { false }, stateChanged: () -> Unit = {}, drafts: DraftUploader? = null, afterSync: ((() -> Boolean) -> Unit)? = null): AccountRun {
         val gmail = gmail()
         val content = ContentFetcher(GmailContent(gmail), store, ContentFiles(dir.resolve("data")), null, concurrency = 1, log = {})
-        return AccountRun(acct, "me@example.com", engine, content, Outbox { _, _ -> "sent" }, ThreadChanges(store, gmail), LinkedBlockingQueue(), 600_000, {}, afterSync = afterSync)
+        return AccountRun(acct, "me@example.com", engine, content, Outbox { _, _ -> "sent" }, ThreadChanges(store, gmail), LinkedBlockingQueue(), everyMillis, {}, sendRefused = sendRefused, afterSync = afterSync, drafts = drafts, stateChanged = stateChanged)
             .also { runs += it; it.start(sync = true) }
     }
 
@@ -222,11 +231,15 @@ class GetNewMailTest {
             store, MemorySecrets(), AccountList(dir.resolve("accounts.json")), ContentFiles(dir), null,
             gmailFor = { GmailClient(OAuthToken(it), base = "http://127.0.0.1:1/gmail") }, signIn = null, everyMillis = 600_000, log = {},
         )
+        val told = java.util.concurrent.CopyOnWriteArrayList<String>()
+        store.changes.listen { kind, ids -> if (kind == Changes.Kind.ACCOUNTS) told += ids }
         try {
             for (who in listOf("ada", "bob")) accounts.add(SignedIn("$who@example.org", jacksonObjectMapper().createObjectNode()
                 .put("refresh_token", "r").put("token_uri", "http://127.0.0.1:${google.address.port}/$who").put("client_id", "c").put("client_secret", "s")))
             val bob = Ids.account("bob@example.org")
             until("bob turned away") { accounts.all().first { it.id == bob }.state == "refused" }
+            until("the window told") { bob in told }
+            assertEquals(setOf(bob), told.toSet())
             assertEquals("signed-in", accounts.all().first { it.id != bob }.state)
             assertEquals(SyncProblem.SIGN_IN, accounts.checkNow(Duration.ofMillis(100))["bob@example.org"])
             var failed: Map<String, SyncProblem>? = null
@@ -240,6 +253,103 @@ class GetNewMailTest {
             accounts.runs().forEach { it.stop(5_000) }
             google.stop(0)
         }
+    }
+
+    @Test
+    fun `an ordinary round that finds the sign-in withdrawn tells it once, and the round that works again tells that`() {
+        val told = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val rounds = Rounds()
+        var run: AccountRun? = null
+        var noSending = false
+        run = run(rounds, everyMillis = 10, sendRefused = { noSending }, stateChanged = { told += run!!.state })
+        fun rounds(n: Int, outcome: Throwable?) {
+            rounds.outcome = outcome
+            val until = rounds.started.get() + n
+            rounds.go.release(n)
+            until("$n more rounds") { rounds.started.get() == until }
+        }
+        until("the first round") { rounds.started.get() == 1 }
+        // Google down, or no network: nothing to tell, as the next round tries again.
+        rounds(1, IllegalStateException("Refreshing the OAuth token failed: HTTP 503 "))
+        rounds(1, UnknownHostException("oauth2.googleapis.com"))
+        assertEquals(emptyList(), told.toList())
+        rounds(3, SignInEndedException("invalid_grant"))
+        // Down meanwhile: still withdrawn, as far as is known.
+        rounds(1, IOException("reset"))
+        assertEquals(listOf("refused"), told.toList())
+        rounds(2, null)
+        assertEquals(listOf("refused", "signed-in"), told.toList())
+        noSending = true
+        rounds(2, null)
+        assertEquals(listOf("refused", "signed-in", "send-refused"), told.toList())
+    }
+
+    @Test
+    fun `a draft's copy that meets the sign-in withdrawn has a round say so at once, and drafts are copied again once a round works`() {
+        val told = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val made = AtomicInteger()
+        var withdrawn = true
+        val server = object : DraftServer {
+            override fun state(h: CopyHandle) = CopyState.SAME
+            override fun find(messageId: String): CopyHandle? = null
+            override fun create(m: CopyMessage, messageId: String): CopyHandle {
+                if (withdrawn) throw DraftSignInRefused("withdrawn")
+                return CopyHandle("c${made.incrementAndGet()}", null, messageId)
+            }
+            override fun replace(h: CopyHandle, m: CopyMessage) = create(m, h.messageId)
+            override fun remove(h: CopyHandle) = Unit
+            override fun adopt(message: MessageNode): CopyHandle? = null
+            override fun storedAs(h: CopyHandle): String? = null
+        }
+        val drafts = DraftUploader(acct, store, server, log = {})
+        val rounds = Rounds()
+        var run: AccountRun? = null
+        // The usual round is ten minutes off: one sooner was asked for.
+        run = run(rounds, drafts = drafts, stateChanged = { told += run!!.state })
+        rounds.go.release()
+        until("the first round") { run.checked(1) }
+        fun write(rev: Long) {
+            store.saveDraftIfNewer(DraftNode(id = "d0000000-0000-4000-8000-000000000001", rev = rev, account = acct, kind = "new", route = "new", html = "<p>v$rev</p>", open = false, modifiedAt = 0))
+            drafts.wake()
+        }
+        rounds.outcome = SignInEndedException("invalid_grant")
+        write(1)
+        rounds.go.release()
+        until("Settings told") { told.toList() == listOf("refused") }
+        assertTrue(drafts.refused)
+        // Google takes the sign-in again, in the same run.
+        withdrawn = false
+        rounds.outcome = null
+        rounds.go.release()
+        run.syncSoon()
+        until("Settings told again") { told.toList() == listOf("refused", "signed-in") }
+        until("drafts copied again") { !drafts.refused }
+        drafts.flush(10_000)
+        assertEquals(1, made.get())
+        // A refusal past before any round met it: Settings never stopped saying signed in, so drafts go on too.
+        withdrawn = true
+        write(2)
+        rounds.go.release()
+        until("the round asked for") { rounds.started.get() == 4 }
+        until("drafts go on") { !drafts.refused }
+        withdrawn = false
+        drafts.flush(10_000)
+        assertEquals(2, made.get())
+        assertEquals(listOf("refused", "signed-in"), told.toList())
+    }
+
+    @Test
+    fun `a password that can't be read from the keyring is signed out, not one its server turned down`() {
+        val rounds = Rounds().apply { outcome = ImapSignInException("Mail has no password", refused = true, noPassword = true) }
+        val run = run(rounds, everyMillis = 10)
+        rounds.go.release(1)
+        until("the next round") { rounds.started.get() == 2 }
+        assertEquals("signed-out", run.state)
+        // The keyring unlocked again.
+        rounds.outcome = null
+        rounds.go.release(1)
+        until("the round after") { rounds.started.get() == 3 }
+        assertEquals("signed-in", run.state)
     }
 
     @Test
