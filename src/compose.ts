@@ -263,6 +263,37 @@ export function quoteStart(doc: PMNode): number {
 }
 
 /**
+ * What the person wrote: the body without what it quotes (the quotes, and the line that says whose they are) and
+ * without a signature (what follows a line of "--").
+ */
+export function ownWords(doc: PMNode): string {
+  const words: string[] = []
+  let signed = false
+  for (let i = 0; i < doc.childCount; i++) {
+    const node = doc.child(i)
+    if (node.type.name === 'blockquote') {
+      signed = false
+      continue
+    }
+    const text = node.textBetween(0, node.content.size, '\n', '\n').trim()
+    const quotes = i + 1 < doc.childCount && doc.child(i + 1).type.name === 'blockquote' && /^On .+ wrote:$/s.test(text)
+    if (signed || quotes || text === FORWARD_LINE) continue
+    const lines = text.split('\n')
+    const end = lines.findIndex(l => l.trim() === '--')
+    signed = end >= 0
+    words.push(...(signed ? lines.slice(0, end) : lines))
+  }
+  return words.join('\n')
+}
+
+/**
+ * Whether [words] say that something is attached: "attached", "attachment", "enclosed" and the like, whole words
+ * only. English for now.
+ */
+export const speaksOfFiles = (words: string): boolean =>
+  /(?<![\p{L}\p{N}_])(?:attach(?:e[ds]|ing|ments?)?|enclos(?:ed?|es|ing))(?![\p{L}\p{N}_])/iu.test(words)
+
+/**
  * Where a new draft goes, as a range it replaces. The rule (#5): a draft replaces only what a draft wrote.
  * - Draft Again: the earlier draft, with any edits made inside it; text typed before or after it stays.
  * - First draft, nothing typed above the quote: the empty lines there.

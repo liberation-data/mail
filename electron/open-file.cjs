@@ -74,6 +74,12 @@ function runnable(bytes) {
 /** An attachment id as the service gives them: printable, short, no path. */
 const validId = id => typeof id === 'string' && id.length > 0 && id.length <= 1000 && !/[\u0000-\u001f]/.test(id);
 
+/** Where the service has a file: a received one by its id, one on a message being written as "outgoing:<its id>". */
+const contentPath = id => {
+  const outgoing = /^outgoing:([0-9a-f-]{36})$/.exec(id);
+  return outgoing ? `/api/outgoing/${outgoing[1]}/content` : `/api/attachments/${encodeURIComponent(id)}/content`;
+};
+
 /**
  * Makes `open(id, name)`: fetches the file from `service()` (the service's URL), writes it under a folder made for
  * this run (0700, by mkdtemp), the file 0600, and opens it with `openPath`. Gives { ok: true } or { error } in words.
@@ -92,12 +98,12 @@ function createOpener({ service, openPath, fetcher = fetch, tmp = os.tmpdir(), l
     if (!base) return { error: 'The Mail service is starting. Try again in a moment.' };
     let res;
     try {
-      res = await fetcher(`${base}/api/attachments/${encodeURIComponent(id)}/content`, { signal: AbortSignal.timeout(120000) });
+      res = await fetcher(`${base}${contentPath(id)}`, { signal: AbortSignal.timeout(120000) });
     } catch (error) {
       log('Open: the service did not answer', error?.name);
       return { error: 'Mail couldn’t fetch the file. Try again when you’re online.' };
     }
-    if (!res.ok) return { error: res.status === 404 ? 'This file is no longer in your mail.' : 'Mail couldn’t fetch the file. Try again when you’re online.' };
+    if (!res.ok) return { error: res.status === 404 ? (id.startsWith('outgoing:') ? 'This file isn’t on this computer any more.' : 'This file is no longer in your mail.') : 'Mail couldn’t fetch the file. Try again when you’re online.' };
     const size = Number(res.headers.get('content-length') ?? 0);
     if (size > MAX_BYTES) return { error: 'This file is too big to open from Mail. Save it, then open it from your files.' };
     const bytes = Buffer.from(await res.arrayBuffer());
