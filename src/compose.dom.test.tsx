@@ -300,6 +300,56 @@ describe('Compose, in its window', () => {
     act(() => mergeThreads([], ['t-lunch', 't-filed']))
   })
 
+  it('a follow-up to your own message, or a forward, stays what it was opened as, from its account, though an answer then comes to another account', async () => {
+    const sent: Thread = { ...THREADS[0]!, account: 'first@example.com', subject: 'Lunch', id: 't-sent', conversation: 't-sent', messages: [
+      { id: 'm-mine', from: 'me', to: ['tess'], at: '2026-12-19T01:00:00Z', body: 'Saturday?' },
+    ] }
+    const answer: Thread = { ...sent, account: 'second@example.com', id: 't-answer', messages: [{ id: 'm-answer', from: 'tess', to: ['me'], at: '2026-12-19T02:00:00Z', body: 'Yes' }] }
+    for (const mode of ['reply', 'forward']) {
+      act(() => mergeThreads([sent], ['t-answer']))
+      const { form } = open(`${mode}:t-sent`)
+      type(form(), 'To', 'tess@example.org')
+      act(() => mergeThreads([answer]))
+      await settle()
+      fireEvent.submit(form())
+      await waitFor(() => expect(outbox.items).toHaveLength(1))
+      expect(outbox.items[0]!.message, mode).toMatchObject({ account: 'first@example.com' })
+      expect(outbox.items[0]!.message, mode).not.toHaveProperty('inReplyTo')
+      // Undone and sent again: not as a reply to the answer, which its account doesn't hold.
+      act(() => void reopen(outbox.items[0]!.message.sendId))
+      fireEvent.submit(form())
+      await waitFor(() => expect(outbox.items).toHaveLength(1))
+      expect(outbox.items[0]!.message, mode).toMatchObject({ account: 'first@example.com' })
+      expect(outbox.items[0]!.message, mode).not.toHaveProperty('inReplyTo')
+      outbox.takeBack(outbox.items[0]!.message.sendId)
+    }
+    act(() => mergeThreads([], ['t-sent', 't-answer']))
+  })
+
+  it('a quote that comes late is of the message it was opened on, never another of its conversation', async () => {
+    const at = (n: number) => `2026-12-19T0${n}:00:00Z`
+    const sam = { id: 'm-sam', from: 'sam', to: ['me'], at: at(1), body: 'Between us two' }
+    const tess = { id: 'm-tess', from: 'tess', to: ['me'], at: at(2), body: 'Satur', loaded: false }
+    const kai = { id: 'm-kai', from: 'kai', to: ['me'], at: at(3), body: 'Only for you' }
+    const lunch: Thread = { ...THREADS[0]!, subject: 'Lunch', id: 't-lunch', messages: [sam, tess] }
+    for (const then of [[sam], [sam, tess, kai]]) {
+      act(() => mergeThreads([], ['t-lunch']))
+      act(() => mergeThreads([lunch]))
+      const { id, form } = open('reply:t-lunch')
+      act(() => mergeThreads([{ ...lunch, messages: then }]))
+      await settle()
+      const text = () => form().querySelector('.ProseMirror')!.textContent
+      expect(text()).toBe('')
+      act(() => mergeThreads([{ ...lunch, messages: [...then.filter(m => m !== tess), { ...tess, body: 'Saturday?', loaded: true }].sort((a, b) => a.at.localeCompare(b.at)) }]))
+      await settle()
+      expect(text()).toContain('Saturday?')
+      expect(text()).not.toMatch(/Between us two|Only for you/)
+      act(() => desk.close(id))
+      await settle()
+    }
+    act(() => mergeThreads([], ['t-lunch']))
+  })
+
   describe('a reply begun on another device', () => {
     const at = (n: number) => `2026-12-19T0${n}:00:00Z`
     const base = { ...THREADS[0]!, account: 'me@example.com', subject: 'Lunch' }
