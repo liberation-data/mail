@@ -11,6 +11,8 @@ import { SwipeRow } from './swipe'
 import type { RowAction } from './swipe'
 import { Avatar, snippet, when } from './ui'
 import { pictureUrl, useDownloadChoice } from './attachments'
+import { listRows, rowStep, shownRow, TOP_ROW } from './rows'
+import type { ListRow } from './rows'
 
 /*
  * The message list. Rows swipe as Apple Mail's do, in two steps: a short swipe opens a button, and a swipe
@@ -69,11 +71,16 @@ export function ListLoading({ place, after = LOADING_AFTER_MS }: { place: string
 export interface ListProps {
   readonly threads: readonly Thread[]
   readonly selected: string | null
-  readonly onSelect: (id: string) => void
-  readonly actions: (t: Thread) => { leading: RowAction; trailing: RowAction }
+  /** Which row shows `selected` when two do (a Top hit and its result): see `shownRow`. */
+  readonly selectedRow?: string | null
+  /** A conversation chosen, and the row it was chosen in. */
+  readonly onSelect: (id: string, row: string) => void
+  /** A search's Top hits, shown above `threads` under headings of their own; `threads` still holds them. */
+  readonly top?: readonly Thread[]
+  readonly actions: (t: Thread, row: string) => { leading: RowAction; trailing: RowAction }
   /** Pictures or files to show under a row, as search results do. */
   readonly extra?: (t: Thread) => readonly Attachment[] | undefined
-  readonly badge?: (t: Thread) => ReactNode
+  readonly badge?: (t: Thread, row: string) => ReactNode
   /** In place of the snippet: a search result's matching passage. */
   readonly detail?: (t: Thread) => ReactNode
   readonly empty: ReactNode
@@ -85,10 +92,10 @@ export interface ListProps {
    * A row's right-click menu (or the selected row's, from the Menu key or Shift+F10). It acts on that row without
    * opening it, so Mark as unread isn't undone by the row being shown.
    */
-  readonly menu?: (t: Thread) => readonly MenuItem[]
+  readonly menu?: (t: Thread, row: string) => readonly MenuItem[]
 }
 
-export function MessageList({ threads, selected, onSelect, actions, extra, badge, detail, empty, label, onDelete, onEndReached, menu }: ListProps) {
+export function MessageList({ threads, selected, selectedRow = null, onSelect, top = [], actions, extra, badge, detail, empty, label, onDelete, onEndReached, menu }: ListProps) {
   const list = useRef<HTMLDivElement>(null)
   const download = useDownloadChoice()
   // One menu for the list: for the row right-clicked, else the selected one.
@@ -97,27 +104,28 @@ export function MessageList({ threads, selected, onSelect, actions, extra, badge
     label: 'Message actions',
     disabled: !menu,
     items: () => {
-      const t = threads.find(x => x.id === (menuFor.current ?? selected))
-      return t && menu ? menu(t) : []
+      const key = menuFor.current ?? shown
+      const t = rows.find(r => r.key === key)?.thread
+      return t && key && menu ? menu(t, key) : []
     },
   })
+
+  const rows = listRows(threads, top)
+  const shown = shownRow(rows, selected, selectedRow)
 
   // Keep the chosen row in view as the arrow keys move.
   useLayoutEffect(() => {
     list.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' })
-  }, [selected])
+  }, [shown])
 
   if (!threads.length) return <div className="list-empty">{empty}</div>
 
-  const index = threads.findIndex(t => t.id === selected)
   const onKeyDown = (e: KeyboardEvent) => {
-    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+    const by = e.key === 'ArrowDown' ? 1 : e.key === 'ArrowUp' ? -1 : e.key === 'Home' ? 'start' : e.key === 'End' ? 'end' : null
+    if (by !== null) {
       e.preventDefault()
-      const next = Math.max(0, Math.min(threads.length - 1, index + (e.key === 'ArrowDown' ? 1 : -1)))
-      onSelect(threads[next]!.id)
-    } else if (e.key === 'Home' || e.key === 'End') {
-      e.preventDefault()
-      onSelect(threads[e.key === 'Home' ? 0 : threads.length - 1]!.id)
+      const next = rowStep(rows, shown, by)
+      if (next) onSelect(next.thread.id, next.key)
     } else if ((e.key === 'Backspace' || e.key === 'Delete') && selected) {
       e.preventDefault()
       onDelete()
@@ -131,7 +139,7 @@ export function MessageList({ threads, selected, onSelect, actions, extra, badge
       role="listbox"
       aria-label={label}
       tabIndex={0}
-      aria-activedescendant={selected ? `row-${selected}` : undefined}
+      aria-activedescendant={shown ? `row-${shown}` : undefined}
       onKeyDown={e => {
         if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) menuFor.current = null
         context.target.onKeyDown(e)
@@ -149,64 +157,88 @@ export function MessageList({ threads, selected, onSelect, actions, extra, badge
         if (onEndReached && el.scrollTop + el.clientHeight > el.scrollHeight - Math.max(800, el.clientHeight * 3)) onEndReached()
       }}
     >
-      {threads.map(t => {
-        const last = t.messages.at(-1)!
-        // The other side of the conversation: a thread I answered last is still theirs.
-        const senders = [...new Set(t.messages.map(m => m.from))].filter(id => id !== 'me')
-        if (!senders.length) senders.push(last.to[0]!)
-        const outgoing = t.mailbox === 'sent' || t.mailbox === 'drafts'
-        // The name the sender's latest message gives, which can differ by message on one address (GitHub's).
-        const senderLatest = [...t.messages].reverse().find(m => m.from === senders.at(-1))
-        const senderName = senderLatest?.fromName
-        const fromName = outgoing ? `To ${person(last.to[0]!).name}` : senderName ?? person(senders.at(-1)!).name
-        const files = t.messages.flatMap(m => m.attachments ?? [])
-        const shown = extra?.(t)
-        const a = actions(t)
-        return (
-          <div key={t.id} id={`row-${t.id}`} role="option" aria-selected={t.id === selected} className="row" data-unread={t.unread || undefined} onClick={() => onSelect(t.id)}>
-            <SwipeRow leading={a.leading} trailing={a.trailing}>
-              <div className="row-inner">
-                <div className="row-gutter">
-                  {t.unread && <span className="dot" title="Unread" />}
-                  {t.flagged && <span className="flag-mark" title="Flagged"><Icon name="flag" size={12} /></span>}
-                </div>
-                <Avatar id={outgoing ? last.to[0]! : senders.at(-1)!} size={34} {...(!outgoing && senderName ? { name: senderName } : {})} picture={outgoing ? undefined : senderLatest?.picture} />
-                <div className="row-text">
-                  <div className="row-top">
-                    <span className="row-from">
-                      {fromName}
-                      {t.messages.length > 1 && <span className="row-count">{t.messages.length}</span>}
-                    </span>
-                    <span className="row-when">
-                      {files.length > 0 && <Icon name="paperclip" size={12} />}
-                      {when(latest(t))}
-                    </span>
-                  </div>
-                  <div className="row-subject">
-                    {t.subject}
-                    {badge?.(t)}
-                  </div>
-                  {detail?.(t) ?? <div className="row-snippet">{t.mailbox === 'drafts' ? <em>Draft: </em> : null}{snippet(last)}</div>}
-                  {shown && shown.length > 0 && (
-                    <div className="row-files">
-                      {shown.map(f =>
-                        f.scene ? (
-                          <Picture key={f.id} scene={f.scene} className="row-thumb" label={f.caption} />
-                        ) : pictureUrl(f, download) ? (
-                          <img key={f.id} src={pictureUrl(f, download)!} className={`row-thumb photo${f.kind === 'pdf' ? ' page' : ''}`} alt={f.name} loading="lazy" decoding="async" />
-                        ) : (
-                          <span key={f.id} className="row-file"><Icon name="doc" size={12} />{f.name}</span>
-                        ),
-                      )}
-                    </div>
+      {top.length ? (
+        <>
+          <Section id="list-section-top" title="Top hits">{rows.filter(r => r.key.startsWith(TOP_ROW)).map(row)}</Section>
+          <Section id="list-section-all" title="All results">{rows.filter(r => !r.key.startsWith(TOP_ROW)).map(row)}</Section>
+        </>
+      ) : (
+        rows.map(row)
+      )}
+      {context.menu}
+    </div>
+  )
+
+  function row({ key, thread: t }: ListRow) {
+    const last = t.messages.at(-1)!
+    // The other side of the conversation: a thread I answered last is still theirs.
+    const senders = [...new Set(t.messages.map(m => m.from))].filter(id => id !== 'me')
+    if (!senders.length) senders.push(last.to[0]!)
+    const outgoing = t.mailbox === 'sent' || t.mailbox === 'drafts'
+    // The name the sender's latest message gives, which can differ by message on one address (GitHub's).
+    const senderLatest = [...t.messages].reverse().find(m => m.from === senders.at(-1))
+    const senderName = senderLatest?.fromName
+    const fromName = outgoing ? `To ${person(last.to[0]!).name}` : senderName ?? person(senders.at(-1)!).name
+    const files = t.messages.flatMap(m => m.attachments ?? [])
+    const pictures = extra?.(t)
+    const a = actions(t, key)
+    return (
+      <div key={key} id={`row-${key}`} data-thread={t.id} role="option" aria-selected={key === shown} className="row" data-unread={t.unread || undefined} onClick={() => onSelect(t.id, key)}>
+        <SwipeRow leading={a.leading} trailing={a.trailing}>
+          <div className="row-inner">
+            <div className="row-gutter">
+              {t.unread && <span className="dot" title="Unread" />}
+              {t.flagged && <span className="flag-mark" title="Flagged"><Icon name="flag" size={12} /></span>}
+            </div>
+            <Avatar id={outgoing ? last.to[0]! : senders.at(-1)!} size={34} {...(!outgoing && senderName ? { name: senderName } : {})} picture={outgoing ? undefined : senderLatest?.picture} />
+            <div className="row-text">
+              <div className="row-top">
+                <span className="row-from">
+                  {fromName}
+                  {t.messages.length > 1 && <span className="row-count">{t.messages.length}</span>}
+                </span>
+                <span className="row-when">
+                  {files.length > 0 && <Icon name="paperclip" size={12} />}
+                  {when(latest(t))}
+                </span>
+              </div>
+              <div className="row-subject">
+                {t.subject}
+                {badge?.(t, key)}
+              </div>
+              {detail?.(t) ?? <div className="row-snippet">{t.mailbox === 'drafts' ? <em>Draft: </em> : null}{snippet(last)}</div>}
+              {pictures && pictures.length > 0 && (
+                <div className="row-files">
+                  {pictures.map(f =>
+                    f.scene ? (
+                      <Picture key={f.id} scene={f.scene} className="row-thumb" label={f.caption} />
+                    ) : pictureUrl(f, download) ? (
+                      <img key={f.id} src={pictureUrl(f, download)!} className={`row-thumb photo${f.kind === 'pdf' ? ' page' : ''}`} alt={f.name} loading="lazy" decoding="async" />
+                    ) : (
+                      <span key={f.id} className="row-file"><Icon name="doc" size={12} />{f.name}</span>
+                    ),
                   )}
                 </div>
-              </div>
-            </SwipeRow>
+              )}
+            </div>
           </div>
-        )
-      })}
-      {context.menu}
+        </SwipeRow>
+      </div>
+    )
+  }
+}
+
+/**
+ * A titled group of the list's rows, a search's Top hits or its results: its heading in the style of a Desk sidebar's
+ * sections (HIG: uppercase for short labels only, small and muted), so it reads as a label of the rows, not a row.
+ */
+function Section({ id, title, children }: { id: string; title: string; children: ReactNode }) {
+  return (
+    <div role="group" aria-labelledby={id} className="list-section">
+      <div id={id} className="desk-sidebar-heading list-section-heading">
+        {title}
+      </div>
+      {children}
     </div>
   )
 }

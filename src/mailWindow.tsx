@@ -21,12 +21,14 @@ import { person } from './data'
 import type { Thread } from './data'
 import { Icon } from './icons'
 import { listCount, listEmpty, MessageList } from './list'
+import { listRows, noRow, orderFrom, rowHint, rowMemo, rowStep, shownRow } from './rows'
+import type { RowEvent } from './rows'
 import type { RowAction } from './swipe'
 import { filesIn, filesMatching, foundIn, MediaGrid, mediaEmpty, threadsOf } from './others'
 import type { Found, MediaKind } from './others'
 import { Reader } from './reader'
 import type { CardActions } from './senderCard'
-import { ANSWERS, chips, isQuestion, literal, marks, search, understand } from './search'
+import { ANSWERS, chips, foundLabel, hitSections, isQuestion, literal, marks, search, understand } from './search'
 import type { Filters, Hit } from './search'
 import { asConversations, backToInbox, moveBack, MOVE_BACK_LABEL, splitOff, SPLIT_LABEL, conversationById, conversationOf, markRead, moveTo, onChangeFailed, placeOf, readerThread, rowHolding, rowKept, rowThreads, setFlagged, setUnread, threadById, threadCount, threadsIn, undo, useThreads } from './store'
 import type { ViewId } from './store'
@@ -171,13 +173,17 @@ export function MailWindow({
     return remote.hits.map(h => ({ ...h, thread: threads.find(t => t.id === h.thread.id) ?? h.thread }))
   }, [searchesService, remote, searchFilters, localHits, threads])
   const hitOf = (t: Thread): Hit | undefined => hits?.find(h => h.thread.id === t.id)
+  // As shown: Top hits, for a search with words, then every result newest first (search.ts, `sections`).
+  const found = useMemo(() => (hits ? hitSections(hits, Boolean(searchFilters?.topic.length)) : null), [hits, searchFilters])
+  // Media shows files, newest first, with no Top hits.
+  const topHits: readonly Thread[] = useMemo(() => (found && scope !== 'media' ? found.top.map(h => h.thread) : []), [found, scope])
 
   const listed: readonly Thread[] = useMemo(() => {
-    if (hits) return hits.map(h => h.thread)
+    if (found) return found.all.map(h => h.thread)
     // One row for each conversation: in an account's own mailbox, of that account's threads only.
     const inView = asConversations(inAccount(threadsIn(threads, view), account))
     return unreadOnly ? inView.filter(t => t.unread || rowKept(t, kept)) : inView
-  }, [hits, threads, view, account, unreadOnly, kept])
+  }, [found, threads, view, account, unreadOnly, kept])
 
   const mediaPlace = filters ? scope === 'media' : view === 'media'
   // Media chosen in the sidebar, not a mail search's Media: the grid takes the list's place, with its own kind and
@@ -200,10 +206,11 @@ export function MailWindow({
   const files: Found[] = useMemo(() => {
     if (!mediaPlace) return []
     if (mediaServed) return foundIn(threads, mediaServed.ids)
-    if (!hits) return filesMatching(filesIn(threadsIn(threads, 'media')), mediaKind, mediaQuery)
-    // The files that matched; a search with no topic matched every file of its kind.
-    return filesIn(hits.map(h => h.thread), new Set(hits.flatMap(h => h.matched.map(a => a.id))))
-  }, [mediaPlace, mediaServed, hits, threads, mediaKind, mediaQuery])
+    if (!found) return filesMatching(filesIn(threadsIn(threads, 'media')), mediaKind, mediaQuery)
+    // The files that matched, newest first (files of one time in their threads' order, newest first too); a search
+    // with no topic matched every file of its kind.
+    return filesIn(found.all.map(h => h.thread), new Set(found.all.flatMap(h => h.matched.map(a => a.id))))
+  }, [mediaPlace, mediaServed, found, threads, mediaKind, mediaQuery])
   const showGrid = mediaPlace && !reading
 
   const listName = listKey(placeId(view, account), query, scope, unreadOnly)
@@ -257,11 +264,22 @@ export function MailWindow({
 
   /** Chooses a conversation in the list as it is now. */
   const choose = (id: string | null) => setAnchor(anchorOn(id, listName))
+  // The rows as the list shows them: a search's Top hits, then every conversation. A conversation in both is two rows;
+  // the selection is still the conversation (selection.ts), and which of its rows shows it is rows.ts's.
+  const rows = useMemo(() => listRows(listed, topHits), [listed, topHits])
+  const [memo, setMemo] = useState(noRow)
+  const rowEvent = (e: RowEvent) => setMemo(m => rowMemo(m, e))
+  const shown = shownRow(rows, selected, rowHint(memo, selected))
   /**
-   * Before the person's own change takes `t` out of the list: if it is selected, the one below it is selected next.
-   * Only here: a conversation that leaves otherwise (sync) leaves nothing selected (selection.ts, issue #36).
+   * Before the person's own change takes `t` out of the list from row `row`: if it is selected, the one below it in
+   * that row's section is selected next, and shown there (rows.ts). Only here: a conversation that leaves otherwise
+   * (sync) leaves nothing selected (selection.ts, issue #36).
    */
-  const leaving = (t: Thread) => t.id === selected && setAnchor(a => anchorLeaving(listed.map(x => x.id), placed(a), listName))
+  const leaving = (t: Thread, row: string | null = shown) => {
+    if (t.id !== selected) return
+    setAnchor(a => anchorLeaving(orderFrom(rows, listed, row), placed(a), listName))
+    rowEvent({ kind: 'leave', row })
+  }
 
   // Reading marks read, in one place: when a conversation is what the reader shows, not the Media grid.
   // One that was unread stays in an unread list until the selection moves (`kept`).
@@ -325,6 +343,7 @@ export function MailWindow({
     setAccount(null)
     setUnreadOnly(false)
     setAnchor(anchorInPlace(t))
+    rowEvent({ kind: 'place' })
     desk.focus('mail')
   })
 
@@ -337,36 +356,36 @@ export function MailWindow({
     })
 
   /** Moves a thread out of the list, with Undo; the selection moves to the next. */
-  const move = (t: Thread, to: Parameters<typeof moveTo>[1]) => {
-    leaving(t)
+  const move = (t: Thread, to: Parameters<typeof moveTo>[1], row?: string) => {
+    leaving(t, row)
     announce(moveTo(rowThreads(t), to))
   }
-  const trash = (t: Thread) => move(t, 'trash')
-  const archive = (t: Thread) => move(t, 'archive')
-  const flag = (t: Thread) => {
-    leaving(t)
+  const trash = (t: Thread, row?: string) => move(t, 'trash', row)
+  const archive = (t: Thread, row?: string) => move(t, 'archive', row)
+  const flag = (t: Thread, row?: string) => {
+    leaving(t, row)
     announce(setFlagged(rowThreads(t), !t.flagged) === 'Flag' ? 'Flagged' : 'Unflagged')
   }
 
-  const actions = (t: Thread): { leading: RowAction; trailing: RowAction } => ({
-    leading: { label: t.flagged ? 'Unflag' : 'Flag', icon: <Icon name="flag" size={18} />, tone: 'flag', removes: false, run: () => flag(t) },
+  const actions = (t: Thread, row: string): { leading: RowAction; trailing: RowAction } => ({
+    leading: { label: t.flagged ? 'Unflag' : 'Flag', icon: <Icon name="flag" size={18} />, tone: 'flag', removes: false, run: () => flag(t, row) },
     trailing:
       t.mailbox === 'trash'
-        ? { label: 'Inbox', icon: <Icon name="inbox" size={18} />, tone: 'neutral', removes: true, run: () => move(t, 'inbox') }
-        : { label: 'Trash', icon: <Icon name="trash" size={18} />, tone: 'bad', removes: true, run: () => trash(t) },
+        ? { label: 'Inbox', icon: <Icon name="inbox" size={18} />, tone: 'neutral', removes: true, run: () => move(t, 'inbox', row) }
+        : { label: 'Trash', icon: <Icon name="trash" size={18} />, tone: 'bad', removes: true, run: () => trash(t, row) },
   })
 
   // A row's right-click menu: its actions, on that row, as the Message menu names them.
-  const rowMenu = (t: Thread): MenuItem[] => [
+  const rowMenu = (t: Thread, row: string): MenuItem[] => [
     menuAction(t.unread ? 'Mark as read' : 'Mark as unread', () => announce(setUnread(rowThreads(t), !t.unread)), { shortcut: 'mod+shift+m' }),
-    menuAction(t.flagged ? 'Unflag' : 'Flag', () => flag(t), { shortcut: 'mod+shift+l' }),
+    menuAction(t.flagged ? 'Unflag' : 'Flag', () => flag(t, row), { shortcut: 'mod+shift+l' }),
     menuSeparator(),
     menuAction('Reply', () => onCompose(answerRoute('reply', t.id, answering))),
     menuAction('Reply all', () => onCompose(answerRoute('replyAll', t.id, answering)), { shortcut: 'mod+shift+r' }),
     menuAction('Forward', () => onCompose(answerRoute('forward', t.id, answering)), { shortcut: 'mod+shift+f' }),
     menuSeparator(),
-    ...(t.mailbox === 'archive' ? [] : [menuAction('Archive', () => archive(t), { shortcut: 'mod+ctrl+a' })]),
-    t.mailbox === 'trash' ? menuAction('Move to Inbox', () => move(t, 'inbox')) : menuAction('Move to Trash', () => trash(t), { shortcut: 'mod+backspace' }),
+    ...(t.mailbox === 'archive' ? [] : [menuAction('Archive', () => archive(t, row), { shortcut: 'mod+ctrl+a' })]),
+    t.mailbox === 'trash' ? menuAction('Move to Inbox', () => move(t, 'inbox', row)) : menuAction('Move to Trash', () => trash(t, row), { shortcut: 'mod+backspace' }),
   ]
 
   /** The person opens a place (the sidebar, a shortcut): the only list change that picks its first row (selection.ts). */
@@ -376,6 +395,7 @@ export function MailWindow({
     setView(v)
     setAccount(acct)
     setAnchor(a => opening(a, listKey(placeId(v, acct), '', 'all', unreadOnly)))
+    rowEvent({ kind: 'place' })
     // Choosing Media again, while reading a message from it, goes back to the grid; like the mail search, Media's own
     // starts afresh.
     setReading(false)
@@ -431,18 +451,25 @@ export function MailWindow({
   useCommand(Commands.undo, () => undo(), { enabled: () => !isEditing() })
 
   const step = (by: number) => {
+    // The list's rows, as ↓ and ↑ go them: a search's Top hits, then its results.
+    if (!mediaBrowse) {
+      const next = rowStep(rows, thread ? shown : null, by)
+      if (next) open(next.thread.id, next.key)
+      return
+    }
     // In Media's grid, the messages its files came in, as the grid shows them; the list is hidden.
     // A row of the grid's is its conversation's, once: copies of a file in two accounts aren't stepped through twice.
     const rowOf = new Map(listed.flatMap(r => (r.members ?? [r.id]).map(m => [m, r.id] as const)))
-    const order = mediaBrowse ? [...new Set(threadsOf(files).map(t => rowOf.get(t.id) ?? t.id))] : listed.map(t => t.id)
+    const order = [...new Set(threadsOf(files).map(t => rowOf.get(t.id) ?? t.id))]
     const i = thread ? order.indexOf(thread.id) : -1
     const next = order[Math.max(0, Math.min(order.length - 1, i + by))]
     if (next) open(next)
   }
 
-  /** Choosing a row: in a media place, the grid gives way to the message. */
-  const open = (id: string) => {
+  /** Choosing a conversation (`row`: the list's row it was chosen in, null outside the list; see rows.ts): in a media place, the grid gives way to the message. */
+  const open = (id: string, row: string | null = null) => {
     choose(id)
+    rowEvent({ kind: 'open', row })
     if (mediaPlace) setReading(true)
   }
 
@@ -522,7 +549,7 @@ export function MailWindow({
                 e.preventDefault()
                 const results = e.currentTarget.closest('.list-pane')?.querySelector<HTMLElement>('[role="listbox"]')
                 results?.focus()
-                if (results && !selected && listed[0]) open(listed[0].id)
+                if (results && !selected && rows[0]) open(rows[0].thread.id, rows[0].key)
               }
             }}
           />
@@ -550,7 +577,7 @@ export function MailWindow({
                 { value: 'media', label: 'Media' },
               ]}
             />
-            <span className="found">{scope === 'media' ? `${files.length} files` : `${hits?.length ?? 0} found`}</span>
+            <span className="found">{foundLabel(scope, files.length, found)}</span>
             {!opened && (
               <Button
                 intent="quiet"
@@ -651,7 +678,9 @@ export function MailWindow({
       <MessageList
         label={filters ? 'Search results' : VIEWS[view]}
         threads={listed}
+        top={topHits}
         selected={selected}
+        selectedRow={shown}
         onSelect={open}
         actions={actions}
         menu={showOutbox ? undefined : rowMenu}
@@ -659,7 +688,7 @@ export function MailWindow({
         onEndReached={more}
         detail={filters ? detail : undefined}
         extra={hits ? (scope !== 'messages' ? t => hitOf(t)?.matched : undefined) : view === 'media' ? t => t.messages.flatMap(m => m.attachments ?? []) : undefined}
-        badge={t =>
+        badge={(t, row) =>
           view === 'quiet' && !filters && t.quiet ? (
             <span className="reason">
               {t.quiet === 'newsletter' ? 'Newsletter' : 'Notification'}
@@ -668,7 +697,7 @@ export function MailWindow({
                 className="link"
                 onClick={e => {
                   e.stopPropagation()
-                  leaving(t)
+                  leaving(t, row)
                   announce(backToInbox(rowThreads(t)))
                 }}
               >
@@ -748,10 +777,8 @@ export function MailWindow({
       empty={mediaBrowse ? (mediaAsks ? mediaEmpty(mediaKind, mediaQuery) : listEmpty({ loaded: placeLoaded, failed: placeFailed, searching: false, place: VIEWS.media, empty: mediaEmpty(mediaKind, mediaQuery) })) : undefined}
       // Narrowed, real mail: the next page of what the service found (none until its first answer), not of Media.
       onEndReached={mediaServed ? narrowedMedia.scrolledToEnd : mediaAsks ? undefined : more}
-      onOpen={f => {
-        choose(f.thread.id)
-        setReading(true)
-      }}
+      // As a row chosen (`open`): the message takes the grid's place, and no row of the list's is remembered.
+      onOpen={f => open(f.thread.id)}
     />
   ) : (
     <Reader

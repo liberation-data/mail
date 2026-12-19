@@ -4,7 +4,7 @@ import type { MenuItem } from '@liberation-data/desk/react'
 import { person, ME } from './data'
 import type { Message, Thread } from './data'
 import { Icon } from './icons'
-import { SANDBOX, srcdoc } from './mailHtml'
+import { SANDBOX, srcdoc, whenParsed } from './mailHtml'
 import { opensWith } from './quotes'
 import { PlainBody } from './plainView'
 import { inReadingOrder, useLoadImages, useNewestFirst } from './readingPrefs'
@@ -45,10 +45,12 @@ function MailHtml({ html, remote }: { readonly html: string; readonly remote: bo
       setHeight(Math.max(40, Math.ceil(Math.max(d.body.getBoundingClientRect().height, d.body.scrollHeight) + Math.max(0, pad))))
     }
   }
+  const attached = useRef<Document | null>(null)
   const loaded = () => {
     fit()
     const d = frame.current?.contentDocument
-    if (!d?.body) return
+    if (!d?.body || d === attached.current) return
+    attached.current = d
     // Pictures arrive after the frame loads; each one may make it taller.
     for (const img of d.images) img.addEventListener('load', fit)
     observer.current?.disconnect()
@@ -59,6 +61,8 @@ function MailHtml({ html, remote }: { readonly html: string; readonly remote: bo
       observer.current = null
     }
   }
+  // Fitted as soon as the page is parsed, not only at load, which waits for its pictures (whenParsed).
+  useEffect(() => (frame.current ? whenParsed(frame.current, loaded) : undefined), [doc])
   return (
     <>
       {remote && !images && (
@@ -69,6 +73,8 @@ function MailHtml({ html, remote }: { readonly html: string; readonly remote: bo
         </div>
       )}
       <iframe
+        // A new frame for each page (Load images), so whenParsed never takes the one it shows for the next.
+        key={doc}
         ref={frame}
         className="mail-html"
         title="Message"
