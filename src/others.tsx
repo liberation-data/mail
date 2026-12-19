@@ -581,7 +581,7 @@ export function Compose() {
           onClick={() => {
             // The draft goes with it, as Apple Mail's Delete Draft, with Undo (it is then kept in Drafts).
             finished.current = true
-            if (changed.current && !isBlank(now())) deleteDraft(now(), toast, undefined, 'Draft discarded.')
+            if (changed.current && !isBlank(now())) deleteDraft(now(), toast, undefined, 'Draft discarded.', 'Discard draft')
             else void drafts.remove(draftId.current)
             if (id) desk.close(id)
           }}

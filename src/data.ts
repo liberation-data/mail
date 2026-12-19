@@ -157,6 +157,12 @@ const OTHERS = new Map<string, Person>()
 export const addPeople = (people: readonly Person[]) => {
   for (const p of people) OTHERS.set(p.id, p)
 }
+/** Your own addresses, in lower case, as the Mail service last said (source.ts): mail from any of them is from ME. */
+let OWN: ReadonlySet<string> = new Set()
+export const setOwnAddresses = (addresses: Iterable<string>) => {
+  OWN = new Set(addresses)
+}
+export const ownAddresses = (): ReadonlySet<string> => OWN
 const realMail = () => import.meta.env?.VITE_MAIL_SOURCE === 'service'
 /** Everyone a search can name: with real mail the service's people only, else the made-up ones too. */
 export const knownPeople = (): readonly Person[] => (realMail() ? [...OTHERS.values()] : OTHERS.size ? [PEOPLE[0]!, ...OTHERS.values()] : PEOPLE)

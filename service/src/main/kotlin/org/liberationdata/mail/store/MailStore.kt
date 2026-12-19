@@ -672,9 +672,11 @@ class MailStore(private val file: Path) : AutoCloseable {
         return ThreadingComparison(threads = byThread.size, joined = joined, unlinked = unlinked)
     }
 
+    private fun pairs(cypher: String, ids: List<String>): List<Pair<String, String>> = pairs(cypher, mapOf("ids" to ids))
+
     @Suppress("UNCHECKED_CAST")
-    private fun pairs(cypher: String, ids: List<String>): List<Pair<String, String>> =
-        pm.query(QuerySpecification.withStatement(cypher).bind(mapOf("ids" to ids)).transform(Map::class.java))
+    private fun pairs(cypher: String, params: Map<String, Any?>): List<Pair<String, String>> =
+        pm.query(QuerySpecification.withStatement(cypher).bind(params).transform(Map::class.java))
             .map { (it["a"] as String) to (it["b"] as String) }
 
     /**
@@ -1253,12 +1255,32 @@ class MailStore(private val file: Path) : AutoCloseable {
         mapOf("a" to account, "e" to email.lowercase(), "b" to before),
     )
 
-    /** The threads holding [account]'s newest [limit] messages from [email], newest first, each once. */
-    fun threadsFrom(account: String, email: String, limit: Int): List<String> = pm.query(
-        QuerySpecification.withStatement(
-            "MATCH (m:Message) WHERE m.account = \$a AND m.fromEmail = \$e RETURN properties(m) ORDER BY m.at DESC LIMIT \$limit",
-        ).bind(mapOf("a" to account, "e" to email.lowercase(), "limit" to limit)).transform(MessageNode::class.java),
-    ).map { it.threadId }.distinct()
+    /**
+     * The ids of [accounts]' newest messages, each with its thread's, by time and then id: those from [from] (addresses;
+     * none: anyone's), from [since] and before [until] ([org.liberationdata.mail.search.MailSearch]).
+     */
+    fun newestMessageIds(accounts: Collection<String>, from: Collection<String>, since: Long?, until: Long?, limit: Int): List<Pair<String, String>> =
+        pairs(newestMessageIdsCypher(from.isNotEmpty()), within(accounts, since, until, limit) + ("from" to from.toList()))
+
+    /** [accounts]' newest listed files from [since] and before [until], as [newestMessageIds]: what names and kinds each, and no more. */
+    fun newestFiles(accounts: Collection<String>, since: Long?, until: Long?, limit: Int): List<AttachmentNode> =
+        // Made here: thousands read as nodes by Drivine take several times as long.
+        pm.query(QuerySpecification.withStatement(NEWEST_FILES).bind(within(accounts, since, until, limit)).transform(Map::class.java))
+            .map { AttachmentNode(id = it["id"] as String, messageId = it["m"] as String, threadId = it["t"] as String?, name = it["name"] as String?, mimeType = it["type"] as String?, listed = true) }
+
+    private fun within(accounts: Collection<String>, since: Long?, until: Long?, limit: Int): Map<String, Any?> =
+        mapOf("accounts" to accounts.toList(), "since" to (since ?: Long.MIN_VALUE), "until" to (until ?: Long.MAX_VALUE), "n" to limit)
+
+    /** [accounts]' newest threads that are [unread], [flagged] or both, outside the Trash and Spam. */
+    fun markedThreads(accounts: Collection<String>, unread: Boolean, flagged: Boolean, limit: Int): List<ThreadNode> = pm.query(
+        QuerySpecification.withStatement(markedThreadsCypher(unread, flagged)).bind(mapOf("accounts" to accounts.toList(), "n" to limit))
+            .transform(ThreadNode::class.java),
+    )
+
+    /** The ids of every one of [markedThreads]. */
+    fun markedThreadIds(accounts: Collection<String>, unread: Boolean, flagged: Boolean): Set<String> = pm.query(
+        QuerySpecification.withStatement("${markedCypher(unread, flagged)} RETURN t.id").bind(mapOf("accounts" to accounts.toList())).transform(String::class.java),
+    ).toSet()
 
     fun people(emails: Collection<String>): Map<String, PersonNode> {
         if (emails.isEmpty()) return emptyMap()
@@ -1431,13 +1453,7 @@ class MailStore(private val file: Path) : AutoCloseable {
     fun listedFiles(accounts: Collection<String>, after: PageCursor?, limit: Int): List<AttachmentNode> {
         if (accounts.isEmpty()) return emptyList()
         return pm.query(
-            QuerySpecification.withStatement(
-                """
-                MATCH (a:Attachment) WHERE a.account IN ${'$'}accounts AND a.listed = true
-                  AND (a.at < ${'$'}at OR (a.at = ${'$'}at AND a.id < ${'$'}id))
-                RETURN properties(a) ORDER BY a.at DESC, a.id DESC LIMIT ${'$'}n
-                """.trimIndent(),
-            ).bind(mapOf("accounts" to accounts.toList(), "at" to (after?.at ?: Long.MAX_VALUE), "id" to (after?.id ?: ""), "n" to limit))
+            QuerySpecification.withStatement(LISTED_FILES).bind(mapOf("accounts" to accounts.toList(), "at" to (after?.at ?: Long.MAX_VALUE), "id" to (after?.id ?: ""), "n" to limit))
                 .transform(AttachmentNode::class.java),
         )
     }
@@ -1588,6 +1604,32 @@ class MailStore(private val file: Path) : AutoCloseable {
         internal const val BY_SUBJECT = "UNWIND \$rows AS r MATCH (m:Message {subjectKey: r.k}) WHERE m.at >= r.lo AND m.at <= r.hi RETURN properties(m)"
         /** The thread whose id each conversation in `$ids` is, when it names none (a conversation by its own id). */
         internal const val MEMBERS_BY_ID = "UNWIND \$ids AS id MATCH (t:Thread {id: id}) WHERE t.conversation IS NULL RETURN {a: id, b: t.id}"
+
+        /**
+         * [listedFiles]. Each account is its own row (here and in the reads below): an equality goes by the index on account,
+         * which `IN` a list doesn't.
+         */
+        internal const val LISTED_FILES =
+            "UNWIND \$accounts AS account MATCH (a:Attachment {account: account}) WHERE a.listed = true " +
+                "AND (a.at < \$at OR (a.at = \$at AND a.id < \$id)) RETURN properties(a) ORDER BY a.at DESC, a.id DESC LIMIT \$n"
+
+        /** [newestMessageIds], [bySender] or anyone's. */
+        internal fun newestMessageIdsCypher(bySender: Boolean) =
+            "UNWIND \$accounts AS account MATCH (m:Message {account: account}) WHERE m.at >= \$since AND m.at < \$until" +
+                "${if (bySender) " AND m.fromEmail IN \$from" else ""} RETURN {a: m.id, b: m.threadId} ORDER BY m.at DESC, m.id DESC LIMIT \$n"
+
+        /** [newestFiles]. */
+        internal const val NEWEST_FILES =
+            "UNWIND \$accounts AS account MATCH (a:Attachment {account: account}) WHERE a.listed = true AND a.at >= \$since AND a.at < \$until " +
+                "RETURN {id: a.id, m: a.messageId, t: a.threadId, name: a.name, type: a.mimeType} ORDER BY a.at DESC, a.id DESC LIMIT \$n"
+
+        private fun markedCypher(unread: Boolean, flagged: Boolean) =
+            "UNWIND \$accounts AS account MATCH (t:Thread {account: account}) WHERE t.mailbox <> 'trash' AND t.mailbox <> 'spam'" +
+                "${if (unread) " AND t.unread = true" else ""}${if (flagged) " AND t.flagged = true" else ""}"
+
+        /** [markedThreads]. */
+        internal fun markedThreadsCypher(unread: Boolean, flagged: Boolean) =
+            "${markedCypher(unread, flagged)} RETURN properties(t) ORDER BY t.lastAt DESC, t.id DESC LIMIT \$n"
 
         /** An account's threads in the mailbox (by the index on account), and its labels (few: a scan of them is cheap). */
         internal const val THREAD_COUNT = "MATCH (t:Thread {account: \$a}) WHERE t.mailbox IS NOT NULL RETURN count(t)"
