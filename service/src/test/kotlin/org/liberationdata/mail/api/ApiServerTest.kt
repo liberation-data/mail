@@ -333,8 +333,28 @@ class ApiServerTest {
         val two = get("/api/search?from=${enc("BO@example.net,news@example.com")}").second["hits"] as List<Map<String, Any?>>
         assertEquals(listOf(Ids.thread(acct, "t2"), Ids.thread(acct, "t3")), two.map { (it["thread"] as Map<String, Any?>)["id"] })
         assertEquals(emptyList<Any>(), get("/api/search?from=${enc("nobody@example.org")}").second["hits"])
-        // Words given: a search by them, as before (the app narrows by sender itself).
         assertEquals(emptyList<Any>(), get("/api/search?q=nothing&from=${enc("ada@example.org")}").second["hits"])
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    @Test
+    fun `search narrows by what its parameters say, with words and without`() {
+        fun found(query: String) = (get("/api/search?$query").second["hits"] as List<Map<String, Any?>>).map { it["messageId"] }
+        val m2 = Ids.message(acct, "m2")
+        // The words are in m2, mine, at 3000.
+        assertEquals(listOf<Any?>(m2), found("q=kiwi&from=${enc("me@example.com")}&since=1970-01-01T00:00:03Z&until=${enc("1970-01-01T00:00:03.001Z")}"))
+        assertEquals(emptyList(), found("q=kiwi&from=${enc("ada@example.org")}"))
+        assertEquals(emptyList(), found("q=kiwi&until=1970-01-01T00:00:03Z"))
+        assertEquals(listOf<Any?>(m2), found("since=1970-01-01T00:00:03Z&unread=1&from=${enc("me@example.com")}"))
+        // Nothing to look for is nothing, not everything.
+        assertEquals(emptyList(), found("limit=200"))
+    }
+
+    @Test
+    fun `search refuses a value it can't read, which left out would find too much`() {
+        for (bad in listOf("since=June", "until=1000", "unread=yes", "flagged=", "kind=picture", "from=Ada")) {
+            assertEquals(400, get("/api/search?q=kiwi&$bad").first, bad)
+        }
     }
 
     @Test

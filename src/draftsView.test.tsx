@@ -84,7 +84,7 @@ describe('Delete draft, with Undo', () => {
     await drafts.flush('d-0000000000000001')
     let undo: (() => void) | undefined
     let said = ''
-    const toast = { show: (t: { message: string; action?: { onSelect: () => void } }) => void ((said = t.message), (undo = t.action?.onSelect)) } as unknown as Parameters<typeof deleteDraft>[1]
+    const toast = { show: (t: { message: string; action?: { onSelect: () => void } }) => void ((said = t.message), (undo = t.action?.onSelect)), dismiss: () => {} } as unknown as Parameters<typeof deleteDraft>[1]
     deleteDraft(drafts.get('d-0000000000000001')!, toast, drafts)
     expect(said).toBe('Draft deleted.')
     await Promise.resolve()

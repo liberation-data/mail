@@ -61,6 +61,9 @@ class DraftSequencesTest {
     private class Written(val id: String, var account: Account, var rev: Long, var open: Boolean, var live: Boolean = true, var sent: Boolean = false) {
         /** Its account was signed out with its window open: a change there keeps it again, once signed in. */
         var away = false
+
+        /** The revision its words were last changed at: an Undo may keep it again as it was. */
+        var words = rev
     }
 
     private inner class Account(val world: World, val name: String) : DraftServer {
@@ -197,10 +200,11 @@ class DraftSequencesTest {
             a.uploader.round(all = random.nextInt(6) == 0)
         }
 
-        private fun keep(w: Written, adopt: String? = null) {
+        private fun keep(w: Written, adopt: String? = null, undo: Boolean = false) {
+            if (!undo || w.rev % 2 == 0L) w.words = w.rev
             told += "keep ${w.id} rev ${w.rev} in ${w.account.name} open=${w.open}"
             store.saveDraftIfNewer(
-                DraftNode(id = w.id, rev = w.rev, account = w.account.id, kind = "new", route = "new", subject = "${w.id} ${w.rev}", html = "<p>${w.rev}</p>", open = w.open, modifiedAt = now, adopt = adopt),
+                DraftNode(id = w.id, rev = w.rev, account = w.account.id, kind = "new", route = "new", subject = "${w.id} ${w.words}", html = "<p>${w.words}</p>", open = w.open, modifiedAt = now, adopt = adopt),
             )
         }
 
@@ -215,7 +219,7 @@ class DraftSequencesTest {
                     told += "${if (w.sent) "sent" else "discard"} ${w.id}"
                     store.removeDraft(w.id, if (w.sent) DraftTombstoneNode.SENT else DraftTombstoneNode.DISCARDED, w.rev)
                 }
-                6 -> written.filter { !it.live && !it.sent && it.account.signedIn && store.draftTombstone(it.id) != null }.randomOrNull(random)?.let { w -> w.live = true; w.rev++; w.open = false; keep(w) }
+                6 -> written.filter { !it.live && !it.sent && it.account.signedIn && store.draftTombstone(it.id) != null }.randomOrNull(random)?.let { w -> w.live = true; w.rev++; w.open = false; keep(w, undo = true) }
                 7 -> accounts.random(random).let { a ->
                     if (!a.signedIn) a.signIn().also { told += "sign in ${a.name}" }
                     else if (random.nextInt(3) > 0) {
@@ -266,11 +270,11 @@ class DraftSequencesTest {
                 val d = store.draft(w.id)
                 if (d != null) {
                     assertEquals(w.rev, d.rev, "${w.id} isn't as last written")
-                    assertEquals("<p>${w.rev}</p>", d.html)
+                    assertEquals("<p>${w.words}</p>", d.html)
                     continue
                 }
                 assertTrue(!w.open, "${w.id} went while open")
-                assertTrue("${w.id} ${w.rev}" in finished, "${w.id} went, its last words not changed or sent elsewhere")
+                assertTrue("${w.id} ${w.words}" in finished, "${w.id} went, its last words not changed or sent elsewhere")
                 w.live = false
             }
         }
@@ -304,7 +308,7 @@ class DraftSequencesTest {
                 for (w in live().filter { it.account === a }) {
                     val c = store.draftCopy(w.id, a.id)
                     val held = a.drafts[c?.serverId]
-                    assertEquals("${w.id} ${w.rev}", held?.text, "the copy of ${w.id}")
+                    assertEquals("${w.id} ${w.words}", held?.text, "the copy of ${w.id}")
                     assertEquals(held!!.message, c!!.serverMessage)
                     assertTrue(linked.add(held.id), "${held.id} is two drafts' copy")
                 }
