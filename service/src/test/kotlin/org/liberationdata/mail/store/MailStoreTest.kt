@@ -58,6 +58,17 @@ class MailStoreTest {
     }
 
     @Test
+    fun `words changed in a message that went are told from what went, though that it went couldn't be written`() {
+        fun draft(rev: Long, html: String) = DraftNode(id = "d1", rev = rev, account = acct, kind = "new", route = "new", html = html, sendId = "s1", modifiedAt = 1)
+        val handed = SendNode.digestOf("s1", acct, "", "", "", "<p>Friday</p>")
+        for (state in listOf(SendNode.LEFT, SendNode.FILED)) {
+            store.saveSend(SendNode(SendNode.idOf(acct, "s1"), acct, "s1", state, "d1", at = 1, digest = handed))
+            store.removeDraft("d1", DraftTombstoneNode.SENT, rev = 1)
+            assertEquals(listOf(false, true), listOf("<p>Friday</p>", "<p>Saturday</p>").map { store.changedSinceSent(draft(2, it)) }, state)
+        }
+    }
+
+    @Test
     fun `stubs, then fetched messages, give threads by place`() {
         store.saveStubs(acct, listOf(stub("m3", "t2", 0), stub("m2", "t1", 1), stub("m1", "t1", 2)))
         assertEquals(listOf("m3", "m2", "m1"), store.unfetched(acct, 10).map { it.providerId })

@@ -148,8 +148,12 @@ class MailStore(private val file: Path) : AutoCloseable {
         if (draft(id)?.let { changedSince(s, it) } != true) removeDraft(id, DraftTombstoneNode.SENT)
     }
 
-    /** Whether [d], a save of a draft whose message went, is newer than that and says something else: kept, or its words would be lost. */
-    fun changedSinceSent(d: DraftNode): Boolean = d.rev > (draftTombstone(d.id)?.rev ?: 0) && d.sendId?.let(::sends)?.firstOrNull { it.went }?.let { changedSince(it, d) } == true
+    /**
+     * Whether [d], a save of a draft whose message went, is newer than that and says something else: kept, or its words
+     * would be lost. One still [SendNode.LEFT] went too, when that couldn't be written (the disk full).
+     */
+    fun changedSinceSent(d: DraftNode): Boolean = d.rev > (draftTombstone(d.id)?.rev ?: 0) &&
+        d.sendId?.let(::sends)?.filter { it.state != SendNode.BEGUN }?.maxByOrNull { it.went }?.let { changedSince(it, d) } == true
 
     /**
      * Keeps [edited], a message changed since an earlier try that went, as a draft of its own in place of [was], the one it

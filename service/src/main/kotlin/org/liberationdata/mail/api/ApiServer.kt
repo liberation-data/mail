@@ -609,7 +609,7 @@ class ApiServer(
 
     /**
      * Drafts whose message has been sent this run but whose tombstone couldn't be written (the store failing): a save
-     * that comes after the send is still refused, this run. Otherwise the tombstone does that, across restarts.
+     * that comes after the send, and says nothing new, is still refused, this run. Otherwise the tombstone does that, across restarts.
      */
     private val sentDrafts: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
 
@@ -659,7 +659,7 @@ class ApiServer(
                     when {
                         // Its message has gone: a save that was on its way, or a copy the page kept, must not bring it
                         // back, whatever its revision (it would be sent again); only words changed since are kept.
-                        rest in sentDrafts || (tombstone?.reason == DraftTombstoneNode.SENT && !store.changedSinceSent(node)) -> 409 to mapOf("error" to "This message has been sent.")
+                        (rest in sentDrafts || tombstone?.reason == DraftTombstoneNode.SENT) && !store.changedSinceSent(node) -> 409 to mapOf("error" to "This message has been sent.")
                         // Discarded: a version written before (a late save, a copy) is refused; one newer than all of
                         // them is the page's Undo, kept again (and the tombstone lifted).
                         tombstone?.reason == DraftTombstoneNode.DISCARDED && given.rev <= tombstone.rev -> 410 to mapOf("error" to "This draft was discarded.")
