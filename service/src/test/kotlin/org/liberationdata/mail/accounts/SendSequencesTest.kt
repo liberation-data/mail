@@ -26,7 +26,6 @@ import java.net.http.HttpRequest
 import java.net.http.HttpResponse
 import java.nio.file.Files
 import java.nio.file.Path
-import java.sql.DriverManager
 import java.util.Base64
 import java.util.Date
 import java.util.Properties
@@ -206,17 +205,6 @@ class SendSequencesTest {
 
     private val gmail by lazy { gmail() }
 
-    /** The disk of the store in [home] full, or not: each write to it fails. */
-    private fun full(home: Path, full: Boolean) = DriverManager.getConnection("jdbc:sqlite:${home.resolve("mail.db")}").use { c ->
-        fun ask(sql: String) = c.createStatement().use { s -> s.executeQuery(sql).use { r -> generateSequence { if (r.next()) r.getString(1) else null }.toList() } }
-        c.createStatement().use { s ->
-            s.execute("PRAGMA busy_timeout = 5000")
-            if (full) for (t in ask("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND sql NOT LIKE '%VIRTUAL%'")) for (does in listOf("INSERT", "UPDATE", "DELETE"))
-                s.execute("CREATE TRIGGER \"full $t $does\" BEFORE $does ON \"$t\" BEGIN SELECT RAISE(ABORT, 'full'); END")
-            else for (t in ask("SELECT name FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'full %'")) s.execute("DROP TRIGGER \"$t\"")
-        }
-    }
-
     private inner class Service(val home: Path, val entries: List<AccountEntry>) {
         val store = MailStore(home.resolve("mail.db"))
         private val secrets = MemorySecrets()
@@ -355,7 +343,7 @@ class SendSequencesTest {
                 steps += "  no answer yet"
                 return
             }
-            atFull = { full(service.home, true) }
+            atFull = { diskFull(service.home, true) }
             if (server == Server.DISK_FULL) atFull()
             val handedBefore = handed.size
             // Asked for again while the first try is still going, or beside another message's that is.
@@ -369,7 +357,7 @@ class SendSequencesTest {
             answered(m)
             atQuit = {}
             for (e in signedIn) if (e.provider == "imap") green.managers.userManager.getUser(e.email).setPassword("made-up-app-password")
-            if (server == Server.DISK_FULL || server == Server.DISK_FULL_AFTER) full(service.home, false)
+            if (server == Server.DISK_FULL || server == Server.DISK_FULL_AFTER) diskFull(service.home, false)
             if (server == Server.DISK_FULL && handed.size > handedBefore) fail("handed over, with that not kept")
             stopped?.let {
                 steps += "  the service stopped"
@@ -393,7 +381,7 @@ class SendSequencesTest {
                 if (kept == null && went.none { it.words == m.words && it.from == m.from }) fail("${m.words} said sent, and other words went")
                 if (kept != null && words(kept) != m.words) fail("${m.words} kept as ${words(kept)}")
                 if (kept != null && m.sendId !in forgotten && handed.filter { it.sendId == m.sendId }.all { it.words == m.words && it.from == m.from }) fail("said to have been changed, and it wasn't")
-                if (kept == null && !diskFull && drafts().any { it["id"] == m.draft }) fail("said sent, and its draft is still there")
+                if (kept == null && drafts().any { it["id"] == m.draft }) fail("said sent, and its draft is still there")
                 if (kept != null && drafts().none { it["id"] == kept["id"] }) fail("said kept, and it isn't")
                 window -= m
                 mail.call("DELETE", "/api/drafts/${m.draft}?rev=${m.rev}")
@@ -596,6 +584,6 @@ class SendSequencesTest {
     }
 
     private companion object {
-        val SEEDS = listOf(4099, 4161, 4378, 4397, 4537)
+        val SEEDS = listOf(197, 214, 285, 4099, 4161, 4378, 4397, 4537)
     }
 }
