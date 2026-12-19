@@ -20,6 +20,7 @@ import {
   useDeskState,
   useDocumentTitle,
   useLook,
+  useShortcuts,
   windowMenuItems,
 } from '@liberation-data/desk/react'
 import type { DeskApp, Menu, MenuHost, MenuItem } from '@liberation-data/desk/react'
@@ -162,7 +163,11 @@ const quitItems = (): MenuItem[] => {
   return [menuSeparator(), menuAction('Quit', () => native.quit?.(), { shortcut: 'mod+q' })]
 }
 
+/** Find's key before ⌘F was: it still works, and the menu shows the one. */
+const OLDER_KEYS = { 'mod+alt+f': Commands.findInMail }
+
 function MailMenuBar() {
+  useShortcuts(OLDER_KEYS)
   useCommand(AppCommands.showMail, () => desk.open('mail'), { at: 'app' })
   // A Mail window in front answers first, starting from the account it shows; anywhere else, a plain new message.
   useCommand(AppCommands.compose, () => compose('new'), { at: 'app' })
@@ -194,7 +199,7 @@ function MailMenuBar() {
         menuCommand('Paste and match style', EditorCommands.pasteAndMatchStyle, { shortcut: 'mod+alt+shift+v' }),
         menuCommand('Paste as quotation', EditorCommands.pasteAsQuotation, { shortcut: 'mod+shift+v' }),
         menuSeparator(),
-        menuCommand('Find in mail…', Commands.findInMail, { shortcut: 'mod+alt+f' }),
+        menuCommand('Find in mail…', Commands.findInMail, { shortcut: 'mod+f' }),
       ],
     },
     {
