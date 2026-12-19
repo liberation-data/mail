@@ -837,7 +837,7 @@ class ApiServer(
             // knows it has gone, and removes it once it can (MailStore.hasGone). Mail stopped before that, it comes back at the
             // next start, its send then a retry, looked for before it is sent again.
             request.draft?.let { draft ->
-                runCatching { store.removeSent(draft, SendNode(SendNode.idOf(account, request.sendId), account, request.sendId, SendNode.FILED, draft, sent.id, 0, request.digest(account))) }
+                runCatching { store.removeSent(draft, SendNode(SendNode.idOf(account, request.sendId), account, request.sendId, SendNode.FILED, draft, sent.id, System.currentTimeMillis(), request.digest(account))) }
                 // A copy still in the account's Drafts (IMAP's; Gmail's drafts.send removed its own) goes now (#43).
                 accounts?.draftsChanged()
             }
