@@ -1299,8 +1299,8 @@ img.quicklook-picture.photo {
 .compose-fields {
   display: flex;
   flex-direction: column;
-  gap: var(--desk-space-2);
-  padding: var(--desk-space-4) var(--desk-space-4) var(--desk-space-2);
+  gap: var(--desk-space-3);
+  padding: var(--desk-space-4) var(--desk-space-4) var(--desk-space-3);
 }
 
 .compose-body {
