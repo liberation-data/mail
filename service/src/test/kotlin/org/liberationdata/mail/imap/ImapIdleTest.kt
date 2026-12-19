@@ -70,7 +70,7 @@ class ImapIdleTest {
         return i.apply { start() }
     }
 
-    private fun deliver(subject: String) {
+    private fun deliver(subject: String, received: Date = Date()) {
         val m = MimeMessage(Session.getInstance(Properties())).apply {
             setFrom(InternetAddress("Tess <tess@example.com>"))
             setRecipients(Message.RecipientType.TO, email)
@@ -79,7 +79,7 @@ class ImapIdleTest {
             setText("The words of $subject.")
             saveChanges()
         }
-        green.managers.imapHostManager.getInbox(user).appendMessage(m, Flags(), Date())
+        green.managers.imapHostManager.getInbox(user).appendMessage(m, Flags(), received)
     }
 
     private fun waitFor(millis: Long = 5_000, what: () -> Boolean): Boolean {
@@ -210,6 +210,9 @@ class ImapIdleTest {
         )
         accounts.migrate(dir.resolve("no-token.json"))
         deliver("First")
+        // New mail just arrived, as the window's sound goes by: not the first sync's, nor old mail moved into the Inbox.
+        val arrived = java.util.concurrent.CopyOnWriteArrayList<String?>()
+        closers += store.changes.listen { kind, ids -> if (kind == Changes.Kind.ARRIVED) ids.forEach { arrived += store.thread(it)?.subject } }
         accounts.addImap(ImapRequest(email = email, service = Presets.OTHER, imapHost = "127.0.0.1", imapPort = green.imap.port, imapSecurity = Security.NONE), password)
         val acct = Ids.account(email, "imap")
         val subjects = { store.threads(acct, Place.INBOX, 10, null).map { it.subject }.toSet() }
@@ -223,6 +226,11 @@ class ImapIdleTest {
         deliver("Pushed")
         assertTrue(waitFor { "Pushed" in subjects() }, "stored at once, not after everyMillis; log: $logged")
         assertTrue(waitFor { heard.get() >= 1 }, "published to the windows")
+        assertTrue(waitFor { arrived.toList() == listOf("Pushed") }, "arrived: $arrived")
+        deliver("Moved back", received = Date(System.currentTimeMillis() - 3_600_000))
+        assertTrue(waitFor { "Moved back" in subjects() }, "stored; log: $logged")
+        Thread.sleep(200)
+        assertEquals(listOf<String?>("Pushed"), arrived.toList())
         assertTrue(accounts.remove(acct))
         assertTrue(waitFor(3_000) { !i.running }, "idle thread ended")
         assertTrue(Thread.getAllStackTraces().keys.none { it.name == "idle $email" && it.isAlive })

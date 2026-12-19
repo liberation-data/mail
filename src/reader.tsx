@@ -10,7 +10,7 @@ import { PlainBody } from './plainView'
 import { inReadingOrder, useLoadImages, useNewestFirst } from './readingPrefs'
 import { loadBodies, loadStarts, SOURCE } from './source'
 import { accountHolding, canMoveBack, canSplit, MOVE_BACK_LABEL, SPLIT_LABEL, threadsShowing } from './store'
-import { Avatar, Commands, FileThumb, fullDate, MODELS, ModelNote, snippet, when } from './ui'
+import { Avatar, Commands, FileThumb, fullDate, MODELS, ModelNote, snippet, When } from './ui'
 import { openQuickLook } from './quickLook'
 import { SenderName, SentFrom, useBrands, useSenderClaim } from './senderCard'
 import type { CardActions } from './senderCard'
@@ -212,7 +212,7 @@ function MessageHead({ m, isOpen, toggle, actions, brands, menu }: {
           <span className="message-snippet">{snippet(m)}</span>
         )}
       </span>
-      <time dateTime={m.at} title={fullDate(m.at)}>{when(m.at)}</time>
+      <time dateTime={m.at} title={fullDate(m.at)}><When iso={m.at} /></time>
       {menu && <MessageMore items={menu} from={fromName} />}
     </div>
   )

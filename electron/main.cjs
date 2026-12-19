@@ -433,7 +433,13 @@ function createWindow(url) {
     // A Mac keeps its own title bar and traffic lights, the menus are in the system's menu bar, and the page draws
     // neither (desk issue is for a toolbar sharing the title bar's row, as Apple Mail's does). Windows waits on desk issue.
     ...(process.platform === 'linux' ? { titleBarStyle: 'hidden' } : {}),
-    webPreferences: { contextIsolation: true, sandbox: true, preload: path.join(__dirname, 'preload.cjs') },
+    webPreferences: {
+      contextIsolation: true,
+      sandbox: true,
+      preload: path.join(__dirname, 'preload.cjs'),
+      // The sounds for new and sent mail (src/sounds.ts) play with no click in the window first.
+      autoplayPolicy: 'no-user-gesture-required',
+    },
   });
   mainWindow = win;
   mainHandOver = null;

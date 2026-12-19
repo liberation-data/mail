@@ -51,6 +51,8 @@ A sign-in starts in the app, not the page: `mailNative.startSignIn()` asks main.
 
 The built UI (`npm run build:electron`: `VITE_MAIL_SOURCE=service`, into `electron/ui`) is served on the app's own scheme, `mail-app://mail/`, with a Content-Security-Policy keeping it to its own files. `/api/*` is fetched from the service, path and query only (no cookies or origin), so the page's relative `/api/threads` works as it does through Vite's proxy. No port is opened for the UI and no web page in a browser can reach it. `window.mailNative.service()` gives the service's port anyway.
 
+The sounds for new and sent mail (src/sounds.ts) are MP3 files of the page's own, so the policy lets them play; the window's `autoplayPolicy` is `no-user-gesture-required`, as they come with no click first. Electron says nothing of the system's Do Not Disturb on any platform, so they play through it: Settings › Sounds turns them off. On a Mac with Mail's window closed (not hidden or minimised) there is no page, so no sound until it is back.
+
 In development (`ELECTRON_DEV=1`, `npm run electron:dev`) the app starts its own Vite on a free port with `MAIL_SERVICE_URL` pointed at the service (vite.config.ts reads it; the default is still 5198), and leaves any dev server on 5199 alone. `MAIL_DEV_URL` uses a dev server you started instead.
 
 ## Menus, window and keys (electron/native-menus.cjs, from Drivine Studio)

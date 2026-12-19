@@ -130,7 +130,8 @@ export function Avatar({ id, size = 32, name, picture }: { readonly id: string; 
 /** "7:12 pm" today, "Yesterday", a weekday this week, "3 Dec" this year, else "28 May 2023". */
 export function when(iso: string, at: Date = currentTime()): string {
   const d = new Date(iso)
-  const days = Math.floor((startOfDay(at) - startOfDay(d)) / 86_400_000)
+  // Rounded: a day the clocks change on has 23 or 25 hours.
+  const days = Math.round((startOfDay(at) - startOfDay(d)) / 86_400_000)
   if (days <= 0) return d.toLocaleTimeString('en-AU', { hour: 'numeric', minute: '2-digit' })
   if (days === 1) return 'Yesterday'
   if (days < 7) return d.toLocaleDateString('en-AU', { weekday: 'long' })
@@ -142,6 +143,36 @@ export const fullDate = (iso: string) =>
   new Date(iso).toLocaleString('en-AU', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit' })
 
 const startOfDay = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime()
+
+/** How often, at most, the day is looked at (ms): a timer stands still while the computer sleeps, and the clock can be set. */
+export const DAY_CHECK = 60_000
+const dayListeners = new Set<() => void>()
+let dayTimer: ReturnType<typeof setTimeout> | undefined
+const today = () => startOfDay(currentTime())
+/** Told when the day changes: one timer for every date shown, to the next midnight or DAY_CHECK, whichever is sooner. */
+const subscribeDay = (l: () => void) => {
+  const wait = () => {
+    const now = currentTime()
+    const midnight = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1).getTime()
+    const was = startOfDay(now)
+    dayTimer = setTimeout(() => {
+      wait()
+      if (today() !== was) for (const told of dayListeners) told()
+    }, Math.min(DAY_CHECK, midnight - now.getTime()))
+  }
+  dayListeners.add(l)
+  if (dayListeners.size === 1) wait()
+  return () => {
+    dayListeners.delete(l)
+    if (!dayListeners.size) clearTimeout(dayTimer)
+  }
+}
+
+/** [when] on the screen: drawn again, by itself, when the day changes ("7:12 pm" becomes "Yesterday"). */
+export function When({ iso }: { readonly iso: string }) {
+  useSyncExternalStore(subscribeDay, today, today)
+  return <>{when(iso)}</>
+}
 
 /** A message's first words for a list, greeting dropped. */
 export const snippet = (m: Message) => m.body.replace(/\s+/g, ' ').replace(/^(Hi|Hey|Morning)[^,]*,\s*/i, '').slice(0, 140)

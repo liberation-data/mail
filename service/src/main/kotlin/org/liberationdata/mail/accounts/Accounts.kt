@@ -37,6 +37,7 @@ import org.liberationdata.mail.store.OwnerOnly
 import org.liberationdata.mail.sync.ContentFetcher
 import org.liberationdata.mail.sync.GmailContent
 import org.liberationdata.mail.sync.MailSync
+import org.liberationdata.mail.sync.NewMail
 import org.liberationdata.mail.sync.SyncEngine
 import org.liberationdata.mail.sync.SyncStoppedException
 import java.nio.file.Files
@@ -128,6 +129,8 @@ class AccountRun(
      * out ([FirstPages.await]), so they don't compete with them. Returns at once when the stop check says so.
      */
     private val startAfter: (stop: () -> Boolean) -> Unit = {},
+    /** Told of each round that worked: what is received from then on is new mail ([NewMail]). */
+    private val newMail: NewMail? = null,
 ) {
     @Volatile var stopped = false
         private set
@@ -140,7 +143,9 @@ class AccountRun(
             startAfter { stopped }
             while (!stopped) {
                 try {
+                    val started = System.currentTimeMillis()
                     engine.run()
+                    newMail?.roundDone(started)
                     afterSync?.invoke { stopped }
                 } catch (_: SyncStoppedException) {
                     break
@@ -335,14 +340,18 @@ class Accounts(
         val gmail = gmailFor(signIns.holder(email))
         val syncNow = LinkedBlockingQueue<Unit>()
         var run: AccountRun? = null
-        val own = OwnReplies(store, gmail, own = { list.all().map { it.email.trim().lowercase() }.toSet() }, enabled = { preferences.get().ownRepliesRead }, log = log)
-        val engine = SyncEngine(gmail, store, concurrency = concurrency, log = log, stop = { run?.stopped == true }, arrived = own::arrived, forget = ::forgetMessages)
+        val own = OwnReplies(store, gmail, own = ::ownAddresses, enabled = { preferences.get().ownRepliesRead }, log = log)
+        val newMail = NewMail(store.changes, ::ownAddresses)
+        val engine = SyncEngine(gmail, store, concurrency = concurrency, log = log, stop = { run?.stopped == true }, arrived = { a, messages -> newMail.arrived(messages); own.arrived(a, messages) }, forget = ::forgetMessages)
         val content = ContentFetcher(gmail, store, files, index, concurrency = concurrency, log = log, download = { preferences.get().download() })
         val outbox = outboxFor(gmail, { syncNow.offer(Unit) }, ::nameOf)
-        run = AccountRun(id, email, engine, content, outbox, ThreadChanges(store, gmail), syncNow, everyMillis, log, afterSync = picturesAfterSync(id), startAfter = { firstPages.await(it) })
+        run = AccountRun(id, email, engine, content, outbox, ThreadChanges(store, gmail), syncNow, everyMillis, log, afterSync = picturesAfterSync(id), startAfter = { firstPages.await(it) }, newMail = newMail)
         runs[id] = run
         run.start(sync)
     }
+
+    /** Every address of Mail's accounts, signed in or out (still the user's own), lowercased. */
+    private fun ownAddresses(): Set<String> = list.all().map { it.email.trim().lowercase() }.toSet()
 
     /** An IMAP account's run: its connection (the password read from the keyring as it connects), sync and bodies. */
     private fun startImap(entry: AccountEntry) {
@@ -352,7 +361,8 @@ class Accounts(
         val connection = ImapConnection(settings, { signIns.get(entry.secretName) })
         val syncNow = LinkedBlockingQueue<Unit>()
         var run: AccountRun? = null
-        val engine = ImapSync(connection, store, entry.email, log = log, stop = { run?.stopped == true }, forget = ::forgetMessages)
+        val newMail = NewMail(store.changes, ::ownAddresses)
+        val engine = ImapSync(connection, store, entry.email, log = log, stop = { run?.stopped == true }, forget = ::forgetMessages, arrived = newMail::arrived)
         // Messages once taken for gone are looked for again (ImapContent asks the server for news now); any really gone
         // is marked again, and the sync drops it.
         store.retryBodyless(id).takeIf { it > 0 }?.let { log("$it message bodies to fetch again") }
@@ -365,7 +375,7 @@ class Accounts(
         // Push: a second connection of its own, waiting in IDLE on the Inbox, that wakes the sync when mail comes.
         val idleConnection = ImapConnection(settings, { signIns.get(entry.secretName) }, readTimeoutMillis = ImapIdle.READ_TIMEOUT_MILLIS)
         val idle = ImapIdle(idleConnection, wake = { syncNow.offer(Unit) }, log = log, renewMillis = idleRenewMillis)
-        run = AccountRun(id, entry.email, engine, content, outbox, ImapChanges(connection, store, id, log, syncSoon = { syncNow.offer(Unit) }), syncNow, everyMillis, log, onStop = connection::close, refused = { connection.refused }, sendRefused = { imapOutbox.refused }, idle = idle, startAfter = { firstPages.await(it) })
+        run = AccountRun(id, entry.email, engine, content, outbox, ImapChanges(connection, store, id, log, syncSoon = { syncNow.offer(Unit) }), syncNow, everyMillis, log, onStop = connection::close, refused = { connection.refused }, sendRefused = { imapOutbox.refused }, idle = idle, startAfter = { firstPages.await(it) }, newMail = newMail)
         runs[id] = run
         run.start(sync)
     }

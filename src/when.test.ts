@@ -17,4 +17,14 @@ describe('a row\'s date', () => {
     const msg = new Date(2026, 11, 19, 9, 5).toISOString()
     expect(when(msg, new Date(2026, 11, 20, 0, 30))).toBe('Yesterday')
   })
+  it('Yesterday too when that day had only 23 hours, as the clocks went forward', () => {
+    const tz = process.env.TZ
+    process.env.TZ = 'Australia/Sydney'
+    try {
+      expect(when(new Date(2026, 9, 4, 9, 5).toISOString(), new Date(2026, 9, 5, 8, 0))).toBe('Yesterday')
+    } finally {
+      if (tz === undefined) delete process.env.TZ
+      else process.env.TZ = tz
+    }
+  })
 })
