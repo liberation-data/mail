@@ -48,6 +48,13 @@ describe('quotedOriginal', () => {
     expect(quotedOriginal('reply', loaded, date)).toBe(quotedOriginal('reply', thread, date))
   })
 
+  it('is empty for a forward whose text its server no longer gives, but not for a message that has none', () => {
+    const only = (body: string) => ({ ...thread, messages: [{ ...thread.messages[0]!, body, bodyless: true }] }) as Thread
+    expect(quotedOriginal('forward', only('Are you'), date)).toBe('')
+    expect(quotedOriginal('forward', only(''), date)).toContain('> Subject: Saturday')
+    expect(quotedOriginal('reply', only('Are you'), date)).toContain('> Are you')
+  })
+
   it('is empty for a new message or without a thread', () => {
     expect(quotedOriginal('new', thread, date)).toBe('')
     expect(quotedOriginal('reply', null, date)).toBe('')

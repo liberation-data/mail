@@ -12,15 +12,20 @@ import type { Thread } from './data'
 
 export type ComposeMode = 'new' | 'reply' | 'replyAll' | 'forward'
 
+const FORWARD_LINE = 'Begin forwarded message:'
+
+/** Whether a forward's kept text [html] holds the message it forwards, as [quotedOriginal] puts it there (its first line may have been deleted). */
+export const holdsForwarded = (html: string): boolean => html.includes(FORWARD_LINE) || html.includes('<blockquote')
+
 /**
  * The original, quoted from its plain text, as Apple Mail starts a reply or forward. Plain text because every
  * message has it and it quotes exactly; desk/editor's fromHTML is only best-effort on other clients' HTML.
  * Empty for a new message, and while the message's body is still loading (`loaded` false): its text is then only
- * the snippet, which must not pass for the whole message. `date` formats the message's time, as the reader shows it.
+ * the snippet, which must not pass for the whole message. Nor for a forward whose text the mail server no longer gives. `date` formats the message's time, as the reader shows it.
  */
 export function quotedOriginal(mode: ComposeMode, thread: Thread | null | undefined, date: (iso: string) => string): string {
   const last = thread?.messages.at(-1)
-  if (!thread || !last || mode === 'new' || last.loaded === false) return ''
+  if (!thread || !last || mode === 'new' || last.loaded === false || (mode === 'forward' && last.bodyless && last.body)) return ''
   const from = last.fromName ?? person(last.from).name
   if (mode === 'forward') {
     const headers = [
@@ -29,7 +34,7 @@ export function quotedOriginal(mode: ComposeMode, thread: Thread | null | undefi
       `Date: ${date(last.at)}`,
       `To: ${last.to.map(x => person(x).name).join(', ')}`,
     ].join('\n')
-    return `Begin forwarded message:\n\n${quote(`${headers}\n\n${last.body}`)}`
+    return `${FORWARD_LINE}\n\n${quote(`${headers}\n\n${last.body}`)}`
   }
   return `On ${date(last.at)}, ${from} wrote:\n${quote(last.body)}`
 }

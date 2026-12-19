@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from 'react'
 import { addPeople, knownPeople, ME } from './data'
 import type { Attachment, MailboxId, Message, Person, Thread } from './data'
-import { allThreads, dropThreadsExcept, mergeThreads, setBodies, setChangeSink, setSplitter, threadById } from './store'
+import { allThreads, conversationById, dropThreadsExcept, mergeThreads, messageHolding, setBodies, setChangeSink, setSplitter, threadById } from './store'
 import type { Change, ViewId } from './store'
 import type { Filters, Hit } from './search'
 import type { MediaKind } from './others'
@@ -464,6 +464,34 @@ export function loadBodies(threadId: string, fetcher: typeof fetch = fetch): Pro
   return p
 }
 
+/** Why a message's text can't be forwarded: it couldn't be asked for, it is no longer here, or its server no longer gives it. */
+export type NoText = 'unreachable' | 'gone' | 'refused'
+
+/**
+ * The text of the message a forward forwards ([which] of the conversation [threadId], as [account]'s own mailbox shows
+ * it), and then its files, which the service only knows once it has read it. Resolves null when the text is here, else
+ * why not. Never throws.
+ */
+export async function loadForwarded(threadId: string, account: string | null, which: (t: Thread) => Message | undefined, fetcher: typeof fetch = fetch): Promise<NoText | null> {
+  const held = () => {
+    const t = conversationById(threadId, account)
+    return t && which(t)
+  }
+  const again = (id: string) => refreshThreads([id], fetcher).then(() => true, () => false)
+  // Not here yet (a window opened again as Mail starts), or no more.
+  if (!held() && !(await again(threadId))) return 'unreachable'
+  const asked = held()
+  const thread = asked && messageHolding(asked.id)?.thread.id
+  if (!thread) return 'gone'
+  await loadBodies(thread, fetcher)
+  const m = held()
+  if (!m) return 'gone'
+  if (m.loaded === false) return 'unreachable'
+  if (m.bodyless && m.body) return 'refused'
+  if (SOURCE === 'service' && !m.attachments) await again(thread)
+  return null
+}
+
 /**
  * A draft made elsewhere, about to open in Compose: told again by the service, then its body. Its own thread isn't told
  * as changed when the message it answers comes, or moves to another id (IMAP: filed on another device), and a reply
@@ -484,6 +512,7 @@ export function bodyPatches(messages: readonly BodyJson[]): Map<string, Partial<
         ...(b.html ? { html: b.html, remoteImages: b.remoteImages } : {}),
         // Not fetched now (the server away): still the snippet, and asked for again when the thread is next opened, or the service has it.
         loaded: b.fetched,
+        ...(b.fetched && !b.text && !b.html ? { bodyless: true } : {}),
       },
     ]),
   )
