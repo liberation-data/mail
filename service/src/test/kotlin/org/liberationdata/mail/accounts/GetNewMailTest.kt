@@ -26,7 +26,9 @@ import java.net.ServerSocket
 import java.net.UnknownHostException
 import java.nio.file.Files
 import java.time.Duration
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutionException
+import java.util.concurrent.Executors
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
@@ -174,6 +176,70 @@ class GetNewMailTest {
         val round = assertNotNull(run.checkNow())
         until("the next round") { run.checked(round) }
         assertEquals(2, rounds.started.get())
+    }
+
+    @Test
+    fun `stopped during a round that is turned away, the sync ends then, not at its next usual round`() {
+        val rounds = Rounds().apply { outcome = GmailException(429, "Gmail HTTP 429") }
+        val run = run(rounds)
+        until("the first round") { rounds.started.get() == 1 }
+        var ended: Boolean? = null
+        val stopping = thread { ended = run.stop(5_000) }
+        until("stopping") { run.stopped }
+        Thread.sleep(200)
+        rounds.go.release()
+        stopping.join()
+        assertEquals(true, ended)
+    }
+
+    @Test
+    fun `waited for long enough, a server that never answered is named, a round still bringing mail in isn't`() {
+        val rounds = Rounds()
+        val run = run(rounds)
+        until("the first round") { rounds.started.get() == 1 }
+        val round = assertNotNull(run.checkNow())
+        rounds.progress.running = true
+        for ((phase, problem) in listOf("idle" to SyncProblem.FAILED, "folders" to SyncProblem.FAILED, "fetching" to null, "incremental" to null)) {
+            rounds.progress.phase = phase
+            assertEquals(problem, run.problemOf(round), phase)
+        }
+        rounds.go.release(10)
+    }
+
+    @Test
+    fun `a Gmail sign-in withdrawn shows as refused in Settings, and an account signed out meanwhile isn't named`() {
+        val answer = CountDownLatch(1)
+        val google = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        google.executor = Executors.newVirtualThreadPerTaskExecutor()
+        google.createContext("/") { ex ->
+            if (ex.requestURI.path == "/ada") answer.await()
+            val bytes = """{"error":"invalid_grant"}""".toByteArray()
+            ex.sendResponseHeaders(400, bytes.size.toLong())
+            ex.responseBody.use { it.write(bytes) }
+        }
+        google.start()
+        val accounts = Accounts(
+            store, MemorySecrets(), AccountList(dir.resolve("accounts.json")), ContentFiles(dir), null,
+            gmailFor = { GmailClient(OAuthToken(it), base = "http://127.0.0.1:1/gmail") }, signIn = null, everyMillis = 600_000, log = {},
+        )
+        try {
+            for (who in listOf("ada", "bob")) accounts.add(SignedIn("$who@example.org", jacksonObjectMapper().createObjectNode()
+                .put("refresh_token", "r").put("token_uri", "http://127.0.0.1:${google.address.port}/$who").put("client_id", "c").put("client_secret", "s")))
+            val bob = Ids.account("bob@example.org")
+            until("bob turned away") { accounts.all().first { it.id == bob }.state == "refused" }
+            assertEquals("signed-in", accounts.all().first { it.id != bob }.state)
+            assertEquals(SyncProblem.SIGN_IN, accounts.checkNow(Duration.ofMillis(100))["bob@example.org"])
+            var failed: Map<String, SyncProblem>? = null
+            val check = thread { failed = accounts.checkNow(Duration.ofSeconds(3)) }
+            Thread.sleep(300)
+            accounts.remove(bob)
+            check.join()
+            assertEquals(mapOf("ada@example.org" to SyncProblem.FAILED), failed)
+        } finally {
+            answer.countDown()
+            accounts.runs().forEach { it.stop(5_000) }
+            google.stop(0)
+        }
     }
 
     @Test
