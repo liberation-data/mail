@@ -578,7 +578,11 @@ export function MailWindow({
   useCommand(Commands.forward, () => answerWith('forward'), { enabled: Boolean(thread) })
   useCommand(Commands.next, () => step(1), { enabled: (mediaBrowse ? files : listed).length > 0 && !showOutbox })
   useCommand(Commands.previous, () => step(-1), { enabled: (mediaBrowse ? files : listed).length > 0 && !showOutbox })
-  useCommand(Commands.undo, () => undo(), { enabled: () => !isEditing() })
+  // The toast for what it takes back goes with it: its Undo would take back the step before (issue #131).
+  const takeBack = () => {
+    if (undo()) toast.dismiss('undo')
+  }
+  useCommand(Commands.undo, takeBack, { enabled: () => !isEditing() })
 
   const step = (by: number) => {
     // The list's rows, as ↓ and ↑ go them: a search's Top hits, then its results.
