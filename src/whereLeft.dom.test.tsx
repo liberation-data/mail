@@ -570,6 +570,31 @@ describe('Mail opens where it was left', () => {
     expect(selected()).toEqual(['in2'])
   })
 
+  it('Delete as Show unread only, turned off from the Mac menu, is drawn: goes on to the next message (issue #129)', async () => {
+    const { perform } = await import('@liberation-data/desk')
+    const { Commands } = await import('./ui')
+    mail[1]!.unread = mail[3]!.unread = true
+    const { desk } = await start()
+    act(() => void perform(desk, Commands.unreadOnly))
+    fireEvent.click(row('in1'))
+    await settle()
+    expect([listedNow(), selected()]).toEqual([['in1', 'in3'], ['in1']])
+    let pressed = false
+    const drawn = new MutationObserver(() => {
+      if (pressed || selected()[0] !== 'in1' || rows().length !== 6) return
+      pressed = true
+      mail[1]!.place = 'trash'
+      document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Backspace', code: 'Backspace', ctrlKey: true, bubbles: true, cancelable: true }))
+    })
+    drawn.observe(document.body, { subtree: true, childList: true, attributes: true })
+    // Not by a key or click in the page: React runs the drawing's effects a moment after it.
+    setTimeout(() => perform(desk, Commands.unreadOnly))
+    await waitFor(() => expect(pressed).toBe(true))
+    drawn.disconnect()
+    await settle()
+    expect([listedNow(), selected()]).toEqual([['in0', 'in2', 'in3', 'in4', 'in5'], ['in2']])
+  })
+
   it('leaving a search selects what was selected before it, or the row that took its place, and reads nothing (issue #110)', async () => {
     mail[1]!.unread = mail[2]!.unread = mail[3]!.unread = true
     finds(1, 5)

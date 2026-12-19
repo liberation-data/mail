@@ -424,7 +424,9 @@ export function MailWindow({
   useEffect(() => {
     if (listChanges.current++ === 0) return
     setKept(new Set())
-    setAnchor(a => (a.next || a.behind ? { ...a, next: null, behind: null } : a))
+    // Not one set since this render, by a key pressed as it was drawn: that is of the list gone to (#129).
+    setAnchor(a => (a === anchor && (a.next || a.behind) ? { ...a, next: null, behind: null } : a))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [unreadOnly, view, account])
 
   // What the list shows selected becomes the chosen one (selection.ts, `settled`): a first row picked in a place the
