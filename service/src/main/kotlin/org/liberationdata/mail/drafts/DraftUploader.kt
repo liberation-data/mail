@@ -11,6 +11,7 @@ import org.liberationdata.mail.store.DraftNode
 import org.liberationdata.mail.store.DraftTombstoneNode
 import org.liberationdata.mail.store.Gmail
 import org.liberationdata.mail.store.MailStore
+import org.liberationdata.mail.store.MessageNode
 import org.liberationdata.mail.sync.ContentFetcher
 import org.liberationdata.mail.sync.ForgetMessages
 import org.liberationdata.mail.sync.deleteMessages
@@ -276,7 +277,7 @@ class DraftUploader(
 
     /**
      * Whether Mail's copy can stand in for draft [m] made elsewhere without dropping anything: its copy holds only text
-     * and HTML (no files, no inline pictures), isn't a reply (Compose opens one made elsewhere as a new message), and
+     * and HTML (no files, no inline pictures), is a reply to the same message as draft [d] if it is one ([answersSame]), and
      * every address [m] goes to is still one draft [d] goes to. Else it isn't adopted: the server's draft stays as it is, and this one is a copy of its own. A Bcc is the
      * provider's to look for ([DraftServer.adopt]): it isn't stored.
      *
@@ -285,8 +286,8 @@ class DraftUploader(
      * hold a picture in a multipart/related inside it (Apple Mail writes them so), which its type doesn't show: adopted
      * only when no part of it was kept as a file or an inline picture. Any other type isn't.
      */
-    private fun copyHoldsAll(m: org.liberationdata.mail.store.MessageNode, d: DraftNode): Boolean {
-        if (m.inReplyTo != null || !m.references.isNullOrEmpty() || m.hasAttachments == true) return false
+    private fun copyHoldsAll(m: MessageNode, d: DraftNode): Boolean {
+        if (!answersSame(m, d) || m.hasAttachments == true) return false
         val kept = listOf(d.to, d.cc, d.bcc).flatMap { Addresses.lenient(it) }.map { it.email.lowercase() }.toSet()
         if ((m.toEmails.orEmpty() + m.ccEmails.orEmpty()).any { it.lowercase() !in kept }) return false
         if (m.bodyFetched != true) return false
@@ -298,6 +299,20 @@ class DraftUploader(
             else -> false
         }
     }
+
+    /**
+     * Whether the copy of [d] says what [m] does of the message answered: nothing, or the same In-Reply-To ([d] answers
+     * the message [m]'s names, held by this account with an id the copy can carry). [m]'s References may differ: the
+     * copy has the answered message's, and that message.
+     */
+    private fun answersSame(m: MessageNode, d: DraftNode): Boolean {
+        if (m.inReplyTo == null && m.references.isNullOrEmpty()) return true
+        val named = m.answersId ?: return false
+        return answered(d)?.messageId == named && Outgoing.messageId(named) == "<$named>"
+    }
+
+    /** The message [d] answers, if this account holds it. */
+    private fun answered(d: DraftNode): MessageNode? = d.inReplyTo?.let { store.messages(listOf(it)).firstOrNull()?.takeIf { m -> m.account == account } }
 
     /**
      * Each closed draft whose copy is up to date, checked: one changed or sent elsewhere was finished there, so it goes
@@ -340,7 +355,7 @@ class DraftUploader(
 
     /** The copy's message: as a send would write it, with Bcc, recipients that aren't addresses yet left out. */
     private fun copyOf(d: DraftNode, messageId: String): CopyMessage {
-        val reply = d.inReplyTo?.let { store.messages(listOf(it)).firstOrNull()?.takeIf { m -> m.account == account } }
+        val reply = answered(d)
         val message = OutgoingMessage(
             from = Address(email, nameFor(email)),
             to = Addresses.lenient(d.to),

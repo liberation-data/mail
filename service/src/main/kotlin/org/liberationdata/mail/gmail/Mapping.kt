@@ -87,10 +87,11 @@ const val MAX_REFERENCES = 50
 fun MessageNode.withThreading(headers: Map<String, String>): MessageNode {
     val all = Headers.messageIds(headers["references"])
     val references = if (all.size > MAX_REFERENCES) listOf(all.first()) + all.takeLast(MAX_REFERENCES - 1) else all
-    val inReplyTo = Headers.messageIds(headers["in-reply-to"]).firstOrNull() ?: all.lastOrNull()
+    val answers = Headers.messageIds(headers["in-reply-to"])
     return copy(
         messageId = Headers.messageIds(headers["message-id"]).firstOrNull(),
-        inReplyTo = inReplyTo,
+        inReplyTo = answers.firstOrNull() ?: all.lastOrNull(),
+        answersId = answers.singleOrNull(),
         references = references.ifEmpty { null },
         idsRead = true,
         subjectKey = Subjects.key(subject),

@@ -647,6 +647,24 @@ class MailStore(file: Path) : AutoCloseable {
             .bind(mapOf("id" to messageId)).transform(String::class.java),
     ).firstOrNull()
 
+    /**
+     * The message each of [drafts] is a reply to, by the draft's id: the one its In-Reply-To names
+     * ([MessageNode.answersId]), as the draft's own account holds it. None when that account doesn't, or it isn't known
+     * to be one message. Of two copies (IMAP: mail to oneself is in Sent and the Inbox), one not in the Trash or Spam, then
+     * one in the draft's thread.
+     */
+    fun answeredBy(drafts: Collection<MessageNode>): Map<String, MessageNode> {
+        val named = drafts.mapNotNull { it.answersId }.distinct()
+        if (named.isEmpty()) return emptyMap()
+        val held = pm.query(
+            QuerySpecification.withStatement("UNWIND \$ids AS id MATCH (m:Message {messageId: id}) WHERE m.fetched = true RETURN properties(m)")
+                .bind(mapOf("ids" to named)).transform(MessageNode::class.java),
+        ).filter { Gmail.DRAFT !in it.labelIds.orEmpty() }.groupBy { it.account to it.messageId }
+        return drafts.mapNotNull { d ->
+            held[d.account to d.answersId]?.minWithOrNull(compareBy({ Subjects.binned(it) }, { it.threadId != d.threadId }, { it.id }))?.let { d.id to it }
+        }.toMap()
+    }
+
     /** Fetched messages of [account] whose threading headers haven't been read (stored before Mail kept them). */
     fun threadingUnread(account: String, limit: Int): List<MessageNode> = pm.query(
         QuerySpecification.withStatement(
@@ -668,10 +686,10 @@ class MailStore(file: Path) : AutoCloseable {
             exec(
                 """
                 UNWIND ${'$'}rows AS r MATCH (m:Message {id: r.m})
-                SET m.messageId = r.messageId, m.inReplyTo = r.inReplyTo, m.references = r.references, m.idsRead = true,
+                SET m.messageId = r.messageId, m.inReplyTo = r.inReplyTo, m.references = r.references, m.answersId = r.answersId, m.idsRead = true,
                     m.subjectKey = r.subjectKey
                 """,
-                mapOf("rows" to nodes.map { mapOf("m" to it.id, "messageId" to it.messageId, "inReplyTo" to it.inReplyTo, "references" to it.references, "subjectKey" to (it.subjectKey ?: Subjects.key(it.subject))) }),
+                mapOf("rows" to nodes.map { mapOf("m" to it.id, "messageId" to it.messageId, "inReplyTo" to it.inReplyTo, "references" to it.references, "answersId" to it.answersId, "subjectKey" to (it.subjectKey ?: Subjects.key(it.subject))) }),
             )
             // Linked only for messages still held: a deleted one's headers would leave a Message-ID no message is, with links.
             val held = nodes.chunked(500).flatMap { b -> ids("UNWIND \$ids AS id MATCH (m:Message {id: id}) RETURN m.id", b.map { it.id }) }.toHashSet()

@@ -53,6 +53,10 @@ describe('the Mail service as a source', () => {
     const [t] = toThreads([{ me: 'me@example.com', threads: [thread({ subject: null, messages: [m, { ...m, id: 'm3', draft: undefined }] })], next: null }]).threads
     expect(t!.messages[0]).toMatchObject({ draft: true, written: { subject: '', to: 'Me@example.com, ada@example.org', cc: 'bo@example.net' } })
     expect(t!.messages[1]).not.toHaveProperty('written')
+    expect(t!.messages[0]!.written).not.toHaveProperty('answers')
+    // The message it is a reply to, as the service names it.
+    const answers = { id: 'gmail:me@example.com:m:1', thread: 'gmail:me@example.com:t:1' }
+    expect(toThreads([{ me: 'me@example.com', threads: [thread({ messages: [{ ...m, answers }] })], next: null }]).threads[0]!.messages[0]!.written?.answers).toEqual(answers)
     expect(draftFromElsewhere('m1', { thread: t!, message: t!.messages[0]! })).toMatchObject({ to: 'Me@example.com, ada@example.org', cc: 'bo@example.net', subject: '' })
   })
 

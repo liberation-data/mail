@@ -340,6 +340,36 @@ class ImapDraftsTest {
     }
 
     @Test
+    fun `a reply begun elsewhere is adopted by a reply to the same message, its copy keeping In-Reply-To`() {
+        // Mail to oneself: a copy in the Inbox and one in Sent, either of which the reply may answer.
+        for (name in listOf("INBOX", "Sent")) folder(name).appendMessage(
+            MimeMessage(session).apply {
+                setFrom(InternetAddress("tess@example.com"))
+                setRecipients(Message.RecipientType.TO, email)
+                subject = "Lunch"
+                setText("Saturday?")
+                setHeader("References", "<first@example.com>")
+                saveChanges()
+                setHeader("Message-ID", "<in@example.com>")
+            },
+            Flags(), Date(),
+        )
+        elsewhere("Re: Lunch", "<phone-reply@example.com>", replyTo = "<in@example.com>")
+        sync()
+        val listed = store.messagesOf(listOf(store.threads(acct, Place.DRAFTS, 10, null).single().id)).single { it.subject == "Re: Lunch" }.also { store.readForTest(it, acct) }
+        val answered = store.messages(store.copiesOf("in@example.com"))
+        assertEquals(2, answered.size)
+        store.saveDraftIfNewer(DraftNode(id = id, rev = 1, account = acct, kind = "reply", route = "reply:t", inReplyTo = answered.last().id, to = "tess@example.com", subject = "Re: Lunch, edited", html = "<p>edited</p>", open = true, modifiedAt = 0, adopt = listed.id))
+        uploader().round(all = true)
+        val copied = drafts().single().mimeMessage
+        assertEquals("Re: Lunch, edited", copied.subject)
+        assertEquals("<phone-reply@example.com>", copied.messageID)
+        assertEquals("<in@example.com>", copied.getHeader("In-Reply-To").single())
+        assertEquals("<first@example.com> <in@example.com>", copied.getHeader("References").single().replace(Regex("\\s+"), " "))
+        assertTrue(store.threads(acct, Place.DRAFTS, 10, null).isEmpty())
+    }
+
+    @Test
     fun `a draft made elsewhere that has gone from the server isn't adopted, and its edit here is a copy of its own`() {
         elsewhere("From the phone", "<phone-1@example.com>")
         sync()
