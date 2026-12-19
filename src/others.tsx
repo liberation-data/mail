@@ -1,14 +1,14 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import { Button, menuAction, PopUpButton, Spinner, TextField, useContextMenu, useDesk, usePublish, useToast, useWindowId, useWindowNote, useWindowRoute } from '@liberation-data/desk/react'
+import { Button, menuAction, PopUpButton, Sheet, Spinner, TextField, useCommand, useContextMenu, useDesk, usePublish, useToast, useWindowId, useWindowNote, useWindowRoute } from '@liberation-data/desk/react'
 import { PEOPLE, person } from './data'
 import type { Attachment, Message, Thread } from './data'
 import { Icon } from './icons'
 import { accountHolding, conversationById, latest, messageHolding, newestFirst, threadById, useThreads } from './store'
 import { Editor, fromHTML, toHTML } from '@liberation-data/desk/editor'
-import { answeredMessage, appendOriginal, standInDraft, replySubject, composeRoute, forwardRoute, fromAccount, holdsForwarded, quotedOriginal, replyRecipients, startingBody, streamDraft, TEXT_KEPT, withoutDrafts, withoutText } from './compose'
-import { loadBodies, loadForwarded, SOURCE } from './source'
+import { answeredMessage, appendOriginal, standInDraft, replySubject, composeRoute, forwardRoute, fromAccount, holdsForwarded, ownWords, quotedOriginal, replyRecipients, speaksOfFiles, startingBody, streamDraft, TEXT_KEPT, withoutDrafts, withoutText } from './compose'
+import { loadBodies, loadForwarded, loadForwardedFiles, SOURCE } from './source'
 import type { NoText } from './source'
 import { originalRoute, outbox, takenBack } from './outbox'
 import { asWritten, draftFromElsewhere, draftIdOf, drafts, editorLines, isBlank, liveDraft, serverDraftOf, triesBefore } from './drafts'
@@ -17,8 +17,11 @@ import type { DraftInput } from './drafts'
 import { canSendFrom, useAccounts } from './accounts'
 import type { EditorHandle } from '@liberation-data/desk/editor'
 import { modelDoes } from './models'
-import { askForThread, Avatar, FileThumb, fullDate, ModelNote, SHOW_THREAD, When } from './ui'
+import { askForThread, Avatar, Commands, FileThumb, fullDate, ModelNote, SHOW_THREAD, When } from './ui'
 import { pictureUrl, useDownloadChoice } from './attachments'
+import { AttachedFiles, DropSign, focusFile, useFileDrop } from './attachedFiles'
+import { droppedFiles, limitWords, pastedFiles, pastedName, sendFiles } from './sendFiles'
+import type { Row } from './sendFiles'
 import { openQuickLook } from './quickLook'
 
 /* Beside the mail: a new message, one person's page, and the Media grid the mail window shows. */
@@ -266,10 +269,10 @@ const DRAFTS: Record<string, string> = {
 }
 
 const NO_TEXT: Record<NoText | 'left', string> = {
-  unreachable: 'Mail couldn’t get the text of the message you’re forwarding. Check your internet connection.',
-  gone: 'The message you’re forwarding is no longer in Mail, so its text can’t be included.',
-  refused: 'The mail server no longer gives the text of the message you’re forwarding, so it can’t be included.',
-  left: 'The text of the message you’re forwarding isn’t included.',
+  unreachable: 'Mail couldn’t get the text of the message you’re forwarding, or any files on it. Check your internet connection.',
+  gone: 'The message you’re forwarding is no longer in Mail, so its text and any files on it can’t be included.',
+  refused: 'The mail server no longer gives the text of the message you’re forwarding, so it can’t be included, nor can any files on it.',
+  left: 'The text of the message you’re forwarding isn’t included, nor are any files on it.',
 }
 
 /** Where a forward's text goes, while it isn't there: that it is coming, or why not and what the person can do. */
@@ -372,17 +375,31 @@ export function Compose() {
   useEffect(() => {
     if (toLoad && SOURCE === 'service') for (const id of toLoad.split('\n')) void loadBodies(id)
   }, [toLoad])
+  const draftId = useRef(restored?.message.draft ?? kept?.id ?? crypto.randomUUID())
+  const changed = useRef(Boolean(restored || kept))
+  // Its files (sendFiles.ts): those it was kept with, or went to the Outbox with. A new forward's are the message's, below.
+  const [files] = useState(() => {
+    const list = sendFiles.open(draftId.current, restored?.message.attachments ?? kept?.attachments ?? [])
+    if (mode === 'forward' && !restored && !kept) list.forwards = true
+    return list
+  })
+  const rows = useSyncExternalStore(files.subscribe, () => files.rows)
   // A forward's text (below): in the message, or why not (`left`: a draft kept without it), or on its way.
   const keptWithout = mode === 'forward' && kept !== undefined && (without || !holdsForwarded(kept.html))
   const [textIn, setTextIn] = useState(mode !== 'forward' || (!keptWithout && (original !== '' || Boolean(restored || kept))))
   const keptRoute = textIn ? namedRoute : withoutText(namedRoute)
   const [noText, setNoText] = useState<NoText | 'left' | null>(keptWithout ? 'left' : null)
   const [fetching, setFetching] = useState(false)
+  // Its files being asked for, its text here already; or they couldn't be, and the person chooses.
+  const [looking, setLooking] = useState(false)
+  const [unknown, setUnknown] = useState(false)
   // Send pressed before the text was here: it goes once it is. `told`: what the person had read isn't included.
   const [waiting, setWaiting] = useState(false)
   const waits = useRef(false)
   waits.current = waiting
   const told = useRef('')
+  // Send without it was pressed, and waits only for files.
+  const goWithout = useRef(false)
   // One written before, here or elsewhere, holds its quote already, or was left without one.
   const quoted = useRef(original !== '' || Boolean(restored || kept || elsewhere))
   // The quote coming in is not the person's change: the draft isn't saved for it.
@@ -414,6 +431,7 @@ export function Compose() {
    */
   const load = () => {
     quoted.current = false
+    files.forwards = true
     setNoText(null)
     setFetching(true)
     void (threadId ? loadForwarded(threadId, startFrom, t => (opened.current ? t.messages.find(isLast) : newestThen(withoutDrafts(t)))) : Promise.resolve('gone' as const)).then(why => {
@@ -427,20 +445,40 @@ export function Compose() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
   useEffect(() => {
-    if (!waiting || fetching || (!textIn && !noText)) return
+    if (!waiting || (!goWithout.current && (fetching || (!textIn && !noText))) || filesComing()) return
     setWaiting(false)
-    if (textIn) send()
+    if (textIn || goWithout.current) send(goWithout.current)
     else toast.show({ message: 'Not sent. Mail couldn’t get the text of the message you’re forwarding.', tone: 'bad' })
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [waiting, fetching, textIn, noText])
+  }, [waiting, fetching, textIn, noText, rows, looking, unknown])
+  // A new forward starts with the original's files on it, once its text is here and they are known. Those in its text
+  // too: the quote is words alone.
+  const addTheirs = (theirs: readonly Attachment[]) => {
+    files.addReceived(theirs)
+    if (changed.current) save()
+  }
+  const lookForFiles = () => {
+    const theirs = thread?.messages[upTo]?.attachments
+    if (theirs || SOURCE !== 'service') return addTheirs(theirs ?? [])
+    setUnknown(false)
+    setLooking(true)
+    void (threadId ? loadForwardedFiles(threadId, startFrom, t => t.messages.find(isLast)) : Promise.resolve(null)).then(found => {
+      setLooking(false)
+      // Sent or discarded meanwhile, or left out.
+      if (finished.current || !files.forwards) return
+      if (found) addTheirs(found)
+      else setUnknown(true)
+    })
+  }
+  useEffect(() => {
+    if (files.forwards && textIn && !fetching) lookForFiles()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [textIn, fetching])
+  const filesComing = () => files.coming || looking || (textIn && files.forwards && !unknown)
   // Where the text goes: just below what is written, in the editor's own box.
   const [editorBox, setEditorBox] = useState<HTMLElement | null>(null)
   useEffect(() => setEditorBox(body.current?.view.dom.parentElement ?? null), [])
-  const files = mode === 'forward' ? (thread?.messages[upTo]?.attachments?.length ?? 0) : 0
-  const leftOut = [
-    ...(mode === 'forward' && textIn && (thread?.messages[upTo]?.body.length ?? 0) >= TEXT_KEPT ? ['Only the first 100,000 characters of the forwarded message’s text are included.'] : []),
-    ...(files ? [files === 1 ? 'The forwarded message’s attachment isn’t included.' : 'The forwarded message’s attachments aren’t included.'] : []),
-  ]
+  const leftOut = mode === 'forward' && textIn && (thread?.messages[upTo]?.body.length ?? 0) >= TEXT_KEPT ? 'Only the first 100,000 characters of the forwarded message’s text are included.' : ''
 
   const draft = () => {
     setDrafting(true)
@@ -504,8 +542,6 @@ export function Compose() {
    * reply left as it opened is no draft: nothing is saved until something is changed. One opened again is kept until
    * it is sent or discarded.
    */
-  const draftId = useRef(restored?.message.draft ?? kept?.id ?? crypto.randomUUID())
-  const changed = useRef(Boolean(restored || kept))
   // Sent or discarded: closing the window then leaves the draft to the Outbox, or deleted.
   const finished = useRef(false)
   const asOpened = restored?.message.html ?? kept?.html ?? elsewhere?.html ?? null
@@ -526,7 +562,7 @@ export function Compose() {
   }
   // Send pressed (now, or before it was kept): the draft carries its send id, so sending it after a restart is a retry.
   const pressedSend = useRef(Boolean(restored || kept?.sendId))
-  const fields = useRef<Omit<DraftInput, 'html' | 'sendId'>>(null as unknown as Omit<DraftInput, 'html' | 'sendId'>)
+  const fields = useRef<Omit<DraftInput, 'html' | 'attachments' | 'sendId'>>(null as unknown as Omit<DraftInput, 'html' | 'attachments' | 'sendId'>)
   fields.current = {
     id: draftId.current,
     account: from,
@@ -538,27 +574,42 @@ export function Compose() {
     cc,
     bcc: kept?.bcc ?? '',
     subject,
-    attachments: kept?.attachments ?? [],
     open: true,
     modifiedAt: 0,
     server: kept?.server ?? elsewhere?.server ?? null,
   }
   // Read when saved: the body as the editor holds it then (typing in it doesn't re-render), else as it last changed,
   // and the send id once Send is pressed (Send saves before Compose renders again).
-  const now = liveDraft(fields, () => ({ html: written() ?? html.current ?? '', sendId: pressedSend.current ? sendId.current : null }))
+  const now = liveDraft(fields, () => ({ html: written() ?? html.current ?? '', attachments: files.ids(), sendId: pressedSend.current ? sendId.current : null }))
   /** The person changed something: saved a second after the last change, as it is then (`now`, read when saved). */
   const save = () => {
     changed.current = true
     drafts.change(draftId.current, now)
   }
+  /**
+   * A file has come: named in the draft at once, as the service lets go of one nothing names for a day. Not the
+   * person's change by itself: a forward otherwise left as it opened goes as its window closes.
+   */
+  const nameFiles = () => {
+    drafts.change(draftId.current, now)
+    void drafts.flush(draftId.current)
+  }
   // Opened from Drafts: in a window again, so it is opened again at the next start.
   useEffect(() => {
+    files.start()
+    watchFiles()
     drafts.opened(draftId.current)
     if (kept && !kept.open) save()
     // Closing the window keeps what was written, in Drafts; a window closed with nothing in it leaves none.
     return () =>
       drafts.closing(draftId.current, () => {
-        if (finished.current || !changed.current) return
+        toast.dismiss(removedToast)
+        if (finished.current) return
+        // Left as it opened: no draft, so a forwarded file on its way isn't wanted.
+        if (!changed.current) {
+          if (drafts.get(draftId.current)) void drafts.remove(draftId.current)
+          return sendFiles.drop(draftId.current)
+        }
         if (waits.current) toast.show({ message: 'Not sent. The message is in Drafts.' })
         const last = now()
         if (isBlank(last)) void drafts.remove(last.id)
@@ -566,9 +617,103 @@ export function Compose() {
           drafts.change(last.id, () => ({ ...last, open: false }))
           void drafts.flush(last.id)
         }
+        leaveFiles()
       })
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
+
+  /*
+   * Attaching: the button, the menu's Attach files…, a drop anywhere on the window, or a paste in the body.
+   */
+  const form = useRef<HTMLFormElement>(null)
+  const picker = useRef<HTMLInputElement>(null)
+  const attachButton = useRef<HTMLButtonElement>(null)
+  /** Why something given wasn't attached; and what is read out of files that came, or didn't. */
+  const [problem, setProblem] = useState<string | null>(null)
+  const [said, setSaid] = useState('')
+  const removedToast = `removed:${draftId.current}`
+  const attach = (given: readonly File[], why: string | null = null) => {
+    const taken = files.rows.map(r => r.name)
+    const named = given.map(file => {
+      const name = pastedName(file, taken)
+      taken.push(name)
+      return { file, name }
+    })
+    const full = files.add(named)
+    setProblem([why, full].filter(Boolean).join(' ') || null)
+  }
+  const choose = () => {
+    // Chosen in a Mac's own menu bar, its press reaches the page just after it (main.cjs).
+    const open = () => picker.current?.click()
+    if (navigator.userActivation?.isActive === false) setTimeout(open, 50)
+    else open()
+  }
+  useCommand(Commands.attachFiles, choose)
+  const over = useFileDrop(form, data => {
+    const { files: dropped, folders } = droppedFiles(data)
+    attach(dropped, folders)
+  })
+  const came = useRef<string[]>([])
+  const watchFiles = () =>
+    files.watch((what, row) => {
+      if (what === 'changed') return save()
+      if (row && row.state !== 'kept') setSaid(`${row.name}: ${row.error}`)
+      if (what === 'looked') return
+      if (row?.state === 'kept') {
+        nameFiles()
+        came.current.push(row.name)
+      } else if (changed.current) save()
+      if (files.coming || !came.current.length) return
+      setSaid(came.current.length === 1 ? `${came.current[0]} is attached.` : `${came.current.length} files are attached.`)
+      came.current = []
+    })
+  /** The window closes, its message kept: a file on its way still comes, and one that can't is said. */
+  const leaveFiles = () =>
+    sendFiles.leave(draftId.current, row => {
+      const about = fields.current.subject.trim()
+      toast.show({ message: `“${row.name}” isn’t attached to your draft${about ? ` “${about}”` : ''}. ${row.error}`, tone: 'bad' })
+    })
+  const removeFile = (row: Row) => {
+    const putBack = files.remove(row.key)
+    setProblem(null)
+    if (!putBack) return
+    toast.show({
+      id: removedToast,
+      message: `“${row.name}” removed.`,
+      action: {
+        label: 'Undo',
+        onSelect: () => {
+          toast.dismiss(removedToast)
+          putBack()
+          setTimeout(() => {
+            if (!document.activeElement || document.activeElement === document.body) focusFile(form.current, row.key)
+          })
+        },
+      },
+    })
+  }
+  // The most the account's files may be together: asked as the first is attached, and again as From changes.
+  const [limit, setLimit] = useState<number | null>(null)
+  const any = rows.length > 0
+  useEffect(() => {
+    if (!any) return
+    let live = true
+    setLimit(null)
+    void sendFiles.limit(from).then(bytes => live && setLimit(bytes))
+    return () => {
+      live = false
+    }
+  }, [any, from])
+  const room = limitWords(rows, limit, from)
+  // "See attached" with no file on it: asked before it goes. Send anyway answers it for this message.
+  const [asking, setAsking] = useState(false)
+  const answered = useRef(false)
+  /** Whether the person's own words speak of a file, a new message's subject among them. */
+  const speaks = () => Boolean(body.current && speaksOfFiles(`${mode === 'new' ? subject : ''}\n${ownWords(body.current.view.state.doc)}`))
+  const dontSend = () => {
+    setWaiting(false)
+    body.current?.focus()
+  }
 
   /*
    * Send closes the window: the message waits in the Outbox, with Undo, and goes from there (outbox.ts), so
@@ -576,7 +721,8 @@ export function Compose() {
    */
   const send = (without = false) => {
     const coming = !textIn || fetching
-    if (waiting && coming) return
+    if (waiting && (filesComing() || (coming && !without))) return
+    const refuse = (message: string) => toast.show({ message, tone: 'bad' })
     if (!to.trim()) {
       toast.show({ message: 'Add someone to send this to.', tone: 'bad' })
       return
@@ -587,12 +733,32 @@ export function Compose() {
         toast.show({ message: 'Not sent. Choose Include it or Send without it.', tone: 'bad' })
         return
       }
-      told.current = leftOut.join(' ')
+      told.current = leftOut
+      goWithout.current = false
       setWaiting(true)
       if (noText) load()
       return
     }
-    if (waiting && leftOut.join(' ') !== told.current) toast.show({ message: leftOut.join(' ') })
+    goWithout.current = coming
+    // Every file listed goes, or nothing does.
+    if (filesComing()) {
+      told.current = leftOut
+      setWaiting(true)
+      return
+    }
+    if (textIn && files.forwards) return refuse('Not sent. Mail couldn’t find out what files are on the message you’re forwarding. Try again, or leave them out.')
+    const not = files.rows.filter(r => r.state !== 'kept')
+    if (not.length) {
+      const again = not.every(r => r.again)
+      refuse(`Not sent. ${not.length === 1 ? `“${not[0]!.name}” isn’t attached. ${again ? 'Try it again, or remove it' : 'Remove it'}` : `${not.length} files aren’t attached. ${again ? 'Try them again, or remove them' : 'Remove them'}`}, then send.`)
+      return
+    }
+    if (room?.over) return refuse(`Not sent. ${room.words}`)
+    if (!files.rows.length && !answered.current && speaks()) {
+      setAsking(true)
+      return
+    }
+    if (waiting && leftOut !== told.current) toast.show({ message: leftOut })
     const editor = body.current
     takenBack.delete(sendId.current)
     // Kept as it was sent, open, until the send succeeds: Mail stopping before then opens it again at the next start.
@@ -610,6 +776,7 @@ export function Compose() {
         html: html.current ?? '',
         sendId: sendId.current,
         draft: draftId.current,
+        ...(files.rows.length ? { attachments: files.kept() } : {}),
         ...(inReplyTo ? { inReplyTo } : {}),
         ...(from ? { account: from } : {}),
       },
@@ -617,12 +784,24 @@ export function Compose() {
       toShown: to,
       tries: restored?.tries ?? triesBefore(kept),
     })
+    // The Outbox has them now, and gives them back with the message.
+    files.forwards = false
+    sendFiles.drop(draftId.current)
     if (id) desk.close(id)
   }
 
   return (
     <form
+      ref={form}
       className="compose"
+      onPasteCapture={e => {
+        if (!(e.target as Element).closest('.compose-body')) return
+        const pasted = pastedFiles(e.clipboardData)
+        if (!pasted.length) return
+        e.preventDefault()
+        e.stopPropagation()
+        attach(pasted)
+      }}
       onSubmit={e => {
         e.preventDefault()
         send()
@@ -675,6 +854,24 @@ export function Compose() {
             save()
           }}
         />
+        <AttachedFiles
+          rows={rows}
+          limit={room}
+          problem={problem}
+          waiting={waiting && (textIn || goWithout.current)}
+          unknown={unknown}
+          onLook={lookForFiles}
+          onLeaveOut={() => {
+            files.forwards = false
+            setUnknown(false)
+            save()
+          }}
+          onWait={dontSend}
+          onRemove={removeFile}
+          onAgain={row => files.again(row.key)}
+          attach={attachButton}
+        />
+        <span className="visually-hidden" role="status">{said}</span>
       </div>
       <Editor
         ref={body}
@@ -689,28 +886,39 @@ export function Compose() {
         autoFocus={Boolean(thread || restored || kept || elsewhere)}
         className="compose-body"
       />
-      {editorBox && (!textIn || waiting || leftOut.length > 0) && createPortal(
+      {editorBox && (!textIn || leftOut) && createPortal(
         <div className="compose-note" data-missing={!textIn || undefined}>
-          {(!textIn || waiting) && (
+          {!textIn && (
             <ForwardedText
               noText={noText}
-              waiting={waiting}
+              waiting={waiting && !goWithout.current}
               onLoad={() => {
                 load()
                 body.current?.focus()
               }}
-              onWait={() => {
-                setWaiting(false)
-                body.current?.focus()
-              }}
+              onWait={dontSend}
               onSend={() => send(true)}
             />
           )}
-          {leftOut.map(words => <span key={words} role="status">{words}</span>)}
+          {leftOut && <span role="status">{leftOut}</span>}
         </div>,
         editorBox,
       )}
       <div className="compose-foot">
+        <input
+          ref={picker}
+          type="file"
+          multiple
+          hidden
+          aria-label="Files to attach"
+          onChange={e => {
+            const chosen = [...(e.target.files ?? [])]
+            // The same file can be chosen again.
+            e.target.value = ''
+            if (chosen.length) attach(chosen)
+          }}
+        />
+        <Button ref={attachButton} icon={<Icon name="paperclip" />} onClick={choose}>Attach files…</Button>
         {modelDoes('draft') && thread && mode !== 'forward' && (
           <span className="compose-ai">
             <Button size="small" intent="quiet" icon={<Icon name="sparkle" />} onClick={draft} disabled={drafting}>
@@ -724,8 +932,14 @@ export function Compose() {
           onClick={() => {
             // The draft goes with it, as Apple Mail's Delete Draft, with Undo (it is then kept in Drafts).
             finished.current = true
-            if (changed.current && !isBlank(now())) deleteDraft(now(), toast, undefined, 'Draft discarded.', 'Discard draft')
-            else void drafts.remove(draftId.current)
+            if (changed.current && !isBlank(now())) {
+              // A file on its way still comes, for Undo to bring back.
+              deleteDraft(now(), toast, undefined, 'Draft discarded.', 'Discard draft')
+              leaveFiles()
+            } else {
+              void drafts.remove(draftId.current)
+              sendFiles.drop(draftId.current)
+            }
             if (id) desk.close(id)
           }}
         >
@@ -733,6 +947,27 @@ export function Compose() {
         </Button>
         <Button intent="default" type="submit" icon={<Icon name="sent" />} disabled={waiting}>Send</Button>
       </div>
+      {over && <DropSign />}
+      <Sheet
+        open={asking}
+        onDismiss={() => setAsking(false)}
+        title="No file is attached"
+        description="Your message says something is attached, but there is no file on it."
+        actions={
+          <>
+            <Button onClick={() => setAsking(false)}>Cancel</Button>
+            <Button
+              onClick={() => {
+                answered.current = true
+                setAsking(false)
+                send(goWithout.current)
+              }}
+            >
+              Send anyway
+            </Button>
+          </>
+        }
+      />
     </form>
   )
 }

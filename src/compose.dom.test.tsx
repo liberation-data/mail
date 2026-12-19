@@ -1104,24 +1104,46 @@ describe('A forward whose text is still on its way (#86)', () => {
     expect(drafts.items[0]!.html).toContain('See below')
   })
 
-  it('attachments: says they aren’t included, beside the text', async () => {
+  it('its files are on it once its text is here, each removable, and go with it', async () => {
     const files = THREADS.flatMap(t => t.messages).find(m => m.attachments?.length)!.attachments!
     act(() => mergeThreads([thread({ attachments: [files[0]!] })]))
     const { form } = await forward()
+    // Known only with its text: nothing is listed, or promised, before.
+    expect(within(form()).queryByRole('list', { name: 'Attachments' })).toBeNull()
     await answer(body(words))
-    expect(within(form()).getByText('The forwarded message’s attachment isn’t included.')).toBeTruthy()
+    expect(within(form()).queryByText(/aren’t included|isn’t included/)).toBeNull()
+    expect(within(form()).getByRole('button', { name: `Remove ${files[0]!.name}` })).toBeTruthy()
     fireEvent.submit(form())
-    expect(outbox.items).toHaveLength(1)
+    expect(outbox.items[0]!.message.attachments).toHaveLength(1)
   })
 
-  it('attachments known only once it has gone: said then, with Undo still there', async () => {
+  it('files known only as its text comes, Send waiting: they go with it', async () => {
     const files = THREADS.flatMap(t => t.messages).find(m => m.attachments?.length)!.attachments!
     const { form } = await forward()
     fireEvent.submit(form())
     act(() => mergeThreads([thread({ attachments: [files[0]!, { ...files[0]!, id: 'a-2' }] })]))
     await answer(body(words))
-    expect(outbox.items).toHaveLength(1)
-    expect(screen.getByText('The forwarded message’s attachments aren’t included.')).toBeTruthy()
+    await waitFor(() => expect(outbox.items).toHaveLength(1))
+    expect(outbox.items[0]!.message.attachments).toHaveLength(2)
+  })
+
+  it('closed before its text came, then included: its files come too', async () => {
+    const files = THREADS.flatMap(t => t.messages).find(m => m.attachments?.length)!.attachments!
+    act(() => mergeThreads([thread({ attachments: [files[0]!] })]))
+    const first = await forward()
+    act(() => desk.close(first.id))
+    await waitFor(() => expect(drafts.items).toHaveLength(1))
+    await answer(body(words))
+    const again = open(`draft:${drafts.items[0]!.id}`)
+    expect(within(again.form()).queryByRole('list', { name: 'Attachments' })).toBeNull()
+    press(again.form(), 'Include it')
+    await settle()
+    expect(within(again.form()).getAllByRole('button', { name: `Remove ${files[0]!.name}` })).toHaveLength(1)
+    act(() => desk.close(again.id))
+    await settle()
+    const whole = open(`draft:${drafts.items[0]!.id}`)
+    await settle()
+    expect(within(whole.form()).getAllByRole('button', { name: `Remove ${files[0]!.name}` })).toHaveLength(1)
   })
 
   it('a reply doesn’t wait for its quote', async () => {

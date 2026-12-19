@@ -592,7 +592,14 @@ async function showPage() {
  */
 const sublabels = showsSublabels(process.platform, process.getSystemVersion?.() ?? '');
 function setMenu(win = null, menus = [], inTextField = false) {
-  const items = list => pageItems(list, id => { if (win && !win.isDestroyed()) win.webContents.send('mail:menu', id); }, { sublabels });
+  const choose = id => {
+    if (!win || win.isDestroyed()) return;
+    // A page may open a file chooser (Attach files…) only on what the person has just done in it, which a choice in the
+    // system's bar isn't: the first call, with nothing in it, says that they did.
+    win.webContents.executeJavaScript('void 0', true).catch(() => {});
+    win.webContents.send('mail:menu', id);
+  };
+  const items = list => pageItems(list, choose, { sublabels });
   const template = menuTemplate({ platform: process.platform, name: app.getName(), menus, items, showLog: () => shell.showItemInFolder(logPath), inTextField });
   Menu.setApplicationMenu(template ? Menu.buildFromTemplate(template) : null);
 }

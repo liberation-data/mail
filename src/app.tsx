@@ -35,9 +35,10 @@ import { DOWNLOAD_CHOICES, setDownloadChoice, useDownloadChoice } from './attach
 import type { DownloadChoice } from './attachments'
 import { useCanUndo } from './store'
 import { modelDoes } from './models'
-import { archiveKey, Commands, isEditing, MODELS, setPictureLookups } from './ui'
+import { archiveKey, attachKey, Commands, isEditing, MODELS, setPictureLookups } from './ui'
 import { openedElsewhere, originalRoute, outbox, setComposeOpener } from './outbox'
 import { draftIdOf, drafts, reopenDrafts, serverDraftOf } from './drafts'
+import { carriesFiles, sendFiles } from './sendFiles'
 import { OutboxToasts } from './outboxView'
 import { signedIn, useAccounts, usePreferences } from './accounts'
 import { useGetMail } from './getMail'
@@ -93,7 +94,13 @@ live.mailDrafts = (() => {
     if (!already) playSound('sent')
   })
   const native = (globalThis as { mailNative?: { onFlushDrafts?: (save: () => Promise<string[]>) => () => void } }).mailNative
-  const offFlush = native?.onFlushDrafts?.(() => drafts.flushAll())
+  // A file on its way is given a moment too, then its draft saved with it: Mail waits 3 s in all (draft-flush.cjs).
+  const offFlush = native?.onFlushDrafts?.(async () => {
+    const unsaved = await drafts.flushAll()
+    if (!sendFiles.coming) return unsaved
+    await sendFiles.settled(1500)
+    return drafts.flushAll()
+  })
   const away = () => void drafts.flushAll()
   globalThis.addEventListener?.('pagehide', away)
   return () => {
@@ -191,7 +198,7 @@ const CLOSE_KEY = parseShortcut('mod+w')
  * Keys that act once however long they are held: Ctrl+W on a message would go on to close Mail, Archive to file the
  * conversations below, and Flag and Mark as unread to go back and forth. Undo repeats, as everywhere.
  */
-const ONCE_KEYS = [CLOSE_KEY, ...['mod+m', 'mod+n', 'mod+alt+n', 'mod+shift+l', 'mod+shift+m', archiveKey()].map(parseShortcut)]
+const ONCE_KEYS = [CLOSE_KEY, ...['mod+m', 'mod+n', 'mod+alt+n', 'mod+shift+l', 'mod+shift+m', archiveKey(), attachKey()].map(parseShortcut)]
 /** Move to Trash's keys: Ctrl+Backspace, and either alone in the list. In a text field they are the field's, and repeat. */
 const TRASH_KEYS = ['Backspace', 'Delete']
 const actsOnce = (e: KeyboardEvent) => (TRASH_KEYS.includes(e.key) ? !isEditing() : ONCE_KEYS.some(k => matchesShortcut(e, k)))
@@ -216,6 +223,23 @@ function useWindowKeys(app: boolean) {
   }, [app])
 }
 
+/** A file dropped beside a message being written, which takes it, is let fall: a browser would open it in Mail's place. */
+function useStrayDrops() {
+  useEffect(() => {
+    const stray = (e: DragEvent) => {
+      if (e.defaultPrevented || !carriesFiles(e.dataTransfer)) return
+      e.preventDefault()
+      e.dataTransfer!.dropEffect = 'none'
+    }
+    globalThis.addEventListener('dragover', stray)
+    globalThis.addEventListener('drop', stray)
+    return () => {
+      globalThis.removeEventListener('dragover', stray)
+      globalThis.removeEventListener('drop', stray)
+    }
+  }, [])
+}
+
 /**
  * A Mac's menu bar shows what can act where the keyboard is, asked again as it arrives somewhere. A click in a message's
  * page has no focusin here, so it is asked again (by drawing the bar) as the keyboard leaves, too: else a draft's
@@ -234,6 +258,7 @@ function useMenusFollowFocus() {
 
 function MailMenuBar() {
   useMenusFollowFocus()
+  useStrayDrops()
   useShortcuts(OLDER_KEYS)
   useCommand(AppCommands.showMail, () => desk.open('mail'), { at: 'app' })
   // A Mail window in front answers first, starting from the account it shows; anywhere else, a plain new message.
@@ -266,6 +291,10 @@ function MailMenuBar() {
         menuCommand('New message', AppCommands.compose, { shortcut: installed ? 'mod+n' : 'mod+alt+n' }),
         // Apple Mail's key. In a browser tab it is the browser's (a private window), so there it shows none.
         menuCommand('Get new mail', Commands.getMail, installed ? { shortcut: 'mod+shift+n' } : {}),
+        menuSeparator(),
+        // Answered by the message being written, in front. Here, where Apple Mail has it, and where a Mac's bar keeps its
+        // key while the body has the keyboard (native-menus.cjs takes the Message menu's away then).
+        menuCommand('Attach files…', Commands.attachFiles, { shortcut: attachKey() }),
         menuSeparator(),
         // The bare main window is the app's window itself, so closing it closes that.
         closeNative() && isMainWindow(focusedId(state) ?? '')
