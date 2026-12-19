@@ -28,7 +28,8 @@ import kotlin.concurrent.withLock
  *    sent from another is removed here.
  *  - A draft opened from one made elsewhere ([DraftNode.adopt]) takes that one's handle.
  *  - Before a copy is replaced it is checked; changed or gone elsewhere, the conflict rule decides (ARCHITECTURE).
- *    Every [checkEveryMillis] each closed draft whose copy is up to date is checked the same way.
+ *    Every [checkEveryMillis] each closed draft whose copy is up to date is checked the same way (never on a flush:
+ *    quitting removes nothing here).
  *
  * Failures never touch the draft: each is tried again after [retryMillis] (by draft), and a refused sign-in stops the
  * uploader until the account's next run. The log names draft ids, counts and the kind of error only.
@@ -166,7 +167,8 @@ class DraftUploader(
             failures[d.id]?.let { later(it.second) }
         }
 
-        if (all || now - lastCheck >= checkEveryMillis) {
+        // Not on a flush: quitting only pushes what is left, and never removes a draft here (rule 3).
+        if (!all && now - lastCheck >= checkEveryMillis) {
             lastCheck = now
             check()
         }
@@ -210,9 +212,9 @@ class DraftUploader(
         val made = if (h?.id != null) {
             when (server.state(h)) {
                 CopyState.SAME -> server.replace(h, copyOf(d, h.messageId))
-                // Changed or gone elsewhere, and changed here since (rev > serverRev): both are kept. The server's stays
-                // as it is; this one is a new copy.
-                CopyState.CHANGED, CopyState.GONE -> create(d, fresh = true)
+                // Changed, sent or missing elsewhere, and changed here since (rev > serverRev): both are kept. The
+                // server's stays as it is; this one is a new copy.
+                CopyState.CHANGED, CopyState.SENT, CopyState.MISSING -> create(d, fresh = true)
             }
         } else {
             create(d, fresh = false)
@@ -259,7 +261,7 @@ class DraftUploader(
 
     private fun adopt(id: String): Unit = lock.withLock {
         val d = store.draft(id)?.takeIf { it.adopt != null && it.serverId == null && it.serverMessageId == null } ?: return
-        val m = store.messages(listOf(d.adopt!!)).firstOrNull()?.takeIf { it.account == account && d.account == account && Gmail.DRAFT in it.labelIds.orEmpty() && copyHoldsAll(it) }
+        val m = store.messages(listOf(d.adopt!!)).firstOrNull()?.takeIf { it.account == account && d.account == account && Gmail.DRAFT in it.labelIds.orEmpty() && copyHoldsAll(it, d) }
         val h = m?.let { server.adopt(it) }
         store.updateDraft(id) {
             if (h == null) it.copy(adopt = null)
@@ -271,17 +273,32 @@ class DraftUploader(
 
     /**
      * Whether Mail's copy can stand in for draft [m] made elsewhere without dropping anything: its copy holds only text
-     * and HTML (no files, no inline pictures) and isn't a reply (Compose opens one made elsewhere as a new message).
-     * Else it isn't adopted: the server's draft stays as it is, and this one is a copy of its own. A Bcc is the
+     * and HTML (no files, no inline pictures), isn't a reply (Compose opens one made elsewhere as a new message), and
+     * every address [m] goes to is still one draft [d] goes to (the page can't tell a draft to the account's own address
+     * from one to no one, and leaves the address out). Else it isn't adopted: the server's draft stays as it is, and this one is a copy of its own. A Bcc is the
      * provider's to look for ([DraftServer.adopt]): it isn't stored.
+     *
+     * One part of text holds nothing else. A multipart/alternative may hold a picture in a multipart/related inside it
+     * (Apple Mail writes them so), which its type doesn't show: adopted only once its body has been read and no part
+     * of it was kept as a file or an inline picture. Any other type isn't.
      */
-    private fun copyHoldsAll(m: org.liberationdata.mail.store.MessageNode): Boolean =
-        m.inReplyTo == null && m.references.isNullOrEmpty() && m.hasAttachments != true &&
-            (m.mimeType == null || m.mimeType.startsWith("text/") || m.mimeType == "multipart/alternative")
+    private fun copyHoldsAll(m: org.liberationdata.mail.store.MessageNode, d: DraftNode): Boolean {
+        if (m.inReplyTo != null || !m.references.isNullOrEmpty() || m.hasAttachments == true) return false
+        val kept = listOf(d.to, d.cc, d.bcc).flatMap { Addresses.lenient(it) }.map { it.email.lowercase() }.toSet()
+        if ((m.toEmails.orEmpty() + m.ccEmails.orEmpty()).any { it.lowercase() !in kept }) return false
+        val type = m.mimeType?.lowercase()
+        return when {
+            type == null || type.startsWith("text/") -> true
+            type == "multipart/alternative" -> m.bodyFetched == true && store.attachmentsOf(listOf(m.id))[m.id].isNullOrEmpty()
+            else -> false
+        }
+    }
 
     /**
-     * Each closed draft whose copy is up to date, checked: one changed or gone elsewhere is the server's to keep, so it
-     * goes from here (rule 3). An open one is unlinked instead, and makes a new copy once it changes.
+     * Each closed draft whose copy is up to date, checked: one changed or sent elsewhere was finished there, so it goes
+     * from here (rule 3). One whose copy is only missing (nothing says why: deleted elsewhere, or a renamed or another
+     * Drafts folder, a new UIDVALIDITY) is kept and unlinked: it makes a new copy once it changes. An open one is
+     * never checked here.
      */
     private fun check() {
         val linked = store.drafts().filter { it.account == account && it.serverAccount == account && it.serverId != null && it.rev <= it.serverRev && !it.open }
@@ -290,21 +307,33 @@ class DraftUploader(
             attempt(d.id, "checked in") {
                 lock.withLock {
                     val h = store.draft(d.id)?.takeIf { it.serverId == d.serverId && it.rev == d.rev }?.let(::handleOf) ?: return@withLock
-                    if (server.state(h) != CopyState.SAME) settleElsewhere(d.id, d.rev)
+                    when (server.state(h)) {
+                        CopyState.SAME -> Unit
+                        CopyState.CHANGED, CopyState.SENT -> settleElsewhere(d.id, d.rev)
+                        CopyState.MISSING -> {
+                            unlink(d.id, d.rev)
+                            log("Drafts: draft ${d.id}'s copy isn't in the account's Drafts where Mail left it, and nothing says it was sent or changed there, so it is kept here")
+                        }
+                    }
                 }
             }
         }
     }
 
-    /** Draft [id]'s copy changed or went elsewhere while it was unchanged here at [rev]: rule 3. */
+    /** Draft [id]'s copy was changed or sent elsewhere while it was unchanged here at [rev]: rule 3. */
     private fun settleElsewhere(id: String, rev: Long): Unit = store.transaction {
         val now = store.draft(id) ?: return@transaction
         if (now.rev == rev && !now.open) {
             store.removeDraft(id, DraftTombstoneNode.DISCARDED, owesCopy = false)
-            log("Drafts: draft $id was changed or removed in the account's Drafts elsewhere, so it is removed here")
+            log("Drafts: draft $id was changed or sent in the account's Drafts elsewhere, so it is removed here")
         } else {
-            store.updateDraft(id) { it.copy(serverAccount = null, serverId = null, serverMessage = null, serverMessageId = null, serverRev = rev) }
+            unlink(id, rev)
         }
+    }
+
+    /** Draft [id] no longer names a copy: it makes a new one once it changes past [rev]. */
+    private fun unlink(id: String, rev: Long) {
+        store.updateDraft(id) { it.copy(serverAccount = null, serverId = null, serverMessage = null, serverMessageId = null, serverRev = rev) }
     }
 
     private fun handleOf(d: DraftNode): CopyHandle? =

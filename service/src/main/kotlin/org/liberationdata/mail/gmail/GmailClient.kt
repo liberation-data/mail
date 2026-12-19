@@ -143,6 +143,12 @@ class GmailClient(
         return get("/messages$q", 5, urgent = true).path("messages").firstOrNull()?.path("id")?.asText()
     }
 
+    /** Whether a sent message (labelled SENT) carries the Message-ID header [messageId] (a search). */
+    fun sentWithMessageId(messageId: String): Boolean {
+        val q = query("q" to "rfc822msgid:${messageId.trim().removePrefix("<").removeSuffix(">")}", "labelIds" to "SENT", "maxResults" to "1", "fields" to "messages(id)")
+        return get("/messages$q", 5).path("messages").any()
+    }
+
     /**
      * A message's Message-ID, In-Reply-To and References headers only, for messages stored before Mail kept them
      * (threads from headers): null when it is gone.
@@ -260,7 +266,8 @@ class GmailClient(
     }
 
     /**
-     * drafts.send of draft [id], as [raw] (the message as sending builds it): Gmail sends it and removes the draft. As
+     * drafts.send of draft [id], as [raw] (the message as sending builds it): Gmail sends it and removes the draft
+     * (Gmail's drafts guide, "Send drafts": a message supplied in the request is what is sent, not the stored copy). As
      * [send]: never tried again once it may have gone, and not after [deadline]. Gives the sent message's id; a
      * [GmailException] 404 when the draft is gone (nothing was sent).
      */

@@ -1,6 +1,8 @@
 package org.liberationdata.mail.imap
 
+import org.eclipse.angus.mail.imap.IMAPFolder
 import org.liberationdata.mail.store.Gmail
+import org.liberationdata.mail.store.MailStore
 import java.util.Locale
 
 /*
@@ -69,6 +71,13 @@ object ImapFolders {
         if (!seen && role != Role.SENT && role != Role.DRAFTS) add(Gmail.UNREAD)
         if (flagged) add(Gmail.STARRED)
     }.sorted()
+
+    /** [account]'s folder for [role]: as the sync found it, else as the server lists it now; null when it has none. */
+    fun named(connection: ImapConnection, store: MailStore, account: String, role: Role): String? =
+        store.imapFolders(account).firstOrNull { it.role == role.id }?.name
+            ?: choose(connection.store().defaultFolder.list("*").map { f ->
+                ListedFolder(f.fullName, runCatching { f.separator }.getOrNull(), (f as? IMAPFolder)?.attributes?.toSet().orEmpty())
+            })[role]
 
     /** A message's id at its provider: its folder's role, the folder's UIDVALIDITY and its UID. */
     fun providerId(role: Role, uidValidity: Long, uid: Long) = "${role.id}.$uidValidity.$uid"

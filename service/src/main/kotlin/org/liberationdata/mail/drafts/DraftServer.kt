@@ -16,16 +16,25 @@ import java.util.concurrent.locks.ReentrantLock
  */
 data class CopyHandle(val id: String?, val message: String?, val messageId: String)
 
-/** What the server holds under a copy's handle now. */
+/**
+ * What the server holds under a copy's handle now. Only [CHANGED] and [SENT] are evidence that the draft was finished
+ * elsewhere (rule 3 may remove an unchanged draft here for them); [MISSING] never is.
+ */
 enum class CopyState {
     /** The copy as Mail last made it. */
     SAME,
 
-    /** Another version is there in its place: Gmail's draft has another message; IMAP's UID is gone, and a message with its Message-ID is at another. */
+    /** Another version is in its place: Gmail's draft has another message; IMAP's UID is gone (same UIDVALIDITY), and a message with its Message-ID is at another. */
     CHANGED,
 
-    /** Nothing: sent or deleted elsewhere (or, IMAP, replaced by an app that gave it a new Message-ID). */
-    GONE,
+    /** Gone, and sent elsewhere: a message carrying its Message-ID is in Sent (Gmail: the draft is gone; IMAP: its UID, under the same UIDVALIDITY). */
+    SENT,
+
+    /**
+     * Not where Mail left it, and nothing says why: deleted elsewhere, or (IMAP) the folder renamed, another chosen as
+     * Drafts, the UIDVALIDITY changed. The draft here is kept.
+     */
+    MISSING,
 }
 
 /** A draft as its copy is written: the message (RFC 5322), and for Gmail the thread of the conversation it answers. */

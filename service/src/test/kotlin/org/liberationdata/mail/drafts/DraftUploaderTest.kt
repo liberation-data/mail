@@ -27,7 +27,7 @@ class DraftUploaderTest {
     private var n = 0
 
     private val server = object : DraftServer {
-        override fun state(h: CopyHandle) = if (h.id in copies) CopyState.SAME else CopyState.GONE
+        override fun state(h: CopyHandle) = if (h.id in copies) CopyState.SAME else CopyState.MISSING
         override fun find(messageId: String): CopyHandle? = null
         override fun create(m: CopyMessage, messageId: String): CopyHandle {
             calls += "create"

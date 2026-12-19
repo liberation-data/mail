@@ -30,8 +30,11 @@ import kotlin.concurrent.withLock
  * expunge), otherwise it is left marked, which Mail and the sync take as gone. Changes hold [ImapConnection.changing],
  * as [ImapChanges] do, so the sync never compares Drafts with the store halfway through one.
  *
- * A copy is still the one Mail made when its UID is in Drafts under the same UIDVALIDITY, not \Deleted; changed
- * elsewhere when that is gone and a message with its Message-ID is at another UID; else gone.
+ * A copy is still the one Mail made when its UID is in Drafts under the same UIDVALIDITY, not \Deleted. Under the
+ * same UIDVALIDITY with that UID gone, it was changed elsewhere when a message with its Message-ID is at another UID,
+ * and sent elsewhere when one is in Sent. Anything else (another UIDVALIDITY: the folder renamed, another one chosen as
+ * Drafts, the server's UIDs reset; or the UID gone and its Message-ID found nowhere) is [CopyState.MISSING]: nothing
+ * says why, so the draft here is kept.
  */
 class ImapDrafts(
     private val connection: ImapConnection,
@@ -44,15 +47,23 @@ class ImapDrafts(
     private val service get() = Presets.label(connection.settings)
 
     override fun state(h: CopyHandle): CopyState = call {
-        val (_, validity, uid) = h.id?.let(ImapFolders::parse) ?: return@call CopyState.GONE
-        connection.folder(folder()) { f ->
-            val here = if (f.uidValidity == validity) f.getMessageByUID(uid)?.takeIf { live(f, it) } else null
+        val (_, validity, uid) = h.id?.let(ImapFolders::parse) ?: return@call CopyState.MISSING
+        val inDrafts = connection.folder(folder()) { f ->
+            // Another UIDVALIDITY: these aren't the UIDs Mail knew, so nothing here says what became of the copy.
+            if (f.uidValidity != validity) return@folder CopyState.MISSING
             when {
-                here != null -> CopyState.SAME
+                f.getMessageByUID(uid)?.takeIf { live(f, it) } != null -> CopyState.SAME
                 h.messageId.isNotBlank() && find(f, h.messageId) != null -> CopyState.CHANGED
-                else -> CopyState.GONE
+                else -> null
             }
         }
+        inDrafts ?: if (h.messageId.isNotBlank() && sentHas(h.messageId)) CopyState.SENT else CopyState.MISSING
+    }
+
+    /** Whether the account's Sent holds a message carrying [messageId]; no Sent folder: no. */
+    private fun sentHas(messageId: String): Boolean {
+        val name = ImapFolders.named(connection, store, account, Role.SENT) ?: return false
+        return connection.folder(name) { f -> find(f, messageId) != null }
     }
 
     override fun find(messageId: String): CopyHandle? = call {
@@ -98,12 +109,7 @@ class ImapDrafts(
     override fun storedAs(h: CopyHandle): String? = h.id
 
     /** The Drafts folder: as the sync found it, else as the server lists it now. */
-    private fun folder(): String =
-        store.imapFolders(account).firstOrNull { it.role == Role.DRAFTS.id }?.name
-            ?: ImapFolders.choose(connection.store().defaultFolder.list("*").map { f ->
-                ListedFolder(f.fullName, runCatching { f.separator }.getOrNull(), (f as? IMAPFolder)?.attributes?.toSet().orEmpty())
-            })[Role.DRAFTS]
-            ?: throw NoDraftsFolder()
+    private fun folder(): String = ImapFolders.named(connection, store, account, Role.DRAFTS) ?: throw NoDraftsFolder()
 
     /** APPENDs [m] to [name], \Draft and \Seen: its handle, the UID from APPENDUID, else found by its Message-ID. */
     private fun append(name: String, m: CopyMessage, messageId: String): CopyHandle {

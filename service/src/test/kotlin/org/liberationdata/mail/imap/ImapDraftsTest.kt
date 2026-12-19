@@ -80,8 +80,23 @@ class ImapDraftsTest {
     /** The messages in Drafts on the server, not marked \Deleted. */
     private fun drafts() = folder("Drafts").messages.filter { !it.isSet(Flags.Flag.DELETED) }
 
+    /** Checks every round (rule 3), not every 5 minutes. */
     private fun uploader(lacking: Set<String> = emptySet()) =
-        DraftUploader(acct, store, ImapDrafts(connection, store, acct, log = { logged += it }, lacking = lacking), nameFor = { "Ada Lovelace" }, log = { logged += it }, quietMillis = 0, maxWaitMillis = 0)
+        DraftUploader(acct, store, ImapDrafts(connection, store, acct, log = { logged += it }, lacking = lacking), nameFor = { "Ada Lovelace" }, log = { logged += it }, quietMillis = 0, maxWaitMillis = 0, checkEveryMillis = 0)
+
+    /** GreenMail's UIDVALIDITY is the second a folder is made: waits for the next, so a folder made now has another. */
+    private fun nextSecond() {
+        val s = System.currentTimeMillis() / 1000
+        while (System.currentTimeMillis() / 1000 == s) Thread.sleep(20)
+    }
+
+    /** The draft is still here, no longer naming a copy, its revision as uploaded. */
+    private fun assertKeptUnlinked() {
+        val kept = assertNotNull(store.draft(id))
+        assertNull(kept.serverId)
+        assertNull(kept.serverMessageId)
+        assertEquals(1, kept.serverRev)
+    }
 
     private fun save(rev: Long, subject: String = "Plans", open: Boolean = false, adopt: String? = null) = store.saveDraftIfNewer(
         DraftNode(
@@ -274,7 +289,10 @@ class ImapDraftsTest {
         val ours = store.draft(id)!!
         elsewhere("Edited on the phone", ours.serverMessageId!!)
         expunge(ImapFolders.parse(ours.serverId!!)!!.third)
+        // Quitting's flush checks nothing: still here.
         up.round(all = true)
+        assertNotNull(store.draft(id)?.serverId)
+        up.round()
         // Removed here, nothing removed there.
         assertNull(store.draft(id))
         assertNull(store.draftTombstone(id)!!.serverAccount)
@@ -317,5 +335,65 @@ class ImapDraftsTest {
             drafts().map { it.mimeMessage.subject }.toSet(),
         )
         assertEquals(3, store.threads(acct, Place.DRAFTS, 10, null).size)
+    }
+
+    @Test
+    fun `a copy sent by another app (its Message-ID in Sent, its UID gone) takes the draft from here`() {
+        save(1)
+        val up = uploader()
+        up.round()
+        val copy = drafts().single()
+        folder("Sent").appendMessage(MimeMessage(copy.mimeMessage), Flags(Flags.Flag.SEEN), Date())
+        expunge(copy.uid)
+        up.round()
+        assertNull(store.draft(id))
+        assertNull(store.draftTombstone(id)!!.serverAccount)
+    }
+
+    @Test
+    fun `a copy gone from Drafts with no trace is only missing, and the draft is kept here`() {
+        save(1)
+        val up = uploader()
+        up.round()
+        expunge(drafts().single().uid)
+        up.round()
+        assertKeptUnlinked()
+        assertTrue(logged.none { "Plans" in it })
+    }
+
+    @Test
+    fun `Drafts renamed and another folder chosen as Drafts keeps the draft here and removes nothing`() {
+        save(1)
+        val up = uploader()
+        up.round()
+        nextSecond()
+        hosts.renameMailbox(user, "Drafts", "Old Drafts")
+        folder("Drafts")
+        up.round()
+        assertKeptUnlinked()
+        // The old copy is where the rename put it; nothing was removed.
+        assertEquals(1, folder("Old Drafts").messages.size)
+        assertTrue(drafts().isEmpty())
+        // Changed again: a new copy in the Drafts folder there is now.
+        save(2, subject = "Plans, again")
+        up.round()
+        assertEquals(listOf("Plans, again"), drafts().map { it.mimeMessage.subject })
+    }
+
+    @Test
+    fun `a new UIDVALIDITY with Mail's copy at another UID keeps the draft here`() {
+        save(1)
+        val up = uploader()
+        up.round()
+        val before = folder("Drafts").uidValidity
+        val copy = MimeMessage(drafts().single().mimeMessage)
+        // The server's UIDs reset: the same messages, a new UIDVALIDITY. Our Message-ID at a UID under it isn't evidence.
+        nextSecond()
+        hosts.deleteMailbox(user, "Drafts")
+        folder("Drafts").appendMessage(copy, Flags(Flags.Flag.DRAFT), Date())
+        assertNotEquals(before, folder("Drafts").uidValidity)
+        up.round()
+        assertKeptUnlinked()
+        assertEquals(1, drafts().size)
     }
 }

@@ -6,6 +6,8 @@ import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpServer
 import org.liberationdata.mail.drafts.DraftUploader
 import org.liberationdata.mail.store.AccountNode
+import org.liberationdata.mail.store.AttachmentNode
+import org.liberationdata.mail.store.BodyNode
 import org.liberationdata.mail.store.DraftNode
 import org.liberationdata.mail.store.DraftTombstoneNode
 import org.liberationdata.mail.store.MailStore
@@ -141,7 +143,8 @@ class GmailDraftsTest {
     }
 
     private val logged = Collections.synchronizedList(mutableListOf<String>())
-    private fun uploader() = DraftUploader(acct, store, GmailDrafts(gmail), nameFor = { "Alex Morgan" }, log = { logged += it }, quietMillis = 0, maxWaitMillis = 0)
+    /** Checks every round (rule 3), not every 5 minutes. */
+    private fun uploader() = DraftUploader(acct, store, GmailDrafts(gmail), nameFor = { "Alex Morgan" }, log = { logged += it }, quietMillis = 0, maxWaitMillis = 0, checkEveryMillis = 0)
 
     private fun outbox(): OnceOutbox {
         val g = GmailOutbox(gmail, store)
@@ -290,10 +293,48 @@ class GmailDraftsTest {
         save(1)
         val up = uploader()
         up.round()
+        // Sent from Gmail on the web: the draft gone, a sent message carrying its Message-ID.
+        sent[store.draft(id)!!.serverMessageId!!] = "sent-web"
+        drafts.remove("r-1")
+        up.round()
+        assertNull(store.draft(id))
+        assertNull(store.draftTombstone(id)!!.serverAccount)
+        assertEquals(listOf("POST /drafts"), writes())
+    }
+
+    @Test
+    fun `a Gmail draft gone elsewhere with nothing sent is kept here, unlinked, and copied again once it changes`() {
+        save(1)
+        val up = uploader()
+        up.round()
+        drafts.remove("r-1")
+        up.round()
+        // Nothing says it was finished elsewhere: kept, no longer naming a copy.
+        val kept = store.draft(id)!!
+        assertNull(kept.serverId)
+        assertNull(kept.serverMessageId)
+        assertEquals(1, kept.serverRev)
+        assertTrue(logged.none { "Plans" in it })
+        up.round()
+        assertEquals(listOf("POST /drafts"), writes())
+        save(2, subject = "Plans, again")
+        up.round()
+        assertEquals(listOf("POST /drafts", "POST /drafts"), writes())
+        assertEquals(store.draft(id)!!.serverId, drafts.keys.single())
+    }
+
+    @Test
+    fun `quitting's flush never removes a draft here, however its copy changed`() {
+        save(1)
+        val up = uploader()
+        up.round()
+        sent[store.draft(id)!!.serverMessageId!!] = "sent-web"
         drafts.remove("r-1")
         up.round(all = true)
+        // Still here and still linked: no check at quit.
+        assertEquals("r-1", store.draft(id)!!.serverId)
+        up.round()
         assertNull(store.draft(id))
-        assertEquals(listOf("POST /drafts"), writes())
     }
 
     @Test
@@ -323,7 +364,7 @@ class GmailDraftsTest {
         drafts["r-1"] = "m-web" to "Message-ID: $mid\r\nSubject: Edited on the web\r\n"
         val web = GmailMessage("m-web", "gt-web", listOf("DRAFT"), "s", 1000, 100, "text/plain", mapOf("from" to "me@example.com", "subject" to "Edited on the web", "message-id" to mid))
         store.saveFetched(acct, listOf(Mapping.parse(acct, web)))
-        up.round(all = true)
+        up.round()
         assertNull(store.draft(id))
         // The server's version is the draft now: listed, not hidden as Mail's own copy.
         assertEquals(listOf("Edited on the web"), store.threads(acct, Place.DRAFTS, 10, null).map { it.subject })
@@ -354,5 +395,47 @@ class GmailDraftsTest {
         assertTrue("\r\nBcc: boss@example.com\r\n" in drafts.getValue("r-web").second)
         assertEquals(1, store.threads(acct, Place.DRAFTS, 10, null).size)
         assertNotEquals("r-web", store.draft(id)!!.serverId)
+    }
+
+    /** A draft made in Gmail on the web as [made] (multipart/alternative), stored, and one here opened from it: its draft id. */
+    private fun alternativeElsewhere(made: String, mid: String, read: Boolean, picture: Boolean, draftId: String): String {
+        drafts["r-$made"] = made to "Message-ID: $mid\r\nSubject: From the web\r\n"
+        store.saveFetched(acct, listOf(Mapping.parse(acct, GmailMessage(made, "gt-$made", listOf("DRAFT"), "s", 1000, 100, "multipart/alternative", mapOf("from" to "me@example.com", "subject" to "From the web", "message-id" to mid)))))
+        val m = Ids.message(acct, made)
+        val t = store.messages(listOf(m)).single().threadId
+        if (read) store.saveContent(listOf(MailStore.Content(m, t, BodyNode(m, t, acct, 1000, "From the web", "me", "Hi", true), listOfNotNull(
+            AttachmentNode("$m:a:1", m, acct, t, 1000, "1.2.2", null, "photo.png", "image/png", 3, contentId = "pic", inline = true, listed = false).takeIf { picture },
+        ))))
+        save(1, subject = "From the web, edited", adopt = m, open = true, draftId = draftId)
+        return "r-$made"
+    }
+
+    @Test
+    fun `a multipart alternative draft made elsewhere is adopted only once read and holding no picture`() {
+        // Not read yet: a picture may be inside (multipart/related within it), so not adopted.
+        val unread = alternativeElsewhere("m-a", "<web-a@mail.gmail.com>", read = false, picture = false, draftId = "d0000000-0000-4000-8000-000000000011")
+        // Read: an inline picture in it, so not adopted.
+        val pictured = alternativeElsewhere("m-b", "<web-b@mail.gmail.com>", read = true, picture = true, draftId = "d0000000-0000-4000-8000-000000000012")
+        // Read: text and HTML only, so adopted and updated in place.
+        val plain = alternativeElsewhere("m-c", "<web-c@mail.gmail.com>", read = true, picture = false, draftId = "d0000000-0000-4000-8000-000000000013")
+        uploader().round(all = true)
+        assertEquals(listOf("POST /drafts", "POST /drafts", "PUT /drafts/$plain").sorted(), writes().sorted())
+        assertTrue("Subject: From the web\r\n" in drafts.getValue(unread).second)
+        assertTrue("Subject: From the web\r\n" in drafts.getValue(pictured).second)
+        assertEquals(plain, store.draft("d0000000-0000-4000-8000-000000000013")!!.serverId)
+    }
+
+    @Test
+    fun `a draft made elsewhere to an address this one dropped isn't replaced by it, both are kept`() {
+        // Written on the phone to the account's own address, which Compose can't tell from no one and leaves out.
+        drafts["r-web"] = "m-web" to "Message-ID: <web-3@mail.gmail.com>\r\nTo: me@example.com\r\nSubject: Note to self\r\n"
+        val made = GmailMessage("m-web", "gt-web", listOf("DRAFT"), "s", 1000, 100, "text/plain", mapOf("from" to "me@example.com", "to" to "me@example.com", "subject" to "Note to self", "message-id" to "<web-3@mail.gmail.com>"))
+        store.saveFetched(acct, listOf(Mapping.parse(acct, made)))
+        val message = store.messagesOf(listOf(store.threads(acct, Place.DRAFTS, 10, null).single().id)).single()
+        store.saveDraftIfNewer(DraftNode(id = id, rev = 1, account = acct, kind = "new", route = "new", to = "", subject = "Note to self, edited", html = "<p>edited</p>", open = true, modifiedAt = 0, adopt = message.id))
+        uploader().round(all = true)
+        assertEquals(listOf("POST /drafts"), writes())
+        assertTrue("\r\nTo: me@example.com\r\n" in drafts.getValue("r-web").second)
+        assertEquals(1, store.threads(acct, Place.DRAFTS, 10, null).size)
     }
 }

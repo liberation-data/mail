@@ -12,13 +12,14 @@ import java.util.Base64
  * A Gmail account's drafts (#43): a draft's copy is a Gmail draft, made with drafts.create, replaced with drafts.update
  * (the same draft id, a new message id) and removed with drafts.delete, only while it holds the message Mail last
  * made (else it is the server's own draft since, and left). Changed elsewhere is another message under
- * the draft id; gone is a 404. A sign-in Google turned down (a 401 after a refresh, a 403, a withdrawn grant) stops
+ * the draft id; sent elsewhere is a 404 with a sent message carrying the copy's Message-ID; a 404 alone is missing. A sign-in Google turned down (a 401 after a refresh, a 403, a withdrawn grant) stops
  * the uploader.
  */
 class GmailDrafts(private val gmail: GmailClient) : DraftServer {
     override fun state(h: CopyHandle): CopyState = call {
-        when (val now = gmail.draftMessage(h.id ?: return@call CopyState.GONE)) {
-            null -> CopyState.GONE
+        when (val now = gmail.draftMessage(h.id ?: return@call CopyState.MISSING)) {
+            // Gone: sent only when Gmail's Sent has a message carrying the copy's Message-ID; else nothing says why.
+            null -> if (h.messageId.isNotBlank() && gmail.sentWithMessageId(h.messageId)) CopyState.SENT else CopyState.MISSING
             h.message -> CopyState.SAME
             else -> CopyState.CHANGED
         }
