@@ -60,7 +60,7 @@ class SendUncertainException(message: String, cause: Throwable? = null, val look
 class SendTooSlowException : IOException("Gmail was too slow to take it just now")
 
 /** What a reply to a message needs from it: its Message-ID and References, and Gmail's thread. */
-data class ReplyHeaders(val messageId: String?, val references: List<String>, val threadId: String)
+data class ReplyHeaders(val messageId: String?, val references: List<String>, val threadId: String?)
 
 /**
  * Gmail's REST API. Reads are GETs (profile, labels, messages.list, messages.get with format=metadata or format=full,

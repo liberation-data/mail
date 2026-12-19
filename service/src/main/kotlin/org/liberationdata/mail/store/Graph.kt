@@ -363,10 +363,35 @@ data class DraftNode(
      * looks at it once, while the account has no [DraftCopyNode] of this draft.
      */
     val adopt: String? = null,
+    /**
+     * What it says of the message it answers, noted as that one leaves the store under [inReplyTo] (deleted, or filed
+     * on another device, which gives it a new id on IMAP): see [Answered]. The service's own, never the page's.
+     * [answersMessageId] is null until then.
+     */
+    val answersMessageId: String? = null,
+    val answersReferences: List<String>? = null,
+    val answersThread: String? = null,
 ) {
     /** [SendNode.digestOf] what it says, as the message [sendId], from [from] if it names no account. */
     fun sendDigest(sendId: String, from: String) = SendNode.digestOf(sendId, account ?: from, to, cc, subject, html, attachments)
+
+    /** What was noted of the message it answers, once that one has gone. */
+    fun answered(): Answered? = answersMessageId?.let { Answered(it, answersReferences.orEmpty(), answersThread) }
 }
+
+/**
+ * What a reply says of the message it answers: all a reply needs of it, so it goes as the reply it was written as
+ * though the message is no longer held under the id it was answered by ([MailStore.answered]).
+ */
+data class Answered(
+    /** Its Message-ID: empty when it has none, null when its headers haven't been read. */
+    val messageId: String?,
+    val references: List<String>,
+    /** The provider's thread it is in (Gmail's id), or was: null when nothing else is held there. */
+    val thread: String?,
+    /** The provider's id of the message, while it is held. */
+    val providerId: String? = null,
+)
 
 /**
  * The copy of a draft in one account's own Drafts (#43): one for each draft and account, so accounts never share one.

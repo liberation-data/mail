@@ -26,6 +26,7 @@ import org.liberationdata.mail.gmail.SendUncertainException
 import org.liberationdata.mail.gmail.message
 import org.liberationdata.mail.gmail.recipients
 import org.liberationdata.mail.html.HtmlSafety
+import org.liberationdata.mail.store.DraftNode
 import org.liberationdata.mail.store.MailStore
 import org.liberationdata.mail.store.SendNode
 import java.io.ByteArrayInputStream
@@ -42,7 +43,7 @@ import kotlin.concurrent.withLock
  *
  * The message is the one Gmail's outbox sends ([Outgoing.rfc5322]): From with the account's name as set in Mail (an
  * IMAP account has no provider name for the person, so else the address alone), To and Cc, a reply's In-Reply-To and
- * References from the answered message as stored, and a Message-ID made from the send id. Those exact bytes go over
+ * References from the answered message as stored (or as it was, if it has been filed or deleted elsewhere since), and a Message-ID made from the send id. Those exact bytes go over
  * SMTP (Angus's transport, never Transport.send, which would rewrite the Message-ID) and, where the server doesn't
  * keep one itself, into Sent.
  *
@@ -106,7 +107,7 @@ class ImapOutbox(
             ?: throw SendRefusedException("Mail has no SMTP server for $email, so it can't send from it. Sign in to it again in Settings › Accounts and fill in its SMTP server.")
         val port = settings.smtpPort ?: if (settings.smtpSecurity == Security.STARTTLS) 587 else 465
         val reply = request.inReplyTo?.let { id ->
-            store.messages(listOf(id)).firstOrNull()?.takeIf { it.account == account }
+            store.answered(account, id, request.draft?.let(store::draft))
                 ?: throw SendRefusedException("The message this replies to isn't in this account.")
         }
         val message = request.message(
@@ -228,7 +229,7 @@ class ImapOutbox(
                 val id = if (draft == null || System.currentTimeMillis() - sent.at > GIVE_UP.toMillis()) {
                     log("$service: the copy of a sent message can't be made, so it isn't in Sent unless the server put it there")
                     null
-                } else file(copy(request, sent), Outgoing.messageIdFor(sent.sendId, email), listOf(Duration.ZERO))
+                } else file(copy(request, sent, draft), Outgoing.messageIdFor(sent.sendId, email), listOf(Duration.ZERO))
                 outcomes.taken(account, request, id, digest = sent.digest)
             } catch (e: Exception) {
                 log("$service: the copy of a sent message couldn't be kept in Sent yet (${e.javaClass.simpleName})")
@@ -236,9 +237,9 @@ class ImapOutbox(
         }
     }
 
-    /** [request], as kept, as the message [sent] was: the same Message-ID, dated when it went. */
-    private fun copy(request: SendRequest, sent: SendNode): MimeMessage {
-        val reply = request.inReplyTo?.let { store.messages(listOf(it)).firstOrNull() }
+    /** [request], as kept in [draft], as the message [sent] was: the same Message-ID, answering the same message, dated when it went. */
+    private fun copy(request: SendRequest, sent: SendNode, draft: DraftNode): MimeMessage {
+        val reply = request.inReplyTo?.let { store.answered(account, it, draft) }
         val message = request.message(Address(email, nameFor(email)), request.recipients(), reply?.messageId, reply?.references.orEmpty())
         val date = Instant.ofEpochMilli(sent.at).atZone(ZoneId.systemDefault())
         return MimeMessage(Session.getInstance(Properties()), ByteArrayInputStream(Outgoing.rfc5322(message, date).toByteArray(StandardCharsets.UTF_8)))

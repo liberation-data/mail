@@ -10,7 +10,9 @@ import jakarta.mail.Session
 import jakarta.mail.internet.MimeMessage
 import org.liberationdata.mail.api.ApiServer
 import org.liberationdata.mail.gmail.GmailClient
+import org.liberationdata.mail.gmail.GmailMessage
 import org.liberationdata.mail.gmail.Ids
+import org.liberationdata.mail.gmail.Mapping
 import org.liberationdata.mail.gmail.OAuthToken
 import org.liberationdata.mail.gmail.Outgoing
 import org.liberationdata.mail.imap.ImapSettings
@@ -522,6 +524,55 @@ class SendOnceTest {
         assertEquals(1, inSent().size)
         assertTrue(inDrafts().isEmpty())
         assertEquals(1, taken.size)
+    }
+
+    @Test
+    fun `a reply filed in Sent after a restart answers what the one sent did, though the message it answers has gone`() {
+        val entry = imap(Presets.ICLOUD, smtp(files = false))
+        for (goes in listOf("before it is sent", "once it is sent", "once Mail starts again")) {
+            taken.clear()
+            sentFolder.deleteAllMessages()
+            val mail = Service(home(), entry, null)
+            val headers = mapOf("from" to "tess@example.com", "subject" to "Lunch", "message-id" to "<q1@example.com>", "references" to "<q0@example.com>")
+            mail.store.saveFetched(entry.id, listOf(Mapping.parse(entry.id, GmailMessage("inbox.1.99", "inbox.1.99", listOf("INBOX"), "s", 1000, 100, "text/plain", headers))))
+            val answered = Ids.message(entry.id, "inbox.1.99")
+            fun MailStore.forget() = deleteMessages(listOf(answered))
+            val reply = mapOf("inReplyTo" to answered, "to" to "tess@example.com", "subject" to "Re: Lunch", "html" to "<p>Friday works.</p>", "sendId" to sendId, "account" to email)
+            mail.call("PUT", "/api/drafts/$draftId", reply + mapOf("id" to draftId, "rev" to 1, "kind" to "reply", "route" to "reply:t", "open" to true)).also { assertEquals(200, it.first) }
+            if (goes == "before it is sent") mail.store.forget()
+            at[Moment.TAKEN] = { green.managers.userManager.getUser(email).setPassword("gone") }
+            mail.call("POST", "/api/send", reply + mapOf("text" to "Friday works.", "draft" to draftId)).also { assertEquals(200, it.first, it.second.toString()) }
+            green.managers.userManager.getUser(email).setPassword("made-up-app-password")
+            assertTrue(inSent().isEmpty())
+            if (goes == "once it is sent") mail.store.forget()
+            val next = Service(mail.stoppedNow(), entry, null)
+            if (goes == "once Mail starts again") next.store.forget()
+            next.round()
+            val copy = inSent().single()
+            for ((name, value) in mapOf("In-Reply-To" to "<q1@example.com>", "References" to "<q0@example.com> <q1@example.com>")) {
+                assertContains(taken.single(), "$name: $value", message = goes)
+                assertEquals(value, copy.getHeader(name)?.single(), goes)
+            }
+        }
+    }
+
+    @Test
+    fun `a reply changed since the try that went is kept as that reply, though the message it answers has gone`() {
+        val entry = imap(Presets.ZOHO, smtp(files = true))
+        val mail = Service(home(), entry, null)
+        val headers = mapOf("from" to "tess@example.com", "subject" to "Lunch", "message-id" to "<q1@example.com>")
+        mail.store.saveFetched(entry.id, listOf(Mapping.parse(entry.id, GmailMessage("inbox.1.99", "inbox.1.99", listOf("INBOX"), "s", 1000, 100, "text/plain", headers))))
+        val answered = Ids.message(entry.id, "inbox.1.99")
+        fun ask(html: String, vararg more: Pair<String, Any>) =
+            mail.call("POST", "/api/send", mapOf("inReplyTo" to answered, "to" to "tess@example.com", "subject" to "Re: Lunch", "text" to "Yes", "html" to html, "account" to email, *more))
+        assertEquals(200, ask("<p>Friday works.</p>", "sendId" to sendId).first)
+        mail.store.deleteMessages(listOf(answered))
+        // Changed in a window whose draft the service never had.
+        val kept = ask("<p>Saturday works.</p>", "sendId" to sendId, "retry" to true).second["draft"] as Map<*, *>
+        assertEquals(listOf("reply", "reply:", answered), listOf("kind", "route", "inReplyTo").map { kept[it] })
+        assertEquals(200, ask("<p>Saturday works.</p>", "sendId" to "5c1e7a52-6c6e-4c1f-8a7d-2e9f1c3b5a7d", "draft" to kept["id"]!!).first)
+        assertEquals(2, taken.size)
+        assertContains(taken.last(), "In-Reply-To: <q1@example.com>")
     }
 
     @Test
