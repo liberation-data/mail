@@ -87,7 +87,7 @@ class MailStoreTest {
     fun `relabelling moves a thread, and paging goes back in time`() {
         store.saveFetched(acct, (1..5).map { Mapping.parse(acct, gm("m$it", "t$it", it * 1000L, listOf("INBOX", "CATEGORY_PERSONAL"))) })
         assertEquals(listOf("t5", "t4", "t3"), store.threads(acct, Place.INBOX, 3, null).map { it.providerId })
-        assertEquals(listOf("t2", "t1"), store.threads(acct, Place.INBOX, 3, 3000).map { it.providerId })
+        assertEquals(listOf("t2", "t1"), store.threads(acct, Place.INBOX, 3, PageCursor.before(3000)).map { it.providerId })
 
         // Archive t5, make t4 a newsletter (Quiet), trash t3.
         store.setLabels(acct, mapOf(

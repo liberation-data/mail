@@ -4,6 +4,7 @@ import org.liberationdata.mail.store.AttachmentNode
 import org.liberationdata.mail.store.FileKind
 import org.liberationdata.mail.store.Gmail
 import org.liberationdata.mail.store.MailStore
+import org.liberationdata.mail.store.PageCursor
 import org.liberationdata.mail.store.ThreadNode
 import java.util.Locale
 
@@ -33,26 +34,12 @@ enum class MediaKind(val id: String) {
     }
 }
 
-/** Where a page of Media ends: its last file's message time and id. The next page starts after it. */
-data class MediaCursor(val at: Long, val id: String) {
-    override fun toString() = "$at:$id"
-
-    companion object {
-        /** A cursor as [toString] gives it; null when it isn't one. */
-        fun parse(s: String): MediaCursor? {
-            val at = s.substringBefore(':', "").toLongOrNull() ?: return null
-            val id = s.substringAfter(':', "").ifEmpty { return null }
-            return MediaCursor(at, id)
-        }
-    }
-}
-
 class MediaSearch(private val store: MailStore, private val batch: Int = 500, private val scan: Int = 10_000) {
     /** A file found, with its thread (for the app to open). */
     data class Found(val file: AttachmentNode, val thread: ThreadNode)
 
     /** A page of files found, newest first; [next] is where the next page starts, null when there are no more. */
-    data class Page(val files: List<Found>, val next: MediaCursor?)
+    data class Page(val files: List<Found>, val next: PageCursor?)
 
     /**
      * The newest [limit] files of [accounts] of [kind] that hold every word of [query], after [after] when given. The
@@ -61,13 +48,13 @@ class MediaSearch(private val store: MailStore, private val batch: Int = 500, pr
      * At most [scan] files are read for one page, so a rare word doesn't read a whole mailbox in one request: the page
      * then holds fewer (perhaps none), and [Page.next] is where reading goes on.
      */
-    fun find(accounts: Set<String>, kind: MediaKind, query: String, limit: Int, after: MediaCursor? = null): Page {
+    fun find(accounts: Set<String>, kind: MediaKind, query: String, limit: Int, after: PageCursor? = null): Page {
         val words = words(query)
         val found = mutableListOf<Found>()
-        var cursor = after?.let { it.at to it.id }
+        var cursor = after
         var read = 0
         while (true) {
-            if (read >= scan) return Page(found, cursor?.let { (at, id) -> MediaCursor(at, id) })
+            if (read >= scan) return Page(found, cursor)
             val asked = minOf(batch, scan - read)
             val files = store.listedFiles(accounts, cursor, asked)
             read += files.size
@@ -78,7 +65,7 @@ class MediaSearch(private val store: MailStore, private val batch: Int = 500, pr
             val threads = store.threadsById(kinds.mapNotNull { it.threadId }.distinct()).associateBy { it.id }
             val people = if (words.isEmpty()) emptyMap() else store.people(messages.values.mapNotNull { it.fromEmail }.toSet())
             for (a in files) {
-                cursor = (a.at ?: 0L) to a.id
+                cursor = PageCursor(a.at ?: 0L, a.id)
                 if (a.id !in ofKind) continue
                 val m = messages[a.messageId] ?: continue
                 val t = a.threadId?.let(threads::get) ?: continue
@@ -90,7 +77,7 @@ class MediaSearch(private val store: MailStore, private val batch: Int = 500, pr
                     if (!words.all { it in text }) continue
                 }
                 found += Found(a, t)
-                if (found.size == limit) return Page(found, MediaCursor(a.at ?: 0L, a.id))
+                if (found.size == limit) return Page(found, cursor)
             }
             if (files.size < asked) return Page(found, null)
         }

@@ -23,7 +23,6 @@ import org.liberationdata.mail.gmail.SendTooSlowException
 import org.liberationdata.mail.gmail.SendUncertainException
 import org.liberationdata.mail.html.HtmlSafety
 import org.liberationdata.mail.pictures.SvgSafety
-import org.liberationdata.mail.search.MediaCursor
 import org.liberationdata.mail.search.MediaKind
 import org.liberationdata.mail.search.MediaSearch
 import org.liberationdata.mail.search.Search
@@ -41,6 +40,7 @@ import org.liberationdata.mail.store.DraftNode
 import org.liberationdata.mail.store.DraftTombstoneNode
 import org.liberationdata.mail.store.FileKind
 import org.liberationdata.mail.store.PageCache
+import org.liberationdata.mail.store.PageCursor
 import org.liberationdata.mail.store.Thumbnailer
 import org.liberationdata.mail.sync.Download
 import org.liberationdata.mail.sync.ContentFetcher
@@ -56,6 +56,7 @@ import java.nio.file.Files
 import java.security.MessageDigest
 import java.time.Duration
 import java.time.Instant
+import java.time.format.DateTimeFormatterBuilder
 import java.util.concurrent.Executors
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
@@ -63,9 +64,10 @@ import java.util.concurrent.TimeUnit
 /*
  * The thin API between the UI and the service, on 127.0.0.1 only, GET only:
  *
- *   GET /api/threads?place=inbox|quiet|flagged|sent|drafts|archive|trash|media&limit=100&before=<epoch ms>
+ *   GET /api/threads?place=inbox|quiet|flagged|sent|drafts|archive|trash|media&limit=100&before=<cursor>
  *       { me, mine, threads: [ThreadJson], next: <before for the next page> | null, total: <threads in the place>,
- *         totals: { <account address>: <its threads in the place> } }
+ *         totals: { <account address>: <its threads in the place> } }. Of one time, by id; a page's `next` names its last
+ *         thread's time and id ([PageCursor]), so none of one time is skipped at its end; a time alone is taken too
  *   GET /api/threads?place=…&through=<id>,<id>…
  *                                       the first page, made as long as it takes to hold the newest of those threads and
  *                                       some after it; `through` false, and the plain page: none is there, or too far down
@@ -324,7 +326,9 @@ class ApiServer(
             segments == listOf("api", "threads") -> {
                 val place = Place.of(q["place"] ?: "inbox") ?: return send(ex, 400, mapOf("error" to "unknown place"))
                 val limit = (q["limit"]?.toIntOrNull() ?: 100).coerceIn(1, 500)
-                send(ex, 200, listPage(shown, place, limit, q["before"]?.toLongOrNull(), q["through"].orEmpty().split(',').filter { it.isNotBlank() }.take(500)))
+                // A time alone, as an older window asks, or a cursor of [PageCursor]'s.
+                val before = q["before"]?.let { PageCursor.parse(it) ?: it.toLongOrNull()?.let(PageCursor::before) ?: return send(ex, 400, mapOf("error" to "bad before")) }
+                send(ex, 200, listPage(shown, place, limit, before, q["through"].orEmpty().split(',').filter { it.isNotBlank() }.take(500)))
             }
             segments.size == 3 && segments[1] == "threads" -> {
                 val t = shownThread(segments[2], shown) ?: return send(ex, 404, mapOf("error" to "no such thread"))
@@ -352,7 +356,7 @@ class ApiServer(
             segments == listOf("api", "media") -> {
                 val kind = MediaKind.of(q["kind"] ?: "all") ?: return send(ex, 400, mapOf("error" to "unknown kind"))
                 val limit = (q["limit"]?.toIntOrNull() ?: 60).coerceIn(1, 200)
-                val before = q["before"]?.let { MediaCursor.parse(it) ?: return send(ex, 400, mapOf("error" to "bad before")) }
+                val before = q["before"]?.let { PageCursor.parse(it) ?: return send(ex, 400, mapOf("error" to "bad before")) }
                 val page = media.find(shown, kind, q["q"].orEmpty(), limit, before)
                 val threads = page.files.map { it.thread }.distinctBy { it.id }
                 send(ex, 200, mapOf(
@@ -373,7 +377,7 @@ class ApiServer(
     }
 
     /** A page of [place]'s list, as GET /api/threads?place= answers it: [limit] threads, or as many as it takes to reach one of [through]. */
-    private fun listPage(shown: Set<String>, place: Place, limit: Int, before: Long?, through: List<String> = emptyList()): Map<String, Any?> {
+    private fun listPage(shown: Set<String>, place: Place, limit: Int, before: PageCursor?, through: List<String> = emptyList()): Map<String, Any?> {
         val at = if (through.isEmpty() || before != null) null else store.timeIn(shown, place, through)
         // Each account's own count too, by address, for its mailboxes in the sidebar (Inbox under each account), and how
         // many of them are down to [at].
@@ -383,12 +387,12 @@ class ApiServer(
         val reached = at != null && rows <= THROUGH_MOST
         val size = if (reached) maxOf(limit, rows.toInt() + THROUGH_AFTER) else limit
         // Every account's, newest first: each account's newest [limit], or its own down to [at] and those after, merged.
-        val threads = shown.zip(counts).flatMap { (a, n) -> store.threads(a, place, if (reached) maxOf(limit, n.second.toInt() + THROUGH_AFTER) else limit, before) }.sortedByDescending { it.lastAt ?: 0 }.take(size)
+        val threads = shown.zip(counts).flatMap { (a, n) -> store.threads(a, place, if (reached) maxOf(limit, n.second.toInt() + THROUGH_AFTER) else limit, before) }.sortedWith(PageCursor.NEWEST_FIRST).take(size)
         return mapOf(
             "me" to mine(shown).firstOrNull(),
             "mine" to mine(shown),
             "threads" to render(threads),
-            "next" to if (threads.size == size) threads.last().lastAt else null,
+            "next" to if (threads.size == size) threads.last().let { PageCursor(it.lastAt ?: 0, it.id).toString() } else null,
             "total" to totals.values.sum(),
             "totals" to totals,
         ) + if (through.isEmpty()) emptyMap() else mapOf("through" to reached)
@@ -961,7 +965,7 @@ class ApiServer(
         val ids = LinkedHashSet<String>()
         for (account in shown) for (email in senders) ids += store.threadsFrom(account, email, limit * 3)
         val threads = store.threadsById(ids).filter { it.account in shown && it.mailbox != null && it.mailbox != "spam" }
-            .sortedByDescending { it.lastAt ?: 0 }.take(limit)
+            .sortedWith(PageCursor.NEWEST_FIRST).take(limit)
         val rendered = render(threads)
         return rendered.mapIndexed { i, t ->
             val m = t.messages.lastOrNull { it.from?.email in senders }
@@ -1088,7 +1092,8 @@ class ApiServer(
         )
     }
 
-    private fun iso(ms: Long?): String? = ms?.let { Instant.ofEpochMilli(it).toString() }
+    /** Always with milliseconds, so the window can order times as strings: Instant's own words leave out `.000`, and "00Z" sorts after "00.500Z". */
+    private fun iso(ms: Long?): String? = ms?.let { ISO.format(Instant.ofEpochMilli(it)) }
 
     private fun params(uri: URI): Map<String, String> = uri.rawQuery.orEmpty().split('&').filter { it.isNotEmpty() }.associate {
         val k = it.substringBefore('=')
@@ -1109,6 +1114,7 @@ class ApiServer(
         const val THROUGH_MOST = 500
         /** Rows after that message, for the next one to be there. */
         const val THROUGH_AFTER = 50
+        private val ISO = DateTimeFormatterBuilder().appendInstant(3).toFormatter()
         private val DRAFT_KINDS = setOf("new", "reply", "replyAll", "forward")
     }
 

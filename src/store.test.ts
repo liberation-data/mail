@@ -491,6 +491,18 @@ describe('conversations', () => {
     expect(rows[0]).toBe(other)
   })
 
+  it('of one time, in the order the service pages threads: the greatest id first, a conversation where its newest thread is', () => {
+    const at = '2026-12-04T00:00:00.000Z'
+    const same = (id: string, over: Partial<Thread> = {}) => thread(id, { messages: [msg(`${id}-m`, at, `${id}@y`)], ...over })
+    // Its row goes by the id 'c1', its newest thread is 'c5'; 'c9' is of the conversation too, and older.
+    const of = [same('c5', { conversation: 'c1' }), thread('c9', { conversation: 'c1' })]
+    const here = [same('c3'), ...of, same('c8'), thread('late', { messages: [msg('late-m', '2026-12-04T00:00:00.500Z')] }), same('c4')]
+    for (const threads of [here, [...here].reverse()]) {
+      expect(store.threadsIn(threads, 'inbox').map(t => t.id)).toEqual(['late', 'c8', 'c5', 'c4', 'c3', 'c9'])
+      expect(store.asConversations(threads).map(t => t.id)).toEqual(['late', 'c8', 'c1', 'c4', 'c3'])
+    }
+  })
+
   it('in one account, only its own threads join; a lone member keeps the conversation as its row id', () => {
     const rows = store.asConversations([work, other])
     expect(rows.map(r => r.id)).toEqual(['o', 'h'])
@@ -537,7 +549,7 @@ describe('conversations', () => {
     expect(read.mailbox).toBe('inbox')
     // It reads as the whole conversation, the reply in the Trash too, but acts on the Inbox's threads only.
     expect(read.messages.map(m => m.messageId)).toEqual(['a@x', 'b@x'])
-    expect(read.members).toEqual(['h', 'w'])
+    expect(read.members).toEqual(['w', 'h'])
   })
 
   it('finds the row holding a thread, or a conversation a row stood for before more threads joined it', () => {
@@ -560,9 +572,9 @@ describe('conversations', () => {
     store.replaceThreads([home, work, trashed, other])
     const row = store.asConversations(store.threadsIn([home, work, trashed, other], 'inbox')).find(r => r.id === 'h')!
     const read = store.readerThread(row, null)!
-    expect([...store.threadsShowing(read)].sort()).toEqual(['h', 'r'])
+    expect([...store.threadsShowing(read)].sort()).toEqual(['r', 'w'])
     // A search's hit, one thread, reads as its whole conversation.
-    expect([...store.threadsShowing(store.readerThread(work, null)!)].sort()).toEqual(['h', 'r'])
+    expect([...store.threadsShowing(store.readerThread(work, null)!)].sort()).toEqual(['r', 'w'])
   })
 
   it('counts the threads a list\'s rows stand for, to tell whether every thread of a place is here', () => {

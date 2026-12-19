@@ -90,7 +90,8 @@ export interface ThreadsJson {
   /** Every signed-in account's address: each is "me". */
   readonly mine?: readonly string[]
   readonly threads: readonly ThreadJson[]
-  readonly next: number | null
+  /** Where the next page starts, the service's to make: only handed back (`before`). Null: no more. */
+  readonly next: string | null
   readonly total?: number
   /** Each account's own count of the place, by address. */
   readonly totals?: Readonly<Record<string, number>>
@@ -233,7 +234,7 @@ export function toThreads(pages: readonly ThreadsJson[]): { threads: Thread[]; p
 // ---- each place's paging: where its next page starts, and how many it has ------------------------------------
 
 interface PlaceState {
-  readonly next: number | null
+  readonly next: string | null
   readonly total: number | null
   readonly totals?: Readonly<Record<string, number>>
   readonly loading: boolean
@@ -345,7 +346,7 @@ export async function loadMore(place: ViewId, fetcher: typeof fetch = fetch): Pr
   const goesOn = () => places[place]?.paged === s.paged
   const asked = asking()
   try {
-    const page = await getJson<ThreadsJson>(fetcher, `/api/threads?place=${place}&limit=${PAGE}&before=${s.next}`)
+    const page = await getJson<ThreadsJson>(fetcher, `/api/threads?place=${place}&limit=${PAGE}&before=${encodeURIComponent(s.next)}`)
     const held = page.threads.every(t => threadById(t.id))
     take([page], asked)
     setPlace(place, { ...counts(place, page, asked), ...(goesOn() ? { next: page.next, loading: false } : {}) })

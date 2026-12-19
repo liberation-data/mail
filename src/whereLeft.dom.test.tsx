@@ -49,13 +49,14 @@ describe('Mail opens where it was left', () => {
     const shown = mail.filter(t => accounts.includes(t.account ?? ADA))
     const common = { me: accounts[0] ?? null, mine: accounts }
     if (q.has('ids')) return { ...common, threads: shown.filter(t => q.get('ids')!.split(',').includes(t.id)).map(made), next: null }
-    const all = shown.filter(t => t.place === q.get('place')).sort((a, b) => b.minute - a.minute)
-    const from = all.filter(t => !q.has('before') || t.minute < Number(q.get('before')))
+    const all = shown.filter(t => t.place === q.get('place')).sort((a, b) => b.minute - a.minute || (a.id < b.id ? 1 : -1))
+    const cursor = (t: Made) => `${t.minute}:${t.id}`
+    const from = all.slice(all.findIndex(t => cursor(t) === q.get('before')) + 1)
     const at = most === null ? -1 : all.findIndex(t => q.get('through')?.split(',').includes(t.id))
     const size = at >= 0 && at < most! ? Math.max(pageSize, at + 2) : pageSize
     const threads = from.slice(0, size)
     return {
-      ...common, threads: threads.map(made), next: from.length > size ? threads.at(-1)!.minute : null, total: all.length,
+      ...common, threads: threads.map(made), next: from.length > size ? cursor(threads.at(-1)!) : null, total: all.length,
       totals: Object.fromEntries(accounts.map(a => [a, all.filter(t => (t.account ?? ADA) === a).length])),
     }
   }
