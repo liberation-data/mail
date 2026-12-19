@@ -124,6 +124,10 @@ export function MessageList({ threads, selected, selectedRow = null, onSelect, t
   const held = () => hold && !moved.current
   const toChosen = () => list.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' })
   useLayoutEffect(() => void toChosen(), [shown])
+  // In another list (a search, another mailbox) they go on from nothing: it starts as any does, a search at its top.
+  useLayoutEffect(() => {
+    if (moved.current) moved.current = 'scroll'
+  }, [label])
   useLayoutEffect(() => void ((held() || moved.current === 'arrow') && toChosen()), [threads])
   // Pages held back (`hold`) and not asked for since, though the row was clicked or another chosen.
   const owed = useRef(false)
@@ -167,7 +171,9 @@ export function MessageList({ threads, selected, selectedRow = null, onSelect, t
       tabIndex={0}
       aria-activedescendant={shown ? `row-${shown}` : undefined}
       onKeyDown={e => {
-        move(e.currentTarget, /^(Arrow(Up|Down)|Home|End)$/.test(e.key) ? 'arrow' : 'scroll')
+        // Not a key that moves nothing (Ctrl, for Ctrl+R): rows coming in would push the chosen one out of sight.
+        if (/^(Arrow(Up|Down)|Home|End)$/.test(e.key)) move(e.currentTarget, 'arrow')
+        else if (/^(Page(Up|Down)| )$/.test(e.key)) move(e.currentTarget, 'scroll')
         if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) menuFor.current = null
         context.target.onKeyDown(e)
         if (!e.defaultPrevented) onKeyDown(e)
@@ -178,10 +184,13 @@ export function MessageList({ threads, selected, selectedRow = null, onSelect, t
       }}
       onPointerDown={e => {
         // The scroll bar, or a row: nothing more is asked for yet, as rows coming in would move what is being pressed.
-        moved.current = 'scroll'
+        if (held() || moved.current) moved.current = 'scroll'
         context.target.onPointerDown(e)
       }}
-      onWheel={e => move(e.currentTarget, 'scroll')}
+      // Sideways swipes a row (swipe.tsx), which rows coming in would move from under the fingers.
+      onWheel={e => {
+        if (!e.defaultPrevented && Math.abs(e.deltaY) > Math.abs(e.deltaX)) move(e.currentTarget, 'scroll')
+      }}
       data-desk-context-menu
       // The next page is asked for three screens ahead, so a fling runs on into it rather than into the end.
       onScroll={e => {

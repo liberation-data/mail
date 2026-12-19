@@ -229,6 +229,55 @@ describe('Mail opens where it was left', () => {
     expect(scrolled).toEqual([])
   })
 
+  it('a key that moves nothing, or a swipe, at one far down: no page comes in under it', async () => {
+    pageSize = 2
+    leave('inbox', 'in5')
+    await start()
+    const list = screen.getByRole('listbox')
+    fireEvent.keyDown(list, { key: 'Control' })
+    fireEvent.wheel(row('in5'), { deltaX: 30, deltaY: 2 })
+    await settle()
+    expect(asked.filter(a => a.includes('before='))).toEqual([])
+    fireEvent.keyDown(list, { key: 'PageDown' })
+    await settle()
+    expect(asked.filter(a => a.includes('before='))).toHaveLength(1)
+  })
+
+  it('a search starts at its top, not at the message Mail opened on, nor at one gone on to', async () => {
+    leave('inbox', 'in3')
+    await start()
+    const list = () => screen.getByRole('listbox')
+    const search = async (value: string) => {
+      scrolled.length = 0
+      fireEvent.change(screen.getByLabelText('Search mail'), { target: { value } })
+      await settle()
+    }
+    await search('About')
+    expect([selected(), scrolled]).toEqual([['in3'], []])
+    // Back from it, the row is in view again.
+    await search('')
+    expect(scrolled.map(short)).toContain('in3')
+    fireEvent.keyDown(list(), { key: 'ArrowDown' })
+    await settle()
+    await search('About')
+    expect([selected(), scrolled]).toEqual([['in4'], []])
+  })
+
+  it('where nothing was left, rows coming in don’t scroll the list, though clicked and gone on from with a key', async () => {
+    await start()
+    const list = screen.getByRole('listbox')
+    fireEvent.pointerDown(row('in3'))
+    fireEvent.click(row('in3'))
+    fireEvent.keyDown(list, { key: 'ArrowDown' })
+    await settle()
+    expect(selected()).toEqual(['in4'])
+    scrolled.length = 0
+    const { refreshThreads } = await import('./source')
+    mail.push({ id: `gmail:${ADA}:t:new`, place: 'inbox', minute: 900 })
+    await act(() => refreshThreads([`gmail:${ADA}:t:new`]))
+    expect(scrolled).toEqual([])
+  })
+
   it('a message gone, or moved to another place: the mailbox with nothing selected, then or later', async () => {
     leave('inbox', 'nowhere')
     await start()
