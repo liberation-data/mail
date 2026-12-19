@@ -27,6 +27,7 @@ const TYPES = {
   '.jpeg': 'image/jpeg',
   '.webp': 'image/webp',
   '.ico': 'image/x-icon',
+  '.mp3': 'audio/mpeg',
   '.woff': 'font/woff',
   '.woff2': 'font/woff2',
   '.txt': 'text/plain; charset=utf-8',
@@ -73,13 +74,12 @@ function assetPath(root, pathname, exists = fs.existsSync) {
 
 /**
  * The changes Mail's page may ask of the service, each sent on with the app's secret: sending a message, adding an
- * IMAP account (its address and app password, typed in the page), naming or signing out of an account, and saving or
- * deleting a draft. Any other
- * write is refused here. (A Google sign-in starts in the app itself, main.cjs, which opens Google's page in the
- * browser.)
+ * IMAP account (its address and app password, typed in the page), naming or signing out of an account, saving or
+ * deleting a draft, and Get new mail (the sync run now). Any other write is refused here. (A Google sign-in starts in
+ * the app itself, main.cjs, which opens Google's page in the browser.)
  */
 function pageWrite(method, pathname) {
-  if (method === 'POST' && (pathname === '/api/send' || pathname === '/api/threads/change' || pathname === '/api/accounts/imap')) return true;
+  if (method === 'POST' && (pathname === '/api/send' || pathname === '/api/threads/change' || pathname === '/api/accounts/imap' || pathname === '/api/sync')) return true;
   if (method === 'PUT' && pathname === '/api/preferences') return true;
   return (method === 'PUT' || method === 'DELETE') && /^\/api\/(accounts|drafts)\/[^/]+$/.test(pathname);
 }
@@ -111,7 +111,8 @@ function appHandler({ root, service, secret = null, fetcher = fetch, readFile = 
             ...(write ? { 'content-type': request.headers.get('content-type') ?? '', ...(secret ? { 'x-mail-secret': secret } : {}) } : {}),
           },
           ...(read ? {} : { body: await request.arrayBuffer() }),
-          signal: AbortSignal.timeout(60000),
+          // The events stream stays open as long as the page: cut off, it would miss what comes before it is back.
+          ...(url.pathname === '/api/events' ? {} : { signal: AbortSignal.timeout(60000) }),
         });
         const headers = new Headers();
         for (const name of ['content-type', 'cache-control']) {

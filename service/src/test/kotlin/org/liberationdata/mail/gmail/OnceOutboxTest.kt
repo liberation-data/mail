@@ -112,6 +112,20 @@ class OnceOutboxTest {
     }
 
     @Test
+    fun `it says whether an earlier try had sent it, or this request did`() {
+        val once = OnceOutbox(inner(), find = { _, _ -> null })
+        assertEquals(Delivered("sent1"), once.deliver("a", request))
+        assertEquals(Delivered("sent1", already = true), once.deliver("a", request))
+        // Looked for and found; looked for, not found, and so sent now.
+        assertEquals(Delivered("gm42", already = true), OnceOutbox(inner(), find = { _, _ -> "gm42" }).deliver("a", request.copy(retry = true)))
+        assertEquals(Delivered("sent1"), OnceOutbox(inner(), find = { _, _ -> null }).deliver("a", request.copy(retry = true)))
+        // An answer lost, then found.
+        val lost = OnceOutbox(inner(SendUncertainException("lost")), find = { _, _ -> "gm43" })
+        assertFailsWith<SendUncertainException> { lost.deliver("a", request) }
+        assertEquals(Delivered("gm43", already = true), lost.deliver("a", request))
+    }
+
+    @Test
     fun `a retry whose lookup failed is looked for again, and sent when Gmail hasn't it`() {
         var lookup: () -> String? = { throw java.io.IOException("Gmail unreachable") }
         val once = OnceOutbox(inner(), find = { _, _ -> lookup() })

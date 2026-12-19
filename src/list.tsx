@@ -9,7 +9,7 @@ import { Icon } from './icons'
 import { latest } from './store'
 import { SwipeRow } from './swipe'
 import type { RowAction } from './swipe'
-import { Avatar, snippet, when } from './ui'
+import { Avatar, snippet, When } from './ui'
 import { pictureUrl, useDownloadChoice } from './attachments'
 import { listRows, rowStep, shownRow, TOP_ROW } from './rows'
 import type { ListRow } from './rows'
@@ -206,7 +206,7 @@ export function MessageList({ threads, selected, selectedRow = null, onSelect, t
                 </span>
                 <span className="row-when">
                   {files.length > 0 && <Icon name="paperclip" size={12} />}
-                  {when(latest(t))}
+                  <When iso={latest(t)} />
                 </span>
               </div>
               <div className="row-subject">
