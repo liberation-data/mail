@@ -667,12 +667,22 @@ const KEPT_ATTRIBUTE = /^(?:class|id|title|lang|rel|target)(?:=|$)|^dir="(?:ltr|
 
 /**
  * Whether Compose holds all of a draft's HTML: its tags and attributes are all ones it keeps. Anything else (a picture,
- * a table, a colour, a tag not thought of) is something a copy of it would drop.
+ * a table, a colour, a tag not thought of, what the service dropped: `data-dropped`) is something a copy of it would drop.
  */
 export function composeKeeps(html: string): boolean {
   let kept = true
-  const rest = html.replace(TAG, (_tag, name: string, attributes: string) => {
-    kept &&= KEPT_TAGS.has(name.toLowerCase()) && (attributes.match(/[a-z-]+(?:="[^"]*")?/gi) ?? []).every(a => KEPT_ATTRIBUTE.test(a))
+  // A list's or an item's start, nothing in it yet: a list or a quote there, Compose takes out of the list, which it cuts in two.
+  let bare = false
+  let end = 0
+  const rest = html.replace(TAG, (tag: string, name: string, attributes: string, at: number) => {
+    const n = name.toLowerCase()
+    kept &&= KEPT_TAGS.has(n) && (attributes.match(/[a-z-]+(?:="[^"]*")?/gi) ?? []).every(a => KEPT_ATTRIBUTE.test(a))
+    if (['p', 'div', 'br'].includes(n) || html.slice(end, at).trim()) bare = false
+    end = at + tag.length
+    if (!tag.startsWith('</')) {
+      if (bare && ['ul', 'ol', 'blockquote'].includes(n)) kept = false
+      if (['ul', 'ol', 'li'].includes(n)) bare = true
+    }
     return ''
   })
   return kept && !rest.includes('<')

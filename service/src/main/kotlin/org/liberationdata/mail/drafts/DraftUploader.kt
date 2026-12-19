@@ -281,7 +281,7 @@ class DraftUploader(
      * provider's to look for ([DraftServer.adopt]): it isn't stored.
      *
      * Its body must have been read, and whole ([ContentFetcher.MAX_TEXT]): else Compose had only the start of it, and
-     * the copy would put that in place of the rest. One part of text holds nothing else. A multipart/alternative may
+     * the copy would put that in place of the rest. Plain text that is markup is kept as its words only (`plain` false). One part of text holds nothing else. A multipart/alternative may
      * hold a picture in a multipart/related inside it (Apple Mail writes them so), which its type doesn't show: adopted
      * only when no part of it was kept as a file or an inline picture. Any other type isn't.
      */
@@ -290,7 +290,7 @@ class DraftUploader(
         val kept = listOf(d.to, d.cc, d.bcc).flatMap { Addresses.lenient(it) }.map { it.email.lowercase() }.toSet()
         if ((m.toEmails.orEmpty() + m.ccEmails.orEmpty()).any { it.lowercase() !in kept }) return false
         if (m.bodyFetched != true) return false
-        if (store.bodies(listOf(m.id))[m.id]?.let { it.htmlFile == null && it.text.orEmpty().length >= ContentFetcher.MAX_TEXT } == true) return false
+        if (store.bodies(listOf(m.id))[m.id]?.let { it.htmlFile == null && (it.plain == false || it.text.orEmpty().length >= ContentFetcher.MAX_TEXT) } == true) return false
         val type = m.mimeType?.lowercase()
         return when {
             type == null || type.startsWith("text/") -> true

@@ -391,6 +391,46 @@ class GmailDraftsTest {
     }
 
     @Test
+    fun `a plain-text draft made elsewhere that is markup isn't replaced by its words, all Compose had of it`() {
+        val mid = "<web-5@mail.gmail.com>"
+        drafts["r-web"] = "m-web" to "Message-ID: $mid\r\nSubject: Snippet\r\n"
+        store.saveFetched(acct, listOf(Mapping.parse(acct, GmailMessage("m-web", "gt-web", listOf("DRAFT"), "s", 1000, 100, "text/plain", mapOf("from" to "me@example.com", "subject" to "Snippet", "message-id" to mid)))))
+        val m = store.messages(listOf(Ids.message(acct, "m-web"))).single()
+        // As ContentFetcher keeps it (#27): its words, `plain` false, no HTML file.
+        store.saveContent(listOf(MailStore.Content(m.id, m.threadId, BodyNode(m.id, m.threadId, acct, 1000, "Snippet", "me", "Hi", false), emptyList())))
+        save(1, subject = "Snippet, edited", adopt = m.id, open = true)
+        uploader().round(all = true)
+        assertEquals(listOf("POST /drafts"), writes())
+        assertEquals(1, store.threads(acct, Place.DRAFTS, 10, null).size)
+    }
+
+    @Test
+    fun `written here, carried on with elsewhere, opened here again and sent from here, it is one draft all along and sent once`() {
+        save(1)
+        val up = uploader()
+        up.round()
+        val mid = copy()!!.messageId!!
+        // On the phone: the same Gmail draft, its text changed, brought here by the sync; the one here goes.
+        drafts["r-1"] = "m-web" to "Message-ID: $mid\r\nTo: tess@example.org\r\nSubject: Plans\r\n\r\nFrom the phone"
+        store.saveFetched(acct, listOf(Mapping.parse(acct, GmailMessage("m-web", "gt-web", listOf("DRAFT"), "s", 1000, 100, "text/plain", mapOf("from" to "me@example.com", "to" to "tess@example.org", "subject" to "Plans", "message-id" to mid)))))
+        up.round()
+        assertNull(store.draft(id))
+        val made = store.messagesOf(listOf(store.threads(acct, Place.DRAFTS, 10, null).single().id)).single().also { store.readForTest(it, acct) }
+        // Opened and changed here: the phone's is taken over, listed once.
+        val again = "d0000000-0000-4000-8000-000000000031"
+        save(1, adopt = made.id, open = true, draftId = again)
+        up.round()
+        assertTrue(store.threads(acct, Place.DRAFTS, 10, null).isEmpty())
+        assertEquals(setOf("r-1"), drafts.keys)
+        outbox().send(acct, SendRequest(to = "tess@example.org", subject = "Plans", text = "Hi", html = "<p>Hi</p>", sendId = "0b5b1a52-6c6e-4c1f-again", draft = again))
+        store.removeDraft(again, DraftTombstoneNode.SENT)
+        up.round()
+        assertEquals(listOf("POST /drafts", "PUT /drafts/r-1", "POST /drafts/send"), writes())
+        assertEquals(1, sent.size)
+        assertTrue(drafts.isEmpty() && store.drafts().isEmpty())
+    }
+
+    @Test
     fun `a draft made elsewhere, edited here, is adopted and updated in place`() {
         drafts["r-web"] = "m-web" to "Message-ID: <web-1@mail.gmail.com>\r\nSubject: From the web\r\n"
         val made = GmailMessage("m-web", "gt-web", listOf("DRAFT"), "s", 1000, 100, "text/plain", mapOf("from" to "me@example.com", "subject" to "From the web", "message-id" to "<web-1@mail.gmail.com>"))

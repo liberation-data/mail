@@ -71,4 +71,20 @@ class HtmlSafetyTest {
     fun `the words of an HTML body, without its styles`() {
         assertEquals("Hello\nWorld\n\nsecond", HtmlSafety.text("<style>p{}</style><p>Hello<br>World</p><p></p><div>second</div>"))
     }
+
+    @Test
+    fun `what is dropped that a draft made elsewhere would lose is marked, where it was`() {
+        for (html in listOf(
+            """<p>Call <a href="tel:555">555</a></p>""", """<p><a href="ftp://example.org/">Get</a></p>""", """<ol><li>a</li><li value="5">b</li></ol>""",
+            """<div><ol reversed><li>a</li></ol></div>""", "<p hidden>x</p>", "<p>a<svg></svg></p>", """<a href="sms:555">Text</a>""",
+        )) assertTrue(""" data-dropped=""""" in clean(html).html, html)
+        for (html in listOf("""<p onclick="x()"><a href="https://example.org">a</a> <a href="MAILTO:a@example.org">b</a></p>""", """<div data-smartmail="gmail_signature">Al</div>""", "<ol><li>a</li></ol>")) {
+            assertFalse("data-dropped" in clean(html).html, html)
+        }
+    }
+
+    @Test
+    fun `a backslash before an n in the text stays as it was written`() {
+        assertEquals("C:\\new\\notes.txt\nnext", HtmlSafety.text("<p>C:\\new\\notes.txt</p><p>next</p>"))
+    }
 }

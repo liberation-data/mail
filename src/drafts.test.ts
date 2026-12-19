@@ -1095,6 +1095,21 @@ describe('drafts: opened from one made elsewhere (#43)', () => {
     ]) expect(server(html), html).toBeNull()
   })
 
+  it("doesn't adopt one whose list item, or list, starts with a list or a quote: Compose would number and nest it anew", () => {
+    const server = (html: string) => draftFromElsewhere(message.id, { thread, message: { ...message, html } })?.server
+    for (const html of [
+      '<ol><li><ol><li>One</li></ol></li><li>Two</li></ol>', '<ol><ol><li>One</li></ol><li>Two</li></ol>', '<ol>\n<li> <b><ul><li>One</li></ul></b></li><li>Two</li></ol>',
+      '<ol><li><blockquote>One</blockquote></li><li>Two</li></ol>',
+    ]) expect(server(html), html).toBeNull()
+    for (const html of [
+      '<ol><li>One<ol><li>In it</li></ol></li><li>Two</li></ol>', '<ol><li>One</li><ol><li>In it</li></ol><li>Two</li></ol>', '<ol><li><p>One</p><blockquote>Said</blockquote></li></ol>',
+    ]) expect(server(html), html).toBe(message.id)
+  })
+
+  it("doesn't adopt one the service dropped something of as it made it safe to show (data-dropped)", () => {
+    expect(draftFromElsewhere(message.id, { thread, message: { ...message, html: '<p data-dropped="">Call <a target="_blank">555</a></p>' } })?.server).toBeNull()
+  })
+
   it("has its own subject, not its conversation's, and none when it has none", () => {
     expect(draftFromElsewhere(message.id, { thread, message: { ...message, written: { subject: 'Fwd: From the phone', to: '', cc: '' } } })?.subject).toBe('Fwd: From the phone')
     expect(draftFromElsewhere(message.id, { thread: { ...thread, subject: '(no subject)' }, message: { ...message, written: { subject: '', to: '', cc: '' } } })?.subject).toBe('')
