@@ -402,6 +402,39 @@ class ImapDraftsTest {
     }
 
     @Test
+    fun `a reply's copy keeps its In-Reply-To and References once another device files the message it answers`() {
+        folder("INBOX").appendMessage(
+            MimeMessage(session).apply {
+                setFrom(InternetAddress("tess@example.com"))
+                subject = "Lunch"
+                setText("Saturday?")
+                setHeader("References", "<first@example.com>")
+                saveChanges()
+                setHeader("Message-ID", "<in@example.com>")
+            },
+            Flags(), Date(),
+        )
+        sync()
+        val answered = store.copiesOf("in@example.com").single()
+        fun reply(rev: Long) = store.saveDraftIfNewer(DraftNode(id = id, rev = rev, account = acct, kind = "reply", route = "reply:t", inReplyTo = answered, to = "tess@example.com", subject = "Re: Lunch $rev", html = "<p>Yes</p>", open = true, modifiedAt = 0))
+        reply(1)
+        val up = uploader()
+        up.round(all = true)
+        val inbox = folder("INBOX").messages.single()
+        folder("Archive").appendMessage(MimeMessage(inbox.mimeMessage), Flags(), Date())
+        folder("INBOX").setFlags(Flags(Flags.Flag.DELETED), true, inbox.uid, null, false)
+        folder("INBOX").expunge()
+        sync()
+        assertTrue(store.messages(listOf(answered)).isEmpty())
+        reply(2)
+        up.round(all = true)
+        val copied = drafts().single().mimeMessage
+        assertEquals("Re: Lunch 2", copied.subject)
+        assertEquals("<in@example.com>", copied.getHeader("In-Reply-To")?.single())
+        assertEquals("<first@example.com> <in@example.com>", copied.getHeader("References").single().replace(Regex("\\s+"), " "))
+    }
+
+    @Test
     fun `a reply begun elsewhere, stored before Mail kept the message it answers, has its headers read again, once`() {
         elsewhere("Re: Lunch", "<phone-reply@example.com>", replyTo = "<in@example.com>")
         sync()
