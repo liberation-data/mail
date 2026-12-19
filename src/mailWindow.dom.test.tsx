@@ -216,6 +216,74 @@ describe('the Mail window', () => {
       expect(written()).toHaveLength(2)
     })
 
+    it('Ctrl+Z takes back what was done last: the draft deleted, then the conversation archived before it (#114)', async () => {
+      const inbox = () => allThreads().filter(t => t.mailbox === 'inbox').length
+      mailbox(/^Inbox/)
+      const before = inbox()
+      fireEvent.click(screen.getAllByRole('option')[0]!)
+      key({ key: 'A', code: 'KeyA', shiftKey: true })
+      expect(inbox()).toBe(before - 1)
+      mailbox(/^Drafts/)
+      act(() => written()[0]!.focus())
+      key({ key: 'Backspace', code: 'Backspace' })
+      expect(written()).toHaveLength(1)
+      const undoButton = screen.getAllByRole('button', { name: 'Undo' }).at(-1)!
+      key({ key: 'z', code: 'KeyZ' })
+      expect(written()).toHaveLength(2)
+      expect(inbox()).toBe(before - 1)
+      // Its toast goes with it, and a press that was on its way does nothing more.
+      expect(screen.queryByText('Draft deleted.')).toBeNull()
+      fireEvent.click(undoButton)
+      expect(inbox()).toBe(before - 1)
+      key({ key: 'z', code: 'KeyZ' })
+      expect(inbox()).toBe(before)
+      expect(written()).toHaveLength(2)
+    })
+
+    it('its toast’s Undo takes it back, not what was archived before, and it is then no longer a step for Ctrl+Z', () => {
+      const inbox = () => allThreads().filter(t => t.mailbox === 'inbox').length
+      mailbox(/^Inbox/)
+      const before = inbox()
+      fireEvent.click(screen.getAllByRole('option')[0]!)
+      key({ key: 'A', code: 'KeyA', shiftKey: true })
+      expect(screen.getByText('Archived')).toBeTruthy()
+      mailbox(/^Drafts/)
+      act(() => written()[0]!.focus())
+      key(TRASH)
+      // The one Undo offered is the last step's: Archived's would take back the draft instead.
+      expect(screen.queryByText('Archived')).toBeNull()
+      fireEvent.click(screen.getByRole('button', { name: 'Undo' }))
+      expect(written()).toHaveLength(2)
+      expect(inbox()).toBe(before - 1)
+      key({ key: 'z', code: 'KeyZ' })
+      expect(inbox()).toBe(before)
+    })
+
+    it('several deleted in a row come back one for each Ctrl+Z, the last first, with Drafts not on screen too', () => {
+      const ids = () => drafts.items.map(d => d.id).toSorted()
+      const both = ids()
+      const last = written()[1]!.closest<HTMLElement>('.draft-row')!.dataset.draft
+      act(() => written()[0]!.focus())
+      key(TRASH)
+      key(TRASH)
+      expect(ids()).toEqual([])
+      mailbox(/^Inbox/)
+      key({ key: 'z', code: 'KeyZ' })
+      expect(ids()).toEqual([last])
+      key({ key: 'z', code: 'KeyZ' })
+      expect(ids()).toEqual(both)
+    })
+
+    it('Compose’s Discard is a step too, named in the Edit menu', async () => {
+      fireEvent.click(written()[0]!)
+      fireEvent.click(await waitFor(() => screen.getByRole('button', { name: 'Discard' })))
+      expect(composing()).toEqual([])
+      expect(drafts.items).toHaveLength(1)
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Edit' }))
+      fireEvent.click(screen.getByRole('menuitem', { name: /^Undo Discard draft/ }))
+      expect(written()).toHaveLength(2)
+    })
+
     it('pressed again before anything else runs, it deletes the next draft, not the conversation below', () => {
       const before = places()
       act(() => written()[0]!.focus())

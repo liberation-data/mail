@@ -17,7 +17,7 @@ interface Step {
   readonly before: readonly Thread[]
   /** The step is itself about read state. */
   readonly unread: boolean
-  /** A step that changes how threads are grouped (Move to a new conversation) takes itself back: no `before` to put back. */
+  /** A step that changes how threads are grouped (Move to a new conversation), or none (a draft deleted), takes itself back: no `before` to put back. */
   readonly revert?: () => void
 }
 
@@ -371,6 +371,22 @@ export async function splitOff(id: string): Promise<{ readonly label: string } |
 
 /** A step that takes itself back ([Step.revert]). */
 const pushRevert = (label: string, revert: () => void) => set({ ...state, undo: [...state.undo.slice(-49), { label, before: [], unread: false, revert }] })
+
+/**
+ * Something done outside the threads (a draft deleted), as a step: Edit › Undo takes it back in its turn. Gives that
+ * same undoing for its toast, whenever pressed: once only, whichever comes first.
+ */
+export function pushStep(label: string, revert: () => void): () => void {
+  let done = false
+  const once = () => {
+    if (done) return
+    done = true
+    set({ ...state, undo: state.undo.filter(s => s.revert !== once) })
+    revert()
+  }
+  pushRevert(label, once)
+  return once
+}
 
 /** Move back to the original conversation, as the menus, the toast's Undo and Edit › Undo name it: a split undone after a reload. */
 export const MOVE_BACK_LABEL = 'Move back to the original conversation'
