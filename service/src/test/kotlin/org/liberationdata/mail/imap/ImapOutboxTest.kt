@@ -426,6 +426,60 @@ class ImapOutboxTest {
         assertEquals(expected, filesIn(sent().single().mimeMessage))
     }
 
+    /** [green]'s IMAP server through a line that stops at an APPEND until [release], as a slow one is kept by a big message; [appending] says it has. */
+    private fun slowToAppend(appending: java.util.concurrent.CountDownLatch, release: java.util.concurrent.CountDownLatch): Int {
+        val socket = ServerSocket(0)
+        closers += { socket.close() }
+        fun pump(from: java.net.Socket, to: java.net.Socket, held: Boolean) = Thread {
+            runCatching {
+                val buffer = ByteArray(64 * 1024)
+                while (true) {
+                    val n = from.getInputStream().read(buffer)
+                    if (n < 0) break
+                    if (held && " APPEND " in String(buffer, 0, n, Charsets.ISO_8859_1)) {
+                        appending.countDown()
+                        release.await()
+                    }
+                    to.getOutputStream().apply { write(buffer, 0, n); flush() }
+                }
+            }
+            runCatching { from.close() }
+            runCatching { to.close() }
+        }.apply { isDaemon = true; start() }
+        Thread {
+            while (true) {
+                val client = runCatching { socket.accept() }.getOrNull() ?: break
+                val server = java.net.Socket("127.0.0.1", green.imap.port)
+                pump(client, server, held = true)
+                pump(server, client, held = false)
+            }
+        }.apply { isDaemon = true; start() }
+        return socket.localPort
+    }
+
+    @Test
+    fun `while the copy of a message with files goes to Sent, the account's mail can be read and changed`() {
+        folder("Sent")
+        val appending = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        val c = connection(settings.copy(imapPort = slowToAppend(appending, release)))
+        val (a, one) = attach("a.bin", 300_000)
+        val out = withFiles(c)
+        val sending = java.util.concurrent.CompletableFuture.supplyAsync { out.send(acct, hello(a)) }
+        try {
+            assertTrue(appending.await(20, java.util.concurrent.TimeUnit.SECONDS))
+            // A change (ImapChanges) and the sync need the lock; a message opened, the connection.
+            val changed = c.changing.tryLock(2, java.util.concurrent.TimeUnit.SECONDS)
+            if (changed) c.changing.unlock()
+            val read = runCatching { java.util.concurrent.CompletableFuture.supplyAsync { c.folder("INBOX") { it.messageCount } }.get(5, java.util.concurrent.TimeUnit.SECONDS) }.getOrNull()
+            assertEquals(true to 0, changed to read)
+        } finally {
+            release.countDown()
+        }
+        sending.get(30, java.util.concurrent.TimeUnit.SECONDS)
+        assertEquals(listOf("a.bin" to one.toList()), filesIn(sent().single().mimeMessage))
+    }
+
     @Test
     fun `a message over what the server takes isn't handed over, and one within it says its size`() {
         val (port, handed) = smtpServer("250 ok", auth = "235 ok", size = "200000")
