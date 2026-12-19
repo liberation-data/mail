@@ -145,13 +145,14 @@ class MailSearchTest {
     }
 
     @Test
-    fun `reading goes on a batch at a time until the limit, the end or the cap`() {
+    fun `messages are read a batch at a time until the limit or the end, of the newest ids up to the cap`() {
         for (batch in 1..4) {
             val by = MailSearch(store, index, batch = batch)
             assertEquals(listOf("lunch", "bills"), found("", Narrow(from = setOf(ada)), by = by), "$batch")
             assertEquals(listOf("lunch", "trip"), found("", Narrow(since = 1500), limit = 2, by = by), "$batch")
             assertEquals(listOf("lunch", "bills"), found("", Narrow(kind = HasFile.ATTACHMENT), by = by), "$batch")
             assertEquals(listOf("lunch"), found("", Narrow(since = 3000, kind = HasFile.ATTACHMENT), by = by), "$batch")
+            assertEquals(listOf("bills"), found("", Narrow(from = setOf(ada), unread = true, until = 4000, kind = HasFile.PDF), limit = 1, by = by), "$batch")
         }
         // Newest first: x3, x2 and x1, in the Trash and Spam, are read too, then c1.
         assertEquals(emptyList(), found("", Narrow(from = setOf(ada)), by = MailSearch(store, index, batch = 2, scan = 3)))
@@ -183,11 +184,12 @@ class MailSearchTest {
 
     @Test
     fun `with no words each read finds an account's nodes by index, never by a scan of every node of the label`() {
-        val params = mapOf("accounts" to listOf(acct, work), "from" to listOf(ada), "since" to 0L, "at" to 9000L, "id" to "", "n" to 10)
+        val params = mapOf("accounts" to listOf(acct, work), "from" to listOf(ada), "since" to 0L, "until" to 9000L, "at" to 9000L, "id" to "", "n" to 10)
         val reads = listOf(
             MailStore.LISTED_FILES to "Attachmentaccount",
-            MailStore.newestMessagesCypher(false) to "Messageaccount",
-            MailStore.newestMessagesCypher(true) to "Messageaccount",
+            MailStore.NEWEST_FILES to "Attachmentaccount",
+            MailStore.newestMessageIdsCypher(false) to "Messageaccount",
+            MailStore.newestMessageIdsCypher(true) to "Messageaccount",
             MailStore.markedThreadsCypher(unread = true, flagged = false) to "Threadaccountmailbox",
             MailStore.markedThreadsCypher(unread = false, flagged = true) to "Threadaccountmailbox",
             MailStore.markedThreadsCypher(unread = true, flagged = true) to "Threadaccountmailbox",

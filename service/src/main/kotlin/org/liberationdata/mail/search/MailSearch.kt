@@ -71,16 +71,16 @@ data class Narrow(
 }
 
 /**
- * [candidates]: how many of the index's best matches a narrowed search looks through. [batch] and [scan]: with no words,
- * how many messages or files are read at a time, newest first, and at most, so a rare sender's photo doesn't read a whole
- * mailbox in one request. A batch is bigger than Media's, as each read of one goes through all of the account's messages.
+ * [candidates]: how many of the index's best matches a narrowed search looks through. [scan]: with no words, how many
+ * messages' or files' ids are read, newest first: in one or two reads, as each goes through all of the accounts' own.
+ * [batch]: how many messages of those are then read whole at a time, until the limit is filled.
  */
 class MailSearch(
     private val store: MailStore,
     private val index: Search?,
     private val candidates: Int = CANDIDATES,
-    private val batch: Int = 1_000,
-    private val scan: Int = 10_000,
+    private val batch: Int = 500,
+    private val scan: Int = 100_000,
 ) {
     /**
      * A thread found, by its best message (with no words, its newest) of [messages], those that match. [files]: those
@@ -148,38 +148,45 @@ class MailSearch(
             .mapIndexed { i, (thread, messages) -> Found(thread, (matches.size - i).toDouble(), messages.first(), messages = messages) }
     }
 
-    /** The threads of the newest messages that match, until there are [limit] or [scan] are read, each with its messages that do, newest first. */
+    /** The threads of the newest messages that match, until there are [limit], each with its messages that do, newest first. */
     private fun matching(accounts: Set<String>, narrow: Narrow, limit: Int): Map<ThreadNode, Set<String>> {
+        val marked = if (narrow.unread || narrow.flagged) store.markedThreadIds(accounts, narrow.unread, narrow.flagged) else null
         val threads = HashMap<String, ThreadNode>()
         val found = LinkedHashMap<String, LinkedHashSet<String>>()
-        var cursor = narrow.until?.let(PageCursor::before)
-        var read = 0
-        while (found.size < limit && read < scan) {
-            val asked = minOf(batch, scan - read)
-            val size: Int
-            val messages: List<MessageNode>
-            if (narrow.kind != null) {
-                val files = store.listedFiles(accounts, cursor, asked)
-                size = files.size
-                files.lastOrNull()?.let { cursor = PageCursor(it.at ?: 0, it.id) }
-                messages = store.messages(files.filter(narrow.kind::takes).map { it.messageId }.distinct())
-            } else {
-                messages = store.newestMessages(accounts, narrow.from, narrow.since, cursor, asked)
-                size = messages.size
-                messages.lastOrNull()?.let { cursor = PageCursor(it.at ?: 0, it.id) }
-            }
-            read += size
-            val held = threadsOf(messages, accounts, narrow)
-            for (m in messages.sortedWith(compareByDescending<MessageNode> { it.at ?: 0 }.thenByDescending { it.id })) {
-                val t = held[m.id] ?: continue
+        for (some in newestIds(accounts, narrow, all = marked != null).filter { (_, thread) -> marked == null || thread in marked }.chunked(batch)) {
+            val held = threadsOf(store.messages(some.map { it.first }), accounts, narrow)
+            for ((id) in some) {
+                val t = held[id] ?: continue
                 if (t.id !in found && found.size == limit) continue
                 threads[t.id] = t
-                found.getOrPut(t.id) { LinkedHashSet() }.let { if (it.size < PER_THREAD) it += m.id }
+                found.getOrPut(t.id) { LinkedHashSet() }.let { if (it.size < PER_THREAD) it += id }
             }
-            // The last of them, or (files, which are read whatever their date) past the date asked for.
-            if (size < asked || (narrow.since != null && cursor!!.at < narrow.since)) break
+            if (found.size >= limit) break
         }
         return found.entries.associate { (id, messages) -> threads.getValue(id) to messages }
+    }
+
+    /**
+     * The newest messages with the sender, the date and the kind of file asked for, newest first: each one's id and its
+     * thread's. [all]: many may not match, as their threads must too, so they are read at once, not a first few first.
+     */
+    private fun newestIds(accounts: Set<String>, narrow: Narrow, all: Boolean): Sequence<Pair<String, String>> {
+        fun messages(n: Int) = store.newestMessageIds(accounts, narrow.from, narrow.since, narrow.until, n)
+        if (narrow.kind != null) {
+            val files = store.newestFiles(accounts, narrow.since, narrow.until, scan).filter(narrow.kind::takes)
+            // A file names its message, not who sent it.
+            if (narrow.from.isEmpty()) return files.mapNotNull { f -> f.threadId?.let { f.messageId to it } }.distinct().asSequence()
+            val ids = files.mapTo(HashSet()) { it.messageId }
+            return messages(scan).asSequence().filter { it.first in ids }
+        }
+        if (all) return messages(scan).asSequence()
+        // Nearly all match, so the first few batches mostly fill the limit. Mail that came between the two reads only repeats some.
+        return sequence {
+            val first = minOf(batch * 4, scan)
+            val some = messages(first)
+            yieldAll(some)
+            if (some.size == first && first < scan) yieldAll(messages(scan).drop(first))
+        }
     }
 
     /**
