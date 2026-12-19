@@ -772,7 +772,7 @@ class ApiServer(
             } else {
                 val a = shownAttachment(from, shown()) ?: return send(ex, 404, mapOf("error" to "That file isn't in Mail any more, so it can't be attached."))
                 val account = a.account ?: Ids.accountOf(from)
-                val service = accounts?.serviceOf(account) ?: "Gmail"
+                val service = account?.let { accounts?.serviceOf(it) } ?: "Gmail"
                 val named = a.name?.let { "“${OutgoingFiles.safeName(it)}”" } ?: "The file"
                 val path = a.localPath?.let { this.files?.file(it) } ?: try {
                     contentOf(account)?.fileNow(from)?.second
