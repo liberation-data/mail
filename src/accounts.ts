@@ -12,7 +12,7 @@ export interface AccountJson {
   readonly email: string
   readonly name: string | null
   /**
-   * refused: the IMAP server turned down the password Mail has, so no new mail comes in until it is signed in to again.
+   * refused: the IMAP server turned down the password Mail has, or Google its sign-in, so no new mail comes in until it is signed in to again.
    * send-refused: the SMTP server turned it down: new mail still comes in, but nothing is sent until it is signed in to again.
    */
   readonly state: 'signed-in' | 'signed-out' | 'refused' | 'send-refused'
@@ -376,6 +376,7 @@ setChangePlace(changePlaceOf)
 /** What is wrong with an account's sign-in, said on its row in Settings, with what to do; null when nothing is. */
 export function signInProblem(a: AccountJson): string | null {
   if (a.state === 'signed-out') return 'Mail isn’t signed in to this account, so no new mail comes in.'
+  if (a.state === 'refused' && a.provider !== 'imap') return 'Gmail no longer accepts Mail’s sign-in, so no new mail comes in. Sign in again.'
   if (a.state === 'refused')
     return `${providerName(a)} turned down Mail’s password, so no new mail comes in. Sign in again with a new ${a.service === 'other' ? 'password' : 'app password'}.`
   if (a.state === 'send-refused')

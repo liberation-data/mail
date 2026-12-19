@@ -24,6 +24,10 @@ interface MailSync {
     val account: String?
     /** One round: a first sync (carried on where it stopped) or an incremental one. Throws [SyncStoppedException] when stopped. */
     fun run()
+    /** When its server stopped answering, while a round tries again and again to reach it; null when it answered last. */
+    val silentSince: Long? get() = null
+    /** Ends the wait before such a try ([silentSince]). Never a wait the server asked for (a rate limit). */
+    fun retryNow() {}
 }
 
 /**
@@ -79,6 +83,8 @@ class SyncEngine(
     private val forget: ForgetMessages = { _, _ -> },
 ) : MailSync {
     override val progress = Progress()
+    override val silentSince get() = gmail.silentSince
+    override fun retryNow() = gmail.retryNow()
 
     /** Ends a run between pages or batches, before anything more is written. */
     private fun check() {

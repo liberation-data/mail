@@ -14,7 +14,7 @@ import { deleteDraft } from './draftsView'
 import type { DraftInput } from './drafts'
 import { canSendFrom, useAccounts } from './accounts'
 import type { EditorHandle } from '@liberation-data/desk/editor'
-import { askForThread, Avatar, FileThumb, fullDate, MODELS, ModelNote, SHOW_THREAD, when } from './ui'
+import { askForThread, Avatar, FileThumb, fullDate, MODELS, ModelNote, SHOW_THREAD, When } from './ui'
 import { pictureUrl, useDownloadChoice } from './attachments'
 import { openQuickLook } from './quickLook'
 
@@ -159,7 +159,7 @@ export function MediaGrid({
               >
                 {f.file.scene || pictureUrl(f.file, download) ? <FileThumb file={f.file} className="tile-picture" /> : <span className="tile-doc"><Icon name="doc" size={32} /></span>}
                 <span className="tile-name">{f.file.name}</span>
-                <span className="tile-meta">{person(f.from).name} · {when(f.at)}</span>
+                <span className="tile-meta">{person(f.from).name} · <When iso={f.at} /></span>
               </button>
             </li>
           ))}
@@ -213,7 +213,7 @@ export function PersonPage() {
             <li key={t.id}>
               <button type="button" onClick={() => showThread(t.id)}>
                 <span>{t.subject}</span>
-                <time>{when(latest(t))}</time>
+                <time><When iso={latest(t)} /></time>
               </button>
             </li>
           ))}

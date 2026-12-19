@@ -16,6 +16,9 @@ import java.time.Instant
 import java.time.format.DateTimeFormatter
 import java.time.temporal.ChronoUnit
 
+/** Google no longer takes the sign-in Mail has (access withdrawn, a password changed): only signing in again helps. */
+class SignInEndedException(message: String) : IllegalStateException(message)
+
 /** Where a token is kept between runs: a file (the command line, tests) or the system keyring (the app). */
 interface TokenStore {
     /** What is kept, or null when nothing is. Named in errors by [describe], never by its contents. */
@@ -90,7 +93,8 @@ class OAuthToken(private val store: TokenStore, private val http: HttpClient = H
         if (res.statusCode() != 200) {
             // Google's error body names the error ("invalid_grant") and holds no secret; the request is not shown.
             val error = runCatching { json.readTree(res.body()).path("error").asText() }.getOrDefault("")
-            throw TokenRefreshException(res.statusCode(), "Refreshing the OAuth token failed: HTTP ${res.statusCode()} $error")
+            val message = "Refreshing the OAuth token failed: HTTP ${res.statusCode()} $error"
+            throw if (error == "invalid_grant") SignInEndedException(message) else TokenRefreshException(res.statusCode(), message)
         }
         val body = json.readTree(res.body())
         val next = doc.deepCopy()

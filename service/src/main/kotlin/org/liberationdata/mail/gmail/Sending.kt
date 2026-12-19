@@ -86,7 +86,13 @@ fun interface Outbox {
      * [SendTooSlowException], [NotSentException] or another IOException.
      */
     fun send(account: String, request: SendRequest): String
+
+    /** [send], saying too whether the message had gone before this request: one that only finds an earlier try's. */
+    fun deliver(account: String, request: SendRequest): Delivered = Delivered(send(account, request))
 }
+
+/** A message that went: its provider id; [already] when an earlier try sent it, not the request answered. */
+data class Delivered(val id: String, val already: Boolean = false)
 
 /**
  * Sends through Gmail as [account]'s address, with its display name from Gmail's send-as settings (a read). A reply
@@ -224,15 +230,18 @@ class OnceOutbox(
 
     private val attempts = java.util.concurrent.ConcurrentHashMap<String, Attempt>()
 
-    override fun send(account: String, request: SendRequest): String = send(account, request, clock())
+    override fun send(account: String, request: SendRequest): String = deliver(account, request).id
 
-    private fun send(account: String, request: SendRequest, asked: Long): String {
-        val sendId = request.sendId ?: return inner.send(account, request)
+    override fun deliver(account: String, request: SendRequest): Delivered = deliver(account, request, clock())
+
+    private fun deliver(account: String, request: SendRequest, asked: Long): Delivered {
+        val sendId = request.sendId ?: return inner.deliver(account, request)
         val key = "$account\u0000$sendId"
         val now = clock()
         attempts.entries.removeIf { now - it.value.at > keep.toMillis() }
         val mine = Attempt(java.util.concurrent.CompletableFuture(), now)
         val earlier = attempts.putIfAbsent(key, mine) ?: return first(key, mine, account, sendId, request, asked)
+        val gone = earlier.outcome.isDone
         val id = try {
             earlier.outcome.get(wait.toMillis(), java.util.concurrent.TimeUnit.MILLISECONDS)
         } catch (_: java.util.concurrent.TimeoutException) {
@@ -240,24 +249,26 @@ class OnceOutbox(
         } catch (e: java.util.concurrent.ExecutionException) {
             when (val cause = e.cause) {
                 // The answer was lost: Gmail is the only one who knows.
-                is SendUncertainException -> return look(account, sendId) ?: throw cause
+                is SendUncertainException -> return look(account, sendId)?.let { Delivered(it, already = true) } ?: throw cause
                 // It surely wasn't sent, and that outcome is gone: this request may send it.
-                else -> return send(account, request, asked)
+                else -> return deliver(account, request, asked)
             }
         }
-        return id
+        return Delivered(id, already = gone)
     }
 
-    private fun first(key: String, mine: Attempt, account: String, sendId: String, request: SendRequest, asked: Long): String {
+    private fun first(key: String, mine: Attempt, account: String, sendId: String, request: SendRequest, asked: Long): Delivered {
         var sending = false
         return try {
             val found = if (request.retry) look(account, sendId) else null
-            found ?: run {
+            val id = found ?: run {
                 // Too late to start: it could still be going after the app has stopped waiting. Nothing was sent.
                 if (clock() - asked > startWithin.toMillis()) throw SendTooSlowException()
                 sending = true
                 inner.send(account, request)
-            }.also { mine.outcome.complete(it) }
+            }
+            mine.outcome.complete(id)
+            Delivered(id, already = found != null)
         } catch (e: Exception) {
             // Only a send's lost answer is kept; anything else (a failed lookup included) sent nothing here, so a retry may.
             if (!(sending && e is SendUncertainException)) attempts.remove(key, mine)

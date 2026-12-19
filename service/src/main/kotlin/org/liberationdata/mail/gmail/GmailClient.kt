@@ -13,6 +13,9 @@ import java.net.http.HttpResponse
 import java.nio.charset.StandardCharsets
 import java.time.Duration
 import java.util.concurrent.ThreadLocalRandom
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 
 /** The mailbox's profile: its address, totals and current historyId. */
 data class Profile(val email: String, val messagesTotal: Long, val threadsTotal: Long, val historyId: String)
@@ -75,6 +78,23 @@ class GmailClient(
     private val log: (String) -> Unit = {},
 ) {
     private val json = jacksonObjectMapper()
+
+    /** When Gmail stopped answering (no network, say), while calls try again; null once it answers, whatever it says. */
+    @Volatile var silentSince: Long? = null
+        private set
+    private val waits = ReentrantLock()
+    private val nudged = waits.newCondition()
+    @Volatile private var nudges = 0
+
+    /**
+     * Calls waiting to try again because Gmail couldn't be reached do so now. Those Gmail turned away (a rate limit, a
+     * 5xx) wait their time out.
+     */
+    fun retryNow() = waits.withLock {
+        silentSince = null
+        nudges++
+        nudged.signalAll()
+    }
 
     fun profile(): Profile {
         val n = get("/profile", 1)
@@ -377,6 +397,7 @@ class GmailClient(
         var attempt = 0
         var refreshed = false
         while (true) {
+            val nudge = nudges
             limiter.acquire(cost, urgent)
             // The token before the time left: refreshing it (up to 30 s) mustn't let a send go after its deadline.
             val bearer = token.accessToken()
@@ -401,10 +422,12 @@ class GmailClient(
                 http.send(req, HttpResponse.BodyHandlers.ofString())
             } catch (e: IOException) {
                 if (write) throw SendUncertainException("the connection to Gmail failed (${e.javaClass.simpleName})")
+                if (silentSince == null) silentSince = System.currentTimeMillis()
                 if (++attempt > retries) throw e
-                backoff(attempt, "network: ${e.javaClass.simpleName}", deadline)
+                backoff(attempt, "network: ${e.javaClass.simpleName}", deadline, nudge)
                 continue
             }
+            silentSince = null
             val status = res.statusCode()
             when {
                 status == 200 -> {
@@ -431,13 +454,19 @@ class GmailClient(
     /**
      * The pool pauses briefly together; this request then waits its own exponential backoff (1 s, 2 s … 64 s, with
      * jitter) before trying again, so one unlucky request doesn't hold up the rest for long. A wait never goes past
-     * the request's [deadline]: the next try then stops at once.
+     * the request's [deadline]: the next try then stops at once. With [nudge] ([nudges] as the try began), [retryNow]
+     * ends the wait.
      */
-    private fun backoff(attempt: Int, why: String, deadline: Long?) {
+    private fun backoff(attempt: Int, why: String, deadline: Long?, nudge: Int? = null) {
         val millis = minOf(64_000L, 1000L shl (attempt - 1)) + ThreadLocalRandom.current().nextLong(1000)
         if (attempt >= 3) log("Gmail $why: retrying in ${millis / 1000}s (attempt $attempt, rate ${limiter.rate.toInt()} units/s)")
         limiter.pause(1000)
-        Thread.sleep(deadline?.let { minOf(millis, maxOf(0L, (it - System.nanoTime()) / 1_000_000)) } ?: millis)
+        val wait = deadline?.let { minOf(millis, maxOf(0L, (it - System.nanoTime()) / 1_000_000)) } ?: millis
+        if (nudge == null) return Thread.sleep(wait)
+        waits.withLock {
+            var left = TimeUnit.MILLISECONDS.toNanos(wait)
+            while (nudges == nudge && left > 0) left = nudged.awaitNanos(left)
+        }
     }
 
     @Volatile private var explained = false

@@ -10,6 +10,7 @@ const ui = () => {
   mkdirSync(join(root, 'assets'))
   writeFileSync(join(root, 'index.html'), '<!doctype html><title>Mail</title>')
   writeFileSync(join(root, 'assets', 'app.js'), 'console.log(1)')
+  writeFileSync(join(root, 'assets', 'sent.mp3'), 'ID3')
   writeFileSync(join(root, 'favicon.svg'), '<svg/>')
   return root
 }
@@ -46,6 +47,7 @@ describe('appHandler', () => {
     expect(res.headers.get('content-security-policy')).toContain("default-src 'self'")
     expect(await res.text()).toContain('<title>Mail</title>')
     expect((await handle(new Request(`${ORIGIN}/assets/app.js`))).headers.get('content-type')).toMatch(/javascript/)
+    expect((await handle(new Request(`${ORIGIN}/assets/sent.mp3`))).headers.get('content-type')).toBe('audio/mpeg')
     expect((await handle(new Request(`${ORIGIN}/nope.js`))).status).toBe(404)
     expect((await handle(new Request('mail-app://elsewhere/'))).status).toBe(404)
   })
@@ -63,6 +65,14 @@ describe('appHandler', () => {
     expect(await res.json()).toEqual({ threads: [] })
   })
 
+  it('never cuts the events stream off, as it does a slow answer: what came while it was away would have no sound', async () => {
+    const fetcher = vi.fn(async () => new Response('', { status: 200 }))
+    const handle = appHandler({ root, service: () => 'http://127.0.0.1:6123', fetcher })
+    await handle(new Request(`${ORIGIN}/api/events`))
+    await handle(new Request(`${ORIGIN}/api/threads?place=inbox`))
+    expect(fetcher.mock.calls.map(([, init]) => init.signal instanceof AbortSignal)).toEqual([false, true])
+  })
+
   it('sends with this run’s secret, which the page never gives or sees, and makes no other change', async () => {
     const fetcher = vi.fn(async () => new Response('{"id":"sent1"}', { status: 200, headers: { 'content-type': 'application/json' } }))
     const handle = appHandler({ root, service: () => 'http://127.0.0.1:6123', secret: 'the-secret', fetcher })
@@ -77,11 +87,15 @@ describe('appHandler', () => {
     // Reads never carry it.
     await handle(new Request(`${ORIGIN}/api/threads`))
     expect(fetcher.mock.calls[1][1].headers).toEqual({ accept: 'application/json' })
+    // Get new mail: the same way, with nothing in it.
+    expect((await handle(new Request(`${ORIGIN}/api/sync`, { method: 'POST' }))).status).toBe(200)
+    expect(fetcher.mock.calls[2][0]).toBe('http://127.0.0.1:6123/api/sync')
+    expect(fetcher.mock.calls[2][1].headers['x-mail-secret']).toBe('the-secret')
     // Any other write is refused here, before the service.
     for (const [path, method] of [['/api/threads', 'POST'], ['/api/send', 'PUT'], ['/api/send', 'DELETE'], ['/index.html', 'POST']]) {
       expect((await handle(new Request(`${ORIGIN}${path}`, { method, body: method === 'DELETE' ? null : '{}' }))).status).toBe(405)
     }
-    expect(fetcher).toHaveBeenCalledTimes(2)
+    expect(fetcher).toHaveBeenCalledTimes(3)
   })
 
   it('changes threads with the secret (POST /api/threads/change), and nothing else under /api/threads', async () => {

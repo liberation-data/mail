@@ -12,7 +12,10 @@
 //      signs in with that one, when no MAIL_OAUTH_CLIENT is set and the home folder has no client of the person's own
 //      (a temp one: the JVM's user.home). Skipped, saying so, when none was bundled (a branch's dry run, a build from
 //      source); MAIL_OAUTH_CLIENT_BUNDLED=true (release.yml, when it bundled one) makes it a failure instead. Nothing
-//      signs in, and the client is never printed: the service logs only which file it uses.
+//      signs in, and the client is never printed: the service logs only which file it uses;
+//   4. a start that fails says so in the splash, and Try again (#56) starts Mail there: again without Java, then with it,
+//      one service and one window however often it is pressed. On Linux, from source, driven over DevTools, as a run
+//      with MAIL_E2E shows no failure.
 //
 //   npm run electron:test                 (needs npm run build:electron and npm run service:build first)
 //   MAIL_E2E_SHOTS=<dir>                  also keeps a picture of each run's window there, and of its splash
@@ -24,7 +27,7 @@
 //                                         folder: on Windows one outside the profile (the runner's temp, D:\a\_temp), whose
 //                                         access list the service must replace with the running user's alone (OwnerOnly.kt)
 import { spawn, spawnSync } from 'node:child_process'
-import { existsSync, mkdtempSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, realpathSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir, userInfo } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -303,7 +306,71 @@ async function bundledClient() {
   console.log(`ok - bundled sign-in client: the service signs in with ${file}`)
 }
 
+/** Waits for what answers to be true, and gives it. */
+async function until(answer, what, ms = 30000) {
+  const deadline = Date.now() + ms
+  while (Date.now() < deadline) {
+    const got = await answer()
+    if (got) return got
+    await new Promise(resolve => setTimeout(resolve, 50))
+  }
+  throw new Error(`Not in time: ${what}`)
+}
+
+async function triedAgain() {
+  const { default: puppeteer } = await import('puppeteer-core')
+  const dir = mkdtempSync(join(base, 'mail-e2e-'))
+  const db = join(dir, 'mail.db')
+  const java = join(dir, 'java') // Not there yet.
+  const env = {
+    ...process.env, MAIL_DB: db, MAIL_TOKEN: join(dir, 'token.json'), MAIL_OAUTH_CLIENT: join(dir, 'client_secret.json'), MAIL_SECRETS: 'file', MAIL_JAVA: java,
+    // The profile, which only a MAIL_E2E run keeps apart by itself, and the log.
+    XDG_CONFIG_HOME: join(dir, 'config'), TMPDIR: dir,
+  }
+  for (const key of ['MAIL_E2E', 'ELECTRON_DEV', 'WAYLAND_DISPLAY']) delete env[key]
+  const app = spawn('xvfb-run', ['-a', '-s', '-screen 0 1600x1000x24', electron, '--no-sandbox', '--ozone-platform=x11', '--password-store=basic', '--remote-debugging-port=0', root], { env, stdio: ['ignore', 'pipe', 'pipe'], detached: true })
+  let output = ''
+  for (const stream of [app.stdout, app.stderr]) stream.on('data', d => (output += d))
+  const exited = new Promise(resolve => app.on('exit', resolve))
+  const starts = () => output.split('Starting the Mail service:').length - 1
+  try {
+    const browserWSEndpoint = await until(() => /DevTools listening on (ws:\S+)/.exec(output)?.[1], 'DevTools')
+    const browser = await puppeteer.connect({ browserWSEndpoint, defaultViewport: null })
+    const splash = await until(async () => (await browser.pages()).find(p => p.url().includes('/start.html')), 'the splash')
+    const failure = () => splash.evaluate(() => document.querySelector('[role="alert"]')?.textContent)
+    const starting = () => splash.evaluate(() => !document.querySelector('[role="alert"]') && document.body.textContent.includes('Starting Mail'))
+    assert.match(await until(failure, 'the failed start'), /Mail needs Java 21 or later/)
+    await splash.keyboard.press('Enter')
+    await until(starting, 'the splash back to starting')
+    assert.match(await until(failure, 'the second failed start'), /Mail needs Java 21 or later/)
+    const staged = join(root, 'electron', 'service', 'jre', 'bin', 'java')
+    symlinkSync(existsSync(staged) ? staged : realpathSync(spawnSync('which', ['java'], { encoding: 'utf8' }).stdout.trim()), java)
+    const before = starts()
+    await splash.evaluate(() => {
+      const button = [...document.querySelectorAll('button')].find(b => b.textContent === 'Try again')
+      for (let i = 0; i < 3; i++) button.click()
+    })
+    await until(() => output.includes('Window shown'), 'Mail’s window')
+    const [page] = await until(async () => {
+      const pages = await browser.pages()
+      return pages.length === 1 && !pages[0].url().includes('/start.html') ? pages : null
+    }, 'the splash closed, Mail’s window alone')
+    assert.equal(starts() - before, 1, 'pressed three times, one service started')
+    const services = await svc.holders(db)
+    assert.equal(services.length, 1, `one service on the database: ${services}`)
+    await page.evaluate(() => window.mailNative.quit())
+    await exited
+    assert.equal(alive(services[0]), false, 'and it stopped at quit')
+    console.log('ok - try again: failed twice without Java, then one service and one window, stopped at quit')
+  } catch (error) {
+    throw new Error(`${error.message}\n${output}`, { cause: error })
+  } finally {
+    if (app.exitCode === null) killTree(app)
+  }
+}
+
 await owned()
 // The packaged run checks the app's own service and runtime; reusing one started in a terminal is the same code.
 if (!packaged) await reused()
 await bundledClient()
+if (linux && !packaged) await triedAgain()

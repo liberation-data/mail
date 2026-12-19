@@ -82,11 +82,16 @@ import java.util.concurrent.TimeUnit
  *                                       first ([MediaSearch]): { me, mine, threads: [ThreadJson], files: [{id, thread,
  *                                       message}], next: <before for the next page> | null }. Each file's message is
  *                                       among its thread's messages, however far back.
- *   GET /api/events                     Server-Sent Events: `threads` {kind: mail|content, ids} as threads change
+ *   GET /api/events                     Server-Sent Events: `threads` {kind: mail|content|arrived, ids} as threads
+ *                                       change; arrived: new mail just in the Inbox, beside its mail (Changes.Kind)
  *   GET /api/ready                      {service: "mail", ready: true}, at once: that the service answers (counts nothing)
  *   GET /api/sync/status[?light=1]      counts, progress, the last historyId; light=1 without the counts (stored,
  *                                       places and content.stored null): lastError, lastSyncAt and the like, at once
- *   POST /api/send                      sends a message (JSON: to, cc, subject, text, html, inReplyTo): through Gmail, or an IMAP account's SMTP; gives {id}
+ *   POST /api/sync                      Get new mail: every signed-in account's sync at once; answers once they are done,
+ *                                       or after 45 s, with those not checked: {failed: [{account, problem}]}, problem
+ *                                       being unreachable, sign-in, limited or failed
+ *   POST /api/send                      sends a message (JSON: to, cc, subject, text, html, inReplyTo): through Gmail, or an IMAP account's SMTP; gives {id},
+ *                                       and already: true when an earlier try had sent it
  *   GET /api/models[?check=1]           Mail's local models: whether Fornax4j runs on this computer (state, version) and
  *                                       each role's model (id, title, available, loaded); check=1 looks again first.
  *                                       Never the server's token or URL.
@@ -286,6 +291,7 @@ class ApiServer(
         // Answered before anything is read or counted: the app waits on it at start, however large the mailbox.
         if (ex.requestMethod == "GET" && ex.requestURI.rawPath == "/api/ready") return send(ex, 200, mapOf("service" to "mail", "ready" to true))
         if (ex.requestMethod == "POST" && ex.requestURI.rawPath == "/api/send") return sendMail(ex)
+        if (ex.requestMethod == "POST" && ex.requestURI.rawPath == "/api/sync") return syncNow(ex)
         if (ex.requestMethod == "POST" && ex.requestURI.rawPath == "/api/threads/change") return changeThreads(ex)
         if (ex.requestMethod == "POST" && ex.requestURI.rawPath == "/api/conversations/split") return splitConversation(ex)
         if (ex.requestMethod == "POST" && ex.requestURI.rawPath == "/api/conversations/rejoin") return rejoinConversation(ex)
@@ -514,6 +520,13 @@ class ApiServer(
         send(ex, 200, accounts.preferences.get().shown())
     }
 
+    /** POST /api/sync: Get new mail ([Accounts.checkNow]). Needs the secret, as a write does; no body. */
+    private fun syncNow(ex: HttpExchange) {
+        if (!authorized(ex)) return send(ex, 403, mapOf("error" to "Only the Mail app can ask for new mail."))
+        val accounts = accounts ?: return send(ex, 503, mapOf("error" to "This Mail service doesn't manage accounts."))
+        send(ex, 200, mapOf("failed" to accounts.checkNow().map { (email, problem) -> mapOf("account" to email, "problem" to problem.json) }))
+    }
+
     /**
      * POST /api/threads/change: the secret, the body, then each thread's change in its account's Gmail, one at a time.
      * A thread that fails is named with why, for the window to put it back and say so; the rest go ahead.
@@ -685,7 +698,7 @@ class ApiServer(
         val service = accounts?.serviceOf(account) ?: "Gmail"
         val outbox = outboxOf(account) ?: return send(ex, 503, mapOf("error" to "Mail isn't connected to $service for ${Ids.emailOf(account)}. Sign in again in Settings."))
         try {
-            val id = outbox.send(account, request)
+            val sent = outbox.deliver(account, request)
             // Sent: its draft goes now, whether or not the app is still there to say so. Never before: a send that
             // fails, or may not have gone, keeps it.
             // A draft that can't be deleted is no reason to answer that the message wasn't sent: it comes back at the next
@@ -695,7 +708,7 @@ class ApiServer(
                 // A copy still in the account's Drafts (IMAP's; Gmail's drafts.send removed its own) goes now (#43).
                 accounts?.draftsChanged()
             }
-            send(ex, 200, mapOf("id" to id))
+            send(ex, 200, if (sent.already) mapOf("id" to sent.id, "already" to true) else mapOf("id" to sent.id))
         } catch (e: SendRefusedException) {
             send(ex, 400, mapOf("error" to e.message))
         } catch (e: SendUncertainException) {

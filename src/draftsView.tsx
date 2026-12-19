@@ -7,7 +7,7 @@ import { Button, menuAction, useContextMenu, useToast } from '@liberation-data/d
 import { Icon } from './icons'
 import { closedDrafts, draftRoute, drafts as appDrafts, textOf, useDrafts } from './drafts'
 import type { Draft, DraftInput, Drafts } from './drafts'
-import { when } from './ui'
+import { When } from './ui'
 
 /** Who a draft goes to, as its row shows it. */
 export const draftTo = (d: Draft): string => d.to.trim() || 'No recipients'
@@ -61,7 +61,7 @@ function DraftRow({ draft, onOpen, onDelete: deleteIt }: { readonly draft: Draft
       >
         <span id={`${about}-line`} className="draft-line">
           <span className="draft-to">{draftTo(draft)}</span>
-          <span className="draft-when">{when(new Date(draft.modifiedAt).toISOString())}</span>
+          <span className="draft-when"><When iso={new Date(draft.modifiedAt).toISOString()} /></span>
         </span>
         <span id={`${about}-subject`} className="draft-subject">
           {draft.subject.trim() || 'No subject'}

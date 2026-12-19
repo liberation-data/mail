@@ -19,7 +19,7 @@ const path = require('path');
 const { ORIGIN, PRIVILEGES, SCHEME, appHandler, guardWindow, ownPage } = require('./app-protocol.cjs');
 const { menuTemplate, offMacKey, pageItems, rebuildsBar, runKey, showsSublabels, windowTitle } = require('./native-menus.cjs');
 const svc = require('./service.cjs');
-const { SPLASH_FADE_MS, SPLASH_PAGE, askGoneOn, bringForward, fadeSteps, handOver, pageStep, reopenAt, showWhenPainted, shownPage, splashEdge, splashOptions, splashUrl, startUp, watchSplash } = require('./start-up.cjs');
+const { SPLASH_FADE_MS, SPLASH_PAGE, TRY_AGAIN_MS, askGoneOn, bringForward, fadeSteps, goneQuestion, handOver, oneStart, pageStep, reopenAt, showWhenPainted, shownPage, splashEdge, splashOptions, splashUrl, startUp, watchSplash } = require('./start-up.cjs');
 const spellcheck = require('./spellcheck.cjs');
 
 const isDev = process.env.ELECTRON_DEV === '1';
@@ -92,6 +92,8 @@ let mainHandOver = null;
 const mainShown = () => !!shownPage(mainWindow, mainHandOver?.shown);
 /** The splash (start-up.cjs watchSplash), while Mail starts or says it couldn't; null once closed. */
 let splash = null;
+/** The splash says a start that failed, with Try again (showFailure), until it is tried again (openAgain). */
+let failureShown = false;
 /** The service this app is starting, until it answers: the splash can close (and Mail quit) meanwhile (#51). */
 let starting = null;
 /** The service answers and Mail's page is known: a window opens on it (activate). */
@@ -228,7 +230,7 @@ async function startService() {
     let ended = null; // { code, signal } once it has exited; its last output may still be on its way until 'close'
     let drained = false;
     child.on('error', error => {
-      exited = `The Mail service could not start (${command}): ${error.message}. It needs Java 21 or later: set JAVA_HOME or MAIL_JAVA.`;
+      exited = `The Mail service could not start (${command}): ${error.message}. ${svc.NEEDS_JAVA}`;
     });
     child.on('exit', (code, signal) => {
       ended = { code, signal };
@@ -256,8 +258,11 @@ async function startService() {
   throw lastError;
 }
 
-/** The service this app started has stopped while the app runs: say so, and offer to start it again. */
-async function serviceGone(code, signal) {
+/**
+ * The service this app started has stopped while the app runs: say so, and offer to start it again; asked once more,
+ * with the reason (error), when that fails.
+ */
+async function serviceGone(code, signal, error = null) {
   Object.assign(service, { url: null, child: null, pid: null });
   if (quitting) return;
   // Mail's window closed (a Mac, where the app runs on): asked when it reopens, on the splash (reopen). Still hidden,
@@ -271,29 +276,26 @@ async function serviceGone(code, signal) {
     if (mainWindow === where.drop) mainWindow = null;
     where.drop.destroy();
   }
-  const options = {
-    type: 'warning',
-    message: 'The Mail service stopped',
-    detail: `It exited (${signal ?? `code ${code}`}) while Mail was open. The log is at ${logPath}.`,
-    buttons: ['Start again', 'Quit'],
-    defaultId: 0,
-    cancelId: 1,
-  };
+  const options = goneQuestion({ code, signal, error, log: logPath });
   const { response } = await (where.parent ? dialog.showMessageBox(where.parent, options) : dialog.showMessageBox(options));
-  if (response !== 0) return app.quit();
+  if (response !== 0) {
+    app.quit();
+    // Quit stopped by the Outbox's own question (Cancel): the service is still gone, so ask again.
+    return quitting ? undefined : serviceGone(code, signal, error);
+  }
   // On the splash: Mail's window follows it, or the failure is said in it, as at launch.
-  const fromSplash = where.onSplash;
+  if (where.onSplash) return void starts.again(openAgain, TRY_AGAIN_MS);
   try {
     await startService();
-    if (fromSplash) return await showPage();
+    // Closed meanwhile and reopened on the splash (a Mac's dock): Mail's window follows it, as at launch.
+    if (!mainWindow && splash) return await showPage();
     // The page's requests already go to the new service (app-protocol.cjs reads its address each time): the reload
     // only refreshes what it shows, so it waits out an Outbox that would be lost with the page.
     if (!outboxGuard.waiting()) mainWindow?.webContents.reload();
-  } catch (error) {
+  } catch (failure) {
     // Quit meanwhile (the window closed, off a Mac): no failure.
     if (quitting) return;
-    if (fromSplash && (await showFailure(error).catch(() => false))) return;
-    dialog.showErrorBox('Mail could not start its service', `${error.message}\n\nThe log is at ${logPath}.`);
+    return serviceGone(code, signal, failure);
   }
 }
 
@@ -347,6 +349,8 @@ async function startDevServer() {
       await new Promise(resolve => setTimeout(resolve, 200));
     }
   }
+  // Not left running beside the one Try again starts.
+  devServer.kill('SIGTERM');
   throw new Error(`Vite did not answer at ${url}`);
 }
 
@@ -433,7 +437,13 @@ function createWindow(url) {
     // A Mac keeps its own title bar and traffic lights, the menus are in the system's menu bar, and the page draws
     // neither (desk issue is for a toolbar sharing the title bar's row, as Apple Mail's does). Windows waits on desk issue.
     ...(process.platform === 'linux' ? { titleBarStyle: 'hidden' } : {}),
-    webPreferences: { contextIsolation: true, sandbox: true, preload: path.join(__dirname, 'preload.cjs') },
+    webPreferences: {
+      contextIsolation: true,
+      sandbox: true,
+      preload: path.join(__dirname, 'preload.cjs'),
+      // The sounds for new and sent mail (src/sounds.ts) play with no click in the window first.
+      autoplayPolicy: 'no-user-gesture-required',
+    },
   });
   mainWindow = win;
   mainHandOver = null;
@@ -513,18 +523,51 @@ function createWindow(url) {
 }
 
 /**
- * A failed start in the splash: the error, the log's path, Show log and Quit (closing it quits, on a Mac too). False with
- * no splash to say it in, or in an end-to-end run, which has no one to read it: its result says it instead.
+ * A failed start in the splash: the error, the log's path, Show log, Quit (closing it quits, on a Mac too) and Try again
+ * (openAgain). False with no splash to say it in, or in an end-to-end run, which has no one to read it: its result says
+ * it instead.
  */
 async function showFailure(error) {
   const win = splash?.win;
   if (E2E || !win || win.isDestroyed()) return false;
-  await settled(win);
-  if (win.isDestroyed()) return true;
   log('Showing the failed start in the splash');
-  await win.loadURL(splashUrl({ error: error?.message ?? String(error), log: logPath }, { edge: splashEdge(process.platform) }));
-  if (!win.isVisible()) win.show();
+  failureShown = true;
+  await splashSay(win, { error: error?.message ?? String(error), log: logPath });
+  if (!win.isDestroyed() && !win.isVisible()) win.show();
   return true;
+}
+
+/**
+ * The splash for another start (#56): the one open, back to starting if it says a failure. Mail's window whose page
+ * stopped before it showed goes, so a new one is made. False with no splash.
+ */
+function openAgain() {
+  const win = splash?.win;
+  if (!win || win.isDestroyed()) return false;
+  if (mainWindow && !mainShown()) {
+    const dead = mainWindow;
+    mainWindow = null;
+    dead.destroy();
+  }
+  if (!failureShown) return true;
+  failureShown = false;
+  log('Starting Mail again');
+  splashSay(win, null).catch(error => logError('Could not say in the splash that Mail is starting:', error));
+  return true;
+}
+
+/**
+ * The splash saying a failure, or with null that Mail is starting: in its page as it is (start.tsx, mailSplashSay), as
+ * loading the page again shows a clear window for a frame or two. Loaded again only when the page doesn't answer.
+ */
+async function splashSay(win, failure) {
+  await settled(win);
+  if (win.isDestroyed()) return;
+  const said = win.webContents.isCrashed() ? false : await Promise.race([
+    win.webContents.executeJavaScript(`window.mailSplashSay ? window.mailSplashSay(${JSON.stringify(failure)}) : false`).catch(() => false),
+    new Promise(resolve => setTimeout(resolve, 1000, false).unref()),
+  ]);
+  if (!said && !win.isDestroyed()) await win.loadURL(splashUrl(failure, { edge: splashEdge(process.platform) }));
 }
 
 /** Until what the window is loading has loaded: a load cut short by the next fails with ERR_ABORTED. */
@@ -563,11 +606,10 @@ function setMenu(win = null, menus = [], inTextField = false) {
 }
 
 const fromPage = event => ownPage(event.senderFrame?.url, page);
-/**
- * Mail's page, or the splash's own: its Quit and Show log are asked for too. The splash is always the app's
- * (mail-app://mail), also in development, once `page` is Vite's address.
- */
-const fromPageOrSplash = event => fromPage(event) || (event.sender === splash?.win.webContents && ownPage(event.senderFrame?.url, ORIGIN));
+/** The splash's own page: always the app's (mail-app://mail), also in development, once `page` is Vite's address. */
+const fromSplash = event => event.sender === splash?.win.webContents && ownPage(event.senderFrame?.url, ORIGIN);
+/** Mail's page, or the splash's: its Quit and Show log are asked for too. */
+const fromPageOrSplash = event => fromPage(event) || fromSplash(event);
 
 // Drafts not yet saved: closing the window or quitting asks the page to save them first, and waits (draft-flush.cjs).
 const draftFlush = createDraftFlush();
@@ -637,6 +679,10 @@ ipcMain.handle('mail:service', event => {
 ipcMain.on('mail:show-log', event => {
   if (fromPageOrSplash(event)) shell.showItemInFolder(logPath);
 });
+// The splash's Try again (#56): only while it says a failure, so a second press does nothing.
+ipcMain.on('mail:try-again', event => {
+  if (fromSplash(event) && failureShown && !quitting) void starts.again(openAgain, TRY_AGAIN_MS);
+});
 // Quick Look's Open: the file fetched from the service by the app, kept owner-only, opened in the system's app for it.
 const opener = createOpener({ service: () => service.url, openPath: p => shell.openPath(p), log });
 ipcMain.handle('mail:open-file', async (event, id, name) => {
@@ -686,6 +732,33 @@ function failed(error) {
   app.quit();
 }
 
+/**
+ * What Mail's window needs: the service, unless the one this app started still runs (a start can fail after it
+ * answered), and the page. Run again by Try again.
+ */
+async function start() {
+  if (!service.child) await startService();
+  timings.serviceAnswered ??= Math.round(performance.now());
+  log(`The service answered ${Math.round(performance.now())} ms after launch`);
+  // The page is known from before: only the service had stopped, or the page itself.
+  if (started) return;
+  if (isDev) page = await startDevServer();
+  else {
+    const index = path.join(__dirname, 'ui', 'index.html');
+    if (!fs.existsSync(index)) throw new Error(`Mail's page is not built: run npm run build:electron (no ${index})`);
+  }
+  watchSignIn();
+  // What earlier runs' Open left in the temp folder.
+  try {
+    opener.clean();
+  } catch (error) {
+    logError('Clearing opened files:', error);
+  }
+  started = true;
+}
+
+const starts = oneStart((openSplash, minMs = 0) => startUp({ openSplash, start, showPage, showFailure, failed, logError, quitting: () => quitting, minMs }));
+
 app.whenReady().then(async () => {
   // First, before any window: the download URL is the bundled folder, never Google's.
   spelling = spellcheck.useBundled(session.defaultSession, { from: dictionaries.from, log });
@@ -694,40 +767,18 @@ app.whenReady().then(async () => {
   protocol.handle(SCHEME, appHandler({ root: ui, service: () => service.url, secret: SECRET }));
   if (process.platform === 'darwin' && !app.isPackaged && fs.existsSync(ICON)) app.dock.setIcon(ICON);
   setMenu();
-  await startUp({
-    // The splash at once (#51, #57), until Mail's window has shown. With no UI built (development before its first
-    // build) nothing shows until Mail's window, and a failure is a dialog.
-    openSplash: () => {
-      if (!fs.existsSync(path.join(ui, SPLASH_PAGE))) return false;
-      const { win } = createSplash();
-      // For e2e.mjs: a picture of the splash once it has painted (MAIL_E2E_SPLASH_SHOT).
-      if (E2E && process.env.MAIL_E2E_SPLASH_SHOT) {
-        win.once('show', () => setTimeout(() => {
-          if (!win.isDestroyed()) win.webContents.capturePage().then(image => fs.writeFileSync(process.env.MAIL_E2E_SPLASH_SHOT, image.toPNG()), error => logError('Splash picture:', error));
-        }, 300));
-      }
-      return true;
-    },
-    start: async () => {
-      await startService();
-      timings.serviceAnswered = Math.round(performance.now());
-      log(`The service answered ${timings.serviceAnswered} ms after launch`);
-      watchSignIn();
-      // What earlier runs' Open left in the temp folder.
-      try {
-        opener.clean();
-      } catch (error) {
-        logError('Clearing opened files:', error);
-      }
-      if (isDev) page = await startDevServer();
-      else if (!fs.existsSync(path.join(ui, 'index.html'))) throw new Error(`Mail's page is not built: run npm run build:electron (no ${ui}/index.html)`);
-      started = true;
-    },
-    showPage,
-    showFailure,
-    failed,
-    logError,
-    quitting: () => quitting,
+  // The splash at once (#51, #57), until Mail's window has shown. With no UI built (development before its first
+  // build) nothing shows until Mail's window, and a failure is a dialog.
+  await starts.begin(() => {
+    if (!fs.existsSync(path.join(ui, SPLASH_PAGE))) return false;
+    const { win } = createSplash();
+    // For e2e.mjs: a picture of the splash once it has painted (MAIL_E2E_SPLASH_SHOT).
+    if (E2E && process.env.MAIL_E2E_SPLASH_SHOT) {
+      win.once('show', () => setTimeout(() => {
+        if (!win.isDestroyed()) win.webContents.capturePage().then(image => fs.writeFileSync(process.env.MAIL_E2E_SPLASH_SHOT, image.toPNG()), error => logError('Splash picture:', error));
+      }, 300));
+    }
+    return true;
   });
 });
 
