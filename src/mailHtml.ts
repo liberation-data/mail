@@ -44,8 +44,9 @@ const BASE = `
   body { margin: 0; padding: 0; background: #fff; }
   /* The reader's margin is the page's, not the body's: a message's own <body style="padding:0"> is merged onto this
      body when it is parsed, and its own styles come after these, so a body padding was lost (text against the edge).
-     Nothing a message says reaches html's padding; its background still fills it. */
-  html { padding: 12px 16px !important; }
+     Nothing a message says reaches html's padding; its background still fills it. Half the reader's usual margin:
+     enough for a message with none, little extra for one that pads itself. */
+  html { padding: 6px 8px !important; }
   body { font: 14px/1.5 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Cantarell, Roboto, "Helvetica Neue", sans-serif;
     color: #1d1d1f; overflow-wrap: break-word; }
   img { max-width: 100%; height: auto; }
