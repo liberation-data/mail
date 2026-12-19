@@ -24,7 +24,7 @@ import kotlin.concurrent.withLock
  * API reads alongside, outside any transaction, which on SQLite's write-ahead log never waits for a writer. Each
  * write's changed threads are published on [changes] once it commits.
  */
-class MailStore(file: Path) : AutoCloseable {
+class MailStore(private val file: Path) : AutoCloseable {
 
     private val drivine = Drivine(DataSourceMap(mapOf(DB to ConnectionProperties(type = DatabaseType.SQLITE, databaseName = file.toString()))))
     private val gom = drivine.graphObjectManager(DB)
@@ -32,7 +32,7 @@ class MailStore(file: Path) : AutoCloseable {
 
     init {
         val catalog = SchemaCatalog.fromFragments(
-            AccountNode::class, MessageNode::class, MessageIdNode::class, ThreadNode::class, PersonNode::class, LabelNode::class, AttachmentNode::class, BodyNode::class, ImapFolderNode::class, PictureNode::class, SplitNode::class, DraftNode::class, DraftCopyNode::class, DraftTombstoneNode::class,
+            AccountNode::class, MessageNode::class, MessageIdNode::class, ThreadNode::class, PersonNode::class, LabelNode::class, AttachmentNode::class, BodyNode::class, ImapFolderNode::class, PictureNode::class, SplitNode::class, DraftNode::class, DraftCopyNode::class, DraftTombstoneNode::class, SendNode::class,
         ).forDatabase(DB)
         SchemaManager(drivine.persistenceManagerFactory, drivine.databaseRegistry, listOf(catalog)).enforce()
     }
@@ -106,18 +106,102 @@ class MailStore(file: Path) : AutoCloseable {
         val pictureFiles = pictures(id).mapNotNull { it.file }
         val linked = messageIdsOf(messages)
         for (batch in messages.chunked(500)) exec("UNWIND \$ids AS id MATCH (f:Attachment {messageId: id}) DETACH DELETE f", mapOf("ids" to batch))
-        for (label in listOf("Message", "Thread", "Label", "Body", "Attachment", "ImapFolder", "Picture", "Split", "Draft", "DraftCopy")) exec("MATCH (n:$label) WHERE n.account = \$a DETACH DELETE n", mapOf("a" to id))
+        for (label in listOf("Message", "Thread", "Label", "Body", "Attachment", "ImapFolder", "Picture", "Split", "Draft", "DraftCopy", "Send")) exec("MATCH (n:$label) WHERE n.account = \$a DETACH DELETE n", mapOf("a" to id))
         exec("MATCH (a:Account {id: \$a}) DETACH DELETE a", mapOf("a" to id))
         dropUnheldMessageIds(linked)
         bodyFiles + files + pictureFiles
     }
 
+    // ---- sends: how far each got ------------------------------------------------------------------------------------
+
+    /** How far the message [sendId] got from each account it was sent from: more than one when From was changed between tries. */
+    fun sends(sendId: String): List<SendNode> = pm.query(
+        QuerySpecification.withStatement("MATCH (s:Send {sendId: \$id}) RETURN properties(s)").bind(mapOf("id" to sendId)).transform(SendNode::class.java),
+    )
+
+    /** How far each message from [account] got. */
+    fun sendsOf(account: String): List<SendNode> = pm.query(
+        QuerySpecification.withStatement("MATCH (s:Send {account: \$a}) RETURN properties(s)").bind(mapOf("a" to account)).transform(SendNode::class.java),
+    )
+
+    /**
+     * Keeps [s], unless its account has been signed out of. One the server took ([SendNode.went]) takes its draft
+     * with it, in the same write, so nothing can open or send that draft again ([removeSent]). [message] is what was
+     * sent, kept under [s]'s own id until its copy is in Sent ([SendNode.SENT]).
+     */
+    fun saveSend(s: SendNode, message: DraftNode? = null) = transaction {
+        if (account(s.account) == null) return@transaction
+        gom.save(s, nullPolicy = NullPolicy.CLEAR)
+        if (s.went) {
+            s.draft?.let { removeSent(it, s) }
+            if (s.state == SendNode.SENT && message != null) gom.save(message, nullPolicy = NullPolicy.CLEAR)
+            else exec("MATCH (d:Draft {id: \$id}) DETACH DELETE d", mapOf("id" to s.id))
+        }
+    }
+
+    /** Whether [d] says something else than the message [s] as it was handed over: the person has changed it since. */
+    private fun changedSince(s: SendNode, d: DraftNode) = d.sendId == s.sendId && s.digest != null && s.digest != d.sendDigest(s.sendId, s.account)
+
+    /** The draft [id] of the message [s], which went, is removed ([removeDraft]), unless it was changed since: those words haven't gone. */
+    fun removeSent(id: String, s: SendNode) {
+        if (draft(id)?.let { changedSince(s, it) } != true) removeDraft(id, DraftTombstoneNode.SENT)
+    }
+
+    /**
+     * Whether [d], a save of a draft whose message went, is newer than that and says something else: kept, or its words
+     * would be lost. One still [SendNode.LEFT] went too, when that couldn't be written (the disk full).
+     */
+    fun changedSinceSent(d: DraftNode): Boolean = d.rev > (draftTombstone(d.id)?.rev ?: 0) &&
+        d.sendId?.let(::sends)?.filter { it.state != SendNode.BEGUN }?.maxByOrNull { it.went }?.let { changedSince(it, d) } == true
+
+    /**
+     * Keeps [edited], a message changed since an earlier try that went, as a draft of its own in place of [was], the one it
+     * was written in, whose kind, conversation and files it takes. The same one however often it is asked, so none is made twice; null
+     * once the person has sent or discarded it.
+     */
+    fun keepEdited(edited: DraftNode, was: String?): DraftNode? = transaction {
+        val before = was?.let(::draft)
+        val kept = if (draftTombstone(edited.id) != null) null else draft(edited.id) ?: (
+            before?.copy(
+                id = edited.id, rev = edited.rev, account = edited.account, to = edited.to, cc = edited.cc, subject = edited.subject,
+                html = edited.html, sendId = null, open = false, modifiedAt = edited.modifiedAt,
+            ) ?: edited
+            ).also { gom.save(it, nullPolicy = NullPolicy.CLEAR) }
+        // Not one changed yet again meanwhile.
+        if (was != null && (before == null || (before.to == edited.to && before.cc.trim() == edited.cc.trim() && before.subject == edited.subject && before.html == edited.html && before.account == edited.account))) removeDraft(was, DraftTombstoneNode.SENT)
+        kept
+    }
+
+    /** The messages that went and whose copy isn't in Sent yet, as far as is known. */
+    fun sendsToFile(): List<SendNode> = pm.query(
+        QuerySpecification.withStatement("MATCH (s:Send {state: \$state}) RETURN properties(s)").bind(mapOf("state" to SendNode.SENT)).transform(SendNode::class.java),
+    )
+
+    /** Forgets the sends last heard of before [before], but not one whose draft is still kept (it may be sent yet), nor whose copy isn't in Sent. */
+    fun pruneSends(before: Long) = transaction {
+        val old = pm.query(
+            QuerySpecification.withStatement("MATCH (s:Send) WHERE s.at < \$before RETURN properties(s)").bind(mapOf("before" to before)).transform(SendNode::class.java),
+        )
+        for (s in old) if (s.state != SendNode.SENT && (s.draft == null || draft(s.draft) == null)) exec("MATCH (s:Send {id: \$id}) DETACH DELETE s", mapOf("id" to s.id))
+    }
+
+    /**
+     * What has been written so far put on the disk itself, where a power cut doesn't lose it: SQLite, as Drivine sets it
+     * (write-ahead log, synchronous NORMAL), leaves that to the system. Only the log is opened: SQLite's locks are on its
+     * other files, and would be lost as one of those was closed here.
+     */
+    fun flushToDisk() {
+        val log = file.resolveSibling("${file.fileName}-wal")
+        runCatching { java.nio.channels.FileChannel.open(log, java.nio.file.StandardOpenOption.WRITE).use { it.force(false) } }
+    }
+
     // ---- drafts (#42) ----------------------------------------------------------------------------------------------
 
-    /** Every draft kept, the most recently changed first. */
+    /** Every draft kept, the most recently changed first; not a message that has gone, kept only for its copy in Sent ([saveSend]). */
     fun drafts(): List<DraftNode> = pm.query(
         QuerySpecification.withStatement("MATCH (d:Draft) RETURN properties(d)").transform(DraftNode::class.java),
-    ).sortedByDescending { it.modifiedAt }
+        // Told by its id alone: asked of the sends, one that goes between the two reads would be listed, and copied to the account's Drafts.
+    ).filter { !SendNode.isId(it.id) }.sortedByDescending { it.modifiedAt }
 
     fun draft(id: String): DraftNode? = pm.query(
         QuerySpecification.withStatement("MATCH (d:Draft {id: \$id}) RETURN properties(d)").bind(mapOf("id" to id)).transform(DraftNode::class.java),
@@ -189,8 +273,8 @@ class MailStore(file: Path) : AutoCloseable {
      * Removes a draft (its message sent, or discarded), leaving its tombstone: its revision the newest of the kept
      * draft's, [rev] (the newest the page had given out) and an earlier tombstone's; sent once either removal was a
      * send. Left though there was no draft, as a save may still be on its way; but not for a Discard of one never
-     * saved (no draft, no revision given out: a Compose window closed untouched), which nothing can make again.
-     * True if there was one.
+     * saved (no draft, no revision given out: a Compose window closed untouched), which nothing can make again. True if
+     * there was one.
      */
     fun removeDraft(id: String, reason: String, rev: Long = 0, at: Long = System.currentTimeMillis()): Boolean = transaction {
         val kept = draft(id)
@@ -1121,16 +1205,17 @@ class MailStore(file: Path) : AutoCloseable {
 
     // ---- reads for the API ----------------------------------------------------------------------------------------
 
-    /** The threads a place lists, newest first, before [before] (epoch millis) when given. */
-    fun threads(account: String, place: Place, limit: Int, before: Long?): List<ThreadNode> {
-        val where = placeWhere(place)
+    /** The threads a place lists, newest first and of one time by id ([PageCursor.NEWEST_FIRST]), after [after] when given. */
+    fun threads(account: String, place: Place, limit: Int, after: PageCursor?): List<ThreadNode> {
+        // No bound on the first page: it is checked against every row, and ordering by id as well costs about as much.
+        val from = if (after == null) "t.lastAt IS NOT NULL" else "(t.lastAt < \$at OR (t.lastAt = \$at AND t.id < \$id))"
         return pm.query(
             QuerySpecification.withStatement(
                 """
-                MATCH (t:Thread) WHERE t.account = ${'$'}account AND $where AND t.lastAt < ${'$'}before
-                RETURN properties(t) ORDER BY t.lastAt DESC LIMIT ${'$'}limit
+                MATCH (t:Thread) WHERE t.account = ${'$'}account AND ${placeWhere(place)} AND $from
+                RETURN properties(t) ORDER BY t.lastAt DESC, t.id DESC LIMIT ${'$'}limit
                 """.trimIndent(),
-            ).bind(mapOf("account" to account, "before" to (before ?: Long.MAX_VALUE), "limit" to limit)).transform(ThreadNode::class.java),
+            ).bind(mapOf("account" to account, "at" to after?.at, "id" to after?.id, "limit" to limit)).transform(ThreadNode::class.java),
         )
     }
 
@@ -1343,7 +1428,7 @@ class MailStore(file: Path) : AutoCloseable {
      * [accounts]' listed files, newest first by their message's time and then by id, those after [after] (a time and
      * an id, the last file of the batch before) when given: Media's files, a batch at a time ([org.liberationdata.mail.search.MediaSearch]).
      */
-    fun listedFiles(accounts: Collection<String>, after: Pair<Long, String>?, limit: Int): List<AttachmentNode> {
+    fun listedFiles(accounts: Collection<String>, after: PageCursor?, limit: Int): List<AttachmentNode> {
         if (accounts.isEmpty()) return emptyList()
         return pm.query(
             QuerySpecification.withStatement(
@@ -1352,7 +1437,7 @@ class MailStore(file: Path) : AutoCloseable {
                   AND (a.at < ${'$'}at OR (a.at = ${'$'}at AND a.id < ${'$'}id))
                 RETURN properties(a) ORDER BY a.at DESC, a.id DESC LIMIT ${'$'}n
                 """.trimIndent(),
-            ).bind(mapOf("accounts" to accounts.toList(), "at" to (after?.first ?: Long.MAX_VALUE), "id" to (after?.second ?: ""), "n" to limit))
+            ).bind(mapOf("accounts" to accounts.toList(), "at" to (after?.at ?: Long.MAX_VALUE), "id" to (after?.id ?: ""), "n" to limit))
                 .transform(AttachmentNode::class.java),
         )
     }
@@ -1462,6 +1547,21 @@ class MailStore(file: Path) : AutoCloseable {
     fun placeCounts(account: String): Map<String, Long> = Place.entries.associate { p -> p.id to placeCount(account, p) }
 
     fun placeCount(account: String, place: Place): Long = count(placeCountCypher(place), mapOf("a" to account))
+
+    /** [placeCount], and how many of those are from [at] (epoch millis) or later, in one pass. */
+    fun placeCountTo(account: String, place: Place, at: Long): Pair<Long, Long> {
+        val m: List<Map<*, *>> = pm.query(
+            QuerySpecification.withStatement("MATCH (t:Thread {account: \$a}) WHERE ${placeWhere(place)} WITH t.lastAt >= \$at AS to, count(t) AS n RETURN {to: to, n: n}")
+                .bind(mapOf("a" to account, "at" to at)).transform(Map::class.java),
+        )
+        return m.total() to m.total { it["to"] == true }
+    }
+
+    /** The time [place] lists the first of [ids] at (the newest of them it lists, in any of [accounts]); null: it lists none. */
+    fun timeIn(accounts: Collection<String>, place: Place, ids: Collection<String>): Long? = pm.query(
+        QuerySpecification.withStatement("UNWIND \$ids AS id MATCH (t:Thread {id: id}) WHERE t.account IN \$a AND ${placeWhere(place)} AND t.lastAt IS NOT NULL RETURN t.lastAt")
+            .bind(mapOf("ids" to ids.toList(), "a" to accounts.toList())).transform(Long::class.javaObjectType),
+    ).maxOrNull()
 
     private fun messageGroups(account: String) = groups(MESSAGE_GROUPS, account)
 

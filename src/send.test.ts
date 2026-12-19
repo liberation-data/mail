@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
+import type { Draft } from './drafts'
 import { sendMessage } from './source'
 
 const message = { to: 'tess@example.org', subject: 'Hi', text: 'Hello', html: '<p>Hello</p>', inReplyTo: 'gmail:me@example.com:m:1', sendId: '0b5b1a52-6c6e-4c1f-9f0e-2d8b1c3a4e5f' }
@@ -22,6 +23,12 @@ describe('sendMessage', () => {
   it("says when Gmail may have sent it, so it isn't simply sent again", async () => {
     const result = await sendMessage(message, answer(502, { error: "Gmail didn't confirm…", uncertain: true }))
     expect(result).toEqual({ sent: false, error: "Gmail didn't confirm…", uncertain: true })
+    // Looked for and not found: the person is asked.
+    // Found to have gone before it was changed: the draft the change is kept in.
+    const draft = { id: 'd2' } as Draft
+    expect(await sendMessage(message, answer(200, { id: 'gm1', already: true, draft }))).toEqual({ sent: true, id: 'gm1', already: true, draft })
+    const looked = await sendMessage(message, answer(502, { error: "It isn't in Sent…", uncertain: true, looked: true }))
+    expect(looked).toEqual({ sent: false, error: "It isn't in Sent…", uncertain: true, looked: true })
   })
 
   it('treats a lost connection or a server error with no reason as uncertain, and other answers with no reason plainly', async () => {

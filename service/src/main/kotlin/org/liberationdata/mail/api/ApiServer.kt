@@ -21,9 +21,10 @@ import org.liberationdata.mail.gmail.SendRefusedException
 import org.liberationdata.mail.gmail.SendRequest
 import org.liberationdata.mail.gmail.SendTooSlowException
 import org.liberationdata.mail.gmail.SendUncertainException
+import org.liberationdata.mail.gmail.asDraft
+import org.liberationdata.mail.gmail.digest
 import org.liberationdata.mail.html.HtmlSafety
 import org.liberationdata.mail.pictures.SvgSafety
-import org.liberationdata.mail.search.MediaCursor
 import org.liberationdata.mail.search.MediaKind
 import org.liberationdata.mail.search.MediaSearch
 import org.liberationdata.mail.search.Search
@@ -42,6 +43,8 @@ import org.liberationdata.mail.store.DraftTombstoneNode
 import org.liberationdata.mail.store.Gmail
 import org.liberationdata.mail.store.FileKind
 import org.liberationdata.mail.store.PageCache
+import org.liberationdata.mail.store.PageCursor
+import org.liberationdata.mail.store.SendNode
 import org.liberationdata.mail.store.Thumbnailer
 import org.liberationdata.mail.sync.Download
 import org.liberationdata.mail.sync.ContentFetcher
@@ -57,6 +60,7 @@ import java.nio.file.Files
 import java.security.MessageDigest
 import java.time.Duration
 import java.time.Instant
+import java.time.format.DateTimeFormatterBuilder
 import java.util.concurrent.Executors
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
@@ -64,9 +68,13 @@ import java.util.concurrent.TimeUnit
 /*
  * The thin API between the UI and the service, on 127.0.0.1 only, GET only:
  *
- *   GET /api/threads?place=inbox|quiet|flagged|sent|drafts|archive|trash|media&limit=100&before=<epoch ms>
+ *   GET /api/threads?place=inbox|quiet|flagged|sent|drafts|archive|trash|media&limit=100&before=<cursor>
  *       { me, mine, threads: [ThreadJson], next: <before for the next page> | null, total: <threads in the place>,
- *         totals: { <account address>: <its threads in the place> } }
+ *         totals: { <account address>: <its threads in the place> } }. Of one time, by id; a page's `next` names its last
+ *         thread's time and id ([PageCursor]), so none of one time is skipped at its end; a time alone is taken too
+ *   GET /api/threads?place=…&through=<id>,<id>…
+ *                                       the first page, made as long as it takes to hold the newest of those threads and
+ *                                       some after it; `through` false, and the plain page: none is there, or too far down
  *   GET /api/threads?ids=<id>,<id>…     those threads, wherever they are; `missing` names the ids that are gone
  *   GET /api/threads/<id>               one thread, every message's headers, snippet and files
  *   GET /api/threads/<id>/bodies        its messages' bodies: text, and HTML made safe (HtmlSafety); those not
@@ -95,7 +103,8 @@ import java.util.concurrent.TimeUnit
  *                                       or after 45 s, with those not checked: {failed: [{account, problem}]}, problem
  *                                       being unreachable, sign-in, limited or failed
  *   POST /api/send                      sends a message (JSON: to, cc, subject, text, html, inReplyTo): through Gmail, or an IMAP account's SMTP; gives {id},
- *                                       and already: true when an earlier try had sent it
+ *                                       and already: true when an earlier try had sent it (with draft, the draft its words are kept in, when changed since); not sent, {error}, and
+ *                                       uncertain: true when it may have gone, looked: true when it was looked for too
  *   GET /api/models[?check=1]           Mail's local models: whether Fornax4j runs on this computer (state, version) and
  *                                       each role's model (id, title, available, loaded); check=1 looks again first.
  *                                       Never the server's token or URL.
@@ -331,7 +340,9 @@ class ApiServer(
             segments == listOf("api", "threads") -> {
                 val place = Place.of(q["place"] ?: "inbox") ?: return send(ex, 400, mapOf("error" to "unknown place"))
                 val limit = (q["limit"]?.toIntOrNull() ?: 100).coerceIn(1, 500)
-                send(ex, 200, listPage(shown, place, limit, q["before"]?.toLongOrNull()))
+                // A time alone, as an older window asks, or a cursor of [PageCursor]'s.
+                val before = q["before"]?.let { PageCursor.parse(it) ?: it.toLongOrNull()?.let(PageCursor::before) ?: return send(ex, 400, mapOf("error" to "bad before")) }
+                send(ex, 200, listPage(shown, place, limit, before, q["through"].orEmpty().split(',').filter { it.isNotBlank() }.take(500)))
             }
             segments.size == 3 && segments[1] == "threads" -> {
                 val t = shownThread(segments[2], shown) ?: return send(ex, 404, mapOf("error" to "no such thread"))
@@ -359,7 +370,7 @@ class ApiServer(
             segments == listOf("api", "media") -> {
                 val kind = MediaKind.of(q["kind"] ?: "all") ?: return send(ex, 400, mapOf("error" to "unknown kind"))
                 val limit = (q["limit"]?.toIntOrNull() ?: 60).coerceIn(1, 200)
-                val before = q["before"]?.let { MediaCursor.parse(it) ?: return send(ex, 400, mapOf("error" to "bad before")) }
+                val before = q["before"]?.let { PageCursor.parse(it) ?: return send(ex, 400, mapOf("error" to "bad before")) }
                 val page = media.find(shown, kind, q["q"].orEmpty(), limit, before)
                 val threads = page.files.map { it.thread }.distinctBy { it.id }
                 send(ex, 200, mapOf(
@@ -379,20 +390,26 @@ class ApiServer(
         }
     }
 
-    /** A page of [place]'s list, as GET /api/threads?place= answers it. */
-    private fun listPage(shown: Set<String>, place: Place, limit: Int, before: Long?): Map<String, Any?> {
-        // Every account's, newest first: each account's newest [limit], merged.
-        val threads = shown.flatMap { store.threads(it, place, limit, before) }.sortedByDescending { it.lastAt ?: 0 }.take(limit)
-        // Each account's own count too, by address, for its mailboxes in the sidebar (Inbox under each account).
-        val totals = shown.associate { Ids.emailOf(it) to store.placeCount(it, place) }
+    /** A page of [place]'s list, as GET /api/threads?place= answers it: [limit] threads, or as many as it takes to reach one of [through]. */
+    private fun listPage(shown: Set<String>, place: Place, limit: Int, before: PageCursor?, through: List<String> = emptyList()): Map<String, Any?> {
+        val at = if (through.isEmpty() || before != null) null else store.timeIn(shown, place, through)
+        // Each account's own count too, by address, for its mailboxes in the sidebar (Inbox under each account), and how
+        // many of them are down to [at].
+        val counts = shown.map { if (at == null) store.placeCount(it, place) to 0L else store.placeCountTo(it, place, at) }
+        val totals = shown.map(Ids::emailOf).zip(counts) { email, n -> email to n.first }.toMap()
+        val rows = counts.sumOf { it.second }
+        val reached = at != null && rows <= THROUGH_MOST
+        val size = if (reached) maxOf(limit, rows.toInt() + THROUGH_AFTER) else limit
+        // Every account's, newest first: each account's newest [limit], or its own down to [at] and those after, merged.
+        val threads = shown.zip(counts).flatMap { (a, n) -> store.threads(a, place, if (reached) maxOf(limit, n.second.toInt() + THROUGH_AFTER) else limit, before) }.sortedWith(PageCursor.NEWEST_FIRST).take(size)
         return mapOf(
             "me" to mine(shown).firstOrNull(),
             "mine" to mine(shown),
             "threads" to render(threads),
-            "next" to if (threads.size == limit) threads.last().lastAt else null,
+            "next" to if (threads.size == size) threads.last().let { PageCursor(it.lastAt ?: 0, it.id).toString() } else null,
             "total" to totals.values.sum(),
             "totals" to totals,
-        )
+        ) + if (through.isEmpty()) emptyMap() else mapOf("through" to reached)
     }
 
     /**
@@ -602,7 +619,7 @@ class ApiServer(
 
     /**
      * Drafts whose message has been sent this run but whose tombstone couldn't be written (the store failing): a save
-     * that comes after the send is still refused, this run. Otherwise the tombstone does that, across restarts.
+     * that comes after the send, and says nothing new, is still refused, this run. Otherwise the tombstone does that, across restarts.
      */
     private val sentDrafts: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
 
@@ -655,11 +672,11 @@ class ApiServer(
                     val tombstone = store.draftTombstone(rest)
                     when {
                         // Its message has gone: a save that was on its way, or a copy the page kept, must not bring it
-                        // back, whatever its revision (it would be sent again).
-                        rest in sentDrafts || tombstone?.reason == DraftTombstoneNode.SENT -> 409 to mapOf("error" to "This message has been sent.")
+                        // back, whatever its revision (it would be sent again); only words changed since are kept.
+                        (rest in sentDrafts || tombstone?.reason == DraftTombstoneNode.SENT) && !store.changedSinceSent(node) -> 409 to mapOf("error" to "This message has been sent.")
                         // Discarded: a version written before (a late save, a copy) is refused; one newer than all of
                         // them is the page's Undo, kept again (and the tombstone lifted).
-                        tombstone != null && given.rev <= tombstone.rev -> 410 to mapOf("error" to "This draft was discarded.")
+                        tombstone?.reason == DraftTombstoneNode.DISCARDED && given.rev <= tombstone.rev -> 410 to mapOf("error" to "This draft was discarded.")
                         // Signed out (its drafts went with it), or never signed in: kept for no account, it would stay.
                         account != null && store.account(account) == null -> 422 to mapOf("error" to "This draft's account isn't signed in to Mail.")
                         // Kept if newer than the one kept; an older one (a retry, a slow save landing late) is answered with the kept one.
@@ -702,17 +719,32 @@ class ApiServer(
             ?: request.inReplyTo?.let(Ids::accountOf)
             ?: shown.firstOrNull()
             ?: return send(ex, 503, mapOf("error" to "Mail isn't signed in to any account."))
-        if (account !in shown) return send(ex, 400, mapOf("error" to "Mail isn't signed in to ${Ids.emailOf(account)}."))
+        // Nothing goes now; but an earlier try may have, and isn't said not to.
+        fun notNow(status: Int, why: String) = send(ex, status, mapOf("error" to why) + if (accounts?.mayHaveGone(account, request) == true) mapOf("uncertain" to true) else emptyMap())
+        if (account !in shown) return notNow(400, "Mail isn't signed in to ${Ids.emailOf(account)}.")
         val service = accounts?.serviceOf(account) ?: "Gmail"
-        val outbox = outboxOf(account) ?: return send(ex, 503, mapOf("error" to "Mail isn't connected to $service for ${Ids.emailOf(account)}. Sign in again in Settings."))
+        val outbox = outboxOf(account) ?: return notNow(503, "Mail isn't connected to $service for ${Ids.emailOf(account)}. Sign in again in Settings.")
         try {
             val sent = outbox.deliver(account, request)
+            // Changed since the try that went: those words are kept as a draft of their own, to send as a new message.
+            if (sent.edited) {
+                val draft = try {
+                    val id = java.util.UUID.nameUUIDFromBytes("${request.sendId}:${request.digest(account)}".toByteArray()).toString()
+                    store.keepEdited(request.asDraft(id, account, request.inReplyTo?.let { store.messages(listOf(it)).firstOrNull()?.threadId }), request.draft)
+                } catch (_: Exception) {
+                    // Left in the Outbox as it is, with nothing lost; asked again, this is tried again.
+                    return send(ex, 500, mapOf("error" to "An earlier try sent it as it was before you changed it, and Mail couldn't keep your changes as a draft. Check that this computer's disk has room, then press Send again.", "uncertain" to true))
+                }
+                // The old draft's copy in the account's Drafts goes, and the new one's is made (#43).
+                accounts?.draftsChanged()
+                return send(ex, 200, mapOf("id" to sent.id, "already" to true) + (draft?.let { mapOf("draft" to it.json()) }.orEmpty()))
+            }
             // Sent: its draft goes now, whether or not the app is still there to say so. Never before: a send that
             // fails, or may not have gone, keeps it.
             // A draft that can't be deleted is no reason to answer that the message wasn't sent: it comes back at the next
             // start, its send then a retry, looked for before it is sent again.
             request.draft?.let { draft ->
-                runCatching { store.removeDraft(draft, DraftTombstoneNode.SENT) }.onFailure { sentDrafts += draft }
+                runCatching { store.removeSent(draft, SendNode(SendNode.idOf(account, request.sendId), account, request.sendId, SendNode.FILED, draft, sent.id, 0, request.digest(account))) }.onFailure { sentDrafts += draft }
                 // A copy still in the account's Drafts (IMAP's; Gmail's drafts.send removed its own) goes now (#43).
                 accounts?.draftsChanged()
             }
@@ -720,7 +752,10 @@ class ApiServer(
         } catch (e: SendRefusedException) {
             send(ex, 400, mapOf("error" to e.message))
         } catch (e: SendUncertainException) {
-            log("A send from ${Ids.emailOf(account)} may have gone: ${e.message}${e.cause?.let { " (${it.javaClass.simpleName})" }.orEmpty()}")
+            // Looked for, its words can name who it goes to (an address the server turned down): not logged.
+            log("A send from ${Ids.emailOf(account)} may have gone: ${if (e.looked) "looked for, and not found" else e.message}${e.cause?.let { " (${it.javaClass.simpleName})" }.orEmpty()}")
+            // Not found: nothing more will tell, so the person decides. Send again is then that decision.
+            if (e.looked) return send(ex, 502, mapOf("error" to "${e.message}. Send again in the Outbox sends it now, a second time if it did.", "uncertain" to true, "looked" to true))
             send(ex, 502, mapOf("error" to "Mail can't tell yet whether it went (${e.message}). Look in Sent; Send again won't send it twice.", "uncertain" to true))
         } catch (_: SendTooSlowException) {
             send(ex, 503, mapOf("error" to "$service was too slow to take it just now. Nothing was sent; try again in a moment."))
@@ -973,7 +1008,7 @@ class ApiServer(
         val ids = LinkedHashSet<String>()
         for (account in shown) for (email in senders) ids += store.threadsFrom(account, email, limit * 3)
         val threads = store.threadsById(ids).filter { it.account in shown && it.mailbox != null && it.mailbox != "spam" }
-            .sortedByDescending { it.lastAt ?: 0 }.take(limit)
+            .sortedWith(PageCursor.NEWEST_FIRST).take(limit)
         val rendered = render(threads)
         return rendered.mapIndexed { i, t ->
             val m = t.messages.lastOrNull { it.from?.email in senders }
@@ -1100,7 +1135,8 @@ class ApiServer(
         )
     }
 
-    private fun iso(ms: Long?): String? = ms?.let { Instant.ofEpochMilli(it).toString() }
+    /** Always with milliseconds, so the window can order times as strings: Instant's own words leave out `.000`, and "00Z" sorts after "00.500Z". */
+    private fun iso(ms: Long?): String? = ms?.let { ISO.format(Instant.ofEpochMilli(it)) }
 
     private fun params(uri: URI): Map<String, String> = uri.rawQuery.orEmpty().split('&').filter { it.isNotEmpty() }.associate {
         val k = it.substringBefore('=')
@@ -1114,6 +1150,14 @@ class ApiServer(
         /** A send id, and a draft's id: Compose makes both (UUIDs). */
         private val SEND_ID = Regex("[A-Za-z0-9-]{16,64}")
         private val DRAFT_ID = SEND_ID
+        /**
+         * The furthest down a place's first page reaches for a thread asked for (`through`). Of a store of 50,000
+         * messages, Mail draws one through row 500 about 0.1 s later than a plain page, through row 1,000 about 0.27 s.
+         */
+        const val THROUGH_MOST = 500
+        /** Rows after that message, for the next one to be there. */
+        const val THROUGH_AFTER = 50
+        private val ISO = DateTimeFormatterBuilder().appendInstant(3).toFormatter()
         private val DRAFT_KINDS = setOf("new", "reply", "replyAll", "forward")
     }
 

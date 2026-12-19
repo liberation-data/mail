@@ -6,6 +6,7 @@ import org.liberationdata.mail.gmail.Mapping
 import org.liberationdata.mail.store.AccountNode
 import org.liberationdata.mail.store.AttachmentNode
 import org.liberationdata.mail.store.MailStore
+import org.liberationdata.mail.store.PageCursor
 import java.nio.file.Files
 import kotlin.test.AfterTest
 import kotlin.test.Test
@@ -100,7 +101,7 @@ class MediaSearchTest {
         // A narrow search reads on through the batches until a page is found.
         val narrow = MediaSearch(store, batch = 1).find(setOf(acct), MediaKind.PHOTO, "", 1)
         assertEquals(1, narrow.files.size)
-        assertEquals(MediaCursor(1000, narrow.files.single().file.id), narrow.next)
+        assertEquals(PageCursor(1000, narrow.files.single().file.id), narrow.next)
     }
 
     @Test
@@ -139,11 +140,11 @@ class MediaSearchTest {
 
     @Test
     fun `a cursor is a time and an id, which may hold colons`() {
-        val c = MediaCursor(1000, "gmail:me@example.com:m:1:a:0")
-        assertEquals(c, MediaCursor.parse(c.toString()))
-        assertNull(MediaCursor.parse("soon:x"))
-        assertNull(MediaCursor.parse("1000"))
-        assertNull(MediaCursor.parse("1000:"))
+        val c = PageCursor(1000, "gmail:me@example.com:m:1:a:0")
+        assertEquals(c, PageCursor.parse(c.toString()))
+        assertNull(PageCursor.parse("soon:x"))
+        assertNull(PageCursor.parse("1000"))
+        assertNull(PageCursor.parse("1000:"))
     }
 
     @Test

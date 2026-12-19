@@ -1,12 +1,15 @@
 import { useSyncExternalStore } from 'react'
 import { addPeople, knownPeople, ME } from './data'
 import type { Attachment, MailboxId, Message, Named, Person, Thread } from './data'
-import { allThreads, asking, dropThreadsBefore, mergeThreads, setBodies, setChangeSink, setSplitter, threadById } from './store'
+import { allThreads, asking, dropThreadsBefore, mergeThreads, newestFirst, setBodies, setChangeSink, setSplitter, threadById } from './store'
 import type { Change, ViewId } from './store'
+import type { Draft } from './drafts'
 import type { Filters, Hit } from './search'
 import type { MediaKind } from './others'
 import { inSpan } from './search'
 import { shownName } from './senderCheck'
+import { placeOfId } from './selection'
+import { whereLeft } from './whereLeft'
 import { playSound } from './sounds'
 
 /*
@@ -90,7 +93,8 @@ export interface ThreadsJson {
   /** Every signed-in account's address: each is "me". */
   readonly mine?: readonly string[]
   readonly threads: readonly ThreadJson[]
-  readonly next: number | null
+  /** Where the next page starts, the service's to make: only handed back (`before`). Null: no more. */
+  readonly next: string | null
   readonly total?: number
   /** Each account's own count of the place, by address. */
   readonly totals?: Readonly<Record<string, number>>
@@ -235,16 +239,22 @@ export function toThreads(pages: readonly ThreadsJson[]): { threads: Thread[]; p
 // ---- each place's paging: where its next page starts, and how many it has ------------------------------------
 
 interface PlaceState {
-  readonly next: number | null
+  readonly next: string | null
+  /** The last thread of its last page, as it came: what is further down may be here (a search's), but not the mail above it. */
+  readonly end?: Thread
   readonly total: number | null
   readonly totals?: Readonly<Record<string, number>>
   readonly loading: boolean
+  /** Its rows down to one further down are on their way (`loadThrough`). */
+  readonly reaching?: boolean
   /** Its first page failed when the service answered (an error, not a service still starting): said, not "Loading". */
   readonly failed?: boolean
   /** When the first page its paging starts from was asked for (the store's `asking`); 0: none has come. */
   readonly paged: number
   /** When the page its count is from was asked for. */
   readonly counted: number
+  /** Its first page holds the message Mail was left on (whereLeft.ts). */
+  readonly holdsLeft?: boolean
 }
 let places: Readonly<Record<string, PlaceState>> = {}
 const placeListeners = new Set<() => void>()
@@ -276,11 +286,12 @@ async function getJson<T>(fetcher: typeof fetch, url: string): Promise<T> {
   return (await res.json()) as T
 }
 
-/** The threads of [pages], asked for at [asked] (`asking`), into the store, beside those it has; [removed] leave it. */
-const take = (pages: readonly ThreadsJson[], asked: number, removed: readonly string[] = []) => {
+/** The threads of [pages], asked for at [asked] (`asking`), into the store, beside those it has; [removed] leave it. Gives them. */
+const take = (pages: readonly ThreadsJson[], asked: number, removed: readonly string[] = []): readonly Thread[] => {
   const { threads, people } = toThreads(pages)
   addPeople(people)
   mergeThreads(threads, removed, asked)
+  return threads
 }
 
 /** A place's count as [page] has it, unless a page asked for later than [asked] has said. */
@@ -294,6 +305,9 @@ const counts = (place: string, page: ThreadsJson, asked: number): Partial<PlaceS
  * Trash (issue #37). Unless [merge], what no first page holds then leaves (an account signed out of). Resolves false
  * when the service can't be reached.
  *
+ * The place Mail was left in is asked for first, and its first page down through the message selected there
+ * (whereLeft.ts), with no gap above it; not again with [merge], which keeps what is here below the first page.
+ *
  * With [restart], each place's next page is its second again: after a fresh load, as what was further down has left, or
  * when changes may have been missed, which only asking again finds. Else a place goes on from where it was: every change
  * since was fetched as it came, so what is held down to there is whole.
@@ -302,15 +316,19 @@ export async function loadFromService(fetcher: typeof fetch = fetch, merge = fal
   // What was here before and neither the first pages nor anything asked for since holds (more of a place already
   // shown, a search, changed threads) leaves.
   const asked = asking()
+  const left = merge ? null : whereLeft()
+  const leftIn = left && placeOfId(left.place).view
   try {
     await Promise.all(
-      PLACES.map(async place => {
+      [...PLACES].sort((a, b) => Number(b === leftIn) - Number(a === leftIn)).map(async place => {
         try {
-          const page = await getJson<ThreadsJson>(fetcher, `/api/threads?place=${place}&limit=${PAGE}`)
-          take([page], asked)
+          const threads = place === leftIn ? left!.threads : []
+          const through = threads.length ? `&through=${threads.map(encodeURIComponent).join(',')}` : ''
+          const page = await getJson<ThreadsJson>(fetcher, `/api/threads?place=${place}&limit=${PAGE}${through}`)
+          const end = take([page], asked).at(-1)
           const paged = places[place]?.paged ?? 0
           const first = !paged || (restart && asked > paged)
-          setPlace(place, { ...counts(place, page, asked), ...(first ? { next: page.next, loading: false, paged: asked } : {}), failed: false })
+          setPlace(place, { ...counts(place, page, asked), ...(first ? { next: page.next, end, loading: false, paged: asked } : {}), failed: false, holdsLeft: page.threads.some(t => threads.includes(t.id)) })
         } catch (e) {
           // The service answered with an error (fetch itself throws a TypeError when it can't be reached: still starting).
           if (!(e instanceof TypeError) && !places[place]) setPlace(place, { failed: true })
@@ -338,16 +356,43 @@ export async function loadMore(place: ViewId, fetcher: typeof fetch = fetch): Pr
   const goesOn = () => places[place]?.paged === s.paged
   const asked = asking()
   try {
-    const page = await getJson<ThreadsJson>(fetcher, `/api/threads?place=${place}&limit=${PAGE}&before=${s.next}`)
+    const page = await getJson<ThreadsJson>(fetcher, `/api/threads?place=${place}&limit=${PAGE}&before=${encodeURIComponent(s.next)}`)
     const held = page.threads.every(t => threadById(t.id))
-    take([page], asked)
-    setPlace(place, { ...counts(place, page, asked), ...(goesOn() ? { next: page.next, loading: false } : {}) })
+    const end = take([page], asked).at(-1)
+    setPlace(place, { ...counts(place, page, asked), ...(goesOn() ? { next: page.next, end: end ?? s.end, loading: false } : {}) })
     if (held) await loadMore(place, fetcher)
   } catch (e) {
     console.warn(`More of ${place} could not be loaded.`, e)
     if (goesOn()) setPlace(place, { loading: false })
   }
 }
+
+/**
+ * A row chosen in a search, of the threads [ids], may be further down a place than its pages go: the mail above it isn't
+ * here. Its first page down through it is asked for (as at start, `through`), so the list is one run to it, and paging
+ * goes on after it. Further down than the service reaches, the list is paged as it was.
+ */
+export async function loadThrough(place: ViewId, ids: readonly string[], fetcher: typeof fetch = fetch): Promise<void> {
+  const s = places[place]
+  const newest = ids.flatMap(id => threadById(id) ?? []).sort(newestFirst)[0]
+  if (!s || s.reaching || s.next == null || !s.end || !newest || newestFirst(newest, s.end) <= 0) return
+  // As loading, so that scrolling asks for no page of the rows on their way.
+  setPlace(place, { loading: true, reaching: true })
+  const asked = asking()
+  let reached = false
+  try {
+    const page = await getJson<ThreadsJson>(fetcher, `/api/threads?place=${place}&limit=${PAGE}&through=${ids.map(encodeURIComponent).join(',')}`)
+    reached = page.threads.some(t => ids.includes(t.id))
+    const end = take([page], asked).at(-1)
+    // Unless its paging started again meanwhile, from a page asked for later.
+    setPlace(place, { ...counts(place, page, asked), ...(reached && asked > places[place]!.paged ? { next: page.next, end, paged: asked } : {}) })
+  } catch (e) {
+    console.warn(`${place} could not be loaded down to the message chosen.`, e)
+  }
+  setPlace(place, { loading: false, reaching: false })
+  if (!reached) await loadMore(place, fetcher)
+}
+export const usePlaceReaching = (place: ViewId): boolean => useSyncExternalStore(subscribePlaces, () => places[place]?.reaching === true)
 
 /** Threads fetched again by id, as the service says they changed; those gone (or now in no list) leave the store. */
 export async function refreshThreads(ids: readonly string[], fetcher: typeof fetch = fetch): Promise<void> {
@@ -681,15 +726,19 @@ export interface Outgoing {
   readonly sendId: string
   /** Sent before (a retry): a service that has forgotten that try looks for it (in Gmail, or an IMAP account's Sent) before sending. */
   readonly retry?: boolean
+  /** The person was told it may have gone and isn't in Sent (`looked`), and pressed Send again: sent all the same. */
+  readonly anyway?: boolean
   /** The draft it was written in (drafts.ts): the service forgets it once the message has been sent, and only then. */
   readonly draft?: string
 }
 
 /**
  * The outcome of a send. Not sent: `error` says why, for the person. `uncertain`: Gmail may have sent it before its
- * answer was lost, so it shouldn't simply be sent again. `already`: an earlier try had sent it.
+ * answer was lost, so it shouldn't simply be sent again. `looked`: it was looked for and isn't in Sent, so only the
+ * person can say whether to send it. `already`: an earlier try had sent it; `draft`: the draft of its own that what has
+ * been changed since is kept in.
  */
-export type SendResult = { readonly sent: true; readonly id: string; readonly already?: boolean } | { readonly sent: false; readonly error: string; readonly uncertain: boolean }
+export type SendResult = { readonly sent: true; readonly id: string; readonly already?: boolean; readonly draft?: Draft } | { readonly sent: false; readonly error: string; readonly uncertain: boolean; readonly looked?: boolean }
 
 /** Sends through the Mail service (POST /api/send). Never throws: a failure is a result Compose shows. */
 export async function sendMessage(message: Outgoing, fetcher: typeof fetch = fetch): Promise<SendResult> {
@@ -700,13 +749,13 @@ export async function sendMessage(message: Outgoing, fetcher: typeof fetch = fet
     // The request may have reached the service before the connection went.
     return { sent: false, error: "Mail lost touch with its service while sending. Look in Sent; Send again won't send it twice.", uncertain: true }
   }
-  const body = (await res.json().catch(() => ({}))) as { id?: string; already?: boolean; error?: string; uncertain?: boolean }
-  if (res.ok && body.id) return { sent: true, id: body.id, ...(body.already ? { already: true } : {}) }
+  const body = (await res.json().catch(() => ({}))) as { id?: string; already?: boolean; draft?: Draft; error?: string; uncertain?: boolean; looked?: boolean }
+  if (res.ok && body.id) return { sent: true, id: body.id, ...(body.already ? { already: true } : {}), ...(body.draft ? { draft: body.draft } : {}) }
   // A server error with no reason of the service's (a proxy's, a crash's) may have come after Gmail took it.
   if (body.error === undefined && res.status >= 500) {
     return { sent: false, error: `The Mail service didn't confirm it was sent (HTTP ${res.status}). Look in Sent; Send again won't send it twice.`, uncertain: true }
   }
-  return { sent: false, error: body.error ?? `The Mail service didn't send it (HTTP ${res.status}).`, uncertain: body.uncertain === true }
+  return { sent: false, error: body.error ?? `The Mail service didn't send it (HTTP ${res.status}).`, uncertain: body.uncertain === true, ...(body.looked ? { looked: true } : {}) }
 }
 
 /**

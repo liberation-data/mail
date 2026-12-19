@@ -85,6 +85,12 @@ export interface ListProps {
   readonly detail?: (t: Thread) => ReactNode
   readonly empty: ReactNode
   readonly label: string
+  /** Which list this is (selection.ts, `listKey`), as two mailboxes or searches can have one label. */
+  readonly name?: string
+  /** A search no row was chosen in yet: it starts at its top, though the message selected is further down it. */
+  readonly atTop?: boolean
+  /** The rows between the list's pages and the selected one are on their way: in sight, it stays so as they come in. */
+  readonly reaching?: boolean
   readonly onDelete: () => void
   /** A row double-clicked, or Return on the selected one. */
   readonly onOpen?: (t: Thread) => void
@@ -97,7 +103,7 @@ export interface ListProps {
   readonly menu?: (t: Thread, row: string) => readonly MenuItem[]
 }
 
-export function MessageList({ threads, selected, selectedRow = null, onSelect, top = [], actions, extra, badge, detail, empty, label, onDelete, onOpen, onEndReached, menu }: ListProps) {
+export function MessageList({ threads, selected, selectedRow = null, onSelect, top = [], actions, extra, badge, detail, empty, label, name = label, atTop = false, reaching = false, onDelete, onOpen, onEndReached, menu }: ListProps) {
   const list = useRef<HTMLDivElement>(null)
   const download = useDownloadChoice()
   // One menu for the list: for the row right-clicked, else the selected one.
@@ -115,12 +121,51 @@ export function MessageList({ threads, selected, selectedRow = null, onSelect, t
   const rows = listRows(threads, top)
   const shown = shownRow(rows, selected, selectedRow)
 
-  // Keep the chosen row in view as the arrow keys move.
+  // The list as last drawn, and, while searching, the mailbox the search began in, with its rows in sight: leaving the
+  // search shows it as it was, by those, as a place in pixels is another row once rows not yet drawn have their heights.
+  const drawn = useRef({ name, shown: null as string | null })
+  const behind = useRef<(typeof drawn.current & { inSight: { id: string; above: number }[] }) | null>(null)
+  const options = () => [...(list.current?.querySelectorAll('[role="option"]') ?? [])]
+  if (atTop && name !== drawn.current.name && !behind.current) {
+    // Read here, as they are gone once this is drawn.
+    const top = list.current?.getBoundingClientRect().top ?? 0
+    const at = options().map(r => ({ id: r.id, above: r.getBoundingClientRect().top - top, high: r.clientHeight }))
+    behind.current = { ...drawn.current, inSight: at.filter(r => r.above + r.high > 0 && r.above < list.current!.clientHeight) }
+  }
+  // Read here too, before the rows above it are drawn; scrolled away from meanwhile, the list is left where it is.
+  const reached = useRef(false)
+  const box = reached.current ? list.current?.getBoundingClientRect() : undefined
+  const chosen = box && list.current!.querySelector('[aria-selected="true"]')?.getBoundingClientRect()
+  const keep = Boolean(box && chosen && chosen.bottom > box.top && chosen.top < box.bottom)
   useLayoutEffect(() => {
-    list.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' })
-  }, [shown])
+    reached.current = reaching
+    if (keep) list.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' })
+  })
+  // Keep the chosen row in view as the arrow keys move, and bring it there as Mail opens on it.
+  useLayoutEffect(() => {
+    const last = drawn.current
+    drawn.current = { name, shown }
+    if (atTop) {
+      if (name !== last.name) list.current?.scrollTo({ top: 0 })
+      return
+    }
+    const was = behind.current?.name === name ? behind.current : null
+    if (name !== last.name) behind.current = null
+    const rows = was ? options() : []
+    const at = was?.inSight.find(r => rows.some(o => o.id === r.id))
+    if (at) {
+      // Scrolled to, so it is drawn first: set by its place alone, rows above it drawn after push it along.
+      rows.find(o => o.id === at.id)!.scrollIntoView({ block: 'start' })
+      list.current!.scrollTop -= at.above
+    }
+    // Back from a search, one in sight before is still, though mail the search found came in above it.
+    if (shown !== (was ?? last).shown || (was && (!at || was.inSight.some(r => r.id === `row-${shown}`)))) {
+      list.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' })
+    }
+  }, [name, shown])
 
-  if (!threads.length) return <div className="list-empty">{empty}</div>
+  // Keyed: as the list's own element, it would have its old scroll position again once there are rows.
+  if (!threads.length) return <div key="empty" className="list-empty">{empty}</div>
 
   const onKeyDown = (e: KeyboardEvent) => {
     const by = e.key === 'ArrowDown' ? 1 : e.key === 'ArrowUp' ? -1 : e.key === 'Home' ? 'start' : e.key === 'End' ? 'end' : null

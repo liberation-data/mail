@@ -65,6 +65,8 @@ class ApiAccountsTest {
         dir.deleteRecursively()
     }
 
+    private fun enc(s: String) = java.net.URLEncoder.encode(s, Charsets.UTF_8)
+
     private fun call(method: String, path: String, body: String? = null, withSecret: Boolean = true): Pair<Int, Map<String, Any?>> {
         val req = HttpRequest.newBuilder(URI.create("http://127.0.0.1:$port$path"))
             .method(method, body?.let { HttpRequest.BodyPublishers.ofString(it) } ?: HttpRequest.BodyPublishers.noBody())
@@ -83,7 +85,37 @@ class ApiAccountsTest {
         assertEquals(listOf("ada@example.org", "bob@example.org"), body["mine"])
         assertEquals(2, body["total"])
         assertEquals(mapOf("ada@example.org" to 1, "bob@example.org" to 1), body["totals"])
+        // Through a thread of one account: every account's newer mail above it too.
+        @Suppress("UNCHECKED_CAST") val through = call("GET", "/api/threads?place=inbox&limit=1&through=${Ids.thread(ada, "t1")}").second["threads"] as List<Map<String, Any?>>
+        assertEquals(threads.map { it["id"] }, through.map { it["id"] })
         assertEquals(200, call("GET", "/api/threads/${Ids.thread(ada, "t1")}").first)
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    @Test
+    fun `threads of one time across a page's end are each listed once, in one order, every account's together`() {
+        for (a in listOf(ada, bob)) store.saveFetched(a, (1..7).map { i ->
+            Mapping.parse(a, GmailMessage("s$i", "s$i", listOf("INBOX", "STARRED"), "s", if (i < 7) 9000L else 8999L, 100, "text/plain", mapOf("from" to "news@example.org", "to" to "x@example.com", "subject" to "S $i")))
+        })
+        fun ids(body: Map<String, Any?>) = (body["threads"] as List<Map<String, Any?>>).map { it["id"] as String }
+        for (place in listOf("inbox", "flagged")) {
+            val whole = ids(call("GET", "/api/threads?place=$place").second)
+            // Of one time, the greatest id first.
+            assertEquals(listOf(ada, bob).flatMap { a -> (1..6).map { Ids.thread(a, "s$it") } }.sortedDescending(), whole.take(12))
+            for (limit in 1..5) {
+                val seen = mutableListOf<String>()
+                var next: String? = null
+                do {
+                    val body = call("GET", "/api/threads?place=$place&limit=$limit" + (next?.let { "&before=${enc(it)}" } ?: "")).second
+                    seen += ids(body)
+                    next = body["next"]?.toString()
+                } while (next != null)
+                assertEquals(whole, seen, "$place, $limit at a time")
+            }
+        }
+        // A time alone, as before: every thread older than it. Anything else is turned down.
+        assertEquals(setOf(Ids.thread(ada, "s7"), Ids.thread(bob, "s7")), ids(call("GET", "/api/threads?place=flagged&before=9000").second).toSet())
+        for (bad in listOf("soon", "soon:x", "9000:")) assertEquals(400, call("GET", "/api/threads?place=inbox&before=$bad").first, bad)
     }
 
     @Test

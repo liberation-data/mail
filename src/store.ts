@@ -479,7 +479,7 @@ export function asOne(members: readonly Thread[]): Thread {
   }
 }
 
-/** A list's threads as conversations: one row for the threads of each, newest first. */
+/** A list's threads as conversations: one row for the threads of each, newest first, each where its newest thread is. */
 export function asConversations(threads: readonly Thread[]): Thread[] {
   const groups = new Map<string, Thread[]>()
   for (const t of threads) {
@@ -487,7 +487,10 @@ export function asConversations(threads: readonly Thread[]): Thread[] {
     if (g) g.push(t)
     else groups.set(conversationOf(t), [t])
   }
-  return [...groups.values()].map(asOne).sort(newestFirst)
+  return [...groups.values()]
+    .map(g => ({ row: asOne(g), newest: g.reduce((a, b) => (newestFirst(a, b) <= 0 ? a : b)) }))
+    .sort((a, b) => newestFirst(a.newest, b.newest))
+    .map(x => x.row)
 }
 
 /**
@@ -557,5 +560,5 @@ export const rowKept = (t: Thread, kept: ReadonlySet<string>): boolean => rowThr
 /** When the thread last had a message, as ISO time: what lists sort by. */
 export const latest = (t: Thread): string => t.messages.at(-1)!.at
 
-/** Newest first, by `latest`: the order of every list. */
-export const newestFirst = (a: Thread, b: Thread): number => latest(b).localeCompare(latest(a))
+/** Newest first, by `latest`, and of one time the greatest id first: the order of every list, and the service's pages (its PageCursor). */
+export const newestFirst = (a: Thread, b: Thread): number => latest(b).localeCompare(latest(a)) || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0)

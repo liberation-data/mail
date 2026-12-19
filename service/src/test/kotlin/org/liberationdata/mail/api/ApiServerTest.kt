@@ -110,8 +110,8 @@ class ApiServerTest {
         assertEquals(mapOf("email" to "ada@example.org", "name" to "Ada"), messages[0]["from"])
         // A recipient's name comes from the Person node.
         assertEquals(listOf(mapOf("email" to "me@example.com", "name" to "Me")), messages[0]["to"])
-        assertEquals("1970-01-01T00:00:03Z", (t["latest"] as Map<String, Any?>)["at"])
-        assertEquals(3000, body["next"])
+        assertEquals("1970-01-01T00:00:03.000Z", (t["latest"] as Map<String, Any?>)["at"])
+        assertEquals("3000:" + Ids.thread(acct, "t1"), body["next"])
         assertEquals(2, body["total"])
 
         val page2 = get("/api/threads?place=inbox&limit=1&before=3000").second["threads"] as List<Map<String, Any?>>
@@ -122,6 +122,42 @@ class ApiServerTest {
         val (one, thread) = get("/api/threads/" + java.net.URLEncoder.encode(Ids.thread(acct, "t2"), Charsets.UTF_8))
         assertEquals(200, one)
         assertEquals("About t2", thread["subject"])
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    @Test
+    fun `a place's first page through a thread far down - one run of rows, the next page after it, and the plain page when it can't be reached`() {
+        // t1 (3000) is above these, t3 (500) below them; two of them at one time.
+        store.saveFetched(acct, (1..600).map { i ->
+            Mapping.parse(acct, GmailMessage("n$i", "n$i", listOf("INBOX"), "s", 2900L - (if (i == 70) 69 else i), 100, "text/plain", mapOf("from" to "Ada <ada@example.org>", "to" to "me@example.com", "subject" to "N $i")))
+        })
+        fun page(through: String, rest: String = "&limit=20") = get("/api/threads?place=inbox$rest&through=$through").second
+        fun ids(body: Map<String, Any?>) = (body["threads"] as List<Map<String, Any?>>).map { it["id"] as String }
+        fun t(id: String) = enc(Ids.thread(acct, id))
+        val plain = ids(get("/api/threads?place=inbox&limit=20").second)
+        assertEquals(20, plain.size)
+
+        val body = page(t("n69"))
+        assertEquals(true, body["through"])
+        // t1, n1 to n70 (as old as n69), and 50 after.
+        assertEquals(listOf(Ids.thread(acct, "t1")) + (1..68).map { Ids.thread(acct, "n$it") }, ids(body).take(69))
+        assertEquals(listOf(Ids.thread(acct, "n70"), Ids.thread(acct, "n69")), ids(body).subList(69, 71))
+        assertEquals(71 + 50, ids(body).size)
+        val after = ids(get("/api/threads?place=inbox&limit=20&before=${enc(body["next"] as String)}").second)
+        assertEquals(Ids.thread(acct, "n121"), after.first())
+        // A row's threads: its newest, as that is where the row is. Near the top, no fewer than a page.
+        assertEquals(1 + 30 + 50, ids(page("${t("n300")},${t("gone")},${t("n30")}")).size)
+        assertEquals(1 + 2 + 50, ids(page(t("n2"))).size)
+        assertEquals(100, ids(page(t("n2"), "&limit=100")).size)
+        // As far down as it goes, and one further; not in this place; gone; not a first page.
+        assertEquals(500 + 50, ids(page(t("n499"))).size)
+        for (b in listOf(page(t("n500")), page(t("t2")), page(t("gone")))) {
+            assertEquals(false, b["through"])
+            assertEquals(plain, ids(b))
+            assertEquals("2881:" + Ids.thread(acct, "n19"), b["next"])
+        }
+        assertEquals(20, ids(page(t("n69"), "&limit=20&before=2890")).size)
+        assertFalse("through" in get("/api/threads?place=inbox&limit=20").second)
     }
 
     @Suppress("UNCHECKED_CAST")

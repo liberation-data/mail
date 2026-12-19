@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useReducer, useState } from 'react'
 import type { ReactNode } from 'react'
 import { createDesk, DeskCommands, focusedId, isHostWindow, isInstalledApp, localLayoutStore, matchesShortcut, parseShortcut, windowType, WINDOW_SIZES } from '@liberation-data/desk'
 import type { HostWindow } from '@liberation-data/desk'
@@ -83,9 +83,10 @@ setComposeOpener(compose)
 const live = globalThis as { mailDrafts?: () => void; mailDraftsReopened?: { done: boolean } }
 live.mailDrafts?.()
 live.mailDrafts = (() => {
-  const offSent = outbox.watch(({ kind, item, already }) => {
+  const offSent = outbox.watch(({ kind, item, already, draft }) => {
     if (kind !== 'sent') return
     if (item.message.draft) void drafts.sent(item.message.draft)
+    if (draft) drafts.add(draft)
     // The message has gone, now: not one a retry finds was sent before.
     if (!already) playSound('sent')
   })
@@ -213,7 +214,24 @@ function useWindowKeys(app: boolean) {
   }, [app])
 }
 
+/**
+ * A Mac's menu bar shows what can act where the keyboard is, asked again as it arrives somewhere. A click in a message's
+ * page has no focusin here, so it is asked again (by drawing the bar) as the keyboard leaves, too: else a draft's
+ * items, off, and their keys would stay off (#96).
+ */
+function useMenusFollowFocus() {
+  const [, again] = useReducer((n: number) => n + 1, 0)
+  useEffect(() => {
+    if (!nativeMenus) return
+    // Once the focus has gone where it is going: during focusout it is nowhere yet.
+    const left = () => setTimeout(again)
+    document.addEventListener('focusout', left)
+    return () => document.removeEventListener('focusout', left)
+  }, [])
+}
+
 function MailMenuBar() {
+  useMenusFollowFocus()
   useShortcuts(OLDER_KEYS)
   useCommand(AppCommands.showMail, () => desk.open('mail'), { at: 'app' })
   // A Mail window in front answers first, starting from the account it shows; anywhere else, a plain new message.

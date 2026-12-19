@@ -597,6 +597,11 @@ export function createDrafts({
       clearTimeout(timers.get(id))
       timers.set(id, setTimeout(() => void save(id), delay))
     },
+    /** A draft the service has made (words changed in a message that had gone): listed. */
+    add(d: Draft) {
+      known(d.id, d.rev)
+      put(d)
+    },
     /** Saves a draft's change now (its window closing, a send): resolves once it is kept. */
     flush: (id: string) => save(id),
     /**

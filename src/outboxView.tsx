@@ -5,7 +5,7 @@
 import { useEffect, useState } from 'react'
 import { Button, useToast } from '@liberation-data/desk/react'
 import { Icon } from './icons'
-import { outbox, reopen, UNDO_SECONDS, useOutbox } from './outbox'
+import { openKept, outbox, reopen, UNDO_SECONDS, UNREAD_MS, useOutbox } from './outbox'
 import { SOURCE } from './source'
 import type { Queued } from './outbox'
 
@@ -19,7 +19,7 @@ export function OutboxToasts() {
   const toast = useToast()
   useEffect(
     () =>
-      outbox.watch(({ kind, item }) => {
+      outbox.watch(({ kind, item, already, draft }) => {
         const id = toastId(item)
         if (kind === 'added') {
           toast.show({
@@ -33,11 +33,19 @@ export function OutboxToasts() {
           toast.dismiss(id)
         } else if (kind === 'sent') {
           const prototype = SOURCE === 'service' ? '' : ' (a prototype: nothing left this computer)'
-          toast.show({ id, message: `Sent to ${item.toShown}${prototype}`, tone: 'ok', duration: 3000 })
+          // Found to have gone before, as it was then: who it goes to may have been changed since, so nobody is named.
+          const message = !already
+            ? `Sent to ${item.toShown}${prototype}`
+            : draft
+              ? "An earlier try had sent this message, so it wasn't sent again. What you changed since didn't go: it's kept in Drafts, as a new message."
+              : "An earlier try had sent this message, so it wasn't sent again. See it in Sent."
+          // Changes that didn't go are told until that is read: the person pressed Send for them.
+          const open = draft && { action: { label: 'Open draft', onSelect: () => openKept(draft.id) } }
+          toast.show({ id, message, ...open, tone: 'ok', duration: draft ? 0 : already ? 10_000 : 3000 })
         } else if (item.state.k === 'failed') {
           toast.show({
             id,
-            message: `Not sent to ${item.toShown}. ${item.state.error}`,
+            message: `${item.state.uncertain ? 'May have been sent' : 'Not sent'} to ${item.toShown}. ${item.state.error}`,
             tone: 'bad',
             action: { label: 'Edit', onSelect: () => void reopen(item.message.sendId) },
             // One Mail can't be sure about stays until it is read.
@@ -74,8 +82,26 @@ export function outboxStatus(item: Queued, now: number): string {
     case 'sending':
       return 'Sending…'
     case 'failed':
-      return `Not sent. ${item.state.error}`
+      return `${item.state.uncertain ? 'May have been sent' : 'Not sent'}. ${item.state.error}`
   }
+}
+
+/**
+ * Send again: disabled for UNREAD_MS after it is shown to have been looked for and not found, as outbox.retry does nothing
+ * then. Counted from when that is on the screen, however slow the computer.
+ */
+function SendAgain({ item, about }: { readonly item: Queued; readonly about: string }) {
+  const [ready, setReady] = useState(() => item.state.k !== 'failed' || !item.state.looked || Date.now() - (item.toldAt ?? 0) >= UNREAD_MS)
+  useEffect(() => {
+    if (ready) return
+    const timer = setTimeout(() => setReady(true), UNREAD_MS)
+    return () => clearTimeout(timer)
+  }, [ready])
+  return (
+    <Button size="small" icon={<Icon name="sent" />} aria-describedby={about} disabled={!ready} onClick={() => outbox.retry(item.message.sendId)}>
+      Send again
+    </Button>
+  )
 }
 
 /** The Outbox's list: each message with what it is doing, and Undo, Edit or Send again. */
@@ -127,9 +153,7 @@ export function OutboxList() {
                   <Button size="small" aria-describedby={about} onClick={() => reopen(id)}>
                     Edit
                   </Button>
-                  <Button size="small" icon={<Icon name="sent" />} aria-describedby={about} onClick={() => outbox.retry(id)}>
-                    Send again
-                  </Button>
+                  <SendAgain item={item} about={about} />
                 </>
               )}
             </div>

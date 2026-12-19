@@ -5,20 +5,25 @@
  *
  * It belongs to the app, not to a window, so a message keeps going after its Compose window has closed. Each message
  * keeps its sendId for every try, so the service sends it once however often it is tried (OnceOutbox); a try after
- * the first says so (`retry`), so a service that has forgotten it looks for it first (in Gmail, or an IMAP account's Sent).
+ * the first says so (`retry`), so a service that knows nothing of it looks for it first (in Gmail, or an IMAP account's
+ * Sent). One that may have gone and isn't found there is sent again only if the person, told so, presses Send again.
  */
 import { useSyncExternalStore } from 'react'
 import { sendMessage, SOURCE } from './source'
 import type { Outgoing, SendResult } from './source'
-import { draftIdOf, drafts } from './drafts'
+import { draftIdOf, draftRoute, drafts } from './drafts'
+import type { Draft } from './drafts'
 
 /** How long a sent message waits, with Undo, before it goes. */
 export const UNDO_SECONDS = 10
 
+/** How long after the person is told a message may have gone Send again does nothing: the rest of a double press, not their answer. */
+export const UNREAD_MS = 1000
+
 export type OutboxState =
   | { readonly k: 'waiting'; readonly until: number }
   | { readonly k: 'sending' }
-  | { readonly k: 'failed'; readonly error: string; readonly uncertain: boolean }
+  | { readonly k: 'failed'; readonly error: string; readonly uncertain: boolean; readonly looked?: boolean }
 
 /** A message in the Outbox: what goes, and the Compose route it came from, to reopen it as it was. */
 export interface Queued {
@@ -30,13 +35,17 @@ export interface Queued {
   readonly state: OutboxState
   /** Tries made so far: the second and later are retries. */
   readonly tries: number
+  /** Send again was pressed on one said to have been looked for and not found: this try sends it whether or not it went. */
+  readonly anyway?: boolean
+  /** When it was last said not to have been sent, or that it may have been. */
+  readonly toldAt?: number
 }
 
 /**
  * What happened to a message, for the window that shows the Outbox to tell: taken back is Undo Send or Edit. `already`,
- * with sent: an earlier try had sent it, and this one only found that out.
+ * with sent: an earlier try had sent it, and this one only found that out; `draft`: what was changed since is kept in it.
  */
-export type OutboxEvent = { readonly kind: 'added' | 'sent' | 'failed' | 'taken'; readonly item: Queued; readonly already?: boolean }
+export type OutboxEvent = { readonly kind: 'added' | 'sent' | 'failed' | 'taken'; readonly item: Queued; readonly already?: boolean; readonly draft?: Draft }
 
 type Send = (message: Outgoing) => Promise<SendResult>
 
@@ -65,7 +74,7 @@ export function createOutbox({ send = sendMessage as Send, now = () => Date.now(
     if (!item || item.state.k !== 'waiting') return
     update(sendId, i => ({ ...i, state: { k: 'sending' } }))
     // A send that throws may have gone: it is kept as not sent, uncertain, never left 'sending' with nothing to do.
-    const message: Outgoing = { ...item.message, ...(item.tries > 0 ? { retry: true } : {}) }
+    const message: Outgoing = { ...item.message, ...(item.tries > 0 ? { retry: true } : {}), ...(item.anyway ? { anyway: true } : {}) }
     const result: SendResult = await Promise.resolve()
       .then(() => send(message))
       .catch(() => ({
@@ -73,14 +82,20 @@ export function createOutbox({ send = sendMessage as Send, now = () => Date.now(
         error: "Mail couldn't tell whether it was sent. Look in Sent; Send again won't send it twice.",
         uncertain: true,
       }))
-    const now = find(sendId)
-    if (!now) return
+    const current = find(sendId)
+    if (!current) return
     if (result.sent) {
       remove(sendId)
-      watchers.forEach(w => w({ kind: 'sent', item: now, ...(result.already ? { already: true } : {}) }))
+      watchers.forEach(w => w({ kind: 'sent', item: current, ...(result.already ? { already: true } : {}), ...(result.draft ? { draft: result.draft } : {}) }))
       return
     }
-    const failed: Queued = { ...now, tries: now.tries + 1, state: { k: 'failed', error: result.error, uncertain: result.uncertain } }
+    const failed: Queued = {
+      ...current,
+      tries: current.tries + 1,
+      anyway: false,
+      toldAt: now(),
+      state: { k: 'failed', error: result.error, uncertain: result.uncertain, ...(result.looked ? { looked: true } : {}) },
+    }
     update(sendId, () => failed)
     watchers.forEach(w => w({ kind: 'failed', item: failed }))
   }
@@ -111,9 +126,14 @@ export function createOutbox({ send = sendMessage as Send, now = () => Date.now(
       watchers.forEach(w => w({ kind: 'taken', item }))
       return item
     },
-    /** A message that wasn't sent, tried again now. */
+    /** A message that wasn't sent, tried again now; one that may have gone, only as its words say (`anyway`). */
     retry(sendId: string) {
-      if (find(sendId)?.state.k === 'failed') wait(sendId, 0)
+      const item = find(sendId)
+      if (item?.state.k !== 'failed') return
+      const anyway = item.state.looked === true
+      if (anyway && now() - (item.toldAt ?? 0) < UNREAD_MS) return
+      update(sendId, i => ({ ...i, anyway }))
+      wait(sendId, 0)
     },
     get items() {
       return items
@@ -161,6 +181,11 @@ export function reopen(sendId: string, box: Outbox = outbox): boolean {
   takenBack.set(sendId, item)
   openCompose(`outbox:${sendId}`)
   return true
+}
+
+/** Opens a draft kept of what was changed in a message that had gone, unless it has been opened, sent or deleted since. */
+export function openKept(id: string) {
+  if (drafts.get(id)?.open === false) openCompose(draftRoute(id))
 }
 
 /**

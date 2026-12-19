@@ -3,11 +3,11 @@
  * Compose window. Opening one resumes it; Delete draft deletes it, with Undo.
  */
 import { useEffect, useId, useRef } from 'react'
-import { Button, menuAction, useContextMenu, useToast } from '@liberation-data/desk/react'
+import { Button, menuAction, useCommand, useContextMenu, useToast } from '@liberation-data/desk/react'
 import { Icon } from './icons'
 import { closedDrafts, draftRoute, drafts as appDrafts, textOf, useDrafts } from './drafts'
 import type { Draft, DraftInput, Drafts } from './drafts'
-import { When } from './ui'
+import { Commands, CONVERSATION_COMMANDS, When } from './ui'
 
 /** Who a draft goes to, as its row shows it. */
 export const draftTo = (d: Draft): string => d.to.trim() || 'No recipients'
@@ -42,9 +42,14 @@ function DraftRow({ draft, onOpen, onDelete: deleteIt }: { readonly draft: Draft
   const onDelete = () => {
     const li = row.current
     const next = (li?.nextElementSibling ?? li?.previousElementSibling)?.querySelector<HTMLElement>('.draft-open') ?? li?.closest('.list-pane')?.querySelector<HTMLElement>('.list')
+    // Before the row goes: with the keyboard nowhere, a second press would act on the conversation below.
+    // Not scrolled to: it takes this row's place, and a scroll first would put another draft's button under the pointer.
+    next?.focus({ preventScroll: true })
     deleteIt()
-    setTimeout(() => next?.focus())
   }
+  // With the keyboard here the menus and their keys act on this draft, or are off (#96).
+  useCommand(Commands.trash, onDelete, { at: row })
+  for (const command of CONVERSATION_COMMANDS) useCommand(command, () => {}, { at: row, enabled: false })
   const { target, menu } = useContextMenu({
     label: 'Draft',
     items: () => [menuAction('Open', onOpen), menuAction('Delete draft', onDelete)],
@@ -54,7 +59,9 @@ function DraftRow({ draft, onOpen, onDelete: deleteIt }: { readonly draft: Draft
   // describes it, so a screen reader still tells the drafts apart.
   const about = useId()
   return (
-    <li ref={row} className="draft-row" data-draft={draft.id} {...target}>
+    // Takes the focus its closing menu gives back, and a click beside its words, and passes it to its button: left
+    // nowhere, the keys would act on the conversation below (#96). Without a scroll, which would shut the menu opening.
+    <li ref={row} className="draft-row" data-draft={draft.id} tabIndex={-1} onFocus={e => e.target === e.currentTarget && e.currentTarget.querySelector<HTMLElement>('.draft-open')?.focus({ preventScroll: true })} {...target}>
       <button type="button" className="draft-open" aria-label="Open draft" aria-describedby={`${about}-line ${about}-subject`}
         // A double-click, as opens a draft in the list below, is one: its row goes as it opens, and the second press would open the next.
         onClick={e => e.detail <= 1 && onOpen()}

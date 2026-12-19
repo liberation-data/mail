@@ -80,7 +80,7 @@ class ApiDraftsTest {
 
     private fun send(port: Int, retry: Boolean = false) = call(
         port, "POST", "/api/send",
-        """{"to":"tess@example.org","subject":"Re: Hi","text":"Hello","html":"<p>Hello</p>","sendId":"$sendId","draft":"$draftId"${if (retry) ""","retry":true""" else ""}}""",
+        """{"to":"tess@example.org","subject":"Re: Hi","text":"Hello","html":"<p>Hello Tess</p>","sendId":"$sendId","draft":"$draftId"${if (retry) ""","retry":true""" else ""}}""",
     )
 
     @Test

@@ -1299,8 +1299,8 @@ img.quicklook-picture.photo {
 .compose-fields {
   display: flex;
   flex-direction: column;
-  gap: var(--desk-space-2);
-  padding: var(--desk-space-4) var(--desk-space-4) var(--desk-space-2);
+  gap: var(--desk-field-gap);
+  padding: var(--desk-space-4) var(--desk-space-4) var(--desk-field-gap);
 }
 
 .compose-body {
@@ -1481,15 +1481,16 @@ img.quicklook-picture.photo {
 .draft-when { flex: none; color: var(--desk-muted); font-size: var(--desk-text-small); font-variant-numeric: tabular-nums; }
 .draft-subject { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .draft-words { color: var(--desk-muted); }
+/* The Outbox: messages waiting to go, or not sent. In a narrow list the buttons go under the words, which are read first. */
 .outbox-list { list-style: none; margin: 0; padding: 0; overflow: auto; flex: 1; }
 .outbox-empty { margin: var(--desk-space-4); color: var(--desk-muted); }
-.outbox-row { display: flex; align-items: center; gap: var(--desk-space-3); padding: var(--desk-space-3) var(--desk-space-4); border-bottom: 1px solid var(--desk-rule); }
-.outbox-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: var(--desk-space-1); }
+.outbox-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--desk-space-3); padding: var(--desk-space-3) var(--desk-space-4); border-bottom: 1px solid var(--desk-rule); }
+.outbox-text { flex: 1 1 12rem; min-width: 0; display: flex; flex-direction: column; gap: var(--desk-space-1); }
 .outbox-to { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .outbox-subject { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .outbox-status { color: var(--desk-muted); font-variant-numeric: tabular-nums; }
 .outbox-status.bad { color: var(--desk-bad); }
-.outbox-actions { display: flex; gap: var(--desk-space-2); flex: none; }
+.outbox-actions { display: flex; gap: var(--desk-space-2); flex: none; margin-left: auto; }
 
 /* First run: no account yet. One thing to do (HIG §8). */
 .welcome {
