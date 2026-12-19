@@ -364,13 +364,14 @@ export function MailWindow({
 
   // Where Mail is, kept as it changes for the next time it opens: not a search, but the mailbox behind it as it was. Of
   // Media, the Outbox and Drafts only the place; and no message of an account being signed out of (its mail goes next).
+  // Nor before the place has come: waiting for the first sign-in is not being left in an Inbox with nothing selected.
   const gone = (id: string) => {
     const of = threadById(id)?.account
     return Boolean(accounts && of && !signedIn.some(email => email.toLowerCase() === of))
   }
   const placeNow = showOutbox ? 'outbox' : placeId(view, account)
   const threadsNow = selectedRow && !showOutbox && view !== 'media' && view !== 'drafts' ? rowThreads(selectedRow).filter(id => !gone(id)).join('\n') : ''
-  const keeps = SOURCE === 'service' && !opened && !filters && !returning
+  const keeps = SOURCE === 'service' && !opened && !filters && !returning && placeLoaded
   useEffect(() => {
     if (keeps) keepWhereLeft({ place: placeNow, threads: threadsNow ? threadsNow.split('\n') : [] })
   }, [keeps, placeNow, threadsNow])
@@ -441,6 +442,8 @@ export function MailWindow({
     setAccount(null)
     setUnreadOnly(false)
     theirs()
+    // The message Mail opened on, asked for: read now, as in `open`.
+    if (broughtBack && rowHolding([selectedRow!], t.id)) read()
     setBack(NONE)
     setAnchor(anchorInPlace(t))
     rowEvent({ kind: 'place' })

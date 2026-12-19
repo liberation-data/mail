@@ -186,6 +186,49 @@ describe('Mail opens where it was left', () => {
     expect(selected()).toEqual(['in5'])
   })
 
+  it('clicked first, then scrolled: the next page is asked for all the same', async () => {
+    pageSize = 2
+    leave('inbox', 'in5')
+    await start()
+    fireEvent.pointerDown(row('in5'))
+    fireEvent.click(row('in5'))
+    await settle()
+    expect(asked.filter(a => a.includes('before='))).toEqual([])
+    // At the list's very end a wheel scrolls nothing, so no scroll event asks for it.
+    fireEvent.wheel(screen.getByRole('listbox'), { deltaY: 40 })
+    await settle()
+    expect(asked.filter(a => a.includes('before='))).toHaveLength(1)
+    // Once: from then on the list's own scrolling asks.
+    fireEvent.wheel(screen.getByRole('listbox'), { deltaY: 40 })
+    await settle()
+    expect(asked.filter(a => a.includes('before='))).toHaveLength(1)
+  })
+
+  it('gone on from with a key: the mail between comes in with its row still in view', async () => {
+    pageSize = 2
+    leave('inbox', 'in5')
+    await start()
+    const list = screen.getByRole('listbox')
+    scrolled.length = 0
+    fireEvent.keyDown(list, { key: 'ArrowDown' })
+    await settle()
+    expect(rows().map(r => short(r.dataset.thread))).toEqual(['in0', 'in1', 'in2', 'in3', 'in5'])
+    expect([selected(), [...new Set(scrolled.map(short))]]).toEqual([['in5'], ['in5']])
+    // That scroll asks for the next page, until none is missing above it.
+    fireEvent.scroll(list)
+    await settle()
+    fireEvent.keyDown(list, { key: 'ArrowUp' })
+    await settle()
+    expect(selected()).toEqual(['in4'])
+    // Scrolled by hand from then on, the list is left where it is.
+    fireEvent.wheel(list, { deltaY: -40 })
+    scrolled.length = 0
+    const { refreshThreads } = await import('./source')
+    mail.push({ id: `gmail:${ADA}:t:new`, place: 'inbox', minute: 900 })
+    await act(() => refreshThreads([`gmail:${ADA}:t:new`]))
+    expect(scrolled).toEqual([])
+  })
+
   it('a message gone, or moved to another place: the mailbox with nothing selected, then or later', async () => {
     leave('inbox', 'nowhere')
     await start()
@@ -274,6 +317,21 @@ describe('Mail opens where it was left', () => {
     await settle()
     expect([selected(), unread('in2'), markedRead()]).toEqual([['in2'], true, 0])
     fireEvent.click(row('in2'))
+    await settle()
+    expect([selected(), unread('in2'), markedRead()]).toEqual([['in2'], false, 1])
+  })
+
+  it('asked for from a person’s page, it is read', async () => {
+    mail[2]!.unread = true
+    leave('inbox', 'in2')
+    const { desk } = await start()
+    act(() => {
+      const id = desk.openInstance('person', { route: 'zoe@example.net' })
+      desk.setRoute(id, 'zoe@example.net')
+    })
+    await settle()
+    expect(unread('in2')).toBe(true)
+    fireEvent.click(document.querySelectorAll('.person-threads button')[2]!)
     await settle()
     expect([selected(), unread('in2'), markedRead()]).toEqual([['in2'], false, 1])
   })
@@ -391,6 +449,23 @@ describe('Mail opens where it was left', () => {
       await start()
       expect([heading(), selected()]).toEqual(['Inbox', ['in0']])
     }
+  })
+
+  it('the first sign-in opens as the first time: nowhere was left while Mail only waited for one', async () => {
+    accounts = []
+    const real = vi.mocked(fetch).getMockImplementation()!
+    vi.mocked(fetch).mockImplementation(async (url, init) => (!accounts.length && String(url).startsWith('/api/threads') ? new Response('{}', { status: 503 }) : real(url, init)))
+    await start()
+    expect(screen.queryByLabelText('Search mail')).toBeNull()
+    accounts = [ADA]
+    const { refreshAccounts } = await import('./accounts')
+    const { loadFromService } = await import('./source')
+    await act(async () => {
+      await refreshAccounts()
+      await loadFromService()
+    })
+    await settle()
+    expect([heading(), selected()]).toEqual(['Inbox', ['in0']])
   })
 
   it('the made-up mail opens on its welcome, and keeps nothing', async () => {

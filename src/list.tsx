@@ -118,22 +118,29 @@ export function MessageList({ threads, selected, selectedRow = null, onSelect, t
   const rows = listRows(threads, top)
   const shown = shownRow(rows, selected, selectedRow)
 
-  // Keep the chosen row in view as the arrow keys move; the row Mail opened on, as rows come in too (`hold`).
-  const moved = useRef(false)
+  // Keep the chosen row in view as the arrow keys move; the row Mail opened on, as rows come in too (`hold`), and after
+  // it for as long as the person goes by arrow keys: they go on from the chosen row, so it must not be pushed out of sight.
+  const moved = useRef<'scroll' | 'arrow' | null>(null)
   const held = () => hold && !moved.current
   const toChosen = () => list.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' })
   useLayoutEffect(() => void toChosen(), [shown])
-  useLayoutEffect(() => void (held() && toChosen()), [threads])
+  useLayoutEffect(() => void ((held() || moved.current === 'arrow') && toChosen()), [threads])
+  // Pages held back (`hold`) and not asked for since, though the row was clicked or another chosen.
+  const owed = useRef(false)
+  useEffect(() => {
+    if (hold) owed.current = true
+  }, [hold])
   const nearEnd = (el: HTMLElement) => {
     if (onEndReached && el.scrollTop + el.clientHeight > el.scrollHeight - Math.max(800, el.clientHeight * 3)) onEndReached()
   }
   /** The person moves in the list: a row held at its very end can't be scrolled past, so more is asked for here. */
-  const move = (el: HTMLElement) => {
-    if (!held()) return
-    moved.current = true
+  const move = (el: HTMLElement, by: 'scroll' | 'arrow') => {
+    if (held() || moved.current) moved.current = by
+    if (!owed.current) return
+    owed.current = false
     // The browser keeps the row it was scrolled to in place as rows come in above it: a scroll, however small, makes that
     // the first row in sight, so the next page comes in below what is being read.
-    el.scrollTop -= 1
+    if (by === 'scroll') el.scrollTop -= 1
     nearEnd(el)
   }
 
@@ -160,7 +167,7 @@ export function MessageList({ threads, selected, selectedRow = null, onSelect, t
       tabIndex={0}
       aria-activedescendant={shown ? `row-${shown}` : undefined}
       onKeyDown={e => {
-        move(e.currentTarget)
+        move(e.currentTarget, /^(Arrow(Up|Down)|Home|End)$/.test(e.key) ? 'arrow' : 'scroll')
         if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) menuFor.current = null
         context.target.onKeyDown(e)
         if (!e.defaultPrevented) onKeyDown(e)
@@ -171,14 +178,16 @@ export function MessageList({ threads, selected, selectedRow = null, onSelect, t
       }}
       onPointerDown={e => {
         // The scroll bar, or a row: nothing more is asked for yet, as rows coming in would move what is being pressed.
-        moved.current = true
+        moved.current = 'scroll'
         context.target.onPointerDown(e)
       }}
-      onWheel={e => move(e.currentTarget)}
+      onWheel={e => move(e.currentTarget, 'scroll')}
       data-desk-context-menu
       // The next page is asked for three screens ahead, so a fling runs on into it rather than into the end.
       onScroll={e => {
-        if (!held()) nearEnd(e.currentTarget)
+        if (held()) return
+        owed.current = false
+        nearEnd(e.currentTarget)
       }}
     >
       {top.length ? (
