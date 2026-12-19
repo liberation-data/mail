@@ -110,8 +110,8 @@ class ApiServerTest {
         assertEquals(mapOf("email" to "ada@example.org", "name" to "Ada"), messages[0]["from"])
         // A recipient's name comes from the Person node.
         assertEquals(listOf(mapOf("email" to "me@example.com", "name" to "Me")), messages[0]["to"])
-        assertEquals("1970-01-01T00:00:03Z", (t["latest"] as Map<String, Any?>)["at"])
-        assertEquals(3000, body["next"])
+        assertEquals("1970-01-01T00:00:03.000Z", (t["latest"] as Map<String, Any?>)["at"])
+        assertEquals("3000:" + Ids.thread(acct, "t1"), body["next"])
         assertEquals(2, body["total"])
 
         val page2 = get("/api/threads?place=inbox&limit=1&before=3000").second["threads"] as List<Map<String, Any?>>
@@ -141,9 +141,9 @@ class ApiServerTest {
         assertEquals(true, body["through"])
         // t1, n1 to n70 (as old as n69), and 50 after.
         assertEquals(listOf(Ids.thread(acct, "t1")) + (1..68).map { Ids.thread(acct, "n$it") }, ids(body).take(69))
-        assertEquals(setOf(Ids.thread(acct, "n69"), Ids.thread(acct, "n70")), ids(body).subList(69, 71).toSet())
+        assertEquals(listOf(Ids.thread(acct, "n70"), Ids.thread(acct, "n69")), ids(body).subList(69, 71))
         assertEquals(71 + 50, ids(body).size)
-        val after = ids(get("/api/threads?place=inbox&limit=20&before=${body["next"]}").second)
+        val after = ids(get("/api/threads?place=inbox&limit=20&before=${enc(body["next"] as String)}").second)
         assertEquals(Ids.thread(acct, "n121"), after.first())
         // A row's threads: its newest, as that is where the row is. Near the top, no fewer than a page.
         assertEquals(1 + 30 + 50, ids(page("${t("n300")},${t("gone")},${t("n30")}")).size)
@@ -154,7 +154,7 @@ class ApiServerTest {
         for (b in listOf(page(t("n500")), page(t("t2")), page(t("gone")))) {
             assertEquals(false, b["through"])
             assertEquals(plain, ids(b))
-            assertEquals(2881, b["next"])
+            assertEquals("2881:" + Ids.thread(acct, "n19"), b["next"])
         }
         assertEquals(20, ids(page(t("n69"), "&limit=20&before=2890")).size)
         assertFalse("through" in get("/api/threads?place=inbox&limit=20").second)

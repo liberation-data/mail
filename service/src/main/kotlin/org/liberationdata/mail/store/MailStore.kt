@@ -1072,16 +1072,17 @@ class MailStore(file: Path) : AutoCloseable {
 
     // ---- reads for the API ----------------------------------------------------------------------------------------
 
-    /** The threads a place lists, newest first, before [before] (epoch millis) when given. */
-    fun threads(account: String, place: Place, limit: Int, before: Long?): List<ThreadNode> {
-        val where = placeWhere(place)
+    /** The threads a place lists, newest first and of one time by id ([PageCursor.NEWEST_FIRST]), after [after] when given. */
+    fun threads(account: String, place: Place, limit: Int, after: PageCursor?): List<ThreadNode> {
+        // No bound on the first page: it is checked against every row, and ordering by id as well costs about as much.
+        val from = if (after == null) "t.lastAt IS NOT NULL" else "(t.lastAt < \$at OR (t.lastAt = \$at AND t.id < \$id))"
         return pm.query(
             QuerySpecification.withStatement(
                 """
-                MATCH (t:Thread) WHERE t.account = ${'$'}account AND $where AND t.lastAt < ${'$'}before
-                RETURN properties(t) ORDER BY t.lastAt DESC LIMIT ${'$'}limit
+                MATCH (t:Thread) WHERE t.account = ${'$'}account AND ${placeWhere(place)} AND $from
+                RETURN properties(t) ORDER BY t.lastAt DESC, t.id DESC LIMIT ${'$'}limit
                 """.trimIndent(),
-            ).bind(mapOf("account" to account, "before" to (before ?: Long.MAX_VALUE), "limit" to limit)).transform(ThreadNode::class.java),
+            ).bind(mapOf("account" to account, "at" to after?.at, "id" to after?.id, "limit" to limit)).transform(ThreadNode::class.java),
         )
     }
 
@@ -1294,7 +1295,7 @@ class MailStore(file: Path) : AutoCloseable {
      * [accounts]' listed files, newest first by their message's time and then by id, those after [after] (a time and
      * an id, the last file of the batch before) when given: Media's files, a batch at a time ([org.liberationdata.mail.search.MediaSearch]).
      */
-    fun listedFiles(accounts: Collection<String>, after: Pair<Long, String>?, limit: Int): List<AttachmentNode> {
+    fun listedFiles(accounts: Collection<String>, after: PageCursor?, limit: Int): List<AttachmentNode> {
         if (accounts.isEmpty()) return emptyList()
         return pm.query(
             QuerySpecification.withStatement(
@@ -1303,7 +1304,7 @@ class MailStore(file: Path) : AutoCloseable {
                   AND (a.at < ${'$'}at OR (a.at = ${'$'}at AND a.id < ${'$'}id))
                 RETURN properties(a) ORDER BY a.at DESC, a.id DESC LIMIT ${'$'}n
                 """.trimIndent(),
-            ).bind(mapOf("accounts" to accounts.toList(), "at" to (after?.first ?: Long.MAX_VALUE), "id" to (after?.second ?: ""), "n" to limit))
+            ).bind(mapOf("accounts" to accounts.toList(), "at" to (after?.at ?: Long.MAX_VALUE), "id" to (after?.id ?: ""), "n" to limit))
                 .transform(AttachmentNode::class.java),
         )
     }

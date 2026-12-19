@@ -2,15 +2,16 @@
  * The selection rules (selection.ts) driven as the window drives them, over sequences of events, against the invariant
  * of issue #36: Mail never selects (and so never reads) a conversation the person didn't choose, except the first row
  * of a place they opened, once, and the row below after their own removal in this list. A search picks nothing by
- * itself; a click always selects.
+ * itself; a click always selects. Leaving a search selects what was selected before it, or the row that took its place
+ * when the person took it out, and reads nothing (issue #110).
  *
- * `Sim` mirrors mailWindow.tsx: its event handlers (goTo → `opening`, a click → `anchorOn`, Trash → `anchorLeaving`)
- * and, after each, its effects until they settle (the list-change effect letting go of `next`, then `settled`). The
+ * `Sim` mirrors mailWindow.tsx: its event handlers (goTo → `opening`, a click → `choosing`, Trash → `leavingBehind` and `anchorLeaving`)
+ * and, after each, its effects until they settle (the list-change effect letting go of `next` and `behind`, then `settled`). The
  * oracle beside it tracks only what the person did, never the anchor.
  */
 import { describe, expect, it } from 'vitest'
 import type { Anchor } from './selection'
-import { anchorLeaving, anchorOn, listKey, opening, placeId, rowsPending, selectedIn, settled, unchosen } from './selection'
+import { anchorLeaving, anchorOn, cameBack, choosing, leavingBehind, listKey, opening, placeId, rowsPending, selectedIn, settled, unchosen } from './selection'
 
 type Base = 'inbox' | 'trash'
 
@@ -32,6 +33,11 @@ class Sim {
   /** A list the person opened and no row of it picked yet. */
   opened: string | null
   selected: string | null = null
+  /** What opening it marked read, in order. */
+  read: string[] = []
+  /** While searching: what the person had chosen in the place before, and what was selected there, or took its place. */
+  private before = new Set<string>()
+  private behind: { list: string; selected: string | null; gone: string[]; chose: boolean } | null = null
   private changes: string
 
   constructor(loading: Base[] = []) {
@@ -47,7 +53,9 @@ class Sim {
 
   list = () => listKey(placeId(this.view, this.account), this.query, 'all', this.unreadOnly)
   ids(): string[] {
-    if (this.query) return [...this.mail.inbox, ...this.mail.trash].filter(id => id.includes(this.query))
+    return this.query ? [...this.mail.inbox, ...this.mail.trash].filter(id => id.includes(this.query)) : this.inPlace()
+  }
+  inPlace(): string[] {
     const rows = this.mail[this.view].filter(id => this.account === null || id.startsWith('ada'))
     return this.unreadOnly ? rows.filter(id => this.unread.has(id)) : rows
   }
@@ -60,15 +68,17 @@ class Sim {
     for (let i = 0; i < 10; i++) {
       const ids = this.ids()
       const list = this.list()
+      const was = this.selected
       this.selected = selectedIn(ids, this.anchor, list, this.pending())
+      if (this.selected && this.selected !== was && !cameBack(this.anchor, list)) this.read.push(this.selected)
       this.check(ids, list)
       let a = this.anchor
       const key = this.changeKey()
       if (key !== this.changes) {
         this.changes = key
-        if (a.next) a = { ...a, next: null }
+        if (a.next || a.behind) a = { ...a, next: null, behind: null }
       }
-      a = settled(ids, a, list, this.pending())
+      a = settled(ids, a, list, this.pending(), this.inPlace())
       if (a === this.anchor) return
       this.anchor = a
     }
@@ -92,6 +102,7 @@ class Sim {
 
   // Events, as the window's handlers do them.
   open(view: Base, account: string | null = null) {
+    this.behind = null
     this.query = ''
     this.view = view
     this.account = account
@@ -104,6 +115,7 @@ class Sim {
   show(id: string) {
     const base = (['inbox', 'trash'] as const).find(b => this.mail[b].includes(id))
     if (!base) return
+    this.behind = null
     this.query = ''
     this.view = base
     this.account = null
@@ -116,7 +128,8 @@ class Sim {
   click(at: number) {
     const id = this.ids()[at]
     if (!id) return
-    this.anchor = anchorOn(id, this.list())
+    this.anchor = choosing(this.anchor, id, this.list())
+    if (this.behind) this.behind.chose = true
     this.legit = new Set([id])
     this.render()
     expect(this.selected).toBe(id)
@@ -127,17 +140,34 @@ class Sim {
   }
   toggleUnread() {
     this.unreadOnly = !this.unreadOnly
+    // Another list behind the search: nothing to come back to.
+    this.behind = null
     this.render()
   }
   type(words: string) {
+    if (!this.query) {
+      this.behind = { list: this.list(), selected: this.selected, gone: [], chose: false }
+      this.before = new Set(this.legit)
+    }
     this.query = words
     this.render()
   }
   escape() {
+    if (!this.query) return
     this.query = ''
+    for (const id of this.before) this.legit.add(id)
+    const read = [...this.read]
     this.render()
+    const { behind } = this
+    this.behind = null
+    expect(this.read).toEqual(read)
+    if (behind?.list !== this.list()) return
+    const there = behind.selected !== null && this.ids().includes(behind.selected)
+    if (there && behind.chose) expect(this.selected).not.toBeNull()
+    else if (there) expect(this.selected).toBe(behind.selected)
   }
   signOut() {
+    if (this.account !== null) this.behind = null
     this.account = null
     this.render()
   }
@@ -170,12 +200,27 @@ class Sim {
     this.render()
   }
   trash() {
-    const s = this.selected
+    if (this.selected) this.trashRow(this.selected)
+  }
+  /** Trash on a row, selected or not (a swipe, its menu). */
+  trashRow(s: string | undefined) {
     if (!s || !this.mail.inbox.includes(s)) return
-    const ids = this.ids()
-    this.anchor = anchorLeaving(ids, this.anchor, this.list())
-    const at = ids.indexOf(s)
-    for (const n of [ids[at + 1] ?? ids[at - 1]]) if (n) this.legit.add(n)
+    const below = (ids: string[]) => ids[ids.indexOf(s) + 1] ?? ids[ids.indexOf(s) - 1] ?? null
+    if (this.query) this.anchor = leavingBehind(this.inPlace(), this.anchor, this.inPlace().find(id => id === s))
+    if (this.behind && this.inPlace().includes(s) && this.before.has(s)) {
+      const next = below(this.inPlace())
+      if (next) this.before.add(next)
+      if (this.behind.selected === s) {
+        this.behind.gone.push(s)
+        this.behind.selected = next
+      }
+    }
+    if (s === this.selected) {
+      const ids = this.ids()
+      this.anchor = anchorLeaving(ids, this.anchor, this.list())
+      const next = below(ids)
+      if (next) this.legit.add(next)
+    }
     this.lastTrashed = { id: s, at: this.mail.inbox.indexOf(s) }
     this.mail.inbox = this.mail.inbox.filter(x => x !== s)
     this.mail.trash = [s, ...this.mail.trash]
@@ -187,6 +232,9 @@ class Sim {
     this.lastTrashed = null
     this.mail.trash = this.mail.trash.filter(x => x !== t.id)
     this.mail.inbox.splice(t.at, 0, t.id)
+    if (this.behind?.gone.at(-1) === t.id) this.behind.selected = this.behind.gone.pop()!
+    // Taken out before the search: that one or the one gone on to from it, whichever the list then has.
+    else if (this.behind && this.anchor.behind?.id === t.id) this.behind.selected = null
     this.render()
   }
 }
@@ -212,6 +260,7 @@ const events: Record<string, Step> = {
   'chosen archived elsewhere': s => s.syncRemove(s.selected),
   'chosen read elsewhere': s => s.readElsewhere(s.selected),
   Trash: s => s.trash(),
+  'swipe the 1st row to the Trash': s => s.trashRow(s.ids()[0]),
   Undo: s => s.undo(),
 }
 const names = Object.keys(events)
@@ -250,6 +299,21 @@ describe('the selection over sequences of events (issue #36)', () => {
     [['click 2nd row', 'Trash'], 'a2'],
     [['click 2nd row', 'Trash', 'Undo'], 'ada1'],
     [['open Trash', 'Trash first page', 'chosen archived elsewhere', 'mail arrives in Trash'], null],
+    // Back from a search (issue #110): what was selected before it, or the row that took its place.
+    [['Trash', 'type a search', 'Escape'], 'ada1'],
+    [['Trash', 'type more', 'Escape'], 'ada1'],
+    [['Trash', 'type more', 'type a search', 'Escape', 'Undo'], 'a1'],
+    [['type a search', 'Trash', 'Escape'], 'ada1'],
+    [['type a search', 'Trash', 'swipe the 1st row to the Trash', 'Escape'], 'a2'],
+    [['type a search', 'Trash', 'Undo', 'Escape'], 'a1'],
+    [['type a search', 'swipe the 1st row to the Trash', 'Escape'], 'ada1'],
+    [['click 2nd row', 'type more', 'swipe the 1st row to the Trash', 'Escape'], 'ada1'],
+    [['click 2nd row', 'type more', 'Trash', 'Escape'], 'a2'],
+    [['type a search', 'click 2nd row', 'Escape'], 'ada1'],
+    [['open Trash', 'Trash first page', 'type more', '↓ from search', 'Escape'], 't1'],
+    [['Trash', 'type more', 'chosen archived elsewhere', 'Escape'], null],
+    [['type a search', 'chosen archived elsewhere', 'Escape'], null],
+    [['Trash', 'type a search', 'open Inbox'], 'ada1'],
   ] as [string[], string | null][])('%j selects %s', (sequence, expected) => {
     const s = run(sequence, ['trash'])
     if (expected === 'n' || expected === 'tn') expect(s.selected?.startsWith(expected)).toBe(true)
@@ -274,8 +338,17 @@ describe('the selection over sequences of events (issue #36)', () => {
     expect(s.selected).toBe('a1')
   })
 
+  it('back from a search, what took the place of the one taken out there isn’t read until it is chosen', () => {
+    // Still a result, in the Trash: the search stays on it.
+    const s = run(['type a search', 'Trash', 'Escape'])
+    expect([s.selected, s.read]).toEqual(['ada1', ['a1']])
+    s.click(1)
+    s.click(0)
+    expect(s.read).toEqual(['a1', 'a2', 'ada1'])
+  })
+
   // Every sequence of up to four events, from the window starting with Trash's first page still to come: about
-  // 137,000 sequences, each checked after every render.
+  // 168,000 sequences, each checked after every render.
   it('never selects a conversation the person did not choose, in any sequence of four events', () => {
     let count = 0
     const walk = (prefix: string[]) => {
@@ -288,5 +361,15 @@ describe('the selection over sequences of events (issue #36)', () => {
     }
     walk([])
     expect(count).toBeGreaterThan(100_000)
+  })
+
+  it('leaves a search as it should, after any four events in one', () => {
+    const inside = names.filter(n => n !== 'Escape' && !n.startsWith('open') && n !== 'Trash first page')
+    const walk = (prefix: string[], left: number) => {
+      fresh = 0
+      run([...prefix, 'Escape'])
+      if (left) for (const n of inside) walk([...prefix, n], left - 1)
+    }
+    for (const start of [['type a search'], ['Trash', 'type more'], ['click 2nd row', 'type more']]) walk(start, 4)
   })
 })

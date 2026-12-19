@@ -49,13 +49,14 @@ describe('Mail opens where it was left', () => {
     const shown = mail.filter(t => accounts.includes(t.account ?? ADA))
     const common = { me: accounts[0] ?? null, mine: accounts }
     if (q.has('ids')) return { ...common, threads: shown.filter(t => q.get('ids')!.split(',').includes(t.id)).map(made), next: null }
-    const all = shown.filter(t => t.place === q.get('place')).sort((a, b) => b.minute - a.minute)
-    const from = all.filter(t => !q.has('before') || t.minute < Number(q.get('before')))
+    const all = shown.filter(t => t.place === q.get('place')).sort((a, b) => b.minute - a.minute || (a.id < b.id ? 1 : -1))
+    const cursor = (t: Made) => `${t.minute}:${t.id}`
+    const from = all.slice(all.findIndex(t => cursor(t) === q.get('before')) + 1)
     const at = most === null ? -1 : all.findIndex(t => q.get('through')?.split(',').includes(t.id))
     const size = at >= 0 && at < most! ? Math.max(pageSize, at + 2) : pageSize
     const threads = from.slice(0, size)
     return {
-      ...common, threads: threads.map(made), next: from.length > size ? threads.at(-1)!.minute : null, total: all.length,
+      ...common, threads: threads.map(made), next: from.length > size ? cursor(threads.at(-1)!) : null, total: all.length,
       totals: Object.fromEntries(accounts.map(a => [a, all.filter(t => (t.account ?? ADA) === a).length])),
     }
   }
@@ -356,6 +357,97 @@ describe('Mail opens where it was left', () => {
     mail[1]!.place = 'trash'
     await key('Backspace', {})
     expect([selected(), scrolled.map(short)]).toEqual([['in2'], ['in2']])
+  })
+
+  /** Searches for `value`; '' leaves the search. */
+  const searchFor = async (value: string) => {
+    fireEvent.change(screen.getByLabelText('Search mail'), { target: { value } })
+    await settle()
+  }
+  /** The service finds these, whatever the words. */
+  const finds = (...at: number[]) => {
+    const real = vi.mocked(fetch).getMockImplementation()!
+    const hits = () => at.map(i => ({ thread: made(mail[i]!), score: 9 - i, passage: 'Hello', from: null, at: null }))
+    vi.mocked(fetch).mockImplementation(async (url, init) => (String(url).startsWith('/api/search') ? Response.json({ hits: hits() }) : real(url, init)))
+  }
+
+  it('a message chosen in a search, below the pages loaded: leaving it, one run of rows to the message, kept in sight (issue #109)', async () => {
+    pageSize = 2
+    finds(3)
+    let inSight = true
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(() => (inSight ? { top: 0, bottom: 10 } : { top: 0, bottom: 0 }) as DOMRect)
+    const chosen = async () => {
+      localStorage.clear()
+      await start()
+      await searchFor('elsewhere')
+      await waitFor(() => expect(rows()).toHaveLength(1))
+      fireEvent.click(row('in3'))
+      const letGo = hold('/api/threads?place=inbox&limit=100&through=')
+      await searchFor('')
+      // Scrolled to its end: the pages above the message aren't asked for one by one.
+      fireEvent.scroll(screen.getByRole('listbox'))
+      await settle()
+      expect([pagesAfter(), listedNow(), selected()]).toEqual([0, ['in0', 'in1', 'in3'], ['in3']])
+      scrolled.length = 0
+      return async () => {
+        await letGo()
+        held = []
+      }
+    }
+    await (await chosen())()
+    expect([listedNow(), selected(), scrolled.map(short)]).toEqual([['in0', 'in1', 'in2', 'in3', 'in4'], ['in3'], ['in3']])
+    fireEvent.scroll(screen.getByRole('listbox'))
+    await settle()
+    expect([pagesAfter(), listedNow().at(-1)]).toEqual([1, 'in5'])
+    // Here now: a search over it and back asks for nothing.
+    await searchFor('elsewhere')
+    await searchFor('')
+    expect(asked.filter(a => a.includes('through='))).toHaveLength(1)
+
+    // The person scrolls away before they come: the list stays where it is.
+    const letGo = await chosen()
+    inSight = false
+    await letGo()
+    expect([listedNow(), selected(), scrolled]).toEqual([['in0', 'in1', 'in2', 'in3', 'in4'], ['in3'], []])
+  })
+
+  it('one chosen in a search further down than the service reaches stays selected and open, the list paged as before', async () => {
+    pageSize = 2
+    most = 3
+    finds(4)
+    await start()
+    await searchFor('elsewhere')
+    await waitFor(() => expect(rows()).toHaveLength(1))
+    fireEvent.click(row('in4'))
+    await searchFor('')
+    expect([listedNow(), selected(), pagesAfter()]).toEqual([['in0', 'in1', 'in2', 'in3', 'in4'], ['in4'], 1])
+    expect(reading()).toContain('in4')
+  })
+
+  it('leaving a search selects what was selected before it, or the row that took its place, and reads nothing (issue #110)', async () => {
+    mail[1]!.unread = mail[2]!.unread = mail[3]!.unread = true
+    finds(1, 5)
+    await start()
+    const trash = async (at: number) => {
+      mail[at]!.place = 'trash'
+      fireEvent.keyDown(document.body, { key: 'Backspace', code: 'Backspace', ctrlKey: true })
+      await settle()
+    }
+    await trash(0)
+    expect([selected(), unread('in1')]).toEqual([['in1'], false])
+    await searchFor('nothing at all like it')
+    await searchFor('')
+    expect([selected(), left()!.threads.map(short)]).toEqual([['in1'], ['in1']])
+    // Taken out in the search: the one below it in the Inbox, not the next result, and unread until it is chosen.
+    await searchFor('elsewhere')
+    await waitFor(() => expect(selected()).toEqual(['in1']))
+    await trash(1)
+    const marked = markedRead()
+    await searchFor('')
+    expect([selected(), unread('in2'), markedRead(), left()!.threads.map(short)]).toEqual([['in2'], true, marked, ['in2']])
+    fireEvent.click(row('in2'))
+    await settle()
+    expect(unread('in2')).toBe(false)
   })
 
   it('where nothing was left, rows coming in don’t scroll the list, though clicked and gone on from with a key', async () => {
