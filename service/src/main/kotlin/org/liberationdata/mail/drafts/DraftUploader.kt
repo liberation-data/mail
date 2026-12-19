@@ -231,12 +231,15 @@ class DraftUploader(
 
     /**
      * The copy [h] of draft [id], at revision [rev], kept on the draft; the draft gone meanwhile (sent, discarded), its
-     * removal owed. Not when the account was signed out meanwhile: its copies stay in its Drafts, the only text left.
+     * removal owed. Not when the account was signed out meanwhile (this run stopped: perhaps signed in to again since):
+     * its copies stay in its Drafts, the only text left, listed as the server's drafts.
      */
     private fun record(id: String, h: CopyHandle, rev: Long) {
         val kept = store.updateDraft(id) { it.copy(serverAccount = account, serverId = h.id, serverMessage = h.message, serverMessageId = h.messageId, serverRev = rev, adopt = null) }
-        if (kept == null && store.account(account) != null) store.oweDraftRemoval(id, account, h.id, h.message, h.messageId)
         firstPending.remove(id)
+        // Read after the draft: a sign-out stops the run before it deletes the account's drafts.
+        if (kept == null && (stopped || store.account(account) == null)) return
+        if (kept == null) store.oweDraftRemoval(id, account, h.id, h.message, h.messageId)
         forgetStored(h)
     }
 
@@ -257,7 +260,8 @@ class DraftUploader(
     private fun moveAway(id: String): Unit = lock.withLock {
         val d = store.draft(id)?.takeIf { it.serverAccount == account && it.account != account } ?: return
         handleOf(d)?.let { server.remove(it) }
-        store.updateDraft(id) { it.copy(serverAccount = null, serverId = null, serverMessage = null, serverMessageId = null, serverRev = 0) }
+        // Only while the copy is still this account's: signed out meanwhile, the account it goes from may have made its own.
+        store.updateDraft(id) { if (it.serverAccount != account) it else it.copy(serverAccount = null, serverId = null, serverMessage = null, serverMessageId = null, serverRev = 0) }
         // The account it goes from now makes its copy.
         firstPending.remove(id)
     }
@@ -266,12 +270,13 @@ class DraftUploader(
         val d = store.draft(id)?.takeIf { it.adopt != null && it.serverId == null && it.serverMessageId == null } ?: return
         val m = store.messages(listOf(d.adopt!!)).firstOrNull()?.takeIf { it.account == account && d.account == account && Gmail.DRAFT in it.labelIds.orEmpty() && copyHoldsAll(it, d) }
         val h = m?.let { server.adopt(it) }
-        store.updateDraft(id) {
+        val kept = store.updateDraft(id) {
             if (h == null) it.copy(adopt = null)
             else it.copy(adopt = null, serverAccount = account, serverId = h.id, serverMessage = h.message, serverMessageId = h.messageId, serverRev = 0)
         }
-        // Now this computer's draft: listed once, as it.
-        if (m != null && h != null) store.deleteMessages(listOf(m.id), forget)
+        // Now this computer's draft: listed once, as it. Not when the draft went meanwhile (discarded, sent, signed out):
+        // then nothing took its place, and it stays the server's draft, listed.
+        if (m != null && h != null && kept != null) store.deleteMessages(listOf(m.id), forget)
     }
 
     /**

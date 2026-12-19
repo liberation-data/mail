@@ -1,10 +1,13 @@
 package org.liberationdata.mail.drafts
 
+import org.liberationdata.mail.gmail.GmailMessage
 import org.liberationdata.mail.gmail.Ids
+import org.liberationdata.mail.gmail.Mapping
 import org.liberationdata.mail.store.AccountNode
 import org.liberationdata.mail.store.DraftNode
 import org.liberationdata.mail.store.MailStore
 import org.liberationdata.mail.store.MessageNode
+import org.liberationdata.mail.store.Place
 import java.io.IOException
 import java.nio.file.Files
 import kotlin.test.AfterTest
@@ -32,6 +35,9 @@ class DraftUploaderTest {
     /** Run as a copy is being made: what happens here meanwhile. */
     private var meanwhile: () -> Unit = {}
 
+    /** What the server finds for a draft made elsewhere. */
+    private var adoptAs: CopyHandle? = null
+
     private val server = object : DraftServer {
         override fun state(h: CopyHandle) = if (h.id in copies) CopyState.SAME else CopyState.MISSING
         override fun find(messageId: String): CopyHandle? =
@@ -53,9 +59,14 @@ class DraftUploaderTest {
         }
         override fun remove(h: CopyHandle) {
             calls += "remove"
+            meanwhile()
             copies.remove(h.id)
         }
-        override fun adopt(message: MessageNode): CopyHandle? = null
+        override fun adopt(message: MessageNode): CopyHandle? {
+            calls += "adopt"
+            meanwhile()
+            return adoptAs
+        }
         override fun storedAs(h: CopyHandle): String? = null
     }
 
@@ -198,5 +209,60 @@ class DraftUploaderTest {
         assertEquals(setOf("c2"), copies.keys)
         assertEquals(other, store.draft(id)!!.serverAccount)
         assertEquals(2L, store.draft(id)!!.serverRev)
+    }
+
+    @Test
+    fun `signed out and in again while a copy is being made, no removal of it is owed, so the new run leaves it in the account's Drafts`() {
+        save(1, open = false)
+        // The run stops, the account's drafts here go with it, and it is signed in to again, all before the copy's answer.
+        meanwhile = {
+            uploader.close()
+            store.removeAccount(acct)
+            store.saveAccount(AccountNode(id = acct, provider = "gmail", email = "me@example.com"))
+        }
+        uploader.round()
+        assertEquals(listOf("create"), calls)
+        assertTrue(store.owedDraftRemovals(acct).isEmpty())
+        meanwhile = {}
+        DraftUploader(acct, store, server, log = { logged += it }, clock = { now }).round()
+        assertEquals(listOf("create"), calls)
+        assertEquals(1, copies.size)
+    }
+
+    @Test
+    fun `a draft discarded while the one made elsewhere it was opened from is being adopted leaves that one listed`() {
+        val made = GmailMessage("m-web", "gt-web", listOf("DRAFT"), "s", 1000, 100, "text/plain", mapOf("from" to "me@example.com", "subject" to "From the web", "message-id" to "<web-1@mail.gmail.com>"))
+        store.saveFetched(acct, listOf(Mapping.parse(acct, made)))
+        val message = store.messagesOf(listOf(store.threads(acct, Place.DRAFTS, 10, null).single().id)).single()
+        store.saveDraftIfNewer(DraftNode(id = id, rev = 1, account = acct, kind = "new", route = "new", subject = "From the web", html = "<p>v1</p>", modifiedAt = now, adopt = message.id))
+        adoptAs = CopyHandle("r-web", "m-web", "<web-1@mail.gmail.com>")
+        meanwhile = { store.removeDraft(id, org.liberationdata.mail.store.DraftTombstoneNode.DISCARDED, 1) }
+        uploader.round()
+        assertEquals(listOf("adopt"), calls)
+        // Not adopted: the server's draft is still its own, and listed.
+        assertEquals(1, store.threads(acct, Place.DRAFTS, 10, null).size)
+    }
+
+    @Test
+    fun `signed out of the account a draft's copy moves from while it is removed there, the copy made in the new one stays linked`() {
+        val other = Ids.account("other@example.com")
+        store.saveAccount(AccountNode(id = other, provider = "gmail", email = "other@example.com"))
+        val second = DraftUploader(other, store, server, log = { logged += it }, clock = { now })
+        save(1, open = false)
+        uploader.round()
+        save(2, open = false, account = other)
+        // While the old account removes its copy: it is signed out, and the new one makes its copy.
+        meanwhile = {
+            meanwhile = {}
+            uploader.close()
+            store.removeAccount(acct)
+            second.round()
+        }
+        uploader.round()
+        assertEquals(listOf("create", "remove", "create"), calls)
+        assertEquals(other, store.draft(id)!!.serverAccount)
+        // Still linked: no second copy.
+        second.round()
+        assertEquals(listOf("create", "remove", "create"), calls)
     }
 }
