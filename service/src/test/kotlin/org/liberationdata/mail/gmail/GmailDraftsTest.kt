@@ -60,6 +60,9 @@ class GmailDraftsTest {
     /** Gmail's answer to every write of a draft instead, while set: its status and reason. */
     @Volatile private var turnAway: Pair<Int, String>? = null
 
+    /** drafts.send puts the message in its draft, then fails (5xx) without sending it. */
+    @Volatile private var keepsDraft = false
+
     /** Run as drafts.send sends: what happens here meanwhile. */
     @Volatile private var whileSending: () -> Unit = {}
 
@@ -104,6 +107,10 @@ class GmailDraftsTest {
                 else {
                     val status = if (sendAnswers.isEmpty()) 200 else sendAnswers.removeAt(0)
                     if (status in 400..499) status to mapOf("error" to mapOf("code" to status))
+                    else if (keepsDraft) {
+                        drafts[d] = "m-${++n}" to rawOf(b)
+                        status to mapOf("error" to "no")
+                    }
                     else {
                         // Sent (also when the answer is lost: a 5xx), with the message as given; the draft gone.
                         whileSending()
@@ -121,8 +128,10 @@ class GmailDraftsTest {
                 200 to mapOf("id" to m)
             }
             ex.requestMethod == "GET" && path == "/messages" -> {
-                val q = query["q"].orEmpty().removePrefix("rfc822msgid:")
-                200 to mapOf("messages" to sent.entries.filter { it.key.trim('<', '>') == q }.map { mapOf("id" to it.value) })
+                // Drafts are found too, as Gmail finds them, unless the search leaves them out.
+                val q = query["q"].orEmpty().removePrefix("rfc822msgid:").removeSuffix(" -in:drafts")
+                val inDrafts = if (query["q"].orEmpty().endsWith(" -in:drafts") || query["labelIds"] == "SENT") emptyList() else drafts.values.filter { messageIdOf(it.second)?.trim('<', '>') == q }.map { it.first }
+                200 to mapOf("messages" to (sent.entries.filter { it.key.trim('<', '>') == q }.map { it.value } + inDrafts).map { mapOf("id" to it) })
             }
             ex.requestMethod == "GET" && path == "/settings/sendAs" -> 200 to mapOf("sendAs" to listOf(mapOf("sendAsEmail" to "me@example.com", "displayName" to "Alex Morgan")))
             ex.requestMethod == "GET" && path.startsWith("/messages/") -> {
@@ -298,6 +307,20 @@ class GmailDraftsTest {
         assertEquals("sent-2", send(retry = true))
         assertEquals(1, sent.size)
         assertEquals(1, writes().count { it == "POST /drafts/send" || it == "POST /messages/send" })
+    }
+
+    @Test
+    fun `a draft left holding the message by a drafts send that failed isn't taken for the message sent`() {
+        save(1)
+        uploader().round()
+        sendAnswers += 500
+        keepsDraft = true
+        val o = outbox()
+        assertFailsWith<SendUncertainException> { send(o = o) }
+        // In the same run, and after a restart: not found, so the person is asked, and nothing is told as sent.
+        for (again in listOf(o, outbox())) assertTrue(assertFailsWith<SendUncertainException> { send(retry = true, o = again) }.looked)
+        assertTrue(sent.isEmpty())
+        assertEquals(1, store.drafts().size)
     }
 
     @Test
