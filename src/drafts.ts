@@ -661,16 +661,26 @@ export const serverDraftOf = (route: string): string | null => (route.startsWith
 
 /** A tag as the service writes it (HtmlSafety: attributes in double quotes), with its name and attributes. */
 const TAG = /<\/?([a-z][a-z0-9]*)((?:\s+[a-z-]+(?:="[^"]*")?)*)\s*\/?>/gi
-/** What Compose's editor keeps (desk/editor's schema), and the wrappers that say nothing. */
-const KEPT_TAGS = new Set(['html', 'body', 'p', 'div', 'span', 'br', 'blockquote', 'ul', 'ol', 'li', 'a', 'b', 'strong', 'i', 'em'])
-const KEPT_ATTRIBUTE = /^(?:class|id|title|lang|rel|target)(?:=|$)|^dir="(?:ltr|auto)"$|^href="(?:https?:|mailto:)|^start="\d{1,9}"$/i
+/**
+ * What Compose's editor keeps (desk/editor's schema), the wrappers that say nothing, and what only styles the words, which
+ * Compose lets go of: colours, fonts, sizes, headings, underlines. Not `center` or `main`, whose words the editor runs
+ * into those after them.
+ */
+const KEPT_TAGS = new Set([
+  'html', 'body', 'p', 'div', 'span', 'br', 'blockquote', 'ul', 'ol', 'li', 'a', 'b', 'strong', 'i', 'em',
+  'font', 'u', 'small', 'big', 'mark', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'hr', 'address', 'section', 'article', 'header', 'footer', 'code', 'tt', 'abbr', 'style',
+])
+const KEPT_ATTRIBUTE = /^(?:class|id|title|lang|rel|target|style|align|valign|width|height|bgcolor|border|color|face|size)(?:=|$)|^dir="(?:ltr|auto)"$|^href="(?:https?:|mailto:)|^start="\d{1,9}"$/i
+/** Styles that change what the words say, not how they look: struck out, hidden, raised or lowered, their spaces kept, right to left. */
+const SAYS = /line-through|display\s*:\s*none|visibility\s*:\s*(?:hidden|collapse)|vertical-align\s*:\s*(?:super|sub)|white-space(?:-collapse)?\s*:\s*(?:pre|break-spaces)|direction\s*:\s*rtl|[^-]content\s*:/i
 
 /**
- * Whether Compose holds all of a draft's HTML: its tags and attributes are all ones it keeps. Anything else (a picture,
- * a table, a colour, a tag not thought of, what the service dropped: `data-dropped`) is something a copy of it would drop.
+ * Whether Compose holds all that a draft's HTML says: its tags and attributes are all ones it keeps, or only style the
+ * words, which is let go of so that there is one draft, not two. Anything else (a picture, a table, a tag not thought
+ * of, what the service dropped: `data-dropped`) is something a copy of it would lose.
  */
 export function composeKeeps(html: string): boolean {
-  let kept = true
+  let kept = !SAYS.test(html)
   // A list's or an item's start, nothing in it yet: a list or a quote there, Compose takes out of the list, which it cuts in two.
   let bare = false
   let end = 0
@@ -694,7 +704,7 @@ const cellsApart = (html: string) => html.replace(/<t[dh]\b[^>]*>/gi, '$&<div>')
 /**
  * Compose's fields from a draft made elsewhere (#43), [held] as the store holds its message, and the draft to adopt
  * (`server`): none while its body hasn't come (the snippet), as its copy would put that in place of the whole text; nor
- * when it holds anything Compose can't (`composeKeeps`), which the copy would drop: it stays, and this is a second draft.
+ * when it says anything Compose can't hold (`composeKeeps`), which the copy would lose: it stays, and this is a second draft.
  */
 export function draftFromElsewhere(id: string | null, held: { readonly thread: Thread; readonly message: Message } | undefined) {
   if (!id || !held) return undefined

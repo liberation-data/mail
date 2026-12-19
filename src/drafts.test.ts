@@ -1081,17 +1081,21 @@ describe('drafts: opened from one made elsewhere (#43)', () => {
     }
   })
 
-  it('adopts only one Compose holds all of: anything else, thought of or not, would be dropped from the server’s', () => {
+  it('adopts only one whose words Compose holds all of, letting styling go: anything else, thought of or not, would be lost from the server’s', () => {
     const server = (html: string) => draftFromElsewhere(message.id, { thread, message: { ...message, html } })?.server
     for (const html of [
       '<div dir="ltr">Hi Tess<br><br></div>',
       '<div class="gmail_quote"><blockquote class="gmail_quote">a &lt; b</blockquote></div>',
       '<p><b>Hi</b> <i>there</i>, <a href="https://example.org/a?b=1&amp;c=2" target="_blank">see</a> or <a href="mailto:sam@example.org">write</a></p>',
       '<ol start="3"><li>One<ul><li>Two</li></ul></li></ol>',
+      // Apple Mail's, styled on its outside; a colour, a font, a heading.
+      '<div style="overflow-wrap: break-word; -webkit-nbsp-mode: space; line-break: after-white-space;">Hi Tess<div><br></div><div>Alex</div></div>',
+      '<span style="color:red">Hi</span>', '<p><small>Hi</small> <u>there</u></p>', '<h1 align="center">Hi</h1><hr><p>Tess</p>', '<font color="red" face="Arial">Hi</font>',
+      '<style>p.x { margin: 0cm; vertical-align: baseline }</style><p class="x" style="text-decoration: underline">Hi</p>',
     ]) expect(server(html), html).toBe(message.id)
     for (const html of [
-      '<span style="color:red">Hi</span>', '<p><small>Hi</small></p>', '<p><u>Hi</u></p>', '<h1>Hi</h1>', '<hr>', '<pre>a  b</pre>', '<font color="red">Hi</font>',
-      '<p align="center">Hi</p>', '<p dir="rtl">Hi</p>', '<a href="tel:123">Call</a>', '<p><a href="ftp://example.org/">Get</a></p>', '<new-tag>Hi</new-tag>', '<p>Hi</p><!-- x -->',
+      '<pre>a  b</pre>', '<center>Hi</center>Tess', '<p style="display: none">Hi</p>', '<p>10<span style="vertical-align:super">6</span></p>', '<div style="white-space: pre-wrap">a  b</div>',
+      '<style>.x { text-decoration: line-through }</style><p class="x">No</p>', '<p dir="rtl">Hi</p>', '<a href="tel:123">Call</a>', '<p><a href="ftp://example.org/">Get</a></p>', '<new-tag>Hi</new-tag>', '<p>Hi</p><!-- x -->',
     ]) expect(server(html), html).toBeNull()
   })
 
