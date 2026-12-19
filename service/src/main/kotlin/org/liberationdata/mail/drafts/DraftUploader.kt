@@ -220,7 +220,7 @@ class DraftUploader(
     // ---- the work, each under the account's draft lock --------------------------------------------------------------
 
     /** Draft [id] as kept now, if it goes from this account: its copy is wanted here. */
-    private fun mine(id: String): DraftNode? = store.draft(id)?.takeIf { it.account == account }
+    private fun mine(id: String): DraftNode? = store.draft(id)?.takeIf { it.account == account && !store.hasGone(it) }
 
     /** Whether [d] says more than its copy [c] holds. */
     private fun due(d: DraftNode, c: DraftCopyNode?) = c == null || c.rev < d.rev
