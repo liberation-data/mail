@@ -392,9 +392,10 @@ export const REOPEN_AFTER = 3000
  * Live changes from the service. New mail, mail gone and labels changed (`mail`) are fetched whatever they are;
  * bodies and files filled in (`content`) only for threads this window has. After the stream drops and comes back,
  * the first pages are loaded again, for what changed meanwhile; and within RECOUNT_AFTER of any change, for each place's
- * count, which a thread fetched by id doesn't bring, and for changes that couldn't be fetched. After a drop, or a change
- * that couldn't be fetched, each place's paging starts again too, as one further down may have been missed; else a
- * place keeps its own. Mail the service says has just arrived in the Inbox (`arrived`, beside its `mail`; the service's
+ * count, which a thread fetched by id doesn't bring, and for changes that couldn't be fetched; so too once after the
+ * stream first opens, for what changed between the first pages and it. After a drop, that first time, or a change that
+ * couldn't be fetched, each place's paging starts again too, as one further down may have been missed; else a place
+ * keeps its own. Mail the service says has just arrived in the Inbox (`arrived`, beside its `mail`; the service's
  * NewMail decides) is [newMail]'s: the sound.
  */
 export function connectEvents(
@@ -413,14 +414,15 @@ export function connectEvents(
     const restart = missed
     missed = false
     const ok = await loadFromService(fetcher, true, restart)
-    if (ok) sawMail()
-    else missed ||= restart
-    return ok
+    if (ok) return sawMail()
+    missed ||= restart
+    recount()
   }
   const recount = () => {
+    if (stopped) return
     recounting ??= setTimeout(() => {
       recounting = undefined
-      void again().then(ok => ok || stopped || recount())
+      void again()
     }, RECOUNT_AFTER)
   }
   const connect = () => {
@@ -435,6 +437,7 @@ export function connectEvents(
         .then(sawMail)
         .catch(err => {
           missed = true
+          recount()
           console.warn('Changed threads could not be loaded.', err)
         })
     })
@@ -444,10 +447,10 @@ export function connectEvents(
       if (es.readyState === 2) reopening = setTimeout(connect, REOPEN_AFTER)
     })
     es.addEventListener('open', () => {
-      if (dropped) {
-        missed = true
-        void again()
-      }
+      missed = true
+      if (dropped) void again()
+      // The first time too, as something may have changed since the first pages were asked for, but without haste.
+      else recount()
       dropped = false
     })
   }

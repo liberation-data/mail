@@ -634,6 +634,94 @@ describe('the service, live', () => {
     }
   })
 
+  describe('what may have been missed is asked for again (#84)', () => {
+    beforeEach(() => {
+      vi.useFakeTimers()
+      vi.spyOn(console, 'warn').mockImplementation(() => {})
+    })
+    afterEach(() => {
+      vi.restoreAllMocks()
+      vi.useRealTimers()
+    })
+    const stream = (f: typeof fetch) => {
+      const listeners: Record<string, (e: unknown) => void> = {}
+      const es = { addEventListener: (k: string, l: (e: unknown) => void) => (listeners[k] = l), close: vi.fn() }
+      const stop = source.connectEvents(f, () => es as unknown as EventSource)
+      return { listeners, stop }
+    }
+
+    it('mail that came after the first pages and before the stream opened comes within a minute, and further down on scrolling', async () => {
+      let inbox = ['t1']
+      const { f, asked } = fakeFetch({
+        '/api/threads?place=inbox&limit=100&before=1000': () => page(['old1'], 500),
+        '/api/threads?place=': () => page(inbox, 1000),
+      })
+      await source.loadFromService(f)
+      await source.loadMore('inbox', f)
+      inbox = ['between', 't1']
+      const { listeners, stop } = stream(f)
+      listeners.open!({})
+      await vi.advanceTimersByTimeAsync(source.RECOUNT_AFTER)
+      expect(store.threadById('between')).toBeDefined()
+      expect(source.placeState('inbox')!.next).toBe(1000)
+      // Once: nothing more came, so nothing more is asked.
+      const before = asked.length
+      await vi.advanceTimersByTimeAsync(source.RECOUNT_AFTER * 5)
+      expect(asked.length).toBe(before)
+      stop()
+    })
+
+    it('a reload that fails as the stream comes back is tried again, though no more mail comes', async () => {
+      let down = false
+      let inbox = ['t1']
+      const { f, asked } = fakeFetch({
+        '/api/threads?place=': () => {
+          if (down) throw new Error('busy')
+          return page(inbox, null)
+        },
+      })
+      await source.loadFromService(f)
+      const { listeners, stop } = stream(f)
+      inbox = ['meanwhile', 't1']
+      down = true
+      listeners.error!({})
+      listeners.open!({})
+      await vi.advanceTimersByTimeAsync(0)
+      down = false
+      await vi.advanceTimersByTimeAsync(source.RECOUNT_AFTER)
+      expect(store.threadById('meanwhile')).toBeDefined()
+      // One that fails as Mail stops watching is not.
+      down = true
+      listeners.error!({})
+      listeners.open!({})
+      stop()
+      await vi.advanceTimersByTimeAsync(0)
+      const before = asked.length
+      await vi.advanceTimersByTimeAsync(source.RECOUNT_AFTER * 2)
+      expect(asked.length).toBe(before)
+    })
+
+    it('a changed thread whose fetch fails only after the minute’s reload began is asked for again', async () => {
+      let refuse: (e: Error) => void = () => {}
+      const { f: pages } = fakeFetch({ '/api/threads?place=': () => page(['t1'], 1000) })
+      let inbox = 0
+      const f = ((input: RequestInfo | URL) => {
+        if (String(input).startsWith('/api/threads?ids=')) return new Promise<Response>((_, no) => (refuse = no))
+        if (String(input).includes('place=inbox')) inbox++
+        return pages(input)
+      }) as typeof fetch
+      await source.loadFromService(f)
+      const { listeners, stop } = stream(f)
+      listeners.threads!({ data: JSON.stringify({ kind: 'mail', ids: ['t9'] }) })
+      await vi.advanceTimersByTimeAsync(source.RECOUNT_AFTER)
+      expect(inbox).toBe(2)
+      refuse(new Error('busy'))
+      await vi.advanceTimersByTimeAsync(source.RECOUNT_AFTER)
+      expect(inbox).toBe(3)
+      stop()
+    })
+  })
+
   it("a thread's bodies come when it is opened, once", async () => {
     const { f, asked } = fakeFetch({
       '/api/threads?place=': () => page(['t1'], null),
