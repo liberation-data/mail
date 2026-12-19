@@ -371,6 +371,269 @@ describe('the service, live', () => {
     }
   })
 
+  describe('answers in order (#84)', () => {
+    /** A fetch whose answers wait until told: `answer(prefix, body)` answers the oldest request still open for it. */
+    const held = () => {
+      const open: { url: string; resolve: (r: Response) => void }[] = []
+      const asked: string[] = []
+      const f = ((input: RequestInfo | URL) =>
+        new Promise<Response>(resolve => {
+          asked.push(String(input))
+          open.push({ url: String(input), resolve })
+        })) as typeof fetch
+      const answer = async (prefix: string, body: unknown) => {
+        const at = open.findIndex(r => r.url.startsWith(prefix))
+        expect(at, `${prefix} asked for`).toBeGreaterThanOrEqual(0)
+        const [r] = open.splice(at, 1)
+        r!.resolve(new Response(JSON.stringify(body), { status: 200 }))
+        await settle()
+      }
+      /** The first pages still asked for, the Inbox's as given and the others empty. */
+      const pages = async (inbox: ThreadsJson) => {
+        await answer('/api/threads?place=inbox&limit=100', inbox)
+        for (const r of open.filter(x => /place=(?!inbox)/.test(x.url))) await answer(r.url, page([], null))
+      }
+      return { f, asked, answer, pages }
+    }
+    const settle = () => new Promise(r => setTimeout(r, 0))
+    const stream = (f: typeof fetch) => {
+      const listeners: Record<string, (e: unknown) => void> = {}
+      const es = { addEventListener: (k: string, l: (e: unknown) => void) => (listeners[k] = l), close: vi.fn() }
+      const stop = source.connectEvents(f, () => es as unknown as EventSource, () => {})
+      return { listeners, stop, mail: (...ids: string[]) => listeners.threads!({ data: JSON.stringify({ kind: 'mail', ids }) }) }
+    }
+    const there = (id: string) => store.threadById(id)
+    beforeEach(() => store.replaceThreads([]))
+
+    it('a first page asked for before a change was made and saved here comes after: the change stays', async () => {
+      const { f, pages, answer } = held()
+      store.setChangeSink(async () => [], ids => void source.refreshThreads(ids, f))
+      store.mergeThreads(toThreads([page(['t1', 't2'], null)]).threads)
+      const loading = source.loadFromService(f, true)
+      store.moveTo(['t1'], 'trash')
+      store.setFlagged(['t2'], true)
+      await settle()
+      await settle()
+      await pages(page(['t1', 't2'], null))
+      expect(await loading).toBe(true)
+      expect(there('t1')!.mailbox).toBe('trash')
+      expect(there('t2')!.flagged).toBe(true)
+      // Asked for once they were saved, the service's word is taken, whatever it is.
+      await answer('/api/threads?ids=t1', page(['t1'], null))
+      expect(there('t1')!.mailbox).toBe('inbox')
+    })
+
+    it('a first page that comes while a change is being saved leaves it, and so does one after it failed', async () => {
+      const { f, pages } = held()
+      let saved: (failed: { id: string; error: string }[]) => void = () => {}
+      store.setChangeSink(() => new Promise(r => (saved = r)))
+      store.mergeThreads(toThreads([page(['t1'], null, { unread: false })]).threads)
+      const first = source.loadFromService(f, true)
+      store.moveTo(['t1'], 'archive')
+      await settle()
+      await pages(page(['t1'], null, { unread: true }))
+      await first
+      expect(there('t1')!.mailbox).toBe('archive')
+      const second = source.loadFromService(f, true)
+      saved([{ id: 't1', error: 'no' }])
+      await settle()
+      await pages(page(['t1'], null, { mailbox: 'archive' }))
+      await second
+      expect(there('t1')!.mailbox).toBe('inbox')
+    })
+
+    it('a first page asked for before a changed thread was never replaces it, nor brings back one gone', async () => {
+      const { f, pages, answer } = held()
+      store.mergeThreads(toThreads([page(['t1', 'gone'], null)]).threads)
+      const loading = source.loadFromService(f, true)
+      const { mail, stop } = stream(f)
+      mail('t1', 'gone')
+      await answer('/api/threads?ids=', { ...page(['t1'], null, { unread: false, subject: 'Newer' }), missing: ['gone'] })
+      expect(there('gone')).toBeUndefined()
+      await pages(page(['t1', 'gone', 'other'], null, { subject: 'Older' }))
+      await loading
+      expect(there('t1')).toMatchObject({ unread: false, subject: 'Newer' })
+      expect(there('gone')).toBeUndefined()
+      expect(there('other')!.subject).toBe('Older')
+      stop()
+    })
+
+    it('two answers for a thread that come the wrong way round: the one asked for last stays, there or gone', async () => {
+      const { f, answer } = held()
+      const ids = '/api/threads?ids=t1'
+      const open: ((r: Response) => void)[] = []
+      const later = (() => new Promise<Response>(r => open.push(r))) as typeof fetch
+      const reply = (p: ThreadsJson) => new Response(JSON.stringify(p), { status: 200 })
+      const both = [source.refreshThreads(['t1'], later), source.refreshThreads(['t1'], later)]
+      open[1]!(reply(page(['t1'], null, { subject: 'Newer' })))
+      await settle()
+      // Gone, says the older.
+      open[0]!(reply(page([], null)))
+      await Promise.all(both)
+      expect(there('t1')!.subject).toBe('Newer')
+      // In order, each is taken: gone, then restored (Undo, or another device).
+      const inOrder = [source.refreshThreads(['t1'], f), source.refreshThreads(['t1'], f)]
+      await answer(ids, page([], null))
+      expect(there('t1')).toBeUndefined()
+      await answer(ids, page(['t1'], null, { subject: 'Restored' }))
+      await Promise.all(inOrder)
+      expect(there('t1')!.subject).toBe('Restored')
+    })
+
+    it('a search, older pages and Media asked for before a thread went don’t bring it back, nor list it', async () => {
+      const { f, answer, pages } = held()
+      const start = source.loadFromService(f)
+      await pages(page(['t1'], 1000))
+      await start
+      const found = source.searchService({ topic: ['plans'] }, undefined, f)
+      const more = source.loadMore('inbox', f)
+      const media = source.mediaPage(f, '/api/media?kind=all')
+      const gone = source.refreshThreads(['t2'], f)
+      await answer('/api/threads?ids=t2', page([], null))
+      await gone
+      await answer('/api/search', { hits: ['t1', 't2'].map(id => ({ thread: page([id], null).threads[0], score: 1, messageId: `${id}-m2`, passage: null, from: null, at: null })) })
+      await answer('/api/threads?place=inbox&limit=100&before=1000', page(['t2', 't3'], null))
+      await answer('/api/media', { me: 'me@example.com', threads: page(['t2'], null).threads, files: [], next: null })
+      expect((await found).map(h => h.thread.id)).toEqual(['t1'])
+      await Promise.all([more, media])
+      expect(there('t2')).toBeUndefined()
+      expect(there('t3')).toBeDefined()
+    })
+
+    it('loaded afresh, an answer asked for before it brings nothing back, during or after', async () => {
+      const { f, answer, pages } = held()
+      const start = source.loadFromService(f)
+      await pages(page(['kept'], 1000))
+      await start
+      const during = source.refreshThreads(['signed-out-1'], f)
+      const after = source.refreshThreads(['signed-out-2'], f)
+      const more = source.loadMore('inbox', f)
+      const fresh = source.loadFromService(f)
+      await answer('/api/threads?ids=signed-out-1', page(['signed-out-1'], null))
+      await answer('/api/threads?place=inbox&limit=100&before=', page(['signed-out-3'], null))
+      await pages(page(['kept'], 2000))
+      expect(await fresh).toBe(true)
+      await answer('/api/threads?ids=signed-out-2', page(['signed-out-2'], null))
+      await Promise.all([during, after, more])
+      expect(store.allThreads().map(t => t.id)).toEqual(['kept'])
+      expect(source.placeState('inbox')).toMatchObject({ next: 2000, loading: false })
+    })
+
+    it('the first-message marks that come after a list page without them still fill in', async () => {
+      const { f, answer } = held()
+      const marked = page(['t1'], null)
+      const marks = { ...marked, threads: marked.threads.map(t => ({ ...t, subject: 'Older', messages: t.messages.map((m, i) => ({ ...m, first: i === 0 })) })) }
+      const starts = source.loadStarts(['t1'], f)
+      store.mergeThreads(toThreads([page(['t1'], null)]).threads)
+      await answer('/api/threads?ids=t1', marks)
+      await starts
+      expect(there('t1')!.messages.map(m => m.first)).toEqual([true, false])
+      expect(there('t1')!.subject).toBe('Plans')
+    })
+
+    it('a place keeps its paging when its first page is loaded again, and its count follows; an older count never replaces it', async () => {
+      const { f, answer, pages, asked } = held()
+      const start = source.loadFromService(f)
+      await pages(page(['t1'], 1000))
+      await start
+      const more = source.loadMore('inbox', f)
+      // The first page again while the next is on its way: the next is still asked for once.
+      const reload = source.loadFromService(f, true)
+      await answer('/api/threads?place=inbox&limit=100&before=1000', { ...page(['old1'], 500), total: 7 })
+      await more
+      const last = source.loadFromService(f, true)
+      await answer('/api/threads?place=inbox', { ...page(['t1'], 1000), total: 8 })
+      expect(source.placeState('inbox')).toMatchObject({ next: 500, total: 8, loading: false })
+      await pages({ ...page(['t1'], 1000), total: 9 })
+      await Promise.all([reload, last])
+      expect(source.placeState('inbox')).toMatchObject({ next: 500, total: 9 })
+      // At the very bottom it stays there: nothing more is asked for.
+      const end = source.loadMore('inbox', f)
+      await answer('/api/threads?place=inbox&limit=100&before=500', page(['old2'], null))
+      await end
+      const again = source.loadFromService(f, true)
+      await pages(page(['t1'], 1000))
+      await again
+      await source.loadMore('inbox', f)
+      expect(source.placeState('inbox')!.next).toBeNull()
+      expect(asked.filter(u => u.includes('before='))).toHaveLength(2)
+    })
+
+    it('two reloads that answer the wrong way round: the count is the one asked for last', async () => {
+      const open: { url: string; resolve: (r: Response) => void }[] = []
+      const f = ((input: RequestInfo | URL) => new Promise<Response>(resolve => open.push({ url: String(input), resolve }))) as typeof fetch
+      const loads = [source.loadFromService(f, true), source.loadFromService(f, true)]
+      const inbox = open.filter(r => r.url.includes('place=inbox'))
+      inbox[1]!.resolve(new Response(JSON.stringify({ ...page(['t1'], null), total: 2 })))
+      await settle()
+      for (const r of open) r.resolve(new Response(JSON.stringify({ ...page(['t1'], null), total: 1 })))
+      await Promise.all(loads)
+      expect(source.placeState('inbox')!.total).toBe(2)
+    })
+
+    it('after a drop, when changes may have been missed, paging starts again; a page asked for before it doesn’t move it', async () => {
+      const { f, answer, pages } = held()
+      const start = source.loadFromService(f)
+      await pages(page(['t1'], 1000))
+      await start
+      const { listeners, stop } = stream(f)
+      const more = source.loadMore('inbox', f)
+      listeners.error!({})
+      listeners.open!({})
+      await answer('/api/threads?place=inbox&limit=100&before=1000', page(['old1'], 500))
+      await more
+      const late = source.loadMore('inbox', f)
+      await pages(page(['t9'], 3000))
+      expect(source.placeState('inbox')).toMatchObject({ next: 3000, loading: false })
+      await answer('/api/threads?place=inbox&limit=100&before=500', page(['old2'], null))
+      await late
+      expect(there('old2')).toBeDefined()
+      expect(source.placeState('inbox')).toMatchObject({ next: 3000, loading: false })
+      stop()
+    })
+  })
+
+  it('a minute after mail changes, a place goes on from where it was; after a change that could not be fetched, from its second page', async () => {
+    vi.useFakeTimers()
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      let failing = false
+      let down = false
+      const { f } = fakeFetch({
+        '/api/threads?ids=': url => {
+          if (failing) throw new Error('busy')
+          return page(decodeURIComponent(url.split('ids=')[1]!).split(','), null)
+        },
+        '/api/threads?place=inbox&limit=100&before=1000': () => page(['old1'], 500),
+        '/api/threads?place=': () => {
+          if (down) throw new Error('busy')
+          return page(['t1'], 1000)
+        },
+      })
+      await source.loadFromService(f)
+      await source.loadMore('inbox', f)
+      const listeners: Record<string, (e: unknown) => void> = {}
+      const es = { addEventListener: (k: string, l: (e: unknown) => void) => (listeners[k] = l), close: vi.fn() }
+      const stop = source.connectEvents(f, () => es as unknown as EventSource)
+      const mail = () => listeners.threads!({ data: JSON.stringify({ kind: 'mail', ids: ['t9'] }) })
+      mail()
+      await vi.advanceTimersByTimeAsync(source.RECOUNT_AFTER)
+      expect(source.placeState('inbox')!.next).toBe(500)
+      failing = down = true
+      mail()
+      await vi.advanceTimersByTimeAsync(source.RECOUNT_AFTER)
+      expect(source.placeState('inbox')!.next).toBe(500)
+      // The reload failed too: still to be done at the next.
+      down = false
+      await vi.advanceTimersByTimeAsync(source.RECOUNT_AFTER)
+      expect(source.placeState('inbox')!.next).toBe(1000)
+      stop()
+    } finally {
+      vi.restoreAllMocks()
+      vi.useRealTimers()
+    }
+  })
+
   it("a thread's bodies come when it is opened, once", async () => {
     const { f, asked } = fakeFetch({
       '/api/threads?place=': () => page(['t1'], null),
