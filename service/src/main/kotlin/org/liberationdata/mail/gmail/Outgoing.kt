@@ -136,7 +136,7 @@ object Outgoing {
         }
         val name = oneLine(f.name)
         val simple = ascii(name) && name.length <= 60 && name.none { it == '"' || it == '\\' } && "=?" !in name
-        return "Content-Type: $type;\r\n name=\"${if (simple) name else encoded(name)}\"\r\n" +
+        return "Content-Type: $type;\r\n name=\"${if (simple) name else encoded(name, 39)}\"\r\n" +
             "Content-Transfer-Encoding: base64\r\n" +
             "Content-Disposition: attachment;\r\n ${if (simple) "filename=\"$name\"" else rfc2231("filename", name)}"
     }
@@ -219,15 +219,15 @@ object Outgoing {
 
     private fun ascii(s: String) = s.all { it.code in 0x20..0x7e }
 
-    /** RFC 2047 encoded words, each short enough for a header line, split between characters, never inside one. */
-    private fun encoded(s: String): String {
+    /** RFC 2047 encoded words, each short enough for a header line, split between characters, never inside one: [most] bytes of the text in each. */
+    private fun encoded(s: String, most: Int = 45): String {
         val chunks = mutableListOf<String>()
         val cur = StringBuilder()
         var i = 0
         while (i < s.length) {
             val cp = s.codePointAt(i)
             val ch = String(Character.toChars(cp))
-            if ((cur.toString() + ch).toByteArray(StandardCharsets.UTF_8).size > 45) {
+            if ((cur.toString() + ch).toByteArray(StandardCharsets.UTF_8).size > most) {
                 chunks += cur.toString()
                 cur.clear()
             }

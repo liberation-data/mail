@@ -295,7 +295,7 @@ class DraftUploader(
         if (copied(id) != null || store.draftCopy(id, account) != c) return
         c.handle()?.let { server.remove(it) }
         // Still a draft here (with files), it keeps its node: the one made elsewhere it may have taken isn't looked for again.
-        store.updateDraftCopy(c) { if (mine(id) == null) null else it.unlinked(DraftCopyNode.NONE) }
+        store.updateDraftCopy(c) { if (mine(id)?.attachments.isNullOrEmpty()) null else it.unlinked(DraftCopyNode.NONE) }
     }
 
     /** The draft of copy [c] was discarded: noted if the copy was sent on another device before that, for an Undo. */
