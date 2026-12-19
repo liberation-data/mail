@@ -1308,6 +1308,35 @@ img.quicklook-picture.photo {
   overflow: auto;
 }
 
+/* A forward's text on its way, or not to be had, just below what is written; and files left behind. Always in view: the text scrolls. */
+.compose-body:has(> .compose-note) {
+  overflow: hidden;
+}
+
+.compose-body:has(> .compose-note) .desk-editor-text {
+  min-block-size: 0;
+  overflow: auto;
+}
+
+.compose-body:has(> .compose-note[data-missing]) .desk-editor-text {
+  flex: 0 1 auto;
+}
+
+.compose-note {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--desk-space-2);
+  padding: var(--desk-space-2) var(--desk-space-3);
+  color: var(--desk-muted);
+}
+
+/* Each sentence on a line of its own, its buttons together below it. */
+.compose-note > span:not(.desk-spinner) {
+  flex-basis: 100%;
+}
+
 .compose-foot {
   display: flex;
   align-items: center;
