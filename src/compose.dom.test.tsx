@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { App, desk } from './app'
 import { drafts } from './drafts'
 import { outbox } from './outbox'
+import { OutboxList } from './outboxView'
 import { THREADS } from './data'
 
 /*
@@ -151,6 +152,33 @@ describe('Compose, in its window', () => {
     // Open until the send succeeds, and not closed by its window going.
     expect(drafts.items[0]).toMatchObject({ id: queued!.message.draft, sendId: queued!.message.sendId, open: true })
     expect(drafts.items[0]!.html).toContain('On my way')
+  })
+
+  it('the title bar says which message it is: its subject, as typed, and a kept draft’s when opened again', async () => {
+    const { id, form } = open()
+    const bar = (f: HTMLElement) => f.closest('.desk-window')!.querySelector('.desk-titlebar')!.textContent
+    expect(bar(form())).toBe('New Message')
+    type(form(), 'Subject', 'Saturday')
+    await settle()
+    expect(bar(form())).toContain('New Message')
+    expect(bar(form())).toContain('Saturday')
+    act(() => desk.close(id))
+    await waitFor(() => expect(drafts.items).toHaveLength(1))
+    const again = open(`draft:${drafts.items[0]!.id}`)
+    await settle()
+    expect(bar(again.form())).toContain('Saturday')
+  })
+
+  it('a message in the Outbox: its buttons are named by what they do, and described by who it goes to and its subject', async () => {
+    const { form } = open()
+    type(form(), 'To', 'tess@example.org')
+    type(form(), 'Subject', 'Saturday')
+    fireEvent.submit(form())
+    await waitFor(() => expect(outbox.items).toHaveLength(1))
+    const list = render(<OutboxList />)
+    const undo = within(list.container).getByRole('button', { name: 'Undo' })
+    const described = undo.getAttribute('aria-describedby')!.split(' ').map(x => document.getElementById(x)!.textContent)
+    expect(described).toEqual(['tess@example.org', 'Saturday'])
   })
 
   it('Send with no one to send to says so, and leaves the window and its text', async () => {
