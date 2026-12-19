@@ -32,7 +32,7 @@ class MailStore(file: Path) : AutoCloseable {
 
     init {
         val catalog = SchemaCatalog.fromFragments(
-            AccountNode::class, MessageNode::class, MessageIdNode::class, ThreadNode::class, PersonNode::class, LabelNode::class, AttachmentNode::class, BodyNode::class, ImapFolderNode::class, PictureNode::class, SplitNode::class, DraftNode::class,
+            AccountNode::class, MessageNode::class, MessageIdNode::class, ThreadNode::class, PersonNode::class, LabelNode::class, AttachmentNode::class, BodyNode::class, ImapFolderNode::class, PictureNode::class, SplitNode::class, DraftNode::class, DraftTombstoneNode::class,
         ).forDatabase(DB)
         SchemaManager(drivine.persistenceManagerFactory, drivine.databaseRegistry, listOf(catalog)).enforce()
     }
@@ -125,19 +125,48 @@ class MailStore(file: Path) : AutoCloseable {
 
     /**
      * Keeps [d] as given, in place of what was kept under its id (a field left empty is emptied), when it is newer: its
-     * [DraftNode.rev] greater than the kept one's. Gives what is kept after: [d], or the newer one that stays.
+     * [DraftNode.rev] greater than the kept one's. Gives what is kept after: [d], or the newer one that stays. Keeping it
+     * lifts a Discard's tombstone (Undo; the caller checks its revision first, [draftTombstone]), never a send's.
      */
     fun saveDraftIfNewer(d: DraftNode): DraftNode = transaction {
         val kept = draft(d.id)
         if (kept != null && d.rev <= kept.rev) kept
-        else d.also { gom.save(it, nullPolicy = NullPolicy.CLEAR) }
+        else d.also {
+            gom.save(it, nullPolicy = NullPolicy.CLEAR)
+            exec("MATCH (g:DraftTombstone {id: \$id, reason: \$why}) DETACH DELETE g", mapOf("id" to d.id, "why" to DraftTombstoneNode.DISCARDED))
+        }
     }
 
-    /** Forgets a draft: true if there was one. */
-    fun deleteDraft(id: String): Boolean = transaction {
-        val had = count("MATCH (d:Draft {id: \$id}) RETURN count(d)", mapOf("id" to id)) > 0
-        if (had) exec("MATCH (d:Draft {id: \$id}) DETACH DELETE d", mapOf("id" to id))
-        had
+    /** What is left of a draft removed by a send or a Discard ([removeDraft]), if it was. */
+    fun draftTombstone(id: String): DraftTombstoneNode? = pm.query(
+        QuerySpecification.withStatement("MATCH (g:DraftTombstone {id: \$id}) RETURN properties(g)").bind(mapOf("id" to id)).transform(DraftTombstoneNode::class.java),
+    ).firstOrNull()
+
+    /**
+     * Removes a draft (its message sent, or discarded), leaving its tombstone: its revision the newest of the kept
+     * draft's, [rev] (the newest the page had given out) and an earlier tombstone's; sent once either removal was a
+     * send. Left though there was no draft, as a save may still be on its way; but not for a Discard of one never
+     * saved (no draft, no revision given out: a Compose window closed untouched), which nothing can make again.
+     * True if there was one.
+     */
+    fun removeDraft(id: String, reason: String, rev: Long = 0, at: Long = System.currentTimeMillis()): Boolean = transaction {
+        val kept = draft(id)
+        val before = draftTombstone(id)
+        if (kept != null) exec("MATCH (d:Draft {id: \$id}) DETACH DELETE d", mapOf("id" to id))
+        if (kept == null && before == null && rev <= 0 && reason == DraftTombstoneNode.DISCARDED) return@transaction false
+        val sent = reason == DraftTombstoneNode.SENT || before?.reason == DraftTombstoneNode.SENT
+        gom.save(
+            DraftTombstoneNode(
+                id = id, rev = maxOf(rev, kept?.rev ?: 0, before?.rev ?: 0), reason = if (sent) DraftTombstoneNode.SENT else DraftTombstoneNode.DISCARDED,
+                at = at,
+            ),
+        )
+        kept != null
+    }
+
+    /** Forgets tombstones of drafts removed before [before] (epoch millis): a save that late isn't coming. How many. */
+    fun pruneDraftTombstones(before: Long): Long = transaction {
+        count("MATCH (g:DraftTombstone) WHERE g.at < \$t WITH collect(g) AS old FOREACH (g IN old | DETACH DELETE g) RETURN size(old)", mapOf("t" to before))
     }
 
     // ---- sender pictures (BIMI logos) -----------------------------------------------------------------------------
@@ -1395,6 +1424,9 @@ class MailStore(file: Path) : AutoCloseable {
 
     companion object {
         const val DB = "mail"
+
+        /** How long a removed draft's tombstone is kept ([pruneDraftTombstones], at start). */
+        const val TOMBSTONE_DAYS = 30L
 
         /** The threads of each conversation in `$ids` that another thread names: `{a: conversation, b: thread}`. */
         internal const val MEMBERS_BY_CONVERSATION = "UNWIND \$ids AS id MATCH (t:Thread {conversation: id}) RETURN {a: id, b: t.id}"

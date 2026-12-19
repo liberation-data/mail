@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { ToastProvider } from '@liberation-data/desk/react'
 import { createDrafts, memoryBackend } from './drafts'
 import type { Draft } from './drafts'
-import { DRAFTS_EMPTY, SavedDrafts } from './draftsView'
+import { deleteDraft, DRAFTS_EMPTY, SavedDrafts } from './draftsView'
 
 const draft = (over: Partial<Draft>): Draft => ({
   id: 'd-0000000000000001',
@@ -64,5 +64,23 @@ describe('Drafts: those kept on this computer', () => {
   it('draws nothing with none, leaving the list below its empty state, which says what goes here', async () => {
     expect((await place([draft({ open: true })])).html).toBe('')
     expect(DRAFTS_EMPTY).toMatch(/kept here until you send it/)
+  })
+})
+
+describe('Delete draft, with Undo', () => {
+  it('deletes it, and Undo keeps it again in Drafts, above the revision the deletion named', async () => {
+    const mem = memoryBackend()
+    const drafts = createDrafts({ backend: mem })
+    drafts.change('d-0000000000000001', () => draft({ subject: 'Saturday', open: true }))
+    await drafts.flush('d-0000000000000001')
+    let undo: (() => void) | undefined
+    const toast = { show: (t: { action?: { onSelect: () => void } }) => void (undo = t.action?.onSelect) } as unknown as Parameters<typeof deleteDraft>[1]
+    deleteDraft(drafts.get('d-0000000000000001')!, toast, drafts)
+    await Promise.resolve()
+    expect(drafts.items).toEqual([])
+    undo!()
+    await drafts.flush('d-0000000000000001')
+    expect(mem.kept.get('d-0000000000000001')).toMatchObject({ rev: 2, subject: 'Saturday', open: false })
+    expect(drafts.get('d-0000000000000001')).toMatchObject({ rev: 2, open: false })
   })
 })

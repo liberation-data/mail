@@ -38,6 +38,7 @@ import org.liberationdata.mail.store.Place
 import org.liberationdata.mail.store.ThreadNode
 import org.liberationdata.mail.store.Drawn
 import org.liberationdata.mail.store.DraftNode
+import org.liberationdata.mail.store.DraftTombstoneNode
 import org.liberationdata.mail.store.FileKind
 import org.liberationdata.mail.store.PageCache
 import org.liberationdata.mail.store.Thumbnailer
@@ -98,9 +99,11 @@ import java.util.concurrent.TimeUnit
  *                                       the most recently changed first
  *   PUT /api/drafts/<id>                JSON DraftJson: keeps it, in place of what was kept under the id, if its `rev`
  *                                       is greater; gives what is kept then (an older save: the newer draft, unchanged).
- *                                       409: its message has been sent; 422: its account isn't signed in
- *   DELETE /api/drafts/<id>             forgets it (Discard); a send that went (POST /api/send naming it as `draft`)
- *                                       forgets it too
+ *                                       409: its message has been sent; 410: it was discarded, and this `rev` is no
+ *                                       newer than every version before (Undo's is); 422: its account isn't signed in
+ *   DELETE /api/drafts/<id>?rev=<n>     forgets it (Discard), leaving its tombstone: `rev` is the newest revision the
+ *                                       page gave out; a send that went (POST /api/send naming it as `draft`) forgets
+ *                                       it too, for good. Tombstones are kept 30 days.
  *
  * A request whose Host is not this machine is refused, so a web page can't reach the API by DNS rebinding. Every
  * write (a send, a change to threads, an account change) also needs the secret the Mail app made for this run, in X-Mail-Secret, and a JSON body: a
@@ -238,6 +241,8 @@ class ApiServer(
     private lateinit var server: HttpServer
 
     fun start() {
+        // A save of a draft removed this long ago isn't coming: its tombstone goes.
+        runCatching { store.pruneDraftTombstones(System.currentTimeMillis() - TimeUnit.DAYS.toMillis(MailStore.TOMBSTONE_DAYS)) }
         server = HttpServer.create(InetSocketAddress("127.0.0.1", port), 0)
         // A thread each: an events stream holds its request open for as long as the window is.
         server.executor = Executors.newVirtualThreadPerTaskExecutor()
@@ -561,7 +566,10 @@ class ApiServer(
         send(ex, 200, mapOf("threads" to (store.rejoin(id) ?: emptySet())))
     }
 
-    /** Drafts whose message has been sent this run: a save that comes after the send (a slow one) is refused, not kept again. */
+    /**
+     * Drafts whose message has been sent this run but whose tombstone couldn't be written (the store failing): a save
+     * that comes after the send is still refused, this run. Otherwise the tombstone does that, across restarts.
+     */
     private val sentDrafts: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
 
     /**
@@ -579,7 +587,8 @@ class ApiServer(
             "GET" -> store.draft(rest)?.let { send(ex, 200, it.json()) } ?: send(ex, 404, mapOf("error" to "no such draft"))
             "DELETE" -> {
                 if (!authorized(ex)) return send(ex, 403, mapOf("error" to "Only the Mail app can change drafts."))
-                send(ex, 200, mapOf("removed" to store.deleteDraft(rest)))
+                val rev = params(ex.requestURI)["rev"]?.toLongOrNull()?.coerceAtLeast(0) ?: 0
+                send(ex, 200, mapOf("removed" to store.removeDraft(rest, DraftTombstoneNode.DISCARDED, rev)))
             }
             "PUT" -> {
                 if (!authorized(ex)) return send(ex, 403, mapOf("error" to "Only the Mail app can change drafts."))
@@ -602,12 +611,17 @@ class ApiServer(
                 )
                 // Checked and kept in one transaction, so a send or a sign-out between the two can't be undone by it.
                 val (status, answer) = store.transaction {
+                    val tombstone = store.draftTombstone(rest)
                     when {
-                        // Its message has gone: a save that was on its way must not bring it back.
-                        rest in sentDrafts -> 409 to mapOf("error" to "This message has been sent.")
+                        // Its message has gone: a save that was on its way, or a copy the page kept, must not bring it
+                        // back, whatever its revision (it would be sent again).
+                        rest in sentDrafts || tombstone?.reason == DraftTombstoneNode.SENT -> 409 to mapOf("error" to "This message has been sent.")
+                        // Discarded: a version written before (a late save, a copy) is refused; one newer than all of
+                        // them is the page's Undo, kept again (and the tombstone lifted).
+                        tombstone != null && given.rev <= tombstone.rev -> 410 to mapOf("error" to "This draft was discarded.")
                         // Signed out (its drafts went with it), or never signed in: kept for no account, it would stay.
                         account != null && store.account(account) == null -> 422 to mapOf("error" to "This draft's account isn't signed in to Mail.")
-                        // An older version than the one kept (a retry, or a slow save landing late): the kept one is the answer.
+                        // Kept if newer than the one kept; an older one (a retry, a slow save landing late) is answered with the kept one.
                         else -> 200 to store.saveDraftIfNewer(node).json()
                     }
                 }
@@ -655,12 +669,7 @@ class ApiServer(
             // A draft that can't be deleted is no reason to answer that the message wasn't sent: it comes back at the next
             // start, its send then a retry, looked for before it is sent again.
             request.draft?.let { draft ->
-                runCatching {
-                    store.transaction {
-                        sentDrafts += draft
-                        store.deleteDraft(draft)
-                    }
-                }.onFailure { sentDrafts += draft }
+                runCatching { store.removeDraft(draft, DraftTombstoneNode.SENT) }.onFailure { sentDrafts += draft }
             }
             send(ex, 200, mapOf("id" to id))
         } catch (e: SendRefusedException) {

@@ -316,8 +316,8 @@ data class PictureNode(
 /**
  * A message being written in Compose (#42), saved as it is typed so it outlives a restart: never sent anywhere, and
  * never written to Gmail or an IMAP server's Drafts. Private: what it says is never logged (its id and counts only).
- * Removed when its message has been sent ([MailStore.deleteDraft], by POST /api/send), when it is discarded, and with
- * its account.
+ * Removed when its message has been sent (by POST /api/send) and when it is discarded, each leaving a
+ * [DraftTombstoneNode] ([MailStore.removeDraft]), and with its account.
  */
 @NodeFragment(labels = ["Draft"])
 data class DraftNode(
@@ -353,6 +353,28 @@ data class DraftNode(
     /** When it was last changed, epoch millis. */
     val modifiedAt: Long,
 )
+
+/**
+ * What is left of a draft removed by a send or a Discard (#42): its id, never its text. A save that comes after (a late
+ * one, or a copy the page kept) is refused by it, so the draft isn't made again: always once its message was sent, and
+ * after a Discard unless its revision is above [rev] (Undo). Pruned at start after [MailStore.TOMBSTONE_DAYS].
+ */
+@NodeFragment(labels = ["DraftTombstone"])
+data class DraftTombstoneNode(
+    /** The draft's id. */
+    @NodeId @Unique val id: String,
+    /** The newest revision written before it was removed: the draft's kept one, or the one the Discard named, if higher. */
+    val rev: Long,
+    /** [SENT] or [DISCARDED]. */
+    val reason: String,
+    /** When it was removed, epoch millis. */
+    val at: Long,
+) {
+    companion object {
+        const val SENT = "sent"
+        const val DISCARDED = "discarded"
+    }
+}
 
 object Attachments {
     /** A picture shown in the body this big or more is a photo (as phones send them), listed too; smaller is a logo. */

@@ -4,18 +4,24 @@
  * start; the rest are listed in Drafts. Nothing leaves the computer: the service keeps them in its store
  * (owner-only), never in Gmail's or an IMAP server's Drafts.
  *
- * A draft goes when its message has been sent (the service forgets it as the send succeeds; `forget` here), on
- * Discard, and when its window closes with nothing in it. A send that fails keeps it.
+ * A draft goes when its message has been sent (the service forgets it as the send succeeds; `sent` here), on
+ * Discard, and when its window closes with nothing in it. A send that fails keeps it. The service keeps a tombstone
+ * of each draft removed, so a save still on its way, or a copy here, can't make it again: never once sent (409), and
+ * after a Discard (410) unless it is newer than every version written before (Undo; a Discard names the newest
+ * revision given out here).
  *
- * A save the service can't take now (away, too slow, a 5xx) is tried again, as the draft is then, after 1 s, 2 s, 5 s
+ * A save the service can't take now (away, too slow, a 5xx, 408, 429) is tried again, as the draft is then, after 1 s, 2 s, 5 s
  * and every 10 s while the draft is there; meanwhile its text is copied to the page's own storage (owner-only, in
  * the app's profile), so it survives Mail quitting with the service away, and is saved from there at the next start.
  * The copy is deleted once the service has it. One refused for good (409: sent; 422: its account isn't signed in;
  * 404, 410: gone) isn't tried again.
  *
  * Which version is newest is never left to timing: each version saved carries a revision (`rev`), counted up here,
- * and the service keeps a save only over an older one (an older one is answered with what it keeps). A copy here is
- * used at start only if it is newer than the service's; a retry saves the draft as it is then, as a new revision.
+ * and the service keeps a save only over an older one (an older one is answered with what it keeps). A save answered
+ * with a newer version that says something else (written elsewhere) is saved again above it, once for that answer:
+ * what this page shows wins. A copy here is used at start only if it is newer than the service's, and only once the
+ * service has kept it (one sent or discarded since is dropped); a retry saves the draft as it is then, as a new
+ * revision.
  */
 import { useSyncExternalStore } from 'react'
 import type { ComposeMode } from './compose'
@@ -59,10 +65,14 @@ export interface DraftBackend {
   /**
    * The draft as kept: this one, or (its `rev` not newer) the newer one kept already. Null when it is refused for good
    * (409: its message was sent; 422: its account isn't signed in; 404, 410: it is gone; one the service can't keep).
-   * Rejects (`NotSavedYet`) when it couldn't be saved now (away, too slow, a 5xx): tried again.
+   * Rejects (`NotSavedYet`) when it couldn't be saved now (away, too slow, a 5xx, 408, 429): tried again.
    */
   save(draft: Draft): Promise<Draft | null>
-  remove(id: string): Promise<void>
+  /**
+   * Discard (or forget one sent): `rev` is the newest revision given out for it, so a save of any version written
+   * before, landing late, is refused (410), and only a newer one (Undo) keeps it again.
+   */
+  remove(id: string, rev?: number): Promise<void>
 }
 
 /** A save that couldn't be made now, and is tried again: the service away, too slow, or failing (5xx, 408, 429). */
@@ -93,9 +103,9 @@ export function serviceBackend(fetcher: typeof fetch = fetch): DraftBackend {
         throw e instanceof NotSavedYet ? e : new NotSavedYet('not reached')
       }
     },
-    async remove(id) {
+    async remove(id, rev) {
       try {
-        await fetcher(url(id), { method: 'DELETE', headers: { 'Content-Type': 'application/json' } })
+        await fetcher(rev === undefined ? url(id) : `${url(id)}?rev=${rev}`, { method: 'DELETE', headers: { 'Content-Type': 'application/json' } })
       } catch {
         // The service is away: the draft is found again at the next start, and can be deleted then.
       }
@@ -103,20 +113,29 @@ export function serviceBackend(fetcher: typeof fetch = fetch): DraftBackend {
   }
 }
 
-/** Drafts kept in memory only, gone with the page: the made-up mail's, and the tests'. */
+/**
+ * Drafts kept in memory only, gone with the page: the made-up mail's, and the tests'. A removal leaves a tombstone as
+ * the service's does after a Discard (a save no newer is refused, a newer one is Undo); it has no sends to tell apart.
+ */
 export function memoryBackend(now = () => Date.now()): DraftBackend & { readonly kept: Map<string, Draft> } {
   const kept = new Map<string, Draft>()
+  /** Each removed draft's newest revision written before. */
+  const removed = new Map<string, number>()
   return {
     kept,
     list: async () => [...kept.values()].sort((a, b) => b.modifiedAt - a.modifiedAt),
     save: async d => {
+      const gone = removed.get(d.id)
+      if (gone !== undefined && d.rev <= gone) return null
+      removed.delete(d.id)
       const before = kept.get(d.id)
       if (before && d.rev <= before.rev) return before
       const saved = { ...d, modifiedAt: now() }
       kept.set(d.id, saved)
       return saved
     },
-    remove: async id => {
+    remove: async (id, rev = 0) => {
+      removed.set(id, Math.max(rev, kept.get(id)?.rev ?? 0, removed.get(id) ?? 0))
       kept.delete(id)
     },
   }
@@ -139,6 +158,12 @@ export interface LocalCopies {
 }
 
 const COPY_KEY = 'mail.draftCopy:'
+
+/**
+ * A copy older than this is dropped at start, unread: the service keeps a removed draft's tombstone 30 days, so a copy
+ * older than that could make a draft sent or discarded since again. A day under, for the time between the two.
+ */
+export const COPY_MAX_AGE_MS = 29 * 24 * 60 * 60 * 1000
 
 /** Copies in the page's localStorage: in the app's profile, which only its owner can read (the desktop app's is 0700). */
 export function storageCopies(storage: () => Storage | undefined = () => globalThis.localStorage): LocalCopies {
@@ -196,6 +221,13 @@ export function isDraft(v: unknown): v is Draft {
 /** Nothing written in it: no one to send to, no subject, no words, no files. */
 export const isBlank = (d: Pick<Draft, 'to' | 'cc' | 'bcc' | 'subject' | 'html' | 'attachments'>): boolean =>
   !d.to.trim() && !d.cc.trim() && !d.bcc.trim() && !d.subject.trim() && !d.attachments.length && !textOf(d.html).trim()
+
+/** Whether two versions of a draft say the same: every field but its revision and time (an address in any case). */
+export const sameContent = (a: Draft, b: Draft): boolean =>
+  (a.account?.toLowerCase() ?? null) === (b.account?.toLowerCase() ?? null) && a.kind === b.kind && a.route === b.route &&
+  a.threadId === b.threadId && a.inReplyTo === b.inReplyTo && a.to === b.to && a.cc === b.cc && a.bcc === b.bcc &&
+  a.subject === b.subject && a.html === b.html && a.sendId === b.sendId && a.open === b.open &&
+  a.attachments.length === b.attachments.length && a.attachments.every((x, i) => x === b.attachments[i])
 
 /** The words of a draft's HTML, for its row in Drafts and to tell whether it is blank. */
 export function textOf(html: string): string {
@@ -324,7 +356,9 @@ export function createDrafts({
     unanswered.set(id, draft)
     // Shown at once, the service's time following once it is kept; a try again changes nothing to show.
     if (!retries.delete(id)) put({ ...draft, modifiedAt: Math.max(draft.modifiedAt, Date.now()) })
-    return chain(id, async () => {
+    /** Answered with a newer version saying something else: this one is saved again above it, once for that answer. */
+    let again = false
+    const step = chain(id, async () => {
       if (gone.has(id)) return
       let kept: Draft | null
       try {
@@ -353,14 +387,28 @@ export function createDrafts({
       if (gone.has(id)) return
       if (kept) {
         known(id, kept.rev)
+        if (kept.rev > draft.rev && !sameContent(kept, draft)) {
+          // Stale: the service holds a newer version written elsewhere (another window, a run whose revisions this
+          // page didn't know). What this page shows wins: saved again above it, unless a newer change of its own is
+          // waiting or on its way, which goes above it anyway.
+          if (!pending.has(id) && !unanswered.has(id)) {
+            pending.set(id, read)
+            again = true
+          }
+          return
+        }
         // Shown unless a newer version is shown already (read since, on its way).
         if (kept.rev >= (items.find(x => x.id === id)?.rev ?? 0)) put(kept)
       } else if (!pending.has(id) && !unanswered.has(id)) drop(id)
     })
+    // Outside the chain (a step waiting on its own chain would wait for ever), and before a flush resolves.
+    return step.then(() => (again && pending.get(id) === read && !gone.has(id) && !timers.has(id) ? save(id) : undefined))
   }
 
   /** Discard: the draft deleted, with any save still to come. */
   const remove = (id: string): Promise<void> => {
+    // The newest revision given out, read now: an Undo pressed before this reaches the service is above it.
+    const rev = revs.get(id) ?? 0
     gone.add(id)
     clearTimeout(timers.get(id))
     timers.delete(id)
@@ -370,7 +418,7 @@ export function createDrafts({
     unanswered.delete(id)
     uncopy(id)
     drop(id)
-    return chain(id, () => backend.remove(id))
+    return chain(id, () => backend.remove(id, rev))
   }
 
   return {
@@ -395,18 +443,28 @@ export function createDrafts({
         // service's: the service may have had it after all, its answer lost. One for an account signed out since
         // couldn't be kept. Either way it is dropped.
         const older = c.rev <= (theirs.get(c.id) ?? 0)
-        if (older || (c.account && signedIn && !signedIn.includes(c.account.toLowerCase()))) {
+        // Kept here so long that its tombstone, if it was sent or discarded since, is gone at the service.
+        const stale = c.modifiedAt < Date.now() - COPY_MAX_AGE_MS
+        if (older || stale || (c.account && signedIn && !signedIn.includes(c.account.toLowerCase()))) {
           copies?.remove(c.id)
           continue
         }
         copyRevs.set(c.id, c.rev)
         known(c.id, c.rev)
+        // Saved at its own revision, not one above: a copy left of a draft discarded since names no newer one than the
+        // Discard did, so it can't pass for an Undo.
+        revs.set(c.id, c.rev - 1)
         merged.push(c)
         pending.set(c.id, () => c)
-        timers.set(c.id, setTimeout(() => void save(c.id), 0))
+        // Not shown until the service answers: kept, it is shown as kept; refused (sent or discarded since, its
+        // account gone), dropped with its copy, never opened.
+        retries.add(c.id)
       }
-      const mergedIds = new Set(merged.map(d => d.id))
-      set([...merged, ...listed.filter(d => !mergedIds.has(d.id)), ...items].sort((a, b) => b.modifiedAt - a.modifiedAt))
+      await Promise.all(merged.map(c => save(c.id)))
+      // Not answered (away again): shown from the copy, and tried again.
+      const waiting = merged.filter(c => pending.has(c.id) && !items.some(x => x.id === c.id))
+      const shown = new Set([...items, ...waiting].map(d => d.id))
+      set([...waiting, ...listed.filter(d => !shown.has(d.id)), ...items].sort((a, b) => b.modifiedAt - a.modifiedAt))
       return items
     },
     /** A change to a draft: it is saved `delay` after the last one, as `read` gives it then. */

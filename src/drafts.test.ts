@@ -25,6 +25,9 @@ const draft = (over: Partial<Draft> = {}): Draft => ({
   ...over,
 })
 
+/** A draft as copied here: when, as the page copies it (copies older than COPY_MAX_AGE_MS are dropped). */
+const copied = (over: Partial<Draft> = {}): Draft => draft({ modifiedAt: Date.now(), ...over })
+
 /** A backend that counts what it is asked, over memory. */
 function counting() {
   const mem = memoryBackend()
@@ -479,8 +482,8 @@ describe('drafts: the service away', () => {
     state.away = false
     await mem.save(draft({ rev: 3, html: '<p>Hello Tess, see you Friday</p>' }))
     const store = storage()
-    storageCopies(() => store).put(draft({ rev: 2, html: '<p>Hello</p>' }))
-    storageCopies(() => store).put(draft({ id: 'e-0000000000000001', rev: 3, html: '<p>Same</p>' }))
+    storageCopies(() => store).put(copied({ rev: 2, html: '<p>Hello</p>' }))
+    storageCopies(() => store).put(copied({ id: 'e-0000000000000001', rev: 3, html: '<p>Same</p>' }))
     await mem.save(draft({ id: 'e-0000000000000001', rev: 3, html: '<p>Same</p>' }))
     const next = createDrafts({ backend, copies: storageCopies(() => store) })
     await next.load()
@@ -496,17 +499,18 @@ describe('drafts: the service away', () => {
     state.away = false
     await mem.save(draft({ rev: 3, html: '<p>Hello</p>' }))
     const store = storage()
-    storageCopies(() => store).put(draft({ rev: 5, html: '<p>Hello Tess, see you Friday</p>' }))
+    storageCopies(() => store).put(copied({ rev: 5, html: '<p>Hello Tess, see you Friday</p>' }))
     const next = createDrafts({ backend, copies: storageCopies(() => store) })
     await next.load()
     expect(next.get('d-0000000000000001')?.html).toBe('<p>Hello Tess, see you Friday</p>')
     await vi.advanceTimersByTimeAsync(0)
-    expect(mem.kept.get('d-0000000000000001')).toMatchObject({ html: '<p>Hello Tess, see you Friday</p>', rev: 6 })
+    // Saved at its own revision.
+    expect(mem.kept.get('d-0000000000000001')).toMatchObject({ html: '<p>Hello Tess, see you Friday</p>', rev: 5 })
     expect(store.length).toBe(0)
     // Typed on: the next version is newer still.
     next.change('d-0000000000000001', () => draft({ html: '<p>Hello Tess, see you Friday at 6</p>' }))
     await vi.advanceTimersByTimeAsync(1000)
-    expect(mem.kept.get('d-0000000000000001')).toMatchObject({ html: '<p>Hello Tess, see you Friday at 6</p>', rev: 7 })
+    expect(mem.kept.get('d-0000000000000001')).toMatchObject({ html: '<p>Hello Tess, see you Friday at 6</p>', rev: 6 })
   })
 
   it('a draft opened again goes on from its revision, so its next save is kept', async () => {
@@ -537,36 +541,39 @@ describe('drafts: the service away', () => {
     expect(mem.kept.get(now.id)).toMatchObject({ rev: 2, html: '<p>Hello Tess</p>' })
   })
 
-  it('a slow save answered after a newer one was kept changes nothing: the newer stays, shown and kept', async () => {
+  it('a save answered with a newer version it doesn\'t show (one it never knew) saves what it shows above it', async () => {
     const mem = memoryBackend()
     const answers: Array<() => void> = []
     const backend: DraftBackend = { ...mem, save: d => new Promise(resolve => answers.push(() => void mem.save(d).then(resolve))) }
     const drafts = createDrafts({ backend })
-    // The older version reaches the service last (a keepalive save as the page went, say).
-    await mem.save(draft({ rev: 2, html: '<p>Newer</p>' }))
-    drafts.change('d-0000000000000001', () => draft({ html: '<p>Older</p>' }))
+    // A version this page never knew (another window, a run before) is kept already.
+    await mem.save(draft({ rev: 2, html: '<p>Elsewhere</p>' }))
+    drafts.change('d-0000000000000001', () => draft({ html: '<p>Shown</p>' }))
     void drafts.flush('d-0000000000000001')
     await vi.advanceTimersByTimeAsync(0)
     answers[0]!()
     await vi.advanceTimersByTimeAsync(0)
-    expect(mem.kept.get('d-0000000000000001')?.html).toBe('<p>Newer</p>')
-    expect(drafts.get('d-0000000000000001')?.html).toBe('<p>Newer</p>')
-    // And the page's next version is newer than what the service holds.
+    // Never shown the other version: the page's goes again, above it.
+    expect(drafts.get('d-0000000000000001')?.html).toBe('<p>Shown</p>')
+    answers[1]!()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(mem.kept.get('d-0000000000000001')).toMatchObject({ rev: 3, html: '<p>Shown</p>' })
+    // And the page's next version is newer still.
     drafts.change('d-0000000000000001', () => draft({ html: '<p>Newest</p>' }))
     void drafts.flush('d-0000000000000001')
     await vi.advanceTimersByTimeAsync(0)
-    answers[1]!()
+    answers[2]!()
     await vi.advanceTimersByTimeAsync(0)
-    expect(mem.kept.get('d-0000000000000001')).toMatchObject({ rev: 3, html: '<p>Newest</p>' })
+    expect(mem.kept.get('d-0000000000000001')).toMatchObject({ rev: 4, html: '<p>Newest</p>' })
   })
 
   it('a copy for an account signed out since is dropped at start, not saved', async () => {
     const { mem, state, backend } = flaky()
     state.away = false
     const store = storage()
-    storageCopies(() => store).put(draft({ account: 'gone@example.com', html: '<p>For a signed-out account</p>' }))
-    storageCopies(() => store).put(draft({ id: 'n-0000000000000001', account: null, html: '<p>No account chosen yet</p>' }))
-    storageCopies(() => store).put(draft({ id: 'm-0000000000000001', account: 'Me@Example.com', html: '<p>Mine</p>' }))
+    storageCopies(() => store).put(copied({ account: 'gone@example.com', html: '<p>For a signed-out account</p>' }))
+    storageCopies(() => store).put(copied({ id: 'n-0000000000000001', account: null, html: '<p>No account chosen yet</p>' }))
+    storageCopies(() => store).put(copied({ id: 'm-0000000000000001', account: 'Me@Example.com', html: '<p>Mine</p>' }))
     const next = createDrafts({ backend, copies: storageCopies(() => store), accounts: async () => ['me@example.com'] })
     await next.load()
     await vi.advanceTimersByTimeAsync(0)
@@ -580,12 +587,11 @@ describe('drafts: the service away', () => {
     state.away = false
     state.refuse = true
     const store = storage()
-    storageCopies(() => store).put(draft({ html: '<p>Refused</p>' }))
+    storageCopies(() => store).put(copied({ html: '<p>Refused</p>' }))
     // The accounts couldn't be read: the service decides, and refuses it.
     const next = createDrafts({ backend, copies: storageCopies(() => store), accounts: async () => null })
-    await next.load()
-    expect(next.get('d-0000000000000001')).toBeDefined()
-    await vi.advanceTimersByTimeAsync(0)
+    // Asked before it is listed, so it never shows (nor opens in a window) only to go.
+    expect(await next.load()).toEqual([])
     expect(next.get('d-0000000000000001')).toBeUndefined()
     expect(next.items).toEqual([])
     expect(store.length).toBe(0)
@@ -644,11 +650,11 @@ describe('drafts: the service', () => {
     const service = serviceBackend(fetcher)
     expect(await service.list()).toEqual([draft()])
     expect((await service.save(draft()))?.modifiedAt).toBe(42)
-    await service.remove('d-0000000000000001')
+    await service.remove('d-0000000000000001', 3)
     expect(calls.map(([url, init]) => `${init?.method ?? 'GET'} ${url}`)).toEqual([
       'GET /api/drafts',
       'PUT /api/drafts/d-0000000000000001',
-      'DELETE /api/drafts/d-0000000000000001',
+      'DELETE /api/drafts/d-0000000000000001?rev=3',
     ])
     expect(calls[1]![1]!.headers).toEqual({ 'Content-Type': 'application/json' })
   })
@@ -670,5 +676,181 @@ describe('drafts: the service', () => {
     expect(asked[0]!.signal).toBeInstanceOf(AbortSignal)
     asked[0]!.signal!.dispatchEvent(new Event('abort'))
     await expect(saving).rejects.toBeInstanceOf(NotSavedYet)
+  })
+})
+
+describe('drafts: removed for good (#42 tombstones)', () => {
+  beforeEach(() => vi.useFakeTimers())
+  afterEach(() => vi.useRealTimers())
+
+  it('a Discard names the newest revision given out, so a save of it still on its way (timed out here, kept there) is refused', async () => {
+    const mem = memoryBackend()
+    const removes: [string, number | undefined][] = []
+    const late: Draft[] = []
+    const backend: DraftBackend = {
+      ...mem,
+      // Revision 2 reaches the service after the page gave up on it.
+      save: d => (d.rev === 2 ? (late.push(d), Promise.reject(new NotSavedYet('timed out'))) : mem.save(d)),
+      remove: async (id, rev) => {
+        removes.push([id, rev])
+        return mem.remove(id, rev)
+      },
+    }
+    const drafts = createDrafts({ backend })
+    drafts.change('d-0000000000000001', () => draft({ html: '<p>One</p>' }))
+    await drafts.flush('d-0000000000000001')
+    drafts.change('d-0000000000000001', () => draft({ html: '<p>Two</p>' }))
+    await drafts.flush('d-0000000000000001')
+    await drafts.remove('d-0000000000000001')
+    expect(removes).toEqual([['d-0000000000000001', 2]])
+    expect(await mem.save(late[0]!)).toBeNull()
+    expect(mem.kept.size).toBe(0)
+  })
+
+  it('Undo of a Discard saves a revision above the one the Discard named, so it is kept, though pressed before the Discard reached the service', async () => {
+    const mem = memoryBackend()
+    let release: () => void = () => {}
+    const backend: DraftBackend = { ...mem, save: d => (d.rev === 1 ? new Promise(resolve => (release = () => resolve(mem.save(d)))) : mem.save(d)) }
+    const drafts = createDrafts({ backend })
+    drafts.change('d-0000000000000001', () => draft())
+    void drafts.flush('d-0000000000000001')
+    await vi.advanceTimersByTimeAsync(0)
+    const removed = drafts.remove('d-0000000000000001')
+    drafts.change('d-0000000000000001', () => draft({ open: false }))
+    const undone = drafts.flush('d-0000000000000001')
+    release()
+    await removed
+    await undone
+    expect(mem.kept.get('d-0000000000000001')).toMatchObject({ rev: 2, open: false })
+    expect(drafts.get('d-0000000000000001')).toMatchObject({ rev: 2, open: false })
+  })
+
+  it('a copy here of a draft sent or discarded since (409, 410) is dropped at start: not listed, not opened, not kept', async () => {
+    const mem = memoryBackend()
+    const gone = new Set(['d-0000000000000001', 'e-0000000000000001'])
+    const backend: DraftBackend = { ...mem, save: d => (gone.has(d.id) ? Promise.resolve(null) : mem.save(d)) }
+    const store = storage()
+    storageCopies(() => store).put(copied({ html: '<p>Sent since</p>' }))
+    storageCopies(() => store).put(copied({ id: 'e-0000000000000001', html: '<p>Discarded since</p>' }))
+    storageCopies(() => store).put(copied({ id: 'f-0000000000000001', html: '<p>Still wanted</p>' }))
+    const next = createDrafts({ backend, copies: storageCopies(() => store) })
+    const opened: string[] = []
+    expect(await reopenDrafts(next, route => opened.push(route), { done: false })).toBe(1)
+    expect(opened).toEqual(['draft:f-0000000000000001'])
+    expect(next.items.map(d => d.id)).toEqual(['f-0000000000000001'])
+    expect([...mem.kept.keys()]).toEqual(['f-0000000000000001'])
+    expect(store.length).toBe(0)
+    expect(next.dirty).toBe(false)
+  })
+
+  it('a copy left of a draft discarded since (its removal failing here) is saved at its own revision, so it does not pass for an Undo', async () => {
+    const mem = memoryBackend()
+    await mem.save(draft({ rev: 3 }))
+    await mem.remove('d-0000000000000001', 3)
+    const store = storage()
+    storageCopies(() => store).put(copied({ rev: 3, html: '<p>Discarded</p>' }))
+    const next = createDrafts({ backend: mem, copies: storageCopies(() => store) })
+    expect(await next.load()).toEqual([])
+    expect(mem.kept.size).toBe(0)
+    expect(store.length).toBe(0)
+  })
+
+  it('a copy older than the service keeps tombstones is dropped at start, unread', async () => {
+    const { mem, saves, backend } = counting()
+    const store = storage()
+    vi.setSystemTime(Date.parse('2026-12-19T09:00:00Z'))
+    storageCopies(() => store).put(copied({ html: '<p>From long ago</p>', modifiedAt: Date.parse('2026-11-19T09:00:00Z') }))
+    storageCopies(() => store).put(copied({ id: 'f-0000000000000001', html: '<p>Recent</p>', modifiedAt: Date.parse('2026-12-01T09:00:00Z') }))
+    const next = createDrafts({ backend, copies: storageCopies(() => store) })
+    expect((await next.load()).map(d => d.id)).toEqual(['f-0000000000000001'])
+    expect(saves.map(d => d.id)).toEqual(['f-0000000000000001'])
+    expect([...mem.kept.keys()]).toEqual(['f-0000000000000001'])
+    expect(store.length).toBe(0)
+  })
+
+  it('a copy the service cannot answer for at start is still shown, and saved once it can', async () => {
+    const { mem, state, backend } = flaky()
+    const store = storage()
+    storageCopies(() => store).put(copied({ html: '<p>Kept here</p>' }))
+    const listing: DraftBackend = { ...backend, list: () => mem.list() }
+    const next = createDrafts({ backend: listing, copies: storageCopies(() => store) })
+    expect((await next.load()).map(d => d.html)).toEqual(['<p>Kept here</p>'])
+    state.away = false
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(mem.kept.get('d-0000000000000001')?.html).toBe('<p>Kept here</p>')
+    expect(store.length).toBe(0)
+  })
+})
+
+describe('drafts: a save answered with a newer version kept (stale)', () => {
+  beforeEach(() => vi.useFakeTimers())
+  afterEach(() => vi.useRealTimers())
+
+  it('takes on the service\'s revision and saves its own text again above it, once', async () => {
+    const { mem, saves, backend } = counting()
+    // Another window (or a run whose revisions this page doesn't know) kept revision 5, saying something else.
+    await mem.save(draft({ rev: 5, html: '<p>Elsewhere</p>' }))
+    const drafts = createDrafts({ backend })
+    drafts.change('d-0000000000000001', () => draft({ html: '<p>Here</p>' }))
+    await drafts.flush('d-0000000000000001')
+    expect(saves.map(d => [d.rev, d.html])).toEqual([
+      [1, '<p>Here</p>'],
+      [6, '<p>Here</p>'],
+    ])
+    expect(mem.kept.get('d-0000000000000001')).toMatchObject({ rev: 6, html: '<p>Here</p>' })
+    expect(drafts.get('d-0000000000000001')).toMatchObject({ rev: 6, html: '<p>Here</p>' })
+    expect(drafts.dirty).toBe(false)
+  })
+
+  it('saves nothing again when the newer version kept says the same', async () => {
+    const { mem, saves, backend } = counting()
+    await mem.save(draft({ rev: 5, account: 'Me@Example.com' }))
+    const drafts = createDrafts({ backend })
+    drafts.change('d-0000000000000001', () => draft())
+    await drafts.flush('d-0000000000000001')
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(saves.map(d => d.rev)).toEqual([1])
+    expect(drafts.get('d-0000000000000001')?.rev).toBe(5)
+    // Its next version goes on from the service's.
+    drafts.change('d-0000000000000001', () => draft({ html: '<p>More</p>' }))
+    await drafts.flush('d-0000000000000001')
+    expect(saves.map(d => d.rev)).toEqual([1, 6])
+  })
+
+  it('saves again once per answer: a newer one kept again each time is followed, never looped on', async () => {
+    const mem = memoryBackend()
+    const saves: number[] = []
+    let other = 10
+    // Each save is answered by a newer version written elsewhere just before it.
+    const backend: DraftBackend = {
+      ...mem,
+      save: async d => {
+        saves.push(d.rev)
+        if (saves.length <= 2) await mem.save(draft({ rev: (other += 10), html: `<p>Elsewhere ${other}</p>` }))
+        return mem.save(d)
+      },
+    }
+    const drafts = createDrafts({ backend })
+    drafts.change('d-0000000000000001', () => draft({ html: '<p>Here</p>' }))
+    await drafts.flush('d-0000000000000001')
+    expect(saves).toEqual([1, 21, 31])
+    expect(mem.kept.get('d-0000000000000001')).toMatchObject({ rev: 31, html: '<p>Here</p>' })
+  })
+
+  it('leaves it to a newer change of its own, already waiting, to be saved above the service\'s', async () => {
+    const { mem, saves, backend } = counting()
+    await mem.save(draft({ rev: 5, html: '<p>Elsewhere</p>' }))
+    const drafts = createDrafts({ backend })
+    let now = draft({ html: '<p>Here</p>' })
+    drafts.change(now.id, () => now)
+    const first = drafts.flush(now.id)
+    now = { ...now, html: '<p>Here, more</p>' }
+    drafts.change(now.id, () => now)
+    await first
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(saves.map(d => [d.rev, d.html])).toEqual([
+      [1, '<p>Here</p>'],
+      [6, '<p>Here, more</p>'],
+    ])
   })
 })

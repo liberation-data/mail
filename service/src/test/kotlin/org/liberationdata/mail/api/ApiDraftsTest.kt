@@ -7,6 +7,7 @@ import org.liberationdata.mail.gmail.Outbox
 import org.liberationdata.mail.gmail.SendRequest
 import org.liberationdata.mail.gmail.SendUncertainException
 import org.liberationdata.mail.store.AccountNode
+import org.liberationdata.mail.store.DraftTombstoneNode
 import org.liberationdata.mail.store.MailStore
 import java.net.ServerSocket
 import java.net.URI
@@ -223,5 +224,109 @@ class ApiDraftsTest {
         assertEquals(0L, (listed(port).single()["rev"] as Number).toLong())
         assertEquals(200, call(port, "PUT", "/api/drafts/$draftId", draft(rev = 1)).first)
         assertEquals("tess@example.org", store.draft(draftId)!!.to)
+    }
+
+    @Test
+    fun `a discarded draft stays gone, a late save or an old copy of it is refused, and it isn't listed`() {
+        val port = serve()
+        call(port, "PUT", "/api/drafts/$draftId", draft(rev = 2))
+        // Discarded by the page that had given out revisions up to 4 (3 and 4 still on their way).
+        assertEquals(200 to mapOf<String, Any?>("removed" to true), call(port, "DELETE", "/api/drafts/$draftId?rev=4"))
+        for (rev in listOf(1L, 2L, 3L, 4L)) assertEquals(410, call(port, "PUT", "/api/drafts/$draftId", draft(rev = rev)).first, "rev $rev")
+        assertNull(store.draft(draftId))
+        assertTrue(listed(port).isEmpty())
+        assertEquals(404, call(port, "GET", "/api/drafts/$draftId").first)
+        // And so after a restart: the marker is kept in the store.
+        servers.removeLast().stop()
+        store.close()
+        store = MailStore(file)
+        val again = serve()
+        assertEquals(410, call(again, "PUT", "/api/drafts/$draftId", draft(rev = 4)).first)
+        assertTrue(listed(again).isEmpty())
+    }
+
+    @Test
+    fun `a discarded draft's tombstone is as new as the draft kept, though the Discard named no revision`() {
+        val port = serve()
+        call(port, "PUT", "/api/drafts/$draftId", draft(rev = 5))
+        call(port, "DELETE", "/api/drafts/$draftId")
+        assertEquals(410, call(port, "PUT", "/api/drafts/$draftId", draft(rev = 5)).first)
+        assertEquals(5L, store.draftTombstone(draftId)!!.rev)
+    }
+
+    @Test
+    fun `Undo of a Discard keeps the draft again, with a revision above the tombstone's`() {
+        val port = serve()
+        call(port, "PUT", "/api/drafts/$draftId", draft(rev = 2))
+        call(port, "DELETE", "/api/drafts/$draftId?rev=2")
+        val (status, kept) = call(port, "PUT", "/api/drafts/$draftId", draft(rev = 3, open = false))
+        assertEquals(200, status)
+        assertEquals(3L, (kept["rev"] as Number).toLong())
+        assertEquals(false, listed(port).single()["open"])
+        assertNull(store.draftTombstone(draftId))
+        // A late save from before the Discard is older than what is kept now.
+        assertEquals(3L, (call(port, "PUT", "/api/drafts/$draftId", draft(rev = 2)).second["rev"] as Number).toLong())
+    }
+
+    @Test
+    fun `a sent draft never comes back, whatever its revision, after a restart, or a Discard`() {
+        val port = serve()
+        call(port, "PUT", "/api/drafts/$draftId", draft(rev = 2))
+        assertEquals(200, send(port).first)
+        assertEquals("sent", store.draftTombstone(draftId)!!.reason)
+        // The page's own Discard of it after (drafts.sent) leaves it sent.
+        call(port, "DELETE", "/api/drafts/$draftId?rev=9")
+        assertEquals("sent", store.draftTombstone(draftId)!!.reason)
+        for (rev in listOf(2L, 3L, 10L, 1000L)) assertEquals(409, call(port, "PUT", "/api/drafts/$draftId", draft(rev = rev)).first, "rev $rev")
+        servers.removeLast().stop()
+        store.close()
+        store = MailStore(file)
+        val again = serve()
+        assertEquals(409, call(again, "PUT", "/api/drafts/$draftId", draft(rev = 11)).first)
+        assertTrue(listed(again).isEmpty())
+    }
+
+    @Test
+    fun `a send of a draft never saved still leaves its tombstone`() {
+        val port = serve()
+        assertEquals(200, send(port).first)
+        assertEquals(409, call(port, "PUT", "/api/drafts/$draftId", draft()).first)
+    }
+
+    @Test
+    fun `tombstones older than 30 days are pruned at start`() {
+        val day = 24 * 60 * 60 * 1000L
+        val old = "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d"
+        store.removeDraft(old, DraftTombstoneNode.DISCARDED, 3, at = System.currentTimeMillis() - 31 * day)
+        store.removeDraft(draftId, DraftTombstoneNode.SENT, 3, at = System.currentTimeMillis() - 29 * day)
+        serve()
+        assertNull(store.draftTombstone(old))
+        assertEquals("sent", store.draftTombstone(draftId)!!.reason)
+    }
+
+    @Test
+    fun `a tombstone outlasts a sign-out, and a Discard naming no revision or a bad one counts the kept draft's`() {
+        val port = serve()
+        call(port, "PUT", "/api/drafts/$draftId", draft(rev = 3))
+        assertEquals(200, call(port, "DELETE", "/api/drafts/$draftId?rev=abc").first)
+        assertEquals(3L, store.draftTombstone(draftId)!!.rev)
+        call(port, "DELETE", "/api/drafts/$draftId?rev=-7")
+        assertEquals(3L, store.draftTombstone(draftId)!!.rev)
+        // Signed out: an Undo is refused for its account; signed in again, an old copy is still refused as discarded.
+        store.removeAccount(acct)
+        assertEquals(410, call(port, "PUT", "/api/drafts/$draftId", draft(rev = 3)).first)
+        assertEquals(422, call(port, "PUT", "/api/drafts/$draftId", draft(rev = 4)).first)
+        store.saveAccount(AccountNode(id = acct, provider = "gmail", email = "me@example.com"))
+        assertEquals(410, call(port, "PUT", "/api/drafts/$draftId", draft(rev = 3)).first)
+    }
+
+    @Test
+    fun `a Discard of a draft never saved leaves no tombstone`() {
+        val port = serve()
+        assertEquals(200 to mapOf<String, Any?>("removed" to false), call(port, "DELETE", "/api/drafts/$draftId"))
+        assertNull(store.draftTombstone(draftId))
+        // One whose save may be on its way (the page gave out a revision) leaves one.
+        call(port, "DELETE", "/api/drafts/$draftId?rev=1")
+        assertEquals(410, call(port, "PUT", "/api/drafts/$draftId", draft(rev = 1)).first)
     }
 }
