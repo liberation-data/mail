@@ -7,7 +7,7 @@
 // The house pattern, from Drivine Studio (main.cjs, native-menus.cjs: single instance, log file, menus, keys off a Mac,
 // guarded window) and Fornax4j Studio (main.cjs, server-start.cjs: a JVM backend told the app's pid, waited for,
 // SIGTERM at quit; build-jre.sh: a jlinked runtime).
-const { app, BrowserWindow, Menu, dialog, ipcMain, protocol, shell } = require('electron');
+const { app, BrowserWindow, Menu, dialog, ipcMain, protocol, session, shell } = require('electron');
 const { createOutboxGuard } = require('./outbox-guard.cjs');
 const { createOpener } = require('./open-file.cjs');
 const { spawn } = require('child_process');
@@ -17,6 +17,7 @@ const path = require('path');
 const { ORIGIN, PRIVILEGES, SCHEME, appHandler, guardWindow, ownPage } = require('./app-protocol.cjs');
 const { menuTemplate, offMacKey, pageItems, rebuildsBar, runKey, showsSublabels, windowTitle } = require('./native-menus.cjs');
 const svc = require('./service.cjs');
+const spellcheck = require('./spellcheck.cjs');
 
 const isDev = process.env.ELECTRON_DEV === '1';
 // Made up each run, known only to this process and the service it starts: a send must carry it (app-protocol.cjs).
@@ -61,6 +62,19 @@ app.on('second-instance', () => {
   if (win.isMinimized()) win.restore();
   win.focus();
 });
+
+// Spellcheck's dictionaries are the app's own, put where Chromium looks before it first does: it never downloads one
+// (spellcheck.cjs).
+let dictionaries = { from: null, copied: [], languages: [] };
+try {
+  dictionaries = spellcheck.prepare({ packaged: app.isPackaged, resourcesPath: process.resourcesPath, userData: app.getPath('userData') });
+  if (dictionaries.from) log('Spellcheck dictionaries:', dictionaries.languages.join(' ') || 'none', dictionaries.copied.length ? `(copied ${dictionaries.copied.join(' ')})` : '');
+} catch (error) {
+  // Still never downloaded (useBundled below): a dictionary not copied just goes unused.
+  logError('Could not copy the spellcheck dictionaries:', error);
+  dictionaries = { ...dictionaries, from: spellcheck.usesHunspell() ? spellcheck.bundledDir({ packaged: app.isPackaged, resourcesPath: process.resourcesPath }) : null };
+}
+let spelling = null;
 
 process.on('uncaughtException', error => logError('Uncaught exception:', error));
 process.on('unhandledRejection', error => logError('Unhandled rejection:', error));
@@ -456,7 +470,7 @@ async function runE2E(win) {
         signIn: await window.mailNative?.signIn(), service: await window.mailNative?.service(),
         menubar: !!document.querySelector('[role="menubar"]') };
     })()`);
-    Object.assign(result, fromPageResult, { version: app.getVersion(), packaged: app.isPackaged, windowTitle: win.getTitle(), servicePid: service.pid, owned: service.owned, page, ok: true });
+    Object.assign(result, fromPageResult, { spellcheck: { languages: session.defaultSession.getSpellCheckerLanguages(), bundled: dictionaries.languages, ...spelling }, version: app.getVersion(), packaged: app.isPackaged, windowTitle: win.getTitle(), servicePid: service.pid, owned: service.owned, page, ok: true });
     if (process.env.MAIL_E2E_SHOT) fs.writeFileSync(process.env.MAIL_E2E_SHOT, (await win.webContents.capturePage()).toPNG());
   } catch (error) {
     result.error = String(error?.stack ?? error);
@@ -466,6 +480,8 @@ async function runE2E(win) {
 }
 
 app.whenReady().then(async () => {
+  // First, before any window: the download URL is the bundled folder, never Google's.
+  spelling = spellcheck.useBundled(session.defaultSession, { from: dictionaries.from, log });
   try {
     await startService();
     watchSignIn();
