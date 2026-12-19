@@ -389,7 +389,19 @@ export function Compose() {
   const changed = useRef(Boolean(restored || kept))
   // Sent or discarded: closing the window then leaves the draft to the Outbox, or deleted.
   const finished = useRef(false)
-  const html = useRef(restored?.message.html ?? kept?.html ?? null)
+  const opened = restored?.message.html ?? kept?.html ?? null
+  const html = useRef(opened)
+  // What the editor made of it as it opened (double spaces and spaces at a line's end go): nothing the person changed,
+  // so until they do the body is as it was, and the service doesn't take it for changed since an earlier try.
+  const reopened = useRef<string>(undefined)
+  useEffect(() => {
+    if (opened !== null) reopened.current ??= body.current?.html()
+  }, [opened])
+  /** The body as the editor holds it; null with no editor. */
+  const written = (): string | null => {
+    const now = body.current?.html() ?? null
+    return now !== null && now === reopened.current ? opened : now
+  }
   // Send pressed (now, or before it was kept): the draft carries its send id, so sending it after a restart is a retry.
   const pressedSend = useRef(Boolean(restored || kept?.sendId))
   const fields = useRef<Omit<DraftInput, 'html' | 'sendId'>>(null as unknown as Omit<DraftInput, 'html' | 'sendId'>)
@@ -410,7 +422,7 @@ export function Compose() {
   }
   // Read when saved: the body as the editor holds it then (typing in it doesn't re-render), else as it last changed,
   // and the send id once Send is pressed (Send saves before Compose renders again).
-  const now = liveDraft(fields, () => ({ html: body.current?.html() ?? html.current ?? '', sendId: pressedSend.current ? sendId.current : null }))
+  const now = liveDraft(fields, () => ({ html: written() ?? html.current ?? '', sendId: pressedSend.current ? sendId.current : null }))
   /** The person changed something: saved a second after the last change, as it is then (`now`, read when saved). */
   const save = () => {
     changed.current = true
@@ -448,7 +460,7 @@ export function Compose() {
     // Kept as it was sent, open, until the send succeeds: Mail stopping before then opens it again at the next start.
     finished.current = true
     pressedSend.current = true
-    html.current = editor?.html() ?? html.current
+    html.current = written() ?? html.current
     drafts.change(draftId.current, now)
     void drafts.flush(draftId.current)
     outbox.add({
@@ -456,7 +468,7 @@ export function Compose() {
         to,
         subject,
         text: editor?.text() ?? '',
-        html: editor?.html() ?? '',
+        html: html.current ?? '',
         sendId: sendId.current,
         draft: draftId.current,
         ...(inReplyTo ? { inReplyTo } : {}),
@@ -521,8 +533,8 @@ export function Compose() {
         label="Message"
         placeholder="Write your message"
         initial={restored ? { html: restored.message.html } : kept ? { html: kept.html } : startingBody('', original)}
-        onChange={editor => {
-          html.current = editor.html()
+        onChange={() => {
+          html.current = written()
           if (!quoting.current) save()
         }}
         autoFocus={Boolean(thread || restored || kept)}

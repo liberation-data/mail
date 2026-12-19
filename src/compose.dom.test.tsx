@@ -249,6 +249,25 @@ describe('Compose, in its window', () => {
     expect(outbox.items.map(i => i.message)).toEqual([message])
   })
 
+  it('spaces the editor drops as it opens a message again are no change of the person\'s, nor are they lost', async () => {
+    const { form } = open()
+    type(form(), 'To', 'tess@example.org')
+    await write(form(), 'Friday works.  See you there. ')
+    fireEvent.submit(form())
+    const { message } = outbox.items[0]!
+    expect(message.html).toBe('<p>Friday works.  See you there. </p>')
+    act(() => void reopen(message.sendId))
+    await settle()
+    fireEvent.submit(form())
+    expect(outbox.items.map(i => i.message.html)).toEqual([message.html])
+    // Changed, it is what the editor holds.
+    act(() => void reopen(message.sendId))
+    await settle()
+    await write(form(), 'Saturday works. ')
+    fireEvent.submit(form())
+    expect(outbox.items.map(i => i.message.html)).toEqual(['<p>Saturday works. </p>'])
+  })
+
   it('a message in the Outbox: its buttons are named by what they do, and described by who it goes to and its subject', async () => {
     const { form } = open()
     type(form(), 'To', 'tess@example.org')
