@@ -141,6 +141,11 @@ class DraftUploader(
                     continue
                 }
                 attempt(d.id, "adopted from") { adopt(d.id) }
+                // Not asked (offline, quitting or not; the sign-in refused): a copy made now would be a second draft for good.
+                if (store.draftCopy(d.id, account) == null) {
+                    failures[d.id]?.let { later(it.second) }
+                    continue
+                }
             }
             val kept = mine(d.id) ?: continue
             if (!due(kept, store.draftCopy(d.id, account))) {
