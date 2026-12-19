@@ -308,10 +308,12 @@ class GmailDraftsTest {
         uploader().round()
         sendAnswers += 500
         keepsDraft = true
-        val o = outbox()
+        // How far it got is kept in the store, as the service keeps it, so a new outbox is a restart.
+        fun started() = GmailOutbox(gmail, store).let { OnceOutbox(it, it::findSent, outcomes = OnceOutbox.Outcomes(store)) }
+        val o = started()
         assertFailsWith<SendUncertainException> { send(o = o) }
         // In the same run, and after a restart: not found, so the person is asked, and nothing is told as sent.
-        for (again in listOf(o, outbox())) assertTrue(assertFailsWith<SendUncertainException> { send(retry = true, o = again) }.looked)
+        for (again in listOf(o, started())) assertTrue(assertFailsWith<SendUncertainException> { send(retry = true, o = again) }.looked)
         assertTrue(sent.isEmpty())
         assertEquals(1, store.drafts().size)
     }
