@@ -79,19 +79,19 @@ const compose = (route: string) => {
 setComposeOpener(compose)
 
 /*
- * Drafts (drafts.ts): a message sent is no draft any more (and has its sound, sounds.ts); Mail quitting or its window closing (the desktop app asks,
+ * Drafts (drafts.ts): a message sent is no draft any more; Mail quitting or its window closing (the desktop app asks,
  * and waits a few seconds at most), or the page going, saves what hasn't been yet. Hot reload runs this again: what
  * the last run started is stopped first.
  */
 const live = globalThis as { mailDrafts?: () => void; mailDraftsReopened?: { done: boolean } }
 live.mailDrafts?.()
 live.mailDrafts = (() => {
-  const offSent = outbox.watch(({ kind, item, already, draft }) => {
+  const offSent = outbox.watch(({ kind, item, draft }) => {
+    // Its sound answers the press of Send, not the message going, which waits for Undo (#150).
+    if (kind === 'added' || kind === 'again') playSound('sent')
     if (kind !== 'sent') return
     if (item.message.draft) void drafts.sent(item.message.draft)
     if (draft) drafts.add(draft)
-    // The message has gone, now: not one a retry finds was sent before.
-    if (!already) playSound('sent')
   })
   const native = (globalThis as { mailNative?: { onFlushDrafts?: (save: () => Promise<string[]>) => () => void } }).mailNative
   // A file on its way is given a moment too, then its draft saved with it: Mail waits 3 s in all (draft-flush.cjs).

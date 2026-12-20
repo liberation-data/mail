@@ -7,6 +7,7 @@ import type { Draft } from './drafts'
 import type { Filters, Hit } from './search'
 import type { MediaKind } from './others'
 import { matching } from './search'
+import { plainPreview } from './plainPreview'
 import { shownName } from './senderCheck'
 import { placeOfId } from './selection'
 import { whereLeft } from './whereLeft'
@@ -774,7 +775,7 @@ export function toHits(hits: readonly HitJson[], filters: Filters, keep?: Readon
       thread,
       score: h.score,
       matched: filters.has ? files : [],
-      passage: h.passage ? { text: h.passage, from, at: h.at ?? thread.messages.at(-1)!.at } : null,
+      passage: h.passage ? { text: plainPreview(h.passage, h.passage.endsWith('…')), from, at: h.at ?? thread.messages.at(-1)!.at } : null,
     })
   }
   return out

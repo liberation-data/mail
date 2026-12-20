@@ -65,6 +65,13 @@ describe('appHandler', () => {
     expect(await res.json()).toEqual({ threads: [] })
   })
 
+  it('passes on what the service says of a file: its name, and how it may be shown', async () => {
+    const said = { 'content-type': 'text/plain; charset=utf-8', 'content-disposition': 'inline; filename="notes.txt"', 'content-security-policy': "sandbox; default-src 'none'", 'x-content-type-options': 'nosniff' }
+    const handle = appHandler({ root, service: () => 'http://127.0.0.1:6123', fetcher: async () => new Response('Hi', { headers: { ...said, 'set-cookie': 'x=1' } }) })
+    const res = await handle(new Request(`${ORIGIN}/api/attachments/a1/content`))
+    expect(Object.fromEntries(res.headers)).toEqual(said)
+  })
+
   it('never cuts the events stream off, as it does a slow answer: what came while it was away would have no sound', async () => {
     const fetcher = vi.fn(async () => new Response('', { status: 200 }))
     const handle = appHandler({ root, service: () => 'http://127.0.0.1:6123', fetcher })

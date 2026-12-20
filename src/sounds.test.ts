@@ -36,6 +36,19 @@ describe('the sounds for new and sent mail', () => {
     expect(played.some(p => p.startsWith('data:'))).toBe(false)
   })
 
+  it('sent mail’s plays at half its file’s level, new mail’s at all of it', () => {
+    const levels: number[] = []
+    vi.stubGlobal('Audio', class {
+      volume = 1
+      async play() {
+        levels.push(this.volume)
+      }
+    })
+    playSound('newMail')
+    playSound('sent')
+    expect(levels).toEqual([1, 0.5])
+  })
+
   it('a burst is one sound, and later mail has its own', () => {
     playSound('newMail')
     vi.advanceTimersByTime(SOUND_GAP.newMail - 1)

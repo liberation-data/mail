@@ -135,7 +135,8 @@ function appHandler({ root, service, secret = null, fetcher = fetch, readFile = 
           ...(url.pathname === '/api/events' ? {} : { signal: AbortSignal.timeout(patience(url.pathname, body)) }),
         });
         const headers = new Headers();
-        for (const name of ['content-type', 'cache-control']) {
+        // A file's too: its name, and how it may be shown.
+        for (const name of ['content-type', 'cache-control', 'content-disposition', 'content-security-policy', 'x-content-type-options']) {
           const value = res.headers.get(name);
           if (value) headers.set(name, value);
         }
