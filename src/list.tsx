@@ -13,6 +13,7 @@ import { Avatar, snippet, When } from './ui'
 import { pictureUrl, useDownloadChoice } from './attachments'
 import { listRows, rowStep, shownRow, TOP_ROW } from './rows'
 import type { ListRow } from './rows'
+import { useListMotion } from './listMotion'
 
 /*
  * The message list. Rows swipe as Apple Mail's do, in two steps: a short swipe opens a button, and a swipe
@@ -104,6 +105,8 @@ export interface ListProps {
   readonly atTop?: boolean
   /** The rows between the list's pages and the selected one are on their way: in sight, it stays so as they come in. */
   readonly reaching?: boolean
+  /** Rows are on their way (a first page, a search's results): as they come, nothing slides (listMotion.ts). */
+  readonly still?: boolean
   readonly onDelete: () => void
   /** A row double-clicked, or Return on the selected one. */
   readonly onOpen?: (t: Thread) => void
@@ -116,7 +119,7 @@ export interface ListProps {
   readonly menu?: (t: Thread, row: string) => readonly MenuItem[]
 }
 
-export function MessageList({ threads, selected, selectedRow = null, onSelect, top = [], actions, extra, badge, detail, empty, label, name = label, atTop = false, reaching = false, onDelete, onOpen, onEndReached, menu }: ListProps) {
+export function MessageList({ threads, selected, selectedRow = null, onSelect, top = [], actions, extra, badge, detail, empty, label, name = label, atTop = false, reaching = false, still = false, onDelete, onOpen, onEndReached, menu }: ListProps) {
   const list = useRef<HTMLDivElement>(null)
   const download = useDownloadChoice()
   // One menu for the list: for the row right-clicked, else the selected one.
@@ -133,6 +136,7 @@ export function MessageList({ threads, selected, selectedRow = null, onSelect, t
 
   const rows = listRows(threads, top)
   const shown = shownRow(rows, selected, selectedRow)
+  const play = useListMotion(list, { name, rows, shown, still: still || reaching })
 
   // The list as last drawn, and, while searching, the mailbox the search began in, with its rows in sight: leaving the
   // search shows it as it was, by those, as a place in pixels is another row once rows not yet drawn have their heights.
@@ -176,6 +180,12 @@ export function MessageList({ threads, selected, selectedRow = null, onSelect, t
       list.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' })
     }
   }, [name, shown])
+  // After all that scrolls the list.
+  useLayoutEffect(play)
+
+  // The row pressed, for a press and release that a slide put on two rows (below).
+  const pressed = useRef<{ row: string; x: number; y: number } | null>(null)
+  const rowAt = (target: EventTarget) => (target as HTMLElement).closest<HTMLElement>('[role=option]')?.id.replace(/^row-/, '') ?? null
 
   // Keyed: as the list's own element, it would have its old scroll position again once there are rows.
   if (!threads.length) return <div key="empty" className="list-empty">{empty}</div>
@@ -210,10 +220,23 @@ export function MessageList({ threads, selected, selectedRow = null, onSelect, t
         if (!e.defaultPrevented) onKeyDown(e)
       }}
       onContextMenu={e => {
-        menuFor.current = (e.target as HTMLElement).closest<HTMLElement>('[role=option]')?.id.replace(/^row-/, '') ?? null
+        menuFor.current = rowAt(e.target)
         if (menuFor.current) context.target.onContextMenu(e)
       }}
-      onPointerDown={context.target.onPointerDown}
+      onPointerDown={e => {
+        const row = (e.target as HTMLElement).closest('button') ? null : rowAt(e.target)
+        pressed.current = row ? { row, x: e.clientX, y: e.clientY } : null
+        context.target.onPointerDown(e)
+      }}
+      // One click on the row pressed, though it slid from under a still pointer before the release (HIG §9, Pointer): the
+      // browser then gives the click to what holds both rows.
+      onClick={e => {
+        const p = pressed.current
+        pressed.current = null
+        if (!p || rowAt(e.target) || Math.hypot(e.clientX - p.x, e.clientY - p.y) > 4) return
+        const r = rows.find(r => r.key === p.row)
+        if (r) onSelect(r.thread.id, r.key)
+      }}
       data-desk-context-menu
       // The next page is asked for three screens ahead, so a fling runs on into it rather than into the end.
       onScroll={e => {

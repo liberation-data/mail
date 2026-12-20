@@ -246,6 +246,9 @@ textarea {
   overflow-x: hidden;
   outline: none;
   overscroll-behavior-x: none;
+  /* What its moving rows are placed in and layered within. */
+  position: relative;
+  isolation: isolate;
 }
 
 /* A search's Top hits and its results: Desk's sidebar heading (small, uppercase, muted), lined up with the rows'
@@ -279,17 +282,36 @@ textarea {
   border-block-end: 1px solid color-mix(in srgb, var(--desk-rule) 60%, transparent);
 }
 
+/* Coming in, from behind the row above; or gone, under those that slide over its place (listMotion.ts). */
+.row[data-moving] {
+  content-visibility: visible;
+  position: relative;
+  z-index: -1;
+  /* Beside a column of fractional width, it would show past the rows over it by a hair. */
+  clip-path: inset(0 1px 0 0);
+}
+
+.row[data-moving="out"] {
+  position: absolute;
+  inset-inline: 0;
+  pointer-events: none;
+  overflow-anchor: none;
+}
+
 .swipe {
   position: relative;
   overflow: hidden;
   /* The browser keeps vertical scrolling; a sideways touch is ours, not a pointercancel mid-swipe. */
   touch-action: pan-y;
-  transition: block-size 160ms var(--desk-ease); /* FOLD_MS in swipe.tsx */
 }
 
 .swipe-content {
   position: relative;
   background: var(--desk-surface);
+}
+
+/* Not at rest: a layer within a row that slides shows a seam along its edge (Chromium). */
+.swipe:not([data-phase="rest"]) .swipe-content {
   will-change: transform;
 }
 
@@ -1662,7 +1684,6 @@ button.attached-open:focus-visible {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .swipe,
   .swipe-label {
     transition: none;
   }

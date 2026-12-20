@@ -876,6 +876,7 @@ export function MailWindow({
         name={listName}
         atTop={Boolean(filters) && choseIn !== listName}
         reaching={reaching && !filters}
+        still={filters ? searching : !placeHere}
         threads={listed}
         top={topHits}
         selected={selected}
