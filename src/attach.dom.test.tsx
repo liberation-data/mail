@@ -45,7 +45,8 @@ const list = (form: HTMLElement) => within(form).queryByRole('list', { name: 'At
 /** The names listed, in order. */
 const names = (form: HTMLElement) => [...form.querySelectorAll('.attached-name')].map(e => e.getAttribute('title'))
 const states = (form: HTMLElement) => [...form.querySelectorAll('[data-state]')].map(e => e.getAttribute('data-state'))
-const said = (form: HTMLElement) => form.querySelector('.compose-fields > [role=status]')!.textContent
+/** What the window says of its files; To's own words (who it suggests) are empty here. */
+const said = (form: HTMLElement) => [...form.querySelectorAll('.compose-fields > [role=status]')].map(s => s.textContent).join('')
 const sent = () => outbox.items.map(i => i.message)
 
 /** Uploads that end when told to: each call waits for its turn. */

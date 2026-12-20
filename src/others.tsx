@@ -19,6 +19,8 @@ import type { EditorHandle } from '@liberation-data/desk/editor'
 import { modelDoes } from './models'
 import { askForThread, Avatar, Commands, FileThumb, fullDate, ModelNote, SHOW_THREAD, When } from './ui'
 import { pictureUrl, useDownloadChoice } from './attachments'
+import { AddressField } from './addressField'
+import { fieldShown } from './people'
 import { AttachedFiles, DropSign, focusFile, useFileDrop } from './attachedFiles'
 import { droppedFiles, limitWords, pastedFiles, pastedName, sendFiles } from './sendFiles'
 import type { Row } from './sendFiles'
@@ -806,7 +808,7 @@ export function Compose() {
         ...(from ? { account: from } : {}),
       },
       route: keptRoute,
-      toShown: to,
+      toShown: fieldShown(to),
       tries: restored?.tries ?? triesBefore(kept),
     })
     // The Outbox has them now, and gives them back with the message.
@@ -851,21 +853,21 @@ export function Compose() {
               options={senders.map(a => ({ value: a.email, label: fromLabel(a.email) }))} />
           )
         )}
-        <TextField
+        <AddressField
           label="To"
           value={to}
-          onChange={e => {
-            setTo(e.target.value)
+          onChange={v => {
+            setTo(v)
             save()
           }}
           placeholder="name@example.com"
         />
         {hasCc && (
-          <TextField
+          <AddressField
             label="Cc"
             value={cc}
-            onChange={e => {
-              setCc(e.target.value)
+            onChange={v => {
+              setCc(v)
               save()
             }}
           />

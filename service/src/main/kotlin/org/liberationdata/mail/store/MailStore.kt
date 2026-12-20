@@ -1477,6 +1477,22 @@ class MailStore(private val file: Path) : AutoCloseable {
         QuerySpecification.withStatement("${markedCypher(unread, flagged)} RETURN t.id").bind(mapOf("accounts" to accounts.toList())).transform(String::class.java),
     ).toSet()
 
+    /** Messages from [email], as [name], with [labels]: how many, and when the last came. */
+    data class Heard(val email: String, val name: String?, val labels: List<String>, val count: Int, val last: Long)
+
+    /** Messages sent to [email], whose name was last seen as [name]: how many, and when the last went. */
+    data class WrittenTo(val email: String, val name: String?, val count: Int, val last: Long)
+
+    /** Who [account]'s mail is from, the user's own sent mail among it, counted by address, name and labels in one read. */
+    fun heardFrom(account: String): List<Heard> = pm.query(
+        QuerySpecification.withStatement(HEARD_FROM).bind(mapOf("a" to account)).transform(Map::class.java),
+    ).map { Heard(it["e"] as String, it["n"] as String?, (it["l"] as List<*>?).orEmpty().map { l -> l as String }, (it["c"] as Number).toInt(), (it["t"] as Number?)?.toLong() ?: 0) }
+
+    /** Who [account]'s sent mail went to (To and Cc), counted by address. */
+    fun writtenTo(account: String): List<WrittenTo> = pm.query(
+        QuerySpecification.withStatement(WRITTEN_TO).bind(mapOf("a" to account)).transform(Map::class.java),
+    ).map { WrittenTo(it["e"] as String, it["n"] as String?, (it["c"] as Number).toInt(), (it["t"] as Number?)?.toLong() ?: 0) }
+
     fun people(emails: Collection<String>): Map<String, PersonNode> {
         if (emails.isEmpty()) return emptyMap()
         return pm.query(
@@ -1836,6 +1852,20 @@ class MailStore(private val file: Path) : AutoCloseable {
         /** [markedThreads]. */
         internal fun markedThreadsCypher(unread: Boolean, flagged: Boolean) =
             "${markedCypher(unread, flagged)} RETURN properties(t) ORDER BY t.lastAt DESC, t.id DESC LIMIT \$n"
+
+        /** [heardFrom]. */
+        internal const val HEARD_FROM =
+            "MATCH (m:Message {account: \$a}) WHERE m.fromEmail IS NOT NULL " +
+                "WITH m.fromEmail AS e, m.fromName AS n, m.labelIds AS l, count(m) AS c, max(m.at) AS t RETURN {e: e, n: n, l: l, c: c, t: t}"
+
+        /** Whether a message with [labels] is one the user sent; [WRITTEN_TO] says the same in Cypher. */
+        fun isSent(labels: Collection<String>) = Gmail.SENT in labels && Gmail.DRAFT !in labels && Gmail.SPAM !in labels
+
+        /** [writtenTo]. */
+        internal const val WRITTEN_TO =
+            "MATCH (m:Message {account: \$a})-[:TO|CC]->(p:Person) WHERE 'SENT' IN coalesce(m.labelIds, []) " +
+                "AND NOT 'DRAFT' IN coalesce(m.labelIds, []) AND NOT 'SPAM' IN coalesce(m.labelIds, []) " +
+                "WITH p.email AS e, p.name AS n, count(m) AS c, max(m.at) AS t RETURN {e: e, n: n, c: c, t: t}"
 
         /** An account's threads in the mailbox (by the index on account), and its labels (few: a scan of them is cheap). */
         internal const val THREAD_COUNT = "MATCH (t:Thread {account: \$a}) WHERE t.mailbox IS NOT NULL RETURN count(t)"

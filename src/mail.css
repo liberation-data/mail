@@ -1327,6 +1327,71 @@ img.quicklook-picture.photo {
   padding: var(--desk-space-4) var(--desk-space-4) var(--desk-field-gap);
 }
 
+/* People suggested under To and Cc (addressField.tsx): Desk's pop-up list, in the body, as wide as the field and placed by
+   script. Over the windows (1000) and beneath a popover (1350). */
+.desk-popup-list.people-list {
+  position: fixed;
+  z-index: 1250;
+  min-width: 0;
+  max-width: none;
+  font-family: var(--desk-font);
+  color: var(--desk-ink);
+}
+
+.people-list .desk-popup-option {
+  flex-direction: column;
+  justify-content: center;
+  gap: 0;
+  cursor: pointer;
+}
+
+.people-list .desk-popup-option:not([data-active]):hover {
+  background: color-mix(in srgb, var(--desk-ink) 8%, transparent);
+}
+
+.people-name {
+  max-inline-size: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Never cut: where an address ends says whose it is. */
+.people-address {
+  overflow-wrap: anywhere;
+}
+
+/* Read to be sure of who it is: as clear as the name on the chosen row, and on the one under the pointer. */
+.people-list .desk-popup-option:is([data-active], :hover) .people-address {
+  color: inherit;
+}
+
+@media not (forced-colors: active) {
+  .people-list .desk-popup-option[data-active] {
+    background: #2470dc; /* the accent, dark enough for white words at 4.7:1 */
+  }
+}
+
+.people-list mark {
+  background: none;
+  color: inherit;
+  font-weight: 600;
+}
+
+/* A forced palette would draw it in MarkText, black on black in a dark one: a letter of an address gone. */
+@media (forced-colors: active) {
+  .people-list mark {
+    color: CanvasText;
+    forced-color-adjust: none;
+  }
+}
+
+@media (pointer: coarse) {
+  .people-list .desk-popup-option {
+    min-block-size: 44px;
+  }
+}
+
 .compose-body {
   margin: 0 var(--desk-space-4);
   overflow: auto;

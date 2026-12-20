@@ -168,6 +168,13 @@ fun main(args: Array<String>) {
                 }
                     .onFailure { say("Making old snippets again stopped: ${it.javaClass.simpleName}") }
             }
+            // Who is in the mail, for Compose's suggestions (#152).
+            Thread.ofPlatform().daemon().name("people-first").priority(Thread.MIN_PRIORITY).start {
+                runCatching {
+                    firstPages.await()
+                    api.warmPeople()
+                }.onFailure { say("Reading who is in the mail stopped: ${it.javaClass.simpleName}") }
+            }
             // Thumbnails for the files kept before they were made: once, newest first, in small batches, a minute after
             // the start so the first sync goes first.
             Thread.ofPlatform().daemon().name("thumbnail-backlog").priority(Thread.MIN_PRIORITY).start {
