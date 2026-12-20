@@ -279,7 +279,9 @@ class ThumbsTest {
         val thumbs = Thumbs(store, files)
         assertEquals(1, thumbs.backlog(stop = { batches++ >= 3 }, batch = 2, pauseMillis = 0))
         assertNotNull(store.attachment(pdf)!!.thumbPath)
-        assertEquals(true, store.attachment(gone)!!.noThumb)
+        // Gone from the disk: as if it had never come, so that it has its thumbnail once it does again.
+        assertNull(store.attachment(gone)!!.noThumb)
+        assertNull(store.attachment(gone)!!.localPath)
         assertNull(store.attachment(photo)!!.thumbPath)
 
         assertEquals(1, thumbs.backlog(pauseMillis = 0))

@@ -757,15 +757,19 @@ class Accounts(
      * start: [SIGNING_OUT] names them, written before the store forgets them, so they may go, however many, and no others.
      */
     private fun forget(entry: AccountEntry) {
-        val kept = store.alone {
-            outcomes.forget(entry.id)
-            store.transaction { store.removeAccount(entry.id).also { gone -> runCatching { saveSignedOut(signedOutFiles() + gone) } } }.also {
+        var kept = emptyList<String>()
+        try {
+            store.alone {
+                outcomes.forget(entry.id)
+                kept = store.transaction { store.removeAccount(entry.id).also { gone -> runCatching { saveSignedOut(signedOutFiles() + gone) } } }
                 index?.removeAccount(entry.id)
                 list.update { now -> now.filterNot { it.email == entry.email } }
             }
+        } finally {
+            // Also when the index or the list couldn't be written, and the account stays in the list: the store has forgotten these.
+            val left = kept.count { runCatching { files.delete(listOf(it)) }.isFailure }
+            if (left > 0) log("$left files of ${entry.email} couldn't be deleted: tried again after the next start")
         }
-        val left = kept.count { runCatching { files.delete(listOf(it)) }.isFailure }
-        if (left > 0) log("$left files of ${entry.email} couldn't be deleted: tried again after the next start")
     }
 
     /**

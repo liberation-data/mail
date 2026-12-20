@@ -39,9 +39,9 @@ internal class PutOff(private val clock: () -> Long) {
         failed.replaceAll { _, f -> if (f.heard == heard) f.copy(until = 0) else f }
     }
 
-    /** Whether [id] is to wait still. */
+    /** Whether [id] is to wait still. Never longer than [MOST_MILLIS], should the clock have been put back meanwhile. */
     @Synchronized
-    fun waits(id: String): Boolean = failed[id]?.let { it.until > clock() } == true
+    fun waits(id: String): Boolean = failed[id]?.let { it.until - clock() in 1..MOST_MILLIS } == true
 
     /** What to try first: the lowest. */
     @Synchronized

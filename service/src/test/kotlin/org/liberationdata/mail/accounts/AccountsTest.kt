@@ -205,6 +205,19 @@ class AccountsTest {
         assertTrue(Files.exists(dir.resolve(Accounts.SIGNING_OUT)))
     }
 
+    @Test
+    fun `a search index that can't be written keeps none of an account's files on the disk`() {
+        val index = org.liberationdata.mail.search.SearchIndex(dir.resolve("search.db")).also { it.close() }
+        val accounts = Accounts(store, secrets, AccountList(dir.resolve("accounts.json")), ContentFiles(dir), index, gmailFor = { GmailClient(OAuthToken(it)) }, signIn = null, sync = false, log = {})
+        accounts.migrate(dir.resolve("no-token.json"))
+        val ada = accounts.add(SignedIn("ada@example.org", token("ada@example.org"))).id
+        val adas = bodiesOf(ada, 3)
+        assertTrue(runCatching { accounts.remove(ada) }.isFailure)
+        assertTrue(adas.none(Files::exists))
+        // Its words may be in the index still: it stays in the list, to sign out of again.
+        assertEquals(listOf(ada), accounts.ids())
+    }
+
     /** An account's bodies, each with its HTML on the disk, long ago: the files. */
     private fun bodiesOf(account: String, n: Int): List<java.nio.file.Path> {
         val files = ContentFiles(dir)

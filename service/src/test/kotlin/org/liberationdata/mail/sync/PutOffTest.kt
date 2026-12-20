@@ -75,4 +75,13 @@ class PutOffTest {
         putOff.retry()
         assertFalse(putOff.waits("a"))
     }
+
+    @Test
+    fun `a clock put right, from far ahead, keeps none waiting until that time comes again`() {
+        now = 400 * 86_400_000L
+        putOff.failed("a")
+        putOff.answered()
+        now -= 399 * 86_400_000L
+        assertFalse(putOff.waits("a"))
+    }
 }

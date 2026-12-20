@@ -372,9 +372,17 @@ class Thumbs(private val store: MailStore, private val files: ContentFiles, priv
     }
 
     /**
+     * File [id], gone from the disk, and its thumbnail, are forgotten, to be fetched again as if they never had been: not
+     * if it has come again meanwhile.
+     */
+    fun forgetGone(id: String) = store.alone {
+        if (store.attachment(id)?.localPath?.let(files::file) == null) store.forgetFile(id)
+    }
+
+    /**
      * The files kept before thumbnails were made, newest first, [batch] at a time with [pauseMillis] between batches,
      * until none is left or [stop]: run once, in the background, at a low priority. A file whose kind has no
-     * thumbnail is only marked; one gone from disk is marked too. Returns how many thumbnails it made.
+     * thumbnail is only marked; one gone from disk is forgotten ([forgetGone]). Returns how many thumbnails it made.
      */
     fun backlog(stop: () -> Boolean = { false }, batch: Int = 10, pauseMillis: Long = 200): Int {
         var made = 0
@@ -385,7 +393,12 @@ class Thumbs(private val store: MailStore, private val files: ContentFiles, priv
             for (a in todo) {
                 if (stop()) break
                 val path = a.localPath?.let(files::file)
-                if (path == null || !Thumbnailer.drawable(a.mimeType, a.name)) {
+                if (path == null) {
+                    forgetGone(a.id)
+                    progressed = true
+                    continue
+                }
+                if (!Thumbnailer.drawable(a.mimeType, a.name)) {
                     store.markNoThumb(a.id)
                     progressed = true
                     continue

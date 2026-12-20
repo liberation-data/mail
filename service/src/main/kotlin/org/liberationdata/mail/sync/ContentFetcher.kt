@@ -608,7 +608,7 @@ class ContentFetcher(
     fun thumbAgain(a: AttachmentNode): Path? {
         val path = a.localPath?.let(files::file)
         if (path != null) thumbs.make(a, path)
-        else writing { if (store.attachment(a.id)?.localPath?.let(files::file) == null) store.forgetFile(a.id) }
+        else writing { thumbs.forgetGone(a.id) }
         return store.attachment(a.id)?.thumbPath?.let(files::file)
     }
 
