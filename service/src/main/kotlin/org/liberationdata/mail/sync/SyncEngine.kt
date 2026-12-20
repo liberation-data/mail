@@ -13,8 +13,11 @@ import org.liberationdata.mail.store.LabelNode
 import org.liberationdata.mail.store.MailStore
 import org.liberationdata.mail.store.MessageNode
 import java.util.concurrent.Callable
+import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicLong
 
 /** An account's sync, whatever its provider: one round per [run], what it is doing in [progress]. */
@@ -70,7 +73,10 @@ class SyncEngine(
     private val batchSize: Int = 200,
     private val pageSize: Int = 500,
     private val log: (String) -> Unit = ::println,
-    /** Checked between pages and batches: true ends the run at once ([SyncStoppedException]), as on signing out. */
+    /**
+     * True ends the run at once ([SyncStoppedException]), as on signing out: checked between pages, while a batch is
+     * fetched, and inside every write ([write]), so nothing is written once it is true.
+     */
     private val stop: () -> Boolean = { false },
     /** Told of the messages an incremental sync brings (never the first sync's), once they are stored: see OwnReplies. */
     private val arrived: (account: String, messages: List<ParsedMessage>) -> Unit = { _, _ -> },
@@ -90,6 +96,17 @@ class SyncEngine(
     private fun check() {
         if (stop()) throw SyncStoppedException()
     }
+
+    /**
+     * [block], which writes to the store, not once [stop] says so: looked at under the store's lock, which signing out
+     * takes after it has said stop and before it removes the account's mail. So what this writes is there by then and goes with
+     * the rest, or is never written, whichever thread it is on and however late.
+     */
+    private fun <T> write(block: () -> T): T = store.alone {
+        check()
+        block()
+    }
+
     @Volatile override var account: String? = null
         private set
 
@@ -102,10 +119,11 @@ class SyncEngine(
             check()
             val id = Ids.account(profile.email)
             account = id
-            var acct = store.account(id) ?: AccountNode(id = id, provider = "gmail", email = profile.email, subjectsJoined = true).also(store::saveAccount)
+            var acct = store.account(id) ?: AccountNode(id = id, provider = "gmail", email = profile.email, subjectsJoined = true)
             acct = acct.copy(messagesTotal = profile.messagesTotal, threadsTotal = profile.threadsTotal)
-            store.saveAccount(acct)
-            store.saveLabels(gmail.labels().map { LabelNode(id = MailStore.labelId(id, it.id), account = id, providerId = it.id, name = it.name, type = it.type) })
+            write { store.saveAccount(acct) }
+            val labels = gmail.labels().map { LabelNode(id = MailStore.labelId(id, it.id), account = id, providerId = it.id, name = it.name, type = it.type) }
+            write { store.saveLabels(labels) }
 
             var state = stateOf(acct)
             var resynced = false
@@ -135,15 +153,17 @@ class SyncEngine(
                         if (next is SyncState.Ready) {
                             if (acct.conversationsJoined != true) {
                                 check()
-                                log("Joined the conversations of ${store.joinStoredConversations(id)} stored messages")
-                                acct = acct.copy(conversationsJoined = true).also(store::saveAccount)
+                                val joined = store.joinStoredConversations(id, stop = stop)
+                                check()
+                                log("Joined the conversations of $joined stored messages")
+                                acct = acct.copy(conversationsJoined = true).also { write { store.saveAccount(it) } }
                             }
                             if (acct.subjectsJoined != true) {
                                 check()
                                 val joined = store.joinStoredSubjects(id, stop = stop)
                                 check()
                                 log("Joined $joined stored replies without threading headers by their subjects")
-                                acct = acct.copy(subjectsJoined = true).also(store::saveAccount)
+                                acct = acct.copy(subjectsJoined = true).also { write { store.saveAccount(it) } }
                             }
                             readThreading(id)
                             compareThreading(id)
@@ -173,7 +193,7 @@ class SyncEngine(
             is SyncState.Fetching -> a.copy(phase = s.name, startHistoryId = s.startHistoryId, listPageToken = null, listed = s.listed)
             is SyncState.Ready -> a.copy(phase = s.name, historyId = s.historyId, listPageToken = null)
         }
-        store.saveAccount(next)
+        write { store.saveAccount(next) }
         return next
     }
 
@@ -187,19 +207,20 @@ class SyncEngine(
             check()
             val base = state.listed
             val run = state.startHistoryId
-            store.saveStubs(account, page.ids.mapIndexed { i, (mid, tid) ->
+            val stubs = page.ids.mapIndexed { i, (mid, tid) ->
                 MessageNode(id = Ids.message(account, mid), account = account, providerId = mid, threadId = Ids.thread(account, tid), listOrder = base + i, listedIn = run)
-            })
+            }
+            write { store.saveStubs(account, stubs) }
             state = SyncSteps.listedPage(state, page.ids.size, page.nextPageToken)
             if (state is SyncState.Fetching) {
                 // A resync: what is stored and no longer listed is gone from the mailbox.
                 val gone = store.unlisted(account, run)
                 if (gone.isNotEmpty()) log("${gone.size} stored messages are no longer in the mailbox: deleting them")
-                store.deleteMessages(gone, forget)
+                write { store.deleteMessages(gone, forget) }
             }
             progress.listed.set(when (state) { is SyncState.Listing -> state.listed; is SyncState.Fetching -> state.listed; else -> 0 })
             // The token is saved after the page's stubs, so a page is never skipped (at worst listed twice).
-            if (state is SyncState.Listing) store.saveAccount(store.account(account)!!.copy(listPageToken = state.pageToken, listed = state.listed))
+            (state as? SyncState.Listing)?.let { s -> write { store.saveAccount(store.account(account)!!.copy(listPageToken = s.pageToken, listed = s.listed)) } }
             if (progress.listed.get() % 5000 < 500) log("Listed ${progress.listed.get()} messages")
         }
         return state
@@ -225,11 +246,11 @@ class SyncEngine(
                 val gone = stubs.filter { results[it.providerId] is Fetch.Gone }.map { it.id }
                 val refused = stubs.filter { results[it.providerId] is Fetch.Refused }
                 val parsed = results.values.filterIsInstance<Fetch.Got>().map { Mapping.parse(account, it.message) }
-                pending?.get()
+                pending?.let(::await)
                 pending = writer.submit {
-                    store.saveFetched(account, parsed)
-                    if (gone.isNotEmpty()) store.deleteMessages(gone, forget)
-                    if (refused.isNotEmpty()) store.markUnfetchable(refused)
+                    write { store.saveFetched(account, parsed) }
+                    if (gone.isNotEmpty()) write { store.deleteMessages(gone, forget) }
+                    if (refused.isNotEmpty()) write { store.markUnfetchable(refused) }
                 }
                 val n = progress.fetchedThisRun.addAndGet(stubs.size.toLong())
                 if (n % 2000 < batchSize) {
@@ -237,7 +258,7 @@ class SyncEngine(
                     log("Fetched $n this run (%.1f/s, quota rate %d units/s)".format(rate, gmail.limiter.rate.toInt()))
                 }
             }
-            pending?.get()
+            pending?.let(::await)
         } finally {
             pool.shutdownNow()
             writer.shutdown()
@@ -267,7 +288,7 @@ class SyncEngine(
                 // Gone or refused: marked read with none, so it isn't asked for again.
                 val got = nodes.map { n -> (results[n.providerId] as? Fetch.Got)?.let { n.withThreading(it.message.headers) } ?: n.copy(idsRead = true, answersId = n.answersId.orEmpty()) }
                 check()
-                store.saveThreading(got)
+                write { store.saveThreading(got) }
                 done += nodes.size
                 left -= nodes.size
                 progress.threadingLeft = maxOf(0, left)
@@ -301,10 +322,11 @@ class SyncEngine(
         data object Refused : Fetch
     }
 
-    /** Gets [ids] [concurrency] at a time, by [get] (a message's metadata unless told otherwise; null when gone). */
+    /** Gets [ids] [concurrency] at a time, by [get] (a message's metadata unless told otherwise; null when gone). [stop] ends it partway. */
     private fun fetch(pool: java.util.concurrent.ExecutorService, ids: List<String>, get: (String) -> GmailMessage? = gmail::message): Map<String, Fetch> =
         ids.map { id ->
             id to pool.submit(Callable {
+                check()
                 try {
                     get(id)?.let { Fetch.Got(it) } ?: Fetch.Gone
                 } catch (e: GmailException) {
@@ -313,7 +335,20 @@ class SyncEngine(
                     Fetch.Refused
                 }
             })
-        }.associate { (id, f) -> id to f.get() }
+        }.associate { (id, f) -> id to await(f) }
+
+    /** What [f] comes to, not waited for once [stop] says so. */
+    private fun <T> await(f: Future<T>): T {
+        while (true) {
+            check()
+            try {
+                return f.get(STOP_LOOK_MILLIS, TimeUnit.MILLISECONDS)
+            } catch (_: TimeoutException) {
+            } catch (e: ExecutionException) {
+                throw if (e.cause is SyncStoppedException) SyncStoppedException() else e
+            }
+        }
+    }
 
     /** Applies Gmail's history since [state]'s historyId; throws [HistoryExpiredException] when it is too old. */
     fun incremental(account: String, state: SyncState.Ready): SyncState {
@@ -338,11 +373,10 @@ class SyncEngine(
     }
 
     private fun apply(account: String, plan: HistoryPlan, stored: Map<String, Set<String>>) {
-        if (plan.delete.isNotEmpty()) store.deleteMessages(plan.delete.map { Ids.message(account, it) }, forget)
+        if (plan.delete.isNotEmpty()) write { store.deleteMessages(plan.delete.map { Ids.message(account, it) }, forget) }
         if (plan.labels.isNotEmpty()) {
-            store.setLabels(account, plan.labels.mapKeys { Ids.message(account, it.key) }.mapValues { (id, edits) ->
-                History.applyLabels(stored[id].orEmpty(), edits)
-            })
+            val labels = plan.labels.mapKeys { Ids.message(account, it.key) }.mapValues { (id, edits) -> History.applyLabels(stored[id].orEmpty(), edits) }
+            write { store.setLabels(account, labels) }
         }
         if (plan.fetch.isNotEmpty()) {
             val pool = Executors.newFixedThreadPool(concurrency)
@@ -352,11 +386,11 @@ class SyncEngine(
                     val results = fetch(pool, chunk)
                     check()
                     val parsed = results.values.filterIsInstance<Fetch.Got>().map { Mapping.parse(account, it.message) }
-                    store.saveFetched(account, parsed)
+                    write { store.saveFetched(account, parsed) }
                     arrived(account, parsed)
                     // Listed in history and gone by now: deleted since.
                     val gone = results.filterValues { it is Fetch.Gone }.keys.map { Ids.message(account, it) }
-                    if (gone.isNotEmpty()) store.deleteMessages(gone, forget)
+                    if (gone.isNotEmpty()) write { store.deleteMessages(gone, forget) }
                 }
             } finally {
                 pool.shutdownNow()
@@ -364,6 +398,9 @@ class SyncEngine(
         }
     }
 }
+
+/** How often a sync waiting for Gmail, or for its own writes, looks whether it is to stop. */
+private const val STOP_LOOK_MILLIS = 50L
 
 /** A sync ended by its stop check (signing out): nothing went wrong. */
 class SyncStoppedException : RuntimeException("The sync was stopped")

@@ -926,8 +926,8 @@ class ApiServer(
             t.id to if (keep.isEmpty() || all.size == newest.size) newest else newest.mapTo(HashSet()) { it.id }.let { n -> all.filter { it.id in n || it.id in keep } }
         }
         val pictures = pictureHashes(threads.map { it.account }.toSet())
-        // Only messages known to have files are looked up: most have none.
-        val atts = store.attachmentsOf(shown.values.flatten().filter { it.bodyFetched == true && it.hasAttachments == true }.map { it.id })
+        // Only messages that have files are looked up: most have none. Also while one's body is to be fetched again.
+        val atts = store.attachmentsOf(shown.values.flatten().filter { it.hasAttachments == true }.map { it.id })
         val answered = store.answeredBy(shown.values.flatten().filter { Gmail.DRAFT in it.labelIds.orEmpty() })
         val firsts = if (starts) store.conversationStarts(threads) else null
         return threads.map { t ->
@@ -1069,7 +1069,9 @@ class ApiServer(
     /** A file's thumbnail, served as [file] serves a picture: JPEG only, never sniffed, in a sandbox. 404 with none. */
     private fun thumb(ex: HttpExchange, id: String, shown: Set<String>) {
         val a = shownAttachment(id, shown) ?: return send(ex, 404, mapOf("error" to "no such file"))
-        val path = a.thumbPath?.let { files?.file(it) } ?: return send(ex, 404, mapOf("error" to "no thumbnail"))
+        val path = a.thumbPath?.let { files?.file(it) }
+            ?: a.thumbPath?.let { runCatching { contentOf(a.account ?: Ids.accountOf(id))?.thumbAgain(a) }.getOrNull() }
+            ?: return send(ex, 404, mapOf("error" to "no thumbnail"))
         sendJpeg(ex, Files.readAllBytes(path), "private, max-age=86400")
     }
 

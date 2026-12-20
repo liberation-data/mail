@@ -5,6 +5,7 @@ import org.liberationdata.mail.gmail.GmailClient
 import org.liberationdata.mail.gmail.Ids
 import org.liberationdata.mail.gmail.OAuthToken
 import org.liberationdata.mail.store.AccountNode
+import org.liberationdata.mail.store.BodyNode
 import org.liberationdata.mail.store.ContentFiles
 import org.liberationdata.mail.store.MailStore
 import org.liberationdata.mail.sync.SyncProblem
@@ -184,6 +185,131 @@ class AccountsTest {
         assertNull(accounts.run(ada))
         assertEquals(listOf(bob), accounts.ids())
         assertFalse(accounts.remove(ada))
+    }
+
+    @Test
+    fun `a file that can't be deleted doesn't stop signing out, nor keep the others`() {
+        val accounts = accounts()
+        accounts.migrate(dir.resolve("no-token.json"))
+        val ada = accounts.add(SignedIn("ada@example.org", token("ada@example.org"))).id
+        val files = ContentFiles(dir)
+        val paths = List(150) { files.saveHtml("$ada:m$it", "<p>$it</p>") }
+        store.saveContent(paths.mapIndexed { i, p -> MailStore.Content("$ada:m$i", "t", BodyNode(id = "$ada:m$i", threadId = "t", account = ada, htmlFile = p), emptyList()) })
+        // A folder that isn't empty, in the first one's place.
+        val stuck = dir.resolve(paths.first()).also { Files.delete(it) }
+        Files.createFile(Files.createDirectory(stuck).resolve("x"))
+        assertTrue(accounts.remove(ada))
+        assertTrue(accounts.ids().isEmpty())
+        assertTrue(paths.drop(1).none { Files.exists(dir.resolve(it)) })
+        // For the next start to look again.
+        assertTrue(Files.exists(dir.resolve(Accounts.SIGNING_OUT)))
+    }
+
+    @Test
+    fun `a search index that can't be written keeps none of an account's files on the disk`() {
+        val index = org.liberationdata.mail.search.SearchIndex(dir.resolve("search.db")).also { it.close() }
+        val accounts = Accounts(store, secrets, AccountList(dir.resolve("accounts.json")), ContentFiles(dir), index, gmailFor = { GmailClient(OAuthToken(it)) }, signIn = null, sync = false, log = {})
+        accounts.migrate(dir.resolve("no-token.json"))
+        val ada = accounts.add(SignedIn("ada@example.org", token("ada@example.org"))).id
+        val adas = bodiesOf(ada, 3)
+        assertTrue(runCatching { accounts.remove(ada) }.isFailure)
+        assertTrue(adas.none(Files::exists))
+        // Its words may be in the index still: it stays in the list, to sign out of again.
+        assertEquals(listOf(ada), accounts.ids())
+    }
+
+    /** An account's bodies, each with its HTML on the disk, long ago: the files. */
+    private fun bodiesOf(account: String, n: Int): List<java.nio.file.Path> {
+        val files = ContentFiles(dir)
+        val ids = List(n) { "$account:m$it" }
+        val paths = ids.map { files.saveHtml(it, "") }
+        store.saveContent(ids.zip(paths) { id, p -> MailStore.Content(id, "t", BodyNode(id = id, threadId = "t", account = account, htmlFile = p), emptyList()) })
+        return paths.map(dir::resolve).onEach(::old)
+    }
+
+    private fun old(file: java.nio.file.Path) {
+        Files.setLastModifiedTime(file, java.nio.file.attribute.FileTime.fromMillis(0))
+    }
+
+    /** As after Mail was killed while [account]'s files were going: it is signed out of, and every one is there still. */
+    private fun killed(accounts: Accounts, account: String, paths: List<java.nio.file.Path>) {
+        for (p in paths) {
+            // A folder that isn't empty, in its place: not to be deleted.
+            Files.delete(p)
+            Files.createFile(Files.createDirectory(p).resolve("x"))
+        }
+        assertTrue(accounts.remove(account))
+        for (p in paths) {
+            p.toFile().deleteRecursively()
+            Files.createFile(p).also(::old)
+        }
+    }
+
+    @Test
+    fun `files left as Mail stopped partway through signing out go after the next start, however many, and no other account's`() {
+        val accounts = accounts()
+        accounts.migrate(dir.resolve("no-token.json"))
+        val ada = accounts.add(SignedIn("ada@example.org", token("ada@example.org"))).id
+        accounts.add(SignedIn("bob@example.org", token("bob@example.org")))
+        val adas = bodiesOf(ada, 150)
+        killed(accounts, ada, adas)
+        // Not the store's, and nothing says they were signed out of: a lost store's, put back later.
+        val others = List(150) { dir.resolve(ContentFiles(dir).saveHtml("other$it", "")).also(::old) }
+        accounts().sweepFiles(atStart = true)
+        assertTrue(adas.none(Files::exists))
+        assertTrue(others.all(Files::exists))
+        assertFalse(Files.exists(dir.resolve(Accounts.SIGNING_OUT)))
+    }
+
+    @Test
+    fun `a damaged list of what signing out left keeps nothing from going, then or later`() {
+        val accounts = accounts()
+        accounts.migrate(dir.resolve("no-token.json"))
+        val ada = accounts.add(SignedIn("ada@example.org", token("ada@example.org"))).id
+        accounts.add(SignedIn("bob@example.org", token("bob@example.org")))
+        val mark = dir.resolve(Accounts.SIGNING_OUT)
+        for (damaged in listOf(byteArrayOf(-1, -2, 10), ByteArray(8))) {
+            Files.write(mark, damaged)
+            val left = dir.resolve(ContentFiles(dir).saveHtml("left", "")).also(::old)
+            accounts().sweepFiles(atStart = true)
+            assertFalse(Files.exists(left))
+            assertFalse(Files.exists(mark))
+        }
+        Files.write(mark, byteArrayOf(-1, -2, 10))
+        val adas = bodiesOf(ada, 150)
+        killed(accounts, ada, adas)
+        accounts().sweepFiles(atStart = true)
+        assertTrue(adas.none(Files::exists))
+    }
+
+    @Test
+    fun `signed out of again, or of another account, before the next start has looked, the files the first left still go`() {
+        val accounts = accounts()
+        accounts.migrate(dir.resolve("no-token.json"))
+        val ada = accounts.add(SignedIn("ada@example.org", token("ada@example.org"))).id
+        val bob = accounts.add(SignedIn("bob@example.org", token("bob@example.org"))).id
+        accounts.add(SignedIn("cy@example.org", token("cy@example.org")))
+        val adas = bodiesOf(ada, 150)
+        killed(accounts, ada, adas)
+        // Too new to be taken for left over as Bob is signed out of.
+        val now = java.nio.file.attribute.FileTime.fromMillis(System.currentTimeMillis())
+        adas.forEach { Files.setLastModifiedTime(it, now) }
+        assertTrue(accounts.remove(bob))
+        assertTrue(adas.all(Files::exists))
+        adas.forEach(::old)
+        accounts().sweepFiles(atStart = true)
+        assertTrue(adas.none(Files::exists))
+    }
+
+    @Test
+    fun `signing out of the only account leaves none of its files, however many the store didn't know`() {
+        val accounts = accounts()
+        accounts.migrate(dir.resolve("no-token.json"))
+        val ada = accounts.add(SignedIn("ada@example.org", token("ada@example.org"))).id
+        val files = List(150) { i -> dir.resolve(ContentFiles(dir).saveHtml("left$i", "")).also { Files.setLastModifiedTime(it, java.nio.file.attribute.FileTime.fromMillis(0)) } }
+        assertTrue(accounts.remove(ada))
+        assertTrue(files.none(Files::exists))
+        assertFalse(Files.exists(dir.resolve(Accounts.SIGNING_OUT)))
     }
 
     @Test

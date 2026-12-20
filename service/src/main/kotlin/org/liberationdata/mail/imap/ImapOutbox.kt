@@ -377,7 +377,8 @@ class ImapOutbox(
             try {
                 connection.folder(name) { f ->
                     val fetched = ImapSync.fetchHeaders(f, Role.SENT, f.uidValidity, listOf(id))
-                    store.saveFetched(account, fetched.map { Mapping.parse(account, it) })
+                    // Signed out of meanwhile, nothing of it is stored again.
+                    store.alone { if (!connection.ended) store.saveFetched(account, fetched.map { Mapping.parse(account, it) }) }
                     fetched.firstOrNull()?.id
                 }
             } finally {

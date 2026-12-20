@@ -25,6 +25,7 @@ import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertFailsWith
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -37,6 +38,9 @@ class ContentFetcherTest {
     private val methods = ConcurrentHashMap.newKeySet<String>()
     /** The message ids asked for in full, in order. */
     private val fullGets = Collections.synchronizedList(mutableListOf<String>())
+    /** Messages Gmail answers with an HTTP status, and those whose files it answers with a 503. */
+    private val failing = ConcurrentHashMap<String, Int>()
+    private val failingFiles = ConcurrentHashMap.newKeySet<String>()
     private val attachmentGets = Collections.synchronizedList(mutableListOf<String>())
     /** Bodies and files asked for, in order: "body <id>", "file <id>". */
     private val events = Collections.synchronizedList(mutableListOf<String>())
@@ -82,6 +86,7 @@ class ContentFetcherTest {
                 val id = parts[1]
                 fullGets += id
                 events += "body $id"
+                failing[id]?.let { status -> return reply(ex, status, mapOf("error" to mapOf("code" to status, "errors" to listOf(mapOf("reason" to if (status == 429) "rateLimitExceeded" else "backendError"))))) }
                 if (id !in ages) return reply(ex, 404, mapOf("error" to mapOf("code" to 404)))
                 // m3's attachmentId changes between fetches, as Gmail's do: the first one handed out stops working.
                 val p = payload(id).let { if (id == "m3" && fullGets.count { it == "m3" } > 1) json.readValue(json.writeValueAsString(it).replace("att-m3", "att-m3-new"), Map::class.java) else it }
@@ -89,6 +94,7 @@ class ContentFetcherTest {
             }
             parts.size == 4 && parts[2] == "attachments" -> {
                 attachmentGets += "${parts[1]}/${parts[3]}"
+                if (parts[1] in failingFiles) return reply(ex, 503, mapOf("error" to mapOf("code" to 503)))
                 events += "file ${parts[1]}"
                 if (parts[3] == "att-m3") return reply(ex, 400, mapOf("error" to mapOf("code" to 400, "errors" to listOf(mapOf("reason" to "invalidArgument")))))
                 val bytes = fileBytes[parts[1]] ?: "PDF".toByteArray()
@@ -193,6 +199,291 @@ class ContentFetcherTest {
             f.close()
             batch.join(20_000)
             assertFalse(batch.isAlive, "still waiting for a fetch that will never be made")
+        }
+    }
+
+    /** A made-up provider: each message's content, or what it fails with; asked in [asked]'s order. */
+    private class MadeUp(val fails: (String) -> Boolean) : ContentSource {
+        val asked: MutableList<String> = Collections.synchronizedList(mutableListOf())
+        override fun fetch(m: org.liberationdata.mail.store.MessageNode, urgent: () -> Boolean): org.liberationdata.mail.gmail.MessageContent {
+            asked += m.providerId
+            if (fails(m.providerId)) throw java.io.IOException("lost")
+            return org.liberationdata.mail.gmail.MessageContent("Words", null, emptyList())
+        }
+        override fun download(m: org.liberationdata.mail.store.MessageNode, a: org.liberationdata.mail.store.AttachmentNode, urgent: () -> Boolean): ByteArray? = null
+    }
+
+    @Test
+    fun `one message that always fails holds up none of the rest, waits longer each time, and is tried at once when opened`() {
+        MailStore(dir.resolve("mail.db")).use { store ->
+            seed(store)
+            var time = now
+            var bad = true
+            val source = MadeUp { bad && it == "m5" }
+            ContentFetcher(source, store, ContentFiles(dir.resolve("data")), null, concurrency = 1, batch = 3, log = {}, clock = { time }, download = { Download.OPENED }).use { f ->
+                f.runOnce(acct)
+                assertEquals(listOf("m5"), store.unbodied(acct, 10).map { it.providerId })
+                assertEquals(7, source.asked.size)
+                // Tried again a minute after, then two, then four.
+                for (minutes in listOf(1, 2, 4)) {
+                    val before = source.asked.size
+                    // The sync's rounds work meanwhile.
+                    f.serverAnswered()
+                    time += minutes * 60_000L - 1
+                    f.runOnce(acct)
+                    assertEquals(before, source.asked.size, "too soon, at $minutes")
+                    time += 1
+                    f.runOnce(acct)
+                    assertEquals(before + 1, source.asked.size, "not tried after $minutes")
+                }
+                // Opened while it waits: asked for at once, and kept.
+                assertFailsWith<java.io.IOException> { f.bodiesNow(listOf(Ids.message(acct, "m5"))) }
+                bad = false
+                f.bodiesNow(listOf(Ids.message(acct, "m5")))
+                assertTrue(store.unbodied(acct, 10).isEmpty())
+            }
+        }
+    }
+
+    @Test
+    fun `a conversation opened with one message that fails has the others`() {
+        MailStore(dir.resolve("mail.db")).use { store ->
+            seed(store)
+            ContentFetcher(MadeUp { it == "m6" }, store, ContentFiles(dir.resolve("data")), null, log = {}, clock = { now }).use { f ->
+                assertFailsWith<java.io.IOException> { f.bodiesNow(ages.keys.map { Ids.message(acct, it) }) }
+                assertEquals(listOf("gone", "m6"), store.unbodied(acct, 10).map { it.providerId }.sorted())
+            }
+        }
+    }
+
+    @Test
+    fun `a server that doesn't answer ends the round, and all it failed is tried at once when it does`() {
+        MailStore(dir.resolve("mail.db")).use { store ->
+            seed(store)
+            var down = true
+            val source = MadeUp { down }
+            ContentFetcher(source, store, ContentFiles(dir.resolve("data")), null, concurrency = 1, batch = 10, log = {}, clock = { now }, download = { Download.OPENED }).use { f ->
+                assertFailsWith<java.io.IOException> { f.runOnce(acct) }
+                assertEquals(PutOff.DOWN, source.asked.size)
+                // Back before any of those is due: the first that comes says so.
+                down = false
+                f.runOnce(acct)
+                assertTrue(store.unbodied(acct, 10).isEmpty())
+            }
+        }
+    }
+
+    @Test
+    fun `after hours offline, what failed all the while comes in the first round that can have it`() {
+        MailStore(dir.resolve("mail.db")).use { store ->
+            seed(store)
+            var time = now
+            var down = true
+            // Fewer than say by themselves that the server is down.
+            store.markBodyless(store.unbodied(acct, 10).map { it.id }.filter { !it.endsWith("m5") && !it.endsWith("m6") })
+            ContentFetcher(MadeUp { down }, store, ContentFiles(dir.resolve("data")), null, concurrency = 1, log = {}, clock = { time }, download = { Download.OPENED }).use { f ->
+                repeat(180) {
+                    f.runOnce(acct)
+                    time += 61_000
+                }
+                down = false
+                f.runOnce(acct)
+                assertTrue(store.unbodied(acct, 10).isEmpty())
+            }
+        }
+    }
+
+    @Test
+    fun `four newest that never come, and nothing known to work, keep none of the rest from coming`() {
+        MailStore(dir.resolve("mail.db")).use { store ->
+            seed(store)
+            var time = now
+            val bad = setOf("gone", "m6", "m5", "m4")
+            ContentFetcher(MadeUp { it in bad }, store, ContentFiles(dir.resolve("data")), null, concurrency = 1, log = {}, clock = { time }, download = { Download.OPENED }).use { f ->
+                repeat(3) {
+                    runCatching { f.runOnce(acct) }
+                    time += 61_000
+                }
+                assertEquals(bad, store.unbodied(acct, 10).map { it.providerId }.toSet())
+            }
+        }
+    }
+
+    @Test
+    fun `however many of the newest never come, the rest do, while the account's sync works`() {
+        MailStore(dir.resolve("mail.db")).use { store ->
+            seed(store)
+            val bad = List(300) { "bad$it" }
+            store.saveFetched(acct, bad.map { Mapping.parse(acct, GmailMessage(it, "t$it", listOf("INBOX"), "s", now + day, 100, "text/plain", mapOf("from" to "a@example.org"))) })
+            var time = now
+            val source = MadeUp { it.startsWith("bad") }
+            ContentFetcher(source, store, ContentFiles(dir.resolve("data")), null, concurrency = 1, log = {}, clock = { time }, download = { Download.OPENED }).use { f ->
+                var rounds = 0
+                while (store.unbodied(acct, 400).any { !it.providerId.startsWith("bad") }) {
+                    assertTrue(++rounds <= 80, "still waiting after $rounds rounds")
+                    val before = source.asked.size
+                    runCatching { f.runOnce(acct) }
+                    assertTrue(source.asked.size - before <= 60, "round $rounds asked ${source.asked.size - before} times")
+                    f.serverAnswered()
+                    time += 64_000
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `a message whose HTML is gone from the disk is fetched again as it is opened, once, and is whole then`() {
+        MailStore(dir.resolve("mail.db")).use { store ->
+            seed(store)
+            fetcher(store, batch = 10).use { f ->
+                f.runOnce(acct)
+                val files = ContentFiles(dir.resolve("data"))
+                val ids = listOf("m1", "m2").map { Ids.message(acct, it) }
+                fun html(id: String) = store.bodies(listOf(id))[id]?.htmlFile?.let(files::html)
+                val was = ids.map(::html)
+                dir.resolve("data/bodies").toFile().deleteRecursively()
+                fullGets.clear()
+                val openers = List(4) { Thread { f.bodiesNow(ids) }.apply { start() } }
+                openers.forEach { it.join(20_000) }
+                assertEquals(was, ids.map(::html))
+                assertEquals(listOf("m1", "m2"), fullGets.sorted())
+                f.bodiesNow(ids)
+                assertEquals(2, fullGets.size)
+
+                // Not to be had now: its words stay, and the background fetches it once it can.
+                dir.resolve("data/bodies").toFile().deleteRecursively()
+                failing["m1"] = 400
+                f.bodiesNow(listOf(ids[0]))
+                assertEquals("Words of m1", store.bodies(listOf(ids[0]))[ids[0]]!!.text)
+                assertEquals(false, store.messages(listOf(ids[0])).single().bodyFetched)
+            }
+        }
+    }
+
+    @Test
+    fun `a file or a thumbnail gone from the disk comes again when it is asked for`() {
+        fileBytes["m6"] = org.liberationdata.mail.store.Samples.picture(800, 600)
+        MailStore(dir.resolve("mail.db")).use { store ->
+            seed(store)
+            fetcher(store, batch = 10).use { f ->
+                f.runOnce(acct)
+                val root = dir.resolve("data")
+                val was = fileOf(store, "m6")
+                // The thumbnail alone: drawn again from the file.
+                Files.delete(root.resolve(was.thumbPath!!))
+                assertTrue(Files.exists(assertNotNull(f.thumbAgain(was))))
+                // Both, and the file is opened: both come.
+                Files.delete(root.resolve(was.thumbPath!!))
+                Files.delete(root.resolve(was.localPath!!))
+                assertEquals(fileBytes["m6"]!!.toList(), Files.readAllBytes(f.fileNow(was.id)!!.second).toList())
+                waitFor { Files.exists(root.resolve(was.thumbPath!!)) }
+                // Both, and only the thumbnail is asked for: the background fetches the file again, and it comes with that.
+                Files.delete(root.resolve(was.thumbPath!!))
+                Files.delete(root.resolve(was.localPath!!))
+                assertNull(f.thumbAgain(was))
+                f.runOnce(acct)
+                assertTrue(Files.exists(root.resolve(fileOf(store, "m6").localPath!!)) && Files.exists(root.resolve(fileOf(store, "m6").thumbPath!!)))
+            }
+        }
+    }
+
+    @Test
+    fun `a thumbnail gone from the disk whose file can't be drawn any more is tried once, not each time it is shown`() {
+        fileBytes["m6"] = org.liberationdata.mail.store.Samples.picture(800, 600)
+        MailStore(dir.resolve("mail.db")).use { store ->
+            seed(store)
+            fetcher(store, batch = 10).use { f ->
+                f.runOnce(acct)
+                val root = dir.resolve("data")
+                val was = fileOf(store, "m6")
+                Files.delete(root.resolve(was.thumbPath!!))
+                Files.write(root.resolve(was.localPath!!), byteArrayOf(1, 2, 3))
+                assertNull(f.thumbAgain(was))
+                // Nothing to ask for from now on.
+                assertNull(fileOf(store, "m6").thumbPath)
+                assertEquals(true, fileOf(store, "m6").noThumb)
+            }
+        }
+    }
+
+    @Test
+    fun `openings that fail in a row during a round end it, rather than have it go round with nothing asked for`() {
+        MailStore(dir.resolve("mail.db")).use { store ->
+            seed(store)
+            val source = MadeUp { it in setOf("m1", "m2", "m3", "m4") }
+            ContentFetcher(source, store, ContentFiles(dir.resolve("data")), null, concurrency = 1, log = {}, clock = { now }).use { f ->
+                assertFailsWith<java.io.IOException> { f.bodiesNow(listOf("m1", "m2", "m3", "m4").map { Ids.message(acct, it) }) }
+                assertFailsWith<java.io.IOException> { f.backfill(acct) }
+            }
+        }
+    }
+
+    @Test
+    fun `files that come but can't be kept end the round, rather than each be fetched again and again`() {
+        MailStore(dir.resolve("mail.db")).use { store ->
+            seed(store)
+            // Four files in the last three months.
+            fetcher(store, batch = 10).use { f ->
+                while (f.backfill(acct) > 0) Unit
+                Files.delete(dir.resolve("data/files"))
+                Files.createFile(dir.resolve("data/files"))
+                assertFailsWith<java.io.IOException> { f.runOnce(acct) }
+            }
+        }
+    }
+
+    @Test
+    fun `the window is told of a batch once, though each message is stored as it comes`() {
+        MailStore(dir.resolve("mail.db")).use { store ->
+            seed(store)
+            val told = Collections.synchronizedList(mutableListOf<Set<String>>())
+            store.changes.listen { kind, ids -> if (kind == org.liberationdata.mail.store.Changes.Kind.CONTENT) told += ids }
+            fetcher(store, batch = 3).use { f ->
+                f.backfill(acct)
+                assertEquals(1, told.size)
+                f.bodiesNow(listOf("m1", "m2").map { Ids.message(acct, it) })
+                assertEquals(setOf("m1", "m2").map { Ids.thread(acct, "t$it") }.toSet(), told.last())
+                assertEquals(2, told.size)
+            }
+        }
+    }
+
+    @Test
+    fun `a file that can't be fetched ahead is put off, and the rest are`() {
+        MailStore(dir.resolve("mail.db")).use { store ->
+            seed(store)
+            failingFiles += "m6"
+            fetcher(store, batch = 10).use { f ->
+                f.runOnce(acct)
+                assertEquals(3, store.contentCounts(acct).files)
+                assertNull(store.attachment("${Ids.message(acct, "m6")}:a:1")!!.localPath)
+                assertEquals(1 + org.liberationdata.mail.gmail.GmailClient.PUT_OFF_RETRIES, attachmentGets.count { it.startsWith("m6/") })
+                failingFiles.clear()
+                assertNotNull(f.fileNow("${Ids.message(acct, "m6")}:a:1"))
+            }
+        }
+    }
+
+    @Test
+    fun `opened while its background fetch waits to try again, it is tried at once`() {
+        MailStore(dir.resolve("mail.db")).use { store ->
+            seed(store)
+            failing["m1"] = 429
+            fetcher(store).use { f ->
+                val m1 = Ids.message(acct, "m1")
+                store.markBodyless(store.unbodied(acct, 10).map { it.id }.filter { it != m1 })
+                Thread { runCatching { f.backfill(acct) } }.apply { isDaemon = true; start() }
+                // Turned away four times, it waits 8 s and more.
+                waitFor { fullGets.size == 4 }
+                Thread.sleep(100)
+                failing.clear()
+                val from = System.nanoTime()
+                f.bodiesNow(listOf(m1))
+                // The whole account's pause after a refusal, 1 s, is kept.
+                assertTrue(System.nanoTime() - from < 5_000_000_000, "waited ${(System.nanoTime() - from) / 1_000_000} ms")
+                assertEquals(5, fullGets.size)
+                assertNotNull(store.bodies(listOf(m1))[m1])
+            }
         }
     }
 

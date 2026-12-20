@@ -215,6 +215,17 @@ class ApiServerTest {
 
     @Suppress("UNCHECKED_CAST")
     @Test
+    fun `a message whose HTML is gone from the disk still lists its files, whether it can be fetched again or not`() {
+        fun listed() = ((get("/api/threads?ids=${enc(Ids.thread(acct, "t1"))}").second["threads"] as List<Map<String, Any?>>).single()["messages"] as List<Map<String, Any?>>).last()["attachments"] as List<*>
+        val m2 = Ids.message(acct, "m2")
+        store.forgetHtml(listOf(m2))
+        assertEquals(4, listed().size)
+        store.markBodyless(listOf(m2))
+        assertEquals(4, listed().size)
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    @Test
     fun `bodies come made safe, with pictures of its own served here`() {
         val (status, body) = get("/api/threads/${enc(Ids.thread(acct, "t1"))}/bodies")
         assertEquals(200, status)
