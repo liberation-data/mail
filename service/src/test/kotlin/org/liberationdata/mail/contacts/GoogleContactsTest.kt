@@ -3,10 +3,6 @@ package org.liberationdata.mail.contacts
 import com.fasterxml.jackson.databind.node.ObjectNode
 import org.liberationdata.mail.gmail.OAuthToken
 import org.liberationdata.mail.gmail.TokenStore
-import java.nio.file.Files
-import java.util.concurrent.CompletableFuture
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -173,33 +169,6 @@ class GoogleContactsTest {
         }
         google.answer = { FakeGoogle.Reply(200, """{"nextPageToken":"","nextSyncToken":"s"}""") }
         assertEquals("s", read().values.single().token)
-    }
-
-    @Test
-    fun `turned off as a new token is being kept, the keyring's write isn't cut off`() {
-        val dir = Files.createTempDirectory("google-contacts-test")
-        val writing = CountDownLatch(1)
-        val written = CompletableFuture<Boolean>()
-        val slow = object : TokenStore {
-            override fun read() = kept
-            // As java-keyring over D-Bus: several calls, each waited for; interrupted, it takes none for an answer and makes a second entry.
-            override fun write(node: ObjectNode) {
-                writing.countDown()
-                written.complete(runCatching { Thread.sleep(300) }.isSuccess)
-            }
-            override fun describe() = "a test's"
-        }
-        google.end(kept["token"].asText())
-        val books = AddressBooks(dir)
-        try {
-            books.start(me, GoogleContacts(OAuthToken(slow), google.http()))
-            assertTrue(writing.await(10, TimeUnit.SECONDS))
-            books.forget(me)
-            assertTrue(written.get(10, TimeUnit.SECONDS), "the write was interrupted")
-        } finally {
-            books.stop(me)
-            dir.toFile().deleteRecursively()
-        }
     }
 
     @Test

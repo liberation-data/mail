@@ -4,6 +4,7 @@
  * out, and adding another.
  */
 import { useId, useRef, useState } from 'react'
+import { flushSync } from 'react-dom'
 import { ActionSheet, Alert, Button, PopUpButton, Section, SegmentedControl, Sheet, TextField, Toggle } from '@liberation-data/desk/react'
 import { Icon } from './icons'
 import {
@@ -40,7 +41,10 @@ function useSignIn(contacts?: string) {
   const attempt = useRef<{ cancelled: boolean } | null>(null)
   // The last Cancel, on its way to the service: it ends whatever asks then, so the next asking waits for it.
   const ending = useRef<Promise<void> | null>(null)
+  // What started it: Cancel goes as it is pressed, and the keyboard goes back there, not to the top of the page.
+  const opener = useRef<Element | null>(null)
   const start = async () => {
+    opener.current = document.activeElement
     const mine = { cancelled: false }
     if (attempt.current) attempt.current.cancelled = true
     attempt.current = mine
@@ -54,7 +58,9 @@ function useSignIn(contacts?: string) {
   const cancel = () => {
     if (attempt.current) attempt.current.cancelled = true
     attempt.current = null
-    setPhase({ k: 'idle' })
+    // At once: what started it may be disabled until then, and couldn't take the focus.
+    flushSync(() => setPhase({ k: 'idle' }))
+    if (phase.k === 'waiting' && opener.current instanceof HTMLElement) opener.current.focus()
     // Ended in the service too: a yes in the browser after that must not turn them on.
     if (contacts && phase.k === 'waiting') ending.current = cancelContacts(contacts)
   }

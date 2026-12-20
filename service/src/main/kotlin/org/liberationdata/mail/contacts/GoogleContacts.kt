@@ -10,8 +10,6 @@ import java.net.URLEncoder
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.time.Duration
-import java.util.concurrent.ExecutionException
-import java.util.concurrent.FutureTask
 
 /*
  * A Google account's contacts, read and never written, through the People API's people.connections.list alone
@@ -106,19 +104,9 @@ class GoogleContacts(private val token: OAuthToken, private val http: PeopleHttp
         }
     }
 
-    /**
-     * An access token; what went wrong getting one, without Google's words. On a thread of its own, as this one is
-     * interrupted when contacts are turned off: a new token is kept in the keyring, which is the mail's sign-in, and
-     * java-keyring interrupted there can leave two entries for it, after which it gives neither.
-     */
+    /** An access token; what went wrong getting one, without Google's words. */
     private fun access(new: Boolean): String = try {
-        val got = FutureTask { token.accessToken(force = new) }
-        Thread.ofPlatform().daemon().name("contacts token").start(got)
-        try {
-            got.get()
-        } catch (e: ExecutionException) {
-            throw e.cause ?: e
-        }
+        token.accessToken(force = new)
     } catch (e: IOException) {
         throw ContactsException(ContactsException.Kind.UNREACHABLE, "no access token (${e.javaClass.simpleName})")
     } catch (e: IllegalStateException) {

@@ -178,6 +178,25 @@ describe('an account’s contacts', () => {
       expect(puts).toEqual([])
     })
 
+    it('given up with Cancel, give the keyboard back to the switch, as Google’s sign-in does to its button', async () => {
+      const toggle = await open()
+      toggle.focus()
+      fireEvent.click(toggle)
+      const cancel = await screen.findByRole('button', { name: 'Cancel' })
+      cancel.focus()
+      fireEvent.click(cancel)
+      expect(document.activeElement).toBe(toggle)
+
+      const add = screen.getByRole('button', { name: 'Add account…' })
+      add.focus()
+      fireEvent.click(add)
+      fireEvent.click(await screen.findByRole('menuitem', { name: 'Google' }))
+      const cancelAdd = await screen.findByRole('button', { name: 'Cancel' })
+      cancelAdd.focus()
+      fireEvent.click(cancelAdd)
+      expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Add account…' }))
+    })
+
     it('given up elsewhere, aren’t waited for', async () => {
       const toggle = await open()
       fireEvent.click(toggle)
