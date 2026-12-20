@@ -117,11 +117,11 @@ class SyncEngineTest {
     /** Every message the engine said arrived, in the order told. */
     private val arrived = Collections.synchronizedList(mutableListOf<String>())
 
-    private fun engine(store: MailStore, stop: () -> Boolean = { false }, threadingPerRun: Int = 1000, log: (String) -> Unit = {}): SyncEngine {
+    private fun engine(store: MailStore, stop: () -> Boolean = { false }, threadingPerRun: Int = 1000, log: (String) -> Unit = {}, number: Int = 1, logEvery: Int = 2000, clock: () -> Long = System::currentTimeMillis): SyncEngine {
         val token = dir.resolve("token.json")
         if (!Files.exists(token)) Files.writeString(token, """{"token":"t","refresh_token":"r","token_uri":"http://127.0.0.1:1/none","client_id":"c","client_secret":"s","expiry":"2999-01-01T00:00:00Z"}""")
         val gmail = GmailClient(OAuthToken(token), RateLimiter(1e6, burst = 1e6), base = "http://127.0.0.1:${server.address.port}/gmail")
-        return SyncEngine(gmail, store, concurrency = 3, batchSize = 5, log = log, pageSize = 4, stop = stop, arrived = { _, ms -> arrived += ms.map { it.node.providerId } }, threadingPerRun = threadingPerRun)
+        return SyncEngine(gmail, store, concurrency = 3, batchSize = 5, log = log, pageSize = 4, stop = stop, arrived = { _, ms -> arrived += ms.map { it.node.providerId } }, threadingPerRun = threadingPerRun, number = { number }, logEvery = logEvery, clock = clock)
     }
 
     private val acct = Ids.account("me@example.com")
@@ -339,6 +339,27 @@ class SyncEngineTest {
             // Run again without the stop: it carries on to the whole mailbox.
             engine(store).run()
             assertEquals(23, store.counts(acct).messages)
+        }
+    }
+
+    @Test
+    fun `the log says how far a first sync is by the clock since the run began, and whose by a number`() {
+        MailStore(dir.resolve("mail.db")).use { store ->
+            val logged = Collections.synchronizedList(mutableListOf<String>())
+            // Each message asked for takes a second.
+            val engine = engine(store, log = { logged += it }, number = 2, logEvery = 10, clock = { gets.values.sumOf { it.get() } * 1000L })
+            fun lines() = logged.filter { it.startsWith("Fetched") }.also { logged.clear() }
+            fun line(n: Int, left: Long) = "Fetched $n headers of account 2 this run (%.1f/s since it began), $left left; quota rate 1000000 units/s".format(1.0)
+            for (i in 24..40) mailbox["m$i"] = Triple("t$i", listOf("INBOX"), i * 1000L)
+            failOn = "m25"
+            assertFailsWith<Exception> { engine.run() }
+            assertEquals(listOf(line(10, 30)), lines())
+            // Carried on by the same engine and counted afresh: not what the run before fetched, over this one's time.
+            failOn = null
+            val left = store.unfetchedCount(acct)
+            assertTrue(left in 25L..30L, "$left")
+            engine.run()
+            assertEquals((10..left.toInt() step 10).map { line(it, left - it) }, lines())
         }
     }
 
