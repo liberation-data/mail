@@ -365,6 +365,68 @@ class AccountsTest {
         assertNull(held.inner.get("ada@example.org"))
     }
 
+    /** A keyring that doesn't take a write while it is [locked], as [KeyringSecrets] says it. */
+    private class LockedSecrets(val inner: MemorySecrets = MemorySecrets()) : Secrets by inner {
+        @Volatile var locked = false
+        override fun put(name: String, value: String) = if (locked) throw SecretNotKeptException(IllegalStateException()) else inner.put(name, value)
+    }
+
+    @Test
+    fun `a sign-in the keyring doesn't keep fails with what to do, and the account's work goes on with the one before`() {
+        val keyring = LockedSecrets()
+        val accounts = Accounts(
+            store, keyring, AccountList(dir.resolve("accounts.json")), ContentFiles(dir), null,
+            gmailFor = { GmailClient(OAuthToken(it)) }, signIn = null, sync = false, log = { logged += it },
+        )
+        accounts.migrate(dir.resolve("no-token.json"))
+        val ada = accounts.add(SignedIn("ada@example.org", token("ada@example.org"))).id
+        val run = accounts.run(ada)!!
+        val renewing = accounts.signIns.holder("ada@example.org")
+        val before = keyring.get("ada@example.org")
+        keyring.locked = true
+        for (email in listOf("ada@example.org", "bo@example.org")) {
+            val e = assertFailsWith<SignInFailed> { accounts.add(SignedIn(email, token(email).put("token", "fresh"))) }
+            assertEquals("Mail couldn't keep this sign-in: the system keyring didn't take it. If it is locked, unlock it and try again.", e.message)
+        }
+        assertTrue(accounts.run(ada) === run && !run.stopped)
+        assertEquals(before, keyring.get("ada@example.org"))
+        assertEquals(listOf(ada), accounts.all().map { it.id })
+        // Its own refresh may still be written: no other sign-in has come.
+        keyring.locked = false
+        renewing.write(token("ada@example.org").put("token", "renewed"))
+        assertTrue("renewed" in keyring.get("ada@example.org")!!)
+        // Unlocked, it goes through, and only then does the work before stop.
+        accounts.add(SignedIn("ada@example.org", token("ada@example.org").put("token", "fresh")))
+        assertTrue(run.stopped && accounts.run(ada)!!.let { it !== run && !it.stopped })
+    }
+
+    @Test
+    fun `a sign-in kept, and the list that can't be written then, leaves the account's work going on`() {
+        val accounts = accounts()
+        accounts.migrate(dir.resolve("no-token.json"))
+        val ada = accounts.add(SignedIn("ada@example.org", token("ada@example.org"))).id
+        val run = accounts.run(ada)!!
+        // A folder with something in it where the list is: nothing can be moved over that.
+        Files.delete(dir.resolve("accounts.json"))
+        Files.createDirectories(dir.resolve("accounts.json/x"))
+        assertTrue(runCatching { accounts.add(SignedIn("ada@example.org", token("ada@example.org").put("token", "fresh"))) }.isFailure)
+        assertTrue(accounts.run(ada) === run && !run.stopped)
+    }
+
+    @Test
+    fun `a sign-in from before that the keyring doesn't keep is said, and its account shows as signed out`() {
+        val file = dir.resolve("token.json")
+        Files.writeString(file, token("ada@example.org").toString())
+        val accounts = Accounts(
+            store, LockedSecrets().apply { locked = true }, AccountList(dir.resolve("accounts.json")), ContentFiles(dir), null,
+            gmailFor = { GmailClient(OAuthToken(it)) }, signIn = null, sync = false, log = { logged += it },
+        )
+        accounts.migrate(file)
+        assertEquals(listOf("ada@example.org" to "signed-out"), accounts.all().map { it.email to it.state })
+        assertTrue(logged.any { "couldn't be moved into the keyring (SecretNotKeptException)" in it }, logged.toString())
+        assertTrue(logged.none { "rt-" in it })
+    }
+
     @Test
     fun `an old run's refresh doesn't overwrite a fresh sign-in to the same account`() {
         val signIns = SignIns(MemorySecrets())

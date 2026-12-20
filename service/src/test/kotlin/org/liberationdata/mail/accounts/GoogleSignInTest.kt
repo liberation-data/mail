@@ -75,7 +75,7 @@ class GoogleSignInTest {
         val (asked, done) = signIn()
         val page = back(asked, "state" to asked["state"]!!, "code" to "code-1")
         assertEquals(200, page.statusCode())
-        assertTrue("signed in as alex@example.com" in page.body())
+        assertTrue("its permission for alex@example.com" in page.body())
         // The page names the app as the window does.
         assertTrue("<title>Liberation Mail</title>" in page.body() && ">Liberation Mail</h1>" in page.body())
         val signed = done.get(5, TimeUnit.SECONDS).getOrThrow()

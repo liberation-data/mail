@@ -476,7 +476,7 @@ class Accounts(
     private val withdrawing = ConcurrentHashMap<String, CountDownLatch>()
 
     /** Every account's sign-in, and the one owner of its changes (see [SignIns]). */
-    internal val signIns = SignIns(secrets)
+    internal val signIns = SignIns(secrets, log)
 
     /** The latest sign-in's progress; null before any. */
     @Volatile var signInState: SignInState? = null
@@ -495,8 +495,11 @@ class Accounts(
         val stored = store.accounts().map { it.email }
         val old = FileTokenStore(tokenFile).takeIf { Files.isRegularFile(tokenFile) }?.read()
         val oldEmail = old?.path("account")?.asText("")?.ifEmpty { null } ?: stored.singleOrNull()
-        if (old != null && oldEmail != null && old.hasNonNull("refresh_token") && signIns.putIfAbsent(oldEmail.lowercase(), old)) {
-            log("Moved the sign-in for $oldEmail from $tokenFile into the keyring")
+        if (old != null && oldEmail != null && old.hasNonNull("refresh_token")) try {
+            if (signIns.putIfAbsent(oldEmail.lowercase(), old)) log("Moved the sign-in for $oldEmail from $tokenFile into the keyring")
+        } catch (e: Exception) {
+            // Listed all the same: it shows as signed out, to sign in to again.
+            log("The sign-in for $oldEmail in $tokenFile couldn't be moved into the keyring (${e.javaClass.simpleName}). Sign in to it again.")
         }
         list.save((stored + listOfNotNull(oldEmail)).map { it.lowercase() }.distinct().map { AccountEntry(it) })
     }
@@ -516,17 +519,16 @@ class Accounts(
     }
 
     /**
-     * [entry]'s work, in place of any it has: its sign-in is read first, so one the keyring doesn't give now leaves that
-     * going on. [signedIn]: a Gmail account's client, when it has been read already ([startAllowed]).
+     * [entry]'s work, in place of any it has: what may fail comes first, its sign-in read before all, so one the keyring
+     * doesn't give now leaves the work before going on. [signedIn]: a Gmail account's client, when it has been read already ([startAllowed]).
      */
     private fun start(entry: AccountEntry, signedIn: GmailClient? = null) {
-        if (entry.provider == "imap") return startImap(entry)
-        val email = entry.email
         val id = entry.id
         // One stopped already has nothing to go on with: not kept, whatever the keyring gives.
         runs[id]?.takeIf { it.stopped }?.let { runs.remove(id, it) }
+        if (entry.provider == "imap") return startImap(entry)
+        val email = entry.email
         val gmail = signedIn ?: gmailFor(signIns.holder(email))
-        runs.remove(id)?.stop()
         val syncNow = LinkedBlockingQueue<Unit>()
         var run: AccountRun? = null
         val own = OwnReplies(store, gmail, own = ::ownAddresses, enabled = { preferences.get().ownRepliesRead }, log = log)
@@ -536,8 +538,17 @@ class Accounts(
         val outbox = outboxFor(gmail, { syncNow.offer(Unit) }, ::nameOf)
         val drafts = DraftUploader(id, store, GmailDrafts(gmail), nameFor = ::nameOf, forget = ::forgetMessages, log = log)
         run = AccountRun(id, email, engine, content, outbox, ThreadChanges(store, gmail), syncNow, everyMillis, log, afterSync = picturesAfterSync(id), startAfter = { firstPages.await(it) }, newMail = newMail, drafts = drafts, stateChanged = tellAccount(id), google = gmail.token)
-        runs[id] = run
-        run.start(sync)
+        replaceWork(entry, run)
+    }
+
+    /** [run] in place of the work [entry] has. The one place that stops work to start other: nothing that can fail comes between. */
+    private fun replaceWork(entry: AccountEntry, run: AccountRun) {
+        try {
+            runs.remove(entry.id)?.stop()
+        } finally {
+            runs[entry.id] = run
+            run.start(sync)
+        }
         startContacts(entry)
     }
 
@@ -551,15 +562,14 @@ class Accounts(
     private fun startImap(entry: AccountEntry) {
         val settings = entry.imap ?: throw IllegalStateException("No servers are kept for ${entry.email}")
         val id = entry.id
-        runs.remove(id)?.stop()
+        // Messages once taken for gone are looked for again (ImapContent asks the server for news now); any really gone
+        // is marked again, and the sync drops it.
+        store.retryBodyless(id).takeIf { it > 0 }?.let { log("$it message bodies to fetch again") }
         val connection = ImapConnection(settings, { signIns.get(entry.secretName) })
         val syncNow = LinkedBlockingQueue<Unit>()
         var run: AccountRun? = null
         val newMail = NewMail(store.changes, ::ownAddresses)
         val engine = ImapSync(connection, store, entry.email, log = log, stop = { run?.stopped == true }, forget = ::forgetMessages, arrived = newMail::arrived)
-        // Messages once taken for gone are looked for again (ImapContent asks the server for news now); any really gone
-        // is marked again, and the sync drops it.
-        store.retryBodyless(id).takeIf { it > 0 }?.let { log("$it message bodies to fetch again") }
         // Two at a time: an IMAP server allows few connections, and each folder's fetches go one at a time anyway.
         val content = ContentFetcher(ImapContent(connection, store, id), store, files, index, concurrency = 2, log = log, download = { preferences.get().download() })
         val service = Presets.label(settings)
@@ -572,9 +582,7 @@ class Accounts(
         // Its drafts' copies in its Drafts folder (#43), over the same connection.
         val drafts = DraftUploader(id, store, ImapDrafts(connection, store, id, log), nameFor = ::nameOf, forget = ::forgetMessages, log = log)
         run = AccountRun(id, entry.email, engine, content, outbox, ImapChanges(connection, store, id, log, syncSoon = { syncNow.offer(Unit) }), syncNow, everyMillis, log, finish = imapOutbox::finish, onStop = connection::end, refused = { connection.refused }, sendRefused = { imapOutbox.refused }, idle = idle, afterSync = imapOutbox::fileWaiting, startAfter = { firstPages.await(it) }, newMail = newMail, drafts = drafts, stateChanged = tellAccount(id))
-        runs[id] = run
-        run.start(sync)
-        startContacts(entry)
+        replaceWork(entry, run)
     }
 
     /** [entry]'s people read if they are wanted. Not wanted: nor are any left from before (switched off as Mail was stopped; signed in to at another server now). */
@@ -795,7 +803,7 @@ class Accounts(
         try {
             signIns.putToken(entry.secretName, signed.token)
         } catch (e: Exception) {
-            throw SignInFailed("Mail couldn't keep Google's permission, so this account's contacts stay off. Its mail works as before. Try again in a moment.", e)
+            throw SignInFailed("Mail couldn't keep Google's permission, so this account's contacts stay off. Its mail works as before. If the system keyring is locked, unlock it and try again.", e)
         }
         startAllowed(entry)
         // Said while the lock is held: Cancel comes before all this, or finds it done.
@@ -810,7 +818,8 @@ class Accounts(
     }
 
     /**
-     * A finished sign-in: its token in the keyring, the account in the list and the store, and its sync started. Never
+     * A finished sign-in: its token in the keyring, the account in the list and the store, and its sync started, in place
+     * of any it has ([start]). In that order, so whatever fails leaves the account's mail going on as it was. Never
      * at the same time as [remove], so signing in again to an account being signed out leaves it signed in.
      */
     @Synchronized
@@ -822,11 +831,13 @@ class Accounts(
         list.all().firstOrNull { it.email == email && it.provider != "gmail" }?.let {
             throw SignInFailed("Mail already has $email from ${it.imap?.let(Presets::label) ?: "another server"}. Sign out of it first to add it as Gmail.")
         }
-        // Before the old run stops: a sign-in the keyring can't hold leaves the account as it was.
         checkFits(signed)
-        // The old run stopped first; a refresh it still has in flight can't replace the new sign-in (SignIns).
-        runs.remove(Ids.account(email))?.stop()
-        signIns.putToken(email, signed.token)
+        // From here on a refresh by the work before can't replace it (SignIns).
+        try {
+            signIns.putToken(email, signed.token)
+        } catch (e: SecretNotKeptException) {
+            throw SignInFailed("Mail couldn't keep this sign-in: ${e.message}", e)
+        }
         list.update { now -> if (now.any { it.email == email }) now else now + AccountEntry(email) }
         val id = Ids.account(email)
         if (store.account(id) == null) store.saveAccount(AccountNode(id = id, provider = "gmail", email = email, subjectsJoined = true))
@@ -869,8 +880,12 @@ class Accounts(
     private fun addCheckedImap(email: String, settings: ImapSettings, password: String): AccountView {
         refuseOtherProvider(email)
         val entry = AccountEntry(email, provider = "imap", imap = settings)
-        runs.remove(entry.id)?.stop()
-        signIns.put(entry.secretName, password)
+        // In [add]'s order: whatever fails leaves the account's mail going on as it was.
+        try {
+            signIns.put(entry.secretName, password)
+        } catch (e: SecretNotKeptException) {
+            throw ImapSettingsException("Mail couldn't keep this password: ${e.message}")
+        }
         addressBooks?.signedIn(entry.id)
         list.update { now -> if (now.any { it.email == email }) now.map { if (it.email == email) it.copy(imap = settings) else it } else now + entry }
         if (store.account(entry.id) == null) store.saveAccount(AccountNode(id = entry.id, provider = "imap", email = email, subjectsJoined = true))

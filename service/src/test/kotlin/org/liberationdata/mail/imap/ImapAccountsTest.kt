@@ -14,6 +14,8 @@ import org.liberationdata.mail.accounts.AccountList
 import org.liberationdata.mail.accounts.AccountView
 import org.liberationdata.mail.accounts.Accounts
 import org.liberationdata.mail.accounts.MemorySecrets
+import org.liberationdata.mail.accounts.SecretNotKeptException
+import org.liberationdata.mail.accounts.Secrets
 import org.liberationdata.mail.accounts.SignInFailed
 import org.liberationdata.mail.accounts.SignedIn
 import org.liberationdata.mail.api.ApiServer
@@ -54,7 +56,12 @@ class ImapAccountsTest {
     private val user = green.setUser(email, email, password)
     private val dir = Files.createTempDirectory("imap-accounts-test")
     private val store = MailStore(dir.resolve("mail.db"))
-    private val secrets = MemorySecrets()
+    private val kept = MemorySecrets()
+    /** A keyring that doesn't take a write while it is locked. */
+    @Volatile private var locked = false
+    private val secrets = object : Secrets by kept {
+        override fun put(name: String, value: String) = if (locked) throw SecretNotKeptException(IllegalStateException()) else kept.put(name, value)
+    }
     private val logged = mutableListOf<String>()
     private val accounts = Accounts(
         store, secrets, AccountList(dir.resolve("accounts.json")), ContentFiles(dir), null,
@@ -247,6 +254,22 @@ class ImapAccountsTest {
         accounts.run(acct)!!.engine.run()
         assertEquals(listOf("Hello"), store.threads(acct, Place.INBOX, 10, null).map { it.subject })
         assertFalse(logged.any { "changed-at-the-provider" in it })
+    }
+
+    @Test
+    fun `a password the keyring doesn't keep fails with what to do, and the account's work goes on with the one before`() {
+        accounts.addImap(request(), password)
+        val run = accounts.run(acct)!!
+        user.setPassword("a-new-one")
+        locked = true
+        val body = mapOf("email" to email, "provider" to "other", "imapHost" to "127.0.0.1", "imapPort" to green.imap.port, "imapSecurity" to "none", "password" to "a-new-one")
+        val (status, said) = call("POST", "/api/accounts/imap", body)
+        assertEquals(400 to "Mail couldn't keep this password: the system keyring didn't take it. If it is locked, unlock it and try again.", status to said["error"])
+        assertTrue(accounts.run(acct) === run && !run.stopped)
+        assertEquals(password, secrets.get("imap:$email"))
+        locked = false
+        assertEquals(200, call("POST", "/api/accounts/imap", body).first)
+        assertTrue(run.stopped && accounts.run(acct) !== run)
     }
 
     @Test
