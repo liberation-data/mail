@@ -83,7 +83,7 @@ data class ReplyHeaders(val messageId: String?, val references: List<String>, va
 
 /**
  * Gmail's REST API. Reads are GETs (profile, labels, messages.list, messages.get with format=metadata or format=full,
- * messages.attachments.get, history.list, threads.get with format=minimal or metadata, drafts.get and drafts.list). The writes are
+ * messages.attachments.get, history.list, threads.get with format=minimal, drafts.get and drafts.list). The writes are
  * [send] (messages.send), the label changes Mail's actions make ([modifyThread], [modifyMessage], [trashThread],
  * [untrashThread], and [trashMessage], [untrashMessage] for a thread split here), and a draft's copy in the account's
  * Drafts (#43: [createDraft], [updateDraft], [deleteDraft], [sendDraft]): the only thing deleted is one of Mail's own
@@ -432,18 +432,6 @@ class GmailClient(
             throw e
         }
         return n.path("messages").associate { m -> m.path("id").asText() to m.path("labelIds").map { it.asText() }.toSet() }
-    }
-
-    /** When each message of a thread came (epoch millis), but its drafts (threads.get, metadata); null when it is gone. Nobody waits for it. */
-    fun threadTimes(id: String): Map<String, Long>? {
-        val n = try {
-            get("/threads/${enc(id)}${query("format" to "metadata", "fields" to "messages(id,labelIds,internalDate)")}", GmailCall.THREADS_GET_MINIMAL)
-        } catch (e: GmailException) {
-            if (e.status == 404) return null
-            throw e
-        }
-        return n.path("messages").filter { m -> m.hasNonNull("internalDate") && m.path("labelIds").none { it.asText() == "DRAFT" } }
-            .associate { it.path("id").asText() to it.path("internalDate").asLong() }
     }
 
     /** Adds and removes labels on every message of a thread (threads.modify). */
