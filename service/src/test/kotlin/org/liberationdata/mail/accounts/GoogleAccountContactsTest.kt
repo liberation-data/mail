@@ -58,8 +58,11 @@ class GoogleAccountContactsTest {
         /** The next write isn't found when it is first looked for: Secret Service took too long to answer. */
         @Volatile var slow = false
         private val missed = ConcurrentHashMap.newKeySet<String>()
+        /** Which read from now on isn't answered in time; 0: none. */
+        val miss = AtomicInteger()
         override fun get(name: String): String? {
             reads.incrementAndGet()
+            if (miss.get() > 0 && miss.decrementAndGet() == 0) return null
             // Only by the sign-in itself, whose thread it is: not by the window asking how it goes.
             return if (Thread.currentThread().name == "sign-in" && missed.remove(name)) null else kept.get(name)
         }
@@ -246,6 +249,78 @@ class GoogleAccountContactsTest {
         assertEquals(200, call("PUT", "/api/accounts/$adaId", """{"contacts":true}""").first)
         until("its people") { people("tes").size == 1 }
         assertEquals(Triple(true, null, false), contacts())
+    }
+
+    @Test
+    fun `allowed but not read back, turning them on with a keyring that is slow again leaves the mail's work going on, as a restart does`() {
+        google.put(ada, "1", "Tess", "tess@elsewhere.example")
+        accounts.startAll()
+        val run = accounts.run(adaId)!!
+        secrets.slow = true
+        allow(ask())
+        ended()
+        val kept = secrets.get(ada)
+        // The work goes on with the sign-in before, and what it renews isn't written over the new one.
+        assertTrue(google.good(run.google!!.accessToken(force = true), ada))
+        assertEquals(kept, secrets.get(ada))
+        // Given as the switch is looked at, not as the work is to start with it.
+        secrets.miss.set(2)
+        assertEquals(500, call("PUT", "/api/accounts/$adaId", """{"contacts":true}""").first)
+        assertTrue(accounts.run(adaId) === run && !run.stopped)
+        assertEquals("signed-in", account()["state"].asText())
+        assertEquals(Triple(false, null, false), contacts())
+        assertEquals(0, google.asked.size)
+
+        stop(accounts)
+        val again = accounts()
+        try {
+            again.startAll()
+            assertTrue(GoogleContacts.SCOPE in again.run(adaId)!!.google!!.scopes)
+            assertEquals(listOf("signed-in" to false), again.all().filter { it.id == adaId }.map { it.state to it.contacts!!.on })
+            assertEquals(true, again.setContacts(adaId, true)!!.contacts!!.on)
+            until("its people") { google.asked.size > 0 && again.addressBooks!!.people(setOf(adaId)).size == 1 }
+        } finally {
+            stop(again)
+        }
+    }
+
+    @Test
+    fun `asked again, or signed in to for mail, as Google's yes is being taken, that yes is for no one`() {
+        accounts.startAll()
+        val run = accounts.run(adaId)
+        val before = secrets.get(ada)
+        // Pressed twice: the second asking is the one that counts.
+        var second = emptyMap<String, String>()
+        val first = ask()
+        google.exchange = { google.exchange = null; second = ask(); null }
+        assertTrue("cancelled" in allow(first))
+        assertEquals("waiting" to adaId, progress().let { it["state"].asText() to it["contacts"].asText() })
+        assertEquals(before, secrets.get(ada))
+        // A sign-in for mail takes its place: how that goes is its own.
+        google.exchange = { google.exchange = null; call("POST", "/api/accounts/sign-in"); null }
+        assertTrue("cancelled" in allow(second))
+        assertEquals("waiting" to null, progress().let { it["state"].asText() to it["contacts"].asText(null) })
+        assertEquals(before, secrets.get(ada))
+        assertEquals(Triple(false, null, true), contacts())
+        assertTrue(accounts.run(adaId) === run)
+    }
+
+    @Test
+    fun `allowed, and the choice can't be written down, the mail goes on with the new sign-in and they stay off`() {
+        accounts.startAll()
+        val inTheWay = dir.resolve("preferences.json/x")
+        Files.createDirectories(inTheWay)
+        allow(ask())
+        assertEquals("failed", ended()["state"].asText())
+        assertTrue(GoogleContacts.SCOPE in accounts.run(adaId)!!.google!!.scopes)
+        assertFalse(accounts.run(adaId)!!.stopped)
+        assertEquals("signed-in", account()["state"].asText())
+        assertEquals(Triple(false, null, false), contacts())
+        assertEquals(0, google.asked.size)
+        Files.delete(inTheWay)
+        Files.delete(inTheWay.parent)
+        assertEquals(200, call("PUT", "/api/accounts/$adaId", """{"contacts":true}""").first)
+        until("a reading") { google.asked.size > 0 }
     }
 
     @Test

@@ -589,12 +589,13 @@ class Accounts(
         val entry = list.all().firstOrNull { it.id == id } ?: return null
         val now = contactsOf(entry, runCatching { signIns.get(entry.secretName) }.getOrNull()) ?: return null
         if (on && now.ask) return all().first { it.id == id }
+        // Google's yes was kept, but its work couldn't start with it then ([allowContacts]): now it does. Read first: not
+        // given again, nothing has changed.
+        val allowed = if (on && runs[id]?.google?.let { GoogleContacts.SCOPE !in it.scopes } == true) gmailFor(signIns.holder(entry.secretName)) else null
         wantContacts(entry, on)
         if (!on) addressBooks?.forget(id)
-        else if (!now.on) runs[id]?.let {
-            // Google's yes was kept, but its work couldn't start with it then ([allowContacts]): now it does.
-            if (it.google != null && GoogleContacts.SCOPE !in it.google.scopes) start(entry) else readContacts(entry)
-        }
+        else if (allowed != null) start(entry, allowed)
+        else if (!now.on && runs.containsKey(id)) readContacts(entry)
         return all().firstOrNull { it.id == id }
     }
 
