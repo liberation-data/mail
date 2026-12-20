@@ -135,17 +135,72 @@ class ContentFetcherTest {
             seed(store)
             // Nothing comes back into the bucket to speak of: the background's first call goes, and its others would wait for hours.
             fetcher(store, batch = 10, limiter = RateLimiter(0.01, burst = 1000.0, kept = 1000.0)).use { f ->
-                val batch = Thread { runCatching { f.backfill(acct) } }.apply { isDaemon = true; start() }
+                Thread { runCatching { f.backfill(acct) } }.apply { isDaemon = true; start() }
                 val until = System.currentTimeMillis() + 10_000
                 while (fullGets.isEmpty() && System.currentTimeMillis() < until) Thread.sleep(5)
                 // One of these waits for its quota, the others for a thread.
                 val opened = Thread { f.bodiesNow(ages.keys.map { Ids.message(acct, it) }) }.apply { isDaemon = true; start() }
                 opened.join(20_000)
                 assertFalse(opened.isAlive, "still waiting behind the background")
-                batch.join(10_000)
-                assertTrue(store.unbodied(acct, 10).isEmpty())
+                // "gone" isn't opened: the background may have it still.
+                assertTrue(store.unbodied(acct, 10).all { it.providerId == "gone" })
                 assertEquals(fullGets.toSet().size, fullGets.size)
             }
+        }
+    }
+
+    @Test
+    fun `a message the background has fetched and not yet stored is not fetched again when it is opened`() {
+        MailStore(dir.resolve("mail.db")).use { store ->
+            seed(store)
+            // Units for two calls, and the rest of the batch would wait for hours.
+            fetcher(store, batch = 10, limiter = RateLimiter(0.01, burst = 1060.0, kept = 1000.0)).use { f ->
+                val batch = Thread { runCatching { f.backfill(acct) } }.apply { isDaemon = true; start() }
+                // One is answered, and the batch isn't stored until the last is. (Not in yet on a slow machine, it is joined: one fetch too.)
+                waitFor { fullGets.any { it in ages && it != "gone" } }
+                Thread.sleep(500)
+                val first = fullGets.first { it != "gone" }
+                val opened = Thread { f.bodiesNow(ages.keys.filter { it == first }.map { Ids.message(acct, it) }) }.apply { isDaemon = true; start() }
+                opened.join(20_000)
+                assertFalse(opened.isAlive)
+                assertEquals(1, fullGets.count { it == first })
+                assertTrue(batch.isAlive)
+            }
+        }
+    }
+
+    @Test
+    fun `signing out ends a batch at once, and nobody waits for ever for what it had`() {
+        MailStore(dir.resolve("mail.db")).use { store ->
+            seed(store)
+            // A call every 0.6 s: the batch's seven take 4 s and more.
+            var stop = false
+            fetcher(store, batch = 10, limiter = RateLimiter(100.0, burst = 60.0)).use { f ->
+                val run = Thread { f.run({ acct }, { stop }) }.apply { isDaemon = true; start() }
+                waitFor { fullGets.isNotEmpty() }
+                stop = true
+                f.wake()
+                run.join(20_000)
+                assertFalse(run.isAlive)
+                assertTrue(fullGets.size <= 4, "$fullGets")
+            }
+            // Closed while the batch waits for its quota.
+            val asleep = java.util.concurrent.CountDownLatch(2)
+            val limiter = RateLimiter(0.01, burst = 1.0, sleep = { asleep.countDown(); Thread.sleep(it) }).apply { acquire(1) }
+            val f = fetcher(store, batch = 10, limiter = limiter)
+            val batch = Thread { runCatching { f.backfill(acct) } }.apply { isDaemon = true; start() }
+            assertTrue(asleep.await(20, java.util.concurrent.TimeUnit.SECONDS))
+            f.close()
+            batch.join(20_000)
+            assertFalse(batch.isAlive, "still waiting for a fetch that will never be made")
+        }
+    }
+
+    private fun waitFor(what: () -> Boolean) {
+        val until = System.currentTimeMillis() + 20_000
+        while (!what()) {
+            check(System.currentTimeMillis() < until) { "it never came" }
+            Thread.sleep(5)
         }
     }
 

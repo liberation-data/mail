@@ -199,6 +199,8 @@ class ContentFetcher(
         pool.shutdownNow()
         urgentPool.shutdownNow()
         thumbPool.shutdownNow()
+        // Those no thread had begun never will be: whoever waits for one is told.
+        inFlight.values.forEach { it.content.completeExceptionally(SyncStoppedException()) }
     }
 
     /** Wakes the background loop now (new mail came in) rather than at its next look. */
@@ -229,7 +231,7 @@ class ContentFetcher(
             // Newest first: once the bodies reach past the recent months, those months' files are fetched before the rest
             // (with All too, so choosing more doesn't keep the recent files waiting for every body).
             var preloaded = false
-            while (!stop() && backfill(account) > 0) {
+            while (!stop() && backfill(account, stop) > 0) {
                 val recent = Preload.since(clock(), download())?.let { Preload.since(clock(), Download.RECENT) }
                 if (!preloaded && recent != null && (oldestTaken ?: Long.MAX_VALUE) < recent) {
                     preload(account, stop)
@@ -237,20 +239,24 @@ class ContentFetcher(
                 }
             }
             if (!stop()) preload(account, stop)
+        } catch (_: SyncStoppedException) {
+            // Signing out: nothing went wrong.
         } finally {
             progress.phase = "idle"
         }
     }
 
-    /** One batch of bodies, newest first. Returns how many messages it took (0: none left). */
-    fun backfill(account: String): Int {
+    /**
+     * One batch of bodies, newest first. Returns how many messages it took (0: none left). [stop] ends it between
+     * messages, with a [SyncStoppedException]: a batch takes half a minute at Gmail's pace, and signing out waits for it.
+     */
+    fun backfill(account: String, stop: () -> Boolean = { false }): Int {
         progress.phase = "bodies"
         if (progress.startedAt == null) progress.startedAt = clock()
         val messages = store.unbodied(account, batch * 2).filter { !inFlight.containsKey(it.id) }.take(batch)
         if (messages.isEmpty()) return 0
         oldestTaken = messages.mapNotNull { it.at }.minOrNull()
-        val results = fetchAll(messages, urgent = false)
-        save(results)
+        fetchAndSave(messages, urgent = false, stop)
         val n = progress.bodiesThisRun.addAndGet(messages.size.toLong())
         if (n % 1000 < batch) {
             val secs = maxOf(1L, (clock() - (progress.startedAt ?: clock())) / 1000)
@@ -264,14 +270,24 @@ class ContentFetcher(
         val missing = store.messages(messageIds).filter { it.fetched == true && it.bodyFetched == null }
         if (missing.isEmpty()) return
         progress.onDemand.addAndGet(missing.size.toLong())
-        save(fetchAll(missing, urgent = true))
+        fetchAndSave(missing, urgent = true)
     }
 
-    /** Fetches [messages], each once however many ask; returns each one's content, or null for none to be had. */
-    private fun fetchAll(messages: List<MessageNode>, urgent: Boolean): Map<MessageNode, MailStore.Content?> {
+    private fun fetchAndSave(messages: List<MessageNode>, urgent: Boolean, stop: () -> Boolean = { false }) {
+        val begun = mutableListOf<InFlight>()
+        try {
+            save(fetchAll(messages, urgent, stop, begun))
+        } finally {
+            begun.forEach(InFlight::saved)
+        }
+    }
+
+    /** Fetches [messages], each once however many ask; returns each one's content, or null for none to be had. Those it is the first to ask for are added to [begun]. */
+    private fun fetchAll(messages: List<MessageNode>, urgent: Boolean, stop: () -> Boolean, begun: MutableList<InFlight>): Map<MessageNode, MailStore.Content?> {
         val futures = messages.associateWith { m ->
-            val mine = InFlight()
+            val mine = InFlight(m.id, stop)
             val theirs = inFlight.putIfAbsent(m.id, mine)
+            if (theirs == null) begun += mine
             val it = theirs ?: mine
             if (urgent) it.wanted = true
             // Theirs and not begun: it goes on the urgent threads too, and whichever comes to it first fetches it.
@@ -293,8 +309,11 @@ class ContentFetcher(
         }
     }
 
-    /** A message being fetched, or waiting in a batch to be; [wanted] once someone waits for it. */
-    private inner class InFlight {
+    /**
+     * A message being fetched, waiting in a batch to be, or fetched and not stored yet (a batch is stored once all of it
+     * is in), so opening it then fetches it no second time; [wanted] once someone waits for it.
+     */
+    private inner class InFlight(private val id: String, private val stop: () -> Boolean) {
         val content = CompletableFuture<MailStore.Content?>()
         val begun = AtomicBoolean()
         @Volatile var wanted = false
@@ -303,12 +322,18 @@ class ContentFetcher(
         fun fetch(m: MessageNode) {
             if (!begun.compareAndSet(false, true)) return
             try {
-                content.complete(fetch(m) { wanted })
+                if (!wanted && stop()) throw SyncStoppedException()
+                // Gone, or failed (below): nothing to keep for whoever asks next.
+                content.complete(fetch(m) { wanted }.also { if (it == null) inFlight.remove(id, this) })
             } catch (e: Throwable) {
+                inFlight.remove(id, this)
                 content.completeExceptionally(e)
-            } finally {
-                inFlight.remove(m.id, this)
             }
+        }
+
+        /** Its batch is stored, or won't be: forgotten, once it is in. */
+        fun saved() {
+            content.whenComplete { _, _ -> inFlight.remove(id, this) }
         }
     }
 

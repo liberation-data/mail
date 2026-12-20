@@ -39,19 +39,26 @@ class RateLimiter(
     private val background = ArrayDeque<Any>()
 
     /** Waits until [cost] units are there, and takes them; an [urgent] caller ahead of any other. */
-    fun acquire(cost: Int, urgent: Boolean = false) = take(cost, Long.MAX_VALUE) { urgent }
+    fun acquire(cost: Int, urgent: Boolean = false) {
+        take(cost, Long.MAX_VALUE) { urgent }
+    }
 
-    /** As above, for a caller that can become [urgent] while it waits: someone may come to want what it fetches. */
-    fun acquire(cost: Int, urgent: () -> Boolean) = take(cost, LOOK_MILLIS, urgent)
+    /**
+     * As above, for a caller that can become [urgent] while it waits: someone may come to want what it fetches. False,
+     * nothing taken and its place given up, once it is [until] (a [nanoTime]).
+     */
+    fun acquire(cost: Int, until: Long? = null, urgent: () -> Boolean): Boolean = take(cost, LOOK_MILLIS, until, urgent)
 
-    private fun take(cost: Int, look: Long, urgent: () -> Boolean) {
+    private fun take(cost: Int, look: Long, until: Long? = null, urgent: () -> Boolean): Boolean {
         val place = Any()
         try {
             while (true) {
+                val left = until?.let { it - nanoTime() } ?: Long.MAX_VALUE
+                if (left <= 0) return false
                 val ahead = urgent()
                 val wait = tryTake(cost, ahead, place)
-                if (wait == 0L) return
-                sleep(if (ahead) wait else minOf(wait, look))
+                if (wait == 0L) return true
+                sleep(minOf(if (ahead) wait else minOf(wait, look), left / 1_000_000 + 1))
             }
         } finally {
             synchronized(this) { leave(place) }

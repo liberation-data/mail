@@ -96,7 +96,7 @@ class MadeUpCalls(val time: FakeTime, val limiter: RateLimiter, val quota: MadeU
     fun call(call: GmailCall, tries: Int = GmailClient.MAX_ATTEMPTS, urgent: () -> Boolean = { true }): Boolean {
         var attempt = 0
         while (true) {
-            limiter.acquire(cost(call), urgent)
+            limiter.acquire(cost(call), urgent = urgent)
             val ok = quota.answers(call)
             time.sleep(LATENCY)
             if (ok) {

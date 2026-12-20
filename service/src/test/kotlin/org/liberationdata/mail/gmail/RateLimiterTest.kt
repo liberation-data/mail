@@ -2,6 +2,7 @@ package org.liberationdata.mail.gmail
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class RateLimiterTest {
@@ -112,6 +113,53 @@ class KeptUnitsTest {
         time.run()
         assertTrue(waits[0] in 1_000..1_010, "$waits")
         assertTrue(waits[1] in 3_950..4_200, "$waits") // 350 there by then, 150 left and 150 to come back at 50 a second
+    }
+}
+
+class DeadlineTest {
+    private val time = FakeTime()
+
+    @Test
+    fun `a caller out of time gives up its place and takes nothing`() {
+        val l = RateLimiter(1.0, burst = 100.0, nanoTime = { time.now }, sleep = time::sleep)
+        var gaveUp = -1L
+        var went = -1L
+        time.start {
+            l.acquire(100, urgent = true)
+            assertFalse(l.acquire(100, until = time.now + 45_000_000_000) { true })
+            gaveUp = time.millis
+        }
+        time.start {
+            time.sleep(10)
+            l.acquire(50) // behind it, and in the order they came
+            went = time.millis
+        }
+        time.run()
+        assertTrue(gaveUp in 45_000..45_010, "$gaveUp")
+        assertTrue(went in 50_000..50_100, "$went")
+    }
+
+    @Test
+    fun `at a very low pace a reply still goes in its 45 s while bodies are fetched`() {
+        val l = GmailClient.newLimiter(1.0, { time.now }, time::sleep)
+        var over = false
+        time.start { while (!over) l.acquire(60) }
+        time.start {
+            time.sleep(600_000)
+            val until = time.now + 45_000_000_000
+            // The draft's copy and the message answered are read first.
+            val went = listOf(20, 20, 100).all { l.acquire(it, until) { true } }
+            over = true
+            assertTrue(went)
+        }
+        time.run()
+    }
+
+    @Test
+    fun `a pace that makes no sense is the default one`() {
+        for (s in listOf(null, "", "fast", "0", "-35", "NaN", "Infinity", "1e-300", "1e300")) assertEquals(85.0, GmailClient.paceOf(s), s)
+        assertEquals(200.0, GmailClient.paceOf("200"))
+        assertEquals(1.0, GmailClient.paceOf("1"))
     }
 }
 

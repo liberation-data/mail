@@ -6,6 +6,7 @@ import java.nio.file.Files
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 /** What each of [GmailClient]'s calls takes of the quota, against a made-up Gmail on localhost that answers them all. */
@@ -70,6 +71,18 @@ class GmailCostTest {
             name to (before - limiter.units).toInt()
         }
         assertEquals(table.joinToString("\n") { "${it.first}: ${it.second}" }, taken.joinToString("\n") { "${it.first}: ${it.second}" })
+    }
+
+    @Test
+    fun `opening a draft made elsewhere doesn't wait behind the background, a send being held up meanwhile`() {
+        val token = dir.resolve("token.json")
+        Files.writeString(token, """{"token":"t","refresh_token":"r","token_uri":"http://127.0.0.1:1/none","client_id":"c","client_secret":"s","expiry":"2999-01-01T00:00:00Z"}""")
+        // 80 units in hand, all kept for someone waiting: the background's next call is half an hour away.
+        val limiter = RateLimiter(0.01, burst = 100.0, kept = 100.0).apply { acquire(20, urgent = true) }
+        val gmail = GmailClient(OAuthToken(token), limiter, base = "http://127.0.0.1:${server.address.port}/gmail")
+        val asked = Thread { gmail.hasHeader("a1", "Bcc") }.apply { isDaemon = true; start() }
+        asked.join(20_000)
+        assertFalse(asked.isAlive)
     }
 }
 

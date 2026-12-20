@@ -269,7 +269,7 @@ class GmailClient(
     fun hasHeader(id: String, header: String): Boolean? {
         val q = query("format" to "metadata", "metadataHeaders" to header, "fields" to "id,threadId,payload(headers)")
         val n = try {
-            get("/messages/${enc(id)}$q", GmailCall.MESSAGES_GET_METADATA)
+            get("/messages/${enc(id)}$q", GmailCall.MESSAGES_GET_METADATA, URGENT)
         } catch (e: GmailException) {
             if (e.status == 404) return null
             throw e
@@ -491,7 +491,8 @@ class GmailClient(
         var refreshed = false
         while (true) {
             val nudge = nudges
-            limiter.acquire(call.units, urgent)
+            // Not after the deadline: the units would be taken for a call that is never made.
+            if (!limiter.acquire(call.units, deadline, urgent)) throw SendTooSlowException()
             // The token before the time left: refreshing it (up to 30 s) mustn't let a send go after its deadline.
             val bearer = token.accessToken()
             val left = deadline?.let { Duration.ofNanos(it - System.nanoTime()) }
@@ -630,10 +631,16 @@ class GmailClient(
          * of them, and with the 780 that [newLimiter]'s bucket holds no minute takes more than 5,880. MAIL_GMAIL_UNITS
          * changes it (a project with another limit; less, to leave the account room for another program of the project).
          */
-        val DEFAULT_UNITS_PER_SECOND: Double = System.getenv("MAIL_GMAIL_UNITS")?.toDoubleOrNull() ?: UNITS_PER_SECOND
+        val DEFAULT_UNITS_PER_SECOND: Double = paceOf(System.getenv("MAIL_GMAIL_UNITS"))
+
+        /** The pace MAIL_GMAIL_UNITS sets; what is no number of units from 1 up (0, say, at which nothing would ever go) is as if unset. */
+        internal fun paceOf(set: String?): Double = set?.toDoubleOrNull()?.takeIf { it in 1.0..1e6 } ?: UNITS_PER_SECOND
 
         /** How many seconds' units the background leaves for someone waiting: 680 at 85 a second, 11 whole messages or 6 sends. */
         private const val KEPT_SECONDS = 8.0
+
+        /** The least it leaves, whatever the pace: one background call may dip into it, and a reply's 140 units are there still. */
+        private const val KEPT_LEAST = 200.0
 
         /** What the bucket holds beyond those, for the background to start with. */
         private const val BACKGROUND_BURST = 100.0
@@ -643,7 +650,7 @@ class GmailClient(
             unitsPerSecond: Double = DEFAULT_UNITS_PER_SECOND,
             nanoTime: () -> Long = System::nanoTime,
             sleep: (Long) -> Unit = { Thread.sleep(it) },
-        ) = (unitsPerSecond * KEPT_SECONDS).let { kept -> RateLimiter(unitsPerSecond, burst = kept + BACKGROUND_BURST, kept = kept, nanoTime = nanoTime, sleep = sleep) }
+        ) = maxOf(unitsPerSecond * KEPT_SECONDS, KEPT_LEAST).let { kept -> RateLimiter(unitsPerSecond, burst = kept + BACKGROUND_BURST, kept = kept, nanoTime = nanoTime, sleep = sleep) }
 
         const val METADATA_HEADERS = "From,To,Cc,Subject,Date,Message-ID,In-Reply-To,References,Authentication-Results"
 
