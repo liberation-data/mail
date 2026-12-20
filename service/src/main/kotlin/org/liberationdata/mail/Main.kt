@@ -18,6 +18,7 @@ import org.liberationdata.mail.accounts.GoogleRevoke
 
 import org.liberationdata.mail.api.ApiServer
 import org.liberationdata.mail.api.FirstPages
+import org.liberationdata.mail.contacts.AddressBooks
 import org.liberationdata.mail.models.FornaxModels
 import org.liberationdata.mail.models.ModelWork
 import org.liberationdata.mail.models.Models
@@ -144,6 +145,8 @@ fun main(args: Array<String>) {
                 sync = "--no-sync" !in opts,
                 log = ::say,
                 firstPages = firstPages,
+                // iCloud's and Zoho's address books, read only, once the window's first pages are out (#163).
+                addressBooks = AddressBooks(dataDir.resolve("contacts"), log = ::say, startAfter = { firstPages.await(it) }),
             )
             // A sign-in from before the app could sign in (token.json) moves into the keyring, once.
             accounts.migrate(tokenFile)

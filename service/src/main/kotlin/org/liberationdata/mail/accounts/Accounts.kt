@@ -3,6 +3,8 @@ package org.liberationdata.mail.accounts
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import com.fasterxml.jackson.module.kotlin.readValue
 import org.liberationdata.mail.api.FirstPages
+import org.liberationdata.mail.contacts.AddressBooks
+import org.liberationdata.mail.contacts.CardDavPlace
 import org.liberationdata.mail.gmail.FileTokenStore
 import org.liberationdata.mail.gmail.GmailClient
 import org.liberationdata.mail.drafts.DraftUploader
@@ -298,7 +300,8 @@ data class SignInState(val state: String, val email: String? = null, val error: 
  * (its SMTP server turned it down: new mail still comes in, and it stays in From, but nothing is sent until it is
  * signed in to again).
  * `provider`: gmail or imap; `service`, for IMAP: zoho, icloud or other; `region`, for Zoho: its data centre;
- * `server`, for another server: its names, ports, security and username, so signing in again needn't ask for them.
+ * `server`, for another server: its names, ports, security and username, so signing in again needn't ask for them;
+ * `contacts`: its address books, null where Mail reads none.
  */
 data class AccountView(
     val id: String,
@@ -309,7 +312,15 @@ data class AccountView(
     val service: String? = null,
     val region: String? = null,
     val server: ImapSettings? = null,
+    val contacts: ContactsView? = null,
 )
+
+/**
+ * An account's address books, where Mail can read them (Zoho's, iCloud's): `on`, whether their people are suggested
+ * (Settings); `problem`: refused (the provider turned Mail down: signing in again is asked for) or failing (it goes on
+ * trying); null: none.
+ */
+data class ContactsView(val on: Boolean, val problem: String? = null)
 
 /**
  * The accounts Mail is signed in to, and each one's work ([AccountRun]). Signing in adds one (keyring, list, store,
@@ -355,6 +366,8 @@ class Accounts(
     private val pictureCrls: CrlFetcher? = null,
     /** What each account's sync and content fetch wait for before their first round: the window's first pages. */
     private val firstPages: FirstPages = FirstPages.opened(),
+    /** The people in the accounts' address books, for Compose's suggestions; null: none read. */
+    val addressBooks: AddressBooks? = null,
 ) {
     private val runs = ConcurrentHashMap<String, AccountRun>()
 
@@ -489,11 +502,36 @@ class Accounts(
         run = AccountRun(id, entry.email, engine, content, outbox, ImapChanges(connection, store, id, log, syncSoon = { syncNow.offer(Unit) }), syncNow, everyMillis, log, onStop = { imapOutbox.finish(it); connection.end() }, refused = { connection.refused }, sendRefused = { imapOutbox.refused }, idle = idle, afterSync = imapOutbox::fileWaiting, startAfter = { firstPages.await(it) }, newMail = newMail, drafts = drafts, stateChanged = tellAccount(id))
         runs[id] = run
         run.start(sync)
+        // Not wanted: nor are any left from before (switched off as Mail was stopped; signed in to at another server now).
+        if (contactsOf(entry)?.on == true) readContacts(entry) else dropPeople(id)
+    }
+
+    /** [entry]'s people read from its address books, with the password its mail has. Never while its mail's was turned down. */
+    private fun readContacts(entry: AccountEntry) {
+        if (!sync) return
+        addressBooks?.start(entry.id, entry.email, entry.imap, password = { signIns.get(entry.secretName) }, wait = { runs[entry.id]?.refused?.invoke() == true }, changed = tellAccount(entry.id))
+    }
+
+    private fun contactsOf(entry: AccountEntry): ContactsView? {
+        if (addressBooks == null || CardDavPlace.of(entry.imap) == null) return null
+        val on = entry.id !in preferences.get().contactsOff
+        return ContactsView(on, if (on) addressBooks.problem(entry.id) else null)
+    }
+
+    /** Whether people from [id]'s address books are suggested; off removes those read from this computer. Null: no such account, or it has none Mail reads. */
+    @Synchronized
+    fun setContacts(id: String, on: Boolean): AccountView? {
+        val entry = list.all().firstOrNull { it.id == id } ?: return null
+        val now = contactsOf(entry) ?: return null
+        preferences.update { it.copy(contactsOff = if (on) it.contactsOff - id else it.contactsOff + id) }
+        if (!on) addressBooks?.forget(id)
+        else if (!now.on && runs.containsKey(id)) readContacts(entry)
+        return all().firstOrNull { it.id == id }
     }
 
     fun all(): List<AccountView> = list.all().map {
         val state = if (signIns.get(it.secretName) == null) "signed-out" else runs[it.id]?.state ?: "signed-in"
-        AccountView(it.id, it.email, it.name, state, it.provider, it.imap?.service, it.imap?.region, it.imap?.takeIf { s -> s.service == Presets.OTHER })
+        AccountView(it.id, it.email, it.name, state, it.provider, it.imap?.service, it.imap?.region, it.imap?.takeIf { s -> s.service == Presets.OTHER }, contactsOf(it))
     }
 
     /** The ids of the accounts whose mail is shown: every account in the list. */
@@ -655,6 +693,7 @@ class Accounts(
         val entry = AccountEntry(email, provider = "imap", imap = settings)
         runs.remove(entry.id)?.stop()
         signIns.put(entry.secretName, password)
+        addressBooks?.signedIn(entry.id)
         list.update { now -> if (now.any { it.email == email }) now.map { if (it.email == email) it.copy(imap = settings) else it } else now + entry }
         if (store.account(entry.id) == null) store.saveAccount(AccountNode(id = entry.id, provider = "imap", email = email, subjectsJoined = true))
         start(list.all().first { it.email == email })
@@ -672,6 +711,16 @@ class Accounts(
         if (known == null) request.retry else known.state != SendNode.BEGUN
     } catch (_: Exception) {
         true
+    }
+
+    /** Signing out goes on whatever happens to the file. */
+    private fun forgetContacts(id: String) {
+        dropPeople(id)
+        if (id in preferences.get().contactsOff) preferences.update { it.copy(contactsOff = it.contactsOff - id) }
+    }
+
+    private fun dropPeople(id: String) {
+        runCatching { addressBooks?.forget(id) }.onFailure { log("An account's contacts couldn't be removed (${it.javaClass.simpleName})") }
     }
 
     private fun forget(id: String) {
@@ -735,6 +784,8 @@ class Accounts(
         // One that can't be read (a damaged entry) still signs out; there is just nothing to revoke with. An IMAP
         // account's password is never revoked anywhere: it is only forgotten here.
         val token = if (entry.provider == "gmail") runCatching { signIns.get(entry.secretName) }.getOrNull() else null
+        // Its people first, as nothing of them waits for the mail's work to end.
+        forgetContacts(id)
         val run = runs.remove(id)
         val ended = run?.stop() ?: true
         // A refresh still in flight can't put the sign-in back after (SignIns).

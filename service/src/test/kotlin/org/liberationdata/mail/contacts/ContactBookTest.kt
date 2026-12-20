@@ -86,6 +86,53 @@ class ContactBookTest {
         assertEquals(listOf(Suggestion("Ada Lindqvist", "ada@example.org")), book.suggest("lind", all, me, now = now))
     }
 
+    private fun saved(name: String?, vararg emails: String, aliases: List<String> = emptyList()) = Contact(listOfNotNull(name), emails.toList(), aliases = aliases, saved = true)
+
+    @Test
+    fun `someone in an address book comes after those written to often and lately, and before those only heard from`() {
+        val book = ContactBook(listOf(
+            source(saved("Ann Saved", "saved@example.org"), saved("Ann Both", "both@example.org"), saved("Ann Writes", "writes@example.org")),
+            source(
+                who("Ann Heard", "heard@example.org", written = 0, heard = 900, days = 0), who("Ann Often", "often@example.org", written = 40, days = 3), who("Ann Old", "old@example.org", written = 1, days = 200),
+                who("Ann Both", "both@example.org", written = 90, days = 1), who("Ann Writes", "writes@example.org", written = 0, heard = 900, days = 0),
+            ),
+        ))
+        assertEquals(listOf("both", "often", "writes", "saved", "old", "heard").map { "$it@example.org" }, book.emails("ann"))
+    }
+
+    @Test
+    fun `the name in the address book is the one shown, whichever of theirs was typed`() {
+        val book = ContactBook(listOf(
+            source(saved("Mum", "anna@example.org", aliases = listOf("Annie", "Harbour Choir")), saved(null, "bo@example.org")),
+            source(who("Anna Berg", "anna@example.org", written = 1, heard = 3), who("Bo Berg", "bo@example.org")),
+        ))
+        fun found(typed: String) = book.suggest(typed, all, me, now = now).filter { it.email == "anna@example.org" }
+        val mum = Suggestion("Mum", "anna@example.org", saved = true)
+        assertEquals(listOf(mum), found("mum"))
+        assertEquals(listOf(mum), found("anna@"))
+        assertEquals(listOf(mum.copy(foundBy = "Anna Berg")), found("anna ber"))
+        assertEquals(listOf(mum.copy(foundBy = "Harbour Choir")), found("choir"))
+        assertEquals(emptyList(), found("mum choir"))
+        // An address kept with no name there goes by the one it signs its mail with, as anyone's does.
+        assertEquals(listOf(Suggestion("Bo Berg", "bo@example.org")), book.suggest("bo", all, me, now = now))
+    }
+
+    @Test
+    fun `two in the address book with one address are each shown by their own name`() {
+        val book = ContactBook(listOf(
+            source(saved("Ada Berg", "family@example.org"), saved("Bo Berg", "family@example.org", aliases = listOf("Bosse"))),
+            source(who("The Bergs", "family@example.org")),
+        ))
+        fun found(typed: String) = book.suggest(typed, all, me, now = now)
+        val ada = Suggestion("Ada Berg", "family@example.org", saved = true)
+        val bo = ada.copy(name = "Bo Berg")
+        assertEquals(listOf(ada), found("ada"))
+        assertEquals(listOf(bo), found("bo"))
+        assertEquals(listOf(bo.copy(foundBy = "Bosse")), found("bosse"))
+        assertEquals(listOf(ada.copy(foundBy = "The Bergs")), found("bergs"))
+        assertEquals(listOf(ada), found("family@"))
+    }
+
     @Test
     fun `a source's new list is seen at once`() {
         var held = listOf(who("Ada", "ada@example.org"))

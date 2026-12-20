@@ -1,6 +1,5 @@
 package org.liberationdata.mail.contacts
 
-import org.liberationdata.mail.gmail.Addresses
 import org.liberationdata.mail.gmail.Ids
 import org.liberationdata.mail.store.Changes
 import org.liberationdata.mail.store.Gmail
@@ -146,11 +145,6 @@ class MailContacts(
                 )
             }
         }
-
-        private val HIDDEN = Regex("""[\p{Cf}\p{Cc}]""")
-
-        /** One Mail would send to, with nothing in it that doesn't show. */
-        fun usable(email: String) = Addresses.valid(email) && !HIDDEN.containsMatchIn(email)
     }
 }
 
