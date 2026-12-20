@@ -329,6 +329,8 @@ function createUpdates({ version, installed, get, choices, installer = null, set
     },
     /** Restart to update was chosen, or not gone through with ('ready'), or couldn't be done ('stuck'). */
     restarting(next = 'restarting') {
+      // Any quit called off says 'ready': one that couldn't be installed still can't.
+      if (next === 'ready' && found?.stage !== 'restarting') return;
       if (found?.how === 'restart' && ['ready', 'restarting', 'stuck'].includes(found.stage)) stage(found, { stage: next });
     },
     /** Whether a version waits to be installed on a restart. */

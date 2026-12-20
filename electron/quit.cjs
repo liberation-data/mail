@@ -14,7 +14,7 @@ const INSTALL_MS = 30_000;
  * leaving()      quitting has begun
  * stayed()       it was called off, with everything still running
  * saveDrafts()   a promise: the page's drafts are saved, or a few seconds have passed
- * hide()         before an install: no window left to press Send in while the service stops
+ * hide()         nothing more is asked: no window left to press Send or write in while the service stops
  * stopService()  a promise: what the app started has exited
  * stopped()      nothing is left but to go
  * quit()         app.quit(), which comes back to beforeQuit
@@ -23,10 +23,12 @@ const INSTALL_MS = 30_000;
 function createQuit({ mayLeave, leaving = () => {}, stayed = () => {}, saveDrafts, hide = () => {}, stopService, stopped = () => {}, quit, notInstalled = () => {}, logError = () => {}, timers = { setTimeout }, installMs = INSTALL_MS }) {
   let state = 'running'; // 'leaving', then 'stopped'
   let install = null;
+  let stays = 0;
 
   const stay = () => {
     state = 'running';
     install = null;
+    stays += 1;
     stayed();
   };
   const tried = async (what, step) => {
@@ -41,7 +43,7 @@ function createQuit({ mayLeave, leaving = () => {}, stayed = () => {}, saveDraft
     await tried('saving the drafts', saveDrafts);
     // One sent while they were being saved: asked about, with the service still there to send it.
     if (!mayLeave()) return stay();
-    if (install) await tried('hiding the window', hide);
+    await tried('hiding the window', hide);
     await tried('stopping the service', stopService);
     state = 'stopped';
     stopped();
@@ -73,7 +75,11 @@ function createQuit({ mayLeave, leaving = () => {}, stayed = () => {}, saveDraft
       install = last;
       quit();
     },
-    /** Quitting for an update: opening Mail again doesn't bring its window back. */
+    /** How often quitting was called off: a restart asked for before that is too (restartToUpdate). */
+    get stays() {
+      return stays;
+    },
+    /** Quitting for an update. */
     get installing() {
       return install !== null;
     },
@@ -86,11 +92,12 @@ function createQuit({ mayLeave, leaving = () => {}, stayed = () => {}, saveDraft
 
 /**
  * Restart to update. Asked of the Outbox first; then the update is made ready while Mail still runs (`stage`), so one
- * that can't be installed leaves Mail as it was; then Mail quits, and `install` runs last. Gives 'stayed', 'failed' or
- * 'leaving'.
+ * that can't be installed leaves Mail as it was; then Mail quits, and `install` runs last. A quit cancelled while it is
+ * made ready (minutes, on a Mac) calls off the restart too. Gives 'stayed', 'failed' or 'leaving'.
  */
 async function restartToUpdate({ mayLeave, stay, stage, quitting, install, logError = () => {} }) {
   if (!mayLeave()) return 'stayed';
+  const { stays } = quitting;
   try {
     await stage();
   } catch (error) {
@@ -99,6 +106,7 @@ async function restartToUpdate({ mayLeave, stay, stage, quitting, install, logEr
     stay();
     return 'failed';
   }
+  if (quitting.stays !== stays) return 'stayed';
   quitting.quitThen(install);
   return quitting.installing ? 'leaving' : 'stayed';
 }

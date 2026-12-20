@@ -312,6 +312,11 @@ describe('following new versions', () => {
       expect(at.updates.ready).toBe(false)
       at.updates.restarting('ready')
       expect(at.updates.ready).toBe(true)
+      // One that couldn't be installed isn't offered again by a quit cancelled later.
+      at.updates.restarting()
+      at.updates.restarting('stuck')
+      at.updates.restarting('ready')
+      expect(at.updates.state().update.stage).toBe('stuck')
     })
   })
 

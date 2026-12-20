@@ -65,8 +65,8 @@ if (!app.requestSingleInstanceLock()) {
 }
 // A window is there from the first moment, the splash while the service starts (start-up.cjs); on a Mac, with Mail's
 // window closed, a second launch reopens it as the dock does (reopen).
-// While an update is put in place, the installer opens Mail: its hidden window, with no service, stays hidden.
-app.on('second-instance', () => !quit.installing && bringForward({ page: mainWindow, shown: mainShown(), splash: splash?.win }, reopen, recoverPage));
+// Not while Mail quits: its window, hidden, has no service behind it, and an installer may be what opens Mail.
+app.on('second-instance', () => !quitting && bringForward({ page: mainWindow, shown: mainShown(), splash: splash?.win }, reopen, recoverPage));
 
 // Spellcheck's dictionaries are the app's own, put where Chromium looks before it first does: it never downloads one
 // (spellcheck.cjs).
@@ -310,8 +310,11 @@ async function serviceGone(code, signal, error = null) {
     // only refreshes what it shows, so it waits out an Outbox that would be lost with the page. One that died is loaded.
     if (!pageLife?.recover('the service started again') && !outboxGuard.waiting()) mainWindow?.webContents.reload();
   } catch (failure) {
-    // Quit meanwhile (the window closed, off a Mac): no failure.
-    if (quitting) return;
+    // Quit meanwhile (the window closed, off a Mac): no failure, but asked about again if that is called off (quit.cjs).
+    if (quitting) {
+      goneQuitting = { code, signal };
+      return;
+    }
     return serviceGone(code, signal, failure);
   }
 }
@@ -478,7 +481,11 @@ function createWindow(url) {
   let draftsSaved = false;
   win.on('close', event => {
     // Once the service has stopped there is nothing to stay for: no question, on a window that may be hidden (quit.cjs).
-    if (!quit.stopped && !outboxGuard.mayLeave(quitting ? 'quit' : 'close')) return event.preventDefault();
+    if (!quit.stopped && !outboxGuard.mayLeave(quitting ? 'quit' : 'close')) {
+      // One sent as the drafts were saved, and the window stays: what is written from now on is saved at the next close.
+      draftsSaved = false;
+      return event.preventDefault();
+    }
     if (draftsSaved || quitSaved) return;
     event.preventDefault();
     void draftFlush.flush(life.isUp ? win.webContents : null).then(flushed => {
@@ -491,7 +498,10 @@ function createWindow(url) {
   const tell = () => !win.isDestroyed() && !win.webContents.isCrashed() && win.webContents.send('mail:window-state', windowState(win));
   for (const change of ['focus', 'blur', 'maximize', 'unmaximize', 'enter-full-screen', 'leave-full-screen']) win.on(change, tell);
   win.on('closed', () => {
-    if (mainWindow === win) mainWindow = null;
+    if (mainWindow !== win) return;
+    mainWindow = null;
+    // Its Outbox went with it, as agreed: nothing to ask about at a later quit (a Mac).
+    outboxGuard.reset();
   });
 
   // A link out of Mail, or a new window, opens in the browser: the window stays on Mail's own page (in development

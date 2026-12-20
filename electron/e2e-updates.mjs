@@ -70,6 +70,29 @@ export async function restartsToUpdate() {
     assert.equal(mail.said('Quitting'), 0, 'and Mail runs on')
     console.log('ok - updates: with a message being sent, Restart to update asks, and Cancel changes nothing')
 
+    // One sent as closing the window saves the drafts: asked about, and after Cancel the next close saves them again.
+    await mail.main(`{
+      const { ipcMain } = require('electron');
+      const page = { sender: win.webContents, senderFrame: win.webContents.mainFrame };
+      const { send } = win.webContents;
+      globalThis.flushes = 0;
+      win.webContents.send = function (what, ...rest) {
+        if (what === 'mail:flush-drafts') flushes++;
+        return send.call(this, what, ...rest);
+      };
+      globalThis.closeAsOneIsSent = () => {
+        ipcMain.emit('mail:outbox', page, 0);
+        win.close();
+        ipcMain.emit('mail:outbox', page, 1);
+      };
+    }`)
+    for (const times of [1, 2]) {
+      await mail.main('closeAsOneIsSent()')
+      await until(() => mail.main(`leaving.length === ${1 + times}`), 'the question as the window closes')
+      assert.equal(await mail.main('flushes'), times, 'the drafts saved at each close')
+    }
+    console.log('ok - updates: a close called off once the drafts were saved has the next one save them again')
+
     await test({ hold: false })
     await until(async () => !(await test()).drafts.some(d => d.subject === 'Being sent'), 'the message gone')
     await mail.page(`[...document.querySelectorAll('form.compose')].at(-1).querySelector('[contenteditable]').focus()`)

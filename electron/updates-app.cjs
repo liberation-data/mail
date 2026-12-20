@@ -82,7 +82,7 @@ function connectUpdates({ fromPage, send, guard, quitting, log, logError }) {
   });
   updates.start();
   return {
-    /** Quitting for an update was called off. */
+    /** Quitting, for an update or not, was called off. */
     stayed: () => updates.restarting('ready'),
   };
 }

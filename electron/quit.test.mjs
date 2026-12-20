@@ -70,7 +70,8 @@ describe('quitting', () => {
     const a = app()
     a.quit()
     await a.settled()
-    expect(a.did).toEqual(['leaving', 'drafts saved', 'service stopped', 'stopped', 'gone'])
+    // Hidden first: nothing can be sent or written while the service stops.
+    expect(a.did).toEqual(['leaving', 'drafts saved', 'hidden', 'service stopped', 'stopped', 'gone'])
     expect(a.timers).toEqual([])
   })
 
@@ -94,7 +95,7 @@ describe('quitting', () => {
     a.guard.report(0)
     a.quit()
     await a.settled()
-    expect(a.did.slice(4)).toEqual(['leaving', 'drafts saved', 'service stopped', 'stopped', 'gone'])
+    expect(a.did.slice(4)).toEqual(['leaving', 'drafts saved', 'hidden', 'service stopped', 'stopped', 'gone'])
   })
 
   it('asked twice, goes once', async () => {
@@ -174,6 +175,21 @@ describe('restart to update', () => {
     expect(a.did).toEqual(['staged', 'leaving', 'drafts saved', 'asked', 'stayed'])
   })
 
+  it('is called off by Cancel at a quit’s question while the update is made ready', async () => {
+    let made = null
+    const a = app({ answers: [0], stage: () => new Promise(resolve => (made = resolve)) })
+    const restarting = a.restart()
+    a.guard.report(1)
+    a.quit()
+    expect(a.did).toEqual(['staged', 'asked', 'stayed'])
+    // The message goes, so nothing would ask again.
+    a.guard.report(0)
+    made()
+    await expect(restarting).resolves.toBe('stayed')
+    await a.settled()
+    expect(a.did).toEqual(['staged', 'asked', 'stayed'])
+  })
+
   it('leaves Mail running when the update can’t be made ready, and asks again before messages are lost later', async () => {
     const a = app({ answers: [1, 0], stage: async () => { throw new Error('another signature') } })
     a.guard.report(1)
@@ -195,5 +211,131 @@ describe('restart to update', () => {
     expect(b.timers).toHaveLength(1)
     b.timers[0][0]()
     expect(b.did.at(-1)).toBe('not installed')
+  })
+})
+
+/**
+ * Whatever happens while Mail quits or restarts to update, in any order: each step of it finishes only when the run says
+ * so, and between any two a person, the page or the system does something. Seeded, so a failure says which run it was.
+ */
+describe('quitting, in any order', () => {
+  const tick = () => new Promise(resolve => setImmediate(resolve))
+
+  async function run(seed) {
+    let n = seed
+    const random = below => ((n = (Math.imul(n, 1103515245) + 12345) >>> 0), (n >>> 16) % below)
+    const did = []
+    const say = what => void did.push(what)
+    // Kept, not thrown: quitting goes on past a step that throws.
+    const wrongs = []
+    const wrong = why => void wrongs.push(`Run ${seed}: ${why}: ${did.join(', ')}`)
+    /** The steps under way: each ends when the run picks it. */
+    const ends = []
+    const step = (what, outcomes = [null]) => {
+      say(what)
+      return new Promise((resolve, reject) => ends.push(() => {
+        const error = outcomes[random(outcomes.length)]
+        say(`${what}: ${error ? 'failed' : 'done'}`)
+        error ? reject(error) : resolve()
+      }))
+    }
+    const timers = []
+    let waiting = 0 // in the Outbox
+    let agreed = 0 // of those, left by a Quit anyway
+    let asked = false // a restart, not called off since
+    let hidden = false
+    let gone = false
+    let button = 'ready'
+    const guard = createOutboxGuard(() => {
+      if (hidden) wrong('a question on a hidden window')
+      const yes = random(2)
+      say(yes ? 'Quit anyway' : 'Cancel')
+      agreed = yes ? waiting : 0
+      if (!yes) asked = false
+      return yes
+    })
+    const outbox = next => {
+      waiting = next
+      agreed = Math.min(agreed, waiting)
+      guard.report(waiting)
+    }
+    const quit = () => {
+      let prevented = false
+      q.beforeQuit({ preventDefault: () => (prevented = true) })
+      if (!prevented) gone = true
+    }
+    const q = createQuit({
+      mayLeave: () => guard.mayLeave('quit'),
+      stayed: () => (button = button === 'restarting' ? 'ready' : button),
+      saveDrafts: () => step('saving drafts'),
+      hide: () => void (hidden = true),
+      stopService: () => {
+        if (!hidden) wrong('the service stops under a window in use')
+        if (waiting > agreed) wrong('a message dropped without a yes')
+        return step('stopping', [null, null, new Error('no')])
+      },
+      quit,
+      notInstalled: () => void (gone = true),
+      timers: { setTimeout: fn => void timers.push(fn) },
+    })
+    const restart = async () => {
+      if (button !== 'ready') return
+      button = 'restarting'
+      asked = true
+      const went = await restartToUpdate({
+        mayLeave: () => guard.mayLeave('quit'),
+        stay: () => {
+          agreed = 0
+          guard.stay()
+        },
+        stage: () => step('staging', [null, null, new Error('another signature')]),
+        quitting: q,
+        install: () => {
+          if (!asked) wrong('installed after Cancel')
+          if (!q.stopped) wrong('installed before all had stopped')
+          say('installing')
+          const how = random(3)
+          if (how === 0) throw new Error('refused')
+          if (how === 1) quit()
+        },
+      })
+      if (went !== 'leaving' && button === 'restarting') button = went === 'failed' ? 'stuck' : 'ready'
+    }
+    const events = {
+      quit,
+      restart: () => void (hidden || restart()),
+      send: () => void (hidden || outbox(waiting + 1)),
+      'one goes': () => void (waiting && outbox(waiting - 1)),
+      'the page dies': () => {
+        guard.gone()
+        waiting = agreed = 0
+      },
+    }
+    const names = Object.keys(events)
+    for (let i = 0; i < 25 && !gone; i++) {
+      if (ends.length && random(3) === 0) ends.splice(random(ends.length), 1)[0]()
+      else {
+        const name = names[random(names.length)]
+        say(name)
+        events[name]()
+      }
+      await tick()
+    }
+    // Left alone, every step ends: Mail is gone, or open with nothing under way.
+    while (ends.length && !gone) {
+      ends.shift()()
+      await tick()
+    }
+    if (!gone) for (const fn of timers) fn()
+    if (!gone && (hidden || q.stopped)) wrong('a hidden window with no way back')
+    if (!gone && button === 'restarting') wrong('Restarting… for ever')
+    expect(wrongs).toEqual([])
+    return did
+  }
+
+  it('drops no message without a yes, installs nothing after Cancel, and ends gone or open', async () => {
+    const seen = new Set()
+    for (let seed = 1; seed <= 1500; seed++) for (const what of await run(seed)) seen.add(what)
+    expect([...seen]).toEqual(expect.arrayContaining(['Cancel', 'Quit anyway', 'staging: failed', 'stopping: failed', 'installing']))
   })
 })
