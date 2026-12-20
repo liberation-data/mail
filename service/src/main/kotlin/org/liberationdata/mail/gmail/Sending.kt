@@ -374,6 +374,9 @@ class OnceOutbox(
             filing -= sent.id
         }
 
+        /** Whether a copy in Sent of a message from [account] is being made. */
+        fun isFiling(account: String): Boolean = filing.any { it.startsWith(SendNode.idOf(account, "")) }
+
         /** [request]'s outbox has sent it, as [id]: kept, unless it said more of it itself. Never throws. */
         internal fun sent(account: String, request: SendRequest, id: String) {
             if (runCatching { known(account, request.sendId!!)?.went }.getOrNull() != true) taken(account, request, id)
