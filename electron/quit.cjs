@@ -10,6 +10,15 @@
 const INSTALL_MS = 30_000;
 
 /**
+ * How long the service has to stop (it is killed after 5 s, service.cjs stopChild), and then Mail's windows to close. The
+ * window is hidden by then and opening Mail again does nothing, so Mail goes whether or not they have.
+ */
+const GONE_MS = 10_000;
+
+/** How long a Mac has to take a window out of full screen: its own animation, under a second. */
+const FULL_SCREEN_MS = 2000;
+
+/**
  * mayLeave()     false to stay: messages wait in the Outbox and the person cancelled (outbox-guard.cjs)
  * leaving()      quitting has begun
  * stayed()       it was called off, with everything still running
@@ -18,9 +27,10 @@ const INSTALL_MS = 30_000;
  * stopService()  a promise: what the app started has exited
  * stopped()      nothing is left but to go
  * quit()         app.quit(), which comes back to beforeQuit
+ * exit()         app.exit(): something held up quit(), with everything stopped
  * notInstalled() the installer didn't take over: Mail has stopped, so it must go, or start again
  */
-function createQuit({ mayLeave, leaving = () => {}, stayed = () => {}, saveDrafts, hide = () => {}, stopService, stopped = () => {}, quit, notInstalled = () => {}, logError = () => {}, timers = { setTimeout }, installMs = INSTALL_MS }) {
+function createQuit({ mayLeave, leaving = () => {}, stayed = () => {}, saveDrafts, hide = () => {}, stopService, stopped = () => {}, quit, exit = () => {}, notInstalled = () => {}, logError = () => {}, timers = { setTimeout }, installMs = INSTALL_MS, goneMs = GONE_MS }) {
   let state = 'running'; // 'leaving', then 'stopped'
   let install = null;
   let stays = 0;
@@ -44,10 +54,13 @@ function createQuit({ mayLeave, leaving = () => {}, stayed = () => {}, saveDraft
     // One sent while they were being saved: asked about, with the service still there to send it.
     if (!mayLeave()) return stay();
     await tried('hiding the window', hide);
-    await tried('stopping the service', stopService);
+    await tried('stopping the service', () => Promise.race([stopService(), new Promise((_, reject) => timers.setTimeout(() => reject(new Error('It has not exited')), goneMs))]));
     state = 'stopped';
     stopped();
-    if (!install) return quit();
+    if (!install) {
+      timers.setTimeout(exit, goneMs);
+      return quit();
+    }
     timers.setTimeout(notInstalled, installMs);
     try {
       install();
@@ -111,4 +124,22 @@ async function restartToUpdate({ mayLeave, stay, stage, quitting, install, logEr
   return quitting.installing ? 'leaving' : 'stayed';
 }
 
-module.exports = { INSTALL_MS, createQuit, restartToUpdate };
+/**
+ * Takes a Mac's window out of full screen, before it is hidden: hidden in it, it leaves a black screen until Mail has
+ * gone (electron/electron#39572). Resolves once it is out, or closed, or a moment has passed; elsewhere at once.
+ */
+function outOfFullScreen(win, { platform = process.platform, timers = { setTimeout, clearTimeout }, ms = FULL_SCREEN_MS } = {}) {
+  if (platform !== 'darwin' || !win || win.isDestroyed() || !win.isFullScreen()) return Promise.resolve();
+  return new Promise(resolve => {
+    const timer = timers.setTimeout(resolve, ms);
+    for (const out of ['leave-full-screen', 'closed']) {
+      win.once(out, () => {
+        timers.clearTimeout(timer);
+        resolve();
+      });
+    }
+    win.setFullScreen(false);
+  });
+}
+
+module.exports = { GONE_MS, INSTALL_MS, createQuit, outOfFullScreen, restartToUpdate };

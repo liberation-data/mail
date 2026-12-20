@@ -1,10 +1,11 @@
+import { EventEmitter } from 'node:events'
 import { describe, expect, it } from 'vitest'
 import guarding from './outbox-guard.cjs'
 import flushing from './draft-flush.cjs'
 import quitting from './quit.cjs'
 const { createOutboxGuard } = guarding
 const { createDraftFlush } = flushing
-const { createQuit, restartToUpdate } = quitting
+const { GONE_MS, createQuit, outOfFullScreen, restartToUpdate } = quitting
 
 /** The app, as far as quitting goes: Mail's own guard and flush, a service, and a made-up updater. */
 function app({ answers = [], page = {}, stage = async () => {}, install = () => {} } = {}) {
@@ -36,6 +37,7 @@ function app({ answers = [], page = {}, stage = async () => {}, install = () => 
     },
     stopped: step('stopped'),
     quit: () => quit(),
+    exit: step('exit'),
     notInstalled: step('not installed'),
     logError: () => did.push('error'),
     timers: { setTimeout: (fn, ms) => void timers.push([fn, ms]) },
@@ -72,7 +74,6 @@ describe('quitting', () => {
     await a.settled()
     // Hidden first: nothing can be sent or written while the service stops.
     expect(a.did).toEqual(['leaving', 'drafts saved', 'hidden', 'service stopped', 'stopped', 'gone'])
-    expect(a.timers).toEqual([])
   })
 
   it('cancelled at the Outbox’s question, leaves everything running', async () => {
@@ -104,6 +105,39 @@ describe('quitting', () => {
     a.quit()
     await a.settled()
     expect(a.did.filter(d => d === 'leaving' || d === 'gone')).toEqual(['leaving', 'gone'])
+  })
+
+  it('goes though the service can’t be stopped, or something holds its windows open: hidden, it would be out of reach', async () => {
+    const a = app({ page: { stopping: () => new Promise(() => {}) } })
+    a.quit()
+    await a.settled()
+    expect(a.did.at(-1)).toBe('hidden')
+    expect(a.timers.map(([, ms]) => ms)).toEqual([GONE_MS])
+    a.timers[0][0]()
+    await a.settled()
+    expect(a.did.slice(-3)).toEqual(['error', 'stopped', 'gone'])
+    expect(a.timers.map(([, ms]) => ms)).toEqual([GONE_MS, GONE_MS])
+    a.timers[1][0]()
+    expect(a.did.at(-1)).toBe('exit')
+  })
+
+  it('takes a Mac’s window out of full screen before it is hidden, and waits for that a moment at most', async () => {
+    const window = () => Object.assign(new EventEmitter(), { full: true, isDestroyed: () => false, isFullScreen() { return this.full }, setFullScreen(on) { this.full = on } })
+    for (const end of [win => win.emit('leave-full-screen'), win => win.emit('closed'), (_, timers) => timers[0]()]) {
+      const win = window()
+      const timers = []
+      let out = false
+      const going = outOfFullScreen(win, { platform: 'darwin', timers: { setTimeout: fn => timers.push(fn), clearTimeout: () => {} } }).then(() => (out = true))
+      await Promise.resolve()
+      expect([win.full, out]).toEqual([false, false])
+      end(win, timers)
+      await going
+    }
+    const win = window()
+    await outOfFullScreen(win, { platform: 'linux' })
+    expect(win.full).toBe(true)
+    await outOfFullScreen(null, { platform: 'darwin' })
+    await outOfFullScreen(Object.assign(window(), { full: false, setFullScreen: () => { throw new Error('in no full screen') } }), { platform: 'darwin' })
   })
 
   it('goes even when a step fails', async () => {
@@ -208,8 +242,8 @@ describe('restart to update', () => {
     const b = app()
     await b.restart()
     await b.settled()
-    expect(b.timers).toHaveLength(1)
-    b.timers[0][0]()
+    // After the service's own.
+    b.timers.at(-1)[0]()
     expect(b.did.at(-1)).toBe('not installed')
   })
 })

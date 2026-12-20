@@ -13,7 +13,7 @@ const { createOutboxGuard } = require('./outbox-guard.cjs');
 const { createDraftFlush } = require('./draft-flush.cjs');
 const { createOpener } = require('./open-file.cjs');
 const { createPageLife, pageQuestion } = require('./page-life.cjs');
-const { createQuit } = require('./quit.cjs');
+const { createQuit, outOfFullScreen } = require('./quit.cjs');
 const { connectUpdates } = require('./updates-app.cjs');
 const { doNotDisturb } = require('./do-not-disturb.cjs');
 const { spawn } = require('child_process');
@@ -918,6 +918,8 @@ const quit = createQuit({
   // (shownPage): quitting doesn't wait up to FLUSH_TIMEOUT_MS on one still hidden, painting.
   // Nor on one that died, until it is back.
   saveDrafts: async () => {
+    // While it can still be written in, so first.
+    await outOfFullScreen(mainWindow);
     const flushing = pageLife?.isUp ? shownPage(mainWindow, mainHandOver?.shown) : null;
     const flushed = await draftFlush.flush(flushing?.webContents);
     quitSaved = true;
@@ -935,6 +937,7 @@ const quit = createQuit({
     if (!quit.installing) logStream.end();
   },
   quit: () => app.quit(),
+  exit: () => app.exit(0),
   // All is saved and stopped. A Mac puts the new version in place as Mail goes; elsewhere Mail opens again as it was.
   notInstalled: () => {
     if (process.platform !== 'darwin') app.relaunch();
