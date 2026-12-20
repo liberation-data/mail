@@ -451,7 +451,13 @@ export function SwipeRow({ leading, trailing, children }: { readonly leading: Ro
     const l = live.current
     if (l.leaving) return
     // A row drawn left (trailing) went with steps across of the other sign.
-    if (byWheel) spend(gesture, -direction)
+    if (byWheel) {
+      spend(gesture, -direction)
+      // Done with this swipe's wheel: a glide it let go of must not swallow a new swipe on this row (one that stays).
+      window.clearTimeout(wheel.current)
+      wheel.current = 0
+      gliding.current = false
+    }
     if (!action.removes) {
       action.run()
       setPhase('rest')

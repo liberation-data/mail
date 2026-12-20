@@ -115,7 +115,7 @@ interface Ran {
   readonly scrollsTaken: number
 }
 
-function List({ ids, done, back }: { ids: readonly string[]; done: string[]; back?: (id: string) => boolean }) {
+function List({ ids, done, back, stays }: { ids: readonly string[]; done: string[]; back?: (id: string) => boolean; stays?: boolean }) {
   const [rows, setRows] = useState(ids)
   return (
     <div>
@@ -130,6 +130,8 @@ function List({ ids, done, back }: { ids: readonly string[]; done: string[]; bac
               removes: true,
               run: () => {
                 done.push(`Trash ${id}`)
+                // A Trash that fails: the row stays.
+                if (stays) return
                 setRows(r => r.filter(x => x !== id))
                 // Put back at once, as a new row with the same key (a sync that still has it).
                 if (back?.(id)) setTimeout(() => setRows(r => [id, ...r]), 30)
@@ -153,10 +155,10 @@ const shownX = (el: HTMLElement) => Number(/translateX\((.*)px\)/.exec(el.queryS
  * Plays the events over the list of rows a, b, c..., the pointer over the first row; `on` sends an event elsewhere.
  * `moved` counts from `from` (ms) on.
  */
-function play(events: readonly Wheel[], { ids = ['a', 'b', 'c', 'd'], on, back, from = 0 }: { ids?: string[]; on?: (e: Wheel) => string | undefined; back?: (id: string) => boolean; from?: number } = {}): Ran {
+function play(events: readonly Wheel[], { ids = ['a', 'b', 'c', 'd'], on, back, stays, from = 0 }: { ids?: string[]; on?: (e: Wheel) => string | undefined; back?: (id: string) => boolean; stays?: boolean; from?: number } = {}): Ran {
   const done: string[] = []
   const base = (epoch += 100_000)
-  render(<List ids={ids} done={done} back={back} />)
+  render(<List ids={ids} done={done} back={back} stays={stays} />)
   const moved: Record<string, number> = Object.fromEntries(ids.map(id => [id, 0]))
   let scrollsTaken = 0
   let now = 0
@@ -402,6 +404,18 @@ describe('a swipe meant soon after is a swipe', () => {
     for (let gap = 70; gap <= 200; gap += 10) {
       const second: Touch = { at: LIFT + gap, speed: 2, hold: 400 }
       expect({ gap, done: play(wheel([FULL, second], MOUSETOUCH, { skip: 0 })).done }).toEqual({ gap, done: ['Trash a', 'Trash b'] })
+      cleanup()
+    }
+  })
+
+  it('a second swipe begun just after the first sent its row away, the row still there (a Trash that failed, a Flag), swipes it again', () => {
+    // The glide that sent it was let go a step before: what was left of it must not swallow the new swipe.
+    for (let gap = 70; gap <= 200; gap += 10) {
+      const second: Touch = { at: LIFT + gap, speed: 2, hold: 400 }
+      expect({ gap, done: play(wheel([FULL, second], MOUSETOUCH, { skip: 0 }), { stays: true }).done }).toEqual({ gap, done: ['Trash a', 'Trash a'] })
+      cleanup()
+      const flags = [{ ...FULL, speed: -2 }, { ...second, speed: -2 }]
+      expect({ gap, done: play(wheel(flags, MOUSETOUCH, { skip: 0 })).done }).toEqual({ gap, done: ['Flag a', 'Flag a'] })
       cleanup()
     }
   })
