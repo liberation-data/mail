@@ -55,6 +55,13 @@ class MailStoreTest {
         // Pressed before this store had it: in an account signed out of since, say.
         assertNull(save("d3", 5, "s3"))
         assertNull(save("d3", 6, "s3"))
+        // Sent from an account signed out of since, what was kept of it gone, though its draft, of no account, is still here.
+        store.saveDraftIfNewer(DraftNode(id = "d4", rev = 1, kind = "new", route = "new", sendId = "s4", modifiedAt = 1))
+        store.saveDraftIfNewer(DraftNode(id = "d5", rev = 1, kind = "new", route = "new", sendId = "s5", modifiedAt = 1))
+        store.saveSend(SendNode(SendNode.idOf(acct, "s4"), acct, "s4", SendNode.LEFT, "d4", at = 1))
+        store.removeAccount(acct)
+        assertNull(store.draft("d4")!!.pressedAt)
+        assertNotNull(store.draft("d5")!!.pressedAt)
     }
 
     @Test

@@ -151,6 +151,14 @@ class SendingTest {
     }
 
     @Test
+    fun `tried while this computer's clock was ahead, and put right since, it is still found`() {
+        val now = System.currentTimeMillis()
+        sent.hold("mine", "X-Send-ID: $ID\r\n", at = now - 60_000)
+        sent.hold("other", at = now - 30_000)
+        assertEquals(Look("mine"), look(now + 86_400_000))
+    }
+
+    @Test
     fun `not there is said only when all that was sent since was read`() {
         repeat(99) { sent.hold("other$it") }
         assertEquals(Look(), look())

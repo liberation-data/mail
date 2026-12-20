@@ -132,9 +132,12 @@ class OnceOutboxTest {
         val once = OnceOutbox(inner(), find = { _, _, _ -> Look(found) })
         assertEquals("gm42", once.send("a", request.copy(retry = true)))
         assertEquals(0, sends.size)
-        // Not in Gmail: the earlier try didn't go, so this one sends; a first try isn't looked for.
+        // Not in Gmail: its list may lag, so the person is asked; a first try isn't looked for.
         found = null
-        assertEquals("sent1", once.send("a", request.copy(sendId = "7c1d2e3f-0a9b-4c8d", retry = true)))
+        val other = request.copy(sendId = "7c1d2e3f-0a9b-4c8d", retry = true)
+        repeat(2) { assertTrue(assertFailsWith<SendUncertainException> { once.send("a", other) }.looked) }
+        assertEquals(0, sends.size)
+        assertEquals("sent1", once.send("a", other.copy(anyway = true)))
         assertEquals(1, sends.size)
         val first = OnceOutbox(inner(), find = { _, _, _ -> error("a first try isn't looked for") })
         assertEquals("sent1", first.send("a", request))
@@ -175,8 +178,18 @@ class OnceOutboxTest {
         assertFailsWith<SendUncertainException> { once.send("a", request.copy(retry = true, anyway = true)) }
         now += 60_000
         assertFailsWith<SendUncertainException> { once.send("a", request.copy(retry = true)) }
-        once.send("a", request.copy(sendId = "7c1d2e3f-0a9b-4c8d", retry = true))
-        assertEquals(listOf(first, first, now - Duration.ofDays(30).toMillis()), since)
+        assertEquals(listOf(first, first), since)
+        // Nothing kept of the first try, and the next one's answer lost too: either may have gone, so the search still goes back to the first.
+        since.clear()
+        val unknown = request.copy(sendId = "7c1d2e3f-0a9b-4c8d", retry = true)
+        val again = OnceOutbox(object : Outbox {
+            override fun send(account: String, request: SendRequest): String = outcomes.leaving(account, request).let { throw SendUncertainException("lost") }
+        }, find = { _, _, at -> since += at; Look() }, clock = { now }, outcomes = outcomes)
+        val month = now - Duration.ofDays(30).toMillis()
+        assertFailsWith<SendUncertainException> { again.send("a", unknown.copy(anyway = true)) }
+        now += Duration.ofDays(2).toMillis()
+        assertFailsWith<SendUncertainException> { again.send("a", unknown) }
+        assertEquals(listOf(month, month), since)
     }
 
     @Test
@@ -184,10 +197,10 @@ class OnceOutboxTest {
         val once = OnceOutbox(inner(), find = { _, _, _ -> Look() })
         assertEquals(Delivered("sent1"), once.deliver("a", request))
         assertEquals(Delivered("sent1", already = true), once.deliver("a", request))
-        // Looked for and found; looked for, not found, and so sent now.
+        // Looked for and found; looked for, not found, and sent now as the person asks.
         // Nothing is known of what that try said: what is there now may not have gone.
         assertEquals(Delivered("gm42", already = true, edited = true), OnceOutbox(inner(), find = { _, _, _ -> Look("gm42") }).deliver("a", request.copy(retry = true)))
-        assertEquals(Delivered("sent1"), OnceOutbox(inner(), find = { _, _, _ -> Look() }).deliver("a", request.copy(retry = true)))
+        assertEquals(Delivered("sent1"), OnceOutbox(inner(), find = { _, _, _ -> Look() }).deliver("a", request.copy(retry = true, anyway = true)))
         // An answer lost, then found.
         val lost = OnceOutbox(inner(SendUncertainException("lost")), find = { _, _, _ -> Look("gm43") })
         assertFailsWith<SendUncertainException> { lost.deliver("a", request) }
@@ -195,14 +208,15 @@ class OnceOutboxTest {
     }
 
     @Test
-    fun `a retry whose lookup failed is looked for again, and sent when Gmail hasn't it`() {
+    fun `a retry whose lookup failed is looked for again, and asked about when Gmail hasn't it`() {
         var lookup: () -> String? = { throw java.io.IOException("Gmail unreachable") }
         val once = OnceOutbox(inner(), find = { _, _, _ -> Look(lookup()) })
         assertFailsWith<SendUncertainException> { once.send("a", request.copy(retry = true)) }
         assertEquals(0, sends.size)
         // Nothing was sent by that try: the next retry is where it was before, a retry with no outcome kept.
         lookup = { null }
-        assertEquals("sent1", once.send("a", request.copy(retry = true)))
+        assertTrue(assertFailsWith<SendUncertainException> { once.send("a", request.copy(retry = true)) }.looked)
+        assertEquals("sent1", once.send("a", request.copy(retry = true, anyway = true)))
         assertEquals(1, sends.size)
     }
 
@@ -211,10 +225,10 @@ class OnceOutboxTest {
         var now = 0L
         // The lookup is slow (Gmail backing off): by its end the app's wait is mostly gone.
         val once = OnceOutbox(inner(), find = { _, _, _ -> now += 20_000; Look() }, clock = { now })
-        assertFailsWith<SendTooSlowException> { once.send("a", request.copy(retry = true)) }
+        assertEquals(SendTooSlowException::class, assertFailsWith<SendUncertainException> { once.send("a", request.copy(retry = true, anyway = true)) }.cause!!::class)
         assertEquals(0, sends.size)
-        // A sure failure: the next retry may send.
-        assertEquals("sent1", OnceOutbox(inner(), find = { _, _, _ -> Look() }, clock = { now }).send("a", request.copy(retry = true)))
+        // This try surely didn't go: the next may.
+        assertEquals("sent1", OnceOutbox(inner(), find = { _, _, _ -> Look() }, clock = { now }).send("a", request.copy(retry = true, anyway = true)))
         assertEquals(1, sends.size)
     }
 

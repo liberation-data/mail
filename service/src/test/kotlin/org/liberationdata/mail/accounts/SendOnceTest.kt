@@ -297,7 +297,7 @@ class SendOnceTest {
             assertEquals(true, body["looked"])
             assertEquals(
                 "The connection was lost, or Mail stopped, as it was being sent. " +
-                    "It isn't in Sent, which doesn't prove it didn't go. Send again in the Outbox sends it now, a second time if it did.",
+                    "Mail didn't find it in Sent, which doesn't prove it didn't go: look there first. Send again in the Outbox sends it now, a second time if it did.",
                 body["error"],
             )
         }
@@ -469,6 +469,26 @@ class SendOnceTest {
     }
 
     @Test
+    fun `an earlier try that nothing is kept of, nor known not to have been made, is asked about though all of Sent was looked through`() {
+        gmailFinds = true
+        // iCloud Mail files nothing in Sent itself; Gmail lists what it has just taken a while later.
+        for ((entry, gmail) in listOf(imap(Presets.ICLOUD, smtp(files = false)) to null, AccountEntry("bob@example.org") to gmail())) {
+            taken.clear()
+            val mail = Service(home(), entry, gmail)
+            // Pressed before this store had the draft: in a Mail before this, or in the account before it was signed out of.
+            assertEquals(200, mail.compose(rev = 7).first)
+            repeat(2) {
+                val (status, body) = mail.sendAgain()
+                assertEquals(listOf(502, true, true), listOf(status, body["uncertain"], body["looked"]), body.toString())
+                assertContains(body["error"] as String, "Mail keeps nothing of an earlier try, which may have gone. Mail didn't find it in Sent")
+            }
+            assertTrue(taken.isEmpty())
+            assertEquals(200, mail.sendAgain("anyway" to true).first)
+            assertEquals(1, taken.size)
+        }
+    }
+
+    @Test
     fun `Gmail - a first Send that never reached the service goes with nothing asked, however much was sent before it was pressed`() {
         gmailFinds = true
         repeat(150) { gmailSent.hold("other$it", at = System.currentTimeMillis() - 86_400_000) }
@@ -609,7 +629,7 @@ class SendOnceTest {
         assertEquals(true, body["looked"])
         assertEquals(
             "The first try's answer was lost, and sending it again didn't work. iCloud Mail turned the message down (SMTP 554). Try again later, or send it from iCloud Mail itself. " +
-                "It isn't in Sent, which doesn't prove it didn't go. Send again in the Outbox sends it now, a second time if it did.",
+                "Mail didn't find it in Sent, which doesn't prove it didn't go: look there first. Send again in the Outbox sends it now, a second time if it did.",
             body["error"],
         )
         verdict = "250 ok"
