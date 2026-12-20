@@ -372,6 +372,11 @@ data class DraftNode(
     val answersMessageId: String? = null,
     val answersReferences: List<String>? = null,
     val answersThread: String? = null,
+    /**
+     * When Send was first pressed on it, epoch millis: no try of it is older, and any since has its [SendNode]. The service's own, never the page's; null when
+     * that isn't known, as [sendId] was there when the service first had it, or its [SendNode] went with an account signed out of.
+     */
+    val pressedAt: Long? = null,
 ) {
     /** [SendNode.digestOf] what it says, as the message [sendId], from [from] if it names no account. */
     fun sendDigest(sendId: String, from: String) = SendNode.digestOf(sendId, account ?: from, to, cc, subject, html, attachments)
@@ -490,6 +495,8 @@ data class SendNode(
     val digest: String? = null,
     /** The files on it ([OutgoingFileNode]), kept while it may still be sent or its copy made in Sent: any [state] but [FILED]. */
     val files: List<String>? = null,
+    /** For [LEFT]: when it was first handed over, epoch millis, however often since: an earlier try is looked for back to then. Null before Mail kept this. */
+    val since: Long? = null,
 ) {
     /** The server took it. */
     val went: Boolean get() = state == SENT || state == FILED

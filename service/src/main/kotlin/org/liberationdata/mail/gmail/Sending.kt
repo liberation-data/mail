@@ -19,12 +19,13 @@ data class SendRequest(
     val inReplyTo: String? = null,
     /**
      * Made by Compose when Send is first pressed, the same on every retry of that message: [OnceOutbox] sends a
-     * message once however often it is asked, and the message carries a Message-ID made from it.
+     * message once however often it is asked, and the message carries a Message-ID made from it, and through Gmail, which
+     * gives it another, the id itself ([Outgoing.SEND_ID]).
      */
     val sendId: String? = null,
     /**
      * Compose has asked for this message before: when this service knows nothing of it, [OnceOutbox] looks for it in
-     * Gmail before sending, so an earlier try that went isn't sent again.
+     * Sent before sending, so an earlier try that went isn't sent again.
      */
     val retry: Boolean = false,
     /**
@@ -190,7 +191,7 @@ class GmailOutbox(
             inReplyTo = reply?.messageId,
             references = reply?.references.orEmpty(),
             files = files,
-        )
+        ).copy(sendId = request.sendId)
         // Kept first, whichever way it goes: from here it may have gone, and a restart must know (#102).
         outcomes.leaving(account, request)
         val mail = Outgoing.written(message)
@@ -244,12 +245,26 @@ class GmailOutbox(
 
         /** How long a send waits for the uploader to finish with its draft before it sends without the copy. */
         val DRAFT_LOCK_WAIT: java.time.Duration = java.time.Duration.ofSeconds(5)
+
+        /** How long Sent is looked through for an earlier try: inside [OnceOutbox]'s 10 s, so that a send can still follow. */
+        val LOOK_FOR: Duration = Duration.ofSeconds(8)
+
+        /** How far a message's time may be from what this computer noted, beyond what [GmailClient.findSent] knows of the clocks. */
+        val CLOCKS: Duration = Duration.ofHours(1)
     }
 
-    /** The id of the message sent with [sendId] from [account], if Gmail has it (a search, a read); else null. */
-    fun findSent(account: String, sendId: String): String? {
-        val email = store.account(account)?.email ?: return null
-        return gmail.findByMessageId(Outgoing.messageIdFor(sendId, email))
+    /**
+     * Looks for an earlier try of [request] from [account], made at [since] (epoch millis) or after, in Gmail's Sent
+     * ([GmailClient.findSent]); not found there, whether its draft's copy has gone from Drafts, as drafts.send has it.
+     */
+    fun findSent(account: String, request: SendRequest, since: Long): Look {
+        val email = store.account(account)?.email ?: return Look(whole = false)
+        val sendId = request.sendId ?: return Look(whole = false)
+        val deadline = System.nanoTime() + LOOK_FOR.toNanos()
+        val look = gmail.findSent(sendId, Outgoing.messageIdFor(sendId, email), since - CLOCKS.toMillis(), deadline)
+        val copy = request.draft?.takeIf { look.id == null }?.let { store.draftCopy(it, account) }?.serverId ?: return look
+        // Not answered, it says nothing.
+        return look.copy(copyGone = runCatching { gmail.draftMessage(copy, deadline) == null }.getOrDefault(false))
     }
 
     /** The name Gmail sends as for [email], read once; none if Gmail has none, and then the address alone shows. */
@@ -271,31 +286,39 @@ class GmailOutbox(
  *  - A request while that send is still going waits for its outcome ([wait]), and doesn't send.
  *  - A request after it was sent gives the sent message's id again, and says if what went isn't what it says ([Delivered.edited]).
  *  - One that surely didn't go (refused, too slow, Gmail said no, or Mail stopped before handing it over) is sent.
- *  - One whose answer was lost ([SendUncertainException], or Mail stopped as it was handed over) is looked for by its
- *    Message-ID ([find]: in Gmail, or an IMAP account's Sent folder); found, it was sent; not found, Mail still can't
- *    know (iCloud Mail files nothing in Sent itself, and Gmail's search may lag), and it stays uncertain: never sent
- *    blind, only when the person, told so, asks for it ([SendRequest.anyway]).
+ *  - One whose answer was lost ([SendUncertainException], or Mail stopped as it was handed over) is looked for in Sent
+ *    ([find]); found, it was sent; not found, Mail still can't know (iCloud Mail files nothing in Sent itself, and Gmail's
+ *    list may lag), and it stays uncertain: never sent blind, only when the person, told so, asks for it
+ *    ([SendRequest.anyway]).
  *  - A lookup that fails leaves it uncertain: it is never told as surely not sent. With the sign-in ended it asks to
  *    sign in again.
  * A [SendRequest.retry] of which nothing is kept (it never reached the service, or is from before this was kept) is
- * looked for first ([find]), and sent only when it isn't found: a guard as good as that search.
+ * looked for first ([find]), since Send was first pressed if that is known, else in the last [KEEP]. It is sent only when
+ * it is known when Send was first pressed, as a try since then would be kept, and all of that was looked through and nothing
+ * says it went ([Look.clear]). Otherwise it is one that may have gone, as above.
  */
 class OnceOutbox(
     private val inner: Outbox,
-    private val find: (account: String, sendId: String) -> String?,
+    /** Looks in Sent for an earlier try of a message, made at `since` (epoch millis) or after. */
+    private val find: (account: String, request: SendRequest, since: Long) -> Look,
     private val wait: java.time.Duration = java.time.Duration.ofSeconds(45),
     /**
      * How soon after it was asked for a send must start: waiting for an earlier try and a lookup in Gmail come
      * before the send's own 45 s ([GmailOutbox]), and together they must end inside the 60 s the app waits.
      */
     private val startWithin: java.time.Duration = java.time.Duration.ofSeconds(10),
-    private val keep: java.time.Duration = java.time.Duration.ofDays(30),
+    private val keep: java.time.Duration = KEEP,
     private val clock: () -> Long = System::currentTimeMillis,
     /** Whom [find] asks, for the words when it can't be asked: Gmail, or the IMAP account's service. */
     private val service: String = "Gmail",
     /** Given by [org.liberationdata.mail.accounts.Accounts], and to [inner], which says when a message leaves. */
     private val outcomes: Outcomes = Outcomes(),
 ) : Outbox {
+    companion object {
+        /** How long how a send went is kept, its draft gone; and how far back a try is looked for when no time of it is known. */
+        val KEEP: java.time.Duration = java.time.Duration.ofDays(30)
+    }
+
     /** What went: its provider id, and a hash of what it said ([SendNode.digest]). */
     internal class Gone(val id: String, val digest: String?)
 
@@ -323,9 +346,13 @@ class OnceOutbox(
             throw SendUncertainException("Mail couldn't read its store on this computer", e)
         }
 
-        private fun keep(account: String, request: SendRequest, state: String, id: String? = null, digest: String? = request.digest(account)) {
+        /** When Send was first pressed on [request], epoch millis: no try of it was made before, and any since is kept. Null: not known. */
+        internal fun pressed(request: SendRequest): Long? =
+            runCatching { request.draft?.let { store?.draft(it) } }.getOrNull()?.takeIf { it.sendId == request.sendId }?.pressedAt
+
+        private fun keep(account: String, request: SendRequest, state: String, id: String? = null, digest: String? = request.digest(account), since: Long? = null) {
             val sendId = request.sendId ?: return
-            val node = SendNode(SendNode.idOf(account, sendId), account, sendId, state, request.draft, id, clock(), digest, request.attachments.takeIf { it.isNotEmpty() })
+            val node = SendNode(SendNode.idOf(account, sendId), account, sendId, state, request.draft, id, clock(), digest, request.attachments.takeIf { it.isNotEmpty() }, since)
             store?.saveSend(node, if (state == SendNode.SENT) request.asDraft(node.id, account) else null)
             // Not only in the store: that keeps nothing for an account signed out of meanwhile.
             memory[node.id] = node
@@ -343,9 +370,12 @@ class OnceOutbox(
          */
         fun leaving(account: String, request: SendRequest) {
             try {
-                val before = known(account, request.sendId.orEmpty())?.takeIf { it.account == account && it.state == SendNode.LEFT }
+                val kept = known(account, request.sendId.orEmpty())
+                val before = kept?.takeIf { it.account == account && it.state == SendNode.LEFT }
+                // Nothing kept of an earlier try, which may have gone too: looked for as far back as that one.
+                val first = if (kept == null && request.retry) pressed(request) ?: (clock() - KEEP.toMillis()) else clock()
                 val digest = request.digest(account)
-                keep(account, request, SendNode.LEFT, digest = if (before == null || before.digest == digest) digest else SendNode.SEVERAL)
+                keep(account, request, SendNode.LEFT, digest = if (before == null || before.digest == digest) digest else SendNode.SEVERAL, since = before?.since ?: before?.at ?: first)
             } catch (e: Exception) {
                 throw NotSentException("Nothing was sent: Mail couldn't write to its store on this computer. Check that its disk has room, then try again.")
             }
@@ -440,19 +470,28 @@ class OnceOutbox(
 
     private fun first(mine: Attempt, account: String, sendId: String, request: SendRequest, asked: Long): Delivered {
         var sending = false
+        // An earlier try may have gone: it was handed over, or nothing is kept of it and looking for it didn't settle that.
         var lost = false
         var from = account
+        var look = Look()
+        var why = "The connection was lost, or Mail stopped, as it was being sent"
         return try {
             val known = outcomes.known(account, sendId)
             from = known?.account ?: account
             lost = known?.state == SendNode.LEFT
-            val found = when {
-                known?.went == true -> known.providerId ?: Outgoing.messageIdFor(sendId, Ids.emailOf(from))
-                lost || (known == null && request.retry) -> look(account, sendId)?.also { outcomes.taken(account, request, it, digest = known?.digest) }
-                else -> null
+            if (lost || (known == null && request.retry)) {
+                look = lookFor(account, request, known?.let { it.since ?: it.at } ?: outcomes.pressed(request) ?: (clock() - keep.toMillis()))
+                look.id?.let { outcomes.taken(account, request, it, digest = known?.digest) }
+                // Not there isn't enough by itself: the list of Sent may lag, and iCloud Mail files nothing there. A draft whose
+                // Send was first pressed in this store is, as a try of it would be kept.
+                if (known == null && look.id == null && !(look.clear && outcomes.pressed(request) != null)) {
+                    lost = true
+                    why = "Mail keeps nothing of an earlier try, which may have gone"
+                }
             }
+            val found = if (known?.went == true) known.providerId ?: Outgoing.messageIdFor(sendId, Ids.emailOf(from)) else look.id
             val id = found ?: run {
-                if (lost && !request.anyway) throw SendUncertainException("The connection was lost, or Mail stopped, as it was being sent. ${notFound(account, from)}", looked = true)
+                if (lost && !request.anyway) throw SendUncertainException("$why. ${notFound(account, from, look)}", looked = true)
                 // Too late to start: it could still be going after the app has stopped waiting. Nothing was sent.
                 if (clock() - asked > startWithin.toMillis()) throw SendTooSlowException()
                 // One that may have gone already stays so, whatever becomes of this try.
@@ -468,7 +507,7 @@ class OnceOutbox(
         } catch (e: Exception) {
             // A failed lookup says nothing new; a send that surely failed may be tried again.
             if (sending && !lost) if (e is SendUncertainException) runCatching { outcomes.leaving(account, request) } else outcomes.notGone(account, request)
-            val told = if (lost && e !is SendUncertainException) stillLost(e, notFound(account, from)) else e
+            val told = if (lost && e !is SendUncertainException) stillLost(e, notFound(account, from, look)) else e
             attempts.remove(sendId, mine)
             mine.outcome.completeExceptionally(told)
             throw told
@@ -484,13 +523,14 @@ class OnceOutbox(
     }
 
     /** What looking for a try made [from] an account says: only [account]'s own Sent was looked in. */
-    private fun notFound(account: String, from: String) =
-        if (from == account) "It isn't in Sent, which doesn't prove it didn't go"
-        else "It may have gone from ${Ids.emailOf(from)}: look in that account's Sent"
+    private fun notFound(account: String, from: String, look: Look) =
+        if (from != account) "It may have gone from ${Ids.emailOf(from)}: look in that account's Sent"
+        else (if (look.whole) "Mail didn't find it in Sent, which doesn't prove it didn't go: look there first" else "It wasn't found, but Mail couldn't look through all of Sent: look there first") +
+            if (look.copyGone) ". Its copy has gone from Drafts, as happens when a message is sent, so it probably went" else ""
 
     /** [find], with a failure to ask the provider told as uncertain: it says nothing about whether the message went. */
-    private fun look(account: String, sendId: String): String? = try {
-        find(account, sendId)
+    private fun lookFor(account: String, request: SendRequest, since: Long): Look = try {
+        find(account, request, since)
     } catch (e: Exception) {
         if (SyncProblem.of(e) != SyncProblem.SIGN_IN) throw SendUncertainException("$service couldn't be asked just now", e)
         throw SendUncertainException("to look for it, Mail needs you to sign in to ${Ids.emailOf(account)} again in Settings › Accounts", e)

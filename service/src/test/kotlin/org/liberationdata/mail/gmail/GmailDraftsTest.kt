@@ -50,8 +50,11 @@ class GmailDraftsTest {
     /** The Gmail thread each write of a draft, or send, named. */
     private val threads = Collections.synchronizedList(mutableListOf<String?>())
 
-    /** Messages sent: their Message-ID header to Gmail's id. */
+    /** Messages sent: the Message-ID header each was given with, to Gmail's id. */
     private val sent = Collections.synchronizedMap(LinkedHashMap<String, String>())
+
+    /** The same, as Gmail keeps them: under Message-IDs of its own. */
+    private val inSent = MadeUpSent()
 
     /** The statuses drafts.send answers with, in turn (500: it went, but the answer was lost; 0: no answer, the connection closed); 200 once they run out. */
     private val sendAnswers = Collections.synchronizedList(mutableListOf<Int>())
@@ -119,7 +122,9 @@ class GmailDraftsTest {
                         whileSending()
                         drafts.remove(d)
                         val m = "sent-${++n}"
-                        sent[messageIdOf(rawOf(b))!!] = m
+                        val raw = rawOf(b)
+                        sent[messageIdOf(raw)!!] = m
+                        inSent.send(m, raw)
                         status to mapOf("id" to m)
                     }
                 }
@@ -130,15 +135,16 @@ class GmailDraftsTest {
                 plainSends += raw to b["threadId"] as String?
                 val m = "sent-${++n}"
                 sent[messageIdOf(raw)!!] = m
+                inSent.send(m, raw)
                 200 to mapOf("id" to m)
             }
             ex.requestMethod == "GET" && path == "/messages" -> {
-                // Drafts are found too, as Gmail finds them, unless the search leaves them out.
-                val q = query["q"].orEmpty().removePrefix("rfc822msgid:").removeSuffix(" -in:drafts")
-                val inDrafts = if (query["q"].orEmpty().endsWith(" -in:drafts") || query["labelIds"] == "SENT") emptyList() else drafts.values.filter { messageIdOf(it.second)?.trim('<', '>') == q }.map { it.first }
-                200 to mapOf("messages" to (sent.entries.filter { it.key.trim('<', '>') == q }.map { it.value } + inDrafts).map { mapOf("id" to it) })
+                // Drafts are listed too, as Gmail lists them, unless only Sent is asked for.
+                val inDrafts = if (query["labelIds"] == "SENT") emptyList() else drafts.values.map { mapOf("id" to it.first) }
+                200 to inSent.answer(path, ex.requestURI.rawQuery)!!.let { it + ("messages" to it["messages"] as List<*> + inDrafts) }
             }
             ex.requestMethod == "GET" && path == "/settings/sendAs" -> 200 to mapOf("sendAs" to listOf(mapOf("sendAsEmail" to "me@example.com", "displayName" to "Alex Morgan")))
+            ex.requestMethod == "GET" && path.removePrefix("/messages/") in sent.values -> 200 to inSent.answer(path, ex.requestURI.rawQuery)
             ex.requestMethod == "GET" && path.startsWith("/messages/") -> {
                 // messages.get, metadata: the headers asked for, from the draft holding the message.
                 val asking = path.removePrefix("/messages/")
@@ -258,7 +264,7 @@ class GmailDraftsTest {
         val o = outbox()
         send(o = o)
         assertEquals(listOf("POST /drafts", "POST /drafts/send"), writes())
-        // The message as sending makes it: its Message-ID from the send id.
+        // The message as sending makes it: its Message-ID from the send id (Gmail then gives it one of its own).
         assertEquals(setOf(Outgoing.messageIdFor("0b5b1a52-6c6e-4c1f-draft", "me@example.com")), sent.keys)
         assertTrue(drafts.isEmpty())
         assertNull(copy()!!.serverId)
@@ -375,8 +381,8 @@ class GmailDraftsTest {
         save(1)
         val up = uploader()
         up.round()
-        // Sent from Gmail on the web: the draft gone, a sent message carrying its Message-ID.
-        sent[copy()!!.messageId!!] = "sent-web"
+        // Sent from Gmail on the web: the draft gone, a sent message carrying its Message-ID (that it keeps it is taken, not known: #151).
+        inSent.hold("sent-web", "Message-ID: ${copy()!!.messageId}\r\n")
         drafts.remove("r-1")
         up.round()
         assertNull(store.draft(id))
@@ -411,7 +417,7 @@ class GmailDraftsTest {
         save(1)
         val up = uploader()
         up.round()
-        sent[copy()!!.messageId!!] = "sent-web"
+        inSent.hold("sent-web", "Message-ID: ${copy()!!.messageId}\r\n")
         drafts.remove("r-1")
         up.round(all = true)
         // Still here and still linked: no check at quit.

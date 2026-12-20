@@ -18,6 +18,8 @@ import java.net.http.HttpResponse
 import java.net.http.HttpTimeoutException
 import java.nio.charset.StandardCharsets
 import java.time.Duration
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
 import java.util.Base64
 import java.util.Collections
 import java.util.UUID
@@ -66,6 +68,16 @@ class SendUncertainException(message: String, cause: Throwable? = null, val look
 /** A send that ran out of time before it went to Gmail (it would still have been going after the app stopped waiting): nothing was sent. */
 class SendTooSlowException : IOException("Gmail was too slow to take it just now")
 
+/**
+ * What looking for a message in Sent came to. [id]: it is there. Null: it wasn't found, which says it didn't go only as far
+ * as Sent was looked through: [whole], all of it that could hold it, else some of it wasn't read. [copyGone]: its draft's
+ * copy has gone from the account's Drafts, as happens when it is sent, though it can have been deleted elsewhere.
+ */
+data class Look(val id: String? = null, val whole: Boolean = true, val copyGone: Boolean = false) {
+    /** Nothing seen says that it may have gone. */
+    val clear: Boolean get() = id == null && whole && !copyGone
+}
+
 /** What a reply to a message needs from it: its Message-ID and References, and Gmail's thread. */
 data class ReplyHeaders(val messageId: String?, val references: List<String>, val threadId: String?)
 
@@ -87,8 +99,12 @@ class GmailClient(
     private val http: HttpClient = HttpClient.newBuilder().version(HttpClient.Version.HTTP_2).connectTimeout(Duration.ofSeconds(20)).build(),
     private val base: String = "https://gmail.googleapis.com/gmail/v1/users/me",
     private val log: (String) -> Unit = {},
+    private val clock: () -> Long = System::currentTimeMillis,
 ) {
     private val json = jacksonObjectMapper()
+
+    /** Gmail's time at its last answer, epoch millis, and how far ahead of it this computer's clock was. */
+    @Volatile private var gmailTime: Pair<Long, Long>? = null
 
     /** When Gmail stopped answering (no network, say), while calls try again; null once it answers, whatever it says. */
     @Volatile var silentSince: Long? = null
@@ -170,15 +186,62 @@ class GmailClient(
             ?.path("displayName")?.asText(null)?.takeIf { it.isNotBlank() }
 
     /**
-     * The id of the message whose Message-ID header is [messageId] (a search, a read), or null when none is found. Never a
-     * draft: one that drafts.send put the message in and then didn't send carries it too, and hasn't gone (#43).
+     * Looks for the message sent as [sendId], with the Message-ID [messageId], among those in Sent since [since] (epoch
+     * millis), the Trash included. Gmail gives what it sends a Message-ID of its own (#151), and its search covers no other
+     * header, so each one's headers are read, the newest first (as Gmail lists them), until one is older: [Outgoing.SEND_ID], the
+     * given Message-ID where Gmail is said to keep it, or the Message-ID itself. Not all of it is read when there are more
+     * than [most], no time is left ([deadline], System.nanoTime), or one listed is gone as it is read: [Look.whole] says so.
+     * [since] is by this computer's clock: one ahead of Gmail's goes back as much further, and a time still to come there (the
+     * clock was put right since) says nothing. Throws when Gmail can't be asked at all. Never a draft: one that drafts.send put the message in and then didn't send
+     * carries the same headers, and hasn't gone (#43).
      */
-    fun findByMessageId(messageId: String): String? {
-        val q = query("q" to "rfc822msgid:${messageId.removePrefix("<").removeSuffix(">")} -in:drafts", "includeSpamTrash" to "true", "maxResults" to "1", "fields" to "messages(id)")
-        return get("/messages$q", 5, urgent = true).path("messages").firstOrNull()?.path("id")?.asText()
+    fun findSent(sendId: String, messageId: String, since: Long, deadline: Long, most: Int = SENT_MOST): Look {
+        var page: String? = null
+        var listed = false
+        var whole = true
+        var read = 0
+        var from = since
+        try {
+            do {
+                val q = query("labelIds" to "SENT", "includeSpamTrash" to "true", "maxResults" to "50", "pageToken" to page, "fields" to "messages(id),nextPageToken")
+                val n = request("GET", "/messages$q", 5, urgent = true, deadline = deadline)
+                if (!listed) gmailTime?.let { (now, ahead) -> from = (since - maxOf(0L, ahead)).takeIf { it <= now } ?: 0L }
+                listed = true
+                for (id in n.path("messages").map { it.path("id").asText() }) {
+                    if (read++ == most) return Look(whole = false)
+                    val m = sentHeaders(id, deadline)
+                    if (m == null) {
+                        whole = false
+                        continue
+                    }
+                    val carries = m.headers[Outgoing.SEND_ID.lowercase()] == sendId || ORIGINAL_IDS.any { m.headers[it]?.trim() == messageId }
+                    if (carries && "DRAFT" !in m.labelIds) return Look(id)
+                    if (m.internalDate != null && m.internalDate < from) return Look(whole = whole)
+                }
+                page = n.path("nextPageToken").asText(null)
+            } while (page != null)
+        } catch (e: SendTooSlowException) {
+            // Out of time before Gmail said anything: it couldn't be asked.
+            if (!listed) throw e
+            whole = false
+        }
+        return Look(whole = whole)
     }
 
-    /** Whether a sent message (labelled SENT) carries the Message-ID header [messageId] (a search). */
+    /** What tells a message in Sent for Mail's own ([findSent]), and when Gmail took it; null when it is gone. */
+    private fun sentHeaders(id: String, deadline: Long): GmailMessage? {
+        val q = query("format" to "metadata", "metadataHeaders" to SENT_HEADERS, "fields" to "id,threadId,labelIds,internalDate,payload(headers)")
+        return try {
+            parseMessage(request("GET", "/messages/${enc(id)}$q", 5, urgent = true, deadline = deadline))
+        } catch (e: GmailException) {
+            if (e.status == 404) null else throw e
+        }
+    }
+
+    /**
+     * Whether a sent message (labelled SENT) carries the Message-ID header [messageId] (a search): for a draft's copy sent
+     * by another app, if Gmail left it that one. Nothing Mail sends is found by it ([findSent]).
+     */
     fun sentWithMessageId(messageId: String): Boolean {
         val q = query("q" to "rfc822msgid:${messageId.trim().removePrefix("<").removeSuffix(">")}", "labelIds" to "SENT", "maxResults" to "1", "fields" to "messages(id)")
         return get("/messages$q", 5).path("messages").any()
@@ -263,9 +326,9 @@ class GmailClient(
     /** A draft in Gmail: its id, and the id of the message it holds now (a new one with each update). */
     data class GmailDraft(val id: String, val message: String)
 
-    /** The message draft [id] holds now (drafts.get, minimal), or null when there is no such draft (404). */
-    fun draftMessage(id: String): String? = try {
-        get("/drafts/${enc(id)}${query("format" to "minimal", "fields" to "id,message(id)")}", 1).path("message").path("id").asText(null)
+    /** The message draft [id] holds now (drafts.get, minimal), or null when there is no such draft (404). [deadline]: as for [send]. */
+    fun draftMessage(id: String, deadline: Long? = null): String? = try {
+        request("GET", "/drafts/${enc(id)}${query("format" to "minimal", "fields" to "id,message(id)")}", 1, urgent = deadline != null, deadline = deadline).path("message").path("id").asText(null)
     } catch (e: GmailException) {
         if (e.status == 404) null else throw e
     }
@@ -468,6 +531,8 @@ class GmailClient(
             when {
                 status == 200 -> {
                     limiter.speedUp()
+                    runCatching { res.headers().firstValue("Date").orElse(null)?.let { ZonedDateTime.parse(it, DateTimeFormatter.RFC_1123_DATE_TIME).toInstant().toEpochMilli() } }
+                        .getOrNull()?.let { gmailTime = it to clock() - it }
                     return json.readTree(res.body())
                 }
                 // drafts.delete answers 204, nothing in it.
@@ -558,6 +623,13 @@ class GmailClient(
          */
         val DEFAULT_UNITS_PER_SECOND: Double = System.getenv("MAIL_GMAIL_UNITS")?.toDoubleOrNull() ?: 35.0
         const val METADATA_HEADERS = "From,To,Cc,Subject,Date,Message-ID,In-Reply-To,References,Authentication-Results"
+
+        /** The most messages [findSent] reads: about what its time allows at the default rate, and then some. */
+        const val SENT_MOST = 100
+
+        /** Where the Message-ID a message was given may be: as reported by others, though not in Google's documents; or where it was put. */
+        private val ORIGINAL_IDS = listOf("x-google-original-message-id", "message-id")
+        private const val SENT_HEADERS = "${Outgoing.SEND_ID},X-Google-Original-Message-ID,Message-ID"
 
         /**
          * Every write this client may make, as "METHOD /path" patterns: a test fails on any other. An id is letters

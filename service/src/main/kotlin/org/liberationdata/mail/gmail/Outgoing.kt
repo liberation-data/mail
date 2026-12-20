@@ -31,8 +31,10 @@ data class OutgoingMessage(
     /** The Message-ID of the message replied to, and its References: for a reply, so it stays in its conversation. */
     val inReplyTo: String? = null,
     val references: List<String> = emptyList(),
-    /** This message's own Message-ID ([Outgoing.messageIdFor]): how a send whose answer was lost is found again. */
+    /** This message's own Message-ID ([Outgoing.messageIdFor]): how a send whose answer was lost is found again, on IMAP. */
     val messageId: String? = null,
+    /** Sent through Gmail, which gives a message another Message-ID (#151): the send id, in [Outgoing.SEND_ID], to find it by. */
+    val sendId: String? = null,
     /** Only a draft's copy in the account's Drafts (#43) carries Bcc: a message sent never shows it. */
     val bcc: List<Address> = emptyList(),
     /** A draft's copy (#43): it may have no one to go to yet. */
@@ -82,6 +84,12 @@ object Addresses {
 }
 
 object Outgoing {
+    /**
+     * The header a message sent through Gmail carries its send id in: a random id made for that message alone, which says
+     * nothing of the person, the computer or the app to whoever gets it, and no more than the Message-ID made from it would.
+     */
+    const val SEND_ID = "X-Send-ID"
+
     /** The Message-ID a message sent with [sendId] carries, at the sender's own domain. */
     fun messageIdFor(sendId: String, from: String): String = "<$sendId.mail@${from.substringAfter('@')}>"
     private val RFC_1123 = DateTimeFormatter.ofPattern("EEE, d MMM yyyy HH:mm:ss Z", Locale.ROOT)
@@ -170,6 +178,10 @@ object Outgoing {
             add("Subject: ${words(m.subject)}")
             add("Date: ${RFC_1123.format(date)}")
             m.messageId?.let { messageId(it) }?.let { add("Message-ID: $it") }
+            m.sendId?.let {
+                require(it.length <= 64 && it.all { c -> c in 'a'..'z' || c in 'A'..'Z' || c in '0'..'9' || c == '-' }) { "not a send id" }
+                add("$SEND_ID: $it")
+            }
             m.inReplyTo?.let { messageId(it) }?.let { add("In-Reply-To: $it") }
             val refs = (m.references.mapNotNull { messageId(it) } + listOfNotNull(m.inReplyTo?.let { messageId(it) })).distinct()
             if (refs.isNotEmpty()) add("References: ${refs.joinToString("\r\n ")}")
