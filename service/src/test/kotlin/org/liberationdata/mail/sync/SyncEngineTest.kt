@@ -351,7 +351,8 @@ class SyncEngineTest {
             fun lines() = logged.filter { it.startsWith("Fetched") }.also { logged.clear() }
             fun line(n: Int, left: Long) = "Fetched $n headers of account 2 this run (%.1f/s since it began), $left left; quota rate 1000000 units/s".format(1.0)
             for (i in 24..40) mailbox["m$i"] = Triple("t$i", listOf("INBOX"), i * 1000L)
-            failOn = "m25"
+            // The last of its batch: none of this run's requests is still on its way when it ends, to be counted by the next one's clock.
+            failOn = "m21"
             assertFailsWith<Exception> { engine.run() }
             assertEquals(listOf(line(10, 30)), lines())
             // Carried on by the same engine and counted afresh: not what the run before fetched, over this one's time.
