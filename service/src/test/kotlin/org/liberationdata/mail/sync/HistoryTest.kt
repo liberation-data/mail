@@ -60,6 +60,19 @@ class HistoryTest {
     }
 
     @Test
+    fun `labels listed again replace those listed for, with what changed meanwhile on top, and leave the rest`() {
+        val held = mapOf("a" to setOf("INBOX", "UNREAD", "Label_1"), "b" to emptySet(), "c" to setOf("INBOX"), "new" to setOf("INBOX"), "gone" to setOf("INBOX"))
+        val listed = mapOf("INBOX" to setOf("b", "c"), "UNREAD" to setOf("a"))
+        val since = listOf(
+            HistoryChange.Added("new", "t"),
+            HistoryChange.LabelsRemoved("c", "t", setOf("INBOX")),
+            HistoryChange.LabelsAdded("c", "t", setOf("STARRED")),
+            HistoryChange.Deleted("gone", "t"),
+        )
+        assertEquals(mapOf("a" to setOf("UNREAD", "Label_1"), "b" to setOf("INBOX"), "c" to setOf("STARRED")), History.relabel(held, listed, since))
+    }
+
+    @Test
     fun `history JSON as Gmail sends it`() {
         val json = """
             {"history":[

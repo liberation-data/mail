@@ -9,6 +9,7 @@ import org.liberationdata.mail.gmail.Mapping
 import org.liberationdata.mail.gmail.ParsedMessage
 import org.liberationdata.mail.gmail.withThreading
 import org.liberationdata.mail.store.AccountNode
+import org.liberationdata.mail.store.Gmail
 import org.liberationdata.mail.store.LabelNode
 import org.liberationdata.mail.store.MailStore
 import org.liberationdata.mail.store.MessageNode
@@ -18,6 +19,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.Future
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
 /** An account's sync, whatever its provider: one round per [run], what it is doing in [progress]. */
@@ -170,7 +172,7 @@ class SyncEngine(
                         is SyncState.New -> {
                             log("First sync: ${profile.messagesTotal} messages, ${profile.threadsTotal} threads in the mailbox")
                             acct = acct.copy(firstSyncStartedAt = acct.firstSyncStartedAt ?: System.currentTimeMillis())
-                            SyncSteps.begin(state, profile.historyId)
+                            SyncSteps.begin(state, profile.historyId, holds = store.holdsFetched(id))
                         }
                         is SyncState.Listing -> list(id, state, looks)
                         is SyncState.Fetching -> fetchAll(id, state, looks).also { acct = acct.copy(firstSyncFinishedAt = System.currentTimeMillis()) }
@@ -220,14 +222,14 @@ class SyncEngine(
         }
     }
 
-    private fun stateOf(a: AccountNode) = SyncState.of(a.phase, a.startHistoryId, a.listPageToken, a.listed, a.historyId)
+    private fun stateOf(a: AccountNode) = SyncState.of(a.phase, a.startHistoryId, a.listPageToken, a.listed, a.historyId, a.relabel)
 
     private fun save(a: AccountNode, s: SyncState): AccountNode {
         val next = when (s) {
-            is SyncState.New -> a.copy(phase = s.name, listPageToken = null, startHistoryId = null)
-            is SyncState.Listing -> a.copy(phase = s.name, startHistoryId = s.startHistoryId, listPageToken = s.pageToken, listed = s.listed, historyId = s.historyId)
-            is SyncState.Fetching -> a.copy(phase = s.name, startHistoryId = s.startHistoryId, listPageToken = null, listed = s.listed, historyId = s.historyId)
-            is SyncState.Ready -> a.copy(phase = s.name, historyId = s.historyId, listPageToken = null)
+            is SyncState.New -> a.copy(phase = s.name, listPageToken = null, startHistoryId = null, relabel = null)
+            is SyncState.Listing -> a.copy(phase = s.name, startHistoryId = s.startHistoryId, listPageToken = s.pageToken, listed = s.listed, historyId = s.historyId, relabel = s.relabel)
+            is SyncState.Fetching -> a.copy(phase = s.name, startHistoryId = s.startHistoryId, listPageToken = null, listed = s.listed, historyId = s.historyId, relabel = s.relabel)
+            is SyncState.Ready -> a.copy(phase = s.name, historyId = s.historyId, listPageToken = null, relabel = null)
         }
         write { store.saveAccount(next) }
         return next
@@ -293,7 +295,7 @@ class SyncEngine(
     private fun fetchAll(account: String, start: SyncState.Fetching, looks: Looks): SyncState {
         progress.phase = "fetching"
         // Before any header: what came since the listing began and is listed too is told of by this look.
-        var state = look(account, start, looks)
+        var state = relabel(account, look(account, start, looks))
         val pool = Executors.newFixedThreadPool(concurrency)
         val writer = Executors.newSingleThreadExecutor()
         var pending: Future<*>? = null
@@ -341,6 +343,67 @@ class SyncEngine(
             runCatching { writer.awaitTermination(30, TimeUnit.SECONDS) }
         }
         return SyncSteps.fetchedAll(state)
+    }
+
+    /**
+     * Once everything is listed again, the labels Gmail has now for the mail that was here before ([SyncState.Under.relabel]),
+     * read-only: who has each of [Gmail.SHOWN] is listed, the history since the listing began is laid over it, and what
+     * differs is written. No look meanwhile: its changes, newer than the lists, would be written over.
+     */
+    private fun relabel(account: String, state: SyncState.Fetching): SyncState.Fetching {
+        if (!state.relabel) return state
+        progress.phase = "reading labels"
+        store.watchingLabels { changedHere ->
+            val held = store.held(account).filter { it.fetched }.associateBy { it.providerId }
+            val (listed, pages) = listLabels()
+            val since = try {
+                changesSince(state.startHistoryId).first
+            } catch (e: HistoryExpiredException) {
+                if (!resynced || state.historyId != state.startHistoryId) throw e
+                // As in [look]: too old even from where this listing began.
+                emptyList()
+            }
+            val now = History.relabel(held.mapValues { it.value.labelIds }, listed, since)
+                .filter { (id, labels) -> labels != held.getValue(id).labelIds }.mapKeys { held.getValue(it.key).id }
+            for (batch in now.entries.chunked(batchSize)) write {
+                store.setLabels(account, batch.filter { it.key !in changedHere }.associate { it.key to it.value })
+            }
+            log("Read the labels of ${held.size} messages already here again, in $pages requests: ${now.size} had changed")
+        }
+        val next = SyncSteps.relabelled(state)
+        save(store.account(account)!!, next)
+        progress.phase = "fetching"
+        return next
+    }
+
+    /** The messages (provider ids) with each of [Gmail.SHOWN], and how many requests that took. A label Gmail doesn't know is left out. */
+    private fun listLabels(): Pair<Map<String, Set<String>>, Int> {
+        val pages = AtomicInteger()
+        val pool = Executors.newFixedThreadPool(concurrency)
+        try {
+            val lists = Gmail.SHOWN.map { label ->
+                label to pool.submit(Callable {
+                    val ids = HashSet<String>()
+                    var token: String? = null
+                    try {
+                        do {
+                            check()
+                            val page = gmail.listMessages(token, pageSize, label)
+                            pages.incrementAndGet()
+                            page.ids.mapTo(ids) { it.first }
+                            token = page.nextPageToken
+                        } while (token != null)
+                        ids
+                    } catch (e: GmailException) {
+                        if (e.status != 400) throw e
+                        null
+                    }
+                })
+            }
+            return lists.mapNotNull { (label, ids) -> await(ids)?.let { label to it } }.toMap() to pages.get()
+        } finally {
+            pool.shutdownNow()
+        }
     }
 
     /**
@@ -437,6 +500,19 @@ class SyncEngine(
      * [listing]: the first sync still going on ([SyncState.Under.startHistoryId]), null for none.
      */
     private fun incremental(account: String, state: SyncState, from: String, listing: String? = null): SyncState {
+        val (changes, latest) = changesSince(from)
+        if (changes.isNotEmpty()) {
+            val stored = store.labelsOf(changes.map { Ids.message(account, it.messageId) }.toSet())
+            val plan = History.plan(changes, toCome = listing != null) { Ids.message(account, it) in stored }
+            apply(account, plan, stored, listing)
+            log("Incremental: ${plan.fetch.size} fetched, ${plan.delete.size} deleted, ${plan.labels.size} relabelled")
+        }
+        progress.lastIncrementalAt = System.currentTimeMillis()
+        return SyncSteps.appliedHistory(state, latest)
+    }
+
+    /** Every change in Gmail's history since [from], and the historyId that goes up to. */
+    private fun changesSince(from: String): Pair<List<HistoryChange>, String> {
         val changes = mutableListOf<HistoryChange>()
         var token: String? = null
         var latest = from
@@ -447,14 +523,7 @@ class SyncEngine(
             latest = SyncSteps.newer(latest, page.historyId)
             token = page.nextPageToken
         } while (token != null)
-        if (changes.isNotEmpty()) {
-            val stored = store.labelsOf(changes.map { Ids.message(account, it.messageId) }.toSet())
-            val plan = History.plan(changes, toCome = listing != null) { Ids.message(account, it) in stored }
-            apply(account, plan, stored, listing)
-            log("Incremental: ${plan.fetch.size} fetched, ${plan.delete.size} deleted, ${plan.labels.size} relabelled")
-        }
-        progress.lastIncrementalAt = System.currentTimeMillis()
-        return SyncSteps.appliedHistory(state, latest)
+        return changes to latest
     }
 
     private fun apply(account: String, plan: HistoryPlan, stored: Map<String, Set<String>>, listing: String?) {

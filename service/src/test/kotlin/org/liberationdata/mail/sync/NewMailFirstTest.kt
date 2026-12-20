@@ -1,5 +1,6 @@
 package org.liberationdata.mail.sync
 
+import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpServer
@@ -12,6 +13,8 @@ import org.liberationdata.mail.gmail.HistoryExpiredException
 import org.liberationdata.mail.gmail.Ids
 import org.liberationdata.mail.gmail.OAuthToken
 import org.liberationdata.mail.gmail.RateLimiter
+import org.liberationdata.mail.gmail.ThreadChange
+import org.liberationdata.mail.gmail.ThreadChanges
 import org.liberationdata.mail.store.Changes
 import org.liberationdata.mail.store.ContentFiles
 import org.liberationdata.mail.store.MailStore
@@ -60,16 +63,22 @@ private class ChangingGmail(messages: Int, private val email: String = "me@examp
     /** When its last answer to history.list was made. */
     var historyAt = 0L
         private set
-    private var expiredFrom: Long? = null
-    /** Messages whose labels changed where its history no longer says so. */
-    val unsaid = HashSet<String>()
+    /** The labels a label's list goes by when [late] says so: those at the last profile, as if the list lagged behind. */
+    private var labelsThen = emptyMap<String, Set<String>>()
+    @Volatile var late: () -> Boolean = { false }
+    /** Labels asked for by messages.list, a page each. */
+    val labelPages = Collections.synchronizedList(mutableListOf<String>())
+    /** A label its lists refuse, as one Gmail doesn't know. */
+    @Volatile var unknown: String? = null
+    /** Everything but a read, as "POST /path". */
+    val writes = Collections.synchronizedList(mutableListOf<String>())
     val gets = Collections.synchronizedList(mutableListOf<String>())
     /** Run as each request comes, and after its answer is made and before it goes; true of the first refuses the request. */
     @Volatile var before: (path: String) -> Boolean = { false }
     @Volatile var after: (path: String) -> Unit = {}
 
     init {
-        repeat(messages) { add(setOf("INBOX") + if (it % 3 == 0) setOf("UNREAD") else emptySet(), arrived = false) }
+        repeat(messages) { add(setOf("INBOX") + (if (it % 3 == 0) setOf("UNREAD") else emptySet()) + if (it % 4 == 0) KEPT else emptySet(), arrived = false) }
         server.executor = threads
         server.createContext("/gmail") { ex -> ex.use { handle(it) } }
         server.start()
@@ -120,7 +129,10 @@ private class ChangingGmail(messages: Int, private val email: String = "me@examp
     private fun handle(ex: HttpExchange) {
         val path = ex.requestURI.path.removePrefix("/gmail")
         val q = ex.requestURI.rawQuery.orEmpty().split('&').filter { it.isNotEmpty() }.associate { it.substringBefore('=') to URLDecoder.decode(it.substringAfter('='), Charsets.UTF_8) }
-        val (status, body) = if (before(path)) 403 to error(403) else answer(path, q).also { after(path) }
+        val (status, body) = if (ex.requestMethod != "GET") {
+            writes += "${ex.requestMethod} $path"
+            modify(path, json.readTree(ex.requestBody))
+        } else if (before(path)) 403 to error(403) else answer(path, q).also { after(path) }
         val bytes = json.writeValueAsBytes(body)
         ex.sendResponseHeaders(status, bytes.size.toLong())
         ex.responseBody.use { it.write(bytes) }
@@ -128,26 +140,46 @@ private class ChangingGmail(messages: Int, private val email: String = "me@examp
 
     private fun error(code: Int) = mapOf("error" to mapOf("code" to code, "errors" to listOf(mapOf("reason" to "forbidden"))))
 
+    /** threads.modify: a thread is one message here. */
+    @Synchronized
+    private fun modify(path: String, body: JsonNode): Pair<Int, Any> {
+        val id = path.removePrefix("/threads/t").removeSuffix("/modify")
+        if (id !in mailbox) return 404 to error(404)
+        val labels = mailbox.getValue(id).labels
+        val add = body.path("addLabelIds").map { it.asText() }.toSet() - labels
+        val remove = body.path("removeLabelIds").map { it.asText() }.toSet().intersect(labels)
+        if (add.isNotEmpty() || remove.isNotEmpty()) label(id, add, remove)
+        return 200 to emptyMap<String, Any>()
+    }
+
     @Synchronized
     private fun answer(path: String, q: Map<String, String>): Pair<Int, Any> = when {
         path == "/profile" -> {
-            expiredFrom?.let { from -> unsaid += events.filter { it.id > from && it.kind.startsWith("labels") }.map { it.message } }
+            labelsThen = mailbox.mapValues { it.value.labels }
             200 to mapOf("emailAddress" to email, "messagesTotal" to mailbox.size, "threadsTotal" to mailbox.size, "historyId" to "$historyId")
         }
         path == "/labels" -> 200 to mapOf("labels" to emptyList<Any>())
+        path == "/messages" && q["labelIds"] != null && q["labelIds"] == unknown -> 400 to error(400)
         path == "/messages" -> {
             // From a place in time, as a page after it stays right while mail comes and goes.
             val from = q["pageToken"]?.toLong() ?: Long.MAX_VALUE
-            val rest = mailbox.values.filter { it.at < from }.sortedByDescending { it.at }
+            val label = q["labelIds"]
+            if (label != null) labelPages += label
+            val late = label != null && late()
+            val rest = mailbox.values.filter { it.at < from && (label == null || label in (if (late) labelsThen[it.id].orEmpty() else it.labels)) }.sortedByDescending { it.at }
             val page = rest.take(q["maxResults"]!!.toInt())
-            200 to mapOf("messages" to page.map { mapOf("id" to it.id, "threadId" to "t-${it.id}") }) + if (rest.size > page.size) mapOf("nextPageToken" to "${page.last().at}") else emptyMap()
+            200 to mapOf("messages" to page.map { mapOf("id" to it.id, "threadId" to "t${it.id}") }) + if (rest.size > page.size) mapOf("nextPageToken" to "${page.last().at}") else emptyMap()
+        }
+        path.startsWith("/threads/") -> {
+            val id = path.removePrefix("/threads/t")
+            mailbox[id]?.let { 200 to mapOf("messages" to listOf(mapOf("id" to id, "labelIds" to it.labels.toList()))) } ?: (404 to error(404))
         }
         path.startsWith("/messages/") -> {
             val id = path.removePrefix("/messages/")
             if (q["format"] == "metadata") gets += id
             mailbox[id]?.let { m ->
                 200 to mapOf(
-                    "id" to id, "threadId" to "t-$id", "labelIds" to m.labels.toList(), "snippet" to "words of $id", "internalDate" to "${m.at}", "sizeEstimate" to 100,
+                    "id" to id, "threadId" to "t$id", "labelIds" to m.labels.toList(), "snippet" to "words of $id", "internalDate" to "${m.at}", "sizeEstimate" to 100,
                     "payload" to mapOf(
                         "mimeType" to "text/plain", "headers" to mapOf("From" to "Ada <ada@example.org>", "Subject" to "About $id", "Message-ID" to "<$id@example.org>").map { (k, v) -> mapOf("name" to k, "value" to v) },
                         "body" to mapOf("size" to 4, "data" to "dGVzdA"),
@@ -158,17 +190,15 @@ private class ChangingGmail(messages: Int, private val email: String = "me@examp
         path == "/history" -> {
             val start = q["startHistoryId"]!!.toLong()
             if (start < floor || noHistory) {
-                expiredFrom = minOf(expiredFrom ?: start, start)
                 404 to error(404)
             } else {
-                expiredFrom = null
                 // Two records to a page.
                 val from = q["pageToken"]?.toLong() ?: start
                 val rest = events.filter { it.id > from }
                 val page = rest.take(2)
                 if (rest.size <= 2) historyAt = now
                 200 to mapOf(
-                    "history" to page.map { e -> mapOf("id" to "${e.id}", e.kind to listOf(mapOf("message" to mapOf("id" to e.message, "threadId" to "t-${e.message}"), "labelIds" to e.labels.toList()))) },
+                    "history" to page.map { e -> mapOf("id" to "${e.id}", e.kind to listOf(mapOf("message" to mapOf("id" to e.message, "threadId" to "t${e.message}"), "labelIds" to e.labels.toList()))) },
                     "historyId" to "$historyId",
                 ) + if (rest.size > 2) mapOf("nextPageToken" to "${page.last().id}") else emptyMap()
             }
@@ -178,6 +208,8 @@ private class ChangingGmail(messages: Int, private val email: String = "me@examp
 
     companion object {
         const val TEN_MINUTES = 600_000L
+        /** Labels Mail keeps and never lists by. */
+        val KEPT = setOf("IMPORTANT", "Label_1")
     }
 }
 
@@ -222,8 +254,7 @@ class NewMailFirstTest {
         val there = gmail.mailbox.values.associateBy { Ids.message(acct, it.id) }
         assertEquals(there.keys, stored.keys)
         assertEquals(there.size, store.counts(acct).messages.toInt())
-        val known = there.filterValues { it.id !in gmail.unsaid }
-        assertEquals(known.mapValues { it.value.labels }, stored.filterKeys { it in known })
+        assertEquals(there.mapValues { it.value.labels }, stored)
     }
 
     private val acct = Ids.account("me@example.com")
@@ -418,6 +449,146 @@ class NewMailFirstTest {
         }
     }
 
+    /** A mailbox read whole, then Mail closed until its history has run out, with [meanwhile] done elsewhere. */
+    private fun away(messages: Int = 30, meanwhile: (ChangingGmail) -> Unit, back: (ChangingGmail, MailStore) -> Unit) = ChangingGmail(messages).use { gmail ->
+        MailStore(dir.resolve("mail.db")).use { store ->
+            engine(gmail, store).run()
+            assertEquals(emptyList(), gmail.labelPages.toList(), "nothing to read again in a first sync")
+            gmail.gets.clear()
+            meanwhile(gmail)
+            gmail.forgetHistory()
+            back(gmail, store)
+        }
+    }
+
+    @Test
+    fun `back after Gmail's history ran out, what was read, archived, flagged or moved elsewhere shows so, without fetching it again`() = away(meanwhile = { gmail ->
+        gmail.label("m1", remove = setOf("UNREAD", "INBOX"))
+        gmail.label("m2", add = setOf("UNREAD", "STARRED"))
+        gmail.label("m3", add = setOf("TRASH"), remove = setOf("INBOX"))
+        gmail.label("m5", add = setOf("SPAM"), remove = setOf("INBOX"))
+        gmail.label("m6", add = setOf("CATEGORY_PROMOTIONS"))
+        gmail.label("m8", add = setOf("CATEGORY_FORUMS"))
+        gmail.delete("m9")
+    }) { gmail, store ->
+        val heard = Collections.synchronizedList(mutableListOf<Set<String>>())
+        store.changes.listen { kind, ids -> if (kind == Changes.Kind.MAIL) heard += ids }
+        engine(gmail, store).run()
+        assertAsOnServer(gmail, store, acct)
+        assertEquals(emptyList(), gmail.gets.toList())
+        assertEquals(emptyList(), told.toList())
+        assertEquals(emptyList(), gmail.writes.toList())
+        assertEquals("newsletter", store.thread(Ids.thread(acct, "tm6"))!!.quiet)
+        assertEquals("trash", store.thread(Ids.thread(acct, "tm3"))!!.mailbox)
+        // The window hears of the one deleted, and of the six that changed in two batches.
+        assertEquals(listOf(1, 5, 1), heard.map { it.size })
+        assertEquals(null, store.account(acct)!!.relabel)
+        val pages = gmail.labelPages.size
+        engine(gmail, store).run()
+        assertEquals(pages, gmail.labelPages.size, "once")
+    }
+
+    @Test
+    fun `reading the labels again, stopped or refused anywhere, is done again`() = away(meanwhile = { gmail ->
+        for (i in 1..20) gmail.label("m$i", add = setOf("STARRED"), remove = setOf("INBOX"))
+    }) { gmail, store ->
+        gmail.before = { path -> path == "/messages" && gmail.labelPages.size == 3 }
+        assertFailsWith<Exception> { engine(gmail, store).run() }
+        assertEquals(true, store.account(acct)!!.relabel)
+        assertEquals("fetching", store.account(acct)!!.phase)
+        gmail.before = { false }
+        // Stopped with one batch of five written.
+        fun flagged() = store.labelsOf(ids(acct, (1..30).map { "m$it" }).keys).count { "STARRED" in it.value }
+        assertFailsWith<SyncStoppedException> { engine(gmail, store, stop = { flagged() >= 5 }).run() }
+        assertEquals(5, flagged())
+        gmail.label("m1", remove = setOf("STARRED"))
+        engine(gmail, store).run()
+        assertAsOnServer(gmail, store, acct)
+        assertEquals(emptyList(), told.toList())
+    }
+
+    @Test
+    fun `mail that came since the listing began keeps its labels though Gmail's lists don't have it yet`() = away(meanwhile = {}) { gmail, store ->
+        gmail.late = { true }
+        var came: String? = null
+        gmail.before = { path ->
+            if (path == "/messages" && came == null) {
+                came = gmail.arrive()
+                gmail.label("m4", remove = setOf("INBOX", "UNREAD"))
+            }
+            false
+        }
+        val heard = Collections.synchronizedList(mutableListOf<Set<String>>())
+        store.changes.listen { kind, _ -> if (kind == Changes.Kind.MAIL) heard += store.labelsOf(listOf(Ids.message(acct, "m4"))).values.single() }
+        engine(gmail, store).run()
+        assertAsOnServer(gmail, store, acct)
+        assertEquals(listOf(came), told.toList())
+        // Archived by the look; the lists from before it never put it back.
+        val archived = heard.indexOfFirst { "INBOX" !in it }
+        assertTrue(archived >= 0 && heard.drop(archived).none { "INBOX" in it }, "$heard")
+    }
+
+    @Test
+    fun `a label Gmail won't list is left as it is here`() = away(meanwhile = { it.label("m2", add = setOf("STARRED")) }) { gmail, store ->
+        gmail.unknown = "INBOX"
+        engine(gmail, store).run()
+        assertAsOnServer(gmail, store, acct)
+    }
+
+    @Test
+    fun `what the user does here while the labels are read again is never put back by an older answer`() {
+        for (undone in listOf(false, true)) ChangingGmail(30).use { gmail ->
+            MailStore(dir.resolve("here$undone.db")).use { store ->
+                engine(gmail, store).run()
+                // Flagged elsewhere, so it is among those to be written.
+                gmail.label("m7", add = setOf("STARRED"))
+                gmail.forgetHistory()
+                val here = ThreadChanges(store, GmailClient(OAuthToken(token), RateLimiter(1e6, burst = 1e6), base = gmail.base))
+                val thread = Ids.thread(acct, "tm7")
+                val done = AtomicBoolean()
+                val since = Collections.synchronizedList(mutableListOf<Boolean>())
+                store.changes.listen { kind, ids -> if (kind == Changes.Kind.MAIL && done.get() && thread in ids) since += store.thread(thread)!!.mailbox == "inbox" }
+                val began = AtomicBoolean()
+                val answered = AtomicBoolean()
+                val archived = CountDownLatch(1)
+                // Archived after the Inbox's list says it is there; or before, and taken back after the list says it isn't.
+                gmail.before = { path ->
+                    if (undone && path == "/messages" && store.account(acct)!!.phase == "fetching") {
+                        if (began.compareAndSet(false, true)) {
+                            here.apply(thread, ThreadChange(mailbox = "archive"))
+                            archived.countDown()
+                        } else archived.await(5, TimeUnit.SECONDS)
+                    }
+                    false
+                }
+                gmail.after = { path ->
+                    if (path == "/messages" && "INBOX" in gmail.labelPages && answered.compareAndSet(false, true)) {
+                        here.apply(thread, ThreadChange(mailbox = if (undone) "inbox" else "archive"))
+                        done.set(true)
+                    }
+                }
+                engine(gmail, store).run()
+                assertTrue(done.get())
+                assertTrue(since.all { it == undone }, "$since")
+                assertAsOnServer(gmail, store, acct)
+            }
+        }
+    }
+
+    @Test
+    fun `a change made here as the labels are about to be written stays`() = away(meanwhile = { it.label("m7", add = setOf("STARRED")) }) { gmail, store ->
+        val here = ThreadChanges(store, GmailClient(OAuthToken(token), RateLimiter(1e6, burst = 1e6), base = gmail.base))
+        val thread = Ids.thread(acct, "tm7")
+        val done = AtomicBoolean()
+        store.arriving = { if (gmail.labelPages.isNotEmpty() && done.compareAndSet(false, true)) here.apply(thread, ThreadChange(mailbox = "archive")) }
+        val since = Collections.synchronizedList(mutableListOf<String>())
+        store.changes.listen { kind, ids -> if (kind == Changes.Kind.MAIL && thread in ids) since += store.thread(thread)!!.mailbox }
+        engine(gmail, store).run()
+        assertTrue(done.get())
+        assertTrue(since.isNotEmpty() && since.all { it == "archive" }, "$since")
+        assertAsOnServer(gmail, store, acct)
+    }
+
     @Test
     fun `Get new mail during a first sync brings what is new, its words and its sound within seconds, and is answered then`() {
         ChangingGmail(400).use { gmail ->
@@ -448,7 +619,7 @@ class NewMailFirstTest {
                     assertTrue(took < 8_000, "$took ms")
                     assertEquals("fetching", store.account(acct)!!.phase)
                     assertTrue(store.unfetchedCount(acct) > 300)
-                    assertEquals(listOf(Ids.thread(acct, "t-$came")), sounds.toList())
+                    assertEquals(listOf(Ids.thread(acct, "t$came")), sounds.toList())
                     until("its words") { assertNotNull(store.messages(listOf(Ids.message(acct, came))).firstOrNull()).bodyFetched != null }
                     assertTrue(store.unfetchedCount(acct) > 200)
                 } finally {
@@ -482,14 +653,36 @@ class NewMailFirstTest {
             val any = gmail.mailbox.keys.toList().let { if (it.isEmpty()) null else it[random.nextInt(it.size)] }
             when (random.nextInt(10)) {
                 in 0..4 -> gmail.arrive()
-                in 5..7 -> any?.let { touched += it; if (random.nextBoolean()) gmail.label(it, remove = setOf("UNREAD", "INBOX")) else gmail.label(it, add = setOf("STARRED", "INBOX")) }
+                in 5..7 -> any?.let {
+                    touched += it
+                    when (random.nextInt(5)) {
+                        0, 1 -> gmail.label(it, remove = setOf("UNREAD", "INBOX"))
+                        2 -> gmail.label(it, add = setOf("STARRED", "INBOX"), remove = setOf("TRASH", "SPAM"))
+                        3 -> gmail.label(it, add = setOf(listOf("TRASH", "SPAM")[random.nextInt(2)]), remove = setOf("INBOX", "TRASH", "SPAM"))
+                        else -> gmail.label(it, add = setOf(listOf("CATEGORY_PROMOTIONS", "CATEGORY_UPDATES")[random.nextInt(2)], "UNREAD"), remove = setOf("CATEGORY_PROMOTIONS", "CATEGORY_UPDATES"))
+                    }
+                }
                 else -> any?.let(gmail::delete)
             }
         }
         fun chance(one: Int) = gmail.look { chaos > 0 && random.nextInt(one) == 0 }
         // Before the server answers (so a listed message may be gone as it is asked for), or with an answer on its way.
         gmail.before = { if (chance(6)) change(); chance(60) }
-        gmail.after = { if (chance(6)) change() }
+        // Or a change made here, at Gmail and in the store before that answer comes.
+        val here = ThreadChanges(store, GmailClient(OAuthToken(token), RateLimiter(1e6, burst = 1e6), base = gmail.base))
+        val changing = AtomicBoolean()
+        gmail.after = {
+            if (chance(6)) change()
+            if (chance(12) && changing.compareAndSet(false, true)) try {
+                val id = gmail.look { gmail.mailbox.keys.toList().let { if (it.isEmpty()) "none" else it[random.nextInt(it.size)] }.also { touched += it } }
+                val what = gmail.look { if (random.nextBoolean()) ThreadChange(mailbox = if (random.nextBoolean()) "archive" else "inbox") else ThreadChange(unread = false, flagged = false) }
+                // Not here yet, or gone since.
+                runCatching { here.apply(Ids.thread(acct, "t$id"), what) }
+            } finally {
+                changing.set(false)
+            }
+        }
+        gmail.late = { chance(3) }
 
         // What the window hears, as NewMail has it; a new one with each start of Mail.
         val changes = Changes()
@@ -511,7 +704,7 @@ class NewMailFirstTest {
                 // again after it ran out, which the listing brings, and mail read or moved elsewhere before it was seen.
                 val began = store.account(acct)?.startHistoryId?.toLong() ?: 0
                 val due = since?.let { from -> gmail.look { gmail.mailbox.values.filter { it.arrived && it.id !in touched && it.at > from && it.since >= began && it.at <= gmail.historyAt }.map { it.id } } }.orEmpty()
-                val missed = due.filter { Ids.thread(acct, "t-$it") !in sounds }
+                val missed = due.filter { Ids.thread(acct, "t$it") !in sounds }
                 if (missed.isNotEmpty()) failure = AssertionError("not told of: $missed")
                 newMail.roundDone(at)
                 // The first look is silent about all it finds, also what came as it began.
@@ -543,7 +736,7 @@ class NewMailFirstTest {
                 since = null
             }
             repeat(gmail.look { random.nextInt(4) }) { change() }
-            if (chance(8)) gmail.forgetHistory()
+            if (chance(4)) gmail.forgetHistory()
             // Few are left for rounds in which nothing happens.
             gmail.look { if (runs > 60) chaos = 0 }
         }

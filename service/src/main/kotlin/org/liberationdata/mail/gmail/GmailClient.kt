@@ -135,9 +135,9 @@ class GmailClient(
     fun labels(): List<GmailLabel> =
         get("/labels", GmailCall.LABELS_LIST, URGENT).path("labels").map { GmailLabel(it.path("id").asText(), it.path("name").asText(), it.path("type").asText(null)) }
 
-    /** One page of every message id, Spam and Trash included, newest first. */
-    fun listMessages(pageToken: String?, pageSize: Int = 500): IdPage {
-        val q = query("maxResults" to pageSize.toString(), "includeSpamTrash" to "true", "pageToken" to pageToken, "fields" to "messages(id,threadId),nextPageToken")
+    /** One page of every message id, or of those with [label]; Spam and Trash included, newest first. */
+    fun listMessages(pageToken: String?, pageSize: Int = 500, label: String? = null): IdPage {
+        val q = query("maxResults" to pageSize.toString(), "labelIds" to label, "includeSpamTrash" to "true", "pageToken" to pageToken, "fields" to "messages(id,threadId),nextPageToken")
         val n = get("/messages$q", GmailCall.MESSAGES_LIST)
         return IdPage(n.path("messages").map { it.path("id").asText() to it.path("threadId").asText() }, n.path("nextPageToken").asText(null))
     }
