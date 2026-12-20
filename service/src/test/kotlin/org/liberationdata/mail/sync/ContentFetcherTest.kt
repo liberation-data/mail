@@ -196,6 +196,48 @@ class ContentFetcherTest {
         }
     }
 
+    /** Bodies' HTML on the disk, as paths the store gives. */
+    private fun htmlFiles(): Set<String> = Files.walk(dir.resolve("data/bodies")).use { all ->
+        all.filter { it.toString().endsWith(".html.gz") }.map { dir.resolve("data").relativize(it).joinToString("/") }.toList().toSet()
+    }
+
+    @Test
+    fun `a batch that signing out ends stores what it had fetched, so that goes with the account`() {
+        MailStore(dir.resolve("mail.db")).use { store ->
+            // Ended by its stop check, the rest of the batch 0.6 s a call.
+            seed(store)
+            var stop = false
+            fetcher(store, batch = 10, limiter = RateLimiter(100.0, burst = 60.0)).use { f ->
+                val run = Thread { f.run({ acct }, { stop }) }.apply { isDaemon = true; start() }
+                waitFor { htmlFiles().isNotEmpty() }
+                stop = true
+                f.wake()
+                run.join(20_000)
+                assertFalse(run.isAlive)
+            }
+            assertTrue(store.unbodied(acct, 10).isNotEmpty())
+            assertEquals(htmlFiles(), store.removeAccount(acct).filter { it.startsWith("bodies/") }.toSet())
+            dir.resolve("data/bodies").toFile().deleteRecursively()
+            Files.createDirectories(dir.resolve("data/bodies"))
+
+            // Ended by closing, as when a call takes longer than signing out waits: units for three, "gone" one of them.
+            seed(store)
+            val f = fetcher(store, batch = 10, limiter = RateLimiter(0.01, burst = 180.0))
+            val run = Thread { f.run({ acct }, { stop }) }.apply { isDaemon = true }
+            stop = false
+            run.start()
+            waitFor { htmlFiles().size == 2 }
+            Thread.sleep(300)
+            stop = true
+            f.close()
+            f.wake()
+            run.join(20_000)
+            assertFalse(run.isAlive)
+            assertNull(f.progress.lastError)
+            assertEquals(htmlFiles(), store.removeAccount(acct).filter { it.startsWith("bodies/") }.toSet())
+        }
+    }
+
     private fun waitFor(what: () -> Boolean) {
         val until = System.currentTimeMillis() + 20_000
         while (!what()) {

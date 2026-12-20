@@ -248,7 +248,7 @@ class ContentFetcher(
 
     /**
      * One batch of bodies, newest first. Returns how many messages it took (0: none left). [stop] ends it between
-     * messages, with a [SyncStoppedException]: a batch takes half a minute at Gmail's pace, and signing out waits for it.
+     * messages, those fetched stored, with a [SyncStoppedException]: a batch takes half a minute at Gmail's pace, and signing out waits for it.
      */
     fun backfill(account: String, stop: () -> Boolean = { false }): Int {
         progress.phase = "bodies"
@@ -276,13 +276,19 @@ class ContentFetcher(
     private fun fetchAndSave(messages: List<MessageNode>, urgent: Boolean, stop: () -> Boolean = { false }) {
         val begun = mutableListOf<InFlight>()
         try {
-            save(fetchAll(messages, urgent, stop, begun))
+            val results = fetchAll(messages, urgent, stop, begun)
+            save(results)
+            if (!urgent && results.size < messages.size) throw SyncStoppedException()
         } finally {
             begun.forEach(InFlight::saved)
         }
     }
 
-    /** Fetches [messages], each once however many ask; returns each one's content, or null for none to be had. Those it is the first to ask for are added to [begun]. */
+    /**
+     * Fetches [messages], each once however many ask; returns each one's content, or null for none to be had. Those it is the first to ask for are added to [begun].
+     * A background batch ended by signing out gives those it had got, the rest left out: their HTML and files are on the
+     * disk already, and only what is stored is removed with the account.
+     */
     private fun fetchAll(messages: List<MessageNode>, urgent: Boolean, stop: () -> Boolean, begun: MutableList<InFlight>): Map<MessageNode, MailStore.Content?> {
         val futures = messages.associateWith { m ->
             val mine = InFlight(m.id, stop)
@@ -294,8 +300,9 @@ class ContentFetcher(
             if (theirs == null || (urgent && !it.begun.get())) (if (urgent) urgentPool else pool).submit { it.fetch(m) }
             it.content
         }
-        return futures.mapValues { (m, f) ->
-            try {
+        val results = LinkedHashMap<MessageNode, MailStore.Content?>()
+        for ((m, f) in futures) {
+            results[m] = try {
                 f.get()
             } catch (e: java.util.concurrent.ExecutionException) {
                 val cause = e.cause
@@ -304,9 +311,11 @@ class ContentFetcher(
                     log("The mail server refuses one message's body: skipped")
                     store.markBodyless(listOf(m.id))
                     null
-                } else throw cause ?: e
+                } else if (cause is SyncStoppedException && !urgent) continue
+                else throw cause ?: e
             }
         }
+        return results
     }
 
     /**
@@ -327,7 +336,8 @@ class ContentFetcher(
                 content.complete(fetch(m) { wanted }.also { if (it == null) inFlight.remove(id, this) })
             } catch (e: Throwable) {
                 inFlight.remove(id, this)
-                content.completeExceptionally(e)
+                // Closed, whatever the interrupt made of it is the stop.
+                content.completeExceptionally(if (pool.isShutdown) SyncStoppedException() else e)
             }
         }
 
