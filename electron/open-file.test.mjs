@@ -49,6 +49,15 @@ describe('the name a file is opened under', () => {
 })
 
 describe('Open', () => {
+  it('fetches a file on a message being written from where the service keeps those', async () => {
+    const { asked, fetcher } = serving(Buffer.from('%PDF-1.7'))
+    const opener = createOpener({ service: () => 'http://127.0.0.1:5198', openPath: async () => '', fetcher, tmp: tmp() })
+    const id = '0b6a2c1e-1111-4222-8333-444455556666'
+    expect(await opener.open(`outgoing:${id}`, 'Plan.pdf')).toEqual({ ok: true })
+    await opener.open('outgoing:../drafts', 'Plan.pdf')
+    expect(asked).toEqual([`http://127.0.0.1:5198/api/outgoing/${id}/content`, 'http://127.0.0.1:5198/api/attachments/outgoing%3A..%2Fdrafts/content'])
+  })
+
   it('fetches the file from the service, keeps it owner-only, and opens it', async () => {
     const dir = tmp()
     const { asked, fetcher } = serving(Buffer.from('%PDF-1.7'))

@@ -4,7 +4,7 @@ import type { EditorState, Transaction } from 'prosemirror-state'
 import { undo, undoDepth } from 'prosemirror-history'
 import { Fragment } from 'prosemirror-model'
 import { editorState, fromPlainText, insertQuotation, toHTML, toPlainText } from '@liberation-data/desk/editor'
-import { answeredMessage, answerRoute, appendOriginal, forwardRoute, quoteStart, streamDraft, replySubject, replyRecipients, composeRoute, fromAccount, newMessageRoute, quotedOriginal, startingBody, withoutText } from './compose'
+import { answeredMessage, answerRoute, appendOriginal, forwardRoute, ownWords, quoteStart, speaksOfFiles, streamDraft, replySubject, replyRecipients, composeRoute, fromAccount, newMessageRoute, quotedOriginal, startingBody, withoutText } from './compose'
 import { addPeople } from './data'
 import type { Thread } from './data'
 
@@ -469,5 +469,26 @@ describe('Draft a Reply (streamDraft) writes only its own draft (#5)', () => {
     expect(html(t)).toBe('<p>Typed</p><p>Yes.</p>')
     draft(t, 'No.')
     expect(html(t)).toBe('<p>Typed</p><p>No.</p>')
+  })
+})
+
+describe('whether a message says something is attached', () => {
+  const words = (text: string) => ownWords(fromPlainText(text))
+
+  it('reads the person’s own words, wherever they are among the quotes, not the quotes, whose they are, or a signature', () => {
+    expect(words('Hi\n> attached\nSee below\n\nOn Mon, Tess Attachment wrote:\n> The form is attached.')).toBe('Hi\nSee below')
+    expect(words('Hi\n\nBegin forwarded message:\n\n> The form is attached.')).not.toMatch(/forwarded|attached/)
+    expect(words('Hi\n\n-- \nAttached Homes Ltd')).not.toContain('Attached')
+    // A line of one's own that leads in to a quote stays.
+    expect(words('I attach the form, as you asked:\n> Send the form')).toContain('attach')
+    expect(words('- the plan, attached')).toContain('attached')
+  })
+
+  it.each(['The lease is attached.', 'ATTACHED: the plan', 'See the attachments', 'I attach it', 'Please find enclosed', 'I’m attaching both', 'attached\nplan', 'attached to this email', 'Attached to this message is the plan', 'See the plan.pdf attached', 'It’s attached.See you', 'attached: plan.pdf'])('%s: yes', text => expect(speaksOfFiles(text)).toBe(true))
+  it.each(['', 'See you Saturday', 'A military attaché', 'unattached', 'attachées', 'reattached', 'attach_file', 'disclosed', 'I’m attached to the old house', 'Is the shed attached to it?', 'Look at attachment.pdf', 'It’s in lease-attached.docx', 'https://example.org/docs/attachment/3'])('%s: no', text => expect(speaksOfFiles(text)).toBe(false))
+  it('a long run without a space is looked through at once', () => {
+    const from = performance.now()
+    expect(speaksOfFiles(`${'不'.repeat(40_000)} attached`)).toBe(true)
+    expect(performance.now() - from).toBeLessThan(1000)
   })
 })

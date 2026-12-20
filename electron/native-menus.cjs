@@ -71,6 +71,12 @@ function pageItems(items, choose, { sublabels = true } = {}) {
   });
 }
 
+/**
+ * Whether an item of the page's, by its id (Desk's: its menu, its place there and its label), opens a file chooser: a page may
+ * only on what the person has just done in it, which a choice in the system's bar isn't, so main.cjs says that they did.
+ */
+const opensChooser = id => /^file:\d+:Attach files…$/.test(String(id));
+
 /*
  * The keys and names Electron gives the roles this bar uses, on a Mac (Electron's menu-item-roles): what a page item is
  * matched against, to stand in a role's place, and what keeps the bar's keys apart.
@@ -333,4 +339,4 @@ function windowTitle(pageTitle, app, separator = ' — ') {
   return title.endsWith(suffix) && title.length > suffix.length ? title.slice(0, -suffix.length) : title || app;
 }
 
-module.exports = { windowTitle, menuTemplate, offMacKey, runKey, rebuildsBar, showsSublabels, pageItems, accelerator, ROLES };
+module.exports = { windowTitle, menuTemplate, offMacKey, runKey, rebuildsBar, showsSublabels, pageItems, opensChooser, accelerator, ROLES };

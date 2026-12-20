@@ -13,9 +13,16 @@ import { plainPreview } from './plainPreview'
 /** Archive's key: ⌃⌘A on a Mac, as in Apple Mail. Elsewhere that would come out as Ctrl+A, which is Select All (#85). */
 export const archiveKey = (): string => (isApplePlatform() ? 'mod+ctrl+a' : 'mod+shift+a')
 
+/**
+ * Attach files' key: ⇧⌘A on a Mac, as in Apple Mail. Elsewhere Ctrl+Shift+A archives, so it is Ctrl+Shift+E, which
+ * neither Mail, Desk nor a text field uses.
+ */
+export const attachKey = (): string => (isApplePlatform() ? 'mod+shift+a' : 'mod+shift+e')
+
 /** Commands the menus and keys send; the window in front answers them. */
 export const Commands = {
   compose: 'mail.compose',
+  attachFiles: 'mail.attachFiles',
   openDraft: 'mail.openDraft',
   getMail: 'mail.getMail',
   reply: 'mail.reply',
@@ -86,7 +93,7 @@ export const MODELS: Readonly<Record<ModelJob, string>> = {
 }
 
 /** A text's user-perceived characters: "é" written as e and an accent is one, as is a flag or a Devanagari conjunct. */
-const graphemes = (s: string): string[] =>
+export const graphemes = (s: string): string[] =>
   typeof Intl.Segmenter === 'function' ? Array.from(new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(s), g => g.segment) : Array.from(s)
 
 /** Scripts whose names an avatar shows one character of, as their own mail apps do: 王芳 王, 山田 太郎 山, 김철수 김. */
@@ -236,7 +243,14 @@ export const isEditing = () => {
 }
 
 /** The kind of a file as a short label: PDF, DOCX, ZIP. */
-const extension = (f: Attachment) => (f.kind === 'pdf' ? 'PDF' : (/\.([a-z0-9]{1,5})$/i.exec(f.name)?.[1] ?? 'File').toUpperCase())
+export const extension = (f: Attachment) => (f.kind === 'pdf' ? 'PDF' : (/\.([a-z0-9]{1,5})$/i.exec(f.name)?.[1] ?? 'File').toUpperCase())
+
+/** The mark of a message with files, beside a list's date. */
+export const HasFiles = () => (
+  <span role="img" aria-label="Has attachments" title="Has attachments" className="has-files">
+    <Icon name="paperclip" size={12} />
+  </span>
+)
 
 /**
  * A file as a picture: the drawn scene of a made-up one; for real mail its thumbnail (a picture, or a PDF's first page),

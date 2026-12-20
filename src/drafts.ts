@@ -53,7 +53,7 @@ export interface Draft {
   readonly subject: string
   /** The body as the editor keeps it. */
   readonly html: string
-  /** Files added, by the ids of files Mail already holds. */
+  /** Its files, in order (sendFiles.ts): each by the id the service keeps it under, or, not kept yet, as what it is to be. */
   readonly attachments: readonly string[]
   /** The send id Compose made, once Send has been pressed (null before): a send after a restart is then a retry, so it goes once. */
   readonly sendId: string | null
@@ -313,13 +313,15 @@ export const triesBefore = (d: Pick<Draft, 'sendId'> | undefined): number => (d?
  */
 export const asWritten = (before: string | null | undefined, now: string | null | undefined): string | null => before ?? now ?? null
 
+type LiveFields = 'html' | 'attachments' | 'sendId'
+
 /**
  * Compose's draft as it is when read (saved): the fields of its last render, and what changes without one, read then:
- * the body as the editor holds it (typing in it doesn't re-render Compose) and the send id once Send is pressed (Send
+ * the body as the editor holds it (typing in it doesn't re-render Compose), its files, and the send id once Send is pressed (Send
  * saves the draft before anything renders again).
  */
 export const liveDraft =
-  (fields: { readonly current: Omit<DraftInput, 'html' | 'sendId'> }, live: () => Pick<Draft, 'html' | 'sendId'>) =>
+  (fields: { readonly current: Omit<DraftInput, LiveFields> }, live: () => Pick<Draft, LiveFields>) =>
   (): DraftInput => ({ ...fields.current, ...live() })
 
 /**

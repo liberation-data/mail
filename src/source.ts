@@ -626,8 +626,7 @@ export type NoText = 'unreachable' | 'gone' | 'refused'
 
 /**
  * The text of the message a forward forwards ([which] of the conversation [threadId], as [account]'s own mailbox shows
- * it), and then its files, which the service only knows once it has read it. Resolves null when the text is here, else
- * why not. Never throws.
+ * it). Resolves null when the text is here, else why not. Never throws. Its files are asked for after (`loadForwardedFiles`).
  */
 export async function loadForwarded(threadId: string, account: string | null, which: (t: Thread) => Message | undefined, fetcher: typeof fetch = fetch): Promise<NoText | null> {
   const held = () => {
@@ -645,8 +644,35 @@ export async function loadForwarded(threadId: string, account: string | null, wh
   if (!m) return 'gone'
   if (m.loaded === false) return 'unreachable'
   if (m.bodyless && m.body) return 'refused'
-  if (SOURCE === 'service' && !m.attachments) await again(thread)
   return null
+}
+
+/**
+ * The files on the message a forward forwards, its text here ([which] as above): the service only knows them once it
+ * has read it, so a message that shows none is asked for again. Null when they can't be known now. Never throws.
+ */
+export async function loadForwardedFiles(threadId: string, account: string | null, which: (t: Thread) => Message | undefined, fetcher: typeof fetch = fetch): Promise<readonly Attachment[] | null> {
+  const held = () => {
+    const t = conversationById(threadId, account)
+    return t && which(t)
+  }
+  let m = held()
+  if (SOURCE !== 'service') return m?.attachments ?? []
+  try {
+    // Not here yet: a draft opened again as Mail starts, of a message older than the first pages.
+    if (!m) {
+      await refreshThreads([threadId], fetcher)
+      m = held()
+    }
+    if (m?.attachments) return m.attachments
+    const thread = m && messageHolding(m.id)?.thread.id
+    if (!thread) return null
+    await refreshThreads([thread], fetcher)
+  } catch {
+    return null
+  }
+  const now = held()
+  return now ? (now.attachments ?? []) : null
 }
 
 /**
@@ -852,6 +878,8 @@ export interface Outgoing {
   readonly anyway?: boolean
   /** The draft it was written in (drafts.ts): the service forgets it once the message has been sent, and only then. */
   readonly draft?: string
+  /** Its files, by the service's ids of the files to send (sendFiles.ts), in order. None: left out. */
+  readonly attachments?: readonly string[]
 }
 
 /**

@@ -7,8 +7,9 @@ import { Button, menuAction, useCommand, useContextMenu, useToast } from '@liber
 import { Icon } from './icons'
 import { closedDrafts, draftRoute, drafts as appDrafts, textOf, useDrafts } from './drafts'
 import type { Draft, DraftInput, Drafts } from './drafts'
+import { hasFiles, sendFiles } from './sendFiles'
 import { pushStep } from './store'
-import { Commands, CONVERSATION_COMMANDS, When } from './ui'
+import { Commands, CONVERSATION_COMMANDS, HasFiles, When } from './ui'
 
 /** Who a draft goes to, as its row shows it. */
 export const draftTo = (d: Draft): string => d.to.trim() || 'No recipients'
@@ -24,7 +25,8 @@ export function deleteDraft(d: DraftInput, toast: ReturnType<typeof useToast>, d
   const id = 'undo'
   const takeBack = pushStep(label, () => {
     toast.dismiss(id)
-    drafts.change(d.id, () => ({ ...d, open: false }))
+    // A file still on its way as it was discarded may have come since (sendFiles.ts).
+    drafts.change(d.id, () => ({ ...d, attachments: sendFiles.idsOf(d.id) ?? d.attachments, open: false }))
     // Refused for good: its row goes again, which is said. Not when it was deleted again meanwhile: that says so itself.
     void drafts.flush(d.id).then(() => {
       if (!drafts.get(d.id) && !drafts.removed(d.id)) toast.show({ message: 'This draft can’t be brought back. It was already sent, or its account isn’t signed in.', tone: 'bad' })
@@ -70,7 +72,7 @@ function DraftRow({ draft, onOpen, onDelete: deleteIt }: { readonly draft: Draft
       >
         <span id={`${about}-line`} className="draft-line">
           <span className="draft-to">{draftTo(draft)}</span>
-          <span className="draft-when"><When iso={new Date(draft.modifiedAt).toISOString()} /></span>
+          <span className="draft-when">{hasFiles(draft.attachments) && <HasFiles />}<When iso={new Date(draft.modifiedAt).toISOString()} /></span>
         </span>
         <span id={`${about}-subject`} className="draft-subject">
           {draft.subject.trim() || 'No subject'}

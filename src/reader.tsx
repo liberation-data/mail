@@ -6,6 +6,7 @@ import type { Message, Thread } from './data'
 import { Icon } from './icons'
 import { passKeys, SANDBOX, srcdoc, whenParsed } from './mailHtml'
 import { opensWith } from './quotes'
+import { letFilesFall } from './sendFiles'
 import { PlainBody } from './plainView'
 import { inReadingOrder, useLoadImages, useNewestFirst } from './readingPrefs'
 import { loadBodies, loadStarts, SOURCE } from './source'
@@ -52,6 +53,8 @@ function MailHtml({ html, remote }: { readonly html: string; readonly remote: bo
     if (!d?.body || d === attached.current) return
     attached.current = d
     if (frame.current) passKeys(d, frame.current)
+    // A frame keeps its drops to itself too.
+    letFilesFall(d)
     // Pictures arrive after the frame loads; each one may make it taller.
     for (const img of d.images) img.addEventListener('load', fit)
     observer.current?.disconnect()

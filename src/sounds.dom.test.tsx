@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 /* The app with its sounds: Audio is a stand-in, so nothing is ever heard. */
@@ -18,31 +18,68 @@ afterEach(() => {
   cleanup()
   vi.useRealTimers()
   vi.unstubAllGlobals()
+  vi.restoreAllMocks()
 })
 
 describe('the app’s sounds', () => {
   it('nothing plays as it opens; a message has its sound as Send is pressed, and none as it goes or is taken back', async () => {
-    const { App } = await import('./app')
+    const { App, desk } = await import('./app')
     const { outbox, UNDO_SECONDS } = await import('./outbox')
     const { SOUND_GAP } = await import('./sounds')
     render(<App />)
+    const write = (to = 'tess@example.org') => {
+      let id = ''
+      act(() => void (id = desk.openInstance('compose', { route: 'new' })))
+      const form = document.querySelector<HTMLElement>(`[data-desk-window="${id}"] form.compose`)!
+      fireEvent.change(within(form).getByLabelText('To'), { target: { value: to } })
+      return form
+    }
     expect(played).toEqual([])
     vi.useFakeTimers()
-    const item = (sendId: string) => ({ message: { to: 'tess@example.org', subject: 'Hi', text: 'Hello', html: '<p>Hello</p>', sendId }, route: 'new', toShown: 'Tess' })
+    const pass = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms))
+    // Refused at once: none.
+    fireEvent.submit(write(''))
+    expect(played).toEqual([])
     // Two at once: one sound.
-    outbox.add(item('sounds-0000000000001'))
+    fireEvent.submit(write())
     expect(played).toHaveLength(1)
     expect(played[0]).toContain('sent')
-    outbox.add(item('sounds-0000000000002'))
-    await vi.advanceTimersByTimeAsync(UNDO_SECONDS * 1000 + SOUND_GAP.sent)
+    fireEvent.submit(write())
+    await pass(UNDO_SECONDS * 1000 + SOUND_GAP.sent)
     expect(outbox.items).toEqual([])
     expect(played).toHaveLength(1)
-    outbox.add(item('sounds-0000000000003'))
+    fireEvent.submit(write())
     expect(played).toHaveLength(2)
+    await pass(SOUND_GAP.sent)
+    act(() => void outbox.takeBack(outbox.items[0]!.message.sendId))
+    await pass(UNDO_SECONDS * 1000)
+    expect(played).toHaveLength(2)
+  })
+
+  it('with a file still on its way, a message has it at the press, and not again as it goes to the Outbox', async () => {
+    const { App, desk } = await import('./app')
+    const { outbox } = await import('./outbox')
+    const { fileBackend } = await import('./sendFiles')
+    const { SOUND_GAP } = await import('./sounds')
+    const keep = fileBackend.keep.bind(fileBackend)
+    let end = () => {}
+    vi.spyOn(fileBackend, 'keep').mockImplementation((...a) => new Promise(ok => (end = () => ok(keep(...a)))))
+    render(<App />)
+    vi.useFakeTimers()
     await vi.advanceTimersByTimeAsync(SOUND_GAP.sent)
-    outbox.takeBack('sounds-0000000000003')
-    await vi.advanceTimersByTimeAsync(UNDO_SECONDS * 1000)
-    expect(played).toHaveLength(2)
+    let id = ''
+    act(() => void (id = desk.openInstance('compose', { route: 'new' })))
+    const form = document.querySelector<HTMLElement>(`[data-desk-window="${id}"] form.compose`)!
+    fireEvent.change(within(form).getByLabelText('To'), { target: { value: 'tess@example.org' } })
+    fireEvent.change(form.querySelector('input[type=file]')!, { target: { files: [new File(['x'], 'a.pdf')] } })
+    fireEvent.submit(form)
+    expect(outbox.items).toHaveLength(0)
+    expect(played).toHaveLength(1)
+    await act(() => vi.advanceTimersByTimeAsync(SOUND_GAP.sent))
+    end()
+    await act(() => vi.advanceTimersByTimeAsync(100))
+    expect(outbox.items).toHaveLength(1)
+    expect(played).toHaveLength(1)
   })
 
   it('Settings › Sounds has the one switch, on to begin with', async () => {
