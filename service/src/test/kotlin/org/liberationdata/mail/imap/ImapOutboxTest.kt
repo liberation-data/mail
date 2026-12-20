@@ -15,7 +15,9 @@ import org.liberationdata.mail.accounts.Accounts
 import org.liberationdata.mail.accounts.MemorySecrets
 import org.liberationdata.mail.api.ApiServer
 import org.liberationdata.mail.gmail.GmailClient
+import org.liberationdata.mail.gmail.GmailMessage
 import org.liberationdata.mail.gmail.Ids
+import org.liberationdata.mail.gmail.Mapping
 import org.liberationdata.mail.gmail.NotSentException
 import org.liberationdata.mail.gmail.OAuthToken
 import org.liberationdata.mail.gmail.OnceOutbox
@@ -25,6 +27,8 @@ import org.liberationdata.mail.gmail.SendRefusedException
 import org.liberationdata.mail.gmail.SendRequest
 import org.liberationdata.mail.gmail.SendUncertainException
 import org.liberationdata.mail.store.ContentFiles
+import org.liberationdata.mail.store.DraftNode
+import org.liberationdata.mail.store.DraftTombstoneNode
 import org.liberationdata.mail.store.MailStore
 import org.liberationdata.mail.store.Place
 import org.liberationdata.mail.store.conversationOf
@@ -45,6 +49,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /** Sending from an IMAP account over SMTP, and the copy in Sent, against GreenMail: never a real mail server. */
@@ -154,6 +159,92 @@ class ImapOutboxTest {
         ImapSync(connection(), store, email, log = {}).run()
         assertEquals(1, sent().size)
         assertEquals(listOf(inSent.id), store.threads(acct, Place.SENT, 10, null).map { it.id })
+    }
+
+    /** Another device files the Inbox's message in [folder] (null: deletes it for good), and the sync sees it. */
+    private fun fileElsewhere(folder: String?) {
+        val m = folder("INBOX").messages.single()
+        folder?.let { folder(it).appendMessage(MimeMessage(m.mimeMessage), Flags(), Date(1_700_000_000_000)) }
+        folder("INBOX").setFlags(Flags(Flags.Flag.DELETED), true, m.uid, null, false)
+        folder("INBOX").expunge()
+        ImapSync(connection(), store, email, log = {}).run()
+    }
+
+    private fun draft(rev: Long, answers: String, id: String = draftId, account: String = acct) = store.saveDraftIfNewer(
+        DraftNode(id = id, rev = rev, account = account, kind = "reply", route = "reply:t", inReplyTo = answers, to = "tess@example.com", subject = "Re: Lunch", html = "<p>Friday</p>", modifiedAt = 0),
+    )
+    private val draftId = "d0000000-0000-4000-8000-000000000001"
+
+    /** The [n]th message Tess got answers Lunch, as it would have before Lunch was moved. */
+    private fun assertAnswersLunch(n: Int = 0) {
+        val got = received()[n]
+        assertEquals("<lunch@example.com>", got.getHeader("In-Reply-To").single())
+        assertEquals("<plans@example.com> <lunch@example.com>", got.getHeader("References").single().replace(Regex("\\s+"), " "))
+    }
+
+    @Test
+    fun `a reply to a message another device has filed since goes as that reply, in its conversation`() {
+        for (folder in listOf("Archive", "Trash")) folder(folder)
+        val answered = lunch()
+        draft(1, answered)
+        fileElsewhere("Archive")
+        assertTrue(store.messages(listOf(answered)).isEmpty())
+        outbox().send(acct, reply(answered).copy(draft = draftId))
+        assertAnswersLunch()
+        val inSent = store.threads(acct, Place.SENT, 10, null).single()
+        assertEquals(store.thread(store.messages(store.copiesOf("lunch@example.com")).single().threadId)!!.conversationOf, store.thread(inSent.id)!!.conversationOf)
+        // Changed since, and after Mail starts again: the draft still says what it answers.
+        draft(2, answered)
+        MailStore(dir.resolve("mail.db")).use { again ->
+            ImapOutbox(connection(), again, acct, log = {}, sentChecks = listOf(Duration.ofMillis(50))).send(acct, reply(answered, "send-id-after-restart").copy(draft = draftId))
+        }
+        assertAnswersLunch(1)
+    }
+
+    @Test
+    fun `a reply no draft was kept of, when its message was deleted for good, goes as that reply, and so does a draft kept after`() {
+        val answered = lunch()
+        fileElsewhere(null)
+        val out = outbox()
+        out.send(acct, reply(answered))
+        assertAnswersLunch()
+        draft(1, answered)
+        // Discarded, and kept again by Undo.
+        store.removeDraft(draftId, DraftTombstoneNode.DISCARDED, 1)
+        draft(2, answered)
+        MailStore(dir.resolve("mail.db")).use { again ->
+            ImapOutbox(connection(), again, acct, log = {}, sentChecks = listOf(Duration.ofMillis(50))).send(acct, reply(answered, "send-id-after-restart").copy(draft = draftId))
+            // Opened after a restart, its message long gone, then discarded and undone: the note comes back with it.
+            again.removeDraft(draftId, DraftTombstoneNode.DISCARDED, 2)
+            assertNull(again.draft(draftId))
+            again.saveDraftIfNewer(DraftNode(id = draftId, rev = 3, account = acct, kind = "reply", route = "reply:t", inReplyTo = answered, modifiedAt = 0))
+            assertEquals("lunch@example.com", again.draft(draftId)!!.answersMessageId)
+        }
+        assertAnswersLunch(1)
+    }
+
+    @Test
+    fun `only a message this account held is answered, and the draft's own, never another now under its id`() {
+        val answered = lunch()
+        draft(1, answered)
+        // Another message's reply, kept as the same draft: nothing of the first is said of it.
+        val never = Ids.message(acct, "inbox.1.999")
+        fileElsewhere(null)
+        assertFailsWith<SendRefusedException> { outbox().send(acct, reply(never).copy(draft = draftId)) }
+        draft(2, never)
+        assertFailsWith<SendRefusedException> { outbox().send(acct, reply(never).copy(draft = draftId)) }
+        // One the account of another address held.
+        assertNull(store.answered(Ids.account("bob@example.com", "imap"), answered, null))
+        assertTrue(received().isEmpty())
+
+        draft(3, answered)
+        // Its id given to another message (another folder chosen, of the same UIDVALIDITY).
+        store.saveFetched(acct, listOf(Mapping.parse(acct, GmailMessage(answered.substringAfter(":m:"), answered.substringAfter(":m:"), listOf("INBOX"), "s", 1000, 100, "text/plain", mapOf("from" to "Sam <sam@example.com>", "subject" to "Other", "message-id" to "<other@example.com>")))))
+        outbox().send(acct, reply(answered).copy(draft = draftId))
+        assertAnswersLunch()
+        // Signed out: nothing of its mail is kept.
+        store.removeAccount(acct)
+        assertNull(store.answered(acct, answered, null))
     }
 
     @Test

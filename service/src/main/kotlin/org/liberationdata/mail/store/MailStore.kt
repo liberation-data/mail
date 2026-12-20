@@ -11,6 +11,7 @@ import org.drivine.schema.SchemaManager
 import org.liberationdata.mail.gmail.Ids
 import org.liberationdata.mail.gmail.ParsedMessage
 import java.nio.file.Path
+import java.util.Collections
 import java.util.EnumMap
 import java.util.Locale
 import java.util.concurrent.locks.ReentrantLock
@@ -108,6 +109,7 @@ class MailStore(private val file: Path) : AutoCloseable {
         for (batch in messages.chunked(500)) exec("UNWIND \$ids AS id MATCH (f:Attachment {messageId: id}) DETACH DELETE f", mapOf("ids" to batch))
         for (label in listOf("Message", "Thread", "Label", "Body", "Attachment", "ImapFolder", "Picture", "Split", "Draft", "DraftCopy", "Send")) exec("MATCH (n:$label) WHERE n.account = \$a DETACH DELETE n", mapOf("a" to id))
         exec("MATCH (a:Account {id: \$a}) DETACH DELETE a", mapOf("a" to id))
+        departed.keys.removeIf { Ids.accountOf(it) == id }
         dropUnheldMessageIds(linked)
         bodyFiles + files + pictureFiles
     }
@@ -127,14 +129,15 @@ class MailStore(private val file: Path) : AutoCloseable {
     /**
      * Keeps [s], unless its account has been signed out of. One the server took ([SendNode.went]) takes its draft
      * with it, in the same write, so nothing can open or send that draft again ([removeSent]). [message] is what was
-     * sent, kept under [s]'s own id until its copy is in Sent ([SendNode.SENT]).
+     * sent, kept under [s]'s own id until its copy is in Sent ([SendNode.SENT]), with what its draft noted of the one it answers.
      */
     fun saveSend(s: SendNode, message: DraftNode? = null): Unit = orUnwritten(s.draft.takeIf { s.went }, s) {
         if (account(s.account) == null) return@orUnwritten
         gom.save(s, nullPolicy = NullPolicy.CLEAR)
         if (s.went) {
+            val answers = message?.let { m -> s.draft?.let(::draft)?.takeIf { it.inReplyTo == m.inReplyTo }?.answered() ?: m.inReplyTo?.let(::whenItLeft) }
             s.draft?.let { removeSent(it, s) }
-            if (s.state == SendNode.SENT && message != null) gom.save(message, nullPolicy = NullPolicy.CLEAR)
+            if (s.state == SendNode.SENT && message != null) gom.save(message.noting(answers), nullPolicy = NullPolicy.CLEAR)
             else exec("MATCH (d:Draft {id: \$id}) DETACH DELETE d", mapOf("id" to s.id))
         }
     }
@@ -194,7 +197,7 @@ class MailStore(private val file: Path) : AutoCloseable {
             before?.copy(
                 id = edited.id, rev = edited.rev, account = edited.account, to = edited.to, cc = edited.cc, subject = edited.subject,
                 html = edited.html, sendId = null, open = false, modifiedAt = edited.modifiedAt,
-            ) ?: edited
+            ) ?: edited.noting(edited.inReplyTo?.let(::whenItLeft))
             ).also { gom.save(it, nullPolicy = NullPolicy.CLEAR) }
         // Not one changed yet again meanwhile.
         if (was != null && (before == null || (before.to == edited.to && before.cc.trim() == edited.cc.trim() && before.subject == edited.subject && before.html == edited.html && before.account == edited.account))) removeDraft(was, DraftTombstoneNode.SENT)
@@ -232,11 +235,14 @@ class MailStore(private val file: Path) : AutoCloseable {
      */
     fun drafts(): List<DraftNode> {
         removeUnwritten()
-        return pm.query(
-            QuerySpecification.withStatement("MATCH (d:Draft) RETURN properties(d)").transform(DraftNode::class.java),
-            // Told by its id alone: asked of the sends, one that goes between the two reads would be listed, and copied to the account's Drafts.
-        ).filter { !SendNode.isId(it.id) && !hasGone(it) }.sortedByDescending { it.modifiedAt }
+        // Told by its id alone: asked of the sends, one that goes between the two reads would be listed, and copied to the account's Drafts.
+        return draftsAndGone().filter { !SendNode.isId(it.id) && !hasGone(it) }.sortedByDescending { it.modifiedAt }
     }
+
+    /** [drafts], and the messages that have gone, kept for their copies in Sent. */
+    private fun draftsAndGone(): List<DraftNode> = pm.query(
+        QuerySpecification.withStatement("MATCH (d:Draft) RETURN properties(d)").transform(DraftNode::class.java),
+    )
 
     fun draft(id: String): DraftNode? = pm.query(
         QuerySpecification.withStatement("MATCH (d:Draft {id: \$id}) RETURN properties(d)").bind(mapOf("id" to id)).transform(DraftNode::class.java),
@@ -245,12 +251,13 @@ class MailStore(private val file: Path) : AutoCloseable {
     /**
      * Keeps [d] as given, in place of what was kept under its id (a field left empty is emptied), when it is newer: its
      * [DraftNode.rev] greater than the kept one's. Gives what is kept after: [d], or the newer one that stays. Keeping it
-     * lifts a Discard's tombstone (Undo; the caller checks its revision first, [draftTombstone]), never a send's.
+     * lifts a Discard's tombstone (Undo; the caller checks its revision first, [draftTombstone]), never a send's. What
+     * was noted of the message it answers stays, or is noted now if that one left before it was first kept.
      */
     fun saveDraftIfNewer(d: DraftNode): DraftNode = transaction {
         val kept = draft(d.id)
         if (kept != null && d.rev <= kept.rev) kept
-        else d.copy(adopt = kept?.adopt ?: d.adopt ?: draftTombstone(d.id)?.adopt).also {
+        else d.copy(adopt = kept?.adopt ?: d.adopt ?: draftTombstone(d.id)?.adopt).noting(kept?.takeIf { it.inReplyTo == d.inReplyTo }?.answered() ?: d.inReplyTo?.let(::whenItLeft)).also {
             gom.save(it, nullPolicy = NullPolicy.CLEAR)
             exec("MATCH (g:DraftTombstone {id: \$id, reason: \$why}) DETACH DELETE g", mapOf("id" to d.id, "why" to DraftTombstoneNode.DISCARDED))
         }
@@ -320,6 +327,8 @@ class MailStore(private val file: Path) : AutoCloseable {
         val kept = draft(id)
         val before = draftTombstone(id)
         if (kept != null) exec("MATCH (d:Draft {id: \$id}) DETACH DELETE d", mapOf("id" to id))
+        // An Undo keeps it again: as the same reply.
+        kept?.answered()?.let { departed[kept.inReplyTo!!] = it }
         if (kept == null && before == null && rev <= 0 && reason == DraftTombstoneNode.DISCARDED) return@transaction false
         val sent = reason == DraftTombstoneNode.SENT || before?.reason == DraftTombstoneNode.SENT
         gom.save(
@@ -330,6 +339,57 @@ class MailStore(private val file: Path) : AutoCloseable {
         )
         kept != null
     }
+
+    /**
+     * What replies say of messages no longer held, by the id each was held by: for a reply first kept, or sent, after
+     * its message left (its Compose window open meanwhile). A draft already kept has it noted ([noteDeparted]). In
+     * memory: the last [DEPARTED_KEPT] to leave since Mail started, as no window outlasts that without its draft.
+     */
+    private val departed: MutableMap<String, Answered> = Collections.synchronizedMap(object : LinkedHashMap<String, Answered>() {
+        override fun removeEldestEntry(eldest: Map.Entry<String, Answered>) = size > DEPARTED_KEPT
+    })
+
+    /** What was noted of message [id] as it left, unless it is held (again). */
+    private fun whenItLeft(id: String): Answered? = departed[id]?.takeIf { messages(listOf(id)).isEmpty() }
+
+    private fun DraftNode.noting(a: Answered?) = copy(answersMessageId = a?.messageId, answersReferences = a?.references, answersThread = a?.thread)
+
+    private fun MessageNode.asAnswered() =
+        Answered(messageId ?: "".takeIf { idsRead == true }, references.orEmpty(), Splits.providerThread(threadId), providerId)
+
+    /** Notes what replies say of [leaving], messages about to be deleted: on the drafts kept (and the messages waiting for their copy in Sent) that answer them, and for those kept later. */
+    private fun noteDeparted(leaving: Collection<String>) {
+        val waiting = draftsAndGone().filter { it.inReplyTo != null && it.answersMessageId == null }.groupBy { it.inReplyTo!! }
+        for (batch in leaving.chunked(500)) for (m in messages(batch)) {
+            val a = m.asAnswered().copy(providerId = null)
+            if (a.messageId == null) continue
+            departed[m.id] = a
+            for (d in waiting[m.id].orEmpty()) gom.save(d.noting(a), nullPolicy = NullPolicy.CLEAR)
+        }
+    }
+
+    /**
+     * What a reply from [account] says of the message it answers, by the id that had when it was answered: as noted on
+     * [draft] (the draft it was written in, when it answers that message) if it has left since, else the message held
+     * by that id, else as noted when it left this run. Null for one [account] never held, or whose headers weren't read
+     * before it left: never guessed. The note comes first, as another message may have the id by now (another IMAP
+     * folder with the same UIDVALIDITY).
+     */
+    fun answered(account: String, id: String, draft: DraftNode?): Answered? {
+        if (Ids.accountOf(id) != account) return null
+        val noted = draft?.takeIf { it.inReplyTo == id }?.answered()
+            ?: messages(listOf(id)).firstOrNull()?.let { return it.asAnswered() }
+            ?: departed[id]
+        return noted?.let { it.copy(thread = it.thread?.takeIf { t -> holdsProviderThread(account, t) }) }
+    }
+
+    /** Whether [account] holds a message of the provider's thread [thread], [besides] one (by its node id). */
+    fun holdsProviderThread(account: String, thread: String, besides: String? = null): Boolean = messagesOf(
+        pm.query(
+            QuerySpecification.withStatement("MATCH (t:Thread {providerId: \$p}) WHERE t.account = \$a RETURN t.id")
+                .bind(mapOf("p" to thread, "a" to account)).transform(String::class.java),
+        ),
+    ).any { it.id != besides }
 
     // ---- sender pictures (BIMI logos) -----------------------------------------------------------------------------
 
@@ -1180,13 +1240,15 @@ class MailStore(private val file: Path) : AutoCloseable {
      * Deletes messages (node ids) with their bodies, files' records and relationships; a thread left with none goes
      * too, and so do Message-IDs no message left holds or points at ([dropUnheldMessageIds]). Gives the paths of their
      * kept files (bodies' HTML, fetched files), for [ContentFiles] to delete, as [removeAccount] does; the caller also
-     * takes them out of the search index ([org.liberationdata.mail.search.SearchIndex.removeMessages]).
+     * takes them out of the search index ([org.liberationdata.mail.search.SearchIndex.removeMessages]). What a reply
+     * says of each is noted first ([noteDeparted]).
      */
     fun deleteMessages(ids: Collection<String>): List<String> {
         if (ids.isEmpty()) return emptyList()
         return transaction {
             val list = ids.toList()
             val threads = threadsOfMessages(ids)
+            noteDeparted(list)
             val linked = messageIdsOf(list)
             val paths = list.chunked(500).flatMap { batch ->
                 pm.query(
@@ -1661,6 +1723,8 @@ class MailStore(private val file: Path) : AutoCloseable {
 
     companion object {
         const val DB = "mail"
+
+        private const val DEPARTED_KEPT = 5_000
 
         /** The threads of each conversation in `$ids` that another thread names: `{a: conversation, b: thread}`. */
         internal const val MEMBERS_BY_CONVERSATION = "UNWIND \$ids AS id MATCH (t:Thread {conversation: id}) RETURN {a: id, b: t.id}"

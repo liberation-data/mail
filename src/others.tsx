@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { Button, menuAction, PopUpButton, TextField, useContextMenu, useDesk, usePublish, useToast, useWindowId, useWindowNote, useWindowRoute } from '@liberation-data/desk/react'
 import { PEOPLE, person } from './data'
-import type { Attachment, Thread } from './data'
+import type { Attachment, Message, Thread } from './data'
 import { Icon } from './icons'
 import { accountHolding, conversationById, latest, messageHolding, newestFirst, threadById, useThreads } from './store'
 import { Editor, fromHTML, toHTML } from '@liberation-data/desk/editor'
@@ -280,7 +280,7 @@ export function Compose() {
   const [elsewhere] = useState(() => {
     const id = serverDraftOf(route)
     const made = draftFromElsewhere(id, id ? messageHolding(id) : undefined)
-    // As Compose's editor holds it, its styling let go of: sent or saved unchanged, it goes as it is here (`opened`, below).
+    // As Compose's editor holds it, its styling let go of: sent or saved unchanged, it goes as it is here (`asOpened`, below).
     return made && { ...made, html: toHTML(fromHTML(editorLines(made.html))) }
   })
   // The route it was first opened with ("reply:<thread>"): a draft saves it, to open again as the same reply.
@@ -312,7 +312,19 @@ export function Compose() {
   const [drafted, setDrafted] = useState(false)
   const body = useRef<EditorHandle>(null)
 
-  const original = quotedOriginal(mode, thread, fullDate)
+  const replying = mode === 'reply' || mode === 'replyAll'
+  // A reply's own thread is the one holding the message it answers: a conversation's newest may be another account's.
+  // None of this changes once its conversation is here: the message it answers may be filed or deleted elsewhere (its
+  // conversation then gone from here, or holding others only) or followed by another, while To stays as it opened.
+  const opened = useRef<{ readonly answers?: string; readonly account?: string; readonly last?: Message } | null>(null)
+  if (thread && !opened.current) {
+    const answering = replying ? answeredMessage(thread) : undefined
+    opened.current = { answers: answering?.id, account: (answering && accountHolding(answering.id)) ?? thread.account, last: thread.messages.at(-1) }
+  }
+  // Quoted: the conversation up to the message that was its newest then (or that one's copy in another account).
+  const last = opened.current?.last
+  const upTo = thread?.messages.findIndex(m => m.id === last?.id || (m.messageId && m.messageId === last?.messageId)) ?? -1
+  const original = quotedOriginal(mode, thread && { ...thread, messages: thread.messages.slice(0, upTo + 1) }, fullDate)
 
   // Replying before the original's body has loaded (real mail): load it, and quote it below what is there once it comes.
   // Again as its threads come: a Compose window restored at launch opens before the mail has loaded.
@@ -338,7 +350,8 @@ export function Compose() {
 
   const draft = () => {
     setDrafting(true)
-    const answered = answeredMessage(thread)
+    // Whoever the reply answers, not someone who has written since; no name when it answers no one, or that message isn't here.
+    const answered = thread?.messages.find(m => m.id === inReplyTo)
     // A pause like a small local model's: the draft streams in, above the quote.
     // The prototype's own threads have written drafts; real mail gets the stand-in, in the account's own name.
     const text =
@@ -375,15 +388,14 @@ export function Compose() {
    */
   const accounts = useAccounts()
   const senders = SOURCE === 'service' ? (accounts?.accounts.filter(canSendFrom) ?? []) : []
-  const replying = mode === 'reply' || mode === 'replyAll'
   const [chosen, setChosen] = useState<string | null>(() => restored?.message.account ?? kept?.account ?? null)
-  // A reply's own thread is the one holding the message it answers: a conversation's newest may be another account's.
   // One opened again goes from the account it was written from (kept with its draft, or its Outbox entry), as it
   // answers the message it was written to; one begun elsewhere, from the account it was in.
-  const answering = replying ? answeredMessage(thread) : undefined
-  const threadAccount = asWritten(restored?.message.account ?? kept?.account ?? (replying ? elsewhere?.account : null), (answering && accountHolding(answering.id)) ?? thread?.account)
-  // The message it answers, as when it was written if it was (a kept draft, one from the Outbox, or one begun elsewhere).
-  const inReplyTo = replying ? asWritten(restored?.message.inReplyTo ?? kept?.inReplyTo ?? elsewhere?.inReplyTo, answering?.id) : null
+  const threadAccount = asWritten(restored?.message.account ?? kept?.account ?? (replying ? elsewhere?.account : null), opened.current?.account)
+  // The message it answers, as when it was written if it was (a kept draft, one from the Outbox, or one begun elsewhere),
+  // and never one in another account than it goes from, which couldn't send it.
+  const answers = (opened.current?.account ?? null) === threadAccount ? opened.current?.answers : null
+  const inReplyTo = replying ? asWritten(restored?.message.inReplyTo ?? kept?.inReplyTo ?? elsewhere?.inReplyTo, answers) : null
   const from = fromAccount({ replying, threadAccount, chosen, startFrom, senders: senders.map(a => a.email) })
   const fromLabel = (email: string) => {
     const name = senders.find(a => a.email === email)?.name
@@ -402,21 +414,21 @@ export function Compose() {
   const changed = useRef(Boolean(restored || kept))
   // Sent or discarded: closing the window then leaves the draft to the Outbox, or deleted.
   const finished = useRef(false)
-  const opened = restored?.message.html ?? kept?.html ?? elsewhere?.html ?? null
-  const html = useRef(opened)
+  const asOpened = restored?.message.html ?? kept?.html ?? elsewhere?.html ?? null
+  const html = useRef(asOpened)
   // What the editor made of it as it opened (double spaces and spaces at a line's end go): nothing the person changed,
   // so until they do the body is as it was, and the service doesn't take it for changed since an earlier try.
   const reopened = useRef<string>(undefined)
   // And what a new one opened with (the original it quotes) is its body until it changes: closed with only To or
   // Subject changed, it is saved once the editor has gone.
   useEffect(() => {
-    if (opened !== null) reopened.current ??= body.current?.html()
+    if (asOpened !== null) reopened.current ??= body.current?.html()
     else html.current ??= body.current?.html() ?? null
-  }, [opened])
+  }, [asOpened])
   /** The body as the editor holds it; null with no editor. */
   const written = (): string | null => {
     const now = body.current?.html() ?? null
-    return now !== null && now === reopened.current ? opened : now
+    return now !== null && now === reopened.current ? asOpened : now
   }
   // Send pressed (now, or before it was kept): the draft carries its send id, so sending it after a restart is a retry.
   const pressedSend = useRef(Boolean(restored || kept?.sendId))

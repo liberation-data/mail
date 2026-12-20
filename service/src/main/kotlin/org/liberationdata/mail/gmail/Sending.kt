@@ -91,9 +91,9 @@ fun SendRequest.message(
 /** A hash of what [this] hands over when sent from [account]: a later try says whether the person has changed it since. Compose sends no files yet. */
 fun SendRequest.digest(account: String): String = SendNode.digestOf(sendId.orEmpty(), account, to, cc.orEmpty(), subject, html)
 
-/** What [this] says, sent from [account], as a draft of its own: [id], never sent, in no window. [threadId]: the conversation it answers. */
+/** What [this] says, sent from [account], as a draft of its own: [id], never sent, in no window. [threadId]: the conversation it answers, if it is still here. */
 fun SendRequest.asDraft(id: String, account: String, threadId: String? = null): DraftNode = DraftNode(
-    id = id, rev = 1, account = account, kind = if (threadId != null) "reply" else "new", route = if (threadId != null) "reply:$threadId" else "new",
+    id = id, rev = 1, account = account, kind = if (inReplyTo != null) "reply" else "new", route = if (inReplyTo != null) "reply:${threadId.orEmpty()}" else "new",
     threadId = threadId, inReplyTo = inReplyTo, to = to, cc = cc.orEmpty(), subject = subject, html = html, open = false, modifiedAt = System.currentTimeMillis(),
 )
 
@@ -117,8 +117,9 @@ data class Delivered(val id: String, val already: Boolean = false, val edited: B
 
 /**
  * Sends through Gmail as [account]'s address, with its display name from Gmail's send-as settings (a read). A reply
- * goes in the answered message's Gmail thread, with In-Reply-To and References from its headers, so it stays in the
- * conversation in Gmail and in everyone else's mail app. [sent] is told after each send (to sync sooner).
+ * goes in the answered message's Gmail thread, with In-Reply-To and References from its headers (as they were, if it has
+ * been deleted for good), so it stays in the conversation in Gmail and in everyone else's mail app. [sent] is told
+ * after each send (to sync sooner).
  */
 class GmailOutbox(
     private val gmail: GmailClient,
@@ -142,9 +143,12 @@ class GmailOutbox(
         val acct = store.account(account) ?: throw SendRefusedException("This account isn't set up yet.")
         val recipients = request.recipients()
         val reply = request.inReplyTo?.let { id ->
-            val m = store.messages(listOf(id)).firstOrNull()?.takeIf { it.account == account }
+            val m = store.answered(account, id, request.draft?.let(store::draft))
                 ?: throw SendRefusedException("The message this replies to isn't in this account.")
-            gmail.replyHeaders(m.providerId) ?: throw SendRefusedException("The message this replies to is gone from Gmail.")
+            m.providerId?.let { gmail.replyHeaders(it) }
+                // Deleted for good: as it was here. Its thread only while it holds something else: Gmail refuses one that is gone.
+                ?: m.messageId?.let { ReplyHeaders(it, m.references, m.thread?.takeIf { t -> store.holdsProviderThread(account, t, besides = id) }) }
+                ?: throw SendRefusedException("The message this replies to is gone from Gmail.")
         }
         val message = request.message(
             from = Address(acct.email, nameFor(acct.email) ?: displayName(acct.email)),

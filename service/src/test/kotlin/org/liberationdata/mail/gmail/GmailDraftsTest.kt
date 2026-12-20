@@ -60,6 +60,9 @@ class GmailDraftsTest {
     /** Gmail's answer to every write of a draft instead, while set: its status and reason. */
     @Volatile private var turnAway: Pair<Int, String>? = null
 
+    /** Each message messages.send took, and the Gmail thread it named. */
+    private val plainSends = Collections.synchronizedList(mutableListOf<Pair<String, String?>>())
+
     /** drafts.send puts the message in its draft, then fails (5xx) without sending it. */
     @Volatile private var keepsDraft = false
 
@@ -122,7 +125,9 @@ class GmailDraftsTest {
                 }
             }
             ex.requestMethod == "POST" && path == "/messages/send" -> {
-                val raw = String(Base64.getUrlDecoder().decode(body()["raw"] as String))
+                val b = body()
+                val raw = String(Base64.getUrlDecoder().decode(b["raw"] as String))
+                plainSends += raw to b["threadId"] as String?
                 val m = "sent-${++n}"
                 sent[messageIdOf(raw)!!] = m
                 200 to mapOf("id" to m)
@@ -527,6 +532,40 @@ class GmailDraftsTest {
         assertEquals(listOf("PUT /drafts/r-phone1", "POST /drafts/send"), writes())
         assertEquals(listOf<String?>("gt-tess"), threads.distinct())
         assertTrue(sent.size == 1 && drafts.isEmpty())
+    }
+
+    @Test
+    fun `a reply whose message was deleted for good in Gmail keeps its headers, and its thread while that has other mail`() {
+        for (alone in listOf(false, true)) for (synced in listOf(true, false)) {
+            val n = "${if (alone) "alone" else "more"}-$synced"
+            val answered = received("m-in-$n", mapOf("Message-ID" to "<in@example.org>", "References" to "<first@example.org>"))
+            val later = received("m-later-$n", mapOf("Message-ID" to "<later@example.org>"))
+            val draftId = "d0000000-0000-4000-8000-0000000000${50 + sent.size}"
+            fun reply(rev: Long) = store.saveDraftIfNewer(DraftNode(id = draftId, rev = rev, account = acct, kind = "reply", route = "reply:t", inReplyTo = answered, to = "tess@example.org", subject = "Re: Lunch", html = "<p>$rev</p>", open = true, modifiedAt = 0))
+            reply(1)
+            mail.remove("m-in-$n")
+            // Synced: the store knows it is gone; not yet: Gmail says so as it is asked.
+            store.deleteMessages(listOfNotNull(answered.takeIf { synced }, later.takeIf { alone }))
+            reply(2)
+            threads.clear()
+            if (synced) {
+                uploader().round(all = true)
+                assertEquals(listOf(if (alone) null else "gt-tess"), threads)
+                val copied = drafts.values.single().second
+                assertTrue("\r\nIn-Reply-To: <in@example.org>\r\nReferences: <first@example.org>\r\n <in@example.org>\r\n" in copied, copied)
+            }
+            outbox().send(acct, SendRequest(to = "tess@example.org", subject = "Re: Lunch", text = "Hi", html = "<p>Hi</p>", sendId = "0b5b1a52-6c6e-4c1f-$n", draft = draftId, inReplyTo = answered))
+            // Through its copy when it has one; plainly when not.
+            if (synced) assertEquals(List(2) { if (alone) null else "gt-tess" }, threads)
+            else plainSends.single().let { (raw, thread) ->
+                plainSends.clear()
+                assertEquals(if (alone) null else "gt-tess", thread)
+                assertTrue("\r\nIn-Reply-To: <in@example.org>\r\nReferences: <first@example.org>\r\n <in@example.org>\r\n" in raw, raw)
+            }
+            store.removeDraft(draftId, DraftTombstoneNode.SENT)
+            store.deleteMessages(listOf(answered, later))
+        }
+        assertEquals(4, sent.size)
     }
 
     @Test

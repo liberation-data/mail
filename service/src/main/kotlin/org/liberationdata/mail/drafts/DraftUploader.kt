@@ -6,6 +6,7 @@ import org.liberationdata.mail.gmail.Ids
 import org.liberationdata.mail.gmail.Outgoing
 import org.liberationdata.mail.gmail.OutgoingMessage
 import org.liberationdata.mail.html.HtmlSafety
+import org.liberationdata.mail.store.Answered
 import org.liberationdata.mail.store.DraftCopyNode
 import org.liberationdata.mail.store.DraftNode
 import org.liberationdata.mail.store.DraftTombstoneNode
@@ -367,8 +368,8 @@ class DraftUploader(
         return answered(d)?.messageId == named && Outgoing.messageId(named) == "<$named>"
     }
 
-    /** The message [d] answers, if this account holds it. */
-    private fun answered(d: DraftNode): MessageNode? = d.inReplyTo?.let { store.messages(listOf(it)).firstOrNull()?.takeIf { m -> m.account == account } }
+    /** What [d] says of the message it answers, if this account holds it, or did. */
+    private fun answered(d: DraftNode): Answered? = d.inReplyTo?.let { store.answered(account, it, d) }
 
     /**
      * Each closed draft whose copy is up to date, checked: one changed or sent elsewhere was finished there, so it goes
@@ -426,8 +427,7 @@ class DraftUploader(
             messageId = messageId,
             draft = true,
         )
-        val thread = reply?.let { store.thread(it.threadId)?.providerId }
-        return CopyMessage(Outgoing.rfc5322(message).toByteArray(StandardCharsets.UTF_8), thread)
+        return CopyMessage(Outgoing.rfc5322(message).toByteArray(StandardCharsets.UTF_8), reply?.thread)
     }
 
     private companion object {
