@@ -1,0 +1,118 @@
+package org.liberationdata.mail.contacts
+
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertTrue
+
+/** Who is suggested for what is typed, best first, from sources of made-up people. */
+class ContactBookTest {
+    private val now = 1_800_000_000_000L
+    private val day = 86_400_000L
+    private val all = setOf("gmail:me@example.com")
+    private val me = setOf("me@example.com")
+
+    private fun source(vararg people: Contact) = object : ContactSource {
+        val held = people.toList()
+        override fun people(accounts: Set<String>) = held
+    }
+
+    private fun who(name: String?, email: String, written: Int = 1, heard: Int = 0, days: Int = 1) =
+        Contact(listOfNotNull(name), listOf(email), written, heard, now - days * day)
+
+    private fun ContactBook.emails(typed: String, not: Set<String> = emptySet()) = suggest(typed, all, me, not, now = now).map { it.email }
+
+    @Test
+    fun `what is typed starts a word of the name, the address or its domain, with no case or accents`() {
+        val book = ContactBook(listOf(source(who("Zoë Ångström-O'Brien", "zoe.work@mail.northwind.example"))))
+        val found = listOf("zoe.work@mail.northwind.example")
+        for (typed in listOf("z", "zoe", "ZOË", "zoe\u0308", "ang", "Ång", "brien", "o'b", "angstrom-o", "work", "zoe.w", "mail.n", "north", "@mail", "zoe.work@mail.northwind.example", "ang zoe", "zoe north")) {
+            assertEquals(found, book.emails(typed), typed)
+        }
+        // Not the middle of a word, not the ending everyone's address has, nor nothing at all.
+        for (typed in listOf("oe", "rien", "wind", "example", "", "  ", ".", "@", "zoe bob")) assertEquals(emptyList(), book.suggest(typed, all, own = emptySet(), now = now), typed)
+    }
+
+    @Test
+    fun `an ending of two parts starts no word either, and letters Unicode doesn't take apart are folded`() {
+        val book = ContactBook(listOf(source(who("Søren Łuk Groß", "s@harbour.co.uk"), who("김민준", "k@example.org"))))
+        assertEquals(emptyList(), book.emails("co"))
+        assertEquals(listOf("s@harbour.co.uk"), book.emails("harbour.co"))
+        for (typed in listOf("soren", "luk", "gross", "SØR")) assertEquals(listOf("s@harbour.co.uk"), book.emails(typed), typed)
+        assertEquals(listOf("k@example.org"), book.emails("김"))
+    }
+
+    @Test
+    fun `those written to first, then often and lately before rarely and long ago, six at most`() {
+        val book = ContactBook(listOf(source(
+            who("Ann Heard", "heard@example.org", written = 0, heard = 900, days = 0),
+            who("Ann Long", "long@example.org", written = 200, days = 1800),
+            who("Ann Often", "often@example.org", written = 40, days = 3),
+            who("Ann Once", "once@example.org", written = 1, days = 3),
+            who("Ann Year", "year@example.org", written = 1, days = 400),
+        )))
+        assertEquals(listOf("often", "once", "long", "year", "heard").map { "$it@example.org" }, book.emails("ann"))
+        val many = ContactBook(listOf(source(*(1..20).map { who("Ann $it", "a$it@example.org", written = it) }.toTypedArray())))
+        assertEquals((20 downTo 15).map { "a$it@example.org" }, many.emails("ann"))
+    }
+
+    @Test
+    fun `not who is in the field already, and oneself only when no one else matches`() {
+        val book = ContactBook(listOf(source(who("Mel", "mel@example.org"), who("Me", "me@example.com", written = 50))))
+        assertEquals(listOf("mel@example.org"), book.emails("me"))
+        assertEquals(listOf("me@example.com"), book.emails("me", not = setOf("mel@example.org")))
+        assertEquals(emptyList(), book.emails("me", not = setOf("mel@example.org", "me@example.com")))
+        // One's own address is known though nothing was ever sent to it.
+        assertEquals(listOf(Suggestion(null, "me@example.com")), ContactBook(listOf(source())).suggest("me", all, me, now = now))
+    }
+
+    @Test
+    fun `places are merged by address - the first's name, what each knows added up, and every address of a person`() {
+        val mail = source(who("ada l", "ada@example.org", written = 2), who("Ada at work", "ada@work.example", written = 1), who("Adam", "adam@example.org", written = 4))
+        val kept = source(Contact(listOf("Ada Lindqvist"), listOf("ada@example.org", "ada@home.example")))
+        val found = ContactBook(listOf(kept, mail)).suggest("ada", all, me, now = now)
+        assertEquals(
+            listOf(Suggestion("Adam", "adam@example.org"), Suggestion("Ada Lindqvist", "ada@example.org"), Suggestion("Ada at work", "ada@work.example"), Suggestion("Ada Lindqvist", "ada@home.example")),
+            found,
+        )
+        // Two accounts' mail with one person: counted together, the latest name first.
+        val two = source(who("Bo", "bo@example.org", written = 3, days = 9), who("Bo Berg", "bo@example.org", written = 3, days = 2), who("Bob", "bob@example.org", written = 5, days = 2))
+        assertEquals(listOf(Suggestion("Bo Berg", "bo@example.org"), Suggestion("Bob", "bob@example.org")), ContactBook(listOf(two)).suggest("bo", all, me, now = now))
+    }
+
+    @Test
+    fun `someone found by an older name is shown by it`() {
+        val book = ContactBook(listOf(source(Contact(listOf("Ada Berg", "Ada Lindqvist"), listOf("ada@example.org"), 1, 1, now))))
+        assertEquals(listOf(Suggestion("Ada Berg", "ada@example.org")), book.suggest("ada", all, me, now = now))
+        assertEquals(listOf(Suggestion("Ada Lindqvist", "ada@example.org")), book.suggest("lind", all, me, now = now))
+    }
+
+    @Test
+    fun `a source's new list is seen at once`() {
+        var held = listOf(who("Ada", "ada@example.org"))
+        val book = ContactBook(listOf(object : ContactSource { override fun people(accounts: Set<String>) = held }))
+        assertEquals(emptyList(), book.emails("bo"))
+        held = held + who("Bo", "bo@example.org")
+        assertEquals(listOf("bo@example.org"), book.emails("bo"))
+    }
+
+    @Test
+    fun `an answer just after new mail comes at once among 10,000 people`() {
+        var held = (1..10_000).map { who("Zoë Ångström $it", "person$it@example.org", written = it % 50) }
+        val book = ContactBook(listOf(object : ContactSource { override fun people(accounts: Set<String>) = held }))
+        book.emails("a")
+        val took = (1..21).map { i ->
+            held = held + who("Ada $i", "ada$i@example.net", written = 500)
+            val start = System.nanoTime()
+            assertEquals("ada$i@example.net", book.emails("ada $i").single())
+            (System.nanoTime() - start) / 1_000_000
+        }.sorted()
+        // The middle one: a busy machine may hold up a few.
+        assertTrue(took[10] < 50, "took $took ms")
+    }
+
+    @Test
+    fun `what the app puts in the field (people_test_ts) is read back as it was meant, a comma left at its end too`() {
+        val read = org.liberationdata.mail.gmail.Addresses.parse("""Dr. Ada O'Brien-Lee <a@example.org>, "Lindqvist, Ada \"Ace\"" <b@example.org>, "Zoë" <z@example.org>, c@example.org, "Ada, \"x\" <L>; (=:" <d@example.org>, """)
+        assertEquals(listOf("Dr. Ada O'Brien-Lee" to "a@example.org", "Lindqvist, Ada \"Ace\"" to "b@example.org", "Zoë" to "z@example.org", null to "c@example.org", "Ada, \"x\" <L>, (=:" to "d@example.org"), read.map { it.name to it.email })
+    }
+}

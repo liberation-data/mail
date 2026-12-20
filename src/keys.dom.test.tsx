@@ -8,7 +8,7 @@ const native = globalThis as { mailNative?: unknown }
 const press = (key: string, more: object = {}) =>
   act(() => void fireEvent.keyDown(document.activeElement ?? document.body, { key, code: `Key${key.toUpperCase()}`, ctrlKey: true, ...more }))
 const menu = () => screen.queryAllByRole('menu').length
-const composes = () => screen.queryAllByRole('textbox', { name: 'To' }).length
+const composes = () => screen.queryAllByRole('combobox', { name: 'To' }).length
 
 describe('in the desktop app', () => {
   const close = vi.fn()

@@ -1,0 +1,138 @@
+package org.liberationdata.mail.contacts
+
+import org.liberationdata.mail.gmail.GmailMessage
+import org.liberationdata.mail.gmail.Ids
+import org.liberationdata.mail.gmail.Mapping
+import org.liberationdata.mail.store.AccountNode
+import org.liberationdata.mail.store.MailStore
+import java.nio.file.Files
+import java.util.concurrent.atomic.AtomicLong
+import kotlin.test.AfterTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertSame
+import kotlin.test.assertTrue
+
+/** Who the mail knows, over a temp store of made-up mail. */
+class MailContactsTest {
+    private val store = MailStore(Files.createTempDirectory("mail-contacts-test").resolve("mail.db"))
+    private val acct = Ids.account("me@example.com")
+    private val work = Ids.account("work@example.com", "imap")
+    private val now = AtomicLong(1_000_000)
+    private val mail = MailContacts(store, clock = now::get)
+
+    init {
+        for (a in listOf(acct, work)) store.saveAccount(AccountNode(id = a, provider = Ids.providerOf(a), email = Ids.emailOf(a)))
+    }
+
+    @AfterTest
+    fun close() {
+        mail.close()
+        store.close()
+    }
+
+    private fun message(id: String, at: Long, from: String, to: String = "me@example.com", cc: String? = null, labels: List<String> = listOf("INBOX"), account: String = acct) =
+        Mapping.parse(account, GmailMessage(id, "t$id", labels, "", at, 1, "text/plain", buildMap { put("from", from); put("to", to); cc?.let { put("cc", it) }; put("subject", "About $id") }))
+
+    private fun came(id: String, at: Long, from: String, vararg labels: String = arrayOf("INBOX"), account: String = acct) =
+        store.saveFetched(account, listOf(message(id, at, from, labels = labels.toList(), account = account)))
+
+    private fun sent(id: String, at: Long, to: String, cc: String? = null, account: String = acct, vararg labels: String = arrayOf("SENT")) =
+        store.saveFetched(account, listOf(message(id, at, "Me <${Ids.emailOf(account)}>", to, cc, labels.toList(), account)))
+
+    private fun people(vararg accounts: String = arrayOf(acct)) = mail.people(accounts.toSet()).groupBy { it.addresses.single() }
+    private fun known(email: String): Contact? = people()[email]?.single()
+
+    @Test
+    fun `who was written to, To and Cc, and who wrote, how often and when last`() {
+        came("1", 100, "Ada L <ada@example.org>")
+        came("2", 300, "Ada Lindqvist <ada@example.org>")
+        sent("3", 200, "Ada <ada@example.org>, Bo <bo@example.net>", cc = "cy@example.net")
+        sent("4", 250, "bo@example.net")
+        // Last: when one last went, not came. Her names are her own, the latest first, not what To called her.
+        assertEquals(Contact(listOf("Ada Lindqvist", "Ada L"), listOf("ada@example.org"), written = 1, heard = 2, last = 200), known("ada@example.org"))
+        assertEquals(Contact(listOf("Bo"), listOf("bo@example.net"), written = 2, heard = 0, last = 250), known("bo@example.net"))
+        assertEquals(Contact(emptyList(), listOf("cy@example.net"), written = 1, heard = 0, last = 200), known("cy@example.net"))
+        // Nor is sent mail heard from oneself.
+        assertFalse("me@example.com" in people())
+    }
+
+    @Test
+    fun `not who is only in Quiet or Spam, or writes as a machine or a list, unless written to`() {
+        val machines = listOf("no-reply@shop.example", "alerts+noreply@shop.example", "do_not_reply@shop.example", "bounces+8=x@shop.example", "mailer-daemon@example.org", "notifications@gitforge.example", "dev-request@example.org", "team@lists.example.org", "x@googlegroups.com")
+        machines.forEachIndexed { i, a -> came("m$i", 100, a) }
+        came("q", 100, "News <news@example.org>", "INBOX", "CATEGORY_PROMOTIONS")
+        came("u", 100, "Updates <updates@example.org>", "CATEGORY_UPDATES")
+        came("s", 100, "Spam <spam@example.org>", "SPAM")
+        // The same as people.test.ts has.
+        val persons = setOf("nora.reply@example.org", "ada@example.org", "owner@shop.example")
+        persons.forEachIndexed { i, a -> came("d$i", 100, a) }
+        assertEquals(persons, people().keys)
+        sent("1", 200, "news@example.org, spam@example.org, no-reply@shop.example")
+        // A draft is written to no one yet, and what Spam says I sent I didn't.
+        sent("2", 200, "draft@example.org", labels = arrayOf("DRAFT"))
+        sent("3", 200, "junk@example.org", labels = arrayOf("SENT", "SPAM"))
+        assertEquals(persons + setOf("news@example.org", "spam@example.org", "no-reply@shop.example"), people().keys)
+    }
+
+    @Test
+    fun `nor an address Mail wouldn't send to, or with something in it that doesn't show`() {
+        sent("1", 100, "root@localhost, a\u202Eb@example.org, ok@example.org")
+        assertEquals(setOf("ok@example.org"), people().keys)
+    }
+
+    @Test
+    fun `mail that comes after the first look counts at once, and the list is the same one while none does`() {
+        came("1", 100, "Ada <ada@example.org>")
+        assertEquals(setOf("ada@example.org"), people().keys)
+        assertSame(mail.people(setOf(acct)), mail.people(setOf(acct)))
+        came("2", 200, "Bo <bo@example.net>")
+        sent("3", 300, "Ada <ada@example.org>")
+        sent("3", 300, "Ada <ada@example.org>") // The same one again, as a sync may bring it: once.
+        assertEquals(setOf("ada@example.org", "bo@example.net"), people().keys)
+        assertEquals(listOf(0 to 1, 1 to 0), people()["ada@example.org"]!!.map { it.written to it.heard })
+    }
+
+    @Test
+    fun `old mail a sync brings, and what was deleted, are seen once the whole is read again, behind the answers`() {
+        came("1", 100, "Ada <ada@example.org>")
+        came("2", 200, "Bo <bo@example.net>")
+        people()
+        came("0", 50, "Cy <cy@example.net>")
+        store.deleteMessages(listOf(Ids.message(acct, "1")))
+        assertEquals(setOf("ada@example.org", "bo@example.net"), people().keys)
+        now.addAndGet(60_000)
+        val until = System.nanoTime() + 10_000_000_000
+        while (people().keys != setOf("cy@example.net", "bo@example.net")) {
+            assertTrue(System.nanoTime() < until, "not read again: ${people().keys}")
+            Thread.sleep(10)
+        }
+    }
+
+    @Test
+    fun `someone is called what they call themselves, not what another calls them - just after new mail, and in another account`() {
+        came("1", 100, "Ada Lindqvist <ada@example.org>")
+        fun names() = people(acct, work)["ada@example.org"]!!.flatMap { it.names }
+        assertEquals(listOf("Ada Lindqvist"), names())
+        // A third party's name for her comes, then mail goes to her: by this account, and by the other.
+        came("2", 200, "Bo <bo@example.net>")
+        sent("3", 300, "Harbour Bank <ada@example.org>")
+        assertEquals(listOf("Ada Lindqvist"), names())
+        sent("4", 400, "Harbour Bank <ada@example.org>", account = work)
+        assertEquals(listOf("Ada Lindqvist"), names())
+    }
+
+    @Test
+    fun `every account's people, and an account no longer asked for takes its own with it`() {
+        came("1", 100, "Ada <ada@example.org>")
+        came("2", 100, "Bo <bo@example.net>", account = work)
+        sent("3", 100, "ada@example.org", account = work)
+        assertEquals(setOf("ada@example.org", "bo@example.net"), people(acct, work).keys)
+        assertSame(mail.people(setOf(acct, work)), mail.people(setOf(acct, work)))
+        assertEquals(setOf("ada@example.org"), people(acct).keys)
+        store.removeAccount(work)
+        assertEquals(setOf("ada@example.org"), people(acct).keys)
+        assertEquals(emptySet(), people(work).keys)
+    }
+}
