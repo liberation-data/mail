@@ -1,0 +1,344 @@
+/*
+ * New versions (#20): finds out that there is one, the same way on every platform, and says how this copy of Mail gets
+ * it. On a Mac and Windows it is downloaded, then installed when the person asks (updater.cjs, quit.cjs); on Linux Mail
+ * downloads and installs nothing: it shows the command for how it was installed, or a link. Apart from main.cjs, which
+ * needs Electron, so a test can drive it (updates.test.mjs).
+ *
+ * What comes from the network is only ever compared: a version must be three plain numbers, and every link and command
+ * is built here from it.
+ */
+'use strict';
+
+const fs = require('fs');
+const path = require('path');
+const zlib = require('zlib');
+
+const REPO = 'https://github.com/liberation-data/mail';
+/** GitHub's latest published release: never a draft or a pre-release. */
+const LATEST = 'https://api.github.com/repos/liberation-data/mail/releases/latest';
+const PACKAGE = 'liberation-mail';
+/** The house's package repositories, for dnf and zypper (/rpm) and apt (/deb). */
+const PACKAGES_HOST = 'packages.liberation-data.com';
+
+/** The first look, once Mail has settled, then one a day. Whether a day has passed is asked each hour: a computer sleeps. */
+const FIRST_MS = 60_000;
+const DAY_MS = 24 * 3600_000;
+const HOUR_MS = 3600_000;
+
+/** 'v1.2.3' or '1.2.3' as '1.2.3'; null for anything else, so nothing else is ever put in a command or a link. */
+function parseVersion(text) {
+  const at = typeof text === 'string' ? /^v?((?:0|[1-9]\d{0,4})(?:\.(?:0|[1-9]\d{0,4})){2})$/.exec(text) : null;
+  return at ? at[1] : null;
+}
+
+/** Whether version a comes after b. Both as parseVersion gives them; false when either isn't a version. */
+function newer(a, b) {
+  if (!parseVersion(a) || !parseVersion(b)) return false;
+  const [x, y] = [a, b].map(v => parseVersion(v).split('.').map(Number));
+  const at = x.findIndex((n, i) => n !== y[i]);
+  return at >= 0 && x[at] > y[at];
+}
+
+/**
+ * The file of a release that each kind of copy takes, by process.arch: the names electron-builder gives them (package.json
+ * artifactName). On a Mac and Windows the list electron-updater reads, which names the file and its SHA-512.
+ */
+const FILES = {
+  rpm: { x64: 'liberation-mail-linux-x86_64.rpm', arm64: 'liberation-mail-linux-aarch64.rpm' },
+  deb: { x64: 'liberation-mail-linux-amd64.deb', arm64: 'liberation-mail-linux-arm64.deb' },
+  appimage: { x64: 'liberation-mail-linux-x86_64.AppImage', arm64: 'liberation-mail-linux-arm64.AppImage' },
+  mac: { arm64: 'latest-mac.yml' },
+  win: { x64: 'latest.yml' },
+};
+
+const releasePage = version => `${REPO}/releases/tag/v${version}`;
+const releaseFolder = version => `${REPO}/releases/download/v${version}`;
+
+/**
+ * How this copy of Mail was installed: { kind, arch, tool }. kind: 'mac', 'win', 'rpm', 'deb', 'appimage', or 'other' (an
+ * unpacked folder). tool: what installs a package here, 'dnf', 'zypper' or 'apt'; null when none of them does. No package manager is asked.
+ *
+ * electron-builder writes resources/package-type into the rpm and the deb. An AppImage runs from where it mounted itself
+ * ($APPDIR); $APPIMAGE alone may come from another AppImage that started this Mail, a terminal say.
+ */
+function installedAs({ platform = process.platform, arch = process.arch, env = process.env, execPath = process.execPath, resourcesPath = process.resourcesPath, read = readText, exists = fs.existsSync } = {}) {
+  if (platform === 'darwin') return { kind: 'mac', arch, tool: null };
+  if (platform === 'win32') return { kind: 'win', arch, tool: null };
+  if (platform !== 'linux') return { kind: 'other', arch, tool: null };
+  if (env.APPIMAGE && env.APPDIR && execPath.startsWith(`${env.APPDIR.replace(/\/+$/, '')}/`)) return { kind: 'appimage', arch, tool: null };
+  const type = (read(path.join(resourcesPath, 'package-type')) ?? '').trim();
+  if (type === 'deb') return { kind: 'deb', arch, tool: exists('/usr/bin/apt') ? 'apt' : null };
+  if (type !== 'rpm') return { kind: 'other', arch, tool: null };
+  // An image-based system (Silverblue) has dnf, which can't change what the system is made of.
+  if (exists('/run/ostree-booted')) return { kind: 'rpm', arch, tool: null };
+  // openSUSE may have dnf too, and Fedora zypper: the system's own first.
+  const suse = /^ID(_LIKE)?=.*suse/m.test(read('/etc/os-release') ?? '');
+  const tool = (suse ? ['zypper', 'dnf'] : ['dnf', 'zypper']).find(name => exists(`/usr/bin/${name}`)) ?? null;
+  return { kind: 'rpm', arch, tool };
+}
+
+function readText(file) {
+  try {
+    return fs.readFileSync(file, 'utf8');
+  } catch {
+    return null;
+  }
+}
+
+/** The text of the files in a folder whose names end so; none when it can't be read. */
+function readFolder(dir, ending) {
+  try {
+    return fs.readdirSync(dir).filter(name => ending.test(name)).map(name => readText(path.join(dir, name)) ?? '');
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Whether the house's package repository is set up for this tool, and on: by its address in the files dnf, zypper and
+ * apt read. `folder(dir, ending)` gives the files' text (readFolder), `read(file)` one file's.
+ */
+function repositorySetUp(tool, { folder = readFolder, read = readText } = {}) {
+  const ours = text => new RegExp(`\\bhttps?://${PACKAGES_HOST.replaceAll('.', '\\.')}(?=[/\\s]|$)`, 'm').test(text);
+  // Comments say the address too.
+  const bare = text => text.replace(/^\s*[#;].*$/gm, '');
+  if (tool === 'apt') {
+    const lines = [read('/etc/apt/sources.list') ?? '', ...folder('/etc/apt/sources.list.d', /\.list$/)].flatMap(text => bare(text).split('\n'));
+    if (lines.some(line => /^\s*deb\s/.test(line) && ours(line))) return true;
+    const stanzas = folder('/etc/apt/sources.list.d', /\.sources$/).flatMap(text => bare(text).split(/\n\s*\n/));
+    return stanzas.some(stanza => ours(stanza) && !/^Enabled:\s*(no|false|0|off)\s*$/im.test(stanza));
+  }
+  const dir = { dnf: '/etc/yum.repos.d', zypper: '/etc/zypp/repos.d' }[tool];
+  if (!dir) return false;
+  const sections = folder(dir, /\.repo$/).flatMap(text => bare(text).split(/^(?=\s*\[)/m));
+  return sections.some(section => ours(/^\s*baseurl\s*=.*(?:\n[ \t]+.*)*/m.exec(section)?.[0] ?? '') && !/^\s*enabled\s*=\s*(0|no|false|off)\s*$/im.test(section));
+}
+
+const PRIMARY = /href="(repodata\/[0-9a-f]{32,128}-primary\.xml\.(gz|zst))"/;
+/** The most an unpacked package list may hold. */
+const LIST_MAX = { maxOutputLength: 64 * 1024 * 1024 };
+
+/**
+ * Whether the house's package repository offers Mail in this version for this computer: it is set up by someone who has
+ * only Fornax4j Studio too, and a release may reach it later than GitHub, when its command would find nothing.
+ * `get(url)` gives a Buffer.
+ */
+async function repositoryOffers(version, { tool, arch }, get) {
+  const base = `https://${PACKAGES_HOST}`;
+  if (tool === 'apt') {
+    const list = (await get(`${base}/deb/dists/stable/main/binary-${arch === 'arm64' ? 'arm64' : 'amd64'}/Packages`)).toString('utf8');
+    return list.split(/\n\s*\n/).some(one => new RegExp(`^Package: ${PACKAGE}$`, 'm').test(one) && new RegExp(`^Version: ${version.replaceAll('.', '\\.')}(-\\S+)?$`, 'm').test(one));
+  }
+  const at = PRIMARY.exec((await get(`${base}/rpm/repodata/repomd.xml`)).toString('utf8'));
+  if (!at) return false;
+  const packed = await get(`${base}/rpm/${at[1]}`);
+  const list = (at[2] === 'gz' ? zlib.gunzipSync(packed, LIST_MAX) : zlib.zstdDecompressSync(packed, LIST_MAX)).toString('utf8');
+  const cpu = arch === 'arm64' ? 'aarch64' : 'x86_64';
+  return list.split('<package ').some(one => one.includes(`<name>${PACKAGE}</name>`) && one.includes(`<arch>${cpu}</arch>`) && one.includes(` ver="${version}"`));
+}
+
+/**
+ * How this copy of Mail gets a version: { how, command, download, page }.
+ * how: 'restart' (downloaded here, installed on a restart), 'command' (one to copy and run in a terminal) or 'download'.
+ * `files`: the names of the release's files; a kind whose file isn't there gets the release's page.
+ * `inRepository`: the package repository is set up here and has this version.
+ */
+function howToGet(version, { kind, arch, tool }, { files = [], inRepository = false } = {}) {
+  if (!version || parseVersion(version) !== version) throw new Error('Not a version');
+  const page = releasePage(version);
+  const file = FILES[kind]?.[arch];
+  if (!file || !files.includes(file)) return { how: 'download', command: null, download: page, page };
+  if (kind === 'mac' || kind === 'win') return { how: 'restart', command: null, download: page, page };
+  const download = `${releaseFolder(version)}/${file}`;
+  const command = {
+    dnf: inRepository ? `sudo dnf upgrade --refresh ${PACKAGE}` : `sudo dnf install ${download}`,
+    // The packages on GitHub aren't signed (the repository's are): dnf takes one named by its link, zypper asks to be told.
+    zypper: inRepository ? `sudo zypper refresh && sudo zypper update ${PACKAGE}` : `sudo zypper install --allow-unsigned-rpm ${download}`,
+    // In /tmp, where apt's own user can read it: from a home folder apt warns that it can't.
+    apt: inRepository ? `sudo apt update && sudo apt install --only-upgrade ${PACKAGE}` : `wget -O /tmp/${PACKAGE}.deb ${download} && sudo apt install /tmp/${PACKAGE}.deb`,
+  }[tool];
+  return command ? { how: 'command', command, download, page } : { how: 'download', command: null, download, page };
+}
+
+/** GitHub's answer about its latest release as { version, files }; null when it isn't one to offer. */
+function readRelease(body) {
+  if (!body || typeof body !== 'object' || body.draft !== false || body.prerelease !== false) return null;
+  const version = parseVersion(body.tag_name);
+  if (!version) return null;
+  // One still uploading, or whose upload was cut off, can't be had.
+  const files = Array.isArray(body.assets) ? body.assets.filter(a => (a?.state ?? 'uploaded') === 'uploaded').map(a => a?.name).filter(name => typeof name === 'string') : [];
+  return { version, files };
+}
+
+/** The choices kept between runs, in a file of their own: { automatic, putAway }. Anything else in it is ignored. */
+function createChoices(file, { log = () => {} } = {}) {
+  let kept = { automatic: true, putAway: null };
+  try {
+    const read = JSON.parse(readText(file) ?? '{}');
+    kept = { automatic: read?.automatic !== false, putAway: parseVersion(read?.putAway) };
+  } catch {
+    log('The choices about updates could not be read; starting from the usual ones');
+  }
+  return {
+    get automatic() {
+      return kept.automatic;
+    },
+    get putAway() {
+      return kept.putAway;
+    },
+    set(next) {
+      kept = { ...kept, ...next };
+      try {
+        fs.writeFileSync(file, `${JSON.stringify(kept)}\n`, { mode: 0o600 });
+      } catch (error) {
+        log('The choices about updates could not be kept:', error.message);
+      }
+    },
+  };
+}
+
+/**
+ * Follows new versions for the page (state, changed). `version`: this Mail's. `installed`: installedAs. `get(url)`: the
+ * request, a promise of a Buffer. `installer`: on a Mac and Windows, updater.cjs's { download, forget }.
+ *
+ * A failure nobody asked about is only logged. One check at a time, and one download; a version put away isn't
+ * announced again (Settings still has it).
+ */
+function createUpdates({ version, installed, get, choices, installer = null, setUp = repositorySetUp, changed = () => {}, log = () => {}, now = Date.now, timers = { setTimeout, setInterval, clearTimeout, clearInterval } }) {
+  let found = null; // { version, how, command, download, page, stage, percent }
+  let error = null;
+  let checkedAt = null;
+  let tried = null;
+  let checking = null;
+  let asked = false;
+  const running = [];
+
+  const state = () => ({
+    version,
+    automatic: choices.automatic,
+    checking: checking !== null && asked,
+    checkedAt,
+    error,
+    update: found && { ...found },
+    // Once it can be had: a download under way shows in Settings only.
+    announce: found !== null && choices.putAway !== found.version && (found.how !== 'restart' || ['ready', 'restarting', 'stuck'].includes(found.stage)),
+  });
+  const tell = () => changed(state());
+  const stage = (of, next) => {
+    if (found !== of) return;
+    Object.assign(found, next);
+    tell();
+  };
+
+  /** A newer version's file, in the background. One that failed is tried again at the next check. */
+  async function download(it) {
+    stage(it, { stage: 'downloading', percent: 0 });
+    log(`Downloading version ${it.version}`);
+    try {
+      await installer.download(it.version, releaseFolder(it.version), percent => {
+        const whole = Math.max(0, Math.min(100, Math.floor(percent)));
+        if (whole !== it.percent) stage(it, { percent: whole });
+      });
+      log(`Version ${it.version} is downloaded`);
+      stage(it, { stage: 'ready' });
+    } catch (failure) {
+      log(`Version ${it.version} could not be downloaded:`, failure.message);
+      stage(it, { stage: 'failed' });
+    }
+  }
+
+  async function look() {
+    const release = readRelease(JSON.parse((await get(LATEST)).toString('utf8')));
+    if (!release) throw new Error('The latest release is not one Mail can read');
+    if (!newer(release.version, version)) {
+      log(`No newer version: the latest is ${release.version}`);
+      found = null;
+      return;
+    }
+    const same = found?.version === release.version;
+    // Downloaded, on its way, or restarting into it: left as it is.
+    if (found?.how === 'restart' && (['downloading', 'restarting'].includes(found.stage) || (same && found.stage === 'ready'))) return;
+    let inRepository = false;
+    if (installed.tool && setUp(installed.tool)) {
+      inRepository = await repositoryOffers(release.version, installed, get).catch(failure => {
+        log('The package repository could not be asked:', failure.message);
+        return false;
+      });
+    }
+    const way = howToGet(release.version, installed, { files: release.files, inRepository });
+    if (way.how === 'restart' && !installer) way.how = 'download';
+    if (!same) log(`Version ${release.version} is available (${way.how})`);
+    const it = { version: release.version, ...way, stage: null, percent: null };
+    found = it;
+    if (it.how === 'restart') void download(it);
+  }
+
+  const api = {
+    state,
+    /** Asks now. `byHand`: the person did, so a failure is said. */
+    check({ byHand = false } = {}) {
+      if (byHand) {
+        asked = true;
+        error = null;
+      }
+      checking ??= (async () => {
+        tried = now();
+        try {
+          await look();
+          checkedAt = now();
+          error = null;
+        } catch (failure) {
+          log('Could not check for a new version:', failure.message);
+          if (asked) error = 'unreachable';
+          // Again at the next hour, not the next day: a computer that wakes may not be online yet.
+          tried = null;
+        } finally {
+          checking = null;
+          asked = false;
+          tell();
+        }
+      })();
+      tell();
+      return checking;
+    },
+    /** Once, as the app starts. */
+    start() {
+      const due = () => choices.automatic && (tried === null || now() - tried >= DAY_MS) && void api.check();
+      running.push(timers.setTimeout(() => {
+        due();
+        running.push(timers.setInterval(due, HOUR_MS));
+        running.at(-1)?.unref?.();
+      }, FIRST_MS));
+      running[0]?.unref?.();
+    },
+    stop() {
+      for (const timer of running.splice(0)) {
+        timers.clearTimeout(timer);
+        timers.clearInterval(timer);
+      }
+    },
+    setAutomatic(on) {
+      choices.set({ automatic: on === true });
+      tell();
+    },
+    /** Not now: this version isn't announced again. */
+    putAway() {
+      if (!found) return;
+      choices.set({ putAway: found.version });
+      tell();
+    },
+    /** Restart to update was chosen, or not gone through with ('ready'), or couldn't be done ('stuck'). */
+    restarting(next = 'restarting') {
+      // Any quit called off says 'ready': one that couldn't be installed still can't.
+      if (next === 'ready' && found?.stage !== 'restarting') return;
+      if (found?.how === 'restart' && ['ready', 'restarting', 'stuck'].includes(found.stage)) stage(found, { stage: next });
+    },
+    /** Whether a version waits to be installed on a restart. */
+    get ready() {
+      return found?.how === 'restart' && (found.stage === 'ready' || found.stage === 'stuck');
+    },
+  };
+  return api;
+}
+
+module.exports = { DAY_MS, FILES, FIRST_MS, HOUR_MS, LATEST, PACKAGES_HOST, createChoices, createUpdates, howToGet, installedAs, newer, parseVersion, readRelease, repositoryOffers, repositorySetUp };

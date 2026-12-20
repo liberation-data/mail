@@ -23,6 +23,11 @@ name: Release
 #   runtime, so it starts, but Gatekeeper asks before the first open of a download.
 # - Windows: unsigned for now (no certificate), so SmartScreen warns (More info › Run anyway).
 # - Linux: the packages aren't signed here; the package repository signs what it serves.
+#
+# UPDATES (#20, docs/DESKTOP.md "Updates"): a Mac and Windows copy of Mail updates itself from the published release, so
+# the Mac and Windows legs also give what electron-updater reads: latest-mac.yml and latest.yml (the version, and the
+# zip's or the installer's name, size and SHA-512) and a .blockmap of each (what changed, to download less). Linux copies
+# only say that there is a version, and need none.
 
 on:
   push:
@@ -128,6 +133,8 @@ jobs:
             files: |
               release/*.dmg
               release/*.zip
+              release/*.zip.blockmap
+              release/latest-mac.yml
             tests: false
           - name: win-x64
             runner: windows-2025
@@ -135,6 +142,8 @@ jobs:
             app: release/win-unpacked/Liberation Mail.exe
             files: |
               release/*.exe
+              release/*.exe.blockmap
+              release/latest.yml
             tests: false
     env:
       VERSION: ${{ needs.plan.outputs.version }}
@@ -562,6 +571,32 @@ jobs:
             [ ! -e "$packed" ] || { echo "::error::The packaged app has an oauth-client.json, though none was bundled"; exit 1; }
             echo "The packaged app carries no sign-in client, as none was bundled."
           fi
+
+      # Only what package.json's "files" lists, and the updater on a Mac and Windows alone (#20). A list that only leaves
+      # things out, for one platform, would have electron-builder pack this whole checkout.
+      - name: Check what the app carries
+        env:
+          APP: ${{ matrix.app }}
+        run: |
+          set -euo pipefail
+          dir="$(dirname "$APP")"
+          if [ "$RUNNER_OS" = macOS ]; then app="$dir/../Resources/app"; else app="$dir/resources/app"; fi
+          carried="$(ls -A "$app" | sort | xargs)"
+          [ "$carried" = "electron package.json" ] || { echo "::error::The app carries: $carried"; exit 1; }
+          updater="$([ -f "$app/electron/electron-updater.bundle.cjs" ] && echo yes || echo no)"
+          [ "$updater" = "$([ "$RUNNER_OS" = Linux ] && echo no || echo yes)" ] || { echo "::error::The updater in the app: $updater"; exit 1; }
+          # Loaded by nothing before a person's copy looks for a version: the smoke test looks for none.
+          if [ "$updater" = yes ]; then
+            (cd "$app/electron" && node -e "const u = require('./electron-updater.bundle.cjs'); if (!u.MacUpdater || !u.NsisUpdater) process.exit(1)") || { echo "::error::The updater in the app doesn't load"; exit 1; }
+          fi
+          echo "electron and package.json; the updater: $updater"
+
+      # Made by electron-builder with the zip and the installer, which nothing changes after: the zip's app is signed,
+      # notarized and stapled before it is zipped (the dmg is signed later, and isn't in the list). Checked against the
+      # files as they are released.
+      - name: Check the update list
+        if: runner.os != 'Linux'
+        run: node electron/check-update-files.mjs release "$VERSION"
 
       - name: Upload the installers
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

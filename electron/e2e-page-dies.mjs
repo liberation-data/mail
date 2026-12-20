@@ -26,7 +26,7 @@ const root = join(import.meta.dirname, '..')
 const shots = process.env.MAIL_E2E_SHOTS
 
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms))
-async function until(answer, what, ms = 20000) {
+export async function until(answer, what, ms = 20000) {
   const deadline = Date.now() + ms
   while (Date.now() < deadline) {
     const got = await answer()
@@ -62,10 +62,10 @@ async function inspector(url) {
   return run
 }
 
-async function launch(dir) {
+export async function launch(dir, more = {}) {
   const env = {
     ...process.env, MAIL_DB: join(dir, 'mail.db'), MAIL_TOKEN: join(dir, 'token.json'), MAIL_OAUTH_CLIENT: join(dir, 'client_secret.json'), MAIL_SECRETS: 'file',
-    XDG_CONFIG_HOME: join(dir, 'config'), TMPDIR: dir, GDK_BACKEND: 'x11',
+    XDG_CONFIG_HOME: join(dir, 'config'), TMPDIR: dir, GDK_BACKEND: 'x11', ...more,
   }
   for (const key of ['MAIL_E2E', 'ELECTRON_DEV', 'WAYLAND_DISPLAY']) delete env[key]
   // A profile of its own, set before the app's own code runs: its one-copy lock is there, so it never meets the person's
@@ -82,10 +82,14 @@ async function launch(dir) {
     const at = Date.now()
     await until(() => it.said('Mail quit'), 'Mail quitting')
     const took = Date.now() - at
+    await it.ended()
+    return took
+  }
+  /** Its process gone. */
+  it.ended = async () => {
     it.main.close()
     await Promise.race([it.exited, pause(10000)])
     assert.notEqual(app.exitCode, null, 'the app is gone')
-    return took
   }
   try {
     it.main = await inspector(await until(() => /Debugger listening on (ws:\S+)/.exec(it.output)?.[1], 'the inspector'))

@@ -5,3 +5,4 @@ shots
 electron/ui
 electron/service
 release
+electron/electron-updater.bundle.cjs
