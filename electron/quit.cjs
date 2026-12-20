@@ -142,4 +142,13 @@ function outOfFullScreen(win, { platform = process.platform, timers = { setTimeo
   });
 }
 
-module.exports = { GONE_MS, INSTALL_MS, createQuit, outOfFullScreen, restartToUpdate };
+/**
+ * What Mail prints may have nobody left to read it: the terminal it was started from has closed. Printing then fails, and
+ * as an uncaught exception that is logged, so printed, and fails again, without end: Mail could not quit, and its log
+ * grew without end (#202). The log file has every line all the same.
+ */
+function printsToNobody(streams = [process.stdout, process.stderr]) {
+  for (const stream of streams) stream.on('error', () => {});
+}
+
+module.exports = { GONE_MS, INSTALL_MS, createQuit, outOfFullScreen, printsToNobody, restartToUpdate };

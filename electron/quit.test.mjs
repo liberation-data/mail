@@ -1,4 +1,6 @@
-import { EventEmitter } from 'node:events'
+import { spawn } from 'node:child_process'
+import { EventEmitter, once } from 'node:events'
+import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import guarding from './outbox-guard.cjs'
 import flushing from './draft-flush.cjs'
@@ -372,4 +374,25 @@ describe('quitting, in any order', () => {
     for (let seed = 1; seed <= 1500; seed++) for (const what of await run(seed)) seen.add(what)
     expect([...seen]).toEqual(expect.arrayContaining(['Cancel', 'Quit anyway', 'staging: failed', 'stopping: failed', 'installing']))
   })
+})
+
+describe('started from a terminal that has closed', () => {
+  // As main.cjs logs: each line printed, an uncaught exception's too.
+  const mail = fix => `
+    ${fix ? `require(${JSON.stringify(join(import.meta.dirname, 'quit.cjs'))}).printsToNobody()` : ''}
+    let caught = 0
+    process.on('uncaughtException', error => { if (++caught === 20) process.exit(3); console.error(error) })
+    process.stdin.on('end', () => { let n = 0; setInterval(() => { console.log('a line'); console.error('another'); if (++n === 20) process.exit(caught ? 4 : 0) }, 5) }).resume()
+    console.log('up')`
+  const ends = async fix => {
+    const it = spawn(process.execPath, ['-e', mail(fix)], { stdio: 'pipe' })
+    await once(it.stdout, 'data')
+    it.stdout.destroy()
+    it.stderr.destroy()
+    it.stdin.end()
+    return (await once(it, 'exit'))[0]
+  }
+
+  it('prints to nobody, and goes on to its end', async () => expect(await ends(true)).toBe(0))
+  it('would fail on its own log for ever otherwise', async () => expect(await ends(false)).toBe(3))
 })

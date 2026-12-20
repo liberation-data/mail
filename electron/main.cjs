@@ -13,7 +13,7 @@ const { createOutboxGuard } = require('./outbox-guard.cjs');
 const { createDraftFlush } = require('./draft-flush.cjs');
 const { createOpener } = require('./open-file.cjs');
 const { createPageLife, pageQuestion } = require('./page-life.cjs');
-const { createQuit, outOfFullScreen } = require('./quit.cjs');
+const { createQuit, outOfFullScreen, printsToNobody } = require('./quit.cjs');
 const { connectUpdates } = require('./updates-app.cjs');
 const { doNotDisturb } = require('./do-not-disturb.cjs');
 const { spawn } = require('child_process');
@@ -47,6 +47,7 @@ app.setPath('userData', process.env.MAIL_E2E ? path.join(path.dirname(process.en
 // A log file, since a packaged app has no terminal to write to; only its owner can read it.
 const logPath = path.join(os.tmpdir(), `liberation-mail-${os.userInfo().username}.log`);
 const logStream = fs.createWriteStream(logPath, { flags: 'a', mode: 0o600 });
+printsToNobody();
 const write = (level, args) => {
   const line = args.map(a => (a instanceof Error ? a.stack ?? a.message : String(a))).join(' ');
   if (logStream.writable) logStream.write(`[${new Date().toISOString()}] ${level === 'error' ? 'ERROR: ' : ''}${line}\n`);
@@ -188,11 +189,17 @@ async function readAccounts() {
 /**
  * A sign-in from the page: the service starts it and gives Google's page, which opens in the person's own browser
  * (Google asks desktop apps to sign in there, not in a window of their own). Only a Google sign-in page is opened.
+ * With [contacts], an account's id: Google is asked to let Mail read that account's contacts too.
  */
-async function startSignIn() {
+async function startSignIn(contacts) {
   if (!service.url) return { error: 'The Mail service is starting. Try again in a moment.' };
   try {
-    const res = await fetch(`${service.url}/api/accounts/sign-in`, { method: 'POST', headers: { 'x-mail-secret': SECRET }, signal: AbortSignal.timeout(10000) });
+    const res = await fetch(`${service.url}/api/accounts/sign-in`, {
+      method: 'POST',
+      headers: { 'x-mail-secret': SECRET, ...(contacts ? { 'content-type': 'application/json' } : {}) },
+      ...(contacts ? { body: JSON.stringify({ contacts }) } : {}),
+      signal: AbortSignal.timeout(10000),
+    });
     const body = await res.json();
     if (!res.ok) return { error: body?.error ?? `The Mail service said no (HTTP ${res.status}).` };
     const url = new URL(body.url);
@@ -742,9 +749,9 @@ ipcMain.on('mail:window-state', event => {
 });
 
 ipcMain.handle('mail:sign-in', event => (fromPage(event) ? signIn : null));
-ipcMain.handle('mail:start-sign-in', async event => {
+ipcMain.handle('mail:start-sign-in', async (event, contacts) => {
   if (!fromPage(event)) return null;
-  const result = await startSignIn();
+  const result = await startSignIn(typeof contacts === 'string' ? contacts : null);
   if (result.error) log('Sign-in:', result.error);
   return result;
 });

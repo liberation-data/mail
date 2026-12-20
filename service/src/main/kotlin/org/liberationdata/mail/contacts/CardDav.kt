@@ -2,23 +2,11 @@ package org.liberationdata.mail.contacts
 
 import org.liberationdata.mail.imap.ImapSettings
 import org.liberationdata.mail.imap.Presets
-import java.io.ByteArrayOutputStream
-import java.io.IOException
 import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
-import java.net.http.HttpResponse
-import java.nio.ByteBuffer
 import java.time.Duration
-import java.time.Instant
-import java.time.format.DateTimeFormatter
 import java.util.Base64
-import java.util.concurrent.CompletableFuture
-import java.util.concurrent.CompletionStage
-import java.util.concurrent.ExecutionException
-import java.util.concurrent.Flow
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.TimeoutException
 import javax.xml.stream.XMLInputFactory
 import javax.xml.stream.XMLStreamConstants
 import javax.xml.stream.XMLStreamException
@@ -58,32 +46,8 @@ class CardDavPlace internal constructor(val name: String, val starts: List<URI>,
     }
 }
 
-/**
- * Why address books couldn't be read. The message says no more than the kind: never an address, a URL (they hold user
- * ids), the server's own words or the password.
- */
-open class CardDavException(val kind: Kind, message: String, /** How long the server asked to be left alone, if it did. */ val retryAfterMillis: Long? = null) : IOException(message) {
-    enum class Kind {
-        /** It turned the sign-in down: not asked again until that changes. */
-        REFUSED,
-        /** No answer: offline, perhaps. */
-        UNREACHABLE,
-        /** An answer Mail can't use. */
-        TROUBLE,
-    }
-}
-
-/** An answer that came and can't be read, whatever was asked: [tooLarge], or not the XML it should be. */
-internal class BadAnswer(message: String, val tooLarge: Boolean = false) : CardDavException(Kind.TROUBLE, message)
-
 /** There is nothing at the place asked. */
-internal class NotThere(status: Int) : CardDavException(Kind.TROUBLE, "HTTP $status")
-
-/** An address book as last read: the server's marks for "nothing changed since", and its cards by their place in it. */
-data class KeptBook(val ctag: String? = null, val token: String? = null, val cards: Map<String, KeptCard> = emptyMap())
-
-/** A card as last read: the server's mark for its version, and what Mail takes from it (null: no person's, or not readable). */
-data class KeptCard(val etag: String? = null, val card: Card? = null)
+internal class NotThere(status: Int) : ContactsException(Kind.TROUBLE, "HTTP $status")
 
 /** HTTP for [CardDav]. [route]: where a request really goes, for the tests' own server; it is asked only for what is allowed. */
 class DavHttp(private val within: Duration = Duration.ofSeconds(60), private val route: (URI) -> URI = { it }) {
@@ -99,56 +63,7 @@ class DavHttp(private val within: Duration = Duration.ofSeconds(60), private val
             .header("Authorization", authorization).header("Depth", "$depth").header("Content-Type", "application/xml; charset=utf-8")
             .header("Accept", "application/xml, text/xml").header("User-Agent", "Liberation Mail")
             .method(method.name, HttpRequest.BodyPublishers.ofString(body)).build()
-        val sent = client.sendAsync(request) { Capped(MOST_BYTES) }
-        try {
-            // The request's own timeout ends with the headers; this is for all of the answer.
-            val r = sent.get(within.toMillis(), TimeUnit.MILLISECONDS)
-            return Answer(r.statusCode(), r.headers().firstValue("Location").orElse(null), r.headers().firstValue("Retry-After").orElse(null), r.body())
-        } catch (e: ExecutionException) {
-            if (generateSequence(e.cause) { it.cause }.any { it is TooLarge }) throw BadAnswer("an answer too large", tooLarge = true)
-            throw CardDavException(CardDavException.Kind.UNREACHABLE, "no answer (${e.cause?.javaClass?.simpleName})")
-        } catch (_: TimeoutException) {
-            throw CardDavException(CardDavException.Kind.UNREACHABLE, "no answer in time")
-        } finally {
-            sent.cancel(true)
-        }
-    }
-
-    private class TooLarge : IOException()
-
-    /** The whole body in memory, up to [most] bytes; past that the connection is dropped. */
-    private class Capped(private val most: Int) : HttpResponse.BodySubscriber<ByteArray> {
-        private val bytes = ByteArrayOutputStream()
-        private val done = CompletableFuture<ByteArray>()
-        private lateinit var from: Flow.Subscription
-        override fun getBody(): CompletionStage<ByteArray> = done
-        override fun onSubscribe(s: Flow.Subscription) {
-            from = s
-            s.request(Long.MAX_VALUE)
-        }
-        override fun onNext(item: List<ByteBuffer>) {
-            if (done.isDone) return
-            for (b in item) {
-                if (bytes.size() + b.remaining() > most) {
-                    from.cancel()
-                    done.completeExceptionally(TooLarge())
-                    return
-                }
-                val part = ByteArray(b.remaining()).also(b::get)
-                bytes.write(part)
-            }
-        }
-        override fun onError(t: Throwable) {
-            done.completeExceptionally(t)
-        }
-        override fun onComplete() {
-            done.complete(bytes.toByteArray())
-        }
-    }
-
-    private companion object {
-        /** The most an answer may hold: a list of iCloud's 50,000 cards, or [CardDav.BATCH] cards with their photos. */
-        const val MOST_BYTES = 32 * 1024 * 1024
+        return Bounded.ask(client, request, within) { Answer(it.statusCode(), it.headers().firstValue("Location").orElse(null), it.headers().firstValue("Retry-After").orElse(null), it.body()) }
     }
 }
 
@@ -172,7 +87,7 @@ internal object DavXml {
         setXMLResolver { _, _, _, _ -> throw XMLStreamException("nothing is fetched") }
     }
 
-    /** The `multistatus` in [bytes], each of its children given to [each] as it is read; throws [CardDavException] for anything else. */
+    /** The `multistatus` in [bytes], each of its children given to [each] as it is read; throws [ContactsException] for anything else. */
     fun multistatus(bytes: ByteArray, each: (Element) -> Unit) {
         try {
             val r = synchronized(factory) { factory.createXMLStreamReader(bytes.inputStream()) }
@@ -204,7 +119,7 @@ internal object DavXml {
         }
     }
 
-    fun nonsense(): CardDavException = BadAnswer("an answer that isn't what was asked for")
+    fun nonsense(): ContactsException = BadAnswer()
 }
 
 private object Dav {
@@ -222,6 +137,14 @@ private object Dav {
     const val DATA = "urn:ietf:params:xml:ns:carddav address-data"
     const val CTAG = "http://calendarserver.org/ns/ getctag"
     const val NS = """xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:carddav" xmlns:S="http://calendarserver.org/ns/""""
+}
+
+/** An account's address books over CardDAV, for [AddressBooks]. [password] is asked at each reading; null: none now. */
+class CardDavContacts(private val place: CardDavPlace, private val user: String, private val password: () -> String?, private val http: DavHttp) : AccountContacts {
+    override val name get() = place.name
+
+    override fun read(kept: Map<String, KeptBook>, stop: () -> Boolean, save: (Map<String, KeptBook>) -> Unit): Map<String, KeptBook> =
+        password()?.let { CardDav(place, user, it, http, stop).read(kept, save) } ?: kept
 }
 
 /**
@@ -250,7 +173,7 @@ class CardDav(private val place: CardDavPlace, user: String, password: String, p
 
     /**
      * The address books as they are now, by place, from [kept]. [save] is given what is read so far, so a long first
-     * reading cut off goes on where it was. Throws [CardDavException]; what was saved stands.
+     * reading cut off goes on where it was. Throws [ContactsException]; what was saved stands.
      */
     fun read(kept: Map<String, KeptBook>, save: (Map<String, KeptBook>) -> Unit): Map<String, KeptBook> {
         val home = home()
@@ -265,8 +188,8 @@ class CardDav(private val place: CardDavPlace, user: String, password: String, p
                 books += it
             }
         } catch (_: NotThere) {
-        } catch (e: CardDavException) {
-            if (e.kind != CardDavException.Kind.TROUBLE || e.retryAfterMillis != null) throw e
+        } catch (e: ContactsException) {
+            if (e.kind != ContactsException.Kind.TROUBLE || e.retryAfterMillis != null) throw e
             now[place] = book
         }
         for (b in books) {
@@ -295,9 +218,9 @@ class CardDav(private val place: CardDavPlace, user: String, password: String, p
                 val here = whoAt(start)
                 here.first?.let { return it }
                 here.second?.let { principal -> whoAt(principal).first?.let { return it } }
-            } catch (e: CardDavException) {
+            } catch (e: ContactsException) {
                 // A server that can't be reached, or turns the sign-in down, isn't asked the next way.
-                if (e.kind != CardDavException.Kind.TROUBLE || e.retryAfterMillis != null) throw e
+                if (e.kind != ContactsException.Kind.TROUBLE || e.retryAfterMillis != null) throw e
                 last = e
             }
         }
@@ -318,11 +241,11 @@ class CardDav(private val place: CardDavPlace, user: String, password: String, p
         if (before.token != null) {
             try {
                 return since(b.url, before, room, save).copy(ctag = ctag)
-            } catch (e: CardDavException) {
+            } catch (e: ContactsException) {
                 // The token is no longer good (RFC 6578), or the server doesn't do this after all: everything is listed
                 // instead, now, or next time when it isn't answering; never asked the same way again and again.
                 save(before.copy(ctag = null, token = null))
-                if (e.kind == CardDavException.Kind.UNREACHABLE || e.retryAfterMillis != null) throw e
+                if (e.kind == ContactsException.Kind.UNREACHABLE || e.retryAfterMillis != null) throw e
             }
         }
         val list = ask(DavHttp.Method.PROPFIND, b.url, 1, """<D:propfind ${Dav.NS}><D:prop><D:getetag/><D:resourcetype/></D:prop></D:propfind>""")
@@ -389,9 +312,9 @@ class CardDav(private val place: CardDavPlace, user: String, password: String, p
             val before = batches
             val all = try {
                 readable(book, batch)
-            } catch (e: CardDavException) {
+            } catch (e: ContactsException) {
                 // Asking for what is gone may be an error to a server: it holds up none of the rest.
-                if (listed || e.kind != CardDavException.Kind.TROUBLE || e.retryAfterMillis != null) throw e
+                if (listed || e.kind != ContactsException.Kind.TROUBLE || e.retryAfterMillis != null) throw e
                 if (e is NotThere) emptyList() else batch.map { Got(it, KeptCard(), given = false) }
             }
             // None of several: that is the server's doing, not a card's.
@@ -430,8 +353,8 @@ class CardDav(private val place: CardDavPlace, user: String, password: String, p
         if (!whole) {
             val asked = try {
                 cards(book, of, LINES)
-            } catch (e: CardDavException) {
-                if (e.kind != CardDavException.Kind.TROUBLE || e.retryAfterMillis != null || (e as? BadAnswer)?.tooLarge == true) throw e
+            } catch (e: ContactsException) {
+                if (e.kind != ContactsException.Kind.TROUBLE || e.retryAfterMillis != null || (e as? BadAnswer)?.tooLarge == true) throw e
                 null
             }
             if (asked != null && (some(asked) || asked.size == of.size && asked.all { it.card == null })) return asked
@@ -471,20 +394,16 @@ class CardDav(private val place: CardDavPlace, user: String, password: String, p
             when (a.status) {
                 207 -> return answer(at, a.body)
                 301, 302, 303, 307, 308 -> at = resolve(at, a.location ?: throw trouble("a redirect to nowhere"))
-                401 -> throw CardDavException(CardDavException.Kind.REFUSED, "HTTP 401")
+                401 -> throw ContactsException(ContactsException.Kind.REFUSED, "HTTP 401")
                 // Finding the way in, this is an answer to who asks; later, to what is asked (a token no longer good).
-                403 -> throw CardDavException(if (signingIn) CardDavException.Kind.REFUSED else CardDavException.Kind.TROUBLE, "HTTP 403")
+                403 -> throw ContactsException(if (signingIn) ContactsException.Kind.REFUSED else ContactsException.Kind.TROUBLE, "HTTP 403")
                 404, 410 -> throw NotThere(a.status)
-                429, 503 -> throw CardDavException(CardDavException.Kind.TROUBLE, "HTTP ${a.status}", retryAfter(a.retryAfter?.trim().orEmpty()))
+                429, 503 -> throw ContactsException(ContactsException.Kind.TROUBLE, "HTTP ${a.status}", retryAfter(a.retryAfter, clock()))
                 else -> throw trouble("HTTP ${a.status}")
             }
         }
         throw trouble("too many redirects")
     }
-
-    /** In millis, at most a day: seconds, or a date (RFC 9110 §10.2.3); 0: neither. */
-    private fun retryAfter(said: String): Long =
-        (said.toLongOrNull()?.coerceIn(0, 86_400)?.times(1000) ?: runCatching { Instant.from(DateTimeFormatter.RFC_1123_DATE_TIME.parse(said)).toEpochMilli() - clock() }.getOrDefault(0)).coerceIn(0, 86_400_000)
 
     private fun answer(url: URI, body: ByteArray): Answer {
         val items = ArrayList<Item>()
@@ -534,7 +453,7 @@ class CardDav(private val place: CardDavPlace, user: String, password: String, p
         private val LONGEST = Duration.ofMinutes(30)
         private val LINES = listOf("VERSION", "KIND", "X-ADDRESSBOOKSERVER-KIND", "FN", "N", "NICKNAME", "ORG", "EMAIL").joinToString("", "<C:address-data>", "</C:address-data>") { """<C:prop name="$it"/>""" }
 
-        private fun trouble(what: String) = CardDavException(CardDavException.Kind.TROUBLE, what)
+        private fun trouble(what: String) = ContactsException(ContactsException.Kind.TROUBLE, what)
         /** A place on the server, however it was written: one server writes `%40` where another, or itself next time, writes `@`. */
         private fun key(url: URI): String = (url.path ?: "/").ifEmpty { "/" }
         /** The address of a [key], [place], in [from], whose own part is written as the server wrote it; null: not one that can be asked for. */
