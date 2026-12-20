@@ -254,7 +254,7 @@ class ImapAccountsTest {
         val handed = java.util.concurrent.atomic.AtomicInteger()
         fun lostThenSignedIn(id: String, to: Accounts, signIn: () -> Unit) {
             // A message of its own for each account: the same one would be known to have been tried from the other.
-            val request = SendRequest(to = "tess@example.com", subject = "Hi", text = "Hi", html = "<p>Hi</p>", sendId = "send-id-lost-from-$id")
+            val request = SendRequest(to = "tess@example.com", subject = "Hi", text = "Hi", html = "<p>Hi</p>", sendId = "send-id-lost-from-${id.substringBefore(':')}")
             handed.set(0)
             signIn()
             assertFailsWith<SendUncertainException> { to.run(id)!!.outbox.send(id, request) }

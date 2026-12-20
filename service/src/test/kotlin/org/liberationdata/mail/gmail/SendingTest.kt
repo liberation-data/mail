@@ -154,9 +154,9 @@ class SendingTest {
     fun `not there is said only when all that was sent since was read`() {
         repeat(99) { sent.hold("other$it") }
         assertEquals(Look(), look())
-        sent.hold("a draft still", "X-Send-ID: $ID\r\n", labels = listOf("SENT", "DRAFT"))
+        sent.hold("stillDraft", "X-Send-ID: $ID\r\n", labels = listOf("SENT", "DRAFT"))
         assertEquals(Look(), look())
-        sent.hold("one more")
+        sent.hold("oneMore")
         assertEquals(Look(whole = false), look())
         assertEquals(GmailClient.SENT_MOST, sent.read.takeLast(100).distinct().size)
     }
