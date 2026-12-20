@@ -323,6 +323,19 @@ function bringForward({ page, shown = false, splash }, reopen, recover = () => {
   if (win === main) recover();
 }
 
+/**
+ * Who draws the top of Mail's window on a platform. On Linux no title bar of the system's: the page's menu bar is the
+ * frame, dragging the window and drawing its controls through mailNative.window, and the system keeps the shadow,
+ * corners and resizing edges. A Mac draws its own controls over the page's first row, which keeps clear of them and
+ * drags the window (Desk's `frame`), as Apple Mail's does; they are placed for a row of that height (mail.css), and
+ * the menus are in the system's menu bar. Windows keeps its own title bar for now.
+ */
+function windowBar(platform) {
+  if (platform === 'linux') return { titleBarStyle: 'hidden' };
+  if (platform === 'darwin') return { titleBarStyle: 'hiddenInset', trafficLightPosition: { x: 16, y: 15 } };
+  return {};
+}
+
 module.exports = {
   LINUX_EDGE,
   PAINT_WAIT_MS,
@@ -346,4 +359,5 @@ module.exports = {
   splashUrl,
   startUp,
   watchSplash,
+  windowBar,
 };
