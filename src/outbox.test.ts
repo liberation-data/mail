@@ -42,7 +42,7 @@ describe('the Outbox', () => {
     await vi.advanceTimersByTimeAsync(10_000)
     box.retry(message().sendId)
     await vi.advanceTimersByTimeAsync(0)
-    expect(events.map(e => [e.kind, e.already])).toEqual([['added', undefined], ['failed', undefined], ['sent', true]])
+    expect(events.map(e => [e.kind, e.already])).toEqual([['added', undefined], ['failed', undefined], ['again', undefined], ['sent', true]])
   })
 
   it('gives a message back on Undo, and never sends it', async () => {

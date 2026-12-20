@@ -1,5 +1,6 @@
 import { currentTime, knownPeople, ME, ownAddresses, person } from './data'
 import type { Attachment, Message, Thread } from './data'
+import { plainPreview } from './plainPreview'
 import { latest, newestFirst } from './store'
 
 /*
@@ -340,7 +341,7 @@ function bestPassage(messages: readonly Thread['messages'][number][], topic: rea
   let best: Hit['passage'] = null
   let bestScore = 0
   for (const m of messages) {
-    const sentences = m.body
+    const sentences = plainPreview(m.body)
       .replace(/\n+/g, ' ')
       .split(/(?<=[.!?])\s+/)
       .filter(x => x.length > 12 && !/^(hi|hey|morning|thanks|kind regards|warm regards|cheers)\b/i.test(x))
@@ -355,7 +356,7 @@ function bestPassage(messages: readonly Thread['messages'][number][], topic: rea
   }
   if (best) return best
   const last = messages.at(-1)
-  return last ? { text: last.body.replace(/\n+/g, ' ').replace(/^(Hi|Hey|Morning)[^,]*,\s*/i, '').slice(0, 160), from: last.from, at: last.at } : null
+  return last ? { text: plainPreview(last.body).replace(/\n+/g, ' ').replace(/^(Hi|Hey|Morning)[^,]*,\s*/i, '').slice(0, 160), from: last.from, at: last.at } : null
 }
 
 /** Answers Qwen3 4B would give from the best thread; stand-ins keyed by thread. */
