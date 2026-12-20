@@ -41,8 +41,8 @@ afterEach(() => {
 
 describe('a key pressed with a conversation’s right-click menu open (Linux)', () => {
   const press = (init: KeyboardEventInit) => act(() => void fireEvent.keyDown(document.activeElement!, { ctrlKey: true, ...init }))
-  const openMenu = () => {
-    fireEvent.contextMenu(screen.getAllByRole('option')[0]!)
+  const openMenu = (row = 0) => {
+    fireEvent.contextMenu(screen.getAllByRole('option')[row]!)
     expect(screen.getByRole('menuitem', { name: /^Move to Trash/ })).toBeTruthy()
   }
 
@@ -56,6 +56,18 @@ describe('a key pressed with a conversation’s right-click menu open (Linux)', 
     press(init)
     expect(rows()).toBe(before - 1)
     expect(changes()).toBe(1)
+  })
+
+  it.each([
+    ['Move to Trash', { key: 'Backspace', code: 'Backspace' }],
+    ['Archive', { key: 'A', code: 'KeyA', shiftKey: true }],
+  ])('%s files the menu’s conversation, not the one selected', async (_, init) => {
+    await mail({ platform: 'linux' }, 'Linux x86_64')
+    const ids = () => screen.getAllByRole('option').map(o => o.id)
+    const before = ids()
+    openMenu(2)
+    press(init)
+    expect(before.filter(id => !ids().includes(id))).toEqual([before[2]])
   })
 
   it('Flag changes one, once', async () => {
