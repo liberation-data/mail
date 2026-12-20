@@ -21,7 +21,7 @@ const path = require('path');
 const { ORIGIN, PRIVILEGES, SCHEME, appHandler, guardWindow, ownPage } = require('./app-protocol.cjs');
 const { menuTemplate, offMacKey, opensChooser, pageItems, rebuildsBar, runKey, showsSublabels, windowTitle } = require('./native-menus.cjs');
 const svc = require('./service.cjs');
-const { SPLASH_FADE_MS, SPLASH_PAGE, TRY_AGAIN_MS, askGoneOn, bringForward, fadeSteps, goneQuestion, handOver, oneStart, pageStep, reopenAt, showWhenPainted, shownPage, splashEdge, splashOptions, splashPosition, splashUrl, startUp, watchSplash } = require('./start-up.cjs');
+const { SPLASH_FADE_MS, SPLASH_PAGE, TRY_AGAIN_MS, askGoneOn, bringForward, fadeSteps, goneQuestion, handOver, oneStart, pageStep, reopenAt, showWhenPainted, shownPage, splashEdge, splashOptions, splashPosition, splashUrl, startUp, watchSplash, windowBar } = require('./start-up.cjs');
 const spellcheck = require('./spellcheck.cjs');
 
 const isDev = process.env.ELECTRON_DEV === '1';
@@ -447,11 +447,7 @@ function createWindow(url) {
     height: 820,
     minWidth: 760,
     minHeight: 480,
-    // On Linux no title bar of the system's (desk issue): the page's menu bar is the frame, dragging the window and
-    // drawing its controls through mailNative.window, and the system keeps the shadow, corners and resizing edges.
-    // A Mac keeps its own title bar and traffic lights, the menus are in the system's menu bar, and the page draws
-    // neither (desk issue is for a toolbar sharing the title bar's row, as Apple Mail's does). Windows waits on desk issue.
-    ...(process.platform === 'linux' ? { titleBarStyle: 'hidden' } : {}),
+    ...windowBar(process.platform),
     webPreferences: {
       contextIsolation: true,
       sandbox: true,

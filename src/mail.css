@@ -7,6 +7,8 @@
   --mail-selected: color-mix(in srgb, var(--desk-accent) 30%, var(--desk-surface));
   --mail-selected-focus: var(--desk-accent);
   --mail-side: color-mix(in srgb, var(--desk-ground) 55%, var(--desk-surface));
+  /* The first row of the main window's panes: a Desk toolbar's height, more in large text. */
+  --mail-top-row: calc(max(var(--desk-control-height), var(--desk-text-body) * 1.45 + 2px) + var(--desk-space-2) * 2 + 1px);
 }
 
 html,
@@ -51,6 +53,20 @@ textarea {
   background: none;
 }
 
+/* On a Mac the window's own controls are over the first row, which drags the window, its whole height (app.tsx,
+   macWindow). They keep their size when the page is zoomed, so the room for them is the page's pixels at its zoom. */
+.mail-stage[data-host-frame] {
+  --desk-host-bar-height: var(--mail-top-row);
+  --desk-host-controls-width: calc(84px / var(--mail-zoom, 1));
+}
+
+/* Messages scrolled up under the reader's buttons don't take the row from the window: nothing in them (a page, a head's
+   button, a file) can be pressed there. Over Desk's rule, which keeps their clicks under the controls' row. */
+.mail-stage[data-host-frame] .reader > .reader-tools ~ * * {
+  -webkit-app-region: initial;
+  app-region: initial;
+}
+
 .empty {
   position: absolute;
   inset: 40% auto auto 50%;
@@ -83,6 +99,8 @@ textarea {
   flex: none;
   container-type: inline-size;
   padding: var(--desk-space-2) var(--desk-space-2) 0;
+  /* On a Mac the window's own controls are over this row's start (app.tsx, macWindow). */
+  padding-inline-start: max(var(--desk-space-2), var(--desk-host-controls-width));
   font-size: var(--desk-text-body);
 }
 
@@ -121,7 +139,8 @@ textarea {
   display: flex;
   flex-direction: column;
   gap: var(--desk-space-2);
-  padding: var(--desk-space-2) var(--desk-space-3);
+  /* Ends in line with the rows, which keep clear of a Mac's scroll bar (Desk's HIG §2, #169). */
+  padding: var(--desk-space-2) var(--desk-scroll-room) var(--desk-space-2) var(--desk-space-3);
   border-block-end: 1px solid var(--desk-rule);
 }
 
@@ -405,7 +424,7 @@ textarea {
   grid-template-columns: 14px auto 1fr;
   align-items: start;
   gap: var(--desk-space-2);
-  padding: var(--desk-space-2) var(--desk-space-3) var(--desk-space-2) var(--desk-space-1);
+  padding: var(--desk-space-2) var(--desk-scroll-room) var(--desk-space-2) var(--desk-space-1);
 }
 
 .row-gutter {
@@ -571,9 +590,9 @@ textarea {
   display: flex;
   align-items: center;
   gap: var(--desk-space-1);
-  /* As tall as the row beside it with New message and the search field: a Desk toolbar's height, more in large text. */
+  /* As tall as the row beside it with New message and the search field. */
   box-sizing: border-box;
-  min-block-size: calc(max(var(--desk-control-height), var(--desk-text-body) * 1.45 + 2px) + var(--desk-space-2) * 2 + 1px);
+  min-block-size: var(--mail-top-row);
   padding: var(--desk-space-2) var(--desk-space-4);
   background: color-mix(in srgb, var(--desk-page, var(--desk-surface)) 85%, transparent);
   backdrop-filter: blur(12px);
@@ -1826,7 +1845,7 @@ button.attached-open:focus-visible {
 .saved-drafts { flex: none; max-height: 50%; overflow: auto; border-bottom: 1px solid var(--desk-rule); }
 .saved-drafts-title { margin: var(--desk-space-3) var(--desk-space-4) var(--desk-space-1); font-size: var(--desk-text-small); font-weight: 600; color: var(--desk-muted); }
 .saved-drafts ul { list-style: none; margin: 0; padding: 0; }
-.draft-row { display: flex; align-items: center; gap: var(--desk-space-2); padding-right: var(--desk-space-3); border-top: 1px solid var(--desk-rule); }
+.draft-row { display: flex; align-items: center; gap: var(--desk-space-2); padding-right: var(--desk-scroll-room); border-top: 1px solid var(--desk-rule); }
 .draft-row:first-child { border-top: none; }
 /* Its focus ring, 2 px out, stays inside its row: a margin of 4 holds it, the padding keeps the text where it was. */
 .draft-open { flex: 1; min-width: 0; min-height: 44px; display: flex; flex-direction: column; gap: var(--desk-space-1); margin: var(--desk-space-1); padding: var(--desk-space-2) var(--desk-space-3); border: none; background: none; color: inherit; font: inherit; text-align: start; cursor: default; border-radius: var(--desk-radius-small, 6px); }

@@ -19,6 +19,7 @@ function load() {
   const electron = {
     contextBridge: { exposeInMainWorld: (name, api) => (exposed[name] = api) },
     ipcRenderer: { send: (channel, ...args) => sent.push([channel, ...args]), sendSync: () => null, on: (channel, fn) => (heard[channel] = fn), removeListener() {}, invoke: (...args) => void invoked.push(args) },
+    webFrame: { getZoomFactor: () => 1.2 },
   }
   const window = { addEventListener: (type, fn) => (listeners[type] = fn) }
   runInNewContext(source, { require: () => electron, process: { platform: 'darwin' }, window, document, Element, setTimeout: fn => fn() })
@@ -30,6 +31,8 @@ function load() {
   }
   return { native: exposed.mailNative, menus: () => sent.filter(([c]) => c === 'mail:menus'), focus, sent, invoked, heard }
 }
+
+it('preload: says how far the page is zoomed', () => expect(load().native.zoom()).toBe(1.2))
 
 describe('preload: the menus and whether focus is in a text field', () => {
   it('sends the menus with where focus is, and again only when that changes', () => {
