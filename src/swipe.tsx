@@ -183,7 +183,8 @@ function startsAgain(g: Gesture, s: Spent, dx: number, dy: number, raw: number, 
 
 /**
  * Adds a step to the gesture (a new one after a pause, or once a spent one `startsAgain`) and returns its axis, or
- * null while still undecided. `raw`: the step across before wheelStep.
+ * null while still undecided. `raw`: the step across before wheelStep. `row`: the one under the pointer, null while it
+ * is leaving the list.
  */
 export function lockAxis(g: Gesture, dx: number, dy: number, now: number, row: object | null, raw = dx): 'x' | 'y' | null {
   // Spent, a step more down than across scrolls, and is not a step across for the speed: the glide may go down too.
@@ -196,6 +197,8 @@ export function lockAxis(g: Gesture, dx: number, dy: number, now: number, row: o
     const { dx: cdx, ax, ay, n } = g.spent?.carry ?? { dx: 0, ax: 0, ay: 0, n: 0 }
     Object.assign(g, newGesture(), { row, dx: cdx, ax, ay, n })
   }
+  // Begun over a row on its way out (`row` null): the next row under the pointer takes it up.
+  g.row ??= row
   g.last = Math.max(g.last, now)
   if (raw && dt < MIN_DT) g.lastD += Math.abs(raw)
   else if (raw) {
@@ -521,9 +524,11 @@ export function SwipeRow({ leading, trailing, children }: { readonly leading: Ro
     onWheelRef.current = (e: WheelEvent) => {
       if (e.ctrlKey || e.shiftKey) return
       const unit = e.deltaMode === 1 ? LINE_PX : e.deltaMode === 2 ? width() : 1
-      // Undecided before this step, or spent (a step that starts a new swipe decides it afresh).
-      const before = gesture.spent ? null : gesture.axis
-      const axis = lockAxis(gesture, wheelStep(e.deltaX, unit), e.deltaY * unit, e.timeStamp, row.current, e.deltaX * unit)
+      // Undecided before this step, spent (a step that starts a new swipe decides it afresh), or not yet any row's (all
+      // of it so far is this row's to take up).
+      const before = gesture.spent || !gesture.row ? null : gesture.axis
+      // A row leaving is no row to begin on: a fast swipe after the one that sent it away goes to the row after it.
+      const axis = lockAxis(gesture, wheelStep(e.deltaX, unit), e.deltaY * unit, e.timeStamp, live.current.leaving ? null : row.current, e.deltaX * unit)
       // A scroll scrolls; an undecided step moves nothing yet; only the row the swipe began on swipes.
       if (axis !== 'x' || gesture.row !== row.current) {
         if (debugSwipe() && Math.abs(e.deltaX) > Math.abs(e.deltaY)) console.debug(`[swipe] skip t=${Math.round(e.timeStamp)} dx=${e.deltaX} dy=${e.deltaY} axis=${axis} ownRow=${gesture.row === row.current} spent=${!!gesture.spent} n=${gesture.n}`)

@@ -396,6 +396,16 @@ describe('a swipe meant soon after is a swipe', () => {
     expect(firstMove(events, 'b', second.at)).toBeLessThanOrEqual(second.at + RAMP)
   })
 
+  it('a second swipe begun while the row sent away is still leaving (a fast one, on a Mac trackpad too) sends the next away', () => {
+    // A Mac trackpad's momentum slows at the rate mousetouch's does. Before, the new swipe took the leaving row, and
+    // all of it was lost (#220).
+    for (let gap = 70; gap <= 200; gap += 10) {
+      const second: Touch = { at: LIFT + gap, speed: 2, hold: 400 }
+      expect({ gap, done: play(wheel([FULL, second], MOUSETOUCH, { skip: 0 })).done }).toEqual({ gap, done: ['Trash a', 'Trash b'] })
+      cleanup()
+    }
+  })
+
   it('a short second swipe opens the next row’s button', () => {
     const second: Touch = { at: LIFT + 900, speed: 1, hold: 60 }
     const ran = play(wheel([FULL, second], MOUSETOUCH, { busy: [[LIFT + 150, 400]] }))
