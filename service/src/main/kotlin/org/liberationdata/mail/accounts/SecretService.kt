@@ -7,7 +7,6 @@ import org.freedesktop.dbus.connections.impl.DBusConnectionBuilder
 import org.freedesktop.dbus.interfaces.DBusSigHandler
 import org.freedesktop.secret.Collection
 import org.freedesktop.secret.Item
-import org.freedesktop.secret.Prompt
 import org.freedesktop.secret.Service
 import org.freedesktop.secret.Static
 import org.freedesktop.secret.TransportEncryption
@@ -22,7 +21,8 @@ import org.freedesktop.secret.interfaces.Prompt as PromptSignals
  * answer in 2 s. java-keyring's own SimpleCollection asks to unlock the keyring before each call, and doesn't say when it
  * stayed locked, or that a write was refused.
  *
- * Each of [get], [put] and [delete] asks once at most for the keyring to be unlocked, as that may wait [promptTime].
+ * Opening it asks for the keyring to be unlocked, so a service that can't answer that yet is found out here, where another
+ * try or another keyring can follow. Then each of [get], [put] and [delete] asks once at most, as that may wait [promptTime].
  *
  * A value travels encrypted for a session, which the service forgets when it starts again (an update, a crash); nothing
  * says so but values no longer given or kept. An unlocked keyring that does that gets a new session, and is asked once more.
@@ -30,12 +30,14 @@ import org.freedesktop.secret.interfaces.Prompt as PromptSignals
 internal class SecretService(private val connection: DBusConnection = sessionBus(), private val promptTime: Duration = Duration.ofSeconds(120)) : AutoCloseable {
     private val service = Service(connection)
     private val collection = Collection(Static.Convert.toObjectPath(Static.ObjectPaths.DEFAULT_COLLECTION), service)
-    private var session = try { newSession() } catch (e: Exception) { close(); throw e }
+    private var session = try { newSession().also { unlock() } } catch (e: Exception) { close(); throw e }
 
-    /** The value of the one entry with [its] attributes; null: there is none, or more. Throws if it isn't given. */
+    /** The value of the one entry with [its] attributes; null: there is none, or more. Throws if it isn't given, or the search isn't answered. */
     fun get(its: Map<String, String>): String? {
-        unlock()
-        val entry = paths(its).singleOrNull() ?: return null
+        val unlocked = unlock()
+        // Where there is no default collection, it is never unlocked and no search is answered: no entry either.
+        val found = collection.searchItems(its) ?: if (unlocked) throw PasswordAccessException("The keyring didn't answer") else return null
+        val entry = found.singleOrNull() ?: return null
         return read(entry) ?: inNewSession { read(entry) } ?: throw PasswordAccessException("The keyring didn't give the entry")
     }
 
@@ -100,6 +102,7 @@ internal class SecretService(private val connection: DBusConnection = sessionBus
     /**
      * The service's question put to the person, and waited for. Not by the library's own wait: that takes the answer to an
      * earlier question of the same name for this one's, and a service that starts again counts its questions from 1 again.
+     * Nor its own Prompt: that puts only questions named p… or u…, and KeePassXC's are named otherwise.
      */
     private fun ask(question: ObjectPath) {
         if (question.path == NONE) return
@@ -107,9 +110,9 @@ internal class SecretService(private val connection: DBusConnection = sessionBus
         val listen = DBusSigHandler<PromptSignals.Completed> { if (it.path == question.path) answered.countDown() }
         connection.addSigHandler(PromptSignals.Completed::class.java, listen)
         try {
-            val prompt = Prompt(service)
-            prompt.prompt(question)
-            if (!answered.await(promptTime.toMillis(), TimeUnit.MILLISECONDS)) prompt.dismiss()
+            val to = service.messageHandler
+            to.send(Static.Service.SECRETS, question.path, Static.Interfaces.PROMPT, "Prompt", "s", "")
+            if (!answered.await(promptTime.toMillis(), TimeUnit.MILLISECONDS)) to.send(Static.Service.SECRETS, question.path, Static.Interfaces.PROMPT, "Dismiss", "")
         } finally {
             connection.removeSigHandler(PromptSignals.Completed::class.java, listen)
         }

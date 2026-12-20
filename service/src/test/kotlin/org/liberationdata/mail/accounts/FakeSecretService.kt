@@ -46,12 +46,14 @@ class FakeSecretService(dir: Path) : AutoCloseable {
     @Volatile var locked = false
     /** What the person says to its questions; null: nothing. */
     @Volatile var answer: Boolean? = true
-    /** Asks before it makes an entry, as KeePassXC does. */
+    /** Asks before it makes an entry, and names its questions, as KeePassXC does. */
     @Volatile var asksToKeep = false
     /** Takes a write and keeps nothing, with no word of it. */
     @Volatile var drops = false
     /** The next search isn't answered in time: here, with nothing found. */
     @Volatile var slowSearch = false
+    /** The calls it doesn't answer, by name: here, with an error, which the library takes the same. */
+    @Volatile var silent = emptySet<String>()
     /** How many questions the person was asked, and sessions opened. */
     val asked = AtomicInteger()
     val opened = AtomicInteger()
@@ -112,6 +114,7 @@ class FakeSecretService(dir: Path) : AutoCloseable {
 
     private fun serve(call: MethodCall) {
         val answer = try {
+            if (call.name in silent) throw Refused("NoSuchObject")
             val (types, args) = answerTo(call.name, call.path, call.parameters.orEmpty())
             MethodReturn(call, types, *args.toTypedArray())
         } catch (e: Refused) {
@@ -143,7 +146,7 @@ class FakeSecretService(dir: Path) : AutoCloseable {
         return listOf(add(its, if (drops) "" else value), none)
     }
 
-    private fun question(yes: () -> Unit) = path("${Static.ObjectPaths.PROMPT}/p${questions.size + 1}").also { questions[it.path] = yes }
+    private fun question(yes: () -> Unit) = path("${Static.ObjectPaths.PROMPT}/${if (asksToKeep) "0c5e" else "p"}${questions.size + 1}").also { questions[it.path] = yes }
 
     private fun answerPrompt(path: String) {
         asked.incrementAndGet()

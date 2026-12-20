@@ -55,6 +55,11 @@ class KeyringSecrets internal constructor(
     /** Null where there is none: [keyring] then. */
     private val entries: SecretService? by lazy(secretService)
 
+    /** Throws if there is no keyring. [SecretService] was asked all it needs to be as it was opened: a look more would be one more question. */
+    internal fun open() {
+        if (entries == null) get("probe")
+    }
+
     private fun attributes(name: String) = mapOf("service" to service, "account" to name)
 
     override fun get(name: String): String? {
@@ -131,7 +136,7 @@ fun openSecrets(fallback: java.nio.file.Path, log: (String) -> Unit): Secrets = 
     // Tests and machines that shouldn't touch the system keyring.
     FileSecrets(fallback)
 } else try {
-    KeyringSecrets().also { it.get("probe") }
+    KeyringSecrets().also { it.open() }
 } catch (e: Exception) {
     log("No system keyring (${e.javaClass.simpleName}): keeping sign-ins in $fallback, readable only by you")
     FileSecrets(fallback)

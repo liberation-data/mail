@@ -113,6 +113,35 @@ class SecretServiceTest {
         fake.answer = true
         assertEquals(1, questions { secrets.put(ada, "one") })
         assertEquals("one", secrets.get(ada))
+        // Its question to unlock too, named as its others are.
+        fake.locked = true
+        assertEquals(1, questions { assertEquals("one", secrets.get(ada)) })
+    }
+
+    @Test
+    fun `opened while locked, it asks once, and is the keyring to use whatever the answer`() {
+        fake.add(its, "one")
+        fake.locked = true
+        fake.answer = false
+        assertEquals(1, questions { secrets.open() })
+        fake.answer = true
+        assertEquals("one", secrets.get(ada))
+    }
+
+    @Test
+    fun `one that can't be asked to unlock as it is opened isn't opened, for another try to follow`() {
+        fake.locked = true
+        fake.silent = setOf("Unlock")
+        assertFailsWith<PasswordAccessException> { SecretService(fake.connect()) }
+    }
+
+    @Test
+    fun `a search not answered isn't taken for no sign-in, but with no default collection there is none`() {
+        fake.add(its, "one")
+        fake.silent = setOf("SearchItems")
+        assertFailsWith<PasswordAccessException> { secrets.get(ada) }
+        fake.silent = setOf("SearchItems", "Get")
+        assertNull(secrets.get(ada))
     }
 
     @Test
