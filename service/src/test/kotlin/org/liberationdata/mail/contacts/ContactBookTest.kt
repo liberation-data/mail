@@ -28,7 +28,7 @@ class ContactBookTest {
             assertEquals(found, book.emails(typed), typed)
         }
         // Not the middle of a word, not the ending everyone's address has, nor nothing at all.
-        for (typed in listOf("oe", "rien", "wind", "example", "", "  ", ".", "@", "zoe bob")) assertEquals(emptyList(), book.emails(typed), typed)
+        for (typed in listOf("oe", "rien", "wind", "example", "", "  ", ".", "@", "zoe bob")) assertEquals(emptyList(), book.suggest(typed, all, own = emptySet(), now = now), typed)
     }
 
     @Test
