@@ -84,6 +84,13 @@ describe('Settings › Updates', () => {
     expect(screen.getAllByRole('status')[0]!.textContent).toBe('Version 0.2.0 is available. You have 0.1.1.')
   })
 
+  it('still has a version found before when a later check fails', () => {
+    app('darwin', { update: restart, error: 'unreachable' })
+    render(<UpdatesSettings />)
+    expect(screen.getByRole('alert').textContent).toContain('couldn’t reach GitHub')
+    expect(button('Restart to update')).toBeTruthy()
+  })
+
   it('turns the daily check off', () => {
     app('linux', {})
     render(<UpdatesSettings />)

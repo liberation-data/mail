@@ -62,7 +62,7 @@ function app({ answers = [], page = {}, stage = async () => {}, install = () => 
       },
       logError: () => did.push('error'),
     })
-  return { did, guard, quit, restart, timers, settled: () => new Promise(resolve => setTimeout(resolve, 10)) }
+  return { did, q, guard, quit, restart, timers, settled: () => new Promise(resolve => setTimeout(resolve, 10)) }
 }
 
 describe('quitting', () => {
@@ -119,6 +119,24 @@ describe('restart to update', () => {
     await expect(a.restart()).resolves.toBe('leaving')
     await a.settled()
     expect(a.did).toEqual(['staged', 'leaving', 'drafts saved', 'hidden', 'service stopped', 'stopped', 'installed', 'gone'])
+  })
+
+  it('is past asking once the service has stopped, and not before', async () => {
+    const page = {}
+    const a = app({ page })
+    page.stopping = async () => a.did.push(`stopped: ${a.q.stopped}, installing: ${a.q.installing}`)
+    await a.restart()
+    await a.settled()
+    expect(a.did).toContain('stopped: false, installing: true')
+    expect(a.q.stopped).toBe(true)
+  })
+
+  it('asks about a message sent as the update is made ready, after Quit anyway for another', async () => {
+    let a = null
+    a = app({ answers: [1, 0], stage: async () => a.guard.report(2) })
+    a.guard.report(1)
+    await expect(a.restart()).resolves.toBe('stayed')
+    expect(a.did).toEqual(['asked', 'staged', 'asked', 'stayed'])
   })
 
   it('with a message being sent: asks first, and Cancel installs nothing, then or at a later quit', async () => {

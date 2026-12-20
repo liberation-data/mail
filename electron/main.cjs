@@ -65,7 +65,8 @@ if (!app.requestSingleInstanceLock()) {
 }
 // A window is there from the first moment, the splash while the service starts (start-up.cjs); on a Mac, with Mail's
 // window closed, a second launch reopens it as the dock does (reopen).
-app.on('second-instance', () => bringForward({ page: mainWindow, shown: mainShown(), splash: splash?.win }, reopen, recoverPage));
+// While an update is put in place, the installer opens Mail: its hidden window, with no service, stays hidden.
+app.on('second-instance', () => !quit.installing && bringForward({ page: mainWindow, shown: mainShown(), splash: splash?.win }, reopen, recoverPage));
 
 // Spellcheck's dictionaries are the app's own, put where Chromium looks before it first does: it never downloads one
 // (spellcheck.cjs).
@@ -294,7 +295,10 @@ async function serviceGone(code, signal, error = null) {
   if (response !== 0) {
     app.quit();
     // Quit stopped by the Outbox's own question (Cancel): the service is still gone, so ask again.
-    return quitting ? undefined : serviceGone(code, signal, error);
+    if (!quitting) return serviceGone(code, signal, error);
+    // Or called off later, by a message sent as the drafts were saved (quit.cjs).
+    goneQuitting = { code, signal };
+    return;
   }
   // On the splash: Mail's window follows it, or the failure is said in it, as at launch.
   if (where.onSplash) return void starts.again(openAgain, TRY_AGAIN_MS);
@@ -477,7 +481,8 @@ function createWindow(url) {
   // seconds at most) before the page goes.
   let draftsSaved = false;
   win.on('close', event => {
-    if (!outboxGuard.mayLeave(quitting ? 'quit' : 'close')) return event.preventDefault();
+    // Once the service has stopped there is nothing to stay for: no question, on a window that may be hidden (quit.cjs).
+    if (!quit.stopped && !outboxGuard.mayLeave(quitting ? 'quit' : 'close')) return event.preventDefault();
     if (draftsSaved || quitSaved) return;
     event.preventDefault();
     void draftFlush.flush(life.isUp ? win.webContents : null).then(flushed => {

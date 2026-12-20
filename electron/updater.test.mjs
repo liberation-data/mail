@@ -86,6 +86,22 @@ describe('downloading a version on Windows', () => {
     await expect(installer.download('0.2.0', url)).rejects.toThrow()
   })
 
+  it('can’t be installed once its file is gone, as when a virus scanner took it', async () => {
+    await expect(installer.stage()).rejects.toThrow('gone')
+    await installer.download('0.2.0', url)
+    await installer.stage()
+    rmSync(updater.installerPath)
+    await expect(installer.stage()).rejects.toThrow('gone')
+  })
+
+  it('downloads one version at a time, so a later one is never the earlier one’s file', async () => {
+    const later = Buffer.from('a newer Mail')
+    files['/v0.3.0/latest.yml'] = list({ sha512: sha512(later) }, '0.3.0')
+    files['/v0.3.0/liberation-mail-win-x64.exe'] = later
+    await Promise.all([installer.download('0.2.0', url), installer.download('0.3.0', url.replace('v0.2.0', 'v0.3.0'))])
+    expect(readFileSync(updater.installerPath)).toEqual(later)
+  })
+
   it('hands over with the installer’s window, and Mail opening after', () => {
     let args = null
     updater.quitAndInstall = (...a) => (args = a)
@@ -107,7 +123,7 @@ describe('on a Mac', () => {
 
   it('is unpacked and its signature checked while Mail runs, once', async () => {
     const { native, installer } = mac()
-    const staged = installer.stage()
+    const staged = Promise.all([installer.stage(), installer.stage()])
     native.emit('update-downloaded')
     await staged
     await installer.stage()

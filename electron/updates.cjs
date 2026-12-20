@@ -165,7 +165,8 @@ function readRelease(body) {
   if (!body || typeof body !== 'object' || body.draft !== false || body.prerelease !== false) return null;
   const version = parseVersion(body.tag_name);
   if (!version) return null;
-  const files = Array.isArray(body.assets) ? body.assets.map(a => a?.name).filter(name => typeof name === 'string') : [];
+  // One still uploading, or whose upload was cut off, can't be had.
+  const files = Array.isArray(body.assets) ? body.assets.filter(a => (a?.state ?? 'uploaded') === 'uploaded').map(a => a?.name).filter(name => typeof name === 'string') : [];
   return { version, files };
 }
 
@@ -289,6 +290,8 @@ function createUpdates({ version, installed, get, choices, installer = null, set
         } catch (failure) {
           log('Could not check for a new version:', failure.message);
           if (asked) error = 'unreachable';
+          // Again at the next hour, not the next day: a computer that wakes may not be online yet.
+          tried = null;
         } finally {
           checking = null;
           asked = false;

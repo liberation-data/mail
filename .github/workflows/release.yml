@@ -585,6 +585,10 @@ jobs:
           [ "$carried" = "electron package.json" ] || { echo "::error::The app carries: $carried"; exit 1; }
           updater="$([ -f "$app/electron/electron-updater.bundle.cjs" ] && echo yes || echo no)"
           [ "$updater" = "$([ "$RUNNER_OS" = Linux ] && echo no || echo yes)" ] || { echo "::error::The updater in the app: $updater"; exit 1; }
+          # Loaded by nothing before a person's copy looks for a version: the smoke test looks for none.
+          if [ "$updater" = yes ]; then
+            (cd "$app/electron" && node -e "const u = require('./electron-updater.bundle.cjs'); if (!u.MacUpdater || !u.NsisUpdater) process.exit(1)") || { echo "::error::The updater in the app doesn't load"; exit 1; }
+          fi
           echo "electron and package.json; the updater: $updater"
 
       # Made by electron-builder with the zip and the installer, which nothing changes after: the zip's app is signed,

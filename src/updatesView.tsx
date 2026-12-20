@@ -93,8 +93,9 @@ export function UpdateNotice() {
 /** What is known, said first: the sentence, and what to do about it. */
 function Status({ state }: { readonly state: UpdatesState }) {
   const { update } = state
-  if (state.error) return <p className="signin-status bad" role="alert">Mail couldn’t reach GitHub to ask. Check that you’re online, then try again.</p>
+  const failed = state.error && <p className="signin-status bad" role="alert">Mail couldn’t reach GitHub to ask. Check that you’re online, then try again.</p>
   if (!update) {
+    if (failed) return failed
     return (
       <p role="status">
         {state.checkedAt === null
@@ -106,6 +107,7 @@ function Status({ state }: { readonly state: UpdatesState }) {
   if (update.how !== 'restart') {
     return (
       <div className="update-how">
+        {failed}
         <p role="status">{`Version ${update.version} is available. You have ${state.version}.`}</p>
         <HowTo update={update} />
       </div>
@@ -114,6 +116,7 @@ function Status({ state }: { readonly state: UpdatesState }) {
   const { stage } = update
   return (
     <div className="update-how">
+      {failed}
       <p role={stage === 'downloading' ? undefined : 'status'}>
         {stage === 'downloading'
           ? `Downloading version ${update.version}… ${update.percent ?? 0}%`

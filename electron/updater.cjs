@@ -10,6 +10,8 @@
  */
 'use strict';
 
+const fs = require('fs');
+
 const STAGE_MS = 5 * 60_000;
 const NAME = 'Liberation-Mail';
 
@@ -35,33 +37,48 @@ function createInstaller({ updater, native = null, platform = process.platform, 
   updater.on('error', error => log('Updater:', error?.message ?? String(error)));
 
   let staged = false;
+  let staging = null;
+  let last = Promise.resolve();
+
+  async function fetchVersion(version, folder, onPercent) {
+    staged = false;
+    const progress = ({ percent }) => onPercent(percent);
+    updater.on('download-progress', progress);
+    try {
+      // GitHub's file store answers one range at a time.
+      updater.setFeedURL({ provider: 'generic', url: folder, useMultipleRangeRequest: false });
+      const found = await updater.checkForUpdates();
+      const info = found?.updateInfo;
+      if (!found?.isUpdateAvailable || info?.version !== version) throw new Error(`Its list is for version ${String(info?.version)}, not ${version}`);
+      // The release's own files, by name: never a link to somewhere else.
+      if (!info.files?.length || !info.files.every(f => /^liberation-mail-[\w.-]+$/.test(f.url))) throw new Error('Its list names a file that isn’t the release’s');
+      await updater.downloadUpdate();
+    } finally {
+      updater.removeListener('download-progress', progress);
+    }
+  }
+
   return {
-    /** The version's file, downloaded and checked; from `folder`, its release's files. */
-    async download(version, folder, onPercent = () => {}) {
-      staged = false;
-      const progress = ({ percent }) => onPercent(percent);
-      updater.on('download-progress', progress);
-      try {
-        // GitHub's file store answers one range at a time.
-        updater.setFeedURL({ provider: 'generic', url: folder, useMultipleRangeRequest: false });
-        const found = await updater.checkForUpdates();
-        const info = found?.updateInfo;
-        if (!found?.isUpdateAvailable || info?.version !== version) throw new Error(`Its list is for version ${String(info?.version)}, not ${version}`);
-        // The release's own files, by name: never a link to somewhere else.
-        if (!info.files?.length || !info.files.every(f => /^liberation-mail-[\w.-]+$/.test(f.url))) throw new Error('Its list names a file that isn’t the release’s');
-        await updater.downloadUpdate();
-      } finally {
-        updater.removeListener('download-progress', progress);
-      }
+    /**
+     * The version's file, downloaded and checked; from `folder`, its release's files. One at a time: asked for another
+     * while it downloads one (a release taken back), electron-updater would give the first as the second.
+     */
+    download(version, folder, onPercent = () => {}) {
+      const mine = last.then(() => fetchVersion(version, folder, onPercent));
+      last = mine.catch(() => {});
+      return mine;
     },
     /**
      * Made ready while Mail runs. On a Mac, Squirrel unpacks it and checks its signature, which can fail (another
      * signature, Mail running from its disk image). Once it has, a Mac puts the new version in place when Mail next
-     * quits, however it quits.
+     * quits, however it quits. On Windows there is only to see that the installer is still there: it isn't signed, and a
+     * virus scanner may have taken it away since.
      */
     stage() {
-      if (platform !== 'darwin' || staged) return Promise.resolve();
-      return new Promise((resolve, reject) => {
+      if (platform !== 'darwin') return fs.existsSync(updater.installerPath ?? '') ? Promise.resolve() : Promise.reject(new Error('The downloaded installer is gone'));
+      if (staged) return Promise.resolve();
+      // Asked again meanwhile: the same one, as Squirrel refuses a second.
+      staging ??= new Promise((resolve, reject) => {
         const end = (settle, value) => {
           clearTimeout(timer);
           native.removeListener('update-downloaded', ready);
@@ -80,7 +97,8 @@ function createInstaller({ updater, native = null, platform = process.platform, 
         native.on('update-not-available', none);
         native.on('error', failed);
         native.checkForUpdates();
-      });
+      }).finally(() => (staging = null));
+      return staging;
     },
     /** Once Mail has stopped: hands over, and the new version opens. */
     install() {

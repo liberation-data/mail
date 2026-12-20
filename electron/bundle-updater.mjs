@@ -21,9 +21,9 @@ if (process.platform === 'linux' && !process.argv.includes('--any-system')) {
 function licences(modules) {
   const dirs = new Set(modules.map(id => /^(.*[\\/]node_modules[\\/](?:@[^\\/]+[\\/])?[^\\/]+)[\\/]/.exec(id)?.[1]).filter(Boolean))
   return [...dirs].sort().map(dir => {
-    const { name, version, license } = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'))
+    const { name, version, license, author } = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'))
     const file = readdirSync(dir).find(f => /^licen[cs]e/i.test(f))
-    const text = file ? readFileSync(join(dir, file), 'utf8').trim() : `Licence: ${license}`
+    const text = file ? readFileSync(join(dir, file), 'utf8').trim() : `By ${author?.name ?? author}. Licence: ${license} (the package carries no licence file)`
     return `${name} ${version} (${license})\n\n${text}`
   })
 }

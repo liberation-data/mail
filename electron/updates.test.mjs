@@ -138,6 +138,7 @@ describe('what to do about a version', () => {
 describe('GitHub’s answer', () => {
   it('is a release when it is published and its tag a version', () => {
     expect(readRelease(release('0.2.0'))).toEqual({ version: '0.2.0', files: ALL })
+    expect(readRelease(release('0.2.0', { assets: [{ name: 'a', state: 'uploaded' }, { name: 'b', state: 'starter' }, null] })).files).toEqual(['a'])
     for (const no of [null, 'x', {}, release('0.2.0', { draft: true }), release('0.2.0', { prerelease: true }), release('0.2.0', { draft: undefined }), ...hostile.map(tag_name => release('0', { tag_name }))]) expect(readRelease(no)).toBeNull()
   })
 })
@@ -227,6 +228,18 @@ describe('following new versions', () => {
     expect(at.updates.state()).toMatchObject({ error: null, update: null, announce: false, checkedAt: at.clock.now })
   })
 
+  it('tries again an hour after a failure, as when the computer woke before it was online', async () => {
+    const at = following({ answer: new Error('offline') })
+    at.updates.start()
+    await at.pass(FIRST_MS)
+    at.answer = release('0.2.0')
+    await at.pass(HOUR_MS)
+    expect(at.asked).toHaveLength(2)
+    expect(at.updates.state().announce).toBe(true)
+    await at.pass(DAY_MS - HOUR_MS)
+    expect(at.asked).toHaveLength(2)
+  })
+
   it('offers nothing older, the same, or not a version', async () => {
     for (const tag of ['0.1.1', '0.1.0', '0.2.0; x']) {
       const at = following({ answer: release(tag) })
@@ -281,6 +294,12 @@ describe('following new versions', () => {
       expect(at.updates.ready).toBe(false)
       await at.updates.check()
       expect(installer.got).toHaveLength(2)
+    })
+
+    it('links to the release when the updater can’t run', async () => {
+      const at = following({ installed: win })
+      await at.updates.check()
+      expect(at.updates.state()).toMatchObject({ announce: true, update: { how: 'download', download: 'https://github.com/liberation-data/mail/releases/tag/v0.2.0' } })
     })
 
     it('a restart called off can be chosen again', async () => {

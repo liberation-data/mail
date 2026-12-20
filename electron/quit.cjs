@@ -73,9 +73,13 @@ function createQuit({ mayLeave, leaving = () => {}, stayed = () => {}, saveDraft
       install = last;
       quit();
     },
-    /** Quitting for an update: the window closes without asking, and nothing starts again. */
+    /** Quitting for an update: opening Mail again doesn't bring its window back. */
     get installing() {
       return install !== null;
+    },
+    /** The service has stopped, and there is no way back: the window closes without asking. */
+    get stopped() {
+      return state === 'stopped';
     },
   };
 }

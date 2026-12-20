@@ -30,8 +30,14 @@ function parts(log) {
   if (!app.isPackaged) return process.env.MAIL_TEST_UPDATES ? require(path.resolve(process.env.MAIL_TEST_UPDATES)) : null;
   if (process.env.MAIL_E2E) return null;
   const installed = installedAs();
-  const updates = installed.kind === 'mac' || installed.kind === 'win';
-  return { installed, get: getter(), installer: updates ? platformInstaller({ log }) : null };
+  let installer = null;
+  try {
+    if (installed.kind === 'mac' || installed.kind === 'win') installer = platformInstaller({ log });
+  } catch (error) {
+    // Mail starts all the same, and links to a new version instead.
+    log('The updater could not be loaded:', error.message);
+  }
+  return { installed, get: getter(), installer };
 }
 
 /**
