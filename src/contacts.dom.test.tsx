@@ -63,6 +63,14 @@ describe('an account’s contacts', () => {
     expect(toggle.getAttribute('aria-checked') ?? String((toggle as HTMLInputElement).checked)).toBe('true')
   })
 
+  it('turned off again before turning them on was answered, are turned off', async () => {
+    contacts.on = false
+    const toggle = await open()
+    fireEvent.click(toggle)
+    fireEvent.click(toggle)
+    await waitFor(() => expect(puts.map(p => p.body)).toEqual([{ contacts: true }, { contacts: false }]))
+  })
+
   it('turned down, says so beside it with Sign in again; failing for now, only that it goes on trying', async () => {
     contacts.problem = 'refused'
     await open()
@@ -86,6 +94,7 @@ describe('an account’s contacts', () => {
     let signIn: { state: string; contacts?: string | null; error?: string } | null
     let google: { on: boolean; problem: string | null; ask: boolean }
     let deletes: string[]
+    let hold: Promise<void> | null
     const startSignIn = vi.fn(async () => {
       signIn = { state: 'waiting', contacts: 'gmail:ada@example.org' }
       return { ok: true }
@@ -94,11 +103,13 @@ describe('an account’s contacts', () => {
       signIn = null
       google = { on: false, problem: null, ask: true }
       deletes = []
+      hold = null
       startSignIn.mockClear()
       vi.stubGlobal('mailNative', { startSignIn, accountsChanged() {} })
       vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
         if (init?.method === 'DELETE') {
           deletes.push(url)
+          await hold
           signIn = { state: 'cancelled', contacts: 'gmail:ada@example.org' }
           return Response.json({})
         }
@@ -122,7 +133,8 @@ describe('an account’s contacts', () => {
       fireEvent.click(toggle)
       await screen.findByText('Allow it in your browser, and tick both boxes there: its mail and its contacts. Mail is waiting for Google.')
       expect(startSignIn).toHaveBeenCalledWith('gmail:ada@example.org')
-      expect(on(toggle)).toBe('true')
+      // Asked for isn't on.
+      expect(on(toggle)).toBe('false')
       expect(puts).toEqual([])
       google = { on: true, problem: null, ask: false }
       signIn = { state: 'signed-in', contacts: 'gmail:ada@example.org' }
@@ -146,18 +158,45 @@ describe('an account’s contacts', () => {
       expect(puts).toEqual([])
     })
 
-    it('given up with Cancel, or the switch, end it in the service too', async () => {
+    it('given up with Cancel, end it in the service too, before they are asked for again', async () => {
       const toggle = await open()
-      for (const giveUp of [() => fireEvent.click(screen.getByRole('button', { name: 'Cancel' })), () => fireEvent.click(toggle)]) {
-        deletes = []
-        fireEvent.click(toggle)
-        await screen.findByText(/^Allow it in your browser/)
-        giveUp()
-        await waitFor(() => expect(deletes).toEqual(['/api/accounts/sign-in?contacts=gmail%3Aada%40example.org']))
-        expect(screen.queryByText(/^Allow it in your browser/)).toBeNull()
-        expect(on(toggle)).toBe('false')
-      }
+      fireEvent.click(toggle)
+      await screen.findByText(/^Allow it in your browser/)
+      let ended = () => {}
+      hold = new Promise<void>(r => (ended = r))
+      fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+      await waitFor(() => expect(deletes).toEqual(['/api/accounts/sign-in?contacts=gmail%3Aada%40example.org']))
+      expect(screen.queryByText(/^Allow it in your browser/)).toBeNull()
+      expect(on(toggle)).toBe('false')
+      // The service still at it (signing out of another account, say): its end must not be the new asking's.
+      fireEvent.click(toggle)
+      await screen.findByText(/^Allow it in your browser/)
+      await new Promise(r => setTimeout(r, 20))
+      expect(startSignIn).toHaveBeenCalledTimes(1)
+      ended()
+      await waitFor(() => expect(startSignIn).toHaveBeenCalledTimes(2))
       expect(puts).toEqual([])
+    })
+
+    it('given up elsewhere, aren’t waited for', async () => {
+      const toggle = await open()
+      fireEvent.click(toggle)
+      await screen.findByText(/^Allow it in your browser/)
+      signIn = { state: 'cancelled', contacts: 'gmail:ada@example.org' }
+      await waitFor(() => expect(screen.queryByText(/^Allow it in your browser/)).toBeNull(), soon)
+      expect(document.body.textContent).not.toContain('Google gave its permission')
+    })
+
+    it('allowed, but not to be read, don’t say that they are being read', async () => {
+      const toggle = await open()
+      fireEvent.click(toggle)
+      await screen.findByText(/^Allow it in your browser/)
+      google = { on: true, problem: 'unavailable', ask: false }
+      signIn = { state: 'signed-in', contacts: 'gmail:ada@example.org' }
+      await screen.findByText(/^Google Contacts isn’t set up for this copy of Mail yet/, undefined, soon)
+      expect(document.body.textContent).not.toContain('Mail is reading these contacts now')
+      // People read before the API went off are kept.
+      expect(document.body.textContent).not.toContain('no one from there is suggested')
     })
 
     it('with the permission given already, are just turned on', async () => {

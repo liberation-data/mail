@@ -160,6 +160,7 @@ export async function signIn(
       await changed(fetcher)
       return { email: s.email ?? undefined }
     }
+    if (s?.state === 'cancelled') return { cancelled: true }
     if (s?.state === 'failed') return { error: s.error ?? 'Mail couldn’t finish signing in.' }
   }
   return { error: 'The sign-in took too long. Try again.' }
@@ -440,7 +441,7 @@ export const contactsHelp = (a: Pick<AccountJson, 'provider' | 'service' | 'cont
 export function contactsProblem(a: AccountJson): string | null {
   const problem = a.contacts?.problem
   if (!problem || a.state === 'signed-out' || a.state === 'refused') return null
-  if (problem === 'unavailable') return 'Google Contacts isn’t set up for this copy of Mail yet, so no one from there is suggested. Mail looks again each day. Its mail still works.'
+  if (problem === 'unavailable') return 'Google Contacts isn’t set up for this copy of Mail yet, so Mail can’t read this account’s contacts. It looks again each day. Its mail still works.'
   if (problem === 'refused' && a.provider !== 'imap')
     return 'Mail no longer has Google’s permission to read this account’s contacts, so this was turned off. Turn it on to ask again. Its mail still works.'
   if (problem === 'refused') return `${contactsPlace(a)} didn’t let Mail read this account’s contacts. Sign in again with a new app password. Its mail still works.`

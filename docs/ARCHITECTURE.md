@@ -239,9 +239,9 @@ A Gmail account's, through the People API, read only (#178): `GoogleContacts` re
 
 | Answer | What Mail does |
 |---|---|
-| 403 `PERMISSION_DENIED`, or a sign-in without the permission | contacts go off, the people read are deleted, and Settings says so until they are turned on again, which asks again |
+| 403 `ACCESS_TOKEN_SCOPE_INSUFFICIENT`, or a sign-in without the permission | contacts go off, the people read are deleted, and Settings says so until they are turned on again, which asks again |
 | 403 `SERVICE_DISABLED` (the People API isn't on in the Google project, or the project is turned away) | said in Settings and once in the log, looked at again each day and at start; the switch and the people kept stay |
-| 403 for a rate or quota, 429, 5xx, anything else, no answer | kept as it is and tried again later, as above |
+| 403 for anything else (a rate or quota, an administrator's or a policy's block: `PERMISSION_DENIED` alone doesn't say which), 429, 5xx, anything else, no answer | kept as it is and tried again later, as above |
 | 401 | a new access token, once; the sign-in itself ended is the mail's to say |
 
 None of it touches the account's mail. The log gets the kind of failure, never a name, an address or a token.

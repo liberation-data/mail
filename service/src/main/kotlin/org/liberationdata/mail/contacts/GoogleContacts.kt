@@ -10,6 +10,8 @@ import java.net.URLEncoder
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.time.Duration
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.FutureTask
 
 /*
  * A Google account's contacts, read and never written, through the People API's people.connections.list alone
@@ -65,6 +67,8 @@ class GoogleContacts(private val token: OAuthToken, private val http: PeopleHttp
             if (!a.isObject || !(people.isMissingNode || people.isArray)) throw BadAnswer()
             people.forEach { apply(it, cards) }
             val next = mark(a, "nextPageToken")
+            // One that can't be asked for: there are more, so this isn't everyone.
+            if (next == null && a.path("nextPageToken").asText("").isNotEmpty()) throw BadAnswer()
             // With no new token the old one still stands for the changes since it.
             if (next == null) return KeptBook(token = mark(a, "nextSyncToken") ?: sync, cards = cards)
             if (next == page) throw trouble("the same page again")
@@ -95,15 +99,26 @@ class GoogleContacts(private val token: OAuthToken, private val http: PeopleHttp
             // Google's reference names the reason, its guide the status 410; a token it can't read is a 400. All mean: everyone again.
             syncing && (EXPIRED in reasons || a.status == 400 || a.status == 410) -> TokenGone()
             a.status == 403 && reasons.any { it in OFF } -> ContactsException(ContactsException.Kind.UNAVAILABLE, "the People API isn't on in the Google project Mail signs in with")
-            a.status == 403 && "PERMISSION_DENIED" in reasons && reasons.none { "RATE" in it.uppercase() || "QUOTA" in it.uppercase() } -> ContactsException(ContactsException.Kind.REFUSED, "HTTP 403")
+            // That one reason alone: an administrator, a policy or a limit says PERMISSION_DENIED too, and the people read go with a refusal.
+            a.status == 403 && reasons.any { it in NO_PERMISSION } -> ContactsException(ContactsException.Kind.REFUSED, "HTTP 403")
             a.status == 403 || a.status == 429 || a.status == 503 -> ContactsException(ContactsException.Kind.TROUBLE, "HTTP ${a.status}", retryAfter(a.retryAfter, clock()))
             else -> trouble("HTTP ${a.status}")
         }
     }
 
-    /** An access token; what went wrong getting one, without Google's words. */
+    /**
+     * An access token; what went wrong getting one, without Google's words. On a thread of its own, as this one is
+     * interrupted when contacts are turned off: a new token is kept in the keyring, which is the mail's sign-in, and
+     * java-keyring interrupted there can leave two entries for it, after which it gives neither.
+     */
     private fun access(new: Boolean): String = try {
-        token.accessToken(force = new)
+        val got = FutureTask { token.accessToken(force = new) }
+        Thread.ofPlatform().daemon().name("contacts token").start(got)
+        try {
+            got.get()
+        } catch (e: ExecutionException) {
+            throw e.cause ?: e
+        }
     } catch (e: IOException) {
         throw ContactsException(ContactsException.Kind.UNREACHABLE, "no access token (${e.javaClass.simpleName})")
     } catch (e: IllegalStateException) {
@@ -138,6 +153,8 @@ class GoogleContacts(private val token: OAuthToken, private val http: PeopleHttp
          */
         internal const val ASKED = "personFields=metadata,names,emailAddresses,organizations&sources=READ_SOURCE_TYPE_CONTACT&pageSize=1000&requestSyncToken=true"
         private const val EXPIRED = "EXPIRED_SYNC_TOKEN"
+        /** The sign-in is without the permission, in Google's words now and before. */
+        private val NO_PERMISSION = setOf("ACCESS_TOKEN_SCOPE_INSUFFICIENT", "insufficientPermissions")
         /** The Google project's doing, not the person's: the API never switched on, or the project turned away. */
         private val OFF = setOf("SERVICE_DISABLED", "accessNotConfigured", "CONSUMER_INVALID", "CONSUMER_SUSPENDED")
         private const val MOST_PAGES = 200

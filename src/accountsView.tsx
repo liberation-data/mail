@@ -38,10 +38,15 @@ function useSignIn(contacts?: string) {
   const [phase, setPhase] = useState<{ k: 'idle' } | { k: 'waiting' } | { k: 'allowed' } | { k: 'failed'; error: string }>({ k: 'idle' })
   // Each attempt's own flag: Cancel stops the one waiting, and a later attempt isn't stopped by an earlier Cancel.
   const attempt = useRef<{ cancelled: boolean } | null>(null)
+  // The last Cancel, on its way to the service: it ends whatever asks then, so the next asking waits for it.
+  const ending = useRef<Promise<void> | null>(null)
   const start = async () => {
     const mine = { cancelled: false }
+    if (attempt.current) attempt.current.cancelled = true
     attempt.current = mine
     setPhase({ k: 'waiting' })
+    await ending.current
+    if (mine.cancelled) return
     const done = await signIn(fetch, undefined, () => mine.cancelled, contacts)
     if (attempt.current !== mine) return
     setPhase(done.error ? { k: 'failed', error: done.error } : contacts && !done.cancelled ? { k: 'allowed' } : { k: 'idle' })
@@ -50,8 +55,8 @@ function useSignIn(contacts?: string) {
     if (attempt.current) attempt.current.cancelled = true
     attempt.current = null
     setPhase({ k: 'idle' })
-    // Ended in the service too: the switch was turned back, so a yes in the browser after that must not turn it on.
-    if (contacts && phase.k === 'waiting') void cancelContacts(contacts)
+    // Ended in the service too: a yes in the browser after that must not turn them on.
+    if (contacts && phase.k === 'waiting') ending.current = cancelContacts(contacts)
   }
   return { phase, start, cancel }
 }
@@ -287,7 +292,7 @@ function AccountRow({ account, oneName, onNotice }: { readonly account: AccountJ
   const [suggest, setSuggest] = useState<boolean | null>(null)
   const [suggestError, setSuggestError] = useState<string | null>(null)
   const contacts = contactsProblem(account)
-  // Google's contacts take a permission of their own, given in the browser. The switch stands as pressed until then, and back off gives it up.
+  // Google's contacts take a permission of their own, given in the browser: the switch is off until then, and pressed again it asks again.
   const permission = useSignIn(account.id)
   const switchContacts = async (on: boolean) => {
     if (on && account.contacts?.ask) {
@@ -295,7 +300,6 @@ function AccountRow({ account, oneName, onNotice }: { readonly account: AccountJ
       return permission.start()
     }
     permission.cancel()
-    if (!on && !account.contacts?.on) return
     setSuggest(on)
     setSuggestError(await suggestContacts(account.id, on))
     setSuggest(null)
@@ -338,14 +342,15 @@ function AccountRow({ account, oneName, onNotice }: { readonly account: AccountJ
         {!own && error && <p className="signin-status bad" role="alert">{error}</p>}
         {account.contacts && (
           <Toggle
-            checked={suggest ?? (account.contacts.on || permission.phase.k === 'waiting')}
+            checked={suggest ?? account.contacts.on}
             onChange={(on: boolean) => void switchContacts(on)}
             label="Suggest people from this account’s contacts"
             description={contactsHelp(account)}
           />
         )}
         {suggestError && <p className="signin-status bad" role="alert">{suggestError}</p>}
-        <SignInStatus phase={permission.phase} onCancel={permission.cancel} waiting="Allow it in your browser, and tick both boxes there: its mail and its contacts. Mail is waiting for Google." />
+        {/* Allowed and read are two things: what keeps them from being read is said alone. */}
+        <SignInStatus phase={contacts && permission.phase.k === 'allowed' ? { k: 'idle' } : permission.phase} onCancel={permission.cancel} waiting="Allow it in your browser, and tick both boxes there: its mail and its contacts. Mail is waiting for Google." />
         {contacts && permission.phase.k !== 'waiting' && permission.phase.k !== 'failed' && <p className={imap && account.contacts?.problem === 'refused' ? 'signin-status bad' : 'signin-status'}>{contacts}</p>}
         {problem && <p className="signin-status bad">{problem}</p>}
         <SignInStatus phase={again.phase} onCancel={again.cancel} />
