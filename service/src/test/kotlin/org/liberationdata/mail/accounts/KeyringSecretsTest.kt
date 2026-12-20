@@ -48,8 +48,10 @@ class KeyringSecretsTest {
         val secrets = KeyringSecrets(service)
         val entries = SimpleCollection()
         val its = mapOf("service" to service, "account" to name)
+        val another = "$name.au"
         fun two() = repeat(2) { entries.createItem("test", "dummy-$it", its) }
         try {
+            secrets.put(another, "another's")
             two()
             assertNull(secrets.get(name))
             secrets.put(name, "dummy-value")
@@ -58,7 +60,9 @@ class KeyringSecretsTest {
             two()
             secrets.delete(name)
             assertNull(entries.getItems(its))
+            assertEquals("another's", secrets.get(another))
         } finally {
+            secrets.delete(another)
             entries.getItems(its)?.forEach(entries::deleteItem)
             entries.close()
         }

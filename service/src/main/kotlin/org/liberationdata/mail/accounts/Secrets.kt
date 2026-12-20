@@ -3,7 +3,6 @@ package org.liberationdata.mail.accounts
 import com.fasterxml.jackson.databind.node.ObjectNode
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import com.github.javakeyring.Keyring
-import com.github.javakeyring.KeyringStorageType
 import com.github.javakeyring.PasswordAccessException
 import com.github.javakeyring.internal.freedesktop.SimpleCollection
 import org.liberationdata.mail.gmail.TokenStore
@@ -32,44 +31,52 @@ class SecretTooLargeException(message: String) : IllegalArgumentException(messag
  * writes the value as UTF-16, two bytes a character: 1280 characters. [maxBytes] is that on Windows, else no limit;
  * a value over it is refused with the reason, rather than Credential Manager's bare error code.
  *
- * With Secret Service, java-keyring takes a search not answered in 2 s for "no entry", and makes a second one; with two
- * it neither gives, replaces nor deletes either. So a write leaves one entry, the one just written, and a delete none.
+ * Secret Service is asked through java-keyring's own [SimpleCollection], which [Keyring] uses there too, with the same
+ * entries. It takes a search not answered in 2 s for "no entry", so a write can make a second one; with two [Keyring]
+ * neither gives, replaces nor deletes either. Here a write leaves one entry, the one just written, and a delete none.
+ * One connection, and no more calls than needed: while the keyring is locked, each may ask to unlock it, for up to 120 s.
  */
 class KeyringSecrets(
     private val service: String = SERVICE,
     private val maxBytes: Int? = if (System.getProperty("os.name").startsWith("Windows")) WINDOWS_MAX_BYTES else null,
 ) : Secrets {
     private val keyring: Keyring by lazy { Keyring.create() }
-    /** Secret Service's own entries, each by its path, which [Keyring] doesn't tell apart; null for another keyring. */
-    private val entries: SimpleCollection? by lazy { if (keyring.keyringStorageType == KeyringStorageType.GNOME_KEYRING) SimpleCollection() else null }
+    /** Secret Service's entries, each by its path; null where there is none: [keyring] then. */
+    private val entries: SimpleCollection? by lazy { if (System.getProperty("os.name") == "Linux") runCatching { SimpleCollection() }.getOrNull() else null }
 
-    private fun paths(name: String): List<String> = entries?.getItems(mapOf("service" to service, "account" to name)).orEmpty()
+    private fun attributes(name: String) = mapOf("service" to service, "account" to name)
+    private fun SimpleCollection.paths(name: String): List<String> = getItems(attributes(name)).orEmpty()
 
-    override fun get(name: String): String? = try {
-        keyring.getPassword(service, name)
-    } catch (_: PasswordAccessException) {
-        null
+    override fun get(name: String): String? {
+        entries?.let { e -> return e.paths(name).singleOrNull()?.let { String(e.getSecret(it)) } }
+        return try {
+            keyring.getPassword(service, name)
+        } catch (_: PasswordAccessException) {
+            null
+        }
     }
 
     override fun put(name: String, value: String) {
         check(value)
-        try {
-            keyring.setPassword(service, name, value)
-        } catch (e: PasswordAccessException) {
-            // Two from before: one of them is written, and the other goes below.
-            entries?.updateItem(paths(name).firstOrNull() ?: throw e, null, value, null)
-            if (!onlyOne(name, value)) throw e
+        val e = entries ?: return keyring.setPassword(service, name, value)
+        val before = e.paths(name)
+        if (before.isEmpty()) {
+            e.createItem("$service|$name", value, attributes(name))
+            // Written. An entry the search missed goes; one that can't now, when this account is next signed in to.
+            runCatching { e.onlyOne(name, value) }
             return
         }
-        // Written: what can't be tidied now is at the next write.
-        runCatching { onlyOne(name, value) }
+        e.updateItem(before[0], null, value, null)
+        // Two from before: one of them is written now, and the other goes.
+        if (before.size > 1 && !e.onlyOne(name, value)) throw PasswordAccessException("The keyring didn't take the sign-in")
     }
 
-    /** Deletes [name]'s other entries once one is seen to hold [value]; false: none does, and all are left. */
-    private fun onlyOne(name: String, value: String): Boolean {
+    /** Deletes [name]'s other entries once one is seen to hold [value]; false: none is, and all are left. */
+    private fun SimpleCollection.onlyOne(name: String, value: String): Boolean {
         val all = paths(name)
-        val kept = if (all.size == 1) all[0] else all.firstOrNull { runCatching { String(entries!!.getSecret(it)) }.getOrNull() == value } ?: return false
-        (all - kept).forEach { entries!!.deleteItem(it) }
+        if (all.size == 1) return true
+        val kept = all.firstOrNull { runCatching { String(getSecret(it)) }.getOrNull() == value } ?: return false
+        (all - kept).forEach { deleteItem(it) }
         return true
     }
 
@@ -81,12 +88,12 @@ class KeyringSecrets(
     }
 
     override fun delete(name: String) {
+        entries?.let { e -> return e.paths(name).forEach { e.deleteItem(it) } }
         try {
             keyring.deletePassword(service, name)
         } catch (_: PasswordAccessException) {
-            // Already gone, or there are two.
+            // Already gone.
         }
-        runCatching { paths(name).forEach { entries!!.deleteItem(it) } }
     }
 
     companion object {
