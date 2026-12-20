@@ -12,8 +12,8 @@ package org.liberationdata.mail.gmail
  * and one of them may then dip into those: an urgent caller finds the rest there, and doesn't wait behind the
  * background's debt.
  *
- * Of the others, those that come [later] (bodies and files) let the rest (headers) go first, but for a tenth of the
- * units: one goes ahead once the headers since the last of them took nine times its cost. So neither waits for long
+ * Of the others, those that come [later] (bodies and files) let the rest (headers) go first, but for a fifth of the
+ * units: one goes ahead once the headers since the last of them took four times its cost. So neither waits for long
  * behind the other, and with no header waiting here (all done, or being answered, or waiting to try again) the bodies
  * have every unit. Each kind goes in the order it came, so a dear call isn't passed over for cheap ones.
  */
@@ -130,7 +130,7 @@ class RateLimiter(
 
     private companion object {
         /** Those that come later have one unit in this many while others wait. */
-        const val LATER_PART = 10
+        const val LATER_PART = 5
 
         /** How often a caller behind another looks whether its turn has come. */
         const val TURN_MILLIS = 20L

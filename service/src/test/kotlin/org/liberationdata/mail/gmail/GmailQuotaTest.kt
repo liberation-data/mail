@@ -237,10 +237,10 @@ class FirstDownloadTest {
     }
 
     @Test
-    fun `headers have nine tenths of the units until they are done, and then bodies have all`() {
+    fun `headers have four fifths of the units until they are done, and then bodies have all`() {
         val t = download(3000, later = true)
-        // 60,000 units of headers: 12 minutes alone, 13 with a tenth left to bodies.
-        assertTrue(t.headers in 770_000L..800_000L, "${t.headers} ms")
+        // 60,000 units of headers: 12 minutes alone, 14 and a half with a fifth left to bodies.
+        assertTrue(t.headers in 855_000L..885_000L, "${t.headers} ms")
         // All 240,000 units at 85 a second, none left unused on the way.
         assertTrue(t.all in 2_810_000L..2_850_000L, "${t.all} ms")
     }
@@ -262,13 +262,13 @@ class FirstDownloadTest {
             time.start { while (time.millis < 600_000) { limiter.acquire(call.units, later = call == body); went += time.millis to call; time.sleep(150) } }
         }
         time.run()
-        for ((call, most) in listOf(header to 1_000L, body to 7_200L)) {
+        for ((call, most) in listOf(header to 1_000L, body to 3_700L)) {
             val gaps = went.filter { it.second == call }.map { it.first }.zipWithNext { a, b -> b - a }
             assertTrue(gaps.max() <= most, "$call: ${gaps.max()} ms")
         }
         val units = went.sumOf { it.second.units }
         val bodies = went.count { it.second == body } * body.units
-        assertTrue(bodies * 1.0 / units in 0.095..0.105, "$bodies of $units")
+        assertTrue(bodies * 1.0 / units in 0.195..0.205, "$bodies of $units")
     }
 
     @Test
@@ -291,7 +291,7 @@ class FirstDownloadTest {
         // 85 bodies' units in the minute.
         assertTrue(bodies.count { it in 91_000..150_000 } in 82..86, "${bodies.count { it in 91_000..150_000 }}")
         assertTrue(headers.first { it > 150_000 } < 151_500, "${headers.first { it > 150_000 }}")
-        assertTrue(bodies.count { it in 200_000..260_000 } in 8..9, "${bodies.count { it in 200_000..260_000 }}")
+        assertTrue(bodies.count { it in 200_000..260_000 } in 16..18, "${bodies.count { it in 200_000..260_000 }}")
     }
 
     @Test

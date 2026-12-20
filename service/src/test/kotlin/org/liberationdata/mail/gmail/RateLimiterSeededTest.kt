@@ -6,7 +6,7 @@ import kotlin.test.assertTrue
 
 /**
  * The limiter driven by chance on a clock of its own, against what it promises: every caller ends, the order (headers
- * before bodies, but for a tenth), the units in any minute. MAIL_SEEDS runs more.
+ * before bodies, but for a fifth), the units in any minute. MAIL_SEEDS runs more.
  */
 class RateLimiterSeededTest {
     @Test
@@ -80,9 +80,9 @@ class RateLimiterSeededTest {
                     }
                     if (!w.urgent!!) {
                         val other = others.filter { it.later != later }.minByOrNull { it.since }
-                        if (other != null && later) check(sinceLater >= 9L * cost) { "a body went after $sinceLater units of headers, for $cost" }
+                        if (other != null && later) check(sinceLater >= 4L * cost) { "a body went after $sinceLater units of headers, for $cost" }
                         // One whose time is nearly out may be gone by now.
-                        if (other != null && !later) check(sinceLater < 9L * other.cost) { "a body for ${other.cost} still waits after $sinceLater units of headers" }
+                        if (other != null && !later) check(sinceLater < 4L * other.cost) { "a body for ${other.cost} still waits after $sinceLater units of headers" }
                         sinceLater = if (later) 0 else sinceLater + cost
                     }
                     taken += time.now to cost
