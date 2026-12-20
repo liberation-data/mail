@@ -55,6 +55,15 @@ describe('an account’s contacts', () => {
     await waitFor(() => expect(toggle.getAttribute('aria-checked') ?? String((toggle as HTMLInputElement).checked)).toBe('false'))
   })
 
+  it('says which accounts can be added, and what Mail does with an IMAP one: reading, changes and sending, all here now (#221)', async () => {
+    await open()
+    expect(document.body.textContent).toContain('Gmail, Zoho Mail, iCloud Mail and other IMAP accounts. Microsoft accounts can’t be added yet.')
+    fireEvent.click(screen.getByRole('button', { name: 'Add account…' }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'iCloud Mail' }))
+    await screen.findByText('Mail reads, changes and sends this account’s mail, and reads its contacts to suggest who to write to.')
+    expect(document.body.textContent).not.toMatch(/next update|for now|come later/)
+  })
+
   it('goes back when it couldn’t be changed, and says why', async () => {
     const toggle = await open()
     refuse = true
