@@ -8,6 +8,7 @@ import { Icon } from './icons'
 import { pictureUrl, useDownloadChoice } from './attachments'
 import { modelDoes } from './models'
 import type { ModelJob } from './models'
+import { plainPreview } from './plainPreview'
 
 /** Archive's key: ⌃⌘A on a Mac, as in Apple Mail. Elsewhere that would come out as Ctrl+A, which is Select All (#85). */
 export const archiveKey = (): string => (isApplePlatform() ? 'mod+ctrl+a' : 'mod+shift+a')
@@ -203,8 +204,17 @@ export function When({ iso }: { readonly iso: string }) {
   return <>{when(iso)}</>
 }
 
-/** A message's first words for a list, greeting dropped. */
-export const snippet = (m: Message) => m.body.replace(/\s+/g, ' ').replace(/^(Hi|Hey|Morning)[^,]*,\s*/i, '').slice(0, 140)
+/** How much of a message is read for its first words: more than is shown, so most marks have both their ends. */
+const READ = 400
+/** A stored snippet this long was most likely cut off: they end at about 200 characters. */
+const CUT_SNIPPET = 180
+
+/** A message's first words for a list, as plain words, greeting dropped. */
+export const snippet = (m: Message) => {
+  const all = m.body.replace(/\s+/g, ' ')
+  const cut = all.length > READ || (m.loaded === false && all.length >= CUT_SNIPPET)
+  return plainPreview(all.slice(0, READ), cut).replace(/^(Hi|Hey|Morning)[^,]*,\s*/i, '').slice(0, 140)
+}
 
 /** Says which model did something, every time it shows: "Drafted by Qwen3 4B, on this computer". Nothing, when none did (modelDoes). */
 export function ModelNote({ job, what, children }: { readonly job: ModelJob; readonly what: string; readonly children?: ReactNode }) {

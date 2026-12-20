@@ -1100,7 +1100,7 @@ describe('the service, live', () => {
       thread: thread({ id, ...over }),
       score: 3,
       messageId: `${id}-m2`,
-      passage: 'the kiwi plan',
+      passage: 'the *kiwi* plan',
       from: { email: 'ada@example.org', name: 'Ada' },
       at: '2026-12-15T09:00:00Z',
     })
