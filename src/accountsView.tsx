@@ -427,7 +427,7 @@ export function ServiceAccountsSettings() {
           />
         </div>
         <SignInStatus phase={phase} onCancel={cancel} />
-        <p className="desk-text-small desk-text-muted">Gmail, Zoho Mail, iCloud Mail and other IMAP accounts. Microsoft accounts come later.</p>
+        <p className="desk-text-small desk-text-muted">Gmail, Zoho Mail, iCloud Mail and other IMAP accounts. Microsoft accounts can’t be added yet.</p>
       </div>
       {accounts.accounts.length > 1 && <OwnRepliesSetting preferences={preferences} />}
     </div>
