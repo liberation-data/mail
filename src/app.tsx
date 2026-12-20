@@ -252,7 +252,6 @@ function MailMenuBar() {
   useCommand(AppCommands.showMail, () => desk.open('mail'), { at: 'app' })
   // A Mail window in front answers first, starting from the account it shows; anywhere else, a plain new message.
   useCommand(AppCommands.compose, () => compose('new'), { at: 'app' })
-  // Commands, not menu actions, as Desk binds only a command's key.
   useCommand(AppCommands.closeMain, () => closeNative()?.(), { at: 'app' })
   useCommand(AppCommands.minimizeMain, () => nativeWindow?.minimize(), { at: 'app' })
   const getMail = useGetMail()
