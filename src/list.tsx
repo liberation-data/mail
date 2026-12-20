@@ -9,7 +9,7 @@ import { Icon } from './icons'
 import { latest } from './store'
 import { SwipeRow } from './swipe'
 import type { RowAction } from './swipe'
-import { Avatar, snippet, useLatest, usePerson, When } from './ui'
+import { archiveKey, Avatar, snippet, useLatest, usePerson, When } from './ui'
 import { pictureUrl, useDownloadChoice } from './attachments'
 import { listRows, rowStep, shownRow } from './rows'
 import { useListMotion } from './listMotion'
@@ -246,11 +246,14 @@ export function MessageList({ threads, selected, selectedRow = null, onSelect, t
         if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) menuFor.current = pressed.current = null
         // A key the open menu shows acts on the menu's row: left to the list or the window, it would act on the selected one.
         if (!e.defaultPrevented && !e.currentTarget.contains(e.target as Node)) {
-          const item = menuShows.current.find(i => i.type === 'action' && i.shortcut && matchesShortcut(e.nativeEvent, parseShortcut(i.shortcut)))
+          const is = (shortcut: string) => matchesShortcut(e.nativeEvent, parseShortcut(shortcut))
+          const item = menuShows.current.find(i => i.type === 'action' && i.shortcut && is(i.shortcut))
           if (item?.type === 'action') {
             e.preventDefault()
             return item.onSelect()
           }
+          // Its row is archived or in Trash already, so the menu has no such item: nor may the window file the selected one.
+          if (is(archiveKey()) || is('mod+backspace')) e.preventDefault()
         }
         context.target.onKeyDown(e)
         // Nor does a key the menu doesn't show, Ctrl+Delete say, file the selected one from there.

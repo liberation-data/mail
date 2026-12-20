@@ -82,7 +82,7 @@ describe('a key pressed with a conversation’s right-click menu open (Linux)', 
 
   it('never the selected conversation, when the menu’s leaves the list under it', async () => {
     await mail({ platform: 'linux' }, 'Linux x86_64')
-    const { moveTo } = await import('./store')
+    const { moveTo, threadById } = await import('./store')
     const options = () => screen.getAllByRole('option')
     const before = options().map(o => o.id)
     const gone = options()[2]!.dataset.thread!
@@ -91,6 +91,7 @@ describe('a key pressed with a conversation’s right-click menu open (Linux)', 
     expect(screen.getByRole('menu')).toBeTruthy()
     press({ key: 'Backspace', code: 'Backspace' })
     expect(options().map(o => o.id)).toEqual(before.filter(id => id !== before[2]))
+    expect(threadById(gone)?.mailbox).toBe('trash')
   })
 
   it('a key the menu doesn’t show files nothing', async () => {
@@ -98,6 +99,24 @@ describe('a key pressed with a conversation’s right-click menu open (Linux)', 
     openMenu(2)
     press({ key: 'Delete', code: 'Delete' })
     expect(changes()).toBe(0)
+  })
+
+  it('Archive on a conversation already archived leaves the one selected where it is', async () => {
+    await mail({ platform: 'linux' }, 'Linux x86_64')
+    const { allThreads, moveTo, setFlagged, threadById } = await import('./store')
+    const [chosen, archived] = allThreads().filter(t => t.mailbox === 'inbox').map(t => t.id) as [string, string]
+    act(() => {
+      moveTo([archived], 'archive')
+      setFlagged([chosen, archived], true)
+    })
+    // Flagged shows both.
+    fireEvent.click(document.querySelector('[data-item="flagged"]')!)
+    const row = (id: string) => screen.getAllByRole('option').findIndex(o => o.dataset.thread === id)
+    fireEvent.click(screen.getAllByRole('option')[row(chosen)]!)
+    openMenu(row(archived))
+    press({ key: 'A', code: 'KeyA', shiftKey: true })
+    expect(screen.queryByRole('menu', { name: 'Message actions' })).toBeNull()
+    expect(threadById(chosen)?.mailbox).toBe('inbox')
   })
 
   it('Flag changes one, once', async () => {
