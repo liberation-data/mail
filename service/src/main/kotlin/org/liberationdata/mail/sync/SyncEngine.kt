@@ -237,7 +237,8 @@ class SyncEngine(
      * A look for new mail while a first sync runs: what changed since the last one, applied and its place saved. Only
      * between two pages or batches with nothing left to write, so what a batch read is never put over something newer.
      * Too old a history lists everything again ([HistoryExpiredException]), but once a run: when Gmail says so even of the
-     * id it has just given, the old mail goes on coming without looks, and the round after it says what is wrong.
+     * id it has just given, the old mail goes on coming, each look is tried and passed over until one works, and the round
+     * after it says what is wrong if none does.
      */
     private fun <S : SyncState.Under> look(account: String, state: S, looks: Looks): S {
         check()
@@ -247,7 +248,7 @@ class SyncEngine(
             incremental(account, state, state.historyId, listing = state.startHistoryId) as S
         } catch (e: HistoryExpiredException) {
             if (!resynced || state.historyId != state.startHistoryId) throw e
-            log("Gmail says its history doesn't go back to where this listing began: carrying on without asking what is new")
+            log("Gmail says its history doesn't go back to where this listing began: carrying on, and asking what is new again at the next look")
             return state
         }
         if (next != state) save(store.account(account)!!, next)

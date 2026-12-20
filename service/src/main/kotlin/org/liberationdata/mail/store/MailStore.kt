@@ -637,7 +637,7 @@ class MailStore(private val file: Path) : AutoCloseable {
 
     /** Those of [threadIds] with a message listed and not yet fetched ([unfetched]). */
     fun threadsToCome(threadIds: Set<String>): Set<String> =
-        ids("UNWIND \$ids AS tid MATCH (m:Message {threadId: tid}) WHERE m.fetched IS NULL RETURN DISTINCT m.threadId", threadIds.toList()).toSet()
+        ids(THREADS_TO_COME, threadIds.toList()).toSet()
 
     /** Messages of [account] the listing [run] didn't see (node ids). */
     fun unlisted(account: String, run: String): List<String> = pm.query(
@@ -1889,6 +1889,9 @@ class MailStore(private val file: Path) : AutoCloseable {
         internal const val BY_SUBJECT = "UNWIND \$rows AS r MATCH (m:Message {subjectKey: r.k}) WHERE m.at >= r.lo AND m.at <= r.hi RETURN properties(m)"
         /** The thread whose id each conversation in `$ids` is, when it names none (a conversation by its own id). */
         internal const val MEMBERS_BY_ID = "UNWIND \$ids AS id MATCH (t:Thread {id: id}) WHERE t.conversation IS NULL RETURN {a: id, b: t.id}"
+
+        /** Those of the threads `$ids` with a message not yet fetched ([threadsToCome]). */
+        internal const val THREADS_TO_COME = "UNWIND \$ids AS tid MATCH (m:Message {threadId: tid}) WHERE m.fetched IS NULL RETURN DISTINCT m.threadId"
 
         /** The fetched messages carrying each Message-ID in `$ids`, in any account ([answeredBy]). */
         internal const val BY_MESSAGE_ID = "UNWIND \$ids AS id MATCH (m:Message {messageId: id}) WHERE m.fetched = true RETURN properties(m)"

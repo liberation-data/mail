@@ -33,7 +33,8 @@ package org.liberationdata.mail.sync
  *   | deleted         | deleted            | its stub goes (one listed after all is found gone) | nothing            |
  *
  * History too old again, from the id the new listing began with: no third listing in that run. The old mail goes on
- * coming without looks, and the sync fails once it is here, at its first round as Ready.
+ * coming, each look is tried and passed over until one works, and if none does the sync fails once it is here, at its
+ * first round as Ready.
  *
  * As fetching begins with a look, a message that came since the listing began is never fetched as a stub: only a look
  * brings it, so each is told of once, and none that the listing alone found.

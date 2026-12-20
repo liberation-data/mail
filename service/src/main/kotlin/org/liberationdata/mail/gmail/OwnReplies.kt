@@ -38,12 +38,13 @@ class OwnReplies(
         if (candidates.isEmpty()) return emptyList()
         val threads = candidates.map { it.node.threadId }.toSet()
         val byThread = store.messagesOf(threads).groupBy { it.threadId }
+        // During a first sync, threads with a message listed and not fetched yet. That may be one from after this one (both
+        // came as the listing began), so only for a message whose own headers say it answers another.
         val toCome = store.threadsToCome(threads)
-        // A reply: its thread already held a message from before it, or, during a first sync, one listed and not fetched
-        // yet, which is older than any that arrives.
+        // A reply: its thread already held a message from before it, or has one to come.
         return candidates.filter { p ->
             val at = p.node.at ?: return@filter false
-            p.node.threadId in toCome || byThread[p.node.threadId].orEmpty().any { it.id != p.node.id && (it.at ?: Long.MAX_VALUE) < at }
+            (p.node.inReplyTo != null && p.node.threadId in toCome) || byThread[p.node.threadId].orEmpty().any { it.id != p.node.id && (it.at ?: Long.MAX_VALUE) < at }
         }
     }
 
