@@ -12,15 +12,17 @@ import java.security.MessageDigest
 import java.util.HexFormat
 
 /**
- * The people in the address books of the accounts signed in (iCloud's and Zoho's, over CardDAV), read only, to be
- * suggested beside the mail's own.
+ * The people in the address books of the accounts signed in (iCloud's and Zoho's, over CardDAV, and Google's), read
+ * only, to be suggested beside the mail's own. How each is read is its [AccountContacts]; all else is the same for all.
  *
  * Each account is read on a thread of its own, after the window's first pages ([startAfter]), then every [every] ms:
- * three small questions when nothing has changed, else the cards that did. What was read is kept in [folder], one file an
+ * a few small questions when nothing has changed, else the cards that did. What was read is kept in [folder], one file an
  * account, readable only by the user, so suggestions work offline and at once after a restart. A reading that fails
  * changes nothing kept, and is tried again after a wait that doubles each time; one the provider turned down isn't tried
  * again until the account is signed in to again ([signedIn]), through a restart too, so a wrong password is never
- * offered over and over. Whatever happens here never touches the account's mail or its sign-in's state.
+ * offered over and over. Where reading takes a permission of its own ([AccountContacts.ownPermission]), a refusal takes
+ * the people read away too. Where the provider doesn't offer contacts to this copy of Mail at all, that is said once,
+ * and looked at again each day. Whatever happens here never touches the account's mail or its sign-in's state.
  */
 class AddressBooks(
     private val folder: Path,
@@ -29,11 +31,12 @@ class AddressBooks(
     private val startAfter: (stop: () -> Boolean) -> Unit = {},
     private val every: Long = 60 * 60_000,
     private val firstWait: Long = 5 * 60_000,
+    private val unavailableWait: Long = 24 * 60 * 60_000,
 ) : ContactSource {
-    /** An account's file. [refused]: the provider turned the sign-in down. */
+    /** An account's file. [refused]: the provider turned the sign-in down, or took the permission back. [unavailable]: it doesn't offer them to this copy of Mail. */
     @JsonIgnoreProperties(ignoreUnknown = true)
     @JsonInclude(JsonInclude.Include.NON_EMPTY)
-    internal data class Kept(val refused: Boolean = false, val books: Map<String, KeptBook> = emptyMap())
+    internal data class Kept(val refused: Boolean = false, val books: Map<String, KeptBook> = emptyMap(), val unavailable: Boolean = false)
 
     private class Account(val kept: Kept) {
         /** Made once, so the list is the same while nothing has changed ([ContactSource.people]). */
@@ -55,10 +58,11 @@ class AddressBooks(
         lists.flatten().also { joined = lists to it }
     }
 
-    /** Why [id]'s address books can't be read, for Settings: refused, or failing (a few times in a row). Null: they can, as far as is known. */
+    /** Why [id]'s address books can't be read, for Settings: refused, unavailable, or failing (a few times in a row). Null: they can, as far as is known. */
     fun problem(id: String): String? = synchronized(lock) {
         when {
             account(id).kept.refused -> "refused"
+            account(id).kept.unavailable -> "unavailable"
             (readers[id]?.failures ?: 0) >= FAILING -> "failing"
             else -> null
         }
@@ -70,8 +74,12 @@ class AddressBooks(
      * [changed] is told when [problem] is another.
      */
     fun start(id: String, email: String, settings: ImapSettings?, password: () -> String?, wait: () -> Boolean = { false }, changed: () -> Unit = {}) {
-        val place = CardDavPlace.of(settings) ?: return
-        val reader = Reader(id, email, place, password, wait, changed)
+        start(id, CardDavContacts(CardDavPlace.of(settings) ?: return, email, password, http), wait, changed)
+    }
+
+    /** Reads [id]'s people from [contacts] from now on, as above. */
+    fun start(id: String, contacts: AccountContacts, wait: () -> Boolean = { false }, changed: () -> Unit = {}) {
+        val reader = Reader(id, contacts, wait, changed)
         synchronized(lock) { readers.put(id, reader) }?.stop()
         reader.thread.start()
     }
@@ -86,8 +94,14 @@ class AddressBooks(
         stop(id)
         synchronized(lock) {
             val kept = account(id).kept
-            if (kept.refused) runCatching { keep(id, kept.copy(refused = false)) }.onFailure { log("An account's contacts couldn't be kept (${it.javaClass.simpleName})") }
+            if (kept.refused) tryToKeep(id, kept.copy(refused = false))
         }
+    }
+
+    /** [id]'s sign-in is without the permission its contacts need: no more reading, and none of its people, until it is given ([signedIn]). Never throws. */
+    fun notAllowed(id: String) {
+        stop(id)
+        synchronized(lock) { if (account(id).kept != NOT_ALLOWED) tryToKeep(id, NOT_ALLOWED) }
     }
 
     /** [id] signed out of, or its people no longer wanted: none of them, here or on disk, from now on. */
@@ -120,7 +134,12 @@ class AddressBooks(
         OwnerOnly.write(file(id), json.writeValueAsBytes(kept))
     }
 
-    private inner class Reader(private val id: String, private val email: String, private val place: CardDavPlace, private val password: () -> String?, private val wait: () -> Boolean, private val changed: () -> Unit) {
+    /** [keep], whatever happens to the file: what is in memory counts. */
+    private fun tryToKeep(id: String, kept: Kept) {
+        runCatching { keep(id, kept) }.onFailure { log("An account's contacts couldn't be kept (${it.javaClass.simpleName})") }
+    }
+
+    private inner class Reader(private val id: String, private val contacts: AccountContacts, private val wait: () -> Boolean, private val changed: () -> Unit) {
         @Volatile private var stopped = false
         @Volatile var failures = 0
             private set
@@ -145,26 +164,26 @@ class AddressBooks(
             val before = problem(id)
             var read: Map<String, KeptBook>? = null
             val next = try {
-                val secret = if (wait() || synchronized(lock) { account(id).kept.refused }) null else password()
-                if (secret != null) {
-                    val kept = synchronized(lock) { account(id).kept }
-                    save(CardDav(place, email, secret, http, stop = { stopped }).read(kept.books) { read = it; savePart(it) })
-                }
+                val kept = synchronized(lock) { account(id).kept }
+                if (!kept.refused && !wait()) save(contacts.read(kept.books, stop = { stopped }) { read = it; savePart(it) })
                 failures = 0
                 every
             } catch (e: InterruptedException) {
                 throw e
-            } catch (e: CardDavException) {
-                failures++
-                log("An account's contacts at ${place.name} couldn't be read: ${e.message}")
+            } catch (e: ContactsException) {
+                val refused = e.kind == ContactsException.Kind.REFUSED
+                val unavailable = e.kind == ContactsException.Kind.UNAVAILABLE
+                if (unavailable) failures = 0 else failures++
+                // Once, however often it is looked at again.
+                if (!unavailable || before != "unavailable") log("An account's contacts at ${contacts.name} couldn't be read: ${e.message}")
                 // What was read until then, as it wasn't saved each time. Going on where the folder can't be written to.
-                runCatching { save(read, refused = e.kind == CardDavException.Kind.REFUSED) }.onFailure { log("An account's contacts couldn't be kept (${it.javaClass.simpleName})") }
-                waiting(if (e.kind == CardDavException.Kind.UNREACHABLE) LONGEST_OFFLINE else LONGEST_WAIT, e.retryAfterMillis ?: 0)
+                runCatching { save(if (refused && contacts.ownPermission) emptyMap() else read, refused, unavailable || !refused && before == "unavailable") }.onFailure { log("An account's contacts couldn't be kept (${it.javaClass.simpleName})") }
+                if (unavailable) unavailableWait else waiting(if (e.kind == ContactsException.Kind.UNREACHABLE) LONGEST_OFFLINE else LONGEST_WAIT, e.retryAfterMillis ?: 0)
             } catch (e: Exception) {
                 if (stopped) throw InterruptedException()
                 failures++
                 // Only its kind: its message may hold what was being read.
-                log("An account's contacts at ${place.name} couldn't be read (${e.javaClass.simpleName})")
+                log("An account's contacts at ${contacts.name} couldn't be read (${e.javaClass.simpleName})")
                 waiting(LONGEST_WAIT, 0)
             }
             if (!stopped && problem(id) != before) changed()
@@ -180,11 +199,11 @@ class AddressBooks(
             savedAt = System.nanoTime()
         }
 
-        private fun save(books: Map<String, KeptBook>?, refused: Boolean = false) = synchronized(lock) {
+        private fun save(books: Map<String, KeptBook>?, refused: Boolean = false, unavailable: Boolean = false) = synchronized(lock) {
             // Signed out of, or in again, meanwhile: what this one read is no longer wanted.
             if (readers[id] !== this) return@synchronized
             val kept = account(id).kept
-            val now = Kept(refused, books ?: kept.books)
+            val now = Kept(refused, books ?: kept.books, unavailable)
             if (now != kept) keep(id, now)
         }
     }
@@ -192,6 +211,7 @@ class AddressBooks(
     companion object {
         /** Failed this many times in a row, Settings says so: a laptop opened on a train is no news. */
         const val FAILING = 3
+        private val NOT_ALLOWED = Kept(refused = true)
         private const val LONGEST_WAIT = 24 * 60 * 60_000L
         private const val LONGEST_OFFLINE = 60 * 60_000L
         private const val SAVE_EVERY_NANOS = 10_000_000_000

@@ -5,6 +5,8 @@ import com.fasterxml.jackson.module.kotlin.readValue
 import org.liberationdata.mail.api.FirstPages
 import org.liberationdata.mail.contacts.AddressBooks
 import org.liberationdata.mail.contacts.CardDavPlace
+import org.liberationdata.mail.contacts.GoogleContacts
+import org.liberationdata.mail.contacts.PeopleHttp
 import org.liberationdata.mail.gmail.FileTokenStore
 import org.liberationdata.mail.gmail.GmailClient
 import org.liberationdata.mail.drafts.DraftUploader
@@ -13,6 +15,7 @@ import org.liberationdata.mail.gmail.GmailOutbox
 import org.liberationdata.mail.gmail.OwnReplies
 import org.liberationdata.mail.gmail.Ids
 import org.liberationdata.mail.gmail.Look
+import org.liberationdata.mail.gmail.OAuthToken
 import org.liberationdata.mail.gmail.OnceOutbox
 import org.liberationdata.mail.gmail.Outbox
 import org.liberationdata.mail.gmail.SendRequest
@@ -153,6 +156,8 @@ class AccountRun(
     private val newMail: NewMail? = null,
     /** Told after a round when [state] is no longer what it was after the one before. */
     private val stateChanged: () -> Unit = {},
+    /** A Gmail account's access to Google, for its contacts; null for an IMAP account. */
+    internal val google: OAuthToken? = null,
 ) {
     @Volatile var stopped = false
         private set
@@ -317,8 +322,11 @@ class AccountRun(
     }
 }
 
-/** The latest sign-in, for the app to follow: waiting for the browser, signed in (as [email]), or failed ([error]). */
-data class SignInState(val state: String, val email: String? = null, val error: String? = null)
+/**
+ * The latest sign-in, for the app to follow: waiting for the browser, signed in (as [email]), failed ([error]), or
+ * cancelled. [contacts]: the id of the account whose contacts it asks to read; null: a sign-in for mail.
+ */
+data class SignInState(val state: String, val email: String? = null, val error: String? = null, val contacts: String? = null)
 
 /**
  * An account as the API shows it. `state`: signed-in; signed-out (its sign-in is gone from the keyring); refused
@@ -342,11 +350,12 @@ data class AccountView(
 )
 
 /**
- * An account's address books, where Mail can read them (Zoho's, iCloud's): `on`, whether their people are suggested
- * (Settings); `problem`: refused (the provider turned Mail down: signing in again is asked for) or failing (it goes on
- * trying); null: none.
+ * An account's address books, where Mail can read them (Zoho's, iCloud's, Google's): `on`, whether their people are
+ * suggested (Settings); `problem`: refused (the provider turned Mail down: signing in again is asked for; Google's
+ * permission taken back, which turns them off), unavailable (Google doesn't offer them to this copy of Mail) or
+ * failing (it goes on trying); null: none. `ask`: turning them on asks Google for its permission first ([Accounts.askContacts]).
  */
-data class ContactsView(val on: Boolean, val problem: String? = null)
+data class ContactsView(val on: Boolean, val problem: String? = null, val ask: Boolean = false)
 
 /**
  * The accounts Mail is signed in to, and each one's work ([AccountRun]). Signing in adds one (keyring, list, store,
@@ -394,8 +403,11 @@ class Accounts(
     private val firstPages: FirstPages = FirstPages.opened(),
     /** The people in the accounts' address books, for Compose's suggestions; null: none read. */
     val addressBooks: AddressBooks? = null,
+    /** Where Google's are read; tests give their own server. */
+    private val peopleHttp: PeopleHttp = PeopleHttp(),
 ) {
     private val runs = ConcurrentHashMap<String, AccountRun>()
+    private val json = jacksonObjectMapper()
 
     /** Senders' pictures (BIMI logos), looked up after each sync round while Settings › Privacy allows: see [SenderPictures]. */
     val pictures: SenderPictures? = if (pictureDns != null && pictureMarks != null && pictureCrls != null) {
@@ -476,12 +488,18 @@ class Accounts(
         }
     }
 
-    private fun start(entry: AccountEntry) {
+    /**
+     * [entry]'s work, in place of any it has: its sign-in is read first, so one the keyring doesn't give now leaves that
+     * going on. [signedIn]: a Gmail account's client, when it has been read already ([startAllowed]).
+     */
+    private fun start(entry: AccountEntry, signedIn: GmailClient? = null) {
         if (entry.provider == "imap") return startImap(entry)
         val email = entry.email
         val id = entry.id
+        // One stopped already has nothing to go on with: not kept, whatever the keyring gives.
+        runs[id]?.takeIf { it.stopped }?.let { runs.remove(id, it) }
+        val gmail = signedIn ?: gmailFor(signIns.holder(email))
         runs.remove(id)?.stop()
-        val gmail = gmailFor(signIns.holder(email))
         val syncNow = LinkedBlockingQueue<Unit>()
         var run: AccountRun? = null
         val own = OwnReplies(store, gmail, own = ::ownAddresses, enabled = { preferences.get().ownRepliesRead }, log = log)
@@ -490,9 +508,10 @@ class Accounts(
         val content = ContentFetcher(gmail, store, files, index, concurrency = concurrency, log = log, download = { preferences.get().download() })
         val outbox = outboxFor(gmail, { syncNow.offer(Unit) }, ::nameOf)
         val drafts = DraftUploader(id, store, GmailDrafts(gmail), nameFor = ::nameOf, forget = ::forgetMessages, log = log)
-        run = AccountRun(id, email, engine, content, outbox, ThreadChanges(store, gmail), syncNow, everyMillis, log, afterSync = picturesAfterSync(id), startAfter = { firstPages.await(it) }, newMail = newMail, drafts = drafts, stateChanged = tellAccount(id))
+        run = AccountRun(id, email, engine, content, outbox, ThreadChanges(store, gmail), syncNow, everyMillis, log, afterSync = picturesAfterSync(id), startAfter = { firstPages.await(it) }, newMail = newMail, drafts = drafts, stateChanged = tellAccount(id), google = gmail.token)
         runs[id] = run
         run.start(sync)
+        startContacts(entry)
     }
 
     /** Tells the window (`GET /api/events`) that [id]'s [AccountRun.state] changed. */
@@ -528,36 +547,92 @@ class Accounts(
         run = AccountRun(id, entry.email, engine, content, outbox, ImapChanges(connection, store, id, log, syncSoon = { syncNow.offer(Unit) }), syncNow, everyMillis, log, finish = imapOutbox::finish, onStop = connection::end, refused = { connection.refused }, sendRefused = { imapOutbox.refused }, idle = idle, afterSync = imapOutbox::fileWaiting, startAfter = { firstPages.await(it) }, newMail = newMail, drafts = drafts, stateChanged = tellAccount(id))
         runs[id] = run
         run.start(sync)
-        // Not wanted: nor are any left from before (switched off as Mail was stopped; signed in to at another server now).
-        if (contactsOf(entry)?.on == true) readContacts(entry) else dropPeople(id)
+        startContacts(entry)
     }
 
-    /** [entry]'s people read from its address books, with the password its mail has. Never while its mail's was turned down. */
+    /** [entry]'s people read if they are wanted. Not wanted: nor are any left from before (switched off as Mail was stopped; signed in to at another server now). */
+    private fun startContacts(entry: AccountEntry) = if (wantsContacts(entry)) readContacts(entry) else dropPeople(entry.id)
+
+    /** The switch, as last set: on unless turned off; Google's off unless turned on, as they take a permission of their own. */
+    private fun wantsContacts(entry: AccountEntry): Boolean = when {
+        entry.provider == "gmail" -> entry.id in preferences.get().contactsOn
+        else -> CardDavPlace.of(entry.imap) != null && entry.id !in preferences.get().contactsOff
+    }
+
+    /** [entry]'s people read from its address books, with the sign-in its mail has. Never while its mail's was turned down. */
     private fun readContacts(entry: AccountEntry) {
-        if (!sync) return
-        addressBooks?.start(entry.id, entry.email, entry.imap, password = { signIns.get(entry.secretName) }, wait = { runs[entry.id]?.refused?.invoke() == true }, changed = tellAccount(entry.id))
+        val id = entry.id
+        if (entry.provider != "gmail") {
+            if (sync) addressBooks?.start(id, entry.email, entry.imap, password = { signIns.get(entry.secretName) }, wait = { runs[id]?.refused?.invoke() == true }, changed = tellAccount(id))
+            return
+        }
+        val google = runs[id]?.google ?: return
+        // Signed in to again since, for its mail alone: that never asks for contacts.
+        if (GoogleContacts.SCOPE !in google.scopes) addressBooks?.notAllowed(id)
+        else if (sync) addressBooks?.start(id, GoogleContacts(google, peopleHttp), wait = { runs[id]?.state == "refused" }, changed = tellAccount(id))
     }
 
-    private fun contactsOf(entry: AccountEntry): ContactsView? {
-        if (addressBooks == null || CardDavPlace.of(entry.imap) == null) return null
-        val on = entry.id !in preferences.get().contactsOff
-        return ContactsView(on, if (on) addressBooks.problem(entry.id) else null)
+    /** [signIn]: what the keyring has for [entry]. Asked once, as a locked one asks to be unlocked each time. */
+    private fun contactsOf(entry: AccountEntry, signIn: String?): ContactsView? {
+        if (addressBooks == null) return null
+        val wanted = wantsContacts(entry)
+        val problem = if (wanted) addressBooks.problem(entry.id) else null
+        if (entry.provider != "gmail") return if (CardDavPlace.of(entry.imap) == null) null else ContactsView(wanted, problem)
+        // The permission taken back, they are off, and it says why until they are turned on or off again.
+        val ask = problem == "refused" || !mayReadContacts(signIn)
+        return if (ask && !canSignIn) null else ContactsView(wanted && problem != "refused", problem, ask)
     }
 
-    /** Whether people from [id]'s address books are suggested; off removes those read from this computer. Null: no such account, or it has none Mail reads. */
+    /** Whether [signIn], a Google account's, came with its contacts' permission. */
+    private fun mayReadContacts(signIn: String?): Boolean = runCatching {
+        signIn?.let { json.readTree(it) }?.path("scopes")?.any { it.asText() == GoogleContacts.SCOPE }
+    }.getOrNull() == true
+
+    /** Whether people from [id]'s address books are suggested; off removes those read from this computer. Null: no such account, or it has none Mail reads. A Google account's whose permission Mail lacks stay off: [askContacts]. */
     @Synchronized
     fun setContacts(id: String, on: Boolean): AccountView? {
         val entry = list.all().firstOrNull { it.id == id } ?: return null
-        val now = contactsOf(entry) ?: return null
-        preferences.update { it.copy(contactsOff = if (on) it.contactsOff - id else it.contactsOff + id) }
-        if (!on) addressBooks?.forget(id)
-        else if (!now.on && runs.containsKey(id)) readContacts(entry)
+        val now = contactsOf(entry, runCatching { signIns.get(entry.secretName) }.getOrNull()) ?: return null
+        // As it was found here: the keyring may give the sign-in when asked again, and nothing was turned on.
+        if (on && now.ask) return all().first { it.id == id }.copy(contacts = now)
+        if (on && runs[id]?.google?.let { GoogleContacts.SCOPE !in it.scopes } == true) {
+            // Google's yes was kept, but its work couldn't start with it then ([allowContacts]): now it does.
+            startAllowed(entry)
+        } else {
+            wantContacts(entry, on)
+            if (!on) addressBooks?.forget(id)
+            else if (!now.on && runs.containsKey(id)) readContacts(entry)
+        }
         return all().firstOrNull { it.id == id }
     }
 
+    /**
+     * [entry]'s contacts on, and its work started again with the sign-in that lets Mail read them, which the keyring has.
+     * The one owner of that order: the sign-in read, the choice written down, and only then the work before stopped
+     * ([start]). Not read: nothing has changed. The choice not written: they stay off, and the mail goes on with the new sign-in.
+     */
+    private fun startAllowed(entry: AccountEntry) {
+        val gmail = gmailFor(signIns.holder(entry.secretName))
+        try {
+            wantContacts(entry, true)
+            addressBooks?.signedIn(entry.id)
+        } finally {
+            start(entry, gmail)
+        }
+    }
+
+    private fun wantContacts(entry: AccountEntry, on: Boolean) {
+        val id = entry.id
+        preferences.update {
+            if (entry.provider == "gmail") it.copy(contactsOn = if (on) it.contactsOn + id else it.contactsOn - id)
+            else it.copy(contactsOff = if (on) it.contactsOff - id else it.contactsOff + id)
+        }
+    }
+
     fun all(): List<AccountView> = list.all().map {
-        val state = if (signIns.get(it.secretName) == null) "signed-out" else runs[it.id]?.state ?: "signed-in"
-        AccountView(it.id, it.email, it.name, state, it.provider, it.imap?.service, it.imap?.region, it.imap?.takeIf { s -> s.service == Presets.OTHER }, contactsOf(it))
+        val signIn = signIns.get(it.secretName)
+        val state = if (signIn == null) "signed-out" else runs[it.id]?.state ?: "signed-in"
+        AccountView(it.id, it.email, it.name, state, it.provider, it.imap?.service, it.imap?.region, it.imap?.takeIf { s -> s.service == Presets.OTHER }, contactsOf(it, signIn))
     }
 
     /** The ids of the accounts whose mail is shown: every account in the list. */
@@ -636,21 +711,75 @@ class Accounts(
     }
 
     /** Starts a sign-in; gives the address of Google's page. [done] hears the account signed in, or why not. */
-    fun signIn(done: (Result<AccountView>) -> Unit = {}): String {
+    fun signIn(done: (Result<AccountView>) -> Unit = {}): String = ask(null, ::add, done)
+
+    /**
+     * Asks Google, in the browser, to let Mail read the contacts of [id] as well as its mail; gives the address of
+     * Google's page, or null: no Google account of Mail's. Once Google says yes, they are on ([allowContacts]).
+     * Refused, cancelled, cut off, or another account chosen there: nothing has changed, and the mail goes on with the
+     * sign-in it has.
+     */
+    fun askContacts(id: String, done: (Result<AccountView>) -> Unit = {}): String? {
+        val entry = list.all().firstOrNull { it.id == id && it.provider == "gmail" } ?: return null
+        return ask(entry, { allowContacts(id, it) }, done)
+    }
+
+    /** Ends the asking for [id]'s contacts, if that is what is under way: nothing changes, whatever the browser still says. */
+    @Synchronized
+    fun cancelAskContacts(id: String) {
+        val asking = signInState?.takeIf { it.state == "waiting" && it.contacts == id } ?: return
+        latest = null
+        signInState = asking.copy(state = "cancelled")
+        signIn?.cancel()
+    }
+
+    /** A sign-in in the browser, with contacts too for [contactsOf]; what comes of it goes to [keep]. */
+    private fun ask(contactsOf: AccountEntry?, keep: (SignedIn) -> AccountView, done: (Result<AccountView>) -> Unit): String {
         val google = signIn ?: throw IllegalStateException("Mail has no OAuth client to sign in with")
+        val id = contactsOf?.id
         // Only the latest sign-in says how it went: the one it ends ("a newer sign-in took its place") doesn't.
         val attempt = Any()
         latest = attempt
-        signInState = SignInState("waiting")
-        return google.start { result ->
-            val added = result.mapCatching { add(it) }
+        signInState = SignInState("waiting", contacts = id)
+        return google.start(contactsOf?.email) { result ->
+            val added = result.mapCatching { keep(it) }
             added.exceptionOrNull()?.let { log("A sign-in didn't finish (${(it.cause ?: it).javaClass.simpleName})") }
             if (latest === attempt) signInState = added.fold(
-                { SignInState("signed-in", email = it.email) },
-                { SignInState("failed", error = (it as? SignInFailed)?.message ?: "Mail couldn't finish signing in. Try again in a moment.") },
+                { SignInState("signed-in", email = it.email, contacts = id) },
+                { SignInState("failed", error = (it as? SignInFailed)?.message ?: "Mail couldn't finish signing in. Try again in a moment.", contacts = id) },
             )
             done(added)
         }
+    }
+
+    /**
+     * Google lets Mail read [id]'s contacts: [signed], a whole sign-in for its mail and its contacts both, takes the
+     * place of the one it had in one write, and its work starts again with it. An access token in use goes on until then,
+     * and the refresh token before stays good at Google: it isn't revoked, as that would end the whole grant, the new
+     * one with it. One that can't be kept leaves the one before.
+     */
+    @Synchronized
+    private fun allowContacts(id: String, signed: SignedIn): AccountView {
+        // Both are looked at under the lock: not signed out of meanwhile, nor cancelled as the answer came.
+        val entry = list.all().firstOrNull { it.id == id } ?: throw SignInFailed("Mail was signed out of this account meanwhile, so nothing was changed.")
+        if (signInState.let { it?.state != "waiting" || it.contacts != id }) throw SignInFailed("The sign-in was cancelled.")
+        if (!signed.email.equals(entry.email, ignoreCase = true)) throw SignInFailed("That was another Google account, so nothing was changed.")
+        checkFits(signed)
+        try {
+            signIns.putToken(entry.secretName, signed.token)
+        } catch (e: Exception) {
+            throw SignInFailed("Mail couldn't keep Google's permission, so this account's contacts stay off. Its mail works as before. Try again in a moment.", e)
+        }
+        startAllowed(entry)
+        // Said while the lock is held: Cancel comes before all this, or finds it done.
+        signInState = signInState?.takeIf { it.state != "waiting" || it.contacts != id } ?: SignInState("signed-in", email = entry.email, contacts = id)
+        return all().first { it.id == id }
+    }
+
+    private fun checkFits(signed: SignedIn) = try {
+        signIns.check(signed.token)
+    } catch (e: SecretTooLargeException) {
+        throw SignInFailed("Mail can't keep this sign-in: ${e.message}")
     }
 
     /**
@@ -667,11 +796,7 @@ class Accounts(
             throw SignInFailed("Mail already has $email from ${it.imap?.let(Presets::label) ?: "another server"}. Sign out of it first to add it as Gmail.")
         }
         // Before the old run stops: a sign-in the keyring can't hold leaves the account as it was.
-        try {
-            signIns.check(signed.token)
-        } catch (e: SecretTooLargeException) {
-            throw SignInFailed("Mail can't keep this sign-in: ${e.message}")
-        }
+        checkFits(signed)
         // The old run stopped first; a refresh it still has in flight can't replace the new sign-in (SignIns).
         runs.remove(Ids.account(email))?.stop()
         signIns.putToken(email, signed.token)
@@ -742,7 +867,7 @@ class Accounts(
     /** Signing out goes on whatever happens to the file. */
     private fun forgetContacts(id: String) {
         dropPeople(id)
-        if (id in preferences.get().contactsOff) preferences.update { it.copy(contactsOff = it.contactsOff - id) }
+        if (preferences.get().run { id in contactsOff || id in contactsOn }) preferences.update { it.copy(contactsOff = it.contactsOff - id, contactsOn = it.contactsOn - id) }
     }
 
     private fun dropPeople(id: String) {

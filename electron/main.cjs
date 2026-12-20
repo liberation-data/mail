@@ -188,11 +188,17 @@ async function readAccounts() {
 /**
  * A sign-in from the page: the service starts it and gives Google's page, which opens in the person's own browser
  * (Google asks desktop apps to sign in there, not in a window of their own). Only a Google sign-in page is opened.
+ * With [contacts], an account's id: Google is asked to let Mail read that account's contacts too.
  */
-async function startSignIn() {
+async function startSignIn(contacts) {
   if (!service.url) return { error: 'The Mail service is starting. Try again in a moment.' };
   try {
-    const res = await fetch(`${service.url}/api/accounts/sign-in`, { method: 'POST', headers: { 'x-mail-secret': SECRET }, signal: AbortSignal.timeout(10000) });
+    const res = await fetch(`${service.url}/api/accounts/sign-in`, {
+      method: 'POST',
+      headers: { 'x-mail-secret': SECRET, ...(contacts ? { 'content-type': 'application/json' } : {}) },
+      ...(contacts ? { body: JSON.stringify({ contacts }) } : {}),
+      signal: AbortSignal.timeout(10000),
+    });
     const body = await res.json();
     if (!res.ok) return { error: body?.error ?? `The Mail service said no (HTTP ${res.status}).` };
     const url = new URL(body.url);
@@ -742,9 +748,9 @@ ipcMain.on('mail:window-state', event => {
 });
 
 ipcMain.handle('mail:sign-in', event => (fromPage(event) ? signIn : null));
-ipcMain.handle('mail:start-sign-in', async event => {
+ipcMain.handle('mail:start-sign-in', async (event, contacts) => {
   if (!fromPage(event)) return null;
-  const result = await startSignIn();
+  const result = await startSignIn(typeof contacts === 'string' ? contacts : null);
   if (result.error) log('Sign-in:', result.error);
   return result;
 });
