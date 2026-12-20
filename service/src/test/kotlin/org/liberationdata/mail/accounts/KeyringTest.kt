@@ -32,8 +32,11 @@ class KeyringTest {
         dir.deleteRecursively()
     }
 
+    /** How long a question nobody answers waits. */
+    @Volatile private var promptTime = Duration.ofMillis(300)
+
     private fun secrets() = KeyringSecrets("Mail (test)", null, other = { throw IllegalStateException("no KWallet") }) {
-        runCatching { SecretService(fake.connect(), Duration.ofMillis(300)) }.getOrNull()
+        runCatching { SecretService(fake.connect(), promptTime) }.getOrNull()
     }
 
     private fun keyring(elsewhere: (anyway: Boolean, Secrets) -> Boolean = { _, _ -> true }, patience: Duration = Duration.ofMillis(100)) =
@@ -83,6 +86,8 @@ class KeyringTest {
     fun `several presses at once, also during the start's own question, are one question`() {
         fake.locked = true
         fake.answer = null
+        // Long enough for every press to come while it is up, however slow the machine.
+        promptTime = Duration.ofSeconds(3)
         val keyring = keyring()
         keyring.openSoon { true }
         until("never asked") { fake.asked.get() == 1 }
