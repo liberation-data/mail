@@ -20,6 +20,7 @@ import org.liberationdata.mail.imap.Presets
 import org.liberationdata.mail.imap.Security
 import org.liberationdata.mail.store.AccountNode
 import org.liberationdata.mail.store.ContentFiles
+import org.liberationdata.mail.store.DraftTombstoneNode
 import org.liberationdata.mail.store.MailStore
 import java.net.InetSocketAddress
 import java.net.ServerSocket
@@ -29,6 +30,7 @@ import java.net.http.HttpRequest
 import java.net.http.HttpResponse
 import java.nio.file.Files
 import java.nio.file.Path
+import java.sql.DriverManager
 import java.util.Base64
 import java.util.Date
 import java.util.Properties
@@ -42,7 +44,19 @@ import kotlin.test.assertContains
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
+
+/** The disk of the store in [home] full, or not: each write to it fails. */
+internal fun diskFull(home: Path, full: Boolean) = DriverManager.getConnection("jdbc:sqlite:${home.resolve("mail.db")}").use { c ->
+    fun ask(sql: String) = c.createStatement().use { s -> s.executeQuery(sql).use { r -> generateSequence { if (r.next()) r.getString(1) else null }.toList() } }
+    c.createStatement().use { s ->
+        s.execute("PRAGMA busy_timeout = 5000")
+        if (full) for (t in ask("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND sql NOT LIKE '%VIRTUAL%'")) for (does in listOf("INSERT", "UPDATE", "DELETE"))
+            s.execute("CREATE TRIGGER \"full $t $does\" BEFORE $does ON \"$t\" BEGIN SELECT RAISE(ABORT, 'full'); END")
+        else for (t in ask("SELECT name FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'full %'")) s.execute("DROP TRIGGER \"$t\"")
+    }
+}
 
 /**
  * A message is sent once whenever Mail stops: at each moment of a send, the store as it is on the disk then is what the
@@ -621,6 +635,142 @@ class SendOnceTest {
         next.copyDrafts()
         assertEquals(1, inSent().size)
         assertTrue(inDrafts().isEmpty())
+        assertEquals(1, taken.size)
+    }
+
+    /** Sent from a draft copied to the account's Drafts, the disk full since the server took it: it went, and its draft couldn't be removed. */
+    private fun sentWithDiskFull(withFile: Boolean = false): Service {
+        val mail = Service(home(), imap(Presets.ICLOUD, smtp(files = false)), null)
+        mail.compose(open = false)
+        mail.copyDrafts()
+        assertEquals(1, inDrafts().size)
+        if (withFile) {
+            attached = listOf(mail.attach("Πλάνο.bin", content))
+            mail.compose(rev = 2, open = false)
+        }
+        at[Moment.HANDED_OVER] = { diskFull(mail.home, true) }
+        assertEquals(200, mail.send().first)
+        assertNotNull(mail.store.draft(draftId), "its draft couldn't be removed")
+        return mail
+    }
+
+    @Test
+    fun `its draft not removed as the disk was full, one that went is neither listed nor copied, and its draft goes once there is room`() {
+        val mail = sentWithDiskFull()
+        assertTrue(mail.drafts.isEmpty())
+        assertEquals(404, mail.call("GET", "/api/drafts/$draftId").first)
+        mail.copyDrafts()
+        assertTrue(inDrafts().isEmpty(), "another device would show it ready to send")
+        diskFull(mail.home, false)
+        assertTrue(mail.drafts.isEmpty())
+        assertNull(mail.store.draft(draftId))
+        assertEquals(DraftTombstoneNode.SENT, mail.store.draftTombstone(draftId)?.reason)
+        mail.copyDrafts()
+        assertTrue(mail.store.draftCopiesIn(mail.entry.id).isEmpty())
+        val next = Service(mail.stoppedNow(), mail.entry, null)
+        assertTrue(next.drafts.isEmpty())
+        assertEquals(409, next.compose(rev = 2).first)
+        assertEquals(1, taken.size)
+    }
+
+    /** The files kept once the day has passed in which one nothing names still is. */
+    private fun Service.filesLeft(of: List<String>): List<String> {
+        store.sweepOutgoing(Long.MAX_VALUE, 0)
+        store.sweepOutgoing(Long.MAX_VALUE, Long.MAX_VALUE)
+        return store.outgoing(of).map { it.id }
+    }
+
+    @Test
+    fun `with a file - its draft not removed as the disk was full, the file stays till it is, and then goes`() {
+        val mail = sentWithDiskFull(withFile = true)
+        assertTrue(mail.drafts.isEmpty())
+        mail.copyDrafts()
+        assertTrue(inDrafts().isEmpty())
+        assertEquals(attached, mail.filesLeft(attached))
+        diskFull(mail.home, false)
+        assertTrue(mail.drafts.isEmpty())
+        assertNull(mail.store.draft(draftId))
+        assertEquals(emptyList(), mail.filesLeft(attached))
+        assertEquals(listOf(theFile), takenFiles())
+        assertEquals(theFile, filesIn(inSent().single()))
+        // It is known to have gone by the next service too: nothing is looked for.
+        sentFolder.deleteAllMessages()
+        assertEquals(200 to true, Service(mail.stoppedNow(), mail.entry, null).sendAgain().let { it.first to it.second["already"] })
+        assertEquals(1, taken.size)
+    }
+
+    @Test
+    fun `with a file - its draft not removed as the disk was full, only its file changed since, it is kept with the file it has now`() {
+        val mail = sentWithDiskFull(withFile = true)
+        diskFull(mail.home, false)
+        val went = attached
+        attached = listOf(mail.attach("other.txt", "made-up".toByteArray()))
+        assertEquals(200, mail.compose(rev = 3, open = false).first)
+        assertEquals(attached, mail.drafts.single()["attachments"])
+        assertEquals(409, mail.compose(rev = 4, open = false, attachments = went).first)
+        assertEquals(attached, mail.drafts.single()["attachments"])
+        assertEquals(attached, mail.filesLeft(went + attached))
+        val kept = mail.sendAgain().second["draft"] as Map<*, *>
+        assertEquals(attached, kept["attachments"])
+        assertEquals(1, taken.size)
+    }
+
+    @Test
+    fun `its draft not removed as the disk was full, the uploader's round removes it once there is room, with nobody asking for the drafts`() {
+        val mail = sentWithDiskFull()
+        diskFull(mail.home, false)
+        mail.copyDrafts()
+        assertNull(mail.store.draft(draftId))
+        assertEquals(DraftTombstoneNode.SENT, mail.store.draftTombstone(draftId)?.reason)
+        assertTrue(inDrafts().isEmpty())
+    }
+
+    @Test
+    fun `its draft not removed as the disk was full, words changed since are kept, listed and copied`() {
+        val changed = "<p>Saturday works.</p>"
+        val mail = sentWithDiskFull()
+        diskFull(mail.home, false)
+        assertEquals(200, mail.compose(rev = 2, html = changed, open = false).first)
+        mail.copyDrafts()
+        assertEquals(changed, mail.drafts.single()["html"])
+        assertContains(inDrafts().single(), encoded(changed))
+        // What went, saved again, says nothing new.
+        assertEquals(409, mail.compose(rev = 3, open = false).first)
+        assertEquals(changed, mail.drafts.single()["html"])
+        mail.keepsChanged(mail.sendAgain("html" to changed), changed)
+    }
+
+    @Test
+    fun `stopped with the disk still full after it went, its draft is one that may have gone, and goes once it is found in Sent`() {
+        val mail = sentWithDiskFull()
+        val home = mail.stoppedNow()
+        diskFull(home, false)
+        val next = Service(home, mail.entry, null)
+        assertEquals(sendId, next.drafts.single()["sendId"])
+        val (status, body) = next.sendAgain()
+        assertEquals(200, status)
+        assertEquals(true, body["already"])
+        assertTrue(next.drafts.isEmpty())
+        assertEquals(1, taken.size)
+    }
+
+    @Test
+    fun `Gmail - its answer lost, found with the disk full, its draft is neither listed nor copied, and goes once there is room`() {
+        val mail = Service(home(), AccountEntry(email), gmail())
+        mail.compose(open = false)
+        answers = false
+        assertEquals(502, mail.send().first)
+        mail.copyDrafts()
+        gmailFinds = true
+        diskFull(mail.home, true)
+        assertEquals(200, mail.sendAgain().first)
+        assertTrue(mail.drafts.isEmpty())
+        mail.copyDrafts()
+        assertNull(gmailDraft)
+        diskFull(mail.home, false)
+        mail.copyDrafts()
+        assertNull(mail.store.draft(draftId))
+        assertEquals(DraftTombstoneNode.SENT, mail.store.draftTombstone(draftId)?.reason)
         assertEquals(1, taken.size)
     }
 

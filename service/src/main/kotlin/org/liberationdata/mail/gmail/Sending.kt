@@ -367,6 +367,13 @@ class OnceOutbox(
             request.sendId?.let { filing -= SendNode.idOf(account, it) }
         }
 
+        /** The copy in Sent of [sent], one of [toFile], is made now, and [stoppedFiling] said after; false: another is making it. */
+        fun startFiling(sent: SendNode): Boolean = filing.add(sent.id)
+
+        fun stoppedFiling(sent: SendNode) {
+            filing -= sent.id
+        }
+
         /** [request]'s outbox has sent it, as [id]: kept, unless it said more of it itself. Never throws. */
         internal fun sent(account: String, request: SendRequest, id: String) {
             if (runCatching { known(account, request.sendId!!)?.went }.getOrNull() != true) taken(account, request, id)

@@ -426,8 +426,11 @@ class ImapOutboxTest {
         assertEquals(expected, filesIn(sent().single().mimeMessage))
     }
 
-    /** [green]'s IMAP server through a line that stops at an APPEND until [release], as a slow one is kept by a big message; [appending] says it has. */
-    private fun slowToAppend(appending: java.util.concurrent.CountDownLatch, release: java.util.concurrent.CountDownLatch): Int {
+    /**
+     * [green]'s IMAP server through a line that stops at an APPEND until [release], as a slow one is kept by a big message; [appending] says it has.
+     * With [lost], each APPEND is counted there, and its connection lost.
+     */
+    private fun slowToAppend(appending: java.util.concurrent.CountDownLatch, release: java.util.concurrent.CountDownLatch, lost: java.util.concurrent.atomic.AtomicInteger? = null): Int {
         val socket = ServerSocket(0)
         closers += { socket.close() }
         fun pump(from: java.net.Socket, to: java.net.Socket, held: Boolean) = Thread {
@@ -438,6 +441,7 @@ class ImapOutboxTest {
                     if (n < 0) break
                     if (held && " APPEND " in String(buffer, 0, n, Charsets.ISO_8859_1)) {
                         appending.countDown()
+                        if (lost != null) { lost.incrementAndGet(); break }
                         release.await()
                     }
                     to.getOutputStream().apply { write(buffer, 0, n); flush() }
@@ -478,6 +482,94 @@ class ImapOutboxTest {
         }
         sending.get(30, java.util.concurrent.TimeUnit.SECONDS)
         assertEquals(listOf("a.bin" to one.toList()), filesIn(sent().single().mimeMessage))
+    }
+
+    /** A message from [acct] that went before Mail was stopped, its copy in Sent not made. */
+    private fun unfiled(request: SendRequest): OnceOutbox.Outcomes {
+        if (store.account(acct) == null) store.saveAccount(org.liberationdata.mail.store.AccountNode(id = acct, provider = "imap", email = email))
+        OnceOutbox.Outcomes(store).taken(acct, request, filed = false)
+        return OnceOutbox.Outcomes(store)
+    }
+    private fun eventually(what: String, done: () -> Boolean) {
+        val until = System.currentTimeMillis() + 20_000
+        while (!done()) if (System.currentTimeMillis() > until) kotlin.test.fail(what) else Thread.sleep(20)
+    }
+
+    @Test
+    fun `a copy with files left unmade doesn't hold up the sync that makes it, nor is made twice as the account is signed in to again`() {
+        folder("Sent")
+        val appending = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        val (a, one) = attach("a.bin", 300_000)
+        val outcomes = unfiled(hello(a))
+        val port = slowToAppend(appending, release)
+        fun outboxThen() = ImapOutbox(connection(settings.copy(imapPort = port)), store, acct, log = { logged += it }, outcomes = outcomes, filesOf = files::forSending)
+        val before = outboxThen()
+        try {
+            // New mail asked for as the copy goes.
+            val round = java.util.concurrent.CompletableFuture.runAsync { before.fileWaiting { appending.count == 0L } }
+            assertTrue(appending.await(20, java.util.concurrent.TimeUnit.SECONDS))
+            round.get(5, java.util.concurrent.TimeUnit.SECONDS)
+            before.fileWaiting { false }
+            java.util.concurrent.CompletableFuture.runAsync { outboxThen().fileWaiting { false } }.get(5, java.util.concurrent.TimeUnit.SECONDS)
+        } finally {
+            release.countDown()
+        }
+        eventually("its copy is made") { store.sendsToFile().isEmpty() }
+        outboxThen().fileWaiting { false }
+        assertEquals(listOf("a.bin" to one.toList()), filesIn(sent().single().mimeMessage))
+    }
+
+    @Test
+    fun `a copy with files that can't be put in Sent isn't sent whole again after each round, and one without is tried each time`() {
+        folder("Sent")
+        val (a, _) = attach("a.bin", 300_000)
+        for ((request, again, tries) in listOf(Triple(hello(a), Duration.ofMinutes(10), 1), Triple(hello(a), Duration.ZERO, 3), Triple(hello(), Duration.ofMinutes(10), 3))) {
+            val lost = java.util.concurrent.atomic.AtomicInteger()
+            val port = slowToAppend(java.util.concurrent.CountDownLatch(1), java.util.concurrent.CountDownLatch(0), lost)
+            val out = ImapOutbox(connection(settings.copy(imapPort = port)), store, acct, log = { logged += it }, outcomes = unfiled(request), filesOf = files::forSending, copyAgain = again)
+            repeat(3) { out.fileWaiting { false } }
+            assertEquals(tries, lost.get())
+            assertEquals(1, store.sendsToFile().size)
+        }
+        assertTrue(sent().isEmpty())
+    }
+
+    @Test
+    fun `signed in to again as a copy with files goes to Sent, the account doesn't wait for it, and it is in Sent once`() {
+        folder("Sent")
+        val appending = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        val accounts = Accounts(
+            store, MemorySecrets(), AccountList(dir.resolve("accounts.json")), ContentFiles(dir), null,
+            gmailFor = { GmailClient(OAuthToken(it)) }, signIn = null, sync = false, log = { logged += it },
+        )
+        accounts.migrate(dir.resolve("no-token.json"))
+        val request = ImapRequest(
+            email = email, service = Presets.OTHER, imapHost = "127.0.0.1", imapPort = slowToAppend(appending, release), imapSecurity = Security.NONE,
+            smtpHost = "127.0.0.1", smtpPort = green.smtp.port, smtpSecurity = Security.NONE,
+        )
+        try {
+            accounts.addImap(request, password)
+            val a = accounts.outgoing.keep("a.bin", ByteArray(300_000).inputStream()).id
+            val run = accounts.run(acct)!!
+            val sending = java.util.concurrent.CompletableFuture.supplyAsync { run.outbox.send(acct, hello(a)) }
+            try {
+                assertTrue(appending.await(40, java.util.concurrent.TimeUnit.SECONDS))
+                java.util.concurrent.CompletableFuture.runAsync { run.stop(wait = 500) }.get(10, java.util.concurrent.TimeUnit.SECONDS)
+            } finally {
+                release.countDown()
+            }
+            sending.get(30, java.util.concurrent.TimeUnit.SECONDS)
+            accounts.addImap(request, password)
+            accounts.run(acct)!!.run { engine.run(); afterSync!!.invoke { false } }
+            assertEquals(1, sent().size)
+            assertEquals(1, received().size)
+            assertTrue(store.sendsToFile().isEmpty())
+            assertEquals(listOf("Plans"), store.threads(acct, Place.SENT, 10, null).map { it.subject })
+        } finally {
+            accounts.runs().forEach { it.stop() }
+        }
     }
 
     @Test

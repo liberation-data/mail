@@ -256,7 +256,7 @@ class AccountRun(
 
     /**
      * Stops its sync and fetch, and waits up to [wait] for them to end, so nothing more of it is written; then ends the
-     * content fetch's pools. Returns whether they ended in time.
+     * content fetch's pools, and its connection, waited for no longer than that either. Returns whether they ended in time.
      */
     fun stop(wait: Long = 30_000): Boolean {
         stopped = true
@@ -270,7 +270,8 @@ class AccountRun(
         // Not counted in what this returns: it writes nothing, and its thread is a daemon's, so it never keeps Mail running.
         idle?.join(minOf(2_000, maxOf(1, until - System.currentTimeMillis())))
         content.close()
-        runCatching(onStop)
+        // On a thread of its own: a big copy on its way to Sent, or a dead connection, can keep it from closing for minutes.
+        Thread({ runCatching(onStop) }, "closing $email").apply { isDaemon = true; start() }.join(maxOf(2_000, until - System.currentTimeMillis()))
         return threads.none(Thread::isAlive)
     }
 
@@ -483,7 +484,7 @@ class Accounts(
         val idle = ImapIdle(idleConnection, wake = { syncNow.offer(Unit) }, log = log, renewMillis = idleRenewMillis)
         // Its drafts' copies in its Drafts folder (#43), over the same connection.
         val drafts = DraftUploader(id, store, ImapDrafts(connection, store, id, log), nameFor = ::nameOf, forget = ::forgetMessages, log = log)
-        run = AccountRun(id, entry.email, engine, content, outbox, ImapChanges(connection, store, id, log, syncSoon = { syncNow.offer(Unit) }), syncNow, everyMillis, log, onStop = connection::close, refused = { connection.refused }, sendRefused = { imapOutbox.refused }, idle = idle, afterSync = imapOutbox::fileWaiting, startAfter = { firstPages.await(it) }, newMail = newMail, drafts = drafts, stateChanged = tellAccount(id))
+        run = AccountRun(id, entry.email, engine, content, outbox, ImapChanges(connection, store, id, log, syncSoon = { syncNow.offer(Unit) }), syncNow, everyMillis, log, onStop = connection::end, refused = { connection.refused }, sendRefused = { imapOutbox.refused }, idle = idle, afterSync = imapOutbox::fileWaiting, startAfter = { firstPages.await(it) }, newMail = newMail, drafts = drafts, stateChanged = tellAccount(id))
         runs[id] = run
         run.start(sync)
     }

@@ -230,7 +230,7 @@ class DraftUploader(
     // ---- the work, each under the account's draft lock --------------------------------------------------------------
 
     /** Draft [id] as kept now, if it goes from this account: its copy is wanted here. */
-    private fun mine(id: String): DraftNode? = store.draft(id)?.takeIf { it.account == account }
+    private fun mine(id: String): DraftNode? = store.draft(id)?.takeIf { it.account == account && !store.hasGone(it) }
 
     /** [mine], if its copy can say all it does: one with files has none. */
     private fun copied(id: String): DraftNode? = mine(id)?.takeIf { it.attachments.isEmpty() }
