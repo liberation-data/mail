@@ -440,6 +440,16 @@ describe('bringForward: a second launch', () => {
     expect(main.calls).toEqual(['restore', 'focus'])
     expect(splash.calls).toEqual([])
   })
+  it('recovers the page of Mail’s window, not only focuses it; the splash, or no window, has none', () => {
+    const recover = vi.fn()
+    const main = fakeWindow('main')
+    bringForward({ page: main, shown: true, splash: null }, vi.fn(), recover)
+    expect(main.calls).toEqual(['focus'])
+    expect(recover).toHaveBeenCalledOnce()
+    bringForward({ page: main, shown: false, splash: fakeWindow('splash') }, vi.fn(), recover)
+    bringForward({ page: null, splash: null }, vi.fn(), recover)
+    expect(recover).toHaveBeenCalledOnce()
+  })
   it('with no window (a Mac, Mail’s window closed), reopens as the dock does; nor shows a hidden one with no splash', () => {
     const reopen = vi.fn()
     bringForward({ page: null, splash: null }, reopen)

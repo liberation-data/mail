@@ -14,7 +14,7 @@ const DRAFT_ID = /^[A-Za-z0-9-]{1,64}$/;
  * Asks pages to save their drafts. `flush(webContents)` sends 'mail:flush-drafts' with a number and resolves
  * `{ answered: true, unsaved }` once the page answers it (`done(number, unsaved)`, from 'mail:drafts-flushed': the ids
  * of drafts the service didn't take, kept in the page's own storage until it does), `{ answered: false }` after
- * `timeoutMs`, or at once with no page.
+ * `timeoutMs`, or at once with no page, or one that has died (a page dying while it is asked: `gone()`).
  */
 function createDraftFlush({ timeoutMs = FLUSH_TIMEOUT_MS, timers = { setTimeout, clearTimeout } } = {}) {
   let next = 0;
@@ -22,7 +22,7 @@ function createDraftFlush({ timeoutMs = FLUSH_TIMEOUT_MS, timers = { setTimeout,
   const waiting = new Map();
   return {
     flush(webContents) {
-      if (!webContents || webContents.isDestroyed?.()) return Promise.resolve({ answered: false, unsaved: [] });
+      if (!webContents || webContents.isDestroyed?.() || webContents.isCrashed?.()) return Promise.resolve({ answered: false, unsaved: [] });
       const id = ++next;
       return new Promise(resolve => {
         let timer = null;
@@ -46,6 +46,10 @@ function createDraftFlush({ timeoutMs = FLUSH_TIMEOUT_MS, timers = { setTimeout,
     done(id, unsaved) {
       const ids = Array.isArray(unsaved) ? unsaved.filter(u => typeof u === 'string' && DRAFT_ID.test(u)).slice(0, 50) : [];
       waiting.get(id)?.({ answered: true, unsaved: ids });
+    },
+    /** The page died: no flush waiting for it will be answered. */
+    gone() {
+      for (const end of [...waiting.values()]) end({ answered: false, unsaved: [] });
     },
     /** How many flushes wait for an answer. */
     get pending() {
