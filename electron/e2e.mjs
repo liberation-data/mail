@@ -15,7 +15,8 @@
 //      signs in, and the client is never printed: the service logs only which file it uses;
 //   4. a start that fails says so in the splash, and Try again (#56) starts Mail there: again without Java, then with it,
 //      one service and one window however often it is pressed. On Linux, from source, driven over DevTools, as a run
-//      with MAIL_E2E shows no failure.
+//      with MAIL_E2E shows no failure;
+//   5. Mail's page dies, for real, and is loaded again (#167), on Linux from source: e2e-page-dies.mjs.
 //
 //   npm run electron:test                 (needs npm run build:electron and npm run service:build first)
 //   MAIL_E2E_SHOTS=<dir>                  also keeps a picture of each run's window there, and of its splash
@@ -32,6 +33,7 @@ import { createRequire } from 'node:module'
 import { tmpdir, userInfo } from 'node:os'
 import { dirname, join } from 'node:path'
 import assert from 'node:assert/strict'
+import { pageDies } from './e2e-page-dies.mjs'
 
 const require = createRequire(import.meta.url)
 const svc = require('./service.cjs')
@@ -227,7 +229,14 @@ async function owned() {
   // window only after the service answered and its page painted; then the splash is gone, leaving Mail's window alone.
   const { splashShown, serviceAnswered, windowShown } = r.timings ?? {}
   assert.ok([splashShown, serviceAnswered, windowShown].every(Number.isFinite), `the app says when: ${JSON.stringify(r.timings)}`)
-  assert.ok(splashShown < serviceAnswered, `the splash showed (${splashShown} ms) before the service answered (${serviceAnswered} ms)`)
+  // Two clocks that race on a slow machine: a release's runner has taken 5 s to paint the splash, with nothing wrong (#170).
+  // So the packaged run, on every platform's runner, only says it; the run from source (linux-x64) holds it. That the
+  // splash is opened before the service is started is start-up.test.mjs's.
+  if (splashShown >= serviceAnswered) {
+    const late = `the splash showed (${splashShown} ms) only after the service answered (${serviceAnswered} ms)`
+    assert.ok(packaged, late)
+    console.log(`note - ${late}: a slow machine`)
+  }
   assert.ok(windowShown >= serviceAnswered, `Mail's window showed (${windowShown} ms) only once the service had answered (${serviceAnswered} ms)`)
   assert.equal(r.splashOpen, false, 'the splash closed once Mail’s window showed')
   assert.equal(r.windows, 1, 'one window left, Mail’s')
@@ -373,4 +382,7 @@ await owned()
 // The packaged run checks the app's own service and runtime; reusing one started in a terminal is the same code.
 if (!packaged) await reused()
 await bundledClient()
-if (linux && !packaged) await triedAgain()
+if (linux && !packaged) {
+  await triedAgain()
+  await pageDies()
+}

@@ -491,6 +491,25 @@ describe('conversations', () => {
     expect(rows[0]).toBe(other)
   })
 
+  it('the same threads are the same row, so a list needn’t draw it again; one changed, or one more, is another', () => {
+    const [first, second] = [store.asOne([home, work]), store.asOne([home, work])]
+    expect(second).toBe(first)
+    expect(store.asOne([home])).not.toBe(first)
+    const flagged = store.asOne([home, { ...work, flagged: true }])
+    expect(flagged).not.toBe(first)
+    expect(flagged.flagged).toBe(true)
+    expect(store.asOne([home, work])).toBe(first)
+  })
+
+  it('a place’s count, made without its list, is that of its rows', () => {
+    const threads = [home, work, reply, other, { ...other, id: 'q', quiet: 'newsletter' as const, unread: true }, { ...work, id: 's', mailbox: 'archive' as const, also: ['sent' as const], unread: true }, ...THREADS]
+    for (const view of ['inbox', 'quiet', 'flagged', 'media', 'drafts', 'sent', 'archive', 'trash'] as const) {
+      const rows = store.asConversations(store.threadsIn(threads, view))
+      expect(store.conversationsIn(threads, view)).toBe(rows.length)
+      expect(store.conversationsIn(threads, view, true)).toBe(rows.filter(t => t.unread).length)
+    }
+  })
+
   it('of one time, in the order the service pages threads: the greatest id first, a conversation where its newest thread is', () => {
     const at = '2026-12-04T00:00:00.000Z'
     const same = (id: string, over: Partial<Thread> = {}) => thread(id, { messages: [msg(`${id}-m`, at, `${id}@y`)], ...over })

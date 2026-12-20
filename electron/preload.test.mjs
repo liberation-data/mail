@@ -86,6 +86,14 @@ describe('preload: the sign-in dialog’s Open Settings', () => {
   })
 })
 
+describe('preload: messages of a page that died, open again', () => {
+  it('tells the app how many still are', () => {
+    const { native, sent } = load()
+    native.lostStillOpen(1)
+    expect(sent).toEqual([['mail:lost-still-open', 1]])
+  })
+})
+
 describe('preload: saving drafts before closing or quitting', () => {
   it('answers the app once the page has saved, and when saving failed', async () => {
     const { native, sent, heard } = load()
@@ -108,5 +116,13 @@ describe('preload: saving drafts before closing or quitting', () => {
     heard['mail:flush-drafts']({}, 5)
     await new Promise(r => setImmediate(r))
     expect(sent.filter(([c]) => c === 'mail:drafts-flushed').at(-1)).toEqual(['mail:drafts-flushed', 5, []])
+  })
+})
+
+describe('preload: after a page that died', () => {
+  it('asks the app how many messages waited in its Outbox', () => {
+    const { native, invoked } = load()
+    native.lostOutbox()
+    expect(invoked).toEqual([['mail:lost-outbox']])
   })
 })

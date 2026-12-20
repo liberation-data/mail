@@ -1,24 +1,26 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { isValidElement, memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Loading, useContextMenu } from '@liberation-data/desk/react'
 import type { MenuItem } from '@liberation-data/desk/react'
 import type { KeyboardEvent, ReactNode } from 'react'
-import { person } from './data'
 import type { Attachment, Thread } from './data'
 import { Picture } from './art'
 import { Icon } from './icons'
 import { latest } from './store'
 import { SwipeRow } from './swipe'
 import type { RowAction } from './swipe'
-import { Avatar, snippet, When } from './ui'
+import { Avatar, snippet, useLatest, usePerson, When } from './ui'
 import { pictureUrl, useDownloadChoice } from './attachments'
-import { listRows, rowStep, shownRow, TOP_ROW } from './rows'
-import type { ListRow } from './rows'
+import { listRows, rowStep, shownRow } from './rows'
+import { useListMotion } from './listMotion'
 
 /*
  * The message list. Rows swipe as Apple Mail's do, in two steps: a short swipe opens a button, and a swipe
  * past about 60% of the row commits. How fast the swipe was never decides: a flick that stops short only opens the
  * button. Toward the left is Trash, toward the right is Flag. A trackpad's two-finger sideways scroll swipes,
  * and so do touch and pen; a mouse drag does not, so selecting text and dragging still work.
+ *
+ * A row is drawn again only when something it shows changed (issue #166), so a change to one takes as long in a list of
+ * thousands as in a short one. `MessageRow` says what a row reads, and how a change to each reaches it.
  */
 
 
@@ -90,7 +92,15 @@ export interface ListProps {
   readonly onSelect: (id: string, row: string) => void
   /** A search's Top hits, shown above `threads` under headings of their own; `threads` still holds them. */
   readonly top?: readonly Thread[]
+  /**
+   * By a row's thread alone: given another function, every row is drawn again. So the same one from draw to draw, what it
+   * does being the window's as it is then (ui.tsx, `useLatest`).
+   */
   readonly actions: (t: Thread, row: string) => { leading: RowAction; trailing: RowAction }
+  /*
+   * `extra`, `badge` and `detail` are asked for every row each time the list is drawn, so they only look things up. What
+   * they give is compared by `same`: an element of a component, with plain props, draws its row again only as those change.
+   */
   /** Pictures or files to show under a row, as search results do. */
   readonly extra?: (t: Thread) => readonly Attachment[] | undefined
   readonly badge?: (t: Thread, row: string) => ReactNode
@@ -104,6 +114,8 @@ export interface ListProps {
   readonly atTop?: boolean
   /** The rows between the list's pages and the selected one are on their way: in sight, it stays so as they come in. */
   readonly reaching?: boolean
+  /** Rows are on their way (a first page, a search's results): as they come, nothing slides (listMotion.ts). */
+  readonly still?: boolean
   readonly onDelete: () => void
   /** A row double-clicked, or Return on the selected one. */
   readonly onOpen?: (t: Thread) => void
@@ -116,9 +128,8 @@ export interface ListProps {
   readonly menu?: (t: Thread, row: string) => readonly MenuItem[]
 }
 
-export function MessageList({ threads, selected, selectedRow = null, onSelect, top = [], actions, extra, badge, detail, empty, label, name = label, atTop = false, reaching = false, onDelete, onOpen, onEndReached, menu }: ListProps) {
+export function MessageList({ threads, selected, selectedRow = null, onSelect, top = NO_THREADS, actions, extra, badge, detail, empty, label, name = label, atTop = false, reaching = false, still = false, onDelete, onOpen, onEndReached, menu }: ListProps) {
   const list = useRef<HTMLDivElement>(null)
-  const download = useDownloadChoice()
   // One menu for the list: for the row right-clicked, else the selected one.
   const menuFor = useRef<string | null>(null)
   const context = useContextMenu({
@@ -131,8 +142,9 @@ export function MessageList({ threads, selected, selectedRow = null, onSelect, t
     },
   })
 
-  const rows = listRows(threads, top)
+  const rows = useMemo(() => listRows(threads, top), [threads, top])
   const shown = shownRow(rows, selected, selectedRow)
+  const play = useListMotion(list, { name, rows, shown, still: still || reaching })
 
   // The list as last drawn, and, while searching, the mailbox the search began in, with its rows in sight: leaving the
   // search shows it as it was, by those, as a place in pixels is another row once rows not yet drawn have their heights.
@@ -176,6 +188,32 @@ export function MessageList({ threads, selected, selectedRow = null, onSelect, t
       list.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' })
     }
   }, [name, shown])
+  // After all that scrolls the list.
+  useLayoutEffect(play)
+
+  // The row pressed, for a press and release that a slide put on two rows (below), and the last two, for a double click.
+  const pressed = useRef<{ row: string; button: boolean; touch: boolean; x: number; y: number } | null>(null)
+  const presses = useRef<readonly (string | null)[]>([])
+  const rowAt = (target: EventTarget) => (target as HTMLElement).closest<HTMLElement>('[role=option]')?.id.replace(/^row-/, '') ?? null
+  /** The row a press was on, if it is let go where it began: a finger is less still than a mouse. */
+  const heldOn = (e: { clientX: number; clientY: number }) => {
+    const p = pressed.current
+    return p && Math.hypot(e.clientX - p.x, e.clientY - p.y) <= (p.touch ? 16 : 4) ? p.row : null
+  }
+
+  const now = useLatest({ onSelect, onOpen })
+  const handlers = useMemo<RowHandlers>(() => ({
+    onSelect: (id, row) => now.current.onSelect(id, row),
+    onOpen: (t, row) => (presses.current[0] ?? row) === row && now.current.onOpen?.(t),
+  }), [now])
+
+  // Kept between draws that change no row, as most of a window's are: a long list's rows aren't gone through for them.
+  const drawnRows = useMemo(
+    () => rows.map(({ key, thread }) => (
+      <MessageRow key={key} row={key} thread={thread} chosen={key === shown} actions={actions} handlers={handlers} files={extra?.(thread)} badge={badge?.(thread, key)} detail={detail?.(thread)} />
+    )),
+    [rows, shown, actions, handlers, extra, badge, detail],
+  )
 
   // Keyed: as the list's own element, it would have its old scroll position again once there are rows.
   if (!threads.length) return <div key="empty" className="list-empty">{empty}</div>
@@ -205,15 +243,37 @@ export function MessageList({ threads, selected, selectedRow = null, onSelect, t
       tabIndex={0}
       aria-activedescendant={shown ? `row-${shown}` : undefined}
       onKeyDown={e => {
-        if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) menuFor.current = null
+        if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) menuFor.current = pressed.current = null
         context.target.onKeyDown(e)
         if (!e.defaultPrevented) onKeyDown(e)
       }}
       onContextMenu={e => {
-        menuFor.current = (e.target as HTMLElement).closest<HTMLElement>('[role=option]')?.id.replace(/^row-/, '') ?? null
+        // On Windows it comes as the button is let go: for the row pressed, whichever has slid there since.
+        const on = rowAt(e.target)
+        menuFor.current = on && (heldOn(e) ?? on)
+        if (on) pressed.current = null
         if (menuFor.current) context.target.onContextMenu(e)
       }}
-      onPointerDown={context.target.onPointerDown}
+      onPointerDown={e => {
+        const row = rowAt(e.target)
+        pressed.current = row ? { row, button: Boolean((e.target as HTMLElement).closest('button')), touch: e.pointerType === 'touch', x: e.clientX, y: e.clientY } : null
+        presses.current = [presses.current.at(-1) ?? null, row]
+        context.target.onPointerDown(e)
+      }}
+      // One click on the row pressed, though it slid from under a still pointer before the release (HIG §9, Pointer): the
+      // browser then gives a mouse's click to what holds both rows, and a finger's tap to the row there now, which must
+      // not have it. A key's click, or assistive technology's (detail 0), is of no press: one let go elsewhere before it, or
+      // a touch that became a scroll, has no part in it.
+      onClickCapture={e => {
+        const p = pressed.current
+        const held = heldOn(e)
+        pressed.current = null
+        const on = rowAt(e.target)
+        if (!p || !e.detail || on === p.row) return
+        if (on) e.stopPropagation()
+        const r = p.button ? undefined : rows.find(r => r.key === held)
+        if (r) onSelect(r.thread.id, r.key)
+      }}
       data-desk-context-menu
       // The next page is asked for three screens ahead, so a fling runs on into it rather than into the end.
       onScroll={e => {
@@ -223,74 +283,115 @@ export function MessageList({ threads, selected, selectedRow = null, onSelect, t
     >
       {top.length ? (
         <>
-          <Section id="list-section-top" title="Top hits">{rows.filter(r => r.key.startsWith(TOP_ROW)).map(row)}</Section>
-          <Section id="list-section-all" title="All results">{rows.filter(r => !r.key.startsWith(TOP_ROW)).map(row)}</Section>
+          <Section id="list-section-top" title="Top hits">{drawnRows.slice(0, top.length)}</Section>
+          <Section id="list-section-all" title="All results">{drawnRows.slice(top.length)}</Section>
         </>
       ) : (
-        rows.map(row)
+        drawnRows
       )}
       {context.menu}
     </div>
   )
+}
 
-  function row({ key, thread: t }: ListRow) {
-    const last = t.messages.at(-1)!
-    // The other side of the conversation: a thread I answered last is still theirs.
-    const senders = [...new Set(t.messages.map(m => m.from))].filter(id => id !== 'me')
-    if (!senders.length) senders.push(last.to[0]!)
-    const outgoing = t.mailbox === 'sent' || t.mailbox === 'drafts'
-    // The name the sender's latest message gives, which can differ by message on one address (GitHub's).
-    const senderLatest = [...t.messages].reverse().find(m => m.from === senders.at(-1))
-    const senderName = senderLatest?.fromName
-    // A draft made elsewhere to no one yet says so, as one written here does, not that it is to oneself.
-    const fromName = last.written?.to === '' && !last.written.cc ? 'No recipients' : outgoing ? `To ${person(last.to[0]!).name}` : senderName ?? person(senders.at(-1)!).name
-    const files = t.messages.flatMap(m => m.attachments ?? [])
-    const pictures = extra?.(t)
-    const a = actions(t, key)
-    return (
-      <div key={key} id={`row-${key}`} data-thread={t.id} role="option" aria-selected={key === shown} className="row" data-unread={t.unread || undefined} onClick={() => onSelect(t.id, key)} onDoubleClick={e => !(e.target as HTMLElement).closest('button') && onOpen?.(t)}>
-        <SwipeRow leading={a.leading} trailing={a.trailing}>
-          <div className="row-inner">
-            <div className="row-gutter">
-              {t.unread && <span className="dot" title="Unread" />}
-              {t.flagged && <span className="flag-mark" title="Flagged"><Icon name="flag" size={12} /></span>}
-            </div>
-            <Avatar id={outgoing ? last.to[0]! : senders.at(-1)!} size={34} {...(!outgoing && senderName ? { name: senderName } : {})} picture={outgoing ? undefined : senderLatest?.picture} />
-            <div className="row-text">
-              <div className="row-top">
-                <span className="row-from">
-                  {fromName}
-                  {t.messages.length > 1 && <span className="row-count">{t.messages.length}</span>}
-                </span>
-                <span className="row-when">
-                  {files.length > 0 && <Icon name="paperclip" size={12} />}
-                  <When iso={latest(t)} />
-                </span>
-              </div>
-              <div className="row-subject">
-                {t.subject}
-                {badge?.(t, key)}
-              </div>
-              {detail?.(t) ?? <div className="row-snippet">{t.mailbox === 'drafts' ? <em>Draft: </em> : null}{snippet(last)}</div>}
-              {pictures && pictures.length > 0 && (
-                <div className="row-files">
-                  {pictures.map(f =>
-                    f.scene ? (
-                      <Picture key={f.id} scene={f.scene} className="row-thumb" label={f.caption} />
-                    ) : pictureUrl(f, download) ? (
-                      <img key={f.id} src={pictureUrl(f, download)!} className={`row-thumb photo${f.kind === 'pdf' ? ' page' : ''}`} alt={f.name} loading="lazy" decoding="async" />
-                    ) : (
-                      <span key={f.id} className="row-file"><Icon name="doc" size={12} />{f.name}</span>
-                    ),
-                  )}
-                </div>
-              )}
-            </div>
+const NO_THREADS: readonly Thread[] = []
+
+/** What a click and a double click on a row do: the same functions for as long as the list is there. */
+interface RowHandlers {
+  readonly onSelect: (id: string, row: string) => void
+  readonly onOpen: (t: Thread, row: string) => void
+}
+
+interface MessageRowProps {
+  /** The row's key (rows.ts). */
+  readonly row: string
+  readonly thread: Thread
+  readonly chosen: boolean
+  readonly actions: ListProps['actions']
+  readonly handlers: RowHandlers
+  readonly files: readonly Attachment[] | undefined
+  readonly badge: ReactNode
+  readonly detail: ReactNode
+}
+
+/** Whether a row given [b] shows what it did given [a]: the same thing; the same files; or a component with the same props. */
+function same(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true
+  if (Array.isArray(a) && Array.isArray(b)) return a.length === b.length && a.every((x, i) => Object.is(x, b[i]))
+  return isValidElement(a) && isValidElement(b) && a.type === b.type && a.key === b.key && sameProps(a.props as object, b.props as object, Object.is)
+}
+const sameProps = <T extends object>(a: T, b: T, by: (x: unknown, y: unknown) => boolean = same): boolean => {
+  const keys = Object.keys(b) as (keyof T)[]
+  return keys.length === Object.keys(a).length && keys.every(k => k in a && by(a[k], b[k]))
+}
+
+/**
+ * One row. It is drawn again when its props change, and by itself for what it reads beside them, each of which must
+ * therefore tell it: the sender's name (`usePerson`), and, in the components it draws, the day (`When`), Look up sender
+ * pictures (`Avatar`) and Download attachments (`RowFiles`). A thread never changes in place: the store makes a new one.
+ * Anything more a row comes to read from outside its props needs a hook of its own here, or it will show what was.
+ */
+const MessageRow = memo(function MessageRow({ row, thread: t, chosen, actions, handlers, files, badge, detail }: MessageRowProps) {
+  const last = t.messages.at(-1)!
+  // The other side of the conversation: a thread I answered last is still theirs.
+  const senders = [...new Set(t.messages.map(m => m.from))].filter(id => id !== 'me')
+  if (!senders.length) senders.push(last.to[0]!)
+  const outgoing = t.mailbox === 'sent' || t.mailbox === 'drafts'
+  // The name the sender's latest message gives, which can differ by message on one address (GitHub's).
+  const senderLatest = [...t.messages].reverse().find(m => m.from === senders.at(-1))
+  const senderName = senderLatest?.fromName
+  const shown = usePerson(outgoing ? last.to[0]! : senders.at(-1)!)
+  // A draft made elsewhere to no one yet says so, as one written here does, not that it is to oneself.
+  const fromName = last.written?.to === '' && !last.written.cc ? 'No recipients' : outgoing ? `To ${shown.name}` : senderName ?? shown.name
+  const a = actions(t, row)
+  return (
+    <div id={`row-${row}`} data-thread={t.id} role="option" aria-selected={chosen} className="row" data-unread={t.unread || undefined} onClick={() => handlers.onSelect(t.id, row)} onDoubleClick={e => !(e.target as HTMLElement).closest('button') && handlers.onOpen(t, row)}>
+      <SwipeRow leading={a.leading} trailing={a.trailing}>
+        <div className="row-inner">
+          <div className="row-gutter">
+            {t.unread && <span className="dot" title="Unread" />}
+            {t.flagged && <span className="flag-mark" title="Flagged"><Icon name="flag" size={12} /></span>}
           </div>
-        </SwipeRow>
-      </div>
-    )
-  }
+          <Avatar id={outgoing ? last.to[0]! : senders.at(-1)!} size={34} {...(!outgoing && senderName ? { name: senderName } : {})} picture={outgoing ? undefined : senderLatest?.picture} />
+          <div className="row-text">
+            <div className="row-top">
+              <span className="row-from">
+                {fromName}
+                {t.messages.length > 1 && <span className="row-count">{t.messages.length}</span>}
+              </span>
+              <span className="row-when">
+                {t.messages.some(m => m.attachments?.length) && <Icon name="paperclip" size={12} />}
+                <When iso={latest(t)} />
+              </span>
+            </div>
+            <div className="row-subject">
+              {t.subject}
+              {badge}
+            </div>
+            {detail ?? <div className="row-snippet">{t.mailbox === 'drafts' ? <em>Draft: </em> : null}{snippet(last)}</div>}
+            {files && files.length > 0 && <RowFiles files={files} />}
+          </div>
+        </div>
+      </SwipeRow>
+    </div>
+  )
+}, (a, b) => sameProps(a, b))
+
+function RowFiles({ files }: { files: readonly Attachment[] }) {
+  const download = useDownloadChoice()
+  return (
+    <div className="row-files">
+      {files.map(f =>
+        f.scene ? (
+          <Picture key={f.id} scene={f.scene} className="row-thumb" label={f.caption} />
+        ) : pictureUrl(f, download) ? (
+          <img key={f.id} src={pictureUrl(f, download)!} className={`row-thumb photo${f.kind === 'pdf' ? ' page' : ''}`} alt={f.name} loading="lazy" decoding="async" />
+        ) : (
+          <span key={f.id} className="row-file"><Icon name="doc" size={12} />{f.name}</span>
+        ),
+      )}
+    </div>
+  )
 }
 
 /**

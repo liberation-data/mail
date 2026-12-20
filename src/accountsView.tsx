@@ -9,6 +9,9 @@ import { Icon } from './icons'
 import {
   addImapAccount,
   appPasswordPage,
+  contactsHelp,
+  contactsPlace,
+  contactsProblem,
   emptyImapForm,
   IMAP_SERVICES,
   nameChange,
@@ -19,6 +22,7 @@ import {
   signInAgainForm,
   signInProblem,
   signOut,
+  suggestContacts,
   useAccounts,
   usePreferences,
   ZOHO_REGIONS,
@@ -158,7 +162,7 @@ export function ImapSheet({ service, again, onDone }: { readonly service: ImapSe
       open
       onDismiss={() => !busy && onDone()}
       title={again ? `Sign in to ${again.email} again` : info.title}
-      description="Mail reads, changes and sends this account’s mail."
+      description={service === 'other' ? 'Mail reads, changes and sends this account’s mail.' : 'Mail reads, changes and sends this account’s mail, and reads its contacts to suggest who to write to.'}
       actions={
         <>
           <Button onClick={onDone} disabled={busy}>Cancel</Button>
@@ -272,6 +276,15 @@ function AccountRow({ account, oneName, onNotice }: { readonly account: AccountJ
   const [reentering, setReentering] = useState(false)
   const kind = providerName(account)
   const problem = signInProblem(account)
+  // As pressed, until the service has answered.
+  const [suggest, setSuggest] = useState<boolean | null>(null)
+  const [suggestError, setSuggestError] = useState<string | null>(null)
+  const contacts = contactsProblem(account)
+  const switchContacts = async (on: boolean) => {
+    setSuggest(on)
+    setSuggestError(await suggestContacts(account.id, on))
+    setSuggest(null)
+  }
   const save = async () => {
     const change = nameChange(account.name, name)
     if (change !== null) setError(await renameAccount(account.id, change))
@@ -308,10 +321,20 @@ function AccountRow({ account, oneName, onNotice }: { readonly account: AccountJ
           />
         )}
         {!own && error && <p className="signin-status bad" role="alert">{error}</p>}
+        {account.contacts && (
+          <Toggle
+            checked={suggest ?? account.contacts.on}
+            onChange={(on: boolean) => void switchContacts(on)}
+            label="Suggest people from this account’s contacts"
+            description={contactsHelp(account)}
+          />
+        )}
+        {suggestError && <p className="signin-status bad" role="alert">{suggestError}</p>}
+        {contacts && <p className={account.contacts?.problem === 'refused' ? 'signin-status bad' : 'signin-status'}>{contacts}</p>}
         {problem && <p className="signin-status bad">{problem}</p>}
         <SignInStatus phase={again.phase} onCancel={again.cancel} />
         <div className="account-actions">
-          {problem && (
+          {(problem || (contacts && account.contacts?.problem === 'refused')) && (
             <Button onClick={() => (imap ? setReentering(true) : void again.start())} disabled={again.phase.k === 'waiting'}>
               {again.phase.k === 'waiting' ? 'Waiting for Google…' : 'Sign in again…'}
             </Button>
@@ -327,7 +350,9 @@ function AccountRow({ account, oneName, onNotice }: { readonly account: AccountJ
         title={`Sign out of ${account.email}?`}
         message={
           imap
-            ? `Its mail on this computer is removed, and Mail forgets its password. The mail stays in ${kind}, and comes back if you add the account again.`
+            ? account.contacts
+              ? `Its mail and contacts on this computer are removed, and Mail forgets its password. They stay in ${contactsPlace(account)}, and come back if you add the account again.`
+              : `Its mail on this computer is removed, and Mail forgets its password. The mail stays in ${kind}, and comes back if you add the account again.`
             : 'Its mail on this computer is removed, and Mail’s access to the account ends. The mail stays in Gmail, and comes back if you sign in again.'
         }
         confirmLabel="Sign out"

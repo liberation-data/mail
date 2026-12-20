@@ -59,6 +59,16 @@ function splashOptions(platform) {
 }
 
 /**
+ * Where the splash goes on a Mac, given its size and the screen's work area (less the menu bar and the Dock), which
+ * Mail's window then fills: its middle. A Mac's own centring (center: true) puts a window well above it. Elsewhere
+ * nothing: center is the middle there.
+ */
+function splashPosition(platform, { width, height }, area) {
+  if (platform !== 'darwin') return {};
+  return { x: Math.round(area.x + (area.width - width) / 2), y: Math.round(area.y + (area.height - height) / 2) };
+}
+
+/**
  * The splash's address: starting, or, given an error, the start that failed and where the log is. With an edge (Linux:
  * splashOptions), the page draws the splash that far inside the window, with its own corners and shadow.
  */
@@ -301,13 +311,16 @@ function shownPage(page, shown) {
 /**
  * A second launch (second-instance): Mail's window once it has shown (shown: handOver's), restored if minimized, else
  * the splash (Mail's window still hidden, painting, is never shown early); with neither (a Mac, its window closed),
- * reopened as the dock would (reopen, by reopenAt).
+ * reopened as the dock would (reopen, by reopenAt). A page that died in Mail's window is loaded again (recover,
+ * page-life.cjs): a blank window brought forward is no use.
  */
-function bringForward({ page, shown = false, splash }, reopen) {
-  const win = shownPage(page, shown) ?? (splash && !splash.isDestroyed() ? splash : null);
+function bringForward({ page, shown = false, splash }, reopen, recover = () => {}) {
+  const main = shownPage(page, shown);
+  const win = main ?? (splash && !splash.isDestroyed() ? splash : null);
   if (!win) return reopen();
   if (win.isMinimized()) win.restore();
   win.focus();
+  if (win === main) recover();
 }
 
 module.exports = {
@@ -329,6 +342,7 @@ module.exports = {
   shownPage,
   splashEdge,
   splashOptions,
+  splashPosition,
   splashUrl,
   startUp,
   watchSplash,

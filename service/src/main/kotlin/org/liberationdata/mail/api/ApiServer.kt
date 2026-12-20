@@ -103,12 +103,14 @@ import java.util.concurrent.TimeUnit
  *                                       message}], next: <before for the next page> | null }. Each file's message is
  *                                       among its thread's messages, however far back.
  *   GET /api/people?q=<typed>&not=<address>,…
- *                                       who to write to, as it is typed in Compose ([ContactBook]): {people: [{name, email}]},
- *                                       the best six first; `not`: those in the field already
+ *                                       who to write to, as it is typed in Compose ([ContactBook]): {people: [{name, email,
+ *                                       saved, foundBy}]}, the best six first; `not`: those in the field already; `saved`:
+ *                                       the name is from the person's address book; `foundBy`: what was typed starts this
+ *                                       other name, nickname or organisation of theirs, not the name shown
  *   GET /api/events                     Server-Sent Events: `threads` {kind: mail|content|arrived, ids} as threads
  *                                       change; arrived: new mail just in the Inbox, beside its mail (Changes.Kind);
- *                                       `accounts` {ids} when an account's sign-in stopped working, or works again:
- *                                       GET /api/accounts says which
+ *                                       `accounts` {ids} when an account's sign-in stopped working, or works again,
+ *                                       or its address books can't be read, or can again: GET /api/accounts says which
  *   GET /api/ready                      {service: "mail", ready: true}, at once: that the service answers (counts nothing)
  *   GET /api/sync/status[?light=1]      counts, progress, the last historyId; light=1 without the counts (stored,
  *                                       places and content.stored null): each account's state (signed-in, signed-out, refused or
@@ -306,7 +308,7 @@ class ApiServer(
     private val media = MediaSearch(store)
     private val mailSearch = MailSearch(store, search)
     private val mailContacts = MailContacts(store)
-    private val contacts = ContactBook(listOf(mailContacts))
+    private val contacts = ContactBook(listOfNotNull(accounts?.addressBooks, mailContacts))
     private lateinit var server: HttpServer
 
     fun start() {
@@ -497,7 +499,8 @@ class ApiServer(
      *   POST /api/accounts/imap         JSON {email, password, provider: zoho|icloud|other, region?, imapHost?,
      *                                   imapPort?, imapSecurity?, smtpHost?, smtpPort?, smtpSecurity?, username?}:
      *                                   logs in to check, then adds the account; gives it, or {error} saying what to do
-     *   PUT /api/accounts/<id>          JSON {name}: the name it sends as
+     *   PUT /api/accounts/<id>          JSON {name}: the name it sends as; {contacts: true|false}: whether people from its
+     *                                   address books are suggested (off removes those read)
      *   DELETE /api/accounts/<id>       signs out: its sign-in and its mail on this computer gone
      */
     private fun accountWrite(ex: HttpExchange) {
@@ -514,6 +517,12 @@ class ApiServer(
                 if (!jsonBody(ex)) return send(ex, 415, mapOf("error" to "JSON only"))
                 val body = runCatching { json.readTree(ex.requestBody.readNBytes(4096)) }.getOrNull()
                     ?: return send(ex, 400, mapOf("error" to "Not something Mail understands."))
+                val contacts = body.path("contacts")
+                if (!contacts.isMissingNode) {
+                    if (!contacts.isBoolean) return send(ex, 400, mapOf("error" to "contacts is true or false."))
+                    val done = accounts.setContacts(rest, contacts.asBoolean()) ?: return send(ex, 404, mapOf("error" to "This account has no contacts Mail can read."))
+                    if (!body.has("name")) return send(ex, 200, done)
+                }
                 val name = body.path("name").takeIf { it.isTextual || it.isNull }?.asText(null)
                 val done = accounts.rename(rest, name) ?: return send(ex, 404, mapOf("error" to "no such account"))
                 send(ex, 200, done)

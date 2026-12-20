@@ -1,14 +1,13 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { PointerEvent } from 'react'
 import { formatShortcut } from '@liberation-data/desk'
 import { Button, Popover, useDesk } from '@liberation-data/desk/react'
-import { knownPeople, ME, person } from './data'
+import { knownPeople, ME, peopleChanged, person, subscribePeople } from './data'
 import type { Message } from './data'
 import { Icon } from './icons'
 import { brandsOf, domainsOf, nameClaim, needsHistory, shownName, showsAddress } from './senderCheck'
 import type { Brands, Claim } from './senderCheck'
 import { earlierMail } from './source'
-import { useThreads } from './store'
 import { Avatar } from './ui'
 
 /*
@@ -206,8 +205,8 @@ function why(claim: Claim, address: string): string {
 
 /** The brands mail has come from, for `nameClaim`: every sender's domain this window knows, kept as mail comes. */
 export function useBrands(): Brands {
-  const threads = useThreads()
-  return useMemo(() => brandsOf(domainsOf(knownPeople().map(p => p.email).filter(Boolean))), [threads])
+  const known = useSyncExternalStore(subscribePeople, peopleChanged, peopleChanged)
+  return useMemo(() => brandsOf(domainsOf(knownPeople().map(p => p.email).filter(Boolean))), [known])
 }
 
 /** Copies of one message in two accounts arrive a moment apart: mail this close before it is not "earlier". */

@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import type { ReactNode } from 'react'
 import {
@@ -30,10 +30,10 @@ import { Reader } from './reader'
 import type { CardActions } from './senderCard'
 import { ANSWERS, chips, foundLabel, hitSections, isQuestion, literal, marks, nothingFound, search, understand } from './search'
 import type { Filters, Hit } from './search'
-import { asConversations, backToInbox, messageHolding, moveBack, MOVE_BACK_LABEL, splitOff, SPLIT_LABEL, conversationById, conversationOf, markRead, moveTo, onChangeFailed, placeOf, readerThread, rowHolding, rowKept, rowThreads, setFlagged, setUnread, threadById, threadCount, threadsIn, undo, useThreads } from './store'
+import { asConversations, backToInbox, messageHolding, moveBack, MOVE_BACK_LABEL, splitOff, SPLIT_LABEL, conversationById, conversationOf, conversationsIn, markRead, moveTo, onChangeFailed, placeOf, readerThread, rowHolding, rowKept, rowThreads, setFlagged, setUnread, threadById, threadCount, threadsIn, undo, useThreads } from './store'
 import type { ViewId } from './store'
 import { modelDoes } from './models'
-import { archiveKey, Commands, isEditing, MODELS, ModelNote, peekPendingThread, SHOW_THREAD, takePendingThread, When } from './ui'
+import { archiveKey, Commands, isEditing, MODELS, ModelNote, peekPendingThread, SHOW_THREAD, takePendingThread, useLatest, usePerson, When } from './ui'
 import { asksService, loadBodies, loadDraft, loadMore, loadThrough, placeState, searchService, SOURCE, usePlaceFailed, usePlaceLoaded, usePlaceReaching, usePlaceTotal } from './source'
 import { useNarrowedMedia } from './mediaQuery'
 import { anchorLeaving, anchorOn, cameBack, choosing, leavingBehind, listKey, opening, placeId, placeOfId, rowsPending as pendingRows, selectedIn, settled, unchosen } from './selection'
@@ -98,6 +98,45 @@ function Marked({ text, words }: { readonly text: string; readonly words: readon
     <>
       {text.split(re).map((part, i) => (i % 2 ? <mark key={i}>{part}</mark> : part))}
     </>
+  )
+}
+
+/** A result's picture, found by what is in it: what that is, not a sentence of the mail. */
+function FoundPicture({ caption, topic }: { readonly caption: string; readonly topic: readonly string[] }) {
+  return (
+    <div className="row-snippet passage">
+      <Icon name="photo" size={12} /> <Marked text={caption} words={marks(caption, topic)} />
+    </div>
+  )
+}
+
+/** A result's matching passage, and who wrote it when that isn't who wrote last ([from]). */
+function Passage({ text, from, topic }: { readonly text: string; readonly from: string | null; readonly topic: readonly string[] }) {
+  return (
+    <div className="row-snippet passage">
+      {from !== null && <FirstName id={from} />}
+      “<Marked text={text} words={marks(text, topic)} />”
+    </div>
+  )
+}
+const FirstName = ({ id }: { readonly id: string }) => <strong>{usePerson(id).name.split(' ')[0]}: </strong>
+
+/** Why a message is in Quiet, and the way out. */
+function QuietReason({ thread, row, onInbox }: { readonly thread: Thread; readonly row: string; readonly onInbox: (t: Thread, row: string) => void }) {
+  return (
+    <span className="reason">
+      {thread.quiet === 'newsletter' ? 'Newsletter' : 'Notification'}
+      <button
+        type="button"
+        className="link"
+        onClick={e => {
+          e.stopPropagation()
+          onInbox(thread, row)
+        }}
+      >
+        Move to Inbox
+      </button>
+    </span>
   )
 }
 
@@ -223,14 +262,15 @@ export function MailWindow({
     // With no words, what the service found is in the store, so among the threads here: its answer alone would lose
     // what is here but not in it (an unread one below the sender's newest 200).
     if (!searchesService || !searchFilters?.topic.length || remote?.filters !== searchFilters || !remote.hits) return localHits
-    // The threads as they are now (read since, flagged since), not as they were found.
-    const served = remote.hits.map(h => ({ ...h, thread: threads.find(t => t.id === h.thread.id) ?? h.thread }))
+    // The threads as they are now (read since, flagged since), not as they were found; in the Trash since, not at all.
+    const served = remote.hits.map(h => ({ ...h, thread: threads.find(t => t.id === h.thread.id) ?? h.thread })).filter(h => h.thread.mailbox !== 'trash')
     if (!searchFilters.unread) return served
     // The one being read was no longer unread to the service: it stays, below what the service ranked.
     const reading = (localHits ?? []).filter(h => kept.has(h.thread.id) && !served.some(s => s.thread.id === h.thread.id))
     return [...served, ...reading.map(h => ({ ...h, score: 0 }))]
   }, [searchesService, remote, searchFilters, localHits, threads, kept])
-  const hitOf = (t: Thread): Hit | undefined => hits?.find(h => h.thread.id === t.id)
+  const hitBy = useMemo(() => new Map(hits?.map(h => [h.thread.id, h])), [hits])
+  const hitOf = (t: Thread): Hit | undefined => hitBy.get(t.id)
   // As shown: Top hits, for a search with words, then every result newest first (search.ts, `sections`).
   const found = useMemo(() => (hits ? hitSections(hits, Boolean(searchFilters?.topic.length)) : null), [hits, searchFilters])
   // Media shows files, newest first, with no Top hits.
@@ -516,13 +556,21 @@ export function MailWindow({
     announce(setFlagged(rowThreads(t), !t.flagged) === 'Flag' ? 'Flagged' : 'Unflagged')
   }
 
-  const actions = (t: Thread, row: string): { leading: RowAction; trailing: RowAction } => ({
-    leading: { label: t.flagged ? 'Unflag' : 'Flag', icon: <Icon name="flag" size={18} />, tone: 'flag', removes: false, run: () => flag(t, row) },
+  const toInbox = (t: Thread, row: string) => {
+    leaving(t, row)
+    announce(backToInbox(rowThreads(t)))
+  }
+
+  // Given to every row, so the same functions from draw to draw (list.tsx), each acting on the window as it is then.
+  const now = useLatest({ flag, move, trash, toInbox })
+  const moveToInbox = useCallback((t: Thread, row: string) => now.current.toInbox(t, row), [now])
+  const actions = useCallback((t: Thread, row: string): { leading: RowAction; trailing: RowAction } => ({
+    leading: { label: t.flagged ? 'Unflag' : 'Flag', icon: <Icon name="flag" size={18} />, tone: 'flag', removes: false, run: () => now.current.flag(t, row) },
     trailing:
       t.mailbox === 'trash'
-        ? { label: 'Inbox', icon: <Icon name="inbox" size={18} />, tone: 'neutral', removes: true, run: () => move(t, 'inbox', row) }
-        : { label: 'Trash', icon: <Icon name="trash" size={18} />, tone: 'bad', removes: true, run: () => trash(t, row) },
-  })
+        ? { label: 'Inbox', icon: <Icon name="inbox" size={18} />, tone: 'neutral', removes: true, run: () => now.current.move(t, 'inbox', row) }
+        : { label: 'Trash', icon: <Icon name="trash" size={18} />, tone: 'bad', removes: true, run: () => now.current.trash(t, row) },
+  }), [now])
 
   // A draft made elsewhere (in the account's Drafts, #43): opened in Compose, its body read first so it opens whole. By
   // its row double-clicked or Return on it, as in Apple Mail, the reader's button, the Message menu and the row's menu.
@@ -652,8 +700,8 @@ export function MailWindow({
   }
 
   const count = (v: ViewId, acct: string | null = null) => {
-    const list = asConversations(inAccount(threadsIn(threads, v), acct))
-    const n = v === 'drafts' ? list.length + closedDrafts(draftsHere, acct).length : list.filter(t => t.unread).length
+    const there = conversationsIn(inAccount(threads, acct), v, v !== 'drafts')
+    const n = v === 'drafts' ? there + closedDrafts(draftsHere, acct).length : there
     return n > 0 ? n : undefined
   }
 
@@ -846,19 +894,9 @@ export function MailWindow({
     // Looking for pictures: say what is in the one that matched, not a sentence of the mail.
     const picture = searchFilters?.has ? h.matched.find(a => a.caption) : undefined
     if (picture?.caption) {
-      return (
-        <div className="row-snippet passage">
-          <Icon name="photo" size={12} /> <Marked text={picture.caption} words={marks(picture.caption, filters.topic)} />
-        </div>
-      )
+      return <FoundPicture caption={picture.caption} topic={filters.topic} />
     }
-    if (!h.passage) return null
-    return (
-      <div className="row-snippet passage">
-        {h.passage.from !== t.messages.at(-1)!.from && <strong>{person(h.passage.from).name.split(' ')[0]}: </strong>}
-        “<Marked text={h.passage.text} words={marks(h.passage.text, filters.topic)} />”
-      </div>
-    )
+    return h.passage && <Passage text={h.passage.text} from={h.passage.from === t.messages.at(-1)!.from ? null : h.passage.from} topic={filters.topic} />
   }
 
   // Where each was written is told only while Drafts shows both kinds.
@@ -876,6 +914,7 @@ export function MailWindow({
         name={listName}
         atTop={Boolean(filters) && choseIn !== listName}
         reaching={reaching && !filters}
+        still={filters ? searching : !placeHere}
         threads={listed}
         top={topHits}
         selected={selected}
@@ -889,24 +928,7 @@ export function MailWindow({
         onEndReached={more}
         detail={filters ? detail : undefined}
         extra={hits ? (scope !== 'messages' ? t => hitOf(t)?.matched : undefined) : view === 'media' ? t => t.messages.flatMap(m => m.attachments ?? []) : undefined}
-        badge={(t, row) =>
-          view === 'quiet' && !filters && t.quiet ? (
-            <span className="reason">
-              {t.quiet === 'newsletter' ? 'Newsletter' : 'Notification'}
-              <button
-                type="button"
-                className="link"
-                onClick={e => {
-                  e.stopPropagation()
-                  leaving(t, row)
-                  announce(backToInbox(rowThreads(t)))
-                }}
-              >
-                Move to Inbox
-              </button>
-            </span>
-          ) : null
-        }
+        badge={view === 'quiet' && !filters ? (t, row) => t.quiet && <QuietReason thread={t} row={row} onInbox={moveToInbox} /> : undefined}
         empty={listEmpty({
           loaded: placeHere,
           failed: placeFailed,

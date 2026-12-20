@@ -5,12 +5,18 @@
 import { useEffect, useState } from 'react'
 import { Button, useToast } from '@liberation-data/desk/react'
 import { Icon } from './icons'
-import { openKept, outbox, reopen, UNDO_SECONDS, UNREAD_MS, useOutbox } from './outbox'
+import { openKept, outbox, reopen, UNDO_SECONDS, UNREAD_MS, useOutbox, watchCameBack } from './outbox'
 import { SOURCE } from './source'
 import { HasFiles } from './ui'
 import type { Queued } from './outbox'
 
 const toastId = (item: Queued) => `outbox:${item.message.sendId}`
+
+/** After Mail's window died with messages in the Outbox: they are open in Compose again (outbox.ts, tellCameBack). */
+export const cameBackWords = (messages: number): string =>
+  messages === 1
+    ? 'Mail’s window stopped and opened again. A message you had sent may not have gone, so it’s open again. Sending it won’t send it twice.'
+    : `Mail’s window stopped and opened again. ${messages} messages you had sent may not have gone, so they’re open again. Sending them won’t send them twice.`
 
 /**
  * Tells what happens to each message: going (with Undo), sent, or not sent (with Edit). One for the app, inside its
@@ -56,6 +62,9 @@ export function OutboxToasts() {
       }),
     [toast],
   )
+
+  // Stays until it is read: the person had pressed Send.
+  useEffect(() => watchCameBack(messages => toast.show({ id: 'outbox:came-back', message: cameBackWords(messages), tone: 'bad', duration: 0 })), [toast])
 
   // The desktop app asks before closing or quitting while messages wait (electron/outbox-guard.cjs).
   useEffect(() => {

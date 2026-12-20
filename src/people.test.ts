@@ -84,6 +84,26 @@ describe('someone’s name', () => {
     expect(await suggestPeople('harb', [], undefined, fetcher)).toEqual([people[0], { name: null, email: 'x@elsewhere.example', unshown: 'Harbourside' }])
     vi.doUnmock('./source')
   })
+  it('is the person’s own for someone in their address book, whatever it names but another address', async () => {
+    const people = [
+      { name: 'Tess', email: 'tess@harbourside.example' },
+      { name: 'Harbourside', email: 'x@elsewhere.example', saved: true, foundBy: null },
+      { name: 'harbourside.example help', email: 'y@elsewhere.example', saved: true },
+      { name: 'tess@harbourside.example', email: 'z@elsewhere.example', saved: true },
+      { name: 'Mum', email: 'anna@example.org', saved: true, foundBy: 'Harbour Choir' },
+    ]
+    const fetcher = (async () => Response.json({ people })) as unknown as typeof fetch
+    vi.resetModules()
+    vi.doMock('./source', () => ({ SOURCE: 'service' }))
+    const { isTyped, suggestPeople } = await import('./people')
+    const found = await suggestPeople('harb', [], undefined, fetcher)
+    expect(found.map(p => p.name)).toEqual(['Tess', 'Harbourside', 'harbourside.example help', null, 'Mum'])
+    // Found by another of their names, and still there as more of either is typed.
+    const mum = found[4]!
+    expect(['harbour ch', 'mum', 'choir anna@'].map(t => isTyped(mum, t))).toEqual([true, true, true])
+    expect(isTyped(mum, 'harbourx')).toBe(false)
+    vi.doUnmock('./source')
+  })
 })
 
 describe('what was typed, marked', () => {
