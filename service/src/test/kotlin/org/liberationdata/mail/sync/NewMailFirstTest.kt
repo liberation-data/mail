@@ -18,6 +18,7 @@ import org.liberationdata.mail.gmail.ThreadChanges
 import org.liberationdata.mail.store.Changes
 import org.liberationdata.mail.store.ContentFiles
 import org.liberationdata.mail.store.MailStore
+import org.liberationdata.mail.store.Place
 import java.net.InetSocketAddress
 import java.net.URLDecoder
 import java.nio.file.Files
@@ -68,6 +69,8 @@ private class ChangingGmail(messages: Int, private val email: String = "me@examp
     @Volatile var late: () -> Boolean = { false }
     /** Labels asked for by messages.list, a page each. */
     val labelPages = Collections.synchronizedList(mutableListOf<String>())
+    /** The messages of the last page of all mail it gave. */
+    @Volatile var page = emptyList<String>()
     /** Messages it says aren't there this many times more, though they are. */
     val notYet = Collections.synchronizedMap(mutableMapOf<String, Int>())
     /** A page begins at a place in the list as it is by then, so one before it that goes pushes another past it unseen. */
@@ -173,6 +176,7 @@ private class ChangingGmail(messages: Int, private val email: String = "me@examp
             val late = label != null && late()
             val rest = mailbox.values.filter { it.at < from && (label == null || label in (if (late) labelsThen[it.id].orEmpty() else it.labels)) }.sortedByDescending { it.at }.drop(skip)
             val page = rest.take(q["maxResults"]!!.toInt())
+            if (label == null) this.page = page.map { it.id }
             200 to mapOf("messages" to page.map { mapOf("id" to it.id, "threadId" to "t${it.id}") }) + if (rest.size > page.size) mapOf("nextPageToken" to if (byPlace) "${skip + page.size}" else "${page.last().at}") else emptyMap()
         }
         path.startsWith("/threads/") -> {
@@ -277,7 +281,7 @@ class NewMailFirstTest {
                 var seen: Boolean? = null
                 gmail.before = { path ->
                     if (path == "/messages") {
-                        if (came == null && gmail.gets.isEmpty() && store.account(acct)?.listed == 8L) {
+                        if (came == null && store.account(acct)?.listed == 8L) {
                             came = gmail.arrive()
                             looks.due = true
                         } else if (came != null && seen == null && !looks.due) seen = Ids.message(acct, came!!) in store.labelsOf(listOf(Ids.message(acct, came!!)))
@@ -314,7 +318,7 @@ class NewMailFirstTest {
                 var came: String? = null
                 var left = -1L
                 gmail.before = { path ->
-                    if (path == "/messages/m33" && came == null) {
+                    if (path == "/messages/m25" && came == null) {
                         came = ""
                         // Old ones read, archived and deleted elsewhere, two fetched and three not; and one new.
                         gmail.label("m40", remove = setOf("INBOX"))
@@ -329,8 +333,8 @@ class NewMailFirstTest {
                 }
                 engine(gmail, store).run(looks)
                 assertEquals(listOf(came), told.toList())
-                // Ten of them at most were in by then, and m2's stub is gone.
-                assertTrue(left in 29..34, "$left old ones still to come")
+                // Eight came with the listing and ten more at most were in by then, and m2's stub is gone.
+                assertTrue(left in 21..26, "$left old ones still to come")
                 assertEquals(0, gmail.gets.count { it == "m2" })
                 assertTrue(gmail.gets.groupingBy { it }.eachCount().values.all { it == 1 }, "each asked for once: ${gmail.gets}")
                 assertAsOnServer(gmail, store, acct)
@@ -451,7 +455,7 @@ class NewMailFirstTest {
                     false
                 }
                 engine(gmail, store).run(looks)
-                assertEquals(4L, listed, "after the first page")
+                assertEquals(0L, listed, "before the second page: it is on the first, and a look brings it all the same")
                 assertEquals(listOf(came), told.toList())
                 assertAsOnServer(gmail, store, acct)
             }
@@ -498,10 +502,75 @@ class NewMailFirstTest {
     }
 
     @Test
+    fun `back after Gmail's history ran out, the mail that came meanwhile is there before the rest is listed, newest first, and not told of`() = away(meanwhile = { gmail ->
+        repeat(10) { gmail.arrive() }
+        gmail.label("m30", remove = setOf("INBOX"))
+    }) { gmail, store ->
+        // Each request for a page, with the headers asked for before it.
+        val before = Collections.synchronizedList(mutableListOf<List<String>>())
+        var shown: List<String>? = null
+        gmail.before = { path ->
+            if (path == "/messages") {
+                before += gmail.gets.toList()
+                if (before.size == 2) shown = store.threads(acct, Place.INBOX, 5, null).map { it.providerId!! }
+            }
+            false
+        }
+        engine(gmail, store).run()
+        assertEquals(listOf("tm40", "tm39", "tm38", "tm37", "tm30"), shown, "in the Inbox before the second page")
+        assertEquals(setOf("m37", "m38", "m39", "m40"), before[1].toSet())
+        assertEquals(8, before[2].size)
+        // The two past the second page come when all is listed, as the rest of a first sync does.
+        assertTrue(before.drop(3).all { it == before[2] }, "$before")
+        assertEquals((31..40).map { "m$it" }.toSet(), gmail.gets.toSet())
+        assertEquals(10, gmail.gets.size)
+        assertEquals(emptyList(), told.toList())
+        assertAsOnServer(gmail, store, acct)
+    }
+
+    @Test
+    fun `stopped or refused among the newest headers, the page is listed again and only what isn't here is fetched`() = away(meanwhile = { gmail -> repeat(10) { gmail.arrive() } }) { gmail, store ->
+        // The second page's: the first one's four are written.
+        gmail.before = { path -> path.startsWith("/messages/") && gmail.gets.size >= 5 }
+        assertFailsWith<Exception> { engine(gmail, store).run() }
+        assertEquals(4L, store.account(acct)!!.listed)
+        gmail.before = { false }
+        val n = gmail.gets.size
+        assertFailsWith<SyncStoppedException> { engine(gmail, store, stop = { gmail.gets.size >= n + 2 }).run() }
+        assertEquals(4L, store.account(acct)!!.listed)
+        val came = gmail.arrive()
+        val first = gmail.gets.take(4).toSet()
+        engine(gmail, store).run()
+        assertTrue(first.all { id -> gmail.gets.count { it == id } == 1 }, "${gmail.gets}")
+        assertEquals(listOf(came), told.toList())
+        assertAsOnServer(gmail, store, acct)
+    }
+
+    @Test
+    fun `a label changed, or a message deleted, once its headers came with the listing is so here at the end`() = away(meanwhile = { gmail -> repeat(6) { gmail.arrive() } }) { gmail, store ->
+        val done = AtomicBoolean()
+        gmail.before = { path ->
+            // The first page's headers are in, and more is to be listed.
+            if (path == "/messages" && gmail.gets.size == 4 && done.compareAndSet(false, true)) {
+                gmail.label("m36", remove = setOf("INBOX", "UNREAD"))
+                gmail.label("m35", add = setOf("STARRED", "Label_1"))
+                gmail.delete("m34")
+            }
+            false
+        }
+        gmail.late = { true }
+        engine(gmail, store).run()
+        assertTrue(done.get())
+        assertEquals(6, gmail.gets.size, "${gmail.gets}")
+        assertEquals(emptyList(), told.toList())
+        assertAsOnServer(gmail, store, acct)
+    }
+
+    @Test
     fun `reading the labels again, stopped or refused anywhere, is done again`() = away(meanwhile = { gmail ->
         for (i in 1..20) gmail.label("m$i", add = setOf("STARRED"), remove = setOf("INBOX"))
     }) { gmail, store ->
-        gmail.before = { path -> path == "/messages" && gmail.labelPages.size == 3 }
+        gmail.before = { path -> path == "/messages" && gmail.labelPages.size >= 3 }
         assertFailsWith<Exception> { engine(gmail, store).run() }
         assertEquals(true, store.account(acct)!!.relabel)
         assertEquals("fetching", store.account(acct)!!.phase)
@@ -766,7 +835,7 @@ class NewMailFirstTest {
                     assertEquals(emptyMap(), accounts.checkNow())
                     val took = (System.nanoTime() - began) / 1_000_000
                     assertTrue(took < 8_000, "$took ms")
-                    assertEquals("fetching", store.account(acct)!!.phase)
+                    assertEquals("listing", store.account(acct)!!.phase)
                     assertTrue(store.unfetchedCount(acct) > 300)
                     assertEquals(listOf(Ids.thread(acct, "t$came")), sounds.toList())
                     until("its words") { assertNotNull(store.messages(listOf(Ids.message(acct, came))).firstOrNull()).bodyFetched != null }
@@ -819,9 +888,18 @@ class NewMailFirstTest {
                 else -> any?.let(gmail::delete)
             }
         }
+        var failure: Throwable? = null
         fun chance(one: Int) = gmail.look { chaos > 0 && random.nextInt(one) == 0 }
         // Before the server answers (so a listed message may be gone as it is asked for), or with an answer on its way.
-        gmail.before = { if (chance(6)) change(); chance(60) }
+        gmail.before = { path ->
+            // The newest eight have their headers before more is listed.
+            if (path == "/messages" && store.account(acct)?.let { it.phase == "listing" && it.listed in 1L..8L } == true) {
+                val left = store.messages(gmail.page.map { Ids.message(acct, it) }).filter { it.fetched == null }.map { it.providerId }
+                if (left.isNotEmpty()) failure = AssertionError("listing on without $left")
+            }
+            if (chance(6)) change()
+            chance(60)
+        }
         // Or a change made here, at Gmail and in the store before that answer comes.
         val here = ThreadChanges(store, GmailClient(OAuthToken(token), RateLimiter(1e6, burst = 1e6), base = gmail.base))
         val changing = AtomicBoolean()
@@ -844,7 +922,6 @@ class NewMailFirstTest {
         changes.listen { kind, ids -> if (kind == Changes.Kind.ARRIVED) sounds += ids }
         var newMail = NewMail(changes) { emptySet() }
         var since: Long? = null
-        var failure: Throwable? = null
 
         val looks = object : Asked() {
             private var at = 0L
@@ -872,6 +949,7 @@ class NewMailFirstTest {
             val quiet = gmail.look { chaos <= 0 }
             val over = try {
                 looks.began()
+                gmail.page = emptyList()
                 engine(gmail, store, stop = { !quiet && checks.decrementAndGet() < 0 }, arrived = { newMail.arrived(it) }).run(looks)
                 looks.worked()
                 // One more round for a message that wasn't there yet.

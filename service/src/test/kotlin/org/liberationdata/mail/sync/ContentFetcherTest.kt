@@ -15,6 +15,7 @@ import org.liberationdata.mail.store.AccountNode
 import org.liberationdata.mail.store.ContentFiles
 import org.liberationdata.mail.store.MailStore
 import org.liberationdata.mail.store.Place
+import org.liberationdata.mail.store.filesUnder
 import java.net.InetSocketAddress
 import java.nio.file.Files
 import java.nio.file.Path
@@ -508,9 +509,8 @@ class ContentFetcherTest {
     }
 
     /** Bodies' HTML on the disk, as paths the store gives. */
-    private fun htmlFiles(): Set<String> = Files.walk(dir.resolve("data/bodies")).use { all ->
-        all.filter { it.toString().endsWith(".html.gz") }.map { dir.resolve("data").relativize(it).joinToString("/") }.toList().toSet()
-    }
+    private fun htmlFiles(): Set<String> = filesUnder(dir.resolve("data/bodies"))
+        .filter { it.toString().endsWith(".html.gz") }.map { dir.resolve("data").relativize(it).joinToString("/") }.toSet()
 
     @Test
     fun `a batch that signing out ends stores what it had fetched, so that goes with the account`() {

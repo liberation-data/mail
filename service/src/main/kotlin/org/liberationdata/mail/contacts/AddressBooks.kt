@@ -38,12 +38,25 @@ class AddressBooks(
     @JsonInclude(JsonInclude.Include.NON_EMPTY)
     internal data class Kept(val refused: Boolean = false, val books: Map<String, KeptBook> = emptyMap(), val unavailable: Boolean = false)
 
-    private class Account(val kept: Kept) {
-        /** Made once, so the list is the same while nothing has changed ([ContactSource.people]). */
-        val people: List<Contact> by lazy {
-            kept.books.values.flatMap { it.cards.values }.mapNotNull { it.card }.filter { it.emails.isNotEmpty() }
+    /** [people]: the list last given for this account, if any was. Used under [lock]. */
+    private class Account(val kept: Kept, private var people: List<Contact>? = null) {
+        private var made = false
+
+        /**
+         * Made once, and the one before kept where they are the same people, so the list is the same while nothing has
+         * changed ([ContactSource.people]): the end of a reading often brings only the server's marks.
+         */
+        fun people(): List<Contact> {
+            val before = people
+            if (made && before != null) return before
+            val now = kept.books.values.flatMap { it.cards.values }.mapNotNull { it.card }.filter { it.emails.isNotEmpty() }
                 .map { Contact(listOfNotNull(it.name), it.emails, aliases = it.aliases, saved = true) }
+            made = true
+            return (if (now == before) before else now).also { people = it }
         }
+
+        /** What is kept now, in place of this. */
+        fun with(kept: Kept) = Account(kept, people)
     }
 
     private val json = jacksonObjectMapper()
@@ -53,7 +66,7 @@ class AddressBooks(
     private var joined: Pair<List<List<Contact>>, List<Contact>>? = null
 
     override fun people(accounts: Set<String>): List<Contact> = synchronized(lock) {
-        val lists = accounts.map { account(it).people }.filter { it.isNotEmpty() }
+        val lists = accounts.map { account(it).people() }.filter { it.isNotEmpty() }
         joined?.let { (of, all) -> if (of.size == lists.size && of.indices.all { of[it] === lists[it] }) return all }
         lists.flatten().also { joined = lists to it }
     }
@@ -129,7 +142,7 @@ class AddressBooks(
 
     /** Under [lock]. */
     private fun keep(id: String, kept: Kept) {
-        accounts[id] = Account(kept)
+        accounts[id] = account(id).with(kept)
         OwnerOnly.dir(folder)
         OwnerOnly.write(file(id), json.writeValueAsBytes(kept))
     }

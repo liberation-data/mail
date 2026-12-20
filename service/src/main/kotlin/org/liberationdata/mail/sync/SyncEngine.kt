@@ -88,7 +88,7 @@ data class Progress(
 
 /**
  * Gmail into the store, read-only. [run] does whatever the account's [SyncState] says is next: a first sync
- * (list every id, then fetch metadata newest first), carried on where it stopped if it was stopped, and then
+ * (list every id, the newest ones' metadata fetched on the way, then fetch the rest's, newest first), carried on where it stopped if it was stopped, and then
  * incremental sync from the saved historyId. What is new is looked for during the first sync too ([look]), so new mail
  * doesn't wait for its end. Fetching runs [concurrency] requests at once under the client's quota
  * limiter, while the batch before is written.
@@ -281,6 +281,7 @@ class SyncEngine(
                 MessageNode(id = Ids.message(account, mid), account = account, providerId = mid, threadId = Ids.thread(account, tid), listOrder = base + i, listedIn = run)
             }
             write { store.saveStubs(account, stubs) }
+            if (base < NEWEST_PAGES * pageSize) state = newest(account, state, stubs.map { it.id }, looks)
             state = SyncSteps.listedPage(state, page.ids.size, page.nextPageToken)
             if (state is SyncState.Fetching) {
                 // One deleted while the pages were read may have moved another past them unseen ([LIST_TIMES]).
@@ -302,11 +303,23 @@ class SyncEngine(
                 }
             }
             progress.listed.set(when (state) { is SyncState.Listing -> state.listed; is SyncState.Fetching -> state.listed; else -> 0 })
-            // The token is saved after the page's stubs, so a page is never skipped (at worst listed twice).
+            // The token is saved after the page's stubs, and the newest pages' headers, so a page is never skipped (at worst listed twice).
             if (state is SyncState.Listing) save(store.account(account)!!, state)
             if (progress.listed.get() % 5000 < 500) log("Listed ${progress.listed.get()} messages")
         }
         return state
+    }
+
+    /**
+     * The headers of those on [page] (node ids) that aren't here, before anything more is listed (#210): the mailbox's newest,
+     * which is what someone back after a while, or with a new account, wants to see. First a look, for the same reason as
+     * before [fetchAll]: what came since the listing began may be on this page, and is told of by a look only.
+     */
+    private fun newest(account: String, state: SyncState.Listing, page: List<String>, looks: Looks): SyncState.Listing {
+        fun toCome() = store.messages(page).filter { it.fetched == null }.sortedBy { it.listOrder }
+        if (toCome().isEmpty()) return state
+        progress.phase = "fetching"
+        return fetchHeaders(account, look(account, state, looks), looks, minOf(batchSize, NEWEST_BATCH)) { toCome() }.also { progress.phase = "listing" }
     }
 
     /** Those of [ids] (node ids) that Gmail says aren't there, each asked for by itself. */
@@ -322,14 +335,21 @@ class SyncEngine(
         }
     }
 
-    /**
-     * Fetches the metadata of every stub, newest first, writing each batch while the next is fetched. When a look is due
-     * the batch is cut short: those on their way are waited for and written, and the rest come after it.
-     */
+    /** Fetches the metadata of every stub, newest first. */
     private fun fetchAll(account: String, start: SyncState.Fetching, looks: Looks): SyncState {
         progress.phase = "fetching"
         // Before any header: what came since the listing began and is listed too is told of by this look.
-        var state = relabel(account, look(account, start, looks))
+        val state = relabel(account, look(account, start, looks))
+        return SyncSteps.fetchedAll(fetchHeaders(account, state, looks, batchSize) { store.unfetched(account, it) })
+    }
+
+    /**
+     * Fetches the metadata of the stubs [toCome] gives (the next of them, as many as it is asked for or more), [size] at
+     * a time, until it gives none but those taken already, writing each batch while the next is fetched. When a look is due the
+     * batch is cut short: those on their way are waited for and written, and the rest come after it.
+     */
+    private fun <S : SyncState.Under> fetchHeaders(account: String, start: S, looks: Looks, size: Int, toCome: (Int) -> List<MessageNode>): S {
+        var state = start
         val pool = Executors.newFixedThreadPool(concurrency)
         val writer = Executors.newSingleThreadExecutor()
         var pending: Future<*>? = null
@@ -346,7 +366,7 @@ class SyncEngine(
                     pending = null
                     state = look(account, state, looks)
                 }
-                val stubs = store.unfetched(account, batchSize * 2).filter { it.id !in seen }.take(batchSize)
+                val stubs = toCome(size * 2).filter { it.id !in seen }.take(size)
                 if (stubs.isEmpty()) break
                 val results = fetch(pool, stubs.map { it.providerId }, cut = looks::due)
                 check()
@@ -382,7 +402,7 @@ class SyncEngine(
             // The next run begins with a look: not with a batch of this one still to be written over it.
             runCatching { writer.awaitTermination(30, TimeUnit.SECONDS) }
         }
-        return SyncSteps.fetchedAll(state)
+        return state
     }
 
     /**
@@ -627,6 +647,16 @@ class SyncEngine(
  * of them lack is then taken off, as any later change puts that right, but a message is asked for before it is deleted here.
  */
 private const val LIST_TIMES = 5
+
+/**
+ * How many pages of a listing have the headers of what isn't here fetched at once, before the next page ([SyncEngine.newest]):
+ * the newest 1,000 messages. Each new one takes a quarter of a second of Gmail's quota, or a little more once bodies
+ * take their fifth, so no more than some five minutes go by before the rest is listed and the labels of older mail are put right.
+ */
+private const val NEWEST_PAGES = 2
+
+/** How many of those are written at once: the first show after six seconds, not after the 47 that a batch of 200 takes. */
+private const val NEWEST_BATCH = 25
 
 /** How often a sync waiting for Gmail, or for its own writes, looks whether it is to stop. */
 private const val STOP_LOOK_MILLIS = 50L
