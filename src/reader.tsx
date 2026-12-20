@@ -85,7 +85,9 @@ function MailHtml({ html, remote }: { readonly html: string; readonly remote: bo
         sandbox={SANDBOX}
         referrerPolicy="no-referrer"
         srcDoc={doc}
-        style={{ blockSize: height }}
+        // Light, as the message is drawn on white: a frame is told its owner's scheme, and the window's dark one made
+        // messages with dark styles of their own (Google Calendar's) use pale text on that white (#225).
+        style={{ blockSize: height, colorScheme: 'light' }}
         onLoad={loaded}
       />
     </>
