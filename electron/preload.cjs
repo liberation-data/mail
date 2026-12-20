@@ -67,8 +67,8 @@ contextBridge.exposeInMainWorld('mailNative', {
   platform: process.platform,
   service: () => ipcRenderer.invoke('mail:service'),
   signIn: () => ipcRenderer.invoke('mail:sign-in'),
-  // Opens Google's sign-in page in the browser; gives {ok} or {error}.
-  startSignIn: () => ipcRenderer.invoke('mail:start-sign-in'),
+  // Opens Google's sign-in page in the browser; gives {ok} or {error}. With an account's id: to read its contacts too.
+  startSignIn: contacts => ipcRenderer.invoke('mail:start-sign-in', contacts == null ? null : String(contacts)),
   accountsChanged: () => ipcRenderer.send('mail:accounts-changed'),
   onSignIn: listener => hear('mail:sign-in', listener),
   onOpenAccounts: listener => hear('mail:open-accounts', listener),

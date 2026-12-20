@@ -79,6 +79,15 @@ describe('preload: the system’s Do Not Disturb', () => {
   })
 })
 
+describe('preload: signing in', () => {
+  it('names the account whose contacts are asked for, and none for a sign-in', () => {
+    const { native, invoked } = load()
+    native.startSignIn()
+    native.startSignIn('gmail:ada@example.org')
+    expect(invoked).toEqual([['mail:start-sign-in', null], ['mail:start-sign-in', 'gmail:ada@example.org']])
+  })
+})
+
 describe('preload: the sign-in dialog’s Open Settings', () => {
   it('tells the page, with nothing of the app’s event, until it stops listening', () => {
     const { native, heard } = load()

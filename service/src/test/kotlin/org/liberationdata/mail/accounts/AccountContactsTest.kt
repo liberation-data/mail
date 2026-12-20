@@ -90,7 +90,7 @@ class AccountContactsTest {
         until("the address book") { people("harb").size == 1 }
         val tess = people("ferry").single()
         assertEquals(listOf("Harbour Bank", "tess@elsewhere.example", "true", "Ferrywoman"), listOf("name", "email", "saved", "foundBy").map { tess[it].asText() })
-        assertEquals("""{"on":true,"problem":null}""", account()["contacts"].toString())
+        assertEquals("""{"on":true,"problem":null,"ask":false}""", account()["contacts"].toString())
         assertTrue(account(1)["contacts"].isNull)
 
         assertEquals(403, call("PUT", "/api/accounts/$id", """{"contacts":false}""", withSecret = false).first)

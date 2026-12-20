@@ -92,11 +92,13 @@ data class ReplyHeaders(val messageId: String?, val references: List<String>, va
  * connection or a 5xx as well; a send and a draft's making are not (see [request]).
  * Calls take their quota ([GmailCall]'s costs) from [limiter]. Those someone waits for go ahead of the background's:
  * opening a message or a file, a label change, a send, a draft's copy (a send of that draft waits for it), and the three
- * small calls a sync round starts with (Get new mail). The rest, messages listed and fetched, are the background. A 429, a rate-limit 403 or a 5xx is retried with exponential backoff and
+ * small calls a sync round starts with (Get new mail). The rest, messages listed and fetched, are the background, where
+ * headers go before bodies and files ([RateLimiter]'s `later`). A 429, a rate-limit 403 or a 5xx is retried with exponential backoff and
  * jitter, the whole pool paused meanwhile; a 401 refreshes the token once.
  */
 class GmailClient(
-    private val token: OAuthToken,
+    /** Its account's, for whatever else of Google's Mail asks with it: one owner, so two never refresh it side by side. */
+    val token: OAuthToken,
     val limiter: RateLimiter = newLimiter(),
     private val http: HttpClient = HttpClient.newBuilder().version(HttpClient.Version.HTTP_2).connectTimeout(Duration.ofSeconds(20)).build(),
     private val base: String = "https://gmail.googleapis.com/gmail/v1/users/me",
@@ -165,7 +167,7 @@ class GmailClient(
     fun messageFull(id: String, urgent: () -> Boolean = BACKGROUND): JsonNode? {
         val q = query("format" to "full", "fields" to "id,threadId,payload")
         return try {
-            request("GET", "/messages/${enc(id)}$q", GmailCall.MESSAGES_GET_FULL, urgent, putsOff = true)
+            request("GET", "/messages/${enc(id)}$q", GmailCall.MESSAGES_GET_FULL, urgent, putsOff = true, later = true)
         } catch (e: GmailException) {
             if (e.status == 404) return null
             throw e
@@ -175,7 +177,7 @@ class GmailClient(
     /** An attachment's (or a large body part's) bytes, by the attachmentId the message gave; null when gone. */
     fun attachment(messageId: String, attachmentId: String, urgent: () -> Boolean = BACKGROUND): ByteArray? {
         val n = try {
-            request("GET", "/messages/${enc(messageId)}/attachments/${enc(attachmentId)}", GmailCall.ATTACHMENTS_GET, urgent, putsOff = true)
+            request("GET", "/messages/${enc(messageId)}/attachments/${enc(attachmentId)}", GmailCall.ATTACHMENTS_GET, urgent, putsOff = true, later = true)
         } catch (e: GmailException) {
             if (e.status == 404 || e.status == 400) return null
             throw e
@@ -253,12 +255,12 @@ class GmailClient(
 
     /**
      * A message's Message-ID, In-Reply-To and References headers only, for messages stored before Mail kept them
-     * (threads from headers): null when it is gone.
+     * (threads from headers): null when it is gone. They take turns with the bodies, as the list is whole without them.
      */
     fun threadingHeaders(id: String): GmailMessage? {
         val q = query("format" to "metadata", "metadataHeaders" to "Message-ID,In-Reply-To,References", "fields" to "id,threadId,payload(headers)")
         val n = try {
-            get("/messages/${enc(id)}$q", GmailCall.MESSAGES_GET_METADATA)
+            request("GET", "/messages/${enc(id)}$q", GmailCall.MESSAGES_GET_METADATA, BACKGROUND, later = true)
         } catch (e: GmailException) {
             if (e.status == 404) return null
             throw e
@@ -479,11 +481,12 @@ class GmailClient(
      * [deadline], not a minute.
      *
      * With [putsOff], the caller tries again later by itself ([org.liberationdata.mail.sync.ContentFetcher]): while nobody
-     * waits for it, few retries after a 5xx or a dropped connection. A rate limit is waited out as ever.
+     * waits for it, few retries after a 5xx or a dropped connection. A rate limit is waited out as ever. [later]: it
+     * lets the background's other calls go first, as [RateLimiter] says.
      */
     private fun request(
         method: String, path: String, call: GmailCall, urgent: () -> Boolean, body: String? = null, deadline: Long? = null,
-        idempotent: Boolean = false, upload: WrittenMail? = null, putsOff: Boolean = false,
+        idempotent: Boolean = false, upload: WrittenMail? = null, putsOff: Boolean = false, later: Boolean = false,
     ): JsonNode {
         require(method == "GET" || WRITES.any { it.matches("$method ${path.substringBefore('?')}") }) { "not a write this client makes: $method $path" }
         val write = method != "GET" && !idempotent
@@ -505,7 +508,7 @@ class GmailClient(
         while (true) {
             val nudge = nudges
             // Not after the deadline: the units would be taken for a call that is never made.
-            if (!limiter.acquire(call.units, deadline, urgent)) throw SendTooSlowException()
+            if (!limiter.acquire(call.units, deadline, later, urgent)) throw SendTooSlowException()
             // The token before the time left: refreshing it (up to 30 s) mustn't let a send go after its deadline.
             val bearer = token.accessToken()
             val left = deadline?.let { Duration.ofNanos(it - System.nanoTime()) }

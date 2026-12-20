@@ -5,8 +5,8 @@ import kotlin.test.Test
 import kotlin.test.assertTrue
 
 /**
- * The limiter driven by chance on a clock of its own, against what it promises: every caller ends, the order, the units
- * in any minute. MAIL_SEEDS runs more.
+ * The limiter driven by chance on a clock of its own, against what it promises: every caller ends, the order (headers
+ * before bodies, but for a fifth), the units in any minute. MAIL_SEEDS runs more.
  */
 class RateLimiterSeededTest {
     @Test
@@ -18,8 +18,8 @@ class RateLimiterSeededTest {
         }
     }
 
-    /** One caller's wait: urgent or not as it last said (null before it first asks), and its place in the order they came. */
-    private class Waiting(val cost: Int, val until: Long?) {
+    /** One caller's wait: [later] or not, urgent or not as it last said (null before it first asks), and its place in the order they came. */
+    private class Waiting(val cost: Int, val until: Long?, val later: Boolean) {
         var urgent: Boolean? = null
         var since = 0
     }
@@ -41,6 +41,8 @@ class RateLimiterSeededTest {
         private var begun = 0
         private var ended = 0
         private var units = 0L
+        /** What the background's others took since one that comes later did. */
+        private var sinceLater = 0L
         private var lastUrgent = 0L
         private var lastEvent = 0L
         private var pausedUntil = 0L
@@ -54,8 +56,8 @@ class RateLimiterSeededTest {
             if (Thread.currentThread() in stopping) throw Stopped()
         }
 
-        private fun one(cost: Int, until: Long?, fixed: Boolean, urgent: () -> Boolean) {
-            val w = Waiting(cost, until)
+        private fun one(cost: Int, until: Long?, fixed: Boolean, later: Boolean, urgent: () -> Boolean) {
+            val w = Waiting(cost, until, later)
             begun++
             units += cost
             waiting += w
@@ -67,13 +69,21 @@ class RateLimiterSeededTest {
                 now
             }
             try {
-                val went = if (fixed) { limiter.acquire(cost, urgent = look()); true } else limiter.acquire(cost, until, look)
+                val went = if (fixed) { limiter.acquire(cost, urgent = look(), later = later); true } else limiter.acquire(cost, until, later, look)
                 if (went) {
                     check(until == null || time.now < until) { "went after its deadline" }
                     check(time.now >= pausedUntil) { "went in a pause" }
-                    waiting.filter { it !== w && it.urgent != null && (until == null || it.until == null || it.until > time.now) }.forEach {
+                    val others = waiting.filter { it !== w && it.urgent != null && (until == null || it.until == null || it.until > time.now) }
+                    others.forEach {
                         check(w.urgent!! || !it.urgent!!) { "the background went before someone waiting" }
-                        check(w.urgent != it.urgent || w.since < it.since) { "one went before another that came first" }
+                        check(w.urgent != it.urgent || (!w.urgent!! && w.later != it.later) || w.since < it.since) { "one went before another that came first" }
+                    }
+                    if (!w.urgent!!) {
+                        val other = others.filter { it.later != later }.minByOrNull { it.since }
+                        if (other != null && later) check(sinceLater >= 4L * cost) { "a body went after $sinceLater units of headers, for $cost" }
+                        // One whose time is nearly out may be gone by now.
+                        if (other != null && !later) check(sinceLater < 4L * other.cost) { "a body for ${other.cost} still waits after $sinceLater units of headers" }
+                        sinceLater = if (later) 0 else sinceLater + cost
                     }
                     taken += time.now to cost
                 } else check(until != null && time.now in until..until + 2_000_000) { "gave up at ${time.now}, its deadline $until" }
@@ -90,7 +100,8 @@ class RateLimiterSeededTest {
             val span = 1 + random.nextInt(120_000)
             repeat(1 + random.nextInt(5)) {
                 val calls = List(random.nextInt(25)) { cost() to random.nextInt(400).toLong() }
-                time.start { for ((cost, rest) in calls) { one(cost, null, fixed = random.nextBoolean()) { false }; time.sleep(rest) } }
+                val later = random.nextBoolean()
+                time.start { for ((cost, rest) in calls) { one(cost, null, fixed = random.nextBoolean(), later) { false }; time.sleep(rest) } }
             }
             repeat(random.nextInt(25)) {
                 val at = random.nextInt(span).toLong()
@@ -100,16 +111,17 @@ class RateLimiterSeededTest {
                 val from = if (random.nextBoolean()) 0L else (at + random.nextInt(20_000)) * 1_000_000
                 val to = if (random.nextInt(3) > 0) Long.MAX_VALUE else from + random.nextInt(5_000) * 1_000_000L
                 val fixed = until == null && random.nextInt(4) == 0
+                val later = random.nextBoolean()
                 val stopAt = if (random.nextInt(6) == 0) random.nextInt(10_000).toLong() else null
                 time.start {
                     time.sleep(at)
                     val me = Thread.currentThread()
                     if (stopAt != null) time.start { time.sleep(stopAt); stopping += me }
-                    one(cost, until, fixed) { if (fixed) true else time.now in from until to }
+                    one(cost, until, fixed, later) { if (fixed) true else time.now in from until to }
                 }
             }
             // After a rest, more than a minute's units asked for at once.
-            if (pace >= 85 && random.nextInt(4) == 0) repeat(80) { time.start { time.sleep(span + 60_000L); one(100, null, fixed = true) { true } } }
+            if (pace >= 85 && random.nextInt(4) == 0) repeat(80) { time.start { time.sleep(span + 60_000L); one(100, null, fixed = true, later = false) { true } } }
             repeat(random.nextInt(8)) {
                 val at = random.nextInt(span).toLong()
                 val what = random.nextInt(3)

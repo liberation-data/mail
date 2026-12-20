@@ -495,12 +495,15 @@ class ApiServer(
 
     /**
      * The account writes, each needing the secret:
-     *   POST /api/accounts/sign-in      starts a sign-in; gives {url}, Google's page, for the app to open in the browser
+     *   POST /api/accounts/sign-in      starts a sign-in; gives {url}, Google's page, for the app to open in the browser.
+     *                                   JSON {contacts: <id>}: asks for that Google account's contacts as well, and turns them
+     *                                   on once Google says yes
+     *   DELETE /api/accounts/sign-in?contacts=<id>  gives that asking up
      *   POST /api/accounts/imap         JSON {email, password, provider: zoho|icloud|other, region?, imapHost?,
      *                                   imapPort?, imapSecurity?, smtpHost?, smtpPort?, smtpSecurity?, username?}:
      *                                   logs in to check, then adds the account; gives it, or {error} saying what to do
      *   PUT /api/accounts/<id>          JSON {name}: the name it sends as; {contacts: true|false}: whether people from its
-     *                                   address books are suggested (off removes those read)
+     *                                   address books are suggested (off removes those read); 409: Google is to be asked first
      *   DELETE /api/accounts/<id>       signs out: its sign-in and its mail on this computer gone
      */
     private fun accountWrite(ex: HttpExchange) {
@@ -510,7 +513,14 @@ class ApiServer(
         when {
             ex.requestMethod == "POST" && rest == "sign-in" -> {
                 if (!accounts.canSignIn) return send(ex, 503, mapOf("error" to "Mail has no Google sign-in set up (client_secret.json)."))
-                send(ex, 200, mapOf("url" to accounts.signIn()))
+                val contacts = if (jsonBody(ex)) runCatching { json.readTree(ex.requestBody.readNBytes(4096)) }.getOrNull()?.path("contacts") else null
+                if (contacts == null || contacts.isMissingNode) return send(ex, 200, mapOf("url" to accounts.signIn()))
+                val url = accounts.askContacts(contacts.asText("")) ?: return send(ex, 404, mapOf("error" to "This account has no contacts Mail can read."))
+                send(ex, 200, mapOf("url" to url))
+            }
+            ex.requestMethod == "DELETE" && rest == "sign-in" -> {
+                params(ex.requestURI)["contacts"]?.let(accounts::cancelAskContacts)
+                send(ex, 200, emptyMap<String, Any?>())
             }
             ex.requestMethod == "POST" && rest == "imap" -> addImap(ex, accounts)
             ex.requestMethod == "PUT" && '/' !in rest -> {
@@ -521,6 +531,8 @@ class ApiServer(
                 if (!contacts.isMissingNode) {
                     if (!contacts.isBoolean) return send(ex, 400, mapOf("error" to "contacts is true or false."))
                     val done = accounts.setContacts(rest, contacts.asBoolean()) ?: return send(ex, 404, mapOf("error" to "This account has no contacts Mail can read."))
+                    // Not given, or the keyring didn't give the sign-in that has it: turned on again, the window asks Google or it is found.
+                    if (contacts.asBoolean() && done.contacts?.ask == true) return send(ex, 409, mapOf("error" to "Mail couldn't find Google's permission to read this account's contacts just now, so this stays off. Turn it on again in a moment."))
                     if (!body.has("name")) return send(ex, 200, done)
                 }
                 val name = body.path("name").takeIf { it.isTextual || it.isNull }?.asText(null)
