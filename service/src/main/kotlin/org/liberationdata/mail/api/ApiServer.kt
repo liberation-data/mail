@@ -531,7 +531,8 @@ class ApiServer(
                 if (!contacts.isMissingNode) {
                     if (!contacts.isBoolean) return send(ex, 400, mapOf("error" to "contacts is true or false."))
                     val done = accounts.setContacts(rest, contacts.asBoolean()) ?: return send(ex, 404, mapOf("error" to "This account has no contacts Mail can read."))
-                    if (contacts.asBoolean() && done.contacts?.ask == true) return send(ex, 409, mapOf("error" to "Google hasn't given permission to read this account's contacts."))
+                    // Not given, or the keyring didn't give the sign-in that has it: turned on again, the window asks Google or it is found.
+                    if (contacts.asBoolean() && done.contacts?.ask == true) return send(ex, 409, mapOf("error" to "Mail couldn't find Google's permission to read this account's contacts just now, so this stays off. Turn it on again in a moment."))
                     if (!body.has("name")) return send(ex, 200, done)
                 }
                 val name = body.path("name").takeIf { it.isTextual || it.isNull }?.asText(null)

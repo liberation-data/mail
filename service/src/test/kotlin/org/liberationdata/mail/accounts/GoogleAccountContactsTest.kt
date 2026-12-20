@@ -301,7 +301,10 @@ class GoogleAccountContactsTest {
         ended()
         call("PUT", "/api/accounts/$adaId", """{"contacts":false}""")
         secrets.miss.set(1)
-        assertEquals(409, call("PUT", "/api/accounts/$adaId", """{"contacts":true}""").first)
+        val (status, said) = call("PUT", "/api/accounts/$adaId", """{"contacts":true}""")
+        assertEquals(409, status)
+        // Google did give it: what is said is what to do, not that Google said no.
+        assertTrue("Turn it on again" in said["error"].asText(), said.toString())
         assertEquals(Triple(false, null, false), contacts())
         assertEquals(200, call("PUT", "/api/accounts/$adaId", """{"contacts":true}""").first)
         assertEquals(Triple(true, null, false), contacts())
