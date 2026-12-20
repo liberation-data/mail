@@ -165,7 +165,7 @@ class ApiSendTest {
         post(port)
         fails = SendRefusedException("iCloud Mail wouldn't send to tess@example.org. Check the address; nothing was sent.")
         val (_, body) = post(port, body = message.replace("}", ""","retry":true,"anyway":true}"""))
-        assertTrue((body["error"] as String).startsWith("The first try's answer was lost, and sending it again didn't work. iCloud Mail wouldn't send to tess@example.org. Check the address. It isn't in Sent"), body.toString())
+        assertTrue((body["error"] as String).startsWith("The first try's answer was lost, and sending it again didn't work. iCloud Mail wouldn't send to tess@example.org. Check the address. Mail didn't find it in Sent"), body.toString())
         assertEquals(2, logged.count { "may have gone" in it }, logged.toString())
         assertTrue(logged.none { "tess@" in it }, logged.toString())
     }
