@@ -60,9 +60,9 @@ textarea {
   --desk-host-controls-width: calc(84px / var(--mail-zoom, 1));
 }
 
-/* A message scrolled up under the reader's buttons doesn't take the row from the window: nothing in it can be pressed
-   there. Over Desk's rule, which keeps an iframe's clicks under the controls' row. */
-.mail-stage[data-host-frame] .mail-html.mail-html {
+/* Messages scrolled up under the reader's buttons don't take the row from the window: nothing in them (a page, a head's
+   button, a file) can be pressed there. Over Desk's rule, which keeps their clicks under the controls' row. */
+.mail-stage[data-host-frame] .reader > .reader-tools ~ * * {
   -webkit-app-region: initial;
   app-region: initial;
 }

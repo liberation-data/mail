@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { readFileSync } from 'node:fs'
 import { act, cleanup, render } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { HostWindowState } from '@liberation-data/desk'
@@ -42,15 +43,25 @@ describe('the main window on a Mac', () => {
   })
 
   it.each([
-    ['Linux, where the menu bar is the frame', 'linux', {}],
-    ['Windows, with its own title bar', 'win32', {}],
-  ])('is as it was on %s', async (_, platform, more) => {
-    const stage = await app({ platform, window: hostWindow().window, ...more })
+    ['Linux, where the menu bar is the frame', 'linux'],
+    ['Windows, with its own title bar', 'win32'],
+  ])('is as it was on %s', async (_, platform) => {
+    const stage = await app({ platform, menus, window: hostWindow().window })
     expect(stage.hasAttribute('data-host-frame')).toBe(false)
   })
 
   it('is as it was in a browser tab', async () => {
     expect((await app(undefined)).hasAttribute('data-host-frame')).toBe(false)
+  })
+
+  it('is dragged by the reader’s row whatever is scrolled under it, but not by its buttons', async () => {
+    const css = readFileSync('src/mail.css', 'utf8')
+    const gives = /([^{}]*)\{\s*-webkit-app-region: initial;/.exec(css)![1]!.replace(/\/\*[^]*?\*\//g, '').trim()
+    const stage = await app({ platform: 'darwin', menus, window: hostWindow().window })
+    const under = [...stage.querySelectorAll('.messages button, .messages iframe')]
+    expect(under.length).toBeGreaterThan(0)
+    expect(under.filter(e => !e.matches(gives))).toEqual([])
+    expect([...stage.querySelectorAll('.reader-tools button, .mail-side button, .list-pane input')].filter(e => e.matches(gives))).toEqual([])
   })
 
   it('keeps the controls’ room as the page is zoomed', async () => {
