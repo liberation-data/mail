@@ -107,6 +107,67 @@ textarea {
   }
 }
 
+/* A new version (updatesView.tsx), under the mailboxes, which scroll above it. */
+.update-notice {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--desk-space-2);
+  padding: var(--desk-space-2) var(--desk-space-3) var(--desk-space-3);
+  border-block-start: 1px solid var(--desk-rule);
+  font-size: var(--desk-text-small);
+}
+
+.update-notice p,
+.update-how p {
+  margin: 0;
+}
+
+.update-notice-words {
+  inline-size: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--desk-space-1);
+}
+
+.update-notice-close {
+  flex: none;
+  display: grid;
+  place-items: center;
+  inline-size: 24px;
+  block-size: 24px;
+  margin-inline-end: calc(var(--desk-space-1) * -1);
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--desk-muted);
+}
+
+.update-notice-close:hover {
+  background: color-mix(in srgb, currentColor 14%, transparent);
+}
+
+.update-how {
+  display: flex;
+  flex-direction: column;
+  gap: var(--desk-space-3);
+  min-inline-size: 0;
+}
+
+.update-notice a,
+.update-how a {
+  color: var(--desk-accent);
+}
+
+.update-row {
+  display: flex;
+  align-items: center;
+  gap: var(--desk-space-3);
+}
+
 /* ---- List ---- */
 
 .list-pane {

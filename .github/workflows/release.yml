@@ -23,6 +23,11 @@ name: Release
 #   runtime, so it starts, but Gatekeeper asks before the first open of a download.
 # - Windows: unsigned for now (no certificate), so SmartScreen warns (More info › Run anyway).
 # - Linux: the packages aren't signed here; the package repository signs what it serves.
+#
+# UPDATES (#20, docs/DESKTOP.md "Updates"): a Mac and Windows copy of Mail updates itself from the published release, so
+# the Mac and Windows legs also give what electron-updater reads: latest-mac.yml and latest.yml (the version, and the
+# zip's or the installer's name, size and SHA-512) and a .blockmap of each (what changed, to download less). Linux copies
+# only say that there is a version, and need none.
 
 on:
   push:
@@ -128,6 +133,8 @@ jobs:
             files: |
               release/*.dmg
               release/*.zip
+              release/*.zip.blockmap
+              release/latest-mac.yml
             tests: false
           - name: win-x64
             runner: windows-2025
@@ -135,6 +142,8 @@ jobs:
             app: release/win-unpacked/Liberation Mail.exe
             files: |
               release/*.exe
+              release/*.exe.blockmap
+              release/latest.yml
             tests: false
     env:
       VERSION: ${{ needs.plan.outputs.version }}
@@ -562,6 +571,13 @@ jobs:
             [ ! -e "$packed" ] || { echo "::error::The packaged app has an oauth-client.json, though none was bundled"; exit 1; }
             echo "The packaged app carries no sign-in client, as none was bundled."
           fi
+
+      # Made by electron-builder with the zip and the installer, which nothing changes after: the zip's app is signed,
+      # notarized and stapled before it is zipped (the dmg is signed later, and isn't in the list). Checked against the
+      # files as they are released.
+      - name: Check the update list
+        if: runner.os != 'Linux'
+        run: node electron/check-update-files.mjs release "$VERSION"
 
       - name: Upload the installers
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

@@ -47,6 +47,10 @@ function createOutboxGuard(ask) {
       leaving = ask(outboxQuestion(unsent, how)) === 1;
       return leaving;
     },
+    /** Leaving them was agreed to, and then Mail stayed after all: asked again next time. */
+    stay() {
+      leaving = false;
+    },
     /** True while messages wait: the page mustn't be reloaded under them. */
     waiting() {
       return unsent > 0;

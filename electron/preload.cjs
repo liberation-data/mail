@@ -13,6 +13,8 @@
 //   tryAgain()      the splash's, after a failed start: starts Mail again, in the splash (#56)
 //   openFile(id, name)  Quick Look's Open: the app fetches the attachment from the service, keeps it in a folder only
 //                   you can read, and opens it in the system's app for its kind; { ok } or { error } in words
+//   updates         new versions (updates.cjs), or null where Mail doesn't look for any (from source): { state(),
+//                   onState(fn), check(), setAutomatic(on), putAway(), restart() }
 //   doNotDisturb()  whether the system's Do Not Disturb is on, true or false: false when it can't be told
 //                   (do-not-disturb.cjs)
 //   onFlushDrafts(fn)  closing the window or quitting: fn saves the drafts (a promise of the ids of those the service
@@ -53,6 +55,11 @@ window.addEventListener('focusout', () => setTimeout(focusMoved));
 let windowState = ipcRenderer.sendSync('mail:window-state') ?? { focused: true, zoomed: false, fullScreen: false };
 ipcRenderer.on('mail:window-state', (_event, state) => (windowState = state));
 
+// Asked once, then kept up to date by the app, as the window's state is.
+let updates = ipcRenderer.sendSync('mail:updates') ?? null;
+ipcRenderer.on('mail:updates', (_event, state) => (updates = state));
+const updatesDo = (what, value) => ipcRenderer.send('mail:updates-do', what, value);
+
 contextBridge.exposeInMainWorld('mailNative', {
   platform: process.platform,
   service: () => ipcRenderer.invoke('mail:service'),
@@ -74,6 +81,14 @@ contextBridge.exposeInMainWorld('mailNative', {
   showLog: () => ipcRenderer.send('mail:show-log'),
   tryAgain: () => ipcRenderer.send('mail:try-again'),
   openFile: (id, name) => ipcRenderer.invoke('mail:open-file', String(id), String(name)),
+  updates: updates && {
+    state: () => updates,
+    onState: listener => hear('mail:updates', listener),
+    check: () => updatesDo('check'),
+    setAutomatic: on => updatesDo('automatic', on === true),
+    putAway: () => updatesDo('put-away'),
+    restart: () => updatesDo('restart'),
+  },
   doNotDisturb: () => ipcRenderer.invoke('mail:do-not-disturb'),
   // How many messages wait in the Outbox, so closing or quitting asks first.
   outbox: count => ipcRenderer.send('mail:outbox', count),

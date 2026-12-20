@@ -1,0 +1,307 @@
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { gzipSync, zstdCompressSync } from 'node:zlib'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import updating from './updates.cjs'
+const { DAY_MS, FILES, FIRST_MS, HOUR_MS, LATEST, createChoices, createUpdates, howToGet, installedAs, newer, parseVersion, readRelease, repositoryOffers, repositorySetUp } = updating
+
+const ALL = Object.values(FILES).flatMap(of => Object.values(of))
+const release = (version, more = {}) => ({ tag_name: `v${version}`, draft: false, prerelease: false, assets: ALL.map(name => ({ name })), ...more })
+const hostile = ['0.2.0; rm -rf ~', '0.2.0 && x', '$(x)', '`x`', '0.2.0\n', '\n0.2.0', '0.2.0\nsudo x', '0.2', '0.2.0.1', '0.2.0-beta', '0.2.0+1', '../../0.2.0', '0.2.0/..', 'https://example.org/0.2.0', '٠.٢.٠', '00.2.0', '1e3.0.0', '123456.0.0', '', 'v', 'vv0.2.0', null, undefined, 2, ['0.2.0'], { toString: () => '0.2.0' }]
+
+describe('versions', () => {
+  it('are three plain numbers, a v before them or not, and nothing else', () => {
+    expect(parseVersion('v0.2.0')).toBe('0.2.0')
+    expect(parseVersion('10.20.30')).toBe('10.20.30')
+    for (const text of hostile) expect(parseVersion(text), String(text)).toBeNull()
+  })
+
+  it.each([['0.1.2', '0.1.1', true], ['0.1.10', '0.1.9', true], ['0.2.0', '0.1.99', true], ['1.0.0', '0.99.99', true], ['0.1.1', '0.1.1', false], ['0.1.1', '0.1.2', false], ['0.9.9', '1.0.0', false], ['nonsense', '0.1.0', false], ['0.2.0', 'nonsense', false]])('%s after %s: %s', (a, b, is) => {
+    expect(newer(a, b)).toBe(is)
+  })
+})
+
+describe('how Mail was installed', () => {
+  const linux = ({ type, files = {}, there = [], ...more } = {}) =>
+    installedAs({ platform: 'linux', arch: 'x64', env: {}, execPath: '/opt/Liberation Mail/liberation-mail', resourcesPath: '/opt/Liberation Mail/resources', read: f => ({ '/opt/Liberation Mail/resources/package-type': type, ...files })[f] ?? null, exists: f => there.includes(f), ...more })
+
+  it('is what the package says, and what installs packages here', () => {
+    expect(linux({ type: 'rpm', there: ['/usr/bin/dnf'] })).toEqual({ kind: 'rpm', arch: 'x64', tool: 'dnf' })
+    expect(linux({ type: 'deb\n', there: ['/usr/bin/apt'] })).toEqual({ kind: 'deb', arch: 'x64', tool: 'apt' })
+    expect(linux({ type: 'rpm', there: ['/usr/bin/zypper'] }).tool).toBe('zypper')
+    expect(linux({ type: 'rpm' }).tool).toBeNull()
+  })
+
+  it('goes by the system’s own where there are two, and by neither where the system is an image', () => {
+    const both = ['/usr/bin/dnf', '/usr/bin/zypper']
+    expect(linux({ type: 'rpm', there: both, files: { '/etc/os-release': 'NAME="openSUSE"\nID_LIKE="opensuse suse"\n' } }).tool).toBe('zypper')
+    expect(linux({ type: 'rpm', there: both, files: { '/etc/os-release': 'ID=fedora\n' } }).tool).toBe('dnf')
+    expect(linux({ type: 'rpm', there: ['/usr/bin/dnf', '/run/ostree-booted'] }).tool).toBeNull()
+  })
+
+  it('is an AppImage only when Mail itself runs from one', () => {
+    const env = { APPIMAGE: '/home/ada/Mail.AppImage', APPDIR: '/tmp/.mount_MailXyz' }
+    expect(linux({ env, execPath: '/tmp/.mount_MailXyz/liberation-mail', type: 'rpm' }).kind).toBe('appimage')
+    // Started from a terminal that is an AppImage.
+    expect(linux({ env, type: 'rpm', there: ['/usr/bin/dnf'] }).kind).toBe('rpm')
+  })
+
+  it('is told by the system on a Mac and Windows, and unknown for an unpacked folder', () => {
+    expect(installedAs({ platform: 'darwin', arch: 'arm64' }).kind).toBe('mac')
+    expect(installedAs({ platform: 'win32', arch: 'x64' }).kind).toBe('win')
+    expect(linux().kind).toBe('other')
+  })
+})
+
+describe('the package repository', () => {
+  const set = (tool, files, list = null) => repositorySetUp(tool, { folder: (_, ending) => Object.entries(files).filter(([name]) => ending.test(name)).map(([, text]) => text), read: () => list })
+  const repo = '# https://packages.liberation-data.com\n[liberation-data]\nname=Liberation Data\nbaseurl=https://packages.liberation-data.com/rpm\nenabled=1\n'
+  const sources = 'Types: deb\nURIs: https://packages.liberation-data.com/deb\nSuites: stable\nComponents: main\n'
+
+  it('is set up when a file of dnf’s, zypper’s or apt’s has its address', () => {
+    expect(set('dnf', { 'a.repo': '[fedora]\nbaseurl=https://example.org/\n', 'b.repo': repo })).toBe(true)
+    expect(set('zypper', { 'b.repo': repo })).toBe(true)
+    expect(set('apt', { 'b.sources': sources })).toBe(true)
+    expect(set('apt', { 'b.list': 'deb [signed-by=/k.asc] https://packages.liberation-data.com/deb stable main\n' })).toBe(true)
+    expect(set('apt', {}, 'deb https://packages.liberation-data.com/deb stable main\n')).toBe(true)
+  })
+
+  it('isn’t when the file is off, a comment, another address, or missing', () => {
+    expect(set('dnf', { 'b.repo': repo.replace('enabled=1', 'enabled=0') })).toBe(false)
+    expect(set('dnf', { 'b.repo': repo.replace('enabled=1', 'enabled = 0') + '[other]\nbaseurl=https://example.org\nenabled=1\n' })).toBe(false)
+    expect(set('dnf', { 'b.repo': repo.replace('baseurl', '#baseurl') })).toBe(false)
+    expect(set('dnf', { 'b.repo': repo.replace('.com/rpm', '.com.example.org/rpm') })).toBe(false)
+    expect(set('apt', { 'b.sources': `Enabled: no\n${sources}` })).toBe(false)
+    expect(set('apt', { 'b.list': '# deb https://packages.liberation-data.com/deb stable main\n' })).toBe(false)
+    expect(set('dnf', {})).toBe(false)
+    expect(set(null, { 'b.repo': repo })).toBe(false)
+  })
+
+  const packages = 'Package: fornax-studio\nVersion: 0.4.5\n\nPackage: liberation-mail\nVersion: 0.2.0\nArchitecture: amd64\n'
+  const primary = '<metadata><package type="rpm"><name>fornax-studio</name><arch>x86_64</arch><version epoch="0" ver="0.2.1" rel="1"/></package>\n<package type="rpm"><name>liberation-mail</name><arch>x86_64</arch><version epoch="0" ver="0.2.0" rel="1"/></package></metadata>'
+  const sha = 'a'.repeat(64)
+  const web = (type = 'gz') => async url => {
+    const file = { '/deb/dists/stable/main/binary-amd64/Packages': packages, '/rpm/repodata/repomd.xml': `<location href="repodata/${sha}-primary.xml.${type}"/>`, [`/rpm/repodata/${sha}-primary.xml.${type}`]: type === 'gz' ? gzipSync(primary) : zstdCompressSync(primary) }[new URL(url).pathname]
+    if (new URL(url).host !== 'packages.liberation-data.com' || !file) throw new Error(`HTTP 404 ${url}`)
+    return Buffer.from(file)
+  }
+  it.each([['dnf', 'gz'], ['zypper', 'zst'], ['apt', 'gz']])('offers a version when its list has Mail in it, for this processor (%s, %s)', async (tool, type) => {
+    const asks = (version, arch = 'x64') => repositoryOffers(version, { tool, arch }, web(type))
+    expect(await asks('0.2.0')).toBe(true)
+    expect(await asks('0.2.1')).toBe(false)
+    expect(await asks('0.2.0', 'arm64').catch(() => false)).toBe(false)
+  })
+})
+
+describe('what to do about a version', () => {
+  const at = 'https://github.com/liberation-data/mail/releases/download/v0.2.0'
+  it.each([
+    ['rpm, dnf', { kind: 'rpm', arch: 'x64', tool: 'dnf' }, false, `sudo dnf install ${at}/liberation-mail-linux-x86_64.rpm`],
+    ['rpm on arm64', { kind: 'rpm', arch: 'arm64', tool: 'dnf' }, false, `sudo dnf install ${at}/liberation-mail-linux-aarch64.rpm`],
+    ['rpm, dnf, the repository', { kind: 'rpm', arch: 'x64', tool: 'dnf' }, true, 'sudo dnf upgrade --refresh liberation-mail'],
+    ['rpm, zypper', { kind: 'rpm', arch: 'x64', tool: 'zypper' }, false, `sudo zypper install --allow-unsigned-rpm ${at}/liberation-mail-linux-x86_64.rpm`],
+    ['rpm, zypper, the repository', { kind: 'rpm', arch: 'x64', tool: 'zypper' }, true, 'sudo zypper refresh && sudo zypper update liberation-mail'],
+    ['deb', { kind: 'deb', arch: 'x64', tool: 'apt' }, false, `wget -O /tmp/liberation-mail.deb ${at}/liberation-mail-linux-amd64.deb && sudo apt install /tmp/liberation-mail.deb`],
+    ['deb on arm64', { kind: 'deb', arch: 'arm64', tool: 'apt' }, false, `wget -O /tmp/liberation-mail.deb ${at}/liberation-mail-linux-arm64.deb && sudo apt install /tmp/liberation-mail.deb`],
+    ['deb, the repository', { kind: 'deb', arch: 'x64', tool: 'apt' }, true, 'sudo apt update && sudo apt install --only-upgrade liberation-mail'],
+  ])('%s: its command', (_, installed, inRepository, command) => {
+    expect(howToGet('0.2.0', installed, { files: ALL, inRepository })).toMatchObject({ how: 'command', command })
+  })
+
+  it('a link, with no command, for an AppImage, a system without dnf or zypper, and a folder', () => {
+    expect(howToGet('0.2.0', { kind: 'appimage', arch: 'x64', tool: null }, { files: ALL })).toMatchObject({ how: 'download', command: null, download: `${at}/liberation-mail-linux-x86_64.AppImage` })
+    expect(howToGet('0.2.0', { kind: 'rpm', arch: 'x64', tool: null }, { files: ALL })).toMatchObject({ how: 'download', command: null, download: `${at}/liberation-mail-linux-x86_64.rpm` })
+    expect(howToGet('0.2.0', { kind: 'other', arch: 'x64', tool: null }, { files: ALL }).download).toBe('https://github.com/liberation-data/mail/releases/tag/v0.2.0')
+  })
+
+  it('a restart on a Mac and Windows, and the release’s page when it lacks this computer’s file', () => {
+    for (const [kind, arch] of [['mac', 'arm64'], ['win', 'x64']]) {
+      expect(howToGet('0.2.0', { kind, arch, tool: null }, { files: ALL }).how).toBe('restart')
+      expect(howToGet('0.2.0', { kind, arch, tool: null }, { files: [] })).toMatchObject({ how: 'download', download: 'https://github.com/liberation-data/mail/releases/tag/v0.2.0' })
+    }
+  })
+
+  it('refuses anything but a plain version', () => {
+    for (const text of [...hostile, 'v0.2.0']) expect(() => howToGet(text, { kind: 'rpm', arch: 'x64', tool: 'dnf' }, { files: ALL })).toThrow()
+  })
+
+  it('names the files package.json has electron-builder make', () => {
+    const { build } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
+    for (const name of [...Object.values(FILES.rpm), ...Object.values(FILES.deb), ...Object.values(FILES.appimage)]) {
+      const [, arch, ext] = /-linux-(\w+)\.(\w+)$/.exec(name)
+      expect(build.linux.artifactName.replace('${arch}', arch).replace('${ext}', ext)).toBe(name)
+    }
+  })
+})
+
+describe('GitHub’s answer', () => {
+  it('is a release when it is published and its tag a version', () => {
+    expect(readRelease(release('0.2.0'))).toEqual({ version: '0.2.0', files: ALL })
+    for (const no of [null, 'x', {}, release('0.2.0', { draft: true }), release('0.2.0', { prerelease: true }), release('0.2.0', { draft: undefined }), ...hostile.map(tag_name => release('0', { tag_name }))]) expect(readRelease(no)).toBeNull()
+  })
+})
+
+describe('following new versions', () => {
+  let dir, file
+  beforeEach(() => ((dir = mkdtempSync(join(tmpdir(), 'mail-updates-'))), (file = join(dir, 'updates.json'))))
+  afterEach(() => rmSync(dir, { recursive: true, force: true }))
+
+  function following({ answer = release('0.2.0'), installed = { kind: 'rpm', arch: 'x64', tool: 'dnf' }, installer = null, setUp = () => false } = {}) {
+    const clock = { now: 1_000_000_000_000, timers: [] }
+    const at = { clock, asked: [], answer, told: [], log: [] }
+    const add = (fn, ms, every) => (clock.timers.push({ fn, at: clock.now + ms, every }), { unref() {} })
+    at.choices = createChoices(file)
+    at.updates = createUpdates({
+      version: '0.1.1', installed, installer, setUp, choices: at.choices, now: () => clock.now, changed: s => at.told.push(s), log: (...a) => at.log.push(a.join(' ')),
+      get: async url => {
+        at.asked.push(url)
+        if (at.answer instanceof Error) throw at.answer
+        return Buffer.from(JSON.stringify(at.answer))
+      },
+      timers: { setTimeout: (fn, ms) => add(fn, ms), setInterval: (fn, ms) => add(fn, ms, ms), clearTimeout() {}, clearInterval() {} },
+    })
+    at.pass = async ms => {
+      const end = clock.now + ms
+      for (;;) {
+        const next = clock.timers.filter(t => t.at <= end).sort((a, b) => a.at - b.at)[0]
+        if (!next) break
+        clock.now = next.at
+        if (next.every) next.at += next.every
+        else clock.timers.splice(clock.timers.indexOf(next), 1)
+        next.fn()
+        await new Promise(resolve => setTimeout(resolve))
+      }
+      clock.now = end
+    }
+    return at
+  }
+
+  it('asks a while after the start, then once a day', async () => {
+    const at = following()
+    at.updates.start()
+    await at.pass(FIRST_MS - 1)
+    expect(at.asked).toEqual([])
+    await at.pass(1)
+    expect(at.asked).toEqual([LATEST])
+    await at.pass(DAY_MS - HOUR_MS)
+    expect(at.asked).toHaveLength(1)
+    await at.pass(HOUR_MS)
+    expect(at.asked).toHaveLength(2)
+    expect(at.updates.state()).toMatchObject({ announce: true, update: { version: '0.2.0', how: 'command' } })
+  })
+
+  it('never asks by itself when that is turned off, and the choice stays', async () => {
+    let at = following()
+    at.updates.setAutomatic(false)
+    at = following()
+    expect(at.updates.state().automatic).toBe(false)
+    at.updates.start()
+    await at.pass(3 * DAY_MS)
+    expect(at.asked).toEqual([])
+    await at.updates.check({ byHand: true })
+    expect(at.asked).toHaveLength(1)
+  })
+
+  it('once put away, isn’t announced again, after a restart either, until there is a later one', async () => {
+    let at = following()
+    await at.updates.check()
+    at.updates.putAway()
+    expect(at.updates.state()).toMatchObject({ announce: false, update: { version: '0.2.0' } })
+    at = following()
+    await at.updates.check()
+    expect(at.updates.state().announce).toBe(false)
+    at.answer = release('0.2.1')
+    await at.updates.check()
+    expect(at.updates.state()).toMatchObject({ announce: true, update: { version: '0.2.1' } })
+  })
+
+  it('says nothing of a failure nobody asked about, and says one that was asked for', async () => {
+    const at = following({ answer: new Error('offline') })
+    await at.updates.check()
+    expect(at.updates.state()).toMatchObject({ error: null, announce: false, update: null })
+    await at.updates.check({ byHand: true })
+    expect(at.updates.state()).toMatchObject({ error: 'unreachable', checkedAt: null })
+    at.answer = release('0.1.1')
+    await at.updates.check({ byHand: true })
+    expect(at.updates.state()).toMatchObject({ error: null, update: null, announce: false, checkedAt: at.clock.now })
+  })
+
+  it('offers nothing older, the same, or not a version', async () => {
+    for (const tag of ['0.1.1', '0.1.0', '0.2.0; x']) {
+      const at = following({ answer: release(tag) })
+      await at.updates.check()
+      expect(at.updates.state().update).toBeNull()
+    }
+  })
+
+  it('shows the repository’s command only when it is set up and has the version', async () => {
+    const at = following({ setUp: () => true })
+    // The repository has no list here: the link, which works either way.
+    await at.updates.check()
+    expect(at.updates.state().update.command).toMatch(/^sudo dnf install https:/)
+    expect(at.asked).toHaveLength(2)
+  })
+
+  describe('on a Mac and Windows', () => {
+    const win = { kind: 'win', arch: 'x64', tool: null }
+    const made = () => {
+      const it = { got: [] }
+      it.download = (version, folder, percent) => (it.got.push([version, folder]), (it.percent = percent), new Promise((resolve, reject) => ((it.done = resolve), (it.fail = reject))))
+      return it
+    }
+    const tick = () => new Promise(resolve => setTimeout(resolve))
+
+    it('downloads it, announces it once it is there, and not twice', async () => {
+      const installer = made()
+      const at = following({ installed: win, installer })
+      await at.updates.check()
+      expect(installer.got).toEqual([['0.2.0', 'https://github.com/liberation-data/mail/releases/download/v0.2.0']])
+      installer.percent(41.7)
+      expect(at.updates.state()).toMatchObject({ announce: false, update: { how: 'restart', stage: 'downloading', percent: 41 } })
+      await at.updates.check()
+      installer.done()
+      await tick()
+      expect(at.updates.state()).toMatchObject({ announce: true, update: { stage: 'ready' } })
+      expect(at.updates.ready).toBe(true)
+      await at.updates.check()
+      expect(installer.got).toHaveLength(1)
+      at.answer = release('0.2.1')
+      await at.updates.check()
+      expect(installer.got).toHaveLength(2)
+    })
+
+    it('says nothing in the window of a download that failed, and tries again at the next check', async () => {
+      const installer = made()
+      const at = following({ installed: win, installer })
+      await at.updates.check()
+      installer.fail(new Error('cut off'))
+      await tick()
+      expect(at.updates.state()).toMatchObject({ announce: false, update: { stage: 'failed' } })
+      expect(at.updates.ready).toBe(false)
+      await at.updates.check()
+      expect(installer.got).toHaveLength(2)
+    })
+
+    it('a restart called off can be chosen again', async () => {
+      const installer = made()
+      const at = following({ installed: win, installer })
+      await at.updates.check()
+      installer.done()
+      await tick()
+      at.updates.restarting()
+      expect(at.updates.ready).toBe(false)
+      at.updates.restarting('ready')
+      expect(at.updates.ready).toBe(true)
+    })
+  })
+
+  it('reads only its two choices from its file, and starts as usual from a broken one', () => {
+    writeFileSync(file, JSON.stringify({ automatic: false, putAway: '0.2.0; x', other: 1 }))
+    expect([createChoices(file).automatic, createChoices(file).putAway]).toEqual([false, null])
+    writeFileSync(file, '{')
+    expect(createChoices(file).automatic).toBe(true)
+    writeFileSync(file, 'null')
+    expect(createChoices(file).automatic).toBe(true)
+  })
+})

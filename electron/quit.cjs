@@ -1,0 +1,102 @@
+/*
+ * Quitting, in order, and restarting into a new version through the same steps (#20): the Outbox's question, the page's
+ * drafts saved, the Mail service stopped, and only then out. A restart installs at the very end, so nothing waiting is
+ * lost, and nothing is cut off as it is sent. Apart from main.cjs, which needs Electron, so a test can drive it
+ * (quit.test.mjs).
+ */
+'use strict';
+
+/** How long an installer has to take over once Mail has stopped. */
+const INSTALL_MS = 30_000;
+
+/**
+ * mayLeave()     false to stay: messages wait in the Outbox and the person cancelled (outbox-guard.cjs)
+ * leaving()      quitting has begun
+ * stayed()       it was called off, with everything still running
+ * saveDrafts()   a promise: the page's drafts are saved, or a few seconds have passed
+ * hide()         before an install: no window left to press Send in while the service stops
+ * stopService()  a promise: what the app started has exited
+ * stopped()      nothing is left but to go
+ * quit()         app.quit(), which comes back to beforeQuit
+ * notInstalled() the installer didn't take over: Mail has stopped, so it must go, or start again
+ */
+function createQuit({ mayLeave, leaving = () => {}, stayed = () => {}, saveDrafts, hide = () => {}, stopService, stopped = () => {}, quit, notInstalled = () => {}, logError = () => {}, timers = { setTimeout }, installMs = INSTALL_MS }) {
+  let state = 'running'; // 'leaving', then 'stopped'
+  let install = null;
+
+  const stay = () => {
+    state = 'running';
+    install = null;
+    stayed();
+  };
+  const tried = async (what, step) => {
+    try {
+      await step();
+    } catch (error) {
+      logError(`Quitting, ${what}:`, error);
+    }
+  };
+
+  async function leave() {
+    await tried('saving the drafts', saveDrafts);
+    // One sent while they were being saved: asked about, with the service still there to send it.
+    if (!mayLeave()) return stay();
+    if (install) await tried('hiding the window', hide);
+    await tried('stopping the service', stopService);
+    state = 'stopped';
+    stopped();
+    if (!install) return quit();
+    timers.setTimeout(notInstalled, installMs);
+    try {
+      install();
+    } catch (error) {
+      logError('The update could not be installed:', error);
+      notInstalled();
+    }
+  }
+
+  return {
+    /** app.on('before-quit'). */
+    beforeQuit(event) {
+      if (state === 'stopped') return;
+      event.preventDefault();
+      if (state === 'leaving') return;
+      // Asked before anything stops, so Cancel leaves Mail as it was.
+      if (!mayLeave()) return stay();
+      state = 'leaving';
+      leaving();
+      void leave();
+    },
+    /** Quits as any quit does, and once Mail has stopped runs `last` in place of going. Cancelled, it is forgotten. */
+    quitThen(last) {
+      if (state !== 'running') return;
+      install = last;
+      quit();
+    },
+    /** Quitting for an update: the window closes without asking, and nothing starts again. */
+    get installing() {
+      return install !== null;
+    },
+  };
+}
+
+/**
+ * Restart to update. Asked of the Outbox first; then the update is made ready while Mail still runs (`stage`), so one
+ * that can't be installed leaves Mail as it was; then Mail quits, and `install` runs last. Gives 'stayed', 'failed' or
+ * 'leaving'.
+ */
+async function restartToUpdate({ mayLeave, stay, stage, quitting, install, logError = () => {} }) {
+  if (!mayLeave()) return 'stayed';
+  try {
+    await stage();
+  } catch (error) {
+    logError('The update could not be made ready:', error);
+    // The person agreed to lose messages for a restart that isn't coming: asked again at the next quit.
+    stay();
+    return 'failed';
+  }
+  quitting.quitThen(install);
+  return quitting.installing ? 'leaving' : 'stayed';
+}
+
+module.exports = { INSTALL_MS, createQuit, restartToUpdate };
