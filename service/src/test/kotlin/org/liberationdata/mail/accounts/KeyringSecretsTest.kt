@@ -1,11 +1,16 @@
 package org.liberationdata.mail.accounts
 
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
+import com.github.javakeyring.internal.freedesktop.SimpleCollection
 import org.liberationdata.mail.imap.ImapRequest
 import org.liberationdata.mail.imap.ImapSettingsException
 import org.liberationdata.mail.store.ContentFiles
 import org.liberationdata.mail.store.MailStore
 import java.nio.file.Files
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
 import kotlin.io.path.deleteRecursively
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -32,6 +37,71 @@ class KeyringSecretsTest {
             secrets.delete(name)
         }
         assertNull(secrets.get(name))
+    }
+
+    /** As above, and on Linux alone. With two entries for one name java-keyring gives neither, and replaces and deletes neither. */
+    @Test
+    fun `two entries for one sign-in are one again at the next write, and none after a sign-out`() {
+        if (System.getenv("MAIL_KEYRING_TEST") != "1" || System.getProperty("os.name") != "Linux") return
+        val service = "Liberation Data Mail (test)"
+        val name = "keyring-test-two@example.org"
+        val secrets = KeyringSecrets(service)
+        val entries = SimpleCollection()
+        val its = mapOf("service" to service, "account" to name)
+        val another = "$name.au"
+        fun two() = repeat(2) { entries.createItem("test", "dummy-$it", its) }
+        try {
+            secrets.put(another, "another's")
+            two()
+            assertNull(secrets.get(name))
+            secrets.put(name, "dummy-value")
+            assertEquals("dummy-value", secrets.get(name))
+            assertEquals(1, entries.getItems(its).size)
+            two()
+            secrets.delete(name)
+            assertNull(entries.getItems(its))
+            assertEquals("another's", secrets.get(another))
+        } finally {
+            secrets.delete(another)
+            entries.getItems(its)?.forEach(entries::deleteItem)
+            entries.close()
+        }
+    }
+
+    @Test
+    fun `whoever is stopped meanwhile, the keyring's work isn't cut off, and they are still stopped after`() {
+        val inside = LinkedBlockingQueue<String>()
+        val cut = CopyOnWriteArrayList<String>()
+        val kept = MemorySecrets()
+        val slow = object : Secrets {
+            // As java-keyring over D-Bus: several calls, each waited for; interrupted, it goes on without the answers.
+            private fun <T> slowly(what: String, then: () -> T): T {
+                inside.put(what)
+                try { Thread.sleep(200) } catch (_: InterruptedException) { cut += what }
+                return then()
+            }
+            override fun get(name: String) = slowly("get") { kept.get(name) }
+            override fun put(name: String, value: String) = slowly("put") { kept.put(name, value) }
+            override fun delete(name: String) = slowly("delete") { kept.delete(name) }
+        }
+        val signIns = SignIns(slow)
+        val token = gmailToken(253)
+        fun stoppedAt(what: String, work: () -> Unit) {
+            inside.clear()
+            val still = CompletableFuture<Boolean>()
+            val thread = Thread { runCatching(work); still.complete(Thread.currentThread().isInterrupted) }.apply { isDaemon = true; start() }
+            while (inside.poll(10, TimeUnit.SECONDS)!! != what) { /* Not there yet. */ }
+            thread.interrupt()
+            assertTrue(still.get(10, TimeUnit.SECONDS), what)
+            assertEquals(emptyList<String>(), cut)
+        }
+        stoppedAt("put") { signIns.putToken("ada@example.org", token) }
+        val holder = signIns.holder("ada@example.org")
+        stoppedAt("get") { holder.read() }
+        stoppedAt("put") { holder.write(token.deepCopy().put("token", "new")) }
+        assertEquals("new", holder.read()!!["token"].asText())
+        stoppedAt("delete") { signIns.delete("ada@example.org") }
+        assertNull(signIns.get("ada@example.org"))
     }
 
     /** A Gmail sign-in as GoogleSignIn keeps it, with an access token [access] characters long. */
