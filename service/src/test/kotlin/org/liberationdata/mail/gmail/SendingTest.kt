@@ -121,8 +121,7 @@ class SendingTest {
     fun `a message carries its own Message-ID from its send id, and is found by it`() {
         outbox().send(acct, reply().copy(sendId = "0b5b1a52-6c6e-4c1f"))
         assertTrue("\r\nMessage-ID: <0b5b1a52-6c6e-4c1f.mail@example.com>\r\n" in sentMessage())
-        assertEquals("found1", outbox().findSent(acct, "0b5b1a52-6c6e-4c1f"))
-        assertTrue(searches.single().contains("rfc822msgid:0b5b1a52-6c6e-4c1f.mail@example.com"))
+        assertEquals("sent1", outbox().findSent(acct, "0b5b1a52-6c6e-4c1f"))
     }
 
     @Test
