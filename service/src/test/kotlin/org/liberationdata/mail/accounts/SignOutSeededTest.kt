@@ -21,6 +21,7 @@ import org.liberationdata.mail.store.DraftNode
 import org.liberationdata.mail.store.MailStore
 import org.liberationdata.mail.store.OutgoingFiles
 import org.liberationdata.mail.store.SendNode
+import org.liberationdata.mail.store.filesUnder
 import java.io.ByteArrayInputStream
 import java.net.InetSocketAddress
 import java.nio.file.Files
@@ -163,7 +164,7 @@ class SignOutSeededTest {
         LABELS.associateWith { store.count("MATCH (n:$it) RETURN count(n)", emptyMap()) } to onDisk(data).associateWith { Files.readAllBytes(data.resolve(it)).decodeToString() }
 
     private fun onDisk(data: Path): List<String> = listOf("bodies", "files", "pictures", "outgoing").map(data::resolve).filter(Files::exists).flatMap { top ->
-        Files.walk(top).use { all -> all.filter(Files::isRegularFile).map { data.relativize(it).joinToString("/") }.toList() }
+        filesUnder(top).map { data.relativize(it).joinToString("/") }
     }.sorted()
 
     private inner class Run(

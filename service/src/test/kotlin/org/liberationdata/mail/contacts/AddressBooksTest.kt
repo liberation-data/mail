@@ -3,6 +3,7 @@ package org.liberationdata.mail.contacts
 import org.liberationdata.mail.imap.Presets
 import org.liberationdata.mail.store.OwnerOnly
 import java.nio.file.Files
+import java.nio.file.Path
 import java.nio.file.attribute.PosixFilePermissions
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
@@ -52,6 +53,16 @@ class AddressBooksTest {
         }
     }
 
+    /**
+     * The account's file, and not one being written: that has another name until it is whole. Looked for until it is seen,
+     * as on some file systems (btrfs) a folder listed just as a file is replaced has neither the old nor the new.
+     */
+    private fun file(): Path {
+        var found = emptyList<Path>()
+        until("the account's file") { folder.listDirectoryEntries("*.json").also { found = it }.size == 1 }
+        return found.single()
+    }
+
     @Test
     fun `read after the window's first pages, and then again as they change`() {
         server.put("1.vcf", "Ada", "ada@home.example", "ada@work.example")
@@ -77,12 +88,44 @@ class AddressBooksTest {
     }
 
     @Test
+    fun `a reading's end that brings only the server's marks leaves the list as it was, and a change doesn't`() {
+        val cards = mapOf("1" to KeptCard("e1", Card("Ada", emails = listOf("ada@home.example"))))
+        val part = CountDownLatch(1)
+        val go = CountDownLatch(1)
+        val more = CountDownLatch(1)
+        val round = AtomicInteger()
+        val contacts = object : AccountContacts {
+            override val name = "a made-up one"
+            override fun read(kept: Map<String, KeptBook>, stop: () -> Boolean, save: (Map<String, KeptBook>) -> Unit): Map<String, KeptBook> {
+                if (round.incrementAndGet() > 1) {
+                    more.await()
+                    return mapOf("book" to KeptBook(token = "t2", cards = cards + ("2" to KeptCard("e2", Card("Bo", emails = listOf("bo@example.org"))))))
+                }
+                save(mapOf("book" to KeptBook(cards = cards)))
+                part.countDown()
+                go.await()
+                return mapOf("book" to KeptBook(token = "t1", cards = cards))
+            }
+        }
+        val b = books(every = 30)
+        b.start(id, contacts)
+        part.await()
+        val held = b.people(setOf(id))
+        assertEquals(listOf("Ada"), b.names())
+        go.countDown()
+        until("the end of the reading") { "t1" in file().readText() }
+        assertSame(held, b.people(setOf(id)))
+        more.countDown()
+        until("the change") { b.names() == listOf("Ada", "Bo") }
+    }
+
+    @Test
     fun `kept for the user alone, and there offline and after a restart`() {
         server.put("1.vcf", "Ada", "ada@home.example")
         val b = books()
         b.begin()
-        until("the first reading") { b.names() == listOf("Ada") && folder.listDirectoryEntries().size == 1 }
-        val file = folder.listDirectoryEntries().single()
+        until("the first reading") { b.names() == listOf("Ada") }
+        val file = file()
         if (OwnerOnly.posix(file)) {
             assertEquals("rw-------", PosixFilePermissions.toString(Files.getPosixFilePermissions(file)))
             assertEquals("rwx------", PosixFilePermissions.toString(Files.getPosixFilePermissions(folder)))
@@ -110,7 +153,7 @@ class AddressBooksTest {
         until("the first reading") { b.names() == listOf("Ada") }
         b.stop(id)
         // What a write cut off by the computer stopping leaves.
-        val file = folder.listDirectoryEntries().single()
+        val file = file()
         folder.resolve(".${file.fileName.toString().substringBefore('.')}-123.tmp").writeText("Ada")
         server.put("2.vcf", "Bo", "bo@example.org")
         val asked = CountDownLatch(1)
@@ -177,7 +220,9 @@ class AddressBooksTest {
         server.put("1.vcf", "Ada", "ada@home.example")
         val b = books()
         b.begin()
-        until("the first reading") { b.names() == listOf("Ada") && folder.listDirectoryEntries().size == 1 }
+        until("the first reading") { b.names() == listOf("Ada") }
+        // The end of the reading would make the folder Mail's to write in again.
+        b.stop(id)
         if (!OwnerOnly.posix(folder)) return
         Files.setPosixFilePermissions(folder, PosixFilePermissions.fromString("r-x------"))
         try {
