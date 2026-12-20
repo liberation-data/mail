@@ -98,6 +98,25 @@ describe('leaving with messages in the Outbox', () => {
     expect(g.lost).toBe(0)
   })
 
+  it('never says it again for a message dealt with since: gone meanwhile, discarded, or its window closed', () => {
+    const g = createOutboxGuard(() => 0)
+    g.report(2)
+    g.gone()
+    g.takeLost()
+    g.stillOpen(1)
+    g.gone()
+    expect(g.lost).toBe(1)
+    g.takeLost()
+    g.stillOpen(5)
+    g.stillOpen('none')
+    g.gone()
+    expect(g.lost).toBe(1)
+    g.takeLost()
+    g.stillOpen(0)
+    g.gone()
+    expect(g.lost).toBe(0)
+  })
+
   it('keeps what a dead page held for the next window (a Mac: closed while dead, opened again from the dock)', () => {
     const g = createOutboxGuard(() => 0)
     g.report(1)

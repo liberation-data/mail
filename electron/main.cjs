@@ -686,6 +686,7 @@ ipcMain.on('mail:outbox', (event, count) => {
 });
 // The page loaded again after one that died: how many messages waited in that one's Outbox, told once.
 ipcMain.handle('mail:lost-outbox', event => (fromPage(event) ? outboxGuard.takeLost() : 0));
+ipcMain.on('mail:lost-still-open', (event, count) => fromPage(event) && outboxGuard.stillOpen(count));
 
 let drawn = { win: null, bar: null, inTextField: false };
 // inTextField: focus is in a text field, which then keeps its keys (native-menus.cjs); the preload says when it changes.

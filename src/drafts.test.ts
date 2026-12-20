@@ -107,6 +107,61 @@ describe('drafts: saved as the person types', () => {
     expect(copies.list()).toEqual([])
   })
 
+  it('the copy of a draft saved at once goes in every ending, and never undoes what came after it', async () => {
+    const id = 'd-0000000000000001'
+    const sent = draft({ html: '<p>as sent</p>', sendId: 's-0000000000000001' })
+    /** Send pressed, the service not answering yet: its answers are the test's. */
+    const pressed = async () => {
+      const store = storage()
+      const copies = storageCopies(() => store)
+      const answers: ((d: Draft | null) => void)[] = []
+      const asked: Draft[] = []
+      const drafts = createDrafts({ backend: { ...memoryBackend(), save: d => new Promise(resolve => (asked.push(d), answers.push(resolve))) }, copies })
+      drafts.change(id, () => sent)
+      void drafts.flush(id)
+      expect(copies.list()).toHaveLength(1)
+      await vi.advanceTimersByTimeAsync(0)
+      return { copies, drafts, asked, answer: async (d: Draft | null) => (answers.shift()!(d), vi.advanceTimersByTimeAsync(0)) }
+    }
+    const refused = await pressed()
+    await refused.answer(null)
+    expect(refused.copies.list()).toEqual([])
+
+    for (const how of ['sent', 'remove'] as const) {
+      const gone = await pressed()
+      void gone.drafts[how](id)
+      expect(gone.copies.list(), how).toEqual([])
+      await gone.answer(gone.asked[0]!)
+      expect(gone.copies.list(), how).toEqual([])
+    }
+
+    // A newer one kept already, saying something else: what this page shows is saved above it.
+    const conflict = await pressed()
+    await conflict.answer({ ...sent, rev: 7, html: '<p>written elsewhere</p>' })
+    expect(conflict.asked.at(-1)).toMatchObject({ rev: 8, html: '<p>as sent</p>', sendId: sent.sendId })
+    await conflict.answer(conflict.asked.at(-1)!)
+    expect(conflict.copies.list()).toEqual([])
+
+    // Undo Send, then edited and closed: the newer words are the copy, whichever is answered first.
+    const edited = await pressed()
+    edited.drafts.change(id, () => ({ ...sent, html: '<p>edited</p>', open: false }))
+    void edited.drafts.flush(id)
+    expect(edited.copies.list()).toMatchObject([{ rev: 2, html: '<p>edited</p>' }])
+    await edited.answer(edited.asked[0]!)
+    expect(edited.copies.list()).toMatchObject([{ rev: 2, html: '<p>edited</p>' }])
+    await edited.answer(edited.asked[1]!)
+    expect(edited.copies.list()).toEqual([])
+  })
+
+  it('a draft too big for the page’s storage, or storage refused, is still saved by the service', async () => {
+    const full = { ...storage(), setItem: () => { throw new DOMException('full', 'QuotaExceededError') } } as Storage
+    const { saves, backend } = counting()
+    const drafts = createDrafts({ backend, copies: storageCopies(() => full) })
+    drafts.change('d-0000000000000001', () => draft({}))
+    await drafts.flush('d-0000000000000001')
+    expect(saves).toHaveLength(1)
+  })
+
   it('saves at once when flushed: a window closing, or Mail quitting with several open', async () => {
     const { saves, backend } = counting()
     const drafts = createDrafts({ backend })

@@ -12,7 +12,7 @@ import { useSyncExternalStore } from 'react'
 import { sendMessage, SOURCE } from './source'
 import type { Outgoing, SendResult } from './source'
 import { draftIdOf, draftRoute, drafts, elsewhereRoute, serverDraftOf } from './drafts'
-import type { Draft } from './drafts'
+import type { Draft, Drafts } from './drafts'
 import { messageHolding } from './store'
 
 /** How long a sent message waits, with Undo, before it goes. */
@@ -198,14 +198,34 @@ export function watchCameBack(tell: (messages: number) => void) {
   }
 }
 
+type LostNative = { mailNative?: { lostOutbox?: () => Promise<number>; lostStillOpen?: (count: number) => void } }
+
 /**
  * The drafts opened again as the page starts. After a page that died (`lost`: how many messages waited in its Outbox,
  * asked of the desktop app), those with a send id are messages the person had sent: they haven't gone, or may not have,
- * and a window open again doesn't say so by itself. After a restart nothing is said: Mail asked before it quit.
+ * and a window open again doesn't say so by itself. After a restart nothing is said: Mail asked before it quit. The app
+ * is told how many are still open (`still`), as that changes: it says them again if this page dies too, and only them.
  */
-export async function tellCameBack(opened: readonly Pick<Draft, 'sendId'>[], lost: () => Promise<number> = () => (globalThis as { mailNative?: { lostOutbox?: () => Promise<number> } }).mailNative?.lostOutbox?.() ?? Promise.resolve(0)) {
+export async function tellCameBack(
+  opened: readonly Pick<Draft, 'id' | 'sendId'>[],
+  lost: () => Promise<number> = () => (globalThis as LostNative).mailNative?.lostOutbox?.() ?? Promise.resolve(0),
+  still: (count: number) => void = count => (globalThis as LostNative).mailNative?.lostStillOpen?.(count),
+  kept: Pick<Drafts, 'get' | 'subscribe'> = drafts,
+) {
+  const pressed = opened.filter(d => d.sendId)
   // Asked whatever was opened: it is told once, to the page after the one that died.
-  const messages = Math.min(await lost().catch(() => 0), opened.filter(d => d.sendId).length)
+  const died = await lost().catch(() => 0)
+  if (!died) return
+  let before = -1
+  const tell = () => {
+    const open = pressed.filter(d => kept.get(d.id)?.open).length
+    if (open !== before) still(open)
+    before = open
+    if (!open) stop()
+  }
+  const stop = kept.subscribe(tell)
+  tell()
+  const messages = Math.min(died, pressed.length)
   if (!messages) return
   if (back) back(messages)
   else backUntold = messages

@@ -19,6 +19,7 @@
 //                   didn't take); the app waits for it, a few seconds at most (draft-flush.cjs). Returns an unsubscribe
 //   lostOutbox()    how many messages waited in the Outbox of a page that died, told once to the one loaded after it
 //                   (page-life.cjs)
+//   lostStillOpen(n)  how many of those are still open in Compose, as that changes: only they are said again if it dies too
 //   window          a Desk HostWindow ({ minimize, zoom, close, state, onState }) for <MenuBar frame={…}>: the window
 //                   has no system title bar (desk issue), so the page's menu bar drags it and draws its controls
 const { contextBridge, ipcRenderer } = require('electron');
@@ -77,6 +78,7 @@ contextBridge.exposeInMainWorld('mailNative', {
   // How many messages wait in the Outbox, so closing or quitting asks first.
   outbox: count => ipcRenderer.send('mail:outbox', count),
   lostOutbox: () => ipcRenderer.invoke('mail:lost-outbox'),
+  lostStillOpen: count => ipcRenderer.send('mail:lost-still-open', count),
   // Answered once fn's promise settles, saved or not, with the ids of drafts not saved (for the log): the app waits a
   // few seconds at most anyway.
   onFlushDrafts: listener =>

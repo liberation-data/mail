@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createOutbox, originalRoute, reopen, setComposeOpener, takenBack, tellCameBack, watchCameBack } from './outbox'
+import { createDrafts, memoryBackend } from './drafts'
 import type { Draft } from './drafts'
 import type { OutboxEvent } from './outbox'
 import type { Outgoing, SendResult } from './source'
@@ -203,8 +204,8 @@ describe('the Outbox', () => {
 })
 
 describe('after a page that died with messages in its Outbox', () => {
-  const pressed = { sendId: 'id-0000000000000001' }
-  const written = { sendId: null }
+  const pressed = { id: 'd-0000000000000001', sendId: 'id-0000000000000001' }
+  const written = { id: 'd-0000000000000002', sendId: null }
 
   it('tells how many are open in Compose again: those whose Send was pressed, no more than waited', async () => {
     const tell = vi.fn()
@@ -226,6 +227,27 @@ describe('after a page that died with messages in its Outbox', () => {
     await tellCameBack([pressed], () => Promise.reject(new Error('gone')))
     expect(tell).not.toHaveBeenCalled()
     stop()
+  })
+
+  it('tells the app how many of them are still open, so one discarded, closed or gone is never said again', async () => {
+    const drafts = createDrafts({ backend: memoryBackend() })
+    const one = (n: number): Draft => ({
+      id: `d-000000000000000${n}`, rev: 1, account: null, kind: 'new', route: 'new', threadId: null, inReplyTo: null, to: 'tess@example.org', cc: '', bcc: '',
+      subject: 'The walk', html: '', attachments: [], sendId: `s-000000000000000${n}`, open: true, modifiedAt: n,
+    })
+    const opened = [one(1), one(2)]
+    opened.forEach(d => drafts.add(d))
+    const still = vi.fn()
+    await tellCameBack(opened, async () => 2, still, drafts)
+    expect(still.mock.calls).toEqual([[2]])
+    await drafts.remove(one(1).id)
+    expect(still).toHaveBeenLastCalledWith(1)
+    drafts.add({ ...one(2), rev: 2, open: false })
+    expect(still.mock.calls).toEqual([[2], [1], [0]])
+    // All went while the page was away: nothing is open again, nor to be said at its next death.
+    still.mockClear()
+    await tellCameBack([], async () => 1, still, drafts)
+    expect(still.mock.calls).toEqual([[0]])
   })
 
   it('told before anything listens, is said once something does', async () => {

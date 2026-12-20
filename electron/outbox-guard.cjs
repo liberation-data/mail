@@ -27,7 +27,10 @@ function createOutboxGuard(ask) {
   let leaving = false;
   /** Messages that waited in an Outbox gone with its page, until the page loaded again asks (takeLost). */
   let lost = 0;
-  /** Those the page was told of (takeLost), until something is sent from it: if it dies too, its notice went with it. */
+  /**
+   * Those the page was told of (takeLost) and still open there (stillOpen), until something is sent from it: if it dies
+   * too, its notice went with it.
+   */
   let told = 0;
   return {
     /** The page's count, as it reports it: a whole number, else ignored. */
@@ -69,6 +72,10 @@ function createOutboxGuard(ask) {
       told = lost;
       lost = 0;
       return told;
+    },
+    /** The page says how many of those are still open in Compose: the rest went, or were discarded or closed, and aren't said again. */
+    stillOpen(count) {
+      if (Number.isInteger(count) && count >= 0) told = Math.min(told, count);
     },
     /** A new window: its page has an Outbox of its own, empty. What a page that died held is still to be told, in this one. */
     reset() {
