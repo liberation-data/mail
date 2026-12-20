@@ -1,0 +1,489 @@
+package org.liberationdata.mail.imap
+
+import com.icegreen.greenmail.util.GreenMail
+import com.icegreen.greenmail.util.ServerSetup
+import jakarta.mail.Flags
+import jakarta.mail.Message
+import jakarta.mail.Session
+import jakarta.mail.internet.InternetAddress
+import jakarta.mail.internet.MimeMessage
+import org.liberationdata.mail.drafts.DraftUploader
+import org.liberationdata.mail.drafts.readForTest
+import org.liberationdata.mail.gmail.Ids
+import org.liberationdata.mail.gmail.OnceOutbox
+import org.liberationdata.mail.gmail.SendRequest
+import org.liberationdata.mail.store.DraftNode
+import org.liberationdata.mail.store.DraftTombstoneNode
+import org.liberationdata.mail.store.MailStore
+import org.liberationdata.mail.store.Place
+import java.nio.file.Files
+import java.time.Duration
+import java.util.Date
+import java.util.Properties
+import kotlin.io.path.deleteRecursively
+import kotlin.test.AfterTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotEquals
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+/** A draft's copy in an IMAP account's Drafts folder (#43), against GreenMail: never a real mail server. */
+class ImapDraftsTest {
+    private val green = GreenMail(
+        arrayOf(
+            ServerSetup(0, "127.0.0.1", ServerSetup.PROTOCOL_IMAP).dynamicPort(),
+            ServerSetup(0, "127.0.0.1", ServerSetup.PROTOCOL_SMTP).dynamicPort(),
+        ),
+    ).apply { start() }
+    private val email = "ada@example.org"
+    private val password = "made-up-app-password"
+    private val user = green.setUser(email, email, password)
+    private val dir = Files.createTempDirectory("imap-drafts-test")
+    private val store = MailStore(dir.resolve("mail.db"))
+    private val acct = Ids.account(email, "imap")
+    private val settings = ImapSettings(
+        Presets.OTHER, null, "127.0.0.1", green.imap.port, Security.NONE, "127.0.0.1", green.smtp.port, Security.NONE, email,
+    )
+    private val connection = ImapConnection(settings, { password })
+    private val session = Session.getInstance(Properties())
+    private val hosts get() = green.managers.imapHostManager
+    private val logged = mutableListOf<String>()
+
+    init {
+        folder("Drafts")
+        folder("Sent")
+        // The folders and the account, as the first sync leaves them.
+        sync()
+    }
+
+    @OptIn(kotlin.io.path.ExperimentalPathApi::class)
+    @AfterTest
+    fun stop() {
+        connection.close()
+        green.stop()
+        store.close()
+        dir.deleteRecursively()
+    }
+
+    private fun folder(name: String) = if (name == "INBOX") hosts.getInbox(user) else (hosts.getFolder(user, name) ?: hosts.createMailbox(user, name))
+
+    private fun sync() = ImapSync(connection, store, email, log = {}).run()
+
+    /** Another app removes [uid] from Drafts. */
+    private fun expunge(uid: Long) {
+        folder("Drafts").setFlags(Flags(Flags.Flag.DELETED), true, uid, null, false)
+        folder("Drafts").expunge()
+    }
+
+    /** The messages in Drafts on the server, not marked \Deleted. */
+    private fun drafts() = folder("Drafts").messages.filter { !it.isSet(Flags.Flag.DELETED) }
+
+    /** Checks every round (rule 3), not every 5 minutes. */
+    private fun uploader(lacking: Set<String> = emptySet()) =
+        DraftUploader(acct, store, ImapDrafts(connection, store, acct, log = { logged += it }, lacking = lacking), nameFor = { "Ada Lovelace" }, log = { logged += it }, quietMillis = 0, maxWaitMillis = 0, checkEveryMillis = 0)
+
+    /** GreenMail's UIDVALIDITY is the second a folder is made: waits for the next, so a folder made now has another. */
+    private fun nextSecond() {
+        val s = System.currentTimeMillis() / 1000
+        while (System.currentTimeMillis() / 1000 == s) Thread.sleep(20)
+    }
+
+    /** The draft is still here, no longer naming a copy, its revision as uploaded. */
+    private fun assertKeptUnlinked() {
+        assertNotNull(store.draft(id))
+        val kept = copy()!!
+        assertNull(kept.serverId)
+        assertNull(kept.messageId)
+        assertEquals(1, kept.rev)
+    }
+
+    private fun save(rev: Long, subject: String = "Plans", open: Boolean = false, adopt: String? = null) = store.saveDraftIfNewer(
+        DraftNode(
+            id = "d0000000-0000-4000-8000-000000000001", rev = rev, account = acct, kind = "new", route = "new", to = "Tess <tess@example.com>, half-typed",
+            bcc = "boss@example.com", subject = subject, html = "<p>Draft $rev</p>", open = open, modifiedAt = 0, adopt = adopt,
+        ),
+    )
+
+    private val id = "d0000000-0000-4000-8000-000000000001"
+
+    /** The draft's copy in the account, as the store knows it. */
+    private fun copy(draftId: String = id) = store.draftCopy(draftId, acct)
+
+    /** A draft another app put in Drafts, its Message-ID [messageId]. */
+    private fun elsewhere(subject: String, messageId: String, flags: Flags = Flags(Flags.Flag.DRAFT), bcc: String? = null, file: Boolean = false, replyTo: String? = null) {
+        val m = MimeMessage(session).apply {
+            setFrom(InternetAddress(email))
+            setRecipients(Message.RecipientType.TO, "tess@example.com")
+            bcc?.let { setRecipients(Message.RecipientType.BCC, it) }
+            replyTo?.let { setHeader("In-Reply-To", it) }
+            this.subject = subject
+            if (file) {
+                setContent(
+                    jakarta.mail.internet.MimeMultipart("mixed").apply {
+                        addBodyPart(jakarta.mail.internet.MimeBodyPart().apply { setText("written on the phone") })
+                        addBodyPart(jakarta.mail.internet.MimeBodyPart().apply { setText("a file", "utf-8"); fileName = "plan.txt" })
+                    },
+                )
+            } else {
+                setText("written on the phone")
+            }
+            saveChanges()
+            setHeader("Message-ID", messageId)
+        }
+        folder("Drafts").appendMessage(m, flags, Date())
+    }
+
+    @Test
+    fun `a draft is copied to Drafts as a draft, and its next revision replaces it by UID`() {
+        save(1)
+        val up = uploader()
+        up.round()
+        val first = drafts().single()
+        assertTrue(first.isSet(Flags.Flag.DRAFT) && first.isSet(Flags.Flag.SEEN))
+        val mime = first.mimeMessage
+        assertEquals("Plans", mime.subject)
+        // Bcc kept in the copy; what isn't an address yet left out of it.
+        assertEquals("boss@example.com", (mime.getRecipients(Message.RecipientType.BCC).single() as InternetAddress).address)
+        assertEquals(listOf("tess@example.com"), mime.getRecipients(Message.RecipientType.TO).map { (it as InternetAddress).address })
+        val kept = copy()!!
+        assertEquals(1, kept.rev)
+        assertEquals(ImapFolders.providerId(Role.DRAFTS, folder("Drafts").uidValidity, first.uid), kept.serverId)
+        assertEquals(kept.messageId, mime.getHeader("Message-ID").single())
+
+        // Nothing changed: nothing uploaded again.
+        up.round()
+        assertEquals(listOf(first.uid), drafts().map { it.uid })
+
+        save(2, subject = "Plans for Friday")
+        up.round()
+        val second = drafts().single()
+        assertEquals("Plans for Friday", second.mimeMessage.subject)
+        assertNotEquals(first.uid, second.uid)
+        // Gone, not left marked: GreenMail offers UIDPLUS, so the old UID alone was expunged.
+        assertTrue(folder("Drafts").messages.none { it.uid == first.uid })
+        val after = copy()!!
+        assertEquals(2, after.rev)
+        assertEquals(kept.messageId, after.messageId)
+        // Nothing of what it says in the log.
+        assertTrue(logged.none { "Plans" in it || "tess" in it })
+    }
+
+    @Test
+    fun `replacing removes only the old copy, never mail another app marked deleted`() {
+        elsewhere("Another app's", "<other@example.com>", Flags().apply { add(Flags.Flag.DRAFT); add(Flags.Flag.DELETED) })
+        save(1)
+        uploader().round()
+        val old = copy()!!.serverId!!
+        save(2)
+        uploader().round()
+        // UID EXPUNGE of the old copy only: the other app's deleted message is still there for it to expunge.
+        val all = folder("Drafts").messages
+        assertTrue(all.any { it.mimeMessage.subject == "Another app's" && it.isSet(Flags.Flag.DELETED) })
+        assertTrue(all.none { ImapFolders.providerId(Role.DRAFTS, folder("Drafts").uidValidity, it.uid) == old })
+        assertEquals(1, drafts().size)
+
+        // Without UIDPLUS: no EXPUNGE while anything else is marked deleted; the old copy is left marked, and taken as gone.
+        val before = copy()!!.serverId!!
+        save(3)
+        uploader(lacking = setOf("UIDPLUS")).round()
+        val again = folder("Drafts").messages
+        assertTrue(again.any { it.mimeMessage.subject == "Another app's" })
+        assertTrue(again.single { ImapFolders.providerId(Role.DRAFTS, folder("Drafts").uidValidity, it.uid) == before }.isSet(Flags.Flag.DELETED))
+        assertEquals(listOf("<p>Draft 3</p>"), drafts().map { (it.mimeMessage.content as jakarta.mail.Multipart).getBodyPart(1).content.toString().trim() })
+    }
+
+    @Test
+    fun `without UIDPLUS and nothing else marked deleted, the old copy is expunged`() {
+        save(1)
+        uploader(lacking = setOf("UIDPLUS")).round()
+        val old = drafts().single().uid
+        save(2)
+        uploader(lacking = setOf("UIDPLUS")).round()
+        assertTrue(folder("Drafts").messages.none { it.uid == old })
+        assertEquals(1, folder("Drafts").messages.size)
+        assertEquals(drafts().single().uid, ImapFolders.parse(copy()!!.serverId!!)!!.third)
+    }
+
+    @Test
+    fun `a discarded draft's copy is removed, and is known until it has been`() {
+        save(1)
+        val up = uploader()
+        up.round()
+        assertEquals(1, drafts().size)
+        store.removeDraft(id, DraftTombstoneNode.DISCARDED, rev = 1)
+        // The server out of reach: the copy is still to be removed, and tried again later; the log says only the kind of error.
+        val closed = java.net.ServerSocket(0).use { it.localPort }
+        val away = ImapConnection(settings.copy(imapPort = closed), { password }, connectTimeoutMillis = 2_000)
+        val unreachable = DraftUploader(acct, store, ImapDrafts(away, store, acct), log = { logged += it }, quietMillis = 0, maxWaitMillis = 0)
+        unreachable.round()
+        away.close()
+        assertNotNull(copy()?.serverId)
+        assertEquals(1, drafts().size)
+        assertTrue(logged.any { "couldn't be removed from" in it && "trying again" in it })
+        up.round()
+        assertTrue(drafts().isEmpty())
+        assertNull(copy())
+    }
+
+    @Test
+    fun `a sign-in the IMAP server puts off isn't a refused one, so the draft is copied later`() {
+        save(1)
+        var answer = ""
+        java.net.ServerSocket(0).use { socket ->
+            Thread {
+                while (true) (runCatching { socket.accept() }.getOrNull() ?: break).use { c ->
+                    val input = c.getInputStream().bufferedReader(Charsets.US_ASCII)
+                    fun say(line: String) { c.getOutputStream().write("$line\r\n".toByteArray()); c.getOutputStream().flush() }
+                    say("* OK fake")
+                    while (true) {
+                        val (tag, command) = (input.readLine() ?: break).split(' ').let { it[0] to it.getOrElse(1) { "" }.uppercase() }
+                        if (command == "CAPABILITY") say("* CAPABILITY IMAP4rev1")
+                        say(if (command == "LOGIN") "$tag NO $answer" else "$tag OK")
+                    }
+                }
+            }.apply { isDaemon = true; start() }
+            fun refused(): Boolean = ImapConnection(settings.copy(imapPort = socket.localPort), { password }).use { c ->
+                DraftUploader(acct, store, ImapDrafts(c, store, acct), log = { logged += it }, quietMillis = 0, maxWaitMillis = 0).let { it.round(); it.refused }
+            }
+            for (forNow in listOf("[UNAVAILABLE] Temporary authentication failure", "[LIMIT] Maximum number of connections from user+IP exceeded", "[ALERT] Too many simultaneous connections. (Failure)")) {
+                answer = forNow
+                assertFalse(refused(), forNow)
+            }
+            answer = "[AUTHENTICATIONFAILED] Invalid credentials"
+            assertTrue(refused())
+        }
+        uploader().round()
+        assertEquals(1, drafts().size)
+    }
+
+    @Test
+    fun `a sent draft's copy is removed after the send succeeds`() {
+        save(1)
+        val up = uploader()
+        up.round()
+        val outbox = OnceOutbox(ImapOutbox(connection, store, acct, log = {}, sentChecks = listOf(Duration.ofMillis(10))), { _, _ -> null })
+        outbox.send(acct, SendRequest(to = "tess@example.com", subject = "Plans", text = "Hi", html = "<p>Hi</p>", sendId = "send-id-draft-000001", draft = id))
+        // The copy stays until the send has gone; then (as the API does) the draft goes, and the uploader removes its copy.
+        assertEquals(1, drafts().size)
+        store.removeDraft(id, DraftTombstoneNode.SENT)
+        up.round()
+        assertTrue(drafts().isEmpty())
+        assertEquals(DraftTombstoneNode.SENT, store.draftTombstone(id)!!.reason)
+    }
+
+    @Test
+    fun `Mail's own copy isn't listed as the server's draft, one made elsewhere is, and editing it adopts it`() {
+        save(1)
+        uploader().round()
+        elsewhere("From the phone", "<phone-1@example.com>")
+        sync()
+        val listed = store.threads(acct, Place.DRAFTS, 10, null)
+        assertEquals(listOf("From the phone"), listed.map { it.subject })
+
+        // Opened in Compose and changed: a draft here, naming the one it came from.
+        val phone = store.messagesOf(listOf(listed.single().id)).single().also { store.readForTest(it, acct) }
+        val other = "d0000000-0000-4000-8000-000000000002"
+        store.saveDraftIfNewer(DraftNode(id = other, rev = 1, account = acct, kind = "new", route = "new", to = "tess@example.com", subject = "From the phone, edited", html = "<p>edited</p>", open = true, modifiedAt = 0, adopt = phone.id))
+        uploader().round(all = true)
+        val adopted = copy(other)!!
+        assertEquals(1, adopted.rev)
+        assertEquals("<phone-1@example.com>", adopted.messageId)
+        // Listed once, as this computer's draft; on the server, its new version in place of the old.
+        assertTrue(store.threads(acct, Place.DRAFTS, 10, null).isEmpty())
+        assertEquals(setOf("Plans", "From the phone, edited"), drafts().map { it.mimeMessage.subject }.toSet())
+        sync()
+        assertTrue(store.threads(acct, Place.DRAFTS, 10, null).isEmpty())
+    }
+
+    @Test
+    fun `a copy changed elsewhere while this one changed too keeps both`() {
+        save(1)
+        uploader().round()
+        val ours = copy()!!
+        // Another device saves its version: a new message with the same Message-ID in place of Mail's UID.
+        elsewhere("Edited on the phone", ours.messageId!!)
+        expunge(ImapFolders.parse(ours.serverId!!)!!.third)
+        save(2, subject = "Edited here")
+        uploader().round()
+        assertEquals(setOf("Edited on the phone", "Edited here"), drafts().map { it.mimeMessage.subject }.toSet())
+        val after = copy()!!
+        assertNotEquals(ours.messageId, after.messageId)
+        assertEquals(2, after.rev)
+    }
+
+    @Test
+    fun `a copy changed elsewhere while this one is unchanged and closed leaves the server's as the draft`() {
+        save(1)
+        val up = uploader()
+        up.round()
+        val ours = copy()!!
+        elsewhere("Edited on the phone", ours.messageId!!)
+        expunge(ImapFolders.parse(ours.serverId!!)!!.third)
+        // Quitting's flush checks nothing: still here.
+        up.round(all = true)
+        assertNotNull(copy()?.serverId)
+        up.round()
+        // Removed here, nothing removed there.
+        assertNull(store.draft(id))
+        assertNull(copy())
+        assertEquals(listOf("Edited on the phone"), drafts().map { it.mimeMessage.subject })
+        sync()
+        assertEquals(listOf("Edited on the phone"), store.threads(acct, Place.DRAFTS, 10, null).map { it.subject })
+    }
+
+    @Test
+    fun `an open draft whose copy went elsewhere is kept, and uploaded again only once it changes`() {
+        save(1, open = true)
+        val up = uploader()
+        up.round()
+        expunge(drafts().single().uid)
+        up.round(all = true)
+        // Open in a Compose window: never removed under it. Closed draft checks skip it; it is uploaded when it changes.
+        assertNotNull(store.draft(id))
+        assertTrue(drafts().isEmpty())
+        save(2, open = true)
+        up.round(all = true)
+        assertEquals(1, drafts().size)
+    }
+
+    @Test
+    fun `a draft made elsewhere holding what Mail's copy can't (a Bcc, a file, a reply's headers) isn't replaced, both are kept`() {
+        elsewhere("With a Bcc", "<phone-bcc@example.com>", bcc = "boss@example.com")
+        elsewhere("With a file", "<phone-file@example.com>", file = true)
+        elsewhere("A reply", "<phone-reply@example.com>", replyTo = "<earlier@example.com>")
+        sync()
+        val listed = store.threads(acct, Place.DRAFTS, 10, null)
+        assertEquals(3, listed.size)
+        for ((n, t) in listed.withIndex()) {
+            val m = store.messagesOf(listOf(t.id)).single().also { store.readForTest(it, acct) }
+            store.saveDraftIfNewer(DraftNode(id = "d0000000-0000-4000-8000-00000000010$n", rev = 1, account = acct, kind = "new", route = "new", to = "tess@example.com", subject = "${m.subject}, edited", html = "<p>edited</p>", open = true, modifiedAt = 0, adopt = m.id))
+        }
+        uploader().round(all = true)
+        // Each server draft as it was, still listed; each edit a copy of its own.
+        assertEquals(
+            setOf("With a Bcc", "With a file", "A reply", "With a Bcc, edited", "With a file, edited", "A reply, edited"),
+            drafts().map { it.mimeMessage.subject }.toSet(),
+        )
+        assertEquals(3, store.threads(acct, Place.DRAFTS, 10, null).size)
+    }
+
+    @Test
+    fun `a draft made elsewhere that has gone from the server isn't adopted, and its edit here is a copy of its own`() {
+        elsewhere("From the phone", "<phone-1@example.com>")
+        sync()
+        val phone = store.messagesOf(listOf(store.threads(acct, Place.DRAFTS, 10, null).single().id)).single()
+        // Deleted on the phone, not synced yet here.
+        expunge(drafts().single().uid)
+        assertNull(ImapDrafts(connection, store, acct).adopt(phone))
+        save(1, subject = "From the phone, edited", adopt = phone.id)
+        uploader().round()
+        assertEquals(listOf("From the phone, edited"), drafts().map { it.mimeMessage.subject })
+        assertNotEquals("<phone-1@example.com>", copy()!!.messageId)
+    }
+
+    @Test
+    fun `a copy sent by another app (its Message-ID in Sent, its UID gone) takes the draft from here`() {
+        save(1)
+        val up = uploader()
+        up.round()
+        val copy = drafts().single()
+        folder("Sent").appendMessage(MimeMessage(copy.mimeMessage), Flags(Flags.Flag.SEEN), Date())
+        expunge(copy.uid)
+        up.round()
+        assertNull(store.draft(id))
+        assertNull(copy())
+    }
+
+    @Test
+    fun `a copy gone from Drafts with no trace is only missing, and the draft is kept here`() {
+        save(1)
+        val up = uploader()
+        up.round()
+        expunge(drafts().single().uid)
+        up.round()
+        assertKeptUnlinked()
+        assertTrue(logged.none { "Plans" in it })
+    }
+
+    @Test
+    fun `Drafts renamed and another folder chosen as Drafts keeps the draft here and removes nothing`() {
+        save(1)
+        val up = uploader()
+        up.round()
+        nextSecond()
+        hosts.renameMailbox(user, "Drafts", "Old Drafts")
+        folder("Drafts")
+        up.round()
+        assertKeptUnlinked()
+        // The old copy is where the rename put it; nothing was removed.
+        assertEquals(1, folder("Old Drafts").messages.size)
+        assertTrue(drafts().isEmpty())
+        // Changed again: a new copy in the Drafts folder there is now.
+        save(2, subject = "Plans, again")
+        up.round()
+        assertEquals(listOf("Plans, again"), drafts().map { it.mimeMessage.subject })
+    }
+
+    @Test
+    fun `a new UIDVALIDITY with Mail's copy at another UID keeps the draft here`() {
+        save(1)
+        val up = uploader()
+        up.round()
+        val before = folder("Drafts").uidValidity
+        val copy = MimeMessage(drafts().single().mimeMessage)
+        // The server's UIDs reset: the same messages, a new UIDVALIDITY. Our Message-ID at a UID under it isn't evidence.
+        nextSecond()
+        hosts.deleteMailbox(user, "Drafts")
+        folder("Drafts").appendMessage(copy, Flags(Flags.Flag.DRAFT), Date())
+        assertNotEquals(before, folder("Drafts").uidValidity)
+        up.round()
+        assertKeptUnlinked()
+        assertEquals(1, drafts().size)
+    }
+
+    /**
+     * A copy in Drafts, then another folder (made the same second, so of the same UIDVALIDITY) taking its name, with
+     * another app's draft at the copy's UID.
+     */
+    private fun anotherDraftsWithTheSameUids(): DraftUploader {
+        var made = 0
+        while (true) {
+            made++
+            hosts.createMailbox(user, "Two $made")
+            hosts.getFolder(user, "Drafts")?.let { hosts.deleteMailbox(user, "Drafts") }
+            if (folder("Drafts").uidValidity == folder("Two $made").uidValidity) break
+        }
+        save(1)
+        val up = uploader()
+        up.round()
+        val uid = drafts().single().uid
+        hosts.renameMailbox(user, "Drafts", "Old Drafts")
+        hosts.renameMailbox(user, "Two $made", "Drafts")
+        elsewhere("From the phone", "<phone-1@example.com>")
+        assertEquals(uid, drafts().single().uid)
+        return up
+    }
+
+    @Test
+    fun `another folder chosen as Drafts under the same UIDVALIDITY, a Discard never removes the mail at the copy's UID there`() {
+        val up = anotherDraftsWithTheSameUids()
+        store.removeDraft(id, DraftTombstoneNode.DISCARDED, 1)
+        up.round()
+        assertEquals(listOf("From the phone"), drafts().map { it.mimeMessage.subject })
+    }
+
+    @Test
+    fun `another folder chosen as Drafts under the same UIDVALIDITY, the mail at the copy's UID there isn't replaced, and is listed`() {
+        val up = anotherDraftsWithTheSameUids()
+        up.round()
+        assertKeptUnlinked()
+        save(2, subject = "Plans, again")
+        up.round()
+        assertEquals(setOf("From the phone", "Plans, again"), drafts().map { it.mimeMessage.subject }.toSet())
+        sync()
+        assertEquals(listOf("From the phone"), store.threads(acct, Place.DRAFTS, 10, null).map { it.subject })
+    }
+}

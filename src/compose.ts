@@ -127,6 +127,12 @@ export function replySubject(mode: ComposeMode, thread: Thread | null | undefine
   return `${mode === 'forward' ? 'Fwd' : 'Re'}: ${thread.subject.replace(/^(Re|Fwd): /, '')}`
 }
 
+/** A conversation as it was sent: without a draft in it made elsewhere, which no one has had. One of drafts only is itself. */
+export function withoutDrafts(t: Thread): Thread {
+  const messages = t.messages.filter(m => !m.draft)
+  return messages.length ? { ...t, messages } : t
+}
+
 /** The message a reply answers: the newest one someone other than you sent. */
 export const answeredMessage = (thread: Thread | null | undefined) => thread?.messages.findLast(m => m.from !== ME)
 

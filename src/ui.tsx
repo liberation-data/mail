@@ -15,6 +15,7 @@ export const archiveKey = (): string => (isApplePlatform() ? 'mod+ctrl+a' : 'mod
 /** Commands the menus and keys send; the window in front answers them. */
 export const Commands = {
   compose: 'mail.compose',
+  openDraft: 'mail.openDraft',
   getMail: 'mail.getMail',
   reply: 'mail.reply',
   replyAll: 'mail.replyAll',
@@ -41,6 +42,7 @@ export const Commands = {
  * conversation selected elsewhere in the window (#96); Move to Trash it answers in its own way.
  */
 export const CONVERSATION_COMMANDS = [
+  Commands.openDraft,
   Commands.reply,
   Commands.replyAll,
   Commands.forward,

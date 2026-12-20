@@ -18,6 +18,7 @@ import org.liberationdata.mail.imap.Presets
 import org.liberationdata.mail.imap.Security
 import org.liberationdata.mail.store.AccountNode
 import org.liberationdata.mail.store.ContentFiles
+import org.liberationdata.mail.store.DraftTombstoneNode
 import org.liberationdata.mail.store.MailStore
 import java.net.InetSocketAddress
 import java.net.ServerSocket
@@ -27,6 +28,8 @@ import java.net.http.HttpRequest
 import java.net.http.HttpResponse
 import java.nio.file.Files
 import java.nio.file.Path
+import java.sql.DriverManager
+import java.util.Base64
 import java.util.Date
 import java.util.Properties
 import java.util.concurrent.CopyOnWriteArrayList
@@ -39,7 +42,19 @@ import kotlin.test.assertContains
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
+
+/** The disk of the store in [home] full, or not: each write to it fails. */
+internal fun diskFull(home: Path, full: Boolean) = DriverManager.getConnection("jdbc:sqlite:${home.resolve("mail.db")}").use { c ->
+    fun ask(sql: String) = c.createStatement().use { s -> s.executeQuery(sql).use { r -> generateSequence { if (r.next()) r.getString(1) else null }.toList() } }
+    c.createStatement().use { s ->
+        s.execute("PRAGMA busy_timeout = 5000")
+        if (full) for (t in ask("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND sql NOT LIKE '%VIRTUAL%'")) for (does in listOf("INSERT", "UPDATE", "DELETE"))
+            s.execute("CREATE TRIGGER \"full $t $does\" BEFORE $does ON \"$t\" BEGIN SELECT RAISE(ABORT, 'full'); END")
+        else for (t in ask("SELECT name FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'full %'")) s.execute("DROP TRIGGER \"$t\"")
+    }
+}
 
 /**
  * A message is sent once whenever Mail stops: at each moment of a send, the store as it is on the disk then is what the
@@ -55,7 +70,7 @@ class SendOnceTest {
     private val green = GreenMail(ServerSetup(0, "127.0.0.1", ServerSetup.PROTOCOL_IMAP).dynamicPort()).apply { start() }
     private val email = "ada@example.org"
     private val user = green.setUser(email, email, "made-up-app-password")
-    private val mailboxes = green.managers.imapHostManager.apply { createMailbox(user, "Sent") }
+    private val mailboxes = green.managers.imapHostManager.apply { createMailbox(user, "Sent"); createMailbox(user, "Drafts") }
     private val sentFolder get() = mailboxes.getFolder(user, "Sent")
     private val logged = CopyOnWriteArrayList<String>()
     private val closing = mutableListOf<() -> Unit>()
@@ -118,6 +133,10 @@ class SendOnceTest {
     /** Whether the made-up Gmail's search finds what it took. */
     @Volatile private var gmailFinds = false
 
+    /** The made-up Gmail's one draft: its message's id, and the message. */
+    @Volatile private var gmailDraft: Pair<String, String>? = null
+    @Volatile private var gmailDrafts = 0
+
     private fun gmail(): String {
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
         server.executor = java.util.concurrent.Executors.newCachedThreadPool()
@@ -125,11 +144,20 @@ class SendOnceTest {
             val path = ex.requestURI.path
             val (status, body) = when {
                 path.endsWith("/settings/sendAs") -> 200.also { reached(Moment.SIGNING_IN) } to """{"sendAs":[]}"""
-                path.endsWith("/messages/send") -> {
+                path.endsWith("/drafts/send") && gmailDraft == null -> 404 to "{}"
+                path.endsWith("/messages/send") || path.endsWith("/drafts/send") -> {
                     taken += String(ex.requestBody.readAllBytes())
+                    // One sent from its draft is that draft no more.
+                    if (path.endsWith("/drafts/send")) gmailDraft = null
                     reached(Moment.HANDED_OVER)
                     if (answers) 200 to """{"id":"gm1"}""" else 500 to "{}"
                 }
+                ex.requestMethod == "POST" && path.endsWith("/drafts") || ex.requestMethod == "PUT" -> {
+                    gmailDraft = "dm${++gmailDrafts}" to String(Base64.getUrlDecoder().decode(json.readTree(ex.requestBody).path("message").path("raw").asText()))
+                    200 to """{"id":"r1","message":{"id":"dm$gmailDrafts"}}"""
+                }
+                path.endsWith("/drafts/r1") && gmailDraft != null ->
+                    if (ex.requestMethod == "DELETE") 200.also { gmailDraft = null } to "{}" else 200 to """{"id":"r1","message":{"id":"${gmailDraft!!.first}"}}"""
                 path.endsWith("/messages") -> 200 to if (gmailFinds && taken.isNotEmpty()) """{"messages":[{"id":"gm1"}]}""" else "{}"
                 else -> 404 to "{}"
             }
@@ -188,6 +216,9 @@ class SendOnceTest {
 
         /** What its sync does, each 2 minutes or when asked. */
         fun round() = accounts.run(entry.id)!!.run { engine.run(); afterSync?.invoke { false } }
+
+        /** What its uploader does a while after each change (#43): the account's own Drafts follow the drafts here. */
+        fun copyDrafts() = accounts.run(entry.id)!!.drafts!!.round(all = true)
     }
 
     private fun imap(service: String, port: Int) = AccountEntry(
@@ -203,10 +234,11 @@ class SendOnceTest {
 
     private fun home() = Files.createDirectories(dir.resolve("home-${++homes}"))
 
-    /** Sends, with Mail stopped at [moment]: the service started after it. The one stopped is let go its way, and told nothing to. */
-    private fun stoppedAt(moment: Moment, entry: AccountEntry, gmail: String? = null): Service {
+    /** Sends, with Mail stopped at [moment], its draft [copied] to the account's Drafts before: the service started after it. The one stopped is let go its way, and told nothing to. */
+    private fun stoppedAt(moment: Moment, entry: AccountEntry, gmail: String? = null, copied: Boolean = false): Service {
         val first = Service(home(), entry, gmail)
         first.compose()
+        if (copied) first.copyDrafts()
         var left: Path? = null
         at[moment] = {
             left = first.stoppedNow()
@@ -223,6 +255,8 @@ class SendOnceTest {
     }
 
     private fun Pair<Int, Map<String, Any?>>.error() = second["error"] as String
+    private fun inDrafts() = mailboxes.getFolder(user, "Drafts").messages.filter { !it.isSet(Flags.Flag.DELETED) }.map { it.mimeMessage.inputStream.readAllBytes().decodeToString() }
+    private fun encoded(html: String) = Base64.getEncoder().encodeToString(html.toByteArray())
     private fun inSent() = sentFolder.messages.map { it.mimeMessage }
 
     /** Told that it can't be known, every time, until the person asks for it all the same: then it goes, once. */
@@ -485,9 +519,194 @@ class SendOnceTest {
         assertEquals(200, next.compose(rev = 3, html = changed, open = false).first)
         assertEquals(changed, next.drafts.single()["html"])
         next.round()
-        assertContains(inSent().single().inputStream.readAllBytes().decodeToString(), java.util.Base64.getEncoder().encodeToString("<p>Friday works.</p>".toByteArray()))
+        assertContains(inSent().single().inputStream.readAllBytes().decodeToString(), Base64.getEncoder().encodeToString("<p>Friday works.</p>".toByteArray()))
         assertEquals(changed, next.drafts.single()["html"])
         next.keepsChanged(next.sendAgain("html" to changed), changed)
+    }
+
+    @Test
+    fun `stopped once it was taken, its copy in Drafts goes at the next start, and what waits for its copy in Sent is never put in Drafts`() {
+        val next = stoppedAt(Moment.TAKEN, imap(Presets.ICLOUD, smtp(files = false)), copied = true)
+        assertEquals(1, inDrafts().size)
+        assertEquals(1, next.store.sendsToFile().size)
+        next.copyDrafts()
+        assertTrue(inDrafts().isEmpty())
+        next.round()
+        next.copyDrafts()
+        assertEquals(1, inSent().size)
+        assertTrue(inDrafts().isEmpty())
+        assertEquals(1, taken.size)
+    }
+
+    /** Sent from a draft copied to the account's Drafts, the disk full since the server took it: it went, and its draft couldn't be removed. */
+    private fun sentWithDiskFull(): Service {
+        val mail = Service(home(), imap(Presets.ICLOUD, smtp(files = false)), null)
+        mail.compose(open = false)
+        mail.copyDrafts()
+        assertEquals(1, inDrafts().size)
+        at[Moment.HANDED_OVER] = { diskFull(mail.home, true) }
+        assertEquals(200, mail.send().first)
+        assertNotNull(mail.store.draft(draftId), "its draft couldn't be removed")
+        return mail
+    }
+
+    @Test
+    fun `its draft not removed as the disk was full, one that went is neither listed nor copied, and its draft goes once there is room`() {
+        val mail = sentWithDiskFull()
+        assertTrue(mail.drafts.isEmpty())
+        assertEquals(404, mail.call("GET", "/api/drafts/$draftId").first)
+        mail.copyDrafts()
+        assertTrue(inDrafts().isEmpty(), "another device would show it ready to send")
+        diskFull(mail.home, false)
+        assertTrue(mail.drafts.isEmpty())
+        assertNull(mail.store.draft(draftId))
+        assertEquals(DraftTombstoneNode.SENT, mail.store.draftTombstone(draftId)?.reason)
+        mail.copyDrafts()
+        assertTrue(mail.store.draftCopiesIn(mail.entry.id).isEmpty())
+        val next = Service(mail.stoppedNow(), mail.entry, null)
+        assertTrue(next.drafts.isEmpty())
+        assertEquals(409, next.compose(rev = 2).first)
+        assertEquals(1, taken.size)
+    }
+
+    @Test
+    fun `its draft not removed as the disk was full, the uploader's round removes it once there is room, with nobody asking for the drafts`() {
+        val mail = sentWithDiskFull()
+        diskFull(mail.home, false)
+        mail.copyDrafts()
+        assertNull(mail.store.draft(draftId))
+        assertEquals(DraftTombstoneNode.SENT, mail.store.draftTombstone(draftId)?.reason)
+        assertTrue(inDrafts().isEmpty())
+    }
+
+    @Test
+    fun `its draft not removed as the disk was full, words changed since are kept, listed and copied`() {
+        val changed = "<p>Saturday works.</p>"
+        val mail = sentWithDiskFull()
+        diskFull(mail.home, false)
+        assertEquals(200, mail.compose(rev = 2, html = changed, open = false).first)
+        mail.copyDrafts()
+        assertEquals(changed, mail.drafts.single()["html"])
+        assertContains(inDrafts().single(), encoded(changed))
+        // What went, saved again, says nothing new.
+        assertEquals(409, mail.compose(rev = 3, open = false).first)
+        assertEquals(changed, mail.drafts.single()["html"])
+        mail.keepsChanged(mail.sendAgain("html" to changed), changed)
+    }
+
+    @Test
+    fun `stopped with the disk still full after it went, its draft is one that may have gone, and goes once it is found in Sent`() {
+        val mail = sentWithDiskFull()
+        val home = mail.stoppedNow()
+        diskFull(home, false)
+        val next = Service(home, mail.entry, null)
+        assertEquals(sendId, next.drafts.single()["sendId"])
+        val (status, body) = next.sendAgain()
+        assertEquals(200, status)
+        assertEquals(true, body["already"])
+        assertTrue(next.drafts.isEmpty())
+        assertEquals(1, taken.size)
+    }
+
+    @Test
+    fun `Gmail - its answer lost, found with the disk full, its draft is neither listed nor copied, and goes once there is room`() {
+        val mail = Service(home(), AccountEntry(email), gmail())
+        mail.compose(open = false)
+        answers = false
+        assertEquals(502, mail.send().first)
+        mail.copyDrafts()
+        gmailFinds = true
+        diskFull(mail.home, true)
+        assertEquals(200, mail.sendAgain().first)
+        assertTrue(mail.drafts.isEmpty())
+        mail.copyDrafts()
+        assertNull(gmailDraft)
+        diskFull(mail.home, false)
+        mail.copyDrafts()
+        assertNull(mail.store.draft(draftId))
+        assertEquals(DraftTombstoneNode.SENT, mail.store.draftTombstone(draftId)?.reason)
+        assertEquals(1, taken.size)
+    }
+
+    @Test
+    fun `a draft sent on another device, deleted here before Mail knew, isn't kept again by Undo unless its words changed`() {
+        val mail = Service(home(), imap(Presets.ZOHO, smtp(files = true)), null)
+        mail.compose(open = false)
+        mail.copyDrafts()
+        // Sent there as it is: out of Drafts, and in Sent under the same Message-ID.
+        val folder = mailboxes.getFolder(user, "Drafts")
+        val copy = MimeMessage(folder.messages.single().mimeMessage)
+        assertContains(copy.messageID, "<d-")
+        folder.deleteAllMessages()
+        sentFolder.appendMessage(copy, Flags(Flags.Flag.SEEN), Date())
+        assertEquals(200, mail.call("DELETE", "/api/drafts/$draftId?rev=1").first)
+        val undone = mail.compose(rev = 2, open = false)
+        assertEquals(409 to "This message has been sent.", undone.first to undone.error())
+        assertTrue(mail.drafts.isEmpty())
+        mail.copyDrafts()
+        assertTrue(inDrafts().isEmpty())
+        // Once its copy has been seen to, too.
+        assertEquals(409, mail.compose(rev = 3, open = false).first)
+        assertEquals(200, mail.compose(rev = 4, html = "<p>Saturday works.</p>", open = false).first)
+        mail.copyDrafts()
+        assertContains(inDrafts().single(), encoded("<p>Saturday works.</p>"))
+    }
+
+    @Test
+    fun `changed since the try that went, Drafts holds what was changed, once, and not what went`() {
+        val changed = "<p>Saturday works.</p>"
+        for (stop in listOf(false, true)) {
+            taken.clear()
+            sentFolder.deleteAllMessages()
+            val next = stoppedAt(Moment.HANDED_OVER, imap(Presets.ZOHO, smtp(files = true)), copied = true)
+            assertContains(inDrafts().single(), encoded("<p>Friday works.</p>"))
+            assertEquals(200, next.compose(rev = 2, html = changed).first)
+            // The new words are copied before the try that finds the old ones went, or only after.
+            if (stop) next.copyDrafts()
+            next.keepsChanged(next.sendAgain("html" to changed), changed)
+            next.copyDrafts()
+            assertContains(inDrafts().single(), encoded(changed))
+            val kept = next.drafts.single()
+            assertEquals(200, next.call("DELETE", "/api/drafts/${kept["id"]}?rev=${kept["rev"]}").first)
+            next.copyDrafts()
+            assertTrue(inDrafts().isEmpty())
+        }
+    }
+
+    @Test
+    fun `Cc cleared, or changed, since the try that went is as the person left it in what is kept`() {
+        val next = stoppedAt(Moment.HANDED_OVER, imap(Presets.ZOHO, smtp(files = true)))
+        fun write(rev: Int, cc: String) = next.call("PUT", "/api/drafts/$draftId", mapOf("id" to draftId, "rev" to rev, "account" to email, "kind" to "new", "route" to "new", "to" to "tess@example.com", "cc" to cc, "subject" to "Lunch", "html" to "<p>Saturday works.</p>", "sendId" to sendId, "open" to true))
+        write(2, "sam@example.com")
+        // Cleared in the window, and sent before that was kept.
+        assertEquals("", (next.sendAgain("html" to "<p>Saturday works.</p>").second["draft"] as Map<*, *>)["cc"])
+    }
+
+    @Test
+    fun `Gmail - one sent from its copy in Drafts is sent once too, stopped as it was handed over`() {
+        for (finds in listOf(true, false)) {
+            taken.clear()
+            gmailFinds = finds
+            val next = stoppedAt(Moment.HANDED_OVER, AccountEntry(email), gmail(), copied = true)
+            // Gmail took it from its draft: nothing in Drafts now, and Mail doesn't know.
+            assertEquals(1, taken.size)
+            assertEquals(null, gmailDraft)
+            if (!finds) {
+                // It may not have gone: what is kept here is in Drafts again once it is changed, and gone when it is sent.
+                next.compose(rev = 2)
+                next.copyDrafts()
+                assertNotNull(gmailDraft)
+                next.asksFirst()
+            } else {
+                val (status, body) = next.sendAgain()
+                assertEquals(200, status)
+                assertEquals(true, body["already"])
+                assertEquals(1, taken.size)
+                assertTrue(next.drafts.isEmpty())
+            }
+            next.copyDrafts()
+            assertEquals(null, gmailDraft)
+        }
     }
 
     @Test

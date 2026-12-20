@@ -42,6 +42,7 @@ import org.liberationdata.mail.store.ThreadNode
 import org.liberationdata.mail.store.Drawn
 import org.liberationdata.mail.store.DraftNode
 import org.liberationdata.mail.store.DraftTombstoneNode
+import org.liberationdata.mail.store.Gmail
 import org.liberationdata.mail.store.FileKind
 import org.liberationdata.mail.store.PageCache
 import org.liberationdata.mail.store.PageCursor
@@ -119,7 +120,7 @@ import java.util.concurrent.TimeUnit
  *                                       pictureLookups}); PUT changes them
  *   POST /api/threads/change            JSON {threads: [ids], unread?, flagged?, mailbox?, quiet?}: makes it so in
  *                                       each thread's Gmail or IMAP server (see ThreadChange); gives {failed: [{id, error}]}
- *   GET /api/drafts                     the messages being written, kept on this computer only (#42): {drafts: [DraftJson]},
+ *   GET /api/drafts                     the messages being written, kept in the store (#42): {drafts: [DraftJson]},
  *                                       the most recently changed first
  *   PUT /api/drafts/<id>                JSON DraftJson: keeps it, in place of what was kept under the id, if its `rev`
  *                                       is greater; gives what is kept then (an older save: the newer draft, unchanged).
@@ -166,6 +167,9 @@ data class MessageJson(
      */
     @get:com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
     val first: Boolean? = null,
+    /** A draft in the account's Drafts made elsewhere (#43; Mail's own copies aren't stored): opens in Compose. Only when true. */
+    @get:com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    val draft: Boolean? = null,
 )
 data class LatestJson(val id: String?, val from: PersonJson?, val to: List<PersonJson>, val at: String?, val snippet: String?)
 data class ThreadJson(
@@ -211,6 +215,12 @@ data class DraftJson(
     val sendId: String? = null,
     val open: Boolean = true,
     val modifiedAt: Long = 0,
+    /**
+     * A save only: the draft made elsewhere (in the account's Drafts, #43) it was opened from, by its message's id.
+     * The service adopts that one: this draft takes its place there. Never given back.
+     */
+    @get:com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    val server: String? = null,
 )
 /** A search's hit. For a file search, `files` are the ids of the thread's files it found. */
 data class HitJson(
@@ -615,14 +625,8 @@ class ApiServer(
     }
 
     /**
-     * Drafts whose message has been sent this run but whose tombstone couldn't be written (the store failing): a save
-     * that comes after the send, and says nothing new, is still refused, this run. Otherwise the tombstone does that, across restarts.
-     */
-    private val sentDrafts: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
-
-    /**
-     * GET /api/drafts, PUT and DELETE /api/drafts/<id> (#42). Each change needs the secret. Drafts stay on this
-     * computer, and what they say is never logged.
+     * GET /api/drafts, PUT and DELETE /api/drafts/<id> (#42). Each change needs the secret. What they
+     * say is never logged.
      */
     private fun drafts(ex: HttpExchange) {
         val rest = ex.requestURI.rawPath.removePrefix("/api/drafts").removePrefix("/")
@@ -632,14 +636,16 @@ class ApiServer(
         }
         if (!DRAFT_ID.matches(rest)) return send(ex, 404, mapOf("error" to "no such draft"))
         when (ex.requestMethod) {
-            "GET" -> store.draft(rest)?.let { send(ex, 200, it.json()) } ?: send(ex, 404, mapOf("error" to "no such draft"))
+            "GET" -> store.draft(rest)?.takeUnless(store::hasGone)?.let { send(ex, 200, it.json()) } ?: send(ex, 404, mapOf("error" to "no such draft"))
             "DELETE" -> {
                 if (!authorized(ex)) return send(ex, 403, mapOf("error" to "Only the Mail app can change drafts."))
                 val rev = params(ex.requestURI)["rev"]?.toLongOrNull()?.coerceAtLeast(0) ?: 0
                 // Sent this run though its tombstone couldn't be written then: the page's Discard after it (drafts.sent)
                 // leaves it sent, so no later save of it, after a restart too, is taken for an Undo.
-                val reason = if (rest in sentDrafts) DraftTombstoneNode.SENT else DraftTombstoneNode.DISCARDED
+                val reason = if (store.wentUnwritten(rest)) DraftTombstoneNode.SENT else DraftTombstoneNode.DISCARDED
                 send(ex, 200, mapOf("removed" to store.removeDraft(rest, reason, rev)))
+                // Its copy in the account's Drafts goes too (#43).
+                accounts?.draftsChanged()
             }
             "PUT" -> {
                 if (!authorized(ex)) return send(ex, 403, mapOf("error" to "Only the Mail app can change drafts."))
@@ -655,18 +661,24 @@ class ApiServer(
                     return send(ex, 400, mapOf("error" to "Not a draft Mail can keep."))
                 }
                 val account = given.account?.trim()?.takeIf { it.isNotEmpty() }?.let { accounts?.idOf(it) ?: Ids.account(it) }
+                // Opened from a draft made elsewhere: adopted only if it is one, in the account it goes from.
+                val adopt = given.server?.takeIf { id -> account != null && Ids.accountOf(id) == account && store.messages(listOf(id)).any { Gmail.DRAFT in it.labelIds.orEmpty() } }
                 val node = DraftNode(
                     id = rest, rev = given.rev, account = account, kind = given.kind, route = given.route.take(2048), threadId = given.threadId,
                     inReplyTo = given.inReplyTo, to = given.to, cc = given.cc, bcc = given.bcc, subject = given.subject, html = given.html,
-                    attachments = given.attachments, sendId = given.sendId, open = given.open, modifiedAt = System.currentTimeMillis(),
+                    attachments = given.attachments, sendId = given.sendId, open = given.open, modifiedAt = System.currentTimeMillis(), adopt = adopt,
                 )
+                // An Undo: sent on another device meanwhile, it must not come back to be sent again.
+                if (account != null && store.draftTombstone(rest)?.let { it.reason == DraftTombstoneNode.DISCARDED && given.rev > it.rev } == true) accounts?.lookForSentDraft(account, rest)
                 // Checked and kept in one transaction, so a send or a sign-out between the two can't be undone by it.
                 val (status, answer) = store.transaction {
                     val tombstone = store.draftTombstone(rest)
                     when {
                         // Its message has gone: a save that was on its way, or a copy the page kept, must not bring it
                         // back, whatever its revision (it would be sent again); only words changed since are kept.
-                        (rest in sentDrafts || tombstone?.reason == DraftTombstoneNode.SENT) && !store.changedSinceSent(node) -> 409 to mapOf("error" to "This message has been sent.")
+                        (store.wentUnwritten(rest) || tombstone?.reason == DraftTombstoneNode.SENT) && !store.changedSinceSent(node) -> 409 to mapOf("error" to "This message has been sent.")
+                        // Discarded, and sent as it is on another device: only words changed since are kept.
+                        tombstone?.sentElsewhere != null && tombstone.sentElsewhere == node.says() -> 409 to mapOf("error" to "This message has been sent.")
                         // Discarded: a version written before (a late save, a copy) is refused; one newer than all of
                         // them is the page's Undo, kept again (and the tombstone lifted).
                         tombstone?.reason == DraftTombstoneNode.DISCARDED && given.rev <= tombstone.rev -> 410 to mapOf("error" to "This draft was discarded.")
@@ -677,6 +689,8 @@ class ApiServer(
                     }
                 }
                 send(ex, status, answer)
+                // Its copy in the account's Drafts follows, in a while (#43).
+                if (status == 200) accounts?.draftsChanged()
             }
             else -> send(ex, 405, mapOf("error" to "GET, PUT or DELETE"))
         }
@@ -726,14 +740,19 @@ class ApiServer(
                     // Left in the Outbox as it is, with nothing lost; asked again, this is tried again.
                     return send(ex, 500, mapOf("error" to "An earlier try sent it as it was before you changed it, and Mail couldn't keep your changes as a draft. Check that this computer's disk has room, then press Send again.", "uncertain" to true))
                 }
+                // The old draft's copy in the account's Drafts goes, and the new one's is made (#43).
+                accounts?.draftsChanged()
                 return send(ex, 200, mapOf("id" to sent.id, "already" to true) + (draft?.let { mapOf("draft" to it.json()) }.orEmpty()))
             }
             // Sent: its draft goes now, whether or not the app is still there to say so. Never before: a send that
             // fails, or may not have gone, keeps it.
-            // A draft that can't be deleted is no reason to answer that the message wasn't sent: it comes back at the next
-            // start, its send then a retry, looked for before it is sent again.
+            // A draft that can't be deleted is no reason to answer that the message wasn't sent: the store
+            // knows it has gone, and removes it once it can (MailStore.hasGone). Mail stopped before that, it comes back at the
+            // next start, its send then a retry, looked for before it is sent again.
             request.draft?.let { draft ->
-                runCatching { store.removeSent(draft, SendNode(SendNode.idOf(account, request.sendId), account, request.sendId, SendNode.FILED, draft, sent.id, 0, request.digest(account))) }.onFailure { sentDrafts += draft }
+                runCatching { store.removeSent(draft, SendNode(SendNode.idOf(account, request.sendId), account, request.sendId, SendNode.FILED, draft, sent.id, 0, request.digest(account))) }
+                // A copy still in the account's Drafts (IMAP's; Gmail's drafts.send removed its own) goes now (#43).
+                accounts?.draftsChanged()
             }
             send(ex, 200, if (sent.already) mapOf("id" to sent.id, "already" to true) else mapOf("id" to sent.id))
         } catch (e: SendRefusedException) {
@@ -818,6 +837,7 @@ class ApiServer(
                         messageId = m.messageId,
                         picture = m.dmarcDomain?.let { pictures[m.account to it] },
                         first = firsts?.let { m.id in it },
+                        draft = true.takeIf { Gmail.DRAFT in m.labelIds.orEmpty() },
                     )
                 },
             )
@@ -861,7 +881,9 @@ class ApiServer(
         val ms = store.messagesOf(listOf(t.id)).filter { shownIn(it, t) }.takeLast(500)
         runCatching { contentOf(t.account)?.bodiesNow(ms.map { it.id }) }
         val bodies = store.bodies(ms.map { it.id })
-        val fetched = store.messages(ms.map { it.id }).associate { it.id to it.bodyFetched }
+        // One whose body can't be had (gone, or refused: false) has its snippet, all there is to read; a draft doesn't count as
+        // fetched then, as Compose would open those first words as the whole of it.
+        val fetched = store.messages(ms.map { it.id }).associate { it.id to (it.bodyFetched == true || (it.bodyFetched == false && Gmail.DRAFT !in it.labelIds.orEmpty())) }
         val atts = store.attachmentsOf(ms.map { it.id })
         return ms.map { m ->
             val b = bodies[m.id]
@@ -870,7 +892,7 @@ class ApiServer(
             // A blank text part beside the HTML says nothing: the HTML's words, or a forward would hold only the snippet.
             val text = b?.text?.takeUnless(String::isBlank) ?: html?.let { HtmlSafety.text(it).take(ContentFetcher.MAX_TEXT) } ?: b?.text
             val safe = html?.let { HtmlSafety.sanitize(it) { cid -> byCid[cid.lowercase()]?.let { contentUrl(it.id) } } }
-            BodyJson(m.id, text, safe?.html, safe?.remoteImages == true, fetched[m.id] != null)
+            BodyJson(m.id, text, safe?.html, safe?.remoteImages == true, fetched[m.id] == true)
         }
     }
 

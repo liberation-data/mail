@@ -60,6 +60,8 @@ interface MessageJson {
   readonly messageId?: string | null
   /** Its sender's picture, by hash (GET /api/pictures/<hash>): only on mail that passed DMARC. */
   readonly picture?: string | null
+  /** A draft in the account's Drafts made elsewhere (#43): only when true. */
+  readonly draft?: boolean
   /**
    * It starts its conversation in its account: the service won't move it to a new conversation. Only in threads
    * fetched by id (`ids`) or alone; list pages, search and Media leave it out (unknown: see loadStarts).
@@ -145,6 +147,8 @@ export const thumbUrl = (id: string) => `/api/attachments/${encodeURIComponent(i
 /** A PDF's pages for Quick Look: how many (`/pages`), and each drawn (`/pages/<n>`). */
 export const pagesUrl = (id: string, n?: number) => `/api/attachments/${encodeURIComponent(id)}/pages${n === undefined ? '' : `/${n}`}`
 
+const addresses = (people: readonly PersonJson[]): string => people.map(p => p.email).join(', ')
+
 const KINDS: ReadonlySet<Attachment['kind']> = new Set(['photo', 'pdf', 'text', 'file'])
 
 export function toAttachment(a: AttachmentJson): Attachment {
@@ -212,7 +216,7 @@ export function toThreads(pages: readonly ThreadsJson[]): { threads: Thread[]; p
         return { id, header, from: idOf(from), ...(fromName ? { fromName } : {}), to: ids.length ? ids : [ME], ...(cc.length ? { cc } : {}), at: at(when), body: body ?? '', loaded: false, ...(attachments ? { attachments } : {}), ...(messageId ? { messageId } : {}), ...(picture && /^[0-9a-f]{64}$/.test(picture) ? { picture: senderPictureUrl(picture) } : {}) }
       }
       const messages: Message[] = t.messages.length
-        ? t.messages.map(m => ({ ...message(m.id, m.from, m.to, m.at, m.snippet, m.attachments, m.messageId, m.cc, m.picture), ...(typeof m.first === 'boolean' ? { first: m.first } : {}) }))
+        ? t.messages.map(m => ({ ...message(m.id, m.from, m.to, m.at, m.snippet, m.attachments, m.messageId, m.cc, m.picture), ...(typeof m.first === 'boolean' ? { first: m.first } : {}), ...(m.draft === true ? { draft: true, written: { subject: m.subject ?? '', to: addresses(m.to), cc: addresses(m.cc) } } : {}) }))
         : [message(t.latest.id ?? `${t.id}:latest`, t.latest.from, t.latest.to, t.latest.at, t.latest.snippet)]
       const also = [...(t.inSent && t.mailbox !== 'sent' ? ['sent' as const] : []), ...(t.inDrafts && t.mailbox !== 'drafts' ? ['drafts' as const] : [])]
       threads.push({
@@ -546,7 +550,11 @@ export function connectEvents(
     if (stopped || !ids.length) return
     recount()
     refreshThreads(ids, fetcher)
-      .then(sawMail)
+      .then(() => {
+        sawMail()
+        // Opened before the service could fetch its bodies: they may be what came.
+        for (const id of ids) if (unfetched.has(id)) void loadBodies(id, fetcher)
+      })
       .catch(err => {
         missed = true
         recount()
@@ -589,6 +597,8 @@ export function connectEvents(
 // ---- bodies ----------------------------------------------------------------------------------------------------
 
 const bodiesLoading = new Map<string, Promise<void>>()
+/** Threads opened with a body the service couldn't fetch then: asked for again once it says content came (`connectEvents`). */
+const unfetched = new Set<string>()
 
 /** The bodies of a thread's messages, once: the service fetches any it hasn't yet, ahead of its background work. */
 export function loadBodies(threadId: string, fetcher: typeof fetch = fetch): Promise<void> {
@@ -597,7 +607,11 @@ export function loadBodies(threadId: string, fetcher: typeof fetch = fetch): Pro
   const running = bodiesLoading.get(threadId)
   if (running) return running
   const p = getJson<{ messages: readonly BodyJson[] }>(fetcher, `/api/threads/${encodeURIComponent(threadId)}/bodies`)
-    .then(({ messages }) => setBodies(threadId, bodyPatches(messages)))
+    .then(({ messages }) => {
+      setBodies(threadId, bodyPatches(messages))
+      if (messages.some(b => !b.fetched)) unfetched.add(threadId)
+      else unfetched.delete(threadId)
+    })
     .catch(e => console.warn('Bodies could not be loaded.', e))
     .finally(() => bodiesLoading.delete(threadId))
   bodiesLoading.set(threadId, p)
@@ -612,7 +626,8 @@ export function bodyPatches(messages: readonly BodyJson[]): Map<string, Partial<
       {
         ...(b.text ? { body: b.text } : {}),
         ...(b.html ? { html: b.html, remoteImages: b.remoteImages } : {}),
-        loaded: true,
+        // Not fetched now (the server away): still the snippet, and asked for again when the thread is next opened, or the service has it.
+        loaded: b.fetched,
       },
     ]),
   )
@@ -780,6 +795,7 @@ export function earlierMail(address: string, before: string, fetcher: typeof fet
 /** What Compose sends: the fields as typed and the body in both forms. `inReplyTo`: the answered message's id. */
 export interface Outgoing {
   readonly to: string
+  readonly cc?: string
   readonly subject: string
   readonly text: string
   readonly html: string

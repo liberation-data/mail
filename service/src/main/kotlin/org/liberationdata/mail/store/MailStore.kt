@@ -32,7 +32,7 @@ class MailStore(private val file: Path) : AutoCloseable {
 
     init {
         val catalog = SchemaCatalog.fromFragments(
-            AccountNode::class, MessageNode::class, MessageIdNode::class, ThreadNode::class, PersonNode::class, LabelNode::class, AttachmentNode::class, BodyNode::class, ImapFolderNode::class, PictureNode::class, SplitNode::class, DraftNode::class, DraftTombstoneNode::class, SendNode::class,
+            AccountNode::class, MessageNode::class, MessageIdNode::class, ThreadNode::class, PersonNode::class, LabelNode::class, AttachmentNode::class, BodyNode::class, ImapFolderNode::class, PictureNode::class, SplitNode::class, DraftNode::class, DraftCopyNode::class, DraftTombstoneNode::class, SendNode::class,
         ).forDatabase(DB)
         SchemaManager(drivine.persistenceManagerFactory, drivine.databaseRegistry, listOf(catalog)).enforce()
     }
@@ -106,7 +106,7 @@ class MailStore(private val file: Path) : AutoCloseable {
         val pictureFiles = pictures(id).mapNotNull { it.file }
         val linked = messageIdsOf(messages)
         for (batch in messages.chunked(500)) exec("UNWIND \$ids AS id MATCH (f:Attachment {messageId: id}) DETACH DELETE f", mapOf("ids" to batch))
-        for (label in listOf("Message", "Thread", "Label", "Body", "Attachment", "ImapFolder", "Picture", "Split", "Draft", "Send")) exec("MATCH (n:$label) WHERE n.account = \$a DETACH DELETE n", mapOf("a" to id))
+        for (label in listOf("Message", "Thread", "Label", "Body", "Attachment", "ImapFolder", "Picture", "Split", "Draft", "DraftCopy", "Send")) exec("MATCH (n:$label) WHERE n.account = \$a DETACH DELETE n", mapOf("a" to id))
         exec("MATCH (a:Account {id: \$a}) DETACH DELETE a", mapOf("a" to id))
         dropUnheldMessageIds(linked)
         bodyFiles + files + pictureFiles
@@ -129,8 +129,8 @@ class MailStore(private val file: Path) : AutoCloseable {
      * with it, in the same write, so nothing can open or send that draft again ([removeSent]). [message] is what was
      * sent, kept under [s]'s own id until its copy is in Sent ([SendNode.SENT]).
      */
-    fun saveSend(s: SendNode, message: DraftNode? = null) = transaction {
-        if (account(s.account) == null) return@transaction
+    fun saveSend(s: SendNode, message: DraftNode? = null): Unit = orUnwritten(s.draft.takeIf { s.went }, s) {
+        if (account(s.account) == null) return@orUnwritten
         gom.save(s, nullPolicy = NullPolicy.CLEAR)
         if (s.went) {
             s.draft?.let { removeSent(it, s) }
@@ -140,12 +140,40 @@ class MailStore(private val file: Path) : AutoCloseable {
     }
 
     /** Whether [d] says something else than the message [s] as it was handed over: the person has changed it since. */
-    private fun changedSince(s: SendNode, d: DraftNode) = d.sendId == s.sendId && s.digest != null &&
-        s.digest != SendNode.digestOf(s.sendId, d.account ?: s.account, d.to, d.cc, d.subject, d.html, d.attachments)
+    private fun changedSince(s: SendNode, d: DraftNode) = d.sendId == s.sendId && s.digest != null && s.digest != d.sendDigest(s.sendId, s.account)
 
     /** The draft [id] of the message [s], which went, is removed ([removeDraft]), unless it was changed since: those words haven't gone. */
-    fun removeSent(id: String, s: SendNode) {
+    fun removeSent(id: String, s: SendNode): Unit = orUnwritten(id, s) {
         if (draft(id)?.let { changedSince(s, it) } != true) removeDraft(id, DraftTombstoneNode.SENT)
+    }
+
+    /**
+     * The messages that went though that couldn't be written (the disk full), by the draft each was written in: unless it
+     * was changed since, that draft is no more ([hasGone]), and it is removed once it can be ([removeUnwritten]). In
+     * memory only: after a restart its send is [SendNode.LEFT], one that may have gone, and is looked for.
+     */
+    private val unwritten = java.util.concurrent.ConcurrentHashMap<String, SendNode>()
+
+    /**
+     * [write], in one transaction; when it fails, [s], the message written in draft [id], is still known to have gone. Not
+     * when what it said isn't known: the draft may say something else, and stays.
+     */
+    private fun orUnwritten(id: String?, s: SendNode, write: () -> Unit) = try {
+        transaction(write)
+    } catch (e: Exception) {
+        if (id != null && s.digest != null) unwritten[id] = s
+        throw e
+    }
+
+    /** Whether the message of draft [id] went and that isn't written yet. */
+    fun wentUnwritten(id: String) = unwritten.containsKey(id)
+
+    /** Whether draft [d], still in the store, is of a message that went, and says nothing else: not to be listed, opened or copied. */
+    fun hasGone(d: DraftNode): Boolean = unwritten[d.id]?.let { !changedSince(it, d) } == true
+
+    /** Removes the drafts of messages that went, as the send would have, if the store can be written again. One changed since stays, and what went stays known. */
+    private fun removeUnwritten() {
+        for ((id, s) in unwritten) if (runCatching { removeSent(id, s) }.isSuccess && draft(id) == null) unwritten.remove(id, s)
     }
 
     /**
@@ -164,12 +192,12 @@ class MailStore(private val file: Path) : AutoCloseable {
         val before = was?.let(::draft)
         val kept = if (draftTombstone(edited.id) != null) null else draft(edited.id) ?: (
             before?.copy(
-                id = edited.id, rev = edited.rev, account = edited.account, to = edited.to, cc = edited.cc.ifBlank { before.cc }, subject = edited.subject,
+                id = edited.id, rev = edited.rev, account = edited.account, to = edited.to, cc = edited.cc, subject = edited.subject,
                 html = edited.html, sendId = null, open = false, modifiedAt = edited.modifiedAt,
             ) ?: edited
             ).also { gom.save(it, nullPolicy = NullPolicy.CLEAR) }
         // Not one changed yet again meanwhile.
-        if (was != null && (before == null || (before.to == edited.to && before.subject == edited.subject && before.html == edited.html && before.account == edited.account))) removeDraft(was, DraftTombstoneNode.SENT)
+        if (was != null && (before == null || (before.to == edited.to && before.cc.trim() == edited.cc.trim() && before.subject == edited.subject && before.html == edited.html && before.account == edited.account))) removeDraft(was, DraftTombstoneNode.SENT)
         kept
     }
 
@@ -198,12 +226,16 @@ class MailStore(private val file: Path) : AutoCloseable {
 
     // ---- drafts (#42) ----------------------------------------------------------------------------------------------
 
-    /** Every draft kept, the most recently changed first; not a message that has gone, kept only for its copy in Sent ([saveSend]). */
+    /**
+     * Every draft kept, the most recently changed first; not a message that has gone, kept only for its copy in Sent ([saveSend]),
+     * or as its going couldn't be written ([hasGone]).
+     */
     fun drafts(): List<DraftNode> {
-        val gone = sendsToFile().map { it.id }.toSet()
+        removeUnwritten()
         return pm.query(
             QuerySpecification.withStatement("MATCH (d:Draft) RETURN properties(d)").transform(DraftNode::class.java),
-        ).filter { it.id !in gone }.sortedByDescending { it.modifiedAt }
+            // Told by its id alone: asked of the sends, one that goes between the two reads would be listed, and copied to the account's Drafts.
+        ).filter { !SendNode.isId(it.id) && !hasGone(it) }.sortedByDescending { it.modifiedAt }
     }
 
     fun draft(id: String): DraftNode? = pm.query(
@@ -218,10 +250,58 @@ class MailStore(private val file: Path) : AutoCloseable {
     fun saveDraftIfNewer(d: DraftNode): DraftNode = transaction {
         val kept = draft(d.id)
         if (kept != null && d.rev <= kept.rev) kept
-        else d.also {
+        else d.copy(adopt = kept?.adopt ?: d.adopt ?: draftTombstone(d.id)?.adopt).also {
             gom.save(it, nullPolicy = NullPolicy.CLEAR)
             exec("MATCH (g:DraftTombstone {id: \$id, reason: \$why}) DETACH DELETE g", mapOf("id" to d.id, "why" to DraftTombstoneNode.DISCARDED))
         }
+    }
+
+    /** [account]'s copy of draft [id] (#43), if there is one. */
+    fun draftCopy(id: String, account: String): DraftCopyNode? = pm.query(
+        QuerySpecification.withStatement("MATCH (c:DraftCopy {id: \$id}) RETURN properties(c)").bind(mapOf("id" to DraftCopyNode.idOf(id, account))).transform(DraftCopyNode::class.java),
+    ).firstOrNull()
+
+    /** Every copy in [account]'s Drafts, its draft still here or not. */
+    fun draftCopiesIn(account: String): List<DraftCopyNode> = pm.query(
+        QuerySpecification.withStatement("MATCH (c:DraftCopy {account: \$a}) RETURN properties(c)").bind(mapOf("a" to account)).transform(DraftCopyNode::class.java),
+    )
+
+    /** Keeps copy [c] as given: for one just begun; after a call to the server, [updateDraftCopy]. */
+    fun saveDraftCopy(c: DraftCopyNode): DraftCopyNode = transaction { gom.save(c, nullPolicy = NullPolicy.CLEAR); c }
+
+    /**
+     * Changes copy [c] as it is kept now ([change] giving null deletes it), only if it is still there with [c]'s
+     * Message-ID: false, and nothing written, when the account was signed out since, or a new copy begun.
+     */
+    fun updateDraftCopy(c: DraftCopyNode, change: (DraftCopyNode) -> DraftCopyNode?): Boolean = transaction {
+        val now = draftCopy(c.draftId, c.account)?.takeIf { it.messageId == c.messageId } ?: return@transaction false
+        val next = change(now)
+        if (next != null) saveDraftCopy(next) else exec("MATCH (c:DraftCopy {id: \$id}) DETACH DELETE c", mapOf("id" to now.id))
+        true
+    }
+
+    /** Provider ids and Message-IDs (bare, lower case) that are Mail's own copies of drafts in [account]'s Drafts. */
+    data class DraftCopies(val providerIds: Set<String>, val messageIds: Set<String>) {
+        val isEmpty get() = providerIds.isEmpty() && messageIds.isEmpty()
+
+        /** Whether [m] (a message the sync brings) is one of them: a draft whose id or Message-ID is a handle's. */
+        fun holds(m: MessageNode): Boolean =
+            Gmail.DRAFT in m.labelIds.orEmpty() && (m.providerId in providerIds || m.messageId?.let(::bareMessageId) in messageIds)
+    }
+
+    fun draftCopies(account: String): DraftCopies {
+        val linked = draftCopiesIn(account).filter { it.messageId != null }
+        return DraftCopies(
+            providerIds = linked.flatMap { listOfNotNull(it.serverId, it.serverMessage) }.toSet(),
+            // By Message-ID only while the copy's id isn't known (being made, its answer lost): a message carrying it
+            // under another id is another app's version, the server's own draft (Gmail's sync never brings it again).
+            messageIds = linked.filter { it.serverId == null }.map { bareMessageId(it.messageId!!) }.toSet(),
+        )
+    }
+
+    /** Notes that the discarded draft [id]'s copy, saying [says], was sent on another device ([DraftTombstoneNode.sentElsewhere]). */
+    fun noteSentElsewhere(id: String, says: String) = transaction {
+        draftTombstone(id)?.takeIf { it.reason == DraftTombstoneNode.DISCARDED }?.let { gom.save(it.copy(sentElsewhere = says), nullPolicy = NullPolicy.CLEAR) }
     }
 
     /** What is left of a draft removed by a send or a Discard ([removeDraft]), if it was. */
@@ -245,7 +325,7 @@ class MailStore(private val file: Path) : AutoCloseable {
         gom.save(
             DraftTombstoneNode(
                 id = id, rev = maxOf(rev, kept?.rev ?: 0, before?.rev ?: 0), reason = if (sent) DraftTombstoneNode.SENT else DraftTombstoneNode.DISCARDED,
-                at = at,
+                at = at, sentElsewhere = before?.sentElsewhere, adopt = kept?.adopt ?: before?.adopt,
             ),
         )
         kept != null
@@ -945,7 +1025,13 @@ class MailStore(private val file: Path) : AutoCloseable {
      */
     fun saveFetched(account: String, fetched: List<ParsedMessage>) {
         if (fetched.isEmpty()) return
-        transaction { saveFetchedIn(account, fetched) }
+        transaction {
+            // Mail's own copies of its drafts in the account's Drafts (#43) aren't the server's drafts: not stored, so
+            // a draft isn't listed twice.
+            val copies = draftCopies(account)
+            val kept = if (copies.isEmpty) fetched else fetched.filterNot { copies.holds(it.node) }
+            if (kept.isNotEmpty()) saveFetchedIn(account, kept)
+        }
     }
 
     private fun saveFetchedIn(account: String, fetched: List<ParsedMessage>) {
@@ -1627,3 +1713,6 @@ fun MessageNode.facts() = MessageFacts(
 
 /** How threads from headers differ from Gmail's threads in one account: see [MailStore.threadingComparison]. */
 data class ThreadingComparison(val threads: Int, val joined: Int, val unlinked: Int)
+
+/** A Message-ID as compared: without its angle brackets and spaces, in lower case. */
+fun bareMessageId(id: String): String = id.trim().removePrefix("<").removeSuffix(">").trim().lowercase()

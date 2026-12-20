@@ -7,9 +7,10 @@ import org.liberationdata.mail.store.quietOf
 
 /**
  * Says when an account's new mail has just arrived in the Inbox ([Changes.Kind.ARRIVED]), for the window's sound:
- * unread, in the Inbox and not in Quiet, not from the user, and received since the round before. So it says nothing of
- * old mail a sync brings (moved back into the Inbox by another app, or a folder read again), and nothing at all until
- * one round has worked: an account's first sync, and the mail that came while Mail was closed.
+ * unread, in the Inbox and not in Quiet, not from the user, no draft (one written on another device, whatever address it
+ * goes from), and received since the round before. So it says nothing of old mail a sync brings (moved back into the
+ * Inbox by another app, or a folder read again), and nothing at all until one round has worked: an account's first sync,
+ * and the mail that came while Mail was closed.
  */
 class NewMail(
     private val changes: Changes,
@@ -30,7 +31,7 @@ class NewMail(
         val mine = own()
         changes.publish(Changes.Kind.ARRIVED, messages.filter { p ->
             val labels = p.node.labelIds.orEmpty()
-            Gmail.INBOX in labels && Gmail.UNREAD in labels && quietOf(labels.toSet()) == null &&
+            Gmail.INBOX in labels && Gmail.UNREAD in labels && Gmail.DRAFT !in labels && quietOf(labels.toSet()) == null &&
                 p.from?.email?.lowercase() !in mine && (p.node.at ?: 0) >= from
         }.map { it.node.threadId }.toSet())
     }

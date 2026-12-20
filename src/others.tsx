@@ -4,12 +4,12 @@ import { Button, menuAction, PopUpButton, TextField, useContextMenu, useDesk, us
 import { PEOPLE, person } from './data'
 import type { Attachment, Thread } from './data'
 import { Icon } from './icons'
-import { accountHolding, conversationById, latest, newestFirst, threadById, useThreads } from './store'
-import { Editor } from '@liberation-data/desk/editor'
-import { answeredMessage, appendOriginal, standInDraft, replySubject, composeRoute, fromAccount, quotedOriginal, replyRecipients, startingBody, streamDraft } from './compose'
+import { accountHolding, conversationById, latest, messageHolding, newestFirst, threadById, useThreads } from './store'
+import { Editor, fromHTML, toHTML } from '@liberation-data/desk/editor'
+import { answeredMessage, appendOriginal, standInDraft, replySubject, composeRoute, fromAccount, newMessageRoute, quotedOriginal, replyRecipients, startingBody, streamDraft, withoutDrafts } from './compose'
 import { loadBodies, SOURCE } from './source'
 import { originalRoute, outbox, takenBack } from './outbox'
-import { asWritten, draftIdOf, drafts, isBlank, liveDraft, triesBefore } from './drafts'
+import { asWritten, draftFromElsewhere, draftIdOf, drafts, editorLines, isBlank, liveDraft, serverDraftOf, triesBefore } from './drafts'
 import { deleteDraft } from './draftsView'
 import type { DraftInput } from './drafts'
 import { canSendFrom, useAccounts } from './accounts'
@@ -275,21 +275,33 @@ export function Compose() {
     const id = draftIdOf(route)
     return id ? drafts.get(id) : undefined
   })
+  // A draft made elsewhere (in the account's Drafts, #43), opened from the Drafts place: as it was written there. Saved
+  // once it is changed, naming it, so the service adopts it rather than keeping two.
+  const [elsewhere] = useState(() => {
+    const id = serverDraftOf(route)
+    const made = draftFromElsewhere(id, id ? messageHolding(id) : undefined)
+    // As Compose's editor holds it, its styling let go of: sent or saved unchanged, it goes as it is here (`opened`, below).
+    return made && { ...made, html: toHTML(fromHTML(editorLines(made.html))) }
+  })
   // The route it was first opened with ("reply:<thread>"): a draft saves it, to open again as the same reply.
-  const [firstRoute] = useState(() => restored?.route ?? kept?.route ?? originalRoute(route))
+  const [firstRoute] = useState(() => restored?.route ?? kept?.route ?? (elsewhere ? newMessageRoute(elsewhere.account) : originalRoute(route)))
   const { mode, threadId, account: startFrom, to: writeTo } = composeRoute(firstRoute)
   // Re-rendered as the store changes, so the original's body is quoted once it has loaded.
   useThreads()
   // The conversation as the reader showed it: a reply answers its newest message, whichever thread holds it.
-  const thread = conversationById(threadId ?? null, mode === 'new' ? null : startFrom)
-  const [to, setTo] = useState(() => restored?.message.to ?? kept?.to ?? (writeTo || replyRecipients(mode, thread)))
-  const [subject, setSubject] = useState(() => restored?.message.subject ?? kept?.subject ?? replySubject(mode, thread))
+  const whole = conversationById(threadId ?? null, mode === 'new' ? null : startFrom)
+  const thread = whole && withoutDrafts(whole)
+  const [to, setTo] = useState(() => restored?.message.to ?? kept?.to ?? elsewhere?.to ?? (writeTo || replyRecipients(mode, thread)))
+  const [subject, setSubject] = useState(() => restored?.message.subject ?? kept?.subject ?? elsewhere?.subject ?? replySubject(mode, thread))
+  // Cc only comes with a draft made elsewhere: its field shows then, so no one is sent to, or left out, unseen.
+  const [cc, setCc] = useState(() => restored?.message.cc ?? kept?.cc ?? elsewhere?.cc ?? '')
+  const [hasCc] = useState(cc !== '')
   // The title bar says which message this is, beside New Message, Reply or Forward: with several open, or a draft opened
   // again, the name alone doesn't (HIG §3, a window's note).
   useWindowNote(subject.trim() || undefined)
   // A Compose window restored at launch opens before the mail has loaded: fill To and Subject once its thread
   // comes, leaving anything already typed in them.
-  const filled = useRef(Boolean(thread || restored || kept))
+  const filled = useRef(Boolean(thread || restored || kept || elsewhere))
   useEffect(() => {
     if (!thread || filled.current) return
     filled.current = true
@@ -389,7 +401,7 @@ export function Compose() {
   const changed = useRef(Boolean(restored || kept))
   // Sent or discarded: closing the window then leaves the draft to the Outbox, or deleted.
   const finished = useRef(false)
-  const opened = restored?.message.html ?? kept?.html ?? null
+  const opened = restored?.message.html ?? kept?.html ?? elsewhere?.html ?? null
   const html = useRef(opened)
   // What the editor made of it as it opened (double spaces and spaces at a line's end go): nothing the person changed,
   // so until they do the body is as it was, and the service doesn't take it for changed since an earlier try.
@@ -416,12 +428,13 @@ export function Compose() {
     threadId: threadId ?? null,
     inReplyTo,
     to,
-    cc: kept?.cc ?? '',
+    cc,
     bcc: kept?.bcc ?? '',
     subject,
     attachments: kept?.attachments ?? [],
     open: true,
     modifiedAt: 0,
+    server: kept?.server ?? elsewhere?.server ?? null,
   }
   // Read when saved: the body as the editor holds it then (typing in it doesn't re-render), else as it last changed,
   // and the send id once Send is pressed (Send saves before Compose renders again).
@@ -469,6 +482,7 @@ export function Compose() {
     outbox.add({
       message: {
         to,
+        ...(cc.trim() ? { cc } : {}),
         subject,
         text: editor?.text() ?? '',
         html: html.current ?? '',
@@ -521,6 +535,16 @@ export function Compose() {
           }}
           placeholder="name@example.com"
         />
+        {hasCc && (
+          <TextField
+            label="Cc"
+            value={cc}
+            onChange={e => {
+              setCc(e.target.value)
+              save()
+            }}
+          />
+        )}
         <TextField
           label="Subject"
           value={subject}
@@ -535,12 +559,12 @@ export function Compose() {
         labelHidden
         label="Message"
         placeholder="Write your message"
-        initial={restored ? { html: restored.message.html } : kept ? { html: kept.html } : startingBody('', original)}
+        initial={restored ? { html: restored.message.html } : kept ? { html: kept.html } : elsewhere ? { html: elsewhere.html } : startingBody('', original)}
         onChange={() => {
           html.current = written()
           if (!quoting.current) save()
         }}
-        autoFocus={Boolean(thread || restored || kept)}
+        autoFocus={Boolean(thread || restored || kept || elsewhere)}
         className="compose-body"
       />
       <div className="compose-foot">
