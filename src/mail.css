@@ -1339,15 +1339,29 @@ img.quicklook-picture.photo {
   overflow-wrap: anywhere;
 }
 
-/* Read to be sure of who it is: as clear as the name on the chosen row. */
-.people-list .desk-popup-option[data-active] .people-address {
+/* Read to be sure of who it is: as clear as the name on the chosen row, and on the one under the pointer. */
+.people-list .desk-popup-option:is([data-active], :hover) .people-address {
   color: inherit;
+}
+
+@media not (forced-colors: active) {
+  .people-list .desk-popup-option[data-active] {
+    background: #2470dc; /* the accent, dark enough for white words at 4.7:1 */
+  }
 }
 
 .people-list mark {
   background: none;
   color: inherit;
   font-weight: 600;
+}
+
+/* A forced palette would draw it in MarkText, black on black in a dark one: a letter of an address gone. */
+@media (forced-colors: active) {
+  .people-list mark {
+    color: CanvasText;
+    forced-color-adjust: none;
+  }
 }
 
 @media (pointer: coarse) {

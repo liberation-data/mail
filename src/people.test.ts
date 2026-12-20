@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { ME, THREADS } from './data'
 import type { Thread } from './data'
 import { addressesIn, addressText, automated, fieldShown, marked, peopleIn, suggested, suggestPeople, taking, typingAt } from './people'
@@ -14,6 +14,9 @@ describe('what is being typed', () => {
     expect(at('bo@example.net, ad|')).toEqual({ from: 16, to: 18, typed: 'ad' })
     expect(at('bo@example.net;ad|, cy@example.net')).toEqual({ from: 15, to: 17, typed: 'ad' })
     expect(at('"Berg, Bo" <bo@example.net>, ada l|')?.typed).toBe('ada l')
+    // A comma in a comment parts nothing for the service: someone put in there would take bo's place.
+    expect(at('bo@example.net (work, ad|')?.from).toBe(0)
+    expect(at('bo@example.net (Bo), ad|')?.typed).toBe('ad')
   })
   it('may be in quotes, or in angle brackets after a name', () => {
     expect(at('"lind|')).toEqual({ from: 0, to: 5, typed: 'lind' })
@@ -68,6 +71,17 @@ describe('someone’s name', () => {
     expect(suggested('ADA@example.org', 'ada@example.org').name).toBeNull()
     expect(suggested('Ada\u202E\n  L\\', 'ada@example.org').name).toBe('Ada L')
     expect(suggested('  ', 'ada@example.org').name).toBeNull()
+    // Nothing of it shows.
+    for (const blank of ['\u200B\u2060', '\u3164', '\u00AD \u2800']) expect(suggested(blank, 'ada@example.org').name, escape(blank)).toBeNull()
+  })
+  it('is left out when mail with that name came from another domain', async () => {
+    const people = [{ name: 'Tess', email: 'tess@harbourside.example' }, { name: 'Harbourside', email: 'x@elsewhere.example' }]
+    const fetcher = (async () => Response.json({ people })) as unknown as typeof fetch
+    vi.resetModules()
+    vi.doMock('./source', () => ({ SOURCE: 'service' }))
+    const { suggestPeople } = await import('./people')
+    expect(await suggestPeople('harb', [], undefined, fetcher)).toEqual([people[0], { name: null, email: 'x@elsewhere.example' }])
+    vi.doUnmock('./source')
   })
 })
 

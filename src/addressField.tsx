@@ -2,7 +2,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import type { KeyboardEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { TextField } from '@liberation-data/desk/react'
-import { addressesIn, addressText, marked, suggestPeople, taking, typingAt } from './people'
+import { addressesIn, addressText, isTyped, marked, suggestPeople, taking, typingAt } from './people'
 import type { Suggested } from './people'
 
 /*
@@ -14,6 +14,8 @@ import type { Suggested } from './people'
 /** How far the list keeps from its field and from the window's edges. */
 const GAP = 4
 const MARGIN = 8
+/** How long the typing rests before the count is read out. */
+const PAUSE = 600
 /** Less room than this below, and more above: the list goes above. */
 const ENOUGH = 120
 
@@ -47,6 +49,11 @@ export function AddressField({ label, value, onChange, placeholder, suggest = su
     setChosen(null)
   }
   useEffect(() => () => asking.current?.abort(), [])
+  /** Shows [people] for what was [typed]; someone chosen and not among them is chosen no more. */
+  const show = (people: readonly Suggested[], typed: string) => {
+    setFound(people.length ? { people, typed } : null)
+    setChosen(was => (people.some(p => p.email === was) ? was : null))
+  }
 
   const ask = async (text: string, caret: number) => {
     asking.current?.abort()
@@ -54,8 +61,10 @@ export function AddressField({ label, value, onChange, placeholder, suggest = su
     const at = typingAt(text, caret)
     if (!at) return close()
     const asked = (asking.current = new AbortController())
+    // Until the answer, only those of the list who are still who is typed: Return takes no one else.
+    show(people.filter(p => isTyped(p, at.typed)), at.typed)
     const answer = (await suggest(at.typed, addressesIn(text, at), asked.signal)).filter(p => addressText(p).toLowerCase() !== at.typed.toLowerCase())
-    if (!asked.signal.aborted) setFound(answer.length ? { people: answer, typed: at.typed } : null)
+    if (!asked.signal.aborted) show(answer, at.typed)
   }
 
   /** Where the caret goes once the text taken is in the field. */
@@ -85,14 +94,22 @@ export function AddressField({ label, value, onChange, placeholder, suggest = su
   const open = people.length > 0
   const onKeyDown = (e: KeyboardEvent) => {
     // A key that ends or steps through an input method's own list is that list's.
-    if (e.nativeEvent.isComposing || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return
+    if (e.nativeEvent.isComposing || e.keyCode === 229 || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return
+    // Return held down took someone: it doesn't go on to send the message.
+    if (e.key === 'Enter' && e.repeat) return e.preventDefault()
     const step = e.key === 'ArrowDown' ? 1 : e.key === 'ArrowUp' ? -1 : 0
     if (!open) {
-      if (step === 1 && input.current) void ask(input.current.value, input.current.selectionStart ?? 0)
+      const field = input.current
+      if (step !== 1 || !field || !typingAt(field.value, field.selectionStart ?? 0)) return
+      // Else it takes the caret to the field's end.
+      e.preventDefault()
+      void ask(field.value, field.selectionStart ?? 0)
       return
     }
     if (step) {
       e.preventDefault()
+      // The list stays as it is from here: an answer still to come would change it under the one chosen.
+      asking.current?.abort()
       // Round through none chosen, which is back to what was typed.
       const next = (active + 1 + step + people.length + 1) % (people.length + 1)
       setChosen(people[next - 1]?.email ?? null)
@@ -163,6 +180,15 @@ export function AddressField({ label, value, onChange, placeholder, suggest = su
     if (active >= 0) list.current?.children[active]?.scrollIntoView?.({ block: 'nearest' })
   }, [active])
 
+  /** How many, read out once the typing rests rather than at every letter. */
+  const [said, setSaid] = useState('')
+  const count = people.length
+  useEffect(() => {
+    if (!count) return setSaid('')
+    const rests = setTimeout(() => setSaid(`${count} ${count === 1 ? 'person' : 'people'} suggested. Press Down Arrow to choose.`), PAUSE)
+    return () => clearTimeout(rests)
+  }, [count, found])
+
   return (
     <>
       <TextField
@@ -214,7 +240,7 @@ export function AddressField({ label, value, onChange, placeholder, suggest = su
         </ul>,
         document.body,
       )}
-      <span className="visually-hidden" role="status">{open ? `${people.length} ${people.length === 1 ? 'person' : 'people'} suggested. Press Down Arrow to choose.` : ''}</span>
+      <span className="visually-hidden" role="status">{said}</span>
     </>
   )
 }

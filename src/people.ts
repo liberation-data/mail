@@ -6,9 +6,10 @@
  *
  * Kept without a DOM, so it can be tested alone; addressField.tsx draws it.
  */
-import { currentTime, ME, person } from './data'
+import { currentTime, knownPeople, ME, person } from './data'
 import type { Thread } from './data'
-import { brandsOf, nameClaim, shownName } from './senderCheck'
+import { brandsOf, domainsOf, nameClaim, shownName } from './senderCheck'
+import type { Brands } from './senderCheck'
 import { SOURCE } from './source'
 import { allThreads } from './store'
 
@@ -62,6 +63,14 @@ function endingOf(address: string): number {
   return labels.length > n ? address.length - labels.slice(-n).join('.').length : address.length
 }
 
+/** Whether someone is who was [typed]: each word of it starts one of their name or address. */
+export function isTyped({ name, email }: Suggested, typed: string): boolean {
+  const words = wordsOf(typed)
+  const called = folded(name ?? '').text
+  const address = folded(email).text
+  return words.length > 0 && words.every(w => startOf(called, w) >= 0 || startOf(address, w, endingOf(address)) >= 0)
+}
+
 /** [text] in pieces, those that were [typed] marked. */
 export function marked(text: string, typed: string, address = false): readonly { readonly text: string; readonly mark: boolean }[] {
   const { text: plain, from } = folded(text)
@@ -92,17 +101,21 @@ export interface Typing {
   readonly typed: string
 }
 
-/** Where each address of a field is, between its commas and semicolons: not those in quotes or angle brackets. */
+/** Where each address of a field is, between its commas and semicolons: not those in quotes, comments or angle brackets. */
 function parts(text: string): { from: number; to: number }[] {
   const found: { from: number; to: number }[] = []
   let from = 0
   let quoted = false
   let angle = false
+  let comment = 0
   for (let i = 0; i < text.length; i++) {
     const c = text[i]
     if (quoted && c === '\\') i++
-    else if (c === '"') quoted = !quoted
+    else if (c === '"' && !comment) quoted = !quoted
     else if (quoted) continue
+    else if (c === '(') comment++
+    else if (c === ')' && comment) comment--
+    else if (comment) continue
     else if (c === '<') angle = true
     else if (c === '>') angle = false
     else if (!angle && (c === ',' || c === ';')) {
@@ -150,14 +163,24 @@ export const fieldShown = (text: string): string => text.trim().replace(/[\s,;]+
 /* ---- Who ---- */
 
 const NO_BRANDS = brandsOf([])
+/** The names of the domains mail came from, made again as more people are known. */
+let made = { of: 0, brands: NO_BRANDS }
+function brands(): Brands {
+  const people = knownPeople()
+  if (made.of !== people.length) made = { of: people.length, brands: brandsOf(domainsOf(people.map(p => p.email))) }
+  return made.brands
+}
+
+/** Characters that show as nothing. */
+const BLANK = /[\s\p{Cf}\p{M}\u115F\u1160\u2800\u3164\uFFA0]/gu
 
 /**
- * Someone as they may be shown and written to: without a name that is the address again, or that names another address or
- * domain (senderCheck.ts), which would have a person write to someone they didn't mean.
+ * Someone as they may be shown and written to: without a name that is the address again, that doesn't show, or that names
+ * another address, domain or one of [known] (senderCheck.ts), which would have a person write to someone they didn't mean.
  */
-export function suggested(name: string | null | undefined, email: string): Suggested {
+export function suggested(name: string | null | undefined, email: string, known = NO_BRANDS): Suggested {
   const plain = shownName(name ?? '').replace(/[\p{Cc}\\]+/gu, ' ').replace(/\s+/g, ' ').trim()
-  return { name: plain && plain.toLowerCase() !== email.toLowerCase() && !nameClaim(plain, email, NO_BRANDS) ? plain : null, email }
+  return { name: plain.replace(BLANK, '') && plain.toLowerCase() !== email.toLowerCase() && !nameClaim(plain, email, known) ? plain : null, email }
 }
 
 /** Who to suggest for what was [typed], the best first, but for those of [not] (in the field already). None when it can't be told. */
@@ -167,7 +190,7 @@ export async function suggestPeople(typed: string, not: readonly string[], signa
     const res = await fetcher(`/api/people?${new URLSearchParams({ q: typed, not: not.join(',') })}`, { signal })
     if (!res.ok) return []
     const { people } = (await res.json()) as { people: readonly { name: string | null; email: string }[] }
-    return people.map(p => suggested(p.name, p.email))
+    return people.map(p => suggested(p.name, p.email, brands()))
   } catch {
     // No service, or another letter typed meanwhile.
     return []
@@ -210,13 +233,7 @@ export function peopleIn(threads: readonly Thread[], typed: string, not: readonl
       }
     }
   }
-  const words = wordsOf(typed)
-  const holds = (id: string) => {
-    const p = person(id)
-    const name = folded(p.name).text
-    const address = folded(p.email).text
-    return words.length > 0 && words.every(w => startOf(name, w) >= 0 || startOf(address, w, endingOf(address)) >= 0)
-  }
+  const holds = (id: string) => isTyped(person(id), typed)
   const worth = (k: { written: number; heard: number; last: number; heardLast: number }) =>
     Math.log(1 + (k.written || k.heard)) / (1 + Math.max(0, now - (k.written ? k.last : k.heardLast)) / 86_400_000 / 90)
   const found = [...known]

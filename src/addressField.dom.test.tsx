@@ -3,6 +3,8 @@ import { act, cleanup, createEvent, fireEvent, render, screen, waitFor } from '@
 import { useState } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AddressField } from './addressField'
+import { App, desk } from './app'
+import { drafts } from './drafts'
 import type { Suggested } from './people'
 
 /** The list of people under To and Cc, driven as a person does: typed in, by key and by click. */
@@ -58,7 +60,7 @@ describe('people suggested as an address is typed', () => {
     expect(field().getAttribute('aria-expanded')).toBe('true')
     expect(field().getAttribute('aria-controls')).toBe(screen.getByRole('listbox').id)
     expect(field().hasAttribute('aria-activedescendant')).toBe(false)
-    expect(screen.getByRole('status').textContent).toBe('3 people suggested. Press Down Arrow to choose.')
+    await waitFor(() => expect(screen.getByRole('status').textContent).toBe('3 people suggested. Press Down Arrow to choose.'))
     await type('adz')
     await type('zz')
     expect(options()).toHaveLength(0)
@@ -111,6 +113,29 @@ describe('people suggested as an address is typed', () => {
     expect(field().value).toBe('Ada Lindqvist <ada@example.org>, cy@example.net')
     expect(field().selectionStart).toBe('Ada Lindqvist <ada@example.org>, '.length)
     expect(document.activeElement).toBe(field())
+  })
+
+  it('someone goes in as typing does, in place of what was typed, so that Undo takes them back', async () => {
+    const insert = vi.fn((_: string, _ui: boolean, text: string) => {
+      const { value, selectionStart: from, selectionEnd: to } = field()
+      expect(value.slice(from!, to!)).toBe('ad')
+      void type(value.slice(0, from!) + text + value.slice(to!), from! + text.length)
+      return true
+    })
+    Object.assign(document, { execCommand: insert })
+    try {
+      render(<Form />)
+      await type('bo@example.net, ad, cy@example.net', 18)
+      const asked = suggest.mock.calls.length
+      key('ArrowDown')
+      await act(async () => void key('Enter'))
+      expect(insert).toHaveBeenCalledExactlyOnceWith('insertText', false, 'Ada Lindqvist <ada@example.org>')
+      expect(field().value).toBe('bo@example.net, Ada Lindqvist <ada@example.org>, cy@example.net')
+      expect(field().selectionStart).toBe('bo@example.net, Ada Lindqvist <ada@example.org>, '.length)
+      expect(suggest).toHaveBeenCalledTimes(asked)
+    } finally {
+      Reflect.deleteProperty(document, 'execCommand')
+    }
   })
 
   it('Escape closes the list and nothing else hears it; the next Escape is the window’s', async () => {
@@ -182,6 +207,90 @@ describe('people suggested as an address is typed', () => {
     await type('ad')
     expect(key('ArrowDown', { isComposing: true })).toBe(true)
     expect(chosen()).toBeUndefined()
+    key('ArrowDown')
+    // Safari's Return that ends a composition comes after it, and is told by its code alone.
+    expect(key('Enter', { keyCode: 229 })).toBe(true)
+    expect(field().value).toBe('ad')
+  })
+
+  it('a choice made for other letters is never taken while the answer is on its way, nor comes back with the old letters', async () => {
+    render(<Form />)
+    await type('ad')
+    key('ArrowDown')
+    suggest.mockReturnValue(new Promise(() => {}))
+    await type('bo')
+    expect(options()).toHaveLength(0)
+    expect(key('Enter')).toBe(true)
+    expect(field().value).toBe('bo')
+    suggest.mockReset().mockImplementation(async typed => (typed === 'ad' ? [ADA, ADAM, BARE] : []))
+    await type('ad')
+    key('ArrowDown')
+    await type('adx')
+    await type('ad')
+    expect(options()).toHaveLength(3)
+    expect(chosen()).toBeUndefined()
+  })
+
+  it('the list stays as it is from ↓ on: an answer still to come changes nothing under it', async () => {
+    render(<Form />)
+    await type('ad')
+    let late: (p: readonly Suggested[]) => void = () => {}
+    suggest.mockReturnValueOnce(new Promise(r => (late = r)))
+    await type('ada')
+    expect(options()).toHaveLength(2)
+    key('ArrowDown')
+    key('ArrowDown')
+    expect(chosen()).toContain('adam@example.net')
+    await act(async () => late([ADA]))
+    expect(key('Enter')).toBe(false)
+    expect(field().value).toBe('"Berg, Adam" <adam@example.net>, ')
+  })
+
+  it('Return held down takes someone and doesn’t go on to send', async () => {
+    render(<Form />)
+    await type('ad')
+    key('ArrowDown')
+    expect(key('Enter')).toBe(false)
+    expect(key('Enter', { repeat: true })).toBe(false)
+    expect(key('Enter')).toBe(true)
+  })
+
+  it('↓ that asks for the list leaves the caret where it is, before others in the field', async () => {
+    render(<Form />)
+    await type('ad, cy@example.net', 2)
+    key('Escape')
+    await act(async () => expect(key('ArrowDown')).toBe(false))
+    expect(options()).toHaveLength(3)
+    await type('')
+    expect(key('ArrowDown')).toBe(true)
+  })
+
+  it('says how many once the typing pauses, not at every letter', async () => {
+    vi.useFakeTimers()
+    try {
+      render(<Form />)
+      const heard: string[] = []
+      for (const [typed, answer] of [['a', [ADA, ADAM, BARE]], ['ad', [ADA, ADAM]], ['ada', [ADA]]] as const) {
+        suggest.mockResolvedValueOnce(answer)
+        await type(typed)
+        await act(() => vi.advanceTimersByTimeAsync(150))
+        heard.push(screen.getByRole('status').textContent!)
+      }
+      expect(heard).toEqual(['', '', ''])
+      await act(() => vi.advanceTimersByTimeAsync(1000))
+      expect(screen.getByRole('status').textContent).toBe('1 person suggested. Press Down Arrow to choose.')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('Ctrl+Return or ⌘Return with one chosen is not a choice: it is the window’s', async () => {
+    render(<Form />)
+    await type('ad')
+    key('ArrowDown')
+    expect(key('Enter', { ctrlKey: true })).toBe(true)
+    expect(key('Enter', { metaKey: true })).toBe(true)
+    expect(field().value).toBe('ad')
   })
 
   it('an address typed whole isn’t suggested back, but for the name it goes with', async () => {
@@ -193,4 +302,16 @@ describe('people suggested as an address is typed', () => {
     await type('Ada@example.org')
     await waitFor(() => expect(options()).toHaveLength(1))
   })
+})
+
+it('in Compose, someone taken is in the draft kept', async () => {
+  render(<App />)
+  act(() => desk.setRoute(desk.openInstance('compose', { route: 'new' }), 'new'))
+  await type('te')
+  await waitFor(() => expect(screen.getByRole('listbox', { name: 'People' }).children).toHaveLength(1))
+  key('ArrowDown')
+  act(() => void key('Enter'))
+  expect(field().value).toBe('Tess Calder <tess@harbourside.example>, ')
+  await waitFor(() => expect(drafts.items.map(d => d.to)).toEqual(['Tess Calder <tess@harbourside.example>, ']))
+  cleanup()
 })

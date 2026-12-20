@@ -37,9 +37,15 @@ class MailContacts(
     override fun people(accounts: Set<String>): List<Contact> {
         mailboxes.keys.retainAll(accounts)
         val lists = accounts.map { mailboxes.computeIfAbsent(it, ::Mailbox).people() }
-        lists.singleOrNull()?.let { return it }
         joined?.let { (of, all) -> if (of.size == lists.size && of.indices.all { of[it] === lists[it] }) return all }
-        return lists.flatten().also { joined = lists to it }
+        return ownNames(lists.flatten()).also { joined = lists to it }
+    }
+
+    /** [people], each by how they sign themselves where any of their mail says, not by what others call them, however lately. */
+    private fun ownNames(people: List<Contact>): List<Contact> {
+        val signed = HashSet<String>()
+        for (c in people) if (c.heard > 0 && c.names.isNotEmpty()) signed += c.addresses
+        return people.map { if (it.heard == 0 && it.names.isNotEmpty() && it.addresses.first() in signed) it.copy(names = emptyList()) else it }
     }
 
     private class Reading(val people: List<Contact>, /** The time of the newest message in it. */ val through: Long, val at: Long)

@@ -65,13 +65,15 @@ class MailContactsTest {
         came("q", 100, "News <news@example.org>", "INBOX", "CATEGORY_PROMOTIONS")
         came("u", 100, "Updates <updates@example.org>", "CATEGORY_UPDATES")
         came("s", 100, "Spam <spam@example.org>", "SPAM")
-        came("d", 100, "Reply <nora.reply@example.org>")
-        assertEquals(setOf("nora.reply@example.org"), people().keys)
+        // The same as people.test.ts has.
+        val persons = setOf("nora.reply@example.org", "ada@example.org", "owner@shop.example")
+        persons.forEachIndexed { i, a -> came("d$i", 100, a) }
+        assertEquals(persons, people().keys)
         sent("1", 200, "news@example.org, spam@example.org, no-reply@shop.example")
         // A draft is written to no one yet, and what Spam says I sent I didn't.
         sent("2", 200, "draft@example.org", labels = arrayOf("DRAFT"))
         sent("3", 200, "junk@example.org", labels = arrayOf("SENT", "SPAM"))
-        assertEquals(setOf("nora.reply@example.org", "news@example.org", "spam@example.org", "no-reply@shop.example"), people().keys)
+        assertEquals(persons + setOf("news@example.org", "spam@example.org", "no-reply@shop.example"), people().keys)
     }
 
     @Test
@@ -106,6 +108,19 @@ class MailContactsTest {
             assertTrue(System.nanoTime() < until, "not read again: ${people().keys}")
             Thread.sleep(10)
         }
+    }
+
+    @Test
+    fun `someone is called what they call themselves, not what another calls them - just after new mail, and in another account`() {
+        came("1", 100, "Ada Lindqvist <ada@example.org>")
+        fun names() = people(acct, work)["ada@example.org"]!!.flatMap { it.names }
+        assertEquals(listOf("Ada Lindqvist"), names())
+        // A third party's name for her comes, then mail goes to her: by this account, and by the other.
+        came("2", 200, "Bo <bo@example.net>")
+        sent("3", 300, "Harbour Bank <ada@example.org>")
+        assertEquals(listOf("Ada Lindqvist"), names())
+        sent("4", 400, "Harbour Bank <ada@example.org>", account = work)
+        assertEquals(listOf("Ada Lindqvist"), names())
     }
 
     @Test
