@@ -1,5 +1,5 @@
 /*
- * Drafts (#42): each Compose window's message, saved to Mail's own store a second after typing stops and at once when
+ * Drafts (#42): each Compose window's message, saved to Mail's own store a second after typing stops (every five while it doesn't) and at once when
  * the window closes or Mail quits, so a restart loses nothing. Drafts that were open come back in Compose windows at
  * start; the rest are listed in Drafts. The service keeps them in its store (owner-only), and copies each to its
  * account's own Drafts a while after it changes (#43: the service's uploader, not this page). A draft made elsewhere
@@ -159,6 +159,9 @@ export function memoryBackend(now = () => Date.now()): DraftBackend & { readonly
 
 /** How long after the last change a draft is saved. */
 export const SAVE_AFTER_MS = 1000
+
+/** How long typing without a pause goes unsaved, at most: what a page that dies can lose. */
+export const UNSAVED_MS = 5000
 
 /** A failed save is tried again after these, the last repeated while the draft is there. */
 export const RETRY_MS: readonly number[] = [1000, 2000, 5000, 10_000]
@@ -345,6 +348,8 @@ export function createDrafts({
   /** Each draft's change not yet saved: how to read it as it is now. */
   const pending = new Map<string, () => DraftInput>()
   const timers = new Map<string, ReturnType<typeof setTimeout>>()
+  /** When each draft's first change not yet saved was made. */
+  const changedAt = new Map<string, number>()
   /** Each draft's saves and removal, one after another: a Discard's delete lands before its Undo's save, which it would delete. */
   const chains = new Map<string, Promise<unknown>>()
   /** Drafts discarded or sent: a save still to come for one is dropped. */
@@ -419,6 +424,7 @@ export function createDrafts({
   const save = (id: string): Promise<void> => {
     clearTimeout(timers.get(id))
     timers.delete(id)
+    changedAt.delete(id)
     const read = pending.get(id)
     pending.delete(id)
     if (!read || gone.has(id)) return chains.get(id)?.then(() => {}) ?? Promise.resolve()
@@ -518,6 +524,7 @@ export function createDrafts({
     removeFailures.delete(id)
     removeRevs.set(id, rev)
     pending.delete(id)
+    changedAt.delete(id)
     failures.delete(id)
     retries.delete(id)
     unanswered.delete(id)
@@ -590,7 +597,7 @@ export function createDrafts({
       const went = asked.filter(d => !held.has(d.id) && settled(d) && items.includes(d))
       if (went.length) set(items.filter(d => !went.includes(d)))
     },
-    /** A change to a draft: it is saved `delay` after the last one, as `read` gives it then. */
+    /** A change to a draft: it is saved `delay` after the last one, UNSAVED_MS after the first at most, as `read` gives it then. */
     change(id: string, read: () => DraftInput) {
       // Undo of a Discard: one not yet made is called off; one on its way lands first, and this is saved above it.
       if (gone.has(id)) callOffRemoval(id)
@@ -598,7 +605,9 @@ export function createDrafts({
       retries.delete(id)
       pending.set(id, read)
       clearTimeout(timers.get(id))
-      timers.set(id, setTimeout(() => void save(id), delay))
+      const first = changedAt.get(id) ?? Date.now()
+      changedAt.set(id, first)
+      timers.set(id, setTimeout(() => void save(id), Math.max(0, Math.min(delay, first + UNSAVED_MS - Date.now()))))
     },
     /** A draft the service has made (words changed in a message that had gone): listed. */
     add(d: Draft) {
@@ -821,9 +830,9 @@ export const useDrafts = (drafts: Drafts): readonly Draft[] => useSyncExternalSt
 /**
  * At start: the drafts that were open, each in a Compose window again (`open` opens one by route). Once a page, however
  * often it is asked (hot reload). Gives how many were opened. When they can't be read, it asks again `retryMs` later
- * (and so on), as the mail is.
+ * (and so on), as the mail is. `after` is told which were opened.
  */
-export async function reopenDrafts(drafts: Drafts, open: (route: string) => void, already: { done: boolean }, retryMs = 5000): Promise<number> {
+export async function reopenDrafts(drafts: Drafts, open: (route: string) => void, already: { done: boolean }, after: (opened: readonly Draft[]) => void = () => {}, retryMs = 5000): Promise<number> {
   if (already.done) return 0
   already.done = true
   const list = await drafts.load().catch(() => {
@@ -831,11 +840,12 @@ export async function reopenDrafts(drafts: Drafts, open: (route: string) => void
     return null
   })
   if (!list) {
-    setTimeout(() => void reopenDrafts(drafts, open, already, retryMs), retryMs)
+    setTimeout(() => void reopenDrafts(drafts, open, already, after, retryMs), retryMs)
     return 0
   }
   const reopened = list.filter(d => d.open)
   for (const d of [...reopened].reverse()) open(draftRoute(d.id))
+  after(reopened)
   return reopened.length
 }
 

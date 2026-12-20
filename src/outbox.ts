@@ -185,6 +185,32 @@ export function reopen(sendId: string, box: Outbox = outbox): boolean {
   return true
 }
 
+let back: ((messages: number) => void) | null = null
+/** Not yet told: the messages came back before anything listened. */
+let backUntold = 0
+/** Told how many messages are open in Compose again, their page having died while they were in its Outbox. */
+export function watchCameBack(tell: (messages: number) => void) {
+  back = tell
+  if (backUntold) tell(backUntold)
+  backUntold = 0
+  return () => {
+    if (back === tell) back = null
+  }
+}
+
+/**
+ * The drafts opened again as the page starts. After a page that died (`lost`: how many messages waited in its Outbox,
+ * asked of the desktop app), those with a send id are messages the person had sent: they haven't gone, or may not have,
+ * and a window open again doesn't say so by itself. After a restart nothing is said: Mail asked before it quit.
+ */
+export async function tellCameBack(opened: readonly Pick<Draft, 'sendId'>[], lost: () => Promise<number> = () => (globalThis as { mailNative?: { lostOutbox?: () => Promise<number> } }).mailNative?.lostOutbox?.() ?? Promise.resolve(0)) {
+  // Asked whatever was opened: it is told once, to the page after the one that died.
+  const messages = Math.min(await lost().catch(() => 0), opened.filter(d => d.sendId).length)
+  if (!messages) return
+  if (back) back(messages)
+  else backUntold = messages
+}
+
 /** Opens a draft kept of what was changed in a message that had gone, unless it has been opened, sent or deleted since. */
 export function openKept(id: string) {
   if (drafts.get(id)?.open === false) openCompose(draftRoute(id))

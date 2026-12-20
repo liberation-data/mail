@@ -25,6 +25,8 @@ function outboxQuestion(count, leaving) {
 function createOutboxGuard(ask) {
   let unsent = 0;
   let leaving = false;
+  /** Messages that waited in an Outbox gone with its page, until the page loaded again asks (takeLost). */
+  let lost = 0;
   return {
     /** The page's count, as it reports it: a whole number, else ignored. */
     report(count) {
@@ -43,10 +45,32 @@ function createOutboxGuard(ask) {
     waiting() {
       return unsent > 0;
     },
+    /**
+     * The page died, and its Outbox with it (page-life.cjs): nothing there is sent any more, however long Mail waits, so
+     * closing and quitting don't ask. Each message is a draft the Mail service keeps, with its send id. Gives how many.
+     */
+    gone() {
+      const waited = unsent;
+      lost += waited;
+      unsent = 0;
+      leaving = false;
+      return waited;
+    },
+    /** How many messages waited in the pages that died, not told yet: to say so. */
+    get lost() {
+      return lost;
+    },
+    /** The same, told once: the page loaded again says that they are open again. */
+    takeLost() {
+      const was = lost;
+      lost = 0;
+      return was;
+    },
     /** A new window: its page has an Outbox of its own, empty. */
     reset() {
       unsent = 0;
       leaving = false;
+      lost = 0;
     },
   };
 }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { outboxStatus } from './outboxView'
+import { cameBackWords, outboxStatus } from './outboxView'
 import type { Queued } from './outbox'
 
 const waiting = (until: number): Queued => ({
@@ -25,4 +25,9 @@ describe('what a message in the Outbox is doing', () => {
   it('never says more than the wait, though the clock it is given is old', () => {
     expect(outboxStatus(waiting(300_000), 0)).toBe('Sending in 10 s')
   })
+})
+
+it('says that messages are open again after the window died, and that sending them is safe', () => {
+  expect(cameBackWords(1)).toContain('A message you had sent may not have gone, so it’s open again.')
+  expect(cameBackWords(2)).toContain('2 messages you had sent may not have gone, so they’re open again.')
 })

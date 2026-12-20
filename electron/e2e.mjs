@@ -15,7 +15,8 @@
 //      signs in, and the client is never printed: the service logs only which file it uses;
 //   4. a start that fails says so in the splash, and Try again (#56) starts Mail there: again without Java, then with it,
 //      one service and one window however often it is pressed. On Linux, from source, driven over DevTools, as a run
-//      with MAIL_E2E shows no failure.
+//      with MAIL_E2E shows no failure;
+//   5. Mail's page dies, for real, and is loaded again (#167), on Linux from source: e2e-page-dies.mjs.
 //
 //   npm run electron:test                 (needs npm run build:electron and npm run service:build first)
 //   MAIL_E2E_SHOTS=<dir>                  also keeps a picture of each run's window there, and of its splash
@@ -32,6 +33,7 @@ import { createRequire } from 'node:module'
 import { tmpdir, userInfo } from 'node:os'
 import { dirname, join } from 'node:path'
 import assert from 'node:assert/strict'
+import { pageDies } from './e2e-page-dies.mjs'
 
 const require = createRequire(import.meta.url)
 const svc = require('./service.cjs')
@@ -373,4 +375,7 @@ await owned()
 // The packaged run checks the app's own service and runtime; reusing one started in a terminal is the same code.
 if (!packaged) await reused()
 await bundledClient()
-if (linux && !packaged) await triedAgain()
+if (linux && !packaged) {
+  await triedAgain()
+  await pageDies()
+}

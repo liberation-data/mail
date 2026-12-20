@@ -67,6 +67,26 @@ describe('drafts: saved as the person types', () => {
     expect(drafts.dirty).toBe(false)
   })
 
+  it('saves every five seconds while typing never stops, so a page that dies loses no more', async () => {
+    const { saves, backend } = counting()
+    const drafts = createDrafts({ backend })
+    let typed = 0
+    const type = () => drafts.change('d-0000000000000001', () => draft({ html: `<p>${typed}</p>` }))
+    for (; typed < 120; typed++) {
+      type()
+      await vi.advanceTimersByTimeAsync(100)
+    }
+    expect(saves.map(d => d.html)).toEqual(['<p>49</p>', '<p>99</p>'])
+    // A pause, then more: five seconds from the first change not saved, not from the last save.
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(saves).toHaveLength(3)
+    type()
+    await vi.advanceTimersByTimeAsync(900)
+    expect(saves).toHaveLength(3)
+    await vi.advanceTimersByTimeAsync(100)
+    expect(saves).toHaveLength(4)
+  })
+
   it('saves at once when flushed: a window closing, or Mail quitting with several open', async () => {
     const { saves, backend } = counting()
     const drafts = createDrafts({ backend })

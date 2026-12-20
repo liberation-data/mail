@@ -12,6 +12,7 @@ const { app, BrowserWindow, Menu, dialog, ipcMain, protocol, session, shell, sys
 const { createOutboxGuard } = require('./outbox-guard.cjs');
 const { createDraftFlush } = require('./draft-flush.cjs');
 const { createOpener } = require('./open-file.cjs');
+const { createPageLife, pageQuestion } = require('./page-life.cjs');
 const { doNotDisturb } = require('./do-not-disturb.cjs');
 const { spawn } = require('child_process');
 const fs = require('fs');
@@ -62,7 +63,7 @@ if (!app.requestSingleInstanceLock()) {
 }
 // A window is there from the first moment, the splash while the service starts (start-up.cjs); on a Mac, with Mail's
 // window closed, a second launch reopens it as the dock does (reopen).
-app.on('second-instance', () => bringForward({ page: mainWindow, shown: mainShown(), splash: splash?.win }, reopen));
+app.on('second-instance', () => bringForward({ page: mainWindow, shown: mainShown(), splash: splash?.win }, reopen, recoverPage));
 
 // Spellcheck's dictionaries are the app's own, put where Chromium looks before it first does: it never downloads one
 // (spellcheck.cjs).
@@ -91,10 +92,14 @@ let mainWindow = null;
 let mainHandOver = null;
 /** Mail's window has shown, minimized or hidden since too (start-up.cjs shownPage): not while hidden, painting. */
 const mainShown = () => !!shownPage(mainWindow, mainHandOver?.shown);
+/** Mail's page: whether it is there, or died and is loaded again (page-life.cjs); made with its window. */
+let pageLife = null;
+/** Mail opened again (a second launch, the dock): a page that died is loaded again. */
+const recoverPage = () => void (mainShown() && pageLife?.recover());
 /** The splash (start-up.cjs watchSplash), while Mail starts or says it couldn't; null once closed. */
 let splash = null;
-/** The splash says a start that failed, with Try again (showFailure), until it is tried again (openAgain). */
-let failureShown = false;
+/** The start that failed as the splash says it ({ error, log }), with Try again (showFailure), until it is tried again (openAgain). */
+let failureShown = null;
 /** The service this app is starting, until it answers: the splash can close (and Mail quit) meanwhile (#51). */
 let starting = null;
 /** The service answers and Mail's page is known: a window opens on it (activate). */
@@ -157,9 +162,9 @@ function tellSignIn() {
   const win = mainWindow;
   void dialog.showMessageBox(win, svc.signInQuestion(untold)).then(({ response }) => {
     if (response !== 0 || win.isDestroyed() || quitting) return;
-    // Minimized or behind others when the dialog came: Settings is in it.
-    bringForward({ page: win, shown: true }, () => {});
-    win.webContents.send('mail:open-accounts');
+    // Minimized or behind others when the dialog came: Settings is in it, once its page is there.
+    bringForward({ page: win, shown: true }, () => {}, recoverPage);
+    pageLife.whenUp(() => !win.isDestroyed() && win.webContents.send('mail:open-accounts'));
   });
 }
 
@@ -290,8 +295,8 @@ async function serviceGone(code, signal, error = null) {
     // Closed meanwhile and reopened on the splash (a Mac's dock): Mail's window follows it, as at launch.
     if (!mainWindow && splash) return await showPage();
     // The page's requests already go to the new service (app-protocol.cjs reads its address each time): the reload
-    // only refreshes what it shows, so it waits out an Outbox that would be lost with the page.
-    if (!outboxGuard.waiting()) mainWindow?.webContents.reload();
+    // only refreshes what it shows, so it waits out an Outbox that would be lost with the page. One that died is loaded.
+    if (!pageLife?.recover('the service started again') && !outboxGuard.waiting()) mainWindow?.webContents.reload();
   } catch (failure) {
     // Quit meanwhile (the window closed, off a Mac): no failure.
     if (quitting) return;
@@ -376,6 +381,16 @@ function createSplash(url = splashUrl(null, { edge: splashEdge(process.platform)
     });
   }
   win.webContents.on('did-fail-load', (_e, code, desc, failedUrl) => logError('did-fail-load (splash):', JSON.stringify({ code, desc, url: failedUrl })));
+  // Its page died: loaded again as it was, as a dead one is a clear window on Linux, with no Try again nor Quit. If it
+  // keeps dying, a failed start is said in a dialog; a start under way goes on, and Mail's window follows it.
+  const life = createPageLife({
+    load: () => win.loadURL(splashUrl(failureShown, { edge: splashEdge(process.platform) })),
+    giveUp: () => failureShown && failed(new Error(failureShown.error)),
+    leaving: () => quitting || win.isDestroyed() || watched.handedOver,
+    log: (...args) => log('Splash:', ...args),
+    logError: (...args) => logError('Splash:', ...args),
+  });
+  win.webContents.on('render-process-gone', (_e, details) => life.gone(details));
   showWhenPainted(win, {
     background,
     maximize: false,
@@ -440,6 +455,14 @@ function createWindow(url) {
   mainWindow = win;
   mainHandOver = null;
   outboxGuard.reset();
+  const life = createPageLife({
+    load: () => win.loadURL(page),
+    giveUp: signal => void askAboutPage(win, life, signal).catch(error => logError('Could not ask about the page:', error)),
+    leaving: () => quitting || win.isDestroyed() || draftsSaved,
+    log,
+    logError,
+  });
+  pageLife = life;
   // Its Outbox lives in its page: closing it with messages waiting asks first. Then its drafts are saved (a few
   // seconds at most) before the page goes.
   let draftsSaved = false;
@@ -447,14 +470,14 @@ function createWindow(url) {
     if (!outboxGuard.mayLeave(quitting ? 'quit' : 'close')) return event.preventDefault();
     if (draftsSaved || quitSaved) return;
     event.preventDefault();
-    void draftFlush.flush(win.webContents).then(flushed => {
+    void draftFlush.flush(life.isUp ? win.webContents : null).then(flushed => {
       logFlush('Closing', flushed);
       draftsSaved = true;
       if (!win.isDestroyed()) win.close();
     });
   });
   // The window's state, for the controls the page draws: told on each change.
-  const tell = () => !win.isDestroyed() && win.webContents.send('mail:window-state', windowState(win));
+  const tell = () => !win.isDestroyed() && !win.webContents.isCrashed() && win.webContents.send('mail:window-state', windowState(win));
   for (const change of ['focus', 'blur', 'maximize', 'unmaximize', 'enter-full-screen', 'leave-full-screen']) win.on(change, tell);
   win.on('closed', () => {
     if (mainWindow === win) mainWindow = null;
@@ -479,7 +502,20 @@ function createWindow(url) {
     win.setTitle(windowTitle(title, app.getName()));
   });
   win.webContents.on('did-fail-load', (_e, code, desc, url) => logError('did-fail-load:', JSON.stringify({ code, desc, url })));
-  win.webContents.on('render-process-gone', (_e, details) => logError('The page stopped:', JSON.stringify(details)));
+  win.webContents.on('render-process-gone', (_e, details) => {
+    // Before it showed: said in the splash (handOver, below).
+    if (!mainShown()) return logError('The page stopped:', JSON.stringify(details));
+    // What it held is gone with it: its Outbox (kept as drafts), a flush it was asked for, and a Mac's menus, which would
+    // reach no one; the page loaded again publishes its own.
+    const waited = outboxGuard.gone();
+    draftFlush.gone();
+    if (drawn.win === win) {
+      drawn = { win: null, bar: null, inTextField: false };
+      setMenu();
+    }
+    life.gone(details);
+    if (waited && !quitting) log(`Its Outbox held ${waited} message(s), kept as drafts`);
+  });
   win.webContents.on('did-finish-load', () => tellSignIn());
 
   // MAIL_DEBUG_SWIPE=1: the page logs each swipe's wheel steps, and they land in the app's log, to tune by.
@@ -515,6 +551,22 @@ function createWindow(url) {
 }
 
 /**
+ * Mail's page keeps dying (page-life.cjs): the person is asked, on Mail's window if it can be seen, else on none, so the
+ * question is. Show log asks again after. Loaded again meanwhile (Mail opened again: signal), the question goes, and
+ * what a dialog closed that way answers means nothing.
+ */
+async function askAboutPage(win, life, signal) {
+  for (;;) {
+    const options = { ...pageQuestion({ unsent: outboxGuard.lost, log: logPath }), signal };
+    const { response } = await (win.isVisible() ? dialog.showMessageBox(win, options) : dialog.showMessageBox(options));
+    if (signal.aborted || quitting || win.isDestroyed()) return;
+    if (response === 0) return void life.recover('Try again');
+    if (response !== 1) return app.quit();
+    shell.showItemInFolder(logPath);
+  }
+}
+
+/**
  * A failed start in the splash: the error, the log's path, Show log, Quit (closing it quits, on a Mac too) and Try again
  * (openAgain). False with no splash to say it in, or in an end-to-end run, which has no one to read it: its result says
  * it instead.
@@ -523,8 +575,8 @@ async function showFailure(error) {
   const win = splash?.win;
   if (E2E || !win || win.isDestroyed()) return false;
   log('Showing the failed start in the splash');
-  failureShown = true;
-  await splashSay(win, { error: error?.message ?? String(error), log: logPath });
+  failureShown = { error: error?.message ?? String(error), log: logPath };
+  await splashSay(win, failureShown);
   if (!win.isDestroyed() && !win.isVisible()) win.show();
   return true;
 }
@@ -542,7 +594,7 @@ function openAgain() {
     dead.destroy();
   }
   if (!failureShown) return true;
-  failureShown = false;
+  failureShown = null;
   log('Starting Mail again');
   splashSay(win, null).catch(error => logError('Could not say in the splash that Mail is starting:', error));
   return true;
@@ -625,8 +677,13 @@ let quitSaved = false;
 // Messages still in the page's Outbox: closing the window or quitting asks first (outbox-guard.cjs).
 const outboxGuard = createOutboxGuard(options => dialog.showMessageBoxSync(mainWindow ?? undefined, options));
 ipcMain.on('mail:outbox', (event, count) => {
-  if (fromPage(event)) outboxGuard.report(count);
+  if (!fromPage(event)) return;
+  outboxGuard.report(count);
+  // Said as the page starts, once it hears what it is told: one that died is back (page-life.cjs).
+  if (event.sender === mainWindow?.webContents) pageLife?.up();
 });
+// The page loaded again after one that died: how many messages waited in that one's Outbox, told once.
+ipcMain.handle('mail:lost-outbox', event => (fromPage(event) ? outboxGuard.takeLost() : 0));
 
 let drawn = { win: null, bar: null, inTextField: false };
 // inTextField: focus is in a text field, which then keeps its keys (native-menus.cjs); the preload says when it changes.
@@ -794,6 +851,8 @@ app.on('window-all-closed', () => {
  */
 function reopen() {
   if (quitting || !app.isReady()) return;
+  // The dock, with Mail's window there and its page dead (page-life.cjs).
+  recoverPage();
   const hasSplash = fs.existsSync(path.join(__dirname, 'ui', SPLASH_PAGE));
   const what = reopenAt({ windows: BrowserWindow.getAllWindows().length, started: started && !!service.url, stopped: !!stoppedUnseen, splash: hasSplash });
   if (!what) return;
@@ -824,7 +883,8 @@ app.on('before-quit', event => {
   log('Quitting');
   // The page's drafts saved first, while the service is still there to keep them. Only a page that has shown has any
   // (shownPage): quitting doesn't wait up to FLUSH_TIMEOUT_MS on one still hidden, painting.
-  const flushing = shownPage(mainWindow, mainHandOver?.shown);
+  // Nor on one that died, until it is back.
+  const flushing = pageLife?.isUp ? shownPage(mainWindow, mainHandOver?.shown) : null;
   draftFlush.flush(flushing?.webContents).then(flushed => {
     quitSaved = true;
     if (flushing) logFlush('Quitting', flushed);

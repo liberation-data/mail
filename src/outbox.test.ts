@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createOutbox, originalRoute, reopen, setComposeOpener, takenBack } from './outbox'
+import { createOutbox, originalRoute, reopen, setComposeOpener, takenBack, tellCameBack, watchCameBack } from './outbox'
 import type { Draft } from './drafts'
 import type { OutboxEvent } from './outbox'
 import type { Outgoing, SendResult } from './source'
@@ -199,5 +199,41 @@ describe('the Outbox', () => {
     expect(reopen(message().sendId, box)).toBe(false)
     expect(opened).toEqual([])
     expect(takenBack.size).toBe(0)
+  })
+})
+
+describe('after a page that died with messages in its Outbox', () => {
+  const pressed = { sendId: 'id-0000000000000001' }
+  const written = { sendId: null }
+
+  it('tells how many are open in Compose again: those whose Send was pressed, no more than waited', async () => {
+    const tell = vi.fn()
+    const stop = watchCameBack(tell)
+    await tellCameBack([pressed, written], async () => 1)
+    expect(tell).toHaveBeenLastCalledWith(1)
+    // One taken back with Undo Send has a send id too, and wasn't waiting.
+    await tellCameBack([pressed, pressed, pressed], async () => 2)
+    expect(tell).toHaveBeenLastCalledWith(2)
+    stop()
+  })
+
+  it('says nothing when they went meanwhile, after a restart, or with no desktop app', async () => {
+    const tell = vi.fn()
+    const stop = watchCameBack(tell)
+    await tellCameBack([written], async () => 1)
+    await tellCameBack([pressed], async () => 0)
+    await tellCameBack([pressed])
+    await tellCameBack([pressed], () => Promise.reject(new Error('gone')))
+    expect(tell).not.toHaveBeenCalled()
+    stop()
+  })
+
+  it('told before anything listens, is said once something does', async () => {
+    await tellCameBack([pressed], async () => 1)
+    const tell = vi.fn()
+    watchCameBack(tell)()
+    expect(tell).toHaveBeenCalledExactlyOnceWith(1)
+    watchCameBack(tell)()
+    expect(tell).toHaveBeenCalledOnce()
   })
 })

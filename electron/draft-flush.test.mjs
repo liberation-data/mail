@@ -58,4 +58,17 @@ describe('saving drafts before closing or quitting', () => {
     const p = page(id => queueMicrotask(() => f.done(id, ['d-0000000000000001', 'Dear Tess, the plan', 7, 'x'.repeat(65)])))
     await expect(f.flush(p)).resolves.toEqual({ answered: true, unsaved: ['d-0000000000000001'] })
   })
+
+  it('goes on at once with a page that has died, and with one that dies while it is asked', async () => {
+    const f = createDraftFlush({ timeoutMs: 60_000 })
+    const none = { answered: false, unsaved: [] }
+    const send = vi.fn()
+    await expect(f.flush({ isDestroyed: () => false, isCrashed: () => true, send })).resolves.toEqual(none)
+    expect(send).not.toHaveBeenCalled()
+    const closing = f.flush({ isDestroyed: () => false, isCrashed: () => false, send })
+    const quitting = f.flush({ isDestroyed: () => false, isCrashed: () => false, send })
+    f.gone()
+    await expect(Promise.all([closing, quitting])).resolves.toEqual([none, none])
+    expect(f.pending).toBe(0)
+  })
 })

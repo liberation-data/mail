@@ -36,7 +36,7 @@ import type { DownloadChoice } from './attachments'
 import { useCanUndo } from './store'
 import { modelDoes } from './models'
 import { archiveKey, attachKey, Commands, isEditing, MODELS, setPictureLookups } from './ui'
-import { openedElsewhere, originalRoute, outbox, setComposeOpener } from './outbox'
+import { openedElsewhere, originalRoute, outbox, setComposeOpener, tellCameBack } from './outbox'
 import { draftIdOf, drafts, reopenDrafts, serverDraftOf } from './drafts'
 import { letFilesFall, sendFiles } from './sendFiles'
 import { OutboxToasts } from './outboxView'
@@ -111,7 +111,7 @@ live.mailDrafts = (() => {
 })()
 
 /** At start, once the service answers: the drafts that were open, each in its Compose window again. */
-export const restoreDrafts = (): Promise<number> => reopenDrafts(drafts, compose, (live.mailDraftsReopened ??= { done: false }))
+export const restoreDrafts = (): Promise<number> => reopenDrafts(drafts, compose, (live.mailDraftsReopened ??= { done: false }), opened => void tellCameBack(opened))
 
 /** A search in a Mail window of its own, beside the first. */
 const searchWindow = (query: string) => {

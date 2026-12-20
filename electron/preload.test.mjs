@@ -110,3 +110,11 @@ describe('preload: saving drafts before closing or quitting', () => {
     expect(sent.filter(([c]) => c === 'mail:drafts-flushed').at(-1)).toEqual(['mail:drafts-flushed', 5, []])
   })
 })
+
+describe('preload: after a page that died', () => {
+  it('asks the app how many messages waited in its Outbox', () => {
+    const { native, invoked } = load()
+    native.lostOutbox()
+    expect(invoked).toEqual([['mail:lost-outbox']])
+  })
+})
