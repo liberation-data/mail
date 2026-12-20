@@ -7,6 +7,8 @@
   --mail-selected: color-mix(in srgb, var(--desk-accent) 30%, var(--desk-surface));
   --mail-selected-focus: var(--desk-accent);
   --mail-side: color-mix(in srgb, var(--desk-ground) 55%, var(--desk-surface));
+  /* The first row of the main window's panes: a Desk toolbar's height, more in large text. */
+  --mail-top-row: calc(max(var(--desk-control-height), var(--desk-text-body) * 1.45 + 2px) + var(--desk-space-2) * 2 + 1px);
 }
 
 html,
@@ -51,6 +53,20 @@ textarea {
   background: none;
 }
 
+/* On a Mac the window's own controls are over the first row, which drags the window, its whole height (app.tsx,
+   macWindow). They keep their size when the page is zoomed, so the room for them is the page's pixels at its zoom. */
+.mail-stage[data-host-frame] {
+  --desk-host-bar-height: var(--mail-top-row);
+  --desk-host-controls-width: calc(84px / var(--mail-zoom, 1));
+}
+
+/* A message scrolled up under the reader's buttons doesn't take the row from the window: nothing in it can be pressed
+   there. Over Desk's rule, which keeps an iframe's clicks under the controls' row. */
+.mail-stage[data-host-frame] .mail-html.mail-html {
+  -webkit-app-region: initial;
+  app-region: initial;
+}
+
 .empty {
   position: absolute;
   inset: 40% auto auto 50%;
@@ -83,6 +99,8 @@ textarea {
   flex: none;
   container-type: inline-size;
   padding: var(--desk-space-2) var(--desk-space-2) 0;
+  /* On a Mac the window's own controls are over this row's start (app.tsx, macWindow). */
+  padding-inline-start: max(var(--desk-space-2), var(--desk-host-controls-width));
   font-size: var(--desk-text-body);
 }
 
@@ -571,9 +589,9 @@ textarea {
   display: flex;
   align-items: center;
   gap: var(--desk-space-1);
-  /* As tall as the row beside it with New message and the search field: a Desk toolbar's height, more in large text. */
+  /* As tall as the row beside it with New message and the search field. */
   box-sizing: border-box;
-  min-block-size: calc(max(var(--desk-control-height), var(--desk-text-body) * 1.45 + 2px) + var(--desk-space-2) * 2 + 1px);
+  min-block-size: var(--mail-top-row);
   padding: var(--desk-space-2) var(--desk-space-4);
   background: color-mix(in srgb, var(--desk-page, var(--desk-surface)) 85%, transparent);
   backdrop-filter: blur(12px);
