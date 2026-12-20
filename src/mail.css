@@ -133,6 +133,7 @@ textarea {
 }
 
 .update-notice-close {
+  position: relative;
   flex: none;
   display: grid;
   place-items: center;
@@ -141,9 +142,16 @@ textarea {
   margin-inline-end: calc(var(--desk-space-1) * -1);
   padding: 0;
   border: 0;
-  border-radius: 6px;
+  border-radius: var(--desk-radius-small, 6px);
   background: none;
   color: var(--desk-muted);
+}
+
+/* 44 px to hit, away from the button below it. */
+.update-notice-close::after {
+  content: "";
+  position: absolute;
+  inset: -12px -10px -8px;
 }
 
 .update-notice-close:hover {
@@ -159,7 +167,7 @@ textarea {
 
 .update-notice a,
 .update-how a {
-  color: var(--desk-accent);
+  color: var(--desk-link);
 }
 
 .update-row {
