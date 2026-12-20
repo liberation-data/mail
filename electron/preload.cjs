@@ -24,6 +24,7 @@
 //                   has no system title bar (desk issue), so the page's menu bar drags it and draws its controls; on a
 //                   Mac, for <Desktop frame={…}>, whose top drags it under the system's own controls (windowBar)
 //   zoom()          how far the page is zoomed (View ▸ Zoom In), 1 when it isn't: a Mac's own window controls are not
+//                   scaled by it, so the page needs it to leave them room (--mail-zoom)
 const { contextBridge, ipcRenderer, webFrame } = require('electron');
 
 // What the app sends, alone: the event that carries it carries ipcRenderer.
