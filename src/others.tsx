@@ -23,6 +23,7 @@ import { AttachedFiles, DropSign, focusFile, useFileDrop } from './attachedFiles
 import { droppedFiles, limitWords, pastedFiles, pastedName, sendFiles } from './sendFiles'
 import type { Row } from './sendFiles'
 import { openQuickLook } from './quickLook'
+import { playSound } from './sounds'
 
 /* Beside the mail: a new message, one person's page, and the Media grid the mail window shows. */
 
@@ -381,8 +382,8 @@ export function Compose() {
   // Its files (sendFiles.ts): those it was kept with, or went to the Outbox with. A new forward's are the message's, below.
   const [files] = useState(() => {
     const list = sendFiles.open(draftId.current, restored?.message.attachments ?? kept?.attachments ?? [])
-    // One kept without its text by a Mail from before files were sent names none, and has none.
-    if (mode === 'forward' && !restored && (!kept || (without && !kept.attachments.length))) list.forwards = true
+    // One kept without its text has none of them yet, though it doesn't say so: once sent (below), or by an older Mail.
+    if (mode === 'forward' && !restored && (!kept || without)) list.forwards = true
     return list
   })
   const rows = useSyncExternalStore(files.subscribe, () => files.rows)
@@ -740,6 +741,12 @@ export function Compose() {
    * nothing holds this window open while it is sent. Undo, or Edit on one not sent, reopens it here as it was.
    */
   const send = (without = false) => {
+    /** Send was pressed, and waits: its sound is the press's, so it plays now, not as the message goes to the Outbox. */
+    const wait = () => {
+      playSound('sent')
+      told.current = leftOut
+      setWaiting(true)
+    }
     const coming = !textIn || fetching
     if (waiting && (filesComing() || (coming && !without))) return
     const refuse = (message: string) => toast.show({ message, tone: 'bad' })
@@ -753,19 +760,14 @@ export function Compose() {
         toast.show({ message: 'Not sent. Choose Include it or Send without it.', tone: 'bad' })
         return
       }
-      told.current = leftOut
       goWithout.current = false
-      setWaiting(true)
+      wait()
       if (noText) load()
       return
     }
     goWithout.current = coming
     // Every file listed goes, or nothing does.
-    if (filesComing()) {
-      told.current = leftOut
-      setWaiting(true)
-      return
-    }
+    if (filesComing()) return wait()
     if (textIn && files.forwards) return refuse('Not sent. Mail couldn’t find out what files are on the message you’re forwarding. Try again, or leave them out.')
     const not = files.rows.filter(r => r.state !== 'kept')
     if (not.length) {
@@ -778,6 +780,7 @@ export function Compose() {
       setAsking(true)
       return
     }
+    if (!waiting) playSound('sent')
     if (waiting && leftOut && leftOut !== told.current) toast.show({ message: leftOut })
     const editor = body.current
     takenBack.delete(sendId.current)
@@ -785,6 +788,8 @@ export function Compose() {
     finished.current = true
     pressedSend.current = true
     html.current = written() ?? html.current
+    // The draft names the files the message does: the service removes it once sent only if they say the same.
+    files.forwards = false
     drafts.change(draftId.current, now)
     void drafts.flush(draftId.current)
     outbox.add({
@@ -805,7 +810,6 @@ export function Compose() {
       tries: restored?.tries ?? triesBefore(kept),
     })
     // The Outbox has them now, and gives them back with the message.
-    files.forwards = false
     sendFiles.drop(draftId.current)
     if (id) desk.close(id)
   }

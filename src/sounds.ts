@@ -4,8 +4,8 @@ import newMail from './assets/new-mail.mp3?no-inline'
 import sent from './assets/sent.mp3?no-inline'
 
 /*
- * A sound for new mail and one for sent mail. The service says when mail has just arrived (source.ts's connectEvents), the
- * Outbox when Send is pressed (app.tsx). Both play with the window hidden; the system's volume and mute apply by
+ * A sound for new mail and one for sent mail. The service says when mail has just arrived (source.ts's connectEvents),
+ * Compose when Send is pressed (others.tsx), though files are still on their way, and the Outbox Send again (app.tsx). Both play with the window hidden; the system's volume and mute apply by
  * themselves, and new mail's is held back while the system's Do Not Disturb is on, where the desktop app can tell (#87).
  */
 

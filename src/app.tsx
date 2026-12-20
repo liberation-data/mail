@@ -87,8 +87,8 @@ const live = globalThis as { mailDrafts?: () => void; mailDraftsReopened?: { don
 live.mailDrafts?.()
 live.mailDrafts = (() => {
   const offSent = outbox.watch(({ kind, item, draft }) => {
-    // Its sound answers the press of Send, not the message going, which waits for Undo (#150).
-    if (kind === 'added' || kind === 'again') playSound('sent')
+    // Its sound answers the press, of Send again here (Send's: Compose), not the message going, which may wait (#150).
+    if (kind === 'again') playSound('sent')
     if (kind !== 'sent') return
     if (item.message.draft) void drafts.sent(item.message.draft)
     if (draft) drafts.add(draft)

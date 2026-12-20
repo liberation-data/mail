@@ -161,6 +161,30 @@ describe('a forward with the service', () => {
     expect(outbox.items).toHaveLength(0)
   })
 
+  it('sent without its text, its draft names the files the message does, so the service takes it for that message and removes it', async () => {
+    text = Promise.reject(new TypeError('network'))
+    text.catch(() => {})
+    const { form, outbox } = await forward()
+    fireEvent.change(within(form).getByLabelText('To'), { target: { value: 'sam@example.org' } })
+    fireEvent.click(within(form).getByRole('button', { name: 'Send without it' }))
+    await settle()
+    expect(outbox.items[0]!.message).not.toHaveProperty('attachments')
+    expect(saved.at(-1)).toMatchObject({ sendId: outbox.items[0]!.message.sendId, attachments: [] })
+  })
+
+  it('that draft opened again at start, a file of the person’s on it: its text included, the forwarded files come too', async () => {
+    known = true
+    const { form } = await forward(async () => {
+      const { drafts } = await import('./drafts')
+      const { forwardRoute, withoutText } = await import('./compose')
+      const route = withoutText(forwardRoute(`forward:${THREAD}`, { id: `${THREAD}:m` }))
+      act(() => drafts.add({ id: 'd-went', rev: 1, account: ADA, kind: 'forward', route, threadId: THREAD, inReplyTo: null, to: 'sam@example.org', cc: '', bcc: '', subject: 'Fwd: Lease', html: '<p>Hi</p>', attachments: ['0b6a2c1e-1111-4222-8333-444455557777'], sendId: 'send-00000000000000001', open: true, modifiedAt: 1 }))
+    }, 'draft:d-went')
+    fireEvent.click(within(form).getByRole('button', { name: 'Include it' }))
+    await settle()
+    expect(within(form).getByRole('button', { name: 'Remove lease.pdf' })).toBeTruthy()
+  })
+
   it('or left out, it goes without', async () => {
     away = true
     const { form, outbox } = await forward()
