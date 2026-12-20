@@ -34,9 +34,11 @@ class RateLimiter(
         private set
     private var last = nanoTime()
     private var pausedUntil = 0L
-    /** Who waits, in the order they came: the urgent callers, and the rest. */
-    private val waiting = ArrayDeque<Any>()
-    private val background = ArrayDeque<Any>()
+    /** Who waits, in the order they came. */
+    private val waiting = mutableListOf<Place>()
+
+    /** A caller that waits, [urgent] or not as it last said. */
+    private class Place(var urgent: Boolean = false)
 
     /** Waits until [cost] units are there, and takes them; an [urgent] caller ahead of any other. */
     fun acquire(cost: Int, urgent: Boolean = false) {
@@ -50,7 +52,7 @@ class RateLimiter(
     fun acquire(cost: Int, until: Long? = null, urgent: () -> Boolean): Boolean = take(cost, LOOK_MILLIS, until, urgent)
 
     private fun take(cost: Int, look: Long, until: Long? = null, urgent: () -> Boolean): Boolean {
-        val place = Any()
+        val place = Place()
         try {
             while (true) {
                 val left = until?.let { it - nanoTime() } ?: Long.MAX_VALUE
@@ -61,13 +63,13 @@ class RateLimiter(
                 sleep(minOf(if (ahead) wait else minOf(wait, look), left / 1_000_000 + 1))
             }
         } finally {
-            synchronized(this) { leave(place) }
+            synchronized(this) { waiting.remove(place) }
         }
     }
 
     /** Takes [cost] units if it may now (0), else keeps its [place] and gives the milliseconds to wait before asking again. */
     @Synchronized
-    private fun tryTake(cost: Int, urgent: Boolean, place: Any): Long {
+    private fun tryTake(cost: Int, urgent: Boolean, place: Place): Long {
         // A call that costs more than the bucket holds waits for a full bucket and overdraws it, so the units it took
         // are still waited for by whoever comes next; waiting for [cost] would wait forever.
         val own = minOf(cost.toDouble(), burst)
@@ -75,24 +77,18 @@ class RateLimiter(
         val now = nanoTime()
         units = minOf(burst, units + (now - last) / 1e9 * rate)
         last = now
-        // It may have become urgent, or be so no longer: in one line only, or it would hold that one up.
-        (if (urgent) background else waiting).remove(place)
-        val line = if (urgent) waiting else background
-        if (place !in line) line += place
-        val first = line.first() === place && (urgent || waiting.isEmpty())
+        // It may have become urgent, or be so no longer.
+        place.urgent = urgent
+        if (place !in waiting) waiting += place
+        val first = place === (waiting.firstOrNull { it.urgent } ?: waiting.first())
         if (first && now >= pausedUntil && units >= need) {
             units -= cost
-            leave(place)
+            waiting.remove(place)
             return 0L
         }
         val forUnits = if (units >= need) 0L else ((need - units) / rate * 1000).toLong() + 1
         val forPause = if (now < pausedUntil) (pausedUntil - now) / 1_000_000 + 1 else 0L
         return maxOf(forUnits, forPause).let { if (first) it else minOf(maxOf(it, 1L), TURN_MILLIS) }
-    }
-
-    private fun leave(place: Any) {
-        waiting.remove(place)
-        background.remove(place)
     }
 
     /** A rate-limit answer: three quarters of the rate. */
