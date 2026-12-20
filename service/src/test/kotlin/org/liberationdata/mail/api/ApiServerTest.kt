@@ -307,7 +307,8 @@ class ApiServerTest {
             assertEquals(200, status)
             body["people"]
         }
-        val ada = mapOf("name" to "Ada", "email" to "ada@example.org")
+        fun heard(name: String, email: String) = mapOf("name" to name, "email" to email, "saved" to false, "foundBy" to null)
+        val ada = heard("Ada", "ada@example.org")
         assertEquals(listOf(ada), ask("Ad"))
         assertEquals(emptyList<Any>(), ask("news"))
         assertEquals(emptyList<Any>(), ask("ad", not = "x@example.org, ADA@example.org"))
@@ -316,7 +317,7 @@ class ApiServerTest {
         assertEquals(listOf("me@example.com"), (ask("me") as List<*>).map { (it as Map<*, *>)["email"] })
         // Someone who writes now is there at the next letter.
         store.saveFetched(acct, listOf(Mapping.parse(acct, GmailMessage("n1", "n1", listOf("INBOX"), "", 9000, 1, "text/plain", mapOf("from" to "Adele <adele@example.net>", "to" to "me@example.com")))))
-        assertEquals(setOf(ada, mapOf("name" to "Adele", "email" to "adele@example.net")), (ask("ad") as List<*>).toSet())
+        assertEquals(setOf(ada, heard("Adele", "adele@example.net")), (ask("ad") as List<*>).toSet())
         // Read only, and only by this machine's name, as the rest.
         val post = HttpRequest.newBuilder(URI.create("http://127.0.0.1:$port/api/people?q=ad")).POST(HttpRequest.BodyPublishers.noBody()).build()
         assertEquals(405, http.send(post, HttpResponse.BodyHandlers.ofString()).statusCode())
