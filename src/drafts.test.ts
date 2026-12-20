@@ -290,7 +290,7 @@ describe('drafts: Compose reads the draft when it is saved', () => {
   it('takes the body as the editor holds it then, not as it was at the last render (typing does not re-render Compose)', () => {
     const fields = { current: { ...draft(), html: undefined } as unknown as Omit<Draft, 'html' | 'sendId'> }
     let editor = '<p>H</p>'
-    const read = liveDraft(fields, () => ({ html: editor, sendId: null }))
+    const read = liveDraft(fields, () => ({ html: editor, attachments: [], sendId: null }))
     editor = '<p>Hello Tess, see you at</p>'
     fields.current = { ...fields.current, subject: 'Re: Hi again' }
     expect(read()).toMatchObject({ html: '<p>Hello Tess, see you at</p>', subject: 'Re: Hi again' })
@@ -300,7 +300,7 @@ describe('drafts: Compose reads the draft when it is saved', () => {
     // Compose's last render was before Send was pressed: no send id then.
     const fields = { current: { ...draft({ sendId: null }), html: undefined, sendId: undefined } as unknown as Omit<Draft, 'html' | 'sendId'> }
     let pressedSend = false
-    const read = liveDraft(fields, () => ({ html: '<p>Hello Tess</p>', sendId: pressedSend ? 's-0000000000000002' : null }))
+    const read = liveDraft(fields, () => ({ html: '<p>Hello Tess</p>', attachments: [], sendId: pressedSend ? 's-0000000000000002' : null }))
     expect(read().sendId).toBeNull()
     pressedSend = true
     expect(read()).toMatchObject({ html: '<p>Hello Tess</p>', sendId: 's-0000000000000002' })

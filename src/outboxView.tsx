@@ -7,6 +7,7 @@ import { Button, useToast } from '@liberation-data/desk/react'
 import { Icon } from './icons'
 import { openKept, outbox, reopen, UNDO_SECONDS, UNREAD_MS, useOutbox } from './outbox'
 import { SOURCE } from './source'
+import { HasFiles } from './ui'
 import type { Queued } from './outbox'
 
 const toastId = (item: Queued) => `outbox:${item.message.sendId}`
@@ -135,7 +136,10 @@ export function OutboxList() {
         return (
           <li key={id} className="outbox-row">
             <div className="outbox-text">
-              <div id={`outbox-${id}-to`} className="outbox-to">{item.toShown}</div>
+              <div className="outbox-line">
+                <div id={`outbox-${id}-to`} className="outbox-to">{item.toShown}</div>
+                {item.message.attachments && <HasFiles />}
+              </div>
               <div id={`outbox-${id}-subject`} className="outbox-subject">{item.message.subject || 'No subject'}</div>
               {/* Not a live region: its countdown would be read out each second; the toasts say what happens. */}
               <div className={failed ? 'outbox-status bad' : 'outbox-status'}>

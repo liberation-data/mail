@@ -1,6 +1,7 @@
 // Adapted from Drivine Studio's native-menus.test.mjs, as native-menus.cjs is from its native-menus.cjs.
+import { readFileSync } from 'node:fs'
 import { describe, expect, it, vi } from 'vitest'
-import { accelerator, menuTemplate, offMacKey, pageItems, rebuildsBar, ROLES, runKey, showsSublabels, windowTitle } from './native-menus.cjs'
+import { accelerator, menuTemplate, offMacKey, opensChooser, pageItems, rebuildsBar, ROLES, runKey, showsSublabels, windowTitle } from './native-menus.cjs'
 
 describe('showsSublabels', () => {
   it('is true on a Mac from macOS 14.4, where Electron draws a sublabel', () => {
@@ -42,6 +43,12 @@ describe('pageItems', () => {
     item.click(drawn)
     expect(drawn.checked).toBe(true)
   })
+})
+
+it('only File › Attach files… is taken for something done in the page, by the name the page gives it', () => {
+  expect(opensChooser('file:4:Attach files…')).toBe(true)
+  for (const id of ['file:0:New message', 'message:2:Archive', 'window:5:Attach files…', 'file:4:', undefined]) expect(opensChooser(id)).toBe(false)
+  expect(readFileSync(new URL('../src/app.tsx', import.meta.url), 'utf8')).toMatch(/id: 'file',[^]*?menuCommand\('Attach files…', Commands\.attachFiles/)
 })
 
 describe('menuTemplate', () => {

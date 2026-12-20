@@ -1,0 +1,141 @@
+// @vitest-environment happy-dom
+import { describe, expect, it, vi } from 'vitest'
+import { createDrafts, memoryBackend } from './drafts'
+import { carriesFiles, createSendFiles, letFilesFall, limitWords, memoryFiles, NotAttached, pastedName, serviceFiles } from './sendFiles'
+import type { Row } from './sendFiles'
+import { previewKind } from './attachments'
+
+/* The files to send, against the service's answers (made up here), and what no window is needed to check. */
+
+const ID = '0b6a2c1e-1111-4222-8333-444455556666'
+const json = { id: ID, name: 'plan & more.pdf', type: 'application/pdf', size: 2048, kind: 'pdf' }
+const quiet = () => new AbortController().signal
+
+describe('the service’s files to send', () => {
+  it('sends a file as it is, its name in the address, and takes the service’s word for what it is', async () => {
+    const fetcher = vi.fn(async () => Response.json(json))
+    const file = new File(['made-up'], 'plan & more.pdf')
+    const signal = quiet()
+    const kept = await serviceFiles(fetcher).keep(file, file.name, signal)
+    expect(fetcher).toHaveBeenCalledWith('/api/outgoing?name=plan%20%26%20more.pdf', expect.objectContaining({ method: 'POST', body: file, signal }))
+    expect(kept).toMatchObject({ id: ID, bytes: 2048, file: { id: `outgoing:${ID}`, name: 'plan & more.pdf', kind: 'pdf', size: '2 KB', url: `/api/outgoing/${ID}/content`, local: true } })
+    // Its pages aren't drawn by the service, as a received PDF's are.
+    expect(previewKind(kept.file)).toBe('none')
+  })
+
+  it('makes one of a received file by its id', async () => {
+    const fetcher = vi.fn(async () => Response.json(json))
+    await serviceFiles(fetcher).keepReceived({ id: 'gmail:a:1', name: 'x', kind: 'pdf', size: '', tags: [] }, quiet())
+    expect(fetcher).toHaveBeenCalledWith('/api/outgoing?attachment=gmail%3Aa%3A1', expect.objectContaining({ method: 'POST' }))
+  })
+
+  it.each([
+    [413, false],
+    [404, false],
+    [502, true],
+    [507, true],
+  ])('a %i is in the service’s words, trying again offered: %s', async (status, again) => {
+    const files = serviceFiles(async () => Response.json({ error: 'Why, in words.' }, { status }))
+    await expect(files.keep(new File(['x'], 'a'), 'a', quiet())).rejects.toMatchObject({ message: 'Why, in words.', again })
+  })
+
+  it('the service away can be tried again; a file that can’t be read can’t', async () => {
+    const files = serviceFiles(async () => {
+      throw new TypeError('network')
+    })
+    const file = new File(['x'], 'a')
+    await expect(files.keep(file, 'a', quiet())).rejects.toMatchObject({ message: 'Mail couldn’t reach its service to attach this file.', again: true })
+    vi.spyOn(file, 'slice').mockReturnValue({ arrayBuffer: () => Promise.reject(new Error('gone')) } as unknown as Blob)
+    await expect(files.keep(file, 'a', quiet())).rejects.toMatchObject({ message: expect.stringContaining('can’t read this file'), again: false })
+    // The desktop app's own handler answers then, as for a service away.
+    const app = serviceFiles(async () => Response.json({ error: 'The Mail service did not answer (TypeError)' }, { status: 502 }))
+    await expect(app.keep(file, 'a', quiet())).rejects.toMatchObject({ message: expect.stringContaining('can’t read this file'), again: false })
+  })
+
+  it('a limit not known, not to be had, or of no account, is none', async () => {
+    expect(await serviceFiles(async () => Response.json({ bytes: 5, file: 9 })).limit('a@example.org')).toBe(5)
+    expect(await serviceFiles(async () => Response.json({ bytes: null })).limit('a@example.org')).toBeNull()
+    expect(await serviceFiles(async () => Response.json({ error: 'no' }, { status: 404 })).limit('a@example.org')).toBeNull()
+    expect(await serviceFiles(() => Promise.reject(new TypeError())).limit('a@example.org')).toBeNull()
+    expect(await serviceFiles(() => Promise.reject(new Error('asked'))).limit(null)).toBeNull()
+  })
+
+  it('a draft opened with the service away: its files stay named, and are looked for again', async () => {
+    let away = true
+    const backend = serviceFiles(async () => {
+      if (away) throw new TypeError('network')
+      return Response.json({ files: [json], missing: [] })
+    })
+    const list = createSendFiles({ backend, drafts: createDrafts({ backend: memoryBackend() }) }).open('d1', [ID])
+    list.start()
+    await vi.waitFor(() => expect(list.rows[0]).toMatchObject({ state: 'failed', again: true }))
+    expect(list.ids()).toEqual([ID])
+    away = false
+    list.again(list.rows[0]!.key)
+    await vi.waitFor(() => expect(list.rows[0]).toMatchObject({ state: 'kept', name: 'plan & more.pdf' }))
+  })
+})
+
+it('quitting waits for a file on its way, but not for ever', async () => {
+  const backend = memoryFiles()
+  vi.spyOn(backend, 'keep').mockImplementation(() => new Promise(() => {}))
+  const files = createSendFiles({ backend, drafts: createDrafts({ backend: memoryBackend() }) })
+  const list = files.open('d1', [])
+  expect(files.coming).toBe(false)
+  list.add([{ file: new File(['x'], 'a'), name: 'a' }])
+  expect(files.coming).toBe(true)
+  const from = Date.now()
+  await files.settled(100)
+  expect(Date.now() - from).toBeLessThan(1000)
+  expect(list.ids()).toEqual(['unfinished:a'])
+  // Cancelled, nothing is waited for.
+  list.remove(list.rows[0]!.key)
+  expect(files.coming).toBe(false)
+})
+
+it('a file just over the limit is never said to be at it; one gone or refused isn’t counted', () => {
+  const MB = 1024 * 1024
+  const row = (bytes: number, state: Row['state'] = 'kept'): Row => ({ key: String(bytes), name: 'a', state, bytes })
+  expect(limitWords([row(25 * MB + 1)], 25 * MB, 'me@example.org')).toEqual({ over: true, words: 'This file is 25.1 MB. me@example.org can send 25 MB at most. Remove it, and send a link to it instead.' })
+  expect(limitWords([row(25 * MB)], 25 * MB, null)).toEqual({ over: false, words: '25 MB of the 25 MB this account can send.' })
+  expect(limitWords([row(30 * MB, 'gone')], 25 * MB, null)).toBeNull()
+  expect(limitWords([row(1 * MB), row(220 * MB, 'failed')], 25 * MB, null)).toBeNull()
+  expect(limitWords([row(30 * MB)], null, null)).toBeNull()
+})
+
+it('a file dropped on a message’s page, a document of its own, is let fall there; text isn’t touched', () => {
+  const page = document.implementation.createHTMLDocument('')
+  const stop = letFilesFall(page)
+  const drop = (types: string[]) => {
+    const e = Object.assign(new Event('drop', { bubbles: true, cancelable: true }), { dataTransfer: { types, dropEffect: 'copy' } })
+    page.body.dispatchEvent(e)
+    return e.defaultPrevented
+  }
+  expect(drop(['Files'])).toBe(true)
+  expect(drop(['text/plain'])).toBe(false)
+  stop()
+  expect(drop(['Files'])).toBe(false)
+})
+
+it('a drag begun in Mail, a picture’s in a message among them, is no file to attach, and opens nothing where it is let fall', () => {
+  const page = document.implementation.createHTMLDocument('')
+  letFilesFall(page)
+  const types = ['text/uri-list', 'text/html', 'Files']
+  const dataTransfer = { types, dropEffect: 'copy', setData: (type: string) => void types.push(type) } as unknown as DataTransfer
+  expect(carriesFiles(dataTransfer)).toBe(true)
+  const tell = (type: string) => {
+    const e = Object.assign(new Event(type, { bubbles: true, cancelable: true }), { dataTransfer })
+    page.body.dispatchEvent(e)
+    return e.defaultPrevented
+  }
+  expect(tell('dragstart')).toBe(false)
+  expect(carriesFiles(dataTransfer)).toBe(false)
+  expect(tell('drop')).toBe(true)
+})
+
+it('only a picture with no name of its own is given one', () => {
+  expect(pastedName(new File([], 'IMG_4471.jpg'), [])).toBe('IMG_4471.jpg')
+  expect(pastedName(new File([], 'image.png'), ['Pasted picture.png'])).toBe('Pasted picture 2.png')
+  expect(pastedName(new File([], '', { type: 'image/jpeg' }), [])).toBe('Pasted picture.jpeg')
+  expect(new NotAttached('x', true)).toBeInstanceOf(Error)
+})

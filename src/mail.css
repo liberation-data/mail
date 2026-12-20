@@ -1290,6 +1290,8 @@ img.quicklook-picture.photo {
 /* ---- Compose ---- */
 
 .compose {
+  position: relative;
+  container: compose / size;
   block-size: 100%;
   display: flex;
   flex-direction: column;
@@ -1342,6 +1344,245 @@ img.quicklook-picture.photo {
   align-items: center;
   gap: var(--desk-space-2);
   padding: var(--desk-space-3) var(--desk-space-4);
+}
+
+/* The files on a message being written, under its subject: each a row, two or more across where there is room. */
+.attached {
+  display: flex;
+  flex-direction: column;
+  gap: var(--desk-space-2);
+}
+
+/* Three rows and a little of the next, which says there are more: the message keeps the rest of its window. The ring of
+   the file that has the keyboard needs the room round it, which the margin takes back. */
+.attached-list {
+  list-style: none;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 16rem), 1fr));
+  /* As tall as its words: a row isn't squashed to fit more in. */
+  grid-auto-rows: max-content;
+  gap: var(--desk-space-2);
+  max-block-size: min(calc(11rem * var(--desk-text-scale)), 32cqb);
+  margin: calc(-1 * var(--desk-space-1));
+  padding: var(--desk-space-1);
+  overflow: auto;
+}
+
+/* A shade at an edge with more past it: a Mac hides its scroll bars. The first two, which scroll, cover it at either end. */
+.attached-list,
+.compose-fields {
+  background:
+    linear-gradient(var(--desk-surface) 40%, transparent) 0 0 / 100% 24px no-repeat local,
+    linear-gradient(transparent, var(--desk-surface) 60%) 0 100% / 100% 24px no-repeat local,
+    linear-gradient(color-mix(in srgb, var(--desk-ink) 16%, transparent), transparent) 0 0 / 100% 8px no-repeat scroll,
+    linear-gradient(transparent, color-mix(in srgb, var(--desk-ink) 16%, transparent)) 0 100% / 100% 8px no-repeat scroll;
+}
+
+/* A short window: what is over the message scrolls, its files with it, so Send stays in sight. Labels go beside their
+   fields, so a whole file is in sight too in the smallest. */
+@container compose (max-block-size: 30rem) {
+  .compose-fields > .desk-field {
+    display: grid;
+    grid-template-columns: calc(3.5rem * var(--desk-text-scale)) minmax(0, 1fr);
+    align-items: center;
+  }
+
+  .compose-fields > .desk-field > :not(:first-child) {
+    grid-column: 2;
+  }
+
+  .compose-fields:has(.attached) {
+    flex: 0 1 auto;
+    min-block-size: 6rem;
+    overflow: auto;
+    scroll-padding-block: var(--desk-space-6);
+  }
+
+  /* What Send waits for, or why it won't go, stays in sight, over the files that scroll. */
+  .attached > :last-child:not(.attached-list) {
+    position: sticky;
+    inset-block-end: calc(-1 * var(--desk-field-gap));
+    padding-block: var(--desk-space-1);
+    background: var(--desk-surface);
+  }
+
+  .attached-waiting:has(> .desk-spinner) {
+    flex-wrap: nowrap;
+  }
+
+  /* What the editor is in, and the editor: two lines of it at least, and more with a note in it. */
+  .compose-fields:has(.attached) + * {
+    flex-shrink: 0;
+    min-block-size: calc(var(--desk-control-height) * 3);
+  }
+
+  .compose-fields:has(.attached) + :not(:has(.compose-note)),
+  .compose-fields:has(.attached) + * > .compose-body:not(:has(.compose-note)) {
+    min-block-size: calc(var(--desk-control-height) * 2);
+  }
+
+  .attached-list {
+    max-block-size: none;
+  }
+}
+
+.attached-file {
+  display: flex;
+  align-items: center;
+  gap: var(--desk-space-1);
+  min-inline-size: 0;
+  min-block-size: 44px;
+  padding-inline-end: var(--desk-space-2);
+  border: 1px solid var(--desk-rule);
+  border-radius: var(--desk-control-radius);
+}
+
+/* Why one isn't attached is a sentence, and needs the width. */
+.attached-file:is([data-state="failed"], [data-state="gone"]) {
+  grid-column: 1 / -1;
+}
+
+.attached-open {
+  flex: 1;
+  min-inline-size: 0;
+  align-self: stretch;
+  display: flex;
+  align-items: center;
+  gap: var(--desk-space-2);
+  padding: var(--desk-space-1);
+  border: none;
+  border-radius: inherit;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+}
+
+button.attached-open {
+  cursor: zoom-in;
+}
+
+button.attached-open:hover {
+  background: color-mix(in srgb, var(--desk-ink) 6%, transparent);
+}
+
+button.attached-open:focus-visible {
+  outline: 2px solid var(--desk-accent);
+  outline-offset: 2px;
+}
+
+.attached-thumb {
+  flex: none;
+  inline-size: 40px;
+  block-size: 40px;
+  border-radius: var(--desk-radius-small, 6px);
+  object-fit: cover;
+}
+
+.attached-doc {
+  display: grid;
+  place-content: center;
+  color: var(--desk-muted);
+  background: color-mix(in srgb, var(--desk-ink) 5%, transparent);
+}
+
+.attached-text {
+  flex: 1;
+  min-inline-size: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.attached-name {
+  display: flex;
+  font-size: var(--desk-text-small);
+  font-weight: 600;
+  white-space: pre;
+}
+
+.attached-name > :first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.attached-name > :nth-child(2) {
+  flex: none;
+}
+
+.attached-meta,
+.attached-meta .desk-spinner {
+  font-size: var(--desk-text-caption);
+  color: var(--desk-muted);
+}
+
+.attached-error {
+  font-size: var(--desk-text-caption);
+  color: var(--desk-bad);
+}
+
+.attached-error svg {
+  vertical-align: -1px;
+}
+
+.attached-file > .desk-button {
+  flex: none;
+}
+
+.attached-note {
+  margin: 0;
+  display: flex;
+  align-items: baseline;
+  gap: var(--desk-space-1);
+  font-size: var(--desk-text-small);
+  color: var(--desk-muted);
+}
+
+.attached-note[data-over] {
+  color: var(--desk-bad);
+}
+
+.attached-note svg {
+  flex: none;
+  position: relative;
+  inset-block-start: 2px;
+}
+
+.attached-waiting {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--desk-space-2);
+  color: var(--desk-muted);
+}
+
+/* While files are over the window: the whole message takes them. Its words sit on the surface, not on what they cover. */
+.attached-drop {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-content: center;
+  pointer-events: none;
+  border: 2px dashed var(--desk-accent);
+  border-radius: var(--desk-control-radius);
+  background: color-mix(in srgb, var(--desk-surface) 80%, transparent);
+}
+
+.attached-drop p {
+  display: flex;
+  align-items: center;
+  gap: var(--desk-space-2);
+  margin: 0;
+  padding: var(--desk-space-3) var(--desk-space-4);
+  border-radius: var(--desk-control-radius);
+  background: var(--desk-surface);
+  box-shadow: var(--desk-shadow-floating);
+  font-size: var(--desk-text-lead);
+  font-weight: 600;
+}
+
+.has-files {
+  display: inline-flex;
+  color: var(--desk-muted);
 }
 
 .compose-ai {
@@ -1507,7 +1748,7 @@ img.quicklook-picture.photo {
 .draft-open:focus-visible { outline: 2px solid var(--desk-accent); outline-offset: 2px; }
 .draft-line { display: flex; gap: var(--desk-space-2); align-items: baseline; }
 .draft-to { flex: 1; min-width: 0; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.draft-when { flex: none; color: var(--desk-muted); font-size: var(--desk-text-small); font-variant-numeric: tabular-nums; }
+.draft-when { display: inline-flex; align-items: center; gap: var(--desk-space-1); flex: none; color: var(--desk-muted); font-size: var(--desk-text-small); font-variant-numeric: tabular-nums; }
 .draft-subject { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .draft-words { color: var(--desk-muted); }
 /* The Outbox: messages waiting to go, or not sent. In a narrow list the buttons go under the words, which are read first. */
@@ -1515,7 +1756,8 @@ img.quicklook-picture.photo {
 .outbox-empty { margin: var(--desk-space-4); color: var(--desk-muted); }
 .outbox-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--desk-space-3); padding: var(--desk-space-3) var(--desk-space-4); border-bottom: 1px solid var(--desk-rule); }
 .outbox-text { flex: 1 1 12rem; min-width: 0; display: flex; flex-direction: column; gap: var(--desk-space-1); }
-.outbox-to { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.outbox-line { display: flex; align-items: center; gap: var(--desk-space-2); }
+.outbox-to { min-width: 0; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .outbox-subject { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .outbox-status { color: var(--desk-muted); font-variant-numeric: tabular-nums; }
 .outbox-status.bad { color: var(--desk-bad); }
