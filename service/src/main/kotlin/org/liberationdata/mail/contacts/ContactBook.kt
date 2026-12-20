@@ -30,7 +30,12 @@ data class Suggestion(val name: String?, val email: String)
 
 /** [sources], as one: where two know an address, the first's names come first and what they know of it adds up. */
 class ContactBook(private val sources: List<ContactSource>) {
-    private class Entry(val email: String, val names: List<String>, val written: Int, val heard: Int, val last: Long?) {
+    /** An address, with [of], all that the sources know of it. */
+    private class Entry(val email: String, val of: List<Contact>) {
+        val names = of.flatMap { it.names }.distinct()
+        val written = of.sumOf { it.written }
+        val heard = of.sumOf { it.heard }
+        val last = of.filter { it.written > 0 }.ifEmpty { of }.mapNotNull { it.last }.maxOrNull()
         val address = Folded.address(email)
         val called = names.map { Folded.name(it) }
 
@@ -59,15 +64,10 @@ class ContactBook(private val sources: List<ContactSource>) {
         made?.takeIf { m -> m.of.size == lists.size && m.of.indices.all { m.of[it] === lists[it] } }?.let { return it.entries }
         val byAddress = HashMap<String, MutableList<Contact>>()
         for (people in lists) for (c in people.sortedByDescending { it.last ?: 0 }) for (a in c.addresses) byAddress.getOrPut(a) { ArrayList(1) } += c
+        // Most are as they were after one new message: folding everyone's names again would hold up a letter typed.
+        val before = made?.entries.orEmpty()
         val entries = byAddress.mapValues { (email, all) ->
-            val writtenTo = all.filter { it.written > 0 }
-            Entry(
-                email,
-                all.flatMap { it.names }.distinct(),
-                written = all.sumOf { it.written },
-                heard = all.sumOf { it.heard },
-                last = writtenTo.ifEmpty { all }.mapNotNull { it.last }.maxOrNull(),
-            )
+            before[email]?.takeIf { e -> e.of.size == all.size && all.indices.all { e.of[it] === all[it] } } ?: Entry(email, all)
         }
         made = Made(lists, entries)
         return entries
@@ -86,7 +86,7 @@ class ContactBook(private val sources: List<ContactSource>) {
             .map { (e, s) -> Triple(e.written > 0, e.known(now), s) }
             .sortedWith(compareByDescending<Triple<Boolean, Double, Suggestion>> { it.first }.thenByDescending { it.second }.thenBy { it.third.email })
             .take(limit).map { it.third }.toList()
-        return found.ifEmpty { (own - not).sorted().mapNotNull { (entries[it] ?: Entry(it, emptyList(), 0, 0, null)).suggestion(words) }.take(limit) }
+        return found.ifEmpty { (own - not).sorted().mapNotNull { (entries[it] ?: Entry(it, emptyList())).suggestion(words) }.take(limit) }
     }
 
     companion object {

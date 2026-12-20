@@ -2,6 +2,7 @@ package org.liberationdata.mail.contacts
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertTrue
 
 /** Who is suggested for what is typed, best first, from sources of made-up people. */
 class ContactBookTest {
@@ -92,6 +93,21 @@ class ContactBookTest {
         assertEquals(emptyList(), book.emails("bo"))
         held = held + who("Bo", "bo@example.org")
         assertEquals(listOf("bo@example.org"), book.emails("bo"))
+    }
+
+    @Test
+    fun `an answer just after new mail comes at once among 10,000 people`() {
+        var held = (1..10_000).map { who("Zoë Ångström $it", "person$it@example.org", written = it % 50) }
+        val book = ContactBook(listOf(object : ContactSource { override fun people(accounts: Set<String>) = held }))
+        book.emails("a")
+        val took = (1..21).map { i ->
+            held = held + who("Ada $i", "ada$i@example.net", written = 500)
+            val start = System.nanoTime()
+            assertEquals("ada$i@example.net", book.emails("ada $i").single())
+            (System.nanoTime() - start) / 1_000_000
+        }.sorted()
+        // The middle one: a busy machine may hold up a few.
+        assertTrue(took[10] < 50, "took $took ms")
     }
 
     @Test
