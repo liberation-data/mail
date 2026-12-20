@@ -159,7 +159,8 @@ export const PEOPLE: readonly Person[] = [
 const OTHERS = new Map<string, Person>()
 const peopleListeners = new Set<() => void>()
 let peopleChanges = 0
-const samePerson = (a: Person | undefined, b: Person) => a && a.name === b.name && a.email === b.email && a.org === b.org && a.role === b.role && a.hue === b.hue
+/** By every field either has, so one added to Person later counts too. */
+const samePerson = (a: Person | undefined, b: Person) => a && (Object.keys({ ...a, ...b }) as (keyof Person)[]).every(k => a[k] === b[k])
 /** Takes the people named; one who is as before stays the same object, so what shows them isn't drawn again for nothing. */
 export const addPeople = (people: readonly Person[]) => {
   const news = people.filter(p => !samePerson(OTHERS.get(p.id), p))

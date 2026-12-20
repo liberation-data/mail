@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { quotedOriginal } from './compose'
-import { addPeople, knownPeople, ME, person, PEOPLE } from './data'
+import { addPeople, knownPeople, ME, person, PEOPLE, personNamed } from './data'
 import { toThreads } from './source'
 import type { ThreadJson } from './source'
 
@@ -59,5 +59,17 @@ describe('with real mail', () => {
     addPeople([{ id: 'zoe@example.com', name: 'Zoe', email: 'zoe@example.com', hue: 1 }])
     expect(knownPeople().map(p => p.name)).toEqual(['Zoe'])
     expect(PEOPLE).not.toContain(person('tess'))
+  })
+
+  it('someone named anew is who they were only when all that is known of them is the same, whatever is added to it later', () => {
+    const kim = { id: 'kim@example.com', name: 'Kim', email: 'kim@example.com', hue: 3 }
+    addPeople([kim])
+    addPeople([{ ...kim }])
+    expect(personNamed(kim.id)).toBe(kim)
+    const more = { ...kim, pronouns: 'she/her' }
+    addPeople([more])
+    expect(personNamed(kim.id)).toBe(more)
+    addPeople([kim])
+    expect(personNamed(kim.id)).toBe(kim)
   })
 })
