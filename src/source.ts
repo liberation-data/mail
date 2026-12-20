@@ -910,7 +910,7 @@ export async function sendMessage(message: Outgoing, fetcher: typeof fetch = fet
 
 /**
  * Threads a change request names at most. The service changes them one at a time, each a label write and a read-back
- * (20 to 40 quota units) at Gmail's ~35 units a second, and the app gives a request 60 s: 25 end well inside that,
+ * (45 to 60 quota units) at 85 of Gmail's units a second, and the app gives a request 60 s: 25 end well inside that,
  * where the service's own limit, 500, would take minutes and be put back here while Gmail still made them.
  */
 export const CHANGE_CHUNK = 25

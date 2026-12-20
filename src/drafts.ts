@@ -733,7 +733,7 @@ export function composeKeeps(html: string): boolean {
   return kept && !rest.includes('<') && !(SPACED.test(styles) && /[\n\t]| {2}/.test(rest.trimEnd()))
 }
 
-/** A table's cells, each a line of its own: Compose has no tables, and would run 10 and 20 together as 1020. */
+/** A table's cells, each a line of its own: Compose has no tables, and would put a row's on one line. */
 const cellsApart = (html: string) => html.replace(/<t[dh]\b[^>]*>/gi, '$&<div>').replace(/<\/t[dh]>/gi, '</div>$&')
 
 const BLOCK = /^(?:address|article|blockquote|body|center|div|d[dlt]|fig(?:ure|caption)|footer|h[1-6r]|header|li|main|[ou]l|p|pre|section|table|tbody|thead|tfoot|t[rdh]|caption)$/i

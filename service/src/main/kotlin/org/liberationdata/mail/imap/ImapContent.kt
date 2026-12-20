@@ -148,8 +148,8 @@ class ImapContent(
         }
     }
 
-    override fun fetch(m: MessageNode, urgent: Boolean): MessageContent? = onMessage(m) { MimeParts.walk(it) }
+    override fun fetch(m: MessageNode, urgent: () -> Boolean): MessageContent? = onMessage(m) { MimeParts.walk(it) }
 
-    override fun download(m: MessageNode, a: AttachmentNode, urgent: Boolean): ByteArray? =
+    override fun download(m: MessageNode, a: AttachmentNode, urgent: () -> Boolean): ByteArray? =
         onMessage(m) { msg -> MimeParts.find(msg, a.partId ?: return@onMessage null)?.let(MimeParts::bytes) }
 }

@@ -24,6 +24,7 @@ import kotlin.io.path.deleteRecursively
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -103,10 +104,10 @@ class ContentFetcherTest {
         ex.responseBody.use { it.write(bytes) }
     }
 
-    private fun fetcher(store: MailStore, index: SearchIndex? = null, batch: Int = 2, download: () -> Download = { Download.DEFAULT }, free: Long = Long.MAX_VALUE): ContentFetcher {
+    private fun fetcher(store: MailStore, index: SearchIndex? = null, batch: Int = 2, download: () -> Download = { Download.DEFAULT }, free: Long = Long.MAX_VALUE, limiter: RateLimiter = RateLimiter(1e6, burst = 1e6)): ContentFetcher {
         val token = dir.resolve("token.json")
         if (!Files.exists(token)) Files.writeString(token, """{"token":"t","refresh_token":"r","token_uri":"http://127.0.0.1:1/none","client_id":"c","client_secret":"s","expiry":"2999-01-01T00:00:00Z"}""")
-        val gmail = GmailClient(OAuthToken(token), RateLimiter(1e6, burst = 1e6), base = "http://127.0.0.1:${server.address.port}/gmail")
+        val gmail = GmailClient(OAuthToken(token), limiter, base = "http://127.0.0.1:${server.address.port}/gmail")
         return ContentFetcher(GmailContent(gmail), store, ContentFiles(dir.resolve("data")), index, concurrency = 2, batch = batch, log = {}, clock = { now }, download = download, freeSpace = { free })
     }
 
@@ -125,7 +126,159 @@ class ContentFetcherTest {
         val gmail = GmailClient(OAuthToken(token), RateLimiter(1e6, burst = 1e6), base = "http://127.0.0.1:${server.address.port}/gmail")
         val full = json.valueToTree<com.fasterxml.jackson.databind.JsonNode>(mapOf("payload" to Parts.part("", "text/plain", attachmentId = "att-flow", size = 9_000_000, headers = mapOf("Content-Type" to "text/plain; format=flowed"))))
         val m = org.liberationdata.mail.store.MessageNode(id = "x", account = acct, providerId = "mflow", threadId = "t")
-        assertEquals("One two.", GmailContent(gmail).content(m, full, urgent = false).text)
+        assertEquals("One two.", GmailContent(gmail).content(m, full) { false }.text)
+    }
+
+    @Test
+    fun `a message opened while the background has it waits for none of the rest, and is fetched once`() {
+        MailStore(dir.resolve("mail.db")).use { store ->
+            seed(store)
+            // Nothing comes back into the bucket to speak of: the background's first call goes, and its others would wait for hours.
+            fetcher(store, batch = 10, limiter = RateLimiter(0.01, burst = 1000.0, kept = 1000.0)).use { f ->
+                Thread { runCatching { f.backfill(acct) } }.apply { isDaemon = true; start() }
+                val until = System.currentTimeMillis() + 10_000
+                while (fullGets.isEmpty() && System.currentTimeMillis() < until) Thread.sleep(5)
+                // One of these waits for its quota, the others for a thread.
+                val opened = Thread { f.bodiesNow(ages.keys.map { Ids.message(acct, it) }) }.apply { isDaemon = true; start() }
+                opened.join(20_000)
+                assertFalse(opened.isAlive, "still waiting behind the background")
+                // "gone" isn't opened: the background may have it still.
+                assertTrue(store.unbodied(acct, 10).all { it.providerId == "gone" })
+                assertEquals(fullGets.toSet().size, fullGets.size)
+            }
+        }
+    }
+
+    @Test
+    fun `a message the background has fetched and not yet stored is not fetched again when it is opened`() {
+        MailStore(dir.resolve("mail.db")).use { store ->
+            seed(store)
+            // Units for two calls, and the rest of the batch would wait for hours.
+            fetcher(store, batch = 10, limiter = RateLimiter(0.01, burst = 1060.0, kept = 1000.0)).use { f ->
+                val batch = Thread { runCatching { f.backfill(acct) } }.apply { isDaemon = true; start() }
+                // One is answered, and the batch isn't stored until the last is. (Not in yet on a slow machine, it is joined: one fetch too.)
+                waitFor { fullGets.any { it in ages && it != "gone" } }
+                Thread.sleep(500)
+                val first = fullGets.first { it != "gone" }
+                val opened = Thread { f.bodiesNow(ages.keys.filter { it == first }.map { Ids.message(acct, it) }) }.apply { isDaemon = true; start() }
+                opened.join(20_000)
+                assertFalse(opened.isAlive)
+                assertEquals(1, fullGets.count { it == first })
+                assertTrue(batch.isAlive)
+            }
+        }
+    }
+
+    @Test
+    fun `signing out ends a batch at once, and nobody waits for ever for what it had`() {
+        MailStore(dir.resolve("mail.db")).use { store ->
+            seed(store)
+            // A call every 0.6 s: the batch's seven take 4 s and more.
+            var stop = false
+            fetcher(store, batch = 10, limiter = RateLimiter(100.0, burst = 60.0)).use { f ->
+                val run = Thread { f.run({ acct }, { stop }) }.apply { isDaemon = true; start() }
+                waitFor { fullGets.isNotEmpty() }
+                stop = true
+                f.wake()
+                run.join(20_000)
+                assertFalse(run.isAlive)
+                assertTrue(fullGets.size <= 4, "$fullGets")
+            }
+            // Closed while the batch waits for its quota.
+            val asleep = java.util.concurrent.CountDownLatch(2)
+            val limiter = RateLimiter(0.01, burst = 1.0, sleep = { asleep.countDown(); Thread.sleep(it) }).apply { acquire(1) }
+            val f = fetcher(store, batch = 10, limiter = limiter)
+            val batch = Thread { runCatching { f.backfill(acct) } }.apply { isDaemon = true; start() }
+            assertTrue(asleep.await(20, java.util.concurrent.TimeUnit.SECONDS))
+            f.close()
+            batch.join(20_000)
+            assertFalse(batch.isAlive, "still waiting for a fetch that will never be made")
+        }
+    }
+
+    /** Bodies' HTML on the disk, as paths the store gives. */
+    private fun htmlFiles(): Set<String> = Files.walk(dir.resolve("data/bodies")).use { all ->
+        all.filter { it.toString().endsWith(".html.gz") }.map { dir.resolve("data").relativize(it).joinToString("/") }.toList().toSet()
+    }
+
+    @Test
+    fun `a batch that signing out ends stores what it had fetched, so that goes with the account`() {
+        MailStore(dir.resolve("mail.db")).use { store ->
+            // Ended by its stop check, the rest of the batch 0.6 s a call.
+            seed(store)
+            var stop = false
+            fetcher(store, batch = 10, limiter = RateLimiter(100.0, burst = 60.0)).use { f ->
+                val run = Thread { f.run({ acct }, { stop }) }.apply { isDaemon = true; start() }
+                waitFor { htmlFiles().isNotEmpty() }
+                stop = true
+                f.wake()
+                run.join(20_000)
+                assertFalse(run.isAlive)
+            }
+            assertTrue(store.unbodied(acct, 10).isNotEmpty())
+            assertEquals(htmlFiles(), store.removeAccount(acct).filter { it.startsWith("bodies/") }.toSet())
+            dir.resolve("data/bodies").toFile().deleteRecursively()
+            Files.createDirectories(dir.resolve("data/bodies"))
+
+            // Ended by closing, as when a call takes longer than signing out waits: units for three, "gone" one of them.
+            seed(store)
+            val f = fetcher(store, batch = 10, limiter = RateLimiter(0.01, burst = 180.0))
+            val run = Thread { f.run({ acct }, { stop }) }.apply { isDaemon = true }
+            stop = false
+            run.start()
+            waitFor { htmlFiles().size == 2 }
+            Thread.sleep(300)
+            stop = true
+            f.close()
+            f.wake()
+            run.join(20_000)
+            assertFalse(run.isAlive)
+            assertNull(f.progress.lastError)
+            assertEquals(htmlFiles(), store.removeAccount(acct).filter { it.startsWith("bodies/") }.toSet())
+        }
+    }
+
+    @Test
+    fun `a fetch that ends just after closing leaves no files behind, the account gone already or not`() {
+        for (goneFirst in listOf(false, true)) MailStore(dir.resolve("late-$goneFirst.db")).use { store ->
+            seed(store)
+            val fetching = java.util.concurrent.CountDownLatch(1)
+            val answer = java.util.concurrent.CountDownLatch(1)
+            // As an IMAP server's: an interrupt doesn't end a read.
+            val source = object : ContentSource {
+                override fun fetch(m: org.liberationdata.mail.store.MessageNode, urgent: () -> Boolean): org.liberationdata.mail.gmail.MessageContent {
+                    fetching.countDown()
+                    while (true) try { answer.await(); break } catch (_: InterruptedException) { }
+                    val note = org.liberationdata.mail.gmail.MimeAttachment(partId = "1", name = "note.txt", mimeType = "text/plain", size = 4, contentId = null, inline = false, attachmentId = null, data = "note".toByteArray())
+                    return org.liberationdata.mail.gmail.MessageContent(null, "<p>Hello</p>", listOf(note))
+                }
+                override fun download(m: org.liberationdata.mail.store.MessageNode, a: org.liberationdata.mail.store.AttachmentNode, urgent: () -> Boolean): ByteArray? = null
+            }
+            val files = ContentFiles(dir.resolve("late-$goneFirst"))
+            var stop = false
+            val f = ContentFetcher(source, store, files, null, concurrency = 1, batch = 10, log = {})
+            val run = Thread { f.run({ acct }, { stop }) }.apply { isDaemon = true; start() }
+            assertTrue(fetching.await(20, java.util.concurrent.TimeUnit.SECONDS))
+            stop = true
+            f.close()
+            f.wake()
+            if (goneFirst) files.delete(store.removeAccount(acct))
+            answer.countDown()
+            run.join(20_000)
+            assertFalse(run.isAlive)
+            Thread.sleep(300)
+            // As signing out does once the work has ended (Accounts.forgetAccount).
+            files.delete(store.removeAccount(acct))
+            assertEquals(emptyList(), Files.walk(files.root).use { all -> all.filter(Files::isRegularFile).map { it.toString() }.toList() }, "account gone first: $goneFirst")
+        }
+    }
+
+    private fun waitFor(what: () -> Boolean) {
+        val until = System.currentTimeMillis() + 20_000
+        while (!what()) {
+            check(System.currentTimeMillis() < until) { "it never came" }
+            Thread.sleep(5)
+        }
     }
 
     @Test
