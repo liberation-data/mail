@@ -92,11 +92,11 @@ class MadeUpCalls(val time: FakeTime, val limiter: RateLimiter, val quota: MadeU
     var givenUp = 0
         private set
 
-    /** One call, [LATENCY] long once it goes; false when it was given up. */
-    fun call(call: GmailCall, tries: Int = GmailClient.MAX_ATTEMPTS, urgent: () -> Boolean = { true }): Boolean {
+    /** One call, [LATENCY] long once it goes; false when it was given up. [later]: as the limiter has it. */
+    fun call(call: GmailCall, tries: Int = GmailClient.MAX_ATTEMPTS, later: Boolean = false, urgent: () -> Boolean = { true }): Boolean {
         var attempt = 0
         while (true) {
-            limiter.acquire(cost(call), urgent = urgent)
+            limiter.acquire(cost(call), later = later, urgent = urgent)
             val ok = quota.answers(call)
             time.sleep(LATENCY)
             if (ok) {
@@ -118,7 +118,7 @@ class MadeUpCalls(val time: FakeTime, val limiter: RateLimiter, val quota: MadeU
      * The background's way through [n] messages: [batch] at a time, 4 requests at once, the next batch once this one is
      * all in. A batch with a call given up stops it a minute, as the sync does.
      */
-    fun background(call: GmailCall, n: Int, batch: Int, done: () -> Unit = {}) {
+    fun background(call: GmailCall, n: Int, batch: Int, later: Boolean = false, done: () -> Unit = {}) {
         var left = n
         var todo = minOf(batch, left)
         var out = 0
@@ -133,7 +133,7 @@ class MadeUpCalls(val time: FakeTime, val limiter: RateLimiter, val quota: MadeU
                     }
                     todo--
                     out++
-                    if (call(call) { false }) left-- else stopped = true
+                    if (call(call, later = later) { false }) left-- else stopped = true
                     out--
                     if (todo == 0 && out == 0) {
                         if (stopped) time.sleep(60_000)

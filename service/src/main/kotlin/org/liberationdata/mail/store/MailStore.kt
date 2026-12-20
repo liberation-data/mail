@@ -632,6 +632,9 @@ class MailStore(private val file: Path) : AutoCloseable {
         ).bind(mapOf("account" to account, "limit" to limit)).transform(MessageNode::class.java),
     )
 
+    /** How many [unfetched] there are. */
+    fun unfetchedCount(account: String): Long = count("MATCH (m:Message) WHERE m.account = \$a AND m.fetched IS NULL RETURN count(m)", mapOf("a" to account))
+
     /** Messages of [account] the listing [run] didn't see (node ids). */
     fun unlisted(account: String, run: String): List<String> = pm.query(
         QuerySpecification.withStatement(

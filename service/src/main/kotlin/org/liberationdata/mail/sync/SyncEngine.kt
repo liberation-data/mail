@@ -87,6 +87,11 @@ class SyncEngine(
     private val threadingPerRun: Int = 1000,
     /** Deleted messages' files and search entries taken away: see [ForgetMessages]. */
     private val forget: ForgetMessages = { _, _ -> },
+    /** Which account this is, for the log: its place in the list of accounts, never its address. */
+    private val number: () -> Int = { 1 },
+    /** A first sync says in the log how far it is each time it has fetched this many more. */
+    private val logEvery: Int = 2000,
+    private val clock: () -> Long = System::currentTimeMillis,
 ) : MailSync {
     override val progress = Progress()
     override val silentSince get() = gmail.silentSince
@@ -232,7 +237,9 @@ class SyncEngine(
         val pool = Executors.newFixedThreadPool(concurrency)
         val writer = Executors.newSingleThreadExecutor()
         var pending: Future<*>? = null
-        val started = System.currentTimeMillis()
+        val started = clock()
+        val toFetch = store.unfetchedCount(account)
+        var n = 0L
         try {
             // Ids taken this run: the batch being written is still unfetched in the store, and is not taken again.
             val seen = HashSet<String>()
@@ -252,10 +259,13 @@ class SyncEngine(
                     if (gone.isNotEmpty()) write { store.deleteMessages(gone, forget) }
                     if (refused.isNotEmpty()) write { store.markUnfetchable(refused) }
                 }
-                val n = progress.fetchedThisRun.addAndGet(stubs.size.toLong())
-                if (n % 2000 < batchSize) {
-                    val rate = n * 1000.0 / maxOf(1, System.currentTimeMillis() - started)
-                    log("Fetched $n this run (%.1f/s, quota rate %d units/s)".format(rate, gmail.limiter.rate.toInt()))
+                progress.fetchedThisRun.addAndGet(stubs.size.toLong())
+                // Counted from here, as the clock is: the status's count goes on from one round to the next.
+                val before = n
+                n += stubs.size
+                if (n / logEvery > before / logEvery) {
+                    val rate = n * 1000.0 / maxOf(1, clock() - started)
+                    log("Fetched $n headers of account ${number()} this run (%.1f/s since it began), ${maxOf(0, toFetch - n)} left; quota rate ${gmail.limiter.rate.toInt()} units/s".format(rate))
                 }
             }
             pending?.let(::await)
