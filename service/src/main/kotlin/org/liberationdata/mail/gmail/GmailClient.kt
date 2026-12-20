@@ -96,7 +96,8 @@ data class ReplyHeaders(val messageId: String?, val references: List<String>, va
  * jitter, the whole pool paused meanwhile; a 401 refreshes the token once.
  */
 class GmailClient(
-    private val token: OAuthToken,
+    /** Its account's, for whatever else of Google's Mail asks with it: one owner, so two never refresh it side by side. */
+    val token: OAuthToken,
     val limiter: RateLimiter = newLimiter(),
     private val http: HttpClient = HttpClient.newBuilder().version(HttpClient.Version.HTTP_2).connectTimeout(Duration.ofSeconds(20)).build(),
     private val base: String = "https://gmail.googleapis.com/gmail/v1/users/me",

@@ -34,7 +34,7 @@ class CardDavTest {
 
     private fun names(books: Map<String, KeptBook>) = books.values.flatMap { it.cards.values }.mapNotNull { it.card?.name }.sorted()
     private fun FakeCardDav.kinds() = asked.map { a -> "${a.method} ${if (a.method == "PROPFIND") a.depth else Regex("<[DC]:(\\S+)").find(a.body)!!.groupValues[1]}" }.also { asked.clear() }
-    private fun fails(kind: CardDavException.Kind, block: () -> Unit) = assertFailsWith<CardDavException> { block() }.also { assertEquals(kind, it.kind, it.message) }
+    private fun fails(kind: ContactsException.Kind, block: () -> Unit) = assertFailsWith<ContactsException> { block() }.also { assertEquals(kind, it.kind, it.message) }
 
     @Test
     fun `iCloud's shape - from its root to the account's own host, and the cards`() {
@@ -131,7 +131,7 @@ class CardDavTest {
         (1..120).forEach { s.put("$it.vcf", "Person $it", "p$it@example.org") }
         var saved = emptyMap<String, KeptBook>()
         var gets = 0
-        fails(CardDavException.Kind.TROUBLE) {
+        fails(ContactsException.Kind.TROUBLE) {
             // Asked for whole too, and that fails as well.
             s.answer = { a -> if ("multiget" in a.body && ++gets >= 2) FakeCardDav.Reply(500, "x") else null }
             CardDav(iCloud, s.user, s.password, s.http()).read(emptyMap()) { saved = it }
@@ -165,7 +165,7 @@ class CardDavTest {
         s.put("1.vcf", "Person One", "p1@example.org")
         s.put("2.vcf", "Person Two", "p2@example.org")
         s.answer = { a -> if ("multiget" in a.body) FakeCardDav.Reply(207, "<html>") else null }
-        fails(CardDavException.Kind.TROUBLE) { read(s, first) }
+        fails(ContactsException.Kind.TROUBLE) { read(s, first) }
     }
 
     @Test
@@ -183,7 +183,7 @@ class CardDavTest {
         }
         assertEquals(mapOf(s.book to KeptBook(cards = mapOf("${s.book}1.vcf" to KeptCard(card = Card("Ada", emails = listOf("ada@example.org")))))), read(s))
         s.answer = { FakeCardDav.multi("<D:response>" + "<D:href>/a</D:href>".repeat(1_000_000) + "</D:response>") }
-        assertEquals("an answer that isn't what was asked for", fails(CardDavException.Kind.TROUBLE) { read(s) }.message)
+        assertEquals("an answer that isn't what was asked for", fails(ContactsException.Kind.TROUBLE) { read(s) }.message)
     }
 
     @Test
@@ -191,18 +191,18 @@ class CardDavTest {
         val s = fake()
         val at = java.time.ZonedDateTime.now(java.time.ZoneOffset.UTC).plusHours(2)
         s.answer = { FakeCardDav.Reply(429, headers = mapOf("Retry-After" to java.time.format.DateTimeFormatter.RFC_1123_DATE_TIME.format(at))) }
-        assertTrue(fails(CardDavException.Kind.TROUBLE) { read(s) }.retryAfterMillis!! in 7_100_000..7_200_000)
+        assertTrue(fails(ContactsException.Kind.TROUBLE) { read(s) }.retryAfterMillis!! in 7_100_000..7_200_000)
         s.answer = { FakeCardDav.Reply(429, headers = mapOf("Retry-After" to "soon")) }
-        assertEquals(0, fails(CardDavException.Kind.TROUBLE) { read(s) }.retryAfterMillis)
+        assertEquals(0, fails(ContactsException.Kind.TROUBLE) { read(s) }.retryAfterMillis)
     }
 
     @Test
     fun `a password turned down is told at once, and offered once`() {
         val s = fake()
-        fails(CardDavException.Kind.REFUSED) { read(s, password = "wrong") }
+        fails(ContactsException.Kind.REFUSED) { read(s, password = "wrong") }
         assertEquals(1, s.asked.size)
         s.answer = { FakeCardDav.Reply(403) }
-        fails(CardDavException.Kind.REFUSED) { read(s) }
+        fails(ContactsException.Kind.REFUSED) { read(s) }
         assertEquals(2, s.asked.size)
     }
 
@@ -215,16 +215,16 @@ class CardDavTest {
         for (to in elsewhere) {
             val s = fake()
             s.answer = { if (it.path == "/") FakeCardDav.Reply(302, headers = mapOf("Location" to to)) else null }
-            fails(CardDavException.Kind.TROUBLE) { read(s) }
+            fails(ContactsException.Kind.TROUBLE) { read(s) }
             assertEquals(setOf("contacts.icloud.com"), s.asked.map { it.host }.toSet(), to)
             val h = fake()
             h.answer = { if (it.path == h.principal) FakeCardDav.multi(FakeCardDav.item(h.principal, "<C:addressbook-home-set><D:href>$to</D:href></C:addressbook-home-set>")) else null }
-            fails(CardDavException.Kind.TROUBLE) { read(h) }
+            fails(ContactsException.Kind.TROUBLE) { read(h) }
             assertEquals(setOf("contacts.icloud.com"), h.asked.map { it.host }.toSet(), to)
         }
         val round = fake()
         round.answer = { FakeCardDav.Reply(301, headers = mapOf("Location" to "/again")) }
-        fails(CardDavException.Kind.TROUBLE) { read(round) }
+        fails(ContactsException.Kind.TROUBLE) { read(round) }
         assertTrue(round.asked.size <= 12)
         fun ok(p: CardDavPlace, url: String) = p.allowed(URI.create(url))
         for (url in listOf("https://contacts.icloud.com/", "https://p42-contacts.icloud.com:443/1/", "https://P7-Contacts.iCloud.com/", "https://p201-contacts.icloud.com.cn/")) assertTrue(ok(iCloud, url), url)
@@ -254,7 +254,7 @@ class CardDavTest {
         for (b in bad) {
             val s = fake()
             s.answer = { FakeCardDav.Reply(207, b) }
-            fails(CardDavException.Kind.TROUBLE) { read(s) }
+            fails(ContactsException.Kind.TROUBLE) { read(s) }
         }
         Files.delete(dir)
         val s = fake()
@@ -263,9 +263,9 @@ class CardDavTest {
         s.put("2.vcf", "Bo", "bo@example.org")
         s.forgottenBefore = 100
         s.answer = { a -> if (a.method == "PROPFIND" && a.path == s.book) FakeCardDav.multi("") else null }
-        fails(CardDavException.Kind.TROUBLE) { read(s, first) }
+        fails(ContactsException.Kind.TROUBLE) { read(s, first) }
         s.answer = { a -> if (a.path == s.homePath) FakeCardDav.multi("") else null }
-        fails(CardDavException.Kind.TROUBLE) { read(s, first) }
+        fails(ContactsException.Kind.TROUBLE) { read(s, first) }
         // An address book truly emptied is empty.
         s.answer = null
         s.remove("1.vcf")
@@ -286,7 +286,7 @@ class CardDavTest {
         // The last one removed, and a server that then says nothing at all.
         s.remove("1.vcf")
         s.answer = { a -> if (a.path == s.book) FakeCardDav.multi("") else null }
-        fails(CardDavException.Kind.TROUBLE) { read(s, first, at = zoho) }
+        fails(ContactsException.Kind.TROUBLE) { read(s, first, at = zoho) }
         s.answer = null
         assertEquals(emptyList(), names(read(s, first, at = zoho)))
     }
@@ -294,7 +294,7 @@ class CardDavTest {
     /** Reads as Mail does: what was saved of a reading that failed is what the next one starts from. Gives what is kept after [times]. */
     private fun readings(s: FakeCardDav, kept: Map<String, KeptBook>, times: Int, at: CardDavPlace = zoho, http: DavHttp = s.http()): Map<String, KeptBook> {
         var now = kept
-        repeat(times) { runCatching { now = CardDav(at, s.user, s.password, http).read(now) { now = it } }.onFailure { if (it !is CardDavException) throw it } }
+        repeat(times) { runCatching { now = CardDav(at, s.user, s.password, http).read(now) { now = it } }.onFailure { if (it !is ContactsException) throw it } }
         return now
     }
 
@@ -348,7 +348,7 @@ class CardDavTest {
             val first = read(s, at = zoho)
             s.put("4.vcf", "Di", "di@example.org")
             s.answer = { a -> if (a.method == "PROPFIND" && a.depth == "1" && a.path == s.book) FakeCardDav.multi(list.replace("BOOK", s.book)) else null }
-            fails(CardDavException.Kind.TROUBLE) { read(s, first, zoho) }
+            fails(ContactsException.Kind.TROUBLE) { read(s, first, zoho) }
         }
     }
 
@@ -372,7 +372,7 @@ class CardDavTest {
         // None of them, at first: trouble, not an address book with no one in it.
         val s = three()
         s.answer = { a -> if ("multiget" in a.body) FakeCardDav.multi("") else null }
-        fails(CardDavException.Kind.TROUBLE) { read(s, at = zoho) }
+        fails(ContactsException.Kind.TROUBLE) { read(s, at = zoho) }
     }
 
     @Test
@@ -468,7 +468,7 @@ class CardDavTest {
         (1..500).forEach { s.put("$it.vcf", "Person $it Berg", "p$it@example.org") }
         s.kinds()
         s.answer = { a -> if ("multiget" in a.body) FakeCardDav.Reply(207, "<html>") else null }
-        fails(CardDavException.Kind.TROUBLE) { read(s, first) }
+        fails(ContactsException.Kind.TROUBLE) { read(s, first) }
         assertTrue(s.asked.size <= 410, "${s.asked.size}")
         // All but one of each fifty: what is read is kept, and the next reading goes on from there.
         s.kinds()
@@ -484,7 +484,7 @@ class CardDavTest {
             if ("sync-collection" in a.body) FakeCardDav.multi("${FakeCardDav.item("${s.book}x${++page}.vcf", "<D:getetag>1</D:getetag>")}<D:response><D:href>${s.book}</D:href><D:status>HTTP/1.1 507 Insufficient Storage</D:status></D:response><D:sync-token>x$page</D:sync-token>")
             else if ("multiget" in a.body) FakeCardDav.multi(Regex("x\\d+\\.vcf").findAll(a.body).joinToString("") { FakeCardDav.item(s.book + it.value, "<C:address-data>BEGIN:VCARD\nFN:X\nEND:VCARD</C:address-data>") }) else null
         }
-        fails(CardDavException.Kind.TROUBLE) { read(s, first) }
+        fails(ContactsException.Kind.TROUBLE) { read(s, first) }
         assertTrue(s.asked.size <= 2_500, "${s.asked.size}")
     }
 
@@ -493,16 +493,16 @@ class CardDavTest {
         val s = fake()
         val large = "<a>" + "x".repeat(33 * 1024 * 1024)
         s.answer = { FakeCardDav.Reply(207, large) }
-        fails(CardDavException.Kind.TROUBLE) { read(s) }
+        fails(ContactsException.Kind.TROUBLE) { read(s) }
         s.answer = { FakeCardDav.Reply(207, "x", delay = 3_000) }
         val began = System.nanoTime()
-        fails(CardDavException.Kind.UNREACHABLE) { read(s, http = s.http(Duration.ofMillis(300))) }
+        fails(ContactsException.Kind.UNREACHABLE) { read(s, http = s.http(Duration.ofMillis(300))) }
         assertTrue(Duration.ofNanos(System.nanoTime() - began) < Duration.ofSeconds(2))
         s.answer = { FakeCardDav.Reply(503, headers = mapOf("Retry-After" to "120")) }
-        assertEquals(120_000, fails(CardDavException.Kind.TROUBLE) { read(s) }.retryAfterMillis)
+        assertEquals(120_000, fails(ContactsException.Kind.TROUBLE) { read(s) }.retryAfterMillis)
         val http = s.http()
         s.close()
-        fails(CardDavException.Kind.UNREACHABLE) { read(s, http = http) }
+        fails(ContactsException.Kind.UNREACHABLE) { read(s, http = http) }
     }
 
     @Test
@@ -525,7 +525,7 @@ class CardDavTest {
         val said = ArrayList<String>()
         for (r in listOf(FakeCardDav.Reply(500, s.user), FakeCardDav.Reply(401), FakeCardDav.Reply(302, headers = mapOf("Location" to "https://evil.example/1234567/${s.user}")), FakeCardDav.Reply(207, "<${s.user}"))) {
             s.answer = { r }
-            said += assertFailsWith<CardDavException> { read(s) }.toString()
+            said += assertFailsWith<ContactsException> { read(s) }.toString()
         }
         for (secret in listOf(s.user, "ada", "1234567", s.password, "evil", "https")) assertFalse(said.any { secret in it }, "$secret in $said")
     }
@@ -549,8 +549,10 @@ class CardDavTest {
         assertTrue(files.size >= 5)
         val writes = Regex("""\b(PUT|POST|DELETE|PROPPATCH|PATCH|MKCOL|MOVE|COPY|LOCK|ACL)\b|HttpRequest\.BodyPublishers\.ofFile""")
         for (f in files) assertNull(writes.find(f.readText())?.value, f.fileName.toString())
-        // The one place a method is given to the JDK's client takes it from those two.
+        // The one place a method is given to the JDK's client takes it from those two; the one other request there is, Google's, is a GET.
         assertEquals(1, files.sumOf { f -> Regex("""\.method\(""").findAll(f.readText()).count() })
+        assertEquals(1, files.sumOf { f -> Regex("""\.GET\(\)""").findAll(f.readText()).count() })
+        assertEquals(2, files.sumOf { f -> Regex("""HttpRequest\.newBuilder""").findAll(f.readText()).count() })
     }
 
     companion object {

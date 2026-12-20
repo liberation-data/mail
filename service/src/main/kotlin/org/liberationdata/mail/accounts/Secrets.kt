@@ -150,8 +150,9 @@ class SignIns(private val secrets: Secrets) {
 
     /** A new sign-in: replaces any, and ends every earlier holder's right to write. */
     @Synchronized fun put(email: String, token: String) {
-        versions.merge(email, 1L, Long::plus)
+        // Kept first: one the keyring won't take leaves the sign-in before, and its holders, as they were.
         secrets.put(email, token)
+        versions.merge(email, 1L, Long::plus)
     }
 
     /** Puts [token] only if [email] has no sign-in (moving an old token file in); true if it did. */

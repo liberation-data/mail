@@ -55,22 +55,28 @@ object VCards {
         fun all(name: String) = properties.filter { it.name == name }
         // A group, or a distribution list: not a person, and its members are cards of their own.
         if ((all("KIND") + all("X-ADDRESSBOOKSERVER-KIND")).any { it.value.trim().equals("group", ignoreCase = true) }) return null
-        val emails = all("EMAIL").mapNotNull { address(it.value) }.distinct().take(MOST_EMAILS)
-        val organisations = all("ORG").mapNotNull { plain(parts(it.value, ';').firstOrNull().orEmpty()) }
-        val nicknames = all("NICKNAME").flatMap { parts(it.value, ',') }.mapNotNull(::plain)
-        val names = all("FN").mapNotNull { plain(unescape(it.value)) } + listOfNotNull(all("N").firstOrNull()?.let { structured(it.value) })
-        val name = names.firstOrNull() ?: nicknames.firstOrNull() ?: organisations.firstOrNull()
-        return Card(name, (names + nicknames + organisations).filter { it != name }.distinct().take(MOST_ALIASES), emails)
+        return card(
+            names = all("FN").map { unescape(it.value) } + listOfNotNull(all("N").firstOrNull()?.let { structured(it.value) }),
+            nicknames = all("NICKNAME").flatMap { parts(it.value, ',') },
+            organisations = all("ORG").map { parts(it.value, ';').firstOrNull().orEmpty() },
+            emails = all("EMAIL").map { unescape(it.value) },
+        )
+    }
+
+    /** A card from what an address book holds of someone, vCard or not: the best name first in each, and only what Mail can show and send to. */
+    internal fun card(names: List<String>, nicknames: List<String> = emptyList(), organisations: List<String>, emails: List<String>): Card {
+        val called = (names.mapNotNull(::plain) + nicknames.mapNotNull(::plain) + organisations.mapNotNull(::plain)).distinct()
+        return Card(called.firstOrNull(), called.drop(1).take(MOST_ALIASES), emails.mapNotNull(::address).distinct().take(MOST_EMAILS))
     }
 
     /** N's parts in the order a name is said: family;given;middle;before;after. */
-    private fun structured(value: String): String? {
+    private fun structured(value: String): String {
         val (family, given, middle) = parts(value, ';', unescape = false).map { parts(it, ',').joinToString(" ") }.let { p -> List(3) { p.getOrElse(it) { "" } } }
-        return plain(listOf(given, middle, family).joinToString(" "))
+        return listOf(given, middle, family).joinToString(" ")
     }
 
     private fun address(value: String): String? {
-        val email = unescape(value).trim().let { if (it.startsWith("mailto:", ignoreCase = true)) it.drop(7) else it }.lowercase()
+        val email = value.trim().let { if (it.startsWith("mailto:", ignoreCase = true)) it.drop(7) else it }.lowercase()
         return email.takeIf { it.length <= 254 && usable(it) }
     }
 

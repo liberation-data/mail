@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpServer
+import org.liberationdata.mail.contacts.GoogleContacts
 import org.liberationdata.mail.gmail.OAuthToken
 import java.net.InetAddress
 import java.net.InetSocketAddress
@@ -58,7 +59,8 @@ class SignInFailed(message: String, cause: Throwable? = null) : Exception(messag
  * to this sign-in, and a random state turns away any other request to the listener. One sign-in at a time: a new one
  * ends the one before.
  *
- * Mail asks for `gmail.modify`: read, send, label and move to Trash, but not delete for good or change settings.
+ * Mail asks for `gmail.modify`: read, send, label and move to Trash, but not delete for good or change settings. Seeing
+ * the account's contacts too is asked for only when someone turns that on for it ([start]'s contactsOf).
  */
 class GoogleSignIn(
     private val client: OAuthClient,
@@ -71,7 +73,29 @@ class GoogleSignIn(
     private val random = SecureRandom()
     private var current: Attempt? = null
 
-    private inner class Attempt(val server: HttpServer, val done: (Result<SignedIn>) -> Unit) {
+    /** What is asked of Google: [contactsOf] null, a sign-in; else that this account's contacts may be read as well as its mail. */
+    private class Ask(val contactsOf: String?) {
+        val scopes = if (contactsOf == null) SCOPES else SCOPES + GoogleContacts.SCOPE
+        val refused = if (contactsOf == null) "Google wasn't given permission, so Mail isn't signed in." else "Google wasn't given permission, so this account's contacts stay off. Its mail works as before."
+
+        /** Google lets a person untick permissions: without the mail's, Mail can't read or send, so its sign-in isn't taken. */
+        fun check(granted: List<String>) {
+            if (contactsOf == null) {
+                if (SCOPES.any { it !in granted }) throw SignInFailed("Mail needs permission to read and send your Gmail. Sign in again and leave that box ticked.")
+            } else if (scopes.any { it !in granted }) {
+                throw SignInFailed("Google wasn't given both permissions, so this account's contacts stay off. Its mail works as before. To suggest its people, turn this on again and leave both boxes ticked.")
+            }
+        }
+
+        fun check(email: String) {
+            if (contactsOf != null && !email.equals(contactsOf, ignoreCase = true)) throw SignInFailed("That was another Google account, so nothing was changed. Turn this on again and choose $contactsOf.")
+        }
+
+        fun done(email: String) = if (contactsOf == null) "Mail is signed in as $email. You can close this tab and go back to Mail."
+        else "Google has given its permission. You can close this tab and go back to Mail."
+    }
+
+    private inner class Attempt(val server: HttpServer, val ask: Ask, val done: (Result<SignedIn>) -> Unit) {
         @Volatile var finished = false
 
         fun finish(result: Result<SignedIn>) {
@@ -89,17 +113,24 @@ class GoogleSignIn(
 
     /**
      * Starts a sign-in and gives the address of Google's page, for the app to open in the browser. [done] is told once:
-     * signed in, or why not (turned down, timed out, ended by a newer sign-in).
+     * signed in, or why not (turned down, timed out, ended by a newer sign-in or [cancel]).
+     *
+     * [contactsOf]: an account signed in to already, whose contacts Mail would read too. Google has no way for an installed
+     * app to add a permission to those it has ("Incremental authorization is not supported for installed apps",
+     * https://developers.google.com/identity/protocols/oauth2/native-app), so both are asked for, and what comes is a
+     * sign-in of its own: whole, for the same address and with both permissions, or a failure. Until whoever asked
+     * keeps it, the one Mail has is as it was.
      */
     @Synchronized
-    fun start(done: (Result<SignedIn>) -> Unit): String {
+    fun start(contactsOf: String? = null, done: (Result<SignedIn>) -> Unit): String {
         current?.finish(Result.failure(SignInFailed("A newer sign-in took its place.")))
         val state = token(32)
         val verifier = token(48)
         val challenge = b64(MessageDigest.getInstance("SHA-256").digest(verifier.toByteArray(StandardCharsets.US_ASCII)))
         val server = HttpServer.create(InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0)
         val redirect = "http://127.0.0.1:${server.address.port}/"
-        val attempt = Attempt(server, done)
+        val ask = Ask(contactsOf)
+        val attempt = Attempt(server, ask, done)
         server.executor = Executors.newSingleThreadExecutor { Thread(it, "sign-in").apply { isDaemon = true } }
         server.createContext("/") { ex -> answer(ex, attempt, state, verifier, redirect) }
         server.start()
@@ -110,14 +141,20 @@ class GoogleSignIn(
             "client_id" to client.clientId,
             "redirect_uri" to redirect,
             "response_type" to "code",
-            "scope" to SCOPES.joinToString(" "),
+            "scope" to ask.scopes.joinToString(" "),
             "state" to state,
             "code_challenge" to challenge,
             "code_challenge_method" to "S256",
             // A refresh token, so Mail stays signed in; and a choice of account each time, for Add Account.
             "access_type" to "offline",
-            "prompt" to "select_account consent",
+            *if (contactsOf == null) arrayOf("prompt" to "select_account consent") else arrayOf("prompt" to "consent", "login_hint" to contactsOf),
         )
+    }
+
+    /** Ends the sign-in under way, if there is one: Google's answer to it, should it still come, is for no one. */
+    @Synchronized
+    fun cancel() {
+        current?.finish(Result.failure(SignInFailed("The sign-in was cancelled.")))
     }
 
     private fun answer(ex: HttpExchange, attempt: Attempt, state: String, verifier: String, redirect: String) {
@@ -129,12 +166,13 @@ class GoogleSignIn(
                 return page(ex, 400, "This isn't a sign-in Mail is waiting for.")
             }
             val result = runCatching {
-                q["error"]?.let { throw SignInFailed(if (it == "access_denied") "Google wasn't given permission, so Mail isn't signed in." else "Google said no ($it).") }
+                q["error"]?.let { throw SignInFailed(if (it == "access_denied") attempt.ask.refused else "Google said no ($it).") }
                 val code = q["code"] ?: throw SignInFailed("Google's answer had no sign-in code.")
-                exchange(code, verifier, redirect)
+                // Cancelled while Google was asked: the page doesn't say it went through.
+                exchange(code, verifier, redirect, attempt.ask).also { if (attempt.finished) throw SignInFailed("The sign-in was cancelled.") }
             }
             result.fold(
-                { page(ex, 200, "Mail is signed in as ${it.email}. You can close this tab and go back to Mail.") },
+                { page(ex, 200, attempt.ask.done(it.email)) },
                 { page(ex, 400, (it as? SignInFailed)?.message ?: "Mail couldn't finish signing in. Go back to Mail and try again.") },
             )
             result.recoverCatching { throw if (it is SignInFailed) it else SignInFailed("Mail couldn't finish signing in. Try again in a moment.", it) }
@@ -142,7 +180,7 @@ class GoogleSignIn(
         attempt.finish(outcome)
     }
 
-    private fun exchange(code: String, verifier: String, redirect: String): SignedIn {
+    private fun exchange(code: String, verifier: String, redirect: String, ask: Ask): SignedIn {
         val res = http.send(
             HttpRequest.newBuilder(URI.create(client.tokenUri))
                 .timeout(Duration.ofSeconds(30))
@@ -161,12 +199,12 @@ class GoogleSignIn(
         // Google's error names the error and holds no secret; what was sent isn't shown.
         if (res.statusCode() != 200) throw SignInFailed("Google didn't accept the sign-in (HTTP ${res.statusCode()} ${errorOf(res.body())}). Try again.")
         val body = json.readTree(res.body())
-        val refresh = body.path("refresh_token").asText("").ifEmpty { throw SignInFailed("Google gave no lasting sign-in. Try again.") }
+        val refresh = body.path("refresh_token").asText("").ifEmpty { throw SignInFailed("Google gave no lasting sign-in, so nothing was changed. Try again.") }
         val access = body.path("access_token").asText("")
         val granted = body.path("scope").asText("").split(' ').filter(String::isNotEmpty)
-        // Google lets a person untick permissions: without this one, Mail can't read or send.
-        if (SCOPES.any { it !in granted }) throw SignInFailed("Mail needs permission to read and send your Gmail. Sign in again and leave that box ticked.")
+        ask.check(granted)
         val email = profileEmail(access)
+        ask.check(email)
         val token = json.createObjectNode()
             .put("token", access)
             .put("refresh_token", refresh)

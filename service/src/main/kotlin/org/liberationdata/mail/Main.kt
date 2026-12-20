@@ -146,7 +146,7 @@ fun main(args: Array<String>) {
                 sync = "--no-sync" !in opts,
                 log = ::say,
                 firstPages = firstPages,
-                // iCloud's and Zoho's address books, read only, once the window's first pages are out (#163).
+                // iCloud's, Zoho's and Google's address books, read only, once the window's first pages are out (#163, #178).
                 addressBooks = AddressBooks(dataDir.resolve("contacts"), log = ::say, startAfter = { firstPages.await(it) }),
             )
             // A sign-in from before the app could sign in (token.json) moves into the keyring, once.
