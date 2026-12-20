@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useReducer, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useReducer, useState } from 'react'
 import type { ReactNode } from 'react'
 import { createDesk, DeskCommands, focusedId, isHostWindow, isInstalledApp, localLayoutStore, matchesShortcut, parseShortcut, windowType, WINDOW_SIZES } from '@liberation-data/desk'
 import type { HostWindow } from '@liberation-data/desk'
@@ -159,8 +159,8 @@ const AppCommands = { compose: Commands.compose, showMail: 'mail.showMail', clos
 
 /**
  * The desktop app's real window, when it has no title bar of the system's (desk issue): on Linux the menu bar is its
- * frame, dragging it and drawing its controls, and the main window inside has no frame of its own. A Mac keeps its
- * system menu bar, and in a browser tab there is no such window.
+ * frame, dragging it and drawing its controls, and the main window inside has no frame of its own. A Mac draws its
+ * own controls (macWindow), and in a browser tab there is no such window.
  */
 const nativeWindow: HostWindow | null = (() => {
   const native = (globalThis as { mailNative?: { platform?: unknown; window?: unknown } }).mailNative
@@ -174,6 +174,12 @@ const nativeWindow: HostWindow | null = (() => {
 const nativeMenus: MenuHost | null = (() => {
   const native = (globalThis as { mailNative?: { platform?: unknown; menus?: MenuHost } }).mailNative
   return native?.platform === 'darwin' && native.menus ? native.menus : null
+})()
+
+/** On a Mac, the app's real window, whose own controls are over the mailboxes' first row (windowBar, electron/start-up.cjs). */
+const macWindow: HostWindow | null = (() => {
+  const native = (globalThis as { mailNative?: { platform?: unknown; window?: unknown } }).mailNative
+  return nativeMenus && isHostWindow(native?.window) ? native.window : null
 })()
 
 /** The desktop app's window, on every platform: closing the main window closes it, not only what it shows. */
@@ -247,7 +253,6 @@ function MailMenuBar() {
   useCommand(AppCommands.showMail, () => desk.open('mail'), { at: 'app' })
   // A Mail window in front answers first, starting from the account it shows; anywhere else, a plain new message.
   useCommand(AppCommands.compose, () => compose('new'), { at: 'app' })
-  // Commands, not menu actions, as Desk binds only a command's key.
   useCommand(AppCommands.closeMain, () => closeNative()?.(), { at: 'app' })
   useCommand(AppCommands.minimizeMain, () => nativeWindow?.minimize(), { at: 'app' })
   const getMail = useGetMail()
@@ -588,7 +593,22 @@ const APP: DeskApp = {
 
 desk.open('mail')
 
+/** Says how far the page is zoomed (View ▸ Zoom In), for the room a Mac's own window controls take, which zoom leaves alone. */
+function useZoomUnderControls(): void {
+  useLayoutEffect(() => {
+    if (!macWindow) return
+    const zoom = (globalThis as { mailNative?: { zoom?: () => number } }).mailNative?.zoom
+    if (!zoom) return
+    // Zooming changes how many of the page's pixels the window holds, so it resizes the page.
+    const tell = () => document.documentElement.style.setProperty('--mail-zoom', String(zoom()))
+    tell()
+    addEventListener('resize', tell)
+    return () => removeEventListener('resize', tell)
+  }, [])
+}
+
 export function App() {
+  useZoomUnderControls()
   const limits = useCallback((id: string) => LIMITS[windowType(id) as Kind] ?? null, [])
   return (
     <DeskShell desk={desk} app={APP}>
@@ -601,6 +621,7 @@ export function App() {
             title={title}
             limits={limits}
             {...(bareMain ? { bare: isMainWindow } : {})}
+            {...(macWindow ? { frame: macWindow, className: 'mail-stage' } : {})}
             renderWindow={renderWindow}
             empty={
               <div className="desk-on-wallpaper empty">

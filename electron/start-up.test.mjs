@@ -5,7 +5,7 @@ import { ORIGIN, appHandler } from './app-protocol.cjs'
 import { createDraftFlush } from './draft-flush.cjs'
 import {
   LINUX_EDGE, PAINT_WAIT_MS, SPLASH_FADE_MS, SPLASH_PAGE, SPLASH_SIZE, askGoneOn, bringForward, fadeSteps, goneQuestion, handOver, oneStart, pageStep, reopenAt, showWhenPainted, shownPage,
-  splashEdge, splashOptions, splashPosition, splashUrl, startUp, watchSplash,
+  splashEdge, splashOptions, splashPosition, splashUrl, startUp, watchSplash, windowBar,
 } from './start-up.cjs'
 import { exitedBeforeAnswer } from './service.cjs'
 
@@ -533,5 +533,13 @@ describe('the splash’s page', () => {
     expect(res.status).toBe(200)
     expect(res.headers.get('content-security-policy')).toContain("default-src 'self'")
     expect(await res.text()).toContain('/src/start.tsx')
+  })
+})
+
+describe('the top of Mail’s window (windowBar)', () => {
+  it('is the page’s on Linux, shares the first row with a Mac’s own controls, and is the system’s on Windows', () => {
+    expect(windowBar('linux')).toEqual({ titleBarStyle: 'hidden' })
+    expect(windowBar('darwin')).toMatchObject({ titleBarStyle: 'hiddenInset' })
+    expect(windowBar('win32')).toEqual({})
   })
 })
