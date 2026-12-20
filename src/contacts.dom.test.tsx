@@ -81,6 +81,122 @@ describe('an account’s contacts', () => {
     expect(document.body.textContent).not.toContain('didn’t let Mail read')
   })
 
+  /* Google's (#178): off until asked for, and asked for in the browser. */
+  describe('a Google account’s', () => {
+    let signIn: { state: string; contacts?: string | null; error?: string } | null
+    let google: { on: boolean; problem: string | null; ask: boolean }
+    let deletes: string[]
+    const startSignIn = vi.fn(async () => {
+      signIn = { state: 'waiting', contacts: 'gmail:ada@example.org' }
+      return { ok: true }
+    })
+    beforeEach(() => {
+      signIn = null
+      google = { on: false, problem: null, ask: true }
+      deletes = []
+      startSignIn.mockClear()
+      vi.stubGlobal('mailNative', { startSignIn, accountsChanged() {} })
+      vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+        if (init?.method === 'DELETE') {
+          deletes.push(url)
+          signIn = { state: 'cancelled', contacts: 'gmail:ada@example.org' }
+          return Response.json({})
+        }
+        if (init?.method === 'PUT') {
+          puts.push({ url, body: JSON.parse(init.body as string) })
+          google = { ...google, on: (puts.at(-1)!.body as { contacts: boolean }).contacts }
+          return Response.json({})
+        }
+        if (url === '/api/accounts')
+          return Response.json({ accounts: [{ id: 'gmail:ada@example.org', email: 'ada@example.org', name: null, state: 'signed-in', provider: 'gmail', contacts: google }], canSignIn: true, signIn })
+        return Response.json({ ownRepliesRead: true, name: null })
+      }))
+    })
+    const on = (toggle: HTMLElement) => toggle.getAttribute('aria-checked') ?? String((toggle as HTMLInputElement).checked)
+    const soon = { timeout: 3000 }
+
+    it('are off, and turning them on asks Google in the browser, and says when it did', async () => {
+      const toggle = await open()
+      expect(on(toggle)).toBe('false')
+      expect(document.body.textContent).toContain('It never changes them in Google Contacts. Turning it on asks for Google’s permission in your browser.')
+      fireEvent.click(toggle)
+      await screen.findByText('Allow it in your browser, and tick both boxes there: its mail and its contacts. Mail is waiting for Google.')
+      expect(startSignIn).toHaveBeenCalledWith('gmail:ada@example.org')
+      expect(on(toggle)).toBe('true')
+      expect(puts).toEqual([])
+      google = { on: true, problem: null, ask: false }
+      signIn = { state: 'signed-in', contacts: 'gmail:ada@example.org' }
+      await screen.findByText('Google gave its permission. Mail is reading these contacts now.', undefined, soon)
+      expect(on(toggle)).toBe('true')
+      expect(document.body.textContent).toContain('Google’s permission lasts until you sign out.')
+      fireEvent.click(toggle)
+      await waitFor(() => expect(puts).toEqual([{ url: '/api/accounts/gmail%3Aada%40example.org', body: { contacts: false } }]))
+      await waitFor(() => expect(on(toggle)).toBe('false'))
+      expect(deletes).toEqual([])
+      expect(document.body.textContent).not.toContain('Google gave its permission')
+    })
+
+    it('refused there, go back off and say why', async () => {
+      const toggle = await open()
+      fireEvent.click(toggle)
+      await screen.findByText(/^Allow it in your browser/)
+      signIn = { state: 'failed', contacts: 'gmail:ada@example.org', error: 'Google wasn’t given permission, so this account’s contacts stay off. Its mail works as before.' }
+      expect((await screen.findByRole('alert', undefined, soon)).textContent).toContain('contacts stay off')
+      expect(on(toggle)).toBe('false')
+      expect(puts).toEqual([])
+    })
+
+    it('given up with Cancel, or the switch, end it in the service too', async () => {
+      const toggle = await open()
+      for (const giveUp of [() => fireEvent.click(screen.getByRole('button', { name: 'Cancel' })), () => fireEvent.click(toggle)]) {
+        deletes = []
+        fireEvent.click(toggle)
+        await screen.findByText(/^Allow it in your browser/)
+        giveUp()
+        await waitFor(() => expect(deletes).toEqual(['/api/accounts/sign-in?contacts=gmail%3Aada%40example.org']))
+        expect(screen.queryByText(/^Allow it in your browser/)).toBeNull()
+        expect(on(toggle)).toBe('false')
+      }
+      expect(puts).toEqual([])
+    })
+
+    it('with the permission given already, are just turned on', async () => {
+      google.ask = false
+      const toggle = await open()
+      fireEvent.click(toggle)
+      await waitFor(() => expect(puts).toHaveLength(1))
+      expect(startSignIn).not.toHaveBeenCalled()
+    })
+
+    it('say when the permission was taken back, and when this copy of Mail can’t read them', async () => {
+      google.problem = 'refused'
+      const toggle = await open()
+      expect(on(toggle)).toBe('false')
+      expect(document.body.textContent).toContain('Mail no longer has Google’s permission to read this account’s contacts, so this was turned off. Turn it on to ask again. Its mail still works.')
+      // The mail's sign-in is fine: there is nothing to sign in to again.
+      expect(screen.queryByRole('button', { name: 'Sign in again…' })).toBeNull()
+      google = { on: true, problem: 'unavailable', ask: false }
+      const { refreshAccounts } = await import('./accounts')
+      await refreshAccounts()
+      await screen.findByText(/^Google Contacts isn’t set up for this copy of Mail yet/)
+    })
+
+    it('are told of when signing out, while they are on', async () => {
+      google = { on: true, problem: null, ask: false }
+      await open()
+      fireEvent.click(screen.getByRole('button', { name: 'Sign out…' }))
+      await screen.findByText(/^Its mail and contacts on this computer are removed/)
+    })
+
+    it('a sign-in waiting isn’t told another’s end', async () => {
+      const { signIn: start } = await import('./accounts')
+      const waiting = start(fetch, async () => {})
+      signIn = { state: 'signed-in', contacts: 'gmail:ada@example.org' }
+      startSignIn.mockClear()
+      expect(await waiting).toEqual({ cancelled: true })
+    })
+  })
+
   it('signing out says its contacts go too', async () => {
     await open()
     fireEvent.click(screen.getAllByRole('button', { name: 'Sign out…' })[0]!)

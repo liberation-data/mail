@@ -9,6 +9,7 @@ import { Icon } from './icons'
 import {
   addImapAccount,
   appPasswordPage,
+  cancelContacts,
   contactsHelp,
   contactsPlace,
   contactsProblem,
@@ -29,35 +30,41 @@ import {
 } from './accounts'
 import type { AccountJson, ImapField, ImapForm, ImapService, Preferences, Security } from './accounts'
 
-/** Signing in, as one button: waiting on the browser, and what went wrong. Shared by first run and Add account. */
-function useSignIn() {
-  const [phase, setPhase] = useState<{ k: 'idle' } | { k: 'waiting' } | { k: 'failed'; error: string }>({ k: 'idle' })
+/**
+ * Signing in, as one button: waiting on the browser, and what went wrong. Shared by first run and Add account, and,
+ * with an account's id, by its contacts' switch: Google is asked to let Mail read them too.
+ */
+function useSignIn(contacts?: string) {
+  const [phase, setPhase] = useState<{ k: 'idle' } | { k: 'waiting' } | { k: 'allowed' } | { k: 'failed'; error: string }>({ k: 'idle' })
   // Each attempt's own flag: Cancel stops the one waiting, and a later attempt isn't stopped by an earlier Cancel.
   const attempt = useRef<{ cancelled: boolean } | null>(null)
   const start = async () => {
     const mine = { cancelled: false }
     attempt.current = mine
     setPhase({ k: 'waiting' })
-    const done = await signIn(fetch, undefined, () => mine.cancelled)
+    const done = await signIn(fetch, undefined, () => mine.cancelled, contacts)
     if (attempt.current !== mine) return
-    setPhase(done.error ? { k: 'failed', error: done.error } : { k: 'idle' })
+    setPhase(done.error ? { k: 'failed', error: done.error } : contacts && !done.cancelled ? { k: 'allowed' } : { k: 'idle' })
   }
   const cancel = () => {
     if (attempt.current) attempt.current.cancelled = true
     attempt.current = null
     setPhase({ k: 'idle' })
+    // Ended in the service too: the switch was turned back, so a yes in the browser after that must not turn it on.
+    if (contacts && phase.k === 'waiting') void cancelContacts(contacts)
   }
   return { phase, start, cancel }
 }
 
-function SignInStatus({ phase, onCancel }: { readonly phase: ReturnType<typeof useSignIn>['phase']; readonly onCancel: () => void }) {
+function SignInStatus({ phase, onCancel, waiting = 'Finish signing in in your browser. Mail is waiting for Google.' }: { readonly phase: ReturnType<typeof useSignIn>['phase']; readonly onCancel: () => void; readonly waiting?: string }) {
   if (phase.k === 'waiting')
     return (
       <div className="signin-waiting">
-        <p className="signin-status" role="status">Finish signing in in your browser. Mail is waiting for Google.</p>
+        <p className="signin-status" role="status">{waiting}</p>
         <Button size="small" onClick={onCancel}>Cancel</Button>
       </div>
     )
+  if (phase.k === 'allowed') return <p className="signin-status" role="status">Google gave its permission. Mail is reading these contacts now.</p>
   if (phase.k === 'failed') return <p className="signin-status bad" role="alert">{phase.error}</p>
   return null
 }
@@ -280,7 +287,15 @@ function AccountRow({ account, oneName, onNotice }: { readonly account: AccountJ
   const [suggest, setSuggest] = useState<boolean | null>(null)
   const [suggestError, setSuggestError] = useState<string | null>(null)
   const contacts = contactsProblem(account)
+  // Google's contacts take a permission of their own, given in the browser. The switch stands as pressed until then, and back off gives it up.
+  const permission = useSignIn(account.id)
   const switchContacts = async (on: boolean) => {
+    if (on && account.contacts?.ask) {
+      setSuggestError(null)
+      return permission.start()
+    }
+    permission.cancel()
+    if (!on && !account.contacts?.on) return
     setSuggest(on)
     setSuggestError(await suggestContacts(account.id, on))
     setSuggest(null)
@@ -323,18 +338,19 @@ function AccountRow({ account, oneName, onNotice }: { readonly account: AccountJ
         {!own && error && <p className="signin-status bad" role="alert">{error}</p>}
         {account.contacts && (
           <Toggle
-            checked={suggest ?? account.contacts.on}
+            checked={suggest ?? (account.contacts.on || permission.phase.k === 'waiting')}
             onChange={(on: boolean) => void switchContacts(on)}
             label="Suggest people from this account’s contacts"
             description={contactsHelp(account)}
           />
         )}
         {suggestError && <p className="signin-status bad" role="alert">{suggestError}</p>}
-        {contacts && <p className={account.contacts?.problem === 'refused' ? 'signin-status bad' : 'signin-status'}>{contacts}</p>}
+        <SignInStatus phase={permission.phase} onCancel={permission.cancel} waiting="Allow it in your browser, and tick both boxes there: its mail and its contacts. Mail is waiting for Google." />
+        {contacts && permission.phase.k !== 'waiting' && permission.phase.k !== 'failed' && <p className={imap && account.contacts?.problem === 'refused' ? 'signin-status bad' : 'signin-status'}>{contacts}</p>}
         {problem && <p className="signin-status bad">{problem}</p>}
         <SignInStatus phase={again.phase} onCancel={again.cancel} />
         <div className="account-actions">
-          {(problem || (contacts && account.contacts?.problem === 'refused')) && (
+          {(problem || (imap && contacts && account.contacts?.problem === 'refused')) && (
             <Button onClick={() => (imap ? setReentering(true) : void again.start())} disabled={again.phase.k === 'waiting'}>
               {again.phase.k === 'waiting' ? 'Waiting for Google…' : 'Sign in again…'}
             </Button>
@@ -353,7 +369,9 @@ function AccountRow({ account, oneName, onNotice }: { readonly account: AccountJ
             ? account.contacts
               ? `Its mail and contacts on this computer are removed, and Mail forgets its password. They stay in ${contactsPlace(account)}, and come back if you add the account again.`
               : `Its mail on this computer is removed, and Mail forgets its password. The mail stays in ${kind}, and comes back if you add the account again.`
-            : 'Its mail on this computer is removed, and Mail’s access to the account ends. The mail stays in Gmail, and comes back if you sign in again.'
+            : account.contacts?.on
+              ? 'Its mail and contacts on this computer are removed, and Mail’s access to the account ends. They stay at Google. The mail comes back if you sign in again; its contacts have to be turned on again.'
+              : 'Its mail on this computer is removed, and Mail’s access to the account ends. The mail stays in Gmail, and comes back if you sign in again.'
         }
         confirmLabel="Sign out"
         destructive

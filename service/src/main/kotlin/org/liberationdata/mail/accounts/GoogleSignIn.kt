@@ -83,7 +83,7 @@ class GoogleSignIn(
             if (contactsOf == null) {
                 if (SCOPES.any { it !in granted }) throw SignInFailed("Mail needs permission to read and send your Gmail. Sign in again and leave that box ticked.")
             } else if (scopes.any { it !in granted }) {
-                throw SignInFailed("Google wasn't given both permissions, so this account's contacts stay off. Its mail works as before. To suggest its people, turn this on again and leave both boxes ticked.")
+                throw SignInFailed("Google wasn't given both permissions, so this account's contacts stay off. Its mail works as before. To suggest its people, turn this on again and tick both boxes.")
             }
         }
 

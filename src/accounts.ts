@@ -34,10 +34,12 @@ export interface AccountJson {
     readonly username: string
   } | null
   /**
-   * Its address books, where Mail can read them (Zoho's, iCloud's): whether their people are suggested, and why they
-   * can't be read: turned down by the provider until it is signed in to again, or failing for now. Null or none: it has none.
+   * Its address books, where Mail can read them (Zoho's, iCloud's, Google's): whether their people are suggested, and
+   * why they can't be read: turned down by the provider until it is signed in to again (Google's: its permission taken
+   * back, and they are off), not offered to this copy of Mail, or failing for now. Null or none: it has none. `ask`:
+   * turning them on asks Google for its permission, in the browser.
    */
-  readonly contacts?: { readonly on: boolean; readonly problem?: 'refused' | 'failing' | null } | null
+  readonly contacts?: { readonly on: boolean; readonly problem?: 'refused' | 'unavailable' | 'failing' | null; readonly ask?: boolean } | null
 }
 
 /**
@@ -52,9 +54,11 @@ export const hasSignIn = (a: Pick<AccountJson, 'state'>): boolean => a.state !==
  */
 export const canSendFrom = (a: Pick<AccountJson, 'state'>): boolean => a.state === 'signed-in' || a.state === 'send-refused'
 export interface SignInJson {
-  readonly state: 'waiting' | 'signed-in' | 'failed'
+  readonly state: 'waiting' | 'signed-in' | 'failed' | 'cancelled'
   readonly email?: string | null
   readonly error?: string | null
+  /** The account whose contacts it asks to read; none: a sign-in for mail. */
+  readonly contacts?: string | null
 }
 export interface AccountsJson {
   readonly accounts: readonly AccountJson[]
@@ -63,7 +67,7 @@ export interface AccountsJson {
 }
 
 interface Native {
-  readonly startSignIn?: () => Promise<{ ok?: boolean; error?: string } | null>
+  readonly startSignIn?: (contacts?: string) => Promise<{ ok?: boolean; error?: string } | null>
   readonly accountsChanged?: () => void
 }
 const native = (): Native | undefined => (globalThis as { mailNative?: Native }).mailNative
@@ -130,17 +134,19 @@ async function changed(fetcher: typeof fetch) {
 
 /**
  * Signs in: the desktop app opens Google's page in the browser, then this asks the service how it went every second,
- * for up to ten minutes. Resolves with the account signed in, or an error in words.
+ * for up to ten minutes. Resolves with the account signed in, or an error in words. With [contacts], an account's id:
+ * Google is asked to let Mail read its contacts too, and they are on once it resolves with no error.
  */
 export async function signIn(
   fetcher: typeof fetch = fetch,
   wait = (ms: number) => new Promise(r => setTimeout(r, ms)),
   /** Asked between checks: true stops waiting (Google can block a sign-in on its own page, and never come back). */
   cancelled: () => boolean = () => false,
+  contacts?: string,
 ): Promise<{ email?: string; error?: string; cancelled?: true }> {
   const start = native()?.startSignIn
   if (!start) return { error: 'Sign in from the Mail app: a browser tab can’t sign in.' }
-  const opened = await start()
+  const opened = await (contacts ? start(contacts) : start())
   if (!opened?.ok) return { error: opened?.error ?? 'Mail couldn’t start the sign-in.' }
   for (let i = 0; i < 600; i++) {
     await wait(1000)
@@ -148,6 +154,8 @@ export async function signIn(
     if (cancelled()) return { cancelled: true }
     const now = await refreshAccounts(fetcher)
     const s = now?.signIn
+    // Another one since took this one's place, which ended it: what it says isn't about this one.
+    if (s && (s.contacts ?? null) !== (contacts ?? null)) return { cancelled: true }
     if (s?.state === 'signed-in') {
       await changed(fetcher)
       return { email: s.email ?? undefined }
@@ -188,6 +196,12 @@ export async function suggestContacts(id: string, on: boolean, fetcher: typeof f
   if (typeof res === 'string') return res
   await refreshAccounts(fetcher)
   return null
+}
+
+/** Gives up asking Google for an account's contacts: a yes said in the browser after this changes nothing. */
+export async function cancelContacts(id: string, fetcher: typeof fetch = fetch): Promise<void> {
+  await write(fetcher, 'DELETE', `/api/accounts/sign-in?contacts=${encodeURIComponent(id)}`)
+  await refreshAccounts(fetcher)
 }
 
 /** Signs out of an account: its sign-in and its mail on this computer go, and Mail's access at Google ends. Gives an error in words, or a notice when that access couldn't be ended. */
@@ -413,17 +427,22 @@ export function signInProblem(a: AccountJson): string | null {
   return null
 }
 
-/** Whose contacts an account's are: iCloud's, Zoho's. */
-export const contactsPlace = (a: Pick<AccountJson, 'provider' | 'service'>) => providerName(a).replace(/ Mail$/, '')
+/** Whose contacts an account's are: iCloud's, Zoho's, Google's. */
+export const contactsPlace = (a: Pick<AccountJson, 'provider' | 'service'>) => (a.provider === 'imap' ? providerName(a).replace(/ Mail$/, '') : 'Google Contacts')
 
-/** Under an account's "Suggest people" switch: what is read, and where it stays. */
-export const contactsHelp = (a: Pick<AccountJson, 'provider' | 'service'>): string =>
-  `Mail reads names, organisations and email addresses from ${contactsPlace(a)} and keeps them on this computer. It never changes them in ${contactsPlace(a)}. Turning it off deletes the copy here.`
+/** Under an account's "Suggest people" switch: what is read, and where it stays; where turning it on asks first, that. */
+export const contactsHelp = (a: Pick<AccountJson, 'provider' | 'service' | 'contacts'>): string =>
+  `Mail reads names, organisations and email addresses from ${contactsPlace(a)} and keeps them on this computer. It never changes them in ${contactsPlace(a)}. ${
+    a.contacts?.ask ? 'Turning it on asks for Google’s permission in your browser.' : a.provider === 'imap' ? 'Turning it off deletes the copy here.' : 'Turning it off deletes the copy here; Google’s permission lasts until you sign out.'
+  }`
 
 /** Why an account's contacts can't be read, and what to do; null when they can, or its mail's own sign-in is the trouble ([signInProblem]). */
 export function contactsProblem(a: AccountJson): string | null {
-  const problem = a.contacts?.on ? a.contacts.problem : null
+  const problem = a.contacts?.problem
   if (!problem || a.state === 'signed-out' || a.state === 'refused') return null
+  if (problem === 'unavailable') return 'Google Contacts isn’t set up for this copy of Mail yet, so no one from there is suggested. Mail looks again each day. Its mail still works.'
+  if (problem === 'refused' && a.provider !== 'imap')
+    return 'Mail no longer has Google’s permission to read this account’s contacts, so this was turned off. Turn it on to ask again. Its mail still works.'
   if (problem === 'refused') return `${contactsPlace(a)} didn’t let Mail read this account’s contacts. Sign in again with a new app password. Its mail still works.`
   return `Mail can’t read this account’s contacts at the moment and will try again later. People it read before are still suggested.`
 }
