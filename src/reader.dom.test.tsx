@@ -36,7 +36,7 @@ describe('a message drawn from its HTML', () => {
   it('is told it is on light, as it is drawn on white, so its own dark styles never put pale text there (#225)', () => {
     const thread: Thread = {
       id: 't', subject: 'Invitation', mailbox: 'inbox', unread: false, flagged: false,
-      messages: [{ id: 'm', from: 'ada', to: ['me'], at: '2026-12-01T00:00:00Z', body: 'When', html: '<p>When</p>', images: [], attachments: [] }],
+      messages: [{ id: 'm', from: 'ada', to: ['me'], at: '2026-12-01T00:00:00Z', body: 'When', html: '<p>When</p>', attachments: [] }],
     }
     const shown = render(<DeskShell desk={createDesk()}><Reader thread={thread} onReply={() => {}} actions={{ onNewMessage: () => {}, onShowFrom: () => {} }} /></DeskShell>)
     const scheme = document.querySelector<HTMLIFrameElement>('iframe.mail-html')?.style.colorScheme
