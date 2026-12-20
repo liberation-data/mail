@@ -45,6 +45,8 @@ import { useGetMail } from './getMail'
 import { SOURCE } from './source'
 import { ServiceAccountsSettings, Welcome } from './accountsView'
 import { ServiceModelsSettings } from './modelsView'
+import { nativeUpdates } from './updates'
+import { checkForUpdates, UpdatesSettings } from './updatesView'
 import { setLoadImages, setNewestFirst, useLoadImages, useNewestFirst } from './readingPrefs'
 import { playSound, sounds } from './sounds'
 import appIcon from './app-icon.png'
@@ -189,6 +191,9 @@ const closeNative = (): (() => void) | undefined => (globalThis as { mailNative?
 const isMainWindow = (id: string) => id === 'mail'
 const bareMain = Boolean(nativeWindow || nativeMenus)
 
+/** In the desktop app, on every platform: asks whether there is a new version, and shows the answer in Settings. */
+const updateItems = (): MenuItem[] => (nativeUpdates() ? [menuAction('Check for updates', () => checkForUpdates(desk))] : [])
+
 /** Off a Mac the page draws the app menu, so its Quit asks the desktop app; a Mac's own bar has one, and a tab none. */
 const quitItems = (): MenuItem[] => {
   const native = (globalThis as { mailNative?: { platform?: unknown; quit?: () => void } }).mailNative
@@ -271,7 +276,7 @@ function MailMenuBar() {
     return native?.onOpenAccounts?.(() => openSettings(desk, 'accounts'))
   }, [])
   const menus: Menu[] = [
-    { id: 'app', label: 'Liberation Mail', emphasis: true, items: quitItems() },
+    { id: 'app', label: 'Liberation Mail', emphasis: true, items: [...updateItems(), ...quitItems()] },
     {
       id: 'file',
       label: 'File',
@@ -587,6 +592,7 @@ const APP: DeskApp = {
       { id: 'sounds', title: 'Sounds', group: 'Liberation Mail', icon: <Icon name="sound" />, content: <SoundsSettings /> },
       { id: 'models', title: 'On-device AI', group: 'Liberation Mail', icon: <Icon name="sparkle" />, content: SOURCE === 'service' ? <ServiceModelsSettings /> : <ModelsSettings /> },
       { id: 'privacy', title: 'Privacy', group: 'Liberation Mail', icon: <Icon name="lock" />, content: <PrivacySettings /> },
+      ...(nativeUpdates() ? [{ id: 'updates', title: 'Updates', group: 'Liberation Mail', icon: <Icon name="update" />, content: <UpdatesSettings /> }] : []),
     ],
   },
 }

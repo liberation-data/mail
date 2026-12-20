@@ -20,7 +20,7 @@ function outboxQuestion(count, leaving) {
 
 /**
  * Keeps the page's Outbox count and asks before leaving it. `ask(options)` shows the question and gives the chosen
- * button's index. Once someone has chosen to leave them, it doesn't ask again on the way out.
+ * button's index. Once someone has chosen to leave them, it doesn't ask again on the way out, unless more are sent.
  */
 function createOutboxGuard(ask) {
   let unsent = 0;
@@ -36,9 +36,10 @@ function createOutboxGuard(ask) {
     /** The page's count, as it reports it: a whole number, else ignored. */
     report(count) {
       if (Number.isInteger(count) && count >= 0 && count < 10_000) {
+        // One sent since the person chose to leave the others wasn't part of that choice: asked about.
+        if (count === 0 || count > unsent) leaving = false;
+        if (count > 0) told = 0;
         unsent = count;
-        if (count === 0) leaving = false;
-        else told = 0;
       }
     },
     /** True to go ahead with closing or quitting: nothing waits, or the person chose to leave it unsent. */
@@ -46,6 +47,10 @@ function createOutboxGuard(ask) {
       if (unsent === 0 || leaving) return true;
       leaving = ask(outboxQuestion(unsent, how)) === 1;
       return leaving;
+    },
+    /** Leaving them was agreed to, and then Mail stayed after all: asked again next time. */
+    stay() {
+      leaving = false;
     },
     /** True while messages wait: the page mustn't be reloaded under them. */
     waiting() {
