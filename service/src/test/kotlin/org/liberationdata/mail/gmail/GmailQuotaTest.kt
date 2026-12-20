@@ -308,6 +308,87 @@ class FirstDownloadTest {
         assertTrue(went <= 1_100, "$went ms")
     }
 
+    /** How long new mail waited for its place in the list, and for its body, at most and on average, and when the old headers were done, in ms. */
+    private class Waits(val headers: Long, val list: List<Long>, val body: List<Long>)
+
+    /**
+     * [n] old messages as [SyncEngine][org.liberationdata.mail.sync.SyncEngine] fetches them, a new one coming every
+     * seven minutes. With [looks], the batch of headers is cut short every two minutes to ask for what is new, whose
+     * headers go next and whose bodies go before the rest of a batch of older ones; without, all that is after the old headers.
+     */
+    private fun newMail(n: Int, looks: Boolean): Waits {
+        val came = generateSequence(60_000L) { it + 420_000 }.iterator().let { i -> ArrayDeque<Long>().also { q -> repeat(200) { _ -> q += i.next() } } }
+        val list = mutableListOf<Long>()
+        val bodies = mutableListOf<Long>()
+        val fresh = ArrayDeque<Long>()
+        var left = n
+        var todo = 0
+        var out = 0
+        var done = 0L
+        fun look() {
+            calls.call(GmailCall.HISTORY_LIST)
+            val now = time.millis
+            while (came.first() <= now) {
+                val at = came.removeFirst()
+                calls.call(header) { false }
+                list += time.millis - at
+                fresh += at
+            }
+        }
+        repeat(4) {
+            time.start {
+                while (left > 0) {
+                    if (todo == 0) {
+                        time.sleep(20)
+                        continue
+                    }
+                    todo--
+                    out++
+                    calls.call(header) { false }
+                    left--
+                    out--
+                }
+            }
+            time.start {
+                while (done == 0L || fresh.isNotEmpty()) {
+                    val at = fresh.removeFirstOrNull()
+                    calls.call(body, later = true) { false }
+                    if (at != null) bodies += time.millis - at
+                }
+            }
+        }
+        time.start {
+            var looked = 0L
+            while (left > 0) {
+                if (looks && time.millis - looked >= 120_000) {
+                    todo = 0
+                    while (out > 0) time.sleep(20)
+                    looked = time.millis
+                    look()
+                }
+                if (todo == 0 && out == 0) todo = minOf(200, left)
+                time.sleep(50)
+            }
+            val ended = time.millis
+            look()
+            done = ended
+        }
+        time.run()
+        assertEquals(0, quota.refused)
+        return Waits(done, list, bodies)
+    }
+
+    @Test
+    fun `new mail shows within a round during a first download, which takes no longer for it`() {
+        val before = FirstDownloadTest().newMail(3000, looks = false)
+        val now = newMail(3000, looks = true)
+        assertTrue(before.list.max() > 800_000, "${before.list.max()} ms")
+        assertTrue(now.list.max() <= 125_000, "${now.list}")
+        assertTrue(now.body.max() <= 150_000, "${now.body}")
+        // The looks, and the new mail's own headers: under one part in a hundred.
+        assertTrue(now.headers <= before.headers * 1.01, "${now.headers} ms, ${before.headers} before")
+    }
+
     /** The times of a whole first download: MAIL_MESSAGES=30000 prints them. */
     @Test
     fun `a first download by the clock`() {
@@ -315,6 +396,8 @@ class FirstDownloadTest {
         for (later in listOf(false, true)) {
             val t = FirstDownloadTest().download(n, later)
             val opened = FirstDownloadTest().download(n, later, opening = 15)
+            val new = FirstDownloadTest().newMail(n, looks = later)
+            println("$n messages, looking for new mail ${if (later) "meanwhile" else "after"}: headers ${new.headers / 1000} s; new mail listed after ${new.list.average().toInt() / 1000} s, ${new.list.max() / 1000} at most, its body after ${new.body.average().toInt() / 1000} s, ${new.body.max() / 1000} at most")
             println("$n messages, bodies ${if (later) "later" else "in turns"}: headers ${t.headers / 60_000} min, newest 500 bodies ${t.newest / 60_000} min, all ${t.all / 60_000} min; a conversation of 15 waits ${opened.opening} ms at most")
         }
     }

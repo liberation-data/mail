@@ -10,7 +10,7 @@ import org.liberationdata.mail.store.quietOf
  * unread, in the Inbox and not in Quiet, not from the user, no draft (one written on another device, whatever address it
  * goes from), and received since the round before. So it says nothing of old mail a sync brings (moved back into the
  * Inbox by another app, or a folder read again), and nothing at all until one round has worked: an account's first sync,
- * and the mail that came while Mail was closed.
+ * and the mail that came while Mail was closed. A look for new mail during a Gmail account's first sync is a round too ([Looks]).
  */
 class NewMail(
     private val changes: Changes,

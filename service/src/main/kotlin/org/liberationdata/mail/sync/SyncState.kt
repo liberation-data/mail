@@ -8,10 +8,32 @@ package org.liberationdata.mail.sync
  *                        ▲    │ page                                             │
  *                        └────┘                                                  └─ history too old ─▶ New
  *
- * The first sync takes the mailbox's historyId before it lists anything, and incremental sync starts from that one,
- * so a change made while the first sync ran is applied after it rather than missed. Listing saves every page's
- * message ids as stubs with the next page's token; fetching takes the stubs not yet fetched, newest first, so a
- * stopped fetch loses nothing but the batch in flight.
+ * The first sync takes the mailbox's historyId before it lists anything, and the changes are asked for from that one
+ * on, so a change made while the first sync runs isn't missed. Listing saves every page's message ids as stubs with the
+ * next page's token; fetching takes the stubs not yet fetched, newest first, so a stopped fetch loses nothing but the
+ * batch in flight.
+ *
+ * What is new is looked for meanwhile too (#200), between pages and batches and on the same thread. `startHistoryId`
+ * names the listing and stays; `historyId` is how far the changes have been applied, and moves on. Every state has it but New.
+ *
+ *   | while           | look                          | history too old            | stopped, offline, crashed      |
+ *   |-----------------|-------------------------------|----------------------------|--------------------------------|
+ *   | Listing         | as the run begins, then when  | New: listed again, what is | the page and historyId saved   |
+ *   |                 | due, between two pages        | fetched stays              | last; looks first when it goes |
+ *   | Fetching        | as it begins (before any      | the same                   | on. A look cut short is made   |
+ *   |                 | header), then when due: the   |                            | again from where it began, and |
+ *   |                 | batch is cut short for it     |                            | what it brought isn't new again|
+ *   | Ready           | every round                   | the same                   | the same                       |
+ *
+ *   | change found    | message fetched    | a stub, or not listed yet (Listing, Fetching)      | not stored (Ready) |
+ *   |-----------------|--------------------|----------------------------------------------------|--------------------|
+ *   | added           | nothing: a look    | fetched now, and told as arrived                   | the same           |
+ *   |                 | brought it before  |                                                    |                    |
+ *   | labels changed  | applied            | nothing: its headers, fetched later, say it        | fetched            |
+ *   | deleted         | deleted            | its stub goes (one listed after all is found gone) | nothing            |
+ *
+ * As fetching begins with a look, a message that came since the listing began is never fetched as a stub: only a look
+ * brings it, so each is told of once, and none that the listing alone found.
  */
 sealed interface SyncState {
     val name: String
@@ -20,11 +42,17 @@ sealed interface SyncState {
         override val name = "new"
     }
 
-    data class Listing(val startHistoryId: String, val pageToken: String?, val listed: Long) : SyncState {
+    /** A first sync, or one begun again: which listing it is, and how far the changes since have been applied. */
+    sealed interface Under : SyncState {
+        val startHistoryId: String
+        val historyId: String
+    }
+
+    data class Listing(override val startHistoryId: String, val pageToken: String?, val listed: Long, override val historyId: String = startHistoryId) : Under {
         override val name = "listing"
     }
 
-    data class Fetching(val startHistoryId: String, val listed: Long) : SyncState {
+    data class Fetching(override val startHistoryId: String, val listed: Long, override val historyId: String = startHistoryId) : Under {
         override val name = "fetching"
     }
 
@@ -36,8 +64,9 @@ sealed interface SyncState {
         /** The state as the Account node holds it. Anything unreadable is New: a full sync matches what is there. */
         fun of(phase: String?, startHistoryId: String?, pageToken: String?, listed: Long?, historyId: String?): SyncState =
             when (phase) {
-                "listing" -> if (startHistoryId != null) Listing(startHistoryId, pageToken, listed ?: 0) else New
-                "fetching" -> if (startHistoryId != null) Fetching(startHistoryId, listed ?: 0) else New
+                // A historyId older than the listing is an older Mail's, from before it: the changes start with the listing.
+                "listing" -> if (startHistoryId != null) Listing(startHistoryId, pageToken, listed ?: 0, SyncSteps.newer(startHistoryId, historyId ?: startHistoryId)) else New
+                "fetching" -> if (startHistoryId != null) Fetching(startHistoryId, listed ?: 0, SyncSteps.newer(startHistoryId, historyId ?: startHistoryId)) else New
                 "ready" -> if (historyId != null) Ready(historyId) else New
                 else -> New
             }
@@ -53,20 +82,22 @@ object SyncSteps {
 
     fun listedPage(state: SyncState, count: Int, nextPageToken: String?): SyncState = when (state) {
         is SyncState.Listing ->
-            if (nextPageToken == null) SyncState.Fetching(state.startHistoryId, state.listed + count)
-            else SyncState.Listing(state.startHistoryId, nextPageToken, state.listed + count)
+            if (nextPageToken == null) SyncState.Fetching(state.startHistoryId, state.listed + count, state.historyId)
+            else state.copy(pageToken = nextPageToken, listed = state.listed + count)
         else -> error("A page is listed while Listing, not ${state.name}")
     }
 
     fun fetchedAll(state: SyncState): SyncState.Ready = when (state) {
-        is SyncState.Fetching -> SyncState.Ready(state.startHistoryId)
+        is SyncState.Fetching -> SyncState.Ready(state.historyId)
         else -> error("Fetching ends from Fetching, not ${state.name}")
     }
 
-    /** Incremental sync applied every change up to [historyId]. An older id than the one held is kept. */
-    fun appliedHistory(state: SyncState, historyId: String): SyncState.Ready = when (state) {
+    /** Every change up to [historyId] is applied. An older id than the one held is kept. */
+    fun appliedHistory(state: SyncState, historyId: String): SyncState = when (state) {
         is SyncState.Ready -> SyncState.Ready(newer(state.historyId, historyId))
-        else -> error("History is applied once Ready, not ${state.name}")
+        is SyncState.Listing -> state.copy(historyId = newer(state.historyId, historyId))
+        is SyncState.Fetching -> state.copy(historyId = newer(state.historyId, historyId))
+        is SyncState.New -> error("History is applied once a listing has begun, not ${state.name}")
     }
 
     /** Gmail no longer has history from the id held: sync everything again, matching what is stored. */

@@ -5,7 +5,8 @@ package org.liberationdata.mail.sync
  * of messagesAdded, messagesDeleted, labelsAdded and labelsRemoved. The plan is the net effect: a message added and
  * deleted since is only deleted, a label change to a message that will be fetched anyway is left to the fetch (which
  * reads its labels as they are now), and label changes to a stored message are kept in order, to apply to the labels
- * the store holds.
+ * the store holds. Those may be newer than some of the changes already: in the end each label is as its last change
+ * left it all the same.
  */
 
 /** One change to a message, as a history record names it. */
@@ -36,8 +37,11 @@ data class HistoryPlan(
 
 object History {
 
-    /** The plan for [changes], oldest first; [stored] says whether the store holds a message (by provider id). */
-    fun plan(changes: List<HistoryChange>, stored: (String) -> Boolean): HistoryPlan {
+    /**
+     * The plan for [changes], oldest first; [stored] says whether the store holds a message (by provider id), fetched.
+     * [toCome]: a first sync is still fetching, so a message changed and not stored is fetched by it, as it is by then.
+     */
+    fun plan(changes: List<HistoryChange>, toCome: Boolean = false, stored: (String) -> Boolean): HistoryPlan {
         val fetch = LinkedHashSet<String>()
         val delete = LinkedHashSet<String>()
         val labels = LinkedHashMap<String, MutableList<LabelEdit>>()
@@ -47,6 +51,8 @@ object History {
             val id = c.messageId
             when (c) {
                 is HistoryChange.Added -> {
+                    // Brought by a round that was cut short after it, and told of then.
+                    if (id !in delete && stored(id)) continue
                     delete -= id
                     labels -= id
                     fetch += id
@@ -59,7 +65,7 @@ object History {
                 is HistoryChange.LabelsAdded, is HistoryChange.LabelsRemoved -> {
                     if (id in delete || id in fetch) continue
                     if (!stored(id)) {
-                        fetch += id
+                        if (!toCome) fetch += id
                         continue
                     }
                     val edit = if (c is HistoryChange.LabelsAdded) LabelEdit(c.labelIds, emptySet())

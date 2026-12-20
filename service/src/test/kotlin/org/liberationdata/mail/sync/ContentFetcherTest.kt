@@ -176,6 +176,26 @@ class ContentFetcherTest {
     }
 
     @Test
+    fun `new mail's body goes before the rest of a batch of older ones, each still fetched once`() {
+        MailStore(dir.resolve("mail.db")).use { store ->
+            fun message(id: String, at: Long) = Mapping.parse(acct, GmailMessage(id, "t$id", listOf("INBOX"), "s", at, 100, "text/plain", mapOf("from" to "Ada <ada@example.org>")))
+            store.saveAccount(AccountNode(id = acct, provider = "gmail", email = "me@example.com"))
+            store.saveFetched(acct, (1..10).map { message("old$it", now - it * day) })
+            var f: ContentFetcher? = null
+            val source = MadeUp { id ->
+                if (id == "old3") {
+                    store.saveFetched(acct, listOf(message("new", now)))
+                    f!!.newMail()
+                }
+                false
+            }
+            f = ContentFetcher(source, store, ContentFiles(dir.resolve("data")), null, concurrency = 1, batch = 10, log = {}, clock = { now })
+            f.use { it.runOnce(acct) }
+            assertEquals(listOf("old1", "old2", "old3", "new") + (4..10).map { "old$it" }, source.asked.toList())
+        }
+    }
+
+    @Test
     fun `signing out ends a batch at once, and nobody waits for ever for what it had`() {
         MailStore(dir.resolve("mail.db")).use { store ->
             seed(store)

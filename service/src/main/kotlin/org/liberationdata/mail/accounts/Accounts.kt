@@ -48,6 +48,7 @@ import org.liberationdata.mail.store.SendNode
 import org.liberationdata.mail.store.OwnerOnly
 import org.liberationdata.mail.sync.ContentFetcher
 import org.liberationdata.mail.sync.GmailContent
+import org.liberationdata.mail.sync.Looks
 import org.liberationdata.mail.sync.MailSync
 import org.liberationdata.mail.sync.NewMail
 import org.liberationdata.mail.sync.SyncEngine
@@ -158,7 +159,7 @@ class AccountRun(
         private set
     private val threads = mutableListOf<Thread>()
 
-    /** Sync rounds begun and ended: how [checked] knows the round asked for. Only the sync's thread writes them. */
+    /** Sync rounds begun and ended, a first sync's looks for new mail counted too: how [checked] knows the round asked for. Only the sync's thread writes them. */
     @Volatile private var begun = 0
     @Volatile private var ended = 0
     /** Why the last round failed; null when it worked, and while one runs. */
@@ -184,6 +185,38 @@ class AccountRun(
         stateChanged()
     }
 
+    /** When the last round, or look, began: by the clock, and by [System.nanoTime]. */
+    private var startedAt = 0L
+    @Volatile private var startedNanos = 0L
+
+    private fun roundBegins() {
+        startedAt = System.currentTimeMillis()
+        startedNanos = System.nanoTime()
+        begun++
+    }
+
+    private fun roundWorked() {
+        newMail?.roundDone(startedAt)
+        content.serverAnswered()
+        signInEnded = null
+        tellState()
+        drafts?.signInWorks()
+        ended = begun
+    }
+
+    /** A first sync looks for new mail as often as rounds come, and at once when asked: each look is a round. */
+    private val looks = object : Looks {
+        override fun due() = syncNow.isNotEmpty() || System.nanoTime() - startedNanos >= TimeUnit.MILLISECONDS.toNanos(everyMillis)
+
+        override fun began() {
+            // Cleared first: who asks from here on either waits for this look, which hasn't asked Gmail yet, or has another.
+            syncNow.clear()
+            roundBegins()
+        }
+
+        override fun worked() = roundWorked()
+    }
+
     /** Starts its sync and content fetch; with [sync] false, neither (the API alone: its outbox still sends). */
     fun start(sync: Boolean) {
         if (!sync) return
@@ -191,16 +224,10 @@ class AccountRun(
             startAfter { stopped }
             while (!stopped) {
                 problem = null
-                begun++
+                roundBegins()
                 try {
-                    val started = System.currentTimeMillis()
-                    engine.run()
-                    newMail?.roundDone(started)
-                    content.serverAnswered()
-                    signInEnded = null
-                    tellState()
-                    drafts?.signInWorks()
-                    ended = begun
+                    engine.run(looks)
+                    roundWorked()
                     // Left for after the next round when one is asked for meanwhile: new mail goes first.
                     afterSync?.invoke { stopped || syncNow.isNotEmpty() }
                 } catch (_: SyncStoppedException) {
@@ -245,7 +272,7 @@ class AccountRun(
     fun syncSoon() = syncNow.offer(Unit)
 
     /**
-     * Get new mail: a round at once, or one more after the one running, and no more wait for a server that couldn't be
+     * Get new mail: a round at once, or one more after the one running (a look at once, if that is a first sync), and no more wait for a server that couldn't be
      * reached. Not when the provider turned the last round away ([SyncProblem.waits]). Gives the round to ask [checked]
      * about; null when it doesn't sync (`--no-sync`).
      */
@@ -486,7 +513,7 @@ class Accounts(
         var run: AccountRun? = null
         val own = OwnReplies(store, gmail, own = ::ownAddresses, enabled = { preferences.get().ownRepliesRead }, log = log)
         val newMail = NewMail(store.changes, ::ownAddresses)
-        val engine = SyncEngine(gmail, store, concurrency = concurrency, log = log, stop = { run?.stopped == true }, arrived = { a, messages -> newMail.arrived(messages); own.arrived(a, messages) }, forget = ::forgetMessages, number = { list.all().indexOfFirst { it.id == id } + 1 })
+        val engine = SyncEngine(gmail, store, concurrency = concurrency, log = log, stop = { run?.stopped == true }, arrived = { a, messages -> newMail.arrived(messages); run?.content?.newMail(); own.arrived(a, messages) }, forget = ::forgetMessages, number = { list.all().indexOfFirst { it.id == id } + 1 })
         val content = ContentFetcher(gmail, store, files, index, concurrency = concurrency, log = log, download = { preferences.get().download() })
         val outbox = outboxFor(gmail, { syncNow.offer(Unit) }, ::nameOf)
         val drafts = DraftUploader(id, store, GmailDrafts(gmail), nameFor = ::nameOf, forget = ::forgetMessages, log = log)
@@ -587,8 +614,8 @@ class Accounts(
     }
 
     /**
-     * Get new mail: every signed-in account's sync at once, waited for up to [within] (a first sync takes longer, and
-     * goes on). Gives the accounts not checked, by address, and why; empty when all is well.
+     * Get new mail: every signed-in account's sync at once, waited for up to [within] (a first sync looks for what is
+     * new meanwhile; an IMAP account's takes longer, and goes on). Gives the accounts not checked, by address, and why; empty when all is well.
      */
     fun checkNow(within: Duration = Duration.ofSeconds(45)): Map<String, SyncProblem> {
         val entries = list.all()

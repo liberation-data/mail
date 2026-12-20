@@ -33,6 +33,22 @@ class SyncStateTest {
     }
 
     @Test
+    fun `changes applied during a first sync are kept in its state, and it ends from the last of them`() {
+        var s: SyncState = SyncState.Listing("1000", "p2", 500)
+        s = SyncSteps.appliedHistory(s, "1040")
+        assertEquals(SyncState.Listing("1000", "p2", 500, "1040"), s)
+        s = SyncSteps.listedPage(s, 500, "p3")
+        s = SyncSteps.listedPage(s, 20, null)
+        assertEquals(SyncState.Fetching("1000", 1020, "1040"), s)
+        s = SyncSteps.appliedHistory(s, "1100")
+        assertEquals(SyncState.Ready("1100"), SyncSteps.fetchedAll(s))
+        assertEquals(s, SyncState.of("fetching", "1000", null, 1020, "1100"))
+        // As an older Mail left them: no historyId yet, or the one from before everything was listed again.
+        assertEquals(SyncState.Fetching("1000", 1020), SyncState.of("fetching", "1000", null, 1020, null))
+        assertEquals(SyncState.Listing("1000", "p2", 500), SyncState.of("listing", "1000", "p2", 500, "700"))
+    }
+
+    @Test
     fun `history ids compare as numbers, and expiry starts over`() {
         assertEquals("10000", SyncSteps.newer("9999", "10000"))
         assertEquals("10000", SyncSteps.newer("10000", "9999"))
@@ -46,6 +62,6 @@ class SyncStateTest {
         assertFailsWith<IllegalStateException> { SyncSteps.begin(SyncState.Ready("1"), "2") }
         assertFailsWith<IllegalStateException> { SyncSteps.listedPage(SyncState.New, 1, null) }
         assertFailsWith<IllegalStateException> { SyncSteps.fetchedAll(SyncState.Listing("1", null, 0)) }
-        assertFailsWith<IllegalStateException> { SyncSteps.appliedHistory(SyncState.Fetching("1", 0), "2") }
+        assertFailsWith<IllegalStateException> { SyncSteps.appliedHistory(SyncState.New, "2") }
     }
 }

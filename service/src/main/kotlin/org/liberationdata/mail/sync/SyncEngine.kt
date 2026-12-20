@@ -27,10 +27,34 @@ interface MailSync {
     val account: String?
     /** One round: a first sync (carried on where it stopped) or an incremental one. Throws [SyncStoppedException] when stopped. */
     fun run()
+    /** The same, looking for new mail meanwhile when [looks] says so, where a round can take hours: Gmail's first sync. */
+    fun run(looks: Looks) = run()
     /** When its server stopped answering, while a round tries again and again to reach it; null when it answered last. */
     val silentSince: Long? get() = null
     /** Ends the wait before such a try ([silentSince]). Never a wait the server asked for (a rate limit). */
     fun retryNow() {}
+}
+
+/**
+ * The looks for new mail inside a first sync, each as good as a round of its own to whoever waits for one
+ * ([org.liberationdata.mail.accounts.AccountRun]).
+ */
+interface Looks {
+    /** Whether it is time for one: the usual interval is over, or someone asked. Asked from any thread. */
+    fun due(): Boolean
+    /** One begins: what is asked for from now on is the next one's. */
+    fun began()
+    /** It worked: everything up to its beginning is here. */
+    fun worked()
+
+    companion object {
+        /** None but the ones a first sync makes as it begins. */
+        val NONE = object : Looks {
+            override fun due() = false
+            override fun began() {}
+            override fun worked() {}
+        }
+    }
 }
 
 /**
@@ -63,7 +87,8 @@ data class Progress(
 /**
  * Gmail into the store, read-only. [run] does whatever the account's [SyncState] says is next: a first sync
  * (list every id, then fetch metadata newest first), carried on where it stopped if it was stopped, and then
- * incremental sync from the saved historyId. Fetching runs [concurrency] requests at once under the client's quota
+ * incremental sync from the saved historyId. What is new is looked for during the first sync too ([look]), so new mail
+ * doesn't wait for its end. Fetching runs [concurrency] requests at once under the client's quota
  * limiter, while the batch before is written.
  */
 class SyncEngine(
@@ -78,7 +103,7 @@ class SyncEngine(
      * fetched, and inside every write ([write]), so nothing is written once it is true.
      */
     private val stop: () -> Boolean = { false },
-    /** Told of the messages an incremental sync brings (never the first sync's), once they are stored: see OwnReplies. */
+    /** Told of the messages an incremental sync or a look brings (never those the first sync listed), once they are stored: see OwnReplies. */
     private val arrived: (account: String, messages: List<ParsedMessage>) -> Unit = { _, _ -> },
     /**
      * The most messages stored before Mail kept threading headers whose headers one run reads again (see
@@ -115,12 +140,14 @@ class SyncEngine(
     @Volatile override var account: String? = null
         private set
 
-    override fun run() {
+    override fun run() = run(Looks.NONE)
+
+    override fun run(looks: Looks) {
         progress.running = true
         progress.runStartedAt = System.currentTimeMillis()
         progress.lastError = null
         try {
-            val profile = gmail.profile()
+            var profile = gmail.profile()
             check()
             val id = Ids.account(profile.email)
             account = id
@@ -132,52 +159,53 @@ class SyncEngine(
 
             var state = stateOf(acct)
             var resynced = false
-            while (true) {
+            var inStep = false
+            while (state !is SyncState.Ready || !inStep) {
                 check()
-                state = when (state) {
-                    is SyncState.New -> {
-                        log("First sync: ${profile.messagesTotal} messages, ${profile.threadsTotal} threads in the mailbox")
-                        acct = acct.copy(firstSyncStartedAt = acct.firstSyncStartedAt ?: System.currentTimeMillis())
-                        SyncSteps.begin(state, profile.historyId).also { acct = save(acct, it) }
-                    }
-                    is SyncState.Listing -> list(id, state).also { acct = save(acct, it) }
-                    is SyncState.Fetching -> fetchAll(id, state).also {
-                        acct = save(acct.copy(firstSyncFinishedAt = System.currentTimeMillis()), it)
-                    }
-                    is SyncState.Ready -> {
-                        val next = try {
-                            incremental(id, state)
-                        } catch (e: HistoryExpiredException) {
-                            // Once a run: a resync starts from a fresh historyId, so a second expiry is a fault.
-                            if (resynced) throw e
-                            resynced = true
-                            log("Gmail's history no longer goes back to ${state.historyId}: syncing everything again")
-                            SyncSteps.historyExpired(state)
+                try {
+                    state = when (state) {
+                        is SyncState.New -> {
+                            log("First sync: ${profile.messagesTotal} messages, ${profile.threadsTotal} threads in the mailbox")
+                            acct = acct.copy(firstSyncStartedAt = acct.firstSyncStartedAt ?: System.currentTimeMillis())
+                            SyncSteps.begin(state, profile.historyId)
                         }
-                        acct = save(acct.copy(lastSyncAt = System.currentTimeMillis()), next)
-                        if (next is SyncState.Ready) {
-                            if (acct.conversationsJoined != true) {
-                                check()
-                                val joined = store.joinStoredConversations(id, stop = stop)
-                                check()
-                                log("Joined the conversations of $joined stored messages")
-                                acct = acct.copy(conversationsJoined = true).also { write { store.saveAccount(it) } }
+                        is SyncState.Listing -> list(id, state, looks)
+                        is SyncState.Fetching -> fetchAll(id, state, looks).also { acct = acct.copy(firstSyncFinishedAt = System.currentTimeMillis()) }
+                        is SyncState.Ready -> {
+                            progress.phase = "incremental"
+                            incremental(id, state, state.historyId).also {
+                                acct = acct.copy(lastSyncAt = System.currentTimeMillis())
+                                inStep = true
                             }
-                            if (acct.subjectsJoined != true) {
-                                check()
-                                val joined = store.joinStoredSubjects(id, stop = stop)
-                                check()
-                                log("Joined $joined stored replies without threading headers by their subjects")
-                                acct = acct.copy(subjectsJoined = true).also { write { store.saveAccount(it) } }
-                            }
-                            readThreading(id)
-                            compareThreading(id)
-                            break
                         }
-                        next
                     }
+                } catch (e: HistoryExpiredException) {
+                    // Once a run: a resync starts from a fresh historyId, so a second expiry is a fault.
+                    if (resynced) throw e
+                    resynced = true
+                    log("Gmail's history no longer goes back far enough: listing everything again")
+                    // Asked again, as the run may have begun long ago (a laptop asleep for days).
+                    profile = gmail.profile()
+                    state = SyncSteps.historyExpired(state)
                 }
+                acct = save(acct, state)
             }
+            if (acct.conversationsJoined != true) {
+                check()
+                val joined = store.joinStoredConversations(id, stop = stop)
+                check()
+                log("Joined the conversations of $joined stored messages")
+                acct = acct.copy(conversationsJoined = true).also { write { store.saveAccount(it) } }
+            }
+            if (acct.subjectsJoined != true) {
+                check()
+                val joined = store.joinStoredSubjects(id, stop = stop)
+                check()
+                log("Joined $joined stored replies without threading headers by their subjects")
+                acct = acct.copy(subjectsJoined = true).also { write { store.saveAccount(it) } }
+            }
+            readThreading(id)
+            compareThreading(id)
         } catch (e: SyncStoppedException) {
             throw e
         } catch (e: Exception) {
@@ -194,20 +222,35 @@ class SyncEngine(
     private fun save(a: AccountNode, s: SyncState): AccountNode {
         val next = when (s) {
             is SyncState.New -> a.copy(phase = s.name, listPageToken = null, startHistoryId = null)
-            is SyncState.Listing -> a.copy(phase = s.name, startHistoryId = s.startHistoryId, listPageToken = s.pageToken, listed = s.listed)
-            is SyncState.Fetching -> a.copy(phase = s.name, startHistoryId = s.startHistoryId, listPageToken = null, listed = s.listed)
+            is SyncState.Listing -> a.copy(phase = s.name, startHistoryId = s.startHistoryId, listPageToken = s.pageToken, listed = s.listed, historyId = s.historyId)
+            is SyncState.Fetching -> a.copy(phase = s.name, startHistoryId = s.startHistoryId, listPageToken = null, listed = s.listed, historyId = s.historyId)
             is SyncState.Ready -> a.copy(phase = s.name, historyId = s.historyId, listPageToken = null)
         }
         write { store.saveAccount(next) }
         return next
     }
 
+    /**
+     * A look for new mail while a first sync runs: what changed since the last one, applied and its place saved. Only
+     * between two pages or batches with nothing left to write, so what a batch read is never put over something newer.
+     */
+    private fun <S : SyncState.Under> look(account: String, state: S, looks: Looks): S {
+        check()
+        looks.began()
+        @Suppress("UNCHECKED_CAST")
+        val next = incremental(account, state, state.historyId, listing = state.startHistoryId) as S
+        if (next != state) save(store.account(account)!!, next)
+        looks.worked()
+        return next
+    }
+
     /** Lists every id, a page at a time, each page saved with the token of the next. */
-    private fun list(account: String, start: SyncState.Listing): SyncState {
+    private fun list(account: String, start: SyncState.Listing, looks: Looks): SyncState {
         progress.phase = "listing"
-        var state: SyncState = start
+        var state: SyncState = look(account, start, looks)
         while (state is SyncState.Listing) {
             check()
+            if (looks.due()) state = look(account, state, looks)
             val page = gmail.listMessages(state.pageToken, pageSize)
             check()
             val base = state.listed
@@ -225,15 +268,20 @@ class SyncEngine(
             }
             progress.listed.set(when (state) { is SyncState.Listing -> state.listed; is SyncState.Fetching -> state.listed; else -> 0 })
             // The token is saved after the page's stubs, so a page is never skipped (at worst listed twice).
-            (state as? SyncState.Listing)?.let { s -> write { store.saveAccount(store.account(account)!!.copy(listPageToken = s.pageToken, listed = s.listed)) } }
+            if (state is SyncState.Listing) save(store.account(account)!!, state)
             if (progress.listed.get() % 5000 < 500) log("Listed ${progress.listed.get()} messages")
         }
         return state
     }
 
-    /** Fetches the metadata of every stub, newest first, writing each batch while the next is fetched. */
-    private fun fetchAll(account: String, state: SyncState.Fetching): SyncState {
+    /**
+     * Fetches the metadata of every stub, newest first, writing each batch while the next is fetched. When a look is due
+     * the batch is cut short: those on their way are waited for and written, and the rest come after it.
+     */
+    private fun fetchAll(account: String, start: SyncState.Fetching, looks: Looks): SyncState {
         progress.phase = "fetching"
+        // Before any header: what came since the listing began and is listed too is told of by this look.
+        var state = look(account, start, looks)
         val pool = Executors.newFixedThreadPool(concurrency)
         val writer = Executors.newSingleThreadExecutor()
         var pending: Future<*>? = null
@@ -245,11 +293,16 @@ class SyncEngine(
             val seen = HashSet<String>()
             while (true) {
                 check()
+                if (looks.due()) {
+                    pending?.let(::await)
+                    pending = null
+                    state = look(account, state, looks)
+                }
                 val stubs = store.unfetched(account, batchSize * 2).filter { it.id !in seen }.take(batchSize)
                 if (stubs.isEmpty()) break
-                seen += stubs.map { it.id }
-                val results = fetch(pool, stubs.map { it.providerId })
+                val results = fetch(pool, stubs.map { it.providerId }, cut = looks::due)
                 check()
+                seen += stubs.filter { it.providerId in results }.map { it.id }
                 val gone = stubs.filter { results[it.providerId] is Fetch.Gone }.map { it.id }
                 val refused = stubs.filter { results[it.providerId] is Fetch.Refused }
                 val parsed = results.values.filterIsInstance<Fetch.Got>().map { Mapping.parse(account, it.message) }
@@ -259,10 +312,10 @@ class SyncEngine(
                     if (gone.isNotEmpty()) write { store.deleteMessages(gone, forget) }
                     if (refused.isNotEmpty()) write { store.markUnfetchable(refused) }
                 }
-                progress.fetchedThisRun.addAndGet(stubs.size.toLong())
+                progress.fetchedThisRun.addAndGet(results.size.toLong())
                 // Counted from here, as the clock is: the status's count goes on from one round to the next.
                 val before = n
-                n += stubs.size
+                n += results.size
                 if (n / logEvery > before / logEvery) {
                     val rate = n * 1000.0 / maxOf(1, clock() - started)
                     log("Fetched $n headers of account ${number()} this run (%.1f/s since it began), ${maxOf(0, toFetch - n)} left; quota rate ${gmail.limiter.rate.toInt()} units/s".format(rate))
@@ -272,6 +325,8 @@ class SyncEngine(
         } finally {
             pool.shutdownNow()
             writer.shutdown()
+            // The next run begins with a look: not with a batch of this one still to be written over it.
+            runCatching { writer.awaitTermination(30, TimeUnit.SECONDS) }
         }
         return SyncSteps.fetchedAll(state)
     }
@@ -332,12 +387,17 @@ class SyncEngine(
         data object Refused : Fetch
     }
 
-    /** Gets [ids] [concurrency] at a time, by [get] (a message's metadata unless told otherwise; null when gone). [stop] ends it partway. */
-    private fun fetch(pool: java.util.concurrent.ExecutorService, ids: List<String>, get: (String) -> GmailMessage? = gmail::message): Map<String, Fetch> =
-        ids.map { id ->
+    /**
+     * Gets [ids] [concurrency] at a time, by [get] (a message's metadata unless told otherwise; null when gone). [stop]
+     * ends it partway. Once [cut] says so those not begun are left out of what it gives, but for the first few: a batch
+     * always comes to something.
+     */
+    private fun fetch(pool: java.util.concurrent.ExecutorService, ids: List<String>, get: (String) -> GmailMessage? = gmail::message, cut: () -> Boolean = { false }): Map<String, Fetch> =
+        ids.mapIndexed { i, id ->
             id to pool.submit(Callable {
                 check()
-                try {
+                if (i >= concurrency && cut()) null
+                else try {
                     get(id)?.let { Fetch.Got(it) } ?: Fetch.Gone
                 } catch (e: GmailException) {
                     if (e.status != 400) throw e
@@ -345,7 +405,7 @@ class SyncEngine(
                     Fetch.Refused
                 }
             })
-        }.associate { (id, f) -> id to await(f) }
+        }.mapNotNull { (id, f) -> await(f)?.let { id to it } }.toMap()
 
     /** What [f] comes to, not waited for once [stop] says so. */
     private fun <T> await(f: Future<T>): T {
@@ -360,29 +420,32 @@ class SyncEngine(
         }
     }
 
-    /** Applies Gmail's history since [state]'s historyId; throws [HistoryExpiredException] when it is too old. */
-    fun incremental(account: String, state: SyncState.Ready): SyncState {
-        progress.phase = "incremental"
+    /**
+     * Applies Gmail's history since [from], [state]'s historyId; throws [HistoryExpiredException] when it is too old.
+     * [listing]: the first sync still going on ([SyncState.Under.startHistoryId]), null for none.
+     */
+    private fun incremental(account: String, state: SyncState, from: String, listing: String? = null): SyncState {
         val changes = mutableListOf<HistoryChange>()
         var token: String? = null
-        var latest = state.historyId
+        var latest = from
         do {
-            val page = gmail.history(state.historyId, token)
+            check()
+            val page = gmail.history(from, token)
             changes += page.changes
             latest = SyncSteps.newer(latest, page.historyId)
             token = page.nextPageToken
         } while (token != null)
         if (changes.isNotEmpty()) {
             val stored = store.labelsOf(changes.map { Ids.message(account, it.messageId) }.toSet())
-            val plan = History.plan(changes) { Ids.message(account, it) in stored }
-            apply(account, plan, stored)
+            val plan = History.plan(changes, toCome = listing != null) { Ids.message(account, it) in stored }
+            apply(account, plan, stored, listing)
             log("Incremental: ${plan.fetch.size} fetched, ${plan.delete.size} deleted, ${plan.labels.size} relabelled")
         }
         progress.lastIncrementalAt = System.currentTimeMillis()
         return SyncSteps.appliedHistory(state, latest)
     }
 
-    private fun apply(account: String, plan: HistoryPlan, stored: Map<String, Set<String>>) {
+    private fun apply(account: String, plan: HistoryPlan, stored: Map<String, Set<String>>, listing: String?) {
         if (plan.delete.isNotEmpty()) write { store.deleteMessages(plan.delete.map { Ids.message(account, it) }, forget) }
         if (plan.labels.isNotEmpty()) {
             val labels = plan.labels.mapKeys { Ids.message(account, it.key) }.mapValues { (id, edits) -> History.applyLabels(stored[id].orEmpty(), edits) }
@@ -395,7 +458,9 @@ class SyncEngine(
                     check()
                     val results = fetch(pool, chunk)
                     check()
+                    // Marked as the listing's, whose end deletes what it didn't see.
                     val parsed = results.values.filterIsInstance<Fetch.Got>().map { Mapping.parse(account, it.message) }
+                        .map { p -> if (listing == null) p else p.copy(node = p.node.copy(listedIn = listing)) }
                     write { store.saveFetched(account, parsed) }
                     arrived(account, parsed)
                     // Listed in history and gone by now: deleted since.
