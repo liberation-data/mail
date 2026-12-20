@@ -121,7 +121,8 @@ textarea {
   display: flex;
   flex-direction: column;
   gap: var(--desk-space-2);
-  padding: var(--desk-space-2) var(--desk-space-3);
+  /* Ends in line with the rows, which keep clear of a Mac's scroll bar (Desk's HIG §2, #169). */
+  padding: var(--desk-space-2) var(--desk-scroll-room) var(--desk-space-2) var(--desk-space-3);
   border-block-end: 1px solid var(--desk-rule);
 }
 
@@ -405,7 +406,7 @@ textarea {
   grid-template-columns: 14px auto 1fr;
   align-items: start;
   gap: var(--desk-space-2);
-  padding: var(--desk-space-2) var(--desk-space-3) var(--desk-space-2) var(--desk-space-1);
+  padding: var(--desk-space-2) var(--desk-scroll-room) var(--desk-space-2) var(--desk-space-1);
 }
 
 .row-gutter {
@@ -1826,7 +1827,7 @@ button.attached-open:focus-visible {
 .saved-drafts { flex: none; max-height: 50%; overflow: auto; border-bottom: 1px solid var(--desk-rule); }
 .saved-drafts-title { margin: var(--desk-space-3) var(--desk-space-4) var(--desk-space-1); font-size: var(--desk-text-small); font-weight: 600; color: var(--desk-muted); }
 .saved-drafts ul { list-style: none; margin: 0; padding: 0; }
-.draft-row { display: flex; align-items: center; gap: var(--desk-space-2); padding-right: var(--desk-space-3); border-top: 1px solid var(--desk-rule); }
+.draft-row { display: flex; align-items: center; gap: var(--desk-space-2); padding-right: var(--desk-scroll-room); border-top: 1px solid var(--desk-rule); }
 .draft-row:first-child { border-top: none; }
 /* Its focus ring, 2 px out, stays inside its row: a margin of 4 holds it, the padding keeps the text where it was. */
 .draft-open { flex: 1; min-width: 0; min-height: 44px; display: flex; flex-direction: column; gap: var(--desk-space-1); margin: var(--desk-space-1); padding: var(--desk-space-2) var(--desk-space-3); border: none; background: none; color: inherit; font: inherit; text-align: start; cursor: default; border-radius: var(--desk-radius-small, 6px); }
