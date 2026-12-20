@@ -82,8 +82,8 @@ describe('Mail opens where it was left', () => {
         return Response.json({ revoked: true })
       }
       if (url === '/api/threads/change') {
-        const { threads, unread } = JSON.parse(String(init!.body)) as { threads: string[]; unread?: boolean }
-        for (const t of mail) if (threads.includes(t.id) && unread !== undefined) t.unread = unread
+        const { threads, unread, mailbox } = JSON.parse(String(init!.body)) as { threads: string[]; unread?: boolean; mailbox?: string }
+        for (const t of mail) if (threads.includes(t.id)) Object.assign(t, unread !== undefined && { unread }, mailbox !== undefined && { place: mailbox })
         return Response.json({ failed: [] })
       }
       if (url.startsWith('/api/threads?')) return Response.json(page(input))
@@ -373,6 +373,21 @@ describe('Mail opens where it was left', () => {
       return String(url).startsWith('/api/search') ? Response.json({ hits: hits() }) : answer
     })
   }
+
+  it('a search the service answered: what is moved to the Trash leaves the results, and Undo brings it back', async () => {
+    await start()
+    finds(1, 2, 3)
+    await searchFor('elsewhere')
+    await waitFor(() => expect(listedNow()).toEqual(['in1', 'in2', 'in3']))
+    fireEvent.click(row('in2'))
+    fireEvent.keyDown(screen.getByRole('listbox'), { key: 'Delete' })
+    await settle()
+    expect([listedNow(), selected()]).toEqual([['in1', 'in3'], ['in3']])
+    const { undo } = await import('./store')
+    act(() => void undo())
+    await settle()
+    expect(listedNow()).toEqual(['in1', 'in2', 'in3'])
+  })
 
   it('a message chosen in a search, below the pages loaded: leaving it, one run of rows to the message, kept in sight (issue #109)', async () => {
     pageSize = 2

@@ -5,7 +5,7 @@ import { ORIGIN, appHandler } from './app-protocol.cjs'
 import { createDraftFlush } from './draft-flush.cjs'
 import {
   LINUX_EDGE, PAINT_WAIT_MS, SPLASH_FADE_MS, SPLASH_PAGE, SPLASH_SIZE, askGoneOn, bringForward, fadeSteps, goneQuestion, handOver, oneStart, pageStep, reopenAt, showWhenPainted, shownPage,
-  splashEdge, splashOptions, splashUrl, startUp, watchSplash,
+  splashEdge, splashOptions, splashPosition, splashUrl, startUp, watchSplash,
 } from './start-up.cjs'
 import { exitedBeforeAnswer } from './service.cjs'
 
@@ -332,6 +332,13 @@ describe('watchSplash: closing the splash quits', () => {
 })
 
 describe('the splash’s window', () => {
+  it('is in the middle of the work area on a Mac, whose own centring is well above it; elsewhere as centred', () => {
+    // The Dock at the right, then a screen whose work area starts away from the corner.
+    expect(splashPosition('darwin', { width: 640, height: 400 }, { x: 0, y: 29, width: 1307, height: 849 })).toEqual({ x: 334, y: 254 })
+    expect(splashPosition('darwin', { width: 640, height: 400 }, { x: 60, y: 25, width: 1440, height: 875 })).toEqual({ x: 460, y: 263 })
+    for (const platform of ['linux', 'win32']) expect(splashPosition(platform, { width: 640, height: 400 }, { x: 0, y: 0, width: 1920, height: 1080 })).toEqual({})
+  })
+
   it('is 640×400, frameless, centred, not resizable, shown only once painted, on every platform', () => {
     for (const platform of ['linux', 'darwin', 'win32']) {
       const options = splashOptions(platform)
