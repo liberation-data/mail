@@ -268,6 +268,8 @@ class SyncEngine(
         var state: SyncState = look(account, start, looks)
         var times = 1
         var from = start.startHistoryId
+        /** Those the history says were deleted since the listing began. */
+        val deleted = HashSet<String>()
         while (state is SyncState.Listing) {
             check()
             if (looks.due()) state = look(account, state, looks)
@@ -284,12 +286,16 @@ class SyncEngine(
                 // One deleted while the pages were read may have moved another past them unseen ([LIST_TIMES]).
                 val (since, latest) = sinceListing(state, from)
                 from = latest
-                val gone = store.unlisted(account, run)
-                if (times < LIST_TIMES && (since.any { it is HistoryChange.Deleted } || times == 1 && gone.isNotEmpty())) {
+                val went = since.filterIsInstance<HistoryChange.Deleted>().map { Ids.message(account, it.messageId) }
+                deleted += went
+                var gone = store.unlisted(account, run)
+                if (times < LIST_TIMES && (went.isNotEmpty() || times == 1 && gone.isNotEmpty())) {
                     times++
                     log("Listing everything once more, as messages have gone: one that only moved between two pages is not to be missed")
                     state = SyncSteps.listAgain(state)
                 } else {
+                    // Every reading may have missed one, as messages went during each: asked for, where the history doesn't say.
+                    if (went.isNotEmpty()) gone = gone.filter { it in deleted } + notThere(account, gone.filter { it !in deleted })
                     // A resync: what is stored and no longer listed is gone from the mailbox.
                     if (gone.isNotEmpty()) log("${gone.size} stored messages are no longer in the mailbox: deleting them")
                     write { store.deleteMessages(gone, forget) }
@@ -301,6 +307,19 @@ class SyncEngine(
             if (progress.listed.get() % 5000 < 500) log("Listed ${progress.listed.get()} messages")
         }
         return state
+    }
+
+    /** Those of [ids] (node ids) that Gmail says aren't there, each asked for by itself. */
+    private fun notThere(account: String, ids: List<String>): List<String> {
+        val pool = Executors.newFixedThreadPool(concurrency)
+        try {
+            return ids.chunked(batchSize).flatMap { batch ->
+                val results = fetch(pool, batch.map { it.substringAfter("$account:m:") })
+                batch.filter { results[it.substringAfter("$account:m:")] is Fetch.Gone }
+            }
+        } finally {
+            pool.shutdownNow()
+        }
     }
 
     /**
@@ -604,7 +623,8 @@ class SyncEngine(
  * How often a list is read at most when something seems gone from it. Google doesn't say what a page token stands for: if
  * a place in the list, then one that goes while the pages are read moves another, unchanged, past them unseen, and no
  * history would ever bring that one back. So nothing is taken for gone, or for having lost a label, unless two readings
- * lack it, and the last had nothing go meanwhile by Gmail's history; or this many lack it, with mail going all the time.
+ * lack it, and the last had nothing go meanwhile by Gmail's history. With mail going all the time, this many: a label all
+ * of them lack is then taken off, as any later change puts that right, but a message is asked for before it is deleted here.
  */
 private const val LIST_TIMES = 5
 

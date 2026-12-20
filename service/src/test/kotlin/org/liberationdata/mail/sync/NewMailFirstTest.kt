@@ -580,6 +580,27 @@ class NewMailFirstTest {
     }
 
     @Test
+    fun `mail missed by every reading of the mailbox's list, with others going all the while, is asked for before it is deleted here`() = away(meanwhile = { it.delete("m2") }) { gmail, store ->
+        gmail.byPlace = true
+        var readings = 0
+        var pages = 0
+        gmail.before = { path ->
+            // Each reading begins with m26 fifth, one more having come; and one goes before it once the first page is read.
+            if (path == "/messages" && gmail.labelPages.isEmpty()) gmail.look { if (store.account(acct)!!.listPageToken == null && pages++ > 0) gmail.arrive() }
+            false
+        }
+        gmail.after = { path -> if (path == "/messages" && gmail.labelPages.isEmpty() && store.account(acct)!!.listPageToken == null) gmail.look { gmail.delete(if (readings++ == 0) "m30" else gmail.mailbox.keys.last()) } }
+        var went = false
+        store.changes.listen { kind, _ -> if (kind == Changes.Kind.MAIL && Ids.message(acct, "m26") !in store.labelsOf(listOf(Ids.message(acct, "m26")))) went = true }
+        engine(gmail, store).run()
+        assertEquals(5, readings)
+        assertTrue(!went, "m26 was deleted here")
+        // It, and the one gone while Mail was closed: not those the history says are gone.
+        assertEquals(listOf("m2", "m26"), gmail.gets.filter { it.drop(1).toInt() <= 30 }.sorted())
+        assertAsOnServer(gmail, store, acct)
+    }
+
+    @Test
     fun `an old message that wasn't there at first is not told as new when it is`() {
         ChangingGmail(12).use { gmail ->
             MailStore(dir.resolve("mail.db")).use { store ->
