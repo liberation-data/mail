@@ -24,6 +24,18 @@ import type { PointerEvent as ReactPointerEvent, ReactNode } from 'react'
  * Mouse's glide on Linux comes from its driver (mousetouch), in uneven steps sized by the time between them, so
  * guessing momentum from step sizes or pauses failed: steady-decay detection misses it, and a pause rule (tried
  * 2026-12-18) made swipes erratic. So the glide counts, and a mouse swipe is a little easy to take all the way.
+ *
+ * Once a wheel swipe commits, though, what is left of it moves no row (#220): the row that slides up under the pointer
+ * as the committed one leaves, a row back under the same key, one left open. A quiet pause (350 ms, until 2026-12-21)
+ * didn't end it reliably: the glide stalls for longer while the page is busy (the list redrawing as a row leaves), and
+ * then the next row took the rest. Speed does: a step is the travel since the last, so size over time is steady even
+ * when the steps are not, and a glide only ever slows. Fingers starting again start from rest and speed up, so a new
+ * swipe is one that goes RISE times faster than the slowest since the commit, RISE_STEPS steps in a row (or turns the
+ * other way, or down); its slow first steps count. Tuned against modelled Magic Mouse and laptop glides with stalls
+ * (swipeGlide.dom.test.tsx): at RISE 2 a gentle second swipe after a fast one could stay dead in whole-notch scrolling,
+ * at 1.3 a glide with uneven timing could move the next row. A second swipe moves within about its first four steps,
+ * a frame or two later than one on a list at rest, however soon after the first.
+ *
  * Check from time to time whether either has improved, and if so let only fingers move a row:
  *   - Chromium exposing a wheel event's phase (began / changed / ended / momentum) to pages, as macOS gives apps
  *     natively;
@@ -56,7 +68,14 @@ const DETENT_RESIST = 0.15
 const LATCH = 0.7 // of the width: past it, letting go commits
 const UNLATCH = 0.5 // ...and it lets go again only below this
 const WHEEL_END_MS = 120 // a trackpad swipe ends when its wheel events stop this long
-const SPENT_QUIET_MS = 350 // after a swipe sends its row away, the rest of that gesture (fingers or glide) moves no row until it has been quiet this long
+/**
+ * After a wheel swipe commits, what is left of it (fingers or glide) moves no row until a new swipe is clear: one that
+ * speeds up to RISE times the slowest the wheel has gone since, RISE_STEPS steps in a row (`startsAgain`).
+ */
+const RISE = 1.5
+const RISE_STEPS = 2
+const SPENT_MAX_MS = 2500 // ...or once this long has gone by since: no glide lasts longer (mousetouch's longest is about 2.3 s)
+const MIN_DT = 16 // ms: the shortest time a step is taken to cover (a frame), so two at once don't read as a burst of speed
 const GLIDE_STEPS = 4 // this many steps in a row, each a steady fraction of the last, are a glide, not fingers
 const LINE_PX = 16 // a wheel that counts in lines (a tilt wheel): px per line
 const MAX_STEP = 40 // px: one wheel step counts in full up to this...
@@ -104,16 +123,72 @@ export interface Gesture {
   last: number
   /** The row the gesture began on: only it swipes. */
   row: object | null
-  /** It sent its row away: what is left of it, until a quiet pause, moves no other row. */
-  spent: boolean
+  /** The last step across, px (before wheelStep), and the time it covered: for the speed `startsAgain` reads. */
+  lastD: number
+  lastDt: number
+  /** It committed: what is left of it moves no row, until `startsAgain`. */
+  spent: Spent | null
 }
 
-export const newGesture = (): Gesture => ({ axis: null, ax: 0, ay: 0, dx: 0, n: 0, last: -Infinity, row: null, spent: false })
+interface Spent {
+  /** When it committed, and which way it went (the sign of a step across). */
+  at: number
+  dir: number
+  /** The slowest it has gone since, px/ms, and how many steps since have been at least RISE times that. */
+  floor: number
+  rising: number
+  /** The steps from the slowest on, which count for a swipe that starts there. */
+  carry: { dx: number; ax: number; ay: number; n: number }
+}
 
-/** Adds a step to the gesture (a new one after a pause) and returns its axis, or null while still undecided. */
-export function lockAxis(g: Gesture, dx: number, dy: number, now: number, row: object | null): 'x' | 'y' | null {
-  if (now - g.last > (g.spent ? SPENT_QUIET_MS : WHEEL_END_MS)) Object.assign(g, newGesture(), { row })
+export const newGesture = (): Gesture => ({ axis: null, ax: 0, ay: 0, dx: 0, n: 0, last: -Infinity, row: null, lastD: 0, lastDt: Infinity, spent: null })
+
+/** The gesture committed its row, going `dir` (the sign of its steps across): the rest of it is spent. */
+export function spend(g: Gesture, dir: number) {
+  g.spent = { at: g.last, dir, floor: Infinity, rising: 0, carry: { dx: 0, ax: 0, ay: 0, n: 0 } }
+}
+
+/**
+ * Whether a step of a spent gesture starts a new swipe. Fingers start from rest and speed up; a glide only slows,
+ * however unevenly its steps come (each is the travel since the last, so its speed, size over time, is steady when
+ * its sizes are not). So a new swipe is one that goes RISE times faster than the slowest since the commit, for
+ * RISE_STEPS steps in a row. Going the other way, or down, starts one at once: a glide does neither.
+ */
+function startsAgain(g: Gesture, s: Spent, dx: number, dy: number, raw: number, now: number, dt: number) {
+  if (now - s.at > SPENT_MAX_MS || raw * s.dir < 0 || (Math.abs(dy) >= 4 && Math.abs(dy) > Math.abs(raw))) {
+    s.carry = { dx: 0, ax: 0, ay: 0, n: 0 }
+    return true
+  }
+  if (!raw) return false
+  // Over this step and the one before, so a step that came early or late doesn't read as a change of speed.
+  const speed = (Math.abs(raw) + g.lastD) / (dt + g.lastDt)
+  if (debugSwipe()) console.debug(`[swipe] spent t=${Math.round(now)} dx=${raw} speed=${speed.toFixed(2)} slowest=${s.floor.toFixed(2)} rising=${s.rising}`)
+  if (speed < s.floor) {
+    s.floor = speed
+    s.rising = 0
+    s.carry = { dx: 0, ax: 0, ay: 0, n: 0 }
+  } else if (speed < RISE * s.floor) s.rising = 0
+  else if (++s.rising >= RISE_STEPS) return true
+  s.carry = { dx: s.carry.dx + dx, ax: s.carry.ax + Math.abs(dx), ay: s.carry.ay + Math.abs(dy), n: s.carry.n + 1 }
+  return false
+}
+
+/**
+ * Adds a step to the gesture (a new one after a pause, or once a spent one `startsAgain`) and returns its axis, or
+ * null while still undecided. `raw`: the step across before wheelStep.
+ */
+export function lockAxis(g: Gesture, dx: number, dy: number, now: number, row: object | null, raw = dx): 'x' | 'y' | null {
+  const dt = Math.max(MIN_DT, now - g.last)
+  if (g.spent ? startsAgain(g, g.spent, dx, dy, raw, now, dt) : now - g.last > WHEEL_END_MS) {
+    // A swipe that started on the slow steps before it counts them.
+    const { dx: cdx, ax, ay, n } = g.spent?.carry ?? { dx: 0, ax: 0, ay: 0, n: 0 }
+    Object.assign(g, newGesture(), { row, dx: cdx, ax, ay, n })
+  }
   g.last = now
+  if (raw) {
+    g.lastD = Math.abs(raw)
+    g.lastDt = dt
+  }
   g.n++
   g.ax += Math.abs(dx)
   g.ay += Math.abs(dy)
@@ -355,9 +430,12 @@ export function SwipeRow({ leading, trailing, children }: { readonly leading: Ro
     l.chaseFrame = requestAnimationFrame(step)
   }
 
-  const commit = (action: RowAction, direction: 1 | -1) => {
+  /** `byWheel`: what is left of the wheel's gesture is spent, so it acts on no row again (#220). */
+  const commit = (action: RowAction, direction: 1 | -1, byWheel = false) => {
     const l = live.current
     if (l.leaving) return
+    // A row drawn left (trailing) went with steps across of the other sign.
+    if (byWheel) spend(gesture, -direction)
     if (!action.removes) {
       action.run()
       setPhase('rest')
@@ -365,8 +443,6 @@ export function SwipeRow({ leading, trailing, children }: { readonly leading: Ro
       return
     }
     l.leaving = true
-    // The row under the pointer once this one has gone must not take up the rest of this swipe.
-    gesture.spent = true
     setPhase('leaving')
     // Off the edge at no less than a brisk pace, then out of the list, which closes the gap as for any row that leaves.
     l.v = direction * Math.max(Math.abs(l.v), 1400)
@@ -391,7 +467,7 @@ export function SwipeRow({ leading, trailing, children }: { readonly leading: Ro
   // The click a touch swipe ends in is not a choice of the row (Apple Mail selects nothing on a swipe).
   const swiped = useRef(false)
 
-  const release = () => {
+  const release = (byWheel = false) => {
     swiped.current = true
     window.setTimeout(() => (swiped.current = false), 0)
     const l = live.current
@@ -406,7 +482,7 @@ export function SwipeRow({ leading, trailing, children }: { readonly leading: Ro
     const fingers = l.target
     l.target = l.raw
     const toward = (fingers || l.x) < 0 ? -1 : 1
-    if (l.latched || Math.abs(fingers) >= latchTravel(width())) commit(toward < 0 ? trailing : leading, toward)
+    if (l.latched || Math.abs(fingers) >= latchTravel(width())) commit(toward < 0 ? trailing : leading, toward, byWheel)
     else if (Math.abs(l.x) >= OPEN * 0.6) {
       setPhase('open')
       l.v = Math.max(-MAX_CARRY, Math.min(MAX_CARRY, l.v * CARRY))
@@ -432,11 +508,12 @@ export function SwipeRow({ leading, trailing, children }: { readonly leading: Ro
     onWheelRef.current = (e: WheelEvent) => {
       if (e.ctrlKey || e.shiftKey) return
       const unit = e.deltaMode === 1 ? LINE_PX : e.deltaMode === 2 ? width() : 1
-      const before = gesture.axis
-      const axis = lockAxis(gesture, wheelStep(e.deltaX, unit), e.deltaY * unit, e.timeStamp, row.current)
+      // Undecided before this step, or spent (a step that starts a new swipe decides it afresh).
+      const before = gesture.spent ? null : gesture.axis
+      const axis = lockAxis(gesture, wheelStep(e.deltaX, unit), e.deltaY * unit, e.timeStamp, row.current, e.deltaX * unit)
       // A scroll scrolls; an undecided step moves nothing yet; only the row the swipe began on swipes.
       if (axis !== 'x' || gesture.row !== row.current) {
-        if (debugSwipe() && Math.abs(e.deltaX) > Math.abs(e.deltaY)) console.debug(`[swipe] skip t=${Math.round(e.timeStamp)} dx=${e.deltaX} dy=${e.deltaY} axis=${axis} ownRow=${gesture.row === row.current} spent=${gesture.spent} n=${gesture.n}`)
+        if (debugSwipe() && Math.abs(e.deltaX) > Math.abs(e.deltaY)) console.debug(`[swipe] skip t=${Math.round(e.timeStamp)} dx=${e.deltaX} dy=${e.deltaY} axis=${axis} ownRow=${gesture.row === row.current} spent=${!!gesture.spent} n=${gesture.n}`)
         return
       }
       const swiping = wheel.current !== 0
@@ -449,7 +526,7 @@ export function SwipeRow({ leading, trailing, children }: { readonly leading: Ro
         steps.current = []
         if (debugSwipe()) console.debug(`[swipe] end x=${Math.round(live.current.x)} latched=${live.current.latched}`)
         if (gliding.current) gliding.current = false
-        else release()
+        else release(true)
       }, WHEEL_END_MS)
       // The glide after the fingers lift moves nothing; the row was let go when it began.
       if (gliding.current || live.current.leaving) return
@@ -464,7 +541,7 @@ export function SwipeRow({ leading, trailing, children }: { readonly leading: Ro
       if (isGlide(steps.current)) {
         if (debugSwipe()) console.debug('[swipe] glide: released')
         gliding.current = true
-        release()
+        release(true)
         return
       }
       setPhase('moving')
