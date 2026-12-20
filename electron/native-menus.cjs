@@ -46,9 +46,10 @@ function accelerator(shortcut) {
 /**
  * The page's items as an Electron menu template. An item's detail goes under its label where the Mac shows a sublabel,
  * and after it where it doesn't. Its shortcut is its accelerator: Desk leaves keys with ⌘ to the host (MenuHost), so the
- * native bar is what answers them. An action's (showOnly) is marked registerAccelerator: false, which Electron honours
- * only on Linux and Windows: on a Mac it is a key equivalent all the same, and choosing it runs the action, which Desk
- * binds to no key of its own. choose(id) is told the id of the item chosen.
+ * native bar is what answers them. An action's (showOnly) is the page's to answer: Desk binds it, and takes the key. It is
+ * marked registerAccelerator: false, which Electron honours only on Linux and Windows: on a Mac it is a key equivalent
+ * all the same, but the bar comes after the page, so it answers only a key the page has left. choose(id) is told the id
+ * of the item chosen.
  */
 function pageItems(items, choose, { sublabels = true } = {}) {
   return items.map(item => {

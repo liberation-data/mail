@@ -33,7 +33,7 @@
   },
   "homepage": "https://github.com/liberation-data/mail#readme",
   "dependencies": {
-    "@liberation-data/desk": "^0.76.1",
+    "@liberation-data/desk": "^0.78.0",
     "prosemirror-commands": "^1.7.2",
     "prosemirror-history": "^1.5.3",
     "prosemirror-inputrules": "^1.7.0",

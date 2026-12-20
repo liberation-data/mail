@@ -1,0 +1,101 @@
+// @vitest-environment happy-dom
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { HostMenu } from '@liberation-data/desk/react'
+
+/*
+ * One press, one change, whoever has the key. Desk gives a menu action's key to the page (0.78), where it only showed
+ * it: a row's right-click menu shows the keys the Message menu has, and a Mac's own bar answers some itself.
+ */
+
+const native = globalThis as { mailNative?: unknown }
+const rows = () => screen.getAllByRole('option').length
+
+async function mail(mailNative: unknown, platform: string) {
+  vi.spyOn(navigator, 'platform', 'get').mockReturnValue(platform)
+  native.mailNative = mailNative
+  vi.resetModules()
+  const { App, desk } = await import('./app')
+  const { allThreads } = await import('./store')
+  render(<App />)
+  act(() => desk.focus('mail'))
+  await waitFor(() => expect(screen.getAllByRole('option').length).toBeGreaterThan(2))
+  fireEvent.click(screen.getAllByRole('option')[0]!)
+  act(() => screen.getByRole('listbox').focus())
+  return { flagged: () => allThreads().filter(t => t.flagged).length }
+}
+
+afterEach(() => {
+  cleanup()
+  delete native.mailNative
+  vi.restoreAllMocks()
+})
+
+describe('a key pressed with a conversation’s right-click menu open (Linux)', () => {
+  const press = (init: KeyboardEventInit) => act(() => void fireEvent.keyDown(document.activeElement!, { ctrlKey: true, ...init }))
+  const openMenu = () => {
+    fireEvent.contextMenu(screen.getAllByRole('option')[0]!)
+    expect(screen.getByRole('menuitem', { name: /^Move to Trash/ })).toBeTruthy()
+  }
+
+  it.each([
+    ['Move to Trash', { key: 'Backspace', code: 'Backspace' }],
+    ['Archive', { key: 'A', code: 'KeyA', shiftKey: true }],
+  ])('%s files one conversation', async (_, init) => {
+    await mail({ platform: 'linux' }, 'Linux x86_64')
+    const before = rows()
+    openMenu()
+    press(init)
+    expect(rows()).toBe(before - 1)
+  })
+
+  it('Flag changes one, once', async () => {
+    const { flagged } = await mail({ platform: 'linux' }, 'Linux x86_64')
+    const before = flagged()
+    openMenu()
+    press({ key: 'L', code: 'KeyL', shiftKey: true })
+    expect(Math.abs(flagged() - before)).toBe(1)
+  })
+})
+
+describe('keys with a Mac’s own menu bar', () => {
+  async function onMac() {
+    let menus: readonly HostMenu[] = []
+    let choose: (id: string) => void = () => {}
+    await mail({ platform: 'darwin', menus: { publish: (m: readonly HostMenu[]) => void (menus = m), onSelect: (fn: typeof choose) => ((choose = fn), () => {}) } }, 'MacIntel')
+    const items = () => menus.flatMap(m => m.items).filter(i => i.type !== 'separator')
+    return { items, choose: (label: string) => act(() => choose(items().find(i => i.label === label)!.id!)) }
+  }
+  /** A press in the page: true when the page left it, so the Mac's bar, which comes after the page, answers it. */
+  const left = (init: KeyboardEventInit) => {
+    let leaves = false
+    act(() => void (leaves = fireEvent.keyDown(document.activeElement!, { metaKey: true, ...init })))
+    return leaves
+  }
+
+  it('Move to Trash in the list is the list’s, which files one and takes the key from the bar', async () => {
+    await onMac()
+    const before = rows()
+    expect(left({ key: 'Backspace', code: 'Backspace' })).toBe(false)
+    expect(rows()).toBe(before - 1)
+  })
+
+  it.each([
+    ['Move to Trash', { key: 'Backspace', code: 'Backspace' }],
+    ['Archive', { key: 'a', code: 'KeyA', ctrlKey: true }],
+  ])('%s anywhere else is the bar’s: the page leaves the key, and choosing it files one', async (label, init) => {
+    const { choose } = await onMac()
+    act(() => (document.activeElement as HTMLElement).blur())
+    const before = rows()
+    expect(left(init)).toBe(true)
+    expect(rows()).toBe(before)
+    choose(label)
+    expect(rows()).toBe(before - 1)
+  })
+
+  it('no item has a key both would answer: an action’s (showOnly) is the page’s, and the bar has it too', async () => {
+    const { items } = await onMac()
+    expect(items().length).toBeGreaterThan(20)
+    expect(items().filter(i => i.showOnly)).toEqual([])
+  })
+})
