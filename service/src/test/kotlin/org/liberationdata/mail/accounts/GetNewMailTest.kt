@@ -121,6 +121,7 @@ class GetNewMailTest {
     fun `a press tries what the content fetch couldn't have at once, and a round that works tells it its server is there`() {
         store.saveFetched(acct, listOf(org.liberationdata.mail.gmail.Mapping.parse(acct, org.liberationdata.mail.gmail.GmailMessage("m1", "t1", listOf("INBOX"), "s", 1000, 1, "text/plain", mapOf("from" to "ada@example.org")))))
         val asked = AtomicInteger()
+        val putOff = AtomicInteger()
         val source = object : org.liberationdata.mail.sync.ContentSource {
             override fun fetch(m: org.liberationdata.mail.store.MessageNode, urgent: () -> Boolean): org.liberationdata.mail.gmail.MessageContent {
                 asked.incrementAndGet()
@@ -128,10 +129,11 @@ class GetNewMailTest {
             }
             override fun download(m: org.liberationdata.mail.store.MessageNode, a: org.liberationdata.mail.store.AttachmentNode, urgent: () -> Boolean): ByteArray? = null
         }
-        val content = ContentFetcher(source, store, ContentFiles(dir.resolve("data")), null, concurrency = 1, log = {})
+        val content = ContentFetcher(source, store, ContentFiles(dir.resolve("data")), null, concurrency = 1, log = { if ("couldn't be fetched" in it) putOff.incrementAndGet() })
         val rounds = Rounds()
         val run = AccountRun(acct, "me@example.com", rounds, content, Outbox { _, _ -> "sent" }, ThreadChanges(store, gmail()), LinkedBlockingQueue(), 600_000, {}).also { runs += it; it.start(sync = true) }
-        until("the first try") { asked.get() == 1 }
+        // Failed and put off, not only asked for: one that fails after its server answered the round has heard nothing since, and is tried again when woken.
+        until("the first try") { putOff.get() == 1 }
         rounds.go.release()
         until("the first round") { run.checked(1) }
         // The server answered, so it waits its minute, however often it is woken by new mail.

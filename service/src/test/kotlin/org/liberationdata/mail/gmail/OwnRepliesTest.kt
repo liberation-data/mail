@@ -28,9 +28,10 @@ class OwnRepliesTest {
     private var ownAddresses: () -> Set<String> = { own }
     /** Ids Gmail answers 404 for (gone since). */
     private val failing = mutableSetOf<String>()
-    /** Gmail's threads with the messages in each, and those asked for. */
-    private val threads = mutableMapOf<String, List<String>>()
+    /** Gmail's threads with the messages in each, when they came and any label; and those asked for. */
+    private val threads = mutableMapOf<String, List<Triple<String, Long, String?>>>()
     private val asked = Collections.synchronizedList(mutableListOf<String>())
+    @Volatile private var onAsk: () -> Unit = {}
     private val logged = Collections.synchronizedList(mutableListOf<String>())
 
     init {
@@ -44,7 +45,8 @@ class OwnRepliesTest {
                 }
                 if (ex.requestMethod == "GET") {
                     asked += id
-                    val body = json.writeValueAsBytes(mapOf("messages" to threads[id].orEmpty().map { mapOf("id" to it, "labelIds" to emptyList<String>()) }))
+                    onAsk()
+                    val body = json.writeValueAsBytes(mapOf("messages" to threads[id].orEmpty().map { (m, at, label) -> mapOf("id" to m, "labelIds" to listOfNotNull(label), "internalDate" to "$at") }))
                     ex.sendResponseHeaders(200, body.size.toLong())
                     ex.responseBody.use { it.write(body) }
                     return@use
@@ -144,7 +146,7 @@ class OwnRepliesTest {
     @Test
     fun `a reply that arrives while the mailbox is still listed counts, though what it answers isn't even listed yet`() {
         store.saveAccount(store.account(work)!!.copy(phase = "listing"))
-        threads += mapOf("t1" to listOf("g1", "g2"), "t4" to listOf("h1"))
+        threads += mapOf("t1" to listOf(Triple("g1", 1000, null), Triple("g2", 2000, "UNREAD")), "t4" to listOf(Triple("h1", 2000, "UNREAD")))
         failing += "t5"
         arrive(emptyList(), listOf(
             msg("g2", "t1", 2000, "me@home.example", rosemary, answers = "<g1@example.org>"),
@@ -159,6 +161,37 @@ class OwnRepliesTest {
         store.saveAccount(store.account(work)!!.copy(phase = "fetching"))
         arrive(emptyList(), listOf(msg("h1", "t4", 2000, "me@home.example", rosemary, answers = "<other@example.org>")))
         assertEquals(2, asked.size)
+    }
+
+    @Test
+    fun `while the mailbox is listed, only a message from before my reply, and no draft, makes it one, as later on`() {
+        store.saveAccount(store.account(work)!!.copy(phase = "listing"))
+        threads += mapOf(
+            // Cc'd here in the middle of a conversation this account never had: an answer to it came since, and a draft is there.
+            "t1" to listOf(Triple("g2", 2000, "UNREAD"), Triple("g3", 3000, "UNREAD")),
+            "t2" to listOf(Triple("d1", 1000, "DRAFT"), Triple("h2", 2000, "UNREAD")),
+            "t3" to listOf(Triple("i1", 1000, null), Triple("i2", 2000, "UNREAD"), Triple("i3", 3000, "UNREAD")),
+        )
+        arrive(emptyList(), listOf(
+            msg("g2", "t1", 2000, "me@home.example", rosemary, answers = "<g1@example.org>"),
+            msg("h2", "t2", 2000, "me@home.example", rosemary, answers = "<h1@example.org>"),
+            // Two of mine at once, to a message not listed yet: both, and Gmail is asked once.
+            msg("i2", "t3", 2000, "me@home.example", rosemary, answers = "<i1@example.org>"),
+            msg("i3", "t3", 3000, "me@home.example", rosemary, answers = "<i2@example.org>"),
+        ))
+        assertEquals(listOf("i2: UNREAD", "i3: UNREAD"), marked)
+        assertEquals(listOf("t1", "t2", "t3"), asked)
+    }
+
+    @Test
+    fun `stopped while Gmail is asked what my replies answer, nothing more is asked, nor marked`() {
+        store.saveAccount(store.account(work)!!.copy(phase = "listing"))
+        for (i in 1..5) threads["t$i"] = listOf(Triple("a$i", 1000, null), Triple("b$i", 2000, "UNREAD"))
+        val sync = Thread.currentThread()
+        onAsk = { if (asked.size == 2) sync.interrupt() }
+        arrive(emptyList(), (1..5).map { msg("b$it", "t$it", 2000, "me@home.example", rosemary, answers = "<a$it@example.org>") })
+        assertEquals(listOf("t1", "t2"), asked)
+        assertEquals(emptyList(), marked)
     }
 
     @Test
