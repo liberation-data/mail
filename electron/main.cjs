@@ -13,7 +13,7 @@ const { createOutboxGuard } = require('./outbox-guard.cjs');
 const { createDraftFlush } = require('./draft-flush.cjs');
 const { createOpener } = require('./open-file.cjs');
 const { createPageLife, pageQuestion } = require('./page-life.cjs');
-const { createQuit, outOfFullScreen } = require('./quit.cjs');
+const { createQuit, outOfFullScreen, printsToNobody } = require('./quit.cjs');
 const { connectUpdates } = require('./updates-app.cjs');
 const { doNotDisturb } = require('./do-not-disturb.cjs');
 const { spawn } = require('child_process');
@@ -47,6 +47,7 @@ app.setPath('userData', process.env.MAIL_E2E ? path.join(path.dirname(process.en
 // A log file, since a packaged app has no terminal to write to; only its owner can read it.
 const logPath = path.join(os.tmpdir(), `liberation-mail-${os.userInfo().username}.log`);
 const logStream = fs.createWriteStream(logPath, { flags: 'a', mode: 0o600 });
+printsToNobody();
 const write = (level, args) => {
   const line = args.map(a => (a instanceof Error ? a.stack ?? a.message : String(a))).join(' ');
   if (logStream.writable) logStream.write(`[${new Date().toISOString()}] ${level === 'error' ? 'ERROR: ' : ''}${line}\n`);
