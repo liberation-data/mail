@@ -17,6 +17,8 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 
+private const val ID = "0b5b1a52-6c6e-4c1f"
+
 /** Sending through a made-up Gmail on localhost, which records every request. */
 class SendingTest {
     private val json = jacksonObjectMapper()
@@ -31,7 +33,7 @@ class SendingTest {
     /** The statuses messages.send answers with, in turn; 200 once they run out. */
     private val sendAnswers = Collections.synchronizedList(mutableListOf<Int>())
     private val woken = AtomicInteger()
-    private val searches = Collections.synchronizedList(mutableListOf<String>())
+    private val sent = MadeUpSent()
     /** What a successful messages.send answers, when not Gmail's usual JSON. */
     @Volatile private var sentBody: String? = null
     /** How long the made-up Gmail takes to answer a read of the answered message. */
@@ -67,10 +69,7 @@ class SendingTest {
         val path = ex.requestURI.path.removePrefix("/gmail")
         requests += "${ex.requestMethod} $path"
         val (status, body) = when ("${ex.requestMethod} $path") {
-            "GET /messages" -> {
-                searches += ex.requestURI.query
-                200 to mapOf("messages" to listOf(mapOf("id" to "found1")))
-            }
+            "GET /messages" -> 200 to sent.answer(path, ex.requestURI.rawQuery)!!
             "GET /settings/sendAs" -> onSendAs().let { 200 } to mapOf("sendAs" to listOf(
                 mapOf("sendAsEmail" to "alias@example.com", "displayName" to "Alias"),
                 mapOf("sendAsEmail" to "me@example.com", "displayName" to "Alex Morgan", "isPrimary" to true),
@@ -82,9 +81,10 @@ class SendingTest {
             "POST /messages/send" -> {
                 sends += json.readValue<Map<String, Any?>>(ex.requestBody.readAllBytes())
                 val status = if (sendAnswers.isEmpty()) 200 else sendAnswers.removeAt(0)
+                if (status == 200) sent.send("sent${sends.size}", sentMessage(sends.size - 1))
                 status to if (status == 200) mapOf("id" to "sent1", "threadId" to "gt1") else mapOf("error" to mapOf("code" to status))
             }
-            else -> 404 to mapOf("error" to "no")
+            else -> (if (ex.requestMethod == "GET") sent.answer(path, ex.requestURI.rawQuery) else null)?.let { 200 to it } ?: (404 to mapOf("error" to "no"))
         }
         val bytes = if (path == "/messages/send" && status == 200 && sentBody != null) sentBody!!.toByteArray() else json.writeValueAsBytes(body)
         ex.sendResponseHeaders(status, bytes.size.toLong())
@@ -97,6 +97,9 @@ class SendingTest {
         val gmail = GmailClient(OAuthToken(token), RateLimiter(1e6, burst = 1e6), base = "http://127.0.0.1:${server.address.port}/gmail")
         return GmailOutbox(gmail, store, sent = { woken.incrementAndGet() }, within = within)
     }
+
+    /** Looks for the message sent as [ID], tried since [since]. */
+    private fun look(since: Long = System.currentTimeMillis()) = outbox().findSent(acct, reply().copy(sendId = ID), since)
 
     private fun sentMessage(i: Int = 0) = String(Base64.getUrlDecoder().decode(sends[i]["raw"] as String))
 
@@ -120,11 +123,68 @@ class SendingTest {
     }
 
     @Test
-    fun `a message carries its own Message-ID from its send id, and is found by it`() {
+    fun `a message carries its send id, and a Message-ID from it, and is found though Gmail gave it another`() {
         outbox().send(acct, reply().copy(sendId = "0b5b1a52-6c6e-4c1f"))
         assertTrue("\r\nMessage-ID: <0b5b1a52-6c6e-4c1f.mail@example.com>\r\n" in sentMessage())
-        assertEquals("found1", outbox().findSent(acct, "0b5b1a52-6c6e-4c1f"))
-        assertTrue(searches.single().contains("rfc822msgid:0b5b1a52-6c6e-4c1f.mail@example.com"))
+        assertTrue("\r\nX-Send-ID: 0b5b1a52-6c6e-4c1f\r\n" in sentMessage())
+        assertEquals(Look("sent1"), look())
+    }
+
+    @Test
+    fun `a message sent is looked for page by page, the newest first, the Trash too, and no further back than its first try`() {
+        val now = System.currentTimeMillis()
+        val day = 86_400_000L
+        // The one before the first try isn't it, whatever it carries, and nothing before that is read.
+        sent.hold("older", "X-Send-ID: $ID\r\n", at = now - 3 * day)
+        sent.hold("before", at = now - 2 * day)
+        sent.hold("mine", "X-Send-ID: $ID\r\n", labels = listOf("SENT", "TRASH"), at = now - day / 2)
+        repeat(60) { sent.hold("other$it", at = now) }
+        assertEquals(Look("mine"), look(now - day))
+        assertEquals(61, sent.read.size)
+        // A clock an hour out.
+        assertEquals(Look("mine"), look(now - day / 2 + 3_000_000))
+        sent.vanished += "mine"
+        sent.read.clear()
+        // Gone as it was read: whether that was it can't be told.
+        assertEquals(Look(whole = false), look(now - day))
+        assertEquals("before", sent.read.last())
+    }
+
+    @Test
+    fun `tried while this computer's clock was ahead, and put right since, it is still found`() {
+        val now = System.currentTimeMillis()
+        sent.hold("mine", "X-Send-ID: $ID\r\n", at = now - 60_000)
+        sent.hold("other", at = now - 30_000)
+        assertEquals(Look("mine"), look(now + 86_400_000))
+        // Still two days ahead, the message sent a day ago.
+        val ahead = 2 * 86_400_000L
+        sent.hold("yours", "X-Send-ID: yours\r\n", at = now - 86_400_000)
+        repeat(3) { sent.hold("newer$it", at = now - 30_000) }
+        outbox()
+        val gmail = GmailClient(OAuthToken(dir.resolve("token.json")), RateLimiter(1e6, burst = 1e6), base = "http://127.0.0.1:${server.address.port}/gmail", clock = { now + ahead })
+        assertEquals(Look("yours"), gmail.findSent("yours", "<yours@example.com>", now - 86_400_000 + ahead - 3_600_000, System.nanoTime() + 8_000_000_000))
+    }
+
+    @Test
+    fun `not there is said only when all that was sent since was read`() {
+        repeat(99) { sent.hold("other$it") }
+        assertEquals(Look(), look())
+        sent.hold("stillDraft", "X-Send-ID: $ID\r\n", labels = listOf("SENT", "DRAFT"))
+        assertEquals(Look(), look())
+        sent.hold("oneMore")
+        assertEquals(Look(whole = false), look())
+        assertEquals(GmailClient.SENT_MOST, sent.read.takeLast(100).distinct().size)
+    }
+
+    @Test
+    fun `what can't be read in time isn't said to be looked through, and not asked at all is a failure`() {
+        repeat(9) { sent.hold("other$it") }
+        sent.slowMillis = 100
+        outbox()
+        val gmail = GmailClient(OAuthToken(dir.resolve("token.json")), RateLimiter(1e6, burst = 1e6), base = "http://127.0.0.1:${server.address.port}/gmail")
+        fun within(millis: Long) = gmail.findSent(ID, "<$ID.mail@example.com>", 0, System.nanoTime() + millis * 1_000_000)
+        assertEquals(Look(whole = false), within(400))
+        assertFailsWith<SendTooSlowException> { within(0) }
     }
 
     @Test
@@ -155,7 +215,7 @@ class SendingTest {
     fun `a send that can't connect surely didn't go, and the next try sends it with nothing looked for or asked`() {
         val inner = outbox()
         inner.send(acct, reply())
-        val once = OnceOutbox(inner, find = { _, _ -> error("not needed") })
+        val once = OnceOutbox(inner, find = { _, _, _ -> error("not needed") })
         val request = reply().copy(inReplyTo = null, sendId = "0b5b1a52-6c6e-4c1f")
         val port = server.address.port
         server.stop(0)

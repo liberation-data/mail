@@ -9,6 +9,7 @@ import jakarta.mail.internet.InternetAddress
 import jakarta.mail.internet.MimeMessage
 import org.liberationdata.mail.drafts.DraftUploader
 import org.liberationdata.mail.drafts.readForTest
+import org.liberationdata.mail.gmail.Look
 import org.liberationdata.mail.gmail.Ids
 import org.liberationdata.mail.gmail.withThreading
 import org.liberationdata.mail.gmail.OnceOutbox
@@ -265,7 +266,7 @@ class ImapDraftsTest {
         save(1)
         val up = uploader()
         up.round()
-        val outbox = OnceOutbox(ImapOutbox(connection, store, acct, log = {}, sentChecks = listOf(Duration.ofMillis(10))), { _, _ -> null })
+        val outbox = OnceOutbox(ImapOutbox(connection, store, acct, log = {}, sentChecks = listOf(Duration.ofMillis(10))), { _, _, _ -> Look() })
         outbox.send(acct, SendRequest(to = "tess@example.com", subject = "Plans", text = "Hi", html = "<p>Hi</p>", sendId = "send-id-draft-000001", draft = id))
         // The copy stays until the send has gone; then (as the API does) the draft goes, and the uploader removes its copy.
         assertEquals(1, drafts().size)
