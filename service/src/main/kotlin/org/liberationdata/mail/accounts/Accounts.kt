@@ -496,6 +496,8 @@ class Accounts(
         if (entry.provider == "imap") return startImap(entry)
         val email = entry.email
         val id = entry.id
+        // One stopped already has nothing to go on with: not kept, whatever the keyring gives.
+        runs[id]?.takeIf { it.stopped }?.let { runs.remove(id, it) }
         val gmail = signedIn ?: gmailFor(signIns.holder(email))
         runs.remove(id)?.stop()
         val syncNow = LinkedBlockingQueue<Unit>()
