@@ -59,6 +59,16 @@ function splashOptions(platform) {
 }
 
 /**
+ * Where the splash goes on a Mac, given its size and the screen's work area (less the menu bar and the Dock), which
+ * Mail's window then fills: its middle. A Mac's own centring (center: true) puts a window well above it. Elsewhere
+ * nothing: center is the middle there.
+ */
+function splashPosition(platform, { width, height }, area) {
+  if (platform !== 'darwin') return {};
+  return { x: Math.round(area.x + (area.width - width) / 2), y: Math.round(area.y + (area.height - height) / 2) };
+}
+
+/**
  * The splash's address: starting, or, given an error, the start that failed and where the log is. With an edge (Linux:
  * splashOptions), the page draws the splash that far inside the window, with its own corners and shadow.
  */
@@ -332,6 +342,7 @@ module.exports = {
   shownPage,
   splashEdge,
   splashOptions,
+  splashPosition,
   splashUrl,
   startUp,
   watchSplash,

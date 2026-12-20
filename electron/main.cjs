@@ -8,7 +8,7 @@
 // The house pattern, from Drivine Studio (main.cjs, native-menus.cjs: single instance, log file, menus, keys off a Mac,
 // guarded window) and Fornax4j Studio (main.cjs, server-start.cjs: a JVM backend told the app's pid, waited for,
 // SIGTERM at quit; build-jre.sh: a jlinked runtime).
-const { app, BrowserWindow, Menu, dialog, ipcMain, protocol, session, shell, systemPreferences } = require('electron');
+const { app, BrowserWindow, Menu, dialog, ipcMain, protocol, screen, session, shell, systemPreferences } = require('electron');
 const { createOutboxGuard } = require('./outbox-guard.cjs');
 const { createDraftFlush } = require('./draft-flush.cjs');
 const { createOpener } = require('./open-file.cjs');
@@ -21,7 +21,7 @@ const path = require('path');
 const { ORIGIN, PRIVILEGES, SCHEME, appHandler, guardWindow, ownPage } = require('./app-protocol.cjs');
 const { menuTemplate, offMacKey, opensChooser, pageItems, rebuildsBar, runKey, showsSublabels, windowTitle } = require('./native-menus.cjs');
 const svc = require('./service.cjs');
-const { SPLASH_FADE_MS, SPLASH_PAGE, TRY_AGAIN_MS, askGoneOn, bringForward, fadeSteps, goneQuestion, handOver, oneStart, pageStep, reopenAt, showWhenPainted, shownPage, splashEdge, splashOptions, splashUrl, startUp, watchSplash } = require('./start-up.cjs');
+const { SPLASH_FADE_MS, SPLASH_PAGE, TRY_AGAIN_MS, askGoneOn, bringForward, fadeSteps, goneQuestion, handOver, oneStart, pageStep, reopenAt, showWhenPainted, shownPage, splashEdge, splashOptions, splashPosition, splashUrl, startUp, watchSplash } = require('./start-up.cjs');
 const spellcheck = require('./spellcheck.cjs');
 
 const isDev = process.env.ELECTRON_DEV === '1';
@@ -361,8 +361,10 @@ const background = process.env.MAIL_TEST_WINDOWS === 'background';
  * quits (watchSplash), unless Mail's window has shown.
  */
 function createSplash(url = splashUrl(null, { edge: splashEdge(process.platform) })) {
+  const options = splashOptions(process.platform);
   const win = new BrowserWindow({
-    ...splashOptions(process.platform),
+    ...options,
+    ...splashPosition(process.platform, options, screen.getPrimaryDisplay().workArea),
     icon: ICON,
     webPreferences: { contextIsolation: true, sandbox: true, preload: path.join(__dirname, 'preload.cjs') },
   });
