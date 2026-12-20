@@ -317,6 +317,15 @@ class ImapOutbox(
         while (work.isAlive && !stop() && System.nanoTime() < until) work.join(50)
     }
 
+    /**
+     * Waits, [millis] at most, for the copies on their way to Sent, before [ImapConnection.end]: cut off between looking
+     * for it there and putting it there, the copy of a message from an account signed out of would never be made.
+     */
+    fun finish(millis: Long) {
+        val until = System.nanoTime() + millis * 1_000_000
+        while (outcomes.isFiling(account) && System.nanoTime() < until) Thread.sleep(20)
+    }
+
     private fun fileNow(sent: SendNode) {
         // Made by the send itself, or by the run before a sign-in again, which is still at it.
         if (!outcomes.startFiling(sent)) return
