@@ -110,6 +110,14 @@ describe('attaching', () => {
     expect(sent()[0]).not.toHaveProperty('attachments')
   })
 
+  it('one chosen or dropped keeps its name, though it is the one a browser gives a pasted picture', async () => {
+    const { form } = open()
+    await choose(form(), file('image.png', 'image/png'))
+    fireEvent.drop(form(), { dataTransfer: { files: [file('image.pdf')], types: ['Files'], items: [] } })
+    await settle()
+    expect(names(form())).toEqual(['image.png', 'image.pdf'])
+  })
+
   it('File › Attach files… and its key act on the message in front, and are off with none', async () => {
     const picked = vi.spyOn(HTMLInputElement.prototype, 'click').mockImplementation(() => {})
     const item = async () => {
@@ -670,6 +678,9 @@ describe('forwarding a message with files', () => {
     const whole = open('draft:d-old')
     expect(list(whole.form())).toBeNull()
     expect(within(whole.form()).getByText('The forwarded message’s attachments aren’t included.')).toBeTruthy()
+    // Attached by hand since, it is no longer said: it would be false.
+    await choose(whole.form(), file('form.pdf'), file('falls.jpg', 'image/jpeg'))
+    expect(within(whole.form()).queryByText(/aren’t included/)).toBeNull()
     // One kept before its text had come gets both.
     drafts.add({ ...old, id: 'd-without', route: 'forward=m-files+:t-files', html: '<p>Hi</p>' })
     const without = open('draft:d-without')

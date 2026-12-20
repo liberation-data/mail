@@ -13,6 +13,8 @@ const OUT = '0b6a2c1e-1111-4222-8333-444455556666'
 describe('a forward with the service', () => {
   let known: boolean
   let away: boolean
+  let listed: boolean
+  let text: Promise<void> | null
   let held: Promise<void> | null
   let asked: string[]
   let sent: unknown[]
@@ -32,6 +34,8 @@ describe('a forward with the service', () => {
     localStorage.clear()
     known = away = false
     held = null
+    listed = true
+    text = null
     asked = []
     sent = []
     saved = []
@@ -43,9 +47,11 @@ describe('a forward with the service', () => {
       if (url.startsWith('/api/threads?ids=')) {
         if (away) throw new TypeError('network')
         await held
-        return Response.json({ me: ADA, mine: [ADA], threads: [thread()], next: null })
+        return Response.json({ me: ADA, mine: [ADA], threads: url.endsWith(THREAD) ? [thread()] : [], next: null })
       }
-      if (url.startsWith('/api/threads?')) return Response.json({ me: ADA, mine: [ADA], threads: url.includes('place=inbox') ? [thread()] : [], next: null, total: 1, totals: {} })
+      if (url.startsWith('/api/threads?')) return Response.json({ me: ADA, mine: [ADA], threads: listed && url.includes('place=inbox') ? [thread()] : [], next: null, total: 1, totals: {} })
+      if (url.endsWith('/bodies')) await text
+      if (url.startsWith('/api/outgoing?name=')) return new Promise<Response>(() => {})
       if (url.endsWith('/bodies')) return Response.json({ messages: [{ id: `${THREAD}:m`, text: 'Here it is.', html: null, fetched: true }] })
       if (url.startsWith('/api/outgoing/limit')) return Response.json({ bytes: 25 * 1024 * 1024, file: 1 })
       if (url === '/api/outgoing?attachment=att:1') return Response.json({ id: OUT, name: 'lease.pdf', type: 'application/pdf', size: 2048, kind: 'pdf' })
@@ -66,16 +72,17 @@ describe('a forward with the service', () => {
     vi.unstubAllEnvs()
   })
   const settle = (ms = 60) => act(() => new Promise(r => setTimeout(r, ms)))
-  const forward = async () => {
+  const forward = async (then: (app: typeof import('./app')) => void | Promise<void> = () => {}, route = `forward:${THREAD}`) => {
     vi.resetModules()
     const { loadFromService } = await import('./source')
     const app = await import('./app')
     const { outbox } = await import('./outbox')
     render(<StrictMode><app.App /></StrictMode>)
     await act(async () => void (await loadFromService()))
+    await then(app)
     act(() => {
-      const id = app.desk.openInstance('compose', { route: `forward:${THREAD}` })
-      app.desk.setRoute(id, `forward:${THREAD}`)
+      const id = app.desk.openInstance('compose', { route })
+      app.desk.setRoute(id, route)
     })
     await settle()
     return { form: document.querySelector<HTMLElement>('form.compose')!, outbox, app }
@@ -122,6 +129,36 @@ describe('a forward with the service', () => {
     await settle(1200)
     expect(saved.at(-1)).toMatchObject({ open: false, attachments: ['forwarded:'] })
     expect(asked.some(a => a.includes('attachment='))).toBe(false)
+  })
+
+  it('a draft closed before they were known, of a message not among the first listed: they are found as it opens again', async () => {
+    listed = false
+    known = true
+    const { form } = await forward(async () => {
+      const { drafts } = await import('./drafts')
+      const { forwardRoute } = await import('./compose')
+      const route = forwardRoute(`forward:${THREAD}`, { id: `${THREAD}:m` })
+      const html = '<p>Begin forwarded message:</p><blockquote><p>Here it is.</p></blockquote>'
+      act(() => drafts.add({ id: 'd-old', rev: 1, account: ADA, kind: 'forward', route, threadId: THREAD, inReplyTo: null, to: 'sam@example.org', cc: '', bcc: '', subject: 'Fwd: Lease', html, attachments: ['forwarded:'], sendId: null, open: true, modifiedAt: 1 }))
+    }, 'draft:d-old')
+    expect(within(form).queryByText(/couldn’t find out/)).toBeNull()
+    expect(within(form).getByRole('button', { name: 'Remove lease.pdf' })).toBeTruthy()
+  })
+
+  it('Send pressed while the text comes, which then can’t be had: the person is asked at once, though a file is still on its way', async () => {
+    let fail = () => {}
+    text = new Promise((_, no) => (fail = () => no(new TypeError('network'))))
+    const { form, outbox } = await forward()
+    fireEvent.change(within(form).getByLabelText('To'), { target: { value: 'sam@example.org' } })
+    fireEvent.change(form.querySelector('input[type=file]')!, { target: { files: [new File(['x'], 'plan.pdf')] } })
+    fireEvent.submit(form)
+    fail()
+    await settle()
+    expect(screen.getByText('Not sent. Mail couldn’t get the text of the message you’re forwarding.')).toBeTruthy()
+    // Its answer is taken: it then waits for the file only.
+    fireEvent.click(within(form).getByRole('button', { name: 'Send without it' }))
+    expect(within(form).getByText('Your message will be sent once its files are attached.')).toBeTruthy()
+    expect(outbox.items).toHaveLength(0)
   })
 
   it('or left out, it goes without', async () => {

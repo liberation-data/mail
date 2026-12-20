@@ -655,11 +655,17 @@ export async function loadForwardedFiles(threadId: string, account: string | nul
     const t = conversationById(threadId, account)
     return t && which(t)
   }
-  const m = held()
-  if (m?.attachments || SOURCE !== 'service') return m?.attachments ?? []
-  const thread = m && messageHolding(m.id)?.thread.id
-  if (!thread) return null
+  let m = held()
+  if (SOURCE !== 'service') return m?.attachments ?? []
   try {
+    // Not here yet: a draft opened again as Mail starts, of a message older than the first pages.
+    if (!m) {
+      await refreshThreads([threadId], fetcher)
+      m = held()
+    }
+    if (m?.attachments) return m.attachments
+    const thread = m && messageHolding(m.id)?.thread.id
+    if (!thread) return null
     await refreshThreads([thread], fetcher)
   } catch {
     return null

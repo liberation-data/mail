@@ -18,7 +18,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { ORIGIN, PRIVILEGES, SCHEME, appHandler, guardWindow, ownPage } = require('./app-protocol.cjs');
-const { menuTemplate, offMacKey, pageItems, rebuildsBar, runKey, showsSublabels, windowTitle } = require('./native-menus.cjs');
+const { menuTemplate, offMacKey, opensChooser, pageItems, rebuildsBar, runKey, showsSublabels, windowTitle } = require('./native-menus.cjs');
 const svc = require('./service.cjs');
 const { SPLASH_FADE_MS, SPLASH_PAGE, TRY_AGAIN_MS, askGoneOn, bringForward, fadeSteps, goneQuestion, handOver, oneStart, pageStep, reopenAt, showWhenPainted, shownPage, splashEdge, splashOptions, splashUrl, startUp, watchSplash } = require('./start-up.cjs');
 const spellcheck = require('./spellcheck.cjs');
@@ -594,9 +594,8 @@ const sublabels = showsSublabels(process.platform, process.getSystemVersion?.() 
 function setMenu(win = null, menus = [], inTextField = false) {
   const choose = id => {
     if (!win || win.isDestroyed()) return;
-    // A page may open a file chooser (Attach files…) only on what the person has just done in it, which a choice in the
-    // system's bar isn't: the first call, with nothing in it, says that they did.
-    win.webContents.executeJavaScript('void 0', true).catch(() => {});
+    // The call, with nothing in it, says that the person has just done something in the page (opensChooser).
+    if (opensChooser(id)) win.webContents.executeJavaScript('void 0', true).catch(() => {});
     win.webContents.send('mail:menu', id);
   };
   const items = list => pageItems(list, choose, { sublabels });

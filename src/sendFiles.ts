@@ -87,7 +87,8 @@ export function serviceFiles(fetcher: typeof fetch = fetch): FileBackend {
         return await post(`/api/outgoing?name=${encodeURIComponent(name)}`, { headers: { 'Content-Type': 'application/octet-stream' }, body: file, signal })
       } catch (e) {
         // A file moved, changed or deleted since it was chosen can't be read, and a folder never can.
-        const readable = e instanceof NotAttached || (await file.slice(0, 1).arrayBuffer().then(() => true, () => false))
+        // The desktop app's handler answers for such a file as for a service away (502).
+        const readable = (e instanceof NotAttached && !e.again) || (await file.slice(0, 1).arrayBuffer().then(() => true, () => false))
         throw readable ? away(e) : new NotAttached('Mail can’t read this file. It may have been moved or changed. Remove it and attach it again.', false)
       }
     },
@@ -486,20 +487,32 @@ export function pastedName(file: File, taken: readonly string[]): string {
   }
 }
 
-/** Whether a drag carries files, so Compose would attach what is dropped. */
-export const carriesFiles = (data: DataTransfer | null): boolean => Boolean(data && [...data.types].includes('Files'))
+/** Marks a drag begun in Mail's own page: a browser gives a picture dragged from a page as a file too, a thumbnail's included. */
+const FROM_MAIL = 'application/x-liberation-mail'
+const holdsFiles = (data: DataTransfer | null): boolean => Boolean(data && [...data.types].includes('Files'))
+/** Whether a drag carries files from outside Mail, so Compose would attach what is dropped. */
+export const carriesFiles = (data: DataTransfer | null): boolean => holdsFiles(data) && ![...data!.types].includes(FROM_MAIL)
 
-/** A file dropped on [target] where nothing takes it is let fall: a browser would open it in Mail's place. Gives how to stop. */
+/**
+ * A file dropped on [target] where nothing takes it is let fall: a browser would open it in Mail's place. A drag begun
+ * there is marked as Mail's own. Gives how to stop.
+ */
 export function letFilesFall(target: Window | Document): () => void {
   const stray = (event: Event) => {
     const e = event as DragEvent
-    if (e.defaultPrevented || !carriesFiles(e.dataTransfer)) return
+    if (e.defaultPrevented || !holdsFiles(e.dataTransfer)) return
     e.preventDefault()
     e.dataTransfer!.dropEffect = 'none'
   }
+  const begun = (event: Event) => {
+    const data = (event as DragEvent).dataTransfer
+    if (data?.types.length) data.setData(FROM_MAIL, '1')
+  }
+  target.addEventListener('dragstart', begun)
   target.addEventListener('dragover', stray)
   target.addEventListener('drop', stray)
   return () => {
+    target.removeEventListener('dragstart', begun)
     target.removeEventListener('dragover', stray)
     target.removeEventListener('drop', stray)
   }

@@ -426,6 +426,8 @@ export function Compose() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [original, noText])
 
+  /** The message forwarded, in its conversation as it is then. */
+  const forwarded = (t: Thread) => (opened.current ? t.messages.find(isLast) : newestThen(withoutDrafts(t)))
   /*
    * A forward never goes without the forwarded text unasked (#86): while that text loads Compose says so, and Send waits
    * for it; when it can't be had, the person sends without it or tries again. A draft kept before the text came says it
@@ -435,7 +437,7 @@ export function Compose() {
     quoted.current = false
     setNoText(null)
     setFetching(true)
-    void (threadId ? loadForwarded(threadId, startFrom, t => (opened.current ? t.messages.find(isLast) : newestThen(withoutDrafts(t)))) : Promise.resolve('gone' as const)).then(why => {
+    void (threadId ? loadForwarded(threadId, startFrom, forwarded) : Promise.resolve('gone' as const)).then(why => {
       setFetching(false)
       // Come meanwhile another way (the service said it had it): it is in the message.
       if (!quoted.current) setNoText(why)
@@ -446,9 +448,12 @@ export function Compose() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
   useEffect(() => {
-    if (!waiting || (!goWithout.current && (fetching || (!textIn && !noText))) || filesComing()) return
+    if (!waiting || (!goWithout.current && (fetching || (!textIn && !noText)))) return
+    const ready = textIn || goWithout.current
+    // With its text not to be had, the person is asked what to do at once, whatever files are still on their way.
+    if (ready && filesComing()) return
     setWaiting(false)
-    if (textIn || goWithout.current) send(goWithout.current)
+    if (ready) send(goWithout.current)
     else toast.show({ message: 'Not sent. Mail couldn’t get the text of the message you’re forwarding.', tone: 'bad' })
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [waiting, fetching, textIn, noText, rows, looking, unknown])
@@ -463,7 +468,7 @@ export function Compose() {
     if (theirs || SOURCE !== 'service') return addTheirs(theirs ?? [])
     setUnknown(false)
     setLooking(true)
-    void (threadId ? loadForwardedFiles(threadId, startFrom, t => t.messages.find(isLast)) : Promise.resolve(null)).then(found => {
+    void (threadId ? loadForwardedFiles(threadId, startFrom, forwarded) : Promise.resolve(null)).then(found => {
       setLooking(false)
       // Sent, discarded or closed meanwhile (its draft looks again when it is opened), or left out.
       if (finished.current || !files.forwards) return
@@ -479,9 +484,11 @@ export function Compose() {
   // Where the text goes: just below what is written, in the editor's own box.
   const [editorBox, setEditorBox] = useState<HTMLElement | null>(null)
   useEffect(() => setEditorBox(body.current?.view.dom.parentElement ?? null), [])
-  // A forward kept with none of the original's files: removed, or written in a Mail from before they went with it.
-  const theirs = thread?.messages[upTo]?.attachments?.length ?? 0
-  const noneOfTheirs = theirs > 0 && kept && !kept.attachments.length && !files.forwards && !rows.some(r => r.received)
+  // A forward kept with none of the original's files: removed, or written in a Mail from before they went with it. Not
+  // once the person has attached one of them again, as its name says.
+  const theirFiles = thread?.messages[upTo]?.attachments ?? []
+  const theirs = theirFiles.length
+  const noneOfTheirs = theirs > 0 && kept && !kept.attachments.length && !files.forwards && !rows.some(r => r.received || theirFiles.some(f => f.name === r.name))
   const leftOut = mode === 'forward' && textIn ? [
     ...((thread?.messages[upTo]?.body.length ?? 0) >= TEXT_KEPT ? ['Only the first 100,000 characters of the forwarded message’s text are included.'] : []),
     ...(noneOfTheirs ? [theirs === 1 ? 'The forwarded message’s attachment isn’t included.' : 'The forwarded message’s attachments aren’t included.'] : []),
@@ -640,10 +647,10 @@ export function Compose() {
   const [problem, setProblem] = useState<string | null>(null)
   const [said, setSaid] = useState('')
   const removedToast = `removed:${draftId.current}`
-  const attach = (given: readonly File[], why: string | null = null) => {
+  const attach = (given: readonly File[], why: string | null = null, pasted = false) => {
     const taken = files.rows.map(r => r.name)
     const named = given.map(file => {
-      const name = pastedName(file, taken)
+      const name = pasted ? pastedName(file, taken) : file.name
       taken.push(name)
       return { file, name }
     })
@@ -771,7 +778,7 @@ export function Compose() {
       setAsking(true)
       return
     }
-    if (waiting && leftOut !== told.current) toast.show({ message: leftOut })
+    if (waiting && leftOut && leftOut !== told.current) toast.show({ message: leftOut })
     const editor = body.current
     takenBack.delete(sendId.current)
     // Kept as it was sent, open, until the send succeeds: Mail stopping before then opens it again at the next start.
@@ -813,7 +820,7 @@ export function Compose() {
         if (!pasted.length) return
         e.preventDefault()
         e.stopPropagation()
-        attach(pasted)
+        attach(pasted, null, true)
       }}
       onSubmit={e => {
         e.preventDefault()

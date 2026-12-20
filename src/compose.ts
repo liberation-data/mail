@@ -289,10 +289,11 @@ export function ownWords(doc: PMNode): string {
 /**
  * Whether [words] say that something is attached: "attached", "attachment", "enclosed" and the like, whole words
  * only. Not in a file's name or a link, nor "attached to" something, unless to this message. English for now.
+ * (A name is looked for from its start only: from every letter, a long run without a space would take seconds.)
  */
 export const speaksOfFiles = (words: string): boolean =>
   /(?<![\p{L}\p{N}_])(?:attach(?:e[ds]|ing|ments?)?|enclos(?:ed?|es|ing))(?![\p{L}\p{N}_])(?!\s+to\s+(?!(?:this|the)\s+(?:e-?mail|mail|message|reply|note)(?!\p{L})))/iu.test(
-    words.replace(/https?:\/\/\S+|[\p{L}\p{N}_./%-]+\.(?:[a-z0-9]{2,5}|[A-Z0-9]{2,5})(?![\p{L}\p{N}])/gu, ' '),
+    words.replace(/https?:\/\/\S+|(?<![\p{L}\p{N}_./%-])[\p{L}\p{N}_./%-]+\.(?:[a-z0-9]{2,5}|[A-Z0-9]{2,5})(?![\p{L}\p{N}])/gu, ' '),
   )
 
 /**

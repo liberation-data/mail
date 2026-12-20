@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { describe, expect, it, vi } from 'vitest'
 import { createDrafts, memoryBackend } from './drafts'
-import { createSendFiles, letFilesFall, limitWords, memoryFiles, NotAttached, pastedName, serviceFiles } from './sendFiles'
+import { carriesFiles, createSendFiles, letFilesFall, limitWords, memoryFiles, NotAttached, pastedName, serviceFiles } from './sendFiles'
 import type { Row } from './sendFiles'
 import { previewKind } from './attachments'
 
@@ -47,6 +47,9 @@ describe('the service’s files to send', () => {
     await expect(files.keep(file, 'a', quiet())).rejects.toMatchObject({ message: 'Mail couldn’t reach its service to attach this file.', again: true })
     vi.spyOn(file, 'slice').mockReturnValue({ arrayBuffer: () => Promise.reject(new Error('gone')) } as unknown as Blob)
     await expect(files.keep(file, 'a', quiet())).rejects.toMatchObject({ message: expect.stringContaining('can’t read this file'), again: false })
+    // The desktop app's own handler answers then, as for a service away.
+    const app = serviceFiles(async () => Response.json({ error: 'The Mail service did not answer (TypeError)' }, { status: 502 }))
+    await expect(app.keep(file, 'a', quiet())).rejects.toMatchObject({ message: expect.stringContaining('can’t read this file'), again: false })
   })
 
   it('a limit not known, not to be had, or of no account, is none', async () => {
@@ -112,6 +115,22 @@ it('a file dropped on a message’s page, a document of its own, is let fall the
   expect(drop(['text/plain'])).toBe(false)
   stop()
   expect(drop(['Files'])).toBe(false)
+})
+
+it('a drag begun in Mail, a picture’s in a message among them, is no file to attach, and opens nothing where it is let fall', () => {
+  const page = document.implementation.createHTMLDocument('')
+  letFilesFall(page)
+  const types = ['text/uri-list', 'text/html', 'Files']
+  const dataTransfer = { types, dropEffect: 'copy', setData: (type: string) => void types.push(type) } as unknown as DataTransfer
+  expect(carriesFiles(dataTransfer)).toBe(true)
+  const tell = (type: string) => {
+    const e = Object.assign(new Event(type, { bubbles: true, cancelable: true }), { dataTransfer })
+    page.body.dispatchEvent(e)
+    return e.defaultPrevented
+  }
+  expect(tell('dragstart')).toBe(false)
+  expect(carriesFiles(dataTransfer)).toBe(false)
+  expect(tell('drop')).toBe(true)
 })
 
 it('only a picture with no name of its own is given one', () => {
