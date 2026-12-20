@@ -110,9 +110,6 @@ textarea {
 /* ---- List ---- */
 
 .list-pane {
-  /* Room at the end of the rows, and of the heading in line with them, for a Mac's scroll bar: it lies over the list,
-     about 16 px wide under the pointer, and scrollbar-gutter keeps no room for it (#169). */
-  --mail-scroll-room: 18px;
   block-size: 100%;
   display: flex;
   flex-direction: column;
@@ -124,7 +121,8 @@ textarea {
   display: flex;
   flex-direction: column;
   gap: var(--desk-space-2);
-  padding: var(--desk-space-2) var(--mail-scroll-room) var(--desk-space-2) var(--desk-space-3);
+  /* Ends in line with the rows, which keep clear of a Mac's scroll bar (Desk's HIG §2, #169). */
+  padding: var(--desk-space-2) var(--desk-scroll-room) var(--desk-space-2) var(--desk-space-3);
   border-block-end: 1px solid var(--desk-rule);
 }
 
@@ -408,7 +406,7 @@ textarea {
   grid-template-columns: 14px auto 1fr;
   align-items: start;
   gap: var(--desk-space-2);
-  padding: var(--desk-space-2) var(--mail-scroll-room) var(--desk-space-2) var(--desk-space-1);
+  padding: var(--desk-space-2) var(--desk-scroll-room) var(--desk-space-2) var(--desk-space-1);
 }
 
 .row-gutter {
