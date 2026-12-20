@@ -103,6 +103,12 @@ class MailStore(private val file: Path) : AutoCloseable {
                 QuerySpecification.withStatement("UNWIND \$ids AS id MATCH (f:Attachment {messageId: id}) WHERE f.thumbPath IS NOT NULL RETURN f.thumbPath")
                     .bind(mapOf("ids" to batch)).transform(String::class.java),
             )
+        } + listOf("localPath", "thumbPath").flatMap { path ->
+            // Those a fetch stored as it ended, its message removed already (signed out meanwhile).
+            pm.query(
+                QuerySpecification.withStatement("MATCH (f:Attachment) WHERE f.account = \$a AND f.$path IS NOT NULL RETURN f.$path")
+                    .bind(mapOf("a" to id)).transform(String::class.java),
+            )
         }
         val pictureFiles = pictures(id).mapNotNull { it.file }
         val linked = messageIdsOf(messages)

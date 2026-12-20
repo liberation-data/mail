@@ -238,6 +238,41 @@ class ContentFetcherTest {
         }
     }
 
+    @Test
+    fun `a fetch that ends just after closing leaves no files behind, the account gone already or not`() {
+        for (goneFirst in listOf(false, true)) MailStore(dir.resolve("late-$goneFirst.db")).use { store ->
+            seed(store)
+            val fetching = java.util.concurrent.CountDownLatch(1)
+            val answer = java.util.concurrent.CountDownLatch(1)
+            // As an IMAP server's: an interrupt doesn't end a read.
+            val source = object : ContentSource {
+                override fun fetch(m: org.liberationdata.mail.store.MessageNode, urgent: () -> Boolean): org.liberationdata.mail.gmail.MessageContent {
+                    fetching.countDown()
+                    while (true) try { answer.await(); break } catch (_: InterruptedException) { }
+                    val note = org.liberationdata.mail.gmail.MimeAttachment(partId = "1", name = "note.txt", mimeType = "text/plain", size = 4, contentId = null, inline = false, attachmentId = null, data = "note".toByteArray())
+                    return org.liberationdata.mail.gmail.MessageContent(null, "<p>Hello</p>", listOf(note))
+                }
+                override fun download(m: org.liberationdata.mail.store.MessageNode, a: org.liberationdata.mail.store.AttachmentNode, urgent: () -> Boolean): ByteArray? = null
+            }
+            val files = ContentFiles(dir.resolve("late-$goneFirst"))
+            var stop = false
+            val f = ContentFetcher(source, store, files, null, concurrency = 1, batch = 10, log = {})
+            val run = Thread { f.run({ acct }, { stop }) }.apply { isDaemon = true; start() }
+            assertTrue(fetching.await(20, java.util.concurrent.TimeUnit.SECONDS))
+            stop = true
+            f.close()
+            f.wake()
+            if (goneFirst) files.delete(store.removeAccount(acct))
+            answer.countDown()
+            run.join(20_000)
+            assertFalse(run.isAlive)
+            Thread.sleep(300)
+            // As signing out does once the work has ended (Accounts.forgetAccount).
+            files.delete(store.removeAccount(acct))
+            assertEquals(emptyList(), Files.walk(files.root).use { all -> all.filter(Files::isRegularFile).map { it.toString() }.toList() }, "account gone first: $goneFirst")
+        }
+    }
+
     private fun waitFor(what: () -> Boolean) {
         val until = System.currentTimeMillis() + 20_000
         while (!what()) {

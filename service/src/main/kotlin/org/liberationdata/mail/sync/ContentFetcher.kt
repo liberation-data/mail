@@ -199,8 +199,9 @@ class ContentFetcher(
         pool.shutdownNow()
         urgentPool.shutdownNow()
         thumbPool.shutdownNow()
-        // Those no thread had begun never will be: whoever waits for one is told.
-        inFlight.values.forEach { it.content.completeExceptionally(SyncStoppedException()) }
+        // Those no thread had begun never will be: whoever waits for one is told. One begun ends by itself, and is stored
+        // if it got its message: its files may be on the disk by now.
+        inFlight.values.forEach { if (it.begun.compareAndSet(false, true)) it.content.completeExceptionally(SyncStoppedException()) }
     }
 
     /** Wakes the background loop now (new mail came in) rather than at its next look. */

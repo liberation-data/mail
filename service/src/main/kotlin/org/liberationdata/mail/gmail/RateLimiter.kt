@@ -75,7 +75,8 @@ class RateLimiter(
         val now = nanoTime()
         units = minOf(burst, units + (now - last) / 1e9 * rate)
         last = now
-        if (urgent) background.remove(place)
+        // It may have become urgent, or be so no longer: in one line only, or it would hold that one up.
+        (if (urgent) background else waiting).remove(place)
         val line = if (urgent) waiting else background
         if (place !in line) line += place
         val first = line.first() === place && (urgent || waiting.isEmpty())

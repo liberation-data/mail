@@ -101,6 +101,22 @@ class KeptUnitsTest {
     }
 
     @Test
+    fun `a waiting call that nobody wants any more holds up nobody`() {
+        var wanted = true
+        var went = -1L
+        time.start { l.acquire(400, urgent = true) }
+        time.start { time.sleep(10); l.acquire(60) { wanted } }
+        // The file's first fetch ends, and with it the wish for this one; someone then opens a message.
+        time.start { time.sleep(500); wanted = false }
+        time.start {
+            time.sleep(1_300)
+            if (l.acquire(60, until = time.now + 45_000_000_000) { true }) went = time.millis
+        }
+        time.run()
+        assertTrue(went in 1_300..2_500, "$went")
+    }
+
+    @Test
     fun `a pause leaves what is kept`() {
         val waits = mutableListOf<Long>()
         time.start {
