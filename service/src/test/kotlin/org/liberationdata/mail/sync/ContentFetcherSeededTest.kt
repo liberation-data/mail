@@ -10,6 +10,7 @@ import org.liberationdata.mail.store.AttachmentNode
 import org.liberationdata.mail.store.ContentFiles
 import org.liberationdata.mail.store.MailStore
 import org.liberationdata.mail.store.MessageNode
+import org.liberationdata.mail.store.filesUnder
 import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.Path
@@ -186,7 +187,7 @@ class ContentFetcherSeededTest {
             for (o in openers) o.failed?.let { check(it is SyncStoppedException || (it is IOException && (failures > 0 || o.ids.any(bad::contains)))) { "an opener was told $it" } }
             check(store.bodies(ids).isEmpty() && store.attachmentsOf(ids).isEmpty() && store.account(acct) == null) { "some of it is stored again" }
             // What was being written to the disk for an answer too late is taken away by whoever wrote it.
-            fun left() = Files.walk(files.root).use { all -> all.filter(Files::isRegularFile).map { it.toString() }.toList() }
+            fun left() = filesUnder(files.root).map { it.toString() }
             until("left behind: ${left()}") { left().isEmpty() }
         }
     }
