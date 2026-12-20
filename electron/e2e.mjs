@@ -227,7 +227,14 @@ async function owned() {
   // window only after the service answered and its page painted; then the splash is gone, leaving Mail's window alone.
   const { splashShown, serviceAnswered, windowShown } = r.timings ?? {}
   assert.ok([splashShown, serviceAnswered, windowShown].every(Number.isFinite), `the app says when: ${JSON.stringify(r.timings)}`)
-  assert.ok(splashShown < serviceAnswered, `the splash showed (${splashShown} ms) before the service answered (${serviceAnswered} ms)`)
+  // Two clocks that race on a slow machine: a release's runner has taken 5 s to paint the splash, with nothing wrong (#170).
+  // So the packaged run, on every platform's runner, only says it; the run from source (linux-x64) holds it. That the
+  // splash is opened before the service is started is start-up.test.mjs's.
+  if (splashShown >= serviceAnswered) {
+    const late = `the splash showed (${splashShown} ms) only after the service answered (${serviceAnswered} ms)`
+    assert.ok(packaged, late)
+    console.log(`note - ${late}: a slow machine`)
+  }
   assert.ok(windowShown >= serviceAnswered, `Mail's window showed (${windowShown} ms) only once the service had answered (${serviceAnswered} ms)`)
   assert.equal(r.splashOpen, false, 'the splash closed once Mail’s window showed')
   assert.equal(r.windows, 1, 'one window left, Mail’s')
