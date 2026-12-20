@@ -369,6 +369,29 @@ class SyncEngineTest {
     }
 
     @Test
+    fun `a message Gmail refuses among the newest is asked for once, whatever is listed again, and an empty mailbox is done at once`() {
+        MailStore(dir.resolve("mail.db")).use { store ->
+            // m7 is on the first page of three.
+            mailbox.keys.removeAll((10..23).map { "m$it" }.toSet())
+            engine(store).run()
+            assertEquals(9, gets.size)
+            assertEquals(1, store.counts(acct).unfetchable)
+            historyId = 700
+            historyFloor = 700
+            engine(store).run()
+            assertTrue(gets.values.all { it.get() == 1 }, "$gets")
+            assertEquals("ready", store.account(acct)!!.phase)
+            assertEquals(emptyList(), arrived.toList())
+        }
+        mailbox.clear()
+        MailStore(dir.resolve("empty.db")).use { store ->
+            engine(store).run()
+            assertEquals("ready", store.account(acct)!!.phase)
+            assertEquals(0, store.counts(acct).messages)
+        }
+    }
+
+    @Test
     fun `first sync, stopped partway and run again, then incremental`() {
         MailStore(dir.resolve("mail.db")).use { store ->
             // Stopped partway: one message fails to fetch, after some batches were written.

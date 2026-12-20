@@ -650,8 +650,8 @@ private const val LIST_TIMES = 5
 
 /**
  * How many pages of a listing have the headers of what isn't here fetched at once, before the next page ([SyncEngine.newest]):
- * the newest 1,000 messages. Each new one takes a quarter of a second of Gmail's quota, so no more than some four minutes
- * go by before the rest is listed and the labels of older mail are put right.
+ * the newest 1,000 messages. Each new one takes a quarter of a second of Gmail's quota, or a little more once bodies
+ * take their fifth, so no more than some five minutes go by before the rest is listed and the labels of older mail are put right.
  */
 private const val NEWEST_PAGES = 2
 

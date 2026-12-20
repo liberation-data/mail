@@ -28,6 +28,9 @@ class OwnRepliesTest {
     private var ownAddresses: () -> Set<String> = { own }
     /** Ids Gmail answers 404 for (gone since). */
     private val failing = mutableSetOf<String>()
+    /** Gmail's threads with the messages in each, and those asked for. */
+    private val threads = mutableMapOf<String, List<String>>()
+    private val asked = Collections.synchronizedList(mutableListOf<String>())
     private val logged = Collections.synchronizedList(mutableListOf<String>())
 
     init {
@@ -37,6 +40,13 @@ class OwnRepliesTest {
                 if (id in failing) {
                     ex.sendResponseHeaders(404, 2)
                     ex.responseBody.use { it.write("{}".toByteArray()) }
+                    return@use
+                }
+                if (ex.requestMethod == "GET") {
+                    asked += id
+                    val body = json.writeValueAsBytes(mapOf("messages" to threads[id].orEmpty().map { mapOf("id" to it, "labelIds" to emptyList<String>()) }))
+                    ex.sendResponseHeaders(200, body.size.toLong())
+                    ex.responseBody.use { it.write(body) }
                     return@use
                 }
                 marked += "$id: " + json.readValue<Map<String, List<String>>>(ex.requestBody.readAllBytes())["removeLabelIds"].orEmpty().joinToString()
@@ -129,6 +139,26 @@ class OwnRepliesTest {
         listed("g1", "t1")
         arrive(emptyList(), listOf(msg("g2", "t1", 2000, "me@home.example", rosemary, answers = "<g1@example.org>"), msg("f1", "t3", 2000, "me@home.example", rosemary)))
         assertEquals(listOf("g2: UNREAD"), marked)
+    }
+
+    @Test
+    fun `a reply that arrives while the mailbox is still listed counts, though what it answers isn't even listed yet`() {
+        store.saveAccount(store.account(work)!!.copy(phase = "listing"))
+        threads += mapOf("t1" to listOf("g1", "g2"), "t4" to listOf("h1"))
+        failing += "t5"
+        arrive(emptyList(), listOf(
+            msg("g2", "t1", 2000, "me@home.example", rosemary, answers = "<g1@example.org>"),
+            // What these answer isn't in this account, or its thread can't be read; and one answers nothing.
+            msg("h1", "t4", 2000, "me@home.example", rosemary, answers = "<other@example.org>"),
+            msg("i1", "t5", 2000, "me@home.example", rosemary, answers = "<gone@example.org>"),
+            msg("f1", "t3", 2000, "me@home.example", rosemary),
+        ))
+        assertEquals(listOf("g2: UNREAD"), marked)
+        assertEquals(setOf("t1", "t4"), asked.toSet())
+        // Once all is listed the store says it, and Gmail isn't asked.
+        store.saveAccount(store.account(work)!!.copy(phase = "fetching"))
+        arrive(emptyList(), listOf(msg("h1", "t4", 2000, "me@home.example", rosemary, answers = "<other@example.org>")))
+        assertEquals(2, asked.size)
     }
 
     @Test

@@ -2,6 +2,8 @@ package org.liberationdata.mail.gmail
 
 import org.liberationdata.mail.store.Gmail
 import org.liberationdata.mail.store.MailStore
+import org.liberationdata.mail.store.MessageNode
+import org.liberationdata.mail.store.Splits
 
 /**
  * Marks read, as it arrives, a reply sent from one of the user's own addresses into another of their accounts: a
@@ -44,8 +46,19 @@ class OwnReplies(
         // A reply: its thread already held a message from before it, or has one to come.
         return candidates.filter { p ->
             val at = p.node.at ?: return@filter false
-            (p.node.inReplyTo != null && p.node.threadId in toCome) || byThread[p.node.threadId].orEmpty().any { it.id != p.node.id && (it.at ?: Long.MAX_VALUE) < at }
+            (p.node.inReplyTo != null && (p.node.threadId in toCome || byThread[p.node.threadId].orEmpty().none { it.id != p.node.id } && answersUnlisted(p.node))) || byThread[p.node.threadId].orEmpty().any { it.id != p.node.id && (it.at ?: Long.MAX_VALUE) < at }
         }
+    }
+
+    /**
+     * Whether [m], which says it answers a message, is in a thread with another that Mail hasn't heard of yet: Gmail is asked, only
+     * while the mailbox is still being listed, some minutes for a new account, as its newest headers come meanwhile.
+     */
+    private fun answersUnlisted(m: MessageNode): Boolean = store.account(m.account)?.phase == "listing" && try {
+        gmail.threadLabels(Splits.providerThread(m.threadId)).orEmpty().keys.any { it != m.providerId }
+    } catch (e: Exception) {
+        log("Couldn't look for what an own reply answers (${e.javaClass.simpleName})")
+        false
     }
 
     /**
