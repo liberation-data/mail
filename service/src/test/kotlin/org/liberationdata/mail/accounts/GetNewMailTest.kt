@@ -26,6 +26,7 @@ import org.liberationdata.mail.store.MailStore
 import org.liberationdata.mail.store.MessageNode
 import org.liberationdata.mail.sync.ContentFetcher
 import org.liberationdata.mail.sync.GmailContent
+import org.liberationdata.mail.sync.Looks
 import org.liberationdata.mail.sync.MailSync
 import org.liberationdata.mail.sync.Progress
 import org.liberationdata.mail.sync.SyncProblem
@@ -375,6 +376,36 @@ class GetNewMailTest {
         rounds.go.release(1)
         until("the round after") { rounds.started.get() == 3 }
         assertEquals("signed-in", run.state)
+    }
+
+    @Test
+    fun `a first sync's looks for new mail come as often as rounds, and one that is asked for comes at once and is its answer`() {
+        val looked = AtomicInteger()
+        val ask = Semaphore(0)
+        val first = object : MailSync {
+            override val progress = Progress()
+            override val account = acct
+            override fun run() = error("without looks")
+            override fun run(looks: Looks) {
+                while (true) {
+                    ask.acquire()
+                    if (!looks.due()) continue
+                    looks.began()
+                    looked.incrementAndGet()
+                    looks.worked()
+                }
+            }
+        }
+        val run = run(first, everyMillis = 1_500)
+        val began = System.nanoTime()
+        until("the usual look") { ask.release(); looked.get() == 1 }
+        assertTrue(System.nanoTime() - began > 1_000_000_000, "not before its time")
+        val round = assertNotNull(run.checkNow())
+        assertFalse(run.checked(round))
+        ask.release()
+        until("a look at once") { run.checked(round) }
+        assertEquals(2, looked.get())
+        assertNull(run.problemOf(round))
     }
 
     @Test

@@ -31,6 +31,21 @@ class HistoryTest {
     }
 
     @Test
+    fun `a message brought before isn't fetched again, and its later changes are applied`() {
+        val p = History.plan(listOf(added("a"), minus("a", "UNREAD"), added("n"))) { it == "a" }
+        assertEquals(setOf("n"), p.fetch)
+        assertEquals(mapOf("a" to listOf(LabelEdit(emptySet(), setOf("UNREAD")))), p.labels)
+    }
+
+    @Test
+    fun `during a first sync a change to a message still to come is left to its headers, not a new one or a deletion`() {
+        val p = History.plan(listOf(minus("old", "UNREAD"), added("n"), plus("n", "STARRED"), deleted("stub"), plus("a", "STARRED")), toCome = true) { it == "a" }
+        assertEquals(setOf("n"), p.fetch)
+        assertEquals(setOf("stub"), p.delete)
+        assertEquals(setOf("a"), p.labels.keys)
+    }
+
+    @Test
     fun `deleted then added again is fetched`() {
         val p = History.plan(listOf(deleted("a"), added("a"))) { true }
         assertEquals(setOf("a"), p.fetch)

@@ -9,7 +9,7 @@ import org.liberationdata.mail.store.MailStore
  * show as unread. Only a reply with someone else on it counts: a note or reminder to themselves (a new message,
  * or one with only their own addresses on it) stays unread, as it is meant to be seen.
  *
- * Runs on mail the incremental sync brings, never on the first sync's: it never sweeps old mail. The change is an
+ * Runs on mail the incremental sync, or a first sync's look for new mail, brings, never on what a first sync lists: it never sweeps old mail. The change is an
  * ordinary mark-read in Gmail, so Mark as Unread takes it back.
  *
  * From is all it goes by, and Gmail delivers mail that only claims to be from the user: a stranger's spoof that joins
@@ -36,11 +36,15 @@ class OwnReplies(
                 (p.to + p.cc).any { it.email.lowercase() !in mine }
         }
         if (candidates.isEmpty()) return emptyList()
-        val byThread = store.messagesOf(candidates.map { it.node.threadId }.toSet()).groupBy { it.threadId }
-        // A reply: its thread already held a message from before it.
+        val threads = candidates.map { it.node.threadId }.toSet()
+        val byThread = store.messagesOf(threads).groupBy { it.threadId }
+        // During a first sync, threads with a message listed and not fetched yet. That may be one from after this one (both
+        // came as the listing began), so only for a message whose own headers say it answers another.
+        val toCome = store.threadsToCome(threads)
+        // A reply: its thread already held a message from before it, or has one to come.
         return candidates.filter { p ->
             val at = p.node.at ?: return@filter false
-            byThread[p.node.threadId].orEmpty().any { it.id != p.node.id && (it.at ?: Long.MAX_VALUE) < at }
+            (p.node.inReplyTo != null && p.node.threadId in toCome) || byThread[p.node.threadId].orEmpty().any { it.id != p.node.id && (it.at ?: Long.MAX_VALUE) < at }
         }
     }
 

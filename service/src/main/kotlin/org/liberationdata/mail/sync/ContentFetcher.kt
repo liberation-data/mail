@@ -204,6 +204,8 @@ class ContentFetcher(
     private val wake = Semaphore(0)
     private val putOff = PutOff(clock)
     @Volatile private var closed = false
+    /** New mail is here since the last batch was chosen. */
+    @Volatile private var newer = false
     /** The oldest message time of the last background batch. */
     @Volatile private var oldestTaken: Long? = null
 
@@ -231,6 +233,12 @@ class ContentFetcher(
 
     /** Wakes the background loop now (new mail came in) rather than at its next look. */
     fun wake() = wake.release()
+
+    /** New mail has been stored: its bodies go next, before the rest of a batch of older ones, or of files fetched ahead. */
+    fun newMail() {
+        newer = true
+        wake()
+    }
 
     /** Get new mail: what couldn't be fetched is tried now. */
     fun retryNow() {
@@ -277,7 +285,8 @@ class ContentFetcher(
                 val recent = Preload.since(clock(), download())?.let { Preload.since(clock(), Download.RECENT) }
                 if (!preloaded && recent != null && (oldestTaken ?: Long.MAX_VALUE) < recent) {
                     preload(account, stop)
-                    preloaded = true
+                    // Left for new mail: they come after it, not after every body.
+                    preloaded = !newer
                 }
             }
             if (!stop()) preload(account, stop)
@@ -296,6 +305,7 @@ class ContentFetcher(
     fun backfill(account: String, stop: () -> Boolean = { false }): Int {
         progress.phase = "bodies"
         if (progress.startedAt == null) progress.startedAt = clock()
+        newer = false
         val messages = store.unbodied(account, batch + inFlight.size + putOff.size).filter { !inFlight.containsKey(it.id) && !putOff.waits(it.id) }.sortedBy { putOff.order(it.id) }.take(batch)
         if (messages.isEmpty()) return 0
         oldestTaken = messages.mapNotNull { it.at }.minOrNull()
@@ -412,8 +422,8 @@ class ContentFetcher(
         fun run() {
             if (!begun.compareAndSet(false, true)) return
             end(try {
-                // The rest of a batch that signing out, or a server that doesn't answer, ended.
-                if (!wanted && (stop() || putOff.down)) SyncStoppedException()
+                // The rest of a batch that signing out, new mail or a server that doesn't answer ended.
+                if (!wanted && (stop() || newer || putOff.down)) SyncStoppedException()
                 else {
                     fetchAndStore()
                     null
@@ -525,7 +535,7 @@ class ContentFetcher(
 
     /**
      * Fetches ahead the files [download] asks for, newest first, each with its thumbnail; [stop] (signing out) ends it
-     * between files, and so does a disk with less than [Preload.FREE_FLOOR_BYTES] free. One that can't be fetched is put off, as a message is.
+     * between files, and so do new mail and a disk with less than [Preload.FREE_FLOOR_BYTES] free. One that can't be fetched is put off, as a message is.
      */
     fun preload(account: String, stop: () -> Boolean = { false }) {
         progress.phase = "files"
@@ -537,7 +547,7 @@ class ContentFetcher(
             val wanted = store.filesToPreload(account, since, 20 + putOff.size).filter { Preload.wanted(it, now, choice) && !putOff.waits(it.id) }.sortedBy { putOff.order(it.id) }
             if (wanted.isEmpty()) return
             for (a in wanted) {
-                if (stop()) return
+                if (stop() || newer) return
                 if (freeSpace() < Preload.FREE_FLOOR_BYTES) {
                     if (!lowSaid) log("Files aren't fetched ahead: the disk has under ${Preload.FREE_FLOOR_BYTES shr 30} GB free. Each is fetched when opened.")
                     lowSaid = true

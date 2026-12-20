@@ -5,6 +5,7 @@ import com.fasterxml.jackson.module.kotlin.readValue
 import com.sun.net.httpserver.HttpServer
 import org.liberationdata.mail.store.AccountNode
 import org.liberationdata.mail.store.MailStore
+import org.liberationdata.mail.store.MessageNode
 import java.net.InetSocketAddress
 import java.nio.file.Files
 import java.util.Collections
@@ -53,8 +54,8 @@ class OwnRepliesTest {
         store.close()
     }
 
-    private fun msg(id: String, thread: String, at: Long, from: String, to: String, cc: String? = null, labels: List<String> = listOf("INBOX", "UNREAD")) =
-        Mapping.parse(work, GmailMessage(id, thread, labels, "s", at, 100, "text/plain", listOfNotNull("from" to from, "to" to to, cc?.let { "cc" to it }).toMap() + ("subject" to "Saturday")))
+    private fun msg(id: String, thread: String, at: Long, from: String, to: String, cc: String? = null, labels: List<String> = listOf("INBOX", "UNREAD"), answers: String? = null) =
+        Mapping.parse(work, GmailMessage(id, thread, labels, "s", at, 100, "text/plain", listOfNotNull("from" to from, "to" to to, cc?.let { "cc" to it }, answers?.let { "in-reply-to" to it }).toMap() + ("subject" to "Saturday")))
 
     /** Stores [earlier] as already there, then [arriving] as the sync would, and tells the rule. */
     private fun arrive(earlier: List<ParsedMessage>, arriving: List<ParsedMessage>) {
@@ -118,6 +119,30 @@ class OwnRepliesTest {
     fun `a reply that arrives with the message it answers still counts`() {
         arrive(emptyList(), listOf(msg("g1", "t1", 1000, rosemary, "me@work.example"), msg("g2", "t1", 2000, "me@home.example", rosemary)))
         assertEquals(listOf("g2: UNREAD"), marked)
+    }
+
+    private fun listed(id: String, thread: String) =
+        store.saveStubs(work, listOf(MessageNode(id = Ids.message(work, id), account = work, providerId = id, threadId = Ids.thread(work, thread), listOrder = 0, listedIn = "1")))
+
+    @Test
+    fun `a reply that arrives during a first sync counts, though what it answers is only listed yet`() {
+        listed("g1", "t1")
+        arrive(emptyList(), listOf(msg("g2", "t1", 2000, "me@home.example", rosemary, answers = "<g1@example.org>"), msg("f1", "t3", 2000, "me@home.example", rosemary)))
+        assertEquals(listOf("g2: UNREAD"), marked)
+    }
+
+    @Test
+    fun `a first message from me stays unread though an answer to it is listed and not fetched yet`() {
+        listed("g2", "t1")
+        arrive(emptyList(), listOf(msg("g1", "t1", 1000, "me@home.example", "me@work.example", cc = rosemary)))
+        assertEquals(emptyList(), marked)
+    }
+
+    @Test
+    fun `threads with messages to come are found by index, as a first sync's store may hold 100,000 stubs`() {
+        val plan = store.planOf(MailStore.THREADS_TO_COME, mapOf("ids" to listOf("a", "b")))
+        assertTrue(plan.any { it.trim().startsWith("SEARCH") && "USING INDEX" in it }, plan.joinToString("\n"))
+        assertTrue(plan.none { it.trim().startsWith("SCAN n") }, plan.joinToString("\n"))
     }
 
     @Test
