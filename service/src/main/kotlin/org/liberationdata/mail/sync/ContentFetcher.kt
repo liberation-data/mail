@@ -307,7 +307,8 @@ class ContentFetcher(
             val secs = maxOf(1L, (clock() - (progress.startedAt ?: clock())) / 1000)
             log("Bodies: $n this run (%.1f/s${source.pace()?.let { ", $it" } ?: ""})".format(n.toDouble() / secs))
         }
-        if (putOff.down) failure?.let { throw it as? Exception ?: IOException(it) }
+        // Down by what openings met alone, too: those left of the batch weren't asked for, nor would be the next one's.
+        if (putOff.down) throw failure.let { it as? Exception ?: IOException("the mail server doesn't answer", it) }
         return messages.size
     }
 
@@ -560,9 +561,9 @@ class ContentFetcher(
             current.localPath?.let(files::file)?.let { return it }
             val m = store.messages(listOf(a.messageId)).firstOrNull() ?: return null.also { writing { store.markFileFailed(a.id) } }
             val bytes = source.download(m, current) { urgent || a.id in filesWanted }
-            putOff.worked(a.id)
             if (bytes == null) {
                 writing { store.markFileFailed(a.id) }
+                putOff.worked(a.id)
                 return null
             }
             val rel = files.staging().use { staged ->
@@ -571,7 +572,10 @@ class ContentFetcher(
                     // Its message deleted meanwhile: nothing would know of it.
                     if (store.attachment(a.id) == null) null else rel.also { staged.keep { store.setFile(a.id, it, clock()) } }
                 }
-            } ?: return null
+            }
+            // Once it is kept: fetched and not kept, for want of room say, they would all be fetched again each minute.
+            putOff.worked(a.id)
+            if (rel == null) return null
             val path = files.file(rel)
             if (path != null && current.thumbPath == null && current.noThumb == null && Thumbnailer.drawable(current.mimeType, current.name)) {
                 // Background: the thumbnail now, as this one fetch's work. Opened: just after, so the file isn't held up.

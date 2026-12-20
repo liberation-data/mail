@@ -37,7 +37,8 @@ import kotlin.test.Test
 /**
  * Signing out of an account at each moment its mail is coming in, against a made-up Gmail that holds its answers as the
  * test says: none of it is left, in the store, the search index or on the disk, then or once everything still on its way has
- * come, and another account's mail, drafts and unsent messages are as they were. MAIL_SEEDS runs more.
+ * come, and another account's mail, drafts and unsent messages are as they were. MAIL_SEEDS runs more; the 18 have each
+ * moment twice, and whoever is kept late at most of them.
  */
 class SignOutSeededTest {
     private val json = jacksonObjectMapper()
@@ -132,7 +133,7 @@ class SignOutSeededTest {
                 store.changes.listen { kind, _ -> if (kind == Changes.Kind.MAIL) accounts.runs().forEach { it.content.wake() } }
                 other(store, files, index, outgoing)
                 val before = everything(store, data)
-                for (seed in 1L..(System.getenv("MAIL_SEEDS")?.toLong() ?: 27)) try {
+                for (seed in 1L..(System.getenv("MAIL_SEEDS")?.toLong() ?: 18)) try {
                     Run(seed, store, files, index, outgoing, accounts, data, before).check()
                 } catch (e: Throwable) {
                     throw AssertionError("seed $seed: ${e.message}", e)

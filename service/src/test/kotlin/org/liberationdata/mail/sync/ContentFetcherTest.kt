@@ -272,6 +272,32 @@ class ContentFetcherTest {
     }
 
     @Test
+    fun `openings that fail in a row during a round end it, rather than have it go round with nothing asked for`() {
+        MailStore(dir.resolve("mail.db")).use { store ->
+            seed(store)
+            val source = MadeUp { it in setOf("m1", "m2", "m3", "m4") }
+            ContentFetcher(source, store, ContentFiles(dir.resolve("data")), null, concurrency = 1, log = {}, clock = { now }).use { f ->
+                assertFailsWith<java.io.IOException> { f.bodiesNow(listOf("m1", "m2", "m3", "m4").map { Ids.message(acct, it) }) }
+                assertFailsWith<java.io.IOException> { f.backfill(acct) }
+            }
+        }
+    }
+
+    @Test
+    fun `files that come but can't be kept end the round, rather than each be fetched again and again`() {
+        MailStore(dir.resolve("mail.db")).use { store ->
+            seed(store)
+            // Four files in the last three months.
+            fetcher(store, batch = 10).use { f ->
+                while (f.backfill(acct) > 0) Unit
+                Files.delete(dir.resolve("data/files"))
+                Files.createFile(dir.resolve("data/files"))
+                assertFailsWith<java.io.IOException> { f.runOnce(acct) }
+            }
+        }
+    }
+
+    @Test
     fun `the window is told of a batch once, though each message is stored as it comes`() {
         MailStore(dir.resolve("mail.db")).use { store ->
             seed(store)

@@ -201,7 +201,7 @@ fun main(args: Array<String>) {
             // Received mail's files that a crash left and the store doesn't know: once, when those of the last run are old enough to go.
             Thread.ofPlatform().daemon().name("file-sweep").priority(Thread.MIN_PRIORITY).start {
                 Thread.sleep(FileSweep.AGE.plusMinutes(5).toMillis())
-                accounts.sweepFiles()
+                accounts.sweepFiles(atStart = true)
             }
             // Fornax4j looked for again every 30 s: work held back for want of it goes on once it is found.
             val watch = ModelsWatch(models, found = modelWork::wake).start()

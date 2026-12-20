@@ -20,21 +20,29 @@ import java.time.Duration
  * listed first, then the lock is taken once (what was being recorded is), and only then the store is read. One put there
  * since has another identity or time, looked at again inside the lock before it goes. And none under [AGE] old goes, for
  * another Mail on the same store (`mail-service bodies`), which this lock doesn't hold. Any other database in the
- * folder might be a store with files here: then nothing is removed.
+ * folder might be a store with files here: then nothing is removed. Nor when there are more than [MOST] the store doesn't
+ * know and it knows fewer than that: it isn't the store they were kept by (lost and made anew, or put back from long ago), and
+ * the one that was may come back, its mail then without them.
  */
 class FileSweep(private val store: MailStore, private val files: ContentFiles, private val clock: () -> Long = System::currentTimeMillis) {
     private class Found(val rel: String, val path: Path, val key: Any?, val at: Long)
 
-    /** Gives how many files went; null when another database is beside the store, and nothing was looked at. */
-    fun run(): Int? {
-        if (anotherStore()) return null
+    /** Why nothing was removed, when [run] gave null. */
+    var why: String? = null
+        private set
+
+    /** Gives how many files went; null when they may be another store's, and nothing was removed ([why]). With [however] many, after signing out: only another database keeps them. */
+    fun run(however: Boolean = false): Int? {
+        if (anotherStore()) return null.also { why = "another database is in Mail's folder" }
         val before = clock() - AGE.toMillis()
         val old = listed().filter { it.at < before }
         if (old.isEmpty()) return 0
         store.alone { }
         val known = store.contentPaths()
+        val unknown = old.filter { it.rel !in known }
+        if (!however && unknown.size > MOST && unknown.size > known.size) return null.also { why = "the store knows ${known.size} and not ${unknown.size} others, so it may not be theirs" }
         var gone = 0
-        for (some in old.filter { it.rel !in known }.chunked(100)) store.alone {
+        for (some in unknown.chunked(100)) store.alone {
             for (f in some) if (unchanged(f) && runCatching { Files.deleteIfExists(f.path) }.getOrDefault(false)) gone++
         }
         return gone
@@ -79,6 +87,9 @@ class FileSweep(private val store: MailStore, private val files: ContentFiles, p
     companion object {
         /** None younger goes: far longer than from a file's writing to its record. */
         val AGE: Duration = Duration.ofMinutes(10)
+
+        /** More than a crash leaves. */
+        const val MOST = 100
 
         /** The search index, beside the store. */
         private const val SEARCH = "search.db"

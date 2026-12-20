@@ -119,6 +119,16 @@ class FileSweepTest {
     }
 
     @Test
+    fun `a store that knows hardly any of the files isn't theirs, and nothing is removed`() {
+        repeat(150) { files.saveHtml("lost$it", "") }
+        val known = files.saveHtml(m, "<p>Hi</p>")
+        store.saveContent(listOf(MailStore.Content(m, "t", BodyNode(id = m, threadId = "t", account = acct, htmlFile = known), emptyList())))
+        age()
+        assertNull(FileSweep(store, files).run())
+        assertEquals(151, all().size)
+    }
+
+    @Test
     fun `labels set on mail that has gone make nothing again`() {
         store.setLabels("gmail:gone@example.com", mapOf("gmail:gone@example.com:m1" to setOf("INBOX")))
         assertEquals(0, store.count("MATCH (l:Label) RETURN count(l)", emptyMap()))

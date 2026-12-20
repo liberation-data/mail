@@ -749,10 +749,13 @@ class Accounts(
     /**
      * Removes everything of [entry]'s on this computer. In one hold of the store's lock, the list last: nothing of it is
      * written between, and a stop partway (the app killed) leaves it in the list, to sign out of again, rather than its mail
-     * hidden. Then its files, which nothing names by now: the lock isn't kept for those (tens of thousands, maybe), and
-     * any that a stop there leaves are found by [sweepFiles].
+     * hidden. Then its files, which nothing names by now: the lock isn't kept for those (tens of thousands, maybe). One that
+     * can't be deleted keeps none of the others. Any that this or a stop there leaves are found by [sweepFiles] after the next
+     * start, which [SIGNING_OUT] tells that they may go, however many.
      */
     private fun forget(entry: AccountEntry) {
+        val mark = files.root.resolve(SIGNING_OUT)
+        runCatching { writeOwnerOnly(mark, ByteArray(0)) }
         val kept = store.alone {
             outcomes.forget(entry.id)
             store.removeAccount(entry.id).also {
@@ -760,16 +763,22 @@ class Accounts(
                 list.update { now -> now.filterNot { it.email == entry.email } }
             }
         }
-        files.delete(kept)
+        val left = kept.count { runCatching { files.delete(listOf(it)) }.isFailure }
+        if (left == 0) runCatching { Files.deleteIfExists(mark) } else log("$left files of ${entry.email} couldn't be deleted: tried again after the next start")
     }
 
     /**
      * Received mail's files the store doesn't know, removed ([FileSweep]): a while after the start, whoever's they are, and
-     * on signing out. Never throws.
+     * on signing out. However many, when they are surely of an account signed out of: none is left, or a stop cut one short.
+     * Never throws.
      */
-    fun sweepFiles() {
-        runCatching { FileSweep(store, files).run() }
-            .onSuccess { if (it == null) log("Files left over aren't looked for: another database is in Mail's folder") else if (it > 0) log("Removed $it files left over from before") }
+    fun sweepFiles(atStart: Boolean = false) {
+        val sweep = FileSweep(store, files)
+        val mark = files.root.resolve(SIGNING_OUT)
+        runCatching {
+            sweep.run(however = if (atStart) Files.exists(mark) else list.all().isEmpty()).also { if (atStart && it != null) Files.deleteIfExists(mark) }
+        }
+            .onSuccess { if (it == null) log("Files left over aren't removed: ${sweep.why}") else if (it > 0) log("Removed $it files left over from before") }
             .onFailure { log("Looking for files left over stopped (${it.javaClass.simpleName})") }
     }
 
@@ -856,5 +865,10 @@ class Accounts(
         // sign-in to the address waiting on it.
         val latch = if (revoke != null && token != null) CountDownLatch(1).also { withdrawing[entry.email] = it } else null
         return Forgotten(entry.email, token, latch, entry.provider == "gmail")
+    }
+
+    internal companion object {
+        /** An empty file beside the store while an account is removed, and after if some of its files couldn't be: [sweepFiles]. */
+        const val SIGNING_OUT = "signing-out"
     }
 }

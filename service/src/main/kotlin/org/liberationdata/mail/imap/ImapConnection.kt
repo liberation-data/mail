@@ -49,7 +49,6 @@ class ImapConnection(
     private val putOffMillis: Long = 10_000,
 ) : AutoCloseable {
     private var store: IMAPStore? = null
-    /** Closed for good ([end]). */
     /** Whether it is closed for good ([end]): its account signed out of, or signed in to again. */
     @Volatile var ended = false
         private set
