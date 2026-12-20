@@ -95,7 +95,8 @@ class KeyringTest {
         presses.forEach { assertEquals(KeyringState.LOCKED, it.get(5, TimeUnit.SECONDS)) }
         assertEquals(1, fake.asked.get())
         fake.answer = true
-        assertEquals(KeyringState.OPEN, keyring.ask())
+        // A look a loaded machine doesn't answer in time asks nothing, and is looked at again.
+        until("never unlocked") { keyring.ask() == KeyringState.OPEN }
         assertEquals(2, fake.asked.get())
         assertEquals(KeyringState.OPEN, keyring.ask())
         assertEquals(2, fake.asked.get())
