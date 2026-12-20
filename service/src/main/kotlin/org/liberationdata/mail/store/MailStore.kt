@@ -1753,9 +1753,9 @@ class MailStore(private val file: Path) : AutoCloseable {
         exec("MATCH (a:Attachment {id: \$id}) SET a.thumbPath = \$p, a.noThumb = null", mapOf("id" to id, "p" to path))
     }
 
-    /** No thumbnail can be made for this attachment: not tried again. */
+    /** No thumbnail can be made for this attachment (any more, its own gone from the disk): not tried again. */
     fun markNoThumb(id: String) = transaction {
-        exec("MATCH (a:Attachment {id: \$id}) SET a.noThumb = true", mapOf("id" to id))
+        exec("MATCH (a:Attachment {id: \$id}) SET a.noThumb = true, a.thumbPath = null", mapOf("id" to id))
     }
 
     /**

@@ -787,8 +787,13 @@ class Accounts(
         }
     }
 
-    /** The files named in [SIGNING_OUT], read and written with the store's lock held, but for a look. */
-    private fun signedOutFiles(): Set<String> = files.root.resolve(SIGNING_OUT).let { if (Files.exists(it)) Files.readAllLines(it).toSet() else emptySet() }
+    /**
+     * The files named in [SIGNING_OUT], read and written with the store's lock held, but for a look. A line a disk damaged
+     * names none, and keeps nothing from going.
+     */
+    private fun signedOutFiles(): Set<String> = files.root.resolve(SIGNING_OUT).let { mark ->
+        if (Files.exists(mark)) Files.readAllLines(mark, Charsets.ISO_8859_1).filterTo(HashSet(), SIGNED_OUT::matches) else emptySet()
+    }
 
     private fun saveSignedOut(paths: Collection<String>) {
         val mark = files.root.resolve(SIGNING_OUT)
@@ -883,5 +888,6 @@ class Accounts(
     internal companion object {
         /** Beside the store while an account is removed, and after if some of its files couldn't be: their names, hashes, a line each ([sweepFiles]). */
         const val SIGNING_OUT = "signing-out"
+        private val SIGNED_OUT = Regex("[a-z]+/[0-9a-zA-Z./-]+")
     }
 }

@@ -249,6 +249,27 @@ class AccountsTest {
     }
 
     @Test
+    fun `a damaged list of what signing out left keeps nothing from going, then or later`() {
+        val accounts = accounts()
+        accounts.migrate(dir.resolve("no-token.json"))
+        val ada = accounts.add(SignedIn("ada@example.org", token("ada@example.org"))).id
+        accounts.add(SignedIn("bob@example.org", token("bob@example.org")))
+        val mark = dir.resolve(Accounts.SIGNING_OUT)
+        for (damaged in listOf(byteArrayOf(-1, -2, 10), ByteArray(8))) {
+            Files.write(mark, damaged)
+            val left = dir.resolve(ContentFiles(dir).saveHtml("left", "")).also(::old)
+            accounts().sweepFiles(atStart = true)
+            assertFalse(Files.exists(left))
+            assertFalse(Files.exists(mark))
+        }
+        Files.write(mark, byteArrayOf(-1, -2, 10))
+        val adas = bodiesOf(ada, 150)
+        killed(accounts, ada, adas)
+        accounts().sweepFiles(atStart = true)
+        assertTrue(adas.none(Files::exists))
+    }
+
+    @Test
     fun `signed out of again, or of another account, before the next start has looked, the files the first left still go`() {
         val accounts = accounts()
         accounts.migrate(dir.resolve("no-token.json"))

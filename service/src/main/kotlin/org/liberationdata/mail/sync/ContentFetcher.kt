@@ -326,7 +326,8 @@ class ContentFetcher(
      * with once the rest are in, or a [SyncStoppedException] at once when it is closed.
      */
     fun bodiesNow(messageIds: Collection<String>) {
-        if (htmlGone(messageIds).isNotEmpty()) writing { store.forgetHtml(htmlGone(messageIds)) }
+        // Looked at again in the lock, as another opening may have had it fetched since: only those few, not a long conversation's all.
+        htmlGone(messageIds).takeIf { it.isNotEmpty() }?.let { gone -> writing { store.forgetHtml(htmlGone(gone)) } }
         val missing = store.messages(messageIds).filter { it.fetched == true && it.bodyFetched == null }
         if (missing.isEmpty()) return
         progress.onDemand.addAndGet(missing.size.toLong())

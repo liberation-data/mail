@@ -310,6 +310,28 @@ class ContentFetcherTest {
     }
 
     @Test
+    fun `however many of the newest never come, the rest do, while the account's sync works`() {
+        MailStore(dir.resolve("mail.db")).use { store ->
+            seed(store)
+            val bad = List(300) { "bad$it" }
+            store.saveFetched(acct, bad.map { Mapping.parse(acct, GmailMessage(it, "t$it", listOf("INBOX"), "s", now + day, 100, "text/plain", mapOf("from" to "a@example.org"))) })
+            var time = now
+            val source = MadeUp { it.startsWith("bad") }
+            ContentFetcher(source, store, ContentFiles(dir.resolve("data")), null, concurrency = 1, log = {}, clock = { time }, download = { Download.OPENED }).use { f ->
+                var rounds = 0
+                while (store.unbodied(acct, 400).any { !it.providerId.startsWith("bad") }) {
+                    assertTrue(++rounds <= 80, "still waiting after $rounds rounds")
+                    val before = source.asked.size
+                    runCatching { f.runOnce(acct) }
+                    assertTrue(source.asked.size - before <= 60, "round $rounds asked ${source.asked.size - before} times")
+                    f.serverAnswered()
+                    time += 64_000
+                }
+            }
+        }
+    }
+
+    @Test
     fun `a message whose HTML is gone from the disk is fetched again as it is opened, once, and is whole then`() {
         MailStore(dir.resolve("mail.db")).use { store ->
             seed(store)
@@ -361,6 +383,25 @@ class ContentFetcherTest {
                 assertNull(f.thumbAgain(was))
                 f.runOnce(acct)
                 assertTrue(Files.exists(root.resolve(fileOf(store, "m6").localPath!!)) && Files.exists(root.resolve(fileOf(store, "m6").thumbPath!!)))
+            }
+        }
+    }
+
+    @Test
+    fun `a thumbnail gone from the disk whose file can't be drawn any more is tried once, not each time it is shown`() {
+        fileBytes["m6"] = org.liberationdata.mail.store.Samples.picture(800, 600)
+        MailStore(dir.resolve("mail.db")).use { store ->
+            seed(store)
+            fetcher(store, batch = 10).use { f ->
+                f.runOnce(acct)
+                val root = dir.resolve("data")
+                val was = fileOf(store, "m6")
+                Files.delete(root.resolve(was.thumbPath!!))
+                Files.write(root.resolve(was.localPath!!), byteArrayOf(1, 2, 3))
+                assertNull(f.thumbAgain(was))
+                // Nothing to ask for from now on.
+                assertNull(fileOf(store, "m6").thumbPath)
+                assertEquals(true, fileOf(store, "m6").noThumb)
             }
         }
     }

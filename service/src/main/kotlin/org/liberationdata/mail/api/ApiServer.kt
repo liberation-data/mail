@@ -926,8 +926,8 @@ class ApiServer(
             t.id to if (keep.isEmpty() || all.size == newest.size) newest else newest.mapTo(HashSet()) { it.id }.let { n -> all.filter { it.id in n || it.id in keep } }
         }
         val pictures = pictureHashes(threads.map { it.account }.toSet())
-        // Only messages known to have files are looked up: most have none.
-        val atts = store.attachmentsOf(shown.values.flatten().filter { it.bodyFetched == true && it.hasAttachments == true }.map { it.id })
+        // Only messages that have files are looked up: most have none. Also while one's body is to be fetched again.
+        val atts = store.attachmentsOf(shown.values.flatten().filter { it.hasAttachments == true }.map { it.id })
         val answered = store.answeredBy(shown.values.flatten().filter { Gmail.DRAFT in it.labelIds.orEmpty() })
         val firsts = if (starts) store.conversationStarts(threads) else null
         return threads.map { t ->
