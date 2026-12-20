@@ -41,8 +41,8 @@ afterEach(() => {
 
 describe('a key pressed with a conversation’s right-click menu open (Linux)', () => {
   const press = (init: KeyboardEventInit) => act(() => void fireEvent.keyDown(document.activeElement!, { ctrlKey: true, ...init }))
-  const openMenu = () => {
-    fireEvent.contextMenu(screen.getAllByRole('option')[0]!)
+  const openMenu = (row = 0) => {
+    fireEvent.contextMenu(screen.getAllByRole('option')[row]!)
     expect(screen.getByRole('menuitem', { name: /^Move to Trash/ })).toBeTruthy()
   }
 
@@ -56,6 +56,67 @@ describe('a key pressed with a conversation’s right-click menu open (Linux)', 
     press(init)
     expect(rows()).toBe(before - 1)
     expect(changes()).toBe(1)
+  })
+
+  it.each([
+    ['Move to Trash', { key: 'Backspace', code: 'Backspace' }],
+    ['Archive', { key: 'A', code: 'KeyA', shiftKey: true }],
+  ])('%s files the menu’s conversation, not the one selected', async (_, init) => {
+    await mail({ platform: 'linux' }, 'Linux x86_64')
+    const ids = () => screen.getAllByRole('option').map(o => o.id)
+    const before = ids()
+    openMenu(2)
+    press(init)
+    expect(before.filter(id => !ids().includes(id))).toEqual([before[2]])
+  })
+
+  it('still the menu’s conversation after a right-click on the menu itself, which leaves it open', async () => {
+    await mail({ platform: 'linux' }, 'Linux x86_64')
+    const ids = () => screen.getAllByRole('option').map(o => o.id)
+    const before = ids()
+    openMenu(2)
+    fireEvent.contextMenu(screen.getByRole('menuitem', { name: /^Move to Trash/ }))
+    press({ key: 'Backspace', code: 'Backspace' })
+    expect(before.filter(id => !ids().includes(id))).toEqual([before[2]])
+  })
+
+  it('never the selected conversation, when the menu’s leaves the list under it', async () => {
+    await mail({ platform: 'linux' }, 'Linux x86_64')
+    const { moveTo, threadById } = await import('./store')
+    const options = () => screen.getAllByRole('option')
+    const before = options().map(o => o.id)
+    const gone = options()[2]!.dataset.thread!
+    openMenu(2)
+    act(() => void moveTo([gone], 'archive'))
+    expect(screen.getByRole('menu')).toBeTruthy()
+    press({ key: 'Backspace', code: 'Backspace' })
+    expect(options().map(o => o.id)).toEqual(before.filter(id => id !== before[2]))
+    expect(threadById(gone)?.mailbox).toBe('trash')
+  })
+
+  it('a key the menu doesn’t show files nothing', async () => {
+    const { changes } = await mail({ platform: 'linux' }, 'Linux x86_64')
+    openMenu(2)
+    press({ key: 'Delete', code: 'Delete' })
+    expect(changes()).toBe(0)
+  })
+
+  it('Archive on a conversation already archived leaves the one selected where it is', async () => {
+    await mail({ platform: 'linux' }, 'Linux x86_64')
+    const { allThreads, moveTo, setFlagged, threadById } = await import('./store')
+    const [chosen, archived] = allThreads().filter(t => t.mailbox === 'inbox').map(t => t.id) as [string, string]
+    act(() => {
+      moveTo([archived], 'archive')
+      setFlagged([chosen, archived], true)
+    })
+    // Flagged shows both.
+    fireEvent.click(document.querySelector('[data-item="flagged"]')!)
+    const row = (id: string) => screen.getAllByRole('option').findIndex(o => o.dataset.thread === id)
+    fireEvent.click(screen.getAllByRole('option')[row(chosen)]!)
+    openMenu(row(archived))
+    press({ key: 'A', code: 'KeyA', shiftKey: true })
+    expect(screen.queryByRole('menu', { name: 'Message actions' })).toBeNull()
+    expect(threadById(chosen)?.mailbox).toBe('inbox')
   })
 
   it('Flag changes one, once', async () => {
