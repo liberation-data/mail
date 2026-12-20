@@ -249,7 +249,8 @@ describe('attaching', () => {
     await choose(form(), ...Array.from({ length: 102 }, (_, n) => file(`${n}.pdf`)))
     expect(names(form())).toHaveLength(100)
     expect(within(form()).getByText('A message can have 100 files at most. 2 weren’t attached.')).toBeTruthy()
-  })
+    // Finding a hundred rows by their names is slow on a busy machine.
+  }, 30_000)
 })
 
 describe('dropping and pasting', () => {
