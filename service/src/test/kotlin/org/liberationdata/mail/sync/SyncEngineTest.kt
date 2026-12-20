@@ -356,10 +356,14 @@ class SyncEngineTest {
             assertEquals(listOf(line(10, 30)), lines())
             // Carried on by the same engine and counted afresh: not what the run before fetched, over this one's time.
             failOn = null
-            val left = store.unfetchedCount(acct)
-            assertTrue(left in 25L..30L, "$left")
+            // The last batch that came may still be on its way into the store.
+            val until = System.currentTimeMillis() + 10_000
+            while (store.unfetchedCount(acct) > 25) {
+                assertTrue(System.currentTimeMillis() < until)
+                Thread.sleep(5)
+            }
             engine.run()
-            assertEquals((10..left.toInt() step 10).map { line(it, left - it) }, lines())
+            assertEquals(listOf(line(10, 15), line(20, 5)), lines())
         }
     }
 
