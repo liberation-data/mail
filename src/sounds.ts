@@ -5,7 +5,7 @@ import sent from './assets/sent.mp3?no-inline'
 
 /*
  * A sound for new mail and one for sent mail. The service says when mail has just arrived (source.ts's connectEvents), the
- * Outbox when a message has gone (app.tsx). Both play with the window hidden; the system's volume and mute apply by
+ * Outbox when Send is pressed (app.tsx). Both play with the window hidden; the system's volume and mute apply by
  * themselves, and new mail's is held back while the system's Do Not Disturb is on, where the desktop app can tell (#87).
  */
 
@@ -17,6 +17,8 @@ export const sounds = createFx({ storageKey: 'mail.sounds-muted' })
 
 export type Sound = 'newMail' | 'sent'
 const FILES: Record<Sound, string> = { newMail, sent }
+/** How loud each plays, of the file's own level. The sent one is long and full, so it plays at half. */
+const VOLUME: Record<Sound, number> = { newMail: 1, sent: 0.5 }
 
 /**
  * How soon (ms) the same sound may play again: mail reaching two accounts seconds apart, or several messages going at
@@ -56,7 +58,9 @@ export function playSound(sound: Sound): void {
 function play(sound: Sound): void {
   played[sound] = Date.now()
   try {
-    void Promise.resolve(new Audio(FILES[sound]).play()).catch(() => {})
+    const audio = new Audio(FILES[sound])
+    audio.volume = VOLUME[sound]
+    void Promise.resolve(audio.play()).catch(() => {})
   } catch {
     // No audio here: nothing to hear, and nothing to say.
   }

@@ -45,7 +45,7 @@ export interface Queued {
  * What happened to a message, for the window that shows the Outbox to tell: taken back is Undo Send or Edit. `already`,
  * with sent: an earlier try had sent it, and this one only found that out; `draft`: what was changed since is kept in it.
  */
-export type OutboxEvent = { readonly kind: 'added' | 'sent' | 'failed' | 'taken'; readonly item: Queued; readonly already?: boolean; readonly draft?: Draft }
+export type OutboxEvent = { readonly kind: 'added' | 'again' | 'sent' | 'failed' | 'taken'; readonly item: Queued; readonly already?: boolean; readonly draft?: Draft }
 
 type Send = (message: Outgoing) => Promise<SendResult>
 
@@ -134,6 +134,7 @@ export function createOutbox({ send = sendMessage as Send, now = () => Date.now(
       if (anyway && now() - (item.toldAt ?? 0) < UNREAD_MS) return
       update(sendId, i => ({ ...i, anyway }))
       wait(sendId, 0)
+      watchers.forEach(w => w({ kind: 'again', item }))
     },
     get items() {
       return items
@@ -144,7 +145,7 @@ export function createOutbox({ send = sendMessage as Send, now = () => Date.now(
         listeners.delete(listener)
       }
     },
-    /** Told when a message is added, goes, fails or is taken back. */
+    /** Told when a message is added, is asked for again, goes, fails or is taken back. */
     watch(watcher: (e: OutboxEvent) => void) {
       watchers.add(watcher)
       return () => {
