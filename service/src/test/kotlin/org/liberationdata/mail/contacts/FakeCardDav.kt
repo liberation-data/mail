@@ -104,7 +104,9 @@ class FakeCardDav(private val icloud: Boolean) : AutoCloseable {
                     item(book, "<D:resourcetype><D:collection/><C:addressbook/></D:resourcetype>" + marks()),
             )
             a.path != book -> Reply(404)
-            a.method == "PROPFIND" -> multi(item(book, "<D:resourcetype><D:collection/></D:resourcetype>") + cards.keys.joinToString("") { item(book + it, "<D:getetag>${etag(it)}</D:getetag><D:resourcetype/>") })
+            a.method == "PROPFIND" && a.depth == "0" -> multi(item(book, "<D:resourcetype><D:collection/><C:addressbook/></D:resourcetype>"))
+            // Zoho's lists leave the address book itself out.
+            a.method == "PROPFIND" -> multi((if (icloud) item(book, "<D:resourcetype><D:collection/></D:resourcetype>") else "") + cards.keys.joinToString("") { item(book + it, "<D:getetag>${etag(it)}</D:getetag><D:resourcetype/>") })
             "sync-collection" in a.body -> sync(a)
             else -> Regex("<D:href>([^<]*)</D:href>").findAll(a.body).map { it.groupValues[1].substringAfterLast('/') }.joinToString("") { name ->
                 val card = cards[name]

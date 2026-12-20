@@ -274,6 +274,24 @@ class CardDavTest {
     }
 
     @Test
+    fun `a list of cards alone, as Zoho's are, is read, and an empty one only once the address book says it is there`() {
+        val s = fake(icloud = false)
+        s.tokens = false
+        assertEquals(emptyList(), names(read(s, at = zoho)))
+        assertEquals("PROPFIND 0", s.kinds().last())
+        s.put("1.vcf", "Ada", "ada@example.org")
+        val first = read(s, at = zoho)
+        assertEquals(listOf("Ada"), names(first))
+        assertEquals(listOf("PROPFIND 1", "REPORT addressbook-multiget"), s.kinds().takeLast(2))
+        // The last one removed, and a server that then says nothing at all.
+        s.remove("1.vcf")
+        s.answer = { a -> if (a.path == s.book) FakeCardDav.multi("") else null }
+        fails(CardDavException.Kind.TROUBLE) { read(s, first, at = zoho) }
+        s.answer = null
+        assertEquals(emptyList(), names(read(s, first, at = zoho)))
+    }
+
+    @Test
     fun `too large, too slow and no answer at all`() {
         val s = fake()
         val large = "<a>" + "x".repeat(33 * 1024 * 1024)

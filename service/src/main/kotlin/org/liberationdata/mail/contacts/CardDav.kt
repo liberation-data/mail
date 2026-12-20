@@ -303,14 +303,18 @@ class CardDav(private val place: CardDavPlace, user: String, password: String, p
             }
         }
         val listed = ask(DavHttp.Method.PROPFIND, b.url, 1, """<D:propfind ${Dav.NS}><D:prop><D:getetag/><D:resourcetype/></D:prop></D:propfind>""").items
-        // The book itself is always among them: without it, an empty list would be taken for an empty book.
-        if (listed.none { key(it.url) == key(b.url) }) throw trouble("a list without its address book")
         val cards = listed.filter { inside(it, b.url) }.take(room)
+        // The book itself is to be among them, but Zoho's lists hold only its cards (seen on a real account). With neither,
+        // it is asked for alone: an answer that says nothing isn't taken for an empty book.
+        if (cards.isEmpty() && listed.none { key(it.url) == key(b.url) } && !isBook(b.url)) throw trouble("a list without its address book")
         val there = cards.mapTo(HashSet()) { key(it.url) }
         val changed = cards.filter { c -> before.cards[key(c.url)].let { it == null || it.etag == null || it.etag != etag(c) } }
         // The marks from before the list was made: a change meanwhile is seen next time.
         return fetched(b.url, KeptBook(cards = before.cards.filterKeys { it in there }), changed, save).copy(ctag = ctag, token = token)
     }
+
+    private fun isBook(url: URI): Boolean =
+        ask(DavHttp.Method.PROPFIND, url, 0, """<D:propfind ${Dav.NS}><D:prop><D:resourcetype/></D:prop></D:propfind>""").items.any { key(it.url) == key(url) && it.props[Dav.TYPE]?.child(Dav.BOOK) != null }
 
     /** What changed since [before]'s token (RFC 6578), page after page. */
     private fun since(url: URI, before: KeptBook, room: Int, save: (KeptBook) -> Unit): KeptBook {
