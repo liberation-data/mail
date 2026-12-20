@@ -64,7 +64,8 @@ class KeyringSeededTest {
         /** How often each message went. */
         private val went = ConcurrentHashMap<String, AtomicInteger>()
         private val unsent = CopyOnWriteArrayList<Pair<String, String>>()
-        private val leaving = ConcurrentHashMap.newKeySet<String>()
+        /** Those being signed out of, once a sign-out. */
+        private val leaving = CopyOnWriteArrayList<String>()
         private var messages = 0
         private val logged = CopyOnWriteArrayList<String>()
         private var there = true
@@ -155,7 +156,11 @@ class KeyringSeededTest {
                     5 -> press("press unlock") { call("POST", "/api/keyring/unlock") }
                     6 -> press("get new mail") { call("POST", "/api/sync") }
                     7 -> press("sign in $email") { signIn(email) }
-                    8 -> if (email != people[0]) press("sign out $email") { leaving += email; call("DELETE", "/api/accounts/${Ids.account(email)}"); leaving -= email }
+                    8 -> if (email != people[0]) {
+                        // Before its thread starts, so no look comes first.
+                        leaving += email
+                        press("sign out $email") { call("DELETE", "/api/accounts/${Ids.account(email)}"); leaving.remove(email) }
+                    }
                     9 -> { done += "send"; send(people[0], "message-${++messages}-${"x".repeat(12)}") }
                     10 -> { done += "stop, start"; allowed++; stop(); start() }
                 }
