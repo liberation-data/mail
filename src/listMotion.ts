@@ -128,7 +128,7 @@ const rowId = (key: string) => `row-${key}`
  * they are: a row that joins the end of the list is put after them.
  */
 function itemsIn(list: HTMLElement): HTMLElement[] {
-  const all = ([...list.children] as HTMLElement[]).filter(el => el.dataset.moving !== 'out')
+  const all = ([...list.children] as HTMLElement[]).filter(el => el.getAttribute('data-moving') !== 'out')
   return all[0]?.className === 'list-section' ? all.flatMap(section => [...section.children] as HTMLElement[]) : all
 }
 

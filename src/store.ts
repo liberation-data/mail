@@ -444,8 +444,14 @@ export const backToInbox = (ids: readonly string[]) => change('Move to Inbox', i
 export const placeOf = (t: Thread): ViewId => (t.quiet && t.mailbox === 'inbox' ? 'quiet' : t.mailbox)
 
 /** The threads a mailbox in the sidebar shows, newest first. */
-export function threadsIn(threads: readonly Thread[], view: ViewId): Thread[] {
-  const shown = threads.filter(t => {
+export const threadsIn = (threads: readonly Thread[], view: ViewId): Thread[] => inView(threads, view).sort(newestFirst)
+
+/** How many conversations those of [threads] a mailbox shows are, or with [unread], how many have mail not read: no order is needed, so none is made. */
+export const conversationsIn = (threads: readonly Thread[], view: ViewId, unread = false): number =>
+  new Set(inView(threads, view).filter(t => !unread || t.unread).map(conversationOf)).size
+
+function inView(threads: readonly Thread[], view: ViewId): Thread[] {
+  return threads.filter(t => {
     switch (view) {
       case 'inbox': return t.mailbox === 'inbox' && !t.quiet
       case 'quiet': return t.mailbox === 'inbox' && Boolean(t.quiet)
@@ -454,7 +460,6 @@ export function threadsIn(threads: readonly Thread[], view: ViewId): Thread[] {
       default: return t.mailbox === view || Boolean(t.also?.includes(view))
     }
   })
-  return shown.sort(newestFirst)
 }
 
 // ---- conversations: threads shown as one -------------------------------------------------------------------------
@@ -472,13 +477,34 @@ export function withConversations(rows: readonly string[], threads: readonly Thr
   return threads.filter(t => wanted.has(t.id) || convs.has(conversationOf(t))).map(t => t.id)
 }
 
+/** The row made of some threads, kept by them: each thread leads on to the next. Gone with the threads. */
+interface Made {
+  row?: Thread
+  readonly next: WeakMap<Thread, Made>
+}
+const made: Made = { next: new WeakMap() }
+
 /**
- * Threads of one conversation as one row: its id is the conversation's, its subject, place and account the newest
- * thread's; unread or flagged when any is; its messages every thread's, oldest first, each message once (copies in two
- * accounts share a Message-ID; the copy in the newest thread is kept). One thread is itself.
+ * Threads of one conversation as one row. The same threads give the same object, so a list knows that nothing about the
+ * row changed and doesn't draw it again (list.tsx).
  */
 export function asOne(members: readonly Thread[]): Thread {
   if (members.length === 1 && !members[0]!.conversation) return members[0]!
+  let at = made
+  for (const t of members) {
+    let next = at.next.get(t)
+    if (!next) at.next.set(t, (next = { next: new WeakMap() }))
+    at = next
+  }
+  return (at.row ??= joined(members))
+}
+
+/**
+ * Those threads joined: its id is the conversation's, its subject, place and account the newest
+ * thread's; unread or flagged when any is; its messages every thread's, oldest first, each message once (copies in two
+ * accounts share a Message-ID; the copy in the newest thread is kept).
+ */
+function joined(members: readonly Thread[]): Thread {
   const byNewest = [...members].sort(newestFirst)
   const newest = byNewest[0]!
   const seen = new Set<string>()

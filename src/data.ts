@@ -157,9 +157,28 @@ export const PEOPLE: readonly Person[] = [
 
 /** People the Mail service named (see source.ts), by id: their address. */
 const OTHERS = new Map<string, Person>()
+const peopleListeners = new Set<() => void>()
+let peopleChanges = 0
+/** By every field either has, so one added to Person later counts too. */
+const samePerson = (a: Person | undefined, b: Person) => a && (Object.keys({ ...a, ...b }) as (keyof Person)[]).every(k => a[k] === b[k])
+/** Takes the people named; one who is as before stays the same object, so what shows them isn't drawn again for nothing. */
 export const addPeople = (people: readonly Person[]) => {
-  for (const p of people) OTHERS.set(p.id, p)
+  const news = people.filter(p => !samePerson(OTHERS.get(p.id), p))
+  if (!news.length) return
+  for (const p of news) OTHERS.set(p.id, p)
+  peopleChanges++
+  for (const l of peopleListeners) l()
 }
+/** Told when someone is new, or named differently (ui.tsx, `usePerson`). */
+export const subscribePeople = (l: () => void) => {
+  peopleListeners.add(l)
+  return () => {
+    peopleListeners.delete(l)
+  }
+}
+/** How many times the service's people have changed, and how it last named [id]. */
+export const peopleChanged = (): number => peopleChanges
+export const personNamed = (id: string): Person | undefined => OTHERS.get(id)
 /** Your own addresses, in lower case, as the Mail service last said (source.ts): mail from any of them is from ME. */
 let OWN: ReadonlySet<string> = new Set()
 export const setOwnAddresses = (addresses: Iterable<string>) => {

@@ -1,8 +1,8 @@
 import { isApplePlatform } from '@liberation-data/desk'
-import { useState, useSyncExternalStore } from 'react'
-import type { ReactNode } from 'react'
-import { currentTime, person } from './data'
-import type { Attachment, Message } from './data'
+import { useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
+import type { ReactNode, RefObject } from 'react'
+import { currentTime, person, personNamed, subscribePeople } from './data'
+import type { Attachment, Message, Person } from './data'
 import { Picture } from './art'
 import { Icon } from './icons'
 import { pictureUrl, useDownloadChoice } from './attachments'
@@ -81,6 +81,25 @@ export const takePendingThread = () => {
   return id
 }
 
+/**
+ * [value] as last drawn, for a handler that stays the same function from one draw to the next (a list's rows are drawn
+ * again only when what they are given changes) yet acts on the window as it is now.
+ */
+export function useLatest<T>(value: T): Readonly<RefObject<T>> {
+  const latest = useRef(value)
+  useLayoutEffect(() => {
+    latest.current = value
+  })
+  return latest
+}
+
+/** [person], drawn again when the service names them differently. */
+export function usePerson(id: string): Person {
+  const named = () => personNamed(id)
+  useSyncExternalStore(subscribePeople, named, named)
+  return person(id)
+}
+
 /** The models the prototype names wherever AI acts; the real app reads them from Fornax4j. */
 export const MODELS: Readonly<Record<ModelJob, string>> = {
   understand: 'Qwen3 4B',
@@ -142,7 +161,7 @@ const subscribePictureLookups = (l: () => void) => {
  * without running anything in it. `name`: the name this message gives them, when it isn't their usual one.
  */
 export function Avatar({ id, size = 32, name, picture }: { readonly id: string; readonly size?: number; readonly name?: string; readonly picture?: string | undefined }) {
-  const p = person(id)
+  const p = usePerson(id)
   const initials = avatarInitials(name ?? p.name, p.email)
   const [loaded, setLoaded] = useState<string | null>(null)
   const lookups = useSyncExternalStore(subscribePictureLookups, pictureLookupsOn, pictureLookupsOn)
