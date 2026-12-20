@@ -81,7 +81,7 @@ describe('someone’s name', () => {
     vi.resetModules()
     vi.doMock('./source', () => ({ SOURCE: 'service' }))
     const { suggestPeople } = await import('./people')
-    expect(await suggestPeople('harb', [], undefined, fetcher)).toEqual([people[0], { name: null, email: 'x@elsewhere.example' }])
+    expect(await suggestPeople('harb', [], undefined, fetcher)).toEqual([people[0], { name: null, email: 'x@elsewhere.example', unshown: 'Harbourside' }])
     vi.doUnmock('./source')
   })
 })

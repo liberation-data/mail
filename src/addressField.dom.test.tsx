@@ -5,7 +5,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AddressField } from './addressField'
 import { App, desk } from './app'
 import { drafts } from './drafts'
+import { suggested } from './people'
 import type { Suggested } from './people'
+import { brandsOf } from './senderCheck'
 
 /** The list of people under To and Cc, driven as a person does: typed in, by key and by click. */
 
@@ -229,6 +231,27 @@ describe('people suggested as an address is typed', () => {
     await type('ad')
     expect(options()).toHaveLength(3)
     expect(chosen()).toBeUndefined()
+  })
+
+  it('someone found by a name that isn’t shown stays, and stays chosen, while more of that name is typed', async () => {
+    render(<Form />)
+    // Her own domain bears her whole name, and this address is at another.
+    const ada = suggested('Ada Lindqvist', 'al87@mailhost.example', brandsOf(['adalindqvist.example']))
+    expect(ada.name).toBeNull()
+    suggest.mockResolvedValueOnce([ada])
+    await type('ada')
+    key('ArrowDown')
+    suggest.mockReturnValueOnce(new Promise(() => {}))
+    await type('ada l')
+    expect(chosen()).toBe('al87@mailhost.example')
+    suggest.mockReturnValueOnce(new Promise(() => {}))
+    await type('ada b')
+    expect(options()).toHaveLength(0)
+    suggest.mockResolvedValueOnce([ada])
+    await type('ada')
+    key('ArrowDown')
+    key('Enter')
+    expect(field().value).toBe('al87@mailhost.example, ')
   })
 
   it('the list stays as it is from ↓ on: an answer still to come changes nothing under it', async () => {

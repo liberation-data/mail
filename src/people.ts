@@ -17,6 +17,8 @@ import { allThreads } from './store'
 export interface Suggested {
   readonly name: string | null
   readonly email: string
+  /** A name they are found by that may not be shown or written ([suggested]). */
+  readonly unshown?: string
 }
 
 /** As many as are read at a glance: the service gives no more. */
@@ -64,9 +66,9 @@ function endingOf(address: string): number {
 }
 
 /** Whether someone is who was [typed]: each word of it starts one of their name or address. */
-export function isTyped({ name, email }: Suggested, typed: string): boolean {
+export function isTyped({ name, email, unshown }: Suggested, typed: string): boolean {
   const words = wordsOf(typed)
-  const called = folded(name ?? '').text
+  const called = folded(name ?? unshown ?? '').text
   const address = folded(email).text
   return words.length > 0 && words.every(w => startOf(called, w) >= 0 || startOf(address, w, endingOf(address)) >= 0)
 }
@@ -180,7 +182,8 @@ const BLANK = /[\s\p{Cf}\p{M}\u115F\u1160\u2800\u3164\uFFA0]/gu
  */
 export function suggested(name: string | null | undefined, email: string, known = NO_BRANDS): Suggested {
   const plain = shownName(name ?? '').replace(/[\p{Cc}\\]+/gu, ' ').replace(/\s+/g, ' ').trim()
-  return { name: plain.replace(BLANK, '') && plain.toLowerCase() !== email.toLowerCase() && !nameClaim(plain, email, known) ? plain : null, email }
+  if (!plain.replace(BLANK, '') || plain.toLowerCase() === email.toLowerCase()) return { name: null, email }
+  return nameClaim(plain, email, known) ? { name: null, email, unshown: plain } : { name: plain, email }
 }
 
 /** Who to suggest for what was [typed], the best first, but for those of [not] (in the field already). None when it can't be told. */
