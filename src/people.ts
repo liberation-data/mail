@@ -17,7 +17,7 @@ import { allThreads } from './store'
 export interface Suggested {
   readonly name: string | null
   readonly email: string
-  /** A name they are found by that may not be shown or written ([suggested]). */
+  /** What else they are found by: a name that may not be shown or written ([suggested]), or another of someone's in an address book. */
   readonly unshown?: string
 }
 
@@ -68,7 +68,7 @@ function endingOf(address: string): number {
 /** Whether someone is who was [typed]: each word of it starts one of their name or address. */
 export function isTyped({ name, email, unshown }: Suggested, typed: string): boolean {
   const words = wordsOf(typed)
-  const called = folded(name ?? unshown ?? '').text
+  const called = folded(`${name ?? ''}\n${unshown ?? ''}`).text
   const address = folded(email).text
   return words.length > 0 && words.every(w => startOf(called, w) >= 0 || startOf(address, w, endingOf(address)) >= 0)
 }
@@ -179,11 +179,13 @@ const BLANK = /[\s\p{Cf}\p{M}\u115F\u1160\u2800\u3164\uFFA0]/gu
 /**
  * Someone as they may be shown and written to: without a name that is the address again, that doesn't show, or that names
  * another address, domain or one of [known] (senderCheck.ts), which would have a person write to someone they didn't mean.
+ * [saved]: the name is the person's own for them, from their address book, so it may name what it likes but another address.
  */
-export function suggested(name: string | null | undefined, email: string, known = NO_BRANDS): Suggested {
+export function suggested(name: string | null | undefined, email: string, known = NO_BRANDS, saved = false): Suggested {
   const plain = shownName(name ?? '').replace(/[\p{Cc}\\]+/gu, ' ').replace(/\s+/g, ' ').trim()
   if (!plain.replace(BLANK, '') || plain.toLowerCase() === email.toLowerCase()) return { name: null, email }
-  return nameClaim(plain, email, known) ? { name: null, email, unshown: plain } : { name: plain, email }
+  const claim = nameClaim(plain, email, known)
+  return claim && (!saved || claim.kind === 'address') ? { name: null, email, unshown: plain } : { name: plain, email }
 }
 
 /** Who to suggest for what was [typed], the best first, but for those of [not] (in the field already). None when it can't be told. */
@@ -192,8 +194,11 @@ export async function suggestPeople(typed: string, not: readonly string[], signa
   try {
     const res = await fetcher(`/api/people?${new URLSearchParams({ q: typed, not: not.join(',') })}`, { signal })
     if (!res.ok) return []
-    const { people } = (await res.json()) as { people: readonly { name: string | null; email: string }[] }
-    return people.map(p => suggested(p.name, p.email, brands()))
+    const { people } = (await res.json()) as { people: readonly { name: string | null; email: string; saved?: boolean; foundBy?: string | null }[] }
+    return people.map(p => {
+      const who = suggested(p.name, p.email, brands(), p.saved)
+      return p.foundBy ? { ...who, unshown: `${who.unshown ?? ''} ${p.foundBy}`.trim() } : who
+    })
   } catch {
     // No service, or another letter typed meanwhile.
     return []

@@ -1,0 +1,94 @@
+package org.liberationdata.mail.contacts
+
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertNull
+
+/** What Mail takes from a card, in the forms address books write them. Everyone in them is made up. */
+class VCardsTest {
+    private fun card(vararg lines: String, eol: String = "\r\n") = VCards.parse((listOf("BEGIN:VCARD") + lines + "END:VCARD").joinToString(eol, postfix = eol))
+
+    @Test
+    fun `a card as iCloud writes it - 3_0, addresses in groups, a photo passed over`() {
+        val photo = (1..3_000).joinToString("") { "\r\n " + "QUJD".repeat(18) }
+        assertEquals(
+            Card("Ada Lindqvist", listOf("Addie", "Northwind Bakery"), listOf("ada@example.org", "ada@work.example")),
+            card(
+                "VERSION:3.0", "PRODID:-//Apple Inc.//iCloud Web Address Book//EN", "N:Lindqvist;Ada;;;", "FN:Ada Lindqvist", "NICKNAME:Addie", "ORG:Northwind Bakery;Bread",
+                "item1.EMAIL;type=INTERNET;type=pref:Ada@Example.org", "item1.X-ABLabel:_\$!<Home>!\$_", "EMAIL;type=INTERNET;type=WORK:ada@work.example", "PHOTO;ENCODING=b;TYPE=JPEG:$photo", "UID:1",
+            ),
+        )
+    }
+
+    @Test
+    fun `4_0 - mailto, quoted parameters with colons and commas, several names`() {
+        assertEquals(
+            Card("Bo Åkesson", listOf("Bosse", "BÅ"), listOf("bo@example.org")),
+            card("VERSION:4.0", "FN;LANGUAGE=sv:Bo Åkesson", "NICKNAME:Bosse,BÅ", "EMAIL;TYPE=\"home,x:y;z\";PREF=1:mailto:bo@example.org", eol = "\n"),
+        )
+    }
+
+    @Test
+    fun `lines folded anywhere, and what is escaped`() {
+        assertEquals(Card("Lindqvist, Ada; \\ the baker", emptyList(), listOf("ada@example.org")), card("FN:Lindqvist\\, A\r\n da\\; \\\\\\nthe ba\r\n\tker", "EMA\r\n IL:ada@exam\r\n ple.org"))
+        // An escaped separator doesn't part the name or the organisation.
+        assertEquals(Card("Ada Berg; Lee", listOf("A;B"), emptyList()), card("N:Berg\\; Lee;Ada;;Dr.;", "ORG:A\\;B;C"))
+        assertEquals(Card("Ada Maria Elena Berg", emptyList(), emptyList()), card("N:Berg;Ada;Maria,Elena;;"))
+    }
+
+    @Test
+    fun `2_1's quoted-printable, with its own line breaks and character set`() {
+        assertEquals(
+            Card("Zoë Ångström-Lee", emptyList(), listOf("zoe@example.org")),
+            card("VERSION:2.1", "FN;CHARSET=UTF-8;ENCODING=QUOTED-PRINTABLE:Zo=C3=AB =C3=85ngstr=C3=B6m=", "-Lee", "EMAIL;INTERNET;PREF:zoe@example.org"),
+        )
+        assertEquals("Zoë", card("FN;QUOTED-PRINTABLE;CHARSET=ISO-8859-1:Zo=EB")?.name)
+        // Not the set it says it is, one no one knows, and an "=" that is only that.
+        assertEquals("Zoë", card("FN;ENCODING=QUOTED-PRINTABLE;CHARSET=UTF-8:Zo=EB")?.name)
+        assertEquals("Zoë", card("FN;ENCODING=QUOTED-PRINTABLE;CHARSET=made-up:Zo=C3=AB")?.name)
+        assertEquals("a=b =ZZ", card("FN;ENCODING=QUOTED-PRINTABLE:a=3Db =ZZ")?.name)
+    }
+
+    @Test
+    fun `a name from what there is - the whole one, its parts, a nickname, where they work`() {
+        assertEquals("Ada Berg", card("FN:", "N:Berg;Ada;;;", "EMAIL:a@example.org")?.name)
+        assertEquals("Addie", card("N:;;;;", "NICKNAME:Addie", "ORG:Northwind")?.name)
+        assertEquals("Northwind", card("ORG:Northwind;Bread")?.name)
+        assertNull(card("EMAIL:a@example.org")!!.name)
+        assertEquals(200, card("FN:" + "x".repeat(9_000))!!.name!!.length)
+        assertEquals("a b", card("FN:a\u0000\u0007 \tb")!!.name)
+    }
+
+    @Test
+    fun `addresses Mail can't send to are left out, the rest of the card kept`() {
+        assertEquals(listOf("ok@example.org"), card("FN:A", "EMAIL:", "EMAIL:not one", "EMAIL:a@b", "EMAIL:ok@example.org", "EMAIL:OK@example.org", "EMAIL:hid\u200Bden@example.org")!!.emails)
+        assertEquals(50, card(*(1..500).map { "EMAIL:a$it@example.org" }.toTypedArray())!!.emails.size)
+    }
+
+    @Test
+    fun `a group is no person, in either way of saying so`() {
+        assertNull(card("VERSION:3.0", "FN:Choir", "X-ADDRESSBOOKSERVER-KIND:group", "X-ADDRESSBOOKSERVER-MEMBER:urn:uuid:1"))
+        assertNull(card("VERSION:4.0", "KIND:group", "FN:Choir", "EMAIL:choir@example.org"))
+        assertEquals("Ada", card("VERSION:4.0", "KIND:individual", "FN:Ada")?.name)
+    }
+
+    @Test
+    fun `a card in a card is not read, nor a second one after it`() {
+        assertEquals(Card("Ada", emptyList(), emptyList()), card("FN:Ada", "AGENT:", "BEGIN:VCARD", "FN:Bo", "EMAIL:bo@example.org", "END:VCARD"))
+        assertEquals("Ada", VCards.parse("BEGIN:VCARD\nFN:Ada\nEND:VCARD\nBEGIN:VCARD\nFN:Bo\nEND:VCARD")?.name)
+    }
+
+    @Test
+    fun `what is no card, or is cut off, gives none and throws nothing`() {
+        val whole = "BEGIN:VCARD\r\nVERSION:3.0\r\nitem1.EMAIL;TYPE=\"a;b\":ada@example.org\r\nFN;ENCODING=QUOTED-PRINTABLE:Zo=C3=\r\n=AB \\, \uD83D\uDC4B=\r\nN:a\\\r\nEND:VCARD"
+        assertEquals(listOf("ada@example.org"), VCards.parse(whole)!!.emails)
+        for (n in 0 until whole.length) assertNull(VCards.parse(whole.take(n)), "cut at $n")
+        for (bad in listOf("", "\r", "END:VCARD", "<html>", ":::", "BEGIN:VCARD", "\"", "BEGIN:VCARD\n;;;\n=\n \n\"\n:\nFN\n\\\nEND", "END:VCARD\nBEGIN:VCARD\nEND:VCARD")) assertNull(VCards.parse(bad), bad)
+        val random = java.util.Random(7)
+        repeat(3_000) {
+            val s = StringBuilder(whole)
+            repeat(1 + random.nextInt(6)) { s.setCharAt(random.nextInt(s.length), "=\\;:,\"\r\n \t\u0000.AÅ\uD83D"[random.nextInt(15)]) }
+            VCards.parse(s.toString())
+        }
+    }
+}

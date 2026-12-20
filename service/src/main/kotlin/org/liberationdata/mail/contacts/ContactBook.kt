@@ -21,38 +21,63 @@ interface ContactSource {
 /**
  * Someone a source knows. [names]: what they are called, the best first; none: not known. [addresses] in lower case.
  * [written], [heard]: how many messages went to them and came from them, 0 where a source can't say; [last]: when one
- * last went to them or, with none, came (epoch millis).
+ * last went to them or, with none, came (epoch millis). [saved]: in an address book, where the person gave them their
+ * name; [aliases]: other words they are found by there, beside a name, and aren't called (a nickname, where they work).
  */
-data class Contact(val names: List<String>, val addresses: List<String>, val written: Int = 0, val heard: Int = 0, val last: Long? = null)
+data class Contact(
+    val names: List<String>,
+    val addresses: List<String>,
+    val written: Int = 0,
+    val heard: Int = 0,
+    val last: Long? = null,
+    val aliases: List<String> = emptyList(),
+    val saved: Boolean = false,
+)
 
-/** Someone to write to: their name, if known, and one address. */
-data class Suggestion(val name: String?, val email: String)
+/**
+ * Someone to write to: their name, if known, and one address. [saved]: the name is from the person's own address book,
+ * so it needs no guarding against. [foundBy]: what of theirs was typed, where the name shown isn't it.
+ */
+data class Suggestion(val name: String?, val email: String, val saved: Boolean = false, val foundBy: String? = null)
 
 /** [sources], as one: where two know an address, the first's names come first and what they know of it adds up. */
 class ContactBook(private val sources: List<ContactSource>) {
     /** An address, with [of], all that the sources know of it. */
     private class Entry(val email: String, val of: List<Contact>) {
-        val names = of.flatMap { it.names }.distinct()
+        /** Their name in an address book: always the one shown. */
+        val saved = of.firstOrNull { it.saved && it.names.isNotEmpty() }?.names?.first()
+        val names = (listOfNotNull(saved) + of.flatMap { it.names }).distinct()
+        val aliases = of.flatMap { it.aliases }.distinct()
         val written = of.sumOf { it.written }
         val heard = of.sumOf { it.heard }
         val last = of.filter { it.written > 0 }.ifEmpty { of }.mapNotNull { it.last }.maxOrNull()
         val address = Folded.address(email)
-        val called = names.map { Folded.name(it) }
+        val called = (names + aliases).map { Folded.name(it) }
 
         /** The name shown for what was typed: the first that holds it, with the address; null: none does. */
         fun suggestion(words: List<String>): Suggestion? {
             val left = words.filterNot(address::holds)
-            if (left.isEmpty()) return Suggestion(names.firstOrNull(), email)
+            if (left.isEmpty()) return Suggestion(names.firstOrNull(), email, saved != null)
             val i = called.indexOfFirst { name -> left.all(name::holds) }
-            return if (i < 0) null else Suggestion(names[i], email)
+            if (i < 0) return null
+            val found = (names + aliases)[i]
+            return if (saved == null) Suggestion(found, email) else Suggestion(saved, email, true, foundBy = found.takeIf { it != saved })
         }
 
+        /** Written to, or in an address book: above those only heard from. */
+        val known = written > 0 || of.any { it.saved }
+
         /** Often and lately above rarely and long ago: how many messages, worth half at three months, a fifth at a year. */
-        fun known(now: Long): Double {
+        fun often(now: Long): Double {
             val days = ((now - (last ?: 0)).coerceAtLeast(0)) / 86_400_000.0
             return ln(1.0 + if (written > 0) written else heard) / (1 + days / 90)
         }
+
+        /** [often], someone in an address book worth [SAVED] at least; what only came from them counts for no more than that. */
+        fun worth(now: Long): Double = if (!known) often(now) else maxOf(if (written > 0) often(now) else 0.0, if (of.any { it.saved }) SAVED else 0.0)
     }
+
+    private class Found(val known: Boolean, val worth: Double, val often: Double, val who: Suggestion)
 
     private class Made(val of: List<List<Contact>>, val entries: Map<String, Entry>)
 
@@ -75,23 +100,25 @@ class ContactBook(private val sources: List<ContactSource>) {
 
     /**
      * The best [limit] people of [accounts] for what was typed: each word of it starts a word of their name, their address
-     * or its domain. Those written to come before those only heard from. [own] addresses only when no one else matches, and
+     * or its domain. Those written to or in an address book come before those only heard from, and being in an address
+     * book is worth one message written three months ago. [own] addresses only when no one else matches, and
      * none of [not] (those in the field already).
      */
     fun suggest(typed: String, accounts: Set<String>, own: Set<String>, not: Set<String> = emptySet(), limit: Int = LIMIT, now: Long = System.currentTimeMillis()): List<Suggestion> {
         val words = Folded.words(typed)
         if (words.isEmpty()) return emptyList()
         val entries = entries(accounts)
-        val found = entries.values.asSequence().filter { it.email !in own && it.email !in not }.mapNotNull { e -> e.suggestion(words)?.let { e to it } }
-            .map { (e, s) -> Triple(e.written > 0, e.known(now), s) }
-            .sortedWith(compareByDescending<Triple<Boolean, Double, Suggestion>> { it.first }.thenByDescending { it.second }.thenBy { it.third.email })
-            .take(limit).map { it.third }.toList()
+        val found = entries.values.asSequence().filter { it.email !in own && it.email !in not }.mapNotNull { e -> e.suggestion(words)?.let { Found(e.known, e.worth(now), e.often(now), it) } }
+            .sortedWith(compareByDescending<Found> { it.known }.thenByDescending { it.worth }.thenByDescending { it.often }.thenBy { it.who.email })
+            .take(limit).map { it.who }.toList()
         return found.ifEmpty { (own - not).sorted().mapNotNull { (entries[it] ?: Entry(it, emptyList())).suggestion(words) }.take(limit) }
     }
 
     companion object {
         /** As many as are read at a glance. */
         const val LIMIT = 6
+        /** Being in an address book: one message written three months ago. */
+        private val SAVED = ln(2.0) / 2
     }
 }
 

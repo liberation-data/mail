@@ -1,0 +1,291 @@
+package org.liberationdata.mail.contacts
+
+import org.liberationdata.mail.imap.ImapRequest
+import org.liberationdata.mail.imap.ImapSettings
+import org.liberationdata.mail.imap.Presets
+import java.net.URI
+import java.nio.file.Files
+import java.nio.file.Path
+import java.time.Duration
+import kotlin.io.path.extension
+import kotlin.io.path.readText
+import kotlin.test.AfterTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+/** Reading address books, against a made-up server in iCloud's shape and Zoho's: never a real one. */
+class CardDavTest {
+    private val open = ArrayList<FakeCardDav>()
+    private fun fake(icloud: Boolean = true) = FakeCardDav(icloud).also { open += it }
+
+    @AfterTest
+    fun stop() = open.forEach { it.close() }
+
+    private fun place(service: String, region: String? = null): CardDavPlace = CardDavPlace.of(settings(service, region))!!
+    private val iCloud = place(Presets.ICLOUD)
+    private val zoho = place(Presets.ZOHO, "eu")
+
+    private fun read(s: FakeCardDav, kept: Map<String, KeptBook> = emptyMap(), at: CardDavPlace = iCloud, password: String = s.password, http: DavHttp = s.http()): Map<String, KeptBook> =
+        CardDav(at, s.user, password, http).read(kept) {}
+
+    private fun names(books: Map<String, KeptBook>) = books.values.flatMap { it.cards.values }.mapNotNull { it.card?.name }.sorted()
+    private fun FakeCardDav.kinds() = asked.map { a -> "${a.method} ${if (a.method == "PROPFIND") a.depth else Regex("<[DC]:(\\S+)").find(a.body)!!.groupValues[1]}" }.also { asked.clear() }
+    private fun fails(kind: CardDavException.Kind, block: () -> Unit) = assertFailsWith<CardDavException> { block() }.also { assertEquals(kind, it.kind, it.message) }
+
+    @Test
+    fun `iCloud's shape - from its root to the account's own host, and the cards`() {
+        val s = fake()
+        s.put("1.vcf", "Ada Lindqvist", "ada@example.org", "ada@work.example")
+        s.put("2.vcf", "BEGIN:VCARD\r\nFN:Choir\r\nX-ADDRESSBOOKSERVER-KIND:group\r\nEND:VCARD\r\n")
+        s.put("3.vcf", "not a card")
+        val books = read(s)
+        assertEquals(setOf(s.book), books.keys)
+        assertEquals(listOf(Card("Ada Lindqvist", emptyList(), listOf("ada@example.org", "ada@work.example")), null, null), books.getValue(s.book).cards.values.map { it.card })
+        assertEquals(setOf("contacts.icloud.com", "p42-contacts.icloud.com"), s.asked.map { it.host }.toSet())
+        assertEquals(listOf("PROPFIND 0", "PROPFIND 0", "PROPFIND 1", "PROPFIND 1", "REPORT addressbook-multiget"), s.kinds())
+    }
+
+    @Test
+    fun `Zoho's shape - at the account's data centre, the address in its places`() {
+        val s = fake(icloud = false)
+        s.put("1.vcf", "Bo & Co <Åkesson>", "bo@example.org")
+        assertEquals(listOf("Bo & Co <Åkesson>"), names(read(s, at = zoho)))
+        assertEquals(setOf("contacts.zoho.eu"), s.asked.map { it.host }.toSet())
+        // Its own address first; the well-known one when that gives nothing, through its redirect.
+        s.answer = { a -> if (a.path == "/carddav" && s.asked.size == 1) FakeCardDav.Reply(404) else null }
+        s.asked.clear()
+        assertEquals(1, names(read(s, at = zoho)).size)
+        assertEquals(listOf("/carddav", "/.well-known/carddav", "/carddav"), s.asked.take(3).map { it.path })
+    }
+
+    @Test
+    fun `nothing changed is three small questions, and then only what did is read`() {
+        val s = fake()
+        (1..120).forEach { s.put("$it.vcf", "Person $it", "p$it@example.org") }
+        val first = read(s)
+        assertEquals(120, names(first).size)
+        s.kinds()
+        assertEquals(first, read(s, first))
+        assertEquals(listOf("PROPFIND 0", "PROPFIND 0", "PROPFIND 1"), s.kinds())
+        s.put("7.vcf", "Person Seven", "seven@example.org")
+        s.put("new.vcf", "Someone New", "new@example.org")
+        s.remove("8.vcf")
+        val next = read(s, first)
+        assertEquals(listOf("PROPFIND 0", "PROPFIND 0", "PROPFIND 1", "REPORT sync-collection", "REPORT addressbook-multiget"), s.asked.also { assertEquals(2, Regex("<D:href>").findAll(it.last().body).count()) }.let { s.kinds() })
+        assertEquals(120, names(next).size)
+        assertTrue("Person Seven" in names(next) && "Someone New" in names(next) && "Person 8" !in names(next) && "Person 7" !in names(next))
+    }
+
+    @Test
+    fun `changes come a page at a time, and a token no longer good means the list again`() {
+        val s = fake()
+        s.put("1.vcf", "Ada", "ada@example.org")
+        val first = read(s)
+        (2..6).forEach { s.put("$it.vcf", "Person $it", "p$it@example.org") }
+        s.page = 2
+        assertEquals(6, names(read(s, first)).size)
+        s.page = Int.MAX_VALUE
+        s.forgottenBefore = 100
+        s.kinds()
+        assertEquals(6, names(read(s, first)).size)
+        // Only those not known are read, by their etags.
+        assertEquals(5, Regex("<D:href>").findAll(s.asked.last().body).count())
+    }
+
+    @Test
+    fun `a server with no tokens is asked by its ctag, then its etags`() {
+        val s = fake(icloud = false)
+        s.tokens = false
+        s.put("1.vcf", "Ada", "ada@example.org")
+        s.put("2.vcf", "Bo", "bo@example.org")
+        val first = read(s, at = zoho)
+        s.kinds()
+        assertEquals(first, read(s, first, zoho))
+        assertEquals(3, s.kinds().size)
+        s.remove("2.vcf")
+        s.put("1.vcf", "Ada Berg", "ada@example.org")
+        assertEquals(listOf("Ada Berg"), names(read(s, first, zoho)))
+        assertFalse(s.asked.any { "sync-collection" in it.body })
+    }
+
+    @Test
+    fun `only a card's names and addresses are asked for, and the whole of it where a server can't give that`() {
+        val s = fake()
+        s.put("1.vcf", "Ada", "ada@example.org")
+        read(s)
+        val body = s.asked.last().body
+        assertTrue("""<C:prop name="EMAIL"/>""" in body && "PHOTO" !in body)
+        s.lines = false
+        assertEquals(listOf("Ada"), names(read(s)))
+        s.answer = { a -> if ("<C:prop name" in a.body) FakeCardDav.Reply(400) else null }
+        assertEquals(listOf("Ada"), names(read(s)))
+    }
+
+    @Test
+    fun `a first reading cut off goes on from what it had`() {
+        val s = fake()
+        (1..120).forEach { s.put("$it.vcf", "Person $it", "p$it@example.org") }
+        var saved = emptyMap<String, KeptBook>()
+        var gets = 0
+        fails(CardDavException.Kind.TROUBLE) {
+            // Asked for whole too, and that fails as well.
+            s.answer = { a -> if ("multiget" in a.body && ++gets >= 2) FakeCardDav.Reply(500, "x") else null }
+            CardDav(iCloud, s.user, s.password, s.http()).read(emptyMap()) { saved = it }
+        }
+        assertEquals(CardDav.BATCH, names(saved).size)
+        s.answer = null
+        s.asked.clear()
+        assertEquals(120, names(read(s, saved)).size)
+        assertEquals(70, s.asked.sumOf { a -> Regex("<D:href>").findAll(a.body).count() })
+    }
+
+    @Test
+    fun `a password turned down is told at once, and offered once`() {
+        val s = fake()
+        fails(CardDavException.Kind.REFUSED) { read(s, password = "wrong") }
+        assertEquals(1, s.asked.size)
+        s.answer = { FakeCardDav.Reply(403) }
+        fails(CardDavException.Kind.REFUSED) { read(s) }
+        assertEquals(2, s.asked.size)
+    }
+
+    @Test
+    fun `the password goes to no other host, port or scheme, wherever the server points`() {
+        val elsewhere = listOf(
+            "https://evil.example/", "http://contacts.icloud.com/", "https://contacts.icloud.com.evil.example/", "https://contacts.icloud.com@evil.example/", "https://contacts.zoho.com/",
+            "https://contacts.icloud.com:8443/", "https://evilcontacts.icloud.com/", "https://www.icloud.com/", "//evil.example/x", "https://p1-contacts.icloud.com.cn.evil/", "file:///etc/passwd", "ht tp://x", "",
+        )
+        for (to in elsewhere) {
+            val s = fake()
+            s.answer = { if (it.path == "/") FakeCardDav.Reply(302, headers = mapOf("Location" to to)) else null }
+            fails(CardDavException.Kind.TROUBLE) { read(s) }
+            assertEquals(setOf("contacts.icloud.com"), s.asked.map { it.host }.toSet(), to)
+            val h = fake()
+            h.answer = { if (it.path == h.principal) FakeCardDav.multi(FakeCardDav.item(h.principal, "<C:addressbook-home-set><D:href>$to</D:href></C:addressbook-home-set>")) else null }
+            fails(CardDavException.Kind.TROUBLE) { read(h) }
+            assertEquals(setOf("contacts.icloud.com"), h.asked.map { it.host }.toSet(), to)
+        }
+        val round = fake()
+        round.answer = { FakeCardDav.Reply(301, headers = mapOf("Location" to "/again")) }
+        fails(CardDavException.Kind.TROUBLE) { read(round) }
+        assertTrue(round.asked.size <= 12)
+        fun ok(p: CardDavPlace, url: String) = p.allowed(URI.create(url))
+        for (url in listOf("https://contacts.icloud.com/", "https://p42-contacts.icloud.com:443/1/", "https://P7-Contacts.iCloud.com/", "https://p201-contacts.icloud.com.cn/")) assertTrue(ok(iCloud, url), url)
+        for (url in listOf("https://contacts.zoho.eu/x", "https://contacts.zoho.in/", "https://contacts.zohocloud.ca/")) assertTrue(ok(zoho, url), url)
+        for (url in listOf("https://contacts.icloud.com/", "https://mail.zoho.eu/", "https://contacts.zoho.eu.example/")) assertFalse(ok(zoho, url), url)
+    }
+
+    @Test
+    fun `a redirect to a host of the provider's is followed`() {
+        val s = fake()
+        s.put("1.vcf", "Ada", "ada@example.org")
+        s.answer = { a -> if (a.host == s.home && a.path == "/moved/") FakeCardDav.multi(FakeCardDav.item("/moved/", "<C:addressbook-home-set><D:href>${s.homePath}</D:href></C:addressbook-home-set>")) else if (a.path == "/") FakeCardDav.Reply(308, headers = mapOf("Location" to "https://p42-contacts.icloud.com/moved/")) else null }
+        assertEquals(listOf("Ada"), names(read(s)))
+    }
+
+    @Test
+    fun `nonsense, entities, and lists that miss their address book are trouble, not an empty address book`() {
+        val dir = Files.createTempFile("not-for-mail", ".txt").also { Files.writeString(it, "secret") }
+        val inside = FakeCardDav.item("/", "<D:displayname>&x;</D:displayname>")
+        val bad = listOf(
+            "", "{}", "<html><body>Sign in</body></html>", "<D:multistatus xmlns:D=\"DAV:\">", "<multistatus/>", "\u0000\u0001",
+            "<!DOCTYPE m [<!ENTITY x SYSTEM \"${dir.toUri()}\">]>" + FakeCardDav.multi(inside).body.substringAfter("?>"),
+            "<!DOCTYPE m [<!ENTITY a \"aaaaaaaaaa\"><!ENTITY x \"&a;&a;&a;&a;&a;\">]>" + FakeCardDav.multi(inside).body.substringAfter("?>"),
+            "<!DOCTYPE m>" + FakeCardDav.multi("").body.substringAfter("?>"),
+            FakeCardDav.multi(inside).body, FakeCardDav.multi("").body, FakeCardDav.multi("<a>".repeat(100) + "</a>".repeat(100)).body,
+        )
+        for (b in bad) {
+            val s = fake()
+            s.answer = { FakeCardDav.Reply(207, b) }
+            fails(CardDavException.Kind.TROUBLE) { read(s) }
+        }
+        Files.delete(dir)
+        val s = fake()
+        s.put("1.vcf", "Ada", "ada@example.org")
+        val first = read(s)
+        s.put("2.vcf", "Bo", "bo@example.org")
+        s.forgottenBefore = 100
+        s.answer = { a -> if (a.method == "PROPFIND" && a.path == s.book) FakeCardDav.multi("") else null }
+        fails(CardDavException.Kind.TROUBLE) { read(s, first) }
+        s.answer = { a -> if (a.path == s.homePath) FakeCardDav.multi("") else null }
+        fails(CardDavException.Kind.TROUBLE) { read(s, first) }
+        // An address book truly emptied is empty.
+        s.answer = null
+        s.remove("1.vcf")
+        s.remove("2.vcf")
+        assertEquals(emptyList(), names(read(s, first)))
+    }
+
+    @Test
+    fun `too large, too slow and no answer at all`() {
+        val s = fake()
+        val large = "<a>" + "x".repeat(33 * 1024 * 1024)
+        s.answer = { FakeCardDav.Reply(207, large) }
+        fails(CardDavException.Kind.TROUBLE) { read(s) }
+        s.answer = { FakeCardDav.Reply(207, "x", delay = 3_000) }
+        val began = System.nanoTime()
+        fails(CardDavException.Kind.UNREACHABLE) { read(s, http = s.http(Duration.ofMillis(300))) }
+        assertTrue(Duration.ofNanos(System.nanoTime() - began) < Duration.ofSeconds(2))
+        s.answer = { FakeCardDav.Reply(503, headers = mapOf("Retry-After" to "120")) }
+        assertEquals(120_000, fails(CardDavException.Kind.TROUBLE) { read(s) }.retryAfterMillis)
+        val http = s.http()
+        s.close()
+        fails(CardDavException.Kind.UNREACHABLE) { read(s, http = http) }
+    }
+
+    @Test
+    fun `a big address book is read whole`() {
+        val s = fake()
+        val people = 8_000
+        s.answer = { a ->
+            when {
+                a.method == "PROPFIND" && a.path == s.book -> FakeCardDav.multi(FakeCardDav.item(s.book, "") + (1..people).joinToString("") { FakeCardDav.item("${s.book}$it.vcf", "<D:getetag>&quot;$it&quot;</D:getetag><D:resourcetype/>") })
+                "multiget" in a.body -> FakeCardDav.multi(Regex("([0-9]+)\\.vcf").findAll(a.body).joinToString("") { m -> FakeCardDav.item(s.book + m.value, "<C:address-data>BEGIN:VCARD&#13;\nFN:P ${m.groupValues[1]} &amp; Co&#13;\nEMAIL:p${m.groupValues[1]}@example.org&#13;\nEND:VCARD&#13;\n</C:address-data>") })
+                else -> null
+            }
+        }
+        assertEquals(people, names(read(s)).size)
+    }
+
+    @Test
+    fun `what went wrong says no name, address, place or password`() {
+        val s = fake()
+        val said = ArrayList<String>()
+        for (r in listOf(FakeCardDav.Reply(500, s.user), FakeCardDav.Reply(401), FakeCardDav.Reply(302, headers = mapOf("Location" to "https://evil.example/1234567/${s.user}")), FakeCardDav.Reply(207, "<${s.user}"))) {
+            s.answer = { r }
+            said += assertFailsWith<CardDavException> { read(s) }.toString()
+        }
+        for (secret in listOf(s.user, "ada", "1234567", s.password, "evil", "https")) assertFalse(said.any { secret in it }, "$secret in $said")
+    }
+
+    @Test
+    fun `only iCloud's and Zoho's accounts have address books Mail reads`() {
+        assertNull(CardDavPlace.of(null))
+        assertNull(CardDavPlace.of(settings(Presets.OTHER)))
+        assertNull(CardDavPlace.of(settings(Presets.ZOHO, "evil.example/")))
+        for (region in Presets.ZOHO_REGIONS) {
+            val s = Presets.candidates(ImapRequest("ada@example.org", Presets.ZOHO, region)).first()
+            assertEquals("https://contacts.zoho.$region/carddav", CardDavPlace.of(s)!!.starts.first().toString())
+        }
+    }
+
+    @Test
+    fun `nothing in the code can write to an address book`() {
+        assertEquals(listOf("PROPFIND", "REPORT"), DavHttp.Method.entries.map { it.name })
+        val sources = Path.of("src/main/kotlin/org/liberationdata/mail/contacts")
+        val files = Files.list(sources).use { l -> l.filter { it.extension == "kt" }.toList() }
+        assertTrue(files.size >= 5)
+        val writes = Regex("""\b(PUT|POST|DELETE|PROPPATCH|PATCH|MKCOL|MOVE|COPY|LOCK|ACL)\b|HttpRequest\.BodyPublishers\.ofFile""")
+        for (f in files) assertNull(writes.find(f.readText())?.value, f.fileName.toString())
+        // The one place a method is given to the JDK's client takes it from those two.
+        assertEquals(1, files.sumOf { f -> Regex("""\.method\(""").findAll(f.readText()).count() })
+    }
+
+    companion object {
+        fun settings(service: String, region: String? = null) = ImapSettings(service, region, "imap.example.org", 993, username = "ada")
+    }
+}

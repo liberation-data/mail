@@ -33,6 +33,11 @@ export interface AccountJson {
     readonly smtpSecurity?: string | null
     readonly username: string
   } | null
+  /**
+   * Its address books, where Mail can read them (Zoho's, iCloud's): whether their people are suggested, and why they
+   * can't be read: turned down by the provider until it is signed in to again, or failing for now. Null or none: it has none.
+   */
+  readonly contacts?: { readonly on: boolean; readonly problem?: 'refused' | 'failing' | null } | null
 }
 
 /**
@@ -172,6 +177,14 @@ const accountPath = (id: string) => `/api/accounts/${encodeURIComponent(id)}`
 /** Sets the name an account's mail is sent under, over the one name for every account; empty for none. Gives an error in words, or null. */
 export async function renameAccount(id: string, name: string, fetcher: typeof fetch = fetch): Promise<string | null> {
   const res = await write(fetcher, 'PUT', accountPath(id), { name: name.trim() || null })
+  if (typeof res === 'string') return res
+  await refreshAccounts(fetcher)
+  return null
+}
+
+/** Suggests people from an account's address books, or no longer: those read are then removed from this computer. Gives an error in words, or null. */
+export async function suggestContacts(id: string, on: boolean, fetcher: typeof fetch = fetch): Promise<string | null> {
+  const res = await write(fetcher, 'PUT', accountPath(id), { contacts: on })
   if (typeof res === 'string') return res
   await refreshAccounts(fetcher)
   return null
@@ -398,6 +411,21 @@ export function signInProblem(a: AccountJson): string | null {
   if (a.state === 'send-refused')
     return `${providerName(a)} turned down the password for sending. New mail still comes in; sign in again to send.`
   return null
+}
+
+/** Whose contacts an account's are: iCloud's, Zoho's. */
+export const contactsPlace = (a: Pick<AccountJson, 'provider' | 'service'>) => providerName(a).replace(/ Mail$/, '')
+
+/** Under an account's "Suggest people" switch: what is read, and where it stays. */
+export const contactsHelp = (a: Pick<AccountJson, 'provider' | 'service'>): string =>
+  `Mail reads names and email addresses from ${contactsPlace(a)} and keeps them on this computer. It never changes them in ${contactsPlace(a)}. Turning it off deletes the copy here.`
+
+/** Why an account's contacts can't be read, and what to do; null when they can, or its mail's own sign-in is the trouble ([signInProblem]). */
+export function contactsProblem(a: AccountJson): string | null {
+  const problem = a.contacts?.on ? a.contacts.problem : null
+  if (!problem || a.state === 'signed-out' || a.state === 'refused') return null
+  if (problem === 'refused') return `${contactsPlace(a)} didn’t let Mail read this account’s contacts. Sign in again with a new app password. Its mail still works.`
+  return `Mail can’t read this account’s contacts at the moment and will try again later. People it read before are still suggested.`
 }
 
 /**
