@@ -302,6 +302,27 @@ class ApiServerTest {
     }
 
     @Test
+    fun `who to write to, as it is typed - by name and address, not who is in Quiet, in the field already or oneself`() {
+        fun ask(q: String, not: String = "") = get("/api/people?q=${enc(q)}" + if (not.isEmpty()) "" else "&not=${enc(not)}").let { (status, body) ->
+            assertEquals(200, status)
+            body["people"]
+        }
+        val ada = mapOf("name" to "Ada", "email" to "ada@example.org")
+        assertEquals(listOf(ada), ask("Ad"))
+        assertEquals(emptyList<Any>(), ask("news"))
+        assertEquals(emptyList<Any>(), ask("ad", not = "x@example.org, ADA@example.org"))
+        assertEquals(emptyList<Any>(), ask(""))
+        assertEquals(emptyList<Any>(), get("/api/people").second["people"])
+        assertEquals(listOf("me@example.com"), (ask("me") as List<*>).map { (it as Map<*, *>)["email"] })
+        // Someone who writes now is there at the next letter.
+        store.saveFetched(acct, listOf(Mapping.parse(acct, GmailMessage("n1", "n1", listOf("INBOX"), "", 9000, 1, "text/plain", mapOf("from" to "Adele <adele@example.net>", "to" to "me@example.com")))))
+        assertEquals(setOf(ada, mapOf("name" to "Adele", "email" to "adele@example.net")), (ask("ad") as List<*>).toSet())
+        // Read only, and only by this machine's name, as the rest.
+        val post = HttpRequest.newBuilder(URI.create("http://127.0.0.1:$port/api/people?q=ad")).POST(HttpRequest.BodyPublishers.noBody()).build()
+        assertEquals(405, http.send(post, HttpResponse.BodyHandlers.ofString()).statusCode())
+    }
+
+    @Test
     fun `a sender's earlier mail, for the app's first-time sender check`() {
         // Ada's one message arrived at 1000.
         assertEquals(0, get("/api/sender?address=${enc("ada@example.org")}&before=1000").second["earlier"])

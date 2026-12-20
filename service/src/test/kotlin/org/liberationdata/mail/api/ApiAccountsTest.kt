@@ -91,6 +91,15 @@ class ApiAccountsTest {
         assertEquals(200, call("GET", "/api/threads/${Ids.thread(ada, "t1")}").first)
     }
 
+    @Test
+    fun `signing out of an account takes its people from who to write to`() {
+        store.saveFetched(bob, listOf(Mapping.parse(bob, GmailMessage("m2", "t2", listOf("INBOX"), "hi", 3000, 100, "text/plain", mapOf("from" to "Teo <teo@example.com>", "to" to "bob@example.org", "subject" to "Hi")))))
+        @Suppress("UNCHECKED_CAST") fun people() = (call("GET", "/api/people?q=te").second["people"] as List<Map<String, Any?>>).map { it["name"] }.toSet()
+        assertEquals(setOf<Any?>("Tess", "Teo"), people())
+        assertEquals(200, call("DELETE", "/api/accounts/$bob").first)
+        assertEquals(setOf<Any?>("Tess"), people())
+    }
+
     @Suppress("UNCHECKED_CAST")
     @Test
     fun `threads of one time across a page's end are each listed once, in one order, every account's together`() {

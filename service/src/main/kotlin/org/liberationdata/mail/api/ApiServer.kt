@@ -6,6 +6,8 @@ import com.sun.net.httpserver.HttpServer
 import com.fasterxml.jackson.module.kotlin.readValue
 import org.liberationdata.mail.accounts.AccountView
 import org.liberationdata.mail.accounts.Accounts
+import org.liberationdata.mail.contacts.ContactBook
+import org.liberationdata.mail.contacts.MailContacts
 import org.liberationdata.mail.gmail.ChangeFailedException
 import org.liberationdata.mail.gmail.GmailException
 import org.liberationdata.mail.gmail.ThreadChange
@@ -100,6 +102,9 @@ import java.util.concurrent.TimeUnit
  *                                       first ([MediaSearch]): { me, mine, threads: [ThreadJson], files: [{id, thread,
  *                                       message}], next: <before for the next page> | null }. Each file's message is
  *                                       among its thread's messages, however far back.
+ *   GET /api/people?q=<typed>&not=<address>,…
+ *                                       who to write to, as it is typed in Compose ([ContactBook]): {people: [{name, email}]},
+ *                                       the best six first; `not`: those in the field already
  *   GET /api/events                     Server-Sent Events: `threads` {kind: mail|content|arrived, ids} as threads
  *                                       change; arrived: new mail just in the Inbox, beside its mail (Changes.Kind);
  *                                       `accounts` {ids} when an account's sign-in stopped working, or works again:
@@ -299,6 +304,8 @@ class ApiServer(
     private val json = jacksonObjectMapper()
     private val media = MediaSearch(store)
     private val mailSearch = MailSearch(store, search)
+    private val mailContacts = MailContacts(store)
+    private val contacts = ContactBook(listOf(mailContacts))
     private lateinit var server: HttpServer
 
     fun start() {
@@ -325,7 +332,10 @@ class ApiServer(
         server.start()
     }
 
-    fun stop() = server.stop(0)
+    fun stop() {
+        server.stop(0)
+        mailContacts.close()
+    }
 
     private fun handle(ex: HttpExchange) {
         val host = ex.requestHeaders.getFirst("Host")?.substringBefore(':')
@@ -413,6 +423,10 @@ class ApiServer(
                     "next" to page.next?.toString(),
                 ))
             }
+            segments == listOf("api", "people") -> {
+                val not = q["not"].orEmpty().split(',').mapNotNullTo(HashSet()) { a -> a.trim().lowercase().ifEmpty { null } }
+                send(ex, 200, mapOf("people" to contacts.suggest(q["q"].orEmpty(), shown, own = mine(shown).toSet(), not = not)))
+            }
             segments == listOf("api", "sender") -> {
                 val address = q["address"]?.trim()?.lowercase()?.takeIf { '@' in it } ?: return send(ex, 400, mapOf("error" to "address needed"))
                 val before = q["before"]?.toLongOrNull() ?: Long.MAX_VALUE
@@ -454,6 +468,12 @@ class ApiServer(
             val shown = shown()
             if (shown.isNotEmpty()) json.writeValueAsBytes(listPage(shown, Place.INBOX, limit, null))
         }
+    }
+
+    /** Reads who is in the mail, for Compose's suggestions, before anyone types: the first answer would wait for it. */
+    fun warmPeople() {
+        val shown = shown()
+        if (shown.isNotEmpty()) contacts.suggest("a", shown, own = emptySet())
     }
 
     /** Whether [ex] carries this run's secret: every write needs it. Compared in constant time. */
