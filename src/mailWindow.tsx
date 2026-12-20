@@ -34,6 +34,7 @@ import { asConversations, backToInbox, messageHolding, moveBack, MOVE_BACK_LABEL
 import type { ViewId } from './store'
 import { modelDoes } from './models'
 import { archiveKey, Commands, isEditing, MODELS, ModelNote, peekPendingThread, SHOW_THREAD, takePendingThread, useLatest, usePerson, When } from './ui'
+import { UpdateNotice } from './updatesView'
 import { asksService, loadBodies, loadDraft, loadMore, loadThrough, placeState, searchService, SOURCE, usePlaceFailed, usePlaceLoaded, usePlaceReaching, usePlaceTotal } from './source'
 import { useNarrowedMedia } from './mediaQuery'
 import { anchorLeaving, anchorOn, cameBack, choosing, leavingBehind, listKey, opening, placeId, placeOfId, rowsPending as pendingRows, selectedIn, settled, unchosen } from './selection'
@@ -750,6 +751,8 @@ export function MailWindow({
           },
         ]}
       />
+      {/* A search window beside it doesn't say it twice. */}
+      {!opened && <UpdateNotice />}
     </div>
   )
 

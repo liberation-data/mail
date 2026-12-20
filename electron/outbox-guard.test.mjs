@@ -40,6 +40,19 @@ describe('leaving with messages in the Outbox', () => {
     expect(ask).toHaveBeenCalledTimes(2)
   })
 
+  it('asks again about one sent after the person chose to leave the others, not as those go', () => {
+    const ask = vi.fn(() => 1)
+    const g = createOutboxGuard(ask)
+    g.report(2)
+    g.mayLeave('quit')
+    g.report(1)
+    g.mayLeave('quit')
+    expect(ask).toHaveBeenCalledTimes(1)
+    g.report(2)
+    g.mayLeave('quit')
+    expect(ask).toHaveBeenCalledTimes(2)
+  })
+
   it('says while messages wait, so the page is not reloaded under them', () => {
     const g = createOutboxGuard(() => 0)
     expect(g.waiting()).toBe(false)

@@ -11,7 +11,7 @@
     "typecheck": "tsc",
     "preview": "vite preview",
     "test": "vitest run",
-    "build:electron": "tsc && VITE_MAIL_SOURCE=service vite build --outDir electron/ui --emptyOutDir",
+    "build:electron": "tsc && VITE_MAIL_SOURCE=service vite build --outDir electron/ui --emptyOutDir && node electron/bundle-updater.mjs",
     "service:build": "electron/build-service.sh",
     "electron": "npm run build:electron && electron .",
     "electron:dev": "ELECTRON_DEV=1 electron .",
@@ -20,7 +20,7 @@
     "package:linux": "npm run build:electron && npm run service:build && electron-builder --linux --dir",
     "package:linux:installers": "npm run build:electron && npm run service:build && electron-builder --linux",
     "package:mac": "npm run build:electron && npm run service:build && electron-builder --mac --dir",
-    "package:win": "npm run build:electron && npm run service:build && electron-builder --win --dir"
+    "package:win": "npm run build:electron && node electron/bundle-updater.mjs --any-system && npm run service:build && electron-builder --win --dir"
   },
   "repository": {
     "type": "git",
@@ -34,6 +34,7 @@
   "homepage": "https://github.com/liberation-data/mail#readme",
   "dependencies": {
     "@liberation-data/desk": "^0.78.0",
+    "electron-updater": "6.8.11",
     "prosemirror-commands": "^1.7.2",
     "prosemirror-history": "^1.5.3",
     "prosemirror-inputrules": "^1.7.0",
@@ -96,6 +97,11 @@
     "npmRebuild": false,
     "buildDependenciesFromSource": false,
     "asar": false,
+    "publish": {
+      "provider": "github",
+      "owner": "liberation-data",
+      "repo": "mail"
+    },
     "directories": {
       "output": "release",
       "buildResources": "electron/build"
@@ -168,6 +174,9 @@
         "dmg",
         "zip"
       ]
+    },
+    "dmg": {
+      "writeUpdateInfo": false
     },
     "win": {
       "target": [
