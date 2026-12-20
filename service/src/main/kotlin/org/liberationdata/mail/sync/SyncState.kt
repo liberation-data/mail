@@ -29,6 +29,8 @@ package org.liberationdata.mail.sync
  *   |-----------------|--------------------|----------------------------------------------------|--------------------|
  *   | added           | nothing: a look    | fetched now, and told as arrived                   | the same           |
  *   |                 | brought it before  |                                                    |                    |
+ *   | added, and not  | -                  | asked for again at the next two ([NotYet])         | the same           |
+ *   | there (404)     |                    |                                                    |                    |
  *   | labels changed  | applied            | nothing: its headers, fetched later, say it        | fetched            |
  *   | deleted         | deleted            | its stub goes (one listed after all is found gone) | nothing            |
  *

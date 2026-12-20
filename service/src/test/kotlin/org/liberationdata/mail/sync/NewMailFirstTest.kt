@@ -68,6 +68,8 @@ private class ChangingGmail(messages: Int, private val email: String = "me@examp
     @Volatile var late: () -> Boolean = { false }
     /** Labels asked for by messages.list, a page each. */
     val labelPages = Collections.synchronizedList(mutableListOf<String>())
+    /** Messages it says aren't there this many times more, though they are. */
+    val notYet = Collections.synchronizedMap(mutableMapOf<String, Int>())
     /** A label its lists refuse, as one Gmail doesn't know. */
     @Volatile var unknown: String? = null
     /** Everything but a read, as "POST /path". */
@@ -177,7 +179,9 @@ private class ChangingGmail(messages: Int, private val email: String = "me@examp
         path.startsWith("/messages/") -> {
             val id = path.removePrefix("/messages/")
             if (q["format"] == "metadata") gets += id
-            mailbox[id]?.let { m ->
+            val hidden = q["format"] == "metadata" && (notYet[id] ?: 0) > 0
+            if (hidden) notYet.merge(id, -1, Int::plus)
+            mailbox[id]?.takeIf { !hidden }?.let { m ->
                 200 to mapOf(
                     "id" to id, "threadId" to "t$id", "labelIds" to m.labels.toList(), "snippet" to "words of $id", "internalDate" to "${m.at}", "sizeEstimate" to 100,
                     "payload" to mapOf(
@@ -242,8 +246,10 @@ class NewMailFirstTest {
 
     private val told = Collections.synchronizedList(mutableListOf<String>())
 
+    private val logged = Collections.synchronizedList(mutableListOf<String>())
+
     private fun engine(gmail: ChangingGmail, store: MailStore, stop: () -> Boolean = { false }, arrived: (List<org.liberationdata.mail.gmail.ParsedMessage>) -> Unit = {}) = SyncEngine(
-        GmailClient(OAuthToken(token), RateLimiter(1e6, burst = 1e6), base = gmail.base), store, concurrency = 3, batchSize = 5, pageSize = 4, log = {}, stop = stop,
+        GmailClient(OAuthToken(token), RateLimiter(1e6, burst = 1e6), base = gmail.base), store, concurrency = 3, batchSize = 5, pageSize = 4, log = { logged += it }, stop = stop,
         arrived = { _, ms -> told += ms.map { it.node.providerId }; arrived(ms) },
     )
 
@@ -590,6 +596,69 @@ class NewMailFirstTest {
     }
 
     @Test
+    fun `a new message Gmail can't give at first is asked for again at the next two rounds, also after a restart`() {
+        for (times in 1..3) ChangingGmail(5).use { gmail ->
+            MailStore(dir.resolve("late$times.db")).use { store ->
+                engine(gmail, store).run()
+                told.clear()
+                logged.clear()
+                val came = gmail.arrive()
+                gmail.notYet[came] = times
+                // Each by an engine of its own, as after a restart, and nothing new in the history but the first time.
+                repeat(5) { engine(gmail, store).run() }
+                assertEquals(minOf(times + 1, 3), gmail.gets.count { it == came })
+                assertEquals(if (times < 3) listOf(came) else emptyList(), told.toList())
+                assertEquals(if (times < 3) 1 else 0, logged.count { it == "1 of 1 messages Gmail couldn't give at first are there, asked for again" })
+                assertEquals(null, store.account(acct)!!.notYet)
+                if (times < 3) assertAsOnServer(gmail, store, acct)
+            }
+        }
+    }
+
+    @Test
+    fun `a draft saved again and again elsewhere is asked for once a copy, however often its earlier one was gone`() {
+        ChangingGmail(5).use { gmail ->
+            MailStore(dir.resolve("mail.db")).use { store ->
+                engine(gmail, store).run()
+                gmail.gets.clear()
+                var copy = gmail.arrive(setOf("DRAFT"))
+                repeat(4) {
+                    // Saved again as its copy's headers are asked for: gone by then.
+                    val old = copy
+                    gmail.before = { path -> if (path == "/messages/$old" && old == copy) { gmail.delete(old); copy = gmail.arrive(setOf("DRAFT")) }; false }
+                    engine(gmail, store).run()
+                    assertEquals(1, store.account(acct)!!.notYet?.size)
+                }
+                gmail.before = { false }
+                engine(gmail, store).run()
+                assertEquals(null, store.account(acct)!!.notYet)
+                assertEquals(5, gmail.gets.size)
+                assertEquals(5, gmail.gets.toSet().size, "each once: ${gmail.gets}")
+                assertAsOnServer(gmail, store, acct)
+            }
+        }
+    }
+
+    @Test
+    fun `a round that fails, or an old message's headers on their way, loses no message to be asked for again`() {
+        ChangingGmail(30).use { gmail ->
+            MailStore(dir.resolve("mail.db")).use { store ->
+                assertFailsWith<SyncStoppedException> { engine(gmail, store, stop = { gmail.gets.size >= 8 }).run() }
+                val came = gmail.arrive()
+                gmail.notYet[came] = 1
+                // The look the run begins with is told it isn't there, and the next thing asked for is refused.
+                gmail.before = { path -> path != "/messages/$came" && came in gmail.gets }
+                assertFailsWith<Exception> { engine(gmail, store).run() }
+                assertEquals(1, store.account(acct)!!.notYet?.size)
+                gmail.before = { false }
+                engine(gmail, store).run()
+                assertEquals(listOf(came), told.toList())
+                assertAsOnServer(gmail, store, acct)
+            }
+        }
+    }
+
+    @Test
     fun `Get new mail during a first sync brings what is new, its words and its sound within seconds, and is answered then`() {
         ChangingGmail(400).use { gmail ->
             MailStore(dir.resolve("mail.db")).use { store ->
@@ -647,12 +716,14 @@ class NewMailFirstTest {
         told.clear()
         var chaos = 60
         val touched = HashSet<String>()
+        /** Not there the first time they are asked for: told of a look later. */
+        val hidden = HashSet<String>()
         fun change() = gmail.look {
             if (chaos <= 0) return@look
             chaos--
             val any = gmail.mailbox.keys.toList().let { if (it.isEmpty()) null else it[random.nextInt(it.size)] }
             when (random.nextInt(10)) {
-                in 0..4 -> gmail.arrive()
+                in 0..4 -> gmail.arrive().let { if (random.nextInt(4) == 0) { gmail.notYet[it] = 1; hidden += it } }
                 in 5..7 -> any?.let {
                     touched += it
                     when (random.nextInt(5)) {
@@ -703,7 +774,7 @@ class NewMailFirstTest {
                 // All that came since Mail's first look, up to what history had, has been told of; but for mail listed
                 // again after it ran out, which the listing brings, and mail read or moved elsewhere before it was seen.
                 val began = store.account(acct)?.startHistoryId?.toLong() ?: 0
-                val due = since?.let { from -> gmail.look { gmail.mailbox.values.filter { it.arrived && it.id !in touched && it.at > from && it.since >= began && it.at <= gmail.historyAt }.map { it.id } } }.orEmpty()
+                val due = since?.let { from -> gmail.look { gmail.mailbox.values.filter { it.arrived && it.id !in touched && it.id !in hidden && it.at > from && it.since >= began && it.at <= gmail.historyAt }.map { it.id } } }.orEmpty()
                 val missed = due.filter { Ids.thread(acct, "t$it") !in sounds }
                 if (missed.isNotEmpty()) failure = AssertionError("not told of: $missed")
                 newMail.roundDone(at)
@@ -720,7 +791,8 @@ class NewMailFirstTest {
                 looks.began()
                 engine(gmail, store, stop = { !quiet && checks.decrementAndGet() < 0 }, arrived = { newMail.arrived(it) }).run(looks)
                 looks.worked()
-                quiet
+                // One more round for a message that wasn't there yet.
+                quiet && store.account(acct)!!.notYet == null
             } catch (_: SyncStoppedException) {
                 false
             } catch (e: Exception) {

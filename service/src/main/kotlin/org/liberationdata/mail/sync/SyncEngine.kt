@@ -142,6 +142,9 @@ class SyncEngine(
     @Volatile override var account: String? = null
         private set
 
+    /** Messages Gmail announced and couldn't give: saved with the historyId that says up to where they were announced. */
+    private var notYet = NotYet()
+
     /** Whether this run has begun to list everything again, Gmail's history being too old. */
     private var resynced = false
 
@@ -163,6 +166,7 @@ class SyncEngine(
             write { store.saveLabels(labels) }
 
             var state = stateOf(acct)
+            notYet = NotYet.of(acct.notYet)
             resynced = false
             var inStep = false
             while (state !is SyncState.Ready || !inStep) {
@@ -231,8 +235,7 @@ class SyncEngine(
             is SyncState.Fetching -> a.copy(phase = s.name, startHistoryId = s.startHistoryId, listPageToken = null, listed = s.listed, historyId = s.historyId, relabel = s.relabel)
             is SyncState.Ready -> a.copy(phase = s.name, historyId = s.historyId, listPageToken = null, relabel = null)
         }
-        write { store.saveAccount(next) }
-        return next
+        return next.copy(notYet = notYet.kept()).also { write { store.saveAccount(it) } }
     }
 
     /**
@@ -245,6 +248,7 @@ class SyncEngine(
     private fun <S : SyncState.Under> look(account: String, state: S, looks: Looks): S {
         check()
         looks.began()
+        val waiting = notYet
         @Suppress("UNCHECKED_CAST")
         val next = try {
             incremental(account, state, state.historyId, listing = state.startHistoryId) as S
@@ -253,7 +257,7 @@ class SyncEngine(
             log("Gmail says its history doesn't go back to where this listing began: carrying on, and asking what is new again at the next look")
             return state
         }
-        if (next != state) save(store.account(account)!!, next)
+        if (next != state || notYet != waiting) save(store.account(account)!!, next)
         looks.worked()
         return next
     }
@@ -317,7 +321,13 @@ class SyncEngine(
                 val results = fetch(pool, stubs.map { it.providerId }, cut = looks::due)
                 check()
                 seen += stubs.filter { it.providerId in results }.map { it.id }
-                val gone = stubs.filter { results[it.providerId] is Fetch.Gone }.map { it.id }
+                val notThere = stubs.filter { results[it.providerId] is Fetch.Gone }
+                val gone = notThere.map { it.id }
+                if (gone.isNotEmpty()) {
+                    // Kept before its stub goes, so a stop between the two loses none.
+                    notYet += notThere.map { it.providerId }
+                    write { store.saveAccount(store.account(account)!!.copy(notYet = notYet.kept())) }
+                }
                 val refused = stubs.filter { results[it.providerId] is Fetch.Refused }
                 val parsed = results.values.filterIsInstance<Fetch.Got>().map { Mapping.parse(account, it.message) }
                 pending?.let(::await)
@@ -501,11 +511,16 @@ class SyncEngine(
      */
     private fun incremental(account: String, state: SyncState, from: String, listing: String? = null): SyncState {
         val (changes, latest) = changesSince(from)
-        if (changes.isNotEmpty()) {
-            val stored = store.labelsOf(changes.map { Ids.message(account, it.messageId) }.toSet())
+        if (changes.isNotEmpty() || !notYet.isEmpty) {
+            val stored = store.labelsOf((changes.map { it.messageId } + notYet.ids).map { Ids.message(account, it) }.toSet())
             val plan = History.plan(changes, toCome = listing != null) { Ids.message(account, it) in stored }
-            apply(account, plan, stored, listing)
-            log("Incremental: ${plan.fetch.size} fetched, ${plan.delete.size} deleted, ${plan.labels.size} relabelled")
+            // Those deleted meanwhile, as a draft's earlier copies are, cost nothing more.
+            val again = notYet.ids.filterTo(LinkedHashSet()) { it !in plan.delete && Ids.message(account, it) !in stored }
+            val gone = apply(account, plan.copy(fetch = plan.fetch + again), stored, listing)
+            val found = again.count { it !in gone }
+            if (found > 0) log("$found of ${again.size} messages Gmail couldn't give at first are there, asked for again")
+            notYet = notYet.after(gone)
+            log("Incremental: ${plan.fetch.size + again.count { it !in plan.fetch }} fetched, ${plan.delete.size} deleted, ${plan.labels.size} relabelled")
         }
         progress.lastIncrementalAt = System.currentTimeMillis()
         return SyncSteps.appliedHistory(state, latest)
@@ -526,7 +541,9 @@ class SyncEngine(
         return changes to latest
     }
 
-    private fun apply(account: String, plan: HistoryPlan, stored: Map<String, Set<String>>, listing: String?) {
+    /** Does what [plan] says, and gives those of its messages to fetch that Gmail says aren't there. */
+    private fun apply(account: String, plan: HistoryPlan, stored: Map<String, Set<String>>, listing: String?): Set<String> {
+        val notThere = HashSet<String>()
         if (plan.delete.isNotEmpty()) write { store.deleteMessages(plan.delete.map { Ids.message(account, it) }, forget) }
         if (plan.labels.isNotEmpty()) {
             val labels = plan.labels.mapKeys { Ids.message(account, it.key) }.mapValues { (id, edits) -> History.applyLabels(stored[id].orEmpty(), edits) }
@@ -544,14 +561,16 @@ class SyncEngine(
                         .map { p -> if (listing == null) p else p.copy(node = p.node.copy(listedIn = listing)) }
                     write { store.saveFetched(account, parsed) }
                     arrived(account, parsed)
-                    // Listed in history and gone by now: deleted since.
-                    val gone = results.filterValues { it is Fetch.Gone }.keys.map { Ids.message(account, it) }
-                    if (gone.isNotEmpty()) write { store.deleteMessages(gone, forget) }
+                    // Listed in history and gone by now: deleted since, all but always ([NotYet]).
+                    val gone = results.filterValues { it is Fetch.Gone }.keys
+                    if (gone.isNotEmpty()) write { store.deleteMessages(gone.map { Ids.message(account, it) }, forget) }
+                    notThere += gone
                 }
             } finally {
                 pool.shutdownNow()
             }
         }
+        return notThere
     }
 }
 

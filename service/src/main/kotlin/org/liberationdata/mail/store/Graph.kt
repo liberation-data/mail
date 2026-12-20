@@ -52,6 +52,8 @@ data class AccountNode(
     val historyId: String? = null,
     /** Gmail: the listing going on is one over mail already here, whose labels are to be read again once it is done. */
     val relabel: Boolean? = null,
+    /** Gmail: messages it announced and couldn't give, to be asked for again ([org.liberationdata.mail.sync.NotYet]). */
+    val notYet: List<String>? = null,
     val messagesTotal: Long? = null,
     val threadsTotal: Long? = null,
     val firstSyncStartedAt: Long? = null,
