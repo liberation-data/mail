@@ -165,6 +165,20 @@ class ImapOutboxTest {
         assertEquals(listOf(inSent.id), store.threads(acct, Place.SENT, 10, null).map { it.id })
     }
 
+    @Test
+    fun `signed out of as the copy in Sent is read back, the copy is there and nothing of the account is stored again`() {
+        val answered = lunch()
+        val c = connection()
+        var out = false
+        store.arriving = { if (!out) { out = true; c.end(); store.removeAccount(acct) } }
+        runCatching { outbox(c).send(acct, reply(answered)) }
+        store.arriving = null
+        assertTrue(out)
+        assertEquals(1, received().size)
+        assertEquals(1, sent().size)
+        for (label in listOf("Account", "Message", "Thread", "Label", "Send")) assertEquals(0, store.count("MATCH (n:$label) RETURN count(n)", emptyMap()), label)
+    }
+
     /** Another device files the Inbox's message in [folder] (null: deletes it for good), and the sync sees it. */
     private fun fileElsewhere(folder: String?) {
         val m = folder("INBOX").messages.single()

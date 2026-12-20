@@ -41,6 +41,7 @@ import org.liberationdata.mail.search.SearchIndex
 import org.liberationdata.mail.store.AccountNode
 import org.liberationdata.mail.store.Changes
 import org.liberationdata.mail.store.ContentFiles
+import org.liberationdata.mail.store.FileSweep
 import org.liberationdata.mail.store.MailStore
 import org.liberationdata.mail.store.OutgoingFiles
 import org.liberationdata.mail.store.SendNode
@@ -53,6 +54,7 @@ import org.liberationdata.mail.sync.SyncEngine
 import org.liberationdata.mail.sync.SyncProblem
 import org.liberationdata.mail.sync.SyncStoppedException
 import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.nio.file.Path
 import java.time.Duration
 import java.util.concurrent.ConcurrentHashMap
@@ -124,8 +126,10 @@ class AccountRun(
     private val syncNow: LinkedBlockingQueue<Unit>,
     private val everyMillis: Long,
     private val log: (String) -> Unit,
-    /** Run once its work has stopped: an IMAP account's copies on their way to Sent made, if they can be in the [millis] given, and its connection closed. */
-    private val onStop: (millis: Long) -> Unit = {},
+    /** Waited for as it stops, [millis] at most: an IMAP account's copies on their way to Sent made. */
+    private val finish: (millis: Long) -> Unit = {},
+    /** Run then: its connection closed, for good. */
+    private val onStop: () -> Unit = {},
     /** Whether the provider turned its sign-in down: an IMAP server refusing the password Mail has. */
     val refused: () -> Boolean = { false },
     /** Whether the provider turned its sign-in down for sending only: an SMTP server refusing the password Mail has. */
@@ -183,7 +187,7 @@ class AccountRun(
     /** Starts its sync and content fetch; with [sync] false, neither (the API alone: its outbox still sends). */
     fun start(sync: Boolean) {
         if (!sync) return
-        threads += Thread({
+        threads += worker("sync") {
             startAfter { stopped }
             while (!stopped) {
                 problem = null
@@ -192,6 +196,7 @@ class AccountRun(
                     val started = System.currentTimeMillis()
                     engine.run()
                     newMail?.roundDone(started)
+                    content.serverAnswered()
                     signInEnded = null
                     tellState()
                     drafts?.signInWorks()
@@ -201,6 +206,8 @@ class AccountRun(
                 } catch (_: SyncStoppedException) {
                     break
                 } catch (e: Exception) {
+                    // Whatever stopping it made of what it was at.
+                    if (stopped) break
                     problem = SyncProblem.of(e)
                     if (problem == SyncProblem.SIGN_IN) signInEnded = if ((e as? ImapSignInException)?.noPassword == true) "signed-out" else "refused"
                     tellState()
@@ -215,15 +222,24 @@ class AccountRun(
                 syncNow.poll(everyMillis, TimeUnit.MILLISECONDS)
                 syncNow.clear()
             }
-        }, "sync $email").apply { isDaemon = true }
-        threads += Thread({
+        }
+        threads += worker("content") {
             startAfter { stopped }
             content.run({ if (stopped) null else id }, stop = { stopped })
-        }, "content $email").apply { isDaemon = true }
+        }
         threads.forEach(Thread::start)
         idle?.start()
         drafts?.start(askRound = { syncSoon() })
     }
+
+    private fun worker(name: String, work: () -> Unit) = Thread({
+        try {
+            work()
+        } catch (e: InterruptedException) {
+            // [stop], and nothing else, interrupts it.
+            if (!stopped) throw e
+        }
+    }, "$name $email").apply { isDaemon = true }
 
     /** Syncs now, not at the next round: after a send, so it shows in its thread. */
     fun syncSoon() = syncNow.offer(Unit)
@@ -239,6 +255,7 @@ class AccountRun(
         if (problem?.waits != true) {
             engine.retryNow()
             syncSoon()
+            content.retryNow()
         }
         return round
     }
@@ -258,33 +275,42 @@ class AccountRun(
     }
 
     /**
-     * Stops its sync and fetch, and waits up to [wait] for them to end, so nothing more of it is written; then ends the
-     * content fetch's pools, and its connection, waited for no longer than that either, and 2 s. Returns whether they ended in time.
+     * Ends its sync and fetch at once. Once this has returned neither writes anything more, to the store, the search index or
+     * the disk, whether its thread has ended or not: each write looks at [stopped] under the store's lock
+     * ([MailStore.alone]), and [ContentFetcher.close] takes that lock once after it is set, so one being made then is
+     * waited for. Their threads are interrupted: one asking Gmail ends there, one reading from an IMAP server when that
+     * answers or the connection closes, what it brings dropped; they are waited for [ENDING] at most, only to be gone.
+     * Returns whether they are.
+     *
+     * An IMAP account's copies on their way to Sent are made first, if they can be within [wait].
      */
     fun stop(wait: Long = 30_000): Boolean {
         stopped = true
-        // Before anything else: nothing more goes to the account's Drafts (signing out, a new sign-in).
-        drafts?.close()
-        idle?.stop()
+        content.close()
+        threads.forEach(Thread::interrupt)
         syncNow.offer(Unit)
         content.wake()
-        val until = System.currentTimeMillis() + wait
-        for (t in threads) t.join(maxOf(1, until - System.currentTimeMillis()))
-        // Not counted in what this returns: it writes nothing, and its thread is a daemon's, so it never keeps Mail running.
-        idle?.join(minOf(2_000, maxOf(1, until - System.currentTimeMillis())))
-        content.close()
-        // On a thread of its own: a big copy on its way to Sent, or a dead connection, can keep it from closing for minutes.
-        val left = maxOf(0L, until - System.currentTimeMillis())
-        Thread({ runCatching { onStop(left) } }, "closing $email").apply { isDaemon = true; start() }.join(left + 2_000)
+        // Nothing more goes to the account's Drafts (signing out, a new sign-in).
+        drafts?.close()
+        idle?.stop()
+        fun waitFor(what: String, millis: Long, block: () -> Unit) =
+            Thread({ runCatching(block) }, "$what $email").apply { isDaemon = true; start() }.join(maxOf(1, millis))
+        waitFor("finishing", wait) { finish(wait) }
+        // On a thread of its own: a dead connection can keep it from closing for minutes.
+        waitFor("closing", ENDING) { onStop() }
+        val end = System.currentTimeMillis() + ENDING
+        for (t in threads) t.join(maxOf(1, end - System.currentTimeMillis()))
+        // Not counted in what this returns: its thread is a daemon's, so it never keeps Mail running.
+        idle?.join(maxOf(1, end - System.currentTimeMillis()))
         return threads.none(Thread::isAlive)
     }
-
-    /** Waits for its threads to end, however long that takes. */
-    fun join() = threads.forEach(Thread::join)
 
     private companion object {
         /** How long a server asked again doesn't answer before Get new mail says so: past one dropped connection. */
         const val SILENT_MILLIS = 3_000L
+
+        /** How long [stop] waits for the connection to close, and then for the threads to end: nothing depends on either. */
+        const val ENDING = 2_000L
 
         /** A running round's phases before its server has answered: Gmail's ([SyncEngine]), an IMAP server's ([ImapSync]). */
         val ASKING = setOf("idle", "folders")
@@ -499,7 +525,7 @@ class Accounts(
         val idle = ImapIdle(idleConnection, wake = { syncNow.offer(Unit) }, log = log, renewMillis = idleRenewMillis)
         // Its drafts' copies in its Drafts folder (#43), over the same connection.
         val drafts = DraftUploader(id, store, ImapDrafts(connection, store, id, log), nameFor = ::nameOf, forget = ::forgetMessages, log = log)
-        run = AccountRun(id, entry.email, engine, content, outbox, ImapChanges(connection, store, id, log, syncSoon = { syncNow.offer(Unit) }), syncNow, everyMillis, log, onStop = { imapOutbox.finish(it); connection.end() }, refused = { connection.refused }, sendRefused = { imapOutbox.refused }, idle = idle, afterSync = imapOutbox::fileWaiting, startAfter = { firstPages.await(it) }, newMail = newMail, drafts = drafts, stateChanged = tellAccount(id))
+        run = AccountRun(id, entry.email, engine, content, outbox, ImapChanges(connection, store, id, log, syncSoon = { syncNow.offer(Unit) }), syncNow, everyMillis, log, finish = imapOutbox::finish, onStop = connection::end, refused = { connection.refused }, sendRefused = { imapOutbox.refused }, idle = idle, afterSync = imapOutbox::fileWaiting, startAfter = { firstPages.await(it) }, newMail = newMail, drafts = drafts, stateChanged = tellAccount(id))
         runs[id] = run
         run.start(sync)
         // Not wanted: nor are any left from before (switched off as Mail was stopped; signed in to at another server now).
@@ -723,10 +749,59 @@ class Accounts(
         runCatching { addressBooks?.forget(id) }.onFailure { log("An account's contacts couldn't be removed (${it.javaClass.simpleName})") }
     }
 
-    private fun forget(id: String) {
-        outcomes.forget(id)
-        files.delete(store.removeAccount(id))
-        index?.removeAccount(id)
+    /**
+     * Removes everything of [entry]'s on this computer. In one hold of the store's lock, the list last: nothing of it is
+     * written between, and a stop partway (the app killed) leaves it in the list, to sign out of again, rather than its mail
+     * hidden. Then its files, which nothing names by now: the lock isn't kept for those (tens of thousands, maybe). One that
+     * can't be deleted keeps none of the others. Any that this or a stop there leaves are found by [sweepFiles] after the next
+     * start: [SIGNING_OUT] names them, written before the store forgets them, so they may go, however many, and no others.
+     */
+    private fun forget(entry: AccountEntry) {
+        var kept = emptyList<String>()
+        try {
+            store.alone {
+                outcomes.forget(entry.id)
+                kept = store.transaction { store.removeAccount(entry.id).also { gone -> runCatching { saveSignedOut(signedOutFiles() + gone) } } }
+                index?.removeAccount(entry.id)
+                list.update { now -> now.filterNot { it.email == entry.email } }
+            }
+        } finally {
+            // Also when the index or the list couldn't be written, and the account stays in the list: the store has forgotten these.
+            val left = kept.count { runCatching { files.delete(listOf(it)) }.isFailure }
+            if (left > 0) log("$left files of ${entry.email} couldn't be deleted: tried again after the next start")
+        }
+    }
+
+    /**
+     * Received mail's files the store doesn't know, removed ([FileSweep]): a while after the start, whoever's they are, and
+     * on signing out. However many, when they are surely of an account signed out of: named so, or no account is left.
+     * Never throws.
+     */
+    fun sweepFiles(atStart: Boolean = false) {
+        val sweep = FileSweep(store, files)
+        runCatching { sweep.run(signedOutFiles(), however = !atStart && list.all().isEmpty()) }
+            .onSuccess { n -> sweep.why?.let { log("Files left over aren't removed: $it") }; if (n != null && n > 0) log("Removed $n files left over from before") }
+            .onFailure { log("Looking for files left over stopped (${it.javaClass.simpleName})") }
+        // Those still there, and not the mail's of an account signed in to again, are for the next start.
+        runCatching {
+            store.alone {
+                val there = signedOutFiles().filter { Files.exists(files.root.resolve(it), LinkOption.NOFOLLOW_LINKS) }
+                saveSignedOut(if (there.isEmpty()) emptySet() else there - store.contentPaths())
+            }
+        }
+    }
+
+    /**
+     * The files named in [SIGNING_OUT], read and written with the store's lock held, but for a look. A line a disk damaged
+     * names none, and keeps nothing from going.
+     */
+    private fun signedOutFiles(): Set<String> = files.root.resolve(SIGNING_OUT).let { mark ->
+        if (Files.exists(mark)) Files.readAllLines(mark, Charsets.ISO_8859_1).filterTo(HashSet(), SIGNED_OUT::matches) else emptySet()
+    }
+
+    private fun saveSignedOut(paths: Collection<String>) {
+        val mark = files.root.resolve(SIGNING_OUT)
+        if (paths.isEmpty()) Files.deleteIfExists(mark) else writeOwnerOnly(mark, paths.joinToString("\n").toByteArray())
     }
 
     /** Deleted messages' kept files and search entries gone too, as [forget] does for an account's. */
@@ -759,6 +834,7 @@ class Accounts(
      */
     fun signOut(id: String): SignedOut? {
         val (email, token, latch, gmail) = forgetAccount(id) ?: return null
+        sweepFiles()
         // An IMAP account's password is only forgotten: there is no access at the provider to withdraw, so nothing failed.
         if (!gmail) return SignedOut(revoked = true)
         // Outside the lock: Google may take seconds to answer, and other accounts' changes needn't wait for it.
@@ -777,6 +853,22 @@ class Accounts(
     /** What [forgetAccount] took away: the address, its sign-in, and the latch a sign-in to it waits on (see [withdrawing]). */
     private data class Forgotten(val email: String, val token: String?, val latch: CountDownLatch?, val gmail: Boolean)
 
+    /**
+     * The order, which is what leaves nothing behind (#184):
+     *
+     *  1. The run stops ([AccountRun.stop]): marked, its fetches cut off, and the store's lock taken once, so that what was
+     *     being written is in the store and nothing of the run's is written after, whichever of its threads still
+     *     runs: a batch of headers being saved, a conversation being opened, a file fetched ahead.
+     *  2. The sign-in goes: a run still in a call has none to go on with.
+     *  3. Everything of the account goes ([forget]): with the store's lock held throughout, the store's nodes, the search
+     *     index, then the list; and after it the files those nodes named. The store's other writers (a label change, a send, a draft, a thumbnail, a
+     *     sender's picture) look under that same lock whether the message or the account is still there, and write nothing.
+     *  4. Files the store doesn't know are looked for ([signOut]).
+     *
+     * All of 1 to 3 under this object's lock, which a sign-in takes too: it starts on an empty account, with a run of its
+     * own that the old one's [AccountRun.stopped] says nothing about. Locks are always taken in that order: this, an
+     * IMAP connection's or the pictures', the store's.
+     */
     @Synchronized
     private fun forgetAccount(id: String): Forgotten? {
         val entry = list.all().firstOrNull { it.id == id } ?: return null
@@ -786,22 +878,20 @@ class Accounts(
         val token = if (entry.provider == "gmail") runCatching { signIns.get(entry.secretName) }.getOrNull() else null
         // Its people first, as nothing of them waits for the mail's work to end.
         forgetContacts(id)
-        val run = runs.remove(id)
-        val ended = run?.stop() ?: true
+        runs.remove(id)?.stop()
         // A refresh still in flight can't put the sign-in back after (SignIns).
         signIns.delete(entry.secretName)
-        list.update { now -> now.filterNot { it.email == entry.email } }
-        forget(id)
-        // A sync or fetch still in a Gmail call when the wait ran out may write once more as it ends: removed again then,
-        // unless the account was signed in again meanwhile.
-        if (!ended) Thread({
-            run?.join()
-            synchronized(this) { if (list.all().none { it.email == entry.email }) forget(id) }
-        }, "signed out $id").apply { isDaemon = true }.start()
+        forget(entry)
         log("Signed out of ${entry.email}")
         // Marked last, still in the lock: a sign-out that failed above leaves no mark for signOut to clear, and so no
         // sign-in to the address waiting on it.
         val latch = if (revoke != null && token != null) CountDownLatch(1).also { withdrawing[entry.email] = it } else null
         return Forgotten(entry.email, token, latch, entry.provider == "gmail")
+    }
+
+    internal companion object {
+        /** Beside the store while an account is removed, and after if some of its files couldn't be: their names, hashes, a line each ([sweepFiles]). */
+        const val SIGNING_OUT = "signing-out"
+        private val SIGNED_OUT = Regex("[a-z]+/[0-9a-zA-Z./-]+")
     }
 }

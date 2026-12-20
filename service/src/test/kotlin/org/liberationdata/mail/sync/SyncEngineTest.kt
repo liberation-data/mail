@@ -304,6 +304,17 @@ class SyncEngineTest {
         }
     }
 
+    @Test
+    fun `a stop within a batch of headers ends it there, storing none of it`() {
+        MailStore(dir.resolve("mail.db")).use { store ->
+            assertFailsWith<SyncStoppedException> { engine(store, stop = { gets.size >= 2 }).run() }
+            assertTrue(gets.size < 5, "the batch of five went on: $gets")
+            assertEquals(0, store.counts(acct).fetched)
+            engine(store).run()
+            assertEquals(0L, store.threadingUnreadCount(acct))
+        }
+    }
+
     /** Every message in the mailbox as an older Mail stored it: fetched, no threading headers read; the account in step. */
     private fun storeAsBefore(store: MailStore): List<MessageNode> {
         store.saveAccount(AccountNode(id = acct, provider = "gmail", email = "me@example.com", phase = "ready", historyId = historyId.toString()))

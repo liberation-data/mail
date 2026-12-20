@@ -18,6 +18,7 @@ import org.liberationdata.mail.store.MailStore
 import org.liberationdata.mail.store.Place
 import org.liberationdata.mail.store.conversationOf
 import org.liberationdata.mail.sync.ContentFetcher
+import org.liberationdata.mail.sync.SyncStoppedException
 import java.nio.file.Files
 import java.util.Date
 import java.util.Properties
@@ -246,6 +247,26 @@ class ImapSyncTest {
         assertEquals("M5", inbox().first().subject)
         sync()
         assertEquals(5, inbox().size)
+    }
+
+    @Test
+    fun `signed out of just before any write of a round, the rest of it writes nothing`() {
+        for (i in 1..3) append("INBOX", message("M$i", id = "m$i@example.com"), at = 1_700_000_000_000 + i * 1000L)
+        append("Sent", message("Re: M1", from = email, id = "r@example.org"), Flags.Flag.SEEN)
+        var writes = 0
+        while (true) {
+            var left = writes++
+            var out = false
+            store.arriving = { if (!out && left-- == 0) { store.removeAccount(acct); out = true } }
+            val round = runCatching { ImapSync(connection, store, email, batchSize = 2, log = {}, stop = { out }).run() }
+            store.arriving = null
+            if (!out) break
+            assertTrue(round.exceptionOrNull() is SyncStoppedException, "at write $writes: $round")
+            for (label in listOf("Account", "Message", "MessageId", "Thread", "Label", "ImapFolder")) assertEquals(0, store.count("MATCH (n:$label) RETURN count(n)", emptyMap()), "$label, at write $writes")
+        }
+        // Every one was come to: the account, each folder and each batch, and the last round went through.
+        assertTrue(writes > 8, "$writes")
+        assertEquals(4, store.held(acct).size)
     }
 
     @Test
