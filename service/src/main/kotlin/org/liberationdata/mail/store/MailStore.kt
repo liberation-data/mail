@@ -1650,6 +1650,23 @@ class MailStore(private val file: Path) : AutoCloseable {
         ).associateBy { it.id }
     }
 
+    /** Where the HTML of each of [messageIds] that has some is, by message. */
+    fun htmlFiles(messageIds: Collection<String>): Map<String, String> {
+        if (messageIds.isEmpty()) return emptyMap()
+        return pm.query(
+            QuerySpecification.withStatement("UNWIND \$ids AS id MATCH (b:Body {id: id}) WHERE b.htmlFile IS NOT NULL RETURN {id: b.id, file: b.htmlFile}")
+                .bind(mapOf("ids" to messageIds.toList())).transform(Map::class.java),
+        ).associate { it["id"] as String to it["file"] as String }
+    }
+
+    /** The HTML of these messages is gone from the disk: their bodies are fetched again, their words kept meanwhile. */
+    fun forgetHtml(ids: Collection<String>) {
+        if (ids.isNotEmpty()) transaction {
+            exec("UNWIND \$ids AS id MATCH (b:Body {id: id}) SET b.htmlFile = null", mapOf("ids" to ids.toList()))
+            exec("UNWIND \$ids AS id MATCH (m:Message {id: id}) SET m.bodyFetched = null", mapOf("ids" to ids.toList()))
+        }
+    }
+
     /** Every body, [limit] at a time after [after] (a body id), by id: for building the search index again. */
     fun bodiesAfter(after: String?, limit: Int): List<BodyNode> = pm.query(
         QuerySpecification.withStatement(
@@ -1720,6 +1737,11 @@ class MailStore(private val file: Path) : AutoCloseable {
     /** The file of an attachment is on disk at [path] (relative to the data directory). */
     fun setFile(id: String, path: String, at: Long = System.currentTimeMillis()) = transaction {
         exec("MATCH (a:Attachment {id: \$id}) SET a.localPath = \$p, a.fetchedAt = \$at, a.failed = null", mapOf("id" to id, "p" to path, "at" to at))
+    }
+
+    /** The file of an attachment is gone from the disk, and its thumbnail: as if neither had come. */
+    fun forgetFile(id: String) = transaction {
+        exec("MATCH (a:Attachment {id: \$id}) SET a.localPath = null, a.thumbPath = null", mapOf("id" to id))
     }
 
     fun markFileFailed(id: String) = transaction {

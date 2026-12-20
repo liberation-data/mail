@@ -22,7 +22,7 @@ import java.time.Duration
  * another Mail on the same store (`mail-service bodies`), which this lock doesn't hold. Any other database in the
  * folder might be a store with files here: then nothing is removed. Nor when there are more than [MOST] the store doesn't
  * know and it knows fewer than that: it isn't the store they were kept by (lost and made anew, or put back from long ago), and
- * the one that was may come back, its mail then without them.
+ * the one that was may come back, its mail then without them. Those of an account signed out of go all the same, by name.
  */
 class FileSweep(private val store: MailStore, private val files: ContentFiles, private val clock: () -> Long = System::currentTimeMillis) {
     private class Found(val rel: String, val path: Path, val key: Any?, val at: Long)
@@ -31,16 +31,24 @@ class FileSweep(private val store: MailStore, private val files: ContentFiles, p
     var why: String? = null
         private set
 
-    /** Gives how many files went; null when they may be another store's, and nothing was removed ([why]). With [however] many, after signing out: only another database keeps them. */
-    fun run(however: Boolean = false): Int? {
+    /**
+     * Gives how many files went; null when they may be another store's, and nothing was removed ([why]). Only another
+     * database keeps those [signedOut] of (paths), or any with [however] many, when no account is left.
+     */
+    fun run(signedOut: Set<String> = emptySet(), however: Boolean = false): Int? {
         if (anotherStore()) return null.also { why = "another database is in Mail's folder" }
         val before = clock() - AGE.toMillis()
         val old = listed().filter { it.at < before }
         if (old.isEmpty()) return 0
         store.alone { }
         val known = store.contentPaths()
-        val unknown = old.filter { it.rel !in known }
-        if (!however && unknown.size > MOST && unknown.size > known.size) return null.also { why = "the store knows ${known.size} and not ${unknown.size} others, so it may not be theirs" }
+        var unknown = old.filter { it.rel !in known }
+        val others = unknown.count { it.rel !in signedOut }
+        if (!however && others > MOST && others > known.size) {
+            why = "the store knows ${known.size} and not $others others, so it may not be theirs"
+            unknown = unknown.filter { it.rel in signedOut }
+            if (unknown.isEmpty()) return null
+        }
         var gone = 0
         for (some in unknown.chunked(100)) store.alone {
             for (f in some) if (unchanged(f) && runCatching { Files.deleteIfExists(f.path) }.getOrDefault(false)) gone++

@@ -49,7 +49,7 @@ class SenderPictures(
     fun refresh(account: String, stop: () -> Boolean = { false }): Int {
         if (!enabled()) return 0
         val now = clock()
-        val fresh = store.pictures(account).filter { it.expiresAt > now }.mapTo(HashSet()) { it.domain }
+        val fresh = store.pictures(account).filter { it.expiresAt > now && (it.file == null || files.file(it.file) != null) }.mapTo(HashSet()) { it.domain }
         val todo = store.dmarcDomains(account).filter { it !in fresh }.sorted().take(perRound)
         var done = 0
         var logos = 0

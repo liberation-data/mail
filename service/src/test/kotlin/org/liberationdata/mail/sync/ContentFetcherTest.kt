@@ -227,6 +227,8 @@ class ContentFetcherTest {
                 // Tried again a minute after, then two, then four.
                 for (minutes in listOf(1, 2, 4)) {
                     val before = source.asked.size
+                    // The sync's rounds work meanwhile.
+                    f.serverAnswered()
                     time += minutes * 60_000L - 1
                     f.runOnce(acct)
                     assertEquals(before, source.asked.size, "too soon, at $minutes")
@@ -267,6 +269,98 @@ class ContentFetcherTest {
                 down = false
                 f.runOnce(acct)
                 assertTrue(store.unbodied(acct, 10).isEmpty())
+            }
+        }
+    }
+
+    @Test
+    fun `after hours offline, what failed all the while comes in the first round that can have it`() {
+        MailStore(dir.resolve("mail.db")).use { store ->
+            seed(store)
+            var time = now
+            var down = true
+            // Fewer than say by themselves that the server is down.
+            store.markBodyless(store.unbodied(acct, 10).map { it.id }.filter { !it.endsWith("m5") && !it.endsWith("m6") })
+            ContentFetcher(MadeUp { down }, store, ContentFiles(dir.resolve("data")), null, concurrency = 1, log = {}, clock = { time }, download = { Download.OPENED }).use { f ->
+                repeat(180) {
+                    f.runOnce(acct)
+                    time += 61_000
+                }
+                down = false
+                f.runOnce(acct)
+                assertTrue(store.unbodied(acct, 10).isEmpty())
+            }
+        }
+    }
+
+    @Test
+    fun `four newest that never come, and nothing known to work, keep none of the rest from coming`() {
+        MailStore(dir.resolve("mail.db")).use { store ->
+            seed(store)
+            var time = now
+            val bad = setOf("gone", "m6", "m5", "m4")
+            ContentFetcher(MadeUp { it in bad }, store, ContentFiles(dir.resolve("data")), null, concurrency = 1, log = {}, clock = { time }, download = { Download.OPENED }).use { f ->
+                repeat(3) {
+                    runCatching { f.runOnce(acct) }
+                    time += 61_000
+                }
+                assertEquals(bad, store.unbodied(acct, 10).map { it.providerId }.toSet())
+            }
+        }
+    }
+
+    @Test
+    fun `a message whose HTML is gone from the disk is fetched again as it is opened, once, and is whole then`() {
+        MailStore(dir.resolve("mail.db")).use { store ->
+            seed(store)
+            fetcher(store, batch = 10).use { f ->
+                f.runOnce(acct)
+                val files = ContentFiles(dir.resolve("data"))
+                val ids = listOf("m1", "m2").map { Ids.message(acct, it) }
+                fun html(id: String) = store.bodies(listOf(id))[id]?.htmlFile?.let(files::html)
+                val was = ids.map(::html)
+                dir.resolve("data/bodies").toFile().deleteRecursively()
+                fullGets.clear()
+                val openers = List(4) { Thread { f.bodiesNow(ids) }.apply { start() } }
+                openers.forEach { it.join(20_000) }
+                assertEquals(was, ids.map(::html))
+                assertEquals(listOf("m1", "m2"), fullGets.sorted())
+                f.bodiesNow(ids)
+                assertEquals(2, fullGets.size)
+
+                // Not to be had now: its words stay, and the background fetches it once it can.
+                dir.resolve("data/bodies").toFile().deleteRecursively()
+                failing["m1"] = 400
+                f.bodiesNow(listOf(ids[0]))
+                assertEquals("Words of m1", store.bodies(listOf(ids[0]))[ids[0]]!!.text)
+                assertEquals(false, store.messages(listOf(ids[0])).single().bodyFetched)
+            }
+        }
+    }
+
+    @Test
+    fun `a file or a thumbnail gone from the disk comes again when it is asked for`() {
+        fileBytes["m6"] = org.liberationdata.mail.store.Samples.picture(800, 600)
+        MailStore(dir.resolve("mail.db")).use { store ->
+            seed(store)
+            fetcher(store, batch = 10).use { f ->
+                f.runOnce(acct)
+                val root = dir.resolve("data")
+                val was = fileOf(store, "m6")
+                // The thumbnail alone: drawn again from the file.
+                Files.delete(root.resolve(was.thumbPath!!))
+                assertTrue(Files.exists(assertNotNull(f.thumbAgain(was))))
+                // Both, and the file is opened: both come.
+                Files.delete(root.resolve(was.thumbPath!!))
+                Files.delete(root.resolve(was.localPath!!))
+                assertEquals(fileBytes["m6"]!!.toList(), Files.readAllBytes(f.fileNow(was.id)!!.second).toList())
+                waitFor { Files.exists(root.resolve(was.thumbPath!!)) }
+                // Both, and only the thumbnail is asked for: the background fetches the file again, and it comes with that.
+                Files.delete(root.resolve(was.thumbPath!!))
+                Files.delete(root.resolve(was.localPath!!))
+                assertNull(f.thumbAgain(was))
+                f.runOnce(acct)
+                assertTrue(Files.exists(root.resolve(fileOf(store, "m6").localPath!!)) && Files.exists(root.resolve(fileOf(store, "m6").thumbPath!!)))
             }
         }
     }

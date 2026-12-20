@@ -1069,7 +1069,9 @@ class ApiServer(
     /** A file's thumbnail, served as [file] serves a picture: JPEG only, never sniffed, in a sandbox. 404 with none. */
     private fun thumb(ex: HttpExchange, id: String, shown: Set<String>) {
         val a = shownAttachment(id, shown) ?: return send(ex, 404, mapOf("error" to "no such file"))
-        val path = a.thumbPath?.let { files?.file(it) } ?: return send(ex, 404, mapOf("error" to "no thumbnail"))
+        val path = a.thumbPath?.let { files?.file(it) }
+            ?: a.thumbPath?.let { runCatching { contentOf(a.account ?: Ids.accountOf(id))?.thumbAgain(a) }.getOrNull() }
+            ?: return send(ex, 404, mapOf("error" to "no thumbnail"))
         sendJpeg(ex, Files.readAllBytes(path), "private, max-age=86400")
     }
 

@@ -54,6 +54,7 @@ import org.liberationdata.mail.sync.SyncEngine
 import org.liberationdata.mail.sync.SyncProblem
 import org.liberationdata.mail.sync.SyncStoppedException
 import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.nio.file.Path
 import java.time.Duration
 import java.util.concurrent.ConcurrentHashMap
@@ -195,6 +196,7 @@ class AccountRun(
                     val started = System.currentTimeMillis()
                     engine.run()
                     newMail?.roundDone(started)
+                    content.serverAnswered()
                     signInEnded = null
                     tellState()
                     drafts?.signInWorks()
@@ -253,6 +255,7 @@ class AccountRun(
         if (problem?.waits != true) {
             engine.retryNow()
             syncSoon()
+            content.retryNow()
         }
         return round
     }
@@ -751,35 +754,45 @@ class Accounts(
      * written between, and a stop partway (the app killed) leaves it in the list, to sign out of again, rather than its mail
      * hidden. Then its files, which nothing names by now: the lock isn't kept for those (tens of thousands, maybe). One that
      * can't be deleted keeps none of the others. Any that this or a stop there leaves are found by [sweepFiles] after the next
-     * start, which [SIGNING_OUT] tells that they may go, however many.
+     * start: [SIGNING_OUT] names them, written before the store forgets them, so they may go, however many, and no others.
      */
     private fun forget(entry: AccountEntry) {
-        val mark = files.root.resolve(SIGNING_OUT)
-        runCatching { writeOwnerOnly(mark, ByteArray(0)) }
         val kept = store.alone {
             outcomes.forget(entry.id)
-            store.removeAccount(entry.id).also {
+            store.transaction { store.removeAccount(entry.id).also { gone -> runCatching { saveSignedOut(signedOutFiles() + gone) } } }.also {
                 index?.removeAccount(entry.id)
                 list.update { now -> now.filterNot { it.email == entry.email } }
             }
         }
         val left = kept.count { runCatching { files.delete(listOf(it)) }.isFailure }
-        if (left == 0) runCatching { Files.deleteIfExists(mark) } else log("$left files of ${entry.email} couldn't be deleted: tried again after the next start")
+        if (left > 0) log("$left files of ${entry.email} couldn't be deleted: tried again after the next start")
     }
 
     /**
      * Received mail's files the store doesn't know, removed ([FileSweep]): a while after the start, whoever's they are, and
-     * on signing out. However many, when they are surely of an account signed out of: none is left, or a stop cut one short.
+     * on signing out. However many, when they are surely of an account signed out of: named so, or no account is left.
      * Never throws.
      */
     fun sweepFiles(atStart: Boolean = false) {
         val sweep = FileSweep(store, files)
-        val mark = files.root.resolve(SIGNING_OUT)
-        runCatching {
-            sweep.run(however = if (atStart) Files.exists(mark) else list.all().isEmpty()).also { if (atStart && it != null) Files.deleteIfExists(mark) }
-        }
-            .onSuccess { if (it == null) log("Files left over aren't removed: ${sweep.why}") else if (it > 0) log("Removed $it files left over from before") }
+        runCatching { sweep.run(signedOutFiles(), however = !atStart && list.all().isEmpty()) }
+            .onSuccess { n -> sweep.why?.let { log("Files left over aren't removed: $it") }; if (n != null && n > 0) log("Removed $n files left over from before") }
             .onFailure { log("Looking for files left over stopped (${it.javaClass.simpleName})") }
+        // Those still there, and not the mail's of an account signed in to again, are for the next start.
+        runCatching {
+            store.alone {
+                val there = signedOutFiles().filter { Files.exists(files.root.resolve(it), LinkOption.NOFOLLOW_LINKS) }
+                saveSignedOut(if (there.isEmpty()) emptySet() else there - store.contentPaths())
+            }
+        }
+    }
+
+    /** The files named in [SIGNING_OUT], read and written with the store's lock held, but for a look. */
+    private fun signedOutFiles(): Set<String> = files.root.resolve(SIGNING_OUT).let { if (Files.exists(it)) Files.readAllLines(it).toSet() else emptySet() }
+
+    private fun saveSignedOut(paths: Collection<String>) {
+        val mark = files.root.resolve(SIGNING_OUT)
+        if (paths.isEmpty()) Files.deleteIfExists(mark) else writeOwnerOnly(mark, paths.joinToString("\n").toByteArray())
     }
 
     /** Deleted messages' kept files and search entries gone too, as [forget] does for an account's. */
@@ -868,7 +881,7 @@ class Accounts(
     }
 
     internal companion object {
-        /** An empty file beside the store while an account is removed, and after if some of its files couldn't be: [sweepFiles]. */
+        /** Beside the store while an account is removed, and after if some of its files couldn't be: their names, hashes, a line each ([sweepFiles]). */
         const val SIGNING_OUT = "signing-out"
     }
 }

@@ -232,6 +232,15 @@ class ContentFetcher(
     /** Wakes the background loop now (new mail came in) rather than at its next look. */
     fun wake() = wake.release()
 
+    /** Get new mail: what couldn't be fetched is tried now. */
+    fun retryNow() {
+        putOff.retry()
+        wake()
+    }
+
+    /** The account's server answered its sync: what it fails to give from now on is that message's or file's own. */
+    fun serverAnswered() = putOff.answered()
+
     /** The background loop: forever, unless [stop] says so. */
     fun run(account: () -> String?, stop: () -> Boolean = { false }, idleSeconds: Long = 60) {
         while (!stop()) {
@@ -287,7 +296,7 @@ class ContentFetcher(
     fun backfill(account: String, stop: () -> Boolean = { false }): Int {
         progress.phase = "bodies"
         if (progress.startedAt == null) progress.startedAt = clock()
-        val messages = store.unbodied(account, batch + inFlight.size + putOff.size).filter { !inFlight.containsKey(it.id) && !putOff.waits(it.id) }.take(batch)
+        val messages = store.unbodied(account, batch + inFlight.size + putOff.size).filter { !inFlight.containsKey(it.id) && !putOff.waits(it.id) }.sortedBy { putOff.order(it.id) }.take(batch)
         if (messages.isEmpty()) return 0
         oldestTaken = messages.mapNotNull { it.at }.minOrNull()
         val changed = Changed()
@@ -313,10 +322,11 @@ class ContentFetcher(
     }
 
     /**
-     * The bodies of these messages (node ids) now, those not stored yet, ahead of the background. Throws what one failed
+     * The bodies of these messages (node ids) now, those not stored yet and those whose HTML is gone from the disk, ahead of the background. Throws what one failed
      * with once the rest are in, or a [SyncStoppedException] at once when it is closed.
      */
     fun bodiesNow(messageIds: Collection<String>) {
+        if (htmlGone(messageIds).isNotEmpty()) writing { store.forgetHtml(htmlGone(messageIds)) }
         val missing = store.messages(messageIds).filter { it.fetched == true && it.bodyFetched == null }
         if (missing.isEmpty()) return
         progress.onDemand.addAndGet(missing.size.toLong())
@@ -340,6 +350,9 @@ class ContentFetcher(
         }
         failure?.let { throw it }
     }
+
+    /** Those of [messageIds] whose HTML the store says is here and isn't: removed in error, or the store put back from before. */
+    private fun htmlGone(messageIds: Collection<String>) = store.htmlFiles(messageIds).filterValues { files.file(it) == null }.keys
 
     /** The threads whose bodies one batch, or one opening, has stored: the window is told of them together. */
     private inner class Changed {
@@ -520,7 +533,7 @@ class ContentFetcher(
             val now = clock()
             val choice = download()
             val since = Preload.since(now, choice) ?: return
-            val wanted = store.filesToPreload(account, since, 20 + putOff.size).filter { Preload.wanted(it, now, choice) && !putOff.waits(it.id) }
+            val wanted = store.filesToPreload(account, since, 20 + putOff.size).filter { Preload.wanted(it, now, choice) && !putOff.waits(it.id) }.sortedBy { putOff.order(it.id) }
             if (wanted.isEmpty()) return
             for (a in wanted) {
                 if (stop()) return
@@ -577,7 +590,7 @@ class ContentFetcher(
             putOff.worked(a.id)
             if (rel == null) return null
             val path = files.file(rel)
-            if (path != null && current.thumbPath == null && current.noThumb == null && Thumbnailer.drawable(current.mimeType, current.name)) {
+            if (path != null && current.thumbPath?.let(files::file) == null && current.noThumb == null && Thumbnailer.drawable(current.mimeType, current.name)) {
                 // Background: the thumbnail now, as this one fetch's work. Opened: just after, so the file isn't held up.
                 if (urgent) runCatching { thumbPool.submit { runCatching { thumbs.make(current, path) } } } else thumbs.make(current, path)
             }
@@ -585,6 +598,17 @@ class ContentFetcher(
         } finally {
             fileLocks.remove(a.id)
         }
+    }
+
+    /**
+     * [a]'s thumbnail, gone from the disk though the store has it: drawn again from its file. Null when that is gone too:
+     * both are forgotten then, to be fetched again as if they never had been (a list of files mustn't wait for that).
+     */
+    fun thumbAgain(a: AttachmentNode): Path? {
+        val path = a.localPath?.let(files::file)
+        if (path != null) thumbs.make(a, path)
+        else writing { if (store.attachment(a.id)?.localPath?.let(files::file) == null) store.forgetFile(a.id) }
+        return store.attachment(a.id)?.thumbPath?.let(files::file)
     }
 
     /** The search index is built again from the Body nodes when it is new (deleted, or from before it existed). */
