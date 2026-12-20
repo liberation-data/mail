@@ -10,7 +10,8 @@ function outboxQuestion(count, leaving) {
   return {
     type: 'warning',
     message: count === 1 ? 'A message is still in the Outbox.' : `${count} messages are still in the Outbox.`,
-    detail: `If you ${verb.toLowerCase()} Mail now, ${count === 1 ? 'it' : 'they'} won't be sent. Wait a few seconds for ${count === 1 ? 'it' : 'them'} to go, or open the Outbox to see why not.`,
+    // No wait of seconds is promised: one may be held until the keyring is unlocked, or have failed.
+    detail: `If you ${verb.toLowerCase()} Mail now, ${count === 1 ? 'it' : 'they'} won't be sent. Open the Outbox to see what ${count === 1 ? 'it waits' : 'they wait'} for.`,
     buttons: ['Cancel', `${verb} anyway`],
     defaultId: 0,
     cancelId: 0,

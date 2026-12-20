@@ -30,6 +30,7 @@ import kotlin.io.path.deleteRecursively
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertNull
 
 /** An IMAP account whose password is in a keyring that is locked as Mail starts: against GreenMail, with a keyring in memory. */
@@ -119,5 +120,20 @@ class ImapKeyringTest {
         accounts.checkNow(Duration.ofSeconds(10))
         until("the next round never came") { "Again" in subjects() }
         assertEquals(2, secrets.asked.get())
+    }
+
+    @Test
+    fun `with no keyring answering, the IMAP sheet says how to bring it back, and nothing is kept`() {
+        accounts(secrets).addImap(ImapRequest(email = email, service = Presets.OTHER, imapHost = "127.0.0.1", imapPort = green.imap.port, imapSecurity = Security.NONE), password)
+        runs.forEach { a -> a.runs().forEach { it.stop() } }
+        // The next start: the keyring with its password never answers.
+        val accounts = accounts(Keyring({ null }, Duration.ofMillis(20), Duration.ofMillis(100)))
+        accounts.startAll()
+        until("not missing") { accounts.keyringState == KeyringState.MISSING }
+        val refused = assertFailsWith<ImapSettingsException> {
+            accounts.addImap(ImapRequest(email = email, service = Presets.OTHER, imapHost = "127.0.0.1", imapPort = green.imap.port, imapSecurity = Security.NONE), password)
+        }
+        assertEquals(Accounts.KEYRING_NOT_ANSWERING, refused.message)
+        assertEquals(listOf(email), AccountList(dir.resolve("accounts.json")).all().map { it.email })
     }
 }

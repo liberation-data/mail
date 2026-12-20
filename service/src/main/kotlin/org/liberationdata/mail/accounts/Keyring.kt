@@ -33,8 +33,11 @@ class KeyringNotOpenException(val state: KeyringState) : IllegalStateException(
  *  OPENING   | OPEN           | LOCKED, and the  | as it is; MISSING | refused                     | waits for the start's own
  *            |                | start's one      | after [patience]  |                             | question
  *            |                | question is put  |                   |                             |
- *  MISSING   | OPEN           | LOCKED           | as it is          | refused, or given if it is  | as found; a sign-in settles
- *            |                |                  |                   | back                        | for another store ([settle])
+ *  MISSING   | OPEN           | LOCKED           | as it is          | refused, or given if it is  | as found; a sign-in is refused
+ *            |                |                  |                   | back                        | while an account listed has
+ *            |                |                  |                   |                             | its sign-in in a keyring, and
+ *            |                |                  |                   |                             | kept in the file once none
+ *            |                |                  |                   |                             | does ([settle])
  *  LOCKED    | OPEN           | as it is         | MISSING           | refused, or given if it was | one question, shared by all who
  *            |                |                  |                   | unlocked just now           | ask meanwhile; then as found
  *  OPEN      | (not looked at)| (not looked at)  | (not looked at)   | given; else LOCKED or       | as LOCKED, if it is locked after
@@ -47,8 +50,8 @@ class KeyringNotOpenException(val state: KeyringState) : IllegalStateException(
  * Nothing is read, written or deleted before the store is chosen ([choose]), and it is chosen once.
  */
 class Keyring(
-    /** The store; null: the one that has the sign-ins doesn't answer yet. With `anyway`, one all the same. */
-    private val choose: (anyway: Boolean) -> Secrets?,
+    /** The store; null: the one that has the sign-ins doesn't answer yet. */
+    private val choose: () -> Secrets?,
     private val every: Duration = Duration.ofSeconds(2),
     /** How long it may take to come up before it is said to be MISSING: at login it may start after Mail. */
     private val patience: Duration = Duration.ofSeconds(20),
@@ -61,6 +64,8 @@ class Keyring(
     private val choosing = Any()
     private var looking = false
     private var asking = false
+    /** Whether anything waits for it to open ([openSoon]). */
+    @Volatile private var watched: () -> Boolean = { true }
     /** The start is over: its question is put, or there is none to put. */
     private val started = CountDownLatch(1)
 
@@ -74,15 +79,19 @@ class Keyring(
 
     /** Opens it on this thread, where that asks nobody and takes no time: the Keychain, Credential Manager, a file. */
     fun open() {
-        if (chosen(false)) look()
+        if (chosen()) look()
         started.countDown()
     }
 
-    /** Opens it on a thread of its own, and asks for it to be unlocked, once, if it is locked and [wanted]. Once only. */
-    fun openSoon(wanted: () -> Boolean) = lock.withLock {
+    /**
+     * Opens it on a thread of its own, and asks for it to be unlocked, once, if it is locked and [wanted]. Once only. While
+     * nothing is [watched] for (no account, nothing left to remove from it), it isn't looked at: a press or a sign-in looks.
+     */
+    fun openSoon(watched: (() -> Boolean)? = null, wanted: () -> Boolean) = lock.withLock {
+        this.watched = watched ?: wanted
         startLooking {
             val since = System.nanoTime()
-            while (!runCatching { chosen(false) }.getOrDefault(false)) {
+            while (!runCatching { chosen() }.getOrDefault(false)) {
                 if (System.nanoTime() - since >= patience.toNanos()) {
                     to(KeyringState.MISSING)
                     started.countDown()
@@ -94,8 +103,8 @@ class Keyring(
         }
     }
 
-    private fun chosen(anyway: Boolean): Boolean = synchronized(choosing) {
-        if (chosen == null) chosen = choose(anyway)
+    private fun chosen(): Boolean = synchronized(choosing) {
+        if (chosen == null) chosen = choose()
         chosen != null
     }
 
@@ -108,7 +117,7 @@ class Keyring(
             while (true) {
                 lock.withLock { while (state == KeyringState.OPEN) moved.await() }
                 pause()
-                look()
+                if (watched()) look()
             }
         }
     }
@@ -165,10 +174,13 @@ class Keyring(
         return state
     }
 
-    /** [ask], for a sign-in about to be kept: with no keyring come up by now, nor one to come, it is kept where Mail keeps them without one. */
+    /**
+     * [ask], for a sign-in about to be kept: with no keyring come up by now, it is chosen again, so a file is taken once no
+     * sign-in Mail lists is in a keyring (all signed out of); else the sign-in is refused, never kept in the file.
+     */
     fun settle() {
         ask()
-        if (chosen == null && chosen(true)) look()
+        if (chosen == null && chosen()) look()
     }
 
     /** Waits until it is open, or [stop] says so (looked at every quarter of a second): for work that was refused a sign-in. */

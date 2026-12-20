@@ -4,7 +4,6 @@ import com.github.javakeyring.PasswordAccessException
 import org.freedesktop.dbus.ObjectPath
 import org.freedesktop.dbus.connections.impl.DBusConnection
 import org.freedesktop.dbus.connections.impl.DBusConnectionBuilder
-import org.freedesktop.dbus.interfaces.DBus
 import org.freedesktop.dbus.interfaces.DBusSigHandler
 import org.freedesktop.secret.Collection
 import org.freedesktop.secret.Item
@@ -158,14 +157,6 @@ internal class SecretService(private val connection: DBusConnection = sessionBus
     companion object {
         /** The path that stands for no entry, or no question. */
         private const val NONE = "/"
-
-        /** Whether there is one on the session bus, or the bus can start one: it may not answer yet. */
-        fun installed(): Boolean = runCatching {
-            sessionBus().use {
-                val bus = it.getRemoteObject("org.freedesktop.DBus", "/org/freedesktop/DBus", DBus::class.java)
-                bus.NameHasOwner(Static.Service.SECRETS) || Static.Service.SECRETS in bus.ListActivatableNames()
-            }
-        }.getOrDefault(false)
 
         private fun sessionBus(): DBusConnection = DBusConnectionBuilder.forSessionBus().withShared(false).build()
     }

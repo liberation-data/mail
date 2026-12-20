@@ -306,6 +306,12 @@ describe('saving changes to Gmail', () => {
     return sent
   }
   const settle = () => new Promise(r => setTimeout(r, 0))
+  /** The keyring found open: every change waiting for it is told. */
+  const opens = () => {
+    const waiting: (() => void)[] = []
+    store.setKeyringOpens(() => new Promise<void>(done => waiting.push(done)))
+    return () => waiting.splice(0).forEach(done => done())
+  }
 
   it('sends what changed, one request for threads changed together, and Undo sends it back', async () => {
     const sent = sink()
@@ -391,6 +397,77 @@ describe('saving changes to Gmail', () => {
     for (let i = 0; i < 5; i++) await settle()
     expect(sent.map(s => s.change)).toEqual([{ unread: false }, { unread: false }, { unread: true }])
     expect(get(unread.id).unread).toBe(true)
+  })
+
+  it('replays the changes kept for the keyring once, each thread’s in order, showing them made meanwhile', async () => {
+    let locked = true
+    const sent = sink(({ ids }) => (locked ? ids.map(id => ({ id, error: 'Your keyring is locked. Unlock it, then try again.', waits: true })) : []))
+    const open = opens()
+    const said: string[] = []
+    store.onChangeFailed(m => said.push(m))
+    store.markRead('t-falls')
+    store.moveTo(['t-falls', 't-ride'], 'trash')
+    store.setFlagged(['t-ride'], true)
+    store.undo()
+    store.moveTo(['t-banksia'], 'archive')
+    store.undo()
+    for (let i = 0; i < 5; i++) await settle()
+    // Shown as made, nothing said.
+    expect([get('t-falls').unread, get('t-falls').mailbox, get('t-ride').mailbox, get('t-ride').flagged, get('t-banksia').mailbox]).toEqual([false, 'trash', 'trash', false, 'inbox'])
+    expect(said).toEqual([])
+    const before = sent.length
+    locked = false
+    open()
+    for (let i = 0; i < 10; i++) await settle()
+    const replayed = sent.slice(before)
+    const of = (id: string) => replayed.filter(s => s.ids.includes(id)).map(s => s.change)
+    expect(of('t-falls')).toEqual([{ unread: false }, { mailbox: 'trash' }])
+    expect(of('t-ride')).toEqual([{ mailbox: 'trash' }, { flagged: true }, { flagged: false }])
+    expect(of('t-banksia')).toEqual([{ mailbox: 'archive' }, { mailbox: 'inbox' }])
+    // Each once: none of them is asked again.
+    for (let i = 0; i < 5; i++) await settle()
+    expect(sent.length).toBe(before + replayed.length)
+    expect([get('t-falls').unread, get('t-falls').mailbox, get('t-ride').mailbox, get('t-ride').flagged, get('t-banksia').mailbox]).toEqual([false, 'trash', 'trash', false, 'inbox'])
+    expect(said).toEqual([])
+  })
+
+  it('puts back a kept change that fails once replayed, and says nothing of a conversation gone meanwhile', async () => {
+    let locked = true
+    sink(({ ids }) =>
+      ids.map(id => (locked ? { id, error: 'Your keyring is locked. Unlock it, then try again.', waits: true } : { id, error: id === 't-ride' ? 'That conversation is gone.' : 'The server said no.' })),
+    )
+    const open = opens()
+    const said: string[] = []
+    store.onChangeFailed(m => said.push(m))
+    store.setFlagged(['t-falls'], true)
+    store.setFlagged(['t-ride'], true)
+    await settle()
+    // Gone from the window meanwhile: its account signed out of, say.
+    store.mergeThreads([], ['t-ride'])
+    locked = false
+    open()
+    for (let i = 0; i < 5; i++) await settle()
+    expect(get('t-falls').flagged).toBe(false)
+    expect(said).toEqual(['A conversation couldn’t be changed, so it is back as it was: The server said no.'])
+  })
+
+  it('locked again as it replays, a kept change waits for the next unlock, and is made once', async () => {
+    let locked = true
+    const sent = sink(({ ids }) => (locked ? ids.map(id => ({ id, error: 'Your keyring is locked. Unlock it, then try again.', waits: true })) : []))
+    const open = opens()
+    store.setFlagged(['t-falls'], true)
+    await settle()
+    // Unlocked, and locked again before the replay reaches the service.
+    open()
+    for (let i = 0; i < 5; i++) await settle()
+    expect(sent).toHaveLength(2)
+    locked = false
+    open()
+    for (let i = 0; i < 5; i++) await settle()
+    open()
+    for (let i = 0; i < 5; i++) await settle()
+    expect(sent.map(s => s.change)).toEqual([{ flagged: true }, { flagged: true }, { flagged: true }])
+    expect(get('t-falls').flagged).toBe(true)
   })
 
   it('names no place when the failed threads’ accounts are on different services', async () => {

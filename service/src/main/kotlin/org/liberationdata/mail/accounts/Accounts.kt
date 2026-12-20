@@ -581,7 +581,8 @@ class Accounts(
      */
     @Synchronized
     fun startAll(idle: Boolean = false) {
-        if (keyring.state == KeyringState.OPENING) return keyring.openSoon { list.all().isNotEmpty() }
+        // Watched for while an account is listed, or a sign-in signed out of is still to be removed from it ([removeLeft]).
+        if (keyring.state == KeyringState.OPENING) return keyring.openSoon(watched = { list.all().isNotEmpty() || leftInKeyring().isNotEmpty() }) { list.all().isNotEmpty() }
         for (e in list.all()) if (!idle || !runs.containsKey(e.id)) try {
             if (signIns.get(e.secretName) != null) start(e)
         } catch (_: KeyringNotOpenException) {
@@ -928,7 +929,7 @@ class Accounts(
         try {
             signIns.putToken(email, signed.token)
         } catch (e: SecretNotKeptException) {
-            throw SignInFailed("Mail couldn't keep this sign-in: ${e.message}", e)
+            throw SignInFailed(notKept(e, "sign-in"), e)
         }
         list.update { now -> if (now.any { it.email == email }) now else now + AccountEntry(email) }
         val id = Ids.account(email)
@@ -968,6 +969,10 @@ class Accounts(
         return addCheckedImap(email, settings, password)
     }
 
+    /** Why [what] wasn't kept, as the person is told: a keyring not answering is never passed over for the file ([Keyring.settle]). */
+    private fun notKept(e: SecretNotKeptException, what: String) =
+        if ((e.cause as? KeyringNotOpenException)?.state == KeyringState.MISSING) KEYRING_NOT_ANSWERING else "Mail couldn't keep this $what: ${e.message}"
+
     private fun refuseOtherProvider(email: String) {
         list.all().firstOrNull { it.email == email && it.provider != "imap" }?.let {
             throw ImapSettingsException("Mail already has $email as a Gmail account. Sign out of it first to add it this way.")
@@ -982,7 +987,7 @@ class Accounts(
         try {
             signIns.put(entry.secretName, password)
         } catch (e: SecretNotKeptException) {
-            throw ImapSettingsException("Mail couldn't keep this password: ${e.message}")
+            throw ImapSettingsException(notKept(e, "password"))
         }
         addressBooks?.signedIn(entry.id)
         list.update { now -> if (now.any { it.email == email }) now.map { if (it.email == email) it.copy(imap = settings) else it } else now + entry }
@@ -1194,6 +1199,9 @@ class Accounts(
 
         /** Beside it while the keyring may still have the sign-in of an account signed out of: the entries' names, a line each ([removeLeft]). */
         const val LEFT_IN_KEYRING = "left-in-keyring"
+
+        /** A sign-in refused as the keyring with the others doesn't answer: KeePassXC's Secret Service is only there while it runs, unlocked. */
+        const val KEYRING_NOT_ANSWERING = "Mail keeps your sign-ins in your keyring, which isn't answering. If you use KeePassXC, open it and unlock its database, then try again."
         private val SIGNED_OUT = Regex("[a-z]+/[0-9a-zA-Z./-]+")
     }
 }

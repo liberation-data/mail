@@ -1,6 +1,7 @@
 package org.liberationdata.mail.accounts
 
 import org.junit.jupiter.api.Assumptions.assumeTrue
+import org.liberationdata.mail.gmail.Ids
 import java.nio.file.Files
 import java.time.Duration
 import java.util.concurrent.CompletableFuture
@@ -14,6 +15,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -39,8 +41,8 @@ class KeyringTest {
         runCatching { SecretService(fake.connect(), promptTime) }.getOrNull()
     }
 
-    private fun keyring(elsewhere: (anyway: Boolean, Secrets) -> Boolean = { _, _ -> true }, patience: Duration = Duration.ofMillis(100)) =
-        Keyring({ anyway -> openSecrets(file, {}, inFile = false, keyring = ::secrets) { elsewhere(anyway, it) } }, Duration.ofMillis(20), patience).apply { changed = { states += it } }
+    private fun keyring(elsewhere: (Secrets) -> Boolean = { true }, patience: Duration = Duration.ofMillis(100)) =
+        Keyring({ openSecrets(file, {}, inFile = false, keyring = ::secrets, elsewhere = elsewhere) }, Duration.ofMillis(20), patience).apply { changed = { states += it } }
 
     private fun until(what: String, done: () -> Boolean) {
         val end = System.nanoTime() + 5_000_000_000
@@ -146,15 +148,113 @@ class KeyringTest {
     }
 
     @Test
-    fun `with no keyring to come, the file is used as someone signs in again, and not before`() {
+    fun `with the sign-ins in a keyring that doesn't answer, a sign-in is refused and the file never used`() {
         fake.leave()
-        val keyring = keyring({ anyway, _ -> !anyway }).apply { openSoon { true } }
+        val keyring = keyring().apply { openSoon { true } }
         until("not missing") { keyring.state == KeyringState.MISSING }
-        assertFalse(keyring.isFile)
         keyring.settle()
-        keyring.put(ada, "hers")
-        assertTrue(keyring.isFile)
-        assertEquals("hers", FileSecrets(file).get(ada))
+        assertFailsWith<SecretNotKeptException> { keyring.put(ada, "hers") }
+        assertFalse(keyring.isFile)
+        assertFalse(Files.exists(file))
+    }
+
+    @Test
+    fun `with no keyring answering, a sign-in says how to bring it back, and once those it has are signed out of the file is used`() {
+        keep()
+        fake.leave()
+        val list = AccountList(dir.resolve("accounts.json")).apply { save(listOf(AccountEntry(ada))) }
+        val store = org.liberationdata.mail.store.MailStore(dir.resolve("mail.db"))
+        val accounts = Accounts(
+            store, keyring(list::elsewhere), list, org.liberationdata.mail.store.ContentFiles(dir), null,
+            gmailFor = { org.liberationdata.mail.gmail.GmailClient(org.liberationdata.mail.gmail.OAuthToken(it)) }, signIn = null, sync = false, log = {},
+        )
+        try {
+            accounts.startAll()
+            until("not missing") { accounts.keyringState == KeyringState.MISSING }
+            val json = com.fasterxml.jackson.module.kotlin.jacksonObjectMapper()
+            fun signIn(email: String) = accounts.add(SignedIn(email, json.createObjectNode().put("token", "at").put("refresh_token", "r").put("expiry", "2999-01-01T00:00:00Z").put("account", email)))
+            for (email in listOf("bo@example.org", ada)) {
+                assertEquals(
+                    "Mail keeps your sign-ins in your keyring, which isn't answering. If you use KeePassXC, open it and unlock its database, then try again.",
+                    assertFailsWith<SignInFailed> { signIn(email) }.message,
+                )
+            }
+            assertFalse(Files.exists(file))
+            assertEquals(listOf(ada), list.all().map { it.email })
+            // A keyring truly gone: signed out of what it had, from Settings, the next sign-in is kept in the file.
+            assertEquals("${KeyringSecrets.SERVICE}|$ada", accounts.signOut(Ids.account(ada))?.left)
+            assertEquals(emptyList(), list.all())
+            assertEquals("signed-in", signIn("bo@example.org").state)
+            assertNotNull(FileSecrets(file).get("bo@example.org"))
+        } finally {
+            accounts.runs().forEach { it.stop() }
+            store.close()
+        }
+    }
+
+    @Test
+    fun `a sign-in left in the locked keyring is written down by name only, owner-only, and removed for the account it was`() {
+        fun keep(name: String) = fake.add(mapOf("service" to "Mail (test)", "account" to name), "the secret of $name")
+        fun inKeyring() = fake.entries.values.mapNotNull { it.its["account"] }.sorted()
+        val imap = AccountEntry(ada, provider = "imap", imap = org.liberationdata.mail.imap.ImapSettings(service = "other", imapHost = "127.0.0.1", imapPort = 9, username = ada))
+        keep(ada)
+        val list = AccountList(dir.resolve("accounts.json")).apply { save(listOf(AccountEntry(ada))) }
+        val store = org.liberationdata.mail.store.MailStore(dir.resolve("mail.db"))
+        val accounts = Accounts(
+            store, keyring(list::elsewhere), list, org.liberationdata.mail.store.ContentFiles(dir), null,
+            gmailFor = { org.liberationdata.mail.gmail.GmailClient(org.liberationdata.mail.gmail.OAuthToken(it)) }, signIn = null, sync = false, log = {},
+        )
+        val left = dir.resolve(Accounts.LEFT_IN_KEYRING)
+        fun signOutLocked(entry: AccountEntry) {
+            fake.locked = true
+            fake.answer = false
+            assertEquals("${KeyringSecrets.SERVICE}|${entry.secretName}", accounts.signOut(entry.id)?.left)
+            assertEquals(listOf(entry.secretName), Files.readAllLines(left))
+            assertEquals(setOf(java.nio.file.attribute.PosixFilePermission.OWNER_READ, java.nio.file.attribute.PosixFilePermission.OWNER_WRITE), Files.getPosixFilePermissions(left))
+        }
+        try {
+            accounts.startAll()
+            until("not open") { accounts.keyringState == KeyringState.OPEN }
+            // Signed out of the Gmail account, then signed in to the same address over IMAP.
+            signOutLocked(AccountEntry(ada))
+            keep(imap.secretName)
+            list.save(listOf(imap))
+            fake.locked = false
+            until("never removed") { !Files.exists(left) }
+            assertEquals(listOf(imap.secretName), inKeyring())
+            // And the other way round.
+            signOutLocked(imap)
+            keep(ada)
+            list.save(listOf(AccountEntry(ada)))
+            fake.locked = false
+            until("never removed") { !Files.exists(left) }
+            assertEquals(listOf(ada), inKeyring())
+        } finally {
+            accounts.runs().forEach { it.stop() }
+            store.close()
+        }
+    }
+
+    @Test
+    fun `with nothing to watch for, a locked keyring isn't looked at, and is again once there is`() {
+        val looks = java.util.concurrent.atomic.AtomicInteger()
+        val locked = java.util.concurrent.atomic.AtomicBoolean(true)
+        val counted = object : Secrets {
+            override fun get(name: String): String? = null
+            override fun put(name: String, value: String) {}
+            override fun delete(name: String, ask: Boolean) {}
+            override fun state() = looks.incrementAndGet().let { if (locked.get()) KeyringState.LOCKED else KeyringState.OPEN }
+        }
+        val watched = java.util.concurrent.atomic.AtomicBoolean(false)
+        val keyring = Keyring({ counted }, Duration.ofMillis(20), Duration.ofMillis(100))
+        keyring.openSoon(wanted = { false }, watched = watched::get)
+        until("not locked") { keyring.state == KeyringState.LOCKED }
+        val before = looks.get()
+        Thread.sleep(300)
+        assertEquals(before, looks.get())
+        watched.set(true)
+        locked.set(false)
+        until("not open") { keyring.state == KeyringState.OPEN }
     }
 
     @Test

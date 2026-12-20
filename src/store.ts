@@ -192,12 +192,15 @@ function save(steps: readonly { readonly from: Thread; readonly to: Thread }[]) 
             }
           }
           set({ ...state, threads: state.threads.map(restore) })
-          const n = failed.length
+          // One gone from the window meanwhile (its account signed out of while a change waited for the keyring) isn't back.
+          const here = new Set(state.threads.map(t => t.id))
+          const shown = failed.filter(f => here.has(f.id))
+          const n = shown.length
           // Named only when every failed thread's account has the same one (a selection can span Gmail and Zoho Mail).
-          const places = new Set(failed.map(f => changePlace(from.find(t => t.id === f.id)?.account)))
+          const places = new Set(shown.map(f => changePlace(from.find(t => t.id === f.id)?.account)))
           const where = places.size === 1 ? [...places][0] : null
-          const said = `${n === 1 ? 'A conversation' : `${n} conversations`} couldn’t be changed${where ? ` ${where}` : ''}, so ${n === 1 ? 'it is' : 'they are'} back as ${n === 1 ? 'it was' : 'they were'}: ${failed[0]!.error}`
-          for (const l of failureListeners) l(said)
+          const said = `${n === 1 ? 'A conversation' : `${n} conversations`} couldn’t be changed${where ? ` ${where}` : ''}, so ${n === 1 ? 'it is' : 'they are'} back as ${n === 1 ? 'it was' : 'they were'}: ${shown[0]?.error}`
+          if (n > 0) for (const l of failureListeners) l(said)
         }
         const settled = ids.filter(id => inFlight.get(id) === done)
         for (const id of settled) {

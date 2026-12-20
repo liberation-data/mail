@@ -76,7 +76,7 @@ class KeyringSeededTest {
         private var port = 0
 
         private fun start() {
-            keyring = Keyring({ _ ->
+            keyring = Keyring({
                 openSecrets(file, {}, inFile = false, keyring = {
                     KeyringSecrets("Mail (test)", null, other = { throw IllegalStateException("no KWallet") }) {
                         runCatching { SecretService(fake.connect(), Duration.ofMillis(100)) }.getOrNull()
