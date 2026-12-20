@@ -155,7 +155,9 @@ describe('what a release carries', () => {
 
   it('names the zip alone in the Mac’s list, and carries the updater on a Mac and Windows only', () => {
     expect(pkg.build.dmg.writeUpdateInfo).toBe(false)
-    expect(pkg.build.linux.files).toEqual(['!electron/electron-updater.bundle.cjs'])
+    // One that only leaves things out makes electron-builder pack the whole checkout.
+    for (const of of ['linux', 'mac', 'win']) expect(pkg.build[of].files).toBeUndefined()
+    expect(steps).toContain('Check what the app carries')
     expect(pkg.build.publish).toEqual({ provider: 'github', owner: 'liberation-data', repo: 'mail' })
     expect(pkg.dependencies['electron-updater']).toMatch(/^\d+\.\d+\.\d+$/)
     expect(pkg.scripts['build:electron']).toContain('node electron/bundle-updater.mjs')

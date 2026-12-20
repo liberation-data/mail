@@ -572,6 +572,21 @@ jobs:
             echo "The packaged app carries no sign-in client, as none was bundled."
           fi
 
+      # Only what package.json's "files" lists, and the updater on a Mac and Windows alone (#20). A list that only leaves
+      # things out, for one platform, would have electron-builder pack this whole checkout.
+      - name: Check what the app carries
+        env:
+          APP: ${{ matrix.app }}
+        run: |
+          set -euo pipefail
+          dir="$(dirname "$APP")"
+          if [ "$RUNNER_OS" = macOS ]; then app="$dir/../Resources/app"; else app="$dir/resources/app"; fi
+          carried="$(ls -A "$app" | sort | xargs)"
+          [ "$carried" = "electron package.json" ] || { echo "::error::The app carries: $carried"; exit 1; }
+          updater="$([ -f "$app/electron/electron-updater.bundle.cjs" ] && echo yes || echo no)"
+          [ "$updater" = "$([ "$RUNNER_OS" = Linux ] && echo no || echo yes)" ] || { echo "::error::The updater in the app: $updater"; exit 1; }
+          echo "electron and package.json; the updater: $updater"
+
       # Made by electron-builder with the zip and the installer, which nothing changes after: the zip's app is signed,
       # notarized and stapled before it is zipped (the dmg is signed later, and isn't in the list). Checked against the
       # files as they are released.

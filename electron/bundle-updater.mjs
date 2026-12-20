@@ -1,14 +1,21 @@
 #!/usr/bin/env node
 // electron-updater in one file, electron/electron-updater.bundle.cjs, for updater.cjs to load: the packaged app carries
 // no node_modules. Only what Mail uses of it, for a Mac and Windows, with the licence of each package in it at the top.
-// Part of npm run build:electron.
-import { readFileSync, readdirSync, statSync } from 'node:fs'
+// Part of npm run build:electron. On Linux, where Mail installs nothing, it makes none and takes away an earlier one, so
+// the Linux packages have none (each platform's are built on it); --any-system makes it there too, for package:win.
+import { readFileSync, readdirSync, rmSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { build } from 'vite'
 
 const root = join(import.meta.dirname, '..')
 const out = 'electron-updater.bundle.cjs'
 const entry = '\0updater'
+
+if (process.platform === 'linux' && !process.argv.includes('--any-system')) {
+  rmSync(join(root, 'electron', out), { force: true })
+  console.log('electron-updater is left out on Linux')
+  process.exit(0)
+}
 
 /** The packages whose code went in, each with its licence file's text. */
 function licences(modules) {
