@@ -15,7 +15,7 @@ import type { PointerEvent as ReactPointerEvent, ReactNode } from 'react'
  *   departure from HIG §2 Motion's "never bounces", which is about motion for attention, not a thing in the hand).
  * - Crossing the latch while still swiping snaps: the resistance lets go and the row springs ahead towards the
  *   fingers, so the commit is felt before it happens; dropping back below UNLATCH springs it back. A commit
- *   slides off at the speed it has, then the gap folds shut.
+ *   slides off at the speed it has, then the rows below slide up over its place (listMotion.ts).
  * - How fast the swipe was never decides whether it commits: a flick that stops short only opens the button.
  *
  * The limit on Linux (2026-12): a page's wheel events carry no phase, so Mail can't tell fingers on the surface from
@@ -149,9 +149,8 @@ const OPEN_STIFFNESS = 300 // softer, to the open button: a slower sway
 const CARRY = 0.5 // of the release speed carried into the settle, so a fling doesn't throw it far past
 const MAX_CARRY = 450 // px/s: at most this much, so a fast flick (from Flag across to Trash) only sways, never flies
 const DAMPING = 0.47 // under critical: a short swipe goes a few px past the button and comes back (closing stays critical)
-/** How long a committed row shows its action's colour before the gap folds, and how long the fold takes (mail.css). */
+/** How long a committed row shows its action's colour before it leaves the list and those below close the gap. */
 const LEAVE_MS = 140
-const FOLD_MS = 160
 const LEAVE_DAMPING = 1 // a commit eases off the edge, with nothing to bounce against
 const LATCHED_RESIST = 0.42 // latched, the row keeps up a little better: the snap is the difference, a small jump
 const SNAP_STIFFNESS = 380 // the snap at the latch
@@ -191,7 +190,7 @@ export function SwipeRow({ leading, trailing, children }: { readonly leading: Ro
   const button = useRef<HTMLButtonElement>(null)
   const [side, setSide] = useState<'leading' | 'trailing' | null>(null)
   const [latched, setLatched] = useState(false)
-  const [phase, setPhase] = useState<'rest' | 'moving' | 'open' | 'leaving' | 'gone'>('rest')
+  const [phase, setPhase] = useState<'rest' | 'moving' | 'open' | 'leaving'>('rest')
 
   // The live numbers, outside React: position, finger travel, speed (px/s), and the running animation.
   // `leaving`: a removing commit has begun, so a second (a double click on the button) is ignored.
@@ -369,26 +368,24 @@ export function SwipeRow({ leading, trailing, children }: { readonly leading: Ro
     // The row under the pointer once this one has gone must not take up the rest of this swipe.
     gesture.spent = true
     setPhase('leaving')
-    // Off the edge at no less than a brisk pace, then fold the gap.
+    // Off the edge at no less than a brisk pace, then out of the list, which closes the gap as for any row that leaves.
     l.v = direction * Math.max(Math.abs(l.v), 1400)
-    let folded = false
-    const fold = () => {
-      if (folded) return
-      folded = true
+    let left = false
+    const leave = () => {
+      if (left) return
+      left = true
       stop()
-      const el = row.current
-      if (el) {
-        // From its height to none: a height the browser can animate, unlike auto.
-        el.style.blockSize = `${el.getBoundingClientRect().height}px`
-        requestAnimationFrame(() => requestAnimationFrame(() => (el.style.blockSize = '0px')))
-      }
-      setPhase('gone')
-      window.setTimeout(() => action.run(), FOLD_MS)
+      action.run()
+      // Still in the list after all: a row as before. One that left is gone before this draws a frame.
+      l.leaving = false
+      l.v = 0
+      setPhase('rest')
+      springTo(0)
     }
-    springTo(direction * width() * 1.05, fold, LEAVE_DAMPING)
+    springTo(direction * width() * 1.05, leave, LEAVE_DAMPING)
     // The spring eases into the edge; the row is out of sight well before it settles. The red behind it is only the
-    // action's confirmation: a glimpse, then the gap folds (about 300 ms from release to gone, HIG's limit for motion).
-    window.setTimeout(fold, LEAVE_MS)
+    // action's confirmation: a glimpse, then the rows below slide over it.
+    window.setTimeout(leave, LEAVE_MS)
   }
 
   // The click a touch swipe ends in is not a choice of the row (Apple Mail selects nothing on a swipe).
@@ -444,6 +441,8 @@ export function SwipeRow({ leading, trailing, children }: { readonly leading: Ro
       }
       const swiping = wheel.current !== 0
       e.preventDefault()
+      // What is left of the swipe that sent the row away, the row still here: not another.
+      if (gesture.spent) return
       window.clearTimeout(wheel.current)
       wheel.current = window.setTimeout(() => {
         wheel.current = 0
