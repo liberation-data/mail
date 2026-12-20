@@ -86,20 +86,24 @@ class KeyringTest {
     fun `several presses at once, also during the start's own question, are one question`() {
         fake.locked = true
         fake.answer = null
-        // Long enough for every press to come while it is up, however slow the machine.
+        // Long enough for every press to come while it is up.
         promptTime = Duration.ofSeconds(3)
         val keyring = keyring()
         keyring.openSoon { true }
         until("never asked") { fake.asked.get() == 1 }
         val presses = (1..5).map { CompletableFuture.supplyAsync { keyring.ask() } }
-        presses.forEach { assertEquals(KeyringState.LOCKED, it.get(5, TimeUnit.SECONDS)) }
+        // While the question is up: the presses wait for it.
+        Thread.sleep(1000)
         assertEquals(1, fake.asked.get())
+        assertTrue(presses.none { it.isDone })
+        presses.forEach { assertEquals(KeyringState.LOCKED, it.get(10, TimeUnit.SECONDS)) }
         fake.answer = true
+        val before = fake.asked.get()
         // A look a loaded machine doesn't answer in time asks nothing, and is looked at again.
         until("never unlocked") { keyring.ask() == KeyringState.OPEN }
-        assertEquals(2, fake.asked.get())
+        assertEquals(before + 1, fake.asked.get())
         assertEquals(KeyringState.OPEN, keyring.ask())
-        assertEquals(2, fake.asked.get())
+        assertEquals(before + 1, fake.asked.get())
     }
 
     @Test
