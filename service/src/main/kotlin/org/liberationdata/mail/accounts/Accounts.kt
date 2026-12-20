@@ -356,7 +356,7 @@ class AccountRun(
 data class SignInState(val state: String, val email: String? = null, val error: String? = null, val contacts: String? = null)
 
 /**
- * An account as the API shows it. `state`: signed-in; signed-out (its sign-in is gone from the keyring); refused
+ * An account as the API shows it. `state`: signed-in (also one the keyring doesn't give just now: Get new mail asks it again); signed-out (its sign-in is gone from the keyring); refused
  * (its IMAP server turned down the password Mail has, or Google its sign-in: signing in again resumes it); or send-refused
  * (its SMTP server turned it down: new mail still comes in, and it stays in From, but nothing is sent until it is
  * signed in to again).
@@ -665,8 +665,10 @@ class Accounts(
     }
 
     fun all(): List<AccountView> = list.all().map {
-        val signIn = signIns.get(it.secretName)
-        val state = if (signIn == null) "signed-out" else runs[it.id]?.state ?: "signed-in"
+        // One the keyring doesn't give now (it stayed locked) isn't gone, and takes neither the others nor the list with it.
+        val asked = runCatching { signIns.get(it.secretName) }
+        val signIn = asked.getOrNull()
+        val state = if (asked.isSuccess && signIn == null) "signed-out" else runs[it.id]?.state ?: "signed-in"
         AccountView(it.id, it.email, it.name, state, it.provider, it.imap?.service, it.imap?.region, it.imap?.takeIf { s -> s.service == Presets.OTHER }, contactsOf(it, signIn))
     }
 

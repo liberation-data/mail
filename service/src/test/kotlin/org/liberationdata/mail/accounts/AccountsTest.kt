@@ -1,6 +1,7 @@
 package org.liberationdata.mail.accounts
 
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
+import com.github.javakeyring.PasswordAccessException
 import org.liberationdata.mail.gmail.GmailClient
 import org.liberationdata.mail.gmail.Ids
 import org.liberationdata.mail.gmail.OAuthToken
@@ -425,6 +426,33 @@ class AccountsTest {
         assertEquals(listOf("ada@example.org" to "signed-out"), accounts.all().map { it.email to it.state })
         assertTrue(logged.any { "couldn't be moved into the keyring (SecretNotKeptException)" in it }, logged.toString())
         assertTrue(logged.none { "rt-" in it })
+    }
+
+    @Test
+    fun `a sign-in the keyring doesn't give takes no other account with it, isn't signed out, and is back with Get new mail`() {
+        var locked = emptySet<String>()
+        val keyring = object : Secrets by secrets {
+            override fun get(name: String) = if (name in locked) throw PasswordAccessException("The keyring didn't give the entry") else secrets.get(name)
+        }
+        val made = { Accounts(
+            store, keyring, AccountList(dir.resolve("accounts.json")), ContentFiles(dir), null,
+            gmailFor = { GmailClient(OAuthToken(it)) }, signIn = null, sync = false, log = { logged += it },
+        ) }
+        made().apply { migrate(dir.resolve("no-token.json")) }.add(SignedIn("ada@example.org", token("ada@example.org")))
+        // Started again, its keyring left locked.
+        val accounts = made()
+        locked = setOf("ada@example.org")
+        accounts.startAll()
+        val ada = Ids.account("ada@example.org")
+        assertNull(accounts.run(ada))
+        // Signing in to another is done, and says so.
+        assertEquals("bo@example.org" to "signed-in", accounts.add(SignedIn("bo@example.org", token("bo@example.org"))).let { it.email to it.state })
+        assertEquals(listOf("ada@example.org" to "signed-in", "bo@example.org" to "signed-in"), accounts.all().map { it.email to it.state })
+        assertEquals("Ada", accounts.rename(ada, "Ada")?.name)
+        assertEquals(SyncProblem.SIGN_IN, accounts.checkNow()["ada@example.org"])
+        locked = emptySet()
+        accounts.checkNow()
+        assertNotNull(accounts.run(ada))
     }
 
     @Test
