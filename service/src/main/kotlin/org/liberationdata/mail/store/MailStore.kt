@@ -565,19 +565,19 @@ class MailStore(private val file: Path) : AutoCloseable {
     }
 
     /**
-     * One stored message's id, provider id and labels: what an IMAP sync compares with the server. [answersUnread]: a
+     * One stored message's id, provider id and labels: what a sync compares with the server. [answersUnread]: a
      * draft that answers something, stored before Mail kept what ([MessageNode.answersId]).
      */
-    data class Held(val id: String, val providerId: String, val labelIds: Set<String>, val answersUnread: Boolean = false)
+    data class Held(val id: String, val providerId: String, val labelIds: Set<String>, val answersUnread: Boolean = false, /** Its headers are here. */ val fetched: Boolean = true)
 
     /** Every message of [account] stored, as [Held]. */
     @Suppress("UNCHECKED_CAST")
     fun held(account: String): List<Held> = pm.query(
-        QuerySpecification.withStatement("MATCH (m:Message) WHERE m.account = \$a RETURN {id: m.id, p: m.providerId, l: m.labelIds, r: m.inReplyTo, a: m.answersId}")
+        QuerySpecification.withStatement("MATCH (m:Message) WHERE m.account = \$a RETURN {id: m.id, p: m.providerId, l: m.labelIds, r: m.inReplyTo, a: m.answersId, f: m.fetched}")
             .bind(mapOf("a" to account)).transform(Map::class.java),
     ).map { r ->
         val labels = (r["l"] as? Collection<*>).orEmpty().map { it.toString() }.toSet()
-        Held(r["id"] as String, r["p"] as String, labels, answersUnread = r["r"] != null && r["a"] == null && Gmail.DRAFT in labels)
+        Held(r["id"] as String, r["p"] as String, labels, answersUnread = r["r"] != null && r["a"] == null && Gmail.DRAFT in labels, fetched = r["f"] == true)
     }
 
     fun saveLabels(labels: Collection<LabelNode>) {
@@ -634,6 +634,9 @@ class MailStore(private val file: Path) : AutoCloseable {
 
     /** How many [unfetched] there are. */
     fun unfetchedCount(account: String): Long = count("MATCH (m:Message) WHERE m.account = \$a AND m.fetched IS NULL RETURN count(m)", mapOf("a" to account))
+
+    /** Whether any message of [account] is here, headers and all. */
+    fun holdsFetched(account: String): Boolean = count("MATCH (m:Message) WHERE m.account = \$a AND m.fetched = true RETURN count(m)", mapOf("a" to account)) > 0
 
     /** Those of [threadIds] with a message listed and not yet fetched ([unfetched]). */
     fun threadsToCome(threadIds: Set<String>): Set<String> =
@@ -1335,6 +1338,25 @@ class MailStore(private val file: Path) : AutoCloseable {
             )
             relateLabels(account, labels.mapValues { it.value.toList() })
             refreshThreads(threadsOfMessages(labels.keys))
+            for (watch in labelWatches) watch += labels.keys
+        }
+    }
+
+    /** Changed and read under the store's lock only. */
+    private val labelWatches = mutableListOf<MutableSet<String>>()
+
+    /**
+     * Runs [block] with the messages whose labels [setLabels] has set since it began, kept up as it runs: for writing
+     * what a server said a while ago, but not over something newer. To be read inside [alone].
+     */
+    fun <T> watchingLabels(block: (Set<String>) -> T): T {
+        val set = HashSet<String>()
+        lock.withLock { labelWatches += set }
+        try {
+            return block(set)
+        } finally {
+            // By identity: two that hold the same are still two.
+            lock.withLock { labelWatches.removeIf { it === set } }
         }
     }
 

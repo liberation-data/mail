@@ -49,6 +49,29 @@ class SyncStateTest {
     }
 
     @Test
+    fun `a listing over mail already here has its labels read again, whenever it is taken up, until that is done`() {
+        var s: SyncState = SyncSteps.begin(SyncState.New, "1000", holds = true)
+        s = SyncSteps.appliedHistory(SyncSteps.listedPage(s, 500, "p2"), "1040")
+        assertEquals(s, SyncState.of("listing", "1000", "p2", 500, "1040", true))
+        s = SyncSteps.listedPage(s, 20, null)
+        assertEquals(SyncState.Fetching("1000", 520, "1040", relabel = true), s)
+        assertEquals(s, SyncState.of("fetching", "1000", null, 520, "1040", true))
+        assertEquals(SyncState.Fetching("1000", 520, "1040"), SyncSteps.relabelled(s as SyncState.Fetching))
+        // Once more, as messages went meanwhile: the same listing, from its first page.
+        assertEquals(SyncState.Listing("1000", null, 0, "1040", relabel = true), SyncSteps.listAgain(s))
+    }
+
+    @Test
+    fun `messages not there yet are kept as text, those listed apart, and let go at the third time`() {
+        val kept = NotYet().after(setOf("a")).plus(listOf("a", "b")).after(setOf("a", "b")).kept()
+        assertEquals(listOf("2 a", "2 listed b"), kept)
+        assertEquals(kept, NotYet.of(kept).kept())
+        assertEquals(setOf("b"), NotYet.of(kept).listed)
+        assertEquals(NotYet(), NotYet.of(kept).after(setOf("a", "b")))
+        assertEquals(null, NotYet.of(null).kept())
+    }
+
+    @Test
     fun `history ids compare as numbers, and expiry starts over`() {
         assertEquals("10000", SyncSteps.newer("9999", "10000"))
         assertEquals("10000", SyncSteps.newer("10000", "9999"))

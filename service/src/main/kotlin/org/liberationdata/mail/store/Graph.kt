@@ -50,6 +50,10 @@ data class AccountNode(
     val startHistoryId: String? = null,
     /** The last historyId every change up to has been applied: where the next incremental sync starts. */
     val historyId: String? = null,
+    /** Gmail: the listing going on is one over mail already here, whose labels are to be read again once it is done. */
+    val relabel: Boolean? = null,
+    /** Gmail: messages it announced and couldn't give, to be asked for again ([org.liberationdata.mail.sync.NotYet]). */
+    val notYet: List<String>? = null,
     val messagesTotal: Long? = null,
     val threadsTotal: Long? = null,
     val firstSyncStartedAt: Long? = null,

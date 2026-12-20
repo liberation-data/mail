@@ -76,7 +76,7 @@ class SyncEngineTest {
             path == "/profile" -> mapOf("emailAddress" to "me@example.com", "messagesTotal" to mailbox.size, "threadsTotal" to mailbox.values.map { it.first }.toSet().size, "historyId" to historyId.toString())
             path == "/labels" -> mapOf("labels" to listOf(mapOf("id" to "INBOX", "name" to "INBOX", "type" to "system"), mapOf("id" to "Label_1", "name" to "Receipts", "type" to "user")))
             path == "/messages" -> {
-                val ids = mailbox.entries.sortedByDescending { it.value.third }.map { it.key }
+                val ids = mailbox.entries.filter { q["labelIds"] == null || q["labelIds"] in it.value.second }.sortedByDescending { it.value.third }.map { it.key }
                 val from = q["pageToken"]?.toInt() ?: 0
                 val size = q["maxResults"]!!.toInt()
                 val page = ids.drop(from).take(size)
@@ -437,7 +437,7 @@ class SyncEngineTest {
             assertEquals(22, store.counts(acct).messages)
             assertEquals(21, store.counts(acct).fetched)
             assertTrue(store.threads(acct, Place.INBOX, 100, null).none { it.providerId == "t12" } || store.thread(Ids.thread(acct, "t12")) == null)
-            // Fetched messages are not fetched again by a resync: their labels come from history from then on.
+            // Fetched messages are not fetched again by a resync: their labels are listed instead.
             assertEquals(before, gets.values.sumOf { it.get() })
             assertEquals("700", store.account(acct)!!.historyId)
             assertEquals(listOf("m24"), arrived) // a resync is a first sync again

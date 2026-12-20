@@ -9,6 +9,7 @@ import org.liberationdata.mail.gmail.Mapping
 import org.liberationdata.mail.gmail.ParsedMessage
 import org.liberationdata.mail.gmail.withThreading
 import org.liberationdata.mail.store.AccountNode
+import org.liberationdata.mail.store.Gmail
 import org.liberationdata.mail.store.LabelNode
 import org.liberationdata.mail.store.MailStore
 import org.liberationdata.mail.store.MessageNode
@@ -18,6 +19,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.Future
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
 /** An account's sync, whatever its provider: one round per [run], what it is doing in [progress]. */
@@ -140,6 +142,9 @@ class SyncEngine(
     @Volatile override var account: String? = null
         private set
 
+    /** Messages Gmail announced and couldn't give: saved with the historyId that says up to where they were announced. */
+    private var notYet = NotYet()
+
     /** Whether this run has begun to list everything again, Gmail's history being too old. */
     private var resynced = false
 
@@ -161,6 +166,7 @@ class SyncEngine(
             write { store.saveLabels(labels) }
 
             var state = stateOf(acct)
+            notYet = NotYet.of(acct.notYet)
             resynced = false
             var inStep = false
             while (state !is SyncState.Ready || !inStep) {
@@ -170,7 +176,7 @@ class SyncEngine(
                         is SyncState.New -> {
                             log("First sync: ${profile.messagesTotal} messages, ${profile.threadsTotal} threads in the mailbox")
                             acct = acct.copy(firstSyncStartedAt = acct.firstSyncStartedAt ?: System.currentTimeMillis())
-                            SyncSteps.begin(state, profile.historyId)
+                            SyncSteps.begin(state, profile.historyId, holds = store.holdsFetched(id))
                         }
                         is SyncState.Listing -> list(id, state, looks)
                         is SyncState.Fetching -> fetchAll(id, state, looks).also { acct = acct.copy(firstSyncFinishedAt = System.currentTimeMillis()) }
@@ -220,17 +226,16 @@ class SyncEngine(
         }
     }
 
-    private fun stateOf(a: AccountNode) = SyncState.of(a.phase, a.startHistoryId, a.listPageToken, a.listed, a.historyId)
+    private fun stateOf(a: AccountNode) = SyncState.of(a.phase, a.startHistoryId, a.listPageToken, a.listed, a.historyId, a.relabel)
 
     private fun save(a: AccountNode, s: SyncState): AccountNode {
         val next = when (s) {
-            is SyncState.New -> a.copy(phase = s.name, listPageToken = null, startHistoryId = null)
-            is SyncState.Listing -> a.copy(phase = s.name, startHistoryId = s.startHistoryId, listPageToken = s.pageToken, listed = s.listed, historyId = s.historyId)
-            is SyncState.Fetching -> a.copy(phase = s.name, startHistoryId = s.startHistoryId, listPageToken = null, listed = s.listed, historyId = s.historyId)
-            is SyncState.Ready -> a.copy(phase = s.name, historyId = s.historyId, listPageToken = null)
+            is SyncState.New -> a.copy(phase = s.name, listPageToken = null, startHistoryId = null, relabel = null)
+            is SyncState.Listing -> a.copy(phase = s.name, startHistoryId = s.startHistoryId, listPageToken = s.pageToken, listed = s.listed, historyId = s.historyId, relabel = s.relabel)
+            is SyncState.Fetching -> a.copy(phase = s.name, startHistoryId = s.startHistoryId, listPageToken = null, listed = s.listed, historyId = s.historyId, relabel = s.relabel)
+            is SyncState.Ready -> a.copy(phase = s.name, historyId = s.historyId, listPageToken = null, relabel = null)
         }
-        write { store.saveAccount(next) }
-        return next
+        return next.copy(notYet = notYet.kept()).also { write { store.saveAccount(it) } }
     }
 
     /**
@@ -243,6 +248,7 @@ class SyncEngine(
     private fun <S : SyncState.Under> look(account: String, state: S, looks: Looks): S {
         check()
         looks.began()
+        val waiting = notYet
         @Suppress("UNCHECKED_CAST")
         val next = try {
             incremental(account, state, state.historyId, listing = state.startHistoryId) as S
@@ -251,7 +257,7 @@ class SyncEngine(
             log("Gmail says its history doesn't go back to where this listing began: carrying on, and asking what is new again at the next look")
             return state
         }
-        if (next != state) save(store.account(account)!!, next)
+        if (next != state || notYet != waiting) save(store.account(account)!!, next)
         looks.worked()
         return next
     }
@@ -260,6 +266,10 @@ class SyncEngine(
     private fun list(account: String, start: SyncState.Listing, looks: Looks): SyncState {
         progress.phase = "listing"
         var state: SyncState = look(account, start, looks)
+        var times = 1
+        var from = start.startHistoryId
+        /** Those the history says were deleted since the listing began. */
+        val deleted = HashSet<String>()
         while (state is SyncState.Listing) {
             check()
             if (looks.due()) state = look(account, state, looks)
@@ -273,10 +283,23 @@ class SyncEngine(
             write { store.saveStubs(account, stubs) }
             state = SyncSteps.listedPage(state, page.ids.size, page.nextPageToken)
             if (state is SyncState.Fetching) {
-                // A resync: what is stored and no longer listed is gone from the mailbox.
-                val gone = store.unlisted(account, run)
-                if (gone.isNotEmpty()) log("${gone.size} stored messages are no longer in the mailbox: deleting them")
-                write { store.deleteMessages(gone, forget) }
+                // One deleted while the pages were read may have moved another past them unseen ([LIST_TIMES]).
+                val (since, latest) = sinceListing(state, from)
+                from = latest
+                val went = since.filterIsInstance<HistoryChange.Deleted>().map { Ids.message(account, it.messageId) }
+                deleted += went
+                var gone = store.unlisted(account, run)
+                if (times < LIST_TIMES && (went.isNotEmpty() || times == 1 && gone.isNotEmpty())) {
+                    times++
+                    log("Listing everything once more, as messages have gone: one that only moved between two pages is not to be missed")
+                    state = SyncSteps.listAgain(state)
+                } else {
+                    // Every reading may have missed one, as messages went during each: asked for, where the history doesn't say.
+                    if (went.isNotEmpty()) gone = gone.filter { it in deleted } + notThere(account, gone.filter { it !in deleted })
+                    // A resync: what is stored and no longer listed is gone from the mailbox.
+                    if (gone.isNotEmpty()) log("${gone.size} stored messages are no longer in the mailbox: deleting them")
+                    write { store.deleteMessages(gone, forget) }
+                }
             }
             progress.listed.set(when (state) { is SyncState.Listing -> state.listed; is SyncState.Fetching -> state.listed; else -> 0 })
             // The token is saved after the page's stubs, so a page is never skipped (at worst listed twice).
@@ -286,6 +309,19 @@ class SyncEngine(
         return state
     }
 
+    /** Those of [ids] (node ids) that Gmail says aren't there, each asked for by itself. */
+    private fun notThere(account: String, ids: List<String>): List<String> {
+        val pool = Executors.newFixedThreadPool(concurrency)
+        try {
+            return ids.chunked(batchSize).flatMap { batch ->
+                val results = fetch(pool, batch.map { it.substringAfter("$account:m:") })
+                batch.filter { results[it.substringAfter("$account:m:")] is Fetch.Gone }
+            }
+        } finally {
+            pool.shutdownNow()
+        }
+    }
+
     /**
      * Fetches the metadata of every stub, newest first, writing each batch while the next is fetched. When a look is due
      * the batch is cut short: those on their way are waited for and written, and the rest come after it.
@@ -293,7 +329,7 @@ class SyncEngine(
     private fun fetchAll(account: String, start: SyncState.Fetching, looks: Looks): SyncState {
         progress.phase = "fetching"
         // Before any header: what came since the listing began and is listed too is told of by this look.
-        var state = look(account, start, looks)
+        var state = relabel(account, look(account, start, looks))
         val pool = Executors.newFixedThreadPool(concurrency)
         val writer = Executors.newSingleThreadExecutor()
         var pending: Future<*>? = null
@@ -315,7 +351,13 @@ class SyncEngine(
                 val results = fetch(pool, stubs.map { it.providerId }, cut = looks::due)
                 check()
                 seen += stubs.filter { it.providerId in results }.map { it.id }
-                val gone = stubs.filter { results[it.providerId] is Fetch.Gone }.map { it.id }
+                val notThere = stubs.filter { results[it.providerId] is Fetch.Gone }
+                val gone = notThere.map { it.id }
+                if (gone.isNotEmpty()) {
+                    // Kept before its stub goes, so a stop between the two loses none.
+                    notYet += notThere.map { it.providerId }
+                    write { store.saveAccount(store.account(account)!!.copy(notYet = notYet.kept())) }
+                }
                 val refused = stubs.filter { results[it.providerId] is Fetch.Refused }
                 val parsed = results.values.filterIsInstance<Fetch.Got>().map { Mapping.parse(account, it.message) }
                 pending?.let(::await)
@@ -341,6 +383,73 @@ class SyncEngine(
             runCatching { writer.awaitTermination(30, TimeUnit.SECONDS) }
         }
         return SyncSteps.fetchedAll(state)
+    }
+
+    /**
+     * Once everything is listed again, the labels Gmail has now for the mail that was here before ([SyncState.Under.relabel]),
+     * read-only: who has each of [Gmail.SHOWN] is listed, the history since the listing began is laid over it, and what
+     * differs is written. A label some would lose is listed again first ([LIST_TIMES]). No look meanwhile: its changes,
+     * newer than the lists, would be written over.
+     */
+    private fun relabel(account: String, state: SyncState.Fetching): SyncState.Fetching {
+        if (!state.relabel) return state
+        progress.phase = "reading labels"
+        store.watchingLabels { changedHere ->
+            val held = store.held(account).filter { it.fetched }.associateBy { it.providerId }
+            val had = held.mapValues { it.value.labelIds }
+            var (listed, pages) = listLabels(Gmail.SHOWN)
+            var (since, latest) = sinceListing(state, state.startHistoryId)
+            var news = since
+            for (time in 2..LIST_TIMES) {
+                val lost = History.relabel(had, listed, since).flatMapTo(HashSet()) { (id, labels) -> had.getValue(id) - labels }
+                val unsure = if (time == 2) lost else lost.filter { l -> news.any { it is HistoryChange.Deleted || it is HistoryChange.LabelsRemoved && l in it.labelIds } }
+                if (unsure.isEmpty()) break
+                val (again, more) = listLabels(unsure)
+                listed = listed.mapValues { (label, ids) -> ids + again[label].orEmpty() }
+                pages += more
+                sinceListing(state, latest).let { (changes, upTo) -> news = changes; latest = upTo }
+                since = since + news
+            }
+            val now = History.relabel(had, listed, since).filter { (id, labels) -> labels != had[id] }.mapKeys { held.getValue(it.key).id }
+            for (batch in now.entries.chunked(batchSize)) write {
+                store.setLabels(account, batch.filter { it.key !in changedHere }.associate { it.key to it.value })
+            }
+            log("Read the labels of ${held.size} messages already here again, in $pages requests: ${now.size} had changed")
+        }
+        val next = SyncSteps.relabelled(state)
+        save(store.account(account)!!, next)
+        progress.phase = "fetching"
+        return next
+    }
+
+    /** The messages (provider ids) with each of [labels], and how many requests that took. A label Gmail doesn't know is left out. */
+    private fun listLabels(labels: Collection<String>): Pair<Map<String, Set<String>>, Int> {
+        val pages = AtomicInteger()
+        val pool = Executors.newFixedThreadPool(concurrency)
+        try {
+            val lists = labels.map { label ->
+                label to pool.submit(Callable {
+                    val ids = HashSet<String>()
+                    var token: String? = null
+                    try {
+                        do {
+                            check()
+                            val page = gmail.listMessages(token, pageSize, label)
+                            pages.incrementAndGet()
+                            page.ids.mapTo(ids) { it.first }
+                            token = page.nextPageToken
+                        } while (token != null)
+                        ids
+                    } catch (e: GmailException) {
+                        if (e.status != 400) throw e
+                        null
+                    }
+                })
+            }
+            return lists.mapNotNull { (label, ids) -> await(ids)?.let { label to it } }.toMap() to pages.get()
+        } finally {
+            pool.shutdownNow()
+        }
     }
 
     /**
@@ -437,6 +546,25 @@ class SyncEngine(
      * [listing]: the first sync still going on ([SyncState.Under.startHistoryId]), null for none.
      */
     private fun incremental(account: String, state: SyncState, from: String, listing: String? = null): SyncState {
+        val (changes, latest) = changesSince(from)
+        if (changes.isNotEmpty() || !notYet.isEmpty) {
+            val stored = store.labelsOf((changes.map { it.messageId } + notYet.ids).map { Ids.message(account, it) }.toSet())
+            val plan = History.plan(changes, toCome = listing != null) { Ids.message(account, it) in stored }
+            // Those deleted meanwhile, as a draft's earlier copies are, cost nothing more.
+            val again = notYet.ids.filterTo(LinkedHashSet()) { it !in plan.delete && Ids.message(account, it) !in stored }
+            val old = notYet.listed - changes.filterIsInstance<HistoryChange.Added>().map { it.messageId }.toSet()
+            val gone = apply(account, plan.copy(fetch = plan.fetch + again), stored, listing, old)
+            val found = again.count { it !in gone }
+            if (found > 0) log("$found of ${again.size} messages Gmail couldn't give at first are there, asked for again")
+            notYet = notYet.after(gone)
+            log("Incremental: ${plan.fetch.size + again.count { it !in plan.fetch }} fetched, ${plan.delete.size} deleted, ${plan.labels.size} relabelled")
+        }
+        progress.lastIncrementalAt = System.currentTimeMillis()
+        return SyncSteps.appliedHistory(state, latest)
+    }
+
+    /** Every change in Gmail's history since [from], and the historyId that goes up to. */
+    private fun changesSince(from: String): Pair<List<HistoryChange>, String> {
         val changes = mutableListOf<HistoryChange>()
         var token: String? = null
         var latest = from
@@ -447,17 +575,20 @@ class SyncEngine(
             latest = SyncSteps.newer(latest, page.historyId)
             token = page.nextPageToken
         } while (token != null)
-        if (changes.isNotEmpty()) {
-            val stored = store.labelsOf(changes.map { Ids.message(account, it.messageId) }.toSet())
-            val plan = History.plan(changes, toCome = listing != null) { Ids.message(account, it) in stored }
-            apply(account, plan, stored, listing)
-            log("Incremental: ${plan.fetch.size} fetched, ${plan.delete.size} deleted, ${plan.labels.size} relabelled")
-        }
-        progress.lastIncrementalAt = System.currentTimeMillis()
-        return SyncSteps.appliedHistory(state, latest)
+        return changes to latest
     }
 
-    private fun apply(account: String, plan: HistoryPlan, stored: Map<String, Set<String>>, listing: String?) {
+    /** [changesSince] for a listing still going on; none when that is too old even from where the listing began, as in [look]. */
+    private fun sinceListing(state: SyncState.Under, from: String): Pair<List<HistoryChange>, String> = try {
+        changesSince(from)
+    } catch (e: HistoryExpiredException) {
+        if (!resynced || state.historyId != state.startHistoryId) throw e
+        emptyList<HistoryChange>() to from
+    }
+
+    /** Does what [plan] says, telling of none of [old] as arrived, and gives those of its messages to fetch that Gmail says aren't there. */
+    private fun apply(account: String, plan: HistoryPlan, stored: Map<String, Set<String>>, listing: String?, old: Set<String>): Set<String> {
+        val notThere = HashSet<String>()
         if (plan.delete.isNotEmpty()) write { store.deleteMessages(plan.delete.map { Ids.message(account, it) }, forget) }
         if (plan.labels.isNotEmpty()) {
             val labels = plan.labels.mapKeys { Ids.message(account, it.key) }.mapValues { (id, edits) -> History.applyLabels(stored[id].orEmpty(), edits) }
@@ -474,17 +605,28 @@ class SyncEngine(
                     val parsed = results.values.filterIsInstance<Fetch.Got>().map { Mapping.parse(account, it.message) }
                         .map { p -> if (listing == null) p else p.copy(node = p.node.copy(listedIn = listing)) }
                     write { store.saveFetched(account, parsed) }
-                    arrived(account, parsed)
-                    // Listed in history and gone by now: deleted since.
-                    val gone = results.filterValues { it is Fetch.Gone }.keys.map { Ids.message(account, it) }
-                    if (gone.isNotEmpty()) write { store.deleteMessages(gone, forget) }
+                    arrived(account, parsed.filter { it.node.providerId !in old })
+                    // Listed in history and gone by now: deleted since, all but always ([NotYet]).
+                    val gone = results.filterValues { it is Fetch.Gone }.keys
+                    if (gone.isNotEmpty()) write { store.deleteMessages(gone.map { Ids.message(account, it) }, forget) }
+                    notThere += gone
                 }
             } finally {
                 pool.shutdownNow()
             }
         }
+        return notThere
     }
 }
+
+/**
+ * How often a list is read at most when something seems gone from it. Google doesn't say what a page token stands for: if
+ * a place in the list, then one that goes while the pages are read moves another, unchanged, past them unseen, and no
+ * history would ever bring that one back. So nothing is taken for gone, or for having lost a label, unless two readings
+ * lack it, and the last had nothing go meanwhile by Gmail's history. With mail going all the time, this many: a label all
+ * of them lack is then taken off, as any later change puts that right, but a message is asked for before it is deleted here.
+ */
+private const val LIST_TIMES = 5
 
 /** How often a sync waiting for Gmail, or for its own writes, looks whether it is to stop. */
 private const val STOP_LOOK_MILLIS = 50L

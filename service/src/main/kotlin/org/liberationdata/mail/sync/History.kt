@@ -77,6 +77,21 @@ object History {
         return HistoryPlan(fetch, delete, labels, threads)
     }
 
+    /**
+     * The labels of messages already here after a while Gmail's history doesn't cover, by provider id. [held]: as they are
+     * here. [listed]: who has each label, as Gmail listed them one after another. [since]: the history from before the
+     * first of those lists until after the last, which puts right whatever changed meanwhile, or was listed late.
+     * A label not listed is left as it is here. Those added since are left out, as they were read since then and the
+     * lists may not have them yet; and those deleted.
+     */
+    fun relabel(held: Map<String, Set<String>>, listed: Map<String, Set<String>>, since: List<HistoryChange>): Map<String, Set<String>> {
+        val leave = since.filter { it is HistoryChange.Added || it is HistoryChange.Deleted }.map { it.messageId }.toSet()
+        val edits = plan(since) { true }.labels
+        return held.filterKeys { it !in leave }.mapValues { (id, labels) ->
+            applyLabels(labels - listed.keys + listed.filterValues { id in it }.keys, edits[id].orEmpty())
+        }
+    }
+
     /** [current] with [edits] applied in order. */
     fun applyLabels(current: Set<String>, edits: List<LabelEdit>): Set<String> =
         edits.fold(current) { acc, e -> (acc + e.add) - e.remove }
