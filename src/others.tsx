@@ -6,7 +6,7 @@ import type { Attachment, Thread } from './data'
 import { Icon } from './icons'
 import { accountHolding, conversationById, latest, messageHolding, newestFirst, threadById, useThreads } from './store'
 import { Editor, fromHTML, toHTML } from '@liberation-data/desk/editor'
-import { answeredMessage, appendOriginal, standInDraft, replySubject, composeRoute, fromAccount, newMessageRoute, quotedOriginal, replyRecipients, startingBody, streamDraft, withoutDrafts } from './compose'
+import { answeredMessage, appendOriginal, standInDraft, replySubject, composeRoute, fromAccount, quotedOriginal, replyRecipients, startingBody, streamDraft, withoutDrafts } from './compose'
 import { loadBodies, SOURCE } from './source'
 import { originalRoute, outbox, takenBack } from './outbox'
 import { asWritten, draftFromElsewhere, draftIdOf, drafts, editorLines, isBlank, liveDraft, serverDraftOf, triesBefore } from './drafts'
@@ -284,7 +284,7 @@ export function Compose() {
     return made && { ...made, html: toHTML(fromHTML(editorLines(made.html))) }
   })
   // The route it was first opened with ("reply:<thread>"): a draft saves it, to open again as the same reply.
-  const [firstRoute] = useState(() => restored?.route ?? kept?.route ?? (elsewhere ? newMessageRoute(elsewhere.account) : originalRoute(route)))
+  const [firstRoute] = useState(() => restored?.route ?? kept?.route ?? elsewhere?.route ?? originalRoute(route))
   const { mode, threadId, account: startFrom, to: writeTo } = composeRoute(firstRoute)
   // Re-rendered as the store changes, so the original's body is quoted once it has loaded.
   useThreads()
@@ -320,7 +320,8 @@ export function Compose() {
   useEffect(() => {
     if (toLoad && SOURCE === 'service') for (const id of toLoad.split('\n')) void loadBodies(id)
   }, [toLoad])
-  const quoted = useRef(original !== '' || Boolean(restored || kept))
+  // One written before, here or elsewhere, holds its quote already, or was left without one.
+  const quoted = useRef(original !== '' || Boolean(restored || kept || elsewhere))
   // The quote coming in is not the person's change: the draft isn't saved for it.
   const quoting = useRef(false)
   useEffect(() => {
@@ -378,11 +379,11 @@ export function Compose() {
   const [chosen, setChosen] = useState<string | null>(() => restored?.message.account ?? kept?.account ?? null)
   // A reply's own thread is the one holding the message it answers: a conversation's newest may be another account's.
   // One opened again goes from the account it was written from (kept with its draft, or its Outbox entry), as it
-  // answers the message it was written to.
+  // answers the message it was written to; one begun elsewhere, from the account it was in.
   const answering = replying ? answeredMessage(thread) : undefined
-  const threadAccount = asWritten(restored?.message.account ?? kept?.account, (answering && accountHolding(answering.id)) ?? thread?.account)
-  // The message it answers, as when it was written if it was (a kept draft, or one from the Outbox).
-  const inReplyTo = replying ? asWritten(restored?.message.inReplyTo ?? kept?.inReplyTo, answering?.id) : null
+  const threadAccount = asWritten(restored?.message.account ?? kept?.account ?? (replying ? elsewhere?.account : null), (answering && accountHolding(answering.id)) ?? thread?.account)
+  // The message it answers, as when it was written if it was (a kept draft, one from the Outbox, or one begun elsewhere).
+  const inReplyTo = replying ? asWritten(restored?.message.inReplyTo ?? kept?.inReplyTo ?? elsewhere?.inReplyTo, answering?.id) : null
   const from = fromAccount({ replying, threadAccount, chosen, startFrom, senders: senders.map(a => a.email) })
   const fromLabel = (email: string) => {
     const name = senders.find(a => a.email === email)?.name

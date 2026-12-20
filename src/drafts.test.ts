@@ -1062,7 +1062,31 @@ describe('drafts: opened from one made elsewhere (#43)', () => {
   it('fills in from it, and names it to adopt', () => {
     expect(draftFromElsewhere(message.id, { thread, message })).toEqual({
       server: message.id, account: 'gmail:me@example.com', to: 'tess@example.org', cc: 'sam@example.org', subject: 'From the phone', html: '<p>Hi Tess</p>',
+      route: 'new:gmail:me@example.com', inReplyTo: null,
     })
+  })
+
+  it('is a reply, from its own account, when that account holds the message it answers; else a new message', () => {
+    const answers = { id: 'gmail:me@example.com:m:1', thread: 'gmail:me@example.com:t:1' }
+    const written = { subject: 'Re: Lunch', to: 'tess@example.org', cc: '' }
+    const own = { ...thread, account: 'me@example.com' }
+    expect(draftFromElsewhere(message.id, { thread: own, message: { ...message, written: { ...written, answers } } })).toMatchObject({
+      server: message.id, account: 'me@example.com', route: `reply@me@example.com:${answers.thread}`, inReplyTo: answers.id, to: 'tess@example.org', cc: '', subject: 'Re: Lunch',
+    })
+    expect(draftFromElsewhere(message.id, { thread: own, message: { ...message, written } })).toMatchObject({ route: 'new:me@example.com', inReplyTo: null })
+  })
+
+  it('takes over a reply as Gmail, Apple Mail and an iPhone write one, quoting a plain message; not one that quotes a picture or a table', () => {
+    const server = (html: string) => draftFromElsewhere(message.id, { thread, message: { ...message, html } })?.server
+    // As HtmlSafety gives each.
+    for (const quoting of [
+      (q: string) => `<div class="mail-body"><div dir="ltr"><div dir="ltr">Yes.</div><br><div class="gmail_quote gmail_quote_container"><div dir="ltr" class="gmail_attr">On Sat, 19 Dec 2026 at 08:00, Tess &lt;<a href="mailto:tess@example.org" target="_blank" rel="noopener noreferrer">tess@example.org</a>&gt; wrote:<br></div><blockquote class="gmail_quote" style="margin:0px 0px 0px 0.8ex;border-left:1px solid rgb(204,204,204);padding-left:1ex">${q}<br>\n<br>\nTess<br>\n</blockquote></div></div>\n</div>`,
+      (q: string) => `<div class="mail-body" style="overflow-wrap: break-word; -webkit-nbsp-mode: space; line-break: after-white-space;">Yes.<br id="lineBreakAtBeginningOfMessage"><div><br><blockquote><div>On 19 Dec 2026, at 8:00 AM, Tess &lt;tess@example.org&gt; wrote:</div><br class="Apple-interchange-newline"><div><div>${q}<br><br>Tess<br></div></div></blockquote></div><br></div>`,
+      (q: string) => `<div class="mail-body" dir="auto"><div dir="ltr"></div><div dir="ltr">Yes.</div><div dir="ltr"><br><blockquote>On 19 Dec 2026, at 8:00 AM, Tess &lt;tess@example.org&gt; wrote:<br><br></blockquote></div><blockquote><div dir="ltr"><span>${q}</span><br><span></span><br><span>Tess</span><br></div></blockquote></div>`,
+    ]) {
+      expect(server(quoting('Saturday?')), quoting('')).toBe(message.id)
+      for (const q of ['<img src="/api/attachments/1/content">', '<table><tbody><tr><td>10</td></tr></tbody></table>']) expect(server(quoting(q)), quoting(q)).toBeNull()
+    }
   })
 
   it("doesn't adopt one whose body hasn't come: the snippet would replace its text on the server", () => {

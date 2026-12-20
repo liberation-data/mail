@@ -44,6 +44,12 @@ class GmailDraftsTest {
     /** Gmail's drafts: id to (message id, the message). */
     private val drafts = Collections.synchronizedMap(LinkedHashMap<String, Pair<String, String>>())
 
+    /** Mail that isn't a draft: Gmail's id to its headers. */
+    private val mail = Collections.synchronizedMap(LinkedHashMap<String, String>())
+
+    /** The Gmail thread each write of a draft, or send, named. */
+    private val threads = Collections.synchronizedList(mutableListOf<String?>())
+
     /** Messages sent: their Message-ID header to Gmail's id. */
     private val sent = Collections.synchronizedMap(LinkedHashMap<String, String>())
 
@@ -80,7 +86,7 @@ class GmailDraftsTest {
         val query = ex.requestURI.rawQuery.orEmpty().split('&').filter { '=' in it }.associate { it.substringBefore('=') to URLDecoder.decode(it.substringAfter('='), StandardCharsets.UTF_8) }
         requests += "${ex.requestMethod} $path"
         fun body(): Map<String, Any?> = json.readValue(ex.requestBody.readAllBytes())
-        fun rawOf(b: Map<String, Any?>) = String(Base64.getUrlDecoder().decode(((b["message"] as Map<*, *>)["raw"] as String)))
+        fun rawOf(b: Map<String, Any?>) = (b["message"] as Map<*, *>).let { threads += it["threadId"] as String?; String(Base64.getUrlDecoder().decode(it["raw"] as String)) }
         fun draftJson(d: String) = mapOf("id" to d, "message" to mapOf("id" to drafts.getValue(d).first))
         val draftPath = Regex("/drafts/([A-Za-z0-9-]+)").matchEntire(path)?.groupValues?.get(1)
         val (status, answer) = when {
@@ -130,13 +136,14 @@ class GmailDraftsTest {
             ex.requestMethod == "GET" && path == "/settings/sendAs" -> 200 to mapOf("sendAs" to listOf(mapOf("sendAsEmail" to "me@example.com", "displayName" to "Alex Morgan")))
             ex.requestMethod == "GET" && path.startsWith("/messages/") -> {
                 // messages.get, metadata: the headers asked for, from the draft holding the message.
-                val held = drafts.values.firstOrNull { it.first == path.removePrefix("/messages/") }
+                val asking = path.removePrefix("/messages/")
+                val held = drafts.values.firstOrNull { it.first == asking } ?: mail[asking]?.let { asking to it }
                 if (held == null) 404 to mapOf("error" to "no")
                 else {
-                    val asked = query.getOrDefault("metadataHeaders", "").lowercase()
-                    val headers = held.second.split("\r\n").takeWhile { it.isNotEmpty() }.filter { ':' in it && it.substringBefore(':').lowercase() == asked }
+                    val asked = query.getOrDefault("metadataHeaders", "").lowercase().split(',')
+                    val headers = held.second.split("\r\n").takeWhile { it.isNotEmpty() }.filter { ':' in it && it.substringBefore(':').lowercase() in asked }
                         .map { mapOf("name" to it.substringBefore(':'), "value" to it.substringAfter(':').trim()) }
-                    200 to mapOf("id" to held.first, "threadId" to "gt", "payload" to mapOf("headers" to headers))
+                    200 to mapOf("id" to held.first, "threadId" to (if (asking in mail) "gt-tess" else "gt"), "payload" to mapOf("headers" to headers))
                 }
             }
             draftPath != null && ex.requestMethod == "GET" -> if (draftPath in drafts) 200 to draftJson(draftPath) else 404 to mapOf("error" to "no")
@@ -479,6 +486,91 @@ class GmailDraftsTest {
         assertEquals("r-web", kept.serverId)
         assertEquals(1, kept.rev)
         assertTrue("\r\nSubject: From the web, edited\r\n" in drafts.getValue("r-web").second)
+    }
+
+    /** A message in the account, in Gmail and stored: its store id. */
+    private fun received(gid: String, headers: Map<String, String>, account: String = acct): String {
+        mail[gid] = headers.entries.joinToString("") { (k, v) -> "$k: $v\r\n" }
+        store.saveFetched(account, listOf(Mapping.parse(account, GmailMessage(gid, "gt-tess", listOf("INBOX"), "s", 900, 100, "text/plain", mapOf("from" to "tess@example.org", "subject" to "Lunch") + headers.mapKeys { it.key.lowercase() }))))
+        return Ids.message(account, gid)
+    }
+
+    /** A reply begun in Gmail elsewhere, with [headers], stored and read; and one here opened from it, answering [answers]. */
+    private fun replyElsewhere(n: Int, headers: Map<String, String>, answers: String?): String {
+        val mid = "<phone-$n@mail.gmail.com>"
+        drafts["r-phone$n"] = "m-phone$n" to "Message-ID: $mid\r\nSubject: Re: Lunch\r\n"
+        store.saveFetched(acct, listOf(Mapping.parse(acct, GmailMessage("m-phone$n", "gt-tess", listOf("DRAFT"), "s", 1000, 100, "text/plain", mapOf("from" to "me@example.com", "to" to "tess@example.org", "subject" to "Re: Lunch", "message-id" to mid) + headers))))
+        val m = store.messages(listOf(Ids.message(acct, "m-phone$n"))).single().also { store.readForTest(it, acct) }
+        val draftId = "d0000000-0000-4000-8000-00000000004$n"
+        store.saveDraftIfNewer(DraftNode(
+            id = draftId, rev = 1, account = acct, kind = if (answers == null) "new" else "reply", route = "reply:t", inReplyTo = answers, to = "tess@example.org",
+            subject = "Re: Lunch, edited", html = "<p>edited</p>", open = true, modifiedAt = 0, adopt = m.id,
+        ))
+        return draftId
+    }
+
+    @Test
+    fun `a reply begun elsewhere is adopted by a reply to the same message, stays in its thread, and is sent once as that reply`() {
+        val answered = received("m-in", mapOf("Message-ID" to "<in@example.org>", "References" to "<first@example.org>"))
+        received("m-later", mapOf("Message-ID" to "<later@example.org>", "In-Reply-To" to "<in@example.org>"))
+        val draftId = replyElsewhere(1, mapOf("in-reply-to" to "<in@example.org>", "references" to "<in@example.org>"), answered)
+        val up = uploader()
+        up.round(all = true)
+        assertEquals(listOf("PUT /drafts/r-phone1"), writes())
+        assertEquals("r-phone1", copy(draftId)!!.serverId)
+        assertTrue(store.threads(acct, Place.DRAFTS, 10, null).isEmpty())
+        val copied = drafts.getValue("r-phone1").second
+        assertTrue("\r\nIn-Reply-To: <in@example.org>\r\nReferences: <first@example.org>\r\n <in@example.org>\r\n" in copied, copied)
+        outbox().send(acct, SendRequest(to = "tess@example.org", subject = "Re: Lunch", text = "Hi", html = "<p>Hi</p>", sendId = "0b5b1a52-6c6e-4c1f-reply", draft = draftId, inReplyTo = answered))
+        store.removeDraft(draftId, DraftTombstoneNode.SENT)
+        up.round()
+        assertEquals(listOf("PUT /drafts/r-phone1", "POST /drafts/send"), writes())
+        assertEquals(listOf<String?>("gt-tess"), threads.distinct())
+        assertTrue(sent.size == 1 && drafts.isEmpty())
+    }
+
+    @Test
+    fun `a reply begun elsewhere isn't replaced by a draft that doesn't answer the same message, or whose copy couldn't say so`() {
+        val answered = received("m-in", mapOf("Message-ID" to "<in@example.org>"))
+        val later = received("m-later", mapOf("Message-ID" to "<later@example.org>"))
+        val bare = received("m-bare", mapOf("Message-ID" to "<no-host>"))
+        // The same message, as another account holds it.
+        val other = Ids.account("other@example.com")
+        store.saveAccount(AccountNode(id = other, provider = "gmail", email = "other@example.com"))
+        val theirs = received("m-theirs", mapOf("Message-ID" to "<in@example.org>"), other)
+        val same = mapOf("in-reply-to" to "<in@example.org>")
+        replyElsewhere(1, same, null)
+        replyElsewhere(2, same, later)
+        replyElsewhere(3, same, theirs)
+        replyElsewhere(4, mapOf("references" to "<in@example.org>"), answered)
+        replyElsewhere(5, mapOf("in-reply-to" to "<in@example.org> <later@example.org>"), answered)
+        replyElsewhere(6, mapOf("in-reply-to" to "<gone@example.org>"), null)
+        replyElsewhere(7, mapOf("in-reply-to" to "<no-host>"), bare)
+        uploader().round(all = true)
+        assertEquals(List(7) { "POST /drafts" }, writes())
+        for (n in 1..7) assertEquals("m-phone$n", drafts.getValue("r-phone$n").first)
+    }
+
+    @Test
+    fun `a reply begun elsewhere from another address of the account isn't replaced by one from its own`() {
+        val answered = received("m-in", mapOf("Message-ID" to "<in@example.org>"))
+        replyElsewhere(1, mapOf("in-reply-to" to "<in@example.org>", "from" to "Sales <sales@example.com>"), answered)
+        replyElsewhere(2, mapOf("in-reply-to" to "<in@example.org>", "from" to "Alex <Me@Example.com>"), answered)
+        uploader().round(all = true)
+        assertEquals(setOf("POST /drafts", "PUT /drafts/r-phone2"), writes().toSet())
+        assertEquals("m-phone1", drafts.getValue("r-phone1").first)
+    }
+
+    @Test
+    fun `a draft made elsewhere from gmail_com is adopted by its googlemail_com account, the same mailbox`() {
+        val german = Ids.account("me@googlemail.com")
+        store.saveAccount(AccountNode(id = german, provider = "gmail", email = "me@googlemail.com"))
+        drafts["r-web"] = "m-web" to "Message-ID: <web-1@mail.gmail.com>\r\nSubject: From the web\r\n"
+        store.saveFetched(german, listOf(Mapping.parse(german, GmailMessage("m-web", "gt-web", listOf("DRAFT"), "s", 1000, 100, "text/plain", mapOf("from" to "Alex <me@gmail.com>", "subject" to "From the web", "message-id" to "<web-1@mail.gmail.com>")))))
+        val made = store.messages(listOf(Ids.message(german, "m-web"))).single().also { store.readForTest(it, german) }
+        store.saveDraftIfNewer(DraftNode(id = id, rev = 1, account = german, kind = "new", route = "new", subject = "Edited", html = "<p>edited</p>", open = true, modifiedAt = 0, adopt = made.id))
+        DraftUploader(german, store, GmailDrafts(gmail), log = { logged += it }, quietMillis = 0, maxWaitMillis = 0).round(all = true)
+        assertEquals(listOf("PUT /drafts/r-web"), writes())
     }
 
     @Test

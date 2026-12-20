@@ -62,6 +62,8 @@ interface MessageJson {
   readonly picture?: string | null
   /** A draft in the account's Drafts made elsewhere (#43): only when true. */
   readonly draft?: boolean
+  /** Such a draft's: the message it is a reply to, and its thread, when its account holds it. */
+  readonly answers?: { readonly id: string; readonly thread: string }
   /**
    * It starts its conversation in its account: the service won't move it to a new conversation. Only in threads
    * fetched by id (`ids`) or alone; list pages, search and Media leave it out (unknown: see loadStarts).
@@ -216,7 +218,7 @@ export function toThreads(pages: readonly ThreadsJson[]): { threads: Thread[]; p
         return { id, header, from: idOf(from), ...(fromName ? { fromName } : {}), to: ids.length ? ids : [ME], ...(cc.length ? { cc } : {}), at: at(when), body: body ?? '', loaded: false, ...(attachments ? { attachments } : {}), ...(messageId ? { messageId } : {}), ...(picture && /^[0-9a-f]{64}$/.test(picture) ? { picture: senderPictureUrl(picture) } : {}) }
       }
       const messages: Message[] = t.messages.length
-        ? t.messages.map(m => ({ ...message(m.id, m.from, m.to, m.at, m.snippet, m.attachments, m.messageId, m.cc, m.picture), ...(typeof m.first === 'boolean' ? { first: m.first } : {}), ...(m.draft === true ? { draft: true, written: { subject: m.subject ?? '', to: addresses(m.to), cc: addresses(m.cc) } } : {}) }))
+        ? t.messages.map(m => ({ ...message(m.id, m.from, m.to, m.at, m.snippet, m.attachments, m.messageId, m.cc, m.picture), ...(typeof m.first === 'boolean' ? { first: m.first } : {}), ...(m.draft === true ? { draft: true, written: { subject: m.subject ?? '', to: addresses(m.to), cc: addresses(m.cc), ...(m.answers ? { answers: m.answers } : {}) } } : {}) }))
         : [message(t.latest.id ?? `${t.id}:latest`, t.latest.from, t.latest.to, t.latest.at, t.latest.snippet)]
       const also = [...(t.inSent && t.mailbox !== 'sent' ? ['sent' as const] : []), ...(t.inDrafts && t.mailbox !== 'drafts' ? ['drafts' as const] : [])]
       threads.push({
@@ -616,6 +618,16 @@ export function loadBodies(threadId: string, fetcher: typeof fetch = fetch): Pro
     .finally(() => bodiesLoading.delete(threadId))
   bodiesLoading.set(threadId, p)
   return p
+}
+
+/**
+ * A draft made elsewhere, about to open in Compose: told again by the service, then its body. Its own thread isn't told
+ * as changed when the message it answers comes, or moves to another id (IMAP: filed on another device), and a reply
+ * naming one that has gone couldn't be sent. As it is here when the service can't be asked.
+ */
+export async function loadDraft(threadId: string, fetcher: typeof fetch = fetch): Promise<void> {
+  await loadStarts([threadId], fetcher)
+  await loadBodies(threadId, fetcher)
 }
 
 /** What each message gets from its body: the text (the snippet stays when there is none) and the safe HTML. */

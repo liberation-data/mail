@@ -203,6 +203,26 @@ class SyncEngineTest {
     }
 
     @Test
+    fun `drafts stored before Mail kept the message they answer have their headers read again, and no other mail`() {
+        mailbox["m2"] = mailbox["m2"]!!.copy(second = listOf("DRAFT"))
+        MailStore(dir.resolve("mail.db")).use { store ->
+            engine(store).run()
+            store.execForTest("MATCH (m:Message) SET m.answersId = null")
+            fun answers(id: String) = store.messages(listOf(Ids.message(acct, id))).single().answersId
+            val before = gets.mapValues { it.value.get() }
+            engine(store).run()
+            assertEquals("m1@example.org", answers("m2"))
+            assertEquals(null, answers("m4"))
+            assertEquals(setOf("m2"), gets.filter { it.value.get() != before[it.key] }.keys)
+            // Gone from Gmail, or refused: not asked for again.
+            store.execForTest("MATCH (m:Message) SET m.answersId = null")
+            mailbox.remove("m2")
+            engine(store).run()
+            assertEquals(0L, store.threadingUnreadCount(acct))
+        }
+    }
+
+    @Test
     fun `a run stopped while reading threading headers keeps the batches it wrote, and the next run carries on`() {
         MailStore(dir.resolve("mail.db")).use { store ->
             val old = storeAsBefore(store)

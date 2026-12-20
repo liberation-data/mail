@@ -389,6 +389,31 @@ class DraftUploaderTest {
     }
 
     @Test
+    fun `a reply begun elsewhere, changed here offline or with the sign-in refused, is still the one draft after quitting and starting again`() {
+        fun mail(id: String, label: String, vararg headers: Pair<String, String>) = GmailMessage(id, "gt-tess", listOf(label), "s", 1000, 100, "text/plain", mapOf("subject" to "Re: Lunch") + headers)
+        store.saveFetched(acct, listOf(
+            mail("m-in", "INBOX", "from" to "tess@example.org", "message-id" to "<in@example.org>"),
+            mail("m-phone", "DRAFT", "from" to "me@example.com", "message-id" to "<phone@mail.gmail.com>", "in-reply-to" to "<in@example.org>"),
+        ).map { Mapping.parse(acct, it) })
+        val phone = store.messages(listOf(Ids.message(acct, "m-phone"))).single().also { store.readForTest(it, acct) }
+        store.saveDraftIfNewer(DraftNode(id = id, rev = 1, account = acct, kind = "reply", route = "reply:t", inReplyTo = Ids.message(acct, "m-in"), subject = "Re: Lunch", html = "<p>v1</p>", open = false, modifiedAt = now, adopt = phone.id))
+        copies["r-phone"] = "From the phone"
+        adoptAs = CopyHandle("r-phone", "m-phone", "<phone@mail.gmail.com>")
+        for (e in listOf(java.io.IOException("offline"), DraftSignInRefused("no"))) {
+            failWith = e
+            meanwhile = { throw e }
+            // Quitting: everything is uploaded, due or not.
+            DraftUploader(acct, store, server, log = { logged += it }, clock = { now }).round(all = true)
+            assertEquals(null, copy())
+        }
+        failWith = null
+        meanwhile = {}
+        uploader.round()
+        assertEquals(listOf("adopt", "adopt", "adopt", "replace"), calls)
+        assertEquals(setOf("r-phone"), copies.keys)
+    }
+
+    @Test
     fun `a removal made as its account signs out doesn't forget the copy to remove in another account since`() {
         val second = second()
         save(1, open = false)

@@ -11,8 +11,9 @@
 import { useSyncExternalStore } from 'react'
 import { sendMessage, SOURCE } from './source'
 import type { Outgoing, SendResult } from './source'
-import { draftIdOf, draftRoute, drafts } from './drafts'
+import { draftIdOf, draftRoute, drafts, elsewhereRoute, serverDraftOf } from './drafts'
 import type { Draft } from './drafts'
+import { messageHolding } from './store'
 
 /** How long a sent message waits, with Undo, before it goes. */
 export const UNDO_SECONDS = 10
@@ -188,12 +189,25 @@ export function openKept(id: string) {
   if (drafts.get(id)?.open === false) openCompose(draftRoute(id))
 }
 
+/** The Compose route of each draft made elsewhere, as it was when its window opened (`openedElsewhere`). */
+const elsewhereRoutes = new Map<string, string>()
+/** A draft made elsewhere is opening: its window keeps its title though its message goes, as it does once Mail takes it over. */
+export function openedElsewhere(id: string) {
+  const held = messageHolding(id)
+  if (held) elsewhereRoutes.set(id, elsewhereRoute(held))
+}
+
 /**
- * The Compose route a message reopened from the Outbox, or a kept draft opened again, came from, so its window is
- * titled and filled as before.
+ * The Compose route a message reopened from the Outbox, or a kept draft opened again, came from, or a draft made
+ * elsewhere is (a reply, or a new message), so its window is titled and filled as before.
  */
 export function originalRoute(route: string): string {
   if (route.startsWith('outbox:')) return takenBack.get(route.slice(7))?.route ?? 'new'
+  const elsewhere = serverDraftOf(route)
+  if (elsewhere) {
+    const held = messageHolding(elsewhere)
+    return elsewhereRoutes.get(elsewhere) ?? (held ? elsewhereRoute(held) : 'new')
+  }
   const draft = draftIdOf(route)
   return draft ? (drafts.get(draft)?.route ?? 'new') : route
 }

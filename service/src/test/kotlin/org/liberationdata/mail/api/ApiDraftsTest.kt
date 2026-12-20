@@ -115,6 +115,35 @@ class ApiDraftsTest {
     }
 
     @Test
+    fun `a draft made elsewhere names the message it is a reply to, only when its own account holds it and it is one message`() {
+        val port = serve()
+        val other = Ids.account("other@example.com")
+        store.saveAccount(AccountNode(id = other, provider = "gmail", email = "other@example.com"))
+        fun save(account: String, id: String, thread: String, label: String, vararg headers: Pair<String, String>) = store.saveFetched(
+            account, listOf(org.liberationdata.mail.gmail.Mapping.parse(account, org.liberationdata.mail.gmail.GmailMessage(id, thread, listOf(label), "s", 1000, 100, "text/plain", mapOf("from" to "me@example.com", "subject" to id) + headers))),
+        )
+        save(acct, "in1", "gt-in", "INBOX", "message-id" to "<in1@example.org>")
+        save(acct, "in2", "gt-in", "INBOX", "message-id" to "<in2@example.org>", "in-reply-to" to "<in1@example.org>")
+        save(other, "theirs", "gt-theirs", "INBOX", "message-id" to "<theirs@example.org>")
+        // A newer message has come; References name others too. And a draft, which isn't what another answers.
+        save(acct, "reply", "gt-in", "DRAFT", "message-id" to "<reply@phone>", "in-reply-to" to "<in1@example.org>", "references" to "<old@example.org> <in1@example.org>")
+        save(acct, "to-draft", "gt-a", "DRAFT", "in-reply-to" to "<reply@phone>")
+        save(acct, "references-alone", "gt-b", "DRAFT", "references" to "<in1@example.org>")
+        save(acct, "several", "gt-c", "DRAFT", "in-reply-to" to "<in1@example.org> <in2@example.org>")
+        save(acct, "unknown", "gt-d", "DRAFT", "in-reply-to" to "<gone@example.org>")
+        save(acct, "in-another-account", "gt-e", "DRAFT", "in-reply-to" to "<theirs@example.org>")
+        save(acct, "new", "gt-f", "DRAFT")
+        val ids = listOf("gt-in", "gt-a", "gt-b", "gt-c", "gt-d", "gt-e", "gt-f").joinToString(",") { Ids.thread(acct, it) }
+        val (_, page) = call(port, "GET", "/api/threads?ids=$ids")
+        @Suppress("UNCHECKED_CAST")
+        val shown = (page["threads"] as List<Map<String, Any?>>).flatMap { it["messages"] as List<Map<String, Any?>> }
+        assertEquals(9, shown.size)
+        val named = shown.filter { "answers" in it }
+        assertEquals(listOf<Any?>(Ids.message(acct, "reply")), named.map { it["id"] })
+        assertEquals<Any?>(mapOf("id" to Ids.message(acct, "in1"), "thread" to Ids.thread(acct, "gt-in")), named.single()["answers"])
+    }
+
+    @Test
     fun `a draft is kept, changed in place, listed and deleted`() {
         val port = serve()
         val (status, saved) = call(port, "PUT", "/api/drafts/$draftId", draft())

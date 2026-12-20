@@ -36,7 +36,7 @@ import type { DownloadChoice } from './attachments'
 import { useCanUndo } from './store'
 import { modelDoes } from './models'
 import { archiveKey, Commands, isEditing, MODELS, setPictureLookups } from './ui'
-import { originalRoute, outbox, setComposeOpener } from './outbox'
+import { openedElsewhere, originalRoute, outbox, setComposeOpener } from './outbox'
 import { draftIdOf, drafts, reopenDrafts, serverDraftOf } from './drafts'
 import { OutboxToasts } from './outboxView'
 import { signedIn, useAccounts, usePreferences } from './accounts'
@@ -67,6 +67,8 @@ const compose = (route: string) => {
     const { stack, routes } = desk.getState()
     const up = stack.find(w => routes?.[w] === route)
     if (up) return desk.focus(up)
+    const elsewhere = serverDraftOf(route)
+    if (elsewhere) openedElsewhere(elsewhere)
   }
   // A second message is a second window.
   const id = desk.openInstance('compose', { route })

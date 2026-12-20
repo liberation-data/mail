@@ -362,12 +362,12 @@ class ThreadingTest {
     }
 
     @Test
-    fun `a join finds the threads it moves by index, never by a scan of every thread`() {
+    fun `a join finds the threads it moves, and a draft the message it answers, by index, never by a scan`() {
         // A lookup not by an index scans every thread for each conversation moved: an OR of the two keys did, and a new
         // account's batches of 200 took 10 to 30 seconds each in a store of 25,000 threads, holding the write lock
         // throughout. SQLite says SEARCH for a lookup by an index; SCAN (other than of the UNWIND's list) is a scan.
         val params = mapOf("ids" to listOf("a", "b"))
-        for (q in listOf(MailStore.MEMBERS_BY_CONVERSATION, MailStore.MEMBERS_BY_ID)) {
+        for (q in listOf(MailStore.MEMBERS_BY_CONVERSATION, MailStore.MEMBERS_BY_ID, MailStore.BY_MESSAGE_ID)) {
             val plan = store.planOf(q, params)
             assertTrue(plan.any { it.trim().startsWith("SEARCH") && "USING INDEX" in it }, "$q\n${plan.joinToString("\n")}")
             assertTrue(plan.none { it.trim().startsWith("SCAN") && "VIRTUAL TABLE" !in it }, "$q\n${plan.joinToString("\n")}")
