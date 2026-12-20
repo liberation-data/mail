@@ -763,3 +763,372 @@ describe('Compose, in its window', () => {
     act(() => mergeThreads([], ['t-web']))
   })
 })
+
+describe('A forward whose text is still on its way (#86)', () => {
+  const words = 'The whole of it, to the last word.'
+  const thread = (over: Partial<Thread['messages'][number]> = {}): Thread => ({ ...THREADS[0]!, id: 't-fwd', subject: 'Lease', messages: [
+    { id: 'm-fwd', from: 'tess', to: ['me'], at: '2026-12-19T01:00:00Z', body: 'The whole', loaded: false, ...over },
+  ] })
+  /** The service's answers, one at a time: each ask for the text waits for the next. */
+  let asks: ((r: Response | Error) => void)[] = []
+  const answer = (r: Response | Error) => act(async () => {
+    asks.shift()!(r)
+    await new Promise(done => setTimeout(done, 20))
+  })
+  const body = (text: string | null, fetched = true) => Response.json({ messages: [{ id: 'm-fwd', text, html: null, remoteImages: false, fetched }] })
+  const text = (form: HTMLElement) => form.querySelector('.ProseMirror')!.textContent
+  const sendButton = (form: HTMLElement) => within(form).getByRole<HTMLButtonElement>('button', { name: 'Send' })
+  const forward = async () => {
+    const w = open('forward:t-fwd')
+    type(w.form(), 'To', 'sam@example.org')
+    await write(w.form(), 'See below')
+    return w
+  }
+
+  beforeEach(() => {
+    asks = []
+    vi.stubGlobal('fetch', (url: string) => new Promise<Response>((ok, no) => {
+      if (!String(url).endsWith('/bodies')) return no(new TypeError('offline'))
+      asks.push(r => (r instanceof Error ? no(r) : ok(r)))
+    }))
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    render(<App />)
+    act(() => mergeThreads([thread()]))
+  })
+  afterEach(async () => {
+    act(() => {
+      for (const id of [...desk.getState().stack]) if (id.startsWith('compose')) desk.close(id)
+    })
+    await settle()
+    while (asks.length) await answer(new TypeError('offline'))
+    cleanup()
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+    act(() => mergeThreads([], ['t-fwd']))
+    for (const q of [...outbox.items]) outbox.takeBack(q.message.sendId)
+    for (const d of [...drafts.items]) await drafts.remove(d.id)
+  })
+
+  it('says it is coming, then holds it; a draft saved meanwhile then has it too', async () => {
+    const { form } = await forward()
+    expect(within(form()).getByText('Getting the forwarded text')).toBeTruthy()
+    expect(text(form())).toBe('See below')
+    await act(() => drafts.flushAll())
+    expect(drafts.items[0]!.html).not.toContain(words)
+    await answer(body(words))
+    expect(text(form())).toContain(words)
+    expect(within(form()).queryByText(/Getting the forwarded/)).toBeNull()
+    await act(() => drafts.flushAll())
+    expect(drafts.items[0]!.html).toContain(words)
+  })
+
+  it('left as it opened, it is still no draft once its text has come', async () => {
+    const { id, form } = open('forward:t-fwd')
+    await answer(body(words))
+    expect(text(form())).toContain(words)
+    act(() => desk.close(id))
+    await settle()
+    expect(drafts.items).toHaveLength(0)
+  })
+
+  it('Send waits for it, saying so, and then sends once, with it and what was typed meanwhile; Undo Send reopens it whole', async () => {
+    const added = vi.fn()
+    const off = outbox.watch(e => void (e.kind === 'added' && added()))
+    const { id, form } = await forward()
+    fireEvent.submit(form())
+    fireEvent.submit(form())
+    expect(within(form()).getByText(/will be sent once it’s here/)).toBeTruthy()
+    expect(sendButton(form()).disabled).toBe(true)
+    expect(outbox.items).toHaveLength(0)
+    type(form(), 'Subject', 'Fwd: The lease')
+    await answer(body(words))
+    expect(desk.getState().stack).not.toContain(id)
+    expect(added).toHaveBeenCalledOnce()
+    const { message } = outbox.items[0]!
+    expect(message).toMatchObject({ to: 'sam@example.org', subject: 'Fwd: The lease' })
+    expect(message.text).toMatch(/^See below/)
+    expect(message.text).toContain(words)
+    act(() => void reopen(message.sendId))
+    expect(text(form())).toContain(words)
+    expect(within(form()).queryByText(/forwarded text/)).toBeNull()
+    off()
+  })
+
+  it('Don’t send yet stops the wait: the text comes, and nothing is sent', async () => {
+    const { id, form } = await forward()
+    fireEvent.submit(form())
+    press(form(), 'Don’t send yet')
+    await answer(body(words))
+    expect(outbox.items).toHaveLength(0)
+    expect(desk.getState().stack).toContain(id)
+    expect(text(form())).toContain(words)
+    expect(sendButton(form()).disabled).toBe(false)
+  })
+
+  it('not to be had: it says so, sends nothing, and Try again gets it', async () => {
+    const { id, form } = await forward()
+    fireEvent.submit(form())
+    await answer(new TypeError('offline'))
+    expect(within(form()).getByText(/couldn’t get the text.*Check your internet/)).toBeTruthy()
+    expect(screen.getByText(/^Not sent\. Mail couldn’t get/)).toBeTruthy()
+    expect(outbox.items).toHaveLength(0)
+    press(form(), 'Try again')
+    expect(within(form()).getByText('Getting the forwarded text')).toBeTruthy()
+    // The service answers, but couldn't read it: its first words are never passed off as the whole.
+    await answer(body(null, false))
+    expect(within(form()).getByText(/Check your internet/)).toBeTruthy()
+    // Send asks again too, and goes once it is here.
+    fireEvent.submit(form())
+    expect(within(form()).getByText(/will be sent once/)).toBeTruthy()
+    await answer(body(words))
+    expect(desk.getState().stack).not.toContain(id)
+    expect(outbox.items[0]!.message.text).toContain(words)
+  })
+
+  it('Send without it sends what was typed, only when asked', async () => {
+    const { form } = await forward()
+    await answer(new TypeError('offline'))
+    press(form(), 'Send without it')
+    expect(outbox.items).toHaveLength(1)
+    expect(outbox.items[0]!.message.text.trim()).toBe('See below')
+  })
+
+  it('its message filed or deleted elsewhere while it loads: says it is no longer in Mail', async () => {
+    vi.stubGlobal('fetch', (url: string) => (String(url).endsWith('/bodies')
+      ? new Promise<Response>(ok => asks.push(r => ok(r as Response)))
+      : Promise.resolve(Response.json({ me: null, threads: [], next: null }))))
+    const { form } = await forward()
+    act(() => mergeThreads([], ['t-fwd']))
+    await answer(body(words))
+    expect(within(form()).getByText(/no longer in Mail/)).toBeTruthy()
+    press(form(), 'Try again')
+    await settle()
+    expect(within(form()).getByText(/no longer in Mail/)).toBeTruthy()
+    expect(text(form())).toBe('See below')
+  })
+
+  it('one whose text its server no longer gives is not forwarded as its first words', async () => {
+    const { form } = await forward()
+    await answer(body(null))
+    expect(within(form()).getByText(/no longer gives the text/)).toBeTruthy()
+    expect(within(form()).queryByRole('button', { name: 'Try again' })).toBeNull()
+    // Nor once its thread is loaded again.
+    act(() => mergeThreads([thread()]))
+    expect(text(form())).toBe('See below')
+  })
+
+  it('a draft closed before the text came says so when opened again, and can have it', async () => {
+    const first = await forward()
+    act(() => desk.close(first.id))
+    await waitFor(() => expect(drafts.items).toHaveLength(1))
+    await answer(body(words))
+    const again = open(`draft:${drafts.items[0]!.id}`)
+    expect(text(again.form())).toBe('See below')
+    expect(within(again.form()).getByText(/you’re forwarding isn’t included/)).toBeTruthy()
+    press(again.form(), 'Include it')
+    await settle()
+    expect(text(again.form())).toContain(words)
+    act(() => desk.close(again.id))
+    await settle()
+    const whole = open(`draft:${drafts.items[0]!.id}`)
+    expect(text(whole.form())).toContain(words)
+    expect(within(whole.form()).queryByText(/you’re forwarding/)).toBeNull()
+  })
+
+  it('closed with only To changed, the text come or not: kept whole, or said to be without it, never half of it', async () => {
+    for (const came of [true, false]) {
+      const first = open('forward:t-fwd')
+      type(first.form(), 'To', 'sam@example.org')
+      if (came) await answer(body(words))
+      act(() => desk.close(first.id))
+      await waitFor(() => expect(drafts.items.map(d => [d.to, d.open])).toEqual([['sam@example.org', false]]))
+      if (!came) await answer(body(words))
+      const again = open(`draft:${drafts.items[0]!.id}`)
+      if (!came) {
+        expect(text(again.form())).toBe('')
+        fireEvent.submit(again.form())
+        expect(outbox.items).toHaveLength(0)
+        press(again.form(), 'Include it')
+        await settle()
+      }
+      expect(within(again.form()).queryByText(/you’re forwarding/)).toBeNull()
+      expect(text(again.form())).toContain(words)
+      fireEvent.submit(again.form())
+      const { message } = outbox.items[0]!
+      expect(message.text).toContain(words)
+      expect(message.html).toContain(words)
+      await waitFor(() => expect(drafts.items[0]!.html).toBe(message.html))
+      outbox.takeBack(message.sendId)
+      await drafts.remove(drafts.items[0]!.id)
+      act(() => mergeThreads([], ['t-fwd']))
+      act(() => mergeThreads([thread()]))
+    }
+  })
+
+  it('a draft kept without it still names its message: another come to the conversation before it closed isn’t taken for it', async () => {
+    const first = await forward()
+    const newer = { id: 'm-new', from: 'tess', to: ['me'], at: '2026-12-19T02:00:00Z', body: 'Not this', loaded: true }
+    act(() => mergeThreads([{ ...thread(), messages: [...thread().messages, newer] }]))
+    act(() => desk.close(first.id))
+    await waitFor(() => expect(drafts.items).toHaveLength(1))
+    await answer(body(words))
+    const again = open(`draft:${drafts.items[0]!.id}`)
+    press(again.form(), 'Include it')
+    await settle()
+    expect(text(again.form())).toContain(words)
+    expect(text(again.form())).not.toContain('Not this')
+  })
+
+  it('a draft kept without it finds its message again in whichever thread of the conversation holds it', async () => {
+    const other = { ...thread(), id: 't-first', conversation: 't-first', messages: [{ id: 'm-first', from: 'tess', to: ['me'], at: '2026-12-18T01:00:00Z', body: 'Before it', loaded: true }] }
+    act(() => mergeThreads([other, { ...thread(), conversation: 't-first' }]))
+    const first = open('forward:t-first')
+    await write(first.form(), 'See below')
+    act(() => desk.close(first.id))
+    await waitFor(() => expect(drafts.items).toHaveLength(1))
+    await answer(body(null, false))
+    // After a restart neither thread is here: each is asked for by its own id.
+    act(() => mergeThreads([], ['t-first', 't-fwd']))
+    const bodies = globalThis.fetch
+    const json = (id: string, m: string) => ({ id, conversation: 't-first', subject: 'Lease', mailbox: 'inbox', quiet: null, unread: false, flagged: false, hasAttachments: false, messageCount: 1,
+      latest: { id: m, from: null, to: [], at: '2026-12-19T01:00:00Z', snippet: 'The whole' },
+      messages: [{ id: m, from: { email: 'tess@harbourside.example', name: 'Tess Calder' }, to: [], at: '2026-12-19T01:00:00Z', snippet: 'The whole' }] })
+    const held = [json('t-first', 'm-first'), json('t-fwd', 'm-fwd')]
+    vi.stubGlobal('fetch', (url: string) => (String(url).endsWith('/bodies') ? bodies(url) : Promise.resolve(Response.json({ me: null, threads: held.filter(t => url.endsWith(`=${t.id}`)), next: null }))))
+    const again = open(`draft:${drafts.items[0]!.id}`)
+    press(again.form(), 'Include it')
+    await settle()
+    await answer(body(words))
+    expect(text(again.form())).toContain(words)
+    act(() => mergeThreads([], ['t-first']))
+  })
+
+  it('a draft kept without it says so though what was typed holds a quote of its own', async () => {
+    const first = await forward()
+    await act(async () => {
+      first.form().querySelector('.ProseMirror')!.innerHTML = '<p>See below</p><blockquote><p>What Sam said</p></blockquote>'
+      await new Promise(r => setTimeout(r, 50))
+    })
+    act(() => desk.close(first.id))
+    await waitFor(() => expect(drafts.items).toHaveLength(1))
+    expect(drafts.items[0]!.html).toContain('<blockquote')
+    const again = open(`draft:${drafts.items[0]!.id}`)
+    fireEvent.submit(again.form())
+    expect(outbox.items).toHaveLength(0)
+    expect(within(again.form()).getByText(/you’re forwarding isn’t included/)).toBeTruthy()
+    press(again.form(), 'Include it')
+    await answer(body(words))
+    act(() => desk.close(again.id))
+    await settle()
+    const whole = open(`draft:${drafts.items[0]!.id}`)
+    expect(within(whole.form()).queryByText(/you’re forwarding/)).toBeNull()
+    fireEvent.submit(whole.form())
+    expect(outbox.items[0]!.message.text).toContain(words)
+  })
+
+  it('Undo takes back what was typed, never the forwarded text that came meanwhile', async () => {
+    const { form } = await forward()
+    await answer(body(words))
+    const editor = form().querySelector<HTMLElement>('.ProseMirror')!
+    for (let i = 0; i < 4; i++) fireEvent.keyDown(editor, { key: 'z', code: 'KeyZ', keyCode: 90, ctrlKey: true })
+    expect(text(form())).not.toContain('See below')
+    expect(text(form())).toContain(words)
+  })
+
+  it('a draft kept without it finds its message filed on another device meanwhile, under a new id, in its conversation', async () => {
+    const messageId = '<lease@harbourside.example>'
+    const other = { ...thread(), id: 't-first', conversation: 't-first', messages: [{ id: 'm-first', from: 'tess', to: ['me'], at: '2026-12-18T01:00:00Z', body: 'Before it', loaded: true }] }
+    act(() => mergeThreads([other, { ...thread({ messageId }), conversation: 't-first' }]))
+    const first = open('forward:t-first')
+    await write(first.form(), 'See below')
+    act(() => desk.close(first.id))
+    await waitFor(() => expect(drafts.items).toHaveLength(1))
+    await answer(body(null, false))
+    act(() => mergeThreads([{ ...thread({ id: 'm-filed', messageId, body: words, loaded: true }), id: 't-filed', conversation: 't-first' }], ['t-fwd']))
+    const again = open(`draft:${drafts.items[0]!.id}`)
+    press(again.form(), 'Include it')
+    await settle()
+    expect(text(again.form())).toContain(words)
+    expect(text(again.form())).not.toContain('Before it')
+    act(() => mergeThreads([], ['t-first', 't-filed']))
+  })
+
+  it('a draft kept without it isn’t sent so by Send, only by Send without it', async () => {
+    const first = await forward()
+    fireEvent.submit(first.form())
+    act(() => desk.close(first.id))
+    await waitFor(() => expect(drafts.items).toHaveLength(1))
+    const again = open(`draft:${drafts.items[0]!.id}`)
+    fireEvent.submit(again.form())
+    expect(outbox.items).toHaveLength(0)
+    expect(screen.getByText('Not sent. Choose Include it or Send without it.')).toBeTruthy()
+    press(again.form(), 'Send without it')
+    expect(outbox.items).toHaveLength(1)
+  })
+
+  it('a text too long to be kept whole: says so, or as it goes when Send waited for it', async () => {
+    const cut = 'Only the first 100,000 characters of the forwarded message’s text are included.'
+    const first = await forward()
+    const second = await forward()
+    fireEvent.submit(first.form())
+    await answer(body('x'.repeat(100_000)))
+    expect(outbox.items).toHaveLength(1)
+    expect(within(second.form()).getByText(cut)).toBeTruthy()
+    expect(screen.getAllByText(cut)).toHaveLength(2)
+  })
+
+  it('a window opened before its mail is here gets the message by its thread, then its text, and then knows its files', async () => {
+    act(() => mergeThreads([], ['t-fwd']))
+    const bodies = globalThis.fetch
+    const json = { id: 't-fwd', subject: 'Lease', mailbox: 'inbox', quiet: null, unread: false, flagged: false, hasAttachments: false, messageCount: 1,
+      latest: { id: 'm-fwd', from: null, to: [], at: '2026-12-19T01:00:00Z', snippet: 'The whole' },
+      messages: [{ id: 'm-fwd', from: { email: 'tess@harbourside.example', name: 'Tess Calder' }, to: [], at: '2026-12-19T01:00:00Z', snippet: 'The whole' }] }
+    vi.stubGlobal('fetch', (url: string) => (String(url).endsWith('/bodies') ? bodies(url) : Promise.resolve(Response.json({ me: null, threads: [json], next: null }))))
+    const { form } = await forward()
+    await settle()
+    expect(field(form(), 'Subject').value).toBe('Fwd: Lease')
+    expect(text(form())).toBe('See below')
+    await answer(body(words))
+    expect(text(form())).toContain(words)
+    expect(within(form()).queryByText(/you’re forwarding/)).toBeNull()
+  })
+
+  it('closing the window while it waits sends nothing, says so, and keeps the draft', async () => {
+    const { id, form } = await forward()
+    fireEvent.submit(form())
+    act(() => desk.close(id))
+    await waitFor(() => expect(drafts.items).toHaveLength(1))
+    expect(screen.getByText('Not sent. The message is in Drafts.')).toBeTruthy()
+    await answer(body(words))
+    expect(outbox.items).toHaveLength(0)
+    expect(drafts.items[0]!.html).toContain('See below')
+  })
+
+  it('attachments: says they aren’t included, beside the text', async () => {
+    const files = THREADS.flatMap(t => t.messages).find(m => m.attachments?.length)!.attachments!
+    act(() => mergeThreads([thread({ attachments: [files[0]!] })]))
+    const { form } = await forward()
+    await answer(body(words))
+    expect(within(form()).getByText('The forwarded message’s attachment isn’t included.')).toBeTruthy()
+    fireEvent.submit(form())
+    expect(outbox.items).toHaveLength(1)
+  })
+
+  it('attachments known only once it has gone: said then, with Undo still there', async () => {
+    const files = THREADS.flatMap(t => t.messages).find(m => m.attachments?.length)!.attachments!
+    const { form } = await forward()
+    fireEvent.submit(form())
+    act(() => mergeThreads([thread({ attachments: [files[0]!, { ...files[0]!, id: 'a-2' }] })]))
+    await answer(body(words))
+    expect(outbox.items).toHaveLength(1)
+    expect(screen.getByText('The forwarded message’s attachments aren’t included.')).toBeTruthy()
+  })
+
+  it('a reply doesn’t wait for its quote', async () => {
+    const { form } = open('reply:t-fwd')
+    await write(form(), 'Yes')
+    expect(within(form()).queryByText(/Getting/)).toBeNull()
+    fireEvent.submit(form())
+    expect(outbox.items).toHaveLength(1)
+  })
+})
