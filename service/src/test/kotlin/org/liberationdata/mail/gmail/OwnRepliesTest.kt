@@ -5,6 +5,7 @@ import com.fasterxml.jackson.module.kotlin.readValue
 import com.sun.net.httpserver.HttpServer
 import org.liberationdata.mail.store.AccountNode
 import org.liberationdata.mail.store.MailStore
+import org.liberationdata.mail.store.MessageNode
 import java.net.InetSocketAddress
 import java.nio.file.Files
 import java.util.Collections
@@ -117,6 +118,14 @@ class OwnRepliesTest {
     @Test
     fun `a reply that arrives with the message it answers still counts`() {
         arrive(emptyList(), listOf(msg("g1", "t1", 1000, rosemary, "me@work.example"), msg("g2", "t1", 2000, "me@home.example", rosemary)))
+        assertEquals(listOf("g2: UNREAD"), marked)
+    }
+
+    @Test
+    fun `a reply that arrives during a first sync counts, though what it answers is only listed yet`() {
+        val before = MessageNode(id = Ids.message(work, "g1"), account = work, providerId = "g1", threadId = Ids.thread(work, "t1"), listOrder = 0, listedIn = "1")
+        store.saveStubs(work, listOf(before))
+        arrive(emptyList(), listOf(msg("g2", "t1", 2000, "me@home.example", rosemary), msg("f1", "t3", 2000, "me@home.example", rosemary)))
         assertEquals(listOf("g2: UNREAD"), marked)
     }
 

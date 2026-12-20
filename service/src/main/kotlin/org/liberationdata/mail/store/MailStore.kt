@@ -635,6 +635,10 @@ class MailStore(private val file: Path) : AutoCloseable {
     /** How many [unfetched] there are. */
     fun unfetchedCount(account: String): Long = count("MATCH (m:Message) WHERE m.account = \$a AND m.fetched IS NULL RETURN count(m)", mapOf("a" to account))
 
+    /** Those of [threadIds] with a message listed and not yet fetched ([unfetched]). */
+    fun threadsToCome(threadIds: Set<String>): Set<String> =
+        ids("UNWIND \$ids AS tid MATCH (m:Message {threadId: tid}) WHERE m.fetched IS NULL RETURN DISTINCT m.threadId", threadIds.toList()).toSet()
+
     /** Messages of [account] the listing [run] didn't see (node ids). */
     fun unlisted(account: String, run: String): List<String> = pm.query(
         QuerySpecification.withStatement(
