@@ -61,7 +61,32 @@ describe('lockAxis', () => {
     expect(g.spent).toBeNull()
     expect(g.dx).toBe(-42)
   })
-  it('a spent gesture that turns the other way, or down, is a new one at once', () => {
+  it('a spent glide whose steps come two at once, or out of order, is still the old gesture', () => {
+    const row = {}
+    const next = {}
+    const g = newGesture()
+    lockAxis(g, -20, 0, 0, row)
+    lockAxis(g, -20, 0, 16, row)
+    spend(g, -1)
+    // A frame's travel in two events at one time, one a little back, then the glide goes on as before.
+    for (const [t, d] of [[24, -10], [24, -10], [40, -20], [39, -1], [56, -19], [72, -19], [88, -18]] as const) expect(lockAxis(g, d, 0, t, next)).toBe('x')
+    expect(g.row).toBe(row)
+    expect(g.spent).not.toBeNull()
+  })
+  it('a spent gesture is over 2.5 s after it committed: the next step across starts a swipe', () => {
+    const row = {}
+    const next = {}
+    const g = newGesture()
+    lockAxis(g, -40, 0, 0, row)
+    lockAxis(g, -40, 0, 16, row)
+    spend(g, -1)
+    lockAxis(g, -20, 0, 2000, next)
+    expect(g.row).toBe(row)
+    lockAxis(g, -10, 0, 2600, next)
+    expect(g.spent).toBeNull()
+    expect(g.row).toBe(next)
+  })
+  it('a spent gesture that turns the other way is a new one at once', () => {
     const row = {}
     const g = newGesture()
     lockAxis(g, -40, 0, 0, row)
@@ -69,8 +94,20 @@ describe('lockAxis', () => {
     spend(g, -1)
     lockAxis(g, 20, 0, 32, row)
     expect(g.spent).toBeNull()
+  })
+  it('a spent gesture scrolls at once, and stays spent: its glide may go down too', () => {
+    const row = {}
+    const next = {}
+    const g = newGesture()
+    lockAxis(g, -40, 0, 0, row)
+    lockAxis(g, -40, 0, 16, row)
     spend(g, -1)
-    expect(lockAxis(g, 0, 30, 48, row)).toBe('y')
+    expect(lockAxis(g, -30, 10, 32, row)).toBe('x')
+    // A notch down and none across (mousetouch glides each axis on its own), then the glide goes on across.
+    expect(lockAxis(g, 0, 50, 48, next)).toBe('y')
+    expect(g.spent).not.toBeNull()
+    for (const [t, d] of [[64, -26], [200, -50], [216, -20], [232, -18]] as const) expect(lockAxis(g, d, 0, t, next)).toBe('x')
+    expect(g.row).toBe(row)
   })
 
   it('a pause starts a new gesture', () => {

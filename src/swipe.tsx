@@ -31,10 +31,13 @@ import type { PointerEvent as ReactPointerEvent, ReactNode } from 'react'
  * then the next row took the rest. Speed does: a step is the travel since the last, so size over time is steady even
  * when the steps are not, and a glide only ever slows. Fingers starting again start from rest and speed up, so a new
  * swipe is one that goes RISE times faster than the slowest since the commit, RISE_STEPS steps in a row (or turns the
- * other way, or down); its slow first steps count. Tuned against modelled Magic Mouse and laptop glides with stalls
- * (swipeGlide.dom.test.tsx): at RISE 2 a gentle second swipe after a fast one could stay dead in whole-notch scrolling,
- * at 1.3 a glide with uneven timing could move the next row. A second swipe moves within about its first four steps,
- * a frame or two later than one on a list at rest, however soon after the first.
+ * other way); its slow first steps count. A step more down than across scrolls, and the rest stays spent: mousetouch
+ * glides down as well as across if the swipe drifted, and in whole notches a frame can come with a notch down only.
+ * Speed is over the real time between steps (a frame is 8 ms at 120 Hz). Tuned against modelled Magic Mouse and
+ * laptop glides with stalls, the page at 60 and 120 Hz (swipeGlide.dom.test.tsx): at RISE 2 a gentle second swipe
+ * after a fast one could stay dead in whole-notch scrolling, at 1.3 a glide with uneven timing could move the next row.
+ * A second swipe moves within about its first four steps, a frame or two later than one on a list at rest, however
+ * soon after the first; only a very short, gentle one in whole notches (two notches and a short glide) can stay dead.
  *
  * Check from time to time whether either has improved, and if so let only fingers move a row:
  *   - Chromium exposing a wheel event's phase (began / changed / ended / momentum) to pages, as macOS gives apps
@@ -75,7 +78,7 @@ const WHEEL_END_MS = 120 // a trackpad swipe ends when its wheel events stop thi
 const RISE = 1.5
 const RISE_STEPS = 2
 const SPENT_MAX_MS = 2500 // ...or once this long has gone by since: no glide lasts longer (mousetouch's longest is about 2.3 s)
-const MIN_DT = 16 // ms: the shortest time a step is taken to cover (a frame), so two at once don't read as a burst of speed
+const MIN_DT = 4 // ms: a step less than this after the last (two at once, or a time out of order) is part of it, not a burst of speed
 const GLIDE_STEPS = 4 // this many steps in a row, each a steady fraction of the last, are a glide, not fingers
 const LINE_PX = 16 // a wheel that counts in lines (a tilt wheel): px per line
 const MAX_STEP = 40 // px: one wheel step counts in full up to this...
@@ -152,14 +155,19 @@ export function spend(g: Gesture, dir: number) {
  * Whether a step of a spent gesture starts a new swipe. Fingers start from rest and speed up; a glide only slows,
  * however unevenly its steps come (each is the travel since the last, so its speed, size over time, is steady when
  * its sizes are not). So a new swipe is one that goes RISE times faster than the slowest since the commit, for
- * RISE_STEPS steps in a row. Going the other way, or down, starts one at once: a glide does neither.
+ * RISE_STEPS steps in a row. Going the other way starts one at once: a glide never does. (A step more down than
+ * across never gets here: see lockAxis.)
  */
 function startsAgain(g: Gesture, s: Spent, dx: number, dy: number, raw: number, now: number, dt: number) {
-  if (now - s.at > SPENT_MAX_MS || raw * s.dir < 0 || (Math.abs(dy) >= 4 && Math.abs(dy) > Math.abs(raw))) {
+  if (now - s.at > SPENT_MAX_MS || raw * s.dir < 0) {
     s.carry = { dx: 0, ax: 0, ay: 0, n: 0 }
     return true
   }
   if (!raw) return false
+  if (dt < MIN_DT) {
+    s.carry = { dx: s.carry.dx + dx, ax: s.carry.ax + Math.abs(dx), ay: s.carry.ay + Math.abs(dy), n: s.carry.n + 1 }
+    return false
+  }
   // Over this step and the one before, so a step that came early or late doesn't read as a change of speed.
   const speed = (Math.abs(raw) + g.lastD) / (dt + g.lastDt)
   if (debugSwipe()) console.debug(`[swipe] spent t=${Math.round(now)} dx=${raw} speed=${speed.toFixed(2)} slowest=${s.floor.toFixed(2)} rising=${s.rising}`)
@@ -178,14 +186,19 @@ function startsAgain(g: Gesture, s: Spent, dx: number, dy: number, raw: number, 
  * null while still undecided. `raw`: the step across before wheelStep.
  */
 export function lockAxis(g: Gesture, dx: number, dy: number, now: number, row: object | null, raw = dx): 'x' | 'y' | null {
-  const dt = Math.max(MIN_DT, now - g.last)
+  // Spent, a step more down than across scrolls, and is not a step across for the speed: the glide may go down too.
+  if (g.spent && Math.abs(dy) > Math.abs(raw)) return 'y'
+  // The real time since the last step: a frame is 8 ms at 120 Hz, and taking it as more halves a glide's speed in the
+  // steps that came alone, so one that came with two device steps in it read as a new swipe.
+  const dt = now - g.last
   if (g.spent ? startsAgain(g, g.spent, dx, dy, raw, now, dt) : now - g.last > WHEEL_END_MS) {
     // A swipe that started on the slow steps before it counts them.
     const { dx: cdx, ax, ay, n } = g.spent?.carry ?? { dx: 0, ax: 0, ay: 0, n: 0 }
     Object.assign(g, newGesture(), { row, dx: cdx, ax, ay, n })
   }
-  g.last = now
-  if (raw) {
+  g.last = Math.max(g.last, now)
+  if (raw && dt < MIN_DT) g.lastD += Math.abs(raw)
+  else if (raw) {
     g.lastD = Math.abs(raw)
     g.lastDt = dt
   }
