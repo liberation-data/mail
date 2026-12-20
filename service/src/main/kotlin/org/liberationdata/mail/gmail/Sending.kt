@@ -345,9 +345,9 @@ class OnceOutbox(
         internal fun pressed(request: SendRequest): Long? =
             runCatching { request.draft?.let { store?.draft(it) } }.getOrNull()?.takeIf { it.sendId == request.sendId }?.pressedAt
 
-        private fun keep(account: String, request: SendRequest, state: String, id: String? = null, digest: String? = request.digest(account), at: Long = clock()) {
+        private fun keep(account: String, request: SendRequest, state: String, id: String? = null, digest: String? = request.digest(account), since: Long? = null) {
             val sendId = request.sendId ?: return
-            val node = SendNode(SendNode.idOf(account, sendId), account, sendId, state, request.draft, id, at, digest, request.attachments.takeIf { it.isNotEmpty() })
+            val node = SendNode(SendNode.idOf(account, sendId), account, sendId, state, request.draft, id, clock(), digest, request.attachments.takeIf { it.isNotEmpty() }, since)
             store?.saveSend(node, if (state == SendNode.SENT) request.asDraft(node.id, account) else null)
             // Not only in the store: that keeps nothing for an account signed out of meanwhile.
             memory[node.id] = node
@@ -367,7 +367,7 @@ class OnceOutbox(
             try {
                 val before = known(account, request.sendId.orEmpty())?.takeIf { it.account == account && it.state == SendNode.LEFT }
                 val digest = request.digest(account)
-                keep(account, request, SendNode.LEFT, digest = if (before == null || before.digest == digest) digest else SendNode.SEVERAL, at = before?.at ?: clock())
+                keep(account, request, SendNode.LEFT, digest = if (before == null || before.digest == digest) digest else SendNode.SEVERAL, since = before?.since ?: before?.at ?: clock())
             } catch (e: Exception) {
                 throw NotSentException("Nothing was sent: Mail couldn't write to its store on this computer. Check that its disk has room, then try again.")
             }
@@ -472,7 +472,7 @@ class OnceOutbox(
             from = known?.account ?: account
             lost = known?.state == SendNode.LEFT
             if (lost || (known == null && request.retry)) {
-                look = lookFor(account, request, known?.at ?: outcomes.pressed(request) ?: (clock() - keep.toMillis()))
+                look = lookFor(account, request, known?.let { it.since ?: it.at } ?: outcomes.pressed(request) ?: (clock() - keep.toMillis()))
                 look.id?.let { outcomes.taken(account, request, it, digest = known?.digest) }
                 if (known == null && look.id == null && !look.clear) {
                     lost = true

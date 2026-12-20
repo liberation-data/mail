@@ -486,7 +486,7 @@ data class SendNode(
     val draft: String? = null,
     /** The sent message's provider id, once known. */
     val providerId: String? = null,
-    /** When it came to [state], epoch millis; for [LEFT], when it first did: an earlier try is looked for since then. */
+    /** When it came to [state], epoch millis. */
     val at: Long,
     /**
      * A hash of what was handed over ([digestOf]), to tell whether the message was changed since; [SEVERAL] when different
@@ -495,6 +495,8 @@ data class SendNode(
     val digest: String? = null,
     /** The files on it ([OutgoingFileNode]), kept while it may still be sent or its copy made in Sent: any [state] but [FILED]. */
     val files: List<String>? = null,
+    /** For [LEFT]: when it was first handed over, epoch millis, however often since: an earlier try is looked for back to then. Null before Mail kept this. */
+    val since: Long? = null,
 ) {
     /** The server took it. */
     val went: Boolean get() = state == SENT || state == FILED
