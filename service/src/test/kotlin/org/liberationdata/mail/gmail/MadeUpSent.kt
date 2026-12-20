@@ -24,6 +24,9 @@ class MadeUpSent {
     /** Listed, and gone by the time they are read. */
     val vanished: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
 
+    /** How long each takes to read. */
+    @Volatile var slowMillis = 0L
+
     /** The messages whose headers were read, in turn. */
     val read = CopyOnWriteArrayList<String>()
 
@@ -59,6 +62,7 @@ class MadeUpSent {
         }
         val m = held.firstOrNull { path.endsWith("/messages/${it.id}") && it.id !in vanished } ?: return null
         read += m.id
+        Thread.sleep(slowMillis)
         val wanted = asked.filter { it.first == "metadataHeaders" }.map { it.second.lowercase() }
         return mapOf(
             "id" to m.id, "threadId" to "t${m.id}", "labelIds" to m.labels, "internalDate" to "${m.at}",

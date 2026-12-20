@@ -17,6 +17,8 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 
+private const val ID = "0b5b1a52-6c6e-4c1f"
+
 /** Sending through a made-up Gmail on localhost, which records every request. */
 class SendingTest {
     private val json = jacksonObjectMapper()
@@ -96,6 +98,9 @@ class SendingTest {
         return GmailOutbox(gmail, store, sent = { woken.incrementAndGet() }, within = within)
     }
 
+    /** Looks for the message sent as [ID], tried since [since]. */
+    private fun look(since: Long = System.currentTimeMillis()) = outbox().findSent(acct, reply().copy(sendId = ID), since)
+
     private fun sentMessage(i: Int = 0) = String(Base64.getUrlDecoder().decode(sends[i]["raw"] as String))
 
     private fun reply() = SendRequest(
@@ -118,10 +123,53 @@ class SendingTest {
     }
 
     @Test
-    fun `a message carries its own Message-ID from its send id, and is found by it`() {
+    fun `a message carries its send id, and a Message-ID from it, and is found though Gmail gave it another`() {
         outbox().send(acct, reply().copy(sendId = "0b5b1a52-6c6e-4c1f"))
         assertTrue("\r\nMessage-ID: <0b5b1a52-6c6e-4c1f.mail@example.com>\r\n" in sentMessage())
-        assertEquals("sent1", outbox().findSent(acct, "0b5b1a52-6c6e-4c1f"))
+        assertTrue("\r\nX-Send-ID: 0b5b1a52-6c6e-4c1f\r\n" in sentMessage())
+        assertEquals(Look("sent1"), look())
+    }
+
+    @Test
+    fun `a message sent is looked for page by page, the newest first, the Trash too, and no further back than its first try`() {
+        val now = System.currentTimeMillis()
+        val day = 86_400_000L
+        // The one before the first try isn't it, whatever it carries, and nothing before that is read.
+        sent.hold("older", "X-Send-ID: $ID\r\n", at = now - 3 * day)
+        sent.hold("before", at = now - 2 * day)
+        sent.hold("mine", "X-Send-ID: $ID\r\n", labels = listOf("SENT", "TRASH"), at = now - day / 2)
+        repeat(60) { sent.hold("other$it", at = now) }
+        assertEquals(Look("mine"), look(now - day))
+        assertEquals(61, sent.read.size)
+        // A clock an hour out.
+        assertEquals(Look("mine"), look(now - day / 2 + 3_000_000))
+        sent.vanished += "mine"
+        sent.read.clear()
+        // Gone as it was read: whether that was it can't be told.
+        assertEquals(Look(whole = false), look(now - day))
+        assertEquals("before", sent.read.last())
+    }
+
+    @Test
+    fun `not there is said only when all that was sent since was read`() {
+        repeat(99) { sent.hold("other$it") }
+        assertEquals(Look(), look())
+        sent.hold("a draft still", "X-Send-ID: $ID\r\n", labels = listOf("SENT", "DRAFT"))
+        assertEquals(Look(), look())
+        sent.hold("one more")
+        assertEquals(Look(whole = false), look())
+        assertEquals(GmailClient.SENT_MOST, sent.read.takeLast(100).distinct().size)
+    }
+
+    @Test
+    fun `what can't be read in time isn't said to be looked through, and not asked at all is a failure`() {
+        repeat(9) { sent.hold("other$it") }
+        sent.slowMillis = 100
+        outbox()
+        val gmail = GmailClient(OAuthToken(dir.resolve("token.json")), RateLimiter(1e6, burst = 1e6), base = "http://127.0.0.1:${server.address.port}/gmail")
+        fun within(millis: Long) = gmail.findSent(ID, "<$ID.mail@example.com>", 0, System.nanoTime() + millis * 1_000_000)
+        assertEquals(Look(whole = false), within(400))
+        assertFailsWith<SendTooSlowException> { within(0) }
     }
 
     @Test
@@ -152,7 +200,7 @@ class SendingTest {
     fun `a send that can't connect surely didn't go, and the next try sends it with nothing looked for or asked`() {
         val inner = outbox()
         inner.send(acct, reply())
-        val once = OnceOutbox(inner, find = { _, _ -> error("not needed") })
+        val once = OnceOutbox(inner, find = { _, _, _ -> error("not needed") })
         val request = reply().copy(inReplyTo = null, sendId = "0b5b1a52-6c6e-4c1f")
         val port = server.address.port
         server.stop(0)

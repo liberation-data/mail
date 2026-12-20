@@ -2,6 +2,7 @@ package org.liberationdata.mail.api
 
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import com.fasterxml.jackson.module.kotlin.readValue
+import org.liberationdata.mail.gmail.Look
 import org.liberationdata.mail.gmail.GmailException
 import org.liberationdata.mail.gmail.Ids
 import org.liberationdata.mail.gmail.OnceOutbox
@@ -80,7 +81,7 @@ class ApiSendTest {
 
     @Test
     fun `a retry that only finds an earlier try's message says it had gone already`() {
-        val port = serve(outbox = OnceOutbox(outbox, find = { _, _ -> null }))
+        val port = serve(outbox = OnceOutbox(outbox, find = { _, _, _ -> Look() }))
         assertEquals(200 to mapOf<String, Any?>("id" to "sent1"), post(port))
         assertEquals(200 to mapOf<String, Any?>("id" to "sent1", "already" to true), post(port, body = message.replace("}", ""","retry":true}""")))
         assertEquals(1, sent.size)
@@ -158,7 +159,7 @@ class ApiSendTest {
     fun `an address the server turned down, with an earlier try that may have gone, is told and not logged`() {
         val logged = Collections.synchronizedList(mutableListOf<String>())
         val port = ServerSocket(0).use { it.localPort }
-        val refused = OnceOutbox({ _, _ -> throw fails!! }, find = { _, _ -> null })
+        val refused = OnceOutbox({ _, _ -> throw fails!! }, find = { _, _, _ -> Look() })
         servers += ApiServer(store, null, port, outbox = refused, secret = secret, log = { logged += it }).also { it.start() }
         fails = SendUncertainException("the connection to iCloud Mail was lost while sending")
         post(port)

@@ -856,7 +856,7 @@ export interface Outgoing {
 
 /**
  * The outcome of a send. Not sent: `error` says why, for the person. `uncertain`: Gmail may have sent it before its
- * answer was lost, so it shouldn't simply be sent again. `looked`: it was looked for and isn't in Sent, so only the
+ * answer was lost, so it shouldn't simply be sent again. `looked`: it was looked for and not found in Sent, so only the
  * person can say whether to send it. `already`: an earlier try had sent it; `draft`: the draft of its own that what has
  * been changed since is kept in.
  */

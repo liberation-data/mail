@@ -10,6 +10,7 @@ import org.liberationdata.mail.gmail.GmailDrafts
 import org.liberationdata.mail.gmail.GmailOutbox
 import org.liberationdata.mail.gmail.OwnReplies
 import org.liberationdata.mail.gmail.Ids
+import org.liberationdata.mail.gmail.Look
 import org.liberationdata.mail.gmail.OnceOutbox
 import org.liberationdata.mail.gmail.Outbox
 import org.liberationdata.mail.gmail.SendRequest
@@ -479,7 +480,7 @@ class Accounts(
         val service = Presets.label(settings)
         // Sent over SMTP, its copy kept in Sent; each message once, as Gmail's (a lost answer looked for in Sent).
         val imapOutbox = ImapOutbox(connection, store, id, nameFor = ::nameOf, log = log, syncSoon = { syncNow.offer(Unit) }, outcomes = outcomes, filesOf = outgoing::forSending)
-        val outbox = OnceOutbox(imapOutbox, imapOutbox::findSent, service = service, outcomes = outcomes)
+        val outbox = OnceOutbox(imapOutbox, { a, r, _ -> Look(imapOutbox.findSent(a, r.sendId.orEmpty())) }, service = service, outcomes = outcomes)
         // Push: a second connection of its own, waiting in IDLE on the Inbox, that wakes the sync when mail comes.
         val idleConnection = ImapConnection(settings, { signIns.get(entry.secretName) }, readTimeoutMillis = ImapIdle.READ_TIMEOUT_MILLIS)
         val idle = ImapIdle(idleConnection, wake = { syncNow.offer(Unit) }, log = log, renewMillis = idleRenewMillis)

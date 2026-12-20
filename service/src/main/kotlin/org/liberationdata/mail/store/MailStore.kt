@@ -316,12 +316,14 @@ class MailStore(private val file: Path) : AutoCloseable {
      * Keeps [d] as given, in place of what was kept under its id (a field left empty is emptied), when it is newer: its
      * [DraftNode.rev] greater than the kept one's. Gives what is kept after: [d], or the newer one that stays. Keeping it
      * lifts a Discard's tombstone (Undo; the caller checks its revision first, [draftTombstone]), never a send's. What
-     * was noted of the message it answers stays, or is noted now if that one left before it was first kept.
+     * was noted of the message it answers stays, or is noted now if that one left before it was first kept; so does when Send was
+     * first pressed on it, noted as a draft without a send id, or its very first revision, has one.
      */
     fun saveDraftIfNewer(d: DraftNode): DraftNode = transaction {
         val kept = draft(d.id)
+        val pressedAt = if (d.sendId == null) null else if (kept?.sendId == d.sendId) kept.pressedAt else if (kept != null || d.rev == 1L) System.currentTimeMillis() else null
         if (kept != null && d.rev <= kept.rev) kept
-        else d.copy(adopt = kept?.adopt ?: d.adopt ?: draftTombstone(d.id)?.adopt).noting(kept?.takeIf { it.inReplyTo == d.inReplyTo }?.answered() ?: d.inReplyTo?.let(::whenItLeft)).also {
+        else d.copy(adopt = kept?.adopt ?: d.adopt ?: draftTombstone(d.id)?.adopt, pressedAt = pressedAt).noting(kept?.takeIf { it.inReplyTo == d.inReplyTo }?.answered() ?: d.inReplyTo?.let(::whenItLeft)).also {
             gom.save(it, nullPolicy = NullPolicy.CLEAR)
             named(it.attachments)
             exec("MATCH (g:DraftTombstone {id: \$id, reason: \$why}) DETACH DELETE g", mapOf("id" to d.id, "why" to DraftTombstoneNode.DISCARDED))

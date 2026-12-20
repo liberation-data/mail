@@ -15,6 +15,7 @@ import org.liberationdata.mail.accounts.AccountRun
 import org.liberationdata.mail.accounts.Accounts
 import org.liberationdata.mail.accounts.MemorySecrets
 import org.liberationdata.mail.api.ApiServer
+import org.liberationdata.mail.gmail.Look
 import org.liberationdata.mail.gmail.GmailClient
 import org.liberationdata.mail.gmail.GmailMessage
 import org.liberationdata.mail.gmail.Ids
@@ -133,6 +134,8 @@ class ImapOutboxTest {
         assertEquals("<lunch@example.com>", got.getHeader("In-Reply-To").single())
         assertEquals(listOf("<plans@example.com>", "<lunch@example.com>"), got.getHeader("References").single().split(Regex("\\s+")).filter { it.isNotBlank() })
         assertEquals(Outgoing.messageIdFor("send-id-0123456789", email), got.getHeader("Message-ID").single())
+        // Kept as it was given, it needs no other.
+        assertEquals(null, got.getHeader(Outgoing.SEND_ID))
         assertEquals("bob@example.com", (got.getRecipients(Message.RecipientType.CC).single() as InternetAddress).address)
         val parts = got.content as MimeMultipart
         assertEquals(listOf("text/plain", "text/html"), (0 until parts.count).map { parts.getBodyPart(it).contentType.substringBefore(';').lowercase() })
@@ -321,7 +324,7 @@ class ImapOutboxTest {
         assertFailsWith<ImapSignInException> { c.store() }
         assertTrue(c.refused)
         val inner = outbox(c)
-        val once = OnceOutbox(inner, inner::findSent, service = "the server")
+        val once = OnceOutbox(inner, { a, r, _ -> Look(inner.findSent(a, r.sendId!!)) }, service = "the server")
         val request = SendRequest(to = "tess@example.com", subject = "Hello", text = "Hi.", html = "<p>Hi.</p>", sendId = "send-id-imap-refused")
         // An earlier try before a restart may have gone, and Sent can't be looked in.
         val lost = assertFailsWith<SendUncertainException> { once.send(acct, request.copy(sendId = "send-id-before-restart", retry = true)) }
@@ -350,7 +353,7 @@ class ImapOutboxTest {
         val closed = ServerSocket(0).use { it.localPort }
         var tries = 0
         val inner = outbox(connection(settings.copy(smtpPort = closed)))
-        val once = OnceOutbox(Outbox { a, r -> tries++; inner.send(a, r) }, { _, _ -> null }, service = "the server")
+        val once = OnceOutbox(Outbox { a, r -> tries++; inner.send(a, r) }, { _, _, _ -> Look() }, service = "the server")
         val request = SendRequest(to = "tess@example.com", subject = "Hello", text = "Hi.", html = "<p>Hi.</p>", sendId = "send-id-unreachable")
         val e = assertFailsWith<NotSentException> { once.send(acct, request) }
         assertContains(e.message!!, "Nothing was sent")
@@ -658,7 +661,7 @@ class ImapOutboxTest {
         folder("Sent")
         val (port, handed) = smtpServer(afterData = null)
         val inner = outbox(connection(settings.copy(smtpPort = port)))
-        val once = OnceOutbox(inner, inner::findSent, service = "the server")
+        val once = OnceOutbox(inner, { a, r, _ -> Look(inner.findSent(a, r.sendId!!)) }, service = "the server")
         val request = SendRequest(to = "tess@example.com", subject = "Hello", text = "Hi.", html = "<p>Hi.</p>", sendId = "send-id-lost-answer")
         // The server may have taken it: never told as surely not sent.
         assertFailsWith<SendUncertainException> { once.send(acct, request) }

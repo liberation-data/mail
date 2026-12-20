@@ -10,6 +10,7 @@ import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -38,6 +39,23 @@ class MailStoreTest {
 
     private fun stub(id: String, thread: String, order: Long) =
         MessageNode(id = Ids.message(acct, id), account = acct, providerId = id, threadId = Ids.thread(acct, thread), listOrder = order)
+
+    @Test
+    fun `when Send was first pressed on a draft is known only of one seen before that`() {
+        fun save(id: String, rev: Long, sendId: String?) = store.saveDraftIfNewer(DraftNode(id = id, rev = rev, account = acct, kind = "new", route = "new", sendId = sendId, modifiedAt = 1)).pressedAt
+        val started = System.currentTimeMillis()
+        assertNull(save("d1", 4, null))
+        val pressed = assertNotNull(save("d1", 5, "s1"))
+        assertTrue(pressed >= started)
+        Thread.sleep(5)
+        // Edited and sent again: the first time stays, whatever the page gives.
+        assertEquals(pressed, save("d1", 6, "s1"))
+        assertEquals(pressed, store.draft("d1")!!.pressedAt)
+        assertNotNull(save("d2", 1, "s2"))
+        // Pressed before this store had it: in an account signed out of since, say.
+        assertNull(save("d3", 5, "s3"))
+        assertNull(save("d3", 6, "s3"))
+    }
 
     @Test
     fun `how a send went is forgotten once it is old and its draft is gone, and with its account`() {

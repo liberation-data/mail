@@ -434,7 +434,7 @@ class SendOnceTest {
             else {
                 assertEquals(listOf(502, true, true), listOf(status, body["uncertain"], body["looked"]))
                 // Gmail took its copy out of Drafts as it sent it.
-                assertEquals(copied, "its copy has gone from Drafts, as happens when a message is sent, so it probably went" in body["error"] as String)
+                assertEquals(copied, "Its copy has gone from Drafts, as happens when a message is sent, so it probably went" in body["error"] as String)
                 assertEquals(200, next.sendAgain("anyway" to true).first)
             }
             assertEquals(if (keeps == MadeUpSent.Keeps.NEITHER) 2 else 1, taken.size)

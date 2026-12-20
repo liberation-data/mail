@@ -114,7 +114,8 @@ import java.util.concurrent.TimeUnit
  *   POST /api/send                      sends a message (JSON: to, cc, subject, text, html, inReplyTo, attachments: the ids of
  *                                       its files (POST /api/outgoing), in order): through Gmail, or an IMAP account's SMTP; gives {id},
  *                                       and already: true when an earlier try had sent it (with draft, the draft its words are kept in, when changed since); not sent, {error}, and
- *                                       uncertain: true when it may have gone, looked: true when it was looked for too
+ *                                       uncertain: true when it may have gone, looked: true when it was looked for too and not found, or
+ *                                       not all of Sent could be looked through: the person decides
  *   GET /api/models[?check=1]           Mail's local models: whether Fornax4j runs on this computer (state, version) and
  *                                       each role's model (id, title, available, loaded); check=1 looks again first.
  *                                       Never the server's token or URL.

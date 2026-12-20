@@ -372,6 +372,11 @@ data class DraftNode(
     val answersMessageId: String? = null,
     val answersReferences: List<String>? = null,
     val answersThread: String? = null,
+    /**
+     * When Send was first pressed on it, epoch millis: no try of it is older. The service's own, never the page's; null when
+     * that isn't known, as [sendId] was there when the service first had it.
+     */
+    val pressedAt: Long? = null,
 ) {
     /** [SendNode.digestOf] what it says, as the message [sendId], from [from] if it names no account. */
     fun sendDigest(sendId: String, from: String) = SendNode.digestOf(sendId, account ?: from, to, cc, subject, html, attachments)
@@ -481,7 +486,7 @@ data class SendNode(
     val draft: String? = null,
     /** The sent message's provider id, once known. */
     val providerId: String? = null,
-    /** When it came to [state], epoch millis. */
+    /** When it came to [state], epoch millis; for [LEFT], when it first did: an earlier try is looked for since then. */
     val at: Long,
     /**
      * A hash of what was handed over ([digestOf]), to tell whether the message was changed since; [SEVERAL] when different
