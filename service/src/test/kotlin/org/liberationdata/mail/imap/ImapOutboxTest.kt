@@ -11,6 +11,7 @@ import jakarta.mail.internet.InternetAddress
 import jakarta.mail.internet.MimeMessage
 import jakarta.mail.internet.MimeMultipart
 import org.liberationdata.mail.accounts.AccountList
+import org.liberationdata.mail.accounts.AccountRun
 import org.liberationdata.mail.accounts.Accounts
 import org.liberationdata.mail.accounts.MemorySecrets
 import org.liberationdata.mail.api.ApiServer
@@ -427,10 +428,10 @@ class ImapOutboxTest {
     }
 
     /**
-     * [green]'s IMAP server through a line that stops at an APPEND until [release], as a slow one is kept by a big message; [appending] says it has.
+     * [green]'s IMAP server through a line that stops at an APPEND (or another command, [at]) until [release], as a slow one is kept by a big message; [appending] says it has.
      * With [lost], each APPEND is counted there, and its connection lost.
      */
-    private fun slowToAppend(appending: java.util.concurrent.CountDownLatch, release: java.util.concurrent.CountDownLatch, lost: java.util.concurrent.atomic.AtomicInteger? = null): Int {
+    private fun slowToAppend(appending: java.util.concurrent.CountDownLatch, release: java.util.concurrent.CountDownLatch, lost: java.util.concurrent.atomic.AtomicInteger? = null, at: String = " APPEND "): Int {
         val socket = ServerSocket(0)
         closers += { socket.close() }
         fun pump(from: java.net.Socket, to: java.net.Socket, held: Boolean) = Thread {
@@ -439,7 +440,7 @@ class ImapOutboxTest {
                 while (true) {
                     val n = from.getInputStream().read(buffer)
                     if (n < 0) break
-                    if (held && " APPEND " in String(buffer, 0, n, Charsets.ISO_8859_1)) {
+                    if (held && at in String(buffer, 0, n, Charsets.ISO_8859_1)) {
                         appending.countDown()
                         if (lost != null) { lost.incrementAndGet(); break }
                         release.await()
@@ -569,6 +570,39 @@ class ImapOutboxTest {
             assertEquals(listOf("Plans"), store.threads(acct, Place.SENT, 10, null).map { it.subject })
         } finally {
             accounts.runs().forEach { it.stop() }
+        }
+    }
+
+    @Test
+    fun `signed out of as the copy of a text message is on its way to Sent, the copy is made first`() {
+        folder("Sent")
+        val left = hello().copy(sendId = "send-id-left-unmade")
+        for ((n, way) in listOf<(AccountRun) -> Unit>({ it.afterSync!!.invoke { it.stopped } }, { it.outbox.send(acct, hello()) }).withIndex()) {
+            if (n == 0) unfiled(left)
+            val looking = java.util.concurrent.CountDownLatch(1)
+            val release = java.util.concurrent.CountDownLatch(1)
+            val accounts = Accounts(
+                store, MemorySecrets(), AccountList(dir.resolve("accounts.json")), ContentFiles(dir), null,
+                gmailFor = { GmailClient(OAuthToken(it)) }, signIn = null, sync = false, log = { logged += it },
+            )
+            accounts.migrate(dir.resolve("no-token.json"))
+            accounts.addImap(ImapRequest(
+                email = email, service = Presets.OTHER, imapHost = "127.0.0.1", imapPort = slowToAppend(looking, release, at = " SEARCH "), imapSecurity = Security.NONE,
+                smtpHost = "127.0.0.1", smtpPort = green.smtp.port, smtpSecurity = Security.NONE,
+            ), password)
+            val run = accounts.run(acct)!!
+            val filing = java.util.concurrent.CompletableFuture.runAsync { way(run) }
+            val signingOut = try {
+                assertTrue(looking.await(20, java.util.concurrent.TimeUnit.SECONDS))
+                // Looked for in Sent, and not yet put there.
+                java.util.concurrent.CompletableFuture.supplyAsync { accounts.remove(acct) }.also { Thread.sleep(500) }
+            } finally {
+                release.countDown()
+            }
+            assertTrue(signingOut.get(40, java.util.concurrent.TimeUnit.SECONDS))
+            filing.get(20, java.util.concurrent.TimeUnit.SECONDS)
+            assertEquals(n + 1, sent().size)
+            assertTrue(store.threads(acct, Place.SENT, 10, null).isEmpty())
         }
     }
 
