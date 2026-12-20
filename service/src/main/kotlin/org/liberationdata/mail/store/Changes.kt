@@ -8,7 +8,7 @@ import java.util.concurrent.CopyOnWriteArrayList
  * (sync); [Kind.CONTENT] is bodies and attachments filled in (the background fetch), which only matters to a window
  * that already has the thread, or has asked for it. [Kind.ARRIVED] is new mail just arrived in the Inbox
  * (sync's NewMail, which sees to what counts), beside its [Kind.MAIL]: what the window's sound for new mail goes by. [Kind.ACCOUNTS] isn't the store's: its
- * ids are accounts whose sign-in stopped working, or works again (AccountRun), for Settings to say so.
+ * ids are accounts whose sign-in stopped working, or works again (AccountRun), or all of them as their keyring is locked or unlocked, for the window to say so.
  */
 class Changes {
     enum class Kind { MAIL, CONTENT, ARRIVED, ACCOUNTS }

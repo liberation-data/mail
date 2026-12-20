@@ -7,6 +7,7 @@ import { useId, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { ActionSheet, Alert, Button, PopUpButton, Section, SegmentedControl, Sheet, TextField, Toggle } from '@liberation-data/desk/react'
 import { Icon } from './icons'
+import { KeyringNotice } from './keyringView'
 import {
   addImapAccount,
   appPasswordPage,
@@ -414,6 +415,7 @@ export function ServiceAccountsSettings() {
   return (
     <div className="accounts-list">
       {notice && <p className="signin-status" role="status">{notice}</p>}
+      <KeyringNotice className="keyring-settings" />
       {accounts.accounts.length > 0 && <OneNameSetting preferences={preferences} />}
       {accounts.accounts.map(a => (
         <AccountRow key={a.id} account={a} oneName={oneName} onNotice={setNotice} />

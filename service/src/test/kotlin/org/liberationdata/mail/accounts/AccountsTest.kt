@@ -340,7 +340,7 @@ class AccountsTest {
         }
         override fun get(name: String): String? = inner.get(name).also { maybeHold("get") }
         override fun put(name: String, value: String) = inner.put(name, value)
-        override fun delete(name: String) {
+        override fun delete(name: String, ask: Boolean) {
             maybeHold("delete")
             inner.delete(name)
         }
@@ -458,7 +458,7 @@ class AccountsTest {
     }
 
     @Test
-    fun `with the keyring locked, listing five accounts asks once, put away or not answered, and one with no sign-in still says so`() {
+    fun `with the keyring locked, listing five accounts asks nobody, and says none is signed out`() {
         assumeTrue(FakeSecretService.canRun, "needs dbus-daemon")
         FakeSecretService(dir).use { fake ->
             val names = listOf("ada", "bo", "cy", "di", "ed").map { "$it@example.org" }
@@ -471,13 +471,10 @@ class AccountsTest {
             // Opened, and unlocked then.
             assertEquals("signed-out", accounts.all().last().state)
             fake.locked = true
-            for (said in listOf(false, null, true)) {
-                fake.answer = said
-                fake.asked.set(0)
-                assertEquals(names.map { it to "signed-in" } + ("gone@example.org" to "signed-out"), accounts.all().map { it.email to it.state })
-                assertEquals(1, fake.asked.get(), "asked, when the answer is $said")
-            }
-            assertFalse(fake.locked)
+            assertEquals((names + "gone@example.org").map { it to "signed-in" }, accounts.all().map { it.email to it.state })
+            assertEquals(0, fake.asked.get())
+            // Nobody waits for a sign-in yet: nothing to say.
+            assertEquals(KeyringState.OPEN, accounts.keyringState)
         }
     }
 

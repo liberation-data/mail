@@ -297,7 +297,7 @@ describe('threads from the service', () => {
 
 describe('saving changes to Gmail', () => {
   type Sent = { ids: readonly string[]; change: import('./store').Change }
-  const sink = (answer: (s: Sent) => readonly { id: string; error: string }[] = () => []) => {
+  const sink = (answer: (s: Sent) => readonly { id: string; error: string; waits?: boolean }[] = () => []) => {
     const sent: Sent[] = []
     store.setChangeSink(async (ids, change) => {
       sent.push({ ids, change })
@@ -353,6 +353,27 @@ describe('saving changes to Gmail', () => {
     expect(get('t-ride').mailbox).toBe('trash')
     expect(said[0]).toBe('A conversation couldn’t be changed in Gmail, so it is back as it was: Gmail didn’t make the change (HTTP 400).')
     expect(asked).toEqual([get('t-falls').account])
+  })
+
+  it('keeps a change the keyring kept from being made, says nothing, and makes it once that is open', async () => {
+    let locked = true
+    const sent = sink(({ ids }) => (locked ? ids.map(id => ({ id, error: 'Your keyring is locked. Unlock it, then try again.', waits: true })) : []))
+    let open: () => void = () => {}
+    store.setKeyringOpens(() => new Promise<void>(done => (open = done)))
+    const said: string[] = []
+    store.onChangeFailed(m => said.push(m))
+    const unread = THREADS.find(t => t.unread)!
+    store.markRead(unread.id)
+    await settle()
+    expect(get(unread.id).unread).toBe(false)
+    expect(said).toEqual([])
+    expect(sent).toHaveLength(1)
+    locked = false
+    open()
+    await settle()
+    await settle()
+    expect(sent).toEqual([{ ids: [unread.id], change: { unread: false } }, { ids: [unread.id], change: { unread: false } }])
+    expect(get(unread.id).unread).toBe(false)
   })
 
   it('names no place when the failed threads’ accounts are on different services', async () => {

@@ -6,6 +6,8 @@ import com.sun.net.httpserver.HttpServer
 import com.fasterxml.jackson.module.kotlin.readValue
 import org.liberationdata.mail.accounts.AccountView
 import org.liberationdata.mail.accounts.Accounts
+import org.liberationdata.mail.accounts.KeyringNotOpenException
+import org.liberationdata.mail.accounts.KeyringState
 import org.liberationdata.mail.contacts.ContactBook
 import org.liberationdata.mail.contacts.MailContacts
 import org.liberationdata.mail.gmail.ChangeFailedException
@@ -110,19 +112,23 @@ import java.util.concurrent.TimeUnit
  *   GET /api/events                     Server-Sent Events: `threads` {kind: mail|content|arrived, ids} as threads
  *                                       change; arrived: new mail just in the Inbox, beside its mail (Changes.Kind);
  *                                       `accounts` {ids} when an account's sign-in stopped working, or works again,
- *                                       or its address books can't be read, or can again: GET /api/accounts says which
+ *                                       or its address books can't be read, or can again, or the keyring is another: GET /api/accounts says which
  *   GET /api/ready                      {service: "mail", ready: true}, at once: that the service answers (counts nothing)
  *   GET /api/sync/status[?light=1]      counts, progress, the last historyId; light=1 without the counts (stored,
  *                                       places and content.stored null): each account's state (signed-in, signed-out, refused or
  *                                       send-refused), lastError, lastSyncAt and the like, at once
  *   POST /api/sync                      Get new mail: every signed-in account's sync at once; answers once they are done,
  *                                       or after 45 s, with those not checked: {failed: [{account, problem}]}, problem
- *                                       being unreachable, sign-in, limited or failed
+ *                                       being unreachable, sign-in, locked (the keyring: asked for first, once), limited or failed
+ *   POST /api/keyring/unlock            asks the person to unlock the keyring, answering at once: an `accounts` event says
+ *                                       when GET /api/accounts has another `keyring` (open, locked, missing: it doesn't answer, or
+ *                                       opening, as the service starts)
  *   POST /api/send                      sends a message (JSON: to, cc, subject, text, html, inReplyTo, attachments: the ids of
  *                                       its files (POST /api/outgoing), in order): through Gmail, or an IMAP account's SMTP; gives {id},
  *                                       and already: true when an earlier try had sent it (with draft, the draft its words are kept in, when changed since); not sent, {error}, and
  *                                       uncertain: true when it may have gone, looked: true when it was looked for too and not found, or
- *                                       not all of Sent could be looked through: the person decides
+ *                                       not all of Sent could be looked through: the person decides; locked: true when it waits for
+ *                                       the keyring, and wasn't tried
  *   GET /api/models[?check=1]           Mail's local models: whether Fornax4j runs on this computer (state, version) and
  *                                       each role's model (id, title, available, loaded); check=1 looks again first.
  *                                       Never the server's token or URL.
@@ -131,7 +137,8 @@ import java.util.concurrent.TimeUnit
  *   GET /api/preferences                the settings the service acts on ({ownRepliesRead, name, downloadAttachments,
  *                                       pictureLookups}); PUT changes them
  *   POST /api/threads/change            JSON {threads: [ids], unread?, flagged?, mailbox?, quiet?}: makes it so in
- *                                       each thread's Gmail or IMAP server (see ThreadChange); gives {failed: [{id, error}]}
+ *                                       each thread's Gmail or IMAP server (see ThreadChange); gives {failed: [{id, error}]};
+ *                                       waits: true on one not made for want of the keyring, for the window to ask again
  *   GET /api/drafts                     the messages being written, kept in the store (#42): {drafts: [DraftJson]},
  *                                       the most recently changed first
  *   PUT /api/drafts/<id>                JSON DraftJson: keeps it, in place of what was kept under the id, if its `rev`
@@ -347,6 +354,7 @@ class ApiServer(
         if (ex.requestMethod == "GET" && ex.requestURI.rawPath == "/api/ready") return send(ex, 200, mapOf("service" to "mail", "ready" to true))
         if (ex.requestMethod == "POST" && ex.requestURI.rawPath == "/api/send") return sendMail(ex)
         if (ex.requestMethod == "POST" && ex.requestURI.rawPath == "/api/sync") return syncNow(ex)
+        if (ex.requestMethod == "POST" && ex.requestURI.rawPath == "/api/keyring/unlock") return unlock(ex)
         if (ex.requestMethod == "POST" && ex.requestURI.rawPath == "/api/threads/change") return changeThreads(ex)
         if (ex.requestMethod == "POST" && ex.requestURI.rawPath == "/api/conversations/split") return splitConversation(ex)
         if (ex.requestMethod == "POST" && ex.requestURI.rawPath == "/api/conversations/rejoin") return rejoinConversation(ex)
@@ -490,7 +498,7 @@ class ApiServer(
     /** GET /api/accounts: each account, whether Mail can sign in from the app, and the latest sign-in's progress. */
     private fun accountsJson(): Map<String, Any?> {
         val list = accounts?.all() ?: shown().map { AccountView(it, Ids.emailOf(it), null, "signed-in") }
-        return mapOf("accounts" to list, "canSignIn" to (accounts?.canSignIn == true), "signIn" to accounts?.signInState)
+        return mapOf("accounts" to list, "keyring" to (accounts?.keyringState ?: KeyringState.OPEN).json, "canSignIn" to (accounts?.canSignIn == true), "signIn" to accounts?.signInState)
     }
 
     /**
@@ -504,7 +512,8 @@ class ApiServer(
      *                                   logs in to check, then adds the account; gives it, or {error} saying what to do
      *   PUT /api/accounts/<id>          JSON {name}: the name it sends as; {contacts: true|false}: whether people from its
      *                                   address books are suggested (off removes those read); 409: Google is to be asked first
-     *   DELETE /api/accounts/<id>       signs out: its sign-in and its mail on this computer gone
+     *   DELETE /api/accounts/<id>       signs out: its sign-in and its mail on this computer gone; `left` names the keyring
+     *                                   entry that may still be there, which is removed once it can be
      */
     private fun accountWrite(ex: HttpExchange) {
         if (!authorized(ex)) return send(ex, 403, mapOf("error" to "Only the Mail app can change accounts."))
@@ -540,7 +549,7 @@ class ApiServer(
                 send(ex, 200, done)
             }
             ex.requestMethod == "DELETE" && '/' !in rest ->
-                accounts.signOut(rest)?.let { send(ex, 200, mapOf("removed" to rest, "revoked" to it.revoked)) } ?: send(ex, 404, mapOf("error" to "no such account"))
+                accounts.signOut(rest)?.let { send(ex, 200, mapOf("removed" to rest, "revoked" to it.revoked) + (it.left?.let { left -> mapOf("left" to left) }.orEmpty())) } ?: send(ex, 404, mapOf("error" to "no such account"))
             else -> send(ex, 404, mapOf("error" to "not found"))
         }
     }
@@ -613,6 +622,13 @@ class ApiServer(
         send(ex, 200, accounts.preferences.get().shown())
     }
 
+    /** POST /api/keyring/unlock: the person is asked to unlock it ([Accounts.unlock]); answers at once. Needs the secret; no body. */
+    private fun unlock(ex: HttpExchange) {
+        if (!authorized(ex)) return send(ex, 403, mapOf("error" to "Only the Mail app can ask for the keyring."))
+        accounts?.unlock()
+        send(ex, 200, emptyMap<String, Any?>())
+    }
+
     /** POST /api/sync: Get new mail ([Accounts.checkNow]). Needs the secret, as a write does; no body. */
     private fun syncNow(ex: HttpExchange) {
         if (!authorized(ex)) return send(ex, 403, mapOf("error" to "Only the Mail app can ask for new mail."))
@@ -640,10 +656,13 @@ class ApiServer(
         val failed = ids.mapNotNull { id ->
             if (System.nanoTime() >= deadline) return@mapNotNull mapOf("id" to id, "error" to ThreadChanges.TOO_SLOW)
             val thread = store.thread(id)?.takeIf { it.account in shown } ?: return@mapNotNull mapOf("id" to id, "error" to "That conversation is gone.")
-            val changes = changesOf(thread.account) ?: return@mapNotNull mapOf("id" to id, "error" to "Mail isn't signed in to ${Ids.emailOf(thread.account)}.")
+            val changes = changesOf(thread.account)
+                ?: return@mapNotNull keyringSays()?.let { mapOf("id" to id, "error" to it, "waits" to true) } ?: mapOf("id" to id, "error" to "Mail isn't signed in to ${Ids.emailOf(thread.account)}.")
             try {
                 changes.apply(id, change, deadline)
                 null
+            } catch (e: KeyringNotOpenException) {
+                mapOf("id" to id, "error" to e.message, "waits" to true)
             } catch (e: ChangeFailedException) {
                 mapOf("id" to id, "error" to e.message)
             } catch (e: Exception) {
@@ -659,6 +678,9 @@ class ApiServer(
         }
         send(ex, 200, mapOf("failed" to failed))
     }
+
+    /** What to say of an account with no work started, when that is for want of the keyring; null: it isn't. */
+    private fun keyringSays(): String? = accounts?.keyringState?.takeIf { it != KeyringState.OPEN }?.let { KeyringNotOpenException(it).message }
 
     /** A write's JSON body after the secret, or null with the refusal sent. */
     private fun writeBody(ex: HttpExchange): com.fasterxml.jackson.databind.JsonNode? {
@@ -857,6 +879,9 @@ class ApiServer(
         fun notNow(status: Int, why: String) = send(ex, status, mapOf("error" to why) + if (accounts?.mayHaveGone(account, request) == true) mapOf("uncertain" to true) else emptyMap())
         if (account !in shown) return notNow(400, "Mail isn't signed in to ${Ids.emailOf(account)}.")
         val service = accounts?.serviceOf(account) ?: "Gmail"
+        // Nor is this a try: the window keeps it as it is, and sends it once the keyring is open.
+        fun locked(e: KeyringNotOpenException) = send(ex, 503, mapOf("error" to e.message, "locked" to true, "keyring" to e.state.json))
+        if (accounts?.waitsForKeyring(account) == true) return locked(KeyringNotOpenException(accounts.keyringState))
         val outbox = outboxOf(account) ?: return notNow(503, "Mail isn't connected to $service for ${Ids.emailOf(account)}. Sign in again in Settings.")
         try {
             val sent = outbox.deliver(account, request)
@@ -884,6 +909,8 @@ class ApiServer(
                 accounts?.draftsChanged()
             }
             send(ex, 200, if (sent.already) mapOf("id" to sent.id, "already" to true) else mapOf("id" to sent.id))
+        } catch (e: KeyringNotOpenException) {
+            locked(e)
         } catch (e: SendRefusedException) {
             send(ex, 400, mapOf("error" to e.message))
         } catch (e: SendUncertainException) {

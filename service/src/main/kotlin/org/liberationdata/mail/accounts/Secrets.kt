@@ -3,6 +3,7 @@ package org.liberationdata.mail.accounts
 import com.fasterxml.jackson.databind.node.ObjectNode
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import com.github.javakeyring.Keyring
+import com.github.javakeyring.KeyringStorageType
 import com.github.javakeyring.PasswordAccessException
 import org.liberationdata.mail.gmail.TokenStore
 import java.util.concurrent.ConcurrentHashMap
@@ -11,12 +12,20 @@ import java.util.concurrent.FutureTask
 
 /** Secrets kept by name: each account's sign-in. Values are never logged. */
 interface Secrets {
+    /** Throws [KeyringNotOpenException] while its keyring is locked or doesn't answer: that is no word on whether there is one. */
     fun get(name: String): String?
-    /** [get], without asking the person to unlock the keyring where that can be helped: it throws then. */
-    fun getUnasked(name: String): String? = get(name)
+    /** [get], for what can do without it: a [Keyring] found locked by this isn't taken for one that someone waits for. */
+    fun peek(name: String): String? = get(name)
     /** Throws if it isn't kept: [SecretNotKeptException] where a keyring didn't take it. */
     fun put(name: String, value: String)
-    fun delete(name: String)
+    /** Throws [SecretNotRemovedException] where a keyring still has it, or doesn't say. [ask]: the person may be asked for their yes. */
+    fun delete(name: String, ask: Boolean = true)
+
+    /** Whether it can be read and written now: looked at, never asked for. */
+    fun state(): KeyringState = KeyringState.OPEN
+
+    /** Asks the person to unlock it, if it is locked, and waits for them. Nothing else here asks for that. */
+    fun unlock() {}
 
     /** Throws [SecretTooLargeException] if [value] is more than this can keep; [put] does too, before keeping anything. */
     fun check(value: String) {}
@@ -27,6 +36,9 @@ class SecretTooLargeException(message: String) : IllegalArgumentException(messag
 
 /** A secret its keyring didn't take (it is locked, most likely); what was kept before is as it was. The message says what to do. */
 class SecretNotKeptException(cause: Throwable) : IllegalStateException("the system keyring didn't take it. If it is locked, unlock it and try again.", cause)
+
+/** Its keyring may still have a secret that was to go: it is locked, or didn't say. */
+class SecretNotRemovedException(cause: Throwable) : IllegalStateException("the system keyring may still have it", cause)
 
 /**
  * The system keyring: Secret Service on Linux (GNOME Keyring, KWallet, KeePassXC), the Keychain on a Mac, Credential
@@ -46,18 +58,20 @@ class SecretNotKeptException(cause: Throwable) : IllegalStateException("the syst
 class KeyringSecrets internal constructor(
     private val service: String,
     private val maxBytes: Int?,
+    /** Where there is no Secret Service: the Keychain, Credential Manager, or KWallet by its own name. */
+    other: () -> Keyring = ::otherKeyring,
     secretService: () -> SecretService?,
 ) : Secrets {
     constructor(
         service: String = SERVICE,
         maxBytes: Int? = if (System.getProperty("os.name").startsWith("Windows")) WINDOWS_MAX_BYTES else null,
-    ) : this(service, maxBytes, ::secretServiceHere)
+    ) : this(service, maxBytes, secretService = ::secretServiceHere)
 
-    private val keyring: Keyring by lazy { Keyring.create() }
+    private val keyring: Keyring by lazy(other)
     /** Null where there is none: [keyring] then. */
     private val entries: SecretService? by lazy(secretService)
 
-    /** Throws if there is no keyring. [SecretService] was asked all it needs to be as it was opened: a look more would be one more question. */
+    /** Throws if there is no keyring. [SecretService] has answered as it was opened. */
     internal fun open() {
         if (entries == null) get("probe")
     }
@@ -73,9 +87,10 @@ class KeyringSecrets internal constructor(
         }
     }
 
-    override fun getUnasked(name: String): String? {
-        entries?.let { return it.get(attributes(name), ask = false) }
-        return get(name)
+    override fun state(): KeyringState = entries?.state() ?: KeyringState.OPEN
+
+    override fun unlock() {
+        entries?.unlock()
     }
 
     override fun put(name: String, value: String) {
@@ -85,6 +100,8 @@ class KeyringSecrets internal constructor(
             keyring.setPassword(service, name, value)
             if (LINUX && keyring.getPassword(service, name) != value) throw PasswordAccessException("The keyring didn't keep the entry")
         } catch (e: PasswordAccessException) {
+            throw SecretNotKeptException(e)
+        } catch (e: KeyringNotOpenException) {
             throw SecretNotKeptException(e)
         }
     }
@@ -96,13 +113,19 @@ class KeyringSecrets internal constructor(
         }
     }
 
-    override fun delete(name: String) {
-        entries?.let { return it.delete(attributes(name)) }
+    override fun delete(name: String, ask: Boolean) {
+        try {
+            entries?.let { return it.delete(attributes(name), ask) }
+        } catch (e: Exception) {
+            throw SecretNotRemovedException(e)
+        }
         try {
             keyring.deletePassword(service, name)
         } catch (_: PasswordAccessException) {
             // Already gone.
+            return
         }
+        if (LINUX && get(name) != null) throw SecretNotRemovedException(PasswordAccessException("KWallet didn't delete the entry"))
     }
 
     companion object {
@@ -112,9 +135,13 @@ class KeyringSecrets internal constructor(
         /** Windows' CRED_MAX_CREDENTIAL_BLOB_SIZE: 5 × 512 bytes. */
         const val WINDOWS_MAX_BYTES = 2560
 
-        private val LINUX = System.getProperty("os.name") == "Linux"
+        internal val LINUX = System.getProperty("os.name") == "Linux"
 
-        private fun secretServiceHere(): SecretService? = if (LINUX) runCatching { SecretService() }.getOrNull() else null
+        /** Tried twice: a slow one may answer the second time. */
+        private fun secretServiceHere(): SecretService? = if (LINUX) (1..2).firstNotNullOfOrNull { runCatching { SecretService() }.getOrNull() } else null
+
+        /** On Linux KWallet alone: java-keyring's own way to the Secret Service asks to unlock it at each call. */
+        private fun otherKeyring(): Keyring = if (LINUX) Keyring.create(KeyringStorageType.KWALLET) else Keyring.create()
     }
 }
 
@@ -135,18 +162,30 @@ class FileSecrets(private val file: java.nio.file.Path) : Secrets {
 
     override fun get(name: String): String? = all()[name]
     @Synchronized override fun put(name: String, value: String) = save(all().also { it[name] = value })
-    @Synchronized override fun delete(name: String) = save(all().also { it.remove(name) })
+    @Synchronized override fun delete(name: String, ask: Boolean) = save(all().also { it.remove(name) })
 }
 
-/** The system keyring where there is one; else [fallback], an owner-only file, said in the log. */
-fun openSecrets(fallback: java.nio.file.Path, log: (String) -> Unit): Secrets = if (System.getenv("MAIL_SECRETS") == "file") {
+/**
+ * The system keyring where there is one; else [fallback], an owner-only file, said in the log. Null when there is none but
+ * [elsewhere] says the sign-ins Mail has aren't in that file: their keyring hasn't come up yet, or has gone.
+ */
+fun openSecrets(
+    fallback: java.nio.file.Path,
+    log: (String) -> Unit,
+    inFile: Boolean = System.getenv("MAIL_SECRETS") == "file",
+    keyring: () -> KeyringSecrets = ::KeyringSecrets,
+    elsewhere: (inFile: Secrets) -> Boolean = { false },
+): Secrets? {
+    val file = FileSecrets(fallback)
     // Tests and machines that shouldn't touch the system keyring.
-    FileSecrets(fallback)
-} else try {
-    KeyringSecrets().also { it.open() }
-} catch (e: Exception) {
-    log("No system keyring (${e.javaClass.simpleName}): keeping sign-ins in $fallback, readable only by you")
-    FileSecrets(fallback)
+    if (inFile) return file
+    return try {
+        keyring().also { it.open() }
+    } catch (e: Exception) {
+        if (elsewhere(file)) return null
+        log("No system keyring (${e.javaClass.simpleName}): keeping sign-ins in $fallback, readable only by you")
+        file
+    }
 }
 
 /** Secrets in memory: tests, and a service run with no keyring (they last the run). */
@@ -156,7 +195,7 @@ class MemorySecrets : Secrets {
     override fun put(name: String, value: String) {
         kept[name] = value
     }
-    override fun delete(name: String) {
+    override fun delete(name: String, ask: Boolean) {
         kept.remove(name)
     }
 }
@@ -187,9 +226,9 @@ private class Uninterrupted(private val of: Secrets) : Secrets {
     }
 
     override fun get(name: String): String? = whole { of.get(name) }
-    override fun getUnasked(name: String): String? = whole { of.getUnasked(name) }
+    override fun peek(name: String): String? = whole { of.peek(name) }
     override fun put(name: String, value: String) = whole { of.put(name, value) }
-    override fun delete(name: String) = whole { of.delete(name) }
+    override fun delete(name: String, ask: Boolean) = whole { of.delete(name, ask) }
     override fun check(value: String) = of.check(value)
 }
 
@@ -209,8 +248,8 @@ class SignIns(secrets: Secrets, private val log: (String) -> Unit = {}) {
 
     @Synchronized fun get(email: String): String? = secrets.get(email)
 
-    /** [get], the person not asked to unlock the keyring ([Secrets.getUnasked]). */
-    @Synchronized fun getUnasked(email: String): String? = secrets.getUnasked(email)
+    /** [get], for what can do without: that the keyring doesn't give it says nothing to anyone ([Keyring.peek]). */
+    @Synchronized fun peek(email: String): String? = secrets.peek(email)
 
     /**
      * What of a Gmail [token] is kept: all of it, or, where the keyring can't hold that (Credential Manager's 2560
@@ -247,10 +286,10 @@ class SignIns(secrets: Secrets, private val log: (String) -> Unit = {}) {
         return true
     }
 
-    /** A sign-out: the sign-in gone, and every holder's later writes refused. */
-    @Synchronized fun delete(email: String) {
+    /** A sign-out: the sign-in gone, and every holder's later writes refused, also when the keyring may still have it ([SecretNotRemovedException]). */
+    @Synchronized fun delete(email: String, ask: Boolean = true) {
         versions.merge(email, 1L, Long::plus)
-        secrets.delete(email)
+        secrets.delete(email, ask)
     }
 
     /** The token store for a run started now: reads the sign-in, and writes refreshes while it is still current. */
@@ -265,7 +304,7 @@ class SignIns(secrets: Secrets, private val log: (String) -> Unit = {}) {
         /** One that isn't kept is only logged: the run has it, and after a restart the one kept before gets another. */
         override fun write(node: ObjectNode) = synchronized(this@SignIns) {
             try {
-                if ((versions[email] ?: 0L) == version && secrets.get(email) != null) secrets.put(email, kept(node))
+                if ((versions[email] ?: 0L) == version && secrets.peek(email) != null) secrets.put(email, kept(node))
             } catch (e: Exception) {
                 log("The renewed sign-in for $email wasn't kept in the keyring (${e.javaClass.simpleName}); its mail goes on")
             }

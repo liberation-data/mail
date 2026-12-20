@@ -46,6 +46,32 @@ describe('the Outbox', () => {
     expect(events.map(e => [e.kind, e.already])).toEqual([['added', undefined], ['failed', undefined], ['again', undefined], ['sent', true]])
   })
 
+  it('holds one the keyring kept from going, untried, and sends it once when that is open', async () => {
+    const { box, sent, events } = make({ sent: false, error: 'Your keyring is locked. Unlock it, then try again.', uncertain: false, locked: 'locked' })
+    box.add(item())
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(box.items[0]).toMatchObject({ tries: 0, state: { k: 'held', keyring: 'locked' } })
+    // Nothing goes by itself meanwhile.
+    await vi.advanceTimersByTimeAsync(600_000)
+    expect(sent).toHaveLength(1)
+    box.release()
+    box.release()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(sent).toEqual([message(), message()])
+    expect(box.items).toHaveLength(0)
+    expect(events.map(e => e.kind)).toEqual(['added', 'held', 'sent'])
+  })
+
+  it('holds a message that may have gone, sent anyway, as failed: that press was the person’s answer', async () => {
+    const { box, events } = make({ sent: false, error: 'lost', uncertain: true, looked: true }, { sent: false, error: 'locked', uncertain: false, locked: 'locked' })
+    box.add(item())
+    await vi.advanceTimersByTimeAsync(10_000)
+    await vi.advanceTimersByTimeAsync(2_000)
+    box.retry(message().sendId)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(events.map(e => e.kind)).toEqual(['added', 'failed', 'again', 'failed'])
+  })
+
   it('gives a message back on Undo, and never sends it', async () => {
     const { box, sent } = make()
     box.add(item())

@@ -82,7 +82,7 @@ class KeyringSecretsTest {
             }
             override fun get(name: String) = slowly("get") { kept.get(name) }
             override fun put(name: String, value: String) = slowly("put") { kept.put(name, value) }
-            override fun delete(name: String) = slowly("delete") { kept.delete(name) }
+            override fun delete(name: String, ask: Boolean) = slowly("delete") { kept.delete(name) }
         }
         val signIns = SignIns(slow)
         val token = gmailToken(253)
@@ -124,7 +124,7 @@ class KeyringSecretsTest {
             check(value)
             kept[name] = value
         }
-        override fun delete(name: String) {
+        override fun delete(name: String, ask: Boolean) {
             kept.remove(name)
         }
         override fun check(value: String) = limit.check(value)

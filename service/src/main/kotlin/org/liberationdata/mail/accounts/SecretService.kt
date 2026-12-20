@@ -4,6 +4,7 @@ import com.github.javakeyring.PasswordAccessException
 import org.freedesktop.dbus.ObjectPath
 import org.freedesktop.dbus.connections.impl.DBusConnection
 import org.freedesktop.dbus.connections.impl.DBusConnectionBuilder
+import org.freedesktop.dbus.interfaces.DBus
 import org.freedesktop.dbus.interfaces.DBusSigHandler
 import org.freedesktop.secret.Collection
 import org.freedesktop.secret.Item
@@ -21,8 +22,9 @@ import org.freedesktop.secret.interfaces.Prompt as PromptSignals
  * answer in 2 s. java-keyring's own SimpleCollection asks to unlock the keyring before each call, and doesn't say when it
  * stayed locked, or that a write was refused.
  *
- * Opening it asks for the keyring to be unlocked, so a service that can't answer that yet is found out here, where another
- * try or another keyring can follow. Then each of [get] (but for its `ask`), [put] and [delete] asks once at most, as that may wait [promptTime].
+ * [unlock] alone asks the person to unlock the keyring, and may wait [promptTime] for them: [get], [put] and [delete]
+ * throw while it is locked ([KeyringNotOpenException]). A service that doesn't answer isn't opened, so that another try or
+ * another keyring can follow.
  *
  * A value travels encrypted for a session, which the service forgets when it starts again (an update, a crash); nothing
  * says so but values no longer given or kept. An unlocked keyring that does that gets a new session, and is asked once more.
@@ -30,28 +32,58 @@ import org.freedesktop.secret.interfaces.Prompt as PromptSignals
 internal class SecretService(private val connection: DBusConnection = sessionBus(), private val promptTime: Duration = Duration.ofSeconds(120)) : AutoCloseable {
     private val service = Service(connection)
     private val collection = Collection(Static.Convert.toObjectPath(Static.ObjectPaths.DEFAULT_COLLECTION), service)
-    private var session = try { newSession().also { unlock() } } catch (e: Exception) { close(); throw e }
+    private var session = try {
+        newSession().also { if (state() == KeyringState.MISSING) throw PasswordAccessException("No keyring service answers") }
+    } catch (e: Exception) {
+        close()
+        throw e
+    }
 
-    /** The value of the one entry with [its] attributes; null: there is none, or more. Throws if it isn't given, or the search isn't answered. [ask]: to unlock, if need be. */
-    fun get(its: Map<String, String>, ask: Boolean = true): String? {
-        val unlocked = if (ask) unlock() else !collection.isLocked
-        // Where there is no default collection, it is never unlocked and no search is answered: no entry either.
-        val found = collection.searchItems(its) ?: if (unlocked) throw PasswordAccessException("The keyring didn't answer") else return null
-        val entry = found.singleOrNull() ?: return null
-        return read(entry) ?: inNewSession { read(entry) } ?: throw PasswordAccessException("The keyring didn't give the entry")
+    /**
+     * Whether it is locked, looked at without asking anyone. Looked at now and then, not waited for: what each service
+     * says as it is unlocked differs, and none says it every time. GNOME's and oo7's send PropertiesChanged and
+     * CollectionChanged, but not GNOME's when the login itself unlocks it; KWallet's and KeePassXC's only CollectionChanged,
+     * which KeePassXC sends for much else. The spec names no signal for it.
+     */
+    fun state(): KeyringState = when (collection.locked()) {
+        false -> KeyringState.OPEN
+        true -> KeyringState.LOCKED
+        // No default collection: never unlocked, and no entry in it. Else the service doesn't answer.
+        null -> if (service.readAlias("default")?.path == NONE) KeyringState.OPEN else KeyringState.MISSING
+    }
+
+    /** Null: not answered. The library's own isLocked takes that for locked. */
+    private fun Collection.locked(): Boolean? =
+        service.messageHandler.getProperty(Static.Service.SECRETS, path.path, Static.Interfaces.COLLECTION, "Locked")?.value as? Boolean
+
+    /** Throws unless the keyring can be read and written now. False: there is no default collection. */
+    private fun open(): Boolean = collection.locked()?.let { if (it) throw KeyringNotOpenException(KeyringState.LOCKED) else true }
+        ?: state().let { if (it == KeyringState.OPEN) false else throw KeyringNotOpenException(it) }
+
+    /** The value of the one entry with [its] attributes; null: there is none, or more. Throws if it isn't given, or the search isn't answered. */
+    fun get(its: Map<String, String>): String? {
+        if (!open()) return null
+        val entry = search(its).singleOrNull()
+        val value = entry?.let { read(it) ?: inNewSession { read(it) } }
+        // Locked or gone since: KeePassXC finds nothing then.
+        if (value == null) open()
+        return if (entry == null || value != null) value else throw PasswordAccessException("The keyring didn't give the entry")
     }
 
     /** Keeps [value] in the one entry with [its] attributes, made if there is none, and reads it back. Throws if it isn't there then. */
     fun put(label: String, its: Map<String, String>, value: String) {
-        if (!unlock()) throw PasswordAccessException("The keyring is locked")
+        if (!open()) throw PasswordAccessException("There is no default keyring")
         val entry = written(label, its, value) ?: inNewSession { written(label, its, value) } ?: throw PasswordAccessException("The keyring didn't keep the entry")
         // Others: from before, or one that was there after all when the search wasn't answered in time. With two, neither is given.
         (paths(its) - entry).forEach(::delete)
     }
 
-    fun delete(its: Map<String, String>) {
-        unlock()
-        paths(its).forEach(::delete)
+    /** Deletes every entry with [its] attributes, and looks again: throws if one is still there, or that isn't answered. [ask]: the person, where the service wants its own yes (KeePassXC). */
+    fun delete(its: Map<String, String>, ask: Boolean = true) {
+        if (!open()) throw PasswordAccessException("There is no default keyring")
+        for (entry in search(its)) Item(entry, service).delete()?.let { if (ask) ask(it) else dismiss(it) }
+        // Locked or gone since, nothing found says nothing.
+        if (search(its).isNotEmpty() || !open()) throw PasswordAccessException("The keyring didn't delete the entry")
     }
 
     /** The entry that now holds [value], seen to; null: none does. */
@@ -88,15 +120,15 @@ internal class SecretService(private val connection: DBusConnection = sessionBus
 
     private fun paths(its: Map<String, String>): List<ObjectPath> = collection.searchItems(its).orEmpty()
 
+    private fun search(its: Map<String, String>): List<ObjectPath> = collection.searchItems(its) ?: throw PasswordAccessException("The keyring didn't answer")
+
     private fun delete(entry: ObjectPath) {
         ask(Item(entry, service).delete() ?: throw PasswordAccessException("The keyring didn't delete the entry"))
     }
 
-    /** Whether the keyring is unlocked, asked for if it isn't. */
-    private fun unlock(): Boolean {
-        if (!collection.isLocked) return true
-        ask((service.unlock(listOf(collection.path)) ?: throw PasswordAccessException("No keyring service answers")).b)
-        return !collection.isLocked
+    /** Asks the person to unlock the keyring, if it is locked, and waits for them. The one thing here that does. */
+    fun unlock() {
+        if (collection.locked() == true) service.unlock(listOf(collection.path))?.let { ask(it.b) }
     }
 
     /**
@@ -110,20 +142,31 @@ internal class SecretService(private val connection: DBusConnection = sessionBus
         val listen = DBusSigHandler<PromptSignals.Completed> { if (it.path == question.path) answered.countDown() }
         connection.addSigHandler(PromptSignals.Completed::class.java, listen)
         try {
-            val to = service.messageHandler
-            to.send(Static.Service.SECRETS, question.path, Static.Interfaces.PROMPT, "Prompt", "s", "")
-            if (!answered.await(promptTime.toMillis(), TimeUnit.MILLISECONDS)) to.send(Static.Service.SECRETS, question.path, Static.Interfaces.PROMPT, "Dismiss", "")
+            service.messageHandler.send(Static.Service.SECRETS, question.path, Static.Interfaces.PROMPT, "Prompt", "s", "")
+            if (!answered.await(promptTime.toMillis(), TimeUnit.MILLISECONDS)) dismiss(question)
         } finally {
             connection.removeSigHandler(PromptSignals.Completed::class.java, listen)
         }
     }
 
+    private fun dismiss(question: ObjectPath) {
+        if (question.path != NONE) service.messageHandler.send(Static.Service.SECRETS, question.path, Static.Interfaces.PROMPT, "Dismiss", "")
+    }
+
     override fun close() = connection.close()
 
-    private companion object {
+    companion object {
         /** The path that stands for no entry, or no question. */
-        const val NONE = "/"
+        private const val NONE = "/"
 
-        fun sessionBus(): DBusConnection = DBusConnectionBuilder.forSessionBus().withShared(false).build()
+        /** Whether there is one on the session bus, or the bus can start one: it may not answer yet. */
+        fun installed(): Boolean = runCatching {
+            sessionBus().use {
+                val bus = it.getRemoteObject("org.freedesktop.DBus", "/org/freedesktop/DBus", DBus::class.java)
+                bus.NameHasOwner(Static.Service.SECRETS) || Static.Service.SECRETS in bus.ListActivatableNames()
+            }
+        }.getOrDefault(false)
+
+        private fun sessionBus(): DBusConnection = DBusConnectionBuilder.forSessionBus().withShared(false).build()
     }
 }

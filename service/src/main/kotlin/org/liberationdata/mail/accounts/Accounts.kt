@@ -97,8 +97,11 @@ val AccountEntry.secretName: String get() = if (provider == "gmail") email else 
 class AccountList(private val file: Path) {
     private val json = jacksonObjectMapper()
 
+    /** The list until there is one written: what [Accounts.migrate] found, while it waits for the keyring. */
+    @Volatile internal var expected: List<AccountEntry> = emptyList()
+
     @Synchronized
-    fun all(): List<AccountEntry> = if (Files.isRegularFile(file)) json.readValue(file.toFile()) else emptyList()
+    fun all(): List<AccountEntry> = if (Files.isRegularFile(file)) json.readValue(file.toFile()) else expected
 
     fun exists() = Files.isRegularFile(file)
 
@@ -108,6 +111,9 @@ class AccountList(private val file: Path) {
     @Synchronized
     fun update(change: (List<AccountEntry>) -> List<AccountEntry>) = save(change(all()))
 }
+
+/** Whether the accounts' sign-ins aren't in [file]: they are in a keyring, then ([openSecrets]). */
+fun AccountList.elsewhere(file: Secrets): Boolean = exists() && all().let { them -> them.isNotEmpty() && them.none { file.get(it.secretName) != null } }
 
 /** A name as it is kept: on one line (no header can be slipped in after it), at most 200 characters; blank is none. */
 internal fun oneLineName(name: String?): String? = name?.replace(Regex("\\s+"), " ")?.trim()?.take(200)?.ifEmpty { null }
@@ -159,6 +165,8 @@ class AccountRun(
     private val stateChanged: () -> Unit = {},
     /** A Gmail account's access to Google, for its contacts; null for an IMAP account. */
     internal val google: OAuthToken? = null,
+    /** Waited in when the keyring doesn't give its sign-in, until it does, or the stop check says so ([Keyring.await]). */
+    private val waitForKeyring: (stop: () -> Boolean) -> Unit = {},
 ) {
     @Volatile var stopped = false
         private set
@@ -169,7 +177,7 @@ class AccountRun(
     @Volatile private var ended = 0
     /** Why the last round failed; null when it worked, and while one runs. */
     @Volatile private var problem: SyncProblem? = null
-    /** The [state] of a sign-in the last round to say found ended: refused (Gmail's too), or signed-out with no password kept (a locked keyring: no server refused it). Kept while the next one runs. */
+    /** The [state] of a sign-in the last round to say found ended: refused (Gmail's too), or signed-out with no password kept. Kept while the next one runs. */
     @Volatile private var signInEnded: String? = null
 
     /** Whether its provider takes the sign-in Mail has, as the API says it ([AccountView]): signed-in, signed-out, refused or send-refused. */
@@ -250,6 +258,12 @@ class AccountRun(
                 if (problem?.waits == true) syncNow.clear()
                 // That may have taken [stop]'s wake with it.
                 if (stopped) break
+                if (problem == SyncProblem.LOCKED) {
+                    waitForKeyring { stopped }
+                    // What the content fetch couldn't have either is tried now.
+                    content.retryNow()
+                    continue
+                }
                 // Asked for while the round ran, however often: one more round, as it may have passed the Inbox already.
                 syncNow.poll(everyMillis, TimeUnit.MILLISECONDS)
                 syncNow.clear()
@@ -281,8 +295,10 @@ class AccountRun(
      * reached. Not when the provider turned the last round away ([SyncProblem.waits]). Gives the round to ask [checked]
      * about; null when it doesn't sync (`--no-sync`).
      */
-    fun checkNow(): Int? {
+    fun checkNow(keyringOpen: Boolean = true): Int? {
         if (threads.isEmpty()) return null
+        // It waited for the keyring, which is open now: its round comes by itself.
+        if (problem == SyncProblem.LOCKED && keyringOpen) problem = null
         val round = begun + 1
         if (problem?.waits != true) {
             engine.retryNow()
@@ -356,7 +372,7 @@ class AccountRun(
 data class SignInState(val state: String, val email: String? = null, val error: String? = null, val contacts: String? = null)
 
 /**
- * An account as the API shows it. `state`: signed-in (also one the keyring doesn't give just now: Get new mail asks it again); signed-out (its sign-in is gone from the keyring); refused
+ * An account as the API shows it. `state`: signed-in (also while the keyring doesn't say: [Accounts.keyringState]); signed-out (its sign-in is gone from the keyring); refused
  * (its IMAP server turned down the password Mail has, or Google its sign-in: signing in again resumes it); or send-refused
  * (its SMTP server turned it down: new mail still comes in, and it stays in From, but nothing is sent until it is
  * signed in to again).
@@ -390,7 +406,8 @@ data class ContactsView(val on: Boolean, val problem: String? = null, val ask: B
  */
 class Accounts(
     private val store: MailStore,
-    private val secrets: Secrets,
+    /** Where the sign-ins are kept: a [Keyring], or any that is open already. */
+    secrets: Secrets,
     private val list: AccountList,
     private val files: ContentFiles,
     private val index: SearchIndex?,
@@ -475,8 +492,50 @@ class Accounts(
      */
     private val withdrawing = ConcurrentHashMap<String, CountDownLatch>()
 
+    private val keyring = Keyring.of(secrets)
+
     /** Every account's sign-in, and the one owner of its changes (see [SignIns]). */
-    internal val signIns = SignIns(secrets, log)
+    internal val signIns = SignIns(keyring, log)
+
+    /** The keyring's state, as the window is to know it: OPEN once what waited for that has been started ([opened]). */
+    @Volatile var keyringState = keyring.state
+        private set
+    private val telling = Any()
+
+    /** What [migrate] left until the keyring is open. */
+    private var moving: (() -> Unit)? = null
+
+    init {
+        keyring.changed = { now ->
+            if (now == KeyringState.OPEN) opened()
+            synchronized(telling) { keyringState = keyring.state }
+            store.changes.publish(Changes.Kind.ACCOUNTS, ids().toSet())
+        }
+    }
+
+    /** The keyring can be read now, at the start or after it was locked: what waited for it. An account at work goes on by itself ([Keyring.await]). */
+    @Synchronized
+    private fun opened() = try {
+        moving?.invoke()
+        removeLeft()
+        startAll(idle = true)
+    } catch (e: Exception) {
+        log("Starting the accounts stopped (${e.javaClass.simpleName})")
+    }
+
+    /** Asks for the keyring to be unlocked, for a press of Unlock: what comes of it is told by itself. */
+    fun unlock() {
+        Thread.ofPlatform().daemon().name("unlock").start { keyring.ask() }
+    }
+
+    /** Whether [account]'s mail can't be sent just now for want of the keyring. Asks nobody. */
+    fun waitsForKeyring(account: String): Boolean {
+        val run = runs[account] ?: return keyringState != KeyringState.OPEN
+        // Gmail's has its sign-in in memory; an IMAP account's password is read for each send.
+        if (run.google != null) return false
+        val entry = list.all().firstOrNull { it.id == account } ?: return false
+        return runCatching { signIns.get(entry.secretName) }.exceptionOrNull() is KeyringNotOpenException
+    }
 
     /** The latest sign-in's progress; null before any. */
     @Volatile var signInState: SignInState? = null
@@ -488,31 +547,45 @@ class Accounts(
 
     /**
      * Before any account exists in the list: the accounts the store has, and a `token.json` from before the app could
-     * sign in moved into the keyring (the file is left where it is). Runs once.
+     * sign in moved into the keyring (the file is left where it is), once that is open. Runs once.
      */
+    @Synchronized
     fun migrate(tokenFile: Path) {
         if (list.exists()) return
         val stored = store.accounts().map { it.email }
         val old = FileTokenStore(tokenFile).takeIf { Files.isRegularFile(tokenFile) }?.read()
         val oldEmail = old?.path("account")?.asText("")?.ifEmpty { null } ?: stored.singleOrNull()
-        if (old != null && oldEmail != null && old.hasNonNull("refresh_token")) try {
-            if (signIns.putIfAbsent(oldEmail.lowercase(), old)) log("Moved the sign-in for $oldEmail from $tokenFile into the keyring")
-        } catch (e: Exception) {
-            // Listed all the same: it shows as signed out, to sign in to again.
-            log("The sign-in for $oldEmail in $tokenFile couldn't be moved into the keyring (${e.javaClass.simpleName}). Sign in to it again.")
+        list.expected = (stored + listOfNotNull(oldEmail)).map { it.lowercase() }.distinct().map { AccountEntry(it) }
+        if (old == null || oldEmail == null || !old.hasNonNull("refresh_token")) return list.save(list.all())
+        moving = move@{
+            try {
+                if (signIns.putIfAbsent(oldEmail.lowercase(), old)) log("Moved the sign-in for $oldEmail from $tokenFile into the keyring")
+            } catch (_: KeyringNotOpenException) {
+                return@move
+            } catch (e: Exception) {
+                // Listed all the same: it shows as signed out, to sign in to again.
+                log("The sign-in for $oldEmail in $tokenFile couldn't be moved into the keyring (${e.javaClass.simpleName}). Sign in to it again.")
+            }
+            // Written once it is moved: stopped before that, it is moved at the next start.
+            list.save(list.all())
+            moving = null
         }
-        list.save((stored + listOfNotNull(oldEmail)).map { it.lowercase() }.distinct().map { AccountEntry(it) })
+        if (keyring.state == KeyringState.OPEN) moving?.invoke()
     }
 
     /**
-     * Starts the work of every account signed in. Never at the same time as [add] or [remove]. One that can't start (its
+     * Starts the work of every account signed in, or, while the keyring isn't open, has it opened, which starts them
+     * ([opened]). Never at the same time as [add] or [remove]. One that can't start (its
      * keyring entry damaged) doesn't stop the rest; only the error's kind is logged, as its message may quote the entry.
      * [idle]: only those with no work started.
      */
     @Synchronized
     fun startAll(idle: Boolean = false) {
+        if (keyring.state == KeyringState.OPENING) return keyring.openSoon { list.all().isNotEmpty() }
         for (e in list.all()) if (!idle || !runs.containsKey(e.id)) try {
             if (signIns.get(e.secretName) != null) start(e)
+        } catch (_: KeyringNotOpenException) {
+            return
         } catch (x: Exception) {
             log("Couldn't start ${e.email}: its sign-in can't be read (${x.javaClass.simpleName}). Sign in to it again.")
         }
@@ -537,7 +610,7 @@ class Accounts(
         val content = ContentFetcher(gmail, store, files, index, concurrency = concurrency, log = log, download = { preferences.get().download() })
         val outbox = outboxFor(gmail, { syncNow.offer(Unit) }, ::nameOf)
         val drafts = DraftUploader(id, store, GmailDrafts(gmail), nameFor = ::nameOf, forget = ::forgetMessages, log = log)
-        run = AccountRun(id, email, engine, content, outbox, ThreadChanges(store, gmail), syncNow, everyMillis, log, afterSync = picturesAfterSync(id), startAfter = { firstPages.await(it) }, newMail = newMail, drafts = drafts, stateChanged = tellAccount(id), google = gmail.token)
+        run = AccountRun(id, email, engine, content, outbox, ThreadChanges(store, gmail), syncNow, everyMillis, log, afterSync = picturesAfterSync(id), startAfter = { firstPages.await(it) }, newMail = newMail, drafts = drafts, stateChanged = tellAccount(id), google = gmail.token, waitForKeyring = keyring::await)
         replaceWork(entry, run)
     }
 
@@ -578,10 +651,10 @@ class Accounts(
         val outbox = OnceOutbox(imapOutbox, { a, r, _ -> Look(imapOutbox.findSent(a, r.sendId.orEmpty())) }, service = service, outcomes = outcomes)
         // Push: a second connection of its own, waiting in IDLE on the Inbox, that wakes the sync when mail comes.
         val idleConnection = ImapConnection(settings, { signIns.get(entry.secretName) }, readTimeoutMillis = ImapIdle.READ_TIMEOUT_MILLIS)
-        val idle = ImapIdle(idleConnection, wake = { syncNow.offer(Unit) }, log = log, renewMillis = idleRenewMillis)
+        val idle = ImapIdle(idleConnection, wake = { syncNow.offer(Unit) }, log = log, renewMillis = idleRenewMillis, waitForKeyring = keyring::await)
         // Its drafts' copies in its Drafts folder (#43), over the same connection.
         val drafts = DraftUploader(id, store, ImapDrafts(connection, store, id, log), nameFor = ::nameOf, forget = ::forgetMessages, log = log)
-        run = AccountRun(id, entry.email, engine, content, outbox, ImapChanges(connection, store, id, log, syncSoon = { syncNow.offer(Unit) }), syncNow, everyMillis, log, finish = imapOutbox::finish, onStop = connection::end, refused = { connection.refused }, sendRefused = { imapOutbox.refused }, idle = idle, afterSync = imapOutbox::fileWaiting, startAfter = { firstPages.await(it) }, newMail = newMail, drafts = drafts, stateChanged = tellAccount(id))
+        run = AccountRun(id, entry.email, engine, content, outbox, ImapChanges(connection, store, id, log, syncSoon = { syncNow.offer(Unit) }), syncNow, everyMillis, log, finish = imapOutbox::finish, onStop = connection::end, refused = { connection.refused }, sendRefused = { imapOutbox.refused }, idle = idle, afterSync = imapOutbox::fileWaiting, startAfter = { firstPages.await(it) }, newMail = newMail, drafts = drafts, stateChanged = tellAccount(id), waitForKeyring = keyring::await)
         replaceWork(entry, run)
     }
 
@@ -598,7 +671,7 @@ class Accounts(
     private fun readContacts(entry: AccountEntry) {
         val id = entry.id
         if (entry.provider != "gmail") {
-            if (sync) addressBooks?.start(id, entry.email, entry.imap, password = { signIns.get(entry.secretName) }, wait = { runs[id]?.refused?.invoke() == true }, changed = tellAccount(id))
+            if (sync) addressBooks?.start(id, entry.email, entry.imap, password = { signIns.get(entry.secretName) }, wait = { runs[id]?.refused?.invoke() == true }, changed = tellAccount(id), waitForKeyring = keyring::await)
             return
         }
         val google = runs[id]?.google ?: return
@@ -607,7 +680,7 @@ class Accounts(
         else if (sync) addressBooks?.start(id, GoogleContacts(google, peopleHttp), wait = { runs[id]?.state == "refused" }, changed = tellAccount(id))
     }
 
-    /** [signIn]: what the keyring has for [entry]. Asked once, as a locked one asks to be unlocked each time. */
+    /** [signIn]: what the keyring has for [entry]; null also while it doesn't say. */
     private fun contactsOf(entry: AccountEntry, signIn: String?): ContactsView? {
         if (addressBooks == null) return null
         val wanted = wantsContacts(entry)
@@ -627,7 +700,7 @@ class Accounts(
     @Synchronized
     fun setContacts(id: String, on: Boolean): AccountView? {
         val entry = list.all().firstOrNull { it.id == id } ?: return null
-        val now = contactsOf(entry, runCatching { signIns.get(entry.secretName) }.getOrNull()) ?: return null
+        val now = contactsOf(entry, peek(entry).getOrNull()) ?: return null
         // As it was found here: the keyring may give the sign-in when asked again, and nothing was turned on.
         if (on && now.ask) return all().first { it.id == id }.copy(contacts = now)
         if (on && runs[id]?.google?.let { GoogleContacts.SCOPE !in it.scopes } == true) {
@@ -664,10 +737,12 @@ class Accounts(
         }
     }
 
-    fun all(): List<AccountView> = list.all().mapIndexed { i, it ->
-        // One the keyring doesn't give now (it stayed locked) isn't gone, and takes neither the others nor the list with it.
-        // The first asks to unlock the keyring, for them all: left locked, the person isn't asked again for each of the others.
-        val asked = runCatching { if (i == 0) signIns.get(it.secretName) else signIns.getUnasked(it.secretName) }
+    /** [entry]'s sign-in, for showing: fails while the keyring doesn't say, with nothing more made of that. */
+    private fun peek(entry: AccountEntry): Result<String?> = runCatching { signIns.peek(entry.secretName) }
+
+    fun all(): List<AccountView> = list.all().map {
+        // One the keyring doesn't give now (it is locked, or not open yet) isn't gone, and takes neither the others nor the list with it.
+        val asked = peek(it)
         val signIn = asked.getOrNull()
         val state = if (asked.isSuccess && signIn == null) "signed-out" else runs[it.id]?.state ?: "signed-in"
         AccountView(it.id, it.email, it.name, state, it.provider, it.imap?.service, it.imap?.region, it.imap?.takeIf { s -> s.service == Presets.OTHER }, contactsOf(it, signIn))
@@ -701,19 +776,22 @@ class Accounts(
 
     /**
      * Get new mail: every signed-in account's sync at once, waited for up to [within] (a first sync looks for what is
-     * new meanwhile; an IMAP account's takes longer, and goes on). Gives the accounts not checked, by address, and why; empty when all is well.
+     * new meanwhile; an IMAP account's takes longer, and goes on). With the keyring locked, the person is asked to unlock it
+     * first, once for all of them. Gives the accounts not checked, by address, and why; empty when all is well.
      */
     fun checkNow(within: Duration = Duration.ofSeconds(45)): Map<String, SyncProblem> {
         val entries = list.all()
-        // One whose sign-in couldn't be read at the start (a locked keyring) and can be now: nothing else would start it.
-        if (entries.any { !runs.containsKey(it.id) }) startAll(idle = true)
-        val asked = entries.mapNotNull { e -> runs[e.id]?.let { run -> run.checkNow()?.let { e.email to (run to it) } } }.toMap()
         val until = System.nanoTime() + within.toNanos()
+        // Left locked, an account at work that has its sign-in still is checked all the same.
+        val open = keyring.state == KeyringState.OPEN || (entries.isNotEmpty() && keyring.ask() == KeyringState.OPEN)
+        // One whose sign-in couldn't be read before and can be now: nothing else would start it.
+        if (entries.any { !runs.containsKey(it.id) }) startAll(idle = true)
+        val asked = entries.mapNotNull { e -> runs[e.id]?.let { run -> run.checkNow(open)?.let { e.email to (run to it) } } }.toMap()
         while (asked.values.any { (run, round) -> !run.checked(round) } && System.nanoTime() < until) Thread.sleep(50)
         return entries.mapNotNull { e ->
             val problem = asked[e.email].let { run ->
                 if (run != null) run.first.problemOf(run.second)
-                else SyncProblem.SIGN_IN.takeIf { runCatching { signIns.get(e.secretName) }.getOrNull() == null }
+                else peek(e).let { if (it.exceptionOrNull() is KeyringNotOpenException) SyncProblem.LOCKED else SyncProblem.SIGN_IN.takeIf { _ -> it.getOrNull() == null } }
             }
             problem?.let { e.email to it }
         }.toMap()
@@ -796,8 +874,13 @@ class Accounts(
      * and the refresh token before stays good at Google: it isn't revoked, as that would end the whole grant, the new
      * one with it. One that can't be kept leaves the one before.
      */
-    @Synchronized
     private fun allowContacts(id: String, signed: SignedIn): AccountView {
+        keyring.ask()
+        return keepAllowed(id, signed)
+    }
+
+    @Synchronized
+    private fun keepAllowed(id: String, signed: SignedIn): AccountView {
         // Both are looked at under the lock: not signed out of meanwhile, nor cancelled as the answer came.
         val entry = list.all().firstOrNull { it.id == id } ?: throw SignInFailed("Mail was signed out of this account meanwhile, so nothing was changed.")
         if (signInState.let { it?.state != "waiting" || it.contacts != id }) throw SignInFailed("The sign-in was cancelled.")
@@ -825,8 +908,14 @@ class Accounts(
      * of any it has ([start]). In that order, so whatever fails leaves the account's mail going on as it was. Never
      * at the same time as [remove], so signing in again to an account being signed out leaves it signed in.
      */
-    @Synchronized
     fun add(signed: SignedIn): AccountView {
+        // Before this object's lock is taken, here and in the others that may ask ([Keyring.ask]).
+        keyring.settle()
+        return keep(signed)
+    }
+
+    @Synchronized
+    private fun keep(signed: SignedIn): AccountView {
         val email = signed.email.lowercase()
         // A sign-out of this address still withdrawing its access at Google finishes first: GoogleRevoke gives up within
         // about 15 s, so 30 s is ample. Past that the sign-in goes ahead anyway (a revoke still running might then end it).
@@ -844,7 +933,12 @@ class Accounts(
         list.update { now -> if (now.any { it.email == email }) now else now + AccountEntry(email) }
         val id = Ids.account(email)
         if (store.account(id) == null) store.saveAccount(AccountNode(id = id, provider = "gmail", email = email, subjectsJoined = true))
-        start(list.all().first { it.email == email })
+        try {
+            start(list.all().first { it.email == email })
+        } catch (_: KeyringNotOpenException) {
+            // Locked just after it was kept: its work starts once that is open ([opened]), in place of any with the sign-in before.
+            runs.remove(id)?.stop()
+        }
         log("Signed in as $email")
         return all().first { it.id == id }
     }
@@ -870,6 +964,7 @@ class Accounts(
         refuseOtherProvider(email)
         // Outside the lock: a server can take seconds to answer, and other accounts' changes needn't wait.
         val settings = ImapConnection.check(candidates, password)
+        keyring.settle()
         return addCheckedImap(email, settings, password)
     }
 
@@ -993,9 +1088,10 @@ class Accounts(
 
     /**
      * What signing out did: [revoked] whether Mail's access at Google was withdrawn (false: the user removes it there).
-     * Always true for an IMAP account, which has none to withdraw.
+     * Always true for an IMAP account, which has none to withdraw. [left]: the name of its keyring entry, when that may still be
+     * there (locked, say): Mail removes it once it can ([removeLeft]).
      */
-    data class SignedOut(val revoked: Boolean)
+    data class SignedOut(val revoked: Boolean, val left: String? = null)
 
     /**
      * Signs out of [id]: its work stopped, its sign-in and its mail on this computer gone, then Mail's access at Google
@@ -1003,10 +1099,12 @@ class Accounts(
      * in again; a failure (offline, say) still signs out. Null when there's no such account.
      */
     fun signOut(id: String): SignedOut? {
-        val (email, token, latch, gmail) = forgetAccount(id) ?: return null
+        if (id !in ids()) return null
+        keyring.ask()
+        val (email, token, latch, gmail, left) = forgetAccount(id) ?: return null
         sweepFiles()
         // An IMAP account's password is only forgotten: there is no access at the provider to withdraw, so nothing failed.
-        if (!gmail) return SignedOut(revoked = true)
+        if (!gmail) return SignedOut(revoked = true, left)
         // Outside the lock: Google may take seconds to answer, and other accounts' changes needn't wait for it.
         val revoked = try {
             revoke != null && token != null && revoke.invoke(token)
@@ -1017,11 +1115,42 @@ class Accounts(
             }
         }
         if (revoke != null) log(if (revoked) "Withdrew Mail's access to $email at Google" else "Couldn't withdraw Mail's access to $email at Google")
-        return SignedOut(revoked)
+        return SignedOut(revoked, left)
     }
 
-    /** What [forgetAccount] took away: the address, its sign-in, and the latch a sign-in to it waits on (see [withdrawing]). */
-    private data class Forgotten(val email: String, val token: String?, val latch: CountDownLatch?, val gmail: Boolean)
+    /** What [forgetAccount] took away: the address, its sign-in, and the latch a sign-in to it waits on (see [withdrawing]); [left], as [SignedOut]'s. */
+    private data class Forgotten(val email: String, val token: String?, val latch: CountDownLatch?, val gmail: Boolean, val left: String?)
+
+    /** [entry]'s sign-in removed from the keyring; when that still has it, or doesn't say, it is written down in [LEFT_IN_KEYRING]. Gives the entry's name then. */
+    private fun removeSignIn(entry: AccountEntry): String? {
+        val why = try {
+            signIns.delete(entry.secretName)
+            return null
+        } catch (e: SecretNotRemovedException) {
+            e.cause
+        } catch (e: KeyringNotOpenException) {
+            e
+        }
+        log("The sign-in for ${entry.email} may still be in the keyring (${why?.javaClass?.simpleName}): removed once that can be done")
+        saveLeft(leftInKeyring() + entry.secretName)
+        return "${KeyringSecrets.SERVICE}|${entry.secretName}"
+    }
+
+    /** The sign-ins that signing out couldn't remove from the keyring, removed now it is open, asking nobody. Not those of an account signed in to again since. */
+    private fun removeLeft() {
+        val left = leftInKeyring()
+        // Kept in a file now, the keyring with the others isn't here.
+        if (left.isEmpty() || keyring.isFile) return
+        val listed = list.all().mapTo(HashSet()) { it.secretName }
+        saveLeft((left - listed).filterTo(LinkedHashSet()) { runCatching { signIns.delete(it, ask = false) }.isFailure })
+    }
+
+    private fun leftInKeyring(): Set<String> = files.root.resolve(LEFT_IN_KEYRING).let { if (Files.exists(it)) Files.readAllLines(it).filterTo(LinkedHashSet()) { n -> n.isNotBlank() } else emptySet() }
+
+    private fun saveLeft(names: Set<String>) {
+        val file = files.root.resolve(LEFT_IN_KEYRING)
+        if (names.isEmpty()) Files.deleteIfExists(file) else writeOwnerOnly(file, names.joinToString("\n").toByteArray())
+    }
 
     /**
      * The order, which is what leaves nothing behind (#184):
@@ -1029,7 +1158,7 @@ class Accounts(
      *  1. The run stops ([AccountRun.stop]): marked, its fetches cut off, and the store's lock taken once, so that what was
      *     being written is in the store and nothing of the run's is written after, whichever of its threads still
      *     runs: a batch of headers being saved, a conversation being opened, a file fetched ahead.
-     *  2. The sign-in goes: a run still in a call has none to go on with.
+     *  2. The sign-in goes: a run still in a call has none to go on with. One the keyring doesn't let go of now goes later ([removeLeft]).
      *  3. Everything of the account goes ([forget]): with the store's lock held throughout, the store's nodes, the search
      *     index, then the list; and after it the files those nodes named. The store's other writers (a label change, a send, a draft, a thumbnail, a
      *     sender's picture) look under that same lock whether the message or the account is still there, and write nothing.
@@ -1050,18 +1179,21 @@ class Accounts(
         forgetContacts(id)
         runs.remove(id)?.stop()
         // A refresh still in flight can't put the sign-in back after (SignIns).
-        signIns.delete(entry.secretName)
+        val left = removeSignIn(entry)
         forget(entry)
         log("Signed out of ${entry.email}")
         // Marked last, still in the lock: a sign-out that failed above leaves no mark for signOut to clear, and so no
         // sign-in to the address waiting on it.
         val latch = if (revoke != null && token != null) CountDownLatch(1).also { withdrawing[entry.email] = it } else null
-        return Forgotten(entry.email, token, latch, entry.provider == "gmail")
+        return Forgotten(entry.email, token, latch, entry.provider == "gmail", left)
     }
 
     internal companion object {
         /** Beside the store while an account is removed, and after if some of its files couldn't be: their names, hashes, a line each ([sweepFiles]). */
         const val SIGNING_OUT = "signing-out"
+
+        /** Beside it while the keyring may still have the sign-in of an account signed out of: the entries' names, a line each ([removeLeft]). */
+        const val LEFT_IN_KEYRING = "left-in-keyring"
         private val SIGNED_OUT = Regex("[a-z]+/[0-9a-zA-Z./-]+")
     }
 }

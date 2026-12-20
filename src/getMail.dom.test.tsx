@@ -8,14 +8,17 @@ import type { NotChecked } from './getMail'
 describe('Get new mail', () => {
   let accounts: { email: string; state: string }[]
   let asked: ((failed: NotChecked[] | 'down') => void)[]
+  let keyring: string | undefined
   beforeEach(() => {
     vi.resetModules()
+    keyring = undefined
     accounts = [{ email: 'ada@example.org', state: 'signed-in' }]
     asked = []
     vi.stubGlobal('mailNative', { platform: 'linux' })
     vi.stubGlobal('EventSource', undefined)
     vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
-      if (url === '/api/accounts') return Response.json({ accounts: accounts.map(a => ({ id: `gmail:${a.email}`, name: null, ...a })), canSignIn: true, signIn: null })
+      if (url === '/api/accounts') return Response.json({ accounts: accounts.map(a => ({ id: `gmail:${a.email}`, name: null, ...a })), canSignIn: true, signIn: null, keyring })
+      if (url === '/api/keyring/unlock' && init?.method === 'POST') return Response.json({})
       if (url === '/api/sync' && init?.method === 'POST')
         return new Promise<Response>((done, fail) => asked.push(f => (f === 'down' ? fail(new Error('no service')) : done(Response.json({ failed: f })))))
       return new Response('{}', { status: 503 })
@@ -73,6 +76,29 @@ describe('Get new mail', () => {
     asked[0]!([{ account: 'ada@example.org', problem: 'sign-in' }])
     fireEvent.click(await screen.findByRole('button', { name: 'Settings…' }, { timeout: 3000 }))
     await waitFor(() => expect(document.querySelector('[data-desk-window="settings"]')?.textContent).toContain('ada@example.org'))
+  })
+
+  it('with the keyring locked says so once for every account, with Unlock, as the line in the window does', async () => {
+    accounts = [{ email: 'ada@example.org', state: 'signed-in' }, { email: 'bob@example.org', state: 'signed-in' }]
+    keyring = 'locked'
+    await open()
+    const line = () => document.querySelector('.keyring-notice')
+    expect(line()?.textContent).toBe('Your keyring is locked. Unlock it to get new mail.Unlock')
+    press()
+    asked[0]!([{ account: 'ada@example.org', problem: 'locked' }, { account: 'bob@example.org', problem: 'locked' }])
+    // The message's own, beside the line's.
+    const inToast = () => screen.queryAllByRole('button', { name: 'Unlock' }).filter(b => !b.closest('.keyring-notice'))
+    await waitFor(() => expect(inToast()).toHaveLength(1), { timeout: 3000 })
+    expect(screen.getAllByText('Your keyring is locked. Unlock it to get new mail.')).toHaveLength(2)
+    const unlocks = () => vi.mocked(fetch).mock.calls.filter(([url]) => url === '/api/keyring/unlock').length
+    fireEvent.click(inToast()[0]!)
+    await waitFor(() => expect(unlocks()).toBe(1))
+    expect(screen.queryByRole('button', { name: 'Settings…' })).toBeNull()
+    // Unlocked, the line goes: the service says so with an accounts event.
+    keyring = 'open'
+    const { refreshAccounts } = await import('./accounts')
+    await act(async () => void (await refreshAccounts()))
+    expect(line()).toBeNull()
   })
 
   it('an account turned away that then works is asked about again, so it is back in From', async () => {

@@ -171,6 +171,59 @@ describe('signing out at Google', () => {
     expect((await signOut('gmail:ada@example.org', answer(true))).notice).toBeNull()
     expect((await signOut('gmail:ada@example.org', answer(undefined))).notice).toBeNull()
   })
+
+  it('says how to remove a password the keyring kept, with Google’s access where that is left too', async () => {
+    const { signOut, NOT_REVOKED, leftInKeyring } = await import('./accounts')
+    const answer = (done: Record<string, unknown>) =>
+      (async (_: string, init?: RequestInit) =>
+        new Response(init?.method === 'DELETE' ? JSON.stringify({ removed: 'x', ...done }) : '{"accounts":[],"canSignIn":true,"signIn":null}', { status: 200, headers: { 'content-type': 'application/json' } })) as unknown as typeof fetch
+    const left = leftInKeyring('Liberation Data Mail|imap:ada@example.org')
+    expect(left).toBe(
+      'Signed out, but the password for ada@example.org is still in your keyring. Mail will remove it the next time your keyring is unlocked. To remove it yourself, open your keyring app (Passwords and Keys, KWalletManager or KeePassXC) and delete “Liberation Data Mail|imap:ada@example.org”.',
+    )
+    expect((await signOut('imap:ada@example.org', answer({ revoked: true, left: 'Liberation Data Mail|imap:ada@example.org' }))).notice).toBe(left)
+    expect((await signOut('gmail:ada@example.org', answer({ revoked: false, left: 'Liberation Data Mail|ada@example.org' }))).notice).toBe(
+      `${leftInKeyring('Liberation Data Mail|ada@example.org')} ${NOT_REVOKED}`,
+    )
+  })
+})
+
+describe('the keyring', () => {
+  const said = (keyring?: string) =>
+    (async (url: string, init?: RequestInit) => {
+      if (url === '/api/keyring/unlock') return new Response(init?.method === 'POST' ? '{}' : '', { status: init?.method === 'POST' ? 200 : 405 })
+      return Response.json({ accounts: [], canSignIn: true, signIn: null, ...(keyring ? { keyring } : {}) })
+    }) as unknown as typeof fetch
+
+  it('is told open once it is found so after it wasn’t, by whatever opened it, and only then', async () => {
+    vi.resetModules()
+    vi.stubEnv('VITE_MAIL_SOURCE', 'service')
+    const { refreshAccounts, whenKeyringOpens, keyringOpen, keyringWords, KEYRING_LOCKED } = await import('./accounts')
+    const opened = vi.fn()
+    whenKeyringOpens(opened)
+    await refreshAccounts(said('opening'))
+    await refreshAccounts(said('locked'))
+    expect(opened).not.toHaveBeenCalled()
+    expect(keyringWords('locked')).toBe(KEYRING_LOCKED)
+    expect(keyringWords('opening')).toBeNull()
+    await refreshAccounts(said('open'))
+    await refreshAccounts(said('open'))
+    // A service from before says nothing of it: open.
+    await refreshAccounts(said())
+    expect(opened).toHaveBeenCalledTimes(1)
+    expect(keyringOpen({})).toBe(true)
+    await refreshAccounts(said('missing'))
+    await refreshAccounts(said('open'))
+    expect(opened).toHaveBeenCalledTimes(2)
+    vi.unstubAllEnvs()
+  })
+
+  it('is asked to be unlocked by one write', async () => {
+    const { unlockKeyring } = await import('./accounts')
+    const fetcher = vi.fn(said('locked'))
+    await unlockKeyring(fetcher as unknown as typeof fetch)
+    expect(fetcher).toHaveBeenCalledWith('/api/keyring/unlock', { method: 'POST' })
+  })
 })
 
 describe('adding an IMAP account', () => {

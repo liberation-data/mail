@@ -1,0 +1,201 @@
+package org.liberationdata.mail.accounts
+
+import java.time.Duration
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
+
+/** Whether the sign-ins can be read and written now; [json]: its name in the API. See [Keyring] for what leads where. */
+enum class KeyringState(val json: String) {
+    /** Where they are kept isn't known yet: only as the service starts. */
+    OPENING("opening"),
+    /** The keyring that has them doesn't answer: not up yet, or gone. */
+    MISSING("missing"),
+    LOCKED("locked"),
+    OPEN("open"),
+}
+
+/** A sign-in was wanted while the keyring couldn't give it: no word on whether there is one. The message says what to do. */
+class KeyringNotOpenException(val state: KeyringState) : IllegalStateException(
+    when (state) {
+        KeyringState.LOCKED -> "Your keyring is locked. Unlock it, then try again."
+        KeyringState.MISSING -> "Your keyring isn't answering. Try again in a moment."
+        else -> "Mail is still opening your keyring. Try again in a moment."
+    },
+)
+
+/**
+ * Where the sign-ins are kept ([Secrets]), opened while the service already answers, and whether that is locked: one state
+ * for every account, and the one place a person is asked to unlock it.
+ *
+ *            | found unlocked | found locked     | no answer         | a sign-in wanted            | a person's press ([ask])
+ *  OPENING   | OPEN           | LOCKED, and the  | as it is; MISSING | refused                     | waits for the start's own
+ *            |                | start's one      | after [patience]  |                             | question
+ *            |                | question is put  |                   |                             |
+ *  MISSING   | OPEN           | LOCKED           | as it is          | refused, or given if it is  | as found; a sign-in settles
+ *            |                |                  |                   | back                        | for another store ([settle])
+ *  LOCKED    | OPEN           | as it is         | MISSING           | refused, or given if it was | one question, shared by all who
+ *            |                |                  |                   | unlocked just now           | ask meanwhile; then as found
+ *  OPEN      | (not looked at)| (not looked at)  | (not looked at)   | given; else LOCKED or       | as LOCKED, if it is locked after
+ *            |                |                  |                   | MISSING, as it was refused  | all
+ *
+ * While it isn't OPEN it is looked at every [every], which asks nobody ([SecretService.state] says why it isn't waited
+ * for). Locked again later, then, it stays OPEN until a sign-in is wanted: the work goes on with what it holds. Work that
+ * was refused one waits in [await]; only presses ask. Each change is told to [changed].
+ *
+ * Nothing is read, written or deleted before the store is chosen ([choose]), and it is chosen once.
+ */
+class Keyring(
+    /** The store; null: the one that has the sign-ins doesn't answer yet. With `anyway`, one all the same. */
+    private val choose: (anyway: Boolean) -> Secrets?,
+    private val every: Duration = Duration.ofSeconds(2),
+    /** How long it may take to come up before it is said to be MISSING: at login it may start after Mail. */
+    private val patience: Duration = Duration.ofSeconds(20),
+) : Secrets {
+    @Volatile private var chosen: Secrets? = null
+    @Volatile var state = KeyringState.OPENING
+        private set
+    private val lock = ReentrantLock()
+    private val moved = lock.newCondition()
+    private val choosing = Any()
+    private var looking = false
+    private var asking = false
+    /** The start is over: its question is put, or there is none to put. */
+    private val started = CountDownLatch(1)
+
+    /** Told of each new state, on the thread that found it. OPEN is told with no lock held but the caller's own ([ask]). */
+    internal var changed: (KeyringState) -> Unit = {}
+
+    /** Chosen for want of a keyring: a file. */
+    internal val isFile get() = chosen is FileSecrets
+
+    override fun state(): KeyringState = state
+
+    /** Opens it on this thread, where that asks nobody and takes no time: the Keychain, Credential Manager, a file. */
+    fun open() {
+        if (chosen(false)) look()
+        started.countDown()
+    }
+
+    /** Opens it on a thread of its own, and asks for it to be unlocked, once, if it is locked and [wanted]. Once only. */
+    fun openSoon(wanted: () -> Boolean) = lock.withLock {
+        startLooking {
+            val since = System.nanoTime()
+            while (!runCatching { chosen(false) }.getOrDefault(false)) {
+                if (System.nanoTime() - since >= patience.toNanos()) {
+                    to(KeyringState.MISSING)
+                    started.countDown()
+                }
+                pause()
+            }
+            if (look() == KeyringState.LOCKED && wanted()) question()
+            started.countDown()
+        }
+    }
+
+    private fun chosen(anyway: Boolean): Boolean = synchronized(choosing) {
+        if (chosen == null) chosen = choose(anyway)
+        chosen != null
+    }
+
+    /** The one thread that looks, from the first time there is need to. */
+    private fun startLooking(first: () -> Unit = {}) {
+        if (looking) return
+        looking = true
+        Thread.ofPlatform().daemon().name("keyring").start {
+            first()
+            while (true) {
+                lock.withLock { while (state == KeyringState.OPEN) moved.await() }
+                pause()
+                look()
+            }
+        }
+    }
+
+    /** Each look at one that isn't there has the bus try to start it: not as often. */
+    private fun pause() = Thread.sleep(every.toMillis() * if (state == KeyringState.MISSING) 5 else 1)
+
+    private fun look(): KeyringState = chosen?.let { to(runCatching(it::state).getOrDefault(KeyringState.MISSING)) } ?: state
+
+    private fun to(next: KeyringState): KeyringState {
+        lock.withLock {
+            if (state == next) return next
+            state = next
+            moved.signalAll()
+            if (next != KeyringState.OPEN) startLooking()
+        }
+        changed(next)
+        return next
+    }
+
+    /** Puts the question to the person, unless it is there already. */
+    private fun question(): Unit = lock.withLock {
+        if (asking) return@withLock
+        asking = true
+        Thread.ofPlatform().daemon().name("keyring question").start {
+            try {
+                runCatching { chosen?.unlock() }
+                look()
+            } finally {
+                lock.withLock {
+                    asking = false
+                    moved.signalAll()
+                }
+            }
+        }
+    }
+
+    /**
+     * A person pressed something that needs it: they are asked to unlock it if it is locked, once, and waited for, [within] at
+     * most: the window gives a request a minute. Never with a lock of [Accounts]' held: the accounts start as it opens. Gives the state then.
+     */
+    fun ask(within: Duration = Duration.ofSeconds(30)): KeyringState {
+        val until = System.nanoTime() + within.toNanos()
+        if (chosen == null || state == KeyringState.OPENING) started.await(within.toNanos(), TimeUnit.NANOSECONDS)
+        if (look() != KeyringState.LOCKED) return state
+        question()
+        lock.withLock {
+            while (asking && state != KeyringState.OPEN) {
+                val left = until - System.nanoTime()
+                if (left <= 0) break
+                moved.awaitNanos(left)
+            }
+        }
+        return state
+    }
+
+    /** [ask], for a sign-in about to be kept: with no keyring come up by now, nor one to come, it is kept where Mail keeps them without one. */
+    fun settle() {
+        ask()
+        if (chosen == null && chosen(true)) look()
+    }
+
+    /** Waits until it is open, or [stop] says so (looked at every quarter of a second): for work that was refused a sign-in. */
+    fun await(stop: () -> Boolean) = lock.withLock {
+        while (state != KeyringState.OPEN && !stop()) moved.await(250, TimeUnit.MILLISECONDS)
+    }
+
+    private fun store() = chosen ?: throw KeyringNotOpenException(state)
+
+    override fun get(name: String): String? = try {
+        store().get(name)
+    } catch (e: KeyringNotOpenException) {
+        if (chosen != null) to(e.state)
+        throw e
+    }
+
+    /** [get], for what can do without: locked since it was opened, it stays OPEN. */
+    override fun peek(name: String): String? = store().get(name)
+
+    override fun put(name: String, value: String) = (chosen ?: throw SecretNotKeptException(KeyringNotOpenException(state))).put(name, value)
+    override fun delete(name: String, ask: Boolean) = store().delete(name, ask)
+    override fun check(value: String) {
+        chosen?.check(value)
+    }
+
+    companion object {
+        /** [secrets], chosen and opened. */
+        fun of(secrets: Secrets): Keyring = secrets as? Keyring ?: Keyring({ secrets }).also { it.open() }
+    }
+}

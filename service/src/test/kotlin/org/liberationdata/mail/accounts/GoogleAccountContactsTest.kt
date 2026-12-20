@@ -66,7 +66,6 @@ class GoogleAccountContactsTest {
             // Only by the sign-in itself, whose thread it is: not by the window asking how it goes.
             return if (Thread.currentThread().name == "sign-in" && missed.remove(name)) null else kept.get(name)
         }
-        override fun getUnasked(name: String): String? = get(name)
         override fun put(name: String, value: String) {
             if (locked) throw IllegalStateException("locked")
             written += value
