@@ -16,13 +16,26 @@ package org.liberationdata.mail.sync
  * next page's token; fetching takes the stubs not yet fetched, newest first, so a stopped fetch loses nothing but the
  * batch in flight.
  *
+ * The newest mail doesn't wait for all that (#210): with each of a listing's first two pages (NEWEST_PAGES in SyncEngine)
+ * come the headers of those on it that aren't here, before the next page.
+ *
+ *   | a page of the first two | what happens                                                                         |
+ *   |-------------------------|--------------------------------------------------------------------------------------|
+ *   | all of it is here       | nothing more: the next page                                                          |
+ *   | some isn't              | a look, so that what came since the listing began is told of; then their headers, 25 |
+ *   |                         | at a time, with a look between two batches when one is due; then the next page       |
+ *   | stopped, failed         | its token isn't saved yet: it is listed again, and only what isn't here is fetched   |
+ *   | one isn't there (404)   | as while Fetching: its stub goes, and it is asked for again ([NotYet])               |
+ *   | listed once more        | the same, and nearly always all of it is here by then                                |
+ *
  * What is new is looked for meanwhile too (#200), between pages and batches and on the same thread. `startHistoryId`
  * names the listing and stays; `historyId` is how far the changes have been applied, and moves on. Every state has it but New.
  *
  *   | while           | look                          | history too old            | stopped, offline, crashed      |
  *   |-----------------|-------------------------------|----------------------------|--------------------------------|
- *   | Listing         | as the run begins, then when  | New: listed again, what is | the page and historyId saved   |
- *   |                 | due, between two pages        | fetched stays              | last; looks first when it goes |
+ *   | Listing         | as the run begins, before the | New: listed again, what is | the page and historyId saved   |
+ *   |                 | newest headers, then when due,| fetched stays              | last; looks first when it goes |
+ *   |                 | between two pages or batches  |                            |                                |
  *   | Fetching        | as it begins (before any      | the same                   | on. A look cut short is made   |
  *   |                 | header), then when due: the   |                            | again from where it began, and |
  *   |                 | batch is cut short for it     |                            | what it brought isn't new again|
@@ -42,7 +55,7 @@ package org.liberationdata.mail.sync
  *
  *   | while `relabel`        | what happens                                                                       |
  *   |------------------------|------------------------------------------------------------------------------------|
- *   | Listing                | nothing yet: old labels show, looks go on                                          |
+ *   | Listing                | nothing yet: old labels show, looks go on. The newest come with theirs from Gmail  |
  *   | Fetching begins        | a look; each label listed, and again if lost by some; the history from `startHistoryId` on replayed over the   |
  *   |                        | lists; what differs written in batches; `relabel` off; then the headers             |
  *   | changed elsewhere      | in that history, or in the next look's, as `historyId` hasn't moved                 |
@@ -55,7 +68,7 @@ package org.liberationdata.mail.sync
  * coming, each look is tried and passed over until one works, and if none does the sync fails once it is here, at its
  * first round as Ready.
  *
- * As fetching begins with a look, a message that came since the listing began is never fetched as a stub: only a look
+ * As fetching begins with a look, also the newest pages', a message that came since the listing began is never fetched as a stub: only a look
  * brings it, so each is told of once, and none that the listing alone found.
  */
 sealed interface SyncState {

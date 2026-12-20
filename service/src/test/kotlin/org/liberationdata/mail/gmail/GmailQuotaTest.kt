@@ -402,3 +402,118 @@ class FirstDownloadTest {
         }
     }
 }
+
+/**
+ * How soon the newest mail shows when a whole mailbox is listed (#210), at the default pace: as
+ * [SyncEngine][org.liberationdata.mail.sync.SyncEngine] does it, and as it did, with every header after all the listing.
+ */
+class NewestFirstTest {
+    /** When each header was in the list, in ms, and when all was listed and its labels read. */
+    private class Shown(val at: List<Long>, val listed: Long) {
+        fun first(n: Int) = at[n - 1]
+    }
+
+    /**
+     * [n] messages of which the newest [fresh] aren't here, listed [readings] times; then the lists of labels, as many
+     * [labelPages] each, twice. No more than 2,000 headers are followed.
+     */
+    private fun listing(n: Int, fresh: Int, readings: Int, labelPages: List<Int>, newestFirst: Boolean): Shown {
+        val time = FakeTime()
+        val quota = MadeUpQuota(time)
+        val calls = MadeUpCalls(time, GmailClient.newLimiter(GmailClient.UNITS_PER_SECOND, { time.now }, time::sleep), quota)
+        val shown = mutableListOf<Long>()
+        var listed = 0L
+
+        /** Four at once through [jobs]; waits for them all. */
+        fun four(jobs: List<() -> Unit>) {
+            val todo = ArrayDeque(jobs)
+            var going = 4
+            repeat(4) {
+                time.start {
+                    while (true) (todo.removeFirstOrNull() ?: break)()
+                    going--
+                }
+            }
+            while (going > 0) time.sleep(5)
+        }
+        fun background(call: GmailCall) = calls.call(call) { false }
+        fun headers(count: Int, batch: Int) {
+            var left = count
+            while (left > 0) {
+                val take = minOf(batch, left)
+                four(List(take) { { background(GmailCall.MESSAGES_GET_METADATA) } })
+                // Written while the next are fetched.
+                repeat(take) { shown += time.millis + WRITE_FEW + take }
+                left -= take
+            }
+        }
+        time.start {
+            background(GmailCall.HISTORY_LIST)
+            var toCome = minOf(fresh, 2000)
+            repeat(readings) { reading ->
+                repeat((n + 499) / 500) { page ->
+                    background(GmailCall.MESSAGES_LIST)
+                    time.sleep(WRITE_PAGE)
+                    if (newestFirst && reading == 0 && page < 2 && toCome > 0) {
+                        background(GmailCall.HISTORY_LIST)
+                        val here = minOf(toCome, 500)
+                        headers(here, batch = 25)
+                        toCome -= here
+                    }
+                }
+            }
+            background(GmailCall.HISTORY_LIST)
+            repeat(2) { four(labelPages.map { pages -> { repeat(pages) { background(GmailCall.MESSAGES_LIST) } } }) }
+            listed = time.millis
+            headers(toCome, batch = 200)
+        }
+        time.run()
+        assertEquals(0, quota.refused)
+        assertEquals(minOf(fresh, 2000), shown.size)
+        return Shown(shown, listed)
+    }
+
+    /** Inbox, Unread, Sent, the four categories, and the four others, in pages of 500. */
+    private val labels = mapOf(30_000 to listOf(10, 10, 10, 10, 10, 10, 10, 1, 1, 1, 1), 100_000 to listOf(10, 120, 20, 40, 40, 40, 40, 1, 1, 1, 1))
+
+    @Test
+    fun `back after Gmail's history ran out, the first mail that came meanwhile shows in seconds, whatever the mailbox's size`() {
+        for ((n, pages) in labels) {
+            val before = listing(n, 300, readings = 2, pages, newestFirst = false)
+            val now = listing(n, 300, readings = 2, pages, newestFirst = true)
+            tell("back to $n messages, 300 new", before, now, 300)
+            assertTrue(before.first(50) > n * 2L, "${before.first(50)} ms")
+            assertTrue(now.first(25) <= 7_000, "${now.first(25)} ms")
+            assertTrue(now.first(50) <= 13_000, "${now.first(50)} ms")
+            assertTrue(now.first(300) < before.first(300))
+            // The old mail's labels wait for those headers, a quarter of a second each.
+            assertTrue(now.listed - before.listed <= 72_000, "${now.listed - before.listed} ms")
+        }
+    }
+
+    @Test
+    fun `a first download shows its newest messages in seconds, and has as many headers later on`() {
+        for (n in labels.keys) {
+            val before = listing(n, n, readings = 1, emptyList(), newestFirst = false)
+            val now = listing(n, n, readings = 1, emptyList(), newestFirst = true)
+            tell("a first download of $n", before, now, 2000)
+            assertTrue(before.first(50) > 60_000, "${before.first(50)} ms")
+            assertTrue(now.first(25) <= 7_000, "${now.first(25)} ms")
+            assertTrue(now.first(50) <= 13_000, "${now.first(50)} ms")
+            assertTrue(now.first(2000) <= before.first(2000), "${now.first(2000)} ms, ${before.first(2000)} before")
+        }
+    }
+
+    /** MAIL_MESSAGES set prints the times. */
+    private fun tell(what: String, before: Shown, now: Shown, all: Int) {
+        if (System.getenv("MAIL_MESSAGES") == null) return
+        fun of(s: Shown) = "first 25 after ${s.first(25) / 1000} s, 50 after ${s.first(50) / 1000} s, $all after ${s.first(all) / 1000} s, all listed and labelled after ${s.listed / 1000} s"
+        println("$what: ${of(now)}; before, ${of(before)}")
+    }
+
+    private companion object {
+        /** A page's 500 stubs written, and a batch of headers but for a millisecond each: as measured, in a store of 100,000. */
+        const val WRITE_PAGE = 250L
+        const val WRITE_FEW = 25L
+    }
+}
