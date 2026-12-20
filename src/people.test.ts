@@ -49,6 +49,7 @@ describe('taking someone', () => {
     expect(addressText({ name: 'Lindqvist, Ada', email: 'a@example.org' })).toBe('"Lindqvist, Ada" <a@example.org>')
     expect(addressText({ name: 'Ada "Ace" <L>', email: 'a@example.org' })).toBe('"Ada \\"Ace\\" <L>" <a@example.org>')
     expect(addressText({ name: 'Zoë', email: 'z@example.org' })).toBe('"Zoë" <z@example.org>')
+    expect(addressText({ name: 'Ada, "x" <L>; (=:', email: 'd@example.org' })).toBe('"Ada, \\"x\\" <L>; (=:" <d@example.org>')
     // Read back as one address, its commas its own.
     expect(addressesIn('"Lindqvist, Ada; \\"A\\"" <A@example.org>, bo@example.net')).toEqual(['a@example.org', 'bo@example.net'])
   })

@@ -112,7 +112,7 @@ class ContactBookTest {
 
     @Test
     fun `what the app puts in the field (people_test_ts) is read back as it was meant, a comma left at its end too`() {
-        val read = org.liberationdata.mail.gmail.Addresses.parse("""Dr. Ada O'Brien-Lee <a@example.org>, "Lindqvist, Ada \"Ace\"" <b@example.org>, "Zoë" <z@example.org>, c@example.org, """)
-        assertEquals(listOf("Dr. Ada O'Brien-Lee" to "a@example.org", "Lindqvist, Ada \"Ace\"" to "b@example.org", "Zoë" to "z@example.org", null to "c@example.org"), read.map { it.name to it.email })
+        val read = org.liberationdata.mail.gmail.Addresses.parse("""Dr. Ada O'Brien-Lee <a@example.org>, "Lindqvist, Ada \"Ace\"" <b@example.org>, "Zoë" <z@example.org>, c@example.org, "Ada, \"x\" <L>; (=:" <d@example.org>, """)
+        assertEquals(listOf("Dr. Ada O'Brien-Lee" to "a@example.org", "Lindqvist, Ada \"Ace\"" to "b@example.org", "Zoë" to "z@example.org", null to "c@example.org", "Ada, \"x\" <L>, (=:" to "d@example.org"), read.map { it.name to it.email })
     }
 }
