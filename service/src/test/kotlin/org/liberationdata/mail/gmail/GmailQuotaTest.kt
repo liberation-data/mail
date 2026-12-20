@@ -3,6 +3,7 @@ package org.liberationdata.mail.gmail
 import com.sun.net.httpserver.HttpServer
 import java.net.InetSocketAddress
 import java.nio.file.Files
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -84,6 +85,32 @@ class GmailCostTest {
         asked.join(20_000)
         assertFalse(asked.isAlive)
     }
+
+    @Test
+    fun `a message's headers go before bodies, files and older mail's threading headers that came first`() {
+        val token = dir.resolve("token.json")
+        Files.writeString(token, """{"token":"t","refresh_token":"r","token_uri":"http://127.0.0.1:1/none","client_id":"c","client_secret":"s","expiry":"2999-01-01T00:00:00Z"}""")
+        // A unit a second, on a clock that goes only when told; none in hand.
+        val seconds = AtomicLong()
+        val limiter = RateLimiter(1.0, burst = 200.0, nanoTime = { seconds.get() * 1_000_000_000 }).apply { acquire(200) }
+        val gmail = GmailClient(OAuthToken(token), limiter, base = "http://127.0.0.1:${server.address.port}/gmail")
+        val until = System.currentTimeMillis() + 20_000
+        fun waitFor(what: () -> Boolean) {
+            while (!what()) {
+                assertTrue(System.currentTimeMillis() < until)
+                Thread.sleep(5)
+            }
+        }
+        val asked = listOf<() -> Any?>({ gmail.messageFull("a1") }, { gmail.attachment("a1", "f1") }, { gmail.threadingHeaders("a1") }, { gmail.message("a1") }).map { call ->
+            Thread { call() }.apply { isDaemon = true; start() }.also { t -> waitFor { t.state == Thread.State.TIMED_WAITING } }
+        }
+        seconds.set(20)
+        waitFor { !asked.last().isAlive }
+        assertEquals(0.0, limiter.units)
+        assertTrue(asked.dropLast(1).all { it.isAlive })
+        seconds.set(120)
+        waitFor { asked.none { it.isAlive } }
+    }
 }
 
 /** The default rate against a made-up Gmail that turns away what is over its 6,000 units a minute ([MadeUpQuota]). */
@@ -163,5 +190,132 @@ class DefaultRateTest {
         }
         time.run()
         assertEquals(listOf(0L, 0L, 0L, 0L), waited)
+    }
+}
+
+/** Headers before bodies in an account's first download, at the default pace ([RateLimiter]'s `later`). */
+class FirstDownloadTest {
+    private val time = FakeTime()
+    private val quota = MadeUpQuota(time)
+    private val limiter = GmailClient.newLimiter(GmailClient.UNITS_PER_SECOND, { time.now }, time::sleep)
+    private val calls = MadeUpCalls(time, limiter, quota)
+    private val header = GmailCall.MESSAGES_GET_METADATA
+    private val body = GmailCall.MESSAGES_GET_FULL
+
+    /** When each was done, in ms, and the longest an opening waited for its units. */
+    private class Times(val headers: Long, val newest: Long, val all: Long, val opening: Long)
+
+    /**
+     * [n] messages, headers 200 at a time and bodies 40, which start once the first headers are in. [later] false: they
+     * take turns with them, as before. With [opening], a conversation of that many messages is opened every ten minutes.
+     */
+    private fun download(n: Int, later: Boolean, opening: Int = 0): Times {
+        var headers = 0L
+        var newest = 0L
+        var all = 0L
+        var longest = 0L
+        calls.background(header, 200, batch = 200) {
+            calls.background(header, n - 200, batch = 200) { headers = time.millis }
+            calls.background(body, 500, batch = 40, later) {
+                newest = time.millis
+                calls.background(body, n - 500, batch = 40, later) { all = time.millis }
+            }
+        }
+        if (opening > 0) time.start {
+            while (true) {
+                time.sleep(600_000)
+                if (all > 0) break
+                var waited = -opening * MadeUpCalls.LATENCY - time.millis
+                repeat(opening) { calls.call(body) }
+                waited += time.millis
+                longest = maxOf(longest, waited)
+            }
+        }
+        time.run()
+        assertEquals(0, quota.refused)
+        return Times(headers, newest, all, longest)
+    }
+
+    @Test
+    fun `headers have four fifths of the units until they are done, and then bodies have all`() {
+        val t = download(3000, later = true)
+        // 60,000 units of headers: 12 minutes alone, 14 and a half with a fifth left to bodies.
+        assertTrue(t.headers in 855_000L..885_000L, "${t.headers} ms")
+        // All 240,000 units at 85 a second, none left unused on the way.
+        assertTrue(t.all in 2_810_000L..2_850_000L, "${t.all} ms")
+    }
+
+    @Test
+    fun `someone waiting waits no longer than when headers and bodies took turns`() {
+        val before = FirstDownloadTest().download(1500, later = false, opening = 15)
+        val now = download(1500, later = true, opening = 15)
+        // 900 units where 680 are kept, a background call perhaps into them: some 3 s for a conversation of 15.
+        assertTrue(before.opening in 500L..3_500L, "${before.opening} ms")
+        assertTrue(now.opening <= before.opening, "${now.opening} ms, ${before.opening} before")
+        assertEquals(0L, FirstDownloadTest().download(1500, later = true, opening = 8).opening)
+    }
+
+    @Test
+    fun `neither headers nor bodies wait for long`() {
+        val went = mutableListOf<Pair<Long, GmailCall>>()
+        for (call in listOf(header, body)) repeat(4) {
+            time.start { while (time.millis < 600_000) { limiter.acquire(call.units, later = call == body); went += time.millis to call; time.sleep(150) } }
+        }
+        time.run()
+        for ((call, most) in listOf(header to 1_000L, body to 3_700L)) {
+            val gaps = went.filter { it.second == call }.map { it.first }.zipWithNext { a, b -> b - a }
+            assertTrue(gaps.max() <= most, "$call: ${gaps.max()} ms")
+        }
+        val units = went.sumOf { it.second.units }
+        val bodies = went.count { it.second == body } * body.units
+        assertTrue(bodies * 1.0 / units in 0.195..0.205, "$bodies of $units")
+    }
+
+    @Test
+    fun `while headers wait to try again, bodies have every unit, and the headers go on at once after`() {
+        val bodies = mutableListOf<Long>()
+        val headers = mutableListOf<Long>()
+        repeat(4) { time.start { while (time.millis < 300_000) { limiter.acquire(body.units, later = true); bodies += time.millis; time.sleep(150) } } }
+        // Headers come for a minute and a half, are turned away for a minute, and go on.
+        repeat(4) {
+            time.start {
+                while (time.millis < 300_000) {
+                    if (time.millis in 90_000..150_000) time.sleep(150_000 - time.millis + 1)
+                    limiter.acquire(header.units)
+                    headers += time.millis
+                    time.sleep(150)
+                }
+            }
+        }
+        time.run()
+        // 85 bodies' units in the minute.
+        assertTrue(bodies.count { it in 91_000..150_000 } in 82..86, "${bodies.count { it in 91_000..150_000 }}")
+        assertTrue(headers.first { it > 150_000 } < 151_500, "${headers.first { it > 150_000 }}")
+        assertTrue(bodies.count { it in 200_000..260_000 } in 16..18, "${bodies.count { it in 200_000..260_000 }}")
+    }
+
+    @Test
+    fun `new mail's headers and body go soon while the older bodies are fetched`() {
+        var went = 0L
+        calls.background(body, 400, batch = 40, later = true)
+        time.start {
+            time.sleep(120_000)
+            val came = time.millis
+            calls.call(header) { false }
+            went = time.millis - came
+        }
+        time.run()
+        assertTrue(went <= 1_100, "$went ms")
+    }
+
+    /** The times of a whole first download: MAIL_MESSAGES=30000 prints them. */
+    @Test
+    fun `a first download by the clock`() {
+        val n = System.getenv("MAIL_MESSAGES")?.toInt() ?: return
+        for (later in listOf(false, true)) {
+            val t = FirstDownloadTest().download(n, later)
+            val opened = FirstDownloadTest().download(n, later, opening = 15)
+            println("$n messages, bodies ${if (later) "later" else "in turns"}: headers ${t.headers / 60_000} min, newest 500 bodies ${t.newest / 60_000} min, all ${t.all / 60_000} min; a conversation of 15 waits ${opened.opening} ms at most")
+        }
     }
 }
