@@ -578,7 +578,6 @@ class ImapOutboxTest {
         folder("Sent")
         val left = hello().copy(sendId = "send-id-left-unmade")
         for ((n, way) in listOf<(AccountRun) -> Unit>({ it.afterSync!!.invoke { it.stopped } }, { it.outbox.send(acct, hello()) }).withIndex()) {
-            if (n == 0) unfiled(left)
             val looking = java.util.concurrent.CountDownLatch(1)
             val release = java.util.concurrent.CountDownLatch(1)
             val accounts = Accounts(
@@ -591,6 +590,7 @@ class ImapOutboxTest {
                 smtpHost = "127.0.0.1", smtpPort = green.smtp.port, smtpSecurity = Security.NONE,
             ), password)
             val run = accounts.run(acct)!!
+            if (n == 0) unfiled(left)
             val filing = java.util.concurrent.CompletableFuture.runAsync { way(run) }
             val signingOut = try {
                 assertTrue(looking.await(20, java.util.concurrent.TimeUnit.SECONDS))
