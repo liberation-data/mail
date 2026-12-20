@@ -664,9 +664,10 @@ class Accounts(
         }
     }
 
-    fun all(): List<AccountView> = list.all().map {
+    fun all(): List<AccountView> = list.all().mapIndexed { i, it ->
         // One the keyring doesn't give now (it stayed locked) isn't gone, and takes neither the others nor the list with it.
-        val asked = runCatching { signIns.get(it.secretName) }
+        // The first asks to unlock the keyring, for them all: left locked, the person isn't asked again for each of the others.
+        val asked = runCatching { if (i == 0) signIns.get(it.secretName) else signIns.getUnasked(it.secretName) }
         val signIn = asked.getOrNull()
         val state = if (asked.isSuccess && signIn == null) "signed-out" else runs[it.id]?.state ?: "signed-in"
         AccountView(it.id, it.email, it.name, state, it.provider, it.imap?.service, it.imap?.region, it.imap?.takeIf { s -> s.service == Presets.OTHER }, contactsOf(it, signIn))

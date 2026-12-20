@@ -22,7 +22,7 @@ import org.freedesktop.secret.interfaces.Prompt as PromptSignals
  * stayed locked, or that a write was refused.
  *
  * Opening it asks for the keyring to be unlocked, so a service that can't answer that yet is found out here, where another
- * try or another keyring can follow. Then each of [get], [put] and [delete] asks once at most, as that may wait [promptTime].
+ * try or another keyring can follow. Then each of [get] (but for its `ask`), [put] and [delete] asks once at most, as that may wait [promptTime].
  *
  * A value travels encrypted for a session, which the service forgets when it starts again (an update, a crash); nothing
  * says so but values no longer given or kept. An unlocked keyring that does that gets a new session, and is asked once more.
@@ -32,9 +32,9 @@ internal class SecretService(private val connection: DBusConnection = sessionBus
     private val collection = Collection(Static.Convert.toObjectPath(Static.ObjectPaths.DEFAULT_COLLECTION), service)
     private var session = try { newSession().also { unlock() } } catch (e: Exception) { close(); throw e }
 
-    /** The value of the one entry with [its] attributes; null: there is none, or more. Throws if it isn't given, or the search isn't answered. */
-    fun get(its: Map<String, String>): String? {
-        val unlocked = unlock()
+    /** The value of the one entry with [its] attributes; null: there is none, or more. Throws if it isn't given, or the search isn't answered. [ask]: to unlock, if need be. */
+    fun get(its: Map<String, String>, ask: Boolean = true): String? {
+        val unlocked = if (ask) unlock() else !collection.isLocked
         // Where there is no default collection, it is never unlocked and no search is answered: no entry either.
         val found = collection.searchItems(its) ?: if (unlocked) throw PasswordAccessException("The keyring didn't answer") else return null
         val entry = found.singleOrNull() ?: return null

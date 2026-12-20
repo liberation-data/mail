@@ -2,6 +2,7 @@ package org.liberationdata.mail.accounts
 
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import com.github.javakeyring.PasswordAccessException
+import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.liberationdata.mail.gmail.GmailClient
 import org.liberationdata.mail.gmail.Ids
 import org.liberationdata.mail.gmail.OAuthToken
@@ -11,6 +12,7 @@ import org.liberationdata.mail.store.ContentFiles
 import org.liberationdata.mail.store.MailStore
 import org.liberationdata.mail.sync.SyncProblem
 import java.nio.file.Files
+import java.time.Duration
 import kotlin.io.path.deleteRecursively
 import kotlin.test.AfterTest
 import kotlin.test.Test
@@ -453,6 +455,30 @@ class AccountsTest {
         locked = emptySet()
         accounts.checkNow()
         assertNotNull(accounts.run(ada))
+    }
+
+    @Test
+    fun `with the keyring locked, listing five accounts asks once, put away or not answered, and one with no sign-in still says so`() {
+        assumeTrue(FakeSecretService.canRun, "needs dbus-daemon")
+        FakeSecretService(dir).use { fake ->
+            val names = listOf("ada", "bo", "cy", "di", "ed").map { "$it@example.org" }
+            val list = AccountList(dir.resolve("accounts.json")).apply { save((names + "gone@example.org").map { AccountEntry(it) }) }
+            names.forEach { fake.add(mapOf("service" to "Mail (test)", "account" to it), token(it).toString()) }
+            val accounts = Accounts(
+                store, KeyringSecrets("Mail (test)", null) { SecretService(fake.connect(), Duration.ofSeconds(1)) }, list, ContentFiles(dir), null,
+                gmailFor = { GmailClient(OAuthToken(it)) }, signIn = null, sync = false, log = { logged += it },
+            )
+            // Opened, and unlocked then.
+            assertEquals("signed-out", accounts.all().last().state)
+            fake.locked = true
+            for (said in listOf(false, null, true)) {
+                fake.answer = said
+                fake.asked.set(0)
+                assertEquals(names.map { it to "signed-in" } + ("gone@example.org" to "signed-out"), accounts.all().map { it.email to it.state })
+                assertEquals(1, fake.asked.get(), "asked, when the answer is $said")
+            }
+            assertFalse(fake.locked)
+        }
     }
 
     @Test

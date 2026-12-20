@@ -12,6 +12,8 @@ import java.util.concurrent.FutureTask
 /** Secrets kept by name: each account's sign-in. Values are never logged. */
 interface Secrets {
     fun get(name: String): String?
+    /** [get], without asking the person to unlock the keyring where that can be helped: it throws then. */
+    fun getUnasked(name: String): String? = get(name)
     /** Throws if it isn't kept: [SecretNotKeptException] where a keyring didn't take it. */
     fun put(name: String, value: String)
     fun delete(name: String)
@@ -69,6 +71,11 @@ class KeyringSecrets internal constructor(
         } catch (_: PasswordAccessException) {
             null
         }
+    }
+
+    override fun getUnasked(name: String): String? {
+        entries?.let { return it.get(attributes(name), ask = false) }
+        return get(name)
     }
 
     override fun put(name: String, value: String) {
@@ -180,6 +187,7 @@ private class Uninterrupted(private val of: Secrets) : Secrets {
     }
 
     override fun get(name: String): String? = whole { of.get(name) }
+    override fun getUnasked(name: String): String? = whole { of.getUnasked(name) }
     override fun put(name: String, value: String) = whole { of.put(name, value) }
     override fun delete(name: String) = whole { of.delete(name) }
     override fun check(value: String) = of.check(value)
@@ -200,6 +208,9 @@ class SignIns(secrets: Secrets, private val log: (String) -> Unit = {}) {
     private val versions = HashMap<String, Long>()
 
     @Synchronized fun get(email: String): String? = secrets.get(email)
+
+    /** [get], the person not asked to unlock the keyring ([Secrets.getUnasked]). */
+    @Synchronized fun getUnasked(email: String): String? = secrets.getUnasked(email)
 
     /**
      * What of a Gmail [token] is kept: all of it, or, where the keyring can't hold that (Credential Manager's 2560
