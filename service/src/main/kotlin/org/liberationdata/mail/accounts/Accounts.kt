@@ -488,13 +488,16 @@ class Accounts(
         }
     }
 
-    /** [signedIn]: a Gmail account's client, when its sign-in has been read already. */
+    /**
+     * [entry]'s work, in place of any it has: its sign-in is read first, so one the keyring doesn't give now leaves that
+     * going on. [signedIn]: a Gmail account's client, when it has been read already ([startAllowed]).
+     */
     private fun start(entry: AccountEntry, signedIn: GmailClient? = null) {
         if (entry.provider == "imap") return startImap(entry)
         val email = entry.email
         val id = entry.id
-        runs.remove(id)?.stop()
         val gmail = signedIn ?: gmailFor(signIns.holder(email))
+        runs.remove(id)?.stop()
         val syncNow = LinkedBlockingQueue<Unit>()
         var run: AccountRun? = null
         val own = OwnReplies(store, gmail, own = ::ownAddresses, enabled = { preferences.get().ownRepliesRead }, log = log)
@@ -588,15 +591,32 @@ class Accounts(
     fun setContacts(id: String, on: Boolean): AccountView? {
         val entry = list.all().firstOrNull { it.id == id } ?: return null
         val now = contactsOf(entry, runCatching { signIns.get(entry.secretName) }.getOrNull()) ?: return null
-        if (on && now.ask) return all().first { it.id == id }
-        // Google's yes was kept, but its work couldn't start with it then ([allowContacts]): now it does. Read first: not
-        // given again, nothing has changed.
-        val allowed = if (on && runs[id]?.google?.let { GoogleContacts.SCOPE !in it.scopes } == true) gmailFor(signIns.holder(entry.secretName)) else null
-        wantContacts(entry, on)
-        if (!on) addressBooks?.forget(id)
-        else if (allowed != null) start(entry, allowed)
-        else if (!now.on && runs.containsKey(id)) readContacts(entry)
+        // As it was found here: the keyring may give the sign-in when asked again, and nothing was turned on.
+        if (on && now.ask) return all().first { it.id == id }.copy(contacts = now)
+        if (on && runs[id]?.google?.let { GoogleContacts.SCOPE !in it.scopes } == true) {
+            // Google's yes was kept, but its work couldn't start with it then ([allowContacts]): now it does.
+            startAllowed(entry)
+        } else {
+            wantContacts(entry, on)
+            if (!on) addressBooks?.forget(id)
+            else if (!now.on && runs.containsKey(id)) readContacts(entry)
+        }
         return all().firstOrNull { it.id == id }
+    }
+
+    /**
+     * [entry]'s contacts on, and its work started again with the sign-in that lets Mail read them, which the keyring has.
+     * The one owner of that order: the sign-in read, the choice written down, and only then the work before stopped
+     * ([start]). Not read: nothing has changed. The choice not written: they stay off, and the mail goes on with the new sign-in.
+     */
+    private fun startAllowed(entry: AccountEntry) {
+        val gmail = gmailFor(signIns.holder(entry.secretName))
+        try {
+            wantContacts(entry, true)
+            addressBooks?.signedIn(entry.id)
+        } finally {
+            start(entry, gmail)
+        }
     }
 
     private fun wantContacts(entry: AccountEntry, on: Boolean) {
@@ -748,14 +768,7 @@ class Accounts(
         } catch (e: Exception) {
             throw SignInFailed("Mail couldn't keep Google's permission, so this account's contacts stay off. Its mail works as before. Try again in a moment.", e)
         }
-        // Read back before its work is stopped: one the keyring doesn't give just now leaves that going on with the one before.
-        val gmail = gmailFor(signIns.holder(entry.secretName))
-        try {
-            wantContacts(entry, true)
-            addressBooks?.signedIn(id)
-        } finally {
-            start(entry, gmail)
-        }
+        startAllowed(entry)
         // Said while the lock is held: Cancel comes before all this, or finds it done.
         signInState = signInState?.takeIf { it.state != "waiting" || it.contacts != id } ?: SignInState("signed-in", email = entry.email, contacts = id)
         return all().first { it.id == id }

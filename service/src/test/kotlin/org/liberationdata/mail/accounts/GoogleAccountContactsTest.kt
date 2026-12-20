@@ -285,6 +285,29 @@ class GoogleAccountContactsTest {
     }
 
     @Test
+    fun `work started again with a keyring that doesn't give the sign-in then leaves the work before going on`() {
+        accounts.startAll()
+        val run = accounts.run(adaId)!!
+        // Given as it is looked for, not as the work is to start with it.
+        secrets.miss.set(2)
+        accounts.startAll()
+        assertTrue(accounts.run(adaId) === run && !run.stopped)
+    }
+
+    @Test
+    fun `turned on as the keyring doesn't give the sign-in, it says they aren't on, though the keyring gives it right after`() {
+        accounts.startAll()
+        allow(ask())
+        ended()
+        call("PUT", "/api/accounts/$adaId", """{"contacts":false}""")
+        secrets.miss.set(1)
+        assertEquals(409, call("PUT", "/api/accounts/$adaId", """{"contacts":true}""").first)
+        assertEquals(Triple(false, null, false), contacts())
+        assertEquals(200, call("PUT", "/api/accounts/$adaId", """{"contacts":true}""").first)
+        assertEquals(Triple(true, null, false), contacts())
+    }
+
+    @Test
     fun `asked again, or signed in to for mail, as Google's yes is being taken, that yes is for no one`() {
         accounts.startAll()
         val run = accounts.run(adaId)
