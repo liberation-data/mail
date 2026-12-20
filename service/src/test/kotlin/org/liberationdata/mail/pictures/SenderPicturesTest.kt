@@ -80,6 +80,17 @@ class SenderPicturesTest {
     private fun pass(domain: String) = "mx.google.com; dmarc=pass (p=REJECT) header.from=$domain"
 
     @Test
+    fun `a logo whose file is gone is looked up again in the next round, not when it would have expired`() {
+        mail(ada, "m1", "News <news@example.com>", pass("example.com"))
+        assertEquals(1, pictures.refresh(ada))
+        assertEquals(0, pictures.refresh(ada))
+        val file = dir.resolve(store.pictures(ada).single().file!!)
+        Files.delete(file)
+        assertEquals(1, pictures.refresh(ada))
+        assertTrue(Files.exists(file))
+    }
+
+    @Test
     fun `a domain's logo is looked up once, made safe, and kept with the account`() {
         mail(ada, "m1", "News <news@example.com>", pass("example.com"))
         mail(ada, "m2", "Billing <billing@example.com>", pass("example.com"))

@@ -160,12 +160,13 @@ class GmailClient(
     /**
      * A message's whole MIME tree (format=full): the body parts' data and every attachment's name, size and id, for
      * three times the units of its metadata. Null when it is gone. [urgent]: someone is waiting for it, which may come to
-     * be so while it waits for its quota.
+     * be so while it waits for its quota, or to try again: then it goes at once. With nobody waiting it soon gives up on a message
+     * Gmail fails to give ([PUT_OFF_RETRIES]).
      */
     fun messageFull(id: String, urgent: () -> Boolean = BACKGROUND): JsonNode? {
         val q = query("format" to "full", "fields" to "id,threadId,payload")
         return try {
-            get("/messages/${enc(id)}$q", GmailCall.MESSAGES_GET_FULL, urgent)
+            request("GET", "/messages/${enc(id)}$q", GmailCall.MESSAGES_GET_FULL, urgent, putsOff = true)
         } catch (e: GmailException) {
             if (e.status == 404) return null
             throw e
@@ -175,7 +176,7 @@ class GmailClient(
     /** An attachment's (or a large body part's) bytes, by the attachmentId the message gave; null when gone. */
     fun attachment(messageId: String, attachmentId: String, urgent: () -> Boolean = BACKGROUND): ByteArray? {
         val n = try {
-            get("/messages/${enc(messageId)}/attachments/${enc(attachmentId)}", GmailCall.ATTACHMENTS_GET, urgent)
+            request("GET", "/messages/${enc(messageId)}/attachments/${enc(attachmentId)}", GmailCall.ATTACHMENTS_GET, urgent, putsOff = true)
         } catch (e: GmailException) {
             if (e.status == 404 || e.status == 400) return null
             throw e
@@ -477,10 +478,13 @@ class GmailClient(
      * With [upload], the message itself goes to Gmail's upload address, after [body] (the JSON about it), in one
      * multipart/related request (uploadType=multipart: one request is one try, as any send), and it has until
      * [deadline], not a minute.
+     *
+     * With [putsOff], the caller tries again later by itself ([org.liberationdata.mail.sync.ContentFetcher]): while nobody
+     * waits for it, few retries after a 5xx or a dropped connection. A rate limit is waited out as ever.
      */
     private fun request(
         method: String, path: String, call: GmailCall, urgent: () -> Boolean, body: String? = null, deadline: Long? = null,
-        idempotent: Boolean = false, upload: WrittenMail? = null,
+        idempotent: Boolean = false, upload: WrittenMail? = null, putsOff: Boolean = false,
     ): JsonNode {
         require(method == "GET" || WRITES.any { it.matches("$method ${path.substringBefore('?')}") }) { "not a write this client makes: $method $path" }
         val write = method != "GET" && !idempotent
@@ -489,7 +493,16 @@ class GmailClient(
         // label change isn't still pending after Mail has put it back and said it failed.
         val retries = if (method != "GET") MAX_WRITE_RETRIES else MAX_ATTEMPTS
         var attempt = 0
+        var failures = 0
         var refreshed = false
+        fun givesUp() = attempt > retries || (putsOff && failures > PUT_OFF_RETRIES && !urgent())
+        /** Waits to try again. One someone came to wait for meanwhile goes at once, and starts counting afresh. */
+        fun again(why: String, nudge: Int? = null) {
+            if (backoff(attempt, why, deadline, nudge, if (putsOff && !urgent()) urgent else BACKGROUND)) {
+                attempt = 0
+                failures = 0
+            }
+        }
         while (true) {
             val nudge = nudges
             // Not after the deadline: the units would be taken for a call that is never made.
@@ -527,8 +540,10 @@ class GmailClient(
                 }
                 if (write) throw SendUncertainException("the connection to Gmail failed", e)
                 if (silentSince == null) silentSince = System.currentTimeMillis()
-                if (++attempt > retries) throw e
-                backoff(attempt, "network: ${e.javaClass.simpleName}", deadline, nudge)
+                attempt++
+                failures++
+                if (givesUp()) throw e
+                again("network: ${e.javaClass.simpleName}", nudge)
                 continue
             }
             silentSince = null
@@ -548,9 +563,11 @@ class GmailClient(
                 status == 401 && !refreshed -> { refreshed = true; token.accessToken(force = true) }
                 write && status >= 500 -> throw SendUncertainException("Gmail answered HTTP $status")
                 status == 429 || status >= 500 || (status == 403 && rateLimited(res.body())) -> {
-                    if (++attempt > retries) throw GmailException(status, "Gmail HTTP $status ${reason(res.body())} after $retries attempts")
+                    attempt++
+                    if (status >= 500) failures++
+                    if (givesUp()) throw GmailException(status, "Gmail HTTP $status ${reason(res.body())} after $attempt attempts")
                     if (status != 500 && status != 503) { limiter.slowDown(); explainOnce(res.body()) }
-                    backoff(attempt, "HTTP $status ${reason(res.body())}", deadline)
+                    again("HTTP $status ${reason(res.body())}")
                 }
                 else -> throw GmailException(status, "Gmail HTTP $status: ${reason(res.body())}")
             }
@@ -583,18 +600,23 @@ class GmailClient(
      * The pool pauses briefly together; this request then waits its own exponential backoff (1 s, 2 s … 64 s, with
      * jitter) before trying again, so one unlucky request doesn't hold up the rest for long. A wait never goes past
      * the request's [deadline]: the next try then stops at once. With [nudge] ([nudges] as the try began), [retryNow]
-     * ends the wait.
+     * ends the wait; and so does [urgent] coming to say that someone waits: true then.
      */
-    private fun backoff(attempt: Int, why: String, deadline: Long?, nudge: Int? = null) {
+    private fun backoff(attempt: Int, why: String, deadline: Long?, nudge: Int?, urgent: () -> Boolean): Boolean {
         val millis = minOf(64_000L, 1000L shl (attempt - 1)) + ThreadLocalRandom.current().nextLong(1000)
         if (attempt >= 3) log("Gmail $why: retrying in ${millis / 1000}s (attempt $attempt, rate ${limiter.rate.toInt()} units/s)")
         limiter.pause(1000)
         val wait = deadline?.let { minOf(millis, maxOf(0L, (it - System.nanoTime()) / 1_000_000)) } ?: millis
-        if (nudge == null) return Thread.sleep(wait)
+        val until = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(wait)
         waits.withLock {
-            var left = TimeUnit.MILLISECONDS.toNanos(wait)
-            while (nudges == nudge && left > 0) left = nudged.awaitNanos(left)
+            while (nudge == null || nudges == nudge) {
+                if (urgent()) return true
+                val left = until - System.nanoTime()
+                if (left <= 0) break
+                nudged.awaitNanos(minOf(left, LOOK_NANOS))
+            }
         }
+        return false
     }
 
     @Volatile private var explained = false
@@ -616,6 +638,12 @@ class GmailClient(
 
     companion object {
         const val MAX_ATTEMPTS = 8
+
+        /** The tries again of a message or file nobody waits for, after a 5xx or a dropped connection: some 4 s, then the caller puts it off. */
+        const val PUT_OFF_RETRIES = 2
+
+        /** How often a wait to try again looks whether someone waits by now. */
+        private const val LOOK_NANOS = 100_000_000L
 
         /** A write's tries again when Gmail turns it away for the rate: its waits, about 1 s and 2 s, end well inside 60 s. */
         const val MAX_WRITE_RETRIES = 2

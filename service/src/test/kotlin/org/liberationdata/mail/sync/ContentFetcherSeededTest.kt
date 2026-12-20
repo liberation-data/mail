@@ -22,8 +22,9 @@ import kotlin.test.AfterTest
 import kotlin.test.Test
 
 /**
- * Bodies fetched in the background, opened, answered in any order, signed out of at any moment, by chance: each is
- * answered only when the test says, so nothing here waits on a clock. MAIL_SEEDS runs more.
+ * Bodies fetched in the background, opened, answered in any order, failing, signed out of at any moment, by chance: each is
+ * answered only when the test says, and the clock those that failed wait by is the test's. At the end no file is left that
+ * the store doesn't know, whatever happened. MAIL_SEEDS runs more.
  */
 class ContentFetcherSeededTest {
     private val dir: Path = Files.createTempDirectory("content-seeds-test")
@@ -63,17 +64,24 @@ class ContentFetcherSeededTest {
         private val fetching = ConcurrentHashMap.newKeySet<String>()
         private val asked = Collections.synchronizedList(mutableListOf<Asked>())
         private val openers = mutableListOf<Opener>()
-        /** A whole batch is lost with one that fails (#183), what it had on the disk too: only some seeds have any. */
-        private val failures = random.nextInt(4) == 0
+        /** Of twelve answers, how many are failures: none, some, or most (a server that is down). */
+        private val failures = listOf(0, 1, 3, 9)[random.nextInt(4)]
+        /** Messages that fail whenever the background asks, and never come. */
+        private val bad = ids.filter { random.nextInt(8) == 0 }.toSet()
+        private val clock = java.util.concurrent.atomic.AtomicLong(1_000_000_000)
         /** Gmail's calls end with an interrupt, an IMAP server's don't. */
         private val interruptible = random.nextBoolean()
         @Volatile private var stopped = false
+        @Volatile private var closed = false
 
         private val source = object : ContentSource {
             override fun fetch(m: MessageNode, urgent: () -> Boolean): MessageContent? {
                 if (!fetching.add(m.id)) wrong += "${m.id} fetched twice at once"
-                val mine = Asked(m.id).also(asked::add)
+                val mine = Asked(m.id)
                 try {
+                    // Throws in a thread that was just interrupted: the store's connections are handed out by a pool.
+                    if (store.messages(listOf(m.id)).any { it.bodyFetched != null }) wrong += "${m.id} fetched though it is stored"
+                    asked += mine
                     while (true) try {
                         return mine.answer.get()()
                     } catch (e: InterruptedException) {
@@ -87,7 +95,7 @@ class ContentFetcherSeededTest {
 
             override fun download(m: MessageNode, a: AttachmentNode, urgent: () -> Boolean): ByteArray? = null
         }
-        private val fetcher = ContentFetcher(source, store, files, null, concurrency = 1 + random.nextInt(4), batch = 1 + random.nextInt(8), log = {}, download = { Download.OPENED })
+        private val fetcher = ContentFetcher(source, store, files, null, concurrency = 1 + random.nextInt(4), batch = 1 + random.nextInt(8), log = {}, clock = clock::get, download = { Download.OPENED })
         private val run = Thread { fetcher.run({ acct }, { stopped }) }.apply { isDaemon = true }
 
         private fun open() {
@@ -97,7 +105,7 @@ class ContentFetcherSeededTest {
                 try {
                     fetcher.bodiesNow(some)
                     val without = store.messages(some).filter { m -> m.bodyFetched == null }
-                    if (without.isNotEmpty() && !stopped) wrong += "opened with no body: ${without.map { m -> m.id }}"
+                    if (without.isNotEmpty() && !stopped && !closed) wrong += "opened with no body: ${without.map { m -> m.id }}"
                 } catch (e: Throwable) {
                     it.failed = e
                 }
@@ -106,24 +114,25 @@ class ContentFetcherSeededTest {
             it.thread.start()
         }
 
-        private fun answer() {
+        private fun answer(failures: Int = this.failures) {
             val one = synchronized(asked) { if (asked.isEmpty()) null else asked[random.nextInt(asked.size)] } ?: return
             val what = random.nextInt(12)
             one.answer.complete {
                 when {
-                    what == 0 -> null
-                    what == 1 -> throw ContentRefusedException("no")
-                    what == 2 && failures -> throw IOException("lost")
+                    one.id in bad -> throw IOException("never")
+                    what < failures -> throw IOException("lost")
+                    what == 10 -> null
+                    what == 11 -> throw ContentRefusedException("no")
                     else -> MessageContent("Words", "<p>Words</p>", listOf(MimeAttachment(partId = "1", name = "note.txt", mimeType = "text/plain", size = 4, contentId = null, inline = false, attachmentId = null, data = "note".toByteArray())))
                 }
             }
         }
 
-        private fun until(what: String, done: () -> Boolean) {
+        private fun until(what: String, works: Boolean = false, done: () -> Boolean) {
             val end = System.nanoTime() + 20_000_000_000
             while (!done()) {
                 check(System.nanoTime() < end) { what }
-                answer()
+                answer(if (works) 0 else failures)
                 Thread.sleep(0, 200_000)
             }
         }
@@ -135,7 +144,8 @@ class ContentFetcherSeededTest {
             })
             run.start()
             repeat(random.nextInt(30)) {
-                when (random.nextInt(5)) {
+                when (random.nextInt(6)) {
+                    5 -> clock.addAndGet(random.nextInt(200_000).toLong())
                     0 -> open()
                     1 -> fetcher.wake()
                     2 -> Thread.sleep(random.nextInt(3).toLong())
@@ -143,31 +153,41 @@ class ContentFetcherSeededTest {
                 }
             }
             if (random.nextInt(3) == 0) {
-                // Left alone, all of it comes.
-                until("mail never fetched") { fetcher.wake(); store.unbodied(acct, 1).isEmpty() }
+                // Left alone, all of it comes: the rest though the bad ones never do, and once the server works, what had failed as well.
+                until("mail never fetched", works = true) {
+                    clock.addAndGet(20_000)
+                    fetcher.wake()
+                    store.unbodied(acct, 20).all { it.id in bad }
+                }
                 until("an opener waits for ever") { openers.none { it.thread.isAlive } }
             }
             stopped = true
             fetcher.wake()
             repeat(random.nextInt(4)) { answer() }
             if (random.nextBoolean()) open()
-            // As AccountRun.stop: it has had its time by now, so it isn't in the middle of handing out its batch.
-            until("the run neither waits nor ends") { run.state == Thread.State.WAITING || run.state == Thread.State.TIMED_WAITING || run.state == Thread.State.TERMINATED }
+            if (random.nextBoolean()) Thread.sleep(0, random.nextInt(1_000_000))
             fetcher.close()
+            // From here nothing is written, whatever still comes in: the account's mail goes at once.
+            val stored = store.messages(ids).associate { it.id to it.bodyFetched }
+            if (random.nextBoolean()) answer()
+            check(store.messages(ids).associate { it.id to it.bodyFetched } == stored) { "stored after closing" }
+            files.delete(store.removeAccount(acct))
+            closed = true
             if (random.nextBoolean()) open()
-            if (random.nextBoolean()) files.delete(store.removeAccount(acct))
-            until("someone waits for ever after closing") { !run.isAlive && openers.none { it.thread.isAlive } }
+            // Nobody waits for what hasn't been answered; what is, comes to nothing.
+            val end = System.nanoTime() + 20_000_000_000
+            while (run.isAlive || openers.any { it.thread.isAlive }) {
+                check(System.nanoTime() < end) { "someone waits for ever after closing" }
+                Thread.sleep(0, 200_000)
+            }
             until("a fetch never ends") { fetching.isEmpty() }
 
             check(wrong.isEmpty()) { wrong.toString() }
-            for (o in openers) if (o.failed != null) check(failures || o.failed is SyncStoppedException || o.failed is java.util.concurrent.RejectedExecutionException) { "an opener was told ${o.failed}" }
-            files.delete(store.removeAccount(acct))
-            if (failures) return
-            // A conversation being opened as Mail is signed out of may leave its files (#184).
-            val leaves = openers.filter { it.failed != null }.flatMap { it.ids }.toSet()
-            files.delete(leaves.flatMap { listOf(files.saveHtml(it, ""), files.saveFile("$it:a:1", ByteArray(0))) })
-            val left = Files.walk(files.root).use { all -> all.filter(Files::isRegularFile).map { it.toString() }.toList() }
-            check(left.isEmpty()) { "left behind: $left" }
+            for (o in openers) o.failed?.let { check(it is SyncStoppedException || (it is IOException && (failures > 0 || o.ids.any(bad::contains)))) { "an opener was told $it" } }
+            check(store.bodies(ids).isEmpty() && store.attachmentsOf(ids).isEmpty() && store.account(acct) == null) { "some of it is stored again" }
+            // What was being written to the disk for an answer too late is taken away by whoever wrote it.
+            fun left() = Files.walk(files.root).use { all -> all.filter(Files::isRegularFile).map { it.toString() }.toList() }
+            until("left behind: ${left()}") { left().isEmpty() }
         }
     }
 }

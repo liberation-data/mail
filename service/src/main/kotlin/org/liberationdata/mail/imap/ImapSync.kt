@@ -35,7 +35,7 @@ import kotlin.concurrent.withLock
  *    or a reply with none by its subject).
  *
  * A first sync and a stopped one are the same round: what isn't stored is fetched, so a stopped sync carries on
- * where it was. [stop] is checked between batches. Nothing is ever written to the server: changes are [ImapChanges]'s,
+ * where it was. [stop] is checked between batches, and inside every write ([write]). Nothing is ever written to the server: changes are [ImapChanges]'s,
  * and a folder is compared with the store under their lock ([ImapConnection.changing]).
  */
 class ImapSync(
@@ -58,6 +58,15 @@ class ImapSync(
         if (stop()) throw SyncStoppedException()
     }
 
+    /**
+     * [block], which writes to the store, not once [stop] says so: looked at under the store's lock, so that signing out
+     * finds it written or it never is ([org.liberationdata.mail.sync.SyncEngine] does the same).
+     */
+    private fun <T> write(block: () -> T): T = store.alone {
+        check()
+        block()
+    }
+
     override fun run() {
         progress.running = true
         progress.runStartedAt = clock()
@@ -65,8 +74,8 @@ class ImapSync(
         try {
             check()
             val started = clock()
-            var acct = store.account(account) ?: AccountNode(id = account, provider = "imap", email = email, subjectsJoined = true).also(store::saveAccount)
-            if (acct.firstSyncStartedAt == null) acct = acct.copy(firstSyncStartedAt = started).also(store::saveAccount)
+            var acct = store.account(account) ?: AccountNode(id = account, provider = "imap", email = email, subjectsJoined = true).also { write { store.saveAccount(it) } }
+            if (acct.firstSyncStartedAt == null) acct = acct.copy(firstSyncStartedAt = started).also { write { store.saveAccount(it) } }
             progress.phase = "folders"
             val chosen = ImapFolders.choose(listFolders())
             val states = store.imapFolders(account).associateBy { it.role }
@@ -75,8 +84,8 @@ class ImapSync(
             val held = store.held(account).mapNotNull { h -> ImapFolders.parse(h.providerId)?.let { h to it } }.groupBy({ it.second.first }, { it.first })
             // A folder Mail synced that is gone from the server (or no longer marked): its messages go too.
             for (role in Role.entries) if (role !in chosen && (states[role.id] != null || held[role] != null)) {
-                store.deleteMessages(held[role].orEmpty().map { it.id }, forget)
-                states[role.id]?.let { store.deleteImapFolder(it.id) }
+                write { store.deleteMessages(held[role].orEmpty().map { it.id }, forget) }
+                states[role.id]?.let { write { store.deleteImapFolder(it.id) } }
             }
             var total = 0L
             var complete = true
@@ -92,13 +101,13 @@ class ImapSync(
                 lastSyncAt = clock(),
                 firstSyncFinishedAt = acct.firstSyncFinishedAt ?: if (complete) clock() else null,
             )
-            store.saveAccount(acct)
+            write { store.saveAccount(acct) }
             if (complete && acct.subjectsJoined != true) {
                 check()
                 val joined = store.joinStoredSubjects(account, stop = stop)
                 check()
                 log("${Presets.label(connection.settings)}: joined $joined stored replies without threading headers by their subjects")
-                store.saveAccount(acct.copy(subjectsJoined = true))
+                write { store.saveAccount(acct.copy(subjectsJoined = true)) }
             }
         } catch (e: SyncStoppedException) {
             throw e
@@ -131,13 +140,13 @@ class ImapSync(
                 f.doCommand { p -> p.noop(); null }
                 if (state != null && (state!!.uidValidity != uidValidity || state!!.name != name)) {
                     log("${Presets.label(connection.settings)}: $name changed on the server (UIDVALIDITY), so its mail is read again")
-                    store.deleteMessages(held.map { it.id }, forget)
+                    write { store.deleteMessages(held.map { it.id }, forget) }
                     held = emptyList()
                     state = null
                 }
                 if (state == null) {
                     state = ImapFolderNode(id = folderId(role), account = account, role = role.id, name = name, uidValidity = uidValidity)
-                    store.saveImapFolder(state!!)
+                    write { store.saveImapFolder(state!!) }
                 }
 
                 // Every message's UID and flags: what is there, and what changed.
@@ -158,9 +167,9 @@ class ImapSync(
                     val (_, v, uid) = ImapFolders.parse(h.providerId) ?: continue
                     if (v != uidValidity || uid !in onServer) stale += h.id else heldByUid[uid] = h
                 }
-                if (stale.isNotEmpty()) store.deleteMessages(stale, forget)
+                if (stale.isNotEmpty()) write { store.deleteMessages(stale, forget) }
                 val relabel = heldByUid.mapNotNull { (uid, h) -> onServer[uid]!!.labels.takeIf { it != h.labelIds }?.let { h.id to it } }.toMap()
-                if (relabel.isNotEmpty()) store.setLabels(account, relabel)
+                if (relabel.isNotEmpty()) write { store.setLabels(account, relabel) }
                 onServer to heldByUid
             }
 
@@ -168,7 +177,7 @@ class ImapSync(
             for (batch in heldByUid.filterValues { it.answersUnread }.entries.chunked(batchSize)) {
                 check()
                 val headers = fetchHeaders(f, role, uidValidity, batch.map { it.key }).associate { it.id to it.headers }
-                store.saveThreading(store.messages(batch.map { it.value.id }).mapNotNull { m -> headers[m.providerId]?.let(m::withThreading) })
+                write { store.saveThreading(store.messages(batch.map { it.value.id }).mapNotNull { m -> headers[m.providerId]?.let(m::withThreading) }) }
             }
 
             // What isn't stored yet, newest first.
@@ -180,16 +189,16 @@ class ImapSync(
             for (batch in missing.chunked(batchSize)) {
                 check()
                 val fetched = fetchHeaders(f, role, uidValidity, batch).map { Mapping.parse(account, it) }
-                store.saveFetched(account, fetched)
+                write { store.saveFetched(account, fetched) }
                 arrived(fetched)
                 progress.fetchedThisRun.addAndGet(fetched.size.toLong())
                 lastUid = maxOf(lastUid, batch.max())
                 state = state!!.copy(lastUid = lastUid, lastSyncAt = clock())
-                store.saveImapFolder(state)
+                write { store.saveImapFolder(state!!) }
             }
             state = state!!.copy(lastUid = maxOf(lastUid, onServer.keys.maxOrNull() ?: 0), messages = onServer.size.toLong(), complete = true, lastSyncAt = clock())
-            store.saveImapFolder(state)
-            state
+            write { store.saveImapFolder(state!!) }
+            state!!
         }
 
     private fun folderId(role: Role) = "$account:f:${role.id}"
