@@ -1,8 +1,9 @@
 /*
  * Drafts (#42): each Compose window's message, saved to Mail's own store a second after typing stops and at once when
  * the window closes or Mail quits, so a restart loses nothing. Drafts that were open come back in Compose windows at
- * start; the rest are listed in Drafts. Nothing leaves the computer: the service keeps them in its store
- * (owner-only), never in Gmail's or an IMAP server's Drafts.
+ * start; the rest are listed in Drafts. The service keeps them in its store (owner-only), and copies each to its
+ * account's own Drafts a while after it changes (#43: the service's uploader, not this page). A draft made elsewhere
+ * is opened in Compose from the Drafts place; saved here, it names that one (`server`), which the service adopts.
  *
  * A draft goes when its message has been sent (the service forgets it as the send succeeds; `sent` here), on
  * Discard, and when its window closes with nothing in it. A send that fails keeps it. The service keeps a tombstone
@@ -27,9 +28,12 @@
  * revision.
  */
 import { useSyncExternalStore } from 'react'
+import { answerRoute, newMessageRoute } from './compose'
 import type { ComposeMode } from './compose'
 import { refreshAccounts } from './accounts'
 import { SOURCE } from './source'
+import { ME } from './data'
+import type { Message, Thread } from './data'
 
 export interface Draft {
   readonly id: string
@@ -57,6 +61,11 @@ export interface Draft {
   readonly open: boolean
   /** When it was last saved, epoch ms (the service's clock). */
   readonly modifiedAt: number
+  /**
+   * Opened from a draft made elsewhere (in the account's Drafts: #43), by its message's id: the service adopts that
+   * one, so this draft takes its place there rather than becoming a second.
+   */
+  readonly server?: string | null
 }
 
 /** A draft as Compose reads it: its revision is given as it is saved. */
@@ -253,7 +262,7 @@ export function isDraft(v: unknown): v is Draft {
     isString(d.kind) && DRAFT_KINDS.includes(d.kind) && isString(d.route) && isStringOrNull(d.threadId) &&
     isStringOrNull(d.inReplyTo) && isString(d.to) && isString(d.cc) && isString(d.bcc) && isString(d.subject) &&
     isString(d.html) && Array.isArray(d.attachments) && d.attachments.every(isString) && isStringOrNull(d.sendId) &&
-    typeof d.open === 'boolean' && Number.isFinite(d.modifiedAt)
+    typeof d.open === 'boolean' && Number.isFinite(d.modifiedAt) && (d.server === undefined || isStringOrNull(d.server))
   )
 }
 
@@ -267,6 +276,13 @@ export const sameContent = (a: Draft, b: Draft): boolean =>
   a.threadId === b.threadId && a.inReplyTo === b.inReplyTo && a.to === b.to && a.cc === b.cc && a.bcc === b.bcc &&
   a.subject === b.subject && a.html === b.html && a.sendId === b.sendId && a.open === b.open &&
   a.attachments.length === b.attachments.length && a.attachments.every((x, i) => x === b.attachments[i])
+
+/** Plain text as the editor's HTML: each line a paragraph, every character escaped, its indents and columns kept. */
+export function textHtml(text: string): string {
+  const escape = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
+  const spaced = (s: string) => s.replace(/\t/g, '    ').replace(/^ | (?= )/g, '\u00a0')
+  return text.split(/\r?\n/).map(line => `<p>${escape(spaced(line))}</p>`).join('')
+}
 
 /** The words of a draft's HTML, for its row in Drafts and to tell whether it is blank. */
 export function textOf(html: string): string {
@@ -561,6 +577,17 @@ export function createDrafts({
       set([...waiting, ...listed.filter(d => !shown.has(d.id)), ...items].sort((a, b) => b.modifiedAt - a.modifiedAt))
       return items
     },
+    /**
+     * Drops the closed drafts the service no longer has: one changed or sent on another device goes there (#43), and
+     * opening it from here would bring it back, to be sent again. One with a save or removal still to come stays.
+     */
+    async refresh(): Promise<void> {
+      const settled = (d: Draft) => !d.open && !pending.has(d.id) && !chains.has(d.id)
+      const asked = items.filter(settled)
+      const held = new Set((await backend.list()).map(d => d.id))
+      const went = asked.filter(d => !held.has(d.id) && settled(d) && items.includes(d))
+      if (went.length) set(items.filter(d => !went.includes(d)))
+    },
     /** A change to a draft: it is saved `delay` after the last one, as `read` gives it then. */
     change(id: string, read: () => DraftInput) {
       // Undo of a Discard: one not yet made is called off; one on its way lands first, and this is saved above it.
@@ -614,6 +641,8 @@ export function createDrafts({
       return pending.size > 0
     },
     remove,
+    /** Whether it was deleted or sent from here, and not kept again since. */
+    removed: (id: string): boolean => gone.has(id),
     /**
      * Its message was sent: forgotten here. The service forgot it as the send succeeded; it is asked again, as a
      * service from before drafts, or the made-up mail's memory, wouldn't have.
@@ -633,6 +662,153 @@ export type Drafts = ReturnType<typeof createDrafts>
 /** The Compose route that opens a kept draft. */
 export const draftRoute = (id: string) => `draft:${id}`
 export const draftIdOf = (route: string): string | null => (route.startsWith('draft:') ? route.slice(6) || null : null)
+
+/** The Compose route that opens a draft made elsewhere (#43), by its message's id. */
+export const serverDraftRoute = (messageId: string) => `server-draft:${messageId}`
+export const serverDraftOf = (route: string): string | null => (route.startsWith('server-draft:') ? route.slice(13) || null : null)
+
+/** A tag as the service writes it (HtmlSafety: attributes in double quotes), with its name and attributes. */
+const TAG = /<\/?([a-z][a-z0-9]*)((?:\s+[a-z-]+(?:="[^"]*")?)*)\s*\/?>/gi
+/**
+ * What Compose's editor keeps (desk/editor's schema), the wrappers that say nothing, and what only styles the words, which
+ * Compose lets go of: colours, fonts, sizes, headings, underlines. Not `center` or `main`, whose words the editor runs
+ * into those after them.
+ */
+const KEPT_TAGS = new Set([
+  'html', 'body', 'p', 'div', 'span', 'br', 'blockquote', 'ul', 'ol', 'li', 'a', 'b', 'strong', 'i', 'em',
+  'font', 'u', 'small', 'big', 'mark', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'hr', 'address', 'section', 'article', 'header', 'footer', 'code', 'tt', 'abbr',
+])
+const KEPT_ATTRIBUTE = /^(?:class|id|title|lang|rel|target|style|align|valign|width|height|bgcolor|border|color|face|size)(?:=|$)|^dir="(?:ltr|auto)"$|^href="(?:https?:|mailto:)|^start="\d{1,9}"$|^type="(?:1|disc|circle|square)"$/i
+/** A style sheet; and all a draft's styles, its sheets' and its tags' (not a sheet's own tag, which Outlook's web mail hides). */
+const SHEET = /<style\b[^>]*>([\s\S]*?)<\/style>/gi
+const stylesOf = (html: string) => [...html.matchAll(SHEET)].map(m => m[1]).concat(html.replace(SHEET, '').match(/\sstyle="[^"]*"/gi) ?? []).join('\n')
+/** Styles that change what the words say, not how they look: struck out, hidden, raised or lowered, right to left, a list lettered. */
+const SAYS = /line-through|display\s*:\s*none|visibility\s*:\s*(?:hidden|collapse)|vertical-align\s*:\s*(?:super|sub)|direction\s*:\s*rtl|[^-]content\s*:|list-style(?:-type)?\s*:[^;"}]*(?:alpha|roman|latin|greek)/i
+/** Spaces and line ends kept as written: they say something only where there are some a page would run together. */
+const SPACED = /white-space(?:-collapse)?\s*:\s*(?:pre|break-spaces)/i
+
+/**
+ * Whether Compose holds all that a draft's HTML says: its tags and attributes are all ones it keeps, or only style the
+ * words, which is let go of so that there is one draft, not two. Anything else (a picture, a table, a tag not thought
+ * of, what the service dropped: `data-dropped`) is something a copy of it would lose.
+ */
+export function composeKeeps(html: string): boolean {
+  const styles = stylesOf(html)
+  let kept = !SAYS.test(styles)
+  // A list's or an item's start, nothing in it yet: a list or a quote there, Compose takes out of the list, which it cuts in two.
+  let bare = false
+  let end = 0
+  const body = html.replace(SHEET, '')
+  const rest = body.replace(TAG, (tag: string, name: string, attributes: string, at: number) => {
+    const n = name.toLowerCase()
+    kept &&= KEPT_TAGS.has(n) && (attributes.match(/[a-z-]+(?:="[^"]*")?/gi) ?? []).every(a => KEPT_ATTRIBUTE.test(a))
+    if (['p', 'br'].includes(n) || body.slice(end, at).trim()) bare = false
+    end = at + tag.length
+    if (!tag.startsWith('</')) {
+      if (bare && ['ul', 'ol', 'blockquote'].includes(n)) kept = false
+      if (['ul', 'ol', 'li'].includes(n)) bare = true
+    }
+    return ''
+  })
+  return kept && !rest.includes('<') && !(SPACED.test(styles) && /[\n\t]| {2}/.test(rest.trimEnd()))
+}
+
+/** A table's cells, each a line of its own: Compose has no tables, and would run 10 and 20 together as 1020. */
+const cellsApart = (html: string) => html.replace(/<t[dh]\b[^>]*>/gi, '$&<div>').replace(/<\/t[dh]>/gi, '</div>$&')
+
+const BLOCK = /^(?:address|article|blockquote|body|center|div|d[dlt]|fig(?:ure|caption)|footer|h[1-6r]|header|li|main|[ou]l|p|pre|section|table|tbody|thead|tfoot|t[rdh]|caption)$/i
+/** Whether a block starts (or, looking `back`, ends) before any words or line break from `node` on, among its siblings; null: nothing there. */
+function blockNext(node: Node | null, back = false): boolean | null {
+  for (let n = node; n; n = back ? n.previousSibling : n.nextSibling) {
+    if (n.nodeType === 3 ? !/[^ \t\r\n\f]/.test(n.nodeValue ?? '') : n.nodeType !== 1 || n.nodeName === 'STYLE') continue
+    if (n.nodeType === 3 || /^(?:br|img)$/i.test(n.nodeName)) return false
+    if (BLOCK.test(n.nodeName)) return true
+    const within = blockNext(back ? n.lastChild : n.firstChild, back)
+    if (within !== null) return within
+  }
+  return null
+}
+
+/**
+ * A draft made elsewhere's HTML with its lines as a browser draws them, for Compose's editor, which otherwise draws an
+ * empty line for each wrapper around other blocks (the service's own is one, so each time a draft was opened added one)
+ * and for a <br> before a block, and runs words together at one that ends a <font>. Needs a page's DOM.
+ */
+export function editorLines(html: string): string {
+  const { body } = new DOMParser().parseFromString(html, 'text/html')
+  const become = (el: Element, name: string) => {
+    const to = body.ownerDocument.createElement(name)
+    for (const a of el.attributes) to.setAttribute(a.name, a.value)
+    to.append(...el.childNodes)
+    el.replaceWith(to)
+  }
+  // Words drawn as a block are a line of their own, whatever their tag.
+  for (const el of body.querySelectorAll<HTMLElement>('[style]')) {
+    if (BLOCK.test(el.nodeName) || !/^(?:block|table|flex|grid|list-item)$/.test(el.style.display)) continue
+    const line = body.ownerDocument.createElement('div')
+    el.replaceWith(line)
+    line.append(el)
+  }
+  // Set back from bold: the editor knows it by its number (a <b> so styled, by its name).
+  for (const el of body.querySelectorAll<HTMLElement>('[style]')) if (el.nodeName !== 'B' && el.style.fontWeight === 'normal') el.style.fontWeight = '400'
+  // Inline, as a <span> is, which the editor knows to be; and blocks it doesn't know to be.
+  for (const el of body.querySelectorAll('font, big, mark, tt, ins, del, strike, kbd, samp, var')) become(el, 'span')
+  for (const el of body.querySelectorAll('center, main')) become(el, 'div')
+  // A <div> with nothing in it draws no line, nor does one around other blocks, only its words do: to the editor, a section.
+  for (const el of body.querySelectorAll('div')) if (blockNext(el.firstChild) === null) become(el, 'section')
+  const ends: [Element, boolean][] = []
+  for (const br of body.querySelectorAll('br')) {
+    /** What is beside it on its line: words or another break (false), a block, or its own block's edge (null). */
+    const beside = (back: boolean): boolean | null => {
+      for (let n: Node = br; ; n = n.parentNode!) {
+        const found = blockNext(back ? n.previousSibling : n.nextSibling, back)
+        if (found !== null || BLOCK.test(n.parentNode!.nodeName)) return found
+      }
+    }
+    const before = beside(true)
+    const after = beside(false)
+    // One that ends a line of words draws none; one alone between blocks, or in an item, is an empty line.
+    if (after !== false) ends.push([br, before !== false && ((before ?? after) !== null || !br.closest('p'))])
+  }
+  for (const [br, alone] of ends) {
+    if (alone) br.replaceWith(body.ownerDocument.createElement('p'))
+    // Last in its block, the editor drops it itself: left, so the one before it isn't taken for the last.
+    else if (br.nextSibling || !BLOCK.test(br.parentNode!.nodeName)) br.remove()
+  }
+  for (const el of body.querySelectorAll('div')) if ([...el.querySelectorAll('*')].some(e => BLOCK.test(e.nodeName))) become(el, 'section')
+  return body.innerHTML
+}
+
+/**
+ * The Compose route of a draft made elsewhere: a reply's, in its own account, to the message it answers when that
+ * account holds it (`written.answers`), else a new message's.
+ */
+export function elsewhereRoute({ thread, message }: { readonly thread: Thread; readonly message: Message }): string {
+  const answers = message.written?.answers
+  return answers && thread.account ? answerRoute('reply', answers.thread, thread.account) : newMessageRoute(thread.account ?? null)
+}
+
+/**
+ * Compose's fields from a draft made elsewhere (#43), [held] as the store holds its message, and the draft to adopt
+ * (`server`): none while its body hasn't come (the snippet), as its copy would put that in place of the whole text; nor
+ * when it says anything Compose can't hold (`composeKeeps`), which the copy would lose: it stays, and this is a second draft.
+ */
+export function draftFromElsewhere(id: string | null, held: { readonly thread: Thread; readonly message: Message } | undefined) {
+  if (!id || !held) return undefined
+  const m = held.message
+  const cc = (m.cc ?? []).filter(p => p !== ME)
+  return {
+    server: m.loaded === false || !composeKeeps(m.html ?? '') ? null : id,
+    account: held.thread.account ?? null,
+    route: elsewhereRoute(held),
+    // The message it names, whatever has come to its conversation since.
+    inReplyTo: m.written?.answers?.id ?? null,
+    to: m.written?.to ?? m.to.filter(p => p !== ME && !cc.includes(p)).join(', '),
+    cc: m.written?.cc ?? cc.join(', '),
+    subject: m.written?.subject ?? held.thread.subject,
+    html: m.html ? cellsApart(m.html) : textHtml(m.body),
+  }
+}
 
 /** Drafts not in a window: what the Drafts place lists, an account's only when one is shown. */
 export const closedDrafts = (list: readonly Draft[], account: string | null): readonly Draft[] =>

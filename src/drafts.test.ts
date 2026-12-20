@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { asWritten, closedDrafts, createDrafts, draftIdOf, draftRoute, isBlank, liveDraft, memoryBackend, NotSavedYet, reopenDrafts, serviceBackend, storageCopies, textOf, triesBefore } from './drafts'
+import { asWritten, closedDrafts, createDrafts, draftFromElsewhere, draftIdOf, draftRoute, isBlank, isDraft, liveDraft, memoryBackend, NotSavedYet, reopenDrafts, serverDraftOf, serverDraftRoute, serviceBackend, storageCopies, textHtml, textOf, triesBefore } from './drafts'
 import { fromAccount } from './compose'
 import type { Draft, DraftBackend } from './drafts'
 import { createOutbox } from './outbox'
@@ -1028,5 +1028,167 @@ describe('drafts: a save answered with a newer version kept (stale)', () => {
       [1, '<p>Here</p>'],
       [6, '<p>Here, more</p>'],
     ])
+  })
+})
+
+describe('drafts: made elsewhere (#43)', () => {
+  it('opens one made elsewhere by its message id, and only that route', () => {
+    const id = 'gmail:me@example.com:m:web1'
+    expect(serverDraftOf(serverDraftRoute(id))).toBe(id)
+    expect(serverDraftOf(draftRoute('d1'))).toBeNull()
+    expect(serverDraftOf('server-draft:')).toBeNull()
+  })
+
+  it('a plain-text body becomes the editor\'s paragraphs, every character escaped', () => {
+    expect(textHtml('Hi <b>Tess</b> & co\nSee you')).toBe('<p>Hi &lt;b&gt;Tess&lt;/b&gt; &amp; co</p><p>See you</p>')
+    expect(textOf(textHtml('a < b'))).toBe('a < b')
+    // Indents and columns, which HTML would run together.
+    expect(textHtml('  if x\n\ty  = 1')).toBe('<p>\u00a0 if x</p><p>\u00a0\u00a0\u00a0 y\u00a0 = 1</p>')
+  })
+
+  it('a copy kept in storage may name the draft it came from, as text or nothing', () => {
+    const d = { id: 'd1', rev: 1, account: null, kind: 'new', route: 'new', threadId: null, inReplyTo: null, to: '', cc: '', bcc: '', subject: 'Hi', html: '', attachments: [], sendId: null, open: true, modifiedAt: 1 }
+    expect(isDraft(d)).toBe(true)
+    expect(isDraft({ ...d, server: 'gmail:me@example.com:m:web1' })).toBe(true)
+    expect(isDraft({ ...d, server: null })).toBe(true)
+    expect(isDraft({ ...d, server: 7 })).toBe(false)
+  })
+})
+
+describe('drafts: opened from one made elsewhere (#43)', () => {
+  const thread = { id: 't1', account: 'gmail:me@example.com', subject: 'From the phone' } as unknown as import('./data').Thread
+  const message = { id: 'gmail:me@example.com:m:web1', from: 'me', to: ['tess@example.org', 'sam@example.org'], cc: ['sam@example.org'], at: '', body: 'Hi Tess', html: '<p>Hi Tess</p>', loaded: true } as unknown as import('./data').Message
+
+  it('fills in from it, and names it to adopt', () => {
+    expect(draftFromElsewhere(message.id, { thread, message })).toEqual({
+      server: message.id, account: 'gmail:me@example.com', to: 'tess@example.org', cc: 'sam@example.org', subject: 'From the phone', html: '<p>Hi Tess</p>',
+      route: 'new:gmail:me@example.com', inReplyTo: null,
+    })
+  })
+
+  it('is a reply, from its own account, when that account holds the message it answers; else a new message', () => {
+    const answers = { id: 'gmail:me@example.com:m:1', thread: 'gmail:me@example.com:t:1' }
+    const written = { subject: 'Re: Lunch', to: 'tess@example.org', cc: '' }
+    const own = { ...thread, account: 'me@example.com' }
+    expect(draftFromElsewhere(message.id, { thread: own, message: { ...message, written: { ...written, answers } } })).toMatchObject({
+      server: message.id, account: 'me@example.com', route: `reply@me@example.com:${answers.thread}`, inReplyTo: answers.id, to: 'tess@example.org', cc: '', subject: 'Re: Lunch',
+    })
+    expect(draftFromElsewhere(message.id, { thread: own, message: { ...message, written } })).toMatchObject({ route: 'new:me@example.com', inReplyTo: null })
+  })
+
+  it('takes over a reply as Gmail, Apple Mail and an iPhone write one, quoting a plain message; not one that quotes a picture or a table', () => {
+    const server = (html: string) => draftFromElsewhere(message.id, { thread, message: { ...message, html } })?.server
+    // As HtmlSafety gives each.
+    for (const quoting of [
+      (q: string) => `<div class="mail-body"><div dir="ltr"><div dir="ltr">Yes.</div><br><div class="gmail_quote gmail_quote_container"><div dir="ltr" class="gmail_attr">On Sat, 19 Dec 2026 at 08:00, Tess &lt;<a href="mailto:tess@example.org" target="_blank" rel="noopener noreferrer">tess@example.org</a>&gt; wrote:<br></div><blockquote class="gmail_quote" style="margin:0px 0px 0px 0.8ex;border-left:1px solid rgb(204,204,204);padding-left:1ex">${q}<br>\n<br>\nTess<br>\n</blockquote></div></div>\n</div>`,
+      (q: string) => `<div class="mail-body" style="overflow-wrap: break-word; -webkit-nbsp-mode: space; line-break: after-white-space;">Yes.<br id="lineBreakAtBeginningOfMessage"><div><br><blockquote><div>On 19 Dec 2026, at 8:00 AM, Tess &lt;tess@example.org&gt; wrote:</div><br class="Apple-interchange-newline"><div><div>${q}<br><br>Tess<br></div></div></blockquote></div><br></div>`,
+      (q: string) => `<div class="mail-body" dir="auto"><div dir="ltr"></div><div dir="ltr">Yes.</div><div dir="ltr"><br><blockquote>On 19 Dec 2026, at 8:00 AM, Tess &lt;tess@example.org&gt; wrote:<br><br></blockquote></div><blockquote><div dir="ltr"><span>${q}</span><br><span></span><br><span>Tess</span><br></div></blockquote></div>`,
+    ]) {
+      expect(server(quoting('Saturday?')), quoting('')).toBe(message.id)
+      for (const q of ['<img src="/api/attachments/1/content">', '<table><tbody><tr><td>10</td></tr></tbody></table>']) expect(server(quoting(q)), quoting(q)).toBeNull()
+    }
+  })
+
+  it("doesn't adopt one whose body hasn't come: the snippet would replace its text on the server", () => {
+    const snippet = { ...message, body: 'Hi Te', html: undefined, loaded: false }
+    expect(draftFromElsewhere(message.id, { thread, message: snippet })?.server).toBeNull()
+  })
+
+  it("doesn't adopt one with a picture from the web, which Compose can't hold", () => {
+    const logo = { ...message, html: '<p>Hi Tess</p><img data-remote-src="https://example.com/logo.png">' }
+    expect(draftFromElsewhere(message.id, { thread, message: logo })).toMatchObject({ server: null, html: logo.html })
+  })
+
+  it("doesn't adopt one with a table, struck-out or raised text: Compose would make 10|20 and 10⁶ read as 10 20 and 106", () => {
+    for (const html of ['<table><tr><td>10</td></tr></table>', '<p>10<sup>6</sup></p>', '<p>H<sub>2</sub>O</p>', '<p><s>No</s> Yes</p>', '<p><del>No</del></p>', '<p><strike>No</strike></p>', '<p><span style="text-decoration: line-through">No</span></p>']) {
+      expect(draftFromElsewhere(message.id, { thread, message: { ...message, html } })?.server, html).toBeNull()
+    }
+  })
+
+  it('adopts only one whose words Compose holds all of, letting styling go: anything else, thought of or not, would be lost from the server’s', () => {
+    const server = (html: string) => draftFromElsewhere(message.id, { thread, message: { ...message, html } })?.server
+    for (const html of [
+      '<div dir="ltr">Hi Tess<br><br></div>',
+      '<div class="gmail_quote"><blockquote class="gmail_quote">a &lt; b</blockquote></div>',
+      '<p><b>Hi</b> <i>there</i>, <a href="https://example.org/a?b=1&amp;c=2" target="_blank">see</a> or <a href="mailto:sam@example.org">write</a></p>',
+      '<ol start="3"><li>One<ul><li>Two</li></ul></li></ol>',
+      // Apple Mail's, styled on its outside; a colour, a font, a heading.
+      '<div style="overflow-wrap: break-word; -webkit-nbsp-mode: space; line-break: after-white-space;">Hi Tess<div><br></div><div>Alex</div></div>',
+      '<span style="color:red">Hi</span>', '<p><small>Hi</small> <u>there</u></p>', '<h1 align="center">Hi</h1><hr><p>Tess</p>', '<font color="red" face="Arial">Hi</font>',
+      '<style>p.x { margin: 0cm; vertical-align: baseline }</style><p class="x" style="text-decoration: underline">Hi</p>',
+      // Outlook's web mail and desktop app; words a style sheet could hold; words pasted from Google Docs into Gmail.
+      '<style style="display:none;"> P {margin-top:0;margin-bottom:0;} </style><div class="elementToProof">Hi</div>',
+      '<style>\n<!--\n /* Style Definitions */\n p.MsoNormal {margin:0cm;}\n-->\n</style><div class="WordSection1">\n<p class="MsoNormal">Hi</p></div>',
+      '<p>The content: a line-through here, display: none there</p>', '<p><span style="vertical-align:baseline;white-space:pre-wrap">Hi there</span></p>',
+      // Gmail ends its HTML with a line end; Outlook's desktop app names the numbers and bullets a list has anyway.
+      '<div class="mail-body"><div dir="ltr"><span style="white-space:pre-wrap">Hi there</span></div>\r\n</div>', '<ol start="1" type="1"><li>Hi</li></ol><ul type="disc"><li>Tess</li></ul>',
+    ]) expect(server(html), html).toBe(message.id)
+    for (const html of [
+      '<pre>a  b</pre>', '<center>Hi</center>Tess', '<p style="display: none">Hi</p>', '<p>10<span style="vertical-align:super">6</span></p>', '<div style="white-space: pre-wrap">a  b</div>',
+      '<style>.x { text-decoration: line-through }</style><p class="x">No</p>', '<ol style="list-style-type: lower-alpha"><li>Hi</li></ol>', '<ol type="a"><li>Hi</li></ol>', '<style>pre, .x { white-space: pre }</style><p class="x">a\nb</p>', '<p dir="rtl">Hi</p>', '<a href="tel:123">Call</a>', '<p><a href="ftp://example.org/">Get</a></p>', '<new-tag>Hi</new-tag>', '<p>Hi</p><!-- x -->',
+    ]) expect(server(html), html).toBeNull()
+  })
+
+  it("doesn't adopt one whose list item, or list, starts with a list or a quote: Compose would number and nest it anew", () => {
+    const server = (html: string) => draftFromElsewhere(message.id, { thread, message: { ...message, html } })?.server
+    for (const html of [
+      '<ol><li><ol><li>One</li></ol></li><li>Two</li></ol>', '<ol><ol><li>One</li></ol><li>Two</li></ol>', '<ol>\n<li> <b><ul><li>One</li></ul></b></li><li>Two</li></ol>',
+      '<ol><li><blockquote>One</blockquote></li><li>Two</li></ol>', '<ol><li><div><ol><li>One</li></ol></div></li><li>Two</li></ol>',
+    ]) expect(server(html), html).toBeNull()
+    for (const html of [
+      '<ol><li>One<ol><li>In it</li></ol></li><li>Two</li></ol>', '<ol><li>One</li><ol><li>In it</li></ol><li>Two</li></ol>', '<ol><li><p>One</p><blockquote>Said</blockquote></li></ol>',
+    ]) expect(server(html), html).toBe(message.id)
+  })
+
+  it("doesn't adopt one the service dropped something of as it made it safe to show (data-dropped)", () => {
+    expect(draftFromElsewhere(message.id, { thread, message: { ...message, html: '<p data-dropped="">Call <a target="_blank">555</a></p>' } })?.server).toBeNull()
+  })
+
+  it("has its own subject, not its conversation's, and none when it has none", () => {
+    expect(draftFromElsewhere(message.id, { thread, message: { ...message, written: { subject: 'Fwd: From the phone', to: '', cc: '' } } })?.subject).toBe('Fwd: From the phone')
+    expect(draftFromElsewhere(message.id, { thread: { ...thread, subject: '(no subject)' }, message: { ...message, written: { subject: '', to: '', cc: '' } } })?.subject).toBe('')
+  })
+
+  it('is nothing for another route', () => {
+    expect(draftFromElsewhere(null, { thread, message })).toBeUndefined()
+    expect(draftFromElsewhere(message.id, undefined)).toBeUndefined()
+  })
+})
+
+describe('drafts: one finished on another device (#43)', () => {
+  it('leaves the list once the service no longer has it; one open, or with a save still to come, stays', async () => {
+    const mem = memoryBackend()
+    const ids = ['a-0000000000000001', 'b-0000000000000001', 'c-0000000000000001', 'd-0000000000000001']
+    for (const id of ids) mem.kept.set(id, { id, rev: 1, account: null, kind: 'new', route: 'new', threadId: null, inReplyTo: null, to: '', cc: '', bcc: '', subject: id, html: '', attachments: [], sendId: null, open: id.startsWith('b'), modifiedAt: 1 })
+    const drafts = createDrafts({ backend: mem })
+    await drafts.load()
+    for (const id of ids.slice(0, 3)) mem.kept.delete(id)
+    drafts.change(ids[2]!, () => ({ ...drafts.get(ids[2]!)!, subject: 'Changed' }))
+    await drafts.refresh()
+    expect(drafts.items.map(d => d.id).sort()).toEqual(ids.slice(1))
+    await drafts.remove(ids[2]!)
+  })
+  it('asking for the list undoes nothing done while it is asked for: a Discard, its Undo, a save, one opened', async () => {
+    const mem = memoryBackend()
+    const ids = ['a-0000000000000001', 'b-0000000000000001', 'c-0000000000000001', 'd-0000000000000001']
+    for (const id of ids) mem.kept.set(id, draft({ id, open: false, modifiedAt: 1 }))
+    let answer = (_: Draft[]) => {}
+    let asking = false
+    const drafts = createDrafts({ backend: { ...mem, list: () => (asking ? new Promise(r => (answer = r)) : mem.list()) } })
+    await drafts.load()
+    asking = true
+    const asked = drafts.refresh()
+    const [discarded, undone, saved, opened] = ids as [string, string, string, string]
+    await drafts.remove(discarded)
+    await drafts.remove(undone)
+    for (const id of [undone, saved]) {
+      drafts.change(id, () => draft({ id, open: false, subject: 'Newer' }))
+      await drafts.flush(id)
+    }
+    drafts.opened(opened)
+    // The service's list as it was before any of it, holding none but the one discarded.
+    answer([draft({ id: discarded, open: false })])
+    await asked
+    expect(drafts.items.map(d => d.id).sort()).toEqual([undone, saved, opened])
   })
 })

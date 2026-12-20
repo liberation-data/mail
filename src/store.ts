@@ -238,7 +238,7 @@ function keepLocal(old: Thread, next: Thread): Thread {
   const bodies = new Map(old.messages.filter(m => m.loaded !== false).map(m => [m.id, m]))
   const messages = next.messages.map(m => {
     const had = bodies.get(m.id)
-    return had && m.loaded === false ? { ...m, body: had.body, html: had.html, remoteImages: had.remoteImages, loaded: had.loaded } : m
+    return had && m.loaded === false ? { ...m, body: had.body, html: had.html, remoteImages: had.remoteImages, loaded: had.loaded, ...(had.bodyless ? { bodyless: true } : {}) } : m
   })
   const local = touched.has(old.id) ? { mailbox: old.mailbox, flagged: old.flagged, unread: old.unread, quiet: old.quiet, also: old.also } : {}
   return { ...next, ...local, messages }
@@ -547,6 +547,13 @@ export function rowHolding(rows: readonly Thread[], id: string, threads: readonl
 
 /** The loaded thread holding message [id]: a conversation's messages come from several threads. */
 const threadHolding = (id: string): Thread | undefined => state.threads.find(t => t.messages.some(m => m.id === id))
+
+/** A message by its id, with the thread holding it. */
+export function messageHolding(id: string): { readonly thread: Thread; readonly message: Message } | undefined {
+  const thread = threadHolding(id)
+  const message = thread?.messages.find(m => m.id === id)
+  return thread && message ? { thread, message } : undefined
+}
 
 /** The account of the loaded thread holding message [id]: a conversation's messages come from threads of several. */
 export const accountHolding = (id: string): string | undefined => threadHolding(id)?.account

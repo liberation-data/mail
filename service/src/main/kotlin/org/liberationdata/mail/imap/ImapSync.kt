@@ -10,6 +10,7 @@ import org.liberationdata.mail.gmail.GmailMessage
 import org.liberationdata.mail.gmail.Ids
 import org.liberationdata.mail.gmail.Mapping
 import org.liberationdata.mail.gmail.ParsedMessage
+import org.liberationdata.mail.gmail.withThreading
 import org.liberationdata.mail.store.AccountNode
 import org.liberationdata.mail.store.ImapFolderNode
 import org.liberationdata.mail.store.MailStore
@@ -163,8 +164,17 @@ class ImapSync(
                 onServer to heldByUid
             }
 
+            // Drafts stored before Mail kept which message they answer: their headers are read again, once.
+            for (batch in heldByUid.filterValues { it.answersUnread }.entries.chunked(batchSize)) {
+                check()
+                val headers = fetchHeaders(f, role, uidValidity, batch.map { it.key }).associate { it.id to it.headers }
+                store.saveThreading(store.messages(batch.map { it.value.id }).mapNotNull { m -> headers[m.providerId]?.let(m::withThreading) })
+            }
+
             // What isn't stored yet, newest first.
-            val missing = onServer.keys.filter { it !in heldByUid }.sortedDescending()
+            // Mail's own copies of its drafts (#43) aren't the server's drafts: not fetched (nor stored: saveFetched).
+            val copies = if (role == Role.DRAFTS) store.draftCopies(account).providerIds else emptySet()
+            val missing = onServer.keys.filter { it !in heldByUid && ImapFolders.providerId(role, uidValidity, it) !in copies }.sortedDescending()
             if (missing.isNotEmpty() && before == null) log("${Presets.label(connection.settings)}: reading ${missing.size} messages in $name")
             var lastUid = maxOf(state!!.lastUid ?: 0, heldByUid.keys.maxOrNull() ?: 0)
             for (batch in missing.chunked(batchSize)) {

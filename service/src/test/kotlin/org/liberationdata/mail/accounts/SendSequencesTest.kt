@@ -26,7 +26,6 @@ import java.net.http.HttpRequest
 import java.net.http.HttpResponse
 import java.nio.file.Files
 import java.nio.file.Path
-import java.sql.DriverManager
 import java.util.Base64
 import java.util.Date
 import java.util.Properties
@@ -48,7 +47,9 @@ import kotlin.test.Test
  * its answer, and a service that stops, or whose disk is full, at any moment of a send. Whatever the order: nothing goes
  * twice unless Send again was pressed after Mail said it may, nothing is said to have gone, or not to have, or to have
  * been changed, when that isn't so, the last words written are always somewhere, and what went is in Sent once, as it
- * went. Not covered: a message whose account was signed out of before the service stopped, of which nothing is kept.
+ * went. Each account's own Drafts (#43) holds only copies of the drafts kept, each once, as last written, and none of what
+ * went or was discarded: the uploaders run between the steps, on a throw of their own, so a seed's steps are as without them.
+ * Drafts made elsewhere, and calls to Drafts that fail, are DraftSequencesTest's. Not covered: a message whose account was signed out of before the service stopped, of which nothing is kept.
  *
  * The seeds here are a few quick ones, which meet the ways this has broken before. After a change to how messages are sent, run some hundreds more, a
  * second or so each: `SEEDS=1-300 ./gradlew test --rerun --tests '*SendSequencesTest'`. A failure names its seed and steps; the
@@ -111,6 +112,33 @@ class SendSequencesTest {
         }
     }
 
+    /** The drafts in each Gmail account, by its address: the draft's id, and the message it holds (its id, its subject). */
+    private val gmailDrafts = java.util.concurrent.ConcurrentHashMap<String, MutableMap<String, Pair<String, String>>>()
+    private val made = java.util.concurrent.atomic.AtomicInteger()
+
+    /** The made-up Gmail's drafts; null: not a request about them. */
+    private fun draftsAnswer(method: String, path: String, from: String, body: () -> String): Pair<Int, String>? {
+        val drafts = gmailDrafts.computeIfAbsent(from) { java.util.concurrent.ConcurrentHashMap() }
+        val raw by lazy { json.readTree(body()).let { it.path("id").asText() to String(Base64.getUrlDecoder().decode(it.path("message").path("raw").asText())) } }
+        fun draft(id: String) = drafts[id]?.let { 200 to """{"id":"$id","message":{"id":"${it.first}"}}""" } ?: (404 to "{}")
+        fun hold(id: String): Pair<Int, String> { drafts[id] = "dm${made.incrementAndGet()}" to Regex("Subject: (\\S+)").find(raw.second)!!.groupValues[1]; return draft(id) }
+        val id = path.substringAfter("/drafts", "-").takeIf { it != "-" }?.removePrefix("/") ?: return null
+        return when {
+            // Mail looks one up only when a making's answer was lost, and none is here.
+            id.isEmpty() -> if (method == "POST") hold("r${made.incrementAndGet()}") else 200 to "{}"
+            id == "send" -> if (raw.first !in drafts) 404 to "{}" else {
+                val before = taken.size
+                val answer = serve(from, raw.second)
+                // What Gmail sends from a draft is a draft no more, whether or not its answer is heard.
+                if (taken.size > before) drafts.remove(raw.first)
+                when (answer) { true -> 200 to """{"id":"gm1"}"""; false -> 400 to "{}"; null -> 500 to "{}" }
+            }
+            method == "PUT" && id in drafts -> hold(id)
+            method == "DELETE" -> (if (drafts.remove(id) != null) 204 else 404) to "{}"
+            else -> draft(id)
+        }
+    }
+
     private fun gmail(): String {
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
         server.executor = java.util.concurrent.Executors.newCachedThreadPool()
@@ -125,10 +153,10 @@ class SendSequencesTest {
                     null -> 500 to "{}"
                 }
                 path.endsWith("/messages") -> 200 to if (finds && taken.any { it.from == from && it.sendId in ex.requestURI.query }) """{"messages":[{"id":"gm1"}]}""" else "{}"
-                else -> 404 to "{}"
+                else -> draftsAnswer(ex.requestMethod, path, from) { String(ex.requestBody.readAllBytes()) } ?: (404 to "{}")
             }
-            ex.sendResponseHeaders(status, body.length.toLong())
-            ex.responseBody.use { it.write(body.toByteArray()) }
+            ex.sendResponseHeaders(status, if (status == 204) -1 else body.length.toLong())
+            ex.responseBody.use { if (status != 204) it.write(body.toByteArray()) }
         }
         server.start()
         closing += { server.stop(0) }
@@ -169,17 +197,6 @@ class SendSequencesTest {
     }
 
     private val gmail by lazy { gmail() }
-
-    /** The disk of the store in [home] full, or not: each write to it fails. */
-    private fun full(home: Path, full: Boolean) = DriverManager.getConnection("jdbc:sqlite:${home.resolve("mail.db")}").use { c ->
-        fun ask(sql: String) = c.createStatement().use { s -> s.executeQuery(sql).use { r -> generateSequence { if (r.next()) r.getString(1) else null }.toList() } }
-        c.createStatement().use { s ->
-            s.execute("PRAGMA busy_timeout = 5000")
-            if (full) for (t in ask("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND sql NOT LIKE '%VIRTUAL%'")) for (does in listOf("INSERT", "UPDATE", "DELETE"))
-                s.execute("CREATE TRIGGER \"full $t $does\" BEFORE $does ON \"$t\" BEGIN SELECT RAISE(ABORT, 'full'); END")
-            else for (t in ask("SELECT name FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'full %'")) s.execute("DROP TRIGGER \"$t\"")
-        }
-    }
 
     private inner class Service(val home: Path, val entries: List<AccountEntry>) {
         val store = MailStore(home.resolve("mail.db"))
@@ -243,6 +260,10 @@ class SendSequencesTest {
         var goes: Message? = null
         var diskFull = false
         val discarded = mutableSetOf<String>()
+        /** When the uploaders run: not [random]'s, which the steps are. */
+        val uploading = Random(seed + 1_000_000)
+        /** The copies in an account's Drafts as it was signed out of: its own drafts since, and left there. */
+        val left = mutableSetOf<String>()
         val forgotten = mutableSetOf<String>()
 
         fun fail(why: String): Nothing = throw AssertionError("$why\nseed $seed\n${steps.joinToString("\n")}\ntaken $taken")
@@ -289,7 +310,7 @@ class SendSequencesTest {
                 steps += "  no answer yet"
                 return
             }
-            atFull = { full(service.home, true) }
+            atFull = { diskFull(service.home, true) }
             if (server == Server.DISK_FULL) atFull()
             val handedBefore = handed.size
             // Asked for again while the first try is still going, or beside another message's that is.
@@ -303,7 +324,7 @@ class SendSequencesTest {
             answered(m)
             atQuit = {}
             for (e in signedIn) if (e.provider == "imap") green.managers.userManager.getUser(e.email).setPassword("made-up-app-password")
-            if (server == Server.DISK_FULL || server == Server.DISK_FULL_AFTER) full(service.home, false)
+            if (server == Server.DISK_FULL || server == Server.DISK_FULL_AFTER) diskFull(service.home, false)
             if (server == Server.DISK_FULL && handed.size > handedBefore) fail("handed over, with that not kept")
             stopped?.let {
                 steps += "  the service stopped"
@@ -327,7 +348,7 @@ class SendSequencesTest {
                 if (kept == null && went.none { it.words == m.words && it.from == m.from }) fail("${m.words} said sent, and other words went")
                 if (kept != null && kept["subject"] != m.words) fail("${m.words} kept as ${kept["subject"]}")
                 if (kept != null && m.sendId !in forgotten && handed.filter { it.sendId == m.sendId }.all { it.words == m.words && it.from == m.from }) fail("said to have been changed, and it wasn't")
-                if (kept == null && !diskFull && drafts().any { it["id"] == m.draft }) fail("said sent, and its draft is still there")
+                if (kept == null && drafts().any { it["id"] == m.draft }) fail("said sent, and its draft is still there")
                 if (kept != null && drafts().none { it["id"] == kept["id"] }) fail("said kept, and it isn't")
                 window -= m
                 mail.call("DELETE", "/api/drafts/${m.draft}?rev=${m.rev}")
@@ -408,6 +429,7 @@ class SendSequencesTest {
                     val e = entries.random(random)
                     if (e in signedIn) {
                         steps += "sign out of ${e.email}"
+                        left += inDrafts(e).map { it.first }
                         mail.accounts.remove(e.id)
                         forgotten += taken.filter { it.from == e.email }.map { it.sendId }
                         signedIn = signedIn - e
@@ -450,6 +472,34 @@ class SendSequencesTest {
             if (all) for (s in mail.store.sendsOf(e.id)) if (s.went && copies.none { s.sendId in it.messageID }) fail("${s.sendId} went, and isn't in Sent")
         }
 
+        /** What is in an account's own Drafts: each one's id, and its words. */
+        fun inDrafts(e: AccountEntry): List<Pair<String, String>> =
+            if (e.provider != "imap") gmailDrafts[e.email].orEmpty().map { (id, held) -> "${e.email} $id" to held.second }
+            else green.managers.imapHostManager.getFolder(green.managers.userManager.getUser(e.email), "Drafts").messages.filter { !it.isSet(Flags.Flag.DELETED) }.map { "${e.email} ${it.uid}" to it.mimeMessage.subject }
+
+        /** Each account's uploader makes its Drafts follow the store, as it does a while after each change. */
+        fun upload() {
+            steps += "  the drafts are copied"
+            for (e in signedIn) mail.accounts.run(e.id)!!.drafts!!.round(all = true)
+            for (e in signedIn) {
+                val kept = drafts().filter { it["account"] == e.email }.map { it["subject"] as String }
+                val copies = inDrafts(e).filter { it.first !in left }.map { it.second }
+                (copies - kept.toSet()).firstOrNull()?.let { fail("$it is in ${e.email}'s Drafts, and no draft here says that") }
+                if (copies.size != copies.toSet().size) fail("${e.email}'s Drafts holds one twice: $copies")
+            }
+        }
+
+        /** Once each draft has been changed again (one whose copy went elsewhere is copied only then), each has its copy. */
+        fun allCopied() {
+            for (d in drafts()) mail.call("PUT", "/api/drafts/${d["id"]}", d + ("rev" to (d["rev"] as Number).toLong() + 1)).let { if (it.first != 200) fail("${d["subject"]} isn't kept again: $it") }
+            upload()
+            for (e in signedIn) {
+                val kept = drafts().filter { it["account"] == e.email }.map { it["subject"] as String }
+                val copies = inDrafts(e).filter { it.first !in left }.map { it.second }
+                if (copies.sorted() != kept.sorted()) fail("${e.email}'s Drafts holds $copies, and its drafts here are $kept")
+            }
+        }
+
         fun onlyAsked() {
             for ((id, n) in taken.groupingBy { it.sendId }.eachCount()) if (n > 1 + (asked[id] ?: 0)) fail("$id sent $n times, asked for again ${asked[id] ?: 0}")
         }
@@ -464,9 +514,15 @@ class SendSequencesTest {
 
         fun live() {
             try {
-                repeat(30) { step(); if (going == null) check() }
+                repeat(30) {
+                    step()
+                    // Not while a send is going, which holds the account's drafts until it is let go.
+                    if (going == null) { if (uploading.nextBoolean()) upload(); check() }
+                }
                 finish()
+                upload()
                 check()
+                allCopied()
             } finally {
                 letGo.countDown()
                 runCatching { mail.stop() }
@@ -482,10 +538,11 @@ class SendSequencesTest {
         for (seed in seeds) {
             taken.clear()
             handed.clear()
+            gmailDrafts.clear()
             val entries = if (seed % 3 != 0) gmails else {
                 val email = "imap$seed@example.org"
                 val user = green.setUser(email, email, "made-up-app-password")
-                green.managers.imapHostManager.createMailbox(user, "Sent")
+                for (folder in listOf("Sent", "Drafts")) green.managers.imapHostManager.createMailbox(user, folder)
                 listOf(gmails[0], AccountEntry(email, provider = "imap", imap = ImapSettings(Presets.ICLOUD, null, "127.0.0.1", green.imap.port, Security.NONE, "127.0.0.1", smtp(email, files = seed % 2 != 0), Security.NONE, email)))
             }
             try { Person(seed, entries).live() } catch (e: Throwable) { failures += "${e.javaClass.simpleName}: ${e.message}" + if (e is AssertionError) "" else e.stackTrace.take(6).joinToString("\n  ", "\n  ") }
@@ -494,6 +551,6 @@ class SendSequencesTest {
     }
 
     private companion object {
-        val SEEDS = listOf(4099, 4161, 4378, 4397, 4537)
+        val SEEDS = listOf(197, 214, 285, 4099, 4161, 4378, 4397, 4537)
     }
 }

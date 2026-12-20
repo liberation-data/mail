@@ -38,14 +38,14 @@ async function place(list: Draft[], account: string | null = null) {
   return { html, text: html.replace(/<[^>]+>/g, ' ').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/\s+/g, ' ').trim() }
 }
 
-describe('Drafts: those kept on this computer', () => {
+describe('Drafts: those written here', () => {
   it('lists the drafts not open, each with who it goes to, its subject and its words, and a way to delete it', async () => {
     const { text, html } = await place([
       draft({ id: 'a-0000000000000001', to: 'Tess Calder <tess@example.org>', subject: 'Saturday', html: '<p>See you at 10:15</p>' }),
       draft({ id: 'b-0000000000000001', open: true, subject: 'Still in its window' }),
       draft({ id: 'c-0000000000000001' }),
     ])
-    expect(text).toContain('On this computer')
+    expect(text).toContain('Written here')
     expect(text).toContain('Tess Calder <tess@example.org>')
     expect(text).toContain('Saturday — See you at 10:15')
     expect(text).not.toContain('Still in its window')
@@ -93,6 +93,26 @@ describe('Delete draft, with Undo', () => {
     await drafts.flush('d-0000000000000001')
     expect(mem.kept.get('d-0000000000000001')).toMatchObject({ rev: 2, subject: 'Saturday', open: false })
     expect(drafts.get('d-0000000000000001')).toMatchObject({ rev: 2, open: false })
+  })
+
+  it('says so when Undo can’t keep it again (sent meanwhile, on another device), but not for one deleted again', async () => {
+    for (const again of [false, true]) {
+      const mem = memoryBackend()
+      let refuse = false
+      const drafts = createDrafts({ backend: { ...mem, save: async d => (refuse ? null : mem.save(d)) } })
+      drafts.change('d-0000000000000001', () => draft({ subject: 'Saturday' }))
+      await drafts.flush('d-0000000000000001')
+      refuse = true
+      const said: string[] = []
+      let undo: (() => void) | undefined
+      const toast = { show: (t: { message: string; action?: { onSelect: () => void } }) => void (said.push(t.message), (undo = t.action?.onSelect)), dismiss: () => {} } as unknown as Parameters<typeof deleteDraft>[1]
+      deleteDraft(drafts.get('d-0000000000000001')!, toast, drafts)
+      undo!()
+      if (again) deleteDraft(drafts.get('d-0000000000000001')!, toast, drafts)
+      await new Promise(done => setTimeout(done))
+      expect(drafts.items).toEqual([])
+      expect(said.slice(1)).toEqual([again ? 'Draft deleted.' : 'This draft can’t be brought back. It was already sent, or its account isn’t signed in.'])
+    }
   })
 
   it('says the verb pressed: Compose’s Discard says discarded', () => {

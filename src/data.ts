@@ -82,6 +82,8 @@ export interface Message {
   /** Real mail only: false until its body has come from the service (`body` is the snippet till then). */
   readonly loaded?: boolean
   readonly attachments?: readonly Attachment[]
+  /** Its mail server no longer gives its text (gone, or refused): `body` is its first words only, all there is. */
+  readonly bodyless?: boolean
   /** Real mail: its Message-ID header. Copies of one message in two accounts share it, and a conversation shows it once. */
   readonly messageId?: string
   /**
@@ -95,6 +97,14 @@ export interface Message {
    * list page's thread before the reader loads the mark).
    */
   readonly first?: boolean
+  /** Real mail: a draft in the account's Drafts, made elsewhere (another device, the provider's web mail): opens in Compose (#43). */
+  readonly draft?: boolean
+  /**
+   * Such a draft's own subject ('' for none) and addresses, as Compose opens it: the thread's subject is its
+   * conversation's, or "(no subject)", and in `to` the account's own addresses are ME, as is no one. `answers`: the
+   * message it is a reply to and that message's thread, by their ids, when its own account holds it.
+   */
+  readonly written?: { readonly subject: string; readonly to: string; readonly cc: string; readonly answers?: { readonly id: string; readonly thread: string } }
 }
 
 export interface Thread {

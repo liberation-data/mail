@@ -1,13 +1,16 @@
 // @vitest-environment happy-dom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { fromHTML, toPlainText } from '@liberation-data/desk/editor'
 import { App, desk } from './app'
 import { closedDrafts, drafts } from './drafts'
 import type { Draft } from './drafts'
 import { outbox, reopen } from './outbox'
 import type { OutboxEvent } from './outbox'
 import { OutboxList } from './outboxView'
-import { THREADS } from './data'
+import { person, THREADS } from './data'
+import type { Thread } from './data'
+import { mergeThreads } from './store'
 
 /*
  * Compose in a DOM (issue #50): a person writing in a real window of the app, over the made-up mail, whose drafts
@@ -308,5 +311,824 @@ describe('Compose, in its window', () => {
     expect(outbox.items).toHaveLength(0)
     expect(desk.getState().stack).toContain(id)
     expect(form().querySelector('.ProseMirror')!.textContent).toBe('To whom?')
+  })
+
+  it('a draft made elsewhere shows its Cc, and is sent to it, after Undo Send too', async () => {
+    const made: Thread = { ...THREADS[0]!, id: 't-web', mailbox: 'drafts', subject: 'From the phone', messages: [{ id: 'm-web', from: 'me', to: ['tess@example.org', 'sam@example.org'], cc: ['sam@example.org'], at: '2026-12-19T08:00:00Z', body: 'Hi both', draft: true }] }
+    act(() => mergeThreads([made]))
+    const { form } = open('server-draft:m-web')
+    expect(field(form(), 'To').value).toBe('tess@example.org')
+    expect(field(form(), 'Cc').value).toBe('sam@example.org')
+    fireEvent.submit(form())
+    await waitFor(() => expect(outbox.items).toHaveLength(1))
+    const sendId = outbox.items[0]!.message.sendId
+    expect(outbox.items[0]!.message).toMatchObject({ to: 'tess@example.org', cc: 'sam@example.org' })
+    act(() => void reopen(sendId))
+    expect(field(form(), 'Cc').value).toBe('sam@example.org')
+    type(form(), 'Cc', '')
+    fireEvent.submit(form())
+    await waitFor(() => expect(outbox.items).toHaveLength(1))
+    expect(outbox.items[0]!.message.cc).toBeUndefined()
+    act(() => mergeThreads([], ['t-web']))
+  })
+
+  it('a draft made elsewhere, changed and closed, opens again with its Cc, and is sent to it', async () => {
+    const made: Thread = { ...THREADS[0]!, id: 't-web', mailbox: 'drafts', subject: 'From the phone', messages: [{ id: 'm-web', from: 'me', to: ['tess@example.org'], cc: ['sam@example.org'], at: '2026-12-19T08:00:00Z', body: 'Hi both', draft: true }] }
+    act(() => mergeThreads([made]))
+    const first = open('server-draft:m-web')
+    type(first.form(), 'Subject', 'Changed')
+    act(() => desk.close(first.id))
+    await waitFor(() => expect(drafts.items).toHaveLength(1))
+    expect(drafts.items[0]).toMatchObject({ cc: 'sam@example.org', server: 'm-web', open: false })
+    const again = open(`draft:${drafts.items[0]!.id}`)
+    expect(field(again.form(), 'Cc').value).toBe('sam@example.org')
+    fireEvent.submit(again.form())
+    await waitFor(() => expect(outbox.items).toHaveLength(1))
+    expect(outbox.items[0]!.message).toMatchObject({ cc: 'sam@example.org', subject: 'Changed' })
+    act(() => mergeThreads([], ['t-web']))
+  })
+
+  it("a draft made elsewhere whose text doesn't come isn't opened with its first words alone", async () => {
+    const made: Thread = { ...THREADS[0]!, id: 't-web', mailbox: 'drafts', subject: 'From the phone', messages: [{ id: 'm-web', from: 'me', to: ['tess@example.org'], at: '2026-12-19T08:00:00Z', body: 'Hi Te', draft: true, loaded: false }] }
+    act(() => mergeThreads([made]))
+    let fetched = false
+    vi.stubGlobal('fetch', async () => Response.json({ messages: [{ id: 'm-web', text: fetched ? 'Hi Tess' : null, html: null, remoteImages: false, fetched }] }))
+    const refreshed = vi.spyOn(drafts, 'refresh')
+    try {
+      fireEvent.click(screen.getAllByText('Drafts')[0]!)
+      // Showing Drafts also asks for the drafts kept here again: one may have been finished on another device.
+      await waitFor(() => expect(refreshed).toHaveBeenCalled())
+      const openDraft = () => {
+        fireEvent.contextMenu(screen.getAllByText('From the phone')[0]!)
+        fireEvent.click(screen.getByRole('menuitem', { name: 'Open draft' }))
+      }
+      openDraft()
+      await waitFor(() => expect(screen.getByText(/Mail couldn’t get this draft’s text/)).toBeTruthy())
+      expect(document.querySelector('form.compose')).toBeNull()
+      fetched = true
+      openDraft()
+      await waitFor(() => expect(document.querySelector('form.compose .ProseMirror')?.textContent).toBe('Hi Tess'))
+    } finally {
+      refreshed.mockRestore()
+      vi.unstubAllGlobals()
+      act(() => mergeThreads([], ['t-web']))
+    }
+  })
+  it("a draft made elsewhere that went while its text was asked for isn't opened as a blank message", async () => {
+    const made: Thread = { ...THREADS[0]!, id: 't-web', mailbox: 'drafts', subject: 'From the phone', messages: [{ id: 'm-web', from: 'me', to: ['tess@example.org'], at: '2026-12-19T08:00:00Z', body: 'Hi Te', draft: true, loaded: false }] }
+    act(() => mergeThreads([made]))
+    vi.stubGlobal('fetch', async () => {
+      act(() => mergeThreads([], ['t-web']))
+      return Response.json({ messages: [] })
+    })
+    try {
+      fireEvent.click(screen.getAllByText('Drafts')[0]!)
+      fireEvent.contextMenu(screen.getAllByText('From the phone')[0]!)
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Open draft' }))
+      await waitFor(() => expect(screen.getByText(/changed, sent or deleted on another device/)).toBeTruthy())
+      expect(document.querySelector('form.compose')).toBeNull()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('a reply goes as the one it was opened as, from its account, though its message is then filed, deleted or followed by another', async () => {
+    const lunch: Thread = { ...THREADS[0]!, account: 'second@example.com', subject: 'Lunch', id: 't-lunch', messages: [
+      { id: 'm-first', from: 'sam', to: ['me'], at: '2026-12-19T01:00:00Z', body: 'Who is in?' },
+      { id: 'm-tess', from: 'tess', to: ['me'], at: '2026-12-19T02:00:00Z', body: 'Saturday?' },
+    ] }
+    const changes: [string, () => void][] = [
+      ['filed: another id, another thread', () => mergeThreads([{ ...lunch, id: 't-filed', messages: [{ ...lunch.messages[1]!, id: 'm-filed' }] }], ['t-lunch'])],
+      ['deleted: gone', () => mergeThreads([], ['t-lunch'])],
+      ['deleted: the rest of its conversation left', () => mergeThreads([{ ...lunch, messages: [lunch.messages[0]!] }])],
+      ['a newer message come', () => mergeThreads([{ ...lunch, messages: [...lunch.messages, { id: 'm-kai', from: 'kai', to: ['me'], at: '2026-12-19T03:00:00Z', body: 'Sunday' }] }])],
+    ]
+    for (const [what, change] of changes) {
+      act(() => mergeThreads([lunch], ['t-filed']))
+      const { form } = open('reply:t-lunch')
+      act(change)
+      await settle()
+      await write(form(), 'Yes')
+      fireEvent.submit(form())
+      await waitFor(() => expect(outbox.items).toHaveLength(1))
+      expect(outbox.items[0]!.message, what).toMatchObject({ to: 'tess@harbourside.example', inReplyTo: 'm-tess', account: 'second@example.com' })
+      expect(drafts.items[0], what).toMatchObject({ inReplyTo: 'm-tess', account: 'second@example.com' })
+      outbox.takeBack(outbox.items[0]!.message.sendId)
+      await drafts.remove(drafts.items[0]!.id)
+    }
+    act(() => mergeThreads([], ['t-lunch', 't-filed']))
+  })
+
+  it('a follow-up to your own message, or a forward, stays what it was opened as, from its account, though an answer then comes to another account', async () => {
+    const sent: Thread = { ...THREADS[0]!, account: 'first@example.com', subject: 'Lunch', id: 't-sent', conversation: 't-sent', messages: [
+      { id: 'm-mine', from: 'me', to: ['tess'], at: '2026-12-19T01:00:00Z', body: 'Saturday?' },
+    ] }
+    const answer: Thread = { ...sent, account: 'second@example.com', id: 't-answer', messages: [{ id: 'm-answer', from: 'tess', to: ['me'], at: '2026-12-19T02:00:00Z', body: 'Yes' }] }
+    for (const mode of ['reply', 'forward']) {
+      act(() => mergeThreads([sent], ['t-answer']))
+      const { form } = open(`${mode}:t-sent`)
+      type(form(), 'To', 'tess@example.org')
+      act(() => mergeThreads([answer]))
+      await settle()
+      fireEvent.submit(form())
+      await waitFor(() => expect(outbox.items).toHaveLength(1))
+      expect(outbox.items[0]!.message, mode).toMatchObject({ account: 'first@example.com' })
+      expect(outbox.items[0]!.message, mode).not.toHaveProperty('inReplyTo')
+      // Undone and sent again: not as a reply to the answer, which its account doesn't hold.
+      act(() => void reopen(outbox.items[0]!.message.sendId))
+      fireEvent.submit(form())
+      await waitFor(() => expect(outbox.items).toHaveLength(1))
+      expect(outbox.items[0]!.message, mode).toMatchObject({ account: 'first@example.com' })
+      expect(outbox.items[0]!.message, mode).not.toHaveProperty('inReplyTo')
+      outbox.takeBack(outbox.items[0]!.message.sendId)
+    }
+    act(() => mergeThreads([], ['t-sent', 't-answer']))
+  })
+
+  it('Draft a reply greets the one the reply answers, though another has written since', async () => {
+    const lunch: Thread = { ...THREADS[0]!, subject: 'Lunch', id: 't-lunch', messages: [{ id: 'm-tess', from: 'tess', to: ['me'], at: '2026-12-19T01:00:00Z', body: 'Saturday?' }] }
+    act(() => mergeThreads([lunch]))
+    const { form } = open('reply:t-lunch')
+    act(() => mergeThreads([{ ...lunch, messages: [...lunch.messages, { id: 'm-kai', from: 'kai', to: ['me'], at: '2026-12-19T02:00:00Z', body: 'Sunday' }] }]))
+    press(form(), 'Draft a reply')
+    await waitFor(() => expect(form().querySelector('.ProseMirror')!.textContent).toMatch(/get back to you shortly/))
+    expect(form().querySelector('.ProseMirror')!.textContent).toMatch(/^Hi Tess,/)
+    act(() => mergeThreads([], ['t-lunch']))
+  })
+
+  it('Draft a reply in a follow-up to your own message greets no one who has written since: it may not go to them', async () => {
+    const lunch: Thread = { ...THREADS[0]!, subject: 'Lunch', id: 't-lunch', messages: [{ id: 'm-mine', from: 'me', to: ['tess'], at: '2026-12-19T01:00:00Z', body: 'Saturday?' }] }
+    act(() => mergeThreads([lunch]))
+    const { form } = open('reply:t-lunch')
+    act(() => mergeThreads([{ ...lunch, messages: [...lunch.messages, { id: 'm-kai', from: 'kai', to: ['me'], at: '2026-12-19T02:00:00Z', body: 'Sunday' }] }]))
+    expect(field(form(), 'To').value).toBe('tess@harbourside.example')
+    press(form(), 'Draft a reply')
+    await waitFor(() => expect(form().querySelector('.ProseMirror')!.textContent).toMatch(/get back to you shortly/))
+    expect(form().querySelector('.ProseMirror')!.textContent).toMatch(/^Hi there,/)
+    act(() => mergeThreads([], ['t-lunch']))
+  })
+
+  it('a quote that comes late is of the message it was opened on, never another of its conversation', async () => {
+    const at = (n: number) => `2026-12-19T0${n}:00:00Z`
+    const sam = { id: 'm-sam', from: 'sam', to: ['me'], at: at(1), body: 'Between us two' }
+    const tess = { id: 'm-tess', from: 'tess', to: ['me'], at: at(2), body: 'Satur', loaded: false }
+    const kai = { id: 'm-kai', from: 'kai', to: ['me'], at: at(3), body: 'Only for you' }
+    const lunch: Thread = { ...THREADS[0]!, subject: 'Lunch', id: 't-lunch', messages: [sam, tess] }
+    for (const then of [[sam], [sam, tess, kai]]) {
+      act(() => mergeThreads([], ['t-lunch']))
+      act(() => mergeThreads([lunch]))
+      const { id, form } = open('reply:t-lunch')
+      act(() => mergeThreads([{ ...lunch, messages: then }]))
+      await settle()
+      const text = () => form().querySelector('.ProseMirror')!.textContent
+      expect(text()).toBe('')
+      act(() => mergeThreads([{ ...lunch, messages: [...then.filter(m => m !== tess), { ...tess, body: 'Saturday?', loaded: true }].sort((a, b) => a.at.localeCompare(b.at)) }]))
+      await settle()
+      expect(text()).toContain('Saturday?')
+      expect(text()).not.toMatch(/Between us two|Only for you/)
+      act(() => desk.close(id))
+      await settle()
+    }
+    act(() => mergeThreads([], ['t-lunch']))
+  })
+
+  describe('a reply begun on another device', () => {
+    const at = (n: number) => `2026-12-19T0${n}:00:00Z`
+    const base = { ...THREADS[0]!, account: 'me@example.com', subject: 'Lunch' }
+    /** Tess's message, a newer one of Sam's in the same conversation, and the reply to Tess's, its quote in it. */
+    const lunch: Thread = { ...base, id: 'gmail:me@example.com:t:1', messages: [
+      { id: 'm-tess', from: 'tess@example.org', to: ['me'], at: at(1), body: 'Saturday?' },
+      { id: 'm-sam', from: 'sam@example.org', to: ['me'], at: at(2), body: 'Or Sunday?' },
+    ] }
+    const reply: Thread = { ...base, id: 't-reply', mailbox: 'drafts', messages: [{
+      id: 'm-reply', from: 'me', to: ['tess@example.org', 'kai@example.org'], cc: ['kai@example.org'], at: at(3), body: 'Yes. Saturday?', draft: true,
+      html: '<div>Yes.</div><div>Tess wrote:</div><blockquote>Saturday?</blockquote>',
+      written: { subject: 'RE: Lunch!', to: 'tess@example.org', cc: 'kai@example.org', answers: { id: 'm-tess', thread: lunch.id } },
+    }] }
+    const route = `reply@me@example.com:${lunch.id}`
+    const text = (form: HTMLElement) => form.querySelector('.ProseMirror')!.textContent
+    const bar = (form: HTMLElement) => form.closest('.desk-window')!.querySelector('.desk-titlebar')!.textContent
+    /** The reply it is, as written, its quote once. */
+    const isReply = (form: HTMLElement, body = 'Yes.Tess wrote:Saturday?') => {
+      expect(bar(form)).toMatch(/^Reply/)
+      expect(field(form, 'To').value).toBe('tess@example.org')
+      expect(field(form, 'Cc').value).toBe('kai@example.org')
+      expect(field(form, 'Subject').value).toBe('RE: Lunch!')
+      expect(text(form)).toBe(body)
+    }
+    beforeEach(() => act(() => mergeThreads([lunch, reply])))
+    afterEach(() => act(() => mergeThreads([], ['t-reply', lunch.id])))
+
+    it('opens as that reply, as written, its original not quoted again, though a newer message has come; opened alone, nothing is saved', async () => {
+      const { id, form } = open('server-draft:m-reply')
+      isReply(form())
+      // Its conversation told again: still not quoted.
+      act(() => mergeThreads([{ ...lunch, messages: lunch.messages.map(m => ({ ...m, body: `${m.body} ` })) }]))
+      await settle()
+      isReply(form())
+      expect(drafts.dirty).toBe(false)
+      act(() => desk.close(id))
+      await settle()
+      expect(drafts.items).toHaveLength(0)
+    })
+
+    it('one left without a quote on purpose isn’t given one, even as its conversation comes after it', async () => {
+      act(() => mergeThreads([{ ...reply, messages: [{ ...reply.messages[0]!, html: '<div>Yes.</div>' }] }], [lunch.id]))
+      const { form } = open('server-draft:m-reply')
+      isReply(form(), 'Yes.')
+      act(() => mergeThreads([lunch]))
+      await settle()
+      isReply(form(), 'Yes.')
+    })
+
+    it('stays the same reply once saved, taken over, sent, undone, sent again, and opened from Drafts', async () => {
+      // Plain text: the reader beside it draws HTML in a frame happy-dom hasn't got.
+      act(() => mergeThreads([{ ...reply, messages: [{ ...reply.messages[0]!, body: 'Yes.\nTess wrote:\n> Saturday?', html: undefined }] }]))
+      fireEvent.click(screen.getAllByText('Drafts')[0]!)
+      fireEvent.doubleClick(document.querySelector<HTMLElement>('#row-t-reply')!)
+      await waitFor(() => expect(document.querySelector('form.compose')).toBeTruthy())
+      const form = () => [...document.querySelectorAll<HTMLElement>('form.compose')].at(-1)!
+      await write(form(), 'Yes!')
+      await act(() => drafts.flushAll())
+      const asReply = { kind: 'reply', route, threadId: lunch.id, inReplyTo: 'm-tess', account: 'me@example.com' }
+      expect(drafts.items).toHaveLength(1)
+      expect(drafts.items[0]).toMatchObject({ ...asReply, server: 'm-reply', to: 'tess@example.org', cc: 'kai@example.org', subject: 'RE: Lunch!' })
+      // Taken over: its message goes from the store, its window still open.
+      act(() => mergeThreads([], ['t-reply']))
+      type(form(), 'Subject', 'RE: Lunch')
+      type(form(), 'Subject', 'RE: Lunch!')
+      await settle()
+      isReply(form(), 'Yes!Tess wrote:> Saturday?')
+      const isSent = async () => {
+        fireEvent.submit(form())
+        await waitFor(() => expect(outbox.items).toHaveLength(1))
+        expect(outbox.items[0]!.message).toMatchObject({ inReplyTo: 'm-tess', account: 'me@example.com', to: 'tess@example.org', cc: 'kai@example.org', subject: 'RE: Lunch!' })
+        return outbox.items[0]!.message.sendId
+      }
+      const sendId = await isSent()
+      act(() => void reopen(sendId))
+      isReply(form(), 'Yes!Tess wrote:> Saturday?')
+      expect(await isSent()).toBe(sendId)
+      act(() => void outbox.takeBack(sendId))
+      // As at the next start, or from Drafts: its conversation not loaded yet.
+      act(() => mergeThreads([], [lunch.id]))
+      const again = open(`draft:${drafts.items[0]!.id}`)
+      isReply(again.form(), 'Yes!Tess wrote:> Saturday?')
+      act(() => mergeThreads([lunch]))
+      await settle()
+      isReply(again.form(), 'Yes!Tess wrote:> Saturday?')
+      await act(() => drafts.flushAll())
+      expect(drafts.items[0]).toMatchObject(asReply)
+      await isSent()
+    })
+
+    it('one that answers no message its account holds is a new message, sent as one', async () => {
+      const { answers: _, ...written } = reply.messages[0]!.written!
+      act(() => mergeThreads([{ ...reply, messages: [{ ...reply.messages[0]!, id: 'm-alone', written }] }]))
+      const { form } = open('server-draft:m-alone')
+      expect(bar(form())).toMatch(/^New Message/)
+      fireEvent.submit(form())
+      await waitFor(() => expect(outbox.items).toHaveLength(1))
+      expect(outbox.items[0]!.message).not.toHaveProperty('inReplyTo')
+    })
+
+    it('a forward its provider marked as a reply keeps who it goes to (no one yet) and its words', async () => {
+      act(() => mergeThreads([{ ...reply, messages: [{ ...reply.messages[0]!, to: ['me'], cc: [], html: '<div>Forwarded message</div>', written: { subject: 'Fwd: Lunch', to: '', cc: '', answers: { id: 'm-tess', thread: lunch.id } } }] }]))
+      const { form } = open('server-draft:m-reply')
+      await settle()
+      expect(field(form(), 'To').value).toBe('')
+      expect(field(form(), 'Subject').value).toBe('Fwd: Lunch')
+      expect(text(form())).toBe('Forwarded message')
+      fireEvent.submit(form())
+      await settle()
+      expect(outbox.items).toHaveLength(0)
+    })
+  })
+
+  describe('opening a draft from the Drafts place', () => {
+    const made: Thread = { ...THREADS[0]!, id: 't-web', mailbox: 'drafts', subject: 'From the phone', messages: [{ id: 'm-web', from: 'me', to: ['tess@example.org'], at: '2026-12-19T08:00:00Z', body: 'Hi Tess', draft: true }] }
+    const forms = () => document.querySelectorAll('form.compose')
+    const row = () => document.querySelector<HTMLElement>('#row-t-web')!
+    const list = () => row().closest<HTMLElement>('[role="listbox"]')!
+    beforeEach(() => {
+      act(() => mergeThreads([made]))
+      fireEvent.click(screen.getAllByText('Drafts')[0]!)
+    })
+    afterEach(() => act(() => void mergeThreads([], ['t-web'])))
+
+    it('a click on one made elsewhere reads it, a double-click opens it, its text ready to go on with, and again brings its window forward', async () => {
+      fireEvent.click(row())
+      await settle()
+      expect(row().getAttribute('aria-selected')).toBe('true')
+      expect(forms()).toHaveLength(0)
+      fireEvent.doubleClick(row())
+      await waitFor(() => expect(forms()).toHaveLength(1))
+      expect(forms()[0]!.querySelector('.ProseMirror')!.textContent).toBe('Hi Tess')
+      await waitFor(() => expect(document.activeElement?.classList.contains('ProseMirror')).toBe(true))
+      act(() => desk.focus('mail'))
+      fireEvent.doubleClick(row())
+      await settle()
+      expect(forms()).toHaveLength(1)
+      expect(desk.getState().stack.at(-1)).toMatch(/^compose/)
+    })
+
+    it('Return on it opens it; held down, or with a modifier, it does not', async () => {
+      fireEvent.click(row())
+      fireEvent.keyDown(list(), { key: 'Enter', repeat: true })
+      fireEvent.keyDown(list(), { key: 'Enter', ctrlKey: true })
+      await settle()
+      expect(forms()).toHaveLength(0)
+      fireEvent.keyDown(list(), { key: 'Enter' })
+      await waitFor(() => expect(forms()).toHaveLength(1))
+    })
+
+    it('the Message menu opens it, and shows the command dimmed on mail that holds no draft', async () => {
+      const item = async () => {
+        fireEvent.click(screen.getByRole('menuitem', { name: 'Message' }))
+        return screen.findByRole('menuitem', { name: 'Open draft' })
+      }
+      fireEvent.click(row())
+      await settle()
+      fireEvent.click(await item())
+      await waitFor(() => expect(forms()).toHaveLength(1))
+      act(() => desk.close(desk.getState().stack.at(-1)!))
+      fireEvent.click(screen.getAllByText('Inbox')[0]!)
+      await settle()
+      expect((await item()).getAttribute('aria-disabled')).toBe('true')
+    })
+
+    it('the button above the message opens it; mail that holds no draft has none, and a double-click there opens nothing', async () => {
+      fireEvent.click(row())
+      fireEvent.click(await screen.findByRole('button', { name: 'Open draft' }))
+      await waitFor(() => expect(forms()).toHaveLength(1))
+      act(() => desk.close(desk.getState().stack.at(-1)!))
+      fireEvent.click(screen.getAllByText('Inbox')[0]!)
+      await settle()
+      expect(screen.queryByRole('button', { name: 'Open draft' })).toBeNull()
+      const mail = document.querySelector<HTMLElement>('.row')!
+      fireEvent.doubleClick(mail)
+      fireEvent.keyDown(mail.closest('[role="listbox"]')!, { key: 'Enter' })
+      await settle()
+      expect(forms()).toHaveLength(0)
+    })
+
+    it('says where each was written only while both kinds are there; a double-click on one written here opens that one alone', async () => {
+      expect(screen.queryByText('Written elsewhere')).toBeNull()
+      for (const n of [1, 2]) {
+        const { id, form } = open()
+        type(form(), 'Subject', `Here ${n}`)
+        act(() => desk.close(id))
+        await waitFor(() => expect(drafts.items).toHaveLength(n))
+      }
+      expect(screen.getByRole('heading', { name: 'Written here' })).toBeTruthy()
+      expect(screen.getByRole('heading', { name: 'Written elsewhere' })).toBeTruthy()
+      // The browser's second press of a double-click lands on the row that moved up.
+      const first = document.querySelector<HTMLElement>('.draft-open')!
+      fireEvent.click(first, { detail: 1 })
+      await waitFor(() => expect(document.querySelectorAll('.draft-open')).toHaveLength(1))
+      fireEvent.click(document.querySelector<HTMLElement>('.draft-open')!, { detail: 2 })
+      await settle()
+      expect(forms()).toHaveLength(1)
+    })
+
+    it('one made elsewhere to no one yet says so', () => {
+      act(() => mergeThreads([{ ...made, messages: [{ ...made.messages[0]!, to: ['me'], written: { subject: '', to: '', cc: '' } }] }]))
+      expect(row().textContent).toContain('No recipients')
+    })
+  })
+
+  it('a draft made elsewhere in a conversation is neither quoted, forwarded nor answered: nothing in it was sent', async () => {
+    act(() => mergeThreads([{ ...THREADS[0]!, id: 't-half', subject: 'Lease', messages: [
+      { id: 'm-tess', from: 'tess', to: ['me'], at: '2026-12-19T01:00:00Z', body: 'Shall we sign?' },
+      { id: 'm-half', from: 'me', to: ['sam'], at: '2026-12-19T02:00:00Z', body: 'Between us, offer less', draft: true },
+    ] }]))
+    for (const mode of ['replyAll', 'forward']) {
+      const { form } = open(`${mode}:t-half`)
+      expect(field(form(), 'To').value).not.toContain(person('sam').email)
+      expect(form().querySelector('.ProseMirror')!.textContent).toContain('Shall we sign?')
+      expect(form().querySelector('.ProseMirror')!.textContent).not.toContain('offer less')
+    }
+    act(() => mergeThreads([], ['t-half']))
+  })
+
+  it('a draft made elsewhere opens with its lines as written: none run together, no empty one added', () => {
+    const made: Thread = { ...THREADS[0]!, id: 't-web', mailbox: 'drafts', subject: 'Prices', messages: [{ id: 'm-web', from: 'me', to: ['tess@example.org'], at: '2026-12-19T08:00:00Z', body: '10 20', html: '<div class="mail-body"><div dir="ltr"><font face="Arial">Pay 10<br></font>20</div></div>', draft: true }] }
+    act(() => mergeThreads([made]))
+    const { form } = open('server-draft:m-web')
+    const lines = form().querySelector('.ProseMirror')!
+    expect(lines.children).toHaveLength(1)
+    expect(lines.querySelector('p')!.innerHTML).toBe('Pay 10<br>20')
+    act(() => void mergeThreads([], ['t-web']))
+  })
+
+  it('a draft made elsewhere, sent or saved as it opened, goes with its words alone: none of its styling, the HTML and the text the same', async () => {
+    const html = '<div class="mail-body"><style>p { color: red }</style><div dir="ltr" style="font-family: Georgia"><font face="Arial" color="#c00">Friday  works, </font><b style="color: blue">Tess</b>.<br></div><section data-from="web"><h2 style="margin: 0">See <a href="https://example.org/menu" style="color: red" target="_blank">the menu</a></h2></section><ul type="disc"><li class="x"><u>Soup</u></li></ul></div>'
+    const made: Thread = { ...THREADS[0]!, id: 't-web', mailbox: 'drafts', subject: 'Lunch', messages: [{ id: 'm-web', from: 'me', to: ['tess@example.org'], at: '2026-12-19T08:00:00Z', body: 'Friday works', html, draft: true }] }
+    act(() => mergeThreads([made]))
+    const plain = (sent: string) => {
+      const page = new DOMParser().parseFromString(sent, 'text/html').body
+      expect(new Set([...page.querySelectorAll('*')].map(e => e.localName))).toEqual(new Set(['p', 'strong', 'a', 'ul', 'li']))
+      expect(new Set([...page.querySelectorAll('*')].flatMap(e => [...e.attributes].map(a => a.name)))).toEqual(new Set(['href', 'rel'])) // The editor's own `rel`, as on any link.
+    }
+    const { form } = open('server-draft:m-web')
+    fireEvent.submit(form())
+    const { message } = outbox.items[0]!
+    plain(message.html)
+    expect(message.html).toContain('Friday works, <strong>Tess</strong>.')
+    expect(message.text).toBe(toPlainText(fromHTML(message.html)))
+    expect(message.text).toContain('Friday works, Tess.')
+    await waitFor(() => expect(drafts.items).toHaveLength(1))
+    expect(drafts.items[0]!.html).toBe(message.html)
+    // Undo Send, and sent again unchanged: the same message.
+    act(() => void reopen(message.sendId))
+    await settle()
+    fireEvent.submit(form())
+    expect(outbox.items.map(i => i.message)).toEqual([message])
+    outbox.takeBack(message.sendId)
+    await drafts.remove(drafts.items[0]!.id)
+    // Only its subject changed: kept the same way.
+    const again = open('server-draft:m-web')
+    type(again.form(), 'Subject', 'Lunch on Friday')
+    act(() => desk.close(again.id))
+    await waitFor(() => expect(drafts.items).toHaveLength(1))
+    expect(drafts.items[0]!.html).toBe(message.html)
+    act(() => void mergeThreads([], ['t-web']))
+  })
+
+  it("a draft made elsewhere with a table keeps its cells apart in the message", () => {
+    const made: Thread = { ...THREADS[0]!, id: 't-web', mailbox: 'drafts', subject: 'Prices', messages: [{ id: 'm-web', from: 'me', to: ['tess@example.org'], at: '2026-12-19T08:00:00Z', body: '10 20', html: '<table><tbody><tr><td>10</td><th width="9">20</th></tr><tr><td>30</td></tr></tbody></table>', draft: true }] }
+    act(() => mergeThreads([made]))
+    const { form } = open('server-draft:m-web')
+    expect([...form().querySelectorAll('.ProseMirror p')].map(p => p.textContent)).toEqual(['10', '20', '30'])
+    act(() => mergeThreads([], ['t-web']))
+  })
+})
+
+describe('A forward whose text is still on its way (#86)', () => {
+  const words = 'The whole of it, to the last word.'
+  const thread = (over: Partial<Thread['messages'][number]> = {}): Thread => ({ ...THREADS[0]!, id: 't-fwd', subject: 'Lease', messages: [
+    { id: 'm-fwd', from: 'tess', to: ['me'], at: '2026-12-19T01:00:00Z', body: 'The whole', loaded: false, ...over },
+  ] })
+  /** The service's answers, one at a time: each ask for the text waits for the next. */
+  let asks: ((r: Response | Error) => void)[] = []
+  const answer = (r: Response | Error) => act(async () => {
+    asks.shift()!(r)
+    await new Promise(done => setTimeout(done, 20))
+  })
+  const body = (text: string | null, fetched = true) => Response.json({ messages: [{ id: 'm-fwd', text, html: null, remoteImages: false, fetched }] })
+  const text = (form: HTMLElement) => form.querySelector('.ProseMirror')!.textContent
+  const sendButton = (form: HTMLElement) => within(form).getByRole<HTMLButtonElement>('button', { name: 'Send' })
+  const forward = async () => {
+    const w = open('forward:t-fwd')
+    type(w.form(), 'To', 'sam@example.org')
+    await write(w.form(), 'See below')
+    return w
+  }
+
+  beforeEach(() => {
+    asks = []
+    vi.stubGlobal('fetch', (url: string) => new Promise<Response>((ok, no) => {
+      if (!String(url).endsWith('/bodies')) return no(new TypeError('offline'))
+      asks.push(r => (r instanceof Error ? no(r) : ok(r)))
+    }))
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    render(<App />)
+    act(() => mergeThreads([thread()]))
+  })
+  afterEach(async () => {
+    act(() => {
+      for (const id of [...desk.getState().stack]) if (id.startsWith('compose')) desk.close(id)
+    })
+    await settle()
+    while (asks.length) await answer(new TypeError('offline'))
+    cleanup()
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+    act(() => mergeThreads([], ['t-fwd']))
+    for (const q of [...outbox.items]) outbox.takeBack(q.message.sendId)
+    for (const d of [...drafts.items]) await drafts.remove(d.id)
+  })
+
+  it('says it is coming, then holds it; a draft saved meanwhile then has it too', async () => {
+    const { form } = await forward()
+    expect(within(form()).getByText('Getting the forwarded text')).toBeTruthy()
+    expect(text(form())).toBe('See below')
+    await act(() => drafts.flushAll())
+    expect(drafts.items[0]!.html).not.toContain(words)
+    await answer(body(words))
+    expect(text(form())).toContain(words)
+    expect(within(form()).queryByText(/Getting the forwarded/)).toBeNull()
+    await act(() => drafts.flushAll())
+    expect(drafts.items[0]!.html).toContain(words)
+  })
+
+  it('left as it opened, it is still no draft once its text has come', async () => {
+    const { id, form } = open('forward:t-fwd')
+    await answer(body(words))
+    expect(text(form())).toContain(words)
+    act(() => desk.close(id))
+    await settle()
+    expect(drafts.items).toHaveLength(0)
+  })
+
+  it('Send waits for it, saying so, and then sends once, with it and what was typed meanwhile; Undo Send reopens it whole', async () => {
+    const added = vi.fn()
+    const off = outbox.watch(e => void (e.kind === 'added' && added()))
+    const { id, form } = await forward()
+    fireEvent.submit(form())
+    fireEvent.submit(form())
+    expect(within(form()).getByText(/will be sent once it’s here/)).toBeTruthy()
+    expect(sendButton(form()).disabled).toBe(true)
+    expect(outbox.items).toHaveLength(0)
+    type(form(), 'Subject', 'Fwd: The lease')
+    await answer(body(words))
+    expect(desk.getState().stack).not.toContain(id)
+    expect(added).toHaveBeenCalledOnce()
+    const { message } = outbox.items[0]!
+    expect(message).toMatchObject({ to: 'sam@example.org', subject: 'Fwd: The lease' })
+    expect(message.text).toMatch(/^See below/)
+    expect(message.text).toContain(words)
+    act(() => void reopen(message.sendId))
+    expect(text(form())).toContain(words)
+    expect(within(form()).queryByText(/forwarded text/)).toBeNull()
+    off()
+  })
+
+  it('Don’t send yet stops the wait: the text comes, and nothing is sent', async () => {
+    const { id, form } = await forward()
+    fireEvent.submit(form())
+    press(form(), 'Don’t send yet')
+    await answer(body(words))
+    expect(outbox.items).toHaveLength(0)
+    expect(desk.getState().stack).toContain(id)
+    expect(text(form())).toContain(words)
+    expect(sendButton(form()).disabled).toBe(false)
+  })
+
+  it('not to be had: it says so, sends nothing, and Try again gets it', async () => {
+    const { id, form } = await forward()
+    fireEvent.submit(form())
+    await answer(new TypeError('offline'))
+    expect(within(form()).getByText(/couldn’t get the text.*Check your internet/)).toBeTruthy()
+    expect(screen.getByText(/^Not sent\. Mail couldn’t get/)).toBeTruthy()
+    expect(outbox.items).toHaveLength(0)
+    press(form(), 'Try again')
+    expect(within(form()).getByText('Getting the forwarded text')).toBeTruthy()
+    // The service answers, but couldn't read it: its first words are never passed off as the whole.
+    await answer(body(null, false))
+    expect(within(form()).getByText(/Check your internet/)).toBeTruthy()
+    // Send asks again too, and goes once it is here.
+    fireEvent.submit(form())
+    expect(within(form()).getByText(/will be sent once/)).toBeTruthy()
+    await answer(body(words))
+    expect(desk.getState().stack).not.toContain(id)
+    expect(outbox.items[0]!.message.text).toContain(words)
+  })
+
+  it('Send without it sends what was typed, only when asked', async () => {
+    const { form } = await forward()
+    await answer(new TypeError('offline'))
+    press(form(), 'Send without it')
+    expect(outbox.items).toHaveLength(1)
+    expect(outbox.items[0]!.message.text.trim()).toBe('See below')
+  })
+
+  it('its message filed or deleted elsewhere while it loads: says it is no longer in Mail', async () => {
+    vi.stubGlobal('fetch', (url: string) => (String(url).endsWith('/bodies')
+      ? new Promise<Response>(ok => asks.push(r => ok(r as Response)))
+      : Promise.resolve(Response.json({ me: null, threads: [], next: null }))))
+    const { form } = await forward()
+    act(() => mergeThreads([], ['t-fwd']))
+    await answer(body(words))
+    expect(within(form()).getByText(/no longer in Mail/)).toBeTruthy()
+    press(form(), 'Try again')
+    await settle()
+    expect(within(form()).getByText(/no longer in Mail/)).toBeTruthy()
+    expect(text(form())).toBe('See below')
+  })
+
+  it('one whose text its server no longer gives is not forwarded as its first words', async () => {
+    const { form } = await forward()
+    await answer(body(null))
+    expect(within(form()).getByText(/no longer gives the text/)).toBeTruthy()
+    expect(within(form()).queryByRole('button', { name: 'Try again' })).toBeNull()
+    // Nor once its thread is loaded again.
+    act(() => mergeThreads([thread()]))
+    expect(text(form())).toBe('See below')
+  })
+
+  it('a draft closed before the text came says so when opened again, and can have it', async () => {
+    const first = await forward()
+    act(() => desk.close(first.id))
+    await waitFor(() => expect(drafts.items).toHaveLength(1))
+    await answer(body(words))
+    const again = open(`draft:${drafts.items[0]!.id}`)
+    expect(text(again.form())).toBe('See below')
+    expect(within(again.form()).getByText(/you’re forwarding isn’t included/)).toBeTruthy()
+    press(again.form(), 'Include it')
+    await settle()
+    expect(text(again.form())).toContain(words)
+    act(() => desk.close(again.id))
+    await settle()
+    const whole = open(`draft:${drafts.items[0]!.id}`)
+    expect(text(whole.form())).toContain(words)
+    expect(within(whole.form()).queryByText(/you’re forwarding/)).toBeNull()
+  })
+
+  it('closed with only To changed, the text come or not: kept whole, or said to be without it, never half of it', async () => {
+    for (const came of [true, false]) {
+      const first = open('forward:t-fwd')
+      type(first.form(), 'To', 'sam@example.org')
+      if (came) await answer(body(words))
+      act(() => desk.close(first.id))
+      await waitFor(() => expect(drafts.items.map(d => [d.to, d.open])).toEqual([['sam@example.org', false]]))
+      if (!came) await answer(body(words))
+      const again = open(`draft:${drafts.items[0]!.id}`)
+      if (!came) {
+        expect(text(again.form())).toBe('')
+        fireEvent.submit(again.form())
+        expect(outbox.items).toHaveLength(0)
+        press(again.form(), 'Include it')
+        await settle()
+      }
+      expect(within(again.form()).queryByText(/you’re forwarding/)).toBeNull()
+      expect(text(again.form())).toContain(words)
+      fireEvent.submit(again.form())
+      const { message } = outbox.items[0]!
+      expect(message.text).toContain(words)
+      expect(message.html).toContain(words)
+      await waitFor(() => expect(drafts.items[0]!.html).toBe(message.html))
+      outbox.takeBack(message.sendId)
+      await drafts.remove(drafts.items[0]!.id)
+      act(() => mergeThreads([], ['t-fwd']))
+      act(() => mergeThreads([thread()]))
+    }
+  })
+
+  it('a draft kept without it still names its message: another come to the conversation before it closed isn’t taken for it', async () => {
+    const first = await forward()
+    const newer = { id: 'm-new', from: 'tess', to: ['me'], at: '2026-12-19T02:00:00Z', body: 'Not this', loaded: true }
+    act(() => mergeThreads([{ ...thread(), messages: [...thread().messages, newer] }]))
+    act(() => desk.close(first.id))
+    await waitFor(() => expect(drafts.items).toHaveLength(1))
+    await answer(body(words))
+    const again = open(`draft:${drafts.items[0]!.id}`)
+    press(again.form(), 'Include it')
+    await settle()
+    expect(text(again.form())).toContain(words)
+    expect(text(again.form())).not.toContain('Not this')
+  })
+
+  it('a draft kept without it finds its message again in whichever thread of the conversation holds it', async () => {
+    const other = { ...thread(), id: 't-first', conversation: 't-first', messages: [{ id: 'm-first', from: 'tess', to: ['me'], at: '2026-12-18T01:00:00Z', body: 'Before it', loaded: true }] }
+    act(() => mergeThreads([other, { ...thread(), conversation: 't-first' }]))
+    const first = open('forward:t-first')
+    await write(first.form(), 'See below')
+    act(() => desk.close(first.id))
+    await waitFor(() => expect(drafts.items).toHaveLength(1))
+    await answer(body(null, false))
+    // After a restart neither thread is here: each is asked for by its own id.
+    act(() => mergeThreads([], ['t-first', 't-fwd']))
+    const bodies = globalThis.fetch
+    const json = (id: string, m: string) => ({ id, conversation: 't-first', subject: 'Lease', mailbox: 'inbox', quiet: null, unread: false, flagged: false, hasAttachments: false, messageCount: 1,
+      latest: { id: m, from: null, to: [], at: '2026-12-19T01:00:00Z', snippet: 'The whole' },
+      messages: [{ id: m, from: { email: 'tess@harbourside.example', name: 'Tess Calder' }, to: [], at: '2026-12-19T01:00:00Z', snippet: 'The whole' }] })
+    const held = [json('t-first', 'm-first'), json('t-fwd', 'm-fwd')]
+    vi.stubGlobal('fetch', (url: string) => (String(url).endsWith('/bodies') ? bodies(url) : Promise.resolve(Response.json({ me: null, threads: held.filter(t => url.endsWith(`=${t.id}`)), next: null }))))
+    const again = open(`draft:${drafts.items[0]!.id}`)
+    press(again.form(), 'Include it')
+    await settle()
+    await answer(body(words))
+    expect(text(again.form())).toContain(words)
+    act(() => mergeThreads([], ['t-first']))
+  })
+
+  it('a draft kept without it says so though what was typed holds a quote of its own', async () => {
+    const first = await forward()
+    await act(async () => {
+      first.form().querySelector('.ProseMirror')!.innerHTML = '<p>See below</p><blockquote><p>What Sam said</p></blockquote>'
+      await new Promise(r => setTimeout(r, 50))
+    })
+    act(() => desk.close(first.id))
+    await waitFor(() => expect(drafts.items).toHaveLength(1))
+    expect(drafts.items[0]!.html).toContain('<blockquote')
+    const again = open(`draft:${drafts.items[0]!.id}`)
+    fireEvent.submit(again.form())
+    expect(outbox.items).toHaveLength(0)
+    expect(within(again.form()).getByText(/you’re forwarding isn’t included/)).toBeTruthy()
+    press(again.form(), 'Include it')
+    await answer(body(words))
+    act(() => desk.close(again.id))
+    await settle()
+    const whole = open(`draft:${drafts.items[0]!.id}`)
+    expect(within(whole.form()).queryByText(/you’re forwarding/)).toBeNull()
+    fireEvent.submit(whole.form())
+    expect(outbox.items[0]!.message.text).toContain(words)
+  })
+
+  it('Undo takes back what was typed, never the forwarded text that came meanwhile', async () => {
+    const { form } = await forward()
+    await answer(body(words))
+    const editor = form().querySelector<HTMLElement>('.ProseMirror')!
+    for (let i = 0; i < 4; i++) fireEvent.keyDown(editor, { key: 'z', code: 'KeyZ', keyCode: 90, ctrlKey: true })
+    expect(text(form())).not.toContain('See below')
+    expect(text(form())).toContain(words)
+  })
+
+  it('a draft kept without it finds its message filed on another device meanwhile, under a new id, in its conversation', async () => {
+    const messageId = '<lease@harbourside.example>'
+    const other = { ...thread(), id: 't-first', conversation: 't-first', messages: [{ id: 'm-first', from: 'tess', to: ['me'], at: '2026-12-18T01:00:00Z', body: 'Before it', loaded: true }] }
+    act(() => mergeThreads([other, { ...thread({ messageId }), conversation: 't-first' }]))
+    const first = open('forward:t-first')
+    await write(first.form(), 'See below')
+    act(() => desk.close(first.id))
+    await waitFor(() => expect(drafts.items).toHaveLength(1))
+    await answer(body(null, false))
+    act(() => mergeThreads([{ ...thread({ id: 'm-filed', messageId, body: words, loaded: true }), id: 't-filed', conversation: 't-first' }], ['t-fwd']))
+    const again = open(`draft:${drafts.items[0]!.id}`)
+    press(again.form(), 'Include it')
+    await settle()
+    expect(text(again.form())).toContain(words)
+    expect(text(again.form())).not.toContain('Before it')
+    act(() => mergeThreads([], ['t-first', 't-filed']))
+  })
+
+  it('a draft kept without it isn’t sent so by Send, only by Send without it', async () => {
+    const first = await forward()
+    fireEvent.submit(first.form())
+    act(() => desk.close(first.id))
+    await waitFor(() => expect(drafts.items).toHaveLength(1))
+    const again = open(`draft:${drafts.items[0]!.id}`)
+    fireEvent.submit(again.form())
+    expect(outbox.items).toHaveLength(0)
+    expect(screen.getByText('Not sent. Choose Include it or Send without it.')).toBeTruthy()
+    press(again.form(), 'Send without it')
+    expect(outbox.items).toHaveLength(1)
+  })
+
+  it('a text too long to be kept whole: says so, or as it goes when Send waited for it', async () => {
+    const cut = 'Only the first 100,000 characters of the forwarded message’s text are included.'
+    const first = await forward()
+    const second = await forward()
+    fireEvent.submit(first.form())
+    await answer(body('x'.repeat(100_000)))
+    expect(outbox.items).toHaveLength(1)
+    expect(within(second.form()).getByText(cut)).toBeTruthy()
+    expect(screen.getAllByText(cut)).toHaveLength(2)
+  })
+
+  it('a window opened before its mail is here gets the message by its thread, then its text, and then knows its files', async () => {
+    act(() => mergeThreads([], ['t-fwd']))
+    const bodies = globalThis.fetch
+    const json = { id: 't-fwd', subject: 'Lease', mailbox: 'inbox', quiet: null, unread: false, flagged: false, hasAttachments: false, messageCount: 1,
+      latest: { id: 'm-fwd', from: null, to: [], at: '2026-12-19T01:00:00Z', snippet: 'The whole' },
+      messages: [{ id: 'm-fwd', from: { email: 'tess@harbourside.example', name: 'Tess Calder' }, to: [], at: '2026-12-19T01:00:00Z', snippet: 'The whole' }] }
+    vi.stubGlobal('fetch', (url: string) => (String(url).endsWith('/bodies') ? bodies(url) : Promise.resolve(Response.json({ me: null, threads: [json], next: null }))))
+    const { form } = await forward()
+    await settle()
+    expect(field(form(), 'Subject').value).toBe('Fwd: Lease')
+    expect(text(form())).toBe('See below')
+    await answer(body(words))
+    expect(text(form())).toContain(words)
+    expect(within(form()).queryByText(/you’re forwarding/)).toBeNull()
+  })
+
+  it('closing the window while it waits sends nothing, says so, and keeps the draft', async () => {
+    const { id, form } = await forward()
+    fireEvent.submit(form())
+    act(() => desk.close(id))
+    await waitFor(() => expect(drafts.items).toHaveLength(1))
+    expect(screen.getByText('Not sent. The message is in Drafts.')).toBeTruthy()
+    await answer(body(words))
+    expect(outbox.items).toHaveLength(0)
+    expect(drafts.items[0]!.html).toContain('See below')
+  })
+
+  it('attachments: says they aren’t included, beside the text', async () => {
+    const files = THREADS.flatMap(t => t.messages).find(m => m.attachments?.length)!.attachments!
+    act(() => mergeThreads([thread({ attachments: [files[0]!] })]))
+    const { form } = await forward()
+    await answer(body(words))
+    expect(within(form()).getByText('The forwarded message’s attachment isn’t included.')).toBeTruthy()
+    fireEvent.submit(form())
+    expect(outbox.items).toHaveLength(1)
+  })
+
+  it('attachments known only once it has gone: said then, with Undo still there', async () => {
+    const files = THREADS.flatMap(t => t.messages).find(m => m.attachments?.length)!.attachments!
+    const { form } = await forward()
+    fireEvent.submit(form())
+    act(() => mergeThreads([thread({ attachments: [files[0]!, { ...files[0]!, id: 'a-2' }] })]))
+    await answer(body(words))
+    expect(outbox.items).toHaveLength(1)
+    expect(screen.getByText('The forwarded message’s attachments aren’t included.')).toBeTruthy()
+  })
+
+  it('a reply doesn’t wait for its quote', async () => {
+    const { form } = open('reply:t-fwd')
+    await write(form(), 'Yes')
+    expect(within(form()).queryByText(/Getting/)).toBeNull()
+    fireEvent.submit(form())
+    expect(outbox.items).toHaveLength(1)
   })
 })

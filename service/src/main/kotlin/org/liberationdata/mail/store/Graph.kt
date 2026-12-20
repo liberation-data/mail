@@ -109,6 +109,12 @@ data class MessageNode(
     /** The message it answers (In-Reply-To, or else the last of References), and all of References, in order. */
     val inReplyTo: String? = null,
     val references: List<String>? = null,
+    /**
+     * The one message its In-Reply-To names, by Message-ID, and only that header's: empty with none, or several; null
+     * on mail stored before Mail kept it (drafts' headers are read again for it, once).
+     * What a draft made elsewhere is a reply to ([MailStore.answeredBy]).
+     */
+    val answersId: String? = null,
     /** Its threading headers have been read (true even when it has none): those stored before were read again once. */
     val idsRead: Boolean? = null,
     /**
@@ -314,8 +320,8 @@ data class PictureNode(
 )
 
 /**
- * A message being written in Compose (#42), saved as it is typed so it outlives a restart: never sent anywhere, and
- * never written to Gmail or an IMAP server's Drafts. Private: what it says is never logged (its id and counts only).
+ * A message being written in Compose (#42), saved as it is typed so it outlives a restart, and copied to its account's
+ * Drafts by the account's draft uploader (#43, [DraftCopyNode]): this node is the source of truth, the copy follows it. Private: what it says is never logged (its id and counts only).
  * Removed when its message has been sent (by POST /api/send) and when it is discarded, each leaving a
  * [DraftTombstoneNode] ([MailStore.removeDraft]), and with its account.
  */
@@ -352,7 +358,81 @@ data class DraftNode(
     val open: Boolean = true,
     /** When it was last changed, epoch millis. */
     val modifiedAt: Long,
+    /**
+     * A draft made elsewhere that this one was opened from, by its message's store id: adopted by the uploader, which
+     * looks at it once, while the account has no [DraftCopyNode] of this draft.
+     */
+    val adopt: String? = null,
+    /**
+     * What it says of the message it answers, noted as that one leaves the store under [inReplyTo] (deleted, or filed
+     * on another device, which gives it a new id on IMAP): see [Answered]. The service's own, never the page's.
+     * [answersMessageId] is null until then.
+     */
+    val answersMessageId: String? = null,
+    val answersReferences: List<String>? = null,
+    val answersThread: String? = null,
+) {
+    /** [SendNode.digestOf] what it says, as the message [sendId], from [from] if it names no account. */
+    fun sendDigest(sendId: String, from: String) = SendNode.digestOf(sendId, account ?: from, to, cc, subject, html, attachments)
+
+    /** What was noted of the message it answers, once that one has gone. */
+    fun answered(): Answered? = answersMessageId?.let { Answered(it, answersReferences.orEmpty(), answersThread) }
+
+    /** A hash of what it says, as its copy in an account's Drafts holds it ([DraftCopyNode.says]): whatever its revision, window or send. */
+    fun says() = SendNode.digestOf("", account.orEmpty(), to, cc, subject, html, listOf(bcc.trim()) + attachments)
+}
+
+/**
+ * What a reply says of the message it answers: all a reply needs of it, so it goes as the reply it was written as
+ * though the message is no longer held under the id it was answered by ([MailStore.answered]).
+ */
+data class Answered(
+    /** Its Message-ID: empty when it has none, null when its headers haven't been read. */
+    val messageId: String?,
+    val references: List<String>,
+    /** The provider's thread it is in (Gmail's id), or was: null when nothing else is held there. */
+    val thread: String?,
+    /** The provider's id of the message, while it is held. */
+    val providerId: String? = null,
 )
+
+/**
+ * The copy of a draft in one account's own Drafts (#43): one for each draft and account, so accounts never share one.
+ * Written only by that account's uploader ([org.liberationdata.mail.drafts.DraftUploader]) and its Gmail send, under
+ * the account's draft lock, and deleted with the account; never by a save, a Discard or an Undo. It outlives its draft:
+ * one whose draft is gone, or goes from another account now, is the uploader's to remove from the server, then here.
+ *
+ * Every write after a call to the server is made only while the node is still there with the [messageId] the call was
+ * made with ([MailStore.updateDraftCopy]), so an answer that comes after a sign-out, or a sign-in again, changes nothing.
+ */
+@NodeFragment(labels = ["DraftCopy"])
+data class DraftCopyNode(
+    /** [idOf] its draft and account. */
+    @NodeId @Unique val id: String,
+    val draftId: String,
+    @RangeIndex val account: String,
+    /**
+     * The Message-ID header the copy carries, written before the copy is made, so one whose answer was lost is found by
+     * it. Null: unlinked, no copy here is Mail's (it was finished or lost elsewhere, sent, or a draft wasn't adopted).
+     */
+    val messageId: String? = null,
+    /** Gmail's draft id, or the IMAP copy's provider id; null until the copy is known to be made. */
+    val serverId: String? = null,
+    /** Gmail's message id of the copy; none for IMAP. */
+    val serverMessage: String? = null,
+    /** The draft's revision the copy holds (unlinked: held), copied again once the draft's is above it; [NONE] for none. */
+    val rev: Long = NONE,
+    /** [DraftNode.says] of the draft as the copy holds it: one kept again since (Undo) may say the same at a newer revision. */
+    val says: String? = null,
+) {
+    /** No longer naming a copy on the server; the draft makes a new one once it changes past [rev]. */
+    fun unlinked(rev: Long = this.rev) = copy(messageId = null, serverId = null, serverMessage = null, rev = rev, says = null)
+
+    companion object {
+        const val NONE = -1L
+        fun idOf(draftId: String, account: String) = "$account:d:$draftId"
+    }
+}
 
 /**
  * What is left of a draft removed by a send or a Discard (#42): its id, never its text. A save that comes after (a late
@@ -369,6 +449,13 @@ data class DraftTombstoneNode(
     val reason: String,
     /** When it was removed, epoch millis. */
     val at: Long,
+    /**
+     * Discarded, its copy found sent on another device ([DraftCopyNode.says] of what went): an Undo keeps it again only
+     * if it says something else, or the message could be sent a second time.
+     */
+    val sentElsewhere: String? = null,
+    /** The draft's [DraftNode.adopt], for an Undo. */
+    val adopt: String? = null,
 ) {
     companion object {
         const val SENT = "sent"
@@ -417,6 +504,9 @@ data class SendNode(
         const val SEVERAL = ""
 
         fun idOf(account: String, sendId: String) = "$account:s:$sendId"
+
+        /** Whether [id] is one [idOf] makes: never a draft's of the page's own, which has no colon. */
+        fun isId(id: String) = ":s:" in id
 
         /** A hash of what the person can change in the message [sendId]: who it is from and goes to, its subject, body and files. */
         fun digestOf(sendId: String, account: String, to: String, cc: String, subject: String, html: String, files: List<String> = emptyList()): String {

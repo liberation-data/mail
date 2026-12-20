@@ -5,6 +5,8 @@ import com.fasterxml.jackson.module.kotlin.readValue
 import org.liberationdata.mail.api.FirstPages
 import org.liberationdata.mail.gmail.FileTokenStore
 import org.liberationdata.mail.gmail.GmailClient
+import org.liberationdata.mail.drafts.DraftUploader
+import org.liberationdata.mail.gmail.GmailDrafts
 import org.liberationdata.mail.gmail.GmailOutbox
 import org.liberationdata.mail.gmail.OwnReplies
 import org.liberationdata.mail.gmail.Ids
@@ -15,6 +17,7 @@ import org.liberationdata.mail.gmail.ThreadChanger
 import org.liberationdata.mail.gmail.ThreadChanges
 import org.liberationdata.mail.gmail.TokenStore
 import org.liberationdata.mail.imap.ImapChanges
+import org.liberationdata.mail.imap.ImapDrafts
 import org.liberationdata.mail.imap.ImapConnection
 import org.liberationdata.mail.imap.ImapContent
 import org.liberationdata.mail.imap.ImapIdle
@@ -136,6 +139,8 @@ class AccountRun(
      * out ([FirstPages.await]), so they don't compete with them. Returns at once when the stop check says so.
      */
     private val startAfter: (stop: () -> Boolean) -> Unit = {},
+    /** Keeps its drafts' copies in the account's own Drafts (#43); started with the sync. */
+    val drafts: DraftUploader? = null,
     /** Told of each round that worked: what is received from then on is new mail ([NewMail]). */
     private val newMail: NewMail? = null,
     /** Told after a round when [state] is no longer what it was after the one before. */
@@ -185,6 +190,7 @@ class AccountRun(
                     newMail?.roundDone(started)
                     signInEnded = null
                     tellState()
+                    drafts?.signInWorks()
                     ended = begun
                     // Left for after the next round when one is asked for meanwhile: new mail goes first.
                     afterSync?.invoke { stopped || syncNow.isNotEmpty() }
@@ -212,6 +218,7 @@ class AccountRun(
         }, "content $email").apply { isDaemon = true }
         threads.forEach(Thread::start)
         idle?.start()
+        drafts?.start(askRound = { syncSoon() })
     }
 
     /** Syncs now, not at the next round: after a send, so it shows in its thread. */
@@ -252,6 +259,8 @@ class AccountRun(
      */
     fun stop(wait: Long = 30_000): Boolean {
         stopped = true
+        // Before anything else: nothing more goes to the account's Drafts (signing out, a new sign-in).
+        drafts?.close()
         idle?.stop()
         syncNow.offer(Unit)
         content.wake()
@@ -435,7 +444,8 @@ class Accounts(
         val engine = SyncEngine(gmail, store, concurrency = concurrency, log = log, stop = { run?.stopped == true }, arrived = { a, messages -> newMail.arrived(messages); own.arrived(a, messages) }, forget = ::forgetMessages)
         val content = ContentFetcher(gmail, store, files, index, concurrency = concurrency, log = log, download = { preferences.get().download() })
         val outbox = outboxFor(gmail, { syncNow.offer(Unit) }, ::nameOf)
-        run = AccountRun(id, email, engine, content, outbox, ThreadChanges(store, gmail), syncNow, everyMillis, log, afterSync = picturesAfterSync(id), startAfter = { firstPages.await(it) }, newMail = newMail, stateChanged = tellAccount(id))
+        val drafts = DraftUploader(id, store, GmailDrafts(gmail), nameFor = ::nameOf, forget = ::forgetMessages, log = log)
+        run = AccountRun(id, email, engine, content, outbox, ThreadChanges(store, gmail), syncNow, everyMillis, log, afterSync = picturesAfterSync(id), startAfter = { firstPages.await(it) }, newMail = newMail, drafts = drafts, stateChanged = tellAccount(id))
         runs[id] = run
         run.start(sync)
     }
@@ -468,7 +478,9 @@ class Accounts(
         // Push: a second connection of its own, waiting in IDLE on the Inbox, that wakes the sync when mail comes.
         val idleConnection = ImapConnection(settings, { signIns.get(entry.secretName) }, readTimeoutMillis = ImapIdle.READ_TIMEOUT_MILLIS)
         val idle = ImapIdle(idleConnection, wake = { syncNow.offer(Unit) }, log = log, renewMillis = idleRenewMillis)
-        run = AccountRun(id, entry.email, engine, content, outbox, ImapChanges(connection, store, id, log, syncSoon = { syncNow.offer(Unit) }), syncNow, everyMillis, log, onStop = connection::close, refused = { connection.refused }, sendRefused = { imapOutbox.refused }, idle = idle, afterSync = imapOutbox::fileWaiting, startAfter = { firstPages.await(it) }, newMail = newMail, stateChanged = tellAccount(id))
+        // Its drafts' copies in its Drafts folder (#43), over the same connection.
+        val drafts = DraftUploader(id, store, ImapDrafts(connection, store, id, log), nameFor = ::nameOf, forget = ::forgetMessages, log = log)
+        run = AccountRun(id, entry.email, engine, content, outbox, ImapChanges(connection, store, id, log, syncSoon = { syncNow.offer(Unit) }), syncNow, everyMillis, log, onStop = connection::close, refused = { connection.refused }, sendRefused = { imapOutbox.refused }, idle = idle, afterSync = imapOutbox::fileWaiting, startAfter = { firstPages.await(it) }, newMail = newMail, drafts = drafts, stateChanged = tellAccount(id))
         runs[id] = run
         run.start(sync)
     }
@@ -490,6 +502,19 @@ class Accounts(
     fun serviceOf(id: String): String = list.all().firstOrNull { it.id == id }?.imap?.let(Presets::label) ?: "Gmail"
 
     fun runs(): Collection<AccountRun> = runs.values
+
+    /** A draft was kept, discarded or sent (#43): each account's uploader reads the store again. */
+    fun draftsChanged() = runs.values.forEach { it.drafts?.wake() }
+
+    /** Before the discarded draft [id] of [account] is kept again (Undo): whether another device sent it ([DraftUploader.lookForSent]). */
+    fun lookForSentDraft(account: String, id: String) = runs[account]?.drafts?.lookForSent(id)
+
+    /** Quitting: every account's drafts not yet in its Drafts go now, [millis] at most for all of them together. */
+    fun flushDrafts(millis: Long) {
+        val until = System.currentTimeMillis() + millis
+        val flushing = runs.values.mapNotNull { it.drafts }.map { d -> Thread.ofPlatform().daemon().start { d.flush(millis) } }
+        flushing.forEach { it.join(maxOf(1, until - System.currentTimeMillis())) }
+    }
 
     /**
      * Get new mail: every signed-in account's sync at once, waited for up to [within] (a first sync takes longer, and

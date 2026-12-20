@@ -30,11 +30,11 @@ import { Reader } from './reader'
 import type { CardActions } from './senderCard'
 import { ANSWERS, chips, foundLabel, hitSections, isQuestion, literal, marks, nothingFound, search, understand } from './search'
 import type { Filters, Hit } from './search'
-import { asConversations, backToInbox, moveBack, MOVE_BACK_LABEL, splitOff, SPLIT_LABEL, conversationById, conversationOf, markRead, moveTo, onChangeFailed, placeOf, readerThread, rowHolding, rowKept, rowThreads, setFlagged, setUnread, threadById, threadCount, threadsIn, undo, useThreads } from './store'
+import { asConversations, backToInbox, messageHolding, moveBack, MOVE_BACK_LABEL, splitOff, SPLIT_LABEL, conversationById, conversationOf, markRead, moveTo, onChangeFailed, placeOf, readerThread, rowHolding, rowKept, rowThreads, setFlagged, setUnread, threadById, threadCount, threadsIn, undo, useThreads } from './store'
 import type { ViewId } from './store'
 import { modelDoes } from './models'
 import { archiveKey, Commands, isEditing, MODELS, ModelNote, peekPendingThread, SHOW_THREAD, takePendingThread, When } from './ui'
-import { asksService, loadMore, loadThrough, placeState, searchService, SOURCE, usePlaceFailed, usePlaceLoaded, usePlaceReaching, usePlaceTotal } from './source'
+import { asksService, loadBodies, loadDraft, loadMore, loadThrough, placeState, searchService, SOURCE, usePlaceFailed, usePlaceLoaded, usePlaceReaching, usePlaceTotal } from './source'
 import { useNarrowedMedia } from './mediaQuery'
 import { anchorLeaving, anchorOn, cameBack, choosing, leavingBehind, listKey, opening, placeId, placeOfId, rowsPending as pendingRows, selectedIn, settled, unchosen } from './selection'
 import { isFieldKey } from './mailHtml'
@@ -42,8 +42,8 @@ import { useOutbox } from './outbox'
 import { keepWhereLeft, keptSinceStart, whereLeft } from './whereLeft'
 import { answerRoute, newMessageRoute } from './compose'
 import { OutboxList } from './outboxView'
-import { closedDrafts, drafts as savedDrafts, useDrafts } from './drafts'
-import { DRAFTS_EMPTY, SavedDrafts } from './draftsView'
+import { closedDrafts, drafts as savedDrafts, serverDraftRoute, useDrafts } from './drafts'
+import { DRAFTS_EMPTY, ELSEWHERE_TITLE, SavedDrafts } from './draftsView'
 import { accountLabels, hasSignIn, useAccounts } from './accounts'
 import type { Anchor } from './selection'
 
@@ -313,7 +313,7 @@ export function MailWindow({
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [listed, anchor, listName, rowsPending],
   )
-  // Drafts kept on this computer and not open in Compose: listed in Drafts, above the mail server's (draftsView.tsx).
+  // Drafts written here and not open in Compose: listed in Drafts, above those written elsewhere (draftsView.tsx).
   const draftsHere = useDrafts(savedDrafts)
   const keptHere = view === 'drafts' && !filters ? closedDrafts(draftsHere, account).length : 0
   // The Outbox is a place in the sidebar only while it holds something, as in Apple Mail.
@@ -524,8 +524,28 @@ export function MailWindow({
         : { label: 'Trash', icon: <Icon name="trash" size={18} />, tone: 'bad', removes: true, run: () => trash(t, row) },
   })
 
+  // A draft made elsewhere (in the account's Drafts, #43): opened in Compose, its body read first so it opens whole. By
+  // its row double-clicked or Return on it, as in Apple Mail, the reader's button, the Message menu and the row's menu.
+  const [openingDraft, setOpeningDraft] = useState<string | null>(null)
+  const madeElsewhere = (t: Thread) => t.messages.findLast(m => m.draft)
+  const openDraft = (t: Thread) => {
+    const m = madeElsewhere(t)
+    if (!m || openingDraft === m.id) return
+    setOpeningDraft(m.id)
+    void (SOURCE === 'service' ? loadDraft : loadBodies)(messageHolding(m.id)?.thread.id ?? t.id).then(() => {
+      setOpeningDraft(now => (now === m.id ? null : now))
+      // Not come: opened, it would show only its first words as if they were all of it. Gone meanwhile (sent, or a newer
+      // version of it made, elsewhere): a blank message.
+      const held = messageHolding(m.id)
+      if (!held) toast.show({ id: 'open-draft', message: 'This draft was changed, sent or deleted on another device. If it’s still in Drafts, open it again from there.', tone: 'bad' })
+      else if (held.message.loaded === false) toast.show({ id: 'open-draft', message: 'Mail couldn’t get this draft’s text. Try again in a moment.', tone: 'bad' })
+      else onCompose(serverDraftRoute(m.id))
+    })
+  }
+
   // A row's right-click menu: its actions, on that row, as the Message menu names them.
   const rowMenu = (t: Thread, row: string): MenuItem[] => [
+    ...(madeElsewhere(t) ? [menuAction('Open draft', () => openDraft(t)), menuSeparator()] : []),
     menuAction(t.unread ? 'Mark as read' : 'Mark as unread', () => announce(setUnread(rowThreads(t), !t.unread)), { shortcut: 'mod+shift+m' }),
     menuAction(t.flagged ? 'Unflag' : 'Flag', () => flag(t, row), { shortcut: 'mod+shift+l' }),
     menuSeparator(),
@@ -594,6 +614,7 @@ export function MailWindow({
       setScope('all')
     },
   }
+  useCommand(Commands.openDraft, () => thread && openDraft(thread), { enabled: Boolean(thread && madeElsewhere(thread)) })
   useCommand(Commands.reply, () => answerWith('reply'), { enabled: Boolean(thread) })
   useCommand(Commands.replyAll, () => answerWith('replyAll'), { enabled: Boolean(thread) })
   useCommand(Commands.forward, () => answerWith('forward'), { enabled: Boolean(thread) })
@@ -840,14 +861,18 @@ export function MailWindow({
     )
   }
 
+  // Where each was written is told only while Drafts shows both kinds.
+  const bothDrafts = keptHere > 0 && listed.length > 0
+
   const list = (
     // Escape leaves the search from the field or the results.
     <div className="list-pane" onKeyDown={e => e.key === 'Escape' && clearSearch()}>
       {header}
       {answer}
       {view === 'drafts' && !filters && <SavedDrafts account={account} onOpen={onCompose} />}
+      {bothDrafts && <h3 className="saved-drafts-title">{ELSEWHERE_TITLE}</h3>}
       <MessageList
-        label={filters ? 'Search results' : VIEWS[view]}
+        label={filters ? 'Search results' : bothDrafts ? ELSEWHERE_TITLE : VIEWS[view]}
         name={listName}
         atTop={Boolean(filters) && choseIn !== listName}
         reaching={reaching && !filters}
@@ -858,6 +883,8 @@ export function MailWindow({
         onSelect={open}
         actions={actions}
         menu={showOutbox ? undefined : rowMenu}
+        // Only a draft's own row: a conversation elsewhere that holds one is for reading.
+        onOpen={t => ((view === 'drafts' && !filters) || t.mailbox === 'drafts') && openDraft(t)}
         onDelete={() => thread && thread.mailbox !== 'trash' && trash(thread)}
         onEndReached={more}
         detail={filters ? detail : undefined}
@@ -894,7 +921,7 @@ export function MailWindow({
           ) : unreadOnly ? (
             <p>No unread mail in {VIEWS[view]}.</p>
           ) : view === 'drafts' ? (
-            // Drafts kept on this computer are listed above: nothing more to say.
+            // Drafts written here are listed above: nothing more to say.
             keptHere > 0 ? null : <p>{DRAFTS_EMPTY}</p>
           ) : (
             <p>{VIEWS[view]} is empty.</p>
@@ -967,6 +994,7 @@ export function MailWindow({
       thread={thread}
       wasUnread={Boolean(thread && (thread.unread || rowKept(thread, kept)))}
       onReply={answerWith}
+      draft={thread && madeElsewhere(thread) ? { opening: openingDraft === madeElsewhere(thread)!.id, onOpen: () => openDraft(thread) } : undefined}
       onSplit={splitMessage}
       onMoveBack={moveMessageBack}
       actions={cardActions}

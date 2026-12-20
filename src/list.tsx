@@ -105,6 +105,8 @@ export interface ListProps {
   /** The rows between the list's pages and the selected one are on their way: in sight, it stays so as they come in. */
   readonly reaching?: boolean
   readonly onDelete: () => void
+  /** A row double-clicked, or Return on the selected one. */
+  readonly onOpen?: (t: Thread) => void
   /** Scrolled near the end: real mail loads its next page. */
   readonly onEndReached?: () => void
   /**
@@ -114,7 +116,7 @@ export interface ListProps {
   readonly menu?: (t: Thread, row: string) => readonly MenuItem[]
 }
 
-export function MessageList({ threads, selected, selectedRow = null, onSelect, top = [], actions, extra, badge, detail, empty, label, name = label, atTop = false, reaching = false, onDelete, onEndReached, menu }: ListProps) {
+export function MessageList({ threads, selected, selectedRow = null, onSelect, top = [], actions, extra, badge, detail, empty, label, name = label, atTop = false, reaching = false, onDelete, onOpen, onEndReached, menu }: ListProps) {
   const list = useRef<HTMLDivElement>(null)
   const download = useDownloadChoice()
   // One menu for the list: for the row right-clicked, else the selected one.
@@ -187,6 +189,10 @@ export function MessageList({ threads, selected, selectedRow = null, onSelect, t
     } else if ((e.key === 'Backspace' || e.key === 'Delete') && selected) {
       e.preventDefault()
       onDelete()
+    } else if (e.key === 'Enter' && e.target === e.currentTarget && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey) {
+      // Not a button's in a row, nor the menu's, whose Return is their own.
+      const t = rows.find(r => r.key === shown)?.thread
+      if (t) onOpen?.(t)
     }
   }
 
@@ -236,12 +242,13 @@ export function MessageList({ threads, selected, selectedRow = null, onSelect, t
     // The name the sender's latest message gives, which can differ by message on one address (GitHub's).
     const senderLatest = [...t.messages].reverse().find(m => m.from === senders.at(-1))
     const senderName = senderLatest?.fromName
-    const fromName = outgoing ? `To ${person(last.to[0]!).name}` : senderName ?? person(senders.at(-1)!).name
+    // A draft made elsewhere to no one yet says so, as one written here does, not that it is to oneself.
+    const fromName = last.written?.to === '' && !last.written.cc ? 'No recipients' : outgoing ? `To ${person(last.to[0]!).name}` : senderName ?? person(senders.at(-1)!).name
     const files = t.messages.flatMap(m => m.attachments ?? [])
     const pictures = extra?.(t)
     const a = actions(t, key)
     return (
-      <div key={key} id={`row-${key}`} data-thread={t.id} role="option" aria-selected={key === shown} className="row" data-unread={t.unread || undefined} onClick={() => onSelect(t.id, key)}>
+      <div key={key} id={`row-${key}`} data-thread={t.id} role="option" aria-selected={key === shown} className="row" data-unread={t.unread || undefined} onClick={() => onSelect(t.id, key)} onDoubleClick={e => !(e.target as HTMLElement).closest('button') && onOpen?.(t)}>
         <SwipeRow leading={a.leading} trailing={a.trailing}>
           <div className="row-inner">
             <div className="row-gutter">

@@ -265,7 +265,7 @@ class SyncEngine(
                 if (nodes.isEmpty()) break
                 val results = fetch(pool, nodes.map { it.providerId }, gmail::threadingHeaders)
                 // Gone or refused: marked read with none, so it isn't asked for again.
-                val got = nodes.map { n -> (results[n.providerId] as? Fetch.Got)?.let { n.withThreading(it.message.headers) } ?: n.copy(idsRead = true) }
+                val got = nodes.map { n -> (results[n.providerId] as? Fetch.Got)?.let { n.withThreading(it.message.headers) } ?: n.copy(idsRead = true, answersId = n.answersId.orEmpty()) }
                 check()
                 store.saveThreading(got)
                 done += nodes.size

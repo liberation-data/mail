@@ -1,15 +1,17 @@
 import { useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
-import { Button, menuAction, PopUpButton, TextField, useContextMenu, useDesk, usePublish, useToast, useWindowId, useWindowNote, useWindowRoute } from '@liberation-data/desk/react'
+import { createPortal } from 'react-dom'
+import { Button, menuAction, PopUpButton, Spinner, TextField, useContextMenu, useDesk, usePublish, useToast, useWindowId, useWindowNote, useWindowRoute } from '@liberation-data/desk/react'
 import { PEOPLE, person } from './data'
-import type { Attachment, Thread } from './data'
+import type { Attachment, Message, Thread } from './data'
 import { Icon } from './icons'
-import { accountHolding, conversationById, latest, newestFirst, threadById, useThreads } from './store'
-import { Editor } from '@liberation-data/desk/editor'
-import { answeredMessage, appendOriginal, standInDraft, replySubject, composeRoute, fromAccount, quotedOriginal, replyRecipients, startingBody, streamDraft } from './compose'
-import { loadBodies, SOURCE } from './source'
+import { accountHolding, conversationById, latest, messageHolding, newestFirst, threadById, useThreads } from './store'
+import { Editor, fromHTML, toHTML } from '@liberation-data/desk/editor'
+import { answeredMessage, appendOriginal, standInDraft, replySubject, composeRoute, forwardRoute, fromAccount, holdsForwarded, quotedOriginal, replyRecipients, startingBody, streamDraft, TEXT_KEPT, withoutDrafts, withoutText } from './compose'
+import { loadBodies, loadForwarded, SOURCE } from './source'
+import type { NoText } from './source'
 import { originalRoute, outbox, takenBack } from './outbox'
-import { asWritten, draftIdOf, drafts, isBlank, liveDraft, triesBefore } from './drafts'
+import { asWritten, draftFromElsewhere, draftIdOf, drafts, editorLines, isBlank, liveDraft, serverDraftOf, triesBefore } from './drafts'
 import { deleteDraft } from './draftsView'
 import type { DraftInput } from './drafts'
 import { canSendFrom, useAccounts } from './accounts'
@@ -263,6 +265,32 @@ const DRAFTS: Record<string, string> = {
   't-tax': 'Hi Ada,\n\nI will have the December invoices and the laptop receipt to you by Friday.\n\nThanks,\nAlex',
 }
 
+const NO_TEXT: Record<NoText | 'left', string> = {
+  unreachable: 'Mail couldn’t get the text of the message you’re forwarding. Check your internet connection.',
+  gone: 'The message you’re forwarding is no longer in Mail, so its text can’t be included.',
+  refused: 'The mail server no longer gives the text of the message you’re forwarding, so it can’t be included.',
+  left: 'The text of the message you’re forwarding isn’t included.',
+}
+
+/** Where a forward's text goes, while it isn't there: that it is coming, or why not and what the person can do. */
+function ForwardedText({ noText, waiting, onLoad, onWait, onSend }: { readonly noText: NoText | 'left' | null; readonly waiting: boolean; readonly onLoad: () => void; readonly onWait: () => void; readonly onSend: () => void }) {
+  if (!noText) {
+    return (
+      <>
+        <Spinner size="small" showLabel label={waiting ? 'Getting the forwarded text. Your message will be sent once it’s here.' : 'Getting the forwarded text'} />
+        {waiting && <Button size="small" onClick={onWait}>Don’t send yet</Button>}
+      </>
+    )
+  }
+  return (
+    <>
+      <span role="status">{NO_TEXT[noText]}</span>
+      {noText !== 'refused' && <Button size="small" onClick={onLoad}>{noText === 'left' ? 'Include it' : 'Try again'}</Button>}
+      <Button size="small" onClick={onSend}>Send without it</Button>
+    </>
+  )
+}
+
 export function Compose() {
   const [route] = useWindowRoute()
   const id = useWindowId()
@@ -275,21 +303,36 @@ export function Compose() {
     const id = draftIdOf(route)
     return id ? drafts.get(id) : undefined
   })
+  // A draft made elsewhere (in the account's Drafts, #43), opened from the Drafts place: as it was written there. Saved
+  // once it is changed, naming it, so the service adopts it rather than keeping two.
+  const [elsewhere] = useState(() => {
+    const id = serverDraftOf(route)
+    const made = draftFromElsewhere(id, id ? messageHolding(id) : undefined)
+    // As Compose's editor holds it, its styling let go of: sent or saved unchanged, it goes as it is here (`asOpened`, below).
+    return made && { ...made, html: toHTML(fromHTML(editorLines(made.html))) }
+  })
   // The route it was first opened with ("reply:<thread>"): a draft saves it, to open again as the same reply.
-  const [firstRoute] = useState(() => restored?.route ?? kept?.route ?? originalRoute(route))
-  const { mode, threadId, account: startFrom, to: writeTo } = composeRoute(firstRoute)
+  const [firstRoute] = useState(() => restored?.route ?? kept?.route ?? elsewhere?.route ?? originalRoute(route))
+  const { mode, threadId: named, account: startFrom, to: writeTo, message: forwards, without } = composeRoute(firstRoute)
   // Re-rendered as the store changes, so the original's body is quoted once it has loaded.
   useThreads()
+  // The thread a forward's draft names may have gone, its message filed on another device: the conversation it was begun
+  // in may hold it still, under another id.
+  const threadId = forwards && kept?.threadId && !conversationById(named, startFrom) && conversationById(kept.threadId, startFrom) ? kept.threadId : named
   // The conversation as the reader showed it: a reply answers its newest message, whichever thread holds it.
-  const thread = conversationById(threadId ?? null, mode === 'new' ? null : startFrom)
-  const [to, setTo] = useState(() => restored?.message.to ?? kept?.to ?? (writeTo || replyRecipients(mode, thread)))
-  const [subject, setSubject] = useState(() => restored?.message.subject ?? kept?.subject ?? replySubject(mode, thread))
+  const whole = conversationById(threadId ?? null, mode === 'new' ? null : startFrom)
+  const thread = whole && withoutDrafts(whole)
+  const [to, setTo] = useState(() => restored?.message.to ?? kept?.to ?? elsewhere?.to ?? (writeTo || replyRecipients(mode, thread)))
+  const [subject, setSubject] = useState(() => restored?.message.subject ?? kept?.subject ?? elsewhere?.subject ?? replySubject(mode, thread))
+  // Cc only comes with a draft made elsewhere: its field shows then, so no one is sent to, or left out, unseen.
+  const [cc, setCc] = useState(() => restored?.message.cc ?? kept?.cc ?? elsewhere?.cc ?? '')
+  const [hasCc] = useState(cc !== '')
   // The title bar says which message this is, beside New Message, Reply or Forward: with several open, or a draft opened
   // again, the name alone doesn't (HIG §3, a window's note).
   useWindowNote(subject.trim() || undefined)
   // A Compose window restored at launch opens before the mail has loaded: fill To and Subject once its thread
   // comes, leaving anything already typed in them.
-  const filled = useRef(Boolean(thread || restored || kept))
+  const filled = useRef(Boolean(thread || restored || kept || elsewhere))
   useEffect(() => {
     if (!thread || filled.current) return
     filled.current = true
@@ -300,7 +343,28 @@ export function Compose() {
   const [drafted, setDrafted] = useState(false)
   const body = useRef<EditorHandle>(null)
 
-  const original = quotedOriginal(mode, thread, fullDate)
+  const replying = mode === 'reply' || mode === 'replyAll'
+  const isForwarded = (m: Message) => m.id === forwards || m.messageId === forwards
+  // A draft opened again: the message it names, or (a reply, or one saved before they did) the newest as it was last written.
+  const newestThen = (t: Thread) => (forwards ? t.messages.find(isForwarded) : kept ? t.messages.findLast(m => Date.parse(m.at) <= kept.modifiedAt) : t.messages.at(-1))
+  // A reply's own thread is the one holding the message it answers: a conversation's newest may be another account's.
+  // None of this changes once its conversation is here: the message it answers may be filed or deleted elsewhere (its
+  // conversation then gone from here, or holding others only) or followed by another, while To stays as it opened.
+  const opened = useRef<{ readonly answers?: string; readonly account?: string; readonly last?: Message; readonly lastIn?: string } | null>(null)
+  if (thread && !opened.current) {
+    const answering = replying ? answeredMessage(thread) : undefined
+    const last = newestThen(thread)
+    opened.current = { answers: answering?.id, account: (answering && accountHolding(answering.id)) ?? thread.account, last, lastIn: last && messageHolding(last.id)?.thread.id }
+  }
+  // Quoted: the conversation up to the message that was its newest then (or that one's copy in another account).
+  const isLast = (m: Message) => {
+    if (forwards) return isForwarded(m)
+    const last = opened.current?.last
+    return m.id === last?.id || Boolean(m.messageId && m.messageId === last?.messageId)
+  }
+  const upTo = thread?.messages.findIndex(isLast) ?? -1
+  const namedRoute = mode === 'forward' && opened.current?.last ? forwardRoute(firstRoute, opened.current.last, opened.current.lastIn) : firstRoute
+  const original = quotedOriginal(mode, thread && { ...thread, messages: thread.messages.slice(0, upTo + 1) }, fullDate)
 
   // Replying before the original's body has loaded (real mail): load it, and quote it below what is there once it comes.
   // Again as its threads come: a Compose window restored at launch opens before the mail has loaded.
@@ -308,7 +372,19 @@ export function Compose() {
   useEffect(() => {
     if (toLoad && SOURCE === 'service') for (const id of toLoad.split('\n')) void loadBodies(id)
   }, [toLoad])
-  const quoted = useRef(original !== '' || Boolean(restored || kept))
+  // A forward's text (below): in the message, or why not (`left`: a draft kept without it), or on its way.
+  const keptWithout = mode === 'forward' && kept !== undefined && (without || !holdsForwarded(kept.html))
+  const [textIn, setTextIn] = useState(mode !== 'forward' || (!keptWithout && (original !== '' || Boolean(restored || kept))))
+  const keptRoute = textIn ? namedRoute : withoutText(namedRoute)
+  const [noText, setNoText] = useState<NoText | 'left' | null>(keptWithout ? 'left' : null)
+  const [fetching, setFetching] = useState(false)
+  // Send pressed before the text was here: it goes once it is. `told`: what the person had read isn't included.
+  const [waiting, setWaiting] = useState(false)
+  const waits = useRef(false)
+  waits.current = waiting
+  const told = useRef('')
+  // One written before, here or elsewhere, holds its quote already, or was left without one.
+  const quoted = useRef(original !== '' || Boolean(restored || kept || elsewhere))
   // The quote coming in is not the person's change: the draft isn't saved for it.
   const quoting = useRef(false)
   useEffect(() => {
@@ -317,15 +393,59 @@ export function Compose() {
     quoted.current = true
     quoting.current = true
     try {
-      editor.view.dispatch(appendOriginal(editor.view.state, original))
+      const add = appendOriginal(editor.view.state, original)
+      // Undo takes a reply's quote back, but a forwarded text only goes when the person deletes it.
+      editor.view.dispatch(mode === 'forward' ? add.setMeta('addToHistory', false) : add)
     } finally {
       quoting.current = false
     }
-  }, [original])
+    if (mode !== 'forward') return
+    setTextIn(true)
+    setNoText(null)
+    // What was written before it came is a draft already: kept with it, so it isn't opened again without.
+    if (changed.current) save()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [original, noText])
+
+  /*
+   * A forward never goes without the forwarded text unasked (#86): while that text loads Compose says so, and Send waits
+   * for it; when it can't be had, the person sends without it or tries again. A draft kept before the text came says it
+   * isn't there, and asks. One from the Outbox went, or was to go, as the person chose.
+   */
+  const load = () => {
+    quoted.current = false
+    setNoText(null)
+    setFetching(true)
+    void (threadId ? loadForwarded(threadId, startFrom, t => (opened.current ? t.messages.find(isLast) : newestThen(withoutDrafts(t)))) : Promise.resolve('gone' as const)).then(why => {
+      setFetching(false)
+      // Come meanwhile another way (the service said it had it): it is in the message.
+      if (!quoted.current) setNoText(why)
+    })
+  }
+  useEffect(() => {
+    if (!textIn && !noText) load()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+  useEffect(() => {
+    if (!waiting || fetching || (!textIn && !noText)) return
+    setWaiting(false)
+    if (textIn) send()
+    else toast.show({ message: 'Not sent. Mail couldn’t get the text of the message you’re forwarding.', tone: 'bad' })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [waiting, fetching, textIn, noText])
+  // Where the text goes: just below what is written, in the editor's own box.
+  const [editorBox, setEditorBox] = useState<HTMLElement | null>(null)
+  useEffect(() => setEditorBox(body.current?.view.dom.parentElement ?? null), [])
+  const files = mode === 'forward' ? (thread?.messages[upTo]?.attachments?.length ?? 0) : 0
+  const leftOut = [
+    ...(mode === 'forward' && textIn && (thread?.messages[upTo]?.body.length ?? 0) >= TEXT_KEPT ? ['Only the first 100,000 characters of the forwarded message’s text are included.'] : []),
+    ...(files ? [files === 1 ? 'The forwarded message’s attachment isn’t included.' : 'The forwarded message’s attachments aren’t included.'] : []),
+  ]
 
   const draft = () => {
     setDrafting(true)
-    const answered = answeredMessage(thread)
+    // Whoever the reply answers, not someone who has written since; no name when it answers no one, or that message isn't here.
+    const answered = thread?.messages.find(m => m.id === inReplyTo)
     // A pause like a small local model's: the draft streams in, above the quote.
     // The prototype's own threads have written drafts; real mail gets the stand-in, in the account's own name.
     const text =
@@ -362,15 +482,14 @@ export function Compose() {
    */
   const accounts = useAccounts()
   const senders = SOURCE === 'service' ? (accounts?.accounts.filter(canSendFrom) ?? []) : []
-  const replying = mode === 'reply' || mode === 'replyAll'
   const [chosen, setChosen] = useState<string | null>(() => restored?.message.account ?? kept?.account ?? null)
-  // A reply's own thread is the one holding the message it answers: a conversation's newest may be another account's.
   // One opened again goes from the account it was written from (kept with its draft, or its Outbox entry), as it
-  // answers the message it was written to.
-  const answering = replying ? answeredMessage(thread) : undefined
-  const threadAccount = asWritten(restored?.message.account ?? kept?.account, (answering && accountHolding(answering.id)) ?? thread?.account)
-  // The message it answers, as when it was written if it was (a kept draft, or one from the Outbox).
-  const inReplyTo = replying ? asWritten(restored?.message.inReplyTo ?? kept?.inReplyTo, answering?.id) : null
+  // answers the message it was written to; one begun elsewhere, from the account it was in.
+  const threadAccount = asWritten(restored?.message.account ?? kept?.account ?? (replying ? elsewhere?.account : null), opened.current?.account)
+  // The message it answers, as when it was written if it was (a kept draft, one from the Outbox, or one begun elsewhere),
+  // and never one in another account than it goes from, which couldn't send it.
+  const answers = (opened.current?.account ?? null) === threadAccount ? opened.current?.answers : null
+  const inReplyTo = replying ? asWritten(restored?.message.inReplyTo ?? kept?.inReplyTo ?? elsewhere?.inReplyTo, answers) : null
   const from = fromAccount({ replying, threadAccount, chosen, startFrom, senders: senders.map(a => a.email) })
   const fromLabel = (email: string) => {
     const name = senders.find(a => a.email === email)?.name
@@ -389,21 +508,21 @@ export function Compose() {
   const changed = useRef(Boolean(restored || kept))
   // Sent or discarded: closing the window then leaves the draft to the Outbox, or deleted.
   const finished = useRef(false)
-  const opened = restored?.message.html ?? kept?.html ?? null
-  const html = useRef(opened)
+  const asOpened = restored?.message.html ?? kept?.html ?? elsewhere?.html ?? null
+  const html = useRef(asOpened)
   // What the editor made of it as it opened (double spaces and spaces at a line's end go): nothing the person changed,
   // so until they do the body is as it was, and the service doesn't take it for changed since an earlier try.
   const reopened = useRef<string>(undefined)
   // And what a new one opened with (the original it quotes) is its body until it changes: closed with only To or
   // Subject changed, it is saved once the editor has gone.
   useEffect(() => {
-    if (opened !== null) reopened.current ??= body.current?.html()
+    if (asOpened !== null) reopened.current ??= body.current?.html()
     else html.current ??= body.current?.html() ?? null
-  }, [opened])
+  }, [asOpened])
   /** The body as the editor holds it; null with no editor. */
   const written = (): string | null => {
     const now = body.current?.html() ?? null
-    return now !== null && now === reopened.current ? opened : now
+    return now !== null && now === reopened.current ? asOpened : now
   }
   // Send pressed (now, or before it was kept): the draft carries its send id, so sending it after a restart is a retry.
   const pressedSend = useRef(Boolean(restored || kept?.sendId))
@@ -412,16 +531,17 @@ export function Compose() {
     id: draftId.current,
     account: from,
     kind: mode,
-    route: firstRoute,
-    threadId: threadId ?? null,
+    route: keptRoute,
+    threadId: kept?.threadId ?? threadId ?? null,
     inReplyTo,
     to,
-    cc: kept?.cc ?? '',
+    cc,
     bcc: kept?.bcc ?? '',
     subject,
     attachments: kept?.attachments ?? [],
     open: true,
     modifiedAt: 0,
+    server: kept?.server ?? elsewhere?.server ?? null,
   }
   // Read when saved: the body as the editor holds it then (typing in it doesn't re-render), else as it last changed,
   // and the send id once Send is pressed (Send saves before Compose renders again).
@@ -439,6 +559,7 @@ export function Compose() {
     return () =>
       drafts.closing(draftId.current, () => {
         if (finished.current || !changed.current) return
+        if (waits.current) toast.show({ message: 'Not sent. The message is in Drafts.' })
         const last = now()
         if (isBlank(last)) void drafts.remove(last.id)
         else {
@@ -453,11 +574,25 @@ export function Compose() {
    * Send closes the window: the message waits in the Outbox, with Undo, and goes from there (outbox.ts), so
    * nothing holds this window open while it is sent. Undo, or Edit on one not sent, reopens it here as it was.
    */
-  const send = () => {
+  const send = (without = false) => {
+    const coming = !textIn || fetching
+    if (waiting && coming) return
     if (!to.trim()) {
       toast.show({ message: 'Add someone to send this to.', tone: 'bad' })
       return
     }
+    // One whose Send was pressed before, without the text, goes so again.
+    if (coming && !without && !(noText === 'left' && kept?.sendId)) {
+      if (noText === 'left') {
+        toast.show({ message: 'Not sent. Choose Include it or Send without it.', tone: 'bad' })
+        return
+      }
+      told.current = leftOut.join(' ')
+      setWaiting(true)
+      if (noText) load()
+      return
+    }
+    if (waiting && leftOut.join(' ') !== told.current) toast.show({ message: leftOut.join(' ') })
     const editor = body.current
     takenBack.delete(sendId.current)
     // Kept as it was sent, open, until the send succeeds: Mail stopping before then opens it again at the next start.
@@ -469,6 +604,7 @@ export function Compose() {
     outbox.add({
       message: {
         to,
+        ...(cc.trim() ? { cc } : {}),
         subject,
         text: editor?.text() ?? '',
         html: html.current ?? '',
@@ -477,7 +613,7 @@ export function Compose() {
         ...(inReplyTo ? { inReplyTo } : {}),
         ...(from ? { account: from } : {}),
       },
-      route: firstRoute,
+      route: keptRoute,
       toShown: to,
       tries: restored?.tries ?? triesBefore(kept),
     })
@@ -521,6 +657,16 @@ export function Compose() {
           }}
           placeholder="name@example.com"
         />
+        {hasCc && (
+          <TextField
+            label="Cc"
+            value={cc}
+            onChange={e => {
+              setCc(e.target.value)
+              save()
+            }}
+          />
+        )}
         <TextField
           label="Subject"
           value={subject}
@@ -535,14 +681,35 @@ export function Compose() {
         labelHidden
         label="Message"
         placeholder="Write your message"
-        initial={restored ? { html: restored.message.html } : kept ? { html: kept.html } : startingBody('', original)}
+        initial={restored ? { html: restored.message.html } : kept ? { html: kept.html } : elsewhere ? { html: elsewhere.html } : startingBody('', original)}
         onChange={() => {
           html.current = written()
           if (!quoting.current) save()
         }}
-        autoFocus={Boolean(thread || restored || kept)}
+        autoFocus={Boolean(thread || restored || kept || elsewhere)}
         className="compose-body"
       />
+      {editorBox && (!textIn || waiting || leftOut.length > 0) && createPortal(
+        <div className="compose-note" data-missing={!textIn || undefined}>
+          {(!textIn || waiting) && (
+            <ForwardedText
+              noText={noText}
+              waiting={waiting}
+              onLoad={() => {
+                load()
+                body.current?.focus()
+              }}
+              onWait={() => {
+                setWaiting(false)
+                body.current?.focus()
+              }}
+              onSend={() => send(true)}
+            />
+          )}
+          {leftOut.map(words => <span key={words} role="status">{words}</span>)}
+        </div>,
+        editorBox,
+      )}
       <div className="compose-foot">
         {modelDoes('draft') && thread && mode !== 'forward' && (
           <span className="compose-ai">
@@ -564,7 +731,7 @@ export function Compose() {
         >
           Discard
         </Button>
-        <Button intent="default" type="submit" icon={<Icon name="sent" />}>Send</Button>
+        <Button intent="default" type="submit" icon={<Icon name="sent" />} disabled={waiting}>Send</Button>
       </div>
     </form>
   )
