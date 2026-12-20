@@ -5,7 +5,7 @@
 import { useEffect, useState, useSyncExternalStore } from 'react'
 import type { DownloadChoice } from './attachments'
 import { loadFromService, setAccountsTold, SOURCE } from './source'
-import { setChangePlace } from './store'
+import { setChangePlace, setKeyringOpens } from './store'
 import { forgetWhereLeft } from './whereLeft'
 
 export interface AccountJson {
@@ -60,8 +60,15 @@ export interface SignInJson {
   /** The account whose contacts it asks to read; none: a sign-in for mail. */
   readonly contacts?: string | null
 }
+/**
+ * Where the sign-ins are kept, for every account at once: open; opening, as the service starts; locked; or missing, the
+ * keyring that has them not answering. A service from before gives none: open.
+ */
+export type KeyringState = 'open' | 'opening' | 'locked' | 'missing'
+
 export interface AccountsJson {
   readonly accounts: readonly AccountJson[]
+  readonly keyring?: KeyringState
   readonly canSignIn: boolean
   readonly signIn: SignInJson | null
 }
@@ -75,9 +82,49 @@ const native = (): Native | undefined => (globalThis as { mailNative?: Native })
 /** What is known: null until the service has answered. */
 let known: AccountsJson | null = null
 const listeners = new Set<() => void>()
+const keyringListeners = new Set<() => void>()
 const set = (next: AccountsJson) => {
+  const opens = known !== null && keyringOpen(next) && !keyringOpen(known)
   known = next
   listeners.forEach(l => l())
+  if (opens) keyringListeners.forEach(l => l())
+}
+
+/** Whether Mail can read the sign-ins now. */
+export const keyringOpen = (a: Pick<AccountsJson, 'keyring'> | null): boolean => (a?.keyring ?? 'open') === 'open'
+
+/** Told each time the keyring is found open after it wasn't, by Unlock or by anything else. */
+export function whenKeyringOpens(listener: () => void): () => void {
+  keyringListeners.add(listener)
+  return () => {
+    keyringListeners.delete(listener)
+  }
+}
+
+setKeyringOpens(
+  () =>
+    new Promise<void>(opened => {
+      const stop = whenKeyringOpens(() => {
+        stop()
+        opened()
+      })
+      // Opened as it was asked, the change may be told already: asked once more, a moment later.
+      setTimeout(() => void refreshAccounts().then(now => now && keyringOpen(now) && (stop(), opened())), 2000)
+    }),
+)
+
+/** Said wherever new mail can't come for want of the keyring; null: it can. */
+export function keyringWords(state: KeyringState | undefined): string | null {
+  if (state === 'locked') return KEYRING_LOCKED
+  if (state === 'missing') return 'Your keyring isn’t answering. Mail gets new mail once it does.'
+  return null
+}
+
+export const KEYRING_LOCKED = 'Your keyring is locked. Unlock it to get new mail.'
+
+/** Has the system ask the person to unlock the keyring. What comes of it is told by the service (an `accounts` event). */
+export async function unlockKeyring(fetcher: typeof fetch = fetch): Promise<void> {
+  await write(fetcher, 'POST', '/api/keyring/unlock')
 }
 
 /** The requests made, and the one `known` is from: an answer to an earlier one never replaces it, however late (#84). */
@@ -209,13 +256,21 @@ export async function cancelContacts(id: string, fetcher: typeof fetch = fetch):
 export async function signOut(id: string, fetcher: typeof fetch = fetch): Promise<{ readonly error: string | null; readonly notice: string | null }> {
   const res = await write(fetcher, 'DELETE', accountPath(id))
   if (typeof res === 'string') return { error: res, notice: null }
-  // `revoked` false: Mail couldn't withdraw its access at Google, so the user can remove it there.
-  const done = (await res.json().catch(() => null)) as { revoked?: boolean } | null
+  // `revoked` false: Mail couldn't withdraw its access at Google, so the user can remove it there. `left`: the keyring
+  // entry that may still be there.
+  const done = (await res.json().catch(() => null)) as { revoked?: boolean; left?: string } | null
   forgetWhereLeft(id)
   await changed(fetcher)
   // The last account: whichever signs in next starts at its Inbox.
   if (known && !known.accounts.some(hasSignIn)) forgetWhereLeft()
-  return { error: null, notice: done?.revoked === false ? NOT_REVOKED : null }
+  const notices = [done?.left ? leftInKeyring(done.left) : null, done?.revoked === false ? NOT_REVOKED : null].filter(n => n !== null)
+  return { error: null, notice: notices.length ? notices.join(' ') : null }
+}
+
+/** Said when signing out couldn't remove the sign-in from the keyring (locked, or not answering): [entry] is its name there. */
+export const leftInKeyring = (entry: string): string => {
+  const email = entry.slice(entry.indexOf('|') + 1).replace(/^imap:/, '')
+  return `Signed out, but the password for ${email} is still in your keyring. Mail will remove it the next time your keyring is unlocked. To remove it yourself, open your keyring app (Passwords and Keys, KWalletManager or KeePassXC) and delete “${entry}”.`
 }
 
 /** Said when signing out couldn't withdraw Mail's access at Google (offline, Google refused, or no sign-in to revoke). */

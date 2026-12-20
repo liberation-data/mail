@@ -1,5 +1,6 @@
 package org.liberationdata.mail.imap
 
+import org.liberationdata.mail.accounts.KeyringNotOpenException
 import jakarta.mail.FetchProfile
 import jakarta.mail.Flags
 import jakarta.mail.FolderNotFoundException
@@ -90,6 +91,9 @@ class ImapChanges(
             if (!e.refused) syncSoon()
             // Already in words, without the password.
             throw ChangeFailedException(e.message ?: "Mail couldn't sign in to $service.")
+        } catch (e: KeyringNotOpenException) {
+            // Not made: the window keeps it, and asks again once the keyring is open.
+            throw e
         } catch (e: FolderNotFoundException) {
             syncSoon()
             throw ChangeFailedException("A folder Mail uses is gone from $service. Mail is reading its folders again; try again in a moment.")

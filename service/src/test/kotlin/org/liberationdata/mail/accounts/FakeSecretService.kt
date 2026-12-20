@@ -7,6 +7,7 @@ import org.freedesktop.dbus.connections.impl.DBusConnectionBuilder
 import org.freedesktop.dbus.connections.transports.TransportBuilder
 import org.freedesktop.dbus.errors.Error
 import org.freedesktop.dbus.messages.DBusSignal
+import org.freedesktop.dbus.messages.Message
 import org.freedesktop.dbus.messages.MethodCall
 import org.freedesktop.dbus.messages.MethodReturn
 import org.freedesktop.dbus.types.UInt32
@@ -50,6 +51,10 @@ class FakeSecretService(dir: Path) : AutoCloseable {
     @Volatile var asksToKeep = false
     /** Takes a write and keeps nothing, with no word of it. */
     @Volatile var drops = false
+    /** It has no default collection: nothing in it is found, nor unlocked. */
+    @Volatile var noDefault = false
+    /** Asks before it deletes an entry, as KeePassXC can. */
+    @Volatile var asksToDelete = false
     /** The next search isn't answered in time: here, with nothing found. */
     @Volatile var slowSearch = false
     /** The calls it doesn't answer, by name: here, with an error, which the library takes the same. */
@@ -73,8 +78,8 @@ class FakeSecretService(dir: Path) : AutoCloseable {
     private val transport = TransportBuilder.create(address).build()
 
     init {
-        transport.writeMessage(busCall("Hello", ""))
-        transport.writeMessage(busCall("RequestName", "su", Static.Service.SECRETS, UInt32(0)))
+        write(busCall("Hello", ""))
+        write(busCall("RequestName", "su", Static.Service.SECRETS, UInt32(0)))
         // The two are answered, and so the name is taken, once the last of them is.
         repeat(2) { while (transport.readMessage() !is MethodReturn) { /* NameAcquired, which the bus sends too. */ } }
         Thread.ofPlatform().daemon().name("fake-secrets").start {
@@ -93,7 +98,10 @@ class FakeSecretService(dir: Path) : AutoCloseable {
     }
 
     /** Gone from the bus, as where none is installed. */
-    fun leave() = transport.writeMessage(busCall("ReleaseName", "s", Static.Service.SECRETS))
+    fun leave() = write(busCall("ReleaseName", "s", Static.Service.SECRETS))
+
+    /** Back on it. */
+    fun comeBack() = write(busCall("RequestName", "su", Static.Service.SECRETS, UInt32(0)))
 
     fun add(its: Map<String, String>, value: String): ObjectPath =
         path("${Static.ObjectPaths.DEFAULT_COLLECTION}/i${made.incrementAndGet()}").also { entries[it.path] = Entry(its, value) }
@@ -103,6 +111,9 @@ class FakeSecretService(dir: Path) : AutoCloseable {
         bus.destroy()
         bus.waitFor()
     }
+
+    /** One at a time: the test's and the service's own. */
+    @Synchronized private fun write(message: Message) = transport.writeMessage(message)
 
     private fun busCall(name: String, types: String, vararg args: Any) =
         MethodCall("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", name, 0, types, *args)
@@ -120,20 +131,21 @@ class FakeSecretService(dir: Path) : AutoCloseable {
         } catch (e: Refused) {
             Error(call.source, "org.freedesktop.Secret.Error.${e.why}", call.serial, "s", "made up")
         }
-        transport.writeMessage(answer)
+        write(answer)
         if (call.name == "Prompt") answerPrompt(call.path)
     }
 
     /** The answer's D-Bus types, and its values. */
     private fun answerTo(call: String, path: String, args: Array<*>): Pair<String, List<Any>> = when (call) {
         "OpenSession" -> openSession(bytes((args[1] as Variant<*>).value))
-        "Get" -> "v" to listOf(Variant(locked))
-        "Unlock" -> "aoo" to if (locked) listOf(emptyList<ObjectPath>(), question { locked = false }) else listOf(args[0]!!, none)
-        "SearchItems" -> "ao" to listOf(if (slowSearch) emptyList() else entries.filterValues { it.its == args[0] }.keys.sorted().map(::path)).also { slowSearch = false }
+        "Get" -> "v" to listOf(Variant(if (noDefault) throw Refused("NoSuchObject") else locked))
+        "Unlock" -> "aoo" to if (locked && !noDefault) listOf(emptyList<ObjectPath>(), question { locked = false }) else listOf(args[0]!!, none)
+        "ReadAlias" -> "o" to listOf(if (noDefault) none else path("${Static.ObjectPaths.DEFAULT_COLLECTION}/login"))
+        "SearchItems" -> if (noDefault) throw Refused("NoSuchObject") else "ao" to listOf(if (slowSearch) emptyList() else entries.filterValues { it.its == args[0] }.keys.sorted().map(::path)).also { slowSearch = false }
         "CreateItem" -> "oo" to createItem(args[0] as Map<*, *>, open(args[1]))
         "GetSecret" -> "(oayays)" to listOf(sealed((args[0] as ObjectPath).path, entry(path).value))
         "SetSecret" -> "" to emptyList<Any>().also { open(args[0]).let { if (!drops) entry(path).value = it } }
-        "Delete" -> "o" to listOf(none).also { entries.remove(path) }
+        "Delete" -> "o" to listOf(if (asksToDelete) question { entries.remove(path) } else none.also { entry(path); entries.remove(path) })
         "Prompt", "Dismiss" -> "" to emptyList()
         else -> throw Refused("NoSuchObject")
     }
@@ -152,7 +164,7 @@ class FakeSecretService(dir: Path) : AutoCloseable {
         asked.incrementAndGet()
         val said = answer ?: return
         if (said) questions[path]!!()
-        transport.writeMessage(DBusSignal(null, path, Static.Interfaces.PROMPT, "Completed", "bv", !said, Variant("")))
+        write(DBusSignal(null, path, Static.Interfaces.PROMPT, "Completed", "bv", !said, Variant("")))
     }
 
     private fun openSession(theirs: ByteArray): Pair<String, List<Any>> {

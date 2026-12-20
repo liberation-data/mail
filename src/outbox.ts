@@ -7,8 +7,12 @@
  * keeps its sendId for every try, so the service sends it once however often it is tried (OnceOutbox); a try after
  * the first says so (`retry`), so a service that knows nothing of it looks for it first (in Gmail, or an IMAP account's
  * Sent). One that may have gone and isn't found there is sent again only if the person, told so, presses Send again.
+ *
+ * One the service couldn't try for want of the keyring (locked, or not answering) is held, not failed: no try was made,
+ * and it goes by itself once the keyring is open, however that came about.
  */
 import { useSyncExternalStore } from 'react'
+import { keyringOpen, refreshAccounts, whenKeyringOpens } from './accounts'
 import { sendMessage, SOURCE } from './source'
 import type { Outgoing, SendResult } from './source'
 import { draftIdOf, draftRoute, drafts, elsewhereRoute, serverDraftOf } from './drafts'
@@ -24,6 +28,8 @@ export const UNREAD_MS = 1000
 export type OutboxState =
   | { readonly k: 'waiting'; readonly until: number }
   | { readonly k: 'sending' }
+  /** Not tried: the keyring is locked, or not answering (missing). */
+  | { readonly k: 'held'; readonly keyring: 'locked' | 'missing' }
   | { readonly k: 'failed'; readonly error: string; readonly uncertain: boolean; readonly looked?: boolean }
 
 /** A message in the Outbox: what goes, and the Compose route it came from, to reopen it as it was. */
@@ -46,7 +52,7 @@ export interface Queued {
  * What happened to a message, for the window that shows the Outbox to tell: taken back is Undo Send or Edit. `already`,
  * with sent: an earlier try had sent it, and this one only found that out; `draft`: what was changed since is kept in it.
  */
-export type OutboxEvent = { readonly kind: 'added' | 'again' | 'sent' | 'failed' | 'taken'; readonly item: Queued; readonly already?: boolean; readonly draft?: Draft }
+export type OutboxEvent = { readonly kind: 'added' | 'again' | 'sent' | 'failed' | 'held' | 'taken'; readonly item: Queued; readonly already?: boolean; readonly draft?: Draft }
 
 type Send = (message: Outgoing) => Promise<SendResult>
 
@@ -88,6 +94,13 @@ export function createOutbox({ send = sendMessage as Send, now = () => Date.now(
     if (result.sent) {
       remove(sendId)
       watchers.forEach(w => w({ kind: 'sent', item: current, ...(result.already ? { already: true } : {}), ...(result.draft ? { draft: result.draft } : {}) }))
+      return
+    }
+    if (result.locked && !current.anyway) {
+      // Nothing was tried: its tries stay as they were.
+      const held: Queued = { ...current, toldAt: now(), state: { k: 'held', keyring: result.locked === 'locked' ? 'locked' : 'missing' } }
+      update(sendId, () => held)
+      watchers.forEach(w => w({ kind: 'held', item: held }))
       return
     }
     const failed: Queued = {
@@ -137,6 +150,10 @@ export function createOutbox({ send = sendMessage as Send, now = () => Date.now(
       wait(sendId, 0)
       watchers.forEach(w => w({ kind: 'again', item }))
     },
+    /** The keyring is open: what waited for it goes now. */
+    release() {
+      for (const i of items) if (i.state.k === 'held') wait(i.message.sendId, 0)
+    },
     get items() {
       return items
     },
@@ -163,6 +180,11 @@ const pretend: Send = async () => ({ sent: true, id: 'prototype' })
 
 /** The app's Outbox: every window of the app shares the page, so this one queue. */
 export const outbox = createOutbox({ send: SOURCE === 'service' ? sendMessage : pretend })
+whenKeyringOpens(() => outbox.release())
+// Opened as it was asked, the change may be told already.
+outbox.watch(e => {
+  if (e.kind === 'held') void refreshAccounts().then(now => now && keyringOpen(now) && outbox.release())
+})
 
 /** Messages taken back to Compose, by sendId, for the window opened to edit them ("outbox:<sendId>"). */
 export const takenBack = new Map<string, Queued>()

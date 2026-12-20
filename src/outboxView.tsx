@@ -5,6 +5,7 @@
 import { useEffect, useState } from 'react'
 import { Button, useToast } from '@liberation-data/desk/react'
 import { Icon } from './icons'
+import { unlockKeyring } from './accounts'
 import { openKept, outbox, reopen, UNDO_SECONDS, UNREAD_MS, useOutbox, watchCameBack } from './outbox'
 import { SOURCE } from './source'
 import { HasFiles } from './ui'
@@ -49,6 +50,13 @@ export function OutboxToasts() {
           // Changes that didn't go are told until that is read: the person pressed Send for them.
           const open = draft && { action: { label: 'Open draft', onSelect: () => openKept(draft.id) } }
           toast.show({ id, message, ...open, tone: 'ok', duration: draft ? 0 : already ? 10_000 : 3000 })
+        } else if (kind === 'held' && item.state.k === 'held') {
+          toast.show({
+            id,
+            message: `Not sent yet to ${item.toShown}. ${heldWords(item.state.keyring)}`,
+            ...(item.state.keyring === 'locked' ? { action: { label: 'Unlock', onSelect: () => void unlockKeyring() } } : {}),
+            duration: 10_000,
+          })
         } else if (item.state.k === 'failed') {
           toast.show({
             id,
@@ -81,6 +89,10 @@ export function OutboxToasts() {
   return null
 }
 
+/** Why a message waits, and what then. */
+export const heldWords = (keyring: 'locked' | 'missing'): string =>
+  keyring === 'locked' ? 'Your keyring is locked. It goes once you unlock it.' : 'Your keyring isn’t answering. It goes once it does.'
+
 /** What a message in the Outbox is doing, in words. */
 export function outboxStatus(item: Queued, now: number): string {
   switch (item.state.k) {
@@ -91,6 +103,8 @@ export function outboxStatus(item: Queued, now: number): string {
     }
     case 'sending':
       return 'Sending…'
+    case 'held':
+      return item.state.keyring === 'locked' ? 'Waiting for your keyring to be unlocked' : 'Waiting for your keyring'
     case 'failed':
       return `${item.state.uncertain ? 'May have been sent' : 'Not sent'}. ${item.state.error}`
   }
@@ -160,6 +174,18 @@ export function OutboxList() {
                 <Button size="small" aria-describedby={about} onClick={() => reopen(id)}>
                   Undo
                 </Button>
+              )}
+              {item.state.k === 'held' && (
+                <>
+                  <Button size="small" aria-describedby={about} onClick={() => reopen(id)}>
+                    Edit
+                  </Button>
+                  {item.state.keyring === 'locked' && (
+                    <Button size="small" aria-describedby={about} onClick={() => void unlockKeyring()}>
+                      Unlock
+                    </Button>
+                  )}
+                </>
               )}
               {failed && (
                 <>

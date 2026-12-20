@@ -2213,3 +2213,16 @@ button.attached-open:focus-visible {
   justify-content: flex-end;
   gap: var(--desk-space-2);
 }
+
+/* The keyring line in Settings › Accounts: as the notice at the foot of the mailboxes, at the top of the list. */
+.keyring-settings {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--desk-space-3);
+  font-size: var(--desk-text-small);
+}
+
+.keyring-notice p {
+  margin: 0;
+}

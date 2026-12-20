@@ -888,7 +888,9 @@ export interface Outgoing {
  * person can say whether to send it. `already`: an earlier try had sent it; `draft`: the draft of its own that what has
  * been changed since is kept in.
  */
-export type SendResult = { readonly sent: true; readonly id: string; readonly already?: boolean; readonly draft?: Draft } | { readonly sent: false; readonly error: string; readonly uncertain: boolean; readonly looked?: boolean }
+export type SendResult =
+  | { readonly sent: true; readonly id: string; readonly already?: boolean; readonly draft?: Draft }
+  | { readonly sent: false; readonly error: string; readonly uncertain: boolean; readonly looked?: boolean; readonly locked?: 'locked' | 'missing' }
 
 /** Sends through the Mail service (POST /api/send). Never throws: a failure is a result Compose shows. */
 export async function sendMessage(message: Outgoing, fetcher: typeof fetch = fetch): Promise<SendResult> {
@@ -899,13 +901,20 @@ export async function sendMessage(message: Outgoing, fetcher: typeof fetch = fet
     // The request may have reached the service before the connection went.
     return { sent: false, error: "Mail lost touch with its service while sending. Look in Sent; Send again won't send it twice.", uncertain: true }
   }
-  const body = (await res.json().catch(() => ({}))) as { id?: string; already?: boolean; draft?: Draft; error?: string; uncertain?: boolean; looked?: boolean }
+  const body = (await res.json().catch(() => ({}))) as { id?: string; already?: boolean; draft?: Draft; error?: string; uncertain?: boolean; looked?: boolean; locked?: boolean; keyring?: string }
   if (res.ok && body.id) return { sent: true, id: body.id, ...(body.already ? { already: true } : {}), ...(body.draft ? { draft: body.draft } : {}) }
   // A server error with no reason of the service's (a proxy's, a crash's) may have come after Gmail took it.
   if (body.error === undefined && res.status >= 500) {
     return { sent: false, error: `The Mail service didn't confirm it was sent (HTTP ${res.status}). Look in Sent; Send again won't send it twice.`, uncertain: true }
   }
-  return { sent: false, error: body.error ?? `The Mail service didn't send it (HTTP ${res.status}).`, uncertain: body.uncertain === true, ...(body.looked ? { looked: true } : {}) }
+  return {
+    sent: false,
+    error: body.error ?? `The Mail service didn't send it (HTTP ${res.status}).`,
+    uncertain: body.uncertain === true,
+    ...(body.looked ? { looked: true } : {}),
+    // Not tried: it waits for the keyring (outbox.ts).
+    ...(body.locked ? { locked: body.keyring === 'locked' ? ('locked' as const) : ('missing' as const) } : {}),
+  }
 }
 
 /**
@@ -919,8 +928,8 @@ export const CHANGE_CHUNK = 25
  * Saves a change of threads in Gmail through the Mail service (POST /api/threads/change), CHANGE_CHUNK at a time.
  * Never throws: answers the threads that failed, each with why, for the store to put them back.
  */
-export async function sendChanges(ids: readonly string[], change: Change, fetcher: typeof fetch = fetch): Promise<{ id: string; error: string }[]> {
-  const failed: { id: string; error: string }[] = []
+export async function sendChanges(ids: readonly string[], change: Change, fetcher: typeof fetch = fetch): Promise<{ id: string; error: string; waits?: boolean }[]> {
+  const failed: { id: string; error: string; waits?: boolean }[] = []
   for (let i = 0; i < ids.length; i += CHANGE_CHUNK) {
     const chunk = ids.slice(i, i + CHANGE_CHUNK)
     try {
@@ -930,7 +939,7 @@ export async function sendChanges(ids: readonly string[], change: Change, fetche
         failed.push(...chunk.map(id => ({ id, error: said?.error ?? `The Mail service said no (HTTP ${res.status}).` })))
         continue
       }
-      failed.push(...(((await res.json()) as { failed?: { id: string; error: string }[] }).failed ?? []))
+      failed.push(...(((await res.json()) as { failed?: { id: string; error: string; waits?: boolean }[] }).failed ?? []))
     } catch {
       failed.push(...chunk.map(id => ({ id, error: 'Mail couldn’t reach its service.' })))
     }

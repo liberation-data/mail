@@ -20,6 +20,11 @@ describe('leaving with messages in the Outbox', () => {
     expect(q.cancelId).toBe(q.defaultId)
   })
 
+  it('promises no wait of seconds: a message may be held for the keyring, or have failed', () => {
+    expect(outboxQuestion(1, 'quit').detail).toBe("If you quit Mail now, it won't be sent. Open the Outbox to see what it waits for.")
+    expect(outboxQuestion(2, 'close').detail).toBe("If you close Mail now, they won't be sent. Open the Outbox to see what they wait for.")
+  })
+
   it('leaves on Quit anyway, and asks only once on the way out', () => {
     const ask = vi.fn(() => 1)
     const g = createOutboxGuard(ask)

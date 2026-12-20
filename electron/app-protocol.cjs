@@ -79,7 +79,7 @@ function assetPath(root, pathname, exists = fs.existsSync) {
  * the app itself, main.cjs, which opens Google's page in the browser.)
  */
 function pageWrite(method, pathname) {
-  if (method === 'POST' && (pathname === '/api/send' || pathname === '/api/threads/change' || pathname === '/api/accounts/imap' || pathname === '/api/sync' || pathname === '/api/outgoing')) return true;
+  if (method === 'POST' && (pathname === '/api/send' || pathname === '/api/threads/change' || pathname === '/api/accounts/imap' || pathname === '/api/sync' || pathname === '/api/keyring/unlock' || pathname === '/api/outgoing')) return true;
   if (method === 'PUT' && pathname === '/api/preferences') return true;
   return (method === 'PUT' || method === 'DELETE') && /^\/api\/(accounts|drafts)\/[^/]+$/.test(pathname);
 }

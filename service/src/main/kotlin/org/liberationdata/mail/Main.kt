@@ -3,6 +3,8 @@ package org.liberationdata.mail
 import org.liberationdata.mail.pictures.HttpCrlFetcher
 import org.liberationdata.mail.pictures.HttpsMarkFetcher
 import org.liberationdata.mail.pictures.SystemTxtResolver
+import org.liberationdata.mail.accounts.Keyring
+import org.liberationdata.mail.accounts.elsewhere
 import org.liberationdata.mail.accounts.openSecrets
 
 import org.liberationdata.mail.accounts.findOAuthClient
@@ -127,10 +129,16 @@ fun main(args: Array<String>) {
             // and the passes below, wait until they are out (issue #37).
             val firstPages = FirstPages()
             // Each account's sign-in in the system keyring; the accounts and their names beside the store.
+            val list = AccountList(dataDir.resolve("accounts.json"))
+            // A file only when the sign-ins Mail lists aren't in a keyring: while they are, a sign-in waits for that keyring too.
+            val keyring = Keyring({ openSecrets(dataDir.resolve("sign-ins.json"), ::say) { list.elsewhere(it) } })
+            // On Linux it may wait for the person, so it is opened once the service answers (startAll, below). Elsewhere, and
+            // where a file is asked for, it answers at once.
+            if (System.getProperty("os.name") != "Linux" || System.getenv("MAIL_SECRETS") == "file") keyring.open()
             val accounts = Accounts(
                 store = store,
-                secrets = openSecrets(dataDir.resolve("sign-ins.json"), ::say),
-                list = AccountList(dataDir.resolve("accounts.json")),
+                secrets = keyring,
+                list = list,
                 preferences = preferences,
                 revoke = GoogleRevoke(),
                 // Senders' pictures: BIMI records through the system's DNS, mark certificates over HTTPS, their CAs'

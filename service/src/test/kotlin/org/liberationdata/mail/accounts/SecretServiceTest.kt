@@ -44,17 +44,19 @@ class SecretServiceTest {
     }
 
     @Test
-    fun `left locked, a write fails with what to do, the entry as it was, asked once - new or not, put away or not answered`() {
-        for (said in listOf(false, null)) for (entry in listOf(true, false)) {
+    fun `locked, a write fails with what to do, the entry as it was, and nothing read, written or deleted asks`() {
+        for (entry in listOf(true, false)) {
             if (entry) secrets.put(ada, "before")
             fake.locked = true
-            fake.answer = said
-            assertEquals(1, questions {
+            assertEquals(0, questions {
                 val e = assertFailsWith<SecretNotKeptException> { secrets.put(ada, "after") }
                 assertEquals("the system keyring didn't take it. If it is locked, unlock it and try again.", e.message)
             })
             assertEquals(if (entry) listOf("before") else emptyList(), values())
-            if (entry) assertEquals(1, questions { assertFailsWith<PasswordAccessException> { secrets.get(ada) } })
+            assertEquals(0, questions {
+                assertEquals(KeyringState.LOCKED, assertFailsWith<KeyringNotOpenException> { secrets.get(ada) }.state)
+                assertFailsWith<SecretNotRemovedException> { secrets.delete(ada) }
+            })
             fake.locked = false
             secrets.delete(ada)
         }
@@ -62,10 +64,55 @@ class SecretServiceTest {
     }
 
     @Test
-    fun `unlocked when asked, the write is kept`() {
+    fun `it is asked for once by unlock alone, and is as the person leaves it - put away, not answered, unlocked`() {
         fake.locked = true
-        assertEquals(1, questions { secrets.put(ada, "kept") })
+        for (said in listOf(false, null, true)) {
+            fake.answer = said
+            assertEquals(1, questions { secrets.unlock() })
+            assertEquals(if (said == true) KeyringState.OPEN else KeyringState.LOCKED, secrets.state())
+        }
+        assertEquals(0, questions { secrets.unlock() })
+        secrets.put(ada, "kept")
         assertEquals("kept", secrets.get(ada))
+    }
+
+    @Test
+    fun `gone, it is missing, and nothing is taken for no sign-in or for deleted - back, it goes on`() {
+        secrets.put(ada, "one")
+        fake.leave()
+        assertEquals(KeyringState.MISSING, secrets.state())
+        assertEquals(KeyringState.MISSING, assertFailsWith<KeyringNotOpenException> { secrets.get(ada) }.state)
+        assertFailsWith<SecretNotRemovedException> { secrets.delete(ada) }
+        fake.startAgain()
+        fake.comeBack()
+        assertEquals(KeyringState.OPEN, secrets.state())
+        assertEquals("one", secrets.get(ada))
+    }
+
+    @Test
+    fun `a delete is looked at again - not answered, or still there, it isn't deleted`() {
+        secrets.put(ada, "one")
+        fake.silent = setOf("SearchItems")
+        assertFailsWith<SecretNotRemovedException> { secrets.delete(ada) }
+        fake.silent = setOf("Delete")
+        assertFailsWith<SecretNotRemovedException> { secrets.delete(ada) }
+        fake.silent = emptySet()
+        fake.slowSearch = true
+        assertFailsWith<SecretNotRemovedException> { secrets.delete(ada) }
+        secrets.delete(ada)
+        assertTrue(fake.entries.isEmpty())
+    }
+
+    @Test
+    fun `a keyring that asks before it deletes asks a person's press, and nobody otherwise`() {
+        secrets.put(ada, "one")
+        fake.asksToDelete = true
+        assertEquals(0, questions { assertFailsWith<SecretNotRemovedException> { secrets.delete(ada, ask = false) } })
+        fake.answer = false
+        assertEquals(1, questions { assertFailsWith<SecretNotRemovedException> { secrets.delete(ada) } })
+        fake.answer = true
+        assertEquals(1, questions { secrets.delete(ada) })
+        assertTrue(fake.entries.isEmpty())
     }
 
     @Test
@@ -83,15 +130,18 @@ class SecretServiceTest {
     }
 
     @Test
-    fun `started again and locked, it is asked once, and no answer to an earlier question is taken for this one's`() {
+    fun `started again, locked and unlocked, its entries are there, and no answer to an earlier question is taken for this one's`() {
         fake.locked = true
+        secrets.unlock()
         secrets.put(ada, "one")
         // Its first question has the name the first one had before.
         fake.startAgain(locked = true)
         fake.answer = false
-        assertEquals(1, questions { assertFailsWith<SecretNotKeptException> { secrets.put(ada, "two") } })
+        assertEquals(1, questions { secrets.unlock() })
+        assertFailsWith<SecretNotKeptException> { secrets.put(ada, "two") }
         fake.answer = true
-        assertEquals(1, questions { secrets.put(ada, "two") })
+        assertEquals(1, questions { secrets.unlock() })
+        secrets.put(ada, "two")
         assertEquals(listOf("two"), values())
         assertEquals(2, fake.opened.get())
     }
@@ -115,23 +165,23 @@ class SecretServiceTest {
         assertEquals("one", secrets.get(ada))
         // Its question to unlock too, named as its others are.
         fake.locked = true
-        assertEquals(1, questions { assertEquals("one", secrets.get(ada)) })
-    }
-
-    @Test
-    fun `opened while locked, it asks once, and is the keyring to use whatever the answer`() {
-        fake.add(its, "one")
-        fake.locked = true
-        fake.answer = false
-        assertEquals(1, questions { secrets.open() })
-        fake.answer = true
+        assertEquals(1, questions { secrets.unlock() })
         assertEquals("one", secrets.get(ada))
     }
 
     @Test
-    fun `one that can't be asked to unlock as it is opened isn't opened, for another try to follow`() {
+    fun `opened while locked, it asks nobody, and is the keyring to use`() {
+        fake.add(its, "one")
         fake.locked = true
-        fake.silent = setOf("Unlock")
+        assertEquals(0, questions { secrets.open() })
+        assertEquals(KeyringState.LOCKED, secrets.state())
+        fake.locked = false
+        assertEquals("one", secrets.get(ada))
+    }
+
+    @Test
+    fun `one that doesn't say whether it is locked as it is opened isn't opened, for another try to follow`() {
+        fake.silent = setOf("Get", "ReadAlias")
         assertFailsWith<PasswordAccessException> { SecretService(fake.connect()) }
     }
 
@@ -140,8 +190,11 @@ class SecretServiceTest {
         fake.add(its, "one")
         fake.silent = setOf("SearchItems")
         assertFailsWith<PasswordAccessException> { secrets.get(ada) }
-        fake.silent = setOf("SearchItems", "Get")
+        fake.silent = emptySet()
+        fake.noDefault = true
+        assertEquals(KeyringState.OPEN, secrets.state())
         assertNull(secrets.get(ada))
+        assertEquals(0, questions { secrets.unlock() })
     }
 
     @Test

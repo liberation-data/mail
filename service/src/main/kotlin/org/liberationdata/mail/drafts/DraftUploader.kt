@@ -1,5 +1,6 @@
 package org.liberationdata.mail.drafts
 
+import org.liberationdata.mail.accounts.KeyringNotOpenException
 import org.liberationdata.mail.gmail.Address
 import org.liberationdata.mail.gmail.Addresses
 import org.liberationdata.mail.gmail.Ids
@@ -68,7 +69,7 @@ class DraftUploader(
 
     @Volatile private var stopped = false
 
-    /** The account's sign-in was refused: nothing more is uploaded until it works again ([signInWorks]). */
+    /** The account's sign-in was refused, or its keyring is locked: nothing more is uploaded until it works again ([signInWorks]). */
     @Volatile var refused = false
         private set
 
@@ -213,6 +214,9 @@ class DraftUploader(
             fail(id, e, "", quiet = true)
             log("Drafts: the account's sign-in was turned down, so drafts stay on this computer until it works again")
             askRound()
+        } catch (_: KeyringNotOpenException) {
+            // As above, but nothing to ask: the sync waits for the keyring too, and works once it is open.
+            refused = true
         } catch (e: NoDraftsFolder) {
             fail(id, e, "Drafts: the account has no Drafts folder Mail can find; draft $id stays on this computer only", quiet = failures.containsKey(id))
         } catch (e: Exception) {

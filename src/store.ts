@@ -82,7 +82,7 @@ export interface Change {
   readonly quiet?: 'none' | 'newsletter' | 'notification'
 }
 /** Saves a change of threads; answers those that failed, each with why. */
-export type ChangeSink = (ids: readonly string[], change: Change) => Promise<readonly { readonly id: string; readonly error: string }[]>
+export type ChangeSink = (ids: readonly string[], change: Change) => Promise<readonly { readonly id: string; readonly error: string; readonly waits?: boolean }[]>
 let sink: ChangeSink | null = null
 /** Loads threads again as the service has them, once their changes are settled. */
 let reload: ((ids: readonly string[]) => void) | null = null
@@ -93,6 +93,11 @@ let reload: ((ids: readonly string[]) => void) | null = null
 export const setChangeSink = (s: ChangeSink | null, reloadThreads: ((ids: readonly string[]) => void) | null = null) => {
   sink = s
   reload = reloadThreads
+}
+/** Resolves once the keyring is next found open (accounts.ts sets it): a change not made for want of it is asked again then. */
+let keyringOpens: () => Promise<void> = () => new Promise(() => {})
+export const setKeyringOpens = (opens: () => Promise<void>) => {
+  keyringOpens = opens
 }
 /**
  * Where a thread's changes are made, in words, by the address of its account: "in Gmail", "in Zoho Mail"… (accounts.ts
@@ -139,6 +144,8 @@ export function diff(from: Thread, to: Thread): Change {
  * Saves what changed, grouped by change (one request for many threads archived together), each thread's after its
  * change before (see `inFlight`). Those that fail are put back as they were, in what the change touched and still
  * shows (a later change stays), and the failure said. A thread whose step changed nothing in Gmail is settled at once.
+ * One the service couldn't make for want of the keyring (`waits`) stays as it is here, and is asked again once that is
+ * open: reading a message with the keyring locked still marks it read.
  */
 function save(steps: readonly { readonly from: Thread; readonly to: Thread }[]) {
   const send = sink
@@ -158,8 +165,16 @@ function save(steps: readonly { readonly from: Thread; readonly to: Thread }[]) 
   }
   for (const { change, from, to } of groups.values()) {
     const ids = from.map(t => t.id)
+    // Those kept for the keyring are asked again inside this same save, so a change made after it still goes after it.
+    const sendAll = async (these: readonly string[]): Promise<readonly { readonly id: string; readonly error: string }[]> => {
+      const answered = await send(these, change).catch(() => these.map(id => ({ id, error: 'Mail couldn’t reach its service.', waits: false })))
+      const waits = answered.filter(f => f.waits).map(f => f.id)
+      if (waits.length === 0) return answered
+      await keyringOpens()
+      return [...answered.filter(f => !f.waits), ...(await sendAll(waits))]
+    }
     const done: Promise<void> = Promise.all(ids.map(id => inFlight.get(id)))
-      .then(() => send(ids, change))
+      .then(() => sendAll(ids))
       .catch(() => ids.map(id => ({ id, error: 'Mail couldn’t reach its service.' })))
       .then(failed => {
         if (failed.length > 0) {
@@ -177,12 +192,15 @@ function save(steps: readonly { readonly from: Thread; readonly to: Thread }[]) 
             }
           }
           set({ ...state, threads: state.threads.map(restore) })
-          const n = failed.length
+          // One gone from the window meanwhile (its account signed out of while a change waited for the keyring) isn't back.
+          const here = new Set(state.threads.map(t => t.id))
+          const shown = failed.filter(f => here.has(f.id))
+          const n = shown.length
           // Named only when every failed thread's account has the same one (a selection can span Gmail and Zoho Mail).
-          const places = new Set(failed.map(f => changePlace(from.find(t => t.id === f.id)?.account)))
+          const places = new Set(shown.map(f => changePlace(from.find(t => t.id === f.id)?.account)))
           const where = places.size === 1 ? [...places][0] : null
-          const said = `${n === 1 ? 'A conversation' : `${n} conversations`} couldn’t be changed${where ? ` ${where}` : ''}, so ${n === 1 ? 'it is' : 'they are'} back as ${n === 1 ? 'it was' : 'they were'}: ${failed[0]!.error}`
-          for (const l of failureListeners) l(said)
+          const said = `${n === 1 ? 'A conversation' : `${n} conversations`} couldn’t be changed${where ? ` ${where}` : ''}, so ${n === 1 ? 'it is' : 'they are'} back as ${n === 1 ? 'it was' : 'they were'}: ${shown[0]?.error}`
+          if (n > 0) for (const l of failureListeners) l(said)
         }
         const settled = ids.filter(id => inFlight.get(id) === done)
         for (const id of settled) {

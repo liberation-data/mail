@@ -4,6 +4,7 @@ import com.fasterxml.jackson.annotation.JsonIgnoreProperties
 import com.fasterxml.jackson.annotation.JsonInclude
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import com.fasterxml.jackson.module.kotlin.readValue
+import org.liberationdata.mail.accounts.KeyringNotOpenException
 import org.liberationdata.mail.imap.ImapSettings
 import org.liberationdata.mail.store.OwnerOnly
 import java.nio.file.Files
@@ -84,15 +85,15 @@ class AddressBooks(
     /**
      * Reads [id]'s address books from now on, if its provider's are known ([CardDavPlace]). [password] is asked at each
      * reading (null: none now); [wait]: not now, as the mail's own sign-in was turned down with the same password.
-     * [changed] is told when [problem] is another.
+     * [changed] is told when [problem] is another. [waitForKeyring]: waited in when the keyring doesn't give the password, which is no failure.
      */
-    fun start(id: String, email: String, settings: ImapSettings?, password: () -> String?, wait: () -> Boolean = { false }, changed: () -> Unit = {}) {
-        start(id, CardDavContacts(CardDavPlace.of(settings) ?: return, email, password, http), wait, changed)
+    fun start(id: String, email: String, settings: ImapSettings?, password: () -> String?, wait: () -> Boolean = { false }, changed: () -> Unit = {}, waitForKeyring: (stop: () -> Boolean) -> Unit = {}) {
+        start(id, CardDavContacts(CardDavPlace.of(settings) ?: return, email, password, http), wait, changed, waitForKeyring)
     }
 
     /** Reads [id]'s people from [contacts] from now on, as above. */
-    fun start(id: String, contacts: AccountContacts, wait: () -> Boolean = { false }, changed: () -> Unit = {}) {
-        val reader = Reader(id, contacts, wait, changed)
+    fun start(id: String, contacts: AccountContacts, wait: () -> Boolean = { false }, changed: () -> Unit = {}, waitForKeyring: (stop: () -> Boolean) -> Unit = {}) {
+        val reader = Reader(id, contacts, wait, changed, waitForKeyring)
         synchronized(lock) { readers.put(id, reader) }?.stop()
         reader.thread.start()
     }
@@ -152,7 +153,7 @@ class AddressBooks(
         runCatching { keep(id, kept) }.onFailure { log("An account's contacts couldn't be kept (${it.javaClass.simpleName})") }
     }
 
-    private inner class Reader(private val id: String, private val contacts: AccountContacts, private val wait: () -> Boolean, private val changed: () -> Unit) {
+    private inner class Reader(private val id: String, private val contacts: AccountContacts, private val wait: () -> Boolean, private val changed: () -> Unit, private val waitForKeyring: (stop: () -> Boolean) -> Unit) {
         @Volatile private var stopped = false
         @Volatile var failures = 0
             private set
@@ -183,6 +184,9 @@ class AddressBooks(
                 every
             } catch (e: InterruptedException) {
                 throw e
+            } catch (_: KeyringNotOpenException) {
+                waitForKeyring { stopped }
+                0
             } catch (e: ContactsException) {
                 val refused = e.kind == ContactsException.Kind.REFUSED
                 val unavailable = e.kind == ContactsException.Kind.UNAVAILABLE
