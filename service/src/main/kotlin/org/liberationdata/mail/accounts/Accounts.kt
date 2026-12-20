@@ -462,13 +462,13 @@ class Accounts(
         }
     }
 
-    private fun start(entry: AccountEntry) {
+    /** [signedIn]: a Gmail account's client, when its sign-in has been read already. */
+    private fun start(entry: AccountEntry, signedIn: GmailClient? = null) {
         if (entry.provider == "imap") return startImap(entry)
         val email = entry.email
         val id = entry.id
-        // Its sign-in read first: one the keyring doesn't give just now leaves the work there is going on.
-        val gmail = gmailFor(signIns.holder(email))
         runs.remove(id)?.stop()
+        val gmail = signedIn ?: gmailFor(signIns.holder(email))
         val syncNow = LinkedBlockingQueue<Unit>()
         var run: AccountRun? = null
         val own = OwnReplies(store, gmail, own = ::ownAddresses, enabled = { preferences.get().ownRepliesRead }, log = log)
@@ -721,17 +721,13 @@ class Accounts(
         } catch (e: Exception) {
             throw SignInFailed("Mail couldn't keep Google's permission, so this account's contacts stay off. Its mail works as before. Try again in a moment.", e)
         }
+        // Read back before its work is stopped: one the keyring doesn't give just now leaves that going on with the one before.
+        val gmail = gmailFor(signIns.holder(entry.secretName))
         try {
             wantContacts(entry, true)
             addressBooks?.signedIn(id)
         } finally {
-            try {
-                start(entry)
-            } catch (e: Exception) {
-                // Its work goes on with the sign-in before, which can't read them: off, as the person is told.
-                wantContacts(entry, false)
-                throw e
-            }
+            start(entry, gmail)
         }
         // Said while the lock is held: Cancel comes before all this, or finds it done.
         signInState = signInState?.takeIf { it.state != "waiting" || it.contacts != id } ?: SignInState("signed-in", email = entry.email, contacts = id)
