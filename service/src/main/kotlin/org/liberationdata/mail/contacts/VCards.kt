@@ -19,6 +19,8 @@ object VCards {
     /** More than any value read here needs; a longer one is cut. */
     private const val LONGEST = 4_000
     private const val MOST_EMAILS = 50
+    /** Lines read of one card: each is held until its end. */
+    private const val MOST_LINES = 1_000
     private const val MOST_ALIASES = 5
     private const val NAME_LENGTH = 200
 
@@ -46,7 +48,7 @@ object VCards {
                     ended = depth == 0
                     break
                 }
-            } else if (depth == 1 && p.name in READ) properties += p
+            } else if (depth == 1 && p.name in READ && properties.size < MOST_LINES) properties += p
         }
         // Cut off on the way, or no card at all.
         if (!ended) return null
@@ -72,9 +74,9 @@ object VCards {
         return email.takeIf { it.length <= 254 && usable(it) }
     }
 
-    /** On one line, with nothing in it that controls, not too long; null: nothing left. */
+    /** On one line, with nothing in it that controls and no half of a character (the JSON it is kept in can't hold one), not too long; null: nothing left. */
     private fun plain(s: String): String? {
-        val one = s.replace(Regex("""[\p{Cc}\s]+"""), " ").trim()
+        val one = s.replace(Regex("""[\p{Cc}\p{Cs}\p{Zl}\p{Zp}\s]+"""), " ").trim()
         val cut = if (one.length <= NAME_LENGTH) one else one.take(NAME_LENGTH).let { if (it.last().isHighSurrogate()) it.dropLast(1) else it }
         return cut.takeIf { it.any(Char::isLetterOrDigit) || it.any(Char::isSurrogate) }
     }

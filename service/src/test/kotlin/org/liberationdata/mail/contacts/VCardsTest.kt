@@ -2,6 +2,7 @@ package org.liberationdata.mail.contacts
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
 
 /** What Mail takes from a card, in the forms address books write them. Everyone in them is made up. */
@@ -57,6 +58,20 @@ class VCardsTest {
         assertNull(card("EMAIL:a@example.org")!!.name)
         assertEquals(200, card("FN:" + "x".repeat(9_000))!!.name!!.length)
         assertEquals("a b", card("FN:a\u0000\u0007 \tb")!!.name)
+    }
+
+    @Test
+    fun `half a character, or a line break of another kind, is in no name`() {
+        // Cut in the middle of an emoji, at the longest a line may be.
+        val c = card("NICKNAME:" + "a".repeat(3_980) + ",Bo ${"\uD83D\uDC4B".repeat(20)}", "EMAIL:bo@example.org")!!
+        for (n in listOf(c.name!!) + c.aliases) assertFalse(Regex("\\p{Cs}").containsMatchIn(n), n)
+        assertEquals("Ada Berg", card("FN:Ada\u2028\u2029Berg")!!.name)
+    }
+
+    @Test
+    fun `one vast card is read only so far`() {
+        val text = "BEGIN:VCARD\nFN:Ada\nEMAIL:ada@example.org\n" + "EMAIL:x\n".repeat(2_000_000) + "EMAIL:last@example.org\nEND:VCARD"
+        assertEquals(Card("Ada", emails = listOf("ada@example.org")), VCards.parse(text))
     }
 
     @Test

@@ -10,6 +10,8 @@ import java.net.http.HttpRequest
 import java.net.http.HttpResponse
 import java.nio.ByteBuffer
 import java.time.Duration
+import java.time.Instant
+import java.time.format.DateTimeFormatter
 import java.util.Base64
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CompletionStage
@@ -60,7 +62,7 @@ class CardDavPlace internal constructor(val name: String, val starts: List<URI>,
  * Why address books couldn't be read. The message says no more than the kind: never an address, a URL (they hold user
  * ids), the server's own words or the password.
  */
-class CardDavException(val kind: Kind, message: String, /** How long the server asked to be left alone, if it did. */ val retryAfterMillis: Long? = null) : IOException(message) {
+open class CardDavException(val kind: Kind, message: String, /** How long the server asked to be left alone, if it did. */ val retryAfterMillis: Long? = null) : IOException(message) {
     enum class Kind {
         /** It turned the sign-in down: not asked again until that changes. */
         REFUSED,
@@ -70,6 +72,9 @@ class CardDavException(val kind: Kind, message: String, /** How long the server 
         TROUBLE,
     }
 }
+
+/** An answer that came and can't be read, whatever was asked: [tooLarge], or not the XML it should be. */
+internal class BadAnswer(message: String, val tooLarge: Boolean = false) : CardDavException(Kind.TROUBLE, message)
 
 /** An address book as last read: the server's marks for "nothing changed since", and its cards by their place in it. */
 data class KeptBook(val ctag: String? = null, val token: String? = null, val cards: Map<String, KeptCard> = emptyMap())
@@ -97,7 +102,7 @@ class DavHttp(private val within: Duration = Duration.ofSeconds(60), private val
             val r = sent.get(within.toMillis(), TimeUnit.MILLISECONDS)
             return Answer(r.statusCode(), r.headers().firstValue("Location").orElse(null), r.headers().firstValue("Retry-After").orElse(null), r.body())
         } catch (e: ExecutionException) {
-            if (generateSequence(e.cause) { it.cause }.any { it is TooLarge }) throw CardDavException(CardDavException.Kind.TROUBLE, "an answer too large")
+            if (generateSequence(e.cause) { it.cause }.any { it is TooLarge }) throw BadAnswer("an answer too large", tooLarge = true)
             throw CardDavException(CardDavException.Kind.UNREACHABLE, "no answer (${e.cause?.javaClass?.simpleName})")
         } catch (_: TimeoutException) {
             throw CardDavException(CardDavException.Kind.UNREACHABLE, "no answer in time")
@@ -156,6 +161,8 @@ internal class Element(val name: String) {
 internal object DavXml {
     private const val DEEPEST = 32
     private const val MOST_ELEMENTS = 1_500_000
+    /** Each element keeps its name with its namespace: none asked for is near this long. */
+    private const val LONGEST_NAME = 200
     private val factory = XMLInputFactory.newDefaultFactory().apply {
         setProperty(XMLInputFactory.SUPPORT_DTD, false)
         setProperty(XMLInputFactory.IS_SUPPORTING_EXTERNAL_ENTITIES, false)
@@ -174,7 +181,7 @@ internal object DavXml {
                     XMLStreamConstants.DTD, XMLStreamConstants.ENTITY_REFERENCE, XMLStreamConstants.ENTITY_DECLARATION -> throw nonsense()
                     XMLStreamConstants.START_ELEMENT -> {
                         val e = Element("${r.namespaceURI.orEmpty()} ${r.localName}")
-                        if (open.isEmpty() && e.name != Dav.MULTISTATUS || open.size >= DEEPEST || ++elements > MOST_ELEMENTS) throw nonsense()
+                        if (open.isEmpty() && e.name != Dav.MULTISTATUS || e.name.length > LONGEST_NAME || open.size >= DEEPEST || ++elements > MOST_ELEMENTS) throw nonsense()
                         open += e
                     }
                     XMLStreamConstants.CHARACTERS, XMLStreamConstants.CDATA -> open.lastOrNull()?.takeIf { open.size > 1 }?.text?.append(r.textCharacters, r.textStart, r.textLength)
@@ -194,7 +201,7 @@ internal object DavXml {
         }
     }
 
-    private fun nonsense() = CardDavException(CardDavException.Kind.TROUBLE, "an answer that isn't what was asked for")
+    fun nonsense(): CardDavException = BadAnswer("an answer that isn't what was asked for")
 }
 
 private object Dav {
@@ -224,6 +231,8 @@ class CardDav(private val place: CardDavPlace, user: String, password: String, p
     private val until = clock() + LONGEST.toMillis()
     /** Whole cards are asked for, as the server gives nothing for only the lines Mail reads. */
     private var whole = false
+    /** Batches of cards read so far. */
+    private var batches = 0
 
     /** A `response`: the resource, how it went, and the properties it has. */
     private class Item(val url: URI, val status: Int?, val props: Map<String, Element>)
@@ -282,8 +291,8 @@ class CardDav(private val place: CardDavPlace, user: String, password: String, p
     }
 
     private fun book(b: Item, before: KeptBook, room: Int, save: (KeptBook) -> Unit): KeptBook {
-        val ctag = b.props[Dav.CTAG]?.text?.trim()?.toString()?.ifEmpty { null }
-        val token = b.props[Dav.TOKEN]?.text?.trim()?.toString()?.ifEmpty { null }
+        val ctag = mark(b.props[Dav.CTAG])
+        val token = mark(b.props[Dav.TOKEN])
         if (token != null && token == before.token || token == null && ctag != null && ctag == before.ctag) return before
         if (before.token != null) {
             try {
@@ -322,17 +331,32 @@ class CardDav(private val place: CardDavPlace, user: String, password: String, p
         throw trouble("too many changes")
     }
 
-    private fun inside(i: Item, book: URI) = key(i.url).let { it.startsWith(key(book)) && it != key(book) } && i.props[Dav.TYPE]?.child(Dav.COLLECTION) == null
-    private fun etag(i: Item) = i.props[Dav.ETAG]?.text?.trim()?.toString()?.ifEmpty { null }
+    private fun inside(i: Item, book: URI) = key(i.url).let { it.startsWith(key(book)) && it != key(book) && it.length <= LONGEST_MARK } && i.props[Dav.TYPE]?.child(Dav.COLLECTION) == null
+    private fun etag(i: Item) = mark(i.props[Dav.ETAG])
+    /** One of the server's marks; one too long to keep is as none, and what it marks is read each time. */
+    private fun mark(e: Element?): String? = e?.text?.trim()?.toString()?.takeIf { it.length in 1..LONGEST_MARK }
 
     /** [from], with the cards [of] read, a batch at a time, each batch saved. */
     private fun fetched(book: URI, from: KeptBook, of: List<Item>, save: (KeptBook) -> Unit): KeptBook {
         val cards = LinkedHashMap(from.cards)
         for (batch in of.chunked(BATCH)) {
-            for ((i, kept) in batch(book, batch)) if (kept == null) cards.remove(key(i.url)) else cards[key(i.url)] = kept
+            for ((i, kept) in readable(book, batch)) if (kept == null) cards.remove(key(i.url)) else cards[key(i.url)] = kept
             save(from.copy(cards = LinkedHashMap(cards)))
         }
         return from.copy(cards = cards)
+    }
+
+    /**
+     * [batch], in halves when its answer can't be read, down to the card that makes it so (a vast one, or one whose text
+     * breaks the XML around it), which is left out until it changes. Throws when none of several can be read: that is the
+     * server's doing, not a card's.
+     */
+    private fun readable(book: URI, of: List<Item>): List<Pair<Item, KeptCard?>> = try {
+        batch(book, of).also { batches++ }
+    } catch (e: BadAnswer) {
+        val before = batches
+        if (of.size == 1) listOf(of.single() to KeptCard(etag(of.single())))
+        else of.chunked((of.size + 1) / 2).flatMap { readable(book, it) }.also { if (batches == before) throw e }
     }
 
     private fun batch(book: URI, of: List<Item>): List<Pair<Item, KeptCard?>> {
@@ -341,7 +365,7 @@ class CardDav(private val place: CardDavPlace, user: String, password: String, p
             val asked = try {
                 cards(book, of, LINES)
             } catch (e: CardDavException) {
-                if (e.kind != CardDavException.Kind.TROUBLE || e.retryAfterMillis != null) throw e
+                if (e.kind != CardDavException.Kind.TROUBLE || e.retryAfterMillis != null || (e as? BadAnswer)?.tooLarge == true) throw e
                 null
             }
             if (asked != null && some(asked)) return asked
@@ -379,26 +403,33 @@ class CardDav(private val place: CardDavPlace, user: String, password: String, p
                 401 -> throw CardDavException(CardDavException.Kind.REFUSED, "HTTP 401")
                 // Finding the way in, this is an answer to who asks; later, to what is asked (a token no longer good).
                 403 -> throw CardDavException(if (signingIn) CardDavException.Kind.REFUSED else CardDavException.Kind.TROUBLE, "HTTP 403")
-                429, 503 -> throw CardDavException(CardDavException.Kind.TROUBLE, "HTTP ${a.status}", (a.retryAfter?.trim()?.toLongOrNull()?.coerceIn(0, 86_400) ?: 0) * 1000)
+                429, 503 -> throw CardDavException(CardDavException.Kind.TROUBLE, "HTTP ${a.status}", retryAfter(a.retryAfter?.trim().orEmpty()))
                 else -> throw trouble("HTTP ${a.status}")
             }
         }
         throw trouble("too many redirects")
     }
 
+    /** In millis, at most a day: seconds, or a date (RFC 9110 §10.2.3); 0: neither. */
+    private fun retryAfter(said: String): Long =
+        (said.toLongOrNull()?.coerceIn(0, 86_400)?.times(1000) ?: runCatching { Instant.from(DateTimeFormatter.RFC_1123_DATE_TIME.parse(said)).toEpochMilli() - clock() }.getOrDefault(0)).coerceIn(0, 86_400_000)
+
     private fun answer(url: URI, body: ByteArray): Answer {
         val items = ArrayList<Item>()
         var token: String? = null
         var more = false
         DavXml.multistatus(body) { e ->
-            if (e.name == Dav.TOKEN) token = e.text.trim().toString().ifEmpty { null }
+            if (e.name == Dav.TOKEN) token = mark(e)
             if (e.name != Dav.RESPONSE) return@multistatus
             val status = e.child(Dav.STATUS)?.let(::status)
             val props = HashMap<String, Element>()
             for (p in e.all("DAV: propstat")) if (p.child(Dav.STATUS)?.let(::status).let { it == null || it in 200..299 }) p.child("DAV: prop")?.children?.forEach { props[it.name] = it }
             // Sync says a page ended early on the address book itself, with 507.
             if (status == 507) more = true
-            else for (h in e.all(Dav.HREF)) runCatching { resolve(url, h.text.toString()) }.getOrNull()?.let { items += Item(it, status, props) }
+            else for (h in e.all(Dav.HREF)) runCatching { resolve(url, h.text.toString()) }.getOrNull()?.let {
+                if (items.size >= MOST_ITEMS) throw DavXml.nonsense()
+                items += Item(it, status, props)
+            }
         }
         return Answer(url, items, token, more)
     }
@@ -416,6 +447,10 @@ class CardDav(private val place: CardDavPlace, user: String, password: String, p
         const val BATCH = 50
         /** iCloud's own most. */
         const val MOST_CARDS = 50_000
+        /** Places in one answer: every card there can be, and as many gone. */
+        private const val MOST_ITEMS = 2 * MOST_CARDS
+        /** A place, an etag, a ctag or a token: each is kept. */
+        private const val LONGEST_MARK = 2_000
         private const val MOST_BOOKS = 20
         private const val MOST_REDIRECTS = 5
         private const val MOST_PAGES = 1_000

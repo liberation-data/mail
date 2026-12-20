@@ -81,12 +81,12 @@ class AddressBooks(
         synchronized(lock) { readers.remove(id) }?.stop()
     }
 
-    /** [id] was signed in to again: what the provider turned down before may be taken now. [start] it after. */
+    /** [id] was signed in to again: what the provider turned down before may be taken now. [start] it after. Never throws: the mail's sign-in goes on. */
     fun signedIn(id: String) {
         stop(id)
         synchronized(lock) {
             val kept = account(id).kept
-            if (kept.refused) keep(id, kept.copy(refused = false))
+            if (kept.refused) runCatching { keep(id, kept.copy(refused = false)) }.onFailure { log("An account's contacts couldn't be kept (${it.javaClass.simpleName})") }
         }
     }
 
@@ -95,7 +95,10 @@ class AddressBooks(
         stop(id)
         synchronized(lock) {
             accounts.remove(id)
-            Files.deleteIfExists(file(id))
+            val file = file(id)
+            Files.deleteIfExists(file)
+            // And what a write cut off by the computer stopping left of them ([OwnerOnly.write]).
+            if (Files.isDirectory(folder)) Files.newDirectoryStream(folder, ".${file.fileName.toString().substringBefore('.')}-*.tmp").use { it.forEach(Files::deleteIfExists) }
         }
     }
 

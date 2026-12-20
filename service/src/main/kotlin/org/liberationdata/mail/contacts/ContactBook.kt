@@ -44,7 +44,7 @@ data class Suggestion(val name: String?, val email: String, val saved: Boolean =
 class ContactBook(private val sources: List<ContactSource>) {
     /** An address, with [of], all that the sources know of it. */
     private class Entry(val email: String, val of: List<Contact>) {
-        /** Their name in an address book: always the one shown. */
+        /** Their name in an address book: the one shown, but where another there has the address too and was typed. */
         val saved = of.firstOrNull { it.saved && it.names.isNotEmpty() }?.names?.first()
         val names = (listOfNotNull(saved) + of.flatMap { it.names }).distinct()
         val aliases = of.flatMap { it.aliases }.distinct()
@@ -61,7 +61,10 @@ class ContactBook(private val sources: List<ContactSource>) {
             val i = called.indexOfFirst { name -> left.all(name::holds) }
             if (i < 0) return null
             val found = (names + aliases)[i]
-            return if (saved == null) Suggestion(found, email) else Suggestion(saved, email, true, foundBy = found.takeIf { it != saved })
+            if (saved == null) return Suggestion(found, email)
+            // Two in the address book may share an address (a family's): the one who was typed, not the other.
+            val name = of.firstOrNull { it.saved && it.names.isNotEmpty() && (found in it.names || found in it.aliases) }?.names?.first() ?: saved
+            return Suggestion(name, email, true, foundBy = found.takeIf { it != name })
         }
 
         /** Written to, or in an address book: above those only heard from. */

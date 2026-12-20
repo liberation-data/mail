@@ -49,7 +49,7 @@ describe('an account’s contacts', () => {
   it('has one switch, on the account that has some, saying what is read and where it stays', async () => {
     const toggle = await open()
     expect(toggle.getAttribute('aria-checked') ?? String((toggle as HTMLInputElement).checked)).toBe('true')
-    expect(document.body.textContent).toContain('Mail reads names and email addresses from iCloud and keeps them on this computer. It never changes them in iCloud. Turning it off deletes the copy here.')
+    expect(document.body.textContent).toContain('Mail reads names, organisations and email addresses from iCloud and keeps them on this computer. It never changes them in iCloud. Turning it off deletes the copy here.')
     fireEvent.click(toggle)
     await waitFor(() => expect(puts).toEqual([{ url: '/api/accounts/imap%3Aada%40example.org', body: { contacts: false } }]))
     await waitFor(() => expect(toggle.getAttribute('aria-checked') ?? String((toggle as HTMLInputElement).checked)).toBe('false'))

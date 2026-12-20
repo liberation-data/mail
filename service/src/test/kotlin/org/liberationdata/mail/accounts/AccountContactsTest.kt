@@ -120,6 +120,19 @@ class AccountContactsTest {
     }
 
     @Test
+    fun `people left from before are gone at start where they aren't wanted`() {
+        contacts.put("1.vcf", "Tess", "tess@elsewhere.example")
+        accounts.startAll()
+        until("the address book") { people("tess").size == 1 }
+        // Switched off, and Mail stopped before they were removed; or now signed in to at another server.
+        accounts.addressBooks!!.stop(id)
+        accounts.preferences.update { it.copy(contactsOff = setOf(id)) }
+        accounts.startAll()
+        assertEquals(emptyList(), people("tess"))
+        assertEquals(emptyList(), folder.listDirectoryEntries())
+    }
+
+    @Test
     fun `contacts refused or failing change nothing of the mail's sign-in`() {
         contacts.password = "another"
         accounts.startAll()

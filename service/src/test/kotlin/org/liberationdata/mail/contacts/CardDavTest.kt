@@ -144,6 +144,59 @@ class CardDavTest {
     }
 
     @Test
+    fun `one card too large, or that breaks its answer, is left out alone`() {
+        val s = fake()
+        (1..60).forEach { s.put("$it.vcf", "Person $it", "p$it@example.org") }
+        s.put("7.vcf", "Person\u0001 7", "p7@example.org")
+        s.put("55.vcf", "BEGIN:VCARD\nFN:Vast\nNOTE:${"x".repeat(33 * 1024 * 1024)}\nEND:VCARD")
+        val first = read(s)
+        assertEquals((1..60).filter { it != 7 && it != 55 }.map { "Person $it" }.toSet(), names(first).toSet())
+        // Nor are they asked for again until they change; one that breaks later holds up no other change.
+        s.kinds()
+        assertEquals(first, read(s, first))
+        assertEquals(3, s.kinds().size)
+        s.put("8.vcf", "Person\u0001 8", "p8@example.org")
+        assertEquals(57, names(read(s, first)).size)
+        // Beside a card that is no person's, too.
+        s.put("8.vcf", "BEGIN:VCARD\nFN:Choir\nKIND:group\nEND:VCARD")
+        s.put("9.vcf", "Person\u0001 9", "p9@example.org")
+        assertEquals(56, names(read(s, first)).size)
+        // Nothing at all that can be read is the server's trouble, and forgets no one.
+        s.put("1.vcf", "Person One", "p1@example.org")
+        s.put("2.vcf", "Person Two", "p2@example.org")
+        s.answer = { a -> if ("multiget" in a.body) FakeCardDav.Reply(207, "<html>") else null }
+        fails(CardDavException.Kind.TROUBLE) { read(s, first) }
+    }
+
+    @Test
+    fun `marks and places of any length, and any number of them, are not kept`() {
+        val s = fake()
+        s.put("1.vcf", "Ada", "ada@example.org")
+        val long = "x".repeat(100_000)
+        s.answer = { a ->
+            when {
+                a.path == s.homePath -> FakeCardDav.multi(FakeCardDav.item(s.book, "<D:resourcetype><C:addressbook/></D:resourcetype><S:getctag>$long</S:getctag><D:sync-token>$long</D:sync-token>"))
+                a.path == s.book && a.method == "PROPFIND" -> FakeCardDav.multi(FakeCardDav.item(s.book, "") + FakeCardDav.item("${s.book}1.vcf", "<D:getetag>$long</D:getetag>") + FakeCardDav.item(s.book + long, "<D:getetag>1</D:getetag>"))
+                "multiget" in a.body -> FakeCardDav.multi(FakeCardDav.item("${s.book}1.vcf", "<D:getetag>$long</D:getetag><C:address-data>BEGIN:VCARD\nFN:Ada\nEMAIL:ada@example.org\nEND:VCARD</C:address-data>"))
+                else -> null
+            }
+        }
+        assertEquals(mapOf(s.book to KeptBook(cards = mapOf("${s.book}1.vcf" to KeptCard(card = Card("Ada", emails = listOf("ada@example.org")))))), read(s))
+        s.answer = { FakeCardDav.multi("<D:response>" + "<D:href>/a</D:href>".repeat(1_000_000) + "</D:response>") }
+        assertEquals("an answer that isn't what was asked for", fails(CardDavException.Kind.TROUBLE) { read(s) }.message)
+    }
+
+    @Test
+    fun `a server's date to ask again after is kept to, as its seconds are`() {
+        val s = fake()
+        val at = java.time.ZonedDateTime.now(java.time.ZoneOffset.UTC).plusHours(2)
+        s.answer = { FakeCardDav.Reply(429, headers = mapOf("Retry-After" to java.time.format.DateTimeFormatter.RFC_1123_DATE_TIME.format(at))) }
+        assertTrue(fails(CardDavException.Kind.TROUBLE) { read(s) }.retryAfterMillis!! in 7_100_000..7_200_000)
+        s.answer = { FakeCardDav.Reply(429, headers = mapOf("Retry-After" to "soon")) }
+        assertEquals(0, fails(CardDavException.Kind.TROUBLE) { read(s) }.retryAfterMillis)
+    }
+
+    @Test
     fun `a password turned down is told at once, and offered once`() {
         val s = fake()
         fails(CardDavException.Kind.REFUSED) { read(s, password = "wrong") }

@@ -418,7 +418,7 @@ export const contactsPlace = (a: Pick<AccountJson, 'provider' | 'service'>) => p
 
 /** Under an account's "Suggest people" switch: what is read, and where it stays. */
 export const contactsHelp = (a: Pick<AccountJson, 'provider' | 'service'>): string =>
-  `Mail reads names and email addresses from ${contactsPlace(a)} and keeps them on this computer. It never changes them in ${contactsPlace(a)}. Turning it off deletes the copy here.`
+  `Mail reads names, organisations and email addresses from ${contactsPlace(a)} and keeps them on this computer. It never changes them in ${contactsPlace(a)}. Turning it off deletes the copy here.`
 
 /** Why an account's contacts can't be read, and what to do; null when they can, or its mail's own sign-in is the trouble ([signInProblem]). */
 export function contactsProblem(a: AccountJson): string | null {

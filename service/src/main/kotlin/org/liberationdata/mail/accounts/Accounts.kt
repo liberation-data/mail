@@ -502,7 +502,8 @@ class Accounts(
         run = AccountRun(id, entry.email, engine, content, outbox, ImapChanges(connection, store, id, log, syncSoon = { syncNow.offer(Unit) }), syncNow, everyMillis, log, onStop = { imapOutbox.finish(it); connection.end() }, refused = { connection.refused }, sendRefused = { imapOutbox.refused }, idle = idle, afterSync = imapOutbox::fileWaiting, startAfter = { firstPages.await(it) }, newMail = newMail, drafts = drafts, stateChanged = tellAccount(id))
         runs[id] = run
         run.start(sync)
-        if (contactsOf(entry)?.on == true) readContacts(entry)
+        // Not wanted: nor are any left from before (switched off as Mail was stopped; signed in to at another server now).
+        if (contactsOf(entry)?.on == true) readContacts(entry) else dropPeople(id)
     }
 
     /** [entry]'s people read from its address books, with the password its mail has. Never while its mail's was turned down. */
@@ -714,8 +715,12 @@ class Accounts(
 
     /** Signing out goes on whatever happens to the file. */
     private fun forgetContacts(id: String) {
-        runCatching { addressBooks?.forget(id) }.onFailure { log("An account's contacts couldn't be removed (${it.javaClass.simpleName})") }
+        dropPeople(id)
         if (id in preferences.get().contactsOff) preferences.update { it.copy(contactsOff = it.contactsOff - id) }
+    }
+
+    private fun dropPeople(id: String) {
+        runCatching { addressBooks?.forget(id) }.onFailure { log("An account's contacts couldn't be removed (${it.javaClass.simpleName})") }
     }
 
     private fun forget(id: String) {

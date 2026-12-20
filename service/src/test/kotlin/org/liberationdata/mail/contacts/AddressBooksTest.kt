@@ -109,6 +109,9 @@ class AddressBooksTest {
         b.begin()
         until("the first reading") { b.names() == listOf("Ada") }
         b.stop(id)
+        // What a write cut off by the computer stopping leaves.
+        val file = folder.listDirectoryEntries().single()
+        folder.resolve(".${file.fileName.toString().substringBefore('.')}-123.tmp").writeText("Ada")
         server.put("2.vcf", "Bo", "bo@example.org")
         val asked = CountDownLatch(1)
         val go = CountDownLatch(1)
@@ -144,6 +147,17 @@ class AddressBooksTest {
         again.begin()
         until("the new password") { again.names() == listOf("Ada") }
         assertEquals(1, told.get())
+    }
+
+    @Test
+    fun `signing in again goes on where the folder can't be written to`() {
+        val b = books()
+        b.begin("old")
+        until("the refusal") { b.problem(id) == "refused" }
+        folder.toFile().deleteRecursively()
+        folder.writeText("in the way")
+        b.signedIn(id)
+        assertNull(b.problem(id))
     }
 
     @Test

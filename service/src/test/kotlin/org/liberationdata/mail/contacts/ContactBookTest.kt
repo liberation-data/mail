@@ -118,6 +118,22 @@ class ContactBookTest {
     }
 
     @Test
+    fun `two in the address book with one address are each shown by their own name`() {
+        val book = ContactBook(listOf(
+            source(saved("Ada Berg", "family@example.org"), saved("Bo Berg", "family@example.org", aliases = listOf("Bosse"))),
+            source(who("The Bergs", "family@example.org")),
+        ))
+        fun found(typed: String) = book.suggest(typed, all, me, now = now)
+        val ada = Suggestion("Ada Berg", "family@example.org", saved = true)
+        val bo = ada.copy(name = "Bo Berg")
+        assertEquals(listOf(ada), found("ada"))
+        assertEquals(listOf(bo), found("bo"))
+        assertEquals(listOf(bo.copy(foundBy = "Bosse")), found("bosse"))
+        assertEquals(listOf(ada.copy(foundBy = "The Bergs")), found("bergs"))
+        assertEquals(listOf(ada), found("family@"))
+    }
+
+    @Test
     fun `a source's new list is seen at once`() {
         var held = listOf(who("Ada", "ada@example.org"))
         val book = ContactBook(listOf(object : ContactSource { override fun people(accounts: Set<String>) = held }))
