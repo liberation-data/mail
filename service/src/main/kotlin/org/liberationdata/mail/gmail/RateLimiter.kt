@@ -1,62 +1,90 @@
 package org.liberationdata.mail.gmail
 
 /**
- * A token bucket of Gmail quota units, refilled at a rate that adapts: Gmail allows 250 units a second per user
- * (messages.get costs 5, messages.list 5, history.list 2, labels.list 1), but turns a pool away well below that when
- * it is bursty. So the rate starts at [unitsPerSecond], is cut by [slowDown] after each rate-limit answer, and creeps
- * back up by [speedUp] after each success, never above [unitsPerSecond] nor below [minimum]. [pause] stops every
- * caller for a while, so the pool backs off together rather than one request at a time.
+ * A token bucket of Gmail quota units ([GmailCall]), refilled at a rate that adapts: it starts at [unitsPerSecond], is
+ * cut by [slowDown] after each rate-limit answer, and creeps back up by [speedUp] after each success, never above
+ * [unitsPerSecond] nor below [minimum]. [pause] stops every caller for a while, so the pool backs off together rather
+ * than one request at a time. Over any minute no more than [burst] + 60 × [unitsPerSecond] units are taken, unless one
+ * call costs more than [burst].
  *
- * An [urgent] caller (someone waiting on the screen: a thread being opened, a file being shown) goes first: while one
- * waits, the others don't take units, so it waits for the quota alone, not behind the background's queue.
+ * An urgent caller (someone waiting on the screen: a thread being opened, a file being shown) goes first: while one
+ * waits, the others don't take units. The others also go only while [kept] units are there, whatever their own cost,
+ * and one of them may then dip into those: an urgent caller finds the rest there, and doesn't wait behind the
+ * background's debt. Each kind goes in the order it came, so a dear call isn't passed over for cheap ones.
  */
 class RateLimiter(
     private val unitsPerSecond: Double,
     minimum: Double = 25.0,
     private val burst: Double = unitsPerSecond,
+    private val kept: Double = 0.0,
     private val nanoTime: () -> Long = System::nanoTime,
     private val sleep: (Long) -> Unit = { Thread.sleep(it) },
 ) {
+    init {
+        require(kept <= burst) { "the bucket holds $burst units, so $kept can't be kept" }
+    }
+
     /** Never above the most: a project held below 25 units a second (MAIL_GMAIL_UNITS) stays there. */
     private val minimum = minOf(minimum, unitsPerSecond)
     @Volatile var rate = unitsPerSecond
         private set
-    private var units = burst
+    /** Units in hand, as of the last call; below 0 is a debt. */
+    internal var units = burst
+        @Synchronized get
+        private set
     private var last = nanoTime()
     private var pausedUntil = 0L
-    private val urgentWaiting = java.util.concurrent.atomic.AtomicInteger()
+    /** Who waits, in the order they came: the urgent callers, and the rest. */
+    private val waiting = ArrayDeque<Any>()
+    private val background = ArrayDeque<Any>()
 
     /** Waits until [cost] units are there, and takes them; an [urgent] caller ahead of any other. */
-    fun acquire(cost: Int, urgent: Boolean = false) {
-        if (urgent) urgentWaiting.incrementAndGet()
+    fun acquire(cost: Int, urgent: Boolean = false) = take(cost, Long.MAX_VALUE) { urgent }
+
+    /** As above, for a caller that can become [urgent] while it waits: someone may come to want what it fetches. */
+    fun acquire(cost: Int, urgent: () -> Boolean) = take(cost, LOOK_MILLIS, urgent)
+
+    private fun take(cost: Int, look: Long, urgent: () -> Boolean) {
+        val place = Any()
         try {
-            take(cost, urgent)
+            while (true) {
+                val ahead = urgent()
+                val wait = tryTake(cost, ahead, place)
+                if (wait == 0L) return
+                sleep(if (ahead) wait else minOf(wait, look))
+            }
         } finally {
-            if (urgent) urgentWaiting.decrementAndGet()
+            synchronized(this) { leave(place) }
         }
     }
 
-    private fun take(cost: Int, urgent: Boolean) {
-        // A call that costs more than the bucket holds (messages.send's 100) waits for a full bucket and overdraws it,
-        // so the units it took are still waited for by whoever comes next; waiting for [cost] would wait forever.
-        val need = minOf(cost.toDouble(), burst)
-        while (true) {
-            val wait: Long
-            synchronized(this) {
-                val now = nanoTime()
-                units = minOf(burst, units + (now - last) / 1e9 * rate)
-                last = now
-                val yielding = !urgent && urgentWaiting.get() > 0
-                if (now >= pausedUntil && units >= need && !yielding) {
-                    units -= cost
-                    return
-                }
-                val forUnits = if (units >= need) 0L else ((need - units) / rate * 1000).toLong() + 1
-                val forPause = if (now < pausedUntil) (pausedUntil - now) / 1_000_000 + 1 else 0L
-                wait = maxOf(forUnits, forPause, if (yielding) 20L else 0L)
-            }
-            sleep(wait)
+    /** Takes [cost] units if it may now (0), else keeps its [place] and gives the milliseconds to wait before asking again. */
+    @Synchronized
+    private fun tryTake(cost: Int, urgent: Boolean, place: Any): Long {
+        // A call that costs more than the bucket holds waits for a full bucket and overdraws it, so the units it took
+        // are still waited for by whoever comes next; waiting for [cost] would wait forever.
+        val own = minOf(cost.toDouble(), burst)
+        val need = if (urgent) own else maxOf(own, kept)
+        val now = nanoTime()
+        units = minOf(burst, units + (now - last) / 1e9 * rate)
+        last = now
+        if (urgent) background.remove(place)
+        val line = if (urgent) waiting else background
+        if (place !in line) line += place
+        val first = line.first() === place && (urgent || waiting.isEmpty())
+        if (first && now >= pausedUntil && units >= need) {
+            units -= cost
+            leave(place)
+            return 0L
         }
+        val forUnits = if (units >= need) 0L else ((need - units) / rate * 1000).toLong() + 1
+        val forPause = if (now < pausedUntil) (pausedUntil - now) / 1_000_000 + 1 else 0L
+        return maxOf(forUnits, forPause).let { if (first) it else minOf(maxOf(it, 1L), TURN_MILLIS) }
+    }
+
+    private fun leave(place: Any) {
+        waiting.remove(place)
+        background.remove(place)
     }
 
     /** A rate-limit answer: three quarters of the rate. */
@@ -75,7 +103,15 @@ class RateLimiter(
     @Synchronized
     fun pause(millis: Long) {
         pausedUntil = maxOf(pausedUntil, nanoTime() + millis * 1_000_000)
-        // Empty, but a debt (a send's overdraw) stays owed.
-        units = minOf(units, 0.0)
+        // Nothing in hand for the background, but what is kept for urgent callers stays, and so does a debt.
+        units = minOf(units, kept)
+    }
+
+    private companion object {
+        /** How often a caller behind another looks whether its turn has come. */
+        const val TURN_MILLIS = 20L
+
+        /** How often a waiting caller looks whether it has become urgent. */
+        const val LOOK_MILLIS = 100L
     }
 }

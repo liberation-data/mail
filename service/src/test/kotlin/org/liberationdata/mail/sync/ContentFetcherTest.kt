@@ -24,6 +24,7 @@ import kotlin.io.path.deleteRecursively
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -103,10 +104,10 @@ class ContentFetcherTest {
         ex.responseBody.use { it.write(bytes) }
     }
 
-    private fun fetcher(store: MailStore, index: SearchIndex? = null, batch: Int = 2, download: () -> Download = { Download.DEFAULT }, free: Long = Long.MAX_VALUE): ContentFetcher {
+    private fun fetcher(store: MailStore, index: SearchIndex? = null, batch: Int = 2, download: () -> Download = { Download.DEFAULT }, free: Long = Long.MAX_VALUE, limiter: RateLimiter = RateLimiter(1e6, burst = 1e6)): ContentFetcher {
         val token = dir.resolve("token.json")
         if (!Files.exists(token)) Files.writeString(token, """{"token":"t","refresh_token":"r","token_uri":"http://127.0.0.1:1/none","client_id":"c","client_secret":"s","expiry":"2999-01-01T00:00:00Z"}""")
-        val gmail = GmailClient(OAuthToken(token), RateLimiter(1e6, burst = 1e6), base = "http://127.0.0.1:${server.address.port}/gmail")
+        val gmail = GmailClient(OAuthToken(token), limiter, base = "http://127.0.0.1:${server.address.port}/gmail")
         return ContentFetcher(GmailContent(gmail), store, ContentFiles(dir.resolve("data")), index, concurrency = 2, batch = batch, log = {}, clock = { now }, download = download, freeSpace = { free })
     }
 
@@ -125,7 +126,27 @@ class ContentFetcherTest {
         val gmail = GmailClient(OAuthToken(token), RateLimiter(1e6, burst = 1e6), base = "http://127.0.0.1:${server.address.port}/gmail")
         val full = json.valueToTree<com.fasterxml.jackson.databind.JsonNode>(mapOf("payload" to Parts.part("", "text/plain", attachmentId = "att-flow", size = 9_000_000, headers = mapOf("Content-Type" to "text/plain; format=flowed"))))
         val m = org.liberationdata.mail.store.MessageNode(id = "x", account = acct, providerId = "mflow", threadId = "t")
-        assertEquals("One two.", GmailContent(gmail).content(m, full, urgent = false).text)
+        assertEquals("One two.", GmailContent(gmail).content(m, full) { false }.text)
+    }
+
+    @Test
+    fun `a message opened while the background has it waits for none of the rest, and is fetched once`() {
+        MailStore(dir.resolve("mail.db")).use { store ->
+            seed(store)
+            // Nothing comes back into the bucket to speak of: the background's first call goes, and its others would wait for hours.
+            fetcher(store, batch = 10, limiter = RateLimiter(0.01, burst = 1000.0, kept = 1000.0)).use { f ->
+                val batch = Thread { runCatching { f.backfill(acct) } }.apply { isDaemon = true; start() }
+                val until = System.currentTimeMillis() + 10_000
+                while (fullGets.isEmpty() && System.currentTimeMillis() < until) Thread.sleep(5)
+                // One of these waits for its quota, the others for a thread.
+                val opened = Thread { f.bodiesNow(ages.keys.map { Ids.message(acct, it) }) }.apply { isDaemon = true; start() }
+                opened.join(20_000)
+                assertFalse(opened.isAlive, "still waiting behind the background")
+                batch.join(10_000)
+                assertTrue(store.unbodied(acct, 10).isEmpty())
+                assertEquals(fullGets.toSet().size, fullGets.size)
+            }
+        }
     }
 
     @Test

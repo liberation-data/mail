@@ -25,6 +25,7 @@ import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -85,12 +86,13 @@ interface ContentSource {
     /**
      * [m]'s body and files from its MIME tree, as [Mime.walk] gives Gmail's (with no [MessageContent.pending] left:
      * every text part read), inline pictures marked. A file may come without its data, to fetch by [download]. Null
-     * when the provider no longer has the message; a [ContentRefusedException] when it won't give this one.
+     * when the provider no longer has the message; a [ContentRefusedException] when it won't give this one. [urgent]:
+     * whether someone is waiting for it, asked as it goes, since they may come to while it waits its turn.
      */
-    fun fetch(m: MessageNode, urgent: Boolean): MessageContent?
+    fun fetch(m: MessageNode, urgent: () -> Boolean): MessageContent?
 
     /** The bytes of [a], a file on [m]; null when the provider no longer has it. */
-    fun download(m: MessageNode, a: AttachmentNode, urgent: Boolean): ByteArray?
+    fun download(m: MessageNode, a: AttachmentNode, urgent: () -> Boolean): ByteArray?
 
     /** A word on the pace for the log, if the source has one. */
     fun pace(): String? = null
@@ -101,13 +103,13 @@ class ContentRefusedException(message: String) : RuntimeException(message)
 
 /** Bodies and files from Gmail (messages.get format=full and messages.attachments.get, both GETs). */
 class GmailContent(private val gmail: GmailClient) : ContentSource {
-    override fun fetch(m: MessageNode, urgent: Boolean): MessageContent? {
+    override fun fetch(m: MessageNode, urgent: () -> Boolean): MessageContent? {
         val full = gmail.messageFull(m.providerId, urgent) ?: return null
         return content(m, full, urgent)
     }
 
     /** A format=full answer with its large body parts fetched. */
-    internal fun content(m: MessageNode, full: JsonNode, urgent: Boolean): MessageContent {
+    internal fun content(m: MessageNode, full: JsonNode, urgent: () -> Boolean): MessageContent {
         val walked = Mime.walk(full.path("payload"))
         if (walked.pending.isEmpty()) return walked
         val texts = mutableListOf<String>().apply { walked.text?.let(::add) }
@@ -128,7 +130,7 @@ class GmailContent(private val gmail: GmailClient) : ContentSource {
      * Gmail's attachmentIds are not stable between fetches of a message; when the stored one no longer works, the
      * message is read again for a fresh one (by part id).
      */
-    override fun download(m: MessageNode, a: AttachmentNode, urgent: Boolean): ByteArray? {
+    override fun download(m: MessageNode, a: AttachmentNode, urgent: () -> Boolean): ByteArray? {
         a.providerAttachmentId?.let { id -> gmail.attachment(m.providerId, id, urgent)?.let { return it } }
         val full = gmail.messageFull(m.providerId, urgent) ?: return null
         val part = Mime.walk(full.path("payload")).attachments.firstOrNull { it.partId == a.partId } ?: return null
@@ -145,8 +147,9 @@ class GmailContent(private val gmail: GmailClient) : ContentSource {
  * [concurrency] requests at once, so the mail you look at first is ready first and a stopped run carries on where it
  * was; then it fetches ahead the files [download] asks for ([Preload]: the last three months by default), each with
  * its thumbnail ([Thumbs]). Someone waiting goes first: [bodiesNow] (a thread opened) and [fileNow] (a file opened) go
- * ahead of the background (on Gmail, [GmailClient]'s `urgent`), and a message the background is already fetching is
- * waited for rather than fetched twice. A file fetched because it was opened gets its thumbnail just after, on a
+ * ahead of the background (on Gmail, [GmailClient]'s `urgent`). A message the background has taken is fetched once all
+ * the same: opened while it waits in the batch it goes at once instead, and opened while it is being fetched, that fetch
+ * becomes urgent ([InFlight]). A file fetched because it was opened gets its thumbnail just after, on a
  * thread of its own, so the person waiting for it isn't kept.
  */
 class ContentFetcher(
@@ -184,7 +187,9 @@ class ContentFetcher(
     private val pool: ExecutorService = Executors.newFixedThreadPool(concurrency)
     /** Someone's waiting: their own threads, so they never queue behind a background batch. */
     private val urgentPool: ExecutorService = Executors.newFixedThreadPool(concurrency)
-    private val inFlight = ConcurrentHashMap<String, CompletableFuture<MailStore.Content?>>()
+    private val inFlight = ConcurrentHashMap<String, InFlight>()
+    /** Files someone waits for, so the background's fetch of one of them becomes urgent. */
+    private val filesWanted: MutableSet<String> = ConcurrentHashMap.newKeySet()
     private val fileLocks = ConcurrentHashMap<String, Any>()
     private val wake = Semaphore(0)
     /** The oldest message time of the last background batch. */
@@ -265,21 +270,13 @@ class ContentFetcher(
     /** Fetches [messages], each once however many ask; returns each one's content, or null for none to be had. */
     private fun fetchAll(messages: List<MessageNode>, urgent: Boolean): Map<MessageNode, MailStore.Content?> {
         val futures = messages.associateWith { m ->
-            val mine = CompletableFuture<MailStore.Content?>()
+            val mine = InFlight()
             val theirs = inFlight.putIfAbsent(m.id, mine)
-            if (theirs != null) theirs
-            else {
-                (if (urgent) urgentPool else pool).submit {
-                    try {
-                        mine.complete(fetch(m, urgent))
-                    } catch (e: Throwable) {
-                        mine.completeExceptionally(e)
-                    } finally {
-                        inFlight.remove(m.id, mine)
-                    }
-                }
-                mine
-            }
+            val it = theirs ?: mine
+            if (urgent) it.wanted = true
+            // Theirs and not begun: it goes on the urgent threads too, and whichever comes to it first fetches it.
+            if (theirs == null || (urgent && !it.begun.get())) (if (urgent) urgentPool else pool).submit { it.fetch(m) }
+            it.content
         }
         return futures.mapValues { (m, f) ->
             try {
@@ -296,6 +293,25 @@ class ContentFetcher(
         }
     }
 
+    /** A message being fetched, or waiting in a batch to be; [wanted] once someone waits for it. */
+    private inner class InFlight {
+        val content = CompletableFuture<MailStore.Content?>()
+        val begun = AtomicBoolean()
+        @Volatile var wanted = false
+
+        /** Fetches [m], unless that has begun. */
+        fun fetch(m: MessageNode) {
+            if (!begun.compareAndSet(false, true)) return
+            try {
+                content.complete(fetch(m) { wanted })
+            } catch (e: Throwable) {
+                content.completeExceptionally(e)
+            } finally {
+                inFlight.remove(m.id, this)
+            }
+        }
+    }
+
     private fun save(results: Map<MessageNode, MailStore.Content?>) {
         val got = results.values.filterNotNull()
         store.saveContent(got)
@@ -306,7 +322,7 @@ class ContentFetcher(
     }
 
     /** One message's body and attachments; null when the provider no longer has it. */
-    internal fun fetch(m: MessageNode, urgent: Boolean): MailStore.Content? = source.fetch(m, urgent)?.let { content(m, it) }
+    internal fun fetch(m: MessageNode, urgent: () -> Boolean): MailStore.Content? = source.fetch(m, urgent)?.let { content(m, it) }
 
     /** The store's view of a walked message: the HTML and the files that came with it on disk. */
     internal fun content(m: MessageNode, walked: MessageContent): MailStore.Content {
@@ -388,7 +404,12 @@ class ContentFetcher(
     /** An attachment's file, fetched now if it isn't on disk; null when Gmail no longer has it. */
     fun fileNow(attachmentId: String): Pair<AttachmentNode, Path>? {
         val a = store.attachment(attachmentId) ?: return null
-        val path = fileOf(a, urgent = true) ?: return null
+        filesWanted += a.id
+        val path = try {
+            fileOf(a, urgent = true)
+        } finally {
+            filesWanted -= a.id
+        } ?: return null
         return a to path
     }
 
@@ -398,7 +419,7 @@ class ContentFetcher(
             val current = store.attachment(a.id) ?: return null
             current.localPath?.let(files::file)?.let { return it }
             val m = store.messages(listOf(a.messageId)).firstOrNull() ?: return null
-            val bytes = source.download(m, current, urgent)
+            val bytes = source.download(m, current) { urgent || a.id in filesWanted }
             if (bytes == null) {
                 store.markFileFailed(a.id)
                 return null

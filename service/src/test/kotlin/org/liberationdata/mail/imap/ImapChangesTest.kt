@@ -225,7 +225,7 @@ class ImapChangesTest {
         // The content fetcher read the message (its Inbox UID) from the store just before the change moved it.
         val before = store.messagesOf(listOf(t.id)).single()
         changes().apply(t.id, ThreadChange(mailbox = "archive"))
-        val content = ImapContent(connection, store, acct).fetch(before, urgent = false)
+        val content = ImapContent(connection, store, acct).fetch(before) { false }
         assertContains(assertNotNull(content, "not marked bodyless for good").text.orEmpty(), "The words of Fresh.")
     }
 
