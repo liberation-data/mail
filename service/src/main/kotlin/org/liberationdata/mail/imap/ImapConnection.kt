@@ -50,7 +50,9 @@ class ImapConnection(
 ) : AutoCloseable {
     private var store: IMAPStore? = null
     /** Closed for good ([end]). */
-    @Volatile private var ended = false
+    /** Whether it is closed for good ([end]): its account signed out of, or signed in to again. */
+    @Volatile var ended = false
+        private set
     /** A hash of the password the server last turned down, if it did. */
     @Volatile private var refusedPassword: Int? = null
     /** The server's last putting off of a sign-in, and when (System.nanoTime). */

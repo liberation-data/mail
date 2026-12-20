@@ -1,0 +1,93 @@
+package org.liberationdata.mail.store
+
+import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.nio.file.Path
+import java.nio.file.attribute.BasicFileAttributes
+import java.time.Duration
+
+/**
+ * Removes received mail's files that the store doesn't know: what a crash, or a disk that failed, left in `bodies/`,
+ * `files/` and `pictures/`. Run a while after the start, and on signing out ([org.liberationdata.mail.accounts.Accounts]).
+ *
+ * It may remove only what Mail can fetch again: those three folders hold received messages' HTML, attachments and
+ * thumbnails ([ContentFiles]), and senders' logos. What a person made is elsewhere and never looked at: a draft's and an
+ * unsent message's files are in `outgoing/` under names of their own ([OutgoingFiles]; a forwarded one is a second name for
+ * the same bytes, which stay), their words are in the database, as are the records of both. Of the three, only files
+ * named as [ContentFiles] names them are touched, never a link, nor anything in a folder that is one.
+ *
+ * None in use is taken for left over: a file is put in its place and recorded inside one [MailStore.alone], so the files are
+ * listed first, then the lock is taken once (what was being recorded is), and only then the store is read. One put there
+ * since has another identity or time, looked at again inside the lock before it goes. And none under [AGE] old goes, for
+ * another Mail on the same store (`mail-service bodies`), which this lock doesn't hold. Any other database in the
+ * folder might be a store with files here: then nothing is removed.
+ */
+class FileSweep(private val store: MailStore, private val files: ContentFiles, private val clock: () -> Long = System::currentTimeMillis) {
+    private class Found(val rel: String, val path: Path, val key: Any?, val at: Long)
+
+    /** Gives how many files went; null when another database is beside the store, and nothing was looked at. */
+    fun run(): Int? {
+        if (anotherStore()) return null
+        val before = clock() - AGE.toMillis()
+        val old = listed().filter { it.at < before }
+        if (old.isEmpty()) return 0
+        store.alone { }
+        val known = store.contentPaths()
+        var gone = 0
+        for (some in old.filter { it.rel !in known }.chunked(100)) store.alone {
+            for (f in some) if (unchanged(f) && runCatching { Files.deleteIfExists(f.path) }.getOrDefault(false)) gone++
+        }
+        return gone
+    }
+
+    private fun listed(): List<Found> {
+        val found = mutableListOf<Found>()
+        for ((folder, name) in NAMES) {
+            val top = files.root.resolve(folder)
+            for (sub in entries(top)) {
+                val two = sub.fileName.toString()
+                if (!TWO.matches(two)) continue
+                for (f in entries(sub)) {
+                    val n = f.fileName.toString()
+                    if (n.startsWith(ContentFiles.TEMP)) {
+                        if (files.isWriting(f)) continue
+                    } else if (!name.matches(n) || !n.startsWith(two)) continue
+                    val a = attributes(f) ?: continue
+                    found += Found("$folder/$two/$n", f, a.fileKey(), a.lastModifiedTime().toMillis())
+                }
+            }
+        }
+        return found
+    }
+
+    private fun unchanged(f: Found): Boolean = !files.isWriting(f.path) && attributes(f.path)?.let { it.fileKey() == f.key && it.lastModifiedTime().toMillis() == f.at } == true
+
+    /** A plain file's; null for anything else, a link included, and for one gone. */
+    private fun attributes(f: Path): BasicFileAttributes? =
+        runCatching { Files.readAttributes(f, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS) }.getOrNull()?.takeIf { it.isRegularFile }
+
+    private fun entries(dir: Path): List<Path> =
+        if (!Files.isDirectory(dir, LinkOption.NOFOLLOW_LINKS)) emptyList() else Files.newDirectoryStream(dir).use { it.toList() }
+
+    private fun anotherStore(): Boolean {
+        val ours = setOf(store.path.fileName.toString(), SEARCH)
+        return Files.newDirectoryStream(files.root).use { all ->
+            all.any { f -> f.fileName.toString() !in ours && Files.isRegularFile(f) && runCatching { Files.newInputStream(f).use { it.readNBytes(SQLITE.size) }.contentEquals(SQLITE) }.getOrDefault(true) }
+        }
+    }
+
+    companion object {
+        /** None younger goes: far longer than from a file's writing to its record. */
+        val AGE: Duration = Duration.ofMinutes(10)
+
+        /** The search index, beside the store. */
+        private const val SEARCH = "search.db"
+        private val SQLITE = "SQLite format 3\u0000".toByteArray()
+        private val TWO = Regex("[0-9a-f]{2}")
+        private val NAMES = mapOf(
+            ContentFiles.BODIES to Regex("[0-9a-f]{64}\\.html\\.gz"),
+            ContentFiles.FILES to Regex("[0-9a-f]{64}(\\.thumb\\.jpg)?"),
+            ContentFiles.PICTURES to Regex("[0-9a-f]{64}\\.svg"),
+        )
+    }
+}

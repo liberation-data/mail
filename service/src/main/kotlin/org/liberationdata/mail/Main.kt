@@ -37,6 +37,7 @@ import org.liberationdata.mail.search.SearchIndex
 import org.liberationdata.mail.store.Changes
 import org.liberationdata.mail.store.ContentFiles
 import org.liberationdata.mail.store.SnippetRepair
+import org.liberationdata.mail.store.FileSweep
 import org.liberationdata.mail.store.Thumbs
 import org.liberationdata.mail.store.MailStore
 import org.liberationdata.mail.store.OwnerOnly
@@ -196,6 +197,11 @@ fun main(args: Array<String>) {
                         .onFailure { say("Removing files no longer attached stopped: ${it.javaClass.simpleName}") }
                     Thread.sleep(24 * 60 * 60_000L)
                 }
+            }
+            // Received mail's files that a crash left and the store doesn't know: once, when those of the last run are old enough to go.
+            Thread.ofPlatform().daemon().name("file-sweep").priority(Thread.MIN_PRIORITY).start {
+                Thread.sleep(FileSweep.AGE.plusMinutes(5).toMillis())
+                accounts.sweepFiles()
             }
             // Fornax4j looked for again every 30 s: work held back for want of it goes on once it is found.
             val watch = ModelsWatch(models, found = modelWork::wake).start()

@@ -59,12 +59,14 @@ class SenderPictures(
             // mid-lookup keeps nothing; the lookup itself runs outside it, so turning it off never waits on the network.
             val copied = synchronized(this) {
                 if (!enabled()) return done
-                fromOtherAccount(account, domain, now)?.also(::save)
+                fromOtherAccount(account, domain, now)?.also { (node, svg) -> save(node, svg) }?.first
             }
             val node = copied ?: lookup(domain).let { outcome ->
+                // Cut off by signing out, it says nothing of the domain.
+                if (outcome == Outcome.Failed && stop()) return done
                 synchronized(this) {
                     if (!enabled()) return done
-                    keep(account, domain, outcome, clock()).also(::save)
+                    keep(account, domain, outcome, clock()).also { save(it, (outcome as? Outcome.Logo)?.svg) }
                 }
             }
             if (node.hash != null) logos++
@@ -80,16 +82,19 @@ class SenderPictures(
         files.delete(store.removePictures())
     }
 
-    private fun save(node: PictureNode) {
+    /** Keeps [node], its logo ([svg]) put in its place with it; nothing once the account is signed out of. */
+    private fun save(node: PictureNode, svg: ByteArray?): Unit = store.alone {
+        if (store.account(node.account) == null) return@alone
+        svg?.let { files.savePicture(node.account, node.domain, it) }
         store.savePicture(node)?.let { files.delete(listOf(it)) }
     }
 
     /** Another account's fresh lookup of [domain], copied for [account] (the logo too). */
-    private fun fromOtherAccount(account: String, domain: String, now: Long): PictureNode? {
+    private fun fromOtherAccount(account: String, domain: String, now: Long): Pair<PictureNode, ByteArray?>? {
         val other = store.picturesOf(domain).firstOrNull { it.account != account && it.expiresAt > now } ?: return null
         val svg = other.file?.let { files.file(it) }?.let { runCatching { Files.readAllBytes(it) }.getOrNull() }
         if (other.file != null && svg == null) return null
-        return node(account, domain, svg, other.checkedAt, other.expiresAt)
+        return node(account, domain, svg, other.checkedAt, other.expiresAt) to svg
     }
 
     private fun keep(account: String, domain: String, outcome: Outcome, at: Long): PictureNode = when (outcome) {
@@ -99,7 +104,7 @@ class SenderPictures(
     }
 
     private fun node(account: String, domain: String, svg: ByteArray?, checkedAt: Long, expiresAt: Long): PictureNode {
-        val file = svg?.let { files.savePicture(account, domain, it) }
+        val file = svg?.let { files.picturePath(account, domain) }
         return PictureNode(
             id = "$account|$domain",
             account = account,

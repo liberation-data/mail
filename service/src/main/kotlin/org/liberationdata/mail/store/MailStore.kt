@@ -61,6 +61,21 @@ class MailStore(private val file: Path) : AutoCloseable {
         result
     }
 
+    /**
+     * [block] with no write of anyone else's while it runs, in one transaction or several, or none: for what must go with
+     * a write and isn't the store's (a file put in its place, the search index), and for looking at something and writing by
+     * what was found. Signing out rests on this lock ([org.liberationdata.mail.accounts.Accounts]), and so does what is
+     * known of the files ([FileSweep]): every file is put in its place and recorded inside one such block. Nothing slow in
+     * it, never the network; a lock of an IMAP connection or of the senders' pictures is taken before it, never inside.
+     */
+    fun <T> alone(block: () -> T): T {
+        if (!lock.isHeldByCurrentThread) arriving?.invoke()
+        return lock.withLock(block)
+    }
+
+    /** For tests: run by a thread come to [alone] and not in it yet, so one can be kept there while something else happens. */
+    @Volatile internal var arriving: (() -> Unit)? = null
+
     private fun changed(kind: Changes.Kind, threads: Collection<String>) {
         val p = pending.get()
         if (p != null) p.getOrPut(kind) { HashSet() } += threads else changes.publish(kind, threads.toSet())
@@ -124,6 +139,18 @@ class MailStore(private val file: Path) : AutoCloseable {
         removeOutgoing(free)
         bodyFiles + files.distinct() + pictureFiles + free.map(OutgoingFiles::pathOf)
     }
+
+    /** Every file the store knows of beside it, received mail's and senders' pictures (not the files to send): as paths [ContentFiles] gives. */
+    fun contentPaths(): Set<String> {
+        val all = HashSet<String>()
+        for ((label, path) in listOf("Body" to "htmlFile", "Attachment" to "localPath", "Attachment" to "thumbPath", "Picture" to "file")) {
+            all += pm.query(QuerySpecification.withStatement("MATCH (n:$label) WHERE n.$path IS NOT NULL RETURN n.$path").transform(String::class.java))
+        }
+        return all
+    }
+
+    /** The database's file. */
+    internal val path: Path get() = file
 
     // ---- sends: how far each got ------------------------------------------------------------------------------------
 
@@ -708,11 +735,13 @@ class MailStore(private val file: Path) : AutoCloseable {
     /**
      * Joins the conversations of every stored message of [account] that has a Message-ID, [batch] at a time, each
      * batch in its own transaction: once per account, for mail linked before conversations were kept. Gives the count.
+     * Ends between batches once [stop] says so, the rest not done.
      */
-    fun joinStoredConversations(account: String, batch: Int = 500): Int {
+    fun joinStoredConversations(account: String, batch: Int = 500, stop: () -> Boolean = { false }): Int {
         var after = ""
         var n = 0
         while (true) {
+            if (stop()) return n
             val nodes = pm.query(
                 QuerySpecification.withStatement(
                     "MATCH (m:Message) WHERE m.account = \$a AND m.messageId IS NOT NULL AND m.id > \$after RETURN properties(m) ORDER BY m.id LIMIT \$n",
@@ -1278,10 +1307,16 @@ class MailStore(private val file: Path) : AutoCloseable {
         ).associate { it.id to it.labelIds.orEmpty().toSet() }
     }
 
-    /** Sets the labels of stored messages (node id to label ids), and works out their threads again. */
-    fun setLabels(account: String, labels: Map<String, Set<String>>) {
-        if (labels.isEmpty()) return
+    /**
+     * Sets the labels of stored messages (node id to label ids), and works out their threads again. One no longer stored
+     * (its account signed out of while the provider was asked, say) is left out: nothing of it is made again.
+     */
+    fun setLabels(account: String, given: Map<String, Set<String>>) {
+        if (given.isEmpty()) return
         transaction {
+            val stored = given.keys.chunked(500).flatMap { ids("UNWIND \$ids AS id MATCH (m:Message {id: id}) RETURN m.id", it) }.toSet()
+            val labels = given.filterKeys { it in stored }
+            if (labels.isEmpty()) return@transaction
             gom.saveAll(labels.values.flatten().toSet().map { LabelNode(id = labelId(account, it), account = account, providerId = it) })
             exec(
                 "UNWIND \$rows AS r MATCH (m:Message {id: r.m}) SET m.labelIds = r.labels",
@@ -1558,9 +1593,10 @@ class MailStore(private val file: Path) : AutoCloseable {
     /**
      * Bodies and attachments of messages, with HAS_BODY and HAS_ATTACHMENT, in one transaction: each message is then
      * `bodyFetched`, its `hasAttachments` is what its MIME tree holds, and its thread is summarised again. An
-     * attachment saved again keeps the file already fetched for it.
+     * attachment saved again keeps the file already fetched for it. With [tell] false the caller publishes their threads
+     * ([Changes.Kind.CONTENT]), a batch's together.
      */
-    fun saveContent(contents: List<Content>) {
+    fun saveContent(contents: List<Content>, tell: Boolean = true) {
         if (contents.isEmpty()) return
         transaction {
             val bodies = contents.mapNotNull { it.body }
@@ -1584,7 +1620,8 @@ class MailStore(private val file: Path) : AutoCloseable {
                 "UNWIND \$rows AS r MATCH (m:Message {id: r.m}) SET m.snippet = r.s",
                 mapOf("rows" to snippets.map { mapOf("m" to it.messageId, "s" to it.snippet) }),
             )
-            refreshThreads(contents.map { it.threadId }.toSet(), Changes.Kind.CONTENT)
+            val threads = contents.map { it.threadId }.toSet()
+            if (tell) refreshThreads(threads, Changes.Kind.CONTENT) else refresh(threads)
         }
     }
 
