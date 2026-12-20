@@ -70,6 +70,8 @@ private class ChangingGmail(messages: Int, private val email: String = "me@examp
     val labelPages = Collections.synchronizedList(mutableListOf<String>())
     /** Messages it says aren't there this many times more, though they are. */
     val notYet = Collections.synchronizedMap(mutableMapOf<String, Int>())
+    /** A page begins at a place in the list as it is by then, so one before it that goes pushes another past it unseen. */
+    @Volatile var byPlace = false
     /** A label its lists refuse, as one Gmail doesn't know. */
     @Volatile var unknown: String? = null
     /** Everything but a read, as "POST /path". */
@@ -164,13 +166,14 @@ private class ChangingGmail(messages: Int, private val email: String = "me@examp
         path == "/messages" && q["labelIds"] != null && q["labelIds"] == unknown -> 400 to error(400)
         path == "/messages" -> {
             // From a place in time, as a page after it stays right while mail comes and goes.
-            val from = q["pageToken"]?.toLong() ?: Long.MAX_VALUE
+            val from = q["pageToken"]?.toLong()?.takeIf { !byPlace } ?: Long.MAX_VALUE
+            val skip = q["pageToken"]?.takeIf { byPlace }?.toInt() ?: 0
             val label = q["labelIds"]
             if (label != null) labelPages += label
             val late = label != null && late()
-            val rest = mailbox.values.filter { it.at < from && (label == null || label in (if (late) labelsThen[it.id].orEmpty() else it.labels)) }.sortedByDescending { it.at }
+            val rest = mailbox.values.filter { it.at < from && (label == null || label in (if (late) labelsThen[it.id].orEmpty() else it.labels)) }.sortedByDescending { it.at }.drop(skip)
             val page = rest.take(q["maxResults"]!!.toInt())
-            200 to mapOf("messages" to page.map { mapOf("id" to it.id, "threadId" to "t${it.id}") }) + if (rest.size > page.size) mapOf("nextPageToken" to "${page.last().at}") else emptyMap()
+            200 to mapOf("messages" to page.map { mapOf("id" to it.id, "threadId" to "t${it.id}") }) + if (rest.size > page.size) mapOf("nextPageToken" to if (byPlace) "${skip + page.size}" else "${page.last().at}") else emptyMap()
         }
         path.startsWith("/threads/") -> {
             val id = path.removePrefix("/threads/t")
@@ -535,6 +538,62 @@ class NewMailFirstTest {
     }
 
     @Test
+    fun `a message that falls between two pages of a label's list keeps the label`() = away(meanwhile = { gmail ->
+        gmail.label("m1", remove = setOf("INBOX"))
+    }) { gmail, store ->
+        gmail.byPlace = true
+        // Archived once the Inbox's first page is read, each of the first two times: m26 would open the next page, then m25.
+        var firsts = 0
+        gmail.after = { path ->
+            if (path == "/messages") gmail.look {
+                // Seven pages the first time.
+                if (gmail.labelPages.count { it == "INBOX" } == listOf(1, 8, -1)[firsts]) gmail.label("m${30 - firsts++}", remove = setOf("INBOX"))
+            }
+        }
+        val heard = Collections.synchronizedList(mutableListOf<Set<String>>())
+        store.changes.listen { kind, ids -> if (kind == Changes.Kind.MAIL) heard += ids }
+        engine(gmail, store).run()
+        assertAsOnServer(gmail, store, acct)
+        assertEquals(2, firsts)
+        assertEquals(setOf("m1", "m29", "m30").map { Ids.thread(acct, "t$it") }.toSet(), heard.flatten().toSet(), "no other seen to leave")
+    }
+
+    @Test
+    fun `a message that falls between two pages of the mailbox's list isn't taken for gone, nor left out of a first sync`() {
+        for (again in listOf(false, true)) ChangingGmail(30).use { gmail ->
+            MailStore(dir.resolve("between$again.db")).use { store ->
+                if (again) {
+                    engine(gmail, store).run()
+                    gmail.forgetHistory()
+                }
+                gmail.gets.clear()
+                gmail.byPlace = true
+                val deleted = AtomicBoolean()
+                // Deleted for good once the first page is read: m26 would open the second.
+                gmail.after = { path -> if (path == "/messages" && deleted.compareAndSet(false, true)) gmail.delete("m29") }
+                engine(gmail, store).run()
+                assertAsOnServer(gmail, store, acct)
+                assertEquals(if (again) 0 else 29, gmail.gets.size, "its headers stayed here")
+                assertEquals(emptyList(), told.toList())
+            }
+        }
+    }
+
+    @Test
+    fun `an old message that wasn't there at first is not told as new when it is`() {
+        ChangingGmail(12).use { gmail ->
+            MailStore(dir.resolve("mail.db")).use { store ->
+                gmail.notYet["m3"] = 2
+                engine(gmail, store).run()
+                repeat(2) { engine(gmail, store).run() }
+                assertAsOnServer(gmail, store, acct)
+                assertEquals(null, store.account(acct)!!.notYet)
+                assertEquals(emptyList(), told.toList())
+            }
+        }
+    }
+
+    @Test
     fun `a label Gmail won't list is left as it is here`() = away(meanwhile = { it.label("m2", add = setOf("STARRED")) }) { gmail, store ->
         gmail.unknown = "INBOX"
         engine(gmail, store).run()
@@ -716,6 +775,9 @@ class NewMailFirstTest {
         told.clear()
         var chaos = 60
         val touched = HashSet<String>()
+        gmail.byPlace = seed % 2 == 0L
+        // Old ones that aren't there at first too.
+        for (i in 1..2) gmail.notYet["m${1 + random.nextInt(10)}"] = i
         /** Not there the first time they are asked for: told of a look later. */
         val hidden = HashSet<String>()
         fun change() = gmail.look {

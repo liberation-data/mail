@@ -8,6 +8,9 @@ package org.liberationdata.mail.sync
  *                        ▲    │ page                                             │
  *                        └────┘                                                  └─ history too old ─▶ New
  *
+ * At its last page the listing goes once more from the first if messages went meanwhile, or would be deleted here as no
+ * longer listed: one may only have moved between two pages (LIST_TIMES in SyncEngine).
+ *
  * The first sync takes the mailbox's historyId before it lists anything, and the changes are asked for from that one
  * on, so a change made while the first sync runs isn't missed. Listing saves every page's message ids as stubs with the
  * next page's token; fetching takes the stubs not yet fetched, newest first, so a stopped fetch loses nothing but the
@@ -40,7 +43,7 @@ package org.liberationdata.mail.sync
  *   | while `relabel`        | what happens                                                                       |
  *   |------------------------|------------------------------------------------------------------------------------|
  *   | Listing                | nothing yet: old labels show, looks go on                                          |
- *   | Fetching begins        | a look; each label listed; the history from `startHistoryId` on replayed over the   |
+ *   | Fetching begins        | a look; each label listed, and again if lost by some; the history from `startHistoryId` on replayed over the   |
  *   |                        | lists; what differs written in batches; `relabel` off; then the headers             |
  *   | changed elsewhere      | in that history, or in the next look's, as `historyId` hasn't moved                 |
  *   | changed here meanwhile | left alone: its labels were read from Gmail after the change                       |
@@ -109,6 +112,9 @@ object SyncSteps {
             else state.copy(pageToken = nextPageToken, listed = state.listed + count)
         else -> error("A page is listed while Listing, not ${state.name}")
     }
+
+    /** The listing once more from its first page, what it has seen kept as seen: something may have moved past its pages. */
+    fun listAgain(state: SyncState.Fetching) = SyncState.Listing(state.startHistoryId, null, 0, state.historyId, state.relabel)
 
     /** The labels of what was here before the listing are as Gmail has them. */
     fun relabelled(state: SyncState.Fetching): SyncState.Fetching = state.copy(relabel = false)
