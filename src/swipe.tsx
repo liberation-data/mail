@@ -376,6 +376,11 @@ export function SwipeRow({ leading, trailing, children }: { readonly leading: Ro
       left = true
       stop()
       action.run()
+      // Still in the list after all: a row as before. One that left is gone before this draws a frame.
+      l.leaving = false
+      l.v = 0
+      setPhase('rest')
+      springTo(0)
     }
     springTo(direction * width() * 1.05, leave, LEAVE_DAMPING)
     // The spring eases into the edge; the row is out of sight well before it settles. The red behind it is only the
@@ -436,6 +441,8 @@ export function SwipeRow({ leading, trailing, children }: { readonly leading: Ro
       }
       const swiping = wheel.current !== 0
       e.preventDefault()
+      // What is left of the swipe that sent the row away, the row still here: not another.
+      if (gesture.spent) return
       window.clearTimeout(wheel.current)
       wheel.current = window.setTimeout(() => {
         wheel.current = 0

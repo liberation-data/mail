@@ -183,9 +183,15 @@ export function MessageList({ threads, selected, selectedRow = null, onSelect, t
   // After all that scrolls the list.
   useLayoutEffect(play)
 
-  // The row pressed, for a press and release that a slide put on two rows (below).
-  const pressed = useRef<{ row: string; x: number; y: number } | null>(null)
+  // The row pressed, for a press and release that a slide put on two rows (below), and the last two, for a double click.
+  const pressed = useRef<{ row: string; button: boolean; touch: boolean; x: number; y: number } | null>(null)
+  const presses = useRef<readonly (string | null)[]>([])
   const rowAt = (target: EventTarget) => (target as HTMLElement).closest<HTMLElement>('[role=option]')?.id.replace(/^row-/, '') ?? null
+  /** The row a press was on, if it is let go where it began: a finger is less still than a mouse. */
+  const heldOn = (e: { clientX: number; clientY: number }) => {
+    const p = pressed.current
+    return p && Math.hypot(e.clientX - p.x, e.clientY - p.y) <= (p.touch ? 16 : 4) ? p.row : null
+  }
 
   // Keyed: as the list's own element, it would have its old scroll position again once there are rows.
   if (!threads.length) return <div key="empty" className="list-empty">{empty}</div>
@@ -220,21 +226,29 @@ export function MessageList({ threads, selected, selectedRow = null, onSelect, t
         if (!e.defaultPrevented) onKeyDown(e)
       }}
       onContextMenu={e => {
-        menuFor.current = rowAt(e.target)
+        // On Windows it comes as the button is let go: for the row pressed, whichever has slid there since.
+        const on = rowAt(e.target)
+        menuFor.current = on && (heldOn(e) ?? on)
+        if (on) pressed.current = null
         if (menuFor.current) context.target.onContextMenu(e)
       }}
       onPointerDown={e => {
-        const row = (e.target as HTMLElement).closest('button') ? null : rowAt(e.target)
-        pressed.current = row ? { row, x: e.clientX, y: e.clientY } : null
+        const row = rowAt(e.target)
+        pressed.current = row ? { row, button: Boolean((e.target as HTMLElement).closest('button')), touch: e.pointerType === 'touch', x: e.clientX, y: e.clientY } : null
+        presses.current = [presses.current.at(-1) ?? null, row]
         context.target.onPointerDown(e)
       }}
       // One click on the row pressed, though it slid from under a still pointer before the release (HIG §9, Pointer): the
-      // browser then gives the click to what holds both rows.
-      onClick={e => {
+      // browser then gives a mouse's click to what holds both rows, and a finger's tap to the row there now, which must
+      // not have it.
+      onClickCapture={e => {
         const p = pressed.current
+        const held = heldOn(e)
         pressed.current = null
-        if (!p || rowAt(e.target) || Math.hypot(e.clientX - p.x, e.clientY - p.y) > 4) return
-        const r = rows.find(r => r.key === p.row)
+        const on = rowAt(e.target)
+        if (!p || on === p.row) return
+        if (on) e.stopPropagation()
+        const r = p.button ? undefined : rows.find(r => r.key === held)
         if (r) onSelect(r.thread.id, r.key)
       }}
       data-desk-context-menu
@@ -271,7 +285,7 @@ export function MessageList({ threads, selected, selectedRow = null, onSelect, t
     const pictures = extra?.(t)
     const a = actions(t, key)
     return (
-      <div key={key} id={`row-${key}`} data-thread={t.id} role="option" aria-selected={key === shown} className="row" data-unread={t.unread || undefined} onClick={() => onSelect(t.id, key)} onDoubleClick={e => !(e.target as HTMLElement).closest('button') && onOpen?.(t)}>
+      <div key={key} id={`row-${key}`} data-thread={t.id} role="option" aria-selected={key === shown} className="row" data-unread={t.unread || undefined} onClick={() => onSelect(t.id, key)} onDoubleClick={e => !(e.target as HTMLElement).closest('button') && (presses.current[0] ?? key) === key && onOpen?.(t)}>
         <SwipeRow leading={a.leading} trailing={a.trailing}>
           <div className="row-inner">
             <div className="row-gutter">

@@ -276,6 +276,111 @@ describe('the list', () => {
     expect(document.querySelector('[data-moving]')).toBeNull()
   })
 
+  it('the last row back part-way, put after the picture of it that is leaving: that stays a picture, and goes', () => {
+    const change = show(some('a', 'b'))
+    change(some('a'))
+    change(some('a', 'b'))
+    expect(leaving()).toHaveLength(1)
+    expect(sliding()).toEqual({ b: -ROW })
+    change(some('a'))
+    // Every one there but the list's own row is out of the flow, so none holds a place open.
+    expect([...list().children].filter(e => (e as HTMLElement).dataset.moving !== 'out').map(e => e.id)).toEqual(['row-a'])
+    act(() => slides.forEach(s => s.finish()))
+    expect(list().children).toHaveLength(1)
+  })
+
+  it('scrolled to the end: the picture of one deleted just before holds no room for the list to scroll in', () => {
+    const left = many(30)
+    scroll = 25 * ROW
+    const change = show(left)
+    change(left.slice(0, 29))
+    expect(leaving()).toHaveLength(1)
+    change(left.slice(0, 28))
+    // Its own only: the one before it, further down, would keep the list scrolled past its end until it went.
+    expect(leaving().map(e => e.style.top)).toEqual([`${28 * ROW}px`])
+  })
+
+  it('an animation that can’t be made leaves the list at rest, not the window gone', () => {
+    const change = show(some('a', 'b', 'c'))
+    HTMLElement.prototype.animate = () => { throw new TypeError('easing') }
+    change(some('a', 'c'))
+    change(some('n', 'a', 'c'))
+    expect(options().map(o => o.dataset.thread)).toEqual(['n', 'a', 'c'])
+    expect(document.querySelector('[data-moving]')).toBeNull()
+  })
+
+  it('a tap acts on the row pressed, not the one that slid under the finger', () => {
+    // A tap's click goes to what is there as the finger lifts.
+    onSelect.mockClear()
+    const moved = vi.fn()
+    show(some('a', 'b', 'c'), { badge: t => <button onClick={() => moved(t.id)}>Move to Inbox</button> })
+    const text = (id: string) => document.querySelector(`#row-${id} .row-snippet`)!
+    const button = (id: string) => document.querySelector(`#row-${id} button`)!
+    const tap = (down: Element, up: Element) => {
+      fireEvent.pointerDown(down, { clientX: 50, clientY: 150, pointerType: 'touch' })
+      fireEvent.click(up, { clientX: 50, clientY: 156 })
+    }
+    tap(text('b'), text('c'))
+    tap(text('b'), button('c'))
+    expect(onSelect.mock.calls).toEqual([['b', 'b'], ['b', 'b']])
+    tap(button('b'), button('c'))
+    expect(moved).not.toHaveBeenCalled()
+    tap(button('b'), button('b'))
+    expect(moved.mock.calls).toEqual([['b']])
+  })
+
+  it('a row swiped to Trash that stays in the list is a row again, for another swipe, and only for a new one', async () => {
+    const run = vi.fn()
+    show(some('a', 'b'), { actions: () => ({ leading: { label: 'Flag', run() {} }, trailing: { label: 'Trash', removes: true, run } }) as never })
+    const swipe = () => document.querySelector<HTMLElement>('#row-b .swipe')!
+    swipe().setPointerCapture = () => {}
+    const full = async () => {
+      fireEvent.pointerDown(swipe(), { pointerType: 'touch', pointerId: 1, clientX: 370, clientY: 150 })
+      for (const x of [300, 200, 100, -400]) fireEvent.pointerMove(swipe(), { pointerType: 'touch', pointerId: 1, clientX: x, clientY: 150 })
+      fireEvent.pointerUp(swipe(), { pointerType: 'touch', pointerId: 1, clientX: -400, clientY: 150 })
+      await act(() => new Promise(r => setTimeout(r, 1000)))
+    }
+    for (const times of [1, 2]) {
+      await full()
+      expect(run).toHaveBeenCalledTimes(times)
+      expect(swipe().dataset.phase).toBe('rest')
+      expect(swipe().querySelector('.swipe-actions')).toBeNull()
+      expect(swipe().querySelector<HTMLElement>('.swipe-content')!.style.transform).toBe('')
+    }
+    // What is left of a trackpad's swipe doesn't take it away again.
+    const push = async (wait: number) => {
+      for (let i = 0; i < 40; i++) fireEvent.wheel(swipe(), { deltaX: 30 + (i % 2) * 9, deltaY: 0 })
+      await act(() => new Promise(r => setTimeout(r, wait)))
+    }
+    await push(300)
+    expect(run).toHaveBeenCalledTimes(3)
+    await push(400)
+    expect(run).toHaveBeenCalledTimes(3)
+  })
+
+  it('a right press opens the menu of the row pressed, where the menu waits for the release (Windows)', () => {
+    const menu = vi.fn((_: Thread, row: string) => [{ id: row, label: row, run: () => {} }] as never)
+    show(some('a', 'b', 'c'), { menu })
+    fireEvent.pointerDown(document.querySelector('#row-b .row-subject')!, { clientX: 50, clientY: 150, button: 2 })
+    fireEvent.contextMenu(document.querySelector('#row-c .row-subject')!, { clientX: 50, clientY: 150 })
+    expect(menu.mock.calls.map(c => c[1])).toEqual(['b'])
+  })
+
+  it('a double click whose second press lands on a row that slid in opens neither', () => {
+    const onOpen = vi.fn()
+    show(some('a', 'b', 'c'), { onOpen })
+    const at = (id: string) => document.querySelector(`#row-${id} .row-subject`)!
+    const twice = (one: string, two: string) => {
+      fireEvent.pointerDown(at(one))
+      fireEvent.pointerDown(at(two))
+      fireEvent.doubleClick(at(two))
+    }
+    twice('b', 'c')
+    expect(onOpen).not.toHaveBeenCalled()
+    twice('c', 'c')
+    expect(onOpen.mock.calls.map(c => c[0].id)).toEqual(['c'])
+  })
+
   it('a click whose row slid from under the pointer chooses the row pressed', () => {
     onSelect.mockClear()
     show(some('a', 'b', 'c'))

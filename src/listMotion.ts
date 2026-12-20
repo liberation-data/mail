@@ -124,11 +124,11 @@ const rowId = (key: string) => `row-${key}`
 
 /**
  * What moves: the rows, and a search's two headings, in order down the list. By the list's own children, as a selector
- * would look through every row's insides (4 ms of a list of 2,000). Those that left are last (`fade`), and not among them.
+ * would look through every row's insides (4 ms of a list of 2,000). Those that left (`fade`) are not among them, wherever
+ * they are: a row that joins the end of the list is put after them.
  */
 function itemsIn(list: HTMLElement): HTMLElement[] {
-  const all = [...list.children] as HTMLElement[]
-  while (all.at(-1)?.dataset.moving === 'out') all.pop()
+  const all = ([...list.children] as HTMLElement[]).filter(el => el.dataset.moving !== 'out')
   return all[0]?.className === 'list-section' ? all.flatMap(section => [...section.children] as HTMLElement[]) : all
 }
 
@@ -193,6 +193,8 @@ export class ListMotion {
   rest() {
     if (this.cut) this.stop()
     else if (this.before) this.settle()
+    // At the end of the list, a picture of a row gone before keeps room there: the list would jump as it went.
+    if (this.before?.changes && this.before.scroll > 0) this.clear()
   }
 
   /** Drawn and scrolled: the rows that moved slide from where they were seen. */
@@ -255,6 +257,10 @@ export class ListMotion {
   /** Ends every motion, the rows in their places. */
   stop() {
     this.settle()
+    this.clear()
+  }
+
+  private clear() {
     for (const el of this.leaving) el.remove()
     this.leaving.clear()
   }
@@ -312,5 +318,14 @@ export function useListMotion(list: RefObject<HTMLElement | null>, now: Showing)
   motion.look(list.current, now)
   useLayoutEffect(() => motion.rest())
   useLayoutEffect(() => () => motion.stop(), [motion])
-  return () => motion.play(list.current, now)
+  return () => {
+    try {
+      motion.play(list.current, now)
+    } catch (e) {
+      // Only paint: an error here would take the whole window down with it.
+      console.warn('The list couldn’t slide.', e)
+      motion.stop()
+      for (const el of list.current?.children ?? []) delete (el as HTMLElement).dataset.moving
+    }
+  }
 }
