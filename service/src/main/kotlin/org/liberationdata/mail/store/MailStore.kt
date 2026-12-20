@@ -108,6 +108,8 @@ class MailStore(private val file: Path) : AutoCloseable {
         val linked = messageIdsOf(messages)
         val toSend = draftsAndGone().filter { it.account == id }.flatMap { it.attachments } + sendsOf(id).flatMap { it.files.orEmpty() }
         for (batch in messages.chunked(500)) exec("UNWIND \$ids AS id MATCH (f:Attachment {messageId: id}) DETACH DELETE f", mapOf("ids" to batch))
+        // A draft of no account stays, and what was kept of its sends doesn't: no longer known not to have been sent.
+        exec("UNWIND \$ids AS id MATCH (d:Draft {sendId: id}) SET d.pressedAt = null", mapOf("ids" to sendsOf(id).map { it.sendId }))
         for (label in listOf("Message", "Thread", "Label", "Body", "Attachment", "ImapFolder", "Picture", "Split", "Draft", "DraftCopy", "Send")) exec("MATCH (n:$label) WHERE n.account = \$a DETACH DELETE n", mapOf("a" to id))
         exec("MATCH (a:Account {id: \$a}) DETACH DELETE a", mapOf("a" to id))
         departed.keys.removeIf { Ids.accountOf(it) == id }

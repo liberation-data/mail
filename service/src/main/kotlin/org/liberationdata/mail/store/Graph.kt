@@ -373,8 +373,8 @@ data class DraftNode(
     val answersReferences: List<String>? = null,
     val answersThread: String? = null,
     /**
-     * When Send was first pressed on it, epoch millis: no try of it is older. The service's own, never the page's; null when
-     * that isn't known, as [sendId] was there when the service first had it.
+     * When Send was first pressed on it, epoch millis: no try of it is older, and any since has its [SendNode]. The service's own, never the page's; null when
+     * that isn't known, as [sendId] was there when the service first had it, or its [SendNode] went with an account signed out of.
      */
     val pressedAt: Long? = null,
 ) {

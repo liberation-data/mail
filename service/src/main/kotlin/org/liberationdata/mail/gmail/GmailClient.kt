@@ -18,6 +18,8 @@ import java.net.http.HttpResponse
 import java.net.http.HttpTimeoutException
 import java.nio.charset.StandardCharsets
 import java.time.Duration
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
 import java.util.Base64
 import java.util.Collections
 import java.util.UUID
@@ -97,8 +99,12 @@ class GmailClient(
     private val http: HttpClient = HttpClient.newBuilder().version(HttpClient.Version.HTTP_2).connectTimeout(Duration.ofSeconds(20)).build(),
     private val base: String = "https://gmail.googleapis.com/gmail/v1/users/me",
     private val log: (String) -> Unit = {},
+    private val clock: () -> Long = System::currentTimeMillis,
 ) {
     private val json = jacksonObjectMapper()
+
+    /** Gmail's time at its last answer, epoch millis, and how far ahead of it this computer's clock was. */
+    @Volatile private var gmailTime: Pair<Long, Long>? = null
 
     /** When Gmail stopped answering (no network, say), while calls try again; null once it answers, whatever it says. */
     @Volatile var silentSince: Long? = null
@@ -185,7 +191,8 @@ class GmailClient(
      * header, so each one's headers are read, the newest first (as Gmail lists them), until one is older: [Outgoing.SEND_ID], the
      * given Message-ID where Gmail is said to keep it, or the Message-ID itself. Not all of it is read when there are more
      * than [most], no time is left ([deadline], System.nanoTime), or one listed is gone as it is read: [Look.whole] says so.
-     * Throws when Gmail can't be asked at all. Never a draft: one that drafts.send put the message in and then didn't send
+     * [since] is by this computer's clock: one ahead of Gmail's goes back as much further, and a time still to come there (the
+     * clock was put right since) says nothing. Throws when Gmail can't be asked at all. Never a draft: one that drafts.send put the message in and then didn't send
      * carries the same headers, and hasn't gone (#43).
      */
     fun findSent(sendId: String, messageId: String, since: Long, deadline: Long, most: Int = SENT_MOST): Look {
@@ -193,10 +200,12 @@ class GmailClient(
         var listed = false
         var whole = true
         var read = 0
+        var from = since
         try {
             do {
                 val q = query("labelIds" to "SENT", "includeSpamTrash" to "true", "maxResults" to "50", "pageToken" to page, "fields" to "messages(id),nextPageToken")
                 val n = request("GET", "/messages$q", 5, urgent = true, deadline = deadline)
+                if (!listed) gmailTime?.let { (now, ahead) -> from = (since - maxOf(0L, ahead)).takeIf { it <= now } ?: 0L }
                 listed = true
                 for (id in n.path("messages").map { it.path("id").asText() }) {
                     if (read++ == most) return Look(whole = false)
@@ -207,7 +216,7 @@ class GmailClient(
                     }
                     val carries = m.headers[Outgoing.SEND_ID.lowercase()] == sendId || ORIGINAL_IDS.any { m.headers[it]?.trim() == messageId }
                     if (carries && "DRAFT" !in m.labelIds) return Look(id)
-                    if (m.internalDate != null && m.internalDate < since) return Look(whole = whole)
+                    if (m.internalDate != null && m.internalDate < from) return Look(whole = whole)
                 }
                 page = n.path("nextPageToken").asText(null)
             } while (page != null)
@@ -522,6 +531,8 @@ class GmailClient(
             when {
                 status == 200 -> {
                     limiter.speedUp()
+                    runCatching { res.headers().firstValue("Date").orElse(null)?.let { ZonedDateTime.parse(it, DateTimeFormatter.RFC_1123_DATE_TIME).toInstant().toEpochMilli() } }
+                        .getOrNull()?.let { gmailTime = it to clock() - it }
                     return json.readTree(res.body())
                 }
                 // drafts.delete answers 204, nothing in it.

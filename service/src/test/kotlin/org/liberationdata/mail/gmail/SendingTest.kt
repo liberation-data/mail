@@ -156,6 +156,13 @@ class SendingTest {
         sent.hold("mine", "X-Send-ID: $ID\r\n", at = now - 60_000)
         sent.hold("other", at = now - 30_000)
         assertEquals(Look("mine"), look(now + 86_400_000))
+        // Still two days ahead, the message sent a day ago.
+        val ahead = 2 * 86_400_000L
+        sent.hold("yours", "X-Send-ID: yours\r\n", at = now - 86_400_000)
+        repeat(3) { sent.hold("newer$it", at = now - 30_000) }
+        outbox()
+        val gmail = GmailClient(OAuthToken(dir.resolve("token.json")), RateLimiter(1e6, burst = 1e6), base = "http://127.0.0.1:${server.address.port}/gmail", clock = { now + ahead })
+        assertEquals(Look("yours"), gmail.findSent("yours", "<yours@example.com>", now - 86_400_000 + ahead - 3_600_000, System.nanoTime() + 8_000_000_000))
     }
 
     @Test

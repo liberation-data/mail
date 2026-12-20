@@ -249,7 +249,7 @@ class GmailOutbox(
         /** How long Sent is looked through for an earlier try: inside [OnceOutbox]'s 10 s, so that a send can still follow. */
         val LOOK_FOR: Duration = Duration.ofSeconds(8)
 
-        /** How far this computer's clock may be ahead of Gmail's. */
+        /** How far a message's time may be from what this computer noted, beyond what [GmailClient.findSent] knows of the clocks. */
         val CLOCKS: Duration = Duration.ofHours(1)
     }
 
@@ -293,9 +293,9 @@ class GmailOutbox(
  *  - A lookup that fails leaves it uncertain: it is never told as surely not sent. With the sign-in ended it asks to
  *    sign in again.
  * A [SendRequest.retry] of which nothing is kept (it never reached the service, or is from before this was kept) is
- * looked for first ([find]), since Send was first pressed if that is known, else in the last [keep]. It is sent only when
- * all of that was looked through and nothing says it went ([Look.clear]): a guard as good as that look. Otherwise it is
- * one that may have gone, as above.
+ * looked for first ([find]), since Send was first pressed if that is known, else in the last [KEEP]. It is sent only when
+ * it is known when Send was first pressed, as a try since then would be kept, and all of that was looked through and nothing
+ * says it went ([Look.clear]). Otherwise it is one that may have gone, as above.
  */
 class OnceOutbox(
     private val inner: Outbox,
@@ -307,13 +307,18 @@ class OnceOutbox(
      * before the send's own 45 s ([GmailOutbox]), and together they must end inside the 60 s the app waits.
      */
     private val startWithin: java.time.Duration = java.time.Duration.ofSeconds(10),
-    private val keep: java.time.Duration = java.time.Duration.ofDays(30),
+    private val keep: java.time.Duration = KEEP,
     private val clock: () -> Long = System::currentTimeMillis,
     /** Whom [find] asks, for the words when it can't be asked: Gmail, or the IMAP account's service. */
     private val service: String = "Gmail",
     /** Given by [org.liberationdata.mail.accounts.Accounts], and to [inner], which says when a message leaves. */
     private val outcomes: Outcomes = Outcomes(),
 ) : Outbox {
+    companion object {
+        /** How long how a send went is kept, its draft gone; and how far back a try is looked for when no time of it is known. */
+        val KEEP: java.time.Duration = java.time.Duration.ofDays(30)
+    }
+
     /** What went: its provider id, and a hash of what it said ([SendNode.digest]). */
     internal class Gone(val id: String, val digest: String?)
 
@@ -341,7 +346,7 @@ class OnceOutbox(
             throw SendUncertainException("Mail couldn't read its store on this computer", e)
         }
 
-        /** When Send was first pressed on [request], epoch millis: no try of it was made before. Null: not known. */
+        /** When Send was first pressed on [request], epoch millis: no try of it was made before, and any since is kept. Null: not known. */
         internal fun pressed(request: SendRequest): Long? =
             runCatching { request.draft?.let { store?.draft(it) } }.getOrNull()?.takeIf { it.sendId == request.sendId }?.pressedAt
 
@@ -365,9 +370,12 @@ class OnceOutbox(
          */
         fun leaving(account: String, request: SendRequest) {
             try {
-                val before = known(account, request.sendId.orEmpty())?.takeIf { it.account == account && it.state == SendNode.LEFT }
+                val kept = known(account, request.sendId.orEmpty())
+                val before = kept?.takeIf { it.account == account && it.state == SendNode.LEFT }
+                // Nothing kept of an earlier try, which may have gone too: looked for as far back as that one.
+                val first = if (kept == null && request.retry) pressed(request) ?: (clock() - KEEP.toMillis()) else clock()
                 val digest = request.digest(account)
-                keep(account, request, SendNode.LEFT, digest = if (before == null || before.digest == digest) digest else SendNode.SEVERAL, since = before?.since ?: before?.at ?: clock())
+                keep(account, request, SendNode.LEFT, digest = if (before == null || before.digest == digest) digest else SendNode.SEVERAL, since = before?.since ?: before?.at ?: first)
             } catch (e: Exception) {
                 throw NotSentException("Nothing was sent: Mail couldn't write to its store on this computer. Check that its disk has room, then try again.")
             }
@@ -474,7 +482,9 @@ class OnceOutbox(
             if (lost || (known == null && request.retry)) {
                 look = lookFor(account, request, known?.let { it.since ?: it.at } ?: outcomes.pressed(request) ?: (clock() - keep.toMillis()))
                 look.id?.let { outcomes.taken(account, request, it, digest = known?.digest) }
-                if (known == null && look.id == null && !look.clear) {
+                // Not there isn't enough by itself: the list of Sent may lag, and iCloud Mail files nothing there. A draft whose
+                // Send was first pressed in this store is, as a try of it would be kept.
+                if (known == null && look.id == null && !(look.clear && outcomes.pressed(request) != null)) {
                     lost = true
                     why = "Mail keeps nothing of an earlier try, which may have gone"
                 }
@@ -515,7 +525,7 @@ class OnceOutbox(
     /** What looking for a try made [from] an account says: only [account]'s own Sent was looked in. */
     private fun notFound(account: String, from: String, look: Look) =
         if (from != account) "It may have gone from ${Ids.emailOf(from)}: look in that account's Sent"
-        else (if (look.whole) "It isn't in Sent, which doesn't prove it didn't go" else "It wasn't found, but Mail couldn't look through all of Sent") +
+        else (if (look.whole) "Mail didn't find it in Sent, which doesn't prove it didn't go: look there first" else "It wasn't found, but Mail couldn't look through all of Sent: look there first") +
             if (look.copyGone) ". Its copy has gone from Drafts, as happens when a message is sent, so it probably went" else ""
 
     /** [find], with a failure to ask the provider told as uncertain: it says nothing about whether the message went. */
