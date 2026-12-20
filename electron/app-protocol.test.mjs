@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { EventEmitter } from 'node:events'
 import { describe, expect, it, vi } from 'vitest'
-import { ORIGIN, appHandler, assetPath, contentSecurityPolicy, guardWindow, ownPage } from './app-protocol.cjs'
+import { ORIGIN, appHandler, assetPath, contentSecurityPolicy, guardWindow, ownPage, patience } from './app-protocol.cjs'
 
 const ui = () => {
   const root = mkdtempSync(join(tmpdir(), 'mail-ui-'))
@@ -103,6 +103,40 @@ describe('appHandler', () => {
       expect((await handle(new Request(`${ORIGIN}${path}`, { method, body: method === 'DELETE' ? null : '{}' }))).status).toBe(405)
     }
     expect(fetcher).toHaveBeenCalledTimes(3)
+  })
+
+  it('passes a file to attach on as it comes, with the secret, and only to the service’s own address for it', async () => {
+    const seen = []
+    const fetcher = vi.fn(async (url, init) => {
+      seen.push(init.body ? await new Response(init.body).text() : null)
+      return new Response('{"id":"f1"}', { status: 200, headers: { 'content-type': 'application/json' } })
+    })
+    const handle = appHandler({ root, service: () => 'http://127.0.0.1:6123', secret: 'the-secret', fetcher })
+    const body = new Blob(['made-up ', 'bytes'])
+    expect((await handle(new Request(`${ORIGIN}/api/outgoing?name=plan%20%26.pdf`, { method: 'POST', body }))).status).toBe(200)
+    const [url, init] = fetcher.mock.calls[0]
+    expect(url).toBe('http://127.0.0.1:6123/api/outgoing?name=plan%20%26.pdf')
+    expect(init.headers['x-mail-secret']).toBe('the-secret')
+    expect(init.body).toBeInstanceOf(ReadableStream)
+    expect(init.duplex).toBe('half')
+    // Made from a received file: nothing in it.
+    expect((await handle(new Request(`${ORIGIN}/api/outgoing?attachment=a1`, { method: 'POST' }))).status).toBe(200)
+    expect(fetcher.mock.calls[1][1].duplex).toBeUndefined()
+    expect(seen).toEqual(['made-up bytes', null])
+    for (const [path, method] of [['/api/outgoing', 'PUT'], ['/api/outgoing/f1', 'DELETE'], ['/api/outgoing/f1/content', 'POST']]) {
+      expect((await handle(new Request(`${ORIGIN}${path}`, { method, body: method === 'DELETE' ? null : 'x' }))).status).toBe(405)
+    }
+    expect(fetcher).toHaveBeenCalledTimes(2)
+  })
+
+  it('waits as long for a message with files as the service may take, and as before for any other', () => {
+    const asked = body => patience('/api/send', new TextEncoder().encode(body))
+    expect(asked('{"attachments":["f1"]}')).toBe(5 * 60000)
+    expect(asked('{"attachments":[]}')).toBe(60000)
+    expect(asked('{}')).toBe(60000)
+    expect(asked('not JSON')).toBe(60000)
+    expect(patience('/api/outgoing')).toBe(5 * 60000)
+    expect(patience('/api/threads')).toBe(60000)
   })
 
   it('changes threads with the secret (POST /api/threads/change), and nothing else under /api/threads', async () => {

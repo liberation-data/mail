@@ -1,6 +1,7 @@
 package org.liberationdata.mail.gmail
 
 import java.nio.charset.StandardCharsets
+import java.nio.file.Path
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 import java.util.Base64
@@ -16,7 +17,8 @@ import java.util.UUID
  * Every header value is made safe here, not by the caller: line breaks are taken out (a value can't add a header),
  * and words outside ASCII are RFC 2047 encoded words. Lists and encoded words are folded, one item a line, so no line
  * passes RFC 5322's 998 characters however long the thread or the subject. Both bodies go base64, so no line of them can be read as a
- * MIME boundary, whatever was typed.
+ * MIME boundary, whatever was typed. With files (#137) that same multipart/alternative is the first part of a
+ * multipart/mixed, the files after it ([Outgoing.written]); without any, the message is what it was before files.
  */
 
 data class OutgoingMessage(
@@ -35,7 +37,15 @@ data class OutgoingMessage(
     val bcc: List<Address> = emptyList(),
     /** A draft's copy (#43): it may have no one to go to yet. */
     val draft: Boolean = false,
+    /** The files on it, in order ([Outgoing.written]). */
+    val files: List<OutgoingFile> = emptyList(),
 )
+
+/** A file to send: what Mail recorded of it as it was attached, and where its bytes are ([org.liberationdata.mail.store.OutgoingFiles]). */
+data class OutgoingFile(val name: String, val type: String, val charset: String?, val size: Long, val sha256: String, val path: Path) {
+    /** Said when its bytes aren't there as they were recorded: the message is never sent without it, nor with others. */
+    val gone: String get() = "“$name” isn't on this computer any more, or has changed since it was attached, so nothing was sent. Remove it and attach it again."
+}
 
 /** The To and Cc fields as typed, read with [Headers]' parser, each address checked before anything is sent. */
 object Addresses {
@@ -82,8 +92,72 @@ object Outgoing {
      */
     fun draftMessageId(from: String): String = "<d-${UUID.randomUUID()}.mail@${from.substringAfter('@')}>"
 
-    /** The message as RFC 5322 text, CRLF line ends. [boundary] and [date] are fixed by tests; made up otherwise. */
+    /** The message as RFC 5322 text, CRLF line ends: one without files. [boundary] and [date] are fixed by tests; made up otherwise. */
     fun rfc5322(m: OutgoingMessage, date: ZonedDateTime = ZonedDateTime.now(), boundary: String = "mail-" + UUID.randomUUID()): String {
+        require(m.files.isEmpty()) { "a message with files is written by written()" }
+        return headers(m, date, alternativeType(boundary)) + alternative(m, boundary)
+    }
+
+    /**
+     * The message as it is sent, its files read from the disk as it goes: without files, [rfc5322]'s bytes; with them, a
+     * multipart/mixed of the same multipart/alternative and each file, in order.
+     *
+     * A file goes as an attachment, base64. Its name is in Content-Disposition as RFC 2231 has it, in pieces when long,
+     * and in Content-Type as RFC 2047 words, which RFC 2047 doesn't allow there but mail apps that don't read the first
+     * do; a short plain ASCII name is written as it is in both. Its type is Mail's own ([org.liberationdata.mail.store.FileKind.typeOf]):
+     * text that isn't UTF-8, or a message kept as a file (which RFC 2046 doesn't let be base64), goes as plain bytes, so
+     * nothing on the way converts it; its name still says what it is.
+     */
+    fun written(m: OutgoingMessage, date: ZonedDateTime = ZonedDateTime.now(), boundary: String = "mail-" + UUID.randomUUID()): WrittenMail {
+        fun bytes(s: String) = s.toByteArray(StandardCharsets.UTF_8)
+        if (m.files.isEmpty()) return WrittenMail(bytes(headers(m, date, alternativeType(boundary))), listOf(bytes(alternative(m, boundary))))
+        val outer = "files-$boundary"
+        return WrittenMail(
+            bytes(headers(m, date, "multipart/mixed; boundary=\"$outer\"")),
+            buildList {
+                add(bytes("--$outer\r\nContent-Type: ${alternativeType(boundary)}\r\n\r\n" + alternative(m, boundary)))
+                for (f in m.files) {
+                    // An empty file still has its (empty) line, so the boundary after it stands on a line of its own.
+                    add(bytes("--$outer\r\n" + fileHeaders(f) + "\r\n\r\n" + if (f.size == 0L) "\r\n" else ""))
+                    add(f)
+                }
+                add(bytes("--$outer--\r\n"))
+            },
+        )
+    }
+
+    private fun alternativeType(boundary: String) = "multipart/alternative; boundary=\"$boundary\""
+
+    private fun fileHeaders(f: OutgoingFile): String {
+        val type = when {
+            f.type.startsWith("text/") -> if (f.charset != null) "${f.type}; charset=${f.charset}" else BYTES
+            f.type.startsWith("message/") || f.type.startsWith("multipart/") -> BYTES
+            else -> f.type
+        }
+        val name = oneLine(f.name)
+        val simple = ascii(name) && name.length <= 60 && name.none { it == '"' || it == '\\' } && "=?" !in name
+        return "Content-Type: $type;\r\n name=\"${if (simple) name else encoded(name, 39)}\"\r\n" +
+            "Content-Transfer-Encoding: base64\r\n" +
+            "Content-Disposition: attachment;\r\n ${if (simple) "filename=\"$name\"" else rfc2231("filename", name)}"
+    }
+
+    private const val BYTES = "application/octet-stream"
+
+    /** A parameter as RFC 2231 writes it: percent-encoded UTF-8, in numbered pieces of a line each, split between characters. */
+    private fun rfc2231(parameter: String, value: String): String {
+        val pieces = mutableListOf(StringBuilder())
+        for (cp in value.codePoints()) {
+            val c = String(Character.toChars(cp)).toByteArray(StandardCharsets.UTF_8)
+                .joinToString("") { b -> (b.toInt() and 0xff).let { if (it < 0x80 && (Character.isLetterOrDigit(it) || it.toChar() in "-._")) it.toChar().toString() else "%%%02X".format(it) } }
+            if (pieces.last().length + c.length > 54) pieces += StringBuilder()
+            pieces.last().append(c)
+        }
+        if (pieces.size == 1) return "$parameter*=UTF-8''${pieces[0]}"
+        return pieces.withIndex().joinToString(";\r\n ") { (i, p) -> "$parameter*$i*=${if (i == 0) "UTF-8''" else ""}$p" }
+    }
+
+    /** The header lines and the empty line after them, with [contentType] the whole message's. */
+    private fun headers(m: OutgoingMessage, date: ZonedDateTime, contentType: String): String {
         require(m.draft || m.to.isNotEmpty() || m.cc.isNotEmpty()) { "a message needs someone to go to" }
         require(m.draft || m.bcc.isEmpty()) { "only a draft keeps Bcc" }
         // Checked here too, so no caller can put a line break or a second address into From, To, Cc or Bcc.
@@ -100,21 +174,23 @@ object Outgoing {
             val refs = (m.references.mapNotNull { messageId(it) } + listOfNotNull(m.inReplyTo?.let { messageId(it) })).distinct()
             if (refs.isNotEmpty()) add("References: ${refs.joinToString("\r\n ")}")
             add("MIME-Version: 1.0")
-            add("Content-Type: multipart/alternative; boundary=\"$boundary\"")
+            add("Content-Type: $contentType")
         }
-        val body = buildString {
-            for ((type, content) in listOf("text/plain" to m.text, "text/html" to m.html)) {
-                append("--$boundary\r\n")
-                append("Content-Type: $type; charset=UTF-8\r\n")
-                append("Content-Transfer-Encoding: base64\r\n\r\n")
-                append(base64Lines(content))
-            }
-            append("--$boundary--\r\n")
-        }
-        return headers.joinToString("\r\n") + "\r\n\r\n" + body
+        return headers.joinToString("\r\n") + "\r\n\r\n"
     }
 
-    /** For messages.send's `raw`: the whole message, base64url. */
+    /** Both forms of the body, between [boundary]s. */
+    private fun alternative(m: OutgoingMessage, boundary: String): String = buildString {
+        for ((type, content) in listOf("text/plain" to m.text, "text/html" to m.html)) {
+            append("--$boundary\r\n")
+            append("Content-Type: $type; charset=UTF-8\r\n")
+            append("Content-Transfer-Encoding: base64\r\n\r\n")
+            append(base64Lines(content))
+        }
+        append("--$boundary--\r\n")
+    }
+
+    /** The whole message, base64url, as Gmail's `raw` takes it: one without files. */
     fun raw(m: OutgoingMessage, date: ZonedDateTime = ZonedDateTime.now()): String =
         Base64.getUrlEncoder().withoutPadding().encodeToString(rfc5322(m, date).toByteArray(StandardCharsets.UTF_8))
 
@@ -143,15 +219,15 @@ object Outgoing {
 
     private fun ascii(s: String) = s.all { it.code in 0x20..0x7e }
 
-    /** RFC 2047 encoded words, each short enough for a header line, split between characters, never inside one. */
-    private fun encoded(s: String): String {
+    /** RFC 2047 encoded words, each short enough for a header line, split between characters, never inside one: [most] bytes of the text in each. */
+    private fun encoded(s: String, most: Int = 45): String {
         val chunks = mutableListOf<String>()
         val cur = StringBuilder()
         var i = 0
         while (i < s.length) {
             val cp = s.codePointAt(i)
             val ch = String(Character.toChars(cp))
-            if ((cur.toString() + ch).toByteArray(StandardCharsets.UTF_8).size > 45) {
+            if ((cur.toString() + ch).toByteArray(StandardCharsets.UTF_8).size > most) {
                 chunks += cur.toString()
                 cur.clear()
             }

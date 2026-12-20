@@ -11,6 +11,7 @@ import jakarta.mail.internet.InternetAddress
 import jakarta.mail.internet.MimeMessage
 import jakarta.mail.internet.MimeMultipart
 import org.liberationdata.mail.accounts.AccountList
+import org.liberationdata.mail.accounts.AccountRun
 import org.liberationdata.mail.accounts.Accounts
 import org.liberationdata.mail.accounts.MemorySecrets
 import org.liberationdata.mail.api.ApiServer
@@ -364,7 +365,7 @@ class ImapOutboxTest {
      * (null: closes the connection without a word, as a lost one would). Counts the messages handed over. With [auth],
      * it offers AUTH PLAIN and answers the sign-in with that (empty: closes the connection; "silent": says nothing).
      */
-    private fun smtpServer(afterData: String?, rcpt: String = "250 ok", auth: String? = null): Pair<Int, java.util.concurrent.atomic.AtomicInteger> {
+    private fun smtpServer(afterData: String?, rcpt: String = "250 ok", auth: String? = null, size: String? = null, cutAfter: Int = Int.MAX_VALUE): Pair<Int, java.util.concurrent.atomic.AtomicInteger> {
         val socket = ServerSocket(0)
         val handed = java.util.concurrent.atomic.AtomicInteger()
         Thread {
@@ -378,12 +379,15 @@ class ImapOutboxTest {
                         say("220 fake ESMTP")
                         while (true) {
                             val line = input.readLine() ?: break
+                            if (line.startsWith("MAIL")) senders += line
                             when {
-                                line.startsWith("EHLO") -> { say("250-fake"); if (auth != null) say("250-AUTH PLAIN"); say("250 8BITMIME") }
+                                line.startsWith("EHLO") -> { say("250-fake"); if (auth != null) say("250-AUTH PLAIN"); if (size != null) say("250-SIZE $size"); say("250 8BITMIME") }
                                 line.startsWith("AUTH") && auth != null -> if (auth == "") break else if (auth != "silent") say(auth)
                                 line.startsWith("DATA") -> {
                                     say("354 go ahead")
-                                    while (input.readLine().let { it != null && it != "." }) Unit
+                                    var lines = 0
+                                    while (input.readLine().let { it != null && it != "." } && ++lines < cutAfter) Unit
+                                    if (lines >= cutAfter) { c.setSoLinger(true, 0); break }
                                     handed.incrementAndGet()
                                     if (afterData == null) break else say(afterData)
                                 }
@@ -400,7 +404,251 @@ class ImapOutboxTest {
         return socket.localPort to handed
     }
 
+    /** What the made-up servers heard of who a message is from. */
+    private val senders = java.util.concurrent.CopyOnWriteArrayList<String>()
+
     private val closers = mutableListOf<() -> Unit>()
+
+    private val files by lazy { org.liberationdata.mail.store.OutgoingFiles(store, dir) }
+    private fun withFiles(c: ImapConnection = connection()) =
+        ImapOutbox(c, store, acct, nameFor = { "Ada" }, log = { logged += it }, sentChecks = listOf(Duration.ofMillis(50)), filesOf = files::forSending)
+    private fun attach(name: String, size: Int) = kotlin.random.Random(size).nextBytes(size).let { files.keep(name, it.inputStream()).id to it }
+    private fun hello(vararg ids: String) = SendRequest(to = "tess@example.com", subject = "Plans", text = "Hi", html = "<p>Hi</p>", sendId = "send-id-0123456789", attachments = ids.toList())
+    private fun filesIn(m: MimeMessage) = (m.content as MimeMultipart).let { p -> (1 until p.count).map { i -> p.getBodyPart(i).let { it.fileName to it.inputStream.readAllBytes().toList() } } }
+
+    @Test
+    fun `files go over SMTP, and are on the copy in Sent`() {
+        folder("Sent")
+        val (a, one) = attach("Πρόγραμμα.bin", 300_000)
+        val (b, two) = attach("empty.bin", 0)
+        withFiles().send(acct, hello(a, b))
+        val expected = listOf("Πρόγραμμα.bin" to one.toList(), "empty.bin" to two.toList())
+        assertEquals(expected, filesIn(received().single()))
+        assertEquals(expected, filesIn(sent().single().mimeMessage))
+    }
+
+    /**
+     * [green]'s IMAP server through a line that stops at an APPEND (or another command, [at]) until [release], as a slow one is kept by a big message; [appending] says it has.
+     * With [lost], each APPEND is counted there, and its connection lost.
+     */
+    private fun slowToAppend(appending: java.util.concurrent.CountDownLatch, release: java.util.concurrent.CountDownLatch, lost: java.util.concurrent.atomic.AtomicInteger? = null, at: String = " APPEND "): Int {
+        val socket = ServerSocket(0)
+        closers += { socket.close() }
+        fun pump(from: java.net.Socket, to: java.net.Socket, held: Boolean) = Thread {
+            runCatching {
+                val buffer = ByteArray(64 * 1024)
+                while (true) {
+                    val n = from.getInputStream().read(buffer)
+                    if (n < 0) break
+                    if (held && at in String(buffer, 0, n, Charsets.ISO_8859_1)) {
+                        appending.countDown()
+                        if (lost != null) { lost.incrementAndGet(); break }
+                        release.await()
+                    }
+                    to.getOutputStream().apply { write(buffer, 0, n); flush() }
+                }
+            }
+            runCatching { from.close() }
+            runCatching { to.close() }
+        }.apply { isDaemon = true; start() }
+        Thread {
+            while (true) {
+                val client = runCatching { socket.accept() }.getOrNull() ?: break
+                val server = java.net.Socket("127.0.0.1", green.imap.port)
+                pump(client, server, held = true)
+                pump(server, client, held = false)
+            }
+        }.apply { isDaemon = true; start() }
+        return socket.localPort
+    }
+
+    @Test
+    fun `while the copy of a message with files goes to Sent, the account's mail can be read and changed`() {
+        folder("Sent")
+        val appending = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        val c = connection(settings.copy(imapPort = slowToAppend(appending, release)))
+        val (a, one) = attach("a.bin", 300_000)
+        val out = withFiles(c)
+        val sending = java.util.concurrent.CompletableFuture.supplyAsync { out.send(acct, hello(a)) }
+        try {
+            assertTrue(appending.await(20, java.util.concurrent.TimeUnit.SECONDS))
+            // A change (ImapChanges) and the sync need the lock; a message opened, the connection.
+            val changed = c.changing.tryLock(2, java.util.concurrent.TimeUnit.SECONDS)
+            if (changed) c.changing.unlock()
+            val read = runCatching { java.util.concurrent.CompletableFuture.supplyAsync { c.folder("INBOX") { it.messageCount } }.get(5, java.util.concurrent.TimeUnit.SECONDS) }.getOrNull()
+            assertEquals(true to 0, changed to read)
+        } finally {
+            release.countDown()
+        }
+        sending.get(30, java.util.concurrent.TimeUnit.SECONDS)
+        assertEquals(listOf("a.bin" to one.toList()), filesIn(sent().single().mimeMessage))
+    }
+
+    /** A message from [acct] that went before Mail was stopped, its copy in Sent not made. */
+    private fun unfiled(request: SendRequest): OnceOutbox.Outcomes {
+        if (store.account(acct) == null) store.saveAccount(org.liberationdata.mail.store.AccountNode(id = acct, provider = "imap", email = email))
+        OnceOutbox.Outcomes(store).taken(acct, request, filed = false)
+        return OnceOutbox.Outcomes(store)
+    }
+    private fun eventually(what: String, done: () -> Boolean) {
+        val until = System.currentTimeMillis() + 20_000
+        while (!done()) if (System.currentTimeMillis() > until) kotlin.test.fail(what) else Thread.sleep(20)
+    }
+
+    @Test
+    fun `a copy with files left unmade doesn't hold up the sync that makes it, nor is made twice as the account is signed in to again`() {
+        folder("Sent")
+        val appending = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        val (a, one) = attach("a.bin", 300_000)
+        val outcomes = unfiled(hello(a))
+        val port = slowToAppend(appending, release)
+        fun outboxThen() = ImapOutbox(connection(settings.copy(imapPort = port)), store, acct, log = { logged += it }, outcomes = outcomes, filesOf = files::forSending)
+        val before = outboxThen()
+        try {
+            // New mail asked for as the copy goes.
+            val round = java.util.concurrent.CompletableFuture.runAsync { before.fileWaiting { appending.count == 0L } }
+            assertTrue(appending.await(20, java.util.concurrent.TimeUnit.SECONDS))
+            round.get(5, java.util.concurrent.TimeUnit.SECONDS)
+            before.fileWaiting { false }
+            java.util.concurrent.CompletableFuture.runAsync { outboxThen().fileWaiting { false } }.get(5, java.util.concurrent.TimeUnit.SECONDS)
+        } finally {
+            release.countDown()
+        }
+        eventually("its copy is made") { store.sendsToFile().isEmpty() }
+        outboxThen().fileWaiting { false }
+        assertEquals(listOf("a.bin" to one.toList()), filesIn(sent().single().mimeMessage))
+    }
+
+    @Test
+    fun `a copy with files that can't be put in Sent isn't sent whole again after each round, and one without is tried each time`() {
+        folder("Sent")
+        val (a, _) = attach("a.bin", 300_000)
+        for ((request, again, tries) in listOf(Triple(hello(a), Duration.ofMinutes(10), 1), Triple(hello(a), Duration.ZERO, 3), Triple(hello(), Duration.ofMinutes(10), 3))) {
+            val lost = java.util.concurrent.atomic.AtomicInteger()
+            val port = slowToAppend(java.util.concurrent.CountDownLatch(1), java.util.concurrent.CountDownLatch(0), lost)
+            val out = ImapOutbox(connection(settings.copy(imapPort = port)), store, acct, log = { logged += it }, outcomes = unfiled(request), filesOf = files::forSending, copyAgain = again)
+            repeat(3) { out.fileWaiting { false } }
+            assertEquals(tries, lost.get())
+            assertEquals(1, store.sendsToFile().size)
+        }
+        assertTrue(sent().isEmpty())
+    }
+
+    @Test
+    fun `signed in to again as a copy with files goes to Sent, the account doesn't wait for it, and it is in Sent once`() {
+        folder("Sent")
+        val appending = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        val accounts = Accounts(
+            store, MemorySecrets(), AccountList(dir.resolve("accounts.json")), ContentFiles(dir), null,
+            gmailFor = { GmailClient(OAuthToken(it)) }, signIn = null, sync = false, log = { logged += it },
+        )
+        accounts.migrate(dir.resolve("no-token.json"))
+        val request = ImapRequest(
+            email = email, service = Presets.OTHER, imapHost = "127.0.0.1", imapPort = slowToAppend(appending, release), imapSecurity = Security.NONE,
+            smtpHost = "127.0.0.1", smtpPort = green.smtp.port, smtpSecurity = Security.NONE,
+        )
+        try {
+            accounts.addImap(request, password)
+            val a = accounts.outgoing.keep("a.bin", ByteArray(300_000).inputStream()).id
+            val run = accounts.run(acct)!!
+            val sending = java.util.concurrent.CompletableFuture.supplyAsync { run.outbox.send(acct, hello(a)) }
+            try {
+                assertTrue(appending.await(40, java.util.concurrent.TimeUnit.SECONDS))
+                java.util.concurrent.CompletableFuture.runAsync { run.stop(wait = 500) }.get(10, java.util.concurrent.TimeUnit.SECONDS)
+            } finally {
+                release.countDown()
+            }
+            sending.get(30, java.util.concurrent.TimeUnit.SECONDS)
+            accounts.addImap(request, password)
+            accounts.run(acct)!!.run { engine.run(); afterSync!!.invoke { false } }
+            assertEquals(1, sent().size)
+            assertEquals(1, received().size)
+            assertTrue(store.sendsToFile().isEmpty())
+            assertEquals(listOf("Plans"), store.threads(acct, Place.SENT, 10, null).map { it.subject })
+        } finally {
+            accounts.runs().forEach { it.stop() }
+        }
+    }
+
+    @Test
+    fun `signed out of as the copy of a text message is on its way to Sent, the copy is made first`() {
+        folder("Sent")
+        val left = hello().copy(sendId = "send-id-left-unmade")
+        for ((n, way) in listOf<(AccountRun) -> Unit>({ it.afterSync!!.invoke { it.stopped } }, { it.outbox.send(acct, hello()) }).withIndex()) {
+            val looking = java.util.concurrent.CountDownLatch(1)
+            val release = java.util.concurrent.CountDownLatch(1)
+            val accounts = Accounts(
+                store, MemorySecrets(), AccountList(dir.resolve("accounts.json")), ContentFiles(dir), null,
+                gmailFor = { GmailClient(OAuthToken(it)) }, signIn = null, sync = false, log = { logged += it },
+            )
+            accounts.migrate(dir.resolve("no-token.json"))
+            accounts.addImap(ImapRequest(
+                email = email, service = Presets.OTHER, imapHost = "127.0.0.1", imapPort = slowToAppend(looking, release, at = " SEARCH "), imapSecurity = Security.NONE,
+                smtpHost = "127.0.0.1", smtpPort = green.smtp.port, smtpSecurity = Security.NONE,
+            ), password)
+            val run = accounts.run(acct)!!
+            if (n == 0) unfiled(left)
+            val filing = java.util.concurrent.CompletableFuture.runAsync { way(run) }
+            val signingOut = try {
+                assertTrue(looking.await(20, java.util.concurrent.TimeUnit.SECONDS))
+                // Looked for in Sent, and not yet put there.
+                java.util.concurrent.CompletableFuture.supplyAsync { accounts.remove(acct) }.also { Thread.sleep(500) }
+            } finally {
+                release.countDown()
+            }
+            assertTrue(signingOut.get(40, java.util.concurrent.TimeUnit.SECONDS))
+            filing.get(20, java.util.concurrent.TimeUnit.SECONDS)
+            assertEquals(n + 1, sent().size)
+            assertTrue(store.threads(acct, Place.SENT, 10, null).isEmpty())
+        }
+    }
+
+    @Test
+    fun `a message over what the server takes isn't handed over, and one within it says its size`() {
+        val (port, handed) = smtpServer("250 ok", auth = "235 ok", size = "200000")
+        val out = withFiles(connection(settings.copy(smtpPort = port)))
+        val limit = out.filesLimit(acct)!!
+        assertTrue(limit in 90_000..146_000, "$limit")
+        val (fits, _) = attach("fits.bin", limit.toInt())
+        val (big, _) = attach("big.bin", 160_000)
+        val e = assertFailsWith<SendRefusedException> { out.send(acct, hello(big)) }
+        assertEquals("The message is 0.2 MB with its files, and 127.0.0.1 takes 0.2 MB at most, so nothing was sent. Remove a file, or send it another way.", e.message)
+        assertEquals(0, handed.get())
+        assertTrue(senders.isEmpty())
+        folder("Sent")
+        out.send(acct, hello(fits))
+        assertEquals(1, handed.get())
+        assertContains(senders.single(), Regex(" SIZE=1\\d{5}$"))
+    }
+
+    @Test
+    fun `a server that says no limit, or doesn't answer, has none known`() {
+        assertNull(withFiles(connection(settings.copy(smtpPort = smtpServer("250 ok").first))).filesLimit(acct))
+        assertNull(withFiles(connection(settings.copy(smtpPort = smtpServer("250 ok", size = "0").first))).filesLimit(acct))
+        assertNull(withFiles(connection(settings.copy(smtpPort = 1))).filesLimit(acct))
+    }
+
+    @Test
+    fun `a file changed as it goes stops the message, and the server never takes it`() {
+        val (a, _) = attach("a.bin", 300_000)
+        val out = ImapOutbox(connection(), store, acct, log = { logged += it }, filesOf = { ids -> files.forSending(ids).map { it.copy(sha256 = "0".repeat(64)) } })
+        assertContains(assertFailsWith<NotSentException> { out.send(acct, hello(a)) }.message!!, "“a.bin” isn't on this computer any more, or has changed")
+        assertTrue(received().isEmpty())
+    }
+
+    @Test
+    fun `cut off part way through the files, it surely didn't go, and after its end it may have`() {
+        val (a, _) = attach("a.bin", 12_000_000)
+        val cut = withFiles(connection(settings.copy(smtpPort = smtpServer("250 ok", auth = "235 ok", cutAfter = 1000).first)))
+        assertContains(assertFailsWith<NotSentException> { cut.send(acct, hello(a)) }.message!!, "lost while the files were on their way")
+        val lost = withFiles(connection(settings.copy(smtpPort = smtpServer(null, auth = "235 ok").first)))
+        assertFailsWith<SendUncertainException> { lost.send(acct, hello(a)) }
+        val full = withFiles(connection(settings.copy(smtpPort = smtpServer("552 too big", auth = "235 ok").first)))
+        assertContains(assertFailsWith<SendRefusedException> { full.send(acct, hello(a)) }.message!!, "as too big (SMTP 552), so nothing was sent.")
+    }
 
     @AfterTest
     fun closeServers() = closers.forEach { it() }

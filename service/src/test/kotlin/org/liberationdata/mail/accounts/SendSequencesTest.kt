@@ -48,7 +48,7 @@ import kotlin.test.Test
  * twice unless Send again was pressed after Mail said it may, nothing is said to have gone, or not to have, or to have
  * been changed, when that isn't so, the last words written are always somewhere, and what went is in Sent once, as it
  * went. Each account's own Drafts (#43) holds only copies of the drafts kept, each once, as last written, and none of what
- * went or was discarded: the uploaders run between the steps, on a throw of their own, so a seed's steps are as without them.
+ * went or was discarded, nor of one with files (#137), which go with the words they were attached to: the uploaders run between the steps, on a throw of their own, so a seed's steps are as without them.
  * Drafts made elsewhere, and calls to Drafts that fail, are DraftSequencesTest's. Not covered: a message whose account was signed out of before the service stopped, of which nothing is kept.
  *
  * The seeds here are a few quick ones, which meet the ways this has broken before. After a change to how messages are sent, run some hundreds more, a
@@ -77,7 +77,14 @@ class SendSequencesTest {
         val slow get() = name.startsWith("SLOW")
         val stops get() = name.startsWith("STOPS")
     }
+    /** [words]: a message's subject, and after a `+` the name of the file on it, if it has one, which is also what the file says. */
     private data class Taken(val from: String, val sendId: String, val words: String)
+
+    /** A message's [Taken.words], as mail. */
+    private fun wordsIn(raw: String) = Regex("Subject: (\\S+)").find(raw)!!.groupValues[1] + Regex("filename=\"(\\S+)\"").findAll(raw).joinToString("") { f ->
+        val name = f.groupValues[1]
+        if ("\r\n\r\n${Base64.getEncoder().encodeToString(name.toByteArray())}\r\n" in raw) "+$name" else "+$name broken"
+    }
 
     private val taken = CopyOnWriteArrayList<Taken>()
     /** All that was handed over, taken or not. */
@@ -93,7 +100,7 @@ class SendSequencesTest {
 
     /** A made-up server's part of one send of [raw]: whether it says it took it; null: no answer. */
     private fun serve(from: String, raw: String): Boolean? {
-        val message = Taken(from, Regex("Message-ID: <(?:mail\\.)?([0-9a-f-]{36})", RegexOption.IGNORE_CASE).find(raw)!!.groupValues[1], Regex("Subject: (\\S+)").find(raw)!!.groupValues[1])
+        val message = Taken(from, Regex("Message-ID: <(?:mail\\.)?([0-9a-f-]{36})", RegexOption.IGNORE_CASE).find(raw)!!.groupValues[1], wordsIn(raw))
         handed += message
         return when (val does = next.also { next = Server.TAKES }) {
             Server.TAKES, Server.DISK_FULL -> true.also { taken += message }
@@ -121,7 +128,7 @@ class SendSequencesTest {
         val drafts = gmailDrafts.computeIfAbsent(from) { java.util.concurrent.ConcurrentHashMap() }
         val raw by lazy { json.readTree(body()).let { it.path("id").asText() to String(Base64.getUrlDecoder().decode(it.path("message").path("raw").asText())) } }
         fun draft(id: String) = drafts[id]?.let { 200 to """{"id":"$id","message":{"id":"${it.first}"}}""" } ?: (404 to "{}")
-        fun hold(id: String): Pair<Int, String> { drafts[id] = "dm${made.incrementAndGet()}" to Regex("Subject: (\\S+)").find(raw.second)!!.groupValues[1]; return draft(id) }
+        fun hold(id: String): Pair<Int, String> { drafts[id] = "dm${made.incrementAndGet()}" to wordsIn(raw.second); return draft(id) }
         val id = path.substringAfter("/drafts", "-").takeIf { it != "-" }?.removePrefix("/") ?: return null
         return when {
             // Mail looks one up only when a making's answer was lost, and none is here.
@@ -229,7 +236,15 @@ class SendSequencesTest {
         fun stop() { api.stop(); accounts.runs().forEach { it.stop() }; store.close() }
 
         /** The store as it is on the disk now. */
-        fun copied(): Path = Files.createTempDirectory(dir, "home").also { to -> for (f in home.listDirectoryEntries("mail.db*")) Files.copy(f, to.resolve(f.name)) }
+        fun copied(): Path = Files.createTempDirectory(dir, "home").also { to -> for (f in home.listDirectoryEntries("mail.db*")) Files.copy(f, to.resolve(f.name))
+            home.resolve("outgoing").toFile().copyRecursively(to.resolve("outgoing").toFile())
+        }
+
+        /** A file that says its own name, attached. */
+        fun attach(name: String): String {
+            val req = HttpRequest.newBuilder(URI.create("http://127.0.0.1:$port/api/outgoing?name=$name")).header("X-Mail-Secret", secret).POST(HttpRequest.BodyPublishers.ofString(name)).build()
+            return json.readTree(http.send(req, HttpResponse.BodyHandlers.ofString()).body())["id"].asText()
+        }
 
         fun call(method: String, path: String, body: Any? = null): Pair<Int, Map<String, Any?>> {
             val req = HttpRequest.newBuilder(URI.create("http://127.0.0.1:$port$path")).header("Content-Type", "application/json").header("X-Mail-Secret", secret)
@@ -265,16 +280,34 @@ class SendSequencesTest {
         /** The copies in an account's Drafts as it was signed out of: its own drafts since, and left there. */
         val left = mutableSetOf<String>()
         val forgotten = mutableSetOf<String>()
+        /** What files are attached: not [random]'s either. */
+        val attaching = Random(seed + 2_000_000)
+        /** Each file's id, by its name. */
+        val fileIds = mutableMapOf<String, String>()
+
+        fun subject(words: String) = words.substringBefore('+')
+        fun files(words: String) = words.substringAfter('+', "").let { if (it.isEmpty()) emptyList() else listOf(fileIds.getValue(it)) }
+        fun words(d: Map<String, Any?>) = d["subject"] as String + (d["attachments"] as List<*>).joinToString("") { id -> "+" + fileIds.entries.single { it.value == id }.key }
+
+        /** What [m] says next: other words, or only another file, or none, or the one it has. */
+        fun changed(m: Message): String {
+            val n = "${++versions}-$seed"
+            val had = m.words.substringAfter('+', "")
+            val only = m.words.isNotEmpty() && attaching.nextInt(5) == 0
+            val file = if (only) (if (had.isEmpty() || attaching.nextBoolean()) "f$n" else "") else listOf("f$n", had, "").random(attaching)
+            if (file == "f$n") fileIds[file] = mail.attach(file)
+            return (if (only) subject(m.words) else "v$n") + if (file.isEmpty()) "" else "+$file"
+        }
 
         fun fail(why: String): Nothing = throw AssertionError("$why\nseed $seed\n${steps.joinToString("\n")}\ntaken $taken")
 
         fun save(m: Message, open: Boolean = true): Int {
             val rev = ++m.rev
-            return mail.call("PUT", "/api/drafts/${m.draft}", mapOf("id" to m.draft, "rev" to rev, "account" to m.from, "kind" to "new", "route" to "new", "to" to "tess@example.com", "subject" to m.words,
-                "html" to "<p>Hi</p>", "sendId" to m.sendId.takeIf { m.pressed }, "open" to open)).first
+            return mail.call("PUT", "/api/drafts/${m.draft}", mapOf("id" to m.draft, "rev" to rev, "account" to m.from, "kind" to "new", "route" to "new", "to" to "tess@example.com", "subject" to subject(m.words),
+                "html" to "<p>Hi</p>", "attachments" to files(m.words), "sendId" to m.sendId.takeIf { m.pressed }, "open" to open)).first
         }
 
-        fun write(m: Message, words: String = "v${++versions}-$seed") {
+        fun write(m: Message, words: String = changed(m)) {
             written.remove(m.words)
             m.words = words
             // One whose account has been signed out of can't be kept: the person's doing.
@@ -284,7 +317,7 @@ class SendSequencesTest {
         fun send(m: Message, whileGoing: Boolean = false) {
             val anyway = !m.composing && m.looked
             if (m.composing) { m.pressed = true; save(m) }
-            val body = mapOf("to" to "tess@example.com", "subject" to m.words, "text" to "Hi", "html" to "<p>Hi</p>", "sendId" to m.sendId, "draft" to m.draft, "account" to m.from) +
+            val body = mapOf("to" to "tess@example.com", "subject" to subject(m.words), "text" to "Hi", "html" to "<p>Hi</p>", "attachments" to files(m.words), "sendId" to m.sendId, "draft" to m.draft, "account" to m.from) +
                 (if (m.tries > 0) mapOf("retry" to true) else emptyMap()) + (if (anyway) mapOf("anyway" to true) else emptyMap())
             if (anyway) asked.merge(m.sendId, 1, Int::plus)
             m.composing = false
@@ -346,7 +379,7 @@ class SendSequencesTest {
                 if (went.isEmpty()) fail("said sent, and it wasn't")
                 val kept = said["draft"] as Map<String, Any?>?
                 if (kept == null && went.none { it.words == m.words && it.from == m.from }) fail("${m.words} said sent, and other words went")
-                if (kept != null && kept["subject"] != m.words) fail("${m.words} kept as ${kept["subject"]}")
+                if (kept != null && words(kept) != m.words) fail("${m.words} kept as ${words(kept)}")
                 if (kept != null && m.sendId !in forgotten && handed.filter { it.sendId == m.sendId }.all { it.words == m.words && it.from == m.from }) fail("said to have been changed, and it wasn't")
                 if (kept == null && drafts().any { it["id"] == m.draft }) fail("said sent, and its draft is still there")
                 if (kept != null && drafts().none { it["id"] == kept["id"] }) fail("said kept, and it isn't")
@@ -363,7 +396,7 @@ class SendSequencesTest {
 
         fun open(d: Map<String, Any?>) {
             val sendId = d["sendId"] as String?
-            window += Message(d["id"] as String, sendId ?: UUID.randomUUID().toString(), d["account"] as String, d["subject"] as String, (d["rev"] as Number).toLong(), sendId != null, if (sendId != null) 1 else 0)
+            window += Message(d["id"] as String, sendId ?: UUID.randomUUID().toString(), d["account"] as String, words(d), (d["rev"] as Number).toLong(), sendId != null, if (sendId != null) 1 else 0)
         }
 
         fun finish() {
@@ -404,7 +437,7 @@ class SendSequencesTest {
                     save(new)
                     window += new
                 }
-                1 -> drafts().filter { d -> window.none { it.draft == d["id"] } }.randomOrNull(random)?.let { steps += "open draft ${it["subject"]}"; open(it) }
+                1 -> drafts().filter { d -> window.none { it.draft == d["id"] } }.randomOrNull(random)?.let { steps += "open draft ${words(it)}"; open(it) }
                 2 -> {
                     // Quit: what is in the windows is saved; or only the service stops, and the window goes on.
                     val quit = random.nextBoolean()
@@ -467,7 +500,7 @@ class SendSequencesTest {
         fun inSent(e: AccountEntry, all: Boolean) {
             val copies = green.managers.imapHostManager.getFolder(green.managers.userManager.getUser(e.email), "Sent").messages.map { it.mimeMessage }
             for ((id, n) in copies.groupingBy { it.messageID }.eachCount()) if (n > 1) fail("$id is in Sent $n times")
-            for (c in copies) if (taken.none { it.sendId in c.messageID && it.words == c.subject }) fail("${c.subject} is in Sent, and that didn't go")
+            for (c in copies) if (taken.none { it.sendId in c.messageID && it.words == wordsIn(String(c.inputStream.readAllBytes().let { body -> "Subject: ${c.subject}\r\n\r\n".toByteArray() + body })) }) fail("${c.subject} is in Sent, and that didn't go")
             if (all && mail.store.sendsToFile().isNotEmpty()) fail("one that went isn't filed in Sent")
             if (all) for (s in mail.store.sendsOf(e.id)) if (s.went && copies.none { s.sendId in it.messageID }) fail("${s.sendId} went, and isn't in Sent")
         }
@@ -482,7 +515,7 @@ class SendSequencesTest {
             steps += "  the drafts are copied"
             for (e in signedIn) mail.accounts.run(e.id)!!.drafts!!.round(all = true)
             for (e in signedIn) {
-                val kept = drafts().filter { it["account"] == e.email }.map { it["subject"] as String }
+                val kept = drafts().filter { it["account"] == e.email && (it["attachments"] as List<*>).isEmpty() }.map { it["subject"] as String }
                 val copies = inDrafts(e).filter { it.first !in left }.map { it.second }
                 (copies - kept.toSet()).firstOrNull()?.let { fail("$it is in ${e.email}'s Drafts, and no draft here says that") }
                 if (copies.size != copies.toSet().size) fail("${e.email}'s Drafts holds one twice: $copies")
@@ -491,10 +524,10 @@ class SendSequencesTest {
 
         /** Once each draft has been changed again (one whose copy went elsewhere is copied only then), each has its copy. */
         fun allCopied() {
-            for (d in drafts()) mail.call("PUT", "/api/drafts/${d["id"]}", d + ("rev" to (d["rev"] as Number).toLong() + 1)).let { if (it.first != 200) fail("${d["subject"]} isn't kept again: $it") }
+            for (d in drafts()) mail.call("PUT", "/api/drafts/${d["id"]}", d + ("rev" to (d["rev"] as Number).toLong() + 1)).let { if (it.first != 200) fail("${words(d)} isn't kept again: $it") }
             upload()
             for (e in signedIn) {
-                val kept = drafts().filter { it["account"] == e.email }.map { it["subject"] as String }
+                val kept = drafts().filter { it["account"] == e.email && (it["attachments"] as List<*>).isEmpty() }.map { it["subject"] as String }
                 val copies = inDrafts(e).filter { it.first !in left }.map { it.second }
                 if (copies.sorted() != kept.sorted()) fail("${e.email}'s Drafts holds $copies, and its drafts here are $kept")
             }
@@ -506,8 +539,8 @@ class SendSequencesTest {
 
         fun check() {
             onlyAsked()
-            val somewhere = window.map { it.words } + drafts().map { it["subject"] } + taken.map { it.words }
-            if (!diskFull) drafts().firstOrNull { it["id"] in discarded }?.let { fail("${it["subject"]} was discarded, and is back") }
+            val somewhere = window.map { it.words } + drafts().map(::words) + taken.map { it.words }
+            if (!diskFull) drafts().firstOrNull { it["id"] in discarded }?.let { fail("${words(it)} was discarded, and is back") }
             for (e in signedIn) if (e.provider == "imap") inSent(e, false)
             for ((words, _) in written) if (words !in somewhere) fail("$words is nowhere")
         }

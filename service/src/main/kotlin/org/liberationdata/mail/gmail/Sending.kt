@@ -6,6 +6,7 @@ import org.liberationdata.mail.store.DraftNode
 import org.liberationdata.mail.store.MailStore
 import org.liberationdata.mail.store.SendNode
 import org.liberationdata.mail.sync.SyncProblem
+import java.time.Duration
 
 /** What Compose sends: the fields as typed, the body as the editor gives both forms. */
 data class SendRequest(
@@ -35,6 +36,8 @@ data class SendRequest(
     val account: String? = null,
     /** The draft it was written in (#42): forgotten once the message has been sent, and kept if it wasn't. */
     val draft: String? = null,
+    /** The files on it, in order, by the ids Mail keeps them under ([org.liberationdata.mail.store.OutgoingFiles]). */
+    val attachments: List<String> = emptyList(),
 )
 
 /** A request that can't be sent as it is: the message says what to fix, for the person. */
@@ -76,6 +79,7 @@ fun SendRequest.message(
     inReplyTo: String? = null,
     references: List<String> = emptyList(),
     messageId: String? = sendId?.let { Outgoing.messageIdFor(it, from.email) },
+    files: List<OutgoingFile> = emptyList(),
 ): OutgoingMessage = OutgoingMessage(
     from = from,
     to = recipients.to,
@@ -86,15 +90,34 @@ fun SendRequest.message(
     inReplyTo = inReplyTo,
     references = references,
     messageId = messageId,
+    files = files,
 )
 
-/** A hash of what [this] hands over when sent from [account]: a later try says whether the person has changed it since. Compose sends no files yet. */
-fun SendRequest.digest(account: String): String = SendNode.digestOf(sendId.orEmpty(), account, to, cc.orEmpty(), subject, html)
+/** The files [SendRequest.attachments] names, as they are kept; refused in words ([SendRefusedException]) when one isn't there as it was. */
+typealias FilesOf = (ids: List<String>) -> List<OutgoingFile>
+
+/** For an outbox given no files to send: a message that names some is refused, never sent without them. */
+internal val NO_FILES: FilesOf = { ids -> if (ids.isEmpty()) emptyList() else throw SendRefusedException("This Mail service has no files to send, so nothing was sent.") }
+
+/** How long a send may take beyond a text's, for its files. */
+object SendTime {
+    /** As slow as 1 Mbit a second up, a poor line's; four minutes at most, as the app waits five for a send with files (app-protocol.cjs). */
+    fun forFiles(files: List<OutgoingFile>): Duration =
+        Duration.ofMillis(minOf(files.sumOf { WrittenMail.encodedSize(it.size) } / 125, MOST.toMillis()))
+
+    private val MOST: Duration = Duration.ofMinutes(4)
+}
+
+/** [bytes] in words: "25.0 MB". */
+internal fun megabytes(bytes: Long): String = "%.1f MB".format(java.util.Locale.ROOT, bytes / 1024.0 / 1024.0)
+
+/** A hash of what [this] hands over when sent from [account], its files included: a later try says whether the person has changed it since. */
+fun SendRequest.digest(account: String): String = SendNode.digestOf(sendId.orEmpty(), account, to, cc.orEmpty(), subject, html, attachments)
 
 /** What [this] says, sent from [account], as a draft of its own: [id], never sent, in no window. [threadId]: the conversation it answers, if it is still here. */
 fun SendRequest.asDraft(id: String, account: String, threadId: String? = null): DraftNode = DraftNode(
     id = id, rev = 1, account = account, kind = if (inReplyTo != null) "reply" else "new", route = if (inReplyTo != null) "reply:${threadId.orEmpty()}" else "new",
-    threadId = threadId, inReplyTo = inReplyTo, to = to, cc = cc.orEmpty(), subject = subject, html = html, open = false, modifiedAt = System.currentTimeMillis(),
+    threadId = threadId, inReplyTo = inReplyTo, to = to, cc = cc.orEmpty(), subject = subject, html = html, attachments = attachments, open = false, modifiedAt = System.currentTimeMillis(),
 )
 
 /** Sends mail as an account. An interface so the API can be tested without Gmail. */
@@ -107,6 +130,9 @@ fun interface Outbox {
 
     /** [send], saying too whether the message had gone before this request: one that only finds an earlier try's. */
     fun deliver(account: String, request: SendRequest): Delivered = Delivered(send(account, request))
+
+    /** The most bytes of files a message from [account] may have, before they are written as mail; null: not known, or no limit said. */
+    fun filesLimit(account: String): Long? = null
 }
 
 /**
@@ -128,20 +154,28 @@ class GmailOutbox(
     /**
      * How long a send may take here, reads included: well inside the 60 s the desktop app waits for its answer
      * (app-protocol.cjs), so a send that is slow (Gmail backing off, a slow read of the answered message) never
-     * goes after Compose has said it may not have, where "check Sent" would find nothing and it would go twice.
+     * goes after Compose has said it may not have, where "check Sent" would find nothing and it would go twice. One
+     * with files has longer, by their size ([SendTime]), and the app waits for it.
      */
-    private val within: java.time.Duration = java.time.Duration.ofSeconds(45),
+    private val within: Duration = Duration.ofSeconds(45),
     /** The name set in Mail for an address, if any: it comes before Gmail's own. */
     private val nameFor: (String) -> String? = { null },
     /** Told as a message is about to go. */
     private val outcomes: OnceOutbox.Outcomes = OnceOutbox.Outcomes(),
+    private val filesOf: FilesOf = NO_FILES,
 ) : Outbox {
     @Volatile private var name: Pair<String, String?>? = null
 
+    override fun filesLimit(account: String): Long = FILE_LIMIT
+
     override fun send(account: String, request: SendRequest): String {
-        val deadline = System.nanoTime() + within.toNanos()
+        val started = System.nanoTime()
         val acct = store.account(account) ?: throw SendRefusedException("This account isn't set up yet.")
         val recipients = request.recipients()
+        val files = filesOf(request.attachments)
+        val total = files.sumOf { it.size }
+        if (total > FILE_LIMIT) throw SendRefusedException("The files are ${megabytes(total)} together, and Gmail takes ${megabytes(FILE_LIMIT)} at most, so nothing was sent. Remove one, or send it another way.")
+        val deadline = started + (within + SendTime.forFiles(files)).toNanos()
         val reply = request.inReplyTo?.let { id ->
             val m = store.answered(account, id, request.draft?.let(store::draft))
                 ?: throw SendRefusedException("The message this replies to isn't in this account.")
@@ -155,23 +189,24 @@ class GmailOutbox(
             recipients = recipients,
             inReplyTo = reply?.messageId,
             references = reply?.references.orEmpty(),
+            files = files,
         )
         // Kept first, whichever way it goes: from here it may have gone, and a restart must know (#102).
         outcomes.leaving(account, request)
-        val raw = Outgoing.raw(message)
-        val id = sendCopy(account, request, raw, reply?.threadId, deadline) ?: gmail.send(raw, reply?.threadId, deadline)
+        val mail = Outgoing.written(message)
+        val id = sendCopy(account, request, mail, reply?.threadId, deadline) ?: gmail.send(mail, reply?.threadId, deadline)
         sent()
         return id
     }
 
     /**
-     * Sends the copy of [request]'s draft in [account]'s Drafts (#43) with drafts.send, as [raw] (the message as sending builds
+     * Sends the copy of [request]'s draft in [account]'s Drafts (#43) with drafts.send, as [mail] (the message as sending builds
      * it), so Gmail removes the copy as it sends: it is unlinked, so there is nothing to remove after. Null, nothing sent, when it
      * has no copy there, the copy was changed elsewhere (it is the server's now: left alone and unlinked), the copy is
      * gone (404), or the uploader is busy with it past a few seconds: the caller sends with messages.send, and a copy
      * still linked is removed after, its draft gone. Under the account's draft lock, so no upload crosses it.
      */
-    private fun sendCopy(account: String, request: SendRequest, raw: String, threadId: String?, deadline: Long): String? {
+    private fun sendCopy(account: String, request: SendRequest, mail: WrittenMail, threadId: String?, deadline: Long): String? {
         val draft = request.draft ?: return null
         if (store.draftCopy(draft, account)?.serverId == null) return null
         val lock = ServerDraftLocks.of(account)
@@ -188,7 +223,7 @@ class GmailOutbox(
                 return null
             }
             val id = try {
-                gmail.sendDraft(copy, raw, threadId, deadline)
+                gmail.sendDraft(copy, mail, threadId, deadline)
             } catch (e: GmailException) {
                 if (e.status != 404) throw e
                 unlink()
@@ -204,6 +239,9 @@ class GmailOutbox(
     }
 
     companion object {
+        /** The most Gmail takes of files on one message, as its help says (25 MB in all); within its API's 35 MB for a whole message once they are base64. */
+        const val FILE_LIMIT = 25L * 1024 * 1024
+
         /** How long a send waits for the uploader to finish with its draft before it sends without the copy. */
         val DRAFT_LOCK_WAIT: java.time.Duration = java.time.Duration.ofSeconds(5)
     }
@@ -287,7 +325,7 @@ class OnceOutbox(
 
         private fun keep(account: String, request: SendRequest, state: String, id: String? = null, digest: String? = request.digest(account)) {
             val sendId = request.sendId ?: return
-            val node = SendNode(SendNode.idOf(account, sendId), account, sendId, state, request.draft, id, clock(), digest)
+            val node = SendNode(SendNode.idOf(account, sendId), account, sendId, state, request.draft, id, clock(), digest, request.attachments.takeIf { it.isNotEmpty() })
             store?.saveSend(node, if (state == SendNode.SENT) request.asDraft(node.id, account) else null)
             // Not only in the store: that keeps nothing for an account signed out of meanwhile.
             memory[node.id] = node
@@ -329,6 +367,16 @@ class OnceOutbox(
             request.sendId?.let { filing -= SendNode.idOf(account, it) }
         }
 
+        /** The copy in Sent of [sent], one of [toFile], is made now, and [stoppedFiling] said after; false: another is making it. */
+        fun startFiling(sent: SendNode): Boolean = filing.add(sent.id)
+
+        fun stoppedFiling(sent: SendNode) {
+            filing -= sent.id
+        }
+
+        /** Whether a copy in Sent of a message from [account] is being made. */
+        fun isFiling(account: String): Boolean = filing.any { it.startsWith(SendNode.idOf(account, "")) }
+
         /** [request]'s outbox has sent it, as [id]: kept, unless it said more of it itself. Never throws. */
         internal fun sent(account: String, request: SendRequest, id: String) {
             if (runCatching { known(account, request.sendId!!)?.went }.getOrNull() != true) taken(account, request, id)
@@ -363,6 +411,8 @@ class OnceOutbox(
     }
 
     private val attempts = outcomes.attempts
+
+    override fun filesLimit(account: String): Long? = inner.filesLimit(account)
 
     override fun send(account: String, request: SendRequest): String = deliver(account, request).id
 

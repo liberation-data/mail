@@ -39,6 +39,7 @@ import org.liberationdata.mail.store.AccountNode
 import org.liberationdata.mail.store.Changes
 import org.liberationdata.mail.store.ContentFiles
 import org.liberationdata.mail.store.MailStore
+import org.liberationdata.mail.store.OutgoingFiles
 import org.liberationdata.mail.store.SendNode
 import org.liberationdata.mail.store.OwnerOnly
 import org.liberationdata.mail.sync.ContentFetcher
@@ -120,8 +121,8 @@ class AccountRun(
     private val syncNow: LinkedBlockingQueue<Unit>,
     private val everyMillis: Long,
     private val log: (String) -> Unit,
-    /** Run once its work has stopped: an IMAP account's connection closed. */
-    private val onStop: () -> Unit = {},
+    /** Run once its work has stopped: an IMAP account's copies on their way to Sent made, if they can be in the [millis] given, and its connection closed. */
+    private val onStop: (millis: Long) -> Unit = {},
     /** Whether the provider turned its sign-in down: an IMAP server refusing the password Mail has. */
     val refused: () -> Boolean = { false },
     /** Whether the provider turned its sign-in down for sending only: an SMTP server refusing the password Mail has. */
@@ -255,7 +256,7 @@ class AccountRun(
 
     /**
      * Stops its sync and fetch, and waits up to [wait] for them to end, so nothing more of it is written; then ends the
-     * content fetch's pools. Returns whether they ended in time.
+     * content fetch's pools, and its connection, waited for no longer than that either, and 2 s. Returns whether they ended in time.
      */
     fun stop(wait: Long = 30_000): Boolean {
         stopped = true
@@ -269,7 +270,9 @@ class AccountRun(
         // Not counted in what this returns: it writes nothing, and its thread is a daemon's, so it never keeps Mail running.
         idle?.join(minOf(2_000, maxOf(1, until - System.currentTimeMillis())))
         content.close()
-        runCatching(onStop)
+        // On a thread of its own: a big copy on its way to Sent, or a dead connection, can keep it from closing for minutes.
+        val left = maxOf(0L, until - System.currentTimeMillis())
+        Thread({ runCatching { onStop(left) } }, "closing $email").apply { isDaemon = true; start() }.join(left + 2_000)
         return threads.none(Thread::isAlive)
     }
 
@@ -327,9 +330,11 @@ class Accounts(
     private val log: (String) -> Unit = ::println,
     /** How the sends went, kept in the store, through a restart and signing in to an account again: what may have gone is never sent again unasked. */
     private val outcomes: OnceOutbox.Outcomes = OnceOutbox.Outcomes(store),
+    /** The files to send (#137), whichever account they go from. */
+    val outgoing: OutgoingFiles = OutgoingFiles(store, files.root),
     /** Each account's outbox: Gmail's, sending each message once under the name set in Mail. Tests give their own. */
     private val outboxFor: (gmail: GmailClient, sent: () -> Unit, nameFor: (String) -> String?) -> Outbox = { gmail, sent, nameFor ->
-        val g = GmailOutbox(gmail, store, sent = sent, nameFor = nameFor, outcomes = outcomes)
+        val g = GmailOutbox(gmail, store, sent = sent, nameFor = nameFor, outcomes = outcomes, filesOf = outgoing::forSending)
         OnceOutbox(g, g::findSent, outcomes = outcomes)
     },
     /** The user's settings that the service acts on. */
@@ -473,14 +478,14 @@ class Accounts(
         val content = ContentFetcher(ImapContent(connection, store, id), store, files, index, concurrency = 2, log = log, download = { preferences.get().download() })
         val service = Presets.label(settings)
         // Sent over SMTP, its copy kept in Sent; each message once, as Gmail's (a lost answer looked for in Sent).
-        val imapOutbox = ImapOutbox(connection, store, id, nameFor = ::nameOf, log = log, syncSoon = { syncNow.offer(Unit) }, outcomes = outcomes)
+        val imapOutbox = ImapOutbox(connection, store, id, nameFor = ::nameOf, log = log, syncSoon = { syncNow.offer(Unit) }, outcomes = outcomes, filesOf = outgoing::forSending)
         val outbox = OnceOutbox(imapOutbox, imapOutbox::findSent, service = service, outcomes = outcomes)
         // Push: a second connection of its own, waiting in IDLE on the Inbox, that wakes the sync when mail comes.
         val idleConnection = ImapConnection(settings, { signIns.get(entry.secretName) }, readTimeoutMillis = ImapIdle.READ_TIMEOUT_MILLIS)
         val idle = ImapIdle(idleConnection, wake = { syncNow.offer(Unit) }, log = log, renewMillis = idleRenewMillis)
         // Its drafts' copies in its Drafts folder (#43), over the same connection.
         val drafts = DraftUploader(id, store, ImapDrafts(connection, store, id, log), nameFor = ::nameOf, forget = ::forgetMessages, log = log)
-        run = AccountRun(id, entry.email, engine, content, outbox, ImapChanges(connection, store, id, log, syncSoon = { syncNow.offer(Unit) }), syncNow, everyMillis, log, onStop = connection::close, refused = { connection.refused }, sendRefused = { imapOutbox.refused }, idle = idle, afterSync = imapOutbox::fileWaiting, startAfter = { firstPages.await(it) }, newMail = newMail, drafts = drafts, stateChanged = tellAccount(id))
+        run = AccountRun(id, entry.email, engine, content, outbox, ImapChanges(connection, store, id, log, syncSoon = { syncNow.offer(Unit) }), syncNow, everyMillis, log, onStop = { imapOutbox.finish(it); connection.end() }, refused = { connection.refused }, sendRefused = { imapOutbox.refused }, idle = idle, afterSync = imapOutbox::fileWaiting, startAfter = { firstPages.await(it) }, newMail = newMail, drafts = drafts, stateChanged = tellAccount(id))
         runs[id] = run
         run.start(sync)
     }

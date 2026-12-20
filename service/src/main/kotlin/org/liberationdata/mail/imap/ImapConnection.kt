@@ -49,6 +49,8 @@ class ImapConnection(
     private val putOffMillis: Long = 10_000,
 ) : AutoCloseable {
     private var store: IMAPStore? = null
+    /** Closed for good ([end]). */
+    @Volatile private var ended = false
     /** A hash of the password the server last turned down, if it did. */
     @Volatile private var refusedPassword: Int? = null
     /** The server's last putting off of a sign-in, and when (System.nanoTime). */
@@ -70,6 +72,8 @@ class ImapConnection(
         p["$k.port"] = settings.imapPort.toString()
         p["$k.connectiontimeout"] = connectTimeoutMillis.toString()
         p["$k.timeout"] = readTimeoutMillis.toString()
+        // A message bigger than this is written to the server as it is read (an APPEND with files), not held whole first.
+        p["$k.appendbuffersize"] = (64 * 1024).toString()
         // Reading never sets \Seen: bodies are fetched with BODY.PEEK.
         p["$k.peek"] = "true"
         if (settings.imapSecurity == Security.SSL) p["$k.ssl.checkserveridentity"] = "true"
@@ -84,6 +88,7 @@ class ImapConnection(
     /** The store, connected: made now if there is none or the server dropped it. */
     @Synchronized
     fun store(): IMAPStore {
+        if (ended) throw ImapSignInException("Mail has signed out of ${settings.username}, or signed in to it again.", refused = false)
         store?.takeIf { it.isConnected }?.let { return it }
         closeQuietly()
         val s = session().getStore(protocol) as IMAPStore
@@ -208,7 +213,14 @@ class ImapConnection(
         store = null
     }
 
+    /** Closes it; the next use connects again. Waits for what is being read or written on it, however long that takes. */
     override fun close() = closeQuietly()
+
+    /** [close], for good: what still runs on it ends, and can't connect again with the password of a later sign-in. */
+    fun end() {
+        ended = true
+        close()
+    }
 
     companion object {
         const val REOPEN_AFTER = 500

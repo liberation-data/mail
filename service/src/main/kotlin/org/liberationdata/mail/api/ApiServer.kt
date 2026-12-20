@@ -37,6 +37,9 @@ import org.liberationdata.mail.store.Changes
 import org.liberationdata.mail.store.ContentFiles
 import org.liberationdata.mail.store.MailStore
 import org.liberationdata.mail.store.MessageNode
+import org.liberationdata.mail.store.FileRefusedException
+import org.liberationdata.mail.store.OutgoingFileNode
+import org.liberationdata.mail.store.OutgoingFiles
 import org.liberationdata.mail.store.Place
 import org.liberationdata.mail.store.ThreadNode
 import org.liberationdata.mail.store.Drawn
@@ -108,7 +111,8 @@ import java.util.concurrent.TimeUnit
  *   POST /api/sync                      Get new mail: every signed-in account's sync at once; answers once they are done,
  *                                       or after 45 s, with those not checked: {failed: [{account, problem}]}, problem
  *                                       being unreachable, sign-in, limited or failed
- *   POST /api/send                      sends a message (JSON: to, cc, subject, text, html, inReplyTo): through Gmail, or an IMAP account's SMTP; gives {id},
+ *   POST /api/send                      sends a message (JSON: to, cc, subject, text, html, inReplyTo, attachments: the ids of
+ *                                       its files (POST /api/outgoing), in order): through Gmail, or an IMAP account's SMTP; gives {id},
  *                                       and already: true when an earlier try had sent it (with draft, the draft its words are kept in, when changed since); not sent, {error}, and
  *                                       uncertain: true when it may have gone, looked: true when it was looked for too
  *   GET /api/models[?check=1]           Mail's local models: whether Fornax4j runs on this computer (state, version) and
@@ -129,9 +133,20 @@ import java.util.concurrent.TimeUnit
  *   DELETE /api/drafts/<id>?rev=<n>     forgets it (Discard), leaving its tombstone: `rev` is the newest revision the
  *                                       page gave out; a send that went (POST /api/send naming it as `draft`) forgets
  *                                       it too, for good. Tombstones are never pruned.
+ *   POST /api/outgoing?name=<name>      keeps the body, whatever its type, as a file to send (#137); gives OutgoingJson. 413:
+ *                                       over the most one file may be; 507: the disk has too little room. Once no draft
+ *                                       or message still to go names it, it is removed a day later ([OutgoingFiles])
+ *   POST /api/outgoing?attachment=<id>  the same of a received file (for Forward), fetched first if it isn't here. 404: it is
+ *                                       gone; 502: its server didn't give it just now
+ *   GET /api/outgoing?ids=<id>,<id>…    {files: [OutgoingJson], missing: [ids]}: a kept draft's files, by its attachments
+ *   GET /api/outgoing/<id>/content      a file to send, as GET /api/attachments/<id>/content gives a received one
+ *   GET /api/outgoing/limit?account=<address>
+ *                                       {account, bytes, file}: the most bytes of files a message from it may have (null: not
+ *                                       known, or no limit said; an SMTP server is asked, which can take some seconds), and
+ *                                       the most one file may be here
  *
  * A request whose Host is not this machine is refused, so a web page can't reach the API by DNS rebinding. Every
- * write (a send, a change to threads, an account change) also needs the secret the Mail app made for this run, in X-Mail-Secret, and a JSON body: a
+ * write (a send, a change to threads, an account change) also needs the secret the Mail app made for this run, in X-Mail-Secret, and a JSON body (a file's own bytes, for one to send): a
  * web page can send neither to another origin without a CORS preflight, which this server never allows, and it
  * can't know the secret. A service started without a secret sends nothing.
  */
@@ -227,6 +242,8 @@ data class DraftJson(
     @get:com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
     val server: String? = null,
 )
+/** A file to send: its name made safe, its type and `kind` ([FileKind]) as the service found them. */
+data class OutgoingJson(val id: String, val name: String, val type: String, val size: Long, val kind: String)
 /** A search's hit. For a file search, `files` are the ids of the thread's files it found. */
 data class HitJson(
     val thread: ThreadJson,
@@ -265,6 +282,8 @@ class ApiServer(
     private val models: Models? = null,
     /** Told of each list page read (GET /api/threads?place=…), so the start's work waits for the window's first ones. */
     private val firstPages: FirstPages? = null,
+    /** The files to send; null: this service keeps none. */
+    private val outgoing: OutgoingFiles? = accounts?.outgoing,
     /** Told what kind of failure an answer says in words: an exception's class, never its message. */
     private val log: (String) -> Unit = ::println,
 ) {
@@ -321,6 +340,7 @@ class ApiServer(
         if (ex.requestMethod == "PUT" && ex.requestURI.rawPath == "/api/preferences") return putPreferences(ex)
         if (ex.requestURI.rawPath.startsWith("/api/accounts/") && ex.requestMethod in setOf("POST", "PUT", "DELETE")) return accountWrite(ex)
         if (ex.requestURI.rawPath == "/api/drafts" || ex.requestURI.rawPath.startsWith("/api/drafts/")) return drafts(ex)
+        if (ex.requestURI.rawPath == "/api/outgoing" || ex.requestURI.rawPath.startsWith("/api/outgoing/")) return outgoing(ex)
         if (ex.requestMethod != "GET") return send(ex, 405, mapOf("error" to "GET only"))
         // The raw path, decoded once a segment: an id may hold '+' or '@' (an account's address).
         val segments = ex.requestURI.rawPath.split('/').filter { it.isNotEmpty() }.map { URLDecoder.decode(it.replace("+", "%2B"), StandardCharsets.UTF_8) }
@@ -662,7 +682,7 @@ class ApiServer(
                 } catch (_: Exception) {
                     return send(ex, 400, mapOf("error" to "Not a draft Mail can keep."))
                 }
-                if (given.id != rest || given.kind !in DRAFT_KINDS || given.attachments.size > 100 || given.sendId?.let { !SEND_ID.matches(it) } == true) {
+                if (given.id != rest || given.kind !in DRAFT_KINDS || given.attachments.size > MAX_FILES || given.sendId?.let { !SEND_ID.matches(it) } == true) {
                     return send(ex, 400, mapOf("error" to "Not a draft Mail can keep."))
                 }
                 val account = given.account?.trim()?.takeIf { it.isNotEmpty() }?.let { accounts?.idOf(it) ?: Ids.account(it) }
@@ -706,6 +726,67 @@ class ApiServer(
         to = to, cc = cc, bcc = bcc, subject = subject, html = html, attachments = attachments, sendId = sendId, open = open, modifiedAt = modifiedAt,
     )
 
+    private fun OutgoingFileNode.json() = OutgoingJson(id, name, type, size, kind.json)
+
+    /** /api/outgoing: the files to send ([OutgoingFiles]). Only an id gives one, and nothing here takes or gives a path. */
+    private fun outgoing(ex: HttpExchange) {
+        val files = outgoing ?: return send(ex, 503, mapOf("error" to "This Mail service keeps no files to send."))
+        val rest = ex.requestURI.rawPath.removePrefix("/api/outgoing").removePrefix("/")
+        val q = params(ex.requestURI)
+        when {
+            rest.isEmpty() && ex.requestMethod == "POST" -> keepOutgoing(ex, files, q)
+            ex.requestMethod != "GET" -> send(ex, 405, mapOf("error" to if (rest.isEmpty()) "GET or POST" else "GET only"))
+            rest.isEmpty() -> {
+                val ids = q["ids"].orEmpty().split(',').filter { it.isNotBlank() }.distinct().take(MAX_FILES)
+                val kept = files.kept(ids)
+                send(ex, 200, mapOf("files" to kept.map { it.json() }, "missing" to ids - kept.map { it.id }.toSet()))
+            }
+            rest == "limit" -> {
+                val address = q["account"]?.trim()?.lowercase() ?: return send(ex, 400, mapOf("error" to "account needed"))
+                val account = (accounts?.idOf(address) ?: Ids.account(address)).takeIf { it in shown() } ?: return send(ex, 404, mapOf("error" to "Mail isn't signed in to $address."))
+                send(ex, 200, mapOf("account" to address, "bytes" to outboxOf(account)?.filesLimit(account), "file" to files.oneFile))
+            }
+            rest.endsWith("/content") -> {
+                val (f, path) = files.file(rest.removeSuffix("/content")) ?: return send(ex, 404, mapOf("error" to "no such file"))
+                serve(ex, path, f.name, f.type, f.kind)
+            }
+            else -> send(ex, 404, mapOf("error" to "no such file"))
+        }
+    }
+
+    private fun keepOutgoing(ex: HttpExchange, files: OutgoingFiles, q: Map<String, String>) {
+        // Before any of the body is read.
+        if (!authorized(ex)) return send(ex, 403, mapOf("error" to "Only the Mail app can attach files."))
+        try {
+            val from = q["attachment"]
+            val kept = if (from == null) {
+                val name = q["name"] ?: return send(ex, 400, mapOf("error" to "name needed"))
+                files.keep(name, ex.requestBody, ex.requestHeaders.getFirst("Content-Length")?.toLongOrNull())
+            } else {
+                val a = shownAttachment(from, shown()) ?: return send(ex, 404, mapOf("error" to "That file isn't in Mail any more, so it can't be attached."))
+                val account = a.account ?: Ids.accountOf(from)
+                val service = account?.let { accounts?.serviceOf(it) } ?: "Gmail"
+                val named = a.name?.let { "“${OutgoingFiles.safeName(it)}”" } ?: "The file"
+                val path = a.localPath?.let { this.files?.file(it) } ?: try {
+                    contentOf(account)?.fileNow(from)?.second
+                } catch (e: Exception) {
+                    log("A file to attach couldn't be fetched (${e.javaClass.simpleName})")
+                    return send(ex, 502, mapOf("error" to "$service didn't give Mail the file just now, so it isn't attached. Try again in a moment."))
+                } ?: return send(ex, 404, mapOf("error" to "$named isn't on this computer, and $service no longer has it, so it can't be attached."))
+                files.keepReceived(a.name ?: "attachment", path)
+            }
+            send(ex, 200, kept.json())
+        } catch (e: FileRefusedException) {
+            // The rest of it read and dropped first: cut off as it sends, the app would never read why.
+            runCatching {
+                val buffer = ByteArray(64 * 1024)
+                var left = DRAIN_BYTES
+                while (left > 0) left -= ex.requestBody.read(buffer).also { if (it < 0) return@runCatching }
+            }
+            send(ex, e.status, mapOf("error" to e.message))
+        }
+    }
+
     /** POST /api/send: the secret first, then the body, then Gmail. Refusals say what to do, for Compose to show. */
     private fun sendMail(ex: HttpExchange) {
         if (!authorized(ex)) {
@@ -720,7 +801,8 @@ class ApiServer(
             return send(ex, 400, mapOf("error" to "Not a message Mail can send."))
         }
         // Every send names itself, so a retry of it can't send it twice (OnceOutbox).
-        if (request.sendId == null || !SEND_ID.matches(request.sendId) || request.draft?.let { !DRAFT_ID.matches(it) } == true) {
+        if (request.sendId == null || !SEND_ID.matches(request.sendId) || request.draft?.let { !DRAFT_ID.matches(it) } == true ||
+            request.attachments.size > MAX_FILES || request.attachments.any { !OutgoingFiles.ID.matches(it) }) {
             return send(ex, 400, mapOf("error" to "Not a message Mail can send."))
         }
         // From the account asked for; a reply from the account its message is in; else the first.
@@ -755,7 +837,7 @@ class ApiServer(
             // knows it has gone, and removes it once it can (MailStore.hasGone). Mail stopped before that, it comes back at the
             // next start, its send then a retry, looked for before it is sent again.
             request.draft?.let { draft ->
-                runCatching { store.removeSent(draft, SendNode(SendNode.idOf(account, request.sendId), account, request.sendId, SendNode.FILED, draft, sent.id, 0, request.digest(account))) }
+                runCatching { store.removeSent(draft, SendNode(SendNode.idOf(account, request.sendId), account, request.sendId, SendNode.FILED, draft, sent.id, System.currentTimeMillis(), request.digest(account))) }
                 // A copy still in the account's Drafts (IMAP's; Gmail's drafts.send removed its own) goes now (#43).
                 accounts?.draftsChanged()
             }
@@ -771,6 +853,7 @@ class ApiServer(
         } catch (_: SendTooSlowException) {
             send(ex, 503, mapOf("error" to "$service was too slow to take it just now. Nothing was sent; try again in a moment."))
         } catch (e: GmailException) {
+            if (e.status == 413) return send(ex, 400, mapOf("error" to "Gmail turned the message down as too big, so nothing was sent.${if (request.attachments.isEmpty()) "" else " Remove a file, or send it another way."}"))
             val problem = SyncProblem.of(e)
             if (problem == SyncProblem.SIGN_IN) return send(ex, 502, mapOf("error" to signInEnded(account, service, ", so nothing was sent")))
             // A 403 that isn't a rate limit: the sign-in can't send, so waiting won't help.
@@ -913,9 +996,14 @@ class ApiServer(
      */
     private fun file(ex: HttpExchange, id: String, shown: Set<String>) {
         val (a, path) = localFile(ex, id, shown) ?: return
-        val type = FileKind.type(a.mimeType).takeIf { Regex("""^[a-z0-9.+-]+/[a-z0-9.+-]+$""").matches(it) } ?: "application/octet-stream"
-        val inline = FileKind.of(a.mimeType, a.name) == FileKind.PHOTO || type == "application/pdf" || type == "text/plain"
-        val name = (a.name ?: "attachment").replace(Regex("""[\p{Cntrl}"\\]"""), "_")
+        serve(ex, path, a.name ?: "attachment", a.mimeType, FileKind.of(a.mimeType, a.name))
+    }
+
+    /** The file at [path], received or to send: shown in place only as a picture, a PDF or plain text, and never able to run anything. */
+    private fun serve(ex: HttpExchange, path: java.nio.file.Path, named: String, mimeType: String?, kind: FileKind) {
+        val type = FileKind.type(mimeType).takeIf { Regex("""^[a-z0-9.+-]+/[a-z0-9.+-]+$""").matches(it) } ?: "application/octet-stream"
+        val inline = kind == FileKind.PHOTO || type == "application/pdf" || type == "text/plain"
+        val name = named.replace(Regex("""[\p{Cntrl}"\\]"""), "_")
         ex.responseHeaders.set("Content-Type", if (type == "text/plain") "text/plain; charset=utf-8" else type)
         ex.responseHeaders.set("X-Content-Type-Options", "nosniff")
         ex.responseHeaders.set("Cache-Control", "private, max-age=86400")
@@ -1101,8 +1189,12 @@ class ApiServer(
     }
 
     private companion object {
-        /** A message's text and HTML together; files aren't sent yet. */
+        /** A message's text and HTML together; its files are kept before ([outgoing]), and only named. */
         const val MAX_SEND_BYTES = 10 * 1024 * 1024
+        /** The most files on one message. */
+        const val MAX_FILES = 100
+        /** The most read and dropped of a file turned down. */
+        const val DRAIN_BYTES = 1024L * 1024 * 1024
         /** A send id, and a draft's id: Compose makes both (UUIDs). */
         private val SEND_ID = Regex("[A-Za-z0-9-]{16,64}")
         private val DRAFT_ID = SEND_ID

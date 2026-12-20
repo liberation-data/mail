@@ -33,7 +33,7 @@ class MailStore(private val file: Path) : AutoCloseable {
 
     init {
         val catalog = SchemaCatalog.fromFragments(
-            AccountNode::class, MessageNode::class, MessageIdNode::class, ThreadNode::class, PersonNode::class, LabelNode::class, AttachmentNode::class, BodyNode::class, ImapFolderNode::class, PictureNode::class, SplitNode::class, DraftNode::class, DraftCopyNode::class, DraftTombstoneNode::class, SendNode::class,
+            AccountNode::class, MessageNode::class, MessageIdNode::class, ThreadNode::class, PersonNode::class, LabelNode::class, AttachmentNode::class, BodyNode::class, ImapFolderNode::class, PictureNode::class, SplitNode::class, DraftNode::class, DraftCopyNode::class, DraftTombstoneNode::class, SendNode::class, OutgoingFileNode::class,
         ).forDatabase(DB)
         SchemaManager(drivine.persistenceManagerFactory, drivine.databaseRegistry, listOf(catalog)).enforce()
     }
@@ -84,8 +84,8 @@ class MailStore(private val file: Path) : AutoCloseable {
 
     /**
      * Everything of one account gone (signing out): its messages, threads, labels, bodies, files' records and the
-     * account itself, and Message-IDs no other account's message holds or points at ([dropUnheldMessageIds]). People stay, as other accounts share them. Gives the paths of its kept files (bodies' HTML,
-     * fetched files), for [ContentFiles] to delete.
+     * account itself, and Message-IDs no other account's message holds or points at ([dropUnheldMessageIds]). People stay, as other accounts share them. The files its drafts and sends
+     * named go too, unless another account's do. Gives the paths of its kept files (bodies' HTML, fetched files, files to send), for [ContentFiles] to delete.
      */
     fun removeAccount(id: String): List<String> = transaction {
         val messages = pm.query(
@@ -106,12 +106,15 @@ class MailStore(private val file: Path) : AutoCloseable {
         }
         val pictureFiles = pictures(id).mapNotNull { it.file }
         val linked = messageIdsOf(messages)
+        val toSend = draftsAndGone().filter { it.account == id }.flatMap { it.attachments } + sendsOf(id).flatMap { it.files.orEmpty() }
         for (batch in messages.chunked(500)) exec("UNWIND \$ids AS id MATCH (f:Attachment {messageId: id}) DETACH DELETE f", mapOf("ids" to batch))
         for (label in listOf("Message", "Thread", "Label", "Body", "Attachment", "ImapFolder", "Picture", "Split", "Draft", "DraftCopy", "Send")) exec("MATCH (n:$label) WHERE n.account = \$a DETACH DELETE n", mapOf("a" to id))
         exec("MATCH (a:Account {id: \$a}) DETACH DELETE a", mapOf("a" to id))
         departed.keys.removeIf { Ids.accountOf(it) == id }
         dropUnheldMessageIds(linked)
-        bodyFiles + files + pictureFiles
+        val free = if (toSend.isEmpty()) emptyList() else outgoing(toSend).map { it.id } - namedOutgoing()
+        removeOutgoing(free)
+        bodyFiles + files + pictureFiles + free.map(OutgoingFiles::pathOf)
     }
 
     // ---- sends: how far each got ------------------------------------------------------------------------------------
@@ -134,6 +137,7 @@ class MailStore(private val file: Path) : AutoCloseable {
     fun saveSend(s: SendNode, message: DraftNode? = null): Unit = orUnwritten(s.draft.takeIf { s.went }, s) {
         if (account(s.account) == null) return@orUnwritten
         gom.save(s, nullPolicy = NullPolicy.CLEAR)
+        named(s.files.orEmpty())
         if (s.went) {
             val answers = message?.let { m -> s.draft?.let(::draft)?.takeIf { it.inReplyTo == m.inReplyTo }?.answered() ?: m.inReplyTo?.let(::whenItLeft) }
             s.draft?.let { removeSent(it, s) }
@@ -174,9 +178,21 @@ class MailStore(private val file: Path) : AutoCloseable {
     /** Whether draft [d], still in the store, is of a message that went, and says nothing else: not to be listed, opened or copied. */
     fun hasGone(d: DraftNode): Boolean = unwritten[d.id]?.let { !changedSince(it, d) } == true
 
-    /** Removes the drafts of messages that went, as the send would have, if the store can be written again. One changed since stays, and what went stays known. */
+    /**
+     * Removes the drafts of messages that went, and keeps that they did, as the send would have, if the store can be written
+     * again: until then its files are kept, as of one that may be sent again. One changed since stays, and what went stays known.
+     */
     private fun removeUnwritten() {
-        for ((id, s) in unwritten) if (runCatching { removeSent(id, s) }.isSuccess && draft(id) == null) unwritten.remove(id, s)
+        for ((id, s) in unwritten) {
+            val written = runCatching {
+                transaction {
+                    // One kept as gone already may still wait for its copy in Sent.
+                    if (sends(s.sendId).none { it.id == s.id && it.went }) saveSend(s.copy(state = SendNode.FILED))
+                    removeSent(id, s)
+                }
+            }
+            if (written.isSuccess && draft(id) == null) unwritten.remove(id, s)
+        }
     }
 
     /**
@@ -188,7 +204,7 @@ class MailStore(private val file: Path) : AutoCloseable {
 
     /**
      * Keeps [edited], a message changed since an earlier try that went, as a draft of its own in place of [was], the one it
-     * was written in, whose kind, conversation and files it takes. The same one however often it is asked, so none is made twice; null
+     * was written in, whose kind and conversation it takes. The same one however often it is asked, so none is made twice; null
      * once the person has sent or discarded it.
      */
     fun keepEdited(edited: DraftNode, was: String?): DraftNode? = transaction {
@@ -196,11 +212,14 @@ class MailStore(private val file: Path) : AutoCloseable {
         val kept = if (draftTombstone(edited.id) != null) null else draft(edited.id) ?: (
             before?.copy(
                 id = edited.id, rev = edited.rev, account = edited.account, to = edited.to, cc = edited.cc, subject = edited.subject,
-                html = edited.html, sendId = null, open = false, modifiedAt = edited.modifiedAt,
+                html = edited.html, attachments = edited.attachments, sendId = null, open = false, modifiedAt = edited.modifiedAt,
             ) ?: edited.noting(edited.inReplyTo?.let(::whenItLeft))
-            ).also { gom.save(it, nullPolicy = NullPolicy.CLEAR) }
+            ).also {
+            gom.save(it, nullPolicy = NullPolicy.CLEAR)
+            named(it.attachments)
+        }
         // Not one changed yet again meanwhile.
-        if (was != null && (before == null || (before.to == edited.to && before.cc.trim() == edited.cc.trim() && before.subject == edited.subject && before.html == edited.html && before.account == edited.account))) removeDraft(was, DraftTombstoneNode.SENT)
+        if (was != null && (before == null || (before.to == edited.to && before.cc.trim() == edited.cc.trim() && before.subject == edited.subject && before.html == edited.html && before.attachments == edited.attachments && before.account == edited.account))) removeDraft(was, DraftTombstoneNode.SENT)
         kept
     }
 
@@ -225,6 +244,51 @@ class MailStore(private val file: Path) : AutoCloseable {
     fun flushToDisk() {
         val log = file.resolveSibling("${file.fileName}-wal")
         runCatching { java.nio.channels.FileChannel.open(log, java.nio.file.StandardOpenOption.WRITE).use { it.force(false) } }
+    }
+
+    // ---- files to send (#137) --------------------------------------------------------------------------------------
+
+    fun saveOutgoing(f: OutgoingFileNode) {
+        transaction { gom.save(f, nullPolicy = NullPolicy.CLEAR) }
+    }
+
+    /** Those of [ids] that are kept, in no order. */
+    fun outgoing(ids: Collection<String>): List<OutgoingFileNode> = if (ids.isEmpty()) emptyList() else pm.query(
+        QuerySpecification.withStatement("UNWIND \$ids AS id MATCH (f:OutgoingFile {id: id}) RETURN properties(f)")
+            .bind(mapOf("ids" to ids.distinct())).transform(OutgoingFileNode::class.java),
+    )
+
+    private fun allOutgoing(): List<OutgoingFileNode> = pm.query(
+        QuerySpecification.withStatement("MATCH (f:OutgoingFile) RETURN properties(f)").transform(OutgoingFileNode::class.java),
+    )
+
+    private fun removeOutgoing(ids: Collection<String>) {
+        if (ids.isNotEmpty()) exec("UNWIND \$ids AS id MATCH (f:OutgoingFile {id: id}) DETACH DELETE f", mapOf("ids" to ids.toList()))
+    }
+
+    /** The files a draft names, or a message that may still go or whose copy isn't in Sent yet. */
+    private fun namedOutgoing(): Set<String> {
+        val sends = pm.query(QuerySpecification.withStatement("MATCH (s:Send) RETURN properties(s)").transform(SendNode::class.java))
+        return draftsAndGone().flatMapTo(HashSet()) { it.attachments } + sends.filter { it.state != SendNode.FILED }.flatMap { it.files.orEmpty() }
+    }
+
+    /** [ids] are named by something kept: the day before they may go starts again once nothing does. */
+    private fun named(ids: List<String>) {
+        if (ids.isNotEmpty()) exec("UNWIND \$ids AS id MATCH (f:OutgoingFile {id: id}) SET f.freeSince = null", mapOf("ids" to ids))
+    }
+
+    /**
+     * Notes the files nothing names as free from [now], and forgets those free since [before] or earlier: never one
+     * named now. One noted later than [now] (the clock was put back since) is noted again. Gives the ids of every file still kept, for [OutgoingFiles.sweep] to remove any other from the disk.
+     */
+    fun sweepOutgoing(now: Long, before: Long): Set<String> = transaction {
+        val wanted = namedOutgoing()
+        val (held, free) = allOutgoing().partition { it.id in wanted }
+        named(held.filter { it.freeSince != null }.map { it.id })
+        val (gone, waiting) = free.partition { f -> f.freeSince.let { it != null && it <= before } }
+        for (f in waiting) if (f.freeSince == null || f.freeSince > now) saveOutgoing(f.copy(freeSince = now))
+        removeOutgoing(gone.map { it.id })
+        (held + waiting).mapTo(HashSet()) { it.id }
     }
 
     // ---- drafts (#42) ----------------------------------------------------------------------------------------------
@@ -259,6 +323,7 @@ class MailStore(private val file: Path) : AutoCloseable {
         if (kept != null && d.rev <= kept.rev) kept
         else d.copy(adopt = kept?.adopt ?: d.adopt ?: draftTombstone(d.id)?.adopt).noting(kept?.takeIf { it.inReplyTo == d.inReplyTo }?.answered() ?: d.inReplyTo?.let(::whenItLeft)).also {
             gom.save(it, nullPolicy = NullPolicy.CLEAR)
+            named(it.attachments)
             exec("MATCH (g:DraftTombstone {id: \$id, reason: \$why}) DETACH DELETE g", mapOf("id" to d.id, "why" to DraftTombstoneNode.DISCARDED))
         }
     }

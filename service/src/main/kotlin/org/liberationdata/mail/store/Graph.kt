@@ -16,6 +16,7 @@ import org.drivine.annotation.Unique
  *   (:Message)-[:IS]->(:MessageId)-[:REPLIES_TO|REFERS_TO]->(:MessageId)   // threads from headers
  *   (:Split)-[:SPLITS]->(:Message)                                         // Move to a new conversation ([SplitNode])
  *   (:Draft)                                                               // a message being written ([DraftNode])
+ *   (:OutgoingFile)                                                        // a file to send ([OutgoingFileNode])
  *
  * Every id is the provider's own, namespaced by account (`gmail:<account>:<id>`), so a resync matches what is there
  * rather than adding to it. A few values are kept on the nodes as well as in the edges (a message's sender and
@@ -350,7 +351,7 @@ data class DraftNode(
     val subject: String = "",
     /** The body as the editor keeps it (its HTML). */
     val html: String = "",
-    /** Files added, by the ids of files Mail already holds. */
+    /** Files added, in order, by the ids they are kept under ([OutgoingFileNode]). */
     val attachments: List<String> = emptyList(),
     /** The send id Compose made for it, kept so a send after a restart is still sent once (OnceOutbox). */
     val sendId: String? = null,
@@ -487,6 +488,8 @@ data class SendNode(
      * versions were, and any of them may have gone. Null: not known.
      */
     val digest: String? = null,
+    /** The files on it ([OutgoingFileNode]), kept while it may still be sent or its copy made in Sent: any [state] but [FILED]. */
+    val files: List<String>? = null,
 ) {
     /** The server took it. */
     val went: Boolean get() = state == SENT || state == FILED
@@ -515,6 +518,31 @@ data class SendNode(
             return hash.digest().joinToString("") { "%02x".format(it) }
         }
     }
+}
+
+/**
+ * A file to send (#137), its bytes in `outgoing/` beside the store under [id] ([OutgoingFiles]). It has no owner of its
+ * own: it is kept while a draft ([DraftNode.attachments]) or a message that may still go ([SendNode.files]) names it.
+ */
+@NodeFragment(labels = ["OutgoingFile"])
+data class OutgoingFileNode(
+    /** Made by the service (a random UUID): all that names the file, here or on the disk. */
+    @NodeId @Unique val id: String,
+    /** As it was given, made safe for a header and to show ([OutgoingFiles.safeName]). */
+    val name: String,
+    /** What it is by its content and name ([FileKind.typeOf]), never by the page's or a sender's word. */
+    val type: String,
+    /** UTF-8, for text that is; null for anything else. */
+    val charset: String? = null,
+    val size: Long,
+    /** Its content's, hex: what is sent is what was attached. */
+    val sha256: String,
+    val at: Long,
+    /** When it was first found with nothing naming it ([MailStore.sweepOutgoing]); null while something does. */
+    val freeSince: Long? = null,
+) {
+    /** A type Mail couldn't tell is a file to save, though its name says picture or PDF: its content isn't one. */
+    val kind: FileKind get() = FileKind.of(type, name).takeUnless { type == FileKind.BYTES && (it == FileKind.PHOTO || it == FileKind.PDF) } ?: FileKind.FILE
 }
 
 object Attachments {
