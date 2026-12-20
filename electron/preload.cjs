@@ -23,8 +23,11 @@
 //                   (page-life.cjs)
 //   lostStillOpen(n)  how many of those are still open in Compose, as that changes: only they are said again if it dies too
 //   window          a Desk HostWindow ({ minimize, zoom, close, state, onState }) for <MenuBar frame={…}>: the window
-//                   has no system title bar (desk issue), so the page's menu bar drags it and draws its controls
-const { contextBridge, ipcRenderer } = require('electron');
+//                   has no system title bar (desk issue), so the page's menu bar drags it and draws its controls; on a
+//                   Mac, for <Desktop frame={…}>, whose top drags it under the system's own controls (windowBar)
+//   zoom()          how far the page is zoomed (View ▸ Zoom In), 1 when it isn't: a Mac's own window controls are not
+//                   scaled by it, so the page needs it to leave them room (--mail-zoom)
+const { contextBridge, ipcRenderer, webFrame } = require('electron');
 
 // What the app sends, alone: the event that carries it carries ipcRenderer.
 function hear(channel, listener) {
@@ -103,6 +106,7 @@ contextBridge.exposeInMainWorld('mailNative', {
         .then(unsaved => (Array.isArray(unsaved) ? unsaved.filter(u => typeof u === 'string') : []), () => [])
         .then(unsaved => ipcRenderer.send('mail:drafts-flushed', id, unsaved));
     }),
+  zoom: () => webFrame.getZoomFactor(),
   window: {
     minimize: () => ipcRenderer.send('mail:window', 'minimize'),
     zoom: () => ipcRenderer.send('mail:window', 'zoom'),
