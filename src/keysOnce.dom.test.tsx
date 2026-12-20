@@ -16,13 +16,21 @@ async function mail(mailNative: unknown, platform: string) {
   native.mailNative = mailNative
   vi.resetModules()
   const { App, desk } = await import('./app')
-  const { allThreads } = await import('./store')
+  const { allThreads, undo } = await import('./store')
   render(<App />)
   act(() => desk.focus('mail'))
   await waitFor(() => expect(screen.getAllByRole('option').length).toBeGreaterThan(2))
   fireEvent.click(screen.getAllByRole('option')[0]!)
   act(() => screen.getByRole('listbox').focus())
-  return { flagged: () => allThreads().filter(t => t.flagged).length }
+  // How many changes were made, by taking each back: a second on the same conversation, before it is drawn again, shows nowhere else.
+  const changes = () => {
+    let n = 0
+    act(() => {
+      while (undo()) n++
+    })
+    return n
+  }
+  return { flagged: () => allThreads().filter(t => t.flagged).length, changes }
 }
 
 afterEach(() => {
@@ -42,19 +50,21 @@ describe('a key pressed with a conversation’s right-click menu open (Linux)', 
     ['Move to Trash', { key: 'Backspace', code: 'Backspace' }],
     ['Archive', { key: 'A', code: 'KeyA', shiftKey: true }],
   ])('%s files one conversation', async (_, init) => {
-    await mail({ platform: 'linux' }, 'Linux x86_64')
+    const { changes } = await mail({ platform: 'linux' }, 'Linux x86_64')
     const before = rows()
     openMenu()
     press(init)
     expect(rows()).toBe(before - 1)
+    expect(changes()).toBe(1)
   })
 
   it('Flag changes one, once', async () => {
-    const { flagged } = await mail({ platform: 'linux' }, 'Linux x86_64')
+    const { flagged, changes } = await mail({ platform: 'linux' }, 'Linux x86_64')
     const before = flagged()
     openMenu()
     press({ key: 'L', code: 'KeyL', shiftKey: true })
     expect(Math.abs(flagged() - before)).toBe(1)
+    expect(changes()).toBe(1)
   })
 })
 
@@ -62,9 +72,9 @@ describe('keys with a Mac’s own menu bar', () => {
   async function onMac() {
     let menus: readonly HostMenu[] = []
     let choose: (id: string) => void = () => {}
-    await mail({ platform: 'darwin', menus: { publish: (m: readonly HostMenu[]) => void (menus = m), onSelect: (fn: typeof choose) => ((choose = fn), () => {}) } }, 'MacIntel')
+    const { changes } = await mail({ platform: 'darwin', menus: { publish: (m: readonly HostMenu[]) => void (menus = m), onSelect: (fn: typeof choose) => ((choose = fn), () => {}) } }, 'MacIntel')
     const items = () => menus.flatMap(m => m.items).filter(i => i.type !== 'separator')
-    return { items, choose: (label: string) => act(() => choose(items().find(i => i.label === label)!.id!)) }
+    return { items, changes, choose: (label: string) => act(() => choose(items().find(i => i.label === label)!.id!)) }
   }
   /** A press in the page: true when the page left it, so the Mac's bar, which comes after the page, answers it. */
   const left = (init: KeyboardEventInit) => {
@@ -74,10 +84,11 @@ describe('keys with a Mac’s own menu bar', () => {
   }
 
   it('Move to Trash in the list is the list’s, which files one and takes the key from the bar', async () => {
-    await onMac()
+    const { changes } = await onMac()
     const before = rows()
     expect(left({ key: 'Backspace', code: 'Backspace' })).toBe(false)
     expect(rows()).toBe(before - 1)
+    expect(changes()).toBe(1)
   })
 
   it.each([
