@@ -347,15 +347,25 @@ describe('the list', () => {
       expect(swipe().querySelector('.swipe-actions')).toBeNull()
       expect(swipe().querySelector<HTMLElement>('.swipe-content')!.style.transform).toBe('')
     }
-    // What is left of a trackpad's swipe doesn't take it away again.
-    const push = async (wait: number) => {
-      for (let i = 0; i < 40; i++) fireEvent.wheel(swipe(), { deltaX: 30 + (i % 2) * 9, deltaY: 0 })
-      await act(() => new Promise(r => setTimeout(r, wait)))
+    // A trackpad's swipe, 16 ms a step: fingers from rest, then the glide, slowing, through a stall of 600 ms (#220).
+    let t = performance.now()
+    const steps = async (dxs: readonly number[], gaps: readonly number[] = []) => {
+      dxs.forEach((dx, i) => {
+        const ev = new WheelEvent('wheel', { deltaX: dx, deltaY: 0, bubbles: true, cancelable: true })
+        Object.defineProperty(ev, 'timeStamp', { value: (t += gaps[i] ?? 16) })
+        swipe().dispatchEvent(ev)
+      })
+      await act(() => new Promise(r => setTimeout(r, 400)))
     }
-    await push(300)
+    const swipeFrom = [4, 10, 18, 26, 34, ...Array<number>(25).fill(39)]
+    await steps([...swipeFrom, 36, 33, 30])
     expect(run).toHaveBeenCalledTimes(3)
-    await push(400)
+    // What is left of it doesn't take the row away again, however it pauses...
+    await steps([28, 26, 600, 12, 11, 10, 9, 8], [16, 16, 600])
     expect(run).toHaveBeenCalledTimes(3)
+    // ...but a new swipe does.
+    await steps(swipeFrom, [200])
+    expect(run).toHaveBeenCalledTimes(4)
   })
 
   it('a right press opens the menu of the row pressed, where the menu waits for the release (Windows)', () => {

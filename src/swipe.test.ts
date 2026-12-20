@@ -23,7 +23,7 @@ describe('isGlide', () => {
   })
 })
 
-import { lockAxis, newGesture } from './swipe'
+import { lockAxis, newGesture, spend } from './swipe'
 
 describe('lockAxis', () => {
   const row = {}
@@ -39,20 +39,75 @@ describe('lockAxis', () => {
     expect(lockAxis(g, 48, 0, 11, row)).toBe('x')
     expect(g.dx).toBe(96)
   })
-  it('a gesture that sent its row away moves no other row until it has been quiet a while', () => {
+  it('a gesture that sent its row away moves no other row, through any pause, until a new swipe speeds up', () => {
     const row = {}
     const next = {}
     const g = newGesture()
     lockAxis(g, -40, 0, 0, row)
-    expect(lockAxis(g, -40, 0, 10, row)).toBe('x')
-    g.spent = true
-    // The glide goes on past the usual pause, now over the next row: still the old gesture, still the old row.
-    expect(lockAxis(g, -20, 0, 210, next)).toBe('x')
+    expect(lockAxis(g, -40, 0, 16, row)).toBe('x')
+    spend(g, -1)
+    // The glide goes on, slowing, past any pause (a step after one carries all that was missed): still the old row.
+    let t = 16
+    for (const [gap, d] of [[16, -36], [16, -34], [600, -900], [16, -12], [32, -22], [16, -10]] as const) expect(lockAxis(g, d, 0, (t += gap), next)).toBe('x')
     expect(g.row).toBe(row)
-    // Quiet long enough: a new swipe may begin on the row now under the pointer.
-    lockAxis(g, -40, 0, 700, next)
+    // Fingers again: slow at first, then faster. The swipe starts once it is clearly faster, two steps in a row, and
+    // counts its steps from the slowest on.
+    lockAxis(g, -2, 0, (t += 120), next)
+    lockAxis(g, -8, 0, (t += 16), next)
+    lockAxis(g, -14, 0, (t += 16), next)
+    expect(g.row).toBe(row)
+    expect(lockAxis(g, -20, 0, (t += 16), next)).toBe('x')
     expect(g.row).toBe(next)
-    expect(g.spent).toBe(false)
+    expect(g.spent).toBeNull()
+    expect(g.dx).toBe(-42)
+  })
+  it('a spent glide whose steps come two at once, or out of order, is still the old gesture', () => {
+    const row = {}
+    const next = {}
+    const g = newGesture()
+    lockAxis(g, -20, 0, 0, row)
+    lockAxis(g, -20, 0, 16, row)
+    spend(g, -1)
+    // A frame's travel in two events at one time, one a little back, then the glide goes on as before.
+    for (const [t, d] of [[24, -10], [24, -10], [40, -20], [39, -1], [56, -19], [72, -19], [88, -18]] as const) expect(lockAxis(g, d, 0, t, next)).toBe('x')
+    expect(g.row).toBe(row)
+    expect(g.spent).not.toBeNull()
+  })
+  it('a spent gesture is over 2.5 s after it committed: the next step across starts a swipe', () => {
+    const row = {}
+    const next = {}
+    const g = newGesture()
+    lockAxis(g, -40, 0, 0, row)
+    lockAxis(g, -40, 0, 16, row)
+    spend(g, -1)
+    lockAxis(g, -20, 0, 2000, next)
+    expect(g.row).toBe(row)
+    lockAxis(g, -10, 0, 2600, next)
+    expect(g.spent).toBeNull()
+    expect(g.row).toBe(next)
+  })
+  it('a spent gesture that turns the other way is a new one at once', () => {
+    const row = {}
+    const g = newGesture()
+    lockAxis(g, -40, 0, 0, row)
+    lockAxis(g, -40, 0, 16, row)
+    spend(g, -1)
+    lockAxis(g, 20, 0, 32, row)
+    expect(g.spent).toBeNull()
+  })
+  it('a spent gesture scrolls at once, and stays spent: its glide may go down too', () => {
+    const row = {}
+    const next = {}
+    const g = newGesture()
+    lockAxis(g, -40, 0, 0, row)
+    lockAxis(g, -40, 0, 16, row)
+    spend(g, -1)
+    expect(lockAxis(g, -30, 10, 32, row)).toBe('x')
+    // A notch down and none across (mousetouch glides each axis on its own), then the glide goes on across.
+    expect(lockAxis(g, 0, 50, 48, next)).toBe('y')
+    expect(g.spent).not.toBeNull()
+    for (const [t, d] of [[64, -26], [200, -50], [216, -20], [232, -18]] as const) expect(lockAxis(g, d, 0, t, next)).toBe('x')
+    expect(g.row).toBe(row)
   })
 
   it('a pause starts a new gesture', () => {
