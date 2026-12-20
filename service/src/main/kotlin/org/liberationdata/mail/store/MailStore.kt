@@ -122,7 +122,7 @@ class MailStore(private val file: Path) : AutoCloseable {
         dropUnheldMessageIds(linked)
         val free = if (toSend.isEmpty()) emptyList() else outgoing(toSend).map { it.id } - namedOutgoing()
         removeOutgoing(free)
-        bodyFiles + files + pictureFiles + free.map(OutgoingFiles::pathOf)
+        bodyFiles + files.distinct() + pictureFiles + free.map(OutgoingFiles::pathOf)
     }
 
     // ---- sends: how far each got ------------------------------------------------------------------------------------
