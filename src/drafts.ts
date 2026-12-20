@@ -1,9 +1,10 @@
 /*
- * Drafts (#42): each Compose window's message, saved to Mail's own store a second after typing stops (every five while it doesn't) and at once when
- * the window closes or Mail quits, so a restart loses nothing. Drafts that were open come back in Compose windows at
- * start; the rest are listed in Drafts. The service keeps them in its store (owner-only), and copies each to its
- * account's own Drafts a while after it changes (#43: the service's uploader, not this page). A draft made elsewhere
- * is opened in Compose from the Drafts place; saved here, it names that one (`server`), which the service adopts.
+ * Drafts (#42): each Compose window's message, saved to Mail's own store a second after typing stops (every five
+ * while it doesn't) and at once when the window closes or Mail quits, so a restart loses nothing. Drafts that were
+ * open come back in Compose windows at start; the rest are listed in Drafts. The service keeps them in its store
+ * (owner-only), and copies each to its account's own Drafts a while after it changes (#43: the service's uploader,
+ * not this page). A draft made elsewhere is opened in Compose from the Drafts place; saved here, it names that one
+ * (`server`), which the service adopts.
  *
  * A draft goes when its message has been sent (the service forgets it as the send succeeds; `sent` here), on
  * Discard, and when its window closes with nothing in it. A send that fails keeps it. The service keeps a tombstone
@@ -614,8 +615,16 @@ export function createDrafts({
       known(d.id, d.rev)
       put(d)
     },
-    /** Saves a draft's change now (its window closing, a send): resolves once it is kept. */
-    flush: (id: string) => save(id),
+    /**
+     * Saves a draft's change now (its window closing, a send): resolves once it is kept. Copied here until then, as the
+     * page can die before the service has it (one save at a time: it may not have been asked yet).
+     */
+    flush(id: string): Promise<void> {
+      const saving = save(id)
+      const d = unanswered.get(id)
+      if (d && !gone.has(id)) copy(d)
+      return saving
+    },
     /**
      * Every change not yet saved, now (Mail quitting, the page going), each copied here as it is read, in case the
      * service doesn't answer in time. Resolves once each is kept or has failed, with the ids of those the service

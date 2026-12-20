@@ -4,7 +4,7 @@
 // the app finds it as it finds a service started in a terminal (service.cjs findRunning), and leaves it running.
 //
 //   GET  /test          what it was asked: { sends, drafts }
-//   POST /test          { hold }: sends are held from now on (true), or let go (false)
+//   POST /test          { hold }: sends are held from now on (true), or let go (false); { holdSaves }: drafts' saves
 import { createServer } from 'node:http'
 import { openSync } from 'node:fs'
 
@@ -19,6 +19,8 @@ const sends = []
 const went = new Map()
 let hold = false
 let waiting = []
+let holdSaves = false
+let saving = []
 
 const thread = (n, name, subject) => {
   const id = `gmail:${ME}:t:${n}`
@@ -62,6 +64,7 @@ async function answer(method, path, query, body) {
     const id = decodeURIComponent(path.slice('/api/drafts/'.length))
     if (method === 'DELETE') return [drafts.delete(id) ? 200 : 404, {}]
     if (gone.has(id)) return [409, { error: 'Its message was sent.' }]
+    if (holdSaves) await new Promise(resolve => saving.push(resolve))
     const kept = drafts.get(id)
     if (!kept || body.rev > kept.rev) drafts.set(id, { ...body, modifiedAt: Date.now() })
     return [200, drafts.get(id)]
@@ -69,8 +72,10 @@ async function answer(method, path, query, body) {
   if (path === '/api/send') return send(body)
   if (path === '/test') {
     if (method === 'POST') {
-      hold = body.hold
+      if ('hold' in body) hold = body.hold
       if (!hold) waiting.splice(0).forEach(go => go())
+      if ('holdSaves' in body) holdSaves = body.holdSaves
+      if (!holdSaves) saving.splice(0).forEach(go => go())
     }
     return [200, { sends, drafts: [...drafts.values()] }]
   }

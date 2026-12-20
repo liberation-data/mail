@@ -81,6 +81,19 @@ describe('a page that dies after it has shown', () => {
     expect(t.giveUp).toHaveBeenCalledOnce()
   })
 
+  it('waits to ask about a load that failed: one whose page died says so a moment later, and is loaded again', async () => {
+    const load = vi.fn(() => Promise.reject(new Error('ERR_FAILED')))
+    const t = life({ load })
+    t.page.gone({ reason: 'crashed' })
+    await tick()
+    await new Promise(resolve => setTimeout(resolve, 50))
+    expect(t.giveUp).not.toHaveBeenCalled()
+    t.page.gone({ reason: 'crashed' })
+    await tick()
+    expect(load).toHaveBeenCalledTimes(2)
+    expect(t.giveUp).not.toHaveBeenCalled()
+  })
+
   it('forgets deaths long ago', async () => {
     const t = life()
     for (let i = 0; i < DEATHS * 2; i++) {
@@ -104,7 +117,7 @@ describe('a page that dies after it has shown', () => {
   })
 
   it('asks when the page could not be loaded at all', async () => {
-    const t = life({ load: vi.fn(() => Promise.reject(new Error('ERR_CONNECTION_REFUSED'))) })
+    const t = life({ load: vi.fn(() => Promise.reject(new Error('ERR_CONNECTION_REFUSED'))) , failedAfterMs: 0 })
     t.page.gone({ reason: 'crashed' })
     await tick()
     await tick()

@@ -13,6 +13,8 @@
 /** The page dying this often within DEATHS_WITHIN_MS isn't loaded again unasked. */
 const DEATHS = 3;
 const DEATHS_WITHIN_MS = 5 * 60000;
+/** How long after a load fails the person is asked: a page that died as it loaded says so (gone) only a moment after. */
+const FAILED_AFTER_MS = 1000;
 
 /**
  * The question once the page keeps dying: dialog.showMessageBox options. `unsent`: how many messages waited in its
@@ -37,9 +39,9 @@ function pageQuestion({ unsent = 0, log }) {
  * Follows one window's page. `load()` loads it (a promise, rejected when it couldn't be); `giveUp(signal)` is told when
  * it isn't loaded again unasked, its signal aborted once it is loaded after all; `leaving()` is true while the window
  * closes or Mail quits, when a page that goes is no death. `defer` runs a step once Electron's event is over: a page
- * isn't loaded from inside the event that says it died.
+ * isn't loaded from inside the event that says it died. `failedAfterMs`: FAILED_AFTER_MS.
  */
-function createPageLife({ load, giveUp, leaving = () => false, log = () => {}, logError = () => {}, now = () => Date.now(), defer = setImmediate }) {
+function createPageLife({ load, giveUp, leaving = () => false, log = () => {}, logError = () => {}, now = () => Date.now(), defer = setImmediate, failedAfterMs = FAILED_AFTER_MS }) {
   /** up: the page is there. loading: it died, and is being loaded again. dead: it died, and nothing is loading it. */
   let state = 'up';
   /** When it died, the latest DEATHS_WITHIN_MS only. Try again doesn't clear them: one more death then asks at once. */
@@ -61,12 +63,12 @@ function createPageLife({ load, giveUp, leaving = () => false, log = () => {}, l
     const mine = ++step;
     log(`Loading the page again (${why})`);
     Promise.resolve().then(load).catch(error => {
-      // A page that died as it loaded says so itself (gone), just after its load failed.
-      defer(() => {
+      // A page that died as it loaded says so itself (gone), a moment after its load failed.
+      setTimeout(() => {
         if (step !== mine || state !== 'loading' || leaving()) return;
         logError('The page could not be loaded again:', error);
         stopped();
-      });
+      }, failedAfterMs);
     });
   };
   return {

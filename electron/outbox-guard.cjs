@@ -27,12 +27,15 @@ function createOutboxGuard(ask) {
   let leaving = false;
   /** Messages that waited in an Outbox gone with its page, until the page loaded again asks (takeLost). */
   let lost = 0;
+  /** Those the page was told of (takeLost), until something is sent from it: if it dies too, its notice went with it. */
+  let told = 0;
   return {
     /** The page's count, as it reports it: a whole number, else ignored. */
     report(count) {
       if (Number.isInteger(count) && count >= 0 && count < 10_000) {
         unsent = count;
         if (count === 0) leaving = false;
+        else told = 0;
       }
     },
     /** True to go ahead with closing or quitting: nothing waits, or the person chose to leave it unsent. */
@@ -51,26 +54,27 @@ function createOutboxGuard(ask) {
      */
     gone() {
       const waited = unsent;
-      lost += waited;
+      lost += waited + told;
+      told = 0;
       unsent = 0;
       leaving = false;
       return waited;
     },
-    /** How many messages waited in the pages that died, not told yet: to say so. */
+    /** How many messages waited in the pages that died, not told yet, or told to a page that died too: to say so. */
     get lost() {
       return lost;
     },
-    /** The same, told once: the page loaded again says that they are open again. */
+    /** The same, told once to a page: the one loaded again says that they are open again. */
     takeLost() {
-      const was = lost;
+      told = lost;
       lost = 0;
-      return was;
+      return told;
     },
-    /** A new window: its page has an Outbox of its own, empty. */
+    /** A new window: its page has an Outbox of its own, empty. What a page that died held is still to be told, in this one. */
     reset() {
       unsent = 0;
       leaving = false;
-      lost = 0;
+      told = 0;
     },
   };
 }

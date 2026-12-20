@@ -87,6 +87,26 @@ describe('drafts: saved as the person types', () => {
     expect(saves).toHaveLength(4)
   })
 
+  it('a draft saved at once (Send, its window closing) is copied here until the service answers: the page may die first', async () => {
+    const store = storage()
+    const copies = storageCopies(() => store)
+    let answer = (_: Draft) => {}
+    const drafts = createDrafts({ backend: { ...memoryBackend(), save: d => new Promise(resolve => (answer = () => resolve(d))) }, copies })
+    // The service is slow with the save before it, so Send's own hasn't left the page.
+    drafts.change('d-0000000000000001', () => draft({ html: '<p>first</p>', sendId: null }))
+    await vi.advanceTimersByTimeAsync(1000)
+    const before = answer
+    drafts.change('d-0000000000000001', () => draft({ html: '<p>first, and last</p>', sendId: 's-0000000000000001' }))
+    void drafts.flush('d-0000000000000001')
+    expect(copies.list()).toMatchObject([{ html: '<p>first, and last</p>', sendId: 's-0000000000000001', rev: 2 }])
+    before(draft({}))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(copies.list()).toHaveLength(1)
+    answer(draft({}))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(copies.list()).toEqual([])
+  })
+
   it('saves at once when flushed: a window closing, or Mail quitting with several open', async () => {
     const { saves, backend } = counting()
     const drafts = createDrafts({ backend })

@@ -3,14 +3,15 @@
 // under xvfb-run, so never on the person's screen. Made-up mail, from a stand-in service (e2e-service.mjs): nothing is
 // sent anywhere. Driven through Node's inspector in the app's main process, as the page is what dies.
 //
-//   1. a draft being written, a message in its Undo wait and one the service has and hasn't answered: the page dies, the
-//      window shows Mail's list again by itself, the three are open in Compose, and nothing was sent again;
+//   1. a draft being written, a message in its Undo wait, one the service has and hasn't answered, and one it hasn't kept
+//      yet: the page dies, the window shows Mail's list again by itself, the four are open in Compose, and nothing was
+//      sent again;
 //   2. a message that wasn't sent: the page dies, and it is open again;
 //   3. the third death in five minutes asks instead; Mail opened again takes the question back and loads the page; the
 //      next asks at once: Show log asks again, Try again loads it, and closing the window then quits at once;
 //   4. started again, Mail has them all, as after any restart; Quit in the question quits at once.
 //
-//   node electron/e2e-page-dies.mjs        (needs npm run build:electron; npm run electron:test runs it too)
+//   node electron/e2e-page-dies.mjs        (Linux only; needs npm run build:electron; npm run electron:test runs it too)
 //   MAIL_E2E_SHOTS=<dir>                   keeps pictures there
 import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdtempSync, writeFileSync } from 'node:fs'
@@ -67,7 +68,11 @@ async function launch(dir) {
     XDG_CONFIG_HOME: join(dir, 'config'), TMPDIR: dir, GDK_BACKEND: 'x11',
   }
   for (const key of ['MAIL_E2E', 'ELECTRON_DEV', 'WAYLAND_DISPLAY']) delete env[key]
-  const app = spawn('xvfb-run', ['-a', '-s', '-screen 0 1600x1000x24', require('electron'), '--inspect=0', '--no-sandbox', '--ozone-platform=x11', '--password-store=basic', '--mute-audio', root], { env, stdio: ['ignore', 'pipe', 'pipe'], detached: true })
+  // A profile of its own, set before the app's own code runs: its one-copy lock is there, so it never meets the person's
+  // running Mail. XDG_CONFIG_HOME alone does that on Linux only.
+  const profile = join(dir, 'profile.cjs')
+  writeFileSync(profile, `require('electron').app.setPath('appData', ${JSON.stringify(join(dir, 'config'))})\n`)
+  const app = spawn('xvfb-run', ['-a', '-s', '-screen 0 1600x1000x24', require('electron'), '-r', profile, '--inspect=0', '--no-sandbox', '--ozone-platform=x11', '--password-store=basic', '--mute-audio', root], { env, stdio: ['ignore', 'pipe', 'pipe'], detached: true })
   const it = { app, output: '', kill: () => { try { process.kill(-app.pid, 'SIGKILL') } catch { /* gone already */ } } }
   for (const stream of [app.stdout, app.stderr]) stream.on('data', d => (it.output += d))
   it.exited = new Promise(resolve => app.on('exit', resolve))
@@ -85,6 +90,7 @@ async function launch(dir) {
   try {
     it.main = await inspector(await until(() => /Debugger listening on (ws:\S+)/.exec(it.output)?.[1], 'the inspector'))
     await until(() => it.output.includes('Window shown'), 'Mail’s window')
+    assert.equal(await it.main(`require('electron').app.getPath('userData')`), join(dir, 'config', 'liberation-mail'), 'a profile of its own')
     await it.main(`{
       const { BrowserWindow, dialog, shell } = require('electron');
       globalThis.win = BrowserWindow.getAllWindows().find(w => !w.webContents.getURL().includes('/start.html'));
@@ -135,6 +141,9 @@ async function launch(dir) {
 }
 
 export async function pageDies() {
+  // Under xvfb-run, so never on the person's screen; and closing the window quits here, as it doesn't on a Mac.
+  if (process.platform !== 'linux') throw new Error('e2e-page-dies.mjs runs on Linux only')
+  if (spawnSync('which', ['xvfb-run']).status !== 0) throw new Error('xvfb-run is needed, so no window opens on the screen')
   const dir = mkdtempSync(join(process.env.MAIL_E2E_DIR || tmpdir(), 'mail-e2e-'))
   const port = await svc.freePort()
   const command = join(dir, 'mail-service')
@@ -160,15 +169,25 @@ export async function pageDies() {
     await mail.write('sam@example.org', 'Still writing', 'The first words, saved.')
     await until(async () => (await kept('Still writing')).html.includes('saved'), 'the draft saved')
     assert.ok((await kept('In its Undo wait')).sendId, 'the message waiting is kept as a draft, with its send id')
+    // And one sent while the service is slow to keep it: what was typed last has reached only the page.
+    await test({ holdSaves: true })
+    await mail.write('uma@example.org', 'Not kept yet', 'Its first words')
+    await pause(1300)
+    await mail.main(`win.webContents.insertText(', and its last.')`)
+    await mail.send('Not kept yet')
+    await until(async () => (await mail.composing()).length === 1, 'in the Outbox')
+    assert.ok(!(await test()).drafts.some(d => d.subject === 'Not kept yet'), 'the service hasn’t kept it')
     await mail.shot('1-before')
     let at = Date.now()
     await mail.die()
+    await test({ holdSaves: false })
     await until(() => mail.said('The page is back') === 1, 'the page back')
     await mail.lists()
     console.log(`ok - page dies: its list was back ${Date.now() - at} ms after it was killed, by itself`)
-    await mail.composes('Handed over', 'In its Undo wait', 'Still writing')
-    await mail.text('2 messages you had sent may not have gone, so they’re open again.')
+    await mail.composes('Handed over', 'In its Undo wait', 'Not kept yet', 'Still writing')
+    await mail.text('3 messages you had sent may not have gone, so they’re open again.')
     assert.ok(await mail.page(`document.body.textContent.includes('The first words, saved.')`), 'with the draft’s words')
+    assert.ok(await mail.page(`document.body.textContent.includes('Its first words, and its last.')`), 'and all the words of the one not kept yet')
     // Longer than the Undo wait: what waited isn't sent by itself, and what was handed over isn't sent again.
     await pause(11000)
     await mail.shot('2-back')
@@ -177,13 +196,14 @@ export async function pageDies() {
     await until(async () => !(await test()).drafts.some(d => d.subject === 'Handed over'), 'the one handed over, gone')
     await mail.send('Handed over')
     await mail.send('In its Undo wait')
-    await until(async () => (await sent()).length === 3, 'both asked for again', 15000)
+    await mail.send('Not kept yet')
+    await until(async () => (await sent()).length === 4, 'all asked for again', 15000)
     await mail.text('An earlier try had sent this message, so it wasn\'t sent again.')
     const { sends } = await test()
-    assert.equal(sends[1].sendId === sends[0].sendId || sends[2].sendId === sends[0].sendId, true, 'under the same send id')
+    assert.equal(sends.slice(1).filter(s => s.sendId === sends[0].sendId).length, 1, 'under the same send id')
     assert.ok(sends.slice(1).every(s => s.retry), 'each a retry, which the service looks for first')
-    await until(async () => (await test()).drafts.length === 1, 'both gone, the draft left')
-    console.log('ok - page dies: one in its Undo wait and one the service had, open again, nothing sent unasked, each sent once')
+    await until(async () => (await test()).drafts.length === 1, 'all gone, the draft left')
+    console.log('ok - page dies: one in its Undo wait, one the service had and one it hadn’t kept yet, open again, nothing sent unasked, each sent once')
 
     // 2. One that wasn't sent.
     await mail.write('refused@example.org', 'Turned down', 'It never went.')
@@ -202,6 +222,7 @@ export async function pageDies() {
     await pause(1500)
     const question = await mail.main('asked[0]')
     assert.deepEqual([question.message, question.buttons], ['Mail’s window stopped working', ['Try again', 'Show log', 'Quit']])
+    assert.match(question.detail, /A message you had sent may not have gone. It’s kept/, 'the one told of before the page died again')
     assert.equal(question.answered, undefined, 'it waits for an answer')
     assert.equal(mail.said('The page is back'), 2, 'and the page isn’t loaded by itself')
     await mail.screen('3-asked')
@@ -210,6 +231,7 @@ export async function pageDies() {
     await until(() => mail.main('asked[0].answered !== undefined'), 'the question gone')
     await mail.lists()
     await mail.composes('Still writing', 'Turned down')
+    await mail.text('A message you had sent may not have gone, so it’s open again.')
     assert.equal(mail.app.exitCode, null)
     console.log('ok - page dies: the third time asks; opening Mail again loads the page and takes the question back')
 
@@ -245,7 +267,7 @@ export async function pageDies() {
     await mail.die()
     await mail.quits()
     console.log('ok - page dies: the messages are there at the next start, and Quit in the question quits')
-    assert.equal((await sent()).length, 4, 'and nothing more was sent')
+    assert.equal((await sent()).length, 5, 'and nothing more was sent')
   } catch (error) {
     throw new Error(`${error.message}\n${mail?.output ?? ''}`, { cause: error })
   } finally {
@@ -255,7 +277,6 @@ export async function pageDies() {
 }
 
 if (process.argv[1] === import.meta.filename) {
-  if (spawnSync('which', ['xvfb-run']).status !== 0) throw new Error('xvfb-run is needed, so no window opens on the screen')
   if (!existsSync(join(root, 'electron', 'ui', 'index.html'))) throw new Error('No electron/ui: run npm run build:electron first')
   await pageDies()
 }
