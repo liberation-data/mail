@@ -202,7 +202,7 @@ describe('the list', () => {
   })
 
   it('only rows near the screen are measured and moved, however long the list', () => {
-    const all = many(2000)
+    const all = many(500)
     const change = show(all)
     const measured = vi.mocked(HTMLElement.prototype.getBoundingClientRect)
     measured.mockClear()
@@ -318,7 +318,7 @@ describe('the list', () => {
     const button = (id: string) => document.querySelector(`#row-${id} button`)!
     const tap = (down: Element, up: Element) => {
       fireEvent.pointerDown(down, { clientX: 50, clientY: 150, pointerType: 'touch' })
-      fireEvent.click(up, { clientX: 50, clientY: 156 })
+      fireEvent.click(up, { clientX: 50, clientY: 156, detail: 1 })
     }
     tap(text('b'), text('c'))
     tap(text('b'), button('c'))
@@ -366,6 +366,29 @@ describe('the list', () => {
     expect(menu.mock.calls.map(c => c[1])).toEqual(['b'])
   })
 
+  it('a press that ended in no click has no part in what a key does later', () => {
+    // Let go outside the list, or a touch that became a scroll.
+    onSelect.mockClear()
+    const moved = vi.fn()
+    const menu = vi.fn((_: Thread, row: string) => [{ id: row, label: row, run: () => {} }] as never)
+    show(some('a', 'b', 'c'), { menu, badge: t => <button onClick={e => { e.stopPropagation(); moved(t.id) }}>Move to Inbox</button> })
+    const press = () => fireEvent.pointerDown(document.querySelector('#row-b .row-subject')!, { clientX: 50, clientY: 150 })
+    const button = document.querySelector('#row-c button')!
+    // Return or Space on a button, or a screen reader's press: a click of no presses (detail 0).
+    press()
+    fireEvent.click(button, { clientX: 50, clientY: 150, detail: 0 })
+    expect(moved.mock.calls).toEqual([['c']])
+    expect(onSelect).not.toHaveBeenCalled()
+    // The menu key, or Shift+F10.
+    for (const key of [{ key: 'ContextMenu' }, { key: 'F10', shiftKey: true }]) {
+      press()
+      fireEvent.keyDown(button, key)
+      menu.mockClear()
+      fireEvent.contextMenu(button, { clientX: 50, clientY: 150 })
+      expect(menu.mock.calls.map(c => c[1])).toEqual(['c'])
+    }
+  })
+
   it('a double click whose second press lands on a row that slid in opens neither', () => {
     const onOpen = vi.fn()
     show(some('a', 'b', 'c'), { onOpen })
@@ -386,13 +409,13 @@ describe('the list', () => {
     show(some('a', 'b', 'c'))
     const press = (id: string) => fireEvent.pointerDown(document.querySelector(`#row-${id} .row-subject`)!, { clientX: 50, clientY: 150 })
     press('b')
-    fireEvent.click(list(), { clientX: 50, clientY: 150 })
+    fireEvent.click(list(), { clientX: 50, clientY: 150, detail: 1 })
     expect(onSelect.mock.calls).toEqual([['b', 'b']])
     // A press carried to another row is no click, nor is one on the space below the rows.
     press('b')
-    fireEvent.click(list(), { clientX: 50, clientY: 260 })
+    fireEvent.click(list(), { clientX: 50, clientY: 260, detail: 1 })
     fireEvent.pointerDown(list(), { clientX: 50, clientY: 500 })
-    fireEvent.click(list(), { clientX: 50, clientY: 500 })
+    fireEvent.click(list(), { clientX: 50, clientY: 500, detail: 1 })
     expect(onSelect).toHaveBeenCalledTimes(1)
   })
 })

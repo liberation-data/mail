@@ -221,7 +221,7 @@ export function MessageList({ threads, selected, selectedRow = null, onSelect, t
       tabIndex={0}
       aria-activedescendant={shown ? `row-${shown}` : undefined}
       onKeyDown={e => {
-        if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) menuFor.current = null
+        if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) menuFor.current = pressed.current = null
         context.target.onKeyDown(e)
         if (!e.defaultPrevented) onKeyDown(e)
       }}
@@ -240,13 +240,14 @@ export function MessageList({ threads, selected, selectedRow = null, onSelect, t
       }}
       // One click on the row pressed, though it slid from under a still pointer before the release (HIG §9, Pointer): the
       // browser then gives a mouse's click to what holds both rows, and a finger's tap to the row there now, which must
-      // not have it.
+      // not have it. A key's click, or assistive technology's (detail 0), is of no press: one let go elsewhere before it, or
+      // a touch that became a scroll, has no part in it.
       onClickCapture={e => {
         const p = pressed.current
         const held = heldOn(e)
         pressed.current = null
         const on = rowAt(e.target)
-        if (!p || on === p.row) return
+        if (!p || !e.detail || on === p.row) return
         if (on) e.stopPropagation()
         const r = p.button ? undefined : rows.find(r => r.key === held)
         if (r) onSelect(r.thread.id, r.key)
