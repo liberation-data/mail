@@ -466,8 +466,9 @@ class Accounts(
         if (entry.provider == "imap") return startImap(entry)
         val email = entry.email
         val id = entry.id
-        runs.remove(id)?.stop()
+        // Its sign-in read first: one the keyring doesn't give just now leaves the work there is going on.
         val gmail = gmailFor(signIns.holder(email))
+        runs.remove(id)?.stop()
         val syncNow = LinkedBlockingQueue<Unit>()
         var run: AccountRun? = null
         val own = OwnReplies(store, gmail, own = ::ownAddresses, enabled = { preferences.get().ownRepliesRead }, log = log)
@@ -540,30 +541,34 @@ class Accounts(
         else if (sync) addressBooks?.start(id, GoogleContacts(google, peopleHttp), wait = { runs[id]?.state == "refused" }, changed = tellAccount(id))
     }
 
-    private fun contactsOf(entry: AccountEntry): ContactsView? {
+    /** [signIn]: what the keyring has for [entry]. Asked once, as a locked one asks to be unlocked each time. */
+    private fun contactsOf(entry: AccountEntry, signIn: String?): ContactsView? {
         if (addressBooks == null) return null
         val wanted = wantsContacts(entry)
         val problem = if (wanted) addressBooks.problem(entry.id) else null
         if (entry.provider != "gmail") return if (CardDavPlace.of(entry.imap) == null) null else ContactsView(wanted, problem)
         // The permission taken back, they are off, and it says why until they are turned on or off again.
-        val ask = problem == "refused" || !mayReadContacts(entry)
-        return if (ask && signIn == null) null else ContactsView(wanted && problem != "refused", problem, ask)
+        val ask = problem == "refused" || !mayReadContacts(signIn)
+        return if (ask && !canSignIn) null else ContactsView(wanted && problem != "refused", problem, ask)
     }
 
-    /** Whether the sign-in Mail has for a Google account came with its contacts' permission. */
-    private fun mayReadContacts(entry: AccountEntry): Boolean = runCatching {
-        signIns.get(entry.secretName)?.let { json.readTree(it) }?.path("scopes")?.any { it.asText() == GoogleContacts.SCOPE }
+    /** Whether [signIn], a Google account's, came with its contacts' permission. */
+    private fun mayReadContacts(signIn: String?): Boolean = runCatching {
+        signIn?.let { json.readTree(it) }?.path("scopes")?.any { it.asText() == GoogleContacts.SCOPE }
     }.getOrNull() == true
 
     /** Whether people from [id]'s address books are suggested; off removes those read from this computer. Null: no such account, or it has none Mail reads. A Google account's whose permission Mail lacks stay off: [askContacts]. */
     @Synchronized
     fun setContacts(id: String, on: Boolean): AccountView? {
         val entry = list.all().firstOrNull { it.id == id } ?: return null
-        val now = contactsOf(entry) ?: return null
+        val now = contactsOf(entry, runCatching { signIns.get(entry.secretName) }.getOrNull()) ?: return null
         if (on && now.ask) return all().first { it.id == id }
         wantContacts(entry, on)
         if (!on) addressBooks?.forget(id)
-        else if (!now.on && runs.containsKey(id)) readContacts(entry)
+        else if (!now.on) runs[id]?.let {
+            // Google's yes was kept, but its work couldn't start with it then ([allowContacts]): now it does.
+            if (it.google != null && GoogleContacts.SCOPE !in it.google.scopes) start(entry) else readContacts(entry)
+        }
         return all().firstOrNull { it.id == id }
     }
 
@@ -576,8 +581,9 @@ class Accounts(
     }
 
     fun all(): List<AccountView> = list.all().map {
-        val state = if (signIns.get(it.secretName) == null) "signed-out" else runs[it.id]?.state ?: "signed-in"
-        AccountView(it.id, it.email, it.name, state, it.provider, it.imap?.service, it.imap?.region, it.imap?.takeIf { s -> s.service == Presets.OTHER }, contactsOf(it))
+        val signIn = signIns.get(it.secretName)
+        val state = if (signIn == null) "signed-out" else runs[it.id]?.state ?: "signed-in"
+        AccountView(it.id, it.email, it.name, state, it.provider, it.imap?.service, it.imap?.region, it.imap?.takeIf { s -> s.service == Presets.OTHER }, contactsOf(it, signIn))
     }
 
     /** The ids of the accounts whose mail is shown: every account in the list. */
@@ -719,7 +725,13 @@ class Accounts(
             wantContacts(entry, true)
             addressBooks?.signedIn(id)
         } finally {
-            start(entry)
+            try {
+                start(entry)
+            } catch (e: Exception) {
+                // Its work goes on with the sign-in before, which can't read them: off, as the person is told.
+                wantContacts(entry, false)
+                throw e
+            }
         }
         // Said while the lock is held: Cancel comes before all this, or finds it done.
         signInState = signInState?.takeIf { it.state != "waiting" || it.contacts != id } ?: SignInState("signed-in", email = entry.email, contacts = id)

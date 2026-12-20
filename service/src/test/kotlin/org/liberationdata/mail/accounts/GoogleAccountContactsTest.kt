@@ -20,7 +20,9 @@ import java.net.http.HttpRequest
 import java.net.http.HttpResponse
 import java.nio.file.Files
 import java.time.Duration
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.io.path.deleteRecursively
 import kotlin.io.path.listDirectoryEntries
 import kotlin.test.AfterTest
@@ -48,14 +50,25 @@ class GoogleAccountContactsTest {
     private val json = jacksonObjectMapper()
     private val secret = "s".repeat(64)
 
-    /** Each write there was, and a keyring that can refuse one. */
+    /** Each write there was, how often it was read, and a keyring that can refuse a write, or not give what was just written. */
     private class Watched(val kept: Secrets = MemorySecrets()) : Secrets by kept {
         val written = CopyOnWriteArrayList<String>()
+        val reads = AtomicInteger()
         @Volatile var locked = false
+        /** The next write isn't found when it is first looked for: Secret Service took too long to answer. */
+        @Volatile var slow = false
+        private val missed = ConcurrentHashMap.newKeySet<String>()
+        override fun get(name: String): String? {
+            reads.incrementAndGet()
+            // Only by the sign-in itself, whose thread it is: not by the window asking how it goes.
+            return if (Thread.currentThread().name == "sign-in" && missed.remove(name)) null else kept.get(name)
+        }
         override fun put(name: String, value: String) {
             if (locked) throw IllegalStateException("locked")
             written += value
             kept.put(name, value)
+            if (slow) missed += name
+            slow = false
         }
     }
 
@@ -217,6 +230,29 @@ class GoogleAccountContactsTest {
         allow(ask())
         assertEquals("signed-in", ended()["state"].asText())
         assertEquals(Triple(true, null, false), contacts())
+    }
+
+    @Test
+    fun `allowed, and the new sign-in can't be read back at once, the mail's work goes on and turning them on again does`() {
+        google.put(ada, "1", "Tess", "tess@elsewhere.example")
+        accounts.startAll()
+        val run = accounts.run(adaId)!!
+        secrets.slow = true
+        allow(ask())
+        assertEquals("failed", ended()["state"].asText())
+        assertTrue(accounts.run(adaId) === run && !run.stopped)
+        // Off, as it says, and Google's yes is kept: nothing more to ask.
+        assertEquals(Triple(false, null, false), contacts())
+        assertEquals(200, call("PUT", "/api/accounts/$adaId", """{"contacts":true}""").first)
+        until("its people") { people("tes").size == 1 }
+        assertEquals(Triple(true, null, false), contacts())
+    }
+
+    @Test
+    fun `listing the accounts reads each one's sign-in once, as a locked keyring asks to be unlocked each time`() {
+        secrets.reads.set(0)
+        assertEquals(listOf(true, true), accounts.all().map { it.contacts!!.ask })
+        assertEquals(2, secrets.reads.get())
     }
 
     @Test
