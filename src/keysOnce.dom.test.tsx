@@ -70,6 +70,36 @@ describe('a key pressed with a conversation’s right-click menu open (Linux)', 
     expect(before.filter(id => !ids().includes(id))).toEqual([before[2]])
   })
 
+  it('still the menu’s conversation after a right-click on the menu itself, which leaves it open', async () => {
+    await mail({ platform: 'linux' }, 'Linux x86_64')
+    const ids = () => screen.getAllByRole('option').map(o => o.id)
+    const before = ids()
+    openMenu(2)
+    fireEvent.contextMenu(screen.getByRole('menuitem', { name: /^Move to Trash/ }))
+    press({ key: 'Backspace', code: 'Backspace' })
+    expect(before.filter(id => !ids().includes(id))).toEqual([before[2]])
+  })
+
+  it('never the selected conversation, when the menu’s leaves the list under it', async () => {
+    await mail({ platform: 'linux' }, 'Linux x86_64')
+    const { moveTo } = await import('./store')
+    const options = () => screen.getAllByRole('option')
+    const before = options().map(o => o.id)
+    const gone = options()[2]!.dataset.thread!
+    openMenu(2)
+    act(() => void moveTo([gone], 'archive'))
+    expect(screen.getByRole('menu')).toBeTruthy()
+    press({ key: 'Backspace', code: 'Backspace' })
+    expect(options().map(o => o.id)).toEqual(before.filter(id => id !== before[2]))
+  })
+
+  it('a key the menu doesn’t show files nothing', async () => {
+    const { changes } = await mail({ platform: 'linux' }, 'Linux x86_64')
+    openMenu(2)
+    press({ key: 'Delete', code: 'Delete' })
+    expect(changes()).toBe(0)
+  })
+
   it('Flag changes one, once', async () => {
     const { flagged, changes } = await mail({ platform: 'linux' }, 'Linux x86_64')
     const before = flagged()
