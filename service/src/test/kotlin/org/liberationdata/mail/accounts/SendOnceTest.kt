@@ -12,9 +12,11 @@ import org.liberationdata.mail.api.ApiServer
 import org.liberationdata.mail.gmail.GmailClient
 import org.liberationdata.mail.gmail.GmailMessage
 import org.liberationdata.mail.gmail.Ids
+import org.liberationdata.mail.gmail.MadeUpSent
 import org.liberationdata.mail.gmail.Mapping
 import org.liberationdata.mail.gmail.OAuthToken
 import org.liberationdata.mail.gmail.Outgoing
+import org.liberationdata.mail.gmail.RateLimiter
 import org.liberationdata.mail.imap.ImapSettings
 import org.liberationdata.mail.imap.Presets
 import org.liberationdata.mail.imap.Security
@@ -132,8 +134,10 @@ class SendOnceTest {
         return socket.localPort
     }
 
-    /** Whether the made-up Gmail's search finds what it took. */
+    /** Whether the made-up Gmail lists what it took in Sent yet. */
     @Volatile private var gmailFinds = false
+    @Volatile private var gmailSent = MadeUpSent()
+    private val gmailTook = java.util.concurrent.atomic.AtomicInteger()
 
     /** The made-up Gmail's one draft: its message's id, and the message. */
     @Volatile private var gmailDraft: Pair<String, String>? = null
@@ -148,11 +152,14 @@ class SendOnceTest {
                 path.endsWith("/settings/sendAs") -> 200.also { reached(Moment.SIGNING_IN) } to """{"sendAs":[]}"""
                 path.endsWith("/drafts/send") && gmailDraft == null -> 404 to "{}"
                 path.endsWith("/messages/send") || path.endsWith("/drafts/send") -> {
-                    taken += String(ex.requestBody.readAllBytes())
+                    val sent = String(ex.requestBody.readAllBytes())
+                    taken += sent
+                    val id = "gm${gmailTook.incrementAndGet()}"
+                    gmailSent.send(id, String(Base64.getUrlDecoder().decode(json.readTree(sent).findValue("raw").asText())))
                     // One sent from its draft is that draft no more.
                     if (path.endsWith("/drafts/send")) gmailDraft = null
                     reached(Moment.HANDED_OVER)
-                    if (answers) 200 to """{"id":"gm1"}""" else 500 to "{}"
+                    if (answers) 200 to """{"id":"$id"}""" else 500 to "{}"
                 }
                 ex.requestMethod == "POST" && path.endsWith("/drafts") || ex.requestMethod == "PUT" -> {
                     gmailDraft = "dm${++gmailDrafts}" to String(Base64.getUrlDecoder().decode(json.readTree(ex.requestBody).path("message").path("raw").asText()))
@@ -160,7 +167,10 @@ class SendOnceTest {
                 }
                 path.endsWith("/drafts/r1") && gmailDraft != null ->
                     if (ex.requestMethod == "DELETE") 200.also { gmailDraft = null } to "{}" else 200 to """{"id":"r1","message":{"id":"${gmailDraft!!.first}"}}"""
-                path.endsWith("/messages") -> 200 to if (gmailFinds && taken.isNotEmpty()) """{"messages":[{"id":"gm1"}]}""" else "{}"
+                path.endsWith("/messages") || "/messages/" in path -> {
+                    gmailSent.lags = !gmailFinds
+                    gmailSent.answer(path, ex.requestURI.rawQuery)?.let { 200 to json.writeValueAsString(it) } ?: (404 to "{}")
+                }
                 else -> 404 to "{}"
             }
             ex.sendResponseHeaders(status, body.length.toLong())
@@ -178,7 +188,7 @@ class SendOnceTest {
         private val list = AccountList(home.resolve("accounts.json"))
         val accounts = Accounts(
             store, secrets, list, ContentFiles(home), null,
-            gmailFor = { GmailClient(OAuthToken(it), base = gmail ?: error("no Gmail here")) }, signIn = null, sync = false, log = { logged += it },
+            gmailFor = { GmailClient(OAuthToken(it), RateLimiter(1e6), base = gmail ?: error("no Gmail here")) }, signIn = null, sync = false, log = { logged += it },
         )
         private val secret = "s".repeat(64)
         private val port = ServerSocket(0).use { it.localPort }
@@ -403,13 +413,69 @@ class SendOnceTest {
     @Test
     fun `Gmail - stopped as it was handed over, it is found, or the person decides`() {
         val next = stoppedAt(Moment.HANDED_OVER, AccountEntry("bob@example.org"), gmail())
-        // Gmail's search may lag, or Gmail may have given it another Message-ID.
+        // Gmail's list of Sent may lag.
         assertEquals(502, next.sendAgain().first)
         assertEquals(1, taken.size)
         gmailFinds = true
         assertEquals(mapOf<String, Any?>("id" to "gm1", "already" to true), next.sendAgain().second)
         assertEquals(1, taken.size)
         assertTrue(next.drafts.isEmpty())
+    }
+
+    @Test
+    fun `Gmail - found by whatever it keeps of the headers Mail sent it with, sent from its draft or not, and asked about when it keeps none`() {
+        for (copied in listOf(false, true)) for (keeps in MadeUpSent.Keeps.entries) {
+            taken.clear()
+            gmailFinds = true
+            gmailSent = MadeUpSent().also { it.keeps = keeps }
+            val next = stoppedAt(Moment.HANDED_OVER, AccountEntry("bob@example.org"), gmail(), copied)
+            val (status, body) = next.sendAgain()
+            if (keeps != MadeUpSent.Keeps.NEITHER) assertEquals(200 to true, status to body["already"], "$keeps $copied")
+            else {
+                assertEquals(listOf(502, true, true), listOf(status, body["uncertain"], body["looked"]))
+                // Gmail took its copy out of Drafts as it sent it.
+                assertEquals(copied, "its copy has gone from Drafts, as happens when a message is sent, so it probably went" in body["error"] as String)
+                assertEquals(200, next.sendAgain("anyway" to true).first)
+            }
+            assertEquals(if (keeps == MadeUpSent.Keeps.NEITHER) 2 else 1, taken.size)
+            assertNull(gmailDraft)
+        }
+    }
+
+    @Test
+    fun `Gmail - with more sent since than can be looked through, it isn't sent again until the person says so, whether or not a try is kept`() {
+        gmailFinds = true
+        repeat(150) { gmailSent.hold("other$it") }
+        val gmail = gmail()
+        val mail = Service(home(), AccountEntry("bob@example.org"), gmail)
+        // A draft whose Send was pressed in a service that kept nothing of it.
+        assertEquals(200, mail.compose(rev = 7).first)
+        for (kept in listOf(false, true)) {
+            if (kept) {
+                answers = false
+                assertEquals(502, mail.sendAgain("anyway" to true).first)
+                answers = true
+                repeat(150) { gmailSent.hold("later$it") }
+            }
+            repeat(2) {
+                val (status, body) = mail.sendAgain()
+                assertEquals(listOf(502, true, true), listOf(status, body["uncertain"], body["looked"]), body.toString())
+                assertContains(body["error"] as String, "Mail couldn't look through all of Sent")
+            }
+            assertEquals(if (kept) 1 else 0, taken.size)
+        }
+        assertEquals(200, mail.sendAgain("anyway" to true).first)
+        assertEquals(2, taken.size)
+    }
+
+    @Test
+    fun `Gmail - a first Send that never reached the service goes with nothing asked, however much was sent before it was pressed`() {
+        gmailFinds = true
+        repeat(150) { gmailSent.hold("other$it", at = System.currentTimeMillis() - 86_400_000) }
+        val mail = Service(home(), AccountEntry("bob@example.org"), gmail())
+        mail.compose()
+        assertEquals(200, mail.sendAgain().first)
+        assertEquals(1, taken.size)
     }
 
     @Test

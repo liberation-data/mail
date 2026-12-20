@@ -10,6 +10,7 @@ import jakarta.mail.Session
 import jakarta.mail.internet.MimeMessage
 import org.liberationdata.mail.api.ApiServer
 import org.liberationdata.mail.gmail.GmailClient
+import org.liberationdata.mail.gmail.MadeUpSent
 import org.liberationdata.mail.gmail.OAuthToken
 import org.liberationdata.mail.gmail.RateLimiter
 import org.liberationdata.mail.imap.ImapSettings
@@ -49,6 +50,7 @@ import kotlin.test.Test
  * been changed, when that isn't so, the last words written are always somewhere, and what went is in Sent once, as it
  * went. Each account's own Drafts (#43) holds only copies of the drafts kept, each once, as last written, and none of what
  * went or was discarded, nor of one with files (#137), which go with the words they were attached to: the uploaders run between the steps, on a throw of their own, so a seed's steps are as without them.
+ * Gmail gives what it sends a Message-ID of its own, and, by the seed, keeps the other headers, the one it was given elsewhere, or neither.
  * Drafts made elsewhere, and calls to Drafts that fail, are DraftSequencesTest's. Not covered: a message whose account was signed out of before the service stopped, of which nothing is kept.
  *
  * The seeds here are a few quick ones, which meet the ways this has broken before. After a change to how messages are sent, run some hundreds more, a
@@ -98,23 +100,29 @@ class SendSequencesTest {
     @Volatile private var arrived = CountDownLatch(1)
     @Volatile private var letGo = CountDownLatch(1)
 
+    /** What each Gmail account has in Sent, by its address, and what it keeps of a message's headers, by seed. */
+    private val gmailSent = java.util.concurrent.ConcurrentHashMap<String, MadeUpSent>()
+    @Volatile private var keeps = MadeUpSent.Keeps.OTHER_HEADERS
+    private fun sentOf(address: String) = gmailSent.computeIfAbsent(address) { MadeUpSent().also { it.keeps = keeps } }
+
     /** A made-up server's part of one send of [raw]: whether it says it took it; null: no answer. */
     private fun serve(from: String, raw: String): Boolean? {
+        fun take(m: Taken) { taken += m; sentOf(from).send("gm${made.incrementAndGet()}", raw) }
         val message = Taken(from, Regex("Message-ID: <(?:mail\\.)?([0-9a-f-]{36})", RegexOption.IGNORE_CASE).find(raw)!!.groupValues[1], wordsIn(raw))
         handed += message
         return when (val does = next.also { next = Server.TAKES }) {
-            Server.TAKES, Server.DISK_FULL -> true.also { taken += message }
-            Server.STOPS_FILING -> true.also { taken += message; if (from.startsWith("imap")) atQuit = atStop }
-            Server.DISK_FULL_AFTER -> true.also { taken += message; atFull() }
-            Server.TAKES_ANSWER_LOST -> null.also { taken += message }
+            Server.TAKES, Server.DISK_FULL -> true.also { take(message) }
+            Server.STOPS_FILING -> true.also { take(message); if (from.startsWith("imap")) atQuit = atStop }
+            Server.DISK_FULL_AFTER -> true.also { take(message); atFull() }
+            Server.TAKES_ANSWER_LOST -> null.also { take(message) }
             Server.NOT_TAKEN_ANSWER_LOST -> null
             Server.TURNS_DOWN -> false
             Server.STOPS_BEFORE -> null.also { atStop() }
-            Server.STOPS_AFTER -> null.also { taken += message; atStop() }
+            Server.STOPS_AFTER -> null.also { take(message); atStop() }
             else -> {
                 arrived.countDown()
                 letGo.await(20, TimeUnit.SECONDS)
-                if (does == Server.SLOW_TURNS_DOWN) false else { taken += message; true.takeIf { does == Server.SLOW } }
+                if (does == Server.SLOW_TURNS_DOWN) false else { take(message); true.takeIf { does == Server.SLOW } }
             }
         }
     }
@@ -159,7 +167,10 @@ class SendSequencesTest {
                     false -> 400 to "{}"
                     null -> 500 to "{}"
                 }
-                path.endsWith("/messages") -> 200 to if (finds && taken.any { it.from == from && it.sendId in ex.requestURI.query }) """{"messages":[{"id":"gm1"}]}""" else "{}"
+                path.endsWith("/messages") || "/messages/" in path -> {
+                    val sent = sentOf(from).also { it.lags = !finds }
+                    sent.answer(path, ex.requestURI.rawQuery)?.let { 200 to json.writeValueAsString(it) } ?: (404 to "{}")
+                }
                 else -> draftsAnswer(ex.requestMethod, path, from) { String(ex.requestBody.readAllBytes()) } ?: (404 to "{}")
             }
             ex.sendResponseHeaders(status, if (status == 204) -1 else body.length.toLong())
@@ -572,6 +583,8 @@ class SendSequencesTest {
             taken.clear()
             handed.clear()
             gmailDrafts.clear()
+            gmailSent.clear()
+            keeps = when (seed % 5) { 0 -> MadeUpSent.Keeps.ORIGINAL_MESSAGE_ID; 1 -> MadeUpSent.Keeps.NEITHER; else -> MadeUpSent.Keeps.OTHER_HEADERS }
             val entries = if (seed % 3 != 0) gmails else {
                 val email = "imap$seed@example.org"
                 val user = green.setUser(email, email, "made-up-app-password")

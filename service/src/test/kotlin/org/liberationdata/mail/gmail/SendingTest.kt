@@ -31,7 +31,7 @@ class SendingTest {
     /** The statuses messages.send answers with, in turn; 200 once they run out. */
     private val sendAnswers = Collections.synchronizedList(mutableListOf<Int>())
     private val woken = AtomicInteger()
-    private val searches = Collections.synchronizedList(mutableListOf<String>())
+    private val sent = MadeUpSent()
     /** What a successful messages.send answers, when not Gmail's usual JSON. */
     @Volatile private var sentBody: String? = null
     /** How long the made-up Gmail takes to answer a read of the answered message. */
@@ -67,10 +67,7 @@ class SendingTest {
         val path = ex.requestURI.path.removePrefix("/gmail")
         requests += "${ex.requestMethod} $path"
         val (status, body) = when ("${ex.requestMethod} $path") {
-            "GET /messages" -> {
-                searches += ex.requestURI.query
-                200 to mapOf("messages" to listOf(mapOf("id" to "found1")))
-            }
+            "GET /messages" -> 200 to sent.answer(path, ex.requestURI.rawQuery)!!
             "GET /settings/sendAs" -> onSendAs().let { 200 } to mapOf("sendAs" to listOf(
                 mapOf("sendAsEmail" to "alias@example.com", "displayName" to "Alias"),
                 mapOf("sendAsEmail" to "me@example.com", "displayName" to "Alex Morgan", "isPrimary" to true),
@@ -82,9 +79,10 @@ class SendingTest {
             "POST /messages/send" -> {
                 sends += json.readValue<Map<String, Any?>>(ex.requestBody.readAllBytes())
                 val status = if (sendAnswers.isEmpty()) 200 else sendAnswers.removeAt(0)
+                if (status == 200) sent.send("sent${sends.size}", sentMessage(sends.size - 1))
                 status to if (status == 200) mapOf("id" to "sent1", "threadId" to "gt1") else mapOf("error" to mapOf("code" to status))
             }
-            else -> 404 to mapOf("error" to "no")
+            else -> (if (ex.requestMethod == "GET") sent.answer(path, ex.requestURI.rawQuery) else null)?.let { 200 to it } ?: (404 to mapOf("error" to "no"))
         }
         val bytes = if (path == "/messages/send" && status == 200 && sentBody != null) sentBody!!.toByteArray() else json.writeValueAsBytes(body)
         ex.sendResponseHeaders(status, bytes.size.toLong())
