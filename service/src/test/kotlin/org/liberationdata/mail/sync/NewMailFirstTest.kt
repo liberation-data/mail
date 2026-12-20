@@ -8,6 +8,7 @@ import org.liberationdata.mail.accounts.Accounts
 import org.liberationdata.mail.accounts.MemorySecrets
 import org.liberationdata.mail.accounts.SignedIn
 import org.liberationdata.mail.gmail.GmailClient
+import org.liberationdata.mail.gmail.HistoryExpiredException
 import org.liberationdata.mail.gmail.Ids
 import org.liberationdata.mail.gmail.OAuthToken
 import org.liberationdata.mail.gmail.RateLimiter
@@ -20,7 +21,10 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.util.Collections
 import java.util.Random
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.io.path.deleteRecursively
 import kotlin.test.AfterTest
@@ -51,6 +55,8 @@ private class ChangingGmail(messages: Int, private val email: String = "me@examp
         private set
     /** Gmail's history goes back to here. */
     private var floor = 0L
+    /** It says its history is too old whatever it is asked from. */
+    @Volatile var noHistory = false
     /** When its last answer to history.list was made. */
     var historyAt = 0L
         private set
@@ -151,7 +157,7 @@ private class ChangingGmail(messages: Int, private val email: String = "me@examp
         }
         path == "/history" -> {
             val start = q["startHistoryId"]!!.toLong()
-            if (start < floor) {
+            if (start < floor || noHistory) {
                 expiredFrom = minOf(expiredFrom ?: start, start)
                 404 to error(404)
             } else {
@@ -293,6 +299,27 @@ class NewMailFirstTest {
     }
 
     @Test
+    fun `a look waits for the batch being written, so that a message deleted since it was read isn't put back`() {
+        ChangingGmail(30).use { gmail ->
+            MailStore(dir.resolve("mail.db")).use { store ->
+                val looks = Asked()
+                val sync = Thread.currentThread()
+                val deleted = AtomicBoolean()
+                val held = AtomicBoolean()
+                val on = CountDownLatch(1)
+                // Of the second batch: deleted once its headers are read, and before they are written.
+                gmail.after = { path -> if (path == "/messages/m24" && deleted.compareAndSet(false, true)) { gmail.delete("m24"); looks.due = true } }
+                // That batch's write is slow: it comes after whatever the sync goes on to meanwhile, a look and the next headers.
+                store.arriving = { if (deleted.get() && Thread.currentThread() !== sync && held.compareAndSet(false, true)) on.await(1, TimeUnit.SECONDS) }
+                gmail.before = { path -> if (held.get() && path.startsWith("/messages/")) on.countDown(); false }
+                engine(gmail, store).run(looks)
+                assertTrue(held.get())
+                assertAsOnServer(gmail, store, acct)
+            }
+        }
+    }
+
+    @Test
     fun `a look due all the time keeps no old mail from coming`() {
         ChangingGmail(30).use { gmail ->
             MailStore(dir.resolve("mail.db")).use { store ->
@@ -318,6 +345,49 @@ class NewMailFirstTest {
                 assertTrue(came in gmail.gets)
                 assertEquals(emptyList(), told.toList())
                 assertTrue(gmail.gets.size - before <= 41 - had, "${gmail.gets.size - before} asked for, $had here")
+            }
+        }
+    }
+
+    @Test
+    fun `a Gmail that says its history is too old every time keeps no old mail from coming`() {
+        ChangingGmail(30).use { gmail ->
+            MailStore(dir.resolve("mail.db")).use { store ->
+                gmail.noHistory = true
+                // The rounds one after another: the sync says what is wrong once the mail is here.
+                repeat(3) { assertFailsWith<HistoryExpiredException> { engine(gmail, store).run(object : Asked() { override fun due() = true }) } }
+                assertAsOnServer(gmail, store, acct)
+                assertEquals(30, gmail.gets.size, "each asked for once")
+                val came = gmail.arrive()
+                gmail.noHistory = false
+                engine(gmail, store).run()
+                assertEquals(listOf(came), told.toList())
+                assertAsOnServer(gmail, store, acct)
+            }
+        }
+    }
+
+    @Test
+    fun `a first sync an older Mail began is carried on, and what changed since it began is applied once`() {
+        ChangingGmail(40).use { gmail ->
+            MailStore(dir.resolve("mail.db")).use { store ->
+                var listed: String? = null
+                gmail.before = { path -> if (path == "/messages" && listed == null) listed = gmail.arrive(); false }
+                assertFailsWith<SyncStoppedException> { engine(gmail, store, stop = { gmail.gets.size >= 15 }).run() }
+                // The older Mail kept no historyId until the end, and never looked: what it listed or fetched since is in the history.
+                val a = store.account(acct)!!
+                assertEquals("fetching", a.phase)
+                store.saveAccount(a.copy(historyId = null))
+                told.clear()
+                gmail.label("m40", remove = setOf("INBOX"))
+                gmail.label("m2", add = setOf("STARRED"))
+                gmail.delete("m39")
+                val came = gmail.arrive()
+                val before = gmail.gets.size
+                engine(gmail, store).run()
+                assertAsOnServer(gmail, store, acct)
+                assertEquals(listOf(came), told.toList())
+                assertTrue(listed !in gmail.gets.drop(before))
             }
         }
     }

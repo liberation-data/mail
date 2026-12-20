@@ -140,6 +140,9 @@ class SyncEngine(
     @Volatile override var account: String? = null
         private set
 
+    /** Whether this run has begun to list everything again, Gmail's history being too old. */
+    private var resynced = false
+
     override fun run() = run(Looks.NONE)
 
     override fun run(looks: Looks) {
@@ -158,7 +161,7 @@ class SyncEngine(
             write { store.saveLabels(labels) }
 
             var state = stateOf(acct)
-            var resynced = false
+            resynced = false
             var inStep = false
             while (state !is SyncState.Ready || !inStep) {
                 check()
@@ -233,12 +236,20 @@ class SyncEngine(
     /**
      * A look for new mail while a first sync runs: what changed since the last one, applied and its place saved. Only
      * between two pages or batches with nothing left to write, so what a batch read is never put over something newer.
+     * Too old a history lists everything again ([HistoryExpiredException]), but once a run: when Gmail says so even of the
+     * id it has just given, the old mail goes on coming without looks, and the round after it says what is wrong.
      */
     private fun <S : SyncState.Under> look(account: String, state: S, looks: Looks): S {
         check()
         looks.began()
         @Suppress("UNCHECKED_CAST")
-        val next = incremental(account, state, state.historyId, listing = state.startHistoryId) as S
+        val next = try {
+            incremental(account, state, state.historyId, listing = state.startHistoryId) as S
+        } catch (e: HistoryExpiredException) {
+            if (!resynced || state.historyId != state.startHistoryId) throw e
+            log("Gmail says its history doesn't go back to where this listing began: carrying on without asking what is new")
+            return state
+        }
         if (next != state) save(store.account(account)!!, next)
         looks.worked()
         return next
