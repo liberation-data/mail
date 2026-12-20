@@ -1,0 +1,187 @@
+package org.liberationdata.mail.accounts
+
+import at.favre.lib.crypto.HKDF
+import org.freedesktop.dbus.ObjectPath
+import org.freedesktop.dbus.connections.impl.DBusConnection
+import org.freedesktop.dbus.connections.impl.DBusConnectionBuilder
+import org.freedesktop.dbus.connections.transports.TransportBuilder
+import org.freedesktop.dbus.errors.Error
+import org.freedesktop.dbus.messages.DBusSignal
+import org.freedesktop.dbus.messages.MethodCall
+import org.freedesktop.dbus.messages.MethodReturn
+import org.freedesktop.dbus.types.UInt32
+import org.freedesktop.dbus.types.Variant
+import org.freedesktop.secret.Static
+import java.math.BigInteger
+import java.nio.file.Files
+import java.nio.file.Path
+import java.security.KeyFactory
+import java.security.KeyPairGenerator
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
+import javax.crypto.Cipher
+import javax.crypto.KeyAgreement
+import javax.crypto.interfaces.DHPublicKey
+import javax.crypto.spec.DHParameterSpec
+import javax.crypto.spec.DHPublicKeySpec
+import javax.crypto.spec.IvParameterSpec
+import javax.crypto.spec.SecretKeySpec
+
+/**
+ * A Secret Service on a session bus of its own, whose socket is in [dir]: never the user's bus or keyring, whatever the
+ * environment says, and a bus that starts no service itself ([canRun]: where there is a dbus-daemon). It refuses as
+ * GNOME's does: with an error on the bus, which the library answers null for. Its calls are read and answered as
+ * messages: dbus-java keeps one class for an interface's name, and the library has its own.
+ */
+class FakeSecretService(dir: Path) : AutoCloseable {
+    class Entry(val its: Map<String, String>, @Volatile var value: String)
+
+    /** By path. */
+    val entries = ConcurrentHashMap<String, Entry>()
+    /** Its sessions' keys, by path. */
+    private val sessions = ConcurrentHashMap<String, SecretKeySpec>()
+    private val made = AtomicInteger()
+    private val questions = ConcurrentHashMap<String, () -> Unit>()
+
+    @Volatile var locked = false
+    /** What the person says to its questions; null: nothing. */
+    @Volatile var answer: Boolean? = true
+    /** Asks before it makes an entry, and names its questions, as KeePassXC does. */
+    @Volatile var asksToKeep = false
+    /** Takes a write and keeps nothing, with no word of it. */
+    @Volatile var drops = false
+    /** The next search isn't answered in time: here, with nothing found. */
+    @Volatile var slowSearch = false
+    /** The calls it doesn't answer, by name: here, with an error, which the library takes the same. */
+    @Volatile var silent = emptySet<String>()
+    /** How many questions the person was asked, and sessions opened. */
+    val asked = AtomicInteger()
+    val opened = AtomicInteger()
+
+    private val bus: Process = ProcessBuilder(
+        "dbus-daemon", "--nofork", "--nopidfile", "--print-address",
+        "--config-file=" + Files.writeString(dir.resolve("bus.conf"), """
+            <!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN" "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+            <busconfig>
+              <listen>unix:path=${dir.resolve("bus")}</listen>
+              <policy context="default"><allow send_destination="*"/><allow eavesdrop="true"/><allow own="*"/></policy>
+            </busconfig>
+        """.trimIndent()),
+    ).redirectError(ProcessBuilder.Redirect.DISCARD).start()
+    /** Said once it listens. */
+    private val address: String = bus.inputReader().readLine()
+    private val transport = TransportBuilder.create(address).build()
+
+    init {
+        transport.writeMessage(busCall("Hello", ""))
+        transport.writeMessage(busCall("RequestName", "su", Static.Service.SECRETS, UInt32(0)))
+        // The two are answered, and so the name is taken, once the last of them is.
+        repeat(2) { while (transport.readMessage() !is MethodReturn) { /* NameAcquired, which the bus sends too. */ } }
+        Thread.ofPlatform().daemon().name("fake-secrets").start {
+            runCatching { while (true) (transport.readMessage() as? MethodCall)?.let(::serve) }
+        }
+    }
+
+    /** A client's connection to this bus. */
+    fun connect(): DBusConnection = DBusConnectionBuilder.forAddress(address).withShared(false).build()
+
+    /** It starts again: no session is known, its questions are counted from 1, and it is locked if [locked]. */
+    fun startAgain(locked: Boolean = false) {
+        sessions.clear()
+        questions.clear()
+        this.locked = locked
+    }
+
+    /** Gone from the bus, as where none is installed. */
+    fun leave() = transport.writeMessage(busCall("ReleaseName", "s", Static.Service.SECRETS))
+
+    fun add(its: Map<String, String>, value: String): ObjectPath =
+        path("${Static.ObjectPaths.DEFAULT_COLLECTION}/i${made.incrementAndGet()}").also { entries[it.path] = Entry(its, value) }
+
+    override fun close() {
+        transport.close()
+        bus.destroy()
+        bus.waitFor()
+    }
+
+    private fun busCall(name: String, types: String, vararg args: Any) =
+        MethodCall("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", name, 0, types, *args)
+
+    private fun path(path: String) = ObjectPath("", path)
+    private val none = path("/")
+
+    private class Refused(val why: String) : Exception()
+
+    private fun serve(call: MethodCall) {
+        val answer = try {
+            if (call.name in silent) throw Refused("NoSuchObject")
+            val (types, args) = answerTo(call.name, call.path, call.parameters.orEmpty())
+            MethodReturn(call, types, *args.toTypedArray())
+        } catch (e: Refused) {
+            Error(call.source, "org.freedesktop.Secret.Error.${e.why}", call.serial, "s", "made up")
+        }
+        transport.writeMessage(answer)
+        if (call.name == "Prompt") answerPrompt(call.path)
+    }
+
+    /** The answer's D-Bus types, and its values. */
+    private fun answerTo(call: String, path: String, args: Array<*>): Pair<String, List<Any>> = when (call) {
+        "OpenSession" -> openSession(bytes((args[1] as Variant<*>).value))
+        "Get" -> "v" to listOf(Variant(locked))
+        "Unlock" -> "aoo" to if (locked) listOf(emptyList<ObjectPath>(), question { locked = false }) else listOf(args[0]!!, none)
+        "SearchItems" -> "ao" to listOf(if (slowSearch) emptyList() else entries.filterValues { it.its == args[0] }.keys.sorted().map(::path)).also { slowSearch = false }
+        "CreateItem" -> "oo" to createItem(args[0] as Map<*, *>, open(args[1]))
+        "GetSecret" -> "(oayays)" to listOf(sealed((args[0] as ObjectPath).path, entry(path).value))
+        "SetSecret" -> "" to emptyList<Any>().also { open(args[0]).let { if (!drops) entry(path).value = it } }
+        "Delete" -> "o" to listOf(none).also { entries.remove(path) }
+        "Prompt", "Dismiss" -> "" to emptyList()
+        else -> throw Refused("NoSuchObject")
+    }
+
+    private fun entry(path: String) = if (locked) throw Refused("IsLocked") else entries[path] ?: throw Refused("NoSuchObject")
+
+    private fun createItem(properties: Map<*, *>, value: String): List<Any> {
+        val its = ((properties["org.freedesktop.Secret.Item.Attributes"] as Variant<*>).value as Map<*, *>).entries.associate { "${it.key}" to "${it.value}" }
+        if (locked || asksToKeep) return listOf(none, question { locked = false; add(its, value) })
+        return listOf(add(its, if (drops) "" else value), none)
+    }
+
+    private fun question(yes: () -> Unit) = path("${Static.ObjectPaths.PROMPT}/${if (asksToKeep) "0c5e" else "p"}${questions.size + 1}").also { questions[it.path] = yes }
+
+    private fun answerPrompt(path: String) {
+        asked.incrementAndGet()
+        val said = answer ?: return
+        if (said) questions[path]!!()
+        transport.writeMessage(DBusSignal(null, path, Static.Interfaces.PROMPT, "Completed", "bv", !said, Variant("")))
+    }
+
+    private fun openSession(theirs: ByteArray): Pair<String, List<Any>> {
+        val group = DHParameterSpec(BigInteger(1, Static.RFC_2409.SecondOakleyGroup.PRIME), BigInteger(1, Static.RFC_2409.SecondOakleyGroup.GENERATOR), 1024)
+        val ours = KeyPairGenerator.getInstance("DH").apply { initialize(group) }.generateKeyPair()
+        val public = KeyFactory.getInstance("DH").generatePublic(DHPublicKeySpec(BigInteger(1, theirs), group.p, group.g))
+        val shared = KeyAgreement.getInstance("DH").apply { init(ours.private); doPhase(public, true) }.generateSecret()
+        val key = HKDF.fromHmacSha256().run { expand(extract(null as ByteArray?, shared), null, 16) }
+        val session = path("/org/freedesktop/secrets/session/s${opened.incrementAndGet()}")
+        sessions[session.path] = SecretKeySpec(key, "AES")
+        return "vo" to listOf(Variant((ours.public as DHPublicKey).y.toByteArray()), session)
+    }
+
+    private fun cipher(mode: Int, session: String, iv: ByteArray) =
+        Cipher.getInstance("AES/CBC/PKCS5Padding").apply { init(mode, sessions[session] ?: throw Refused("NoSession"), IvParameterSpec(iv)) }
+
+    private fun open(secret: Any?): String = (secret as Array<*>).let { (session, iv, value) ->
+        String(cipher(Cipher.DECRYPT_MODE, (session as ObjectPath).path, bytes(iv)).doFinal(bytes(value)))
+    }
+
+    private fun sealed(session: String, value: String): Array<Any> {
+        val iv = ByteArray(16) { it.toByte() }
+        return arrayOf(path(session), iv, cipher(Cipher.ENCRYPT_MODE, session, iv).doFinal(value.toByteArray()), "text/plain; charset=utf-8")
+    }
+
+    private fun bytes(of: Any?): ByteArray = of as? ByteArray ?: (of as List<*>).map { it as Byte }.toByteArray()
+
+    companion object {
+        /** CI has one, and fails if it ever doesn't. */
+        val canRun: Boolean get() = System.getenv("CI") != null || System.getenv("PATH").orEmpty().split(':').any { Files.isExecutable(Path.of(it, "dbus-daemon")) }
+    }
+}

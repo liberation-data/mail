@@ -91,8 +91,8 @@ class GoogleSignIn(
             if (contactsOf != null && !email.equals(contactsOf, ignoreCase = true)) throw SignInFailed("That was another Google account, so nothing was changed. Turn this on again and choose $contactsOf.")
         }
 
-        fun done(email: String) = if (contactsOf == null) "Mail is signed in as $email. You can close this tab and go back to Mail."
-        else "Google has given its permission. You can close this tab and go back to Mail."
+        /** Not that Mail is signed in: the keyring has yet to keep it, and Mail says how that goes. */
+        fun done(email: String) = "Google has given its permission for $email. You can close this tab and go back to Mail."
     }
 
     private inner class Attempt(val server: HttpServer, val ask: Ask, val done: (Result<SignedIn>) -> Unit) {

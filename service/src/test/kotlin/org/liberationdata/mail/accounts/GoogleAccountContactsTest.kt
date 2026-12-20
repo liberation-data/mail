@@ -66,6 +66,7 @@ class GoogleAccountContactsTest {
             // Only by the sign-in itself, whose thread it is: not by the window asking how it goes.
             return if (Thread.currentThread().name == "sign-in" && missed.remove(name)) null else kept.get(name)
         }
+        override fun getUnasked(name: String): String? = get(name)
         override fun put(name: String, value: String) {
             if (locked) throw IllegalStateException("locked")
             written += value
@@ -347,6 +348,23 @@ class GoogleAccountContactsTest {
         Files.delete(inTheWay.parent)
         assertEquals(200, call("PUT", "/api/accounts/$adaId", """{"contacts":true}""").first)
         until("a reading") { google.asked.size > 0 }
+    }
+
+    @Test
+    fun `a renewed access token the keyring doesn't keep is logged by its kind, and the mail goes on with it`() {
+        accounts.startAll()
+        val before = secrets.get(ada)
+        secrets.locked = true
+        val run = accounts.run(adaId)!!
+        val renewed = run.google!!.accessToken(force = true)
+        assertTrue(google.good(renewed, ada))
+        // Had, not asked for again.
+        assertEquals(renewed, run.google!!.accessToken())
+        assertEquals(before, secrets.get(ada))
+        assertTrue(logged.any { "wasn't kept in the keyring (IllegalStateException)" in it }, logged.toString())
+        assertFalse(run.stopped)
+        secrets.locked = false
+        assertEquals(run.google!!.accessToken(force = true), token()["token"].asText())
     }
 
     @Test
