@@ -65,7 +65,8 @@ import kotlin.system.exitProcess
  *
  * The database is ~/.local/share/mail/mail.db (MAIL_DB to change it), in a directory only its owner can read; HTML
  * bodies and files are beside it (bodies/, files/), and the search index (search.db). The OAuth token is
- * ~/.config/mail/token.json (MAIL_TOKEN), refreshed in place. MAIL_GMAIL_UNITS (quota units a second, 35) and
+ * ~/.config/mail/token.json (MAIL_TOKEN), refreshed in place. MAIL_GMAIL_UNITS (a Gmail account's
+ * quota units a second as Google counts them, 85, see gmail/GmailCall.kt; it counted 5 a message until 2026-12) and
  * MAIL_GMAIL_CONCURRENCY (requests at once, 4) set how hard the sync pulls; MAIL_SEARCH=drivine searches with
  * Drivine's own full-text index instead of the FTS5 one (see search/SearchIndex.kt). The models run in a separate
  * Fornax4j server on this computer, found by its discovery file (models/ServerDiscovery.kt; FORNAX_DATA_DIR moves it).

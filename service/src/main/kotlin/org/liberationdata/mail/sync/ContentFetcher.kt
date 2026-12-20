@@ -25,6 +25,7 @@ import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -85,12 +86,13 @@ interface ContentSource {
     /**
      * [m]'s body and files from its MIME tree, as [Mime.walk] gives Gmail's (with no [MessageContent.pending] left:
      * every text part read), inline pictures marked. A file may come without its data, to fetch by [download]. Null
-     * when the provider no longer has the message; a [ContentRefusedException] when it won't give this one.
+     * when the provider no longer has the message; a [ContentRefusedException] when it won't give this one. [urgent]:
+     * whether someone is waiting for it, asked as it goes, since they may come to while it waits its turn.
      */
-    fun fetch(m: MessageNode, urgent: Boolean): MessageContent?
+    fun fetch(m: MessageNode, urgent: () -> Boolean): MessageContent?
 
     /** The bytes of [a], a file on [m]; null when the provider no longer has it. */
-    fun download(m: MessageNode, a: AttachmentNode, urgent: Boolean): ByteArray?
+    fun download(m: MessageNode, a: AttachmentNode, urgent: () -> Boolean): ByteArray?
 
     /** A word on the pace for the log, if the source has one. */
     fun pace(): String? = null
@@ -101,13 +103,13 @@ class ContentRefusedException(message: String) : RuntimeException(message)
 
 /** Bodies and files from Gmail (messages.get format=full and messages.attachments.get, both GETs). */
 class GmailContent(private val gmail: GmailClient) : ContentSource {
-    override fun fetch(m: MessageNode, urgent: Boolean): MessageContent? {
+    override fun fetch(m: MessageNode, urgent: () -> Boolean): MessageContent? {
         val full = gmail.messageFull(m.providerId, urgent) ?: return null
         return content(m, full, urgent)
     }
 
     /** A format=full answer with its large body parts fetched. */
-    internal fun content(m: MessageNode, full: JsonNode, urgent: Boolean): MessageContent {
+    internal fun content(m: MessageNode, full: JsonNode, urgent: () -> Boolean): MessageContent {
         val walked = Mime.walk(full.path("payload"))
         if (walked.pending.isEmpty()) return walked
         val texts = mutableListOf<String>().apply { walked.text?.let(::add) }
@@ -128,7 +130,7 @@ class GmailContent(private val gmail: GmailClient) : ContentSource {
      * Gmail's attachmentIds are not stable between fetches of a message; when the stored one no longer works, the
      * message is read again for a fresh one (by part id).
      */
-    override fun download(m: MessageNode, a: AttachmentNode, urgent: Boolean): ByteArray? {
+    override fun download(m: MessageNode, a: AttachmentNode, urgent: () -> Boolean): ByteArray? {
         a.providerAttachmentId?.let { id -> gmail.attachment(m.providerId, id, urgent)?.let { return it } }
         val full = gmail.messageFull(m.providerId, urgent) ?: return null
         val part = Mime.walk(full.path("payload")).attachments.firstOrNull { it.partId == a.partId } ?: return null
@@ -145,8 +147,9 @@ class GmailContent(private val gmail: GmailClient) : ContentSource {
  * [concurrency] requests at once, so the mail you look at first is ready first and a stopped run carries on where it
  * was; then it fetches ahead the files [download] asks for ([Preload]: the last three months by default), each with
  * its thumbnail ([Thumbs]). Someone waiting goes first: [bodiesNow] (a thread opened) and [fileNow] (a file opened) go
- * ahead of the background (on Gmail, [GmailClient]'s `urgent`), and a message the background is already fetching is
- * waited for rather than fetched twice. A file fetched because it was opened gets its thumbnail just after, on a
+ * ahead of the background (on Gmail, [GmailClient]'s `urgent`). A message the background has taken is fetched once all
+ * the same: opened while it waits in the batch it goes at once instead, and opened while it is being fetched, that fetch
+ * becomes urgent ([InFlight]). A file fetched because it was opened gets its thumbnail just after, on a
  * thread of its own, so the person waiting for it isn't kept.
  */
 class ContentFetcher(
@@ -184,7 +187,9 @@ class ContentFetcher(
     private val pool: ExecutorService = Executors.newFixedThreadPool(concurrency)
     /** Someone's waiting: their own threads, so they never queue behind a background batch. */
     private val urgentPool: ExecutorService = Executors.newFixedThreadPool(concurrency)
-    private val inFlight = ConcurrentHashMap<String, CompletableFuture<MailStore.Content?>>()
+    private val inFlight = ConcurrentHashMap<String, InFlight>()
+    /** Files someone waits for, so the background's fetch of one of them becomes urgent. */
+    private val filesWanted: MutableSet<String> = ConcurrentHashMap.newKeySet()
     private val fileLocks = ConcurrentHashMap<String, Any>()
     private val wake = Semaphore(0)
     /** The oldest message time of the last background batch. */
@@ -194,6 +199,9 @@ class ContentFetcher(
         pool.shutdownNow()
         urgentPool.shutdownNow()
         thumbPool.shutdownNow()
+        // Those no thread had begun never will be: whoever waits for one is told. One begun ends by itself, and is stored
+        // if it got its message: its files may be on the disk by now.
+        inFlight.values.forEach { if (it.begun.compareAndSet(false, true)) it.content.completeExceptionally(SyncStoppedException()) }
     }
 
     /** Wakes the background loop now (new mail came in) rather than at its next look. */
@@ -224,7 +232,7 @@ class ContentFetcher(
             // Newest first: once the bodies reach past the recent months, those months' files are fetched before the rest
             // (with All too, so choosing more doesn't keep the recent files waiting for every body).
             var preloaded = false
-            while (!stop() && backfill(account) > 0) {
+            while (!stop() && backfill(account, stop) > 0) {
                 val recent = Preload.since(clock(), download())?.let { Preload.since(clock(), Download.RECENT) }
                 if (!preloaded && recent != null && (oldestTaken ?: Long.MAX_VALUE) < recent) {
                     preload(account, stop)
@@ -232,20 +240,24 @@ class ContentFetcher(
                 }
             }
             if (!stop()) preload(account, stop)
+        } catch (_: SyncStoppedException) {
+            // Signing out: nothing went wrong.
         } finally {
             progress.phase = "idle"
         }
     }
 
-    /** One batch of bodies, newest first. Returns how many messages it took (0: none left). */
-    fun backfill(account: String): Int {
+    /**
+     * One batch of bodies, newest first. Returns how many messages it took (0: none left). [stop] ends it between
+     * messages, those fetched stored, with a [SyncStoppedException]: a batch takes half a minute at Gmail's pace, and signing out waits for it.
+     */
+    fun backfill(account: String, stop: () -> Boolean = { false }): Int {
         progress.phase = "bodies"
         if (progress.startedAt == null) progress.startedAt = clock()
         val messages = store.unbodied(account, batch * 2).filter { !inFlight.containsKey(it.id) }.take(batch)
         if (messages.isEmpty()) return 0
         oldestTaken = messages.mapNotNull { it.at }.minOrNull()
-        val results = fetchAll(messages, urgent = false)
-        save(results)
+        fetchAndSave(messages, urgent = false, stop)
         val n = progress.bodiesThisRun.addAndGet(messages.size.toLong())
         if (n % 1000 < batch) {
             val secs = maxOf(1L, (clock() - (progress.startedAt ?: clock())) / 1000)
@@ -259,30 +271,39 @@ class ContentFetcher(
         val missing = store.messages(messageIds).filter { it.fetched == true && it.bodyFetched == null }
         if (missing.isEmpty()) return
         progress.onDemand.addAndGet(missing.size.toLong())
-        save(fetchAll(missing, urgent = true))
+        fetchAndSave(missing, urgent = true)
     }
 
-    /** Fetches [messages], each once however many ask; returns each one's content, or null for none to be had. */
-    private fun fetchAll(messages: List<MessageNode>, urgent: Boolean): Map<MessageNode, MailStore.Content?> {
-        val futures = messages.associateWith { m ->
-            val mine = CompletableFuture<MailStore.Content?>()
-            val theirs = inFlight.putIfAbsent(m.id, mine)
-            if (theirs != null) theirs
-            else {
-                (if (urgent) urgentPool else pool).submit {
-                    try {
-                        mine.complete(fetch(m, urgent))
-                    } catch (e: Throwable) {
-                        mine.completeExceptionally(e)
-                    } finally {
-                        inFlight.remove(m.id, mine)
-                    }
-                }
-                mine
-            }
+    private fun fetchAndSave(messages: List<MessageNode>, urgent: Boolean, stop: () -> Boolean = { false }) {
+        val begun = mutableListOf<InFlight>()
+        try {
+            val results = fetchAll(messages, urgent, stop, begun)
+            save(results)
+            if (!urgent && results.size < messages.size) throw SyncStoppedException()
+        } finally {
+            begun.forEach(InFlight::saved)
         }
-        return futures.mapValues { (m, f) ->
-            try {
+    }
+
+    /**
+     * Fetches [messages], each once however many ask; returns each one's content, or null for none to be had. Those it is the first to ask for are added to [begun].
+     * A background batch ended by signing out gives those it had got, the rest left out: their HTML and files are on the
+     * disk already, and only what is stored is removed with the account.
+     */
+    private fun fetchAll(messages: List<MessageNode>, urgent: Boolean, stop: () -> Boolean, begun: MutableList<InFlight>): Map<MessageNode, MailStore.Content?> {
+        val futures = messages.associateWith { m ->
+            val mine = InFlight(m.id, stop)
+            val theirs = inFlight.putIfAbsent(m.id, mine)
+            if (theirs == null) begun += mine
+            val it = theirs ?: mine
+            if (urgent) it.wanted = true
+            // Theirs and not begun: it goes on the urgent threads too, and whichever comes to it first fetches it.
+            if (theirs == null || (urgent && !it.begun.get())) (if (urgent) urgentPool else pool).submit { it.fetch(m) }
+            it.content
+        }
+        val results = LinkedHashMap<MessageNode, MailStore.Content?>()
+        for ((m, f) in futures) {
+            results[m] = try {
                 f.get()
             } catch (e: java.util.concurrent.ExecutionException) {
                 val cause = e.cause
@@ -291,8 +312,39 @@ class ContentFetcher(
                     log("The mail server refuses one message's body: skipped")
                     store.markBodyless(listOf(m.id))
                     null
-                } else throw cause ?: e
+                } else if (cause is SyncStoppedException && !urgent) continue
+                else throw cause ?: e
             }
+        }
+        return results
+    }
+
+    /**
+     * A message being fetched, waiting in a batch to be, or fetched and not stored yet (a batch is stored once all of it
+     * is in), so opening it then fetches it no second time; [wanted] once someone waits for it.
+     */
+    private inner class InFlight(private val id: String, private val stop: () -> Boolean) {
+        val content = CompletableFuture<MailStore.Content?>()
+        val begun = AtomicBoolean()
+        @Volatile var wanted = false
+
+        /** Fetches [m], unless that has begun. */
+        fun fetch(m: MessageNode) {
+            if (!begun.compareAndSet(false, true)) return
+            try {
+                if (!wanted && stop()) throw SyncStoppedException()
+                // Gone, or failed (below): nothing to keep for whoever asks next.
+                content.complete(fetch(m) { wanted }.also { if (it == null) inFlight.remove(id, this) })
+            } catch (e: Throwable) {
+                inFlight.remove(id, this)
+                // Closed, whatever the interrupt made of it is the stop.
+                content.completeExceptionally(if (pool.isShutdown) SyncStoppedException() else e)
+            }
+        }
+
+        /** Its batch is stored, or won't be: forgotten, once it is in. */
+        fun saved() {
+            content.whenComplete { _, _ -> inFlight.remove(id, this) }
         }
     }
 
@@ -306,7 +358,7 @@ class ContentFetcher(
     }
 
     /** One message's body and attachments; null when the provider no longer has it. */
-    internal fun fetch(m: MessageNode, urgent: Boolean): MailStore.Content? = source.fetch(m, urgent)?.let { content(m, it) }
+    internal fun fetch(m: MessageNode, urgent: () -> Boolean): MailStore.Content? = source.fetch(m, urgent)?.let { content(m, it) }
 
     /** The store's view of a walked message: the HTML and the files that came with it on disk. */
     internal fun content(m: MessageNode, walked: MessageContent): MailStore.Content {
@@ -388,7 +440,12 @@ class ContentFetcher(
     /** An attachment's file, fetched now if it isn't on disk; null when Gmail no longer has it. */
     fun fileNow(attachmentId: String): Pair<AttachmentNode, Path>? {
         val a = store.attachment(attachmentId) ?: return null
-        val path = fileOf(a, urgent = true) ?: return null
+        filesWanted += a.id
+        val path = try {
+            fileOf(a, urgent = true)
+        } finally {
+            filesWanted -= a.id
+        } ?: return null
         return a to path
     }
 
@@ -398,7 +455,7 @@ class ContentFetcher(
             val current = store.attachment(a.id) ?: return null
             current.localPath?.let(files::file)?.let { return it }
             val m = store.messages(listOf(a.messageId)).firstOrNull() ?: return null
-            val bytes = source.download(m, current, urgent)
+            val bytes = source.download(m, current) { urgent || a.id in filesWanted }
             if (bytes == null) {
                 store.markFileFailed(a.id)
                 return null

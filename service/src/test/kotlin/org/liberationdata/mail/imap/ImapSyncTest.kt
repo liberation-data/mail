@@ -228,7 +228,7 @@ class ImapSyncTest {
         val files = ContentFiles(dir.resolve("data"))
         val content = ImapContent(connection, store, acct)
         val first = store.messages(store.held(acct).map { it.id }).first()
-        assertNotNull(content.fetch(first, urgent = false))
+        assertNotNull(content.fetch(first) { false })
         connection.store().close()
         ContentFetcher(content, store, files, null, concurrency = 1, log = {}).use { it.runOnce(acct) }
         assertTrue(store.messages(store.held(acct).map { it.id }).all { it.bodyFetched == true })
