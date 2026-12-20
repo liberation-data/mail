@@ -421,6 +421,39 @@ class CardDavTest {
     }
 
     @Test
+    fun `sync that failed isn't asked again while a card the server fails to give is asked for`() {
+        for (sync in listOf(FakeCardDav.Reply(401), FakeCardDav.Reply(403), null)) {
+            val s = three(tokens = true)
+            val first = read(s, at = zoho)
+            s.put("1.vcf", "Ada Berg", "ada@example.org")
+            s.answer = { a ->
+                if ("sync-collection" in a.body) sync
+                else if ("multiget" in a.body) FakeCardDav.multi("<D:response><D:href>${s.book}1.vcf</D:href><D:status>HTTP/1.1 500 Oops</D:status></D:response>") else null
+            }
+            s.kinds()
+            val next = readings(s, first, 4)
+            assertEquals(all, names(next))
+            assertEquals(1, s.kinds().count { "sync-collection" in it }, "${sync?.status}")
+            s.answer = null
+            assertEquals(listOf("Ada Berg", "Bo", "Cy"), names(readings(s, next, 1)))
+        }
+    }
+
+    @Test
+    fun `sync with no changes and the same token, as both providers answer, is nothing changed, and asked again`() {
+        val s = three(tokens = true)
+        val first = read(s, at = zoho)
+        s.put("4.vcf", "Di", "di@example.org")
+        s.answer = { a -> if ("sync-collection" in a.body) FakeCardDav.multi("<D:sync-token>${first.values.single().token}</D:sync-token>") else null }
+        s.kinds()
+        val same = read(s, first, zoho)
+        assertEquals(first.values.single().copy(ctag = null), same.values.single().copy(ctag = null))
+        assertEquals(listOf("PROPFIND 1", "REPORT sync-collection"), s.kinds().takeLast(2))
+        s.answer = null
+        assertEquals(all + "Di", names(read(s, same, zoho)))
+    }
+
+    @Test
     fun `cards side by side that can't be read hold up no other`() {
         val s = fake()
         (1..60).forEach { s.put("%02d.vcf".format(it), if (it <= 6) "Person\u0001 $it" else "Person $it", "p$it@example.org") }

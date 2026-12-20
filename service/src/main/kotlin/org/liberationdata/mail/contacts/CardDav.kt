@@ -339,17 +339,18 @@ class CardDav(private val place: CardDavPlace, user: String, password: String, p
         val read = fetched(b.url, KeptBook(cards = before.cards.filterKeys { it in there }), changed, save)
         val all = fetched(b.url, read.book, unlisted, save, listed = false)
         if (read.missing && all.book.cards.values.none { it.etag != null || it.card != null }) throw trouble("none of its cards")
-        // The marks from before the list was made: a change meanwhile is seen next time. Not all there: so is the rest.
-        return if (list.more || read.missing || all.missing) all.book.copy(ctag = before.ctag, token = before.token) else all.book.copy(ctag = ctag, token = token)
+        // The marks from before the list was made: a change meanwhile is seen next time. Not all there: none, so it is listed
+        // again then, and sync that failed isn't asked again.
+        return if (list.more || read.missing || all.missing) all.book else all.book.copy(ctag = ctag, token = token)
     }
 
     /** The address book at [url], with its marks; null: something else is there. */
     private fun bookAt(url: URI): Item? = ask(DavHttp.Method.PROPFIND, url, 0, ABOUT_BOOK).items.firstOrNull { key(it.url) == key(url) && it.props[Dav.TYPE]?.child(Dav.BOOK) != null }
 
     /**
-     * What changed since [before]'s token (RFC 6578), page after page. Throws for an answer that can't be the changes
-     * there were: no cards at all, though the token is another; a card as it was (everyone, then, and not who went); one
-     * it doesn't give.
+     * What changed since [before]'s token (RFC 6578), page after page; nothing, where the answer holds no cards and the
+     * same token (seen at both providers). Throws for an answer that can't be the changes there were: no cards at all,
+     * though its token is another; a card as it was (everyone, then, and not who went); one it doesn't give.
      */
     private fun since(url: URI, before: KeptBook, room: Int, save: (KeptBook) -> Unit): KeptBook {
         var now = before
@@ -368,7 +369,7 @@ class CardDav(private val place: CardDavPlace, user: String, password: String, p
             val read = fetched(url, left, changed.filter { key(it.url) in left.cards || key(it.url) in new }, save)
             if (read.missing) throw trouble("a changed card it didn't give")
             now = read.book.copy(token = next)
-            if (!a.more) return if (any) now else throw trouble("no changes")
+            if (!a.more) return if (any || next == asked) now else throw trouble("no changes")
             if (next == asked) throw trouble("the same sync token again")
             save(now)
         }
