@@ -1,6 +1,6 @@
 # Mail
 
-A Mac-like mail app built on [Desk](https://github.com/liberation-data/desk), [Drivine](https://github.com/liberation-data/drivine) and [Fornax4j](https://github.com/liberation-data/fornax4j). Open source (Apache-2.0), a Liberation Data product. Downloads are on the [releases page](https://github.com/liberation-data/mail/releases), and the plan is in the [issues](https://github.com/liberation-data/mail/issues).
+A Mac-like mail app built on [Desk](https://github.com/liberation-data/desk), [Drivine](https://github.com/liberation-data/drivine) and [Fornax4j](https://github.com/liberation-data/fornax4j). Open source (Apache-2.0), a Liberation Data product. It reads and sends the mail of Gmail and IMAP accounts (Zoho Mail, iCloud Mail and others), keeps it on your computer and searches it there, for Linux, Macs with Apple silicon and Windows. Microsoft accounts aren't supported yet (#217). Downloads are on the [releases page](https://github.com/liberation-data/mail/releases), and the plan is in the [issues](https://github.com/liberation-data/mail/issues).
 
 **Run as below, this is the UI prototype.** All the mail in it is made up, and the AI is simulated: plain-English search, picture descriptions, summaries and drafts are stand-ins that name the local model that will do each job. No mail leaves the computer, because there is no mail.
 
@@ -16,7 +16,7 @@ node scripts/shots.mjs shots    # screenshots in a headless Chrome (dev server r
 
 ## Real mail: the Mail service
 
-`service/` is the local JVM service that syncs Gmail (and IMAP accounts, below) into a [Drivine](https://github.com/liberation-data/drivine4j) graph on one SQLite file (`~/.local/share/mail/mail.db`) and serves the UI on `127.0.0.1:5198`. Milestone 1 was headers only, read-only: every message's From, To, Cc, Subject, date, labels and snippet. Bodies and attachments are milestone 2.
+`service/` is the local JVM service that syncs Gmail (and IMAP accounts, below) into a [Drivine](https://github.com/liberation-data/drivine4j) graph on one SQLite file (`~/.local/share/mail/mail.db`) and serves the UI on `127.0.0.1:5198`: every message's headers, labels, body and files, the changes made in the app (read, flag, Archive, Trash), drafts and sending, and the contacts of the accounts that have them.
 
 ```
 cd service
@@ -109,7 +109,7 @@ Spellcheck in compose follows the system's languages and never downloads a dicti
 
 Releases are built by CI from a version tag, into a draft GitHub Release a person publishes: docs/DESKTOP.md, "Releases". The Mac app is signed with Developer ID and notarized; the Windows installer is unsigned for now (SmartScreen: More info › Run anyway); the Linux packages are signed by the package repository: docs/DESKTOP.md, "Signing".
 
-With no account signed in, the window shows Sign in with Google instead of the mail; when Gmail stops taking a sign-in, a dialog says so and points to Settings › Accounts.
+With no account signed in, the window shows Sign in with Google, and a way to add a Zoho Mail, iCloud Mail or other IMAP account, instead of the mail; when an account's sign-in stops working (Gmail stops taking it, or a server turns the password down), a dialog says so and points to Settings › Accounts.
 
 ## What to try
 
@@ -144,4 +144,4 @@ With no account signed in, the window shows Sign in with Google instead of the m
 
 ## Next
 
-Next: Gmail sync, the Drivine store and Fornax4j models behind this UI: see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+Next: the Fornax4j models behind this UI, thread summaries first (#12). How the service, the Drivine store and the models fit together: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).

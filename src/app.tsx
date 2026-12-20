@@ -556,7 +556,7 @@ function AccountsSettings() {
           <dd>alex@example.com · Connected</dd>
         </div>
       </dl>
-      <p className="desk-text-small desk-text-muted">Microsoft and other IMAP accounts come later.</p>
+      <p className="desk-text-small desk-text-muted">Gmail, Zoho Mail, iCloud Mail and other IMAP accounts. Microsoft accounts can’t be added yet.</p>
     </div>
   )
 }
