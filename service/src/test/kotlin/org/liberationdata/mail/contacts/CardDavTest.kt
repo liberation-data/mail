@@ -156,11 +156,11 @@ class CardDavTest {
         assertEquals(first, read(s, first))
         assertEquals(3, s.kinds().size)
         s.put("8.vcf", "Person\u0001 8", "p8@example.org")
-        assertEquals(57, names(read(s, first)).size)
+        assertEquals(58, names(read(s, first)).size, "8 stays as it was read before")
         // Beside a card that is no person's, too.
         s.put("8.vcf", "BEGIN:VCARD\nFN:Choir\nKIND:group\nEND:VCARD")
         s.put("9.vcf", "Person\u0001 9", "p9@example.org")
-        assertEquals(56, names(read(s, first)).size)
+        assertEquals(57, names(read(s, first)).size)
         // Nothing at all that can be read is the server's trouble, and forgets no one.
         s.put("1.vcf", "Person One", "p1@example.org")
         s.put("2.vcf", "Person Two", "p2@example.org")
@@ -289,6 +289,170 @@ class CardDavTest {
         fails(CardDavException.Kind.TROUBLE) { read(s, first, at = zoho) }
         s.answer = null
         assertEquals(emptyList(), names(read(s, first, at = zoho)))
+    }
+
+    /** Reads as Mail does: what was saved of a reading that failed is what the next one starts from. Gives what is kept after [times]. */
+    private fun readings(s: FakeCardDav, kept: Map<String, KeptBook>, times: Int, at: CardDavPlace = zoho, http: DavHttp = s.http()): Map<String, KeptBook> {
+        var now = kept
+        repeat(times) { runCatching { now = CardDav(at, s.user, s.password, http).read(now) { now = it } }.onFailure { if (it !is CardDavException) throw it } }
+        return now
+    }
+
+    private fun three(tokens: Boolean = false) = fake(icloud = false).also { s ->
+        s.tokens = tokens
+        for ((i, n) in listOf("Ada", "Bo", "Cy").withIndex()) s.put("${i + 1}.vcf", n, "$n@example.org")
+    }
+    private fun FakeCardDav.listed(name: String) = FakeCardDav.item(book + name, "<D:getetag>&quot;$name-1&quot;</D:getetag><D:resourcetype/>")
+    private val all = listOf("Ada", "Bo", "Cy")
+
+    @Test
+    fun `a list cut short forgets no one, and is made again`() {
+        for (said in listOf("", "<D:response><D:href>BOOK</D:href><D:status>HTTP/1.1 507 Insufficient Storage</D:status></D:response>")) {
+            val s = three()
+            val first = read(s, at = zoho)
+            s.put("4.vcf", "Di", "di@example.org")
+            s.answer = { a -> if (a.method == "PROPFIND" && a.depth == "1" && a.path == s.book) FakeCardDav.multi(s.listed("1.vcf") + said.replace("BOOK", s.book)) else null }
+            val cut = read(s, first, zoho)
+            assertEquals(all, names(cut))
+            s.answer = null
+            assertEquals(all + "Di", names(read(s, cut, zoho)))
+        }
+    }
+
+    @Test
+    fun `someone removed is gone, whether or not the server says so when asked for them`() {
+        for (says in listOf(null, FakeCardDav.multi(""), FakeCardDav.Reply(404))) {
+            val s = three()
+            val first = read(s, at = zoho)
+            s.remove("2.vcf")
+            s.answer = { a -> if ("multiget" in a.body && "2.vcf" in a.body) says else null }
+            val next = read(s, first, zoho)
+            assertEquals(listOf("Ada", "Cy"), names(next))
+            s.kinds()
+            read(s, next, zoho)
+            assertEquals(3, s.kinds().size)
+        }
+        // It won't say: they stay, and nothing else is held up.
+        val s = three()
+        val first = read(s, at = zoho)
+        s.remove("2.vcf")
+        s.put("4.vcf", "Di", "di@example.org")
+        s.answer = { a -> if ("multiget" in a.body && "2.vcf" in a.body) FakeCardDav.Reply(500) else null }
+        assertEquals(all + "Di", names(read(s, first, zoho)))
+    }
+
+    @Test
+    fun `a list of another address book's cards, or that refuses this one, is trouble`() {
+        for (list in listOf(FakeCardDav.item("/carddav/else/1.vcf", "<D:getetag>1</D:getetag>"), "<D:response><D:href>BOOK</D:href><D:status>HTTP/1.1 403 Forbidden</D:status></D:response>")) {
+            val s = three()
+            val first = read(s, at = zoho)
+            s.put("4.vcf", "Di", "di@example.org")
+            s.answer = { a -> if (a.method == "PROPFIND" && a.depth == "1" && a.path == s.book) FakeCardDav.multi(list.replace("BOOK", s.book)) else null }
+            fails(CardDavException.Kind.TROUBLE) { read(s, first, zoho) }
+        }
+    }
+
+    @Test
+    fun `a card the server fails to give stays as it was, and is asked for again`() {
+        for (tokens in listOf(true, false)) for (given in listOf("", "<D:status>HTTP/1.1 500 Oops</D:status>", "<D:propstat><D:prop><D:getetag>2</D:getetag><C:address-data></C:address-data></D:prop></D:propstat>")) {
+            val s = three(tokens)
+            val first = read(s, at = zoho)
+            s.put("1.vcf", "Ada Berg", "ada@example.org")
+            s.put("4.vcf", "Di", "di@example.org")
+            s.answer = { a ->
+                if ("multiget" !in a.body) null
+                else FakeCardDav.multi(Regex("\\d\\.vcf").findAll(a.body).joinToString("") { m -> if (given.isEmpty()) "" else "<D:response><D:href>${s.book}${m.value}</D:href>$given</D:response>" })
+            }
+            val next = readings(s, first, 2)
+            assertEquals(all, names(next), "$tokens $given")
+            s.answer = null
+            // One that was given without its text is as it is until it changes.
+            if ("address-data" !in given) assertEquals(listOf("Ada Berg", "Bo", "Cy", "Di"), names(readings(s, next, 1)), "$tokens $given")
+        }
+        // None of them, at first: trouble, not an address book with no one in it.
+        val s = three()
+        s.answer = { a -> if ("multiget" in a.body) FakeCardDav.multi("") else null }
+        fails(CardDavException.Kind.TROUBLE) { read(s, at = zoho) }
+    }
+
+    @Test
+    fun `an address book left out of the list of them is gone only when it isn't there`() {
+        val s = three()
+        val first = read(s, at = zoho)
+        val other = FakeCardDav.item("/carddav/other/", "<D:resourcetype><C:addressbook/></D:resourcetype>")
+        var there: FakeCardDav.Reply? = null
+        s.answer = { a -> if (a.path == s.homePath || a.path == "/carddav/other/") FakeCardDav.multi(other) else if (a.path == s.book) there else null }
+        assertEquals(all, names(read(s, first, zoho)))
+        there = FakeCardDav.Reply(500)
+        assertEquals(all, names(read(s, first, zoho)))
+        there = FakeCardDav.Reply(404)
+        assertEquals(emptyList(), names(read(s, first, zoho)))
+        // One kept from elsewhere on the server is asked for at its own address.
+        val old = "/old/ada å@example.org/contacts/"
+        s.answer = { a -> if (java.net.URI(a.path).path == old && a.depth == "0") FakeCardDav.multi(FakeCardDav.item(a.path, "<D:resourcetype><C:addressbook/></D:resourcetype><D:sync-token>t</D:sync-token>")) else null }
+        assertEquals((all + "Old").sorted(), names(read(s, mapOf(old to KeptBook(token = "t", cards = mapOf("${old}1.vcf" to KeptCard("1", Card("Old", emails = listOf("old@example.org")))))), zoho)))
+    }
+
+    @Test
+    fun `whatever sync answers, the list says who there is, by the next reading at the latest`() {
+        val s = three(tokens = true)
+        val first = read(s, at = zoho)
+        s.put("1.vcf", "Ada Berg", "ada@example.org")
+        s.remove("2.vcf")
+        s.put("4.vcf", "Di", "di@example.org")
+        fun sync(inside: String) = FakeCardDav.multi("$inside<D:sync-token>t9</D:sync-token>")
+        val odd = mapOf(
+            "refused" to FakeCardDav.Reply(401), "forbidden" to FakeCardDav.Reply(403), "not there" to FakeCardDav.Reply(404), "not done" to FakeCardDav.Reply(501),
+            "busy" to FakeCardDav.Reply(503), "broken" to FakeCardDav.Reply(500), "200" to FakeCardDav.Reply(200, "{}"), "no body" to FakeCardDav.Reply(207), "a page" to FakeCardDav.Reply(207, "<html>"),
+            "moved away" to FakeCardDav.Reply(302, headers = mapOf("Location" to "https://evil.example/")), "too slow" to FakeCardDav.Reply(207, "x", delay = 1_500),
+            "nothing" to FakeCardDav.multi(""), "no token" to FakeCardDav.multi(s.listed("4.vcf")), "no change" to sync(""), "only itself" to sync(FakeCardDav.item(s.book, "<D:getetag>1</D:getetag>")),
+            "everyone, and no word of who went" to sync(s.listed("3.vcf") + s.listed("4.vcf")), "another's" to sync(FakeCardDav.item("/carddav/else/4.vcf", "<D:getetag>1</D:getetag>")),
+            "more, always" to FakeCardDav.multi("${s.listed("4.vcf")}<D:response><D:href>${s.book}</D:href><D:status>HTTP/1.1 507 Insufficient Storage</D:status></D:response><D:sync-token>t3</D:sync-token>"),
+        )
+        for ((what, r) in odd) {
+            s.answer = { a -> if ("sync-collection" in a.body) r else null }
+            val next = readings(s, first, 2, http = s.http(Duration.ofMillis(700)))
+            assertEquals(listOf("Ada Berg", "Cy", "Di"), names(next), what)
+            // And then it is done: nothing more is asked while nothing changes.
+            s.kinds()
+            readings(s, next, 1)
+            assertEquals(3, s.kinds().size, what)
+        }
+    }
+
+    @Test
+    fun `cards side by side that can't be read hold up no other`() {
+        val s = fake()
+        (1..60).forEach { s.put("%02d.vcf".format(it), if (it <= 6) "Person\u0001 $it" else "Person $it", "p$it@example.org") }
+        assertEquals(54, names(read(s)).size)
+    }
+
+    @Test
+    fun `however a server answers, it is asked only so often`() {
+        val s = fake()
+        (1..500).forEach { s.put("$it.vcf", "Person $it", "p$it@example.org") }
+        val first = read(s)
+        (1..500).forEach { s.put("$it.vcf", "Person $it Berg", "p$it@example.org") }
+        s.kinds()
+        s.answer = { a -> if ("multiget" in a.body) FakeCardDav.Reply(207, "<html>") else null }
+        fails(CardDavException.Kind.TROUBLE) { read(s, first) }
+        assertTrue(s.asked.size <= 410, "${s.asked.size}")
+        // All but one of each fifty: what is read is kept, and the next reading goes on from there.
+        s.kinds()
+        s.answer = { a -> if ("multiget" in a.body && Regex("<D:href>").findAll(a.body).count().let { it > 1 || "0.vcf" !in a.body }) FakeCardDav.Reply(207, "<html>") else null }
+        val some = readings(s, emptyMap(), 1, iCloud)
+        assertTrue(names(some).isNotEmpty())
+        assertTrue(s.asked.size <= 1_000, "${s.asked.size}")
+        assertTrue(names(readings(s, some, 1, iCloud)).size > names(some).size)
+        // Changes without end, each a card of no one's.
+        s.kinds()
+        var page = 0
+        s.answer = { a ->
+            if ("sync-collection" in a.body) FakeCardDav.multi("${FakeCardDav.item("${s.book}x${++page}.vcf", "<D:getetag>1</D:getetag>")}<D:response><D:href>${s.book}</D:href><D:status>HTTP/1.1 507 Insufficient Storage</D:status></D:response><D:sync-token>x$page</D:sync-token>")
+            else if ("multiget" in a.body) FakeCardDav.multi(Regex("x\\d+\\.vcf").findAll(a.body).joinToString("") { FakeCardDav.item(s.book + it.value, "<C:address-data>BEGIN:VCARD\nFN:X\nEND:VCARD</C:address-data>") }) else null
+        }
+        fails(CardDavException.Kind.TROUBLE) { read(s, first) }
+        assertTrue(s.asked.size <= 2_500, "${s.asked.size}")
     }
 
     @Test

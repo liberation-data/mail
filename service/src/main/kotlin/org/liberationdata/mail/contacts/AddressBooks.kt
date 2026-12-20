@@ -94,7 +94,8 @@ class AddressBooks(
     fun forget(id: String) {
         stop(id)
         synchronized(lock) {
-            accounts.remove(id)
+            // Not read again from a file that can't be removed.
+            accounts[id] = Account(Kept())
             val file = file(id)
             Files.deleteIfExists(file)
             // And what a write cut off by the computer stopping left of them ([OwnerOnly.write]).
@@ -142,11 +143,12 @@ class AddressBooks(
         /** Reads once; gives how long to wait before the next. */
         private fun round(): Long {
             val before = problem(id)
+            var read: Map<String, KeptBook>? = null
             val next = try {
                 val secret = if (wait() || synchronized(lock) { account(id).kept.refused }) null else password()
                 if (secret != null) {
                     val kept = synchronized(lock) { account(id).kept }
-                    save(CardDav(place, email, secret, http, stop = { stopped }).read(kept.books) { savePart(it) })
+                    save(CardDav(place, email, secret, http, stop = { stopped }).read(kept.books) { read = it; savePart(it) })
                 }
                 failures = 0
                 every
@@ -155,7 +157,8 @@ class AddressBooks(
             } catch (e: CardDavException) {
                 failures++
                 log("An account's contacts at ${place.name} couldn't be read: ${e.message}")
-                if (e.kind == CardDavException.Kind.REFUSED) save(null, refused = true)
+                // What was read until then, as it wasn't saved each time. Going on where the folder can't be written to.
+                runCatching { save(read, refused = e.kind == CardDavException.Kind.REFUSED) }.onFailure { log("An account's contacts couldn't be kept (${it.javaClass.simpleName})") }
                 waiting(if (e.kind == CardDavException.Kind.UNREACHABLE) LONGEST_OFFLINE else LONGEST_WAIT, e.retryAfterMillis ?: 0)
             } catch (e: Exception) {
                 if (stopped) throw InterruptedException()

@@ -161,6 +161,45 @@ class AddressBooksTest {
     }
 
     @Test
+    fun `a refusal is told, and goes by what is in memory, where the folder can't be written to`() {
+        folder.writeText("in the way")
+        val told = AtomicInteger()
+        val b = books(every = 20, firstWait = 1)
+        b.begin("old", changed = { told.incrementAndGet() })
+        until("the refusal") { told.get() == 1 }
+        assertEquals("refused", b.problem(id))
+        Thread.sleep(100)
+        assertEquals(1, server.asked.size)
+    }
+
+    @Test
+    fun `people whose file can't be removed are suggested no more`() {
+        server.put("1.vcf", "Ada", "ada@home.example")
+        val b = books()
+        b.begin()
+        until("the first reading") { b.names() == listOf("Ada") && folder.listDirectoryEntries().size == 1 }
+        if (!OwnerOnly.posix(folder)) return
+        Files.setPosixFilePermissions(folder, PosixFilePermissions.fromString("r-x------"))
+        try {
+            assertTrue(runCatching { b.forget(id) }.isFailure)
+            assertEquals(emptyList(), b.names())
+        } finally {
+            Files.setPosixFilePermissions(folder, PosixFilePermissions.fromString("rwx------"))
+        }
+    }
+
+    @Test
+    fun `what was read before a failure is kept, however soon after the last time`() {
+        (1..150).forEach { server.put("$it.vcf", "Person $it", "p$it@example.org") }
+        var gets = 0
+        server.answer = { a -> if ("multiget" in a.body && ++gets >= 3) FakeCardDav.Reply(500) else null }
+        val b = books()
+        b.begin()
+        until("the failure") { logged.any { "HTTP 500" in it } }
+        until("two batches") { b.names().size == 2 * CardDav.BATCH }
+    }
+
+    @Test
     fun `people kept stay while it fails, said after a few times, and it goes on trying`() {
         server.put("1.vcf", "Ada", "ada@home.example")
         val told = AtomicInteger()

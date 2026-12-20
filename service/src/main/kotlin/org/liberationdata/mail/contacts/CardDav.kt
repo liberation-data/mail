@@ -76,6 +76,9 @@ open class CardDavException(val kind: Kind, message: String, /** How long the se
 /** An answer that came and can't be read, whatever was asked: [tooLarge], or not the XML it should be. */
 internal class BadAnswer(message: String, val tooLarge: Boolean = false) : CardDavException(Kind.TROUBLE, message)
 
+/** There is nothing at the place asked. */
+internal class NotThere(status: Int) : CardDavException(Kind.TROUBLE, "HTTP $status")
+
 /** An address book as last read: the server's marks for "nothing changed since", and its cards by their place in it. */
 data class KeptBook(val ctag: String? = null, val token: String? = null, val cards: Map<String, KeptCard> = emptyMap())
 
@@ -231,11 +234,18 @@ class CardDav(private val place: CardDavPlace, user: String, password: String, p
     private val until = clock() + LONGEST.toMillis()
     /** Whole cards are asked for, as the server gives nothing for only the lines Mail reads. */
     private var whole = false
-    /** Batches of cards read so far. */
+    /** Batches of cards read so far, and those whose answer couldn't be. */
     private var batches = 0
+    private var bad = 0
+    /** Requests made so far. */
+    private var asked = 0
 
     /** A `response`: the resource, how it went, and the properties it has. */
     private class Item(val url: URI, val status: Int?, val props: Map<String, Element>)
+    /** What was said of a card asked for. [given]: false when it wasn't given, so what was kept of it stands. Its [card]: null when it is no more. */
+    private class Got(val item: Item, val card: KeptCard?, val given: Boolean = true)
+    /** [missing]: not every card asked for was given, so it isn't yet the address book its marks stand for. */
+    private class Fetched(val book: KeptBook, val missing: Boolean)
     private class Answer(val url: URI, val items: List<Item>, val token: String?, /** The server left some out (507). */ val more: Boolean)
 
     /**
@@ -243,10 +253,22 @@ class CardDav(private val place: CardDavPlace, user: String, password: String, p
      * reading cut off goes on where it was. Throws [CardDavException]; what was saved stands.
      */
     fun read(kept: Map<String, KeptBook>, save: (Map<String, KeptBook>) -> Unit): Map<String, KeptBook> {
-        val books = books()
+        val home = home()
+        val books = books(home)
         val now = LinkedHashMap<String, KeptBook>()
-        // Those gone from the server go; those still to read stay as they were meanwhile.
+        // Those still to read stay as they were meanwhile.
         for (b in books) now[key(b.url)] = kept[key(b.url)] ?: KeptBook()
+        // Those gone from the server go: not for being left out of one answer, but once asked for themselves.
+        for ((place, book) in kept) if (place !in now && now.size < MOST_BOOKS) try {
+            bookAt(at(home, place) ?: continue)?.let {
+                now[place] = book
+                books += it
+            }
+        } catch (_: NotThere) {
+        } catch (e: CardDavException) {
+            if (e.kind != CardDavException.Kind.TROUBLE || e.retryAfterMillis != null) throw e
+            now[place] = book
+        }
         for (b in books) {
             val place = key(b.url)
             val before = now.getValue(place)
@@ -257,11 +279,10 @@ class CardDav(private val place: CardDavPlace, user: String, password: String, p
         return now
     }
 
-    /** Every address book in the account's home. */
-    private fun books(): List<Item> {
-        val home = home()
-        val found = ask(DavHttp.Method.PROPFIND, home, 1, """<D:propfind ${Dav.NS}><D:prop><D:resourcetype/><S:getctag/><D:sync-token/></D:prop></D:propfind>""", signingIn = true)
-            .items.filter { it.props[Dav.TYPE]?.child(Dav.BOOK) != null }.distinctBy { key(it.url) }.take(MOST_BOOKS)
+    /** Every address book in the account's [home]. */
+    private fun books(home: URI): MutableList<Item> {
+        val found = ask(DavHttp.Method.PROPFIND, home, 1, ABOUT_BOOK, signingIn = true)
+            .items.filter { it.props[Dav.TYPE]?.child(Dav.BOOK) != null }.distinctBy { key(it.url) }.take(MOST_BOOKS).toMutableList()
         // Every account has one, so this is no reason to forget the people kept.
         if (found.isEmpty()) throw trouble("no address book")
         return found
@@ -298,37 +319,56 @@ class CardDav(private val place: CardDavPlace, user: String, password: String, p
             try {
                 return since(b.url, before, room, save).copy(ctag = ctag)
             } catch (e: CardDavException) {
-                // The token is no longer good (RFC 6578), or the server doesn't do this after all: everything is listed instead.
-                if (e.kind != CardDavException.Kind.TROUBLE || e.retryAfterMillis != null) throw e
+                // The token is no longer good (RFC 6578), or the server doesn't do this after all: everything is listed
+                // instead, now, or next time when it isn't answering; never asked the same way again and again.
+                save(before.copy(ctag = null, token = null))
+                if (e.kind == CardDavException.Kind.UNREACHABLE || e.retryAfterMillis != null) throw e
             }
         }
-        val listed = ask(DavHttp.Method.PROPFIND, b.url, 1, """<D:propfind ${Dav.NS}><D:prop><D:getetag/><D:resourcetype/></D:prop></D:propfind>""").items
-        val cards = listed.filter { inside(it, b.url) }.take(room)
-        // The book itself is to be among them, but Zoho's lists hold only its cards (seen on a real account). With neither,
-        // it is asked for alone: an answer that says nothing isn't taken for an empty book.
-        if (cards.isEmpty() && listed.none { key(it.url) == key(b.url) } && !isBook(b.url)) throw trouble("a list without its address book")
-        val there = cards.mapTo(HashSet()) { key(it.url) }
+        val list = ask(DavHttp.Method.PROPFIND, b.url, 1, """<D:propfind ${Dav.NS}><D:prop><D:getetag/><D:resourcetype/></D:prop></D:propfind>""")
+        val listed = list.items.filter { inside(it, b.url) }
+        // The book itself is to be among them, but Zoho's lists hold only its cards (seen on a real account). With nothing
+        // at all, it is asked for alone: an answer that says nothing isn't taken for an empty book, nor another's cards.
+        if (listed.isEmpty() && list.items.none { key(it.url) == key(b.url) && (it.status == null || it.status in 200..299) } && (list.items.isNotEmpty() || bookAt(b.url) == null)) throw trouble("a list without its address book")
+        val cards = listed.take(room)
         val changed = cards.filter { c -> before.cards[key(c.url)].let { it == null || it.etag == null || it.etag != etag(c) } }
-        // The marks from before the list was made: a change meanwhile is seen next time.
-        return fetched(b.url, KeptBook(cards = before.cards.filterKeys { it in there }), changed, save).copy(ctag = ctag, token = token)
+        val places = listed.mapTo(HashSet()) { key(it.url) }
+        // Cards kept and not listed are gone, or the list was cut short: they are asked for, to know which.
+        val unlisted = before.cards.keys.filter { it !in places }.mapNotNull { p -> at(b.url, p)?.let { Item(it, null, emptyMap()) } }
+        val there = (cards + unlisted).mapTo(HashSet()) { key(it.url) }
+        val read = fetched(b.url, KeptBook(cards = before.cards.filterKeys { it in there }), changed, save)
+        val all = fetched(b.url, read.book, unlisted, save, listed = false)
+        if (read.missing && all.book.cards.values.none { it.etag != null || it.card != null }) throw trouble("none of its cards")
+        // The marks from before the list was made: a change meanwhile is seen next time. Not all there: so is the rest.
+        return if (list.more || read.missing || all.missing) all.book.copy(ctag = before.ctag, token = before.token) else all.book.copy(ctag = ctag, token = token)
     }
 
-    private fun isBook(url: URI): Boolean =
-        ask(DavHttp.Method.PROPFIND, url, 0, """<D:propfind ${Dav.NS}><D:prop><D:resourcetype/></D:prop></D:propfind>""").items.any { key(it.url) == key(url) && it.props[Dav.TYPE]?.child(Dav.BOOK) != null }
+    /** The address book at [url], with its marks; null: something else is there. */
+    private fun bookAt(url: URI): Item? = ask(DavHttp.Method.PROPFIND, url, 0, ABOUT_BOOK).items.firstOrNull { key(it.url) == key(url) && it.props[Dav.TYPE]?.child(Dav.BOOK) != null }
 
-    /** What changed since [before]'s token (RFC 6578), page after page. */
+    /**
+     * What changed since [before]'s token (RFC 6578), page after page. Throws for an answer that can't be the changes
+     * there were: no cards at all, though the token is another; a card as it was (everyone, then, and not who went); one
+     * it doesn't give.
+     */
     private fun since(url: URI, before: KeptBook, room: Int, save: (KeptBook) -> Unit): KeptBook {
         var now = before
+        var any = false
         repeat(MOST_PAGES) {
             val asked = now.token!!
             val a = ask(DavHttp.Method.REPORT, url, 0, """<D:sync-collection ${Dav.NS}><D:sync-token>${escaped(asked)}</D:sync-token><D:sync-level>1</D:sync-level><D:prop><D:getetag/></D:prop></D:sync-collection>""")
             val next = a.token ?: throw trouble("no sync token")
-            val gone = a.items.filter { it.status == 404 }.mapTo(HashSet()) { key(it.url) }
-            val changed = a.items.filter { inside(it, url) && it.status != 404 && now.cards[key(it.url)].let { k -> k?.etag == null || k.etag != etag(it) } }
+            val (went, here) = a.items.filter { inside(it, url) }.partition { it.status == 404 }
+            if (here.any { i -> etag(i).let { it != null && it == before.cards[key(i.url)]?.etag } }) throw trouble("a change that isn't one")
+            any = any || went.isNotEmpty() || here.isNotEmpty()
+            val gone = went.mapTo(HashSet()) { key(it.url) }
+            val changed = here.filter { now.cards[key(it.url)].let { k -> k?.etag == null || k.etag != etag(it) } }
             val left = now.copy(cards = now.cards.filterKeys { it !in gone })
             val new = changed.filter { key(it.url) !in left.cards }.take(maxOf(0, room - left.cards.size)).mapTo(HashSet()) { key(it.url) }
-            now = fetched(url, left, changed.filter { key(it.url) in left.cards || key(it.url) in new }, save).copy(token = next)
-            if (!a.more) return now
+            val read = fetched(url, left, changed.filter { key(it.url) in left.cards || key(it.url) in new }, save)
+            if (read.missing) throw trouble("a changed card it didn't give")
+            now = read.book.copy(token = next)
+            if (!a.more) return if (any) now else throw trouble("no changes")
             if (next == asked) throw trouble("the same sync token again")
             save(now)
         }
@@ -340,31 +380,52 @@ class CardDav(private val place: CardDavPlace, user: String, password: String, p
     /** One of the server's marks; one too long to keep is as none, and what it marks is read each time. */
     private fun mark(e: Element?): String? = e?.text?.trim()?.toString()?.takeIf { it.length in 1..LONGEST_MARK }
 
-    /** [from], with the cards [of] read, a batch at a time, each batch saved. */
-    private fun fetched(book: URI, from: KeptBook, of: List<Item>, save: (KeptBook) -> Unit): KeptBook {
+    /** [from], with the cards [of] read, a batch at a time, each batch saved. [listed]: false for those the server's list left out: gone, when it has nothing to say of them here either. */
+    private fun fetched(book: URI, from: KeptBook, of: List<Item>, save: (KeptBook) -> Unit, listed: Boolean = true): Fetched {
         val cards = LinkedHashMap(from.cards)
+        var missing = false
         for (batch in of.chunked(BATCH)) {
-            for ((i, kept) in readable(book, batch)) if (kept == null) cards.remove(key(i.url)) else cards[key(i.url)] = kept
+            val before = batches
+            val all = try {
+                readable(book, batch)
+            } catch (e: CardDavException) {
+                // Asking for what is gone may be an error to a server: it holds up none of the rest.
+                if (listed || e.kind != CardDavException.Kind.TROUBLE || e.retryAfterMillis != null) throw e
+                if (e is NotThere) emptyList() else batch.map { Got(it, KeptCard(), given = false) }
+            }
+            // None of several: that is the server's doing, not a card's.
+            if (listed && batches == before && batch.size > 1) throw DavXml.nonsense()
+            val said = HashSet<String>()
+            for (got in all) {
+                val place = key(got.item.url)
+                said += place
+                if (got.card == null) cards.remove(place)
+                else {
+                    cards[place] = if (got.given) got.card else got.card.copy(card = cards[place]?.card)
+                    if (!listed || !got.given && got.card.etag == null) missing = true
+                }
+            }
+            for (i in batch) if (key(i.url) !in said) if (listed) missing = true else cards.remove(key(i.url))
             save(from.copy(cards = LinkedHashMap(cards)))
         }
-        return from.copy(cards = cards)
+        return Fetched(from.copy(cards = cards), missing)
     }
 
     /**
      * [batch], in halves when its answer can't be read, down to the card that makes it so (a vast one, or one whose text
-     * breaks the XML around it), which is left out until it changes. Throws when none of several can be read: that is the
-     * server's doing, not a card's.
+     * breaks the XML around it), which stays as it was until it changes. So often and no more: at worst a batch takes
+     * twice as many answers as it has cards, so one always gets through.
      */
-    private fun readable(book: URI, of: List<Item>): List<Pair<Item, KeptCard?>> = try {
+    private fun readable(book: URI, of: List<Item>): List<Got> = try {
         batch(book, of).also { batches++ }
     } catch (e: BadAnswer) {
-        val before = batches
-        if (of.size == 1) listOf(of.single() to KeptCard(etag(of.single())))
-        else of.chunked((of.size + 1) / 2).flatMap { readable(book, it) }.also { if (batches == before) throw e }
+        if (++bad > MOST_BAD) throw trouble("too many answers that can't be read")
+        if (of.size == 1) listOf(Got(of.single(), KeptCard(etag(of.single())), given = false))
+        else of.chunked((of.size + 1) / 2).flatMap { readable(book, it) }
     }
 
-    private fun batch(book: URI, of: List<Item>): List<Pair<Item, KeptCard?>> {
-        val some = { found: List<Pair<Item, KeptCard?>> -> found.any { it.second?.card?.emails?.isNotEmpty() == true } }
+    private fun batch(book: URI, of: List<Item>): List<Got> {
+        val some = { found: List<Got> -> found.any { it.card?.card?.emails?.isNotEmpty() == true } }
         if (!whole) {
             val asked = try {
                 cards(book, of, LINES)
@@ -372,24 +433,28 @@ class CardDav(private val place: CardDavPlace, user: String, password: String, p
                 if (e.kind != CardDavException.Kind.TROUBLE || e.retryAfterMillis != null || (e as? BadAnswer)?.tooLarge == true) throw e
                 null
             }
-            if (asked != null && some(asked)) return asked
+            if (asked != null && (some(asked) || asked.size == of.size && asked.all { it.card == null })) return asked
         }
         // A server may not know how to give some of a card's lines (RFC 6352 §10.4 has them all): asked for whole, then,
         // from here on if that is what it takes.
         return cards(book, of, "<C:address-data/>").also { if (some(it)) whole = true }
     }
 
-    private fun cards(book: URI, of: List<Item>, data: String): List<Pair<Item, KeptCard?>> {
+    /** What the server says of each of [of]; those it says nothing of aren't among them. */
+    private fun cards(book: URI, of: List<Item>, data: String): List<Got> {
         val hrefs = of.joinToString("") { "<D:href>${escaped(it.url.rawPath)}</D:href>" }
         val found = ask(DavHttp.Method.REPORT, book, 0, """<C:addressbook-multiget ${Dav.NS}><D:prop><D:getetag/>$data</D:prop>$hrefs</C:addressbook-multiget>""").items.associateBy { key(it.url) }
         return of.mapNotNull { i ->
             val got = found[key(i.url)] ?: return@mapNotNull null
             val text = got.props[Dav.DATA]?.text
+            val card = text?.let { VCards.parse(it.toString()) }
             when {
-                got.status == 404 -> i to null
-                text != null -> i to KeptCard(etag(got) ?: etag(i), VCards.parse(text.toString()))
-                // Refused for this one alone: looked at again when it changes.
-                else -> i to KeptCard(etag(i), null)
+                got.status == 404 -> Got(i, null)
+                // Whole, but no person's: a group.
+                card != null || text != null && text.contains("END:VCARD", ignoreCase = true) -> Got(i, KeptCard(etag(got) ?: etag(i), card))
+                got.status == null && got.props.isEmpty() -> null
+                // Refused for this one alone, or cut off: looked at again when it changes; a server's own failure, next time.
+                else -> Got(i, KeptCard(etag(i).takeIf { got.status == null || got.status < 500 }), given = false)
             }
         }
     }
@@ -400,6 +465,7 @@ class CardDav(private val place: CardDavPlace, user: String, password: String, p
             if (stop()) throw InterruptedException()
             if (clock() > until) throw trouble("taking too long")
             if (!place.allowed(at)) throw trouble("a host that isn't the provider's")
+            if (++asked > MOST_ASKED) throw trouble("too many questions")
             val a = http.ask(method, at, depth, authorization, """<?xml version="1.0" encoding="utf-8"?>$body""")
             when (a.status) {
                 207 -> return answer(at, a.body)
@@ -407,6 +473,7 @@ class CardDav(private val place: CardDavPlace, user: String, password: String, p
                 401 -> throw CardDavException(CardDavException.Kind.REFUSED, "HTTP 401")
                 // Finding the way in, this is an answer to who asks; later, to what is asked (a token no longer good).
                 403 -> throw CardDavException(if (signingIn) CardDavException.Kind.REFUSED else CardDavException.Kind.TROUBLE, "HTTP 403")
+                404, 410 -> throw NotThere(a.status)
                 429, 503 -> throw CardDavException(CardDavException.Kind.TROUBLE, "HTTP ${a.status}", retryAfter(a.retryAfter?.trim().orEmpty()))
                 else -> throw trouble("HTTP ${a.status}")
             }
@@ -458,12 +525,22 @@ class CardDav(private val place: CardDavPlace, user: String, password: String, p
         private const val MOST_BOOKS = 20
         private const val MOST_REDIRECTS = 5
         private const val MOST_PAGES = 1_000
+        /** Requests in one reading, redirects too: a first one of [MOST_CARDS] takes half as many. What was read stands, and the next goes on. */
+        internal const val MOST_ASKED = 2_500
+        /** Answers with cards that can't be read, in one reading: more than one batch can take ([readable]), so each reading gets further. */
+        private const val MOST_BAD = 4 * BATCH
+        private const val ABOUT_BOOK = """<D:propfind ${Dav.NS}><D:prop><D:resourcetype/><S:getctag/><D:sync-token/></D:prop></D:propfind>"""
         private val LONGEST = Duration.ofMinutes(30)
         private val LINES = listOf("VERSION", "KIND", "X-ADDRESSBOOKSERVER-KIND", "FN", "N", "NICKNAME", "ORG", "EMAIL").joinToString("", "<C:address-data>", "</C:address-data>") { """<C:prop name="$it"/>""" }
 
         private fun trouble(what: String) = CardDavException(CardDavException.Kind.TROUBLE, what)
         /** A place on the server, however it was written: one server writes `%40` where another, or itself next time, writes `@`. */
         private fun key(url: URI): String = (url.path ?: "/").ifEmpty { "/" }
+        /** The address of a [key], [place], in [from], whose own part is written as the server wrote it; null: not one that can be asked for. */
+        private fun at(from: URI, place: String): URI? = runCatching {
+            val (start, rest) = if (place.startsWith(key(from))) from.rawPath.ifEmpty { "/" } to place.removePrefix(key(from)) else "" to place
+            from.resolve(start + URI("https", "place", "/$rest", null).rawPath.drop(1))
+        }.getOrNull()
         private fun escaped(s: String) = s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
     }
 }
