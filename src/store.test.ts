@@ -376,6 +376,23 @@ describe('saving changes to Gmail', () => {
     expect(get(unread.id).unread).toBe(false)
   })
 
+  it('makes a kept change before one made after it, so marking it unread again while locked stays unread', async () => {
+    let locked = true
+    const sent = sink(({ ids }) => (locked ? ids.map(id => ({ id, error: 'Your keyring is locked. Unlock it, then try again.', waits: true })) : []))
+    let open: () => void = () => {}
+    store.setKeyringOpens(() => new Promise<void>(done => (open = done)))
+    const unread = THREADS.find(t => t.unread)!
+    store.markRead(unread.id)
+    await settle()
+    store.setUnread([unread.id], true)
+    await settle()
+    locked = false
+    open()
+    for (let i = 0; i < 5; i++) await settle()
+    expect(sent.map(s => s.change)).toEqual([{ unread: false }, { unread: false }, { unread: true }])
+    expect(get(unread.id).unread).toBe(true)
+  })
+
   it('names no place when the failed threads’ accounts are on different services', async () => {
     const zoho = { ...get('t-ride'), account: 'bo@example.org' }
     store.replaceThreads([get('t-falls'), zoho])

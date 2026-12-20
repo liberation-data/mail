@@ -165,17 +165,18 @@ function save(steps: readonly { readonly from: Thread; readonly to: Thread }[]) 
   }
   for (const { change, from, to } of groups.values()) {
     const ids = from.map(t => t.id)
+    // Those kept for the keyring are asked again inside this same save, so a change made after it still goes after it.
+    const sendAll = async (these: readonly string[]): Promise<readonly { readonly id: string; readonly error: string }[]> => {
+      const answered = await send(these, change).catch(() => these.map(id => ({ id, error: 'Mail couldn’t reach its service.', waits: false })))
+      const waits = answered.filter(f => f.waits).map(f => f.id)
+      if (waits.length === 0) return answered
+      await keyringOpens()
+      return [...answered.filter(f => !f.waits), ...(await sendAll(waits))]
+    }
     const done: Promise<void> = Promise.all(ids.map(id => inFlight.get(id)))
-      .then(() => send(ids, change))
-      .catch(() => ids.map(id => ({ id, error: 'Mail couldn’t reach its service.', waits: false })))
-      .then(answered => {
-        const waits = new Set(answered.filter(f => f.waits).map(f => f.id))
-        const failed = answered.filter(f => !f.waits)
-        if (waits.size > 0) {
-          const again = steps.filter(s => waits.has(s.from.id))
-          const later = keyringOpens().then(() => save(again))
-          for (const id of waits) inFlight.set(id, later)
-        }
+      .then(() => sendAll(ids))
+      .catch(() => ids.map(id => ({ id, error: 'Mail couldn’t reach its service.' })))
+      .then(failed => {
         if (failed.length > 0) {
           const back = new Map(from.filter(t => failed.some(f => f.id === t.id)).map(t => [t.id, t]))
           const restore = (t: Thread): Thread => {
