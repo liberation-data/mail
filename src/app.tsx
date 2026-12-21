@@ -35,7 +35,7 @@ import { DOWNLOAD_CHOICES, setDownloadChoice, useDownloadChoice } from './attach
 import type { DownloadChoice } from './attachments'
 import { useCanUndo } from './store'
 import { modelDoes } from './models'
-import { archiveKey, attachKey, Commands, isEditing, MODELS, setPictureLookups } from './ui'
+import { archiveKey, attachKey, Commands, isEditing, MODELS, SEND_KEY, setPictureLookups } from './ui'
 import { openedElsewhere, originalRoute, outbox, setComposeOpener, tellCameBack } from './outbox'
 import { draftIdOf, drafts, reopenDrafts, serverDraftOf } from './drafts'
 import { letFilesFall, sendFiles } from './sendFiles'
@@ -207,9 +207,10 @@ const OLDER_KEYS = { 'mod+alt+f': Commands.findInMail, 'mod+alt+n': AppCommands.
 const CLOSE_KEY = parseShortcut('mod+w')
 /**
  * Keys that act once however long they are held: Ctrl+W on a message would go on to close Mail, Archive to file the
- * conversations below, and Flag and Mark as unread to go back and forth. Undo repeats, as everywhere.
+ * conversations below, Flag and Mark as unread to go back and forth, and Send to press Send again in the window
+ * that comes in front once it has gone. Undo repeats, as everywhere.
  */
-const ONCE_KEYS = [CLOSE_KEY, ...['mod+m', 'mod+n', 'mod+alt+n', 'mod+shift+l', 'mod+shift+m', archiveKey(), attachKey()].map(parseShortcut)]
+const ONCE_KEYS = [CLOSE_KEY, ...['mod+m', 'mod+n', 'mod+alt+n', 'mod+shift+l', 'mod+shift+m', archiveKey(), attachKey(), SEND_KEY].map(parseShortcut)]
 /** Move to Trash's keys: Ctrl+Backspace, and either alone in the list. In a text field they are the field's, and repeat. */
 const TRASH_KEYS = ['Backspace', 'Delete']
 const actsOnce = (e: KeyboardEvent) => (TRASH_KEYS.includes(e.key) ? !isEditing() : ONCE_KEYS.some(k => matchesShortcut(e, k)))
@@ -339,6 +340,10 @@ function MailMenuBar() {
       id: 'message',
       label: 'Message',
       items: [
+        // Apple Mail's, first in its Message menu: answered by a message being written, in front, as its Send button is
+        // (#234). A Mac's bar keeps its key while a field has the keyboard (native-menus.cjs).
+        menuCommand('Send', Commands.send, { shortcut: SEND_KEY }),
+        menuSeparator(),
         menuCommand('Open draft', Commands.openDraft),
         menuSeparator(),
         menuCommand('Reply', Commands.reply, installed ? { shortcut: 'mod+r' } : {}),

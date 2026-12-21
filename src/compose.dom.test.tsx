@@ -1437,3 +1437,251 @@ describe('Return never sends; a message with nothing in it is asked about (#230)
     expect(outbox.items).toHaveLength(1)
   })
 })
+
+describe('Message › Send and its key, Ctrl+Shift+D off a Mac (#234)', () => {
+  beforeEach(() => void render(<App />))
+  afterEach(async () => {
+    act(() => {
+      for (const id of [...desk.getState().stack]) if (id.startsWith('compose')) desk.close(id)
+    })
+    await settle()
+    cleanup()
+    for (const d of [...drafts.items]) await drafts.remove(d.id)
+    for (const q of [...outbox.items]) outbox.takeBack(q.message.sendId)
+  })
+
+  /** Ctrl+Shift+D where focus is, as a person presses it; [repeat]: held down. */
+  const sendKey = (at: Element = document.activeElement ?? document.body, repeat = false) =>
+    act(() => void fireEvent.keyDown(at, { key: 'D', code: 'KeyD', ctrlKey: true, shiftKey: true, repeat }))
+  const sendItem = async () => {
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Message' }))
+    return screen.findByRole('menuitem', { name: /^Send/ })
+  }
+  const dialog = () => document.querySelector<HTMLElement>('[role=dialog]')
+  const ready = async (route = 'new') => {
+    const opened = open(route)
+    type(opened.form(), 'To', 'tess@example.org')
+    type(opened.form(), 'Subject', 'Saturday')
+    await write(opened.form(), 'See you there.')
+    return opened
+  }
+
+  it('is first in the Message menu, with its key, and on only while a message being written is in front', async () => {
+    const { id } = await ready()
+    const item = await sendItem()
+    expect(item.getAttribute('aria-disabled')).not.toBe('true')
+    expect(item.textContent).toContain('Ctrl+Shift+D')
+    const items = within(item.closest<HTMLElement>('[role=menu]')!).getAllByRole('menuitem')
+    expect(items[0]).toBe(item)
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+    act(() => desk.focus('mail'))
+    expect((await sendItem()).getAttribute('aria-disabled')).toBe('true')
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+    expect(desk.getState().stack).toContain(id)
+  })
+
+  it('chosen, it sends as Send does: to the Outbox, the window closed, Undo bringing it back to send again, once', async () => {
+    const { id, form } = await ready()
+    fireEvent.click(await sendItem())
+    await waitFor(() => expect(outbox.items).toHaveLength(1))
+    expect(outbox.items[0]!.message).toMatchObject({ to: 'tess@example.org', subject: 'Saturday' })
+    expect(desk.getState().stack).not.toContain(id)
+    const sendId = outbox.items[0]!.message.sendId
+    act(() => void reopen(sendId))
+    expect(field(form(), 'To').value).toBe('tess@example.org')
+    sendKey(field(form(), 'Subject'))
+    await waitFor(() => expect(outbox.items).toHaveLength(1))
+    expect(outbox.items[0]!.message.sendId).toBe(sendId)
+  })
+
+  it('pressed in To, Subject or the body, it sends, once, though pressed again or held on the way out', async () => {
+    for (const where of ['To', 'Subject', 'body']) {
+      const { id, form } = await ready()
+      const at = where === 'body' ? form().querySelector<HTMLElement>('.ProseMirror')! : field(form(), where)
+      at.focus()
+      sendKey(at)
+      sendKey(at)
+      sendKey(at, true)
+      await waitFor(() => expect(outbox.items).toHaveLength(1))
+      expect(desk.getState().stack).not.toContain(id)
+      await settle()
+      expect(outbox.items).toHaveLength(1)
+      outbox.takeBack(outbox.items[0]!.message.sendId)
+      await settle()
+    }
+  })
+
+  it('asks what Send asks: no subject and nothing written, with Cancel the default; nothing goes until answered', async () => {
+    const { id, form } = open()
+    type(form(), 'To', 'tess@example.org')
+    sendKey(field(form(), 'To'))
+    expect(dialog()!.textContent).toContain('Send this message with no subject and nothing written?')
+    // Pressed again under the question: the question, still, and nothing sent.
+    sendKey()
+    await settle()
+    expect(outbox.items).toHaveLength(0)
+    press(dialog()!, 'Send')
+    await waitFor(() => expect(outbox.items).toHaveLength(1))
+    expect(desk.getState().stack).not.toContain(id)
+  })
+
+  it('says "see attached" with nothing attached, as Send does', async () => {
+    const { form } = open()
+    type(form(), 'To', 'tess@example.org')
+    type(form(), 'Subject', 'The lease')
+    await write(form(), 'The lease is attached.')
+    sendKey(field(form(), 'Subject'))
+    expect(dialog()!.textContent).toContain('No file is attached')
+    press(dialog()!, 'Cancel')
+    await settle()
+    expect(outbox.items).toHaveLength(0)
+  })
+
+  it('with no one to send to, says so, the window open', async () => {
+    const { id, form } = open()
+    sendKey(field(form(), 'To'))
+    await settle()
+    expect(screen.getByText('Add someone to send this to.')).toBeTruthy()
+    expect(outbox.items).toHaveLength(0)
+    expect(desk.getState().stack).toContain(id)
+  })
+
+  it('sends only the message in front, of two open; with the Mail window in front, none', async () => {
+    const first = await ready()
+    const second = await ready()
+    const formOf = (id: string) => document.querySelector<HTMLElement>(`[data-desk-window="${CSS.escape(id)}"] form.compose`)!
+    type(formOf(second.id), 'Subject', 'Sunday')
+    act(() => desk.focus('mail'))
+    sendKey(document.body)
+    await settle()
+    expect(outbox.items).toHaveLength(0)
+    act(() => desk.focus(first.id))
+    field(formOf(first.id), 'Subject').focus()
+    sendKey()
+    await waitFor(() => expect(outbox.items).toHaveLength(1))
+    expect(outbox.items[0]!.message.subject).toBe('Saturday')
+    expect(desk.getState().stack).toContain(second.id)
+    // The first gone, with Undo to come: the Mail window in front sends nothing more.
+    act(() => desk.focus('mail'))
+    sendKey(document.body)
+    await settle()
+    expect(outbox.items).toHaveLength(1)
+  })
+
+  it('the Send button says its key, and is no default button: Return doesn’t press it (#230)', async () => {
+    const { form } = open()
+    const send = within(form()).getByRole('button', { name: 'Send' })
+    expect(send.getAttribute('title')).toBe('Send (Ctrl+Shift+D)')
+    expect(send.getAttribute('aria-keyshortcuts')).toBe('Control+Shift+D')
+    expect(send.dataset['intent']).toBe('normal')
+    expect(form().querySelectorAll('[data-intent=default]')).toHaveLength(0)
+  })
+})
+
+describe('Send checks To and Cc before the window closes (#235)', () => {
+  beforeEach(() => void render(<App />))
+  afterEach(async () => {
+    act(() => {
+      for (const id of [...desk.getState().stack]) if (id.startsWith('compose')) desk.close(id)
+    })
+    await settle()
+    cleanup()
+    for (const d of [...drafts.items]) await drafts.remove(d.id)
+    for (const q of [...outbox.items]) outbox.takeBack(q.message.sendId)
+  })
+
+  const dialog = () => document.querySelector<HTMLElement>('[role=dialog]')
+  const said = (input: HTMLInputElement) => {
+    const ids = input.getAttribute('aria-describedby')?.split(' ') ?? []
+    return ids.map(id => document.getElementById(id)?.textContent ?? '').join(' ')
+  }
+
+  it('letters typed, no one taken: said beside To, before any question, the window open, the keyboard at the end of them', async () => {
+    const { id, form } = open()
+    type(form(), 'To', 'Tess Calder <tess@harbourside.example>, te')
+    // No subject and nothing written: the address is said first, with no question over it.
+    press(form(), 'Send')
+    await settle()
+    const to = field(form(), 'To')
+    expect(said(to)).toBe('“te” isn’t an email address. Choose someone from the list or type a whole address.')
+    expect(to.getAttribute('aria-invalid')).toBe('true')
+    expect(document.activeElement).toBe(to)
+    expect(to.selectionStart).toBe(to.value.length)
+    expect(dialog()).toBeNull()
+    expect(outbox.items).toHaveLength(0)
+    expect(desk.getState().stack).toContain(id)
+    expect(screen.queryByText(/not an email address/)).toBeNull()
+  })
+
+  it('is lifted once the entry is changed, and the message then goes, after the questions it has', async () => {
+    const { form } = open()
+    type(form(), 'To', 'te')
+    press(form(), 'Send')
+    await settle()
+    expect(field(form(), 'To').getAttribute('aria-invalid')).toBe('true')
+    type(form(), 'To', 'tess@example.org')
+    expect(field(form(), 'To').getAttribute('aria-invalid')).toBeNull()
+    expect(form().querySelector('.desk-error')).toBeNull()
+    press(form(), 'Send')
+    expect(dialog()!.textContent).toContain('Send this message with no subject and nothing written?')
+    press(dialog()!, 'Send')
+    await waitFor(() => expect(outbox.items).toHaveLength(1))
+    expect(outbox.items[0]!.message.to).toBe('tess@example.org')
+  })
+
+  it('stays while the entry named is still there, though another is changed', async () => {
+    const { form } = open()
+    type(form(), 'To', 'te, bo')
+    press(form(), 'Send')
+    await settle()
+    expect(said(field(form(), 'To'))).toBe('“te” and “bo” aren’t email addresses. Choose people from the list or type whole addresses.')
+    type(form(), 'To', 'te, bo@example.net')
+    expect(said(field(form(), 'To'))).toBe('“te” isn’t an email address. Choose someone from the list or type a whole address.')
+  })
+
+  it('an address with no dot in its domain, as the service has it, is no address either', async () => {
+    const { form } = open()
+    type(form(), 'To', 'tess@harbourside')
+    press(form(), 'Send')
+    await settle()
+    expect(said(field(form(), 'To'))).toContain('“tess@harbourside” isn’t an email address.')
+    expect(outbox.items).toHaveLength(0)
+  })
+
+  it('commas and nothing else, someone taken then deleted: no one to send to, said with the window open', async () => {
+    const { id, form } = open()
+    type(form(), 'To', ' , ')
+    press(form(), 'Send')
+    await settle()
+    expect(screen.getByText('Add someone to send this to.')).toBeTruthy()
+    expect(dialog()).toBeNull()
+    expect(outbox.items).toHaveLength(0)
+    expect(desk.getState().stack).toContain(id)
+  })
+
+  it('Send’s key pressed in the field itself, with no focus to move: what is wrong is read out', async () => {
+    const { form } = open()
+    type(form(), 'To', 'te')
+    const to = field(form(), 'To')
+    to.focus()
+    act(() => void fireEvent.keyDown(to, { key: 'D', code: 'KeyD', ctrlKey: true, shiftKey: true }))
+    await settle()
+    const status = [...form().querySelectorAll('[role=status]')].map(s => s.textContent)
+    expect(status).toContain('“te” isn’t an email address. Choose someone from the list or type a whole address.')
+    expect(document.activeElement).toBe(to)
+  })
+
+  it('Cc too: said beside it, the keyboard taken there when To is whole', async () => {
+    drafts.add({ id: 'd-cc-bad', rev: 1, account: null, kind: 'new', route: 'new', threadId: null, inReplyTo: null, to: 'tess@example.org', cc: 'sam', bcc: '', subject: 'Hi', html: '<p>Hi both</p>', attachments: [], sendId: null, open: false, modifiedAt: 1 })
+    const { id, form } = open('draft:d-cc-bad')
+    await settle()
+    act(() => void fireEvent.keyDown(field(form(), 'To'), { key: 'D', code: 'KeyD', ctrlKey: true, shiftKey: true }))
+    await settle()
+    const cc = field(form(), 'Cc')
+    expect(said(cc)).toBe('“sam” isn’t an email address. Choose someone from the list or type a whole address.')
+    expect(field(form(), 'To').getAttribute('aria-invalid')).toBeNull()
+    expect(document.activeElement).toBe(cc)
+    expect(outbox.items).toHaveLength(0)
+    expect(desk.getState().stack).toContain(id)
+  })
+})

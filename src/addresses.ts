@@ -1,0 +1,126 @@
+/*
+ * The rule a To or Cc field is read by before a message goes (#235): the Mail service's own, mirrored here so Compose
+ * can say which entry isn't an address before its window closes. The service's check (Addresses.parse, Outgoing.kt,
+ * with Headers.splitList and Headers.mailbox) stays the last word; this one only says it sooner. The two are held
+ * together by one table of cases, service/src/test/resources/address-cases.json, that both tests read
+ * (addresses.test.ts, AddressCasesTest.kt): a change to either rule that the table doesn't follow fails one of them.
+ */
+
+/** Kotlin's Char.isWhitespace, which the service trims by: JavaScript's \s has U+FEFF and lacks U+001C to U+001F. */
+const SPACE = /[\t\n\v\f\r\x1c-\x1f\p{Zs}\u2028\u2029]/u
+const trim = (s: string): string => {
+  let from = 0
+  let to = s.length
+  while (from < to && SPACE.test(s[from]!)) from++
+  while (to > from && SPACE.test(s[to - 1]!)) to--
+  return s.slice(from, to)
+}
+const trimChars = (s: string, chars: string): string => {
+  let from = 0
+  let to = s.length
+  while (from < to && chars.includes(s[from]!)) from++
+  while (to > from && chars.includes(s[to - 1]!)) to--
+  return s.slice(from, to)
+}
+
+/** Headers.splitList: split at top-level commas (and a group's `:` and `;`), outside quotes, angle brackets and comments. */
+function splitList(value: string): string[] {
+  const out: string[] = []
+  let cur = ''
+  let quoted = false
+  let angle = 0
+  let comment = 0
+  for (let i = 0; i < value.length; i++) {
+    const c = value[i]!
+    if (quoted && c === '\\' && i + 1 < value.length) cur += c + value[++i]!
+    else if (c === '"' && comment === 0) {
+      quoted = !quoted
+      cur += c
+    } else if (quoted) cur += c
+    else if (c === '(') {
+      comment++
+      cur += c
+    } else if (c === ')' && comment > 0) {
+      comment--
+      cur += c
+    } else if (comment > 0) cur += c
+    else if (c === '<') {
+      angle++
+      cur += c
+    } else if (c === '>' && angle > 0) {
+      angle--
+      cur += c
+    } else if (angle > 0) cur += c
+    // A group's display name ends at ':' (when no '@' came yet), and the group at ';'.
+    else if (c === ':' && !cur.includes('@')) cur = ''
+    else if (c === ',' || c === ';') {
+      out.push(cur)
+      cur = ''
+    } else cur += c
+  }
+  out.push(cur)
+  return out.map(trim).filter(s => s !== '')
+}
+
+/** The last [ch] in [text] outside double quotes, or -1. */
+function lastOutsideQuotes(text: string, ch: string): number {
+  let quoted = false
+  let found = -1
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i]
+    if (c === '"' && (i === 0 || text[i - 1] !== '\\')) quoted = !quoted
+    else if (c === ch && !quoted) found = i
+  }
+  return found
+}
+
+/** Headers.mailbox's address: of `Name <addr>`, `<addr>`, `addr` or `addr (Name)`, lowercased; null for none. */
+function mailbox(text: string): string | null {
+  const lt = lastOutsideQuotes(text, '<')
+  let raw: string
+  if (lt >= 0) {
+    const gt = text.indexOf('>', lt)
+    raw = text.slice(lt + 1, gt > lt ? gt : text.length)
+  } else raw = text.replace(/\([^)]*\)/g, '')
+  let email = trim(raw)
+  if (email.startsWith('mailto:')) email = email.slice(7)
+  email = trimChars(trim(email), '\'"').toLowerCase()
+  if (!email.includes('@') || email.startsWith('@') || email.endsWith('@') || [...email].some(c => SPACE.test(c))) return null
+  return email
+}
+
+/** Addresses.valid: Java's \s is these six alone. */
+const EMAIL = /^[^ \t\n\v\f\r@<>(),;:"[\]\\]+@[^ \t\n\v\f\r@<>(),;:"[\]\\]+\.[^ \t\n\v\f\r@<>(),;:"[\]\\]+$/
+const valid = (email: string): boolean => email.length <= 254 && EMAIL.test(email)
+
+/**
+ * A field as the service reads it to send (Addresses.parse): the addresses it goes to, each once, and the entries that
+ * aren't addresses, as typed, in order. The service turns the message down for the first of those.
+ */
+export function readField(field: string): { readonly emails: readonly string[]; readonly bad: readonly string[] } {
+  const emails: string[] = []
+  const bad: string[] = []
+  for (const part of splitList(field.replaceAll(';', ',')).map(trim).filter(s => s !== '')) {
+    const email = mailbox(part)
+    if (email === null || !valid(email)) bad.push(part)
+    else if (!emails.includes(email)) emails.push(email)
+  }
+  return { emails, bad }
+}
+
+/** Where [entry], one of [field]'s as readField gives it, ends: between commas or semicolons, not inside another. */
+export function entryEnd(field: string, entry: string): number {
+  const at = new RegExp(`(?:^|[,;])[^\\S\\n]*${entry.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?=\\s*(?:[,;]|$))`).exec(field)
+  return at ? at.index + at[0].length : field.length
+}
+
+const listed = (entries: readonly string[]): string => {
+  const quoted = entries.map(e => `“${e}”`)
+  return quoted.length < 2 ? quoted.join('') : `${quoted.slice(0, -1).join(', ')} and ${quoted.at(-1)}`
+}
+
+/** What Compose says beside a field holding [bad] entries: which, and how to put it right. */
+export const notAddressWords = (bad: readonly string[]): string =>
+  bad.length === 1
+    ? `${listed(bad)} isn’t an email address. Choose someone from the list or type a whole address.`
+    : `${listed(bad)} aren’t email addresses. Choose people from the list or type whole addresses.`

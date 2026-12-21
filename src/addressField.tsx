@@ -1,5 +1,5 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
-import type { KeyboardEvent } from 'react'
+import { useEffect, useId, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react'
+import type { KeyboardEvent, Ref } from 'react'
 import { createPortal } from 'react-dom'
 import { TextField } from '@liberation-data/desk/react'
 import { addressesIn, addressText, isTyped, marked, suggestPeople, taking, typingAt } from './people'
@@ -26,15 +26,20 @@ interface Found {
   readonly typed: string
 }
 
-export function AddressField({ label, value, onChange, placeholder, suggest = suggestPeople }: {
+export function AddressField({ label, value, onChange, placeholder, error, ref, suggest = suggestPeople }: {
   readonly label: string
   readonly value: string
   readonly onChange: (value: string) => void
   readonly placeholder?: string
+  /** What is wrong with what is in it, said beside it (#235). */
+  readonly error?: string | undefined
+  /** The field itself, for Compose to take the keyboard to. */
+  readonly ref?: Ref<HTMLInputElement>
   readonly suggest?: (typed: string, not: readonly string[], signal: AbortSignal) => Promise<readonly Suggested[]>
 }) {
   const id = useId()
   const input = useRef<HTMLInputElement>(null)
+  useImperativeHandle(ref, () => input.current!, [])
   const list = useRef<HTMLUListElement>(null)
   const [found, setFound] = useState<Found | null>(null)
   /**
@@ -208,6 +213,7 @@ export function AddressField({ label, value, onChange, placeholder, suggest = su
         label={label}
         value={value}
         placeholder={placeholder}
+        error={error}
         role="combobox"
         aria-autocomplete="list"
         aria-expanded={open}

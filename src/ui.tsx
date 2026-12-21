@@ -19,9 +19,18 @@ export const archiveKey = (): string => (isApplePlatform() ? 'mod+ctrl+a' : 'mod
  */
 export const attachKey = (): string => (isApplePlatform() ? 'mod+shift+a' : 'mod+shift+e')
 
+/**
+ * Send's key (#234): ⇧⌘D on a Mac, as in Apple Mail; Ctrl+Shift+D elsewhere, which neither Mail, Desk, its editor, a
+ * text field nor GNOME, KDE or Windows takes. Return never sends (#230): this, the Send button and Message › Send do.
+ */
+export const SEND_KEY = 'mod+shift+d'
+/** Send's key as aria-keyshortcuts names it. */
+export const sendKeyNamed = (): string => (isApplePlatform() ? 'Meta+Shift+D' : 'Control+Shift+D')
+
 /** Commands the menus and keys send; the window in front answers them. */
 export const Commands = {
   compose: 'mail.compose',
+  send: 'mail.send',
   attachFiles: 'mail.attachFiles',
   openDraft: 'mail.openDraft',
   getMail: 'mail.getMail',
