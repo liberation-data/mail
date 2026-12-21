@@ -223,6 +223,33 @@ describe('replyRecipients', () => {
     expect(replyRecipients('reply', null)).toEqual(none)
     expect(replyRecipients('replyAll', null)).toEqual(none)
   })
+
+  // Every case, Reply and Reply all, as Apple Mail answers it: [what, thread, Reply, Reply all] (To, Cc). One in both
+  // To and Cc needs real mail's header to say so: above.
+  const cases: [string, ReturnType<typeof msg>[], [string, string], [string, string]][] = [
+    ['you in To', [msg('tess', ['me', 'priya'], ['noah'])], [TESS, ''], [`${TESS}, ${PRIYA}`, NOAH]],
+    ['you in Cc', [msg('tess', ['priya'], ['me', 'noah'])], [TESS, ''], [`${TESS}, ${PRIYA}`, NOAH]],
+    ['you in both', [msg('tess', ['me', 'priya'], ['me'])], [TESS, ''], [`${TESS}, ${PRIYA}`, '']],
+    ['you in neither (Bcc)', [msg('tess', ['priya'], ['noah'])], [TESS, ''], [`${TESS}, ${PRIYA}`, NOAH]],
+    ['someone twice in To', [msg('tess', ['priya', 'me', 'priya'])], [TESS, ''], [`${TESS}, ${PRIYA}`, '']],
+    ['the sender Cc\'d to themselves', [msg('tess', ['me'], ['tess'])], [TESS, ''], [TESS, '']],
+    ['Reply-To someone else', [msg('tess', ['me', 'priya'], ['noah'], ['lena'])], [LENA, ''], [`${LENA}, ${PRIYA}`, NOAH]],
+    ['Reply-To only you', [msg('tess', ['me', 'priya'], ['noah'], ['me'])], [TESS, ''], [`${TESS}, ${PRIYA}`, NOAH]],
+    ['Reply-To you and another', [msg('tess', ['me'], [], ['me', 'lena'])], [LENA, ''], [LENA, '']],
+    ['Reply-To the sender', [msg('tess', ['me'], ['noah'], ['tess'])], [TESS, ''], [TESS, NOAH]],
+    ['Reply-To someone in Cc', [msg('tess', ['me'], ['noah'], ['noah'])], [NOAH, ''], [NOAH, '']],
+    ['Reply-To someone in To', [msg('tess', ['me', 'priya'], [], ['priya'])], [PRIYA, ''], [PRIYA, '']],
+    ['Reply-To twice', [msg('tess', ['me'], [], ['lena', 'lena'])], [LENA, ''], [LENA, '']],
+    ['your later reply adding people', [msg('tess', ['me']), msg('me', ['tess', 'priya'], ['noah'])], [TESS, ''], [`${TESS}, ${PRIYA}`, NOAH]],
+    ['your later reply to a Reply-To', [msg('tess', ['me'], [], ['lena']), msg('me', ['lena'], ['noah'])], [LENA, ''], [LENA, NOAH]],
+    ['your later reply moving one from Cc to To', [msg('tess', ['me'], ['priya']), msg('me', ['tess', 'priya'])], [TESS, ''], [`${TESS}, ${PRIYA}`, '']],
+    ['a thread of your own', [msg('me', ['tess'], ['noah'])], [`${TESS}, ${NOAH}`, ''], [TESS, NOAH]],
+    ['a thread of your own, to you only', [msg('me', ['me'])], ['', ''], ['', '']],
+  ]
+  it.each(cases)('%s', (_, messages, [replyTo, replyCc], [allTo, allCc]) => {
+    expect(replyRecipients('reply', of(...messages))).toEqual({ to: replyTo, cc: replyCc })
+    expect(replyRecipients('replyAll', of(...messages))).toEqual({ to: allTo, cc: allCc })
+  })
 })
 
 describe('replyRecipients on real mail', () => {

@@ -350,7 +350,8 @@ export function Compose() {
   const [to, setTo] = useState(() => restored?.message.to ?? kept?.to ?? elsewhere?.to ?? (writeTo || answerTo.to))
   const [subject, setSubject] = useState(() => restored?.message.subject ?? kept?.subject ?? elsewhere?.subject ?? replySubject(mode, thread))
   // Cc always shows (#269), as in Apple Mail: To, Cc and Subject, and Bcc when wanted.
-  const [cc, setCc] = useState(() => restored?.message.cc ?? kept?.cc ?? elsewhere?.cc ?? answerTo.cc)
+  // A message taken back from the Outbox with no one in Cc keeps none: its Cc was emptied, not never filled.
+  const [cc, setCc] = useState(() => (restored ? (restored.message.cc ?? '') : (kept?.cc ?? elsewhere?.cc ?? answerTo.cc)))
   /*
    * Bcc (#254), as in Apple Mail: its field is hidden until wanted (View › Show Bcc field, its key, or Add Bcc on Cc's
    * label line), and shows whenever the message has Bcc people, so no one is sent to unseen. It can't be hidden

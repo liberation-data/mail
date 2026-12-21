@@ -358,6 +358,14 @@ describe('Compose, in its window', () => {
     fireEvent.submit(again.form())
     await waitFor(() => expect(outbox.items).toHaveLength(1))
     expect(outbox.items[0]!.message).toMatchObject({ to: `${person('tess').email}, ${person('priya').email}`, cc: `${person('noah').email}, ${person('lena').email}`, inReplyTo: 'm-cc' })
+    // Its Cc emptied and sent, then taken back with Undo Send: the Cc people stay out.
+    act(() => void reopen(outbox.items[0]!.message.sendId))
+    type(again.form(), 'Cc', '')
+    fireEvent.submit(again.form())
+    await waitFor(() => expect(outbox.items).toHaveLength(1))
+    expect(outbox.items[0]!.message.cc).toBeUndefined()
+    act(() => void reopen(outbox.items[0]!.message.sendId))
+    expect(field(again.form(), 'Cc').value).toBe('')
     act(() => mergeThreads([], ['t-cc']))
   })
 
