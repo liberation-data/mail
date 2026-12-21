@@ -790,6 +790,17 @@ ipcMain.handle('mail:open-file', async (event, id, name) => {
   }
 });
 
+// Add to calendar (#238): an invitation sent from Mail, its PUBLISH copy opened with the system's calendar app.
+ipcMain.handle('mail:add-to-calendar', async (event, id) => {
+  if (!fromPage(event)) return null;
+  try {
+    return await opener.openCalendar(id);
+  } catch (error) {
+    logError('Add to calendar:', error);
+    return { error: 'Mail couldn’t hand the event to your calendar app.' };
+  }
+});
+
 // New mail's sound is about to play (src/sounds.ts): a yes or no, whatever the page sends (do-not-disturb.cjs).
 ipcMain.handle('mail:do-not-disturb', event => fromPage(event) && doNotDisturb());
 

@@ -9,6 +9,7 @@ import { unlockKeyring } from './accounts'
 import { openKept, outbox, reopen, UNDO_SECONDS, UNREAD_MS, useOutbox, watchCameBack } from './outbox'
 import { SOURCE } from './source'
 import { HasFiles } from './ui'
+import { ADD_TO_CALENDAR_HELP, addToCalendar, canAddToCalendar } from './invites'
 import type { Queued } from './outbox'
 
 const toastId = (item: Queued) => `outbox:${item.message.sendId}`
@@ -20,6 +21,15 @@ export const cameBackWords = (messages: number): string =>
     : `Mail’s window stopped and opened again. ${messages} messages you had sent may not have gone, so they’re open again. Sending them won’t send them twice.`
 
 /**
+ * What is said once an invitation sent from Mail has gone, with Add to calendar beside it (#238); null for any other
+ * message, and where there is nothing to add it with (a browser tab).
+ */
+export function invitationSentWords(item: Queued, organised: string | undefined, can: boolean = canAddToCalendar()): string | null {
+  if (!item.message.event || !organised || !can) return null
+  return `Invitation sent to ${item.toShown}. Add to calendar ${ADD_TO_CALENDAR_HELP.charAt(0).toLowerCase()}${ADD_TO_CALENDAR_HELP.slice(1)}`
+}
+
+/**
  * Tells what happens to each message: going (with Undo), sent, or not sent (with Edit). One for the app, inside its
  * DeskShell, so it is heard whichever window is in front and after the Compose window has gone.
  */
@@ -27,7 +37,7 @@ export function OutboxToasts() {
   const toast = useToast()
   useEffect(
     () =>
-      outbox.watch(({ kind, item, already, draft }) => {
+      outbox.watch(({ kind, item, already, draft, organised }) => {
         const id = toastId(item)
         if (kind === 'added') {
           toast.show({
@@ -39,6 +49,15 @@ export function OutboxToasts() {
         } else if (kind === 'taken') {
           // Taken back from the Outbox's list: its Sending toast's Undo has nothing left to undo.
           toast.dismiss(id)
+        } else if (kind === 'sent' && invitationSentWords(item, organised)) {
+          // An invitation sent from Mail (#238): offered once, now, for the person's own calendar; never added unasked.
+          toast.show({
+            id,
+            message: invitationSentWords(item, organised)!,
+            tone: 'ok',
+            action: { label: 'Add to calendar', onSelect: () => void addToCalendar(organised!).then(why => why && toast.show({ message: why, tone: 'bad' })) },
+            duration: 10_000,
+          })
         } else if (kind === 'sent') {
           const prototype = SOURCE === 'service' ? '' : ' (a prototype: nothing left this computer)'
           // Found to have gone before, as it was then: who it goes to may have been changed since, so nobody is named.

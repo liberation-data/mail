@@ -8,6 +8,7 @@ import org.liberationdata.mail.store.AttachmentNode
 import org.liberationdata.mail.store.InviteAnswerNode
 import org.liberationdata.mail.store.MailStore
 import org.liberationdata.mail.store.MessageNode
+import org.liberationdata.mail.store.OrganisedEventNode
 import java.nio.file.Files
 import java.nio.file.Path
 import java.time.Instant
@@ -50,6 +51,12 @@ data class InviteJson(
     val why: String?,
     /** The event, by account, UID and RECURRENCE-ID ([InviteAnswerNode.idOf]): every copy of it has the same one. */
     val event: String,
+    /** An event organised from Mail (#238): its id ([OrganisedEventNode.idOf]), for its calendar copy; null for any other. */
+    val organised: String? = null,
+    /** Its guests and their answers, in the order invited. */
+    val guestAnswers: List<GuestJson>? = null,
+    /** On a reply (method `reply`) to an event organised here: who answered, and what. */
+    val reply: ReplyJson? = null,
 )
 
 /** A copy of an invitation's event with a higher SEQUENCE: its message, whether it is in the same conversation, and whether it cancels. */
@@ -67,6 +74,8 @@ class Invites(
     private val addresses: (account: String) -> Set<String>,
     private val here: () -> ZoneId = { ZoneId.systemDefault() },
     private val onDisk: (AttachmentNode) -> Path? = fileOf,
+    /** Events organised from Mail (#238), and their replies. */
+    val organised: Organised = Organised(store, fileOf, here),
 ) {
     /** The invitation on message [id], with [account]'s part in it; null when it has none Mail can read. */
     fun of(id: String): Pair<Invitation, Attendee?>? = read(id)?.let { (_, invite, me) -> invite to me }
@@ -134,29 +143,56 @@ class Invites(
     }
 
     /** [account]'s own addresses, its aliases among them, as compared ([normal]). */
-    private fun own(account: String): Set<String> = (addresses(account) + Ids.emailOf(account)).map(::normal).toSet()
+    internal fun own(account: String): Set<String> = (addresses(account) + Ids.emailOf(account)).map(::normal).toSet()
 
     /** The organiser is this person: by the guest line that is theirs, or any address of the account's (an alias). */
     private fun organisedBy(organizer: Party, me: Attendee, account: String): Boolean =
         normal(organizer.email) == normal(me.party.email) || normal(organizer.email) in own(account)
 
-    /** The banner's JSON for the invitation on message [id], or null. */
+    /** The banner's JSON for the invitation on message [id], or for a reply to an event organised here; or null. */
     fun json(id: String): InviteJson? {
-        val (m, invite, me) = read(id) ?: return null
+        val (m, invite, me) = read(id) ?: return replyJson(id)
         val account = Ids.accountOf(id) ?: return null
         val event = eventOf(account, invite)
+        // Sent from Mail: who has answered what, as their replies say.
+        val ours = if (invite.method == "REQUEST" && invite.recurrenceId == null && invite.organizerParty?.let { normal(it.email) in own(account) } == true) {
+            store.organisedEvent(OrganisedEventNode.idOf(account, invite.uid))?.let(organised::withAnswers)
+        } else null
         val kept = store.inviteAnswer(event)?.takeIf { it.sequence >= invite.sequence }
         val organizer = invite.organizerParty
         val newer = if (invite.cancelled) null else newer(m, invite)
         val why = when {
             invite.cancelled -> null
+            ours != null -> null
             newer != null -> supersededWords(newer)
             organizer == null -> "This invitation doesn’t say who organised it, so it can’t be answered from here."
             me == null -> "This invitation doesn’t list ${Ids.emailOf(account)} as a guest, so it can’t be answered from here. It may have come through a group, or been passed on."
             organisedBy(organizer, me, account) -> "You organised this event."
             else -> null
         }
+        return base(invite, event).copy(
+            me = me?.let { PartyJson(it.party.email, it.party.name) },
+            answer = kept?.answer ?: me?.let { Answer.ofPartstat(it.partstat)?.json },
+            answeredAt = kept?.at?.let { ISO.format(Instant.ofEpochMilli(it)) },
+            answerable = !invite.cancelled && why == null && ours == null,
+            why = why,
+            organised = ours?.id,
+            guestAnswers = ours?.let { e -> organised.guests(e).map { GuestJson(it.email, it.name, it.answer) } },
+        )
+    }
+
+    /** A reply to an event organised here, as its banner shows it: the event, who answered and what. */
+    private fun replyJson(id: String): InviteJson? {
+        val m = store.messages(listOf(id)).firstOrNull() ?: return null
+        val (e, reply) = organised.reply(m, store.attachmentsOf(listOf(id))[id].orEmpty()) ?: return null
+        val invite = Invitation.read(e.calendar.toByteArray(), here()) ?: return null
+        return base(invite, eventOf(m.account, invite)).copy(method = "reply", organised = e.id, reply = reply)
+    }
+
+    /** What every banner says of [invite]'s event. */
+    private fun base(invite: Invitation, event: String): InviteJson {
         fun iso(t: EventTime) = t.date?.toString() ?: ISO.format(t.instant!!)
+        val organizer = invite.organizerParty
         return InviteJson(
             method = invite.method.lowercase(Locale.ROOT),
             cancelled = invite.cancelled,
@@ -172,11 +208,11 @@ class Invites(
             organizer = organizer?.let { PartyJson(it.email, it.name) },
             recurring = invite.recurring,
             guests = invite.attendees.size,
-            me = me?.let { PartyJson(it.party.email, it.party.name) },
-            answer = kept?.answer ?: me?.let { Answer.ofPartstat(it.partstat)?.json },
-            answeredAt = kept?.at?.let { ISO.format(Instant.ofEpochMilli(it)) },
-            answerable = !invite.cancelled && why == null,
-            why = why,
+            me = null,
+            answer = null,
+            answeredAt = null,
+            answerable = false,
+            why = null,
             event = event,
         )
     }

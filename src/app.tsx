@@ -30,13 +30,14 @@ import { person } from './data'
 import { Icon } from './icons'
 import { MailWindow } from './mailWindow'
 import { Compose, PersonPage } from './others'
+import { INVITE_ROUTE, NewInvitation } from './newInvite'
 import { QuickLook, quickLookTitle } from './quickLook'
 import { DOWNLOAD_CHOICES, setDownloadChoice, useDownloadChoice } from './attachments'
 import type { DownloadChoice } from './attachments'
 import { useCanUndo } from './store'
 import { modelDoes } from './models'
 import { archiveKey, attachKey, Commands, isEditing, MODELS, SEND_KEY, setPictureLookups } from './ui'
-import { openedElsewhere, originalRoute, outbox, setComposeOpener, tellCameBack } from './outbox'
+import { openedElsewhere, originalRoute, outbox, setComposeOpener, takenBack, tellCameBack } from './outbox'
 import { draftIdOf, drafts, reopenDrafts, serverDraftOf } from './drafts'
 import { letFilesFall, sendFiles } from './sendFiles'
 import { OutboxToasts } from './outboxView'
@@ -54,17 +55,26 @@ import appIcon from './app-icon.png'
 // Each kind of window opens where it was last left (Compose where the last message was written), kept in this browser.
 export const desk = createDesk({ storageScope: 'mail', layouts: localLayoutStore('mail', 'mail') })
 
-type Kind = 'mail' | 'compose' | 'person' | 'preview'
+type Kind = 'mail' | 'compose' | 'invite' | 'person' | 'preview'
 
 const LIMITS: Record<Kind, WindowLimits | null> = {
   mail: { minWidth: 760, minHeight: 420 },
   compose: { ...WINDOW_SIZES.form, minWidth: 420, minHeight: 360 },
+  invite: { ...WINDOW_SIZES.form, minWidth: 420, minHeight: 420 },
   person: { ...WINDOW_SIZES.form, minWidth: 380 },
   // Quick Look: a document's size, so a page or a photo has room; free, beside the mail.
   preview: { ...WINDOW_SIZES.document, minWidth: 360, minHeight: 300 },
 }
 
+/** New invitation (#238): a window of its own each, as a message is; one taken back from the Outbox opens in one too. */
+const newInvitation = (route: string = INVITE_ROUTE) => {
+  const id = desk.openInstance('invite', { route })
+  desk.setRoute(id, route)
+}
+
 const compose = (route: string) => {
+  // An invitation taken back from the Outbox (Undo, Edit) is edited where it was written.
+  if (route.startsWith('outbox:') && takenBack.get(route.slice(7))?.route === INVITE_ROUTE) return newInvitation(route)
   // A draft already in a window comes to the front, rather than open twice and become two.
   if (draftIdOf(route) || serverDraftOf(route)) {
     const { stack, routes } = desk.getState()
@@ -128,6 +138,7 @@ function title(id: string): string {
       const route = desk.getState().routes?.[id] ?? ''
       return route.startsWith('search:') ? `“${route.slice(7)}”` : 'Liberation Mail'
     }
+    case 'invite': return 'New Invitation'
     case 'person': return person(desk.getState().routes?.[id] ?? '').name
     case 'preview': return quickLookTitle(desk.getState().routes?.[id] ?? '')
     case 'compose': {
@@ -144,20 +155,21 @@ function title(id: string): string {
 function MailOrWelcome() {
   const accounts = useAccounts()
   if (accounts && !signedIn(accounts)) return <Welcome />
-  return <MailWindow onCompose={compose} onSearchWindow={searchWindow} />
+  return <MailWindow onCompose={compose} onInvite={() => newInvitation()} onSearchWindow={searchWindow} />
 }
 
 const renderWindow = (id: string): ReactNode => {
   switch (windowType(id) as Kind) {
     case 'mail': return <MailOrWelcome />
     case 'compose': return <Compose />
+    case 'invite': return <NewInvitation />
     case 'person': return <PersonPage />
     case 'preview': return <QuickLook />
     default: return null
   }
 }
 
-const AppCommands = { compose: Commands.compose, showMail: 'mail.showMail', closeMain: 'mail.closeMain', minimizeMain: 'mail.minimizeMain' } as const
+const AppCommands = { compose: Commands.compose, newInvitation: Commands.newInvitation, showMail: 'mail.showMail', closeMain: 'mail.closeMain', minimizeMain: 'mail.minimizeMain' } as const
 
 /**
  * The desktop app's real window, when it has no title bar of the system's (desk issue): on Linux the menu bar is its
@@ -259,6 +271,7 @@ function MailMenuBar() {
   useCommand(AppCommands.showMail, () => desk.open('mail'), { at: 'app' })
   // A Mail window in front answers first, starting from the account it shows; anywhere else, a plain new message.
   useCommand(AppCommands.compose, () => compose('new'), { at: 'app' })
+  useCommand(AppCommands.newInvitation, () => newInvitation(), { at: 'app' })
   useCommand(AppCommands.closeMain, () => closeNative()?.(), { at: 'app' })
   useCommand(AppCommands.minimizeMain, () => nativeWindow?.minimize(), { at: 'app' })
   const getMail = useGetMail()
@@ -343,6 +356,9 @@ function MailMenuBar() {
         // Apple Mail's, first in its Message menu: answered by a message being written, in front, as its Send button is
         // (#234). A Mac's bar keeps its key while a field has the keyboard (native-menus.cjs).
         menuCommand('Send', Commands.send, { shortcut: SEND_KEY }),
+        menuSeparator(),
+        // GNOME Calendar can't send invitations, so Mail does (#238). The button beside New message is its shortcut.
+        menuCommand('New invitation', AppCommands.newInvitation),
         menuSeparator(),
         menuCommand('Open draft', Commands.openDraft),
         menuSeparator(),

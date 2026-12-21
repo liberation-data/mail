@@ -422,6 +422,17 @@ class ApiServer(
                 val m = store.messages(listOf(id)).firstOrNull()?.takeIf { it.account in shown } ?: return send(ex, 404, mapOf("error" to "no such message"))
                 send(ex, 200, mapOf("invite" to runCatching { invites.json(m.id) }.getOrNull()))
             }
+            // The organiser's own copy of an event sent from Mail (#238), for the desktop's calendar app: METHOD:PUBLISH.
+            segments.size == 4 && segments[1] == "organised" && segments[3] == "calendar" -> {
+                val e = store.organisedEvent(segments[2])?.takeIf { it.account in shown } ?: return send(ex, 404, mapOf("error" to "no such event"))
+                val bytes = invites.organised.publish(invites.organised.withAnswers(e)).toByteArray(Charsets.UTF_8)
+                ex.responseHeaders.set("Content-Type", "text/calendar; charset=UTF-8; method=PUBLISH")
+                ex.responseHeaders.set("Cache-Control", "no-store")
+                ex.responseHeaders.set("X-Content-Type-Options", "nosniff")
+                ex.responseHeaders.set("Content-Disposition", "attachment; filename=\"invitation.ics\"")
+                ex.sendResponseHeaders(200, bytes.size.toLong())
+                ex.responseBody.use { it.write(bytes) }
+            }
             segments.size == 4 && segments[1] == "attachments" && segments[3] == "content" -> file(ex, segments[2], shown)
             segments.size == 4 && segments[1] == "attachments" && segments[3] == "thumb" -> thumb(ex, segments[2], shown)
             segments.size == 4 && segments[1] == "attachments" && segments[3] == "pages" -> pageCount(ex, segments[2], shown)
@@ -896,7 +907,21 @@ class ApiServer(
             return send(ex, 400, mapOf("error" to "Not a message Mail can send."))
         }
         // An answer to an invitation: the service writes it, from what the invitation says; the page gives only the choice.
-        if (asked.calendar != null || (asked.invite != null && asked.attachments.isNotEmpty())) return send(ex, 400, mapOf("error" to "Not a message Mail can send."))
+        if (asked.calendar != null || asked.calendarMethod != null || asked.calendarFile || (asked.invite != null && asked.attachments.isNotEmpty())) return send(ex, 400, mapOf("error" to "Not a message Mail can send."))
+        // A new invitation (#238): the service writes it too, from the meeting as the person set it; the page gives the guests in To.
+        if (asked.event != null && (asked.invite != null || asked.attachments.isNotEmpty() || asked.inReplyTo != null || asked.draft != null || !asked.cc.isNullOrBlank())) {
+            return send(ex, 400, mapOf("error" to "Not a message Mail can send."))
+        }
+        val inviting = asked.event?.let { event ->
+            val from = asked.account?.let { accounts?.idOf(it) ?: Ids.account(it) } ?: shown().firstOrNull()
+                ?: return send(ex, 503, mapOf("error" to "Mail isn't signed in to any account."))
+            if (from !in shown()) return send(ex, 400, mapOf("error" to "Mail isn't signed in to ${Ids.emailOf(from)}."))
+            try {
+                invites.organised.plan(asked, event, from, accounts?.nameOf(Ids.emailOf(from)), invites.own(from))
+            } catch (e: SendRefusedException) {
+                return send(ex, 400, mapOf("error" to e.message))
+            }
+        }
         val answering = asked.invite?.let { choice ->
             if (Ids.accountOf(choice.message)?.takeIf { it in shown() } == null) return send(ex, 400, mapOf("error" to "That invitation isn't in an account Mail is signed in to."))
             try {
@@ -905,7 +930,7 @@ class ApiServer(
                 return send(ex, 400, mapOf("error" to e.message))
             }
         }
-        val request = answering?.first ?: asked
+        val request = answering?.first ?: inviting?.first ?: asked
         if (request.sendId == null) return send(ex, 400, mapOf("error" to "Not a message Mail can send."))
         // From the account asked for; a reply from the account its message is in; else the first.
         val shown = shown()
@@ -927,6 +952,17 @@ class ApiServer(
             answering?.let { (_, kept) ->
                 runCatching { store.saveInviteAnswer(kept) }.onFailure { log("An invitation's answer went and couldn't be kept (${it.javaClass.simpleName})") }
                 return send(ex, 200, if (sent.already) mapOf("id" to sent.id, "already" to true) else mapOf("id" to sent.id))
+            }
+            // An invitation sent: the event is kept, its guests' answers followed from here. One changed since a try that
+            // went isn't: the guests have that try's, which isn't known, and the change goes with a later version (#241).
+            inviting?.let { (_, kept) ->
+                if (sent.edited) {
+                    log("An invitation went as an earlier try had it; the event wasn't kept")
+                    return send(ex, 200, mapOf("id" to sent.id, "already" to true))
+                }
+                // A try that only found an earlier one's going keeps the event as that one kept it (its answers too).
+                if (!sent.already || store.organisedEvent(kept.id) == null) runCatching { store.saveOrganisedEvent(kept) }.onFailure { log("An invitation went and its event couldn't be kept (${it.javaClass.simpleName})") }
+                return send(ex, 200, mapOf("id" to sent.id, "event" to kept.id) + if (sent.already) mapOf("already" to true) else emptyMap())
             }
             // Changed since the try that went: those words are kept as a draft of their own, to send as a new message.
             if (sent.edited) {

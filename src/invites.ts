@@ -18,9 +18,15 @@ export interface InviteParty {
   readonly name: string | null
 }
 
+/** A guest of an event sent from Mail (#238), and their answer as their replies say; null for none yet. */
+export interface GuestAnswer extends InviteParty {
+  readonly answer: InviteAnswer | null
+}
+
 /** An invitation as the service reads it. Times are ISO instants, or dates for an all-day event (`end` the day after). */
 export interface Invite {
-  readonly method: 'request' | 'cancel'
+  /** `reply`: a guest's answer to an event sent from Mail (#238), with `reply` saying who and what. */
+  readonly method: 'request' | 'cancel' | 'reply'
   readonly cancelled: boolean
   readonly summary: string | null
   readonly allDay: boolean
@@ -46,6 +52,12 @@ export interface Invite {
   readonly why: string | null
   /** The event (by account, UID and RECURRENCE-ID): every copy of an invitation to it says the same. */
   readonly event: string
+  /** Sent from Mail (#238): the event as the service keeps it, for Add to calendar; null or absent for any other. */
+  readonly organised?: string | null
+  /** Its guests, in the order invited, and their answers. */
+  readonly guestAnswers?: readonly GuestAnswer[] | null
+  /** On a reply to it: who answered, and what. */
+  readonly reply?: (InviteParty & { readonly answer: InviteAnswer }) | null
 }
 
 /** The three answers, as the buttons, the subject and the banner say them. */
@@ -200,4 +212,54 @@ export function inviteWhen(invite: Invite, timeZone?: string): { readonly here: 
   if (!invite.startLocal || wallIn(start, timeZone) === invite.startLocal.slice(0, 16)) return { here, there: null }
   const there = span(wallOf(invite.startLocal), wallOf(invite.endLocal ?? invite.startLocal), 'UTC')
   return { here, there: invite.zone ? `${there} ${invite.zone.replace(/_/g, ' ')}` : there }
+}
+
+// ---- invitations sent from Mail (#238) --------------------------------------------------------------------------------
+
+/** "accepted", "said maybe", "declined": a guest's answer, as a reply's banner says it. */
+export const answeredWords: Record<InviteAnswer, string> = { accepted: 'accepted', tentative: 'said maybe', declined: 'declined' }
+
+/** "Sushila Rao accepted: Planning, Tue 22 Dec 8:00", in the reader's zone ([timeZone], for tests). */
+export function replyWords(invite: Invite, timeZone?: string): string {
+  const who = invite.reply?.name ?? invite.reply?.email ?? 'A guest'
+  const what = invite.summary ?? '(no title)'
+  const start = invite.allDay ? dateOf(invite.start) : new Date(invite.start)
+  const zone = invite.allDay ? 'UTC' : timeZone
+  const part = (type: string) => new Intl.DateTimeFormat('en-AU', { hour: 'numeric', minute: '2-digit', hourCycle: 'h23', timeZone: zone }).formatToParts(start).find(p => p.type === type)?.value ?? ''
+  const when = invite.allDay ? dayOf(start, zone) : `${dayOf(start, zone)} ${Number(part('hour'))}:${part('minute')}`
+  return `${who} ${invite.reply ? answeredWords[invite.reply.answer] : 'answered'}: ${what}, ${when}`
+}
+
+/** "2 accepted, 1 declined, 1 hasn’t answered": the guests' answers in a line, for the banner's summary. */
+export function answersLine(guests: readonly GuestAnswer[]): string {
+  const count = (a: InviteAnswer | null) => guests.filter(g => g.answer === a).length
+  const parts = [
+    [count('accepted'), 'accepted'],
+    [count('tentative'), 'said maybe'],
+    [count('declined'), 'declined'],
+  ].filter(([n]) => Number(n) > 0).map(([n, w]) => `${n} ${w}`)
+  const none = count(null)
+  if (none) parts.push(none === 1 ? '1 hasn’t answered' : `${none} haven’t answered`)
+  return parts.join(', ')
+}
+
+type CalendarNative = { mailNative?: { addToCalendar?: (event: string) => Promise<{ ok?: boolean; error?: string } | null> } }
+const calendarNative = () => (globalThis as CalendarNative).mailNative?.addToCalendar
+
+/** Whether Add to calendar can be offered: in the desktop app, which hands the event to the system's calendar app. Not in a browser tab. */
+export const canAddToCalendar = (): boolean => typeof calendarNative() === 'function'
+
+/** What Add to calendar does, in words, beside its button. */
+export const ADD_TO_CALENDAR_HELP = 'Opens it in your calendar app to add it.'
+
+/**
+ * Add to calendar: the desktop app opens the event's own copy (METHOD:PUBLISH, the same UID) with the system's calendar
+ * app, which shows it and offers to add it; nothing is added without the person. Null when it was handed over, else why
+ * not, in words.
+ */
+export async function addToCalendar(event: string): Promise<string | null> {
+  const add = calendarNative()
+  if (!add) return 'Add to calendar works in the Mail app, not in a browser tab.'
+  const done = await add(event).catch(() => null)
+  return done?.ok ? null : (done?.error ?? 'Mail couldn’t hand the event to your calendar app.')
 }

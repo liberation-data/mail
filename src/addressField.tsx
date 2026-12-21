@@ -31,7 +31,7 @@ export function AddressField({ label, value, onChange, placeholder, error, ref, 
   readonly value: string
   readonly onChange: (value: string) => void
   readonly placeholder?: string
-  /** What is wrong with what is in it, said beside it (#235). */
+  /** What is wrong with what is in it, or what stops it going, said beside it (#235). */
   readonly error?: string | undefined
   /** The field itself, for Compose to take the keyboard to. */
   readonly ref?: Ref<HTMLInputElement>
