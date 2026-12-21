@@ -18,6 +18,8 @@ import kotlin.io.path.deleteRecursively
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertIs
+import kotlin.test.assertNotEquals
 
 /** Threads from headers on an IMAP account (#286): GreenMail, made-up mail only. */
 class ImapThreadsTest {
@@ -179,5 +181,38 @@ class ImapThreadsTest {
         store.clearConversationsForTest()
         sync()
         assertEquals(3, conversations().values.distinct().size)
+    }
+
+    @Test
+    fun `replies to a message not held are joined by a stored pass stopped after one batch, and one run again`() {
+        for (i in 1..4) append("INBOX", message("Answer about Sails", "s$i@example.com", headers = mapOf("In-Reply-To" to "<sails@example.org>")), at = 1_700_000_000_000 + i * 100_000)
+        sync()
+        store.clearConversationsForTest()
+        // Stopped after its first batch of one: that one finds every other reply through the message they answer.
+        var batches = 0
+        assertEquals(1, store.joinStoredConversations(acct, batch = 1, stop = { batches++ >= 1 }))
+        assertOneConversation("s1@example.com", "s2@example.com", "s3@example.com", "s4@example.com")
+        // Run again whole, as the next round does while the account isn't marked: nothing comes apart.
+        assertEquals(4, store.joinStoredConversations(acct, batch = 1))
+        assertOneConversation("s1@example.com", "s2@example.com", "s3@example.com", "s4@example.com")
+    }
+
+    @Test
+    fun `a reply to a message not held, moved to a new conversation, stays out of its siblings' until Undo`() {
+        append("INBOX", message("Answer about Oars", "o1@example.com", headers = mapOf("In-Reply-To" to "<oars@example.org>")), at = 1_700_000_100_000)
+        append("INBOX", message("Answer about Oars", "o2@example.net", from = "Ben <ben@example.net>", headers = mapOf("In-Reply-To" to "<oars@example.org>")), at = 1_700_000_200_000)
+        sync()
+        assertOneConversation("o1@example.com", "o2@example.net")
+        val o2 = store.held(acct).map { it.id }.let { store.messages(it) }.single { it.messageId == "o2@example.net" }.id
+        val split = assertIs<MailStore.SplitResult.Done>(store.splitOff(o2)).split
+        assertNotEquals(conversations().getValue("o1@example.com"), conversations().getValue("o2@example.net"))
+        // A third reply to the same message joins the first, not the one moved; nor does a pass over stored mail.
+        append("INBOX", message("Answer about Oars", "o3@example.com", headers = mapOf("In-Reply-To" to "<oars@example.org>")), at = 1_700_000_300_000)
+        sync()
+        store.joinStoredConversations(acct)
+        assertOneConversation("o1@example.com", "o3@example.com")
+        assertNotEquals(conversations().getValue("o1@example.com"), conversations().getValue("o2@example.net"))
+        store.rejoin(split)
+        assertOneConversation("o1@example.com", "o2@example.net", "o3@example.com")
     }
 }
