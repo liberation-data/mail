@@ -124,6 +124,7 @@ function mailMenus(editing) {
     ] },
     { id: 'view', label: 'View', items: [
       it('view', 'Show unread only', 'mod+shift+u', { checked: false }), it('view', 'Media', 'mod+alt+t'), sep,
+      it('view', 'Show Bcc field', 'mod+alt+b', { checked: false, enabled: editing }), sep,
       it('view', 'Expand all messages', 'mod+alt+arrowright'), it('view', 'Collapse all messages', 'mod+alt+arrowleft'),
     ] },
     { id: 'format', label: 'Format', items: [it('format', 'Bold', 'mod+b'), it('format', 'Italic', 'mod+i'), sep, it('format', 'Increase quote level', "mod+'")] },
@@ -184,7 +185,7 @@ describe('the menu bar on each platform (#29: one Edit, one View)', () => {
 
       it('has the page’s View items first, then the app’s zoom, developer tools and full screen', () => {
         expect(names(menu(bar, 'View'))).toEqual([
-          'Show unread only', 'Media', '|', 'Expand all messages', 'Collapse all messages', '|',
+          'Show unread only', 'Media', '|', 'Show Bcc field', '|', 'Expand all messages', 'Collapse all messages', '|',
           'toggleDevTools', '|', 'resetZoom', 'zoomIn', 'zoomOut', '|', 'togglefullscreen',
         ])
       })
@@ -247,6 +248,13 @@ describe('the menu bar while typing in a text field', () => {
       expect(message[1]).toEqual({ type: 'separator' })
       // Reply's goes in a field still: it would answer the message selected behind the one being written.
       expect(message.find(i => i.label === 'Reply').accelerator).toBe(inField ? undefined : 'CmdOrCtrl+R')
+    }
+  })
+
+  it('keeps View › Show Bcc field’s key (⌥⌘B) in a field: it acts on the message being written, which To and Bcc are (#254)', () => {
+    for (const inField of [true, false]) {
+      const view = bar(mailMenus(true), inField).find(m => m.label === 'View').submenu
+      expect(view.find(i => i.label === 'Show Bcc field')).toMatchObject({ accelerator: 'CmdOrCtrl+Alt+B', type: 'checkbox', checked: false })
     }
   })
 

@@ -825,6 +825,8 @@ export function draftFromElsewhere(id: string | null, held: { readonly thread: T
     inReplyTo: m.written?.answers?.id ?? null,
     to: m.written?.to ?? m.to.filter(p => p !== ME && !cc.includes(p)).join(', '),
     cc: m.written?.cc ?? cc.join(', '),
+    // Real mail's Bcc isn't here: Compose reads it from the server as it opens (draftBcc), and sends nothing until it has.
+    bcc: m.written?.bcc ?? '',
     subject: m.written?.subject ?? held.thread.subject,
     html: m.html ? cellsApart(m.html) : textHtml(m.body),
   }

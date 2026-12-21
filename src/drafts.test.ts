@@ -1156,9 +1156,15 @@ describe('drafts: opened from one made elsewhere (#43)', () => {
 
   it('fills in from it, and names it to adopt', () => {
     expect(draftFromElsewhere(message.id, { thread, message })).toEqual({
-      server: message.id, account: 'gmail:me@example.com', to: 'tess@example.org', cc: 'sam@example.org', subject: 'From the phone', html: '<p>Hi Tess</p>',
+      server: message.id, account: 'gmail:me@example.com', to: 'tess@example.org', cc: 'sam@example.org', bcc: '', subject: 'From the phone', html: '<p>Hi Tess</p>',
       route: 'new:gmail:me@example.com', inReplyTo: null,
     })
+  })
+
+  it('keeps the Bcc the made-up mail gives it; real mail has none here, as Compose reads it from the server (#254)', () => {
+    const written = { subject: 'Plans', to: 'tess@example.org', cc: '', bcc: 'boss@example.com' }
+    expect(draftFromElsewhere(message.id, { thread, message: { ...message, written } })?.bcc).toBe('boss@example.com')
+    expect(draftFromElsewhere(message.id, { thread, message: { ...message, written: { ...written, bcc: undefined } } })?.bcc).toBe('')
   })
 
   it('is a reply, from its own account, when that account holds the message it answers; else a new message', () => {

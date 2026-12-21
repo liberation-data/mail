@@ -126,6 +126,7 @@ class Organised(
         val sent = asked.copy(
             to = guests.joinToString(", ") { a -> a.name?.let { "\"${it.replace("\\", "").replace("\"", "")}\" <${a.email}>" } ?: a.email },
             cc = null,
+            bcc = null,
             subject = InviteRequest.subject(planned),
             text = InviteRequest.text(planned),
             html = InviteRequest.html(planned),

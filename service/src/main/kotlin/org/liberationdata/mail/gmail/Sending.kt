@@ -12,6 +12,11 @@ import java.time.Duration
 data class SendRequest(
     val to: String,
     val cc: String? = null,
+    /**
+     * Who it goes to unseen (#254): never in a header that anyone it goes to gets. How each provider is given them, and
+     * which copy in Sent keeps them, is said at [OutgoingMessage.bcc].
+     */
+    val bcc: String? = null,
     val subject: String,
     val text: String,
     val html: String,
@@ -60,19 +65,23 @@ class SendRefusedException(message: String) : IllegalArgumentException(message)
  */
 class NotSentException(message: String) : java.io.IOException(message)
 
-/** Who a message goes to: the To and Cc fields as typed, read ([SendRequest.recipients]). */
-data class Recipients(val to: List<Address>, val cc: List<Address>)
+/** Who a message goes to: the To, Cc and Bcc fields as typed, read ([SendRequest.recipients]). */
+data class Recipients(val to: List<Address>, val cc: List<Address>, val bcc: List<Address> = emptyList()) {
+    /** Everyone it goes to, each once: the envelope's recipients. */
+    val everyone: List<Address> get() = (to + cc + bcc).distinctBy { it.email.lowercase() }
+}
 
 /**
- * The To and Cc of [this], each address checked, with someone to send to: refused in words naming the field and the
- * entry that isn't an address. Every outbox reads them here, before anything else is asked of its provider.
+ * The To, Cc and Bcc of [this], each address checked, with someone to send to in any of them (#248, #254): refused in
+ * words naming the field and the entry that isn't an address. Every outbox reads them here, before anything else is
+ * asked of its provider.
  */
 fun SendRequest.recipients(): Recipients =
-    addressed().also { if (it.to.isEmpty() && it.cc.isEmpty()) throw SendRefusedException("Add someone to send this to, in To or Cc.") }
+    addressed().also { if (it.to.isEmpty() && it.cc.isEmpty() && it.bcc.isEmpty()) throw SendRefusedException("Add someone to send this to, in To, Cc or Bcc.") }
 
 /**
- * The To and Cc of [this], each address checked as [recipients] checks them, perhaps no one: for an invitation, whose
- * guests are its To, and which says in its own words that it has no one to invite.
+ * The To, Cc and Bcc of [this], each address checked as [recipients] checks them, perhaps no one: for an invitation,
+ * whose guests are its To, and which says in its own words that it has no one to invite.
  */
 fun SendRequest.addressed(): Recipients {
     fun read(field: String, which: String): List<Address> = try {
@@ -80,7 +89,7 @@ fun SendRequest.addressed(): Recipients {
     } catch (e: IllegalArgumentException) {
         throw SendRefusedException("$which has something that isn't an email address: ${e.message?.substringAfter(": ")}")
     }
-    return Recipients(read(to, "To"), cc?.let { read(it, "Cc") }.orEmpty())
+    return Recipients(read(to, "To"), cc?.let { read(it, "Cc") }.orEmpty(), bcc?.let { read(it, "Bcc") }.orEmpty())
 }
 
 /**
@@ -99,6 +108,7 @@ fun SendRequest.message(
     from = from,
     to = recipients.to,
     cc = recipients.cc,
+    bcc = recipients.bcc,
     subject = subject,
     text = text,
     html = html,
@@ -130,12 +140,12 @@ object SendTime {
 internal fun megabytes(bytes: Long): String = "%.1f MB".format(java.util.Locale.ROOT, bytes / 1024.0 / 1024.0)
 
 /** A hash of what [this] hands over when sent from [account], its files included: a later try says whether the person has changed it since. */
-fun SendRequest.digest(account: String): String = SendNode.digestOf(sendId.orEmpty(), account, to, cc.orEmpty(), subject, html, attachments)
+fun SendRequest.digest(account: String): String = SendNode.digestOf(sendId.orEmpty(), account, to, cc.orEmpty(), subject, html, attachments, bcc.orEmpty())
 
 /** What [this] says, sent from [account], as a draft of its own: [id], never sent, in no window. [threadId]: the conversation it answers, if it is still here. */
 fun SendRequest.asDraft(id: String, account: String, threadId: String? = null): DraftNode = DraftNode(
     id = id, rev = 1, account = account, kind = if (inReplyTo != null) "reply" else "new", route = if (inReplyTo != null) "reply:${threadId.orEmpty()}" else "new",
-    threadId = threadId, inReplyTo = inReplyTo, to = to, cc = cc.orEmpty(), subject = subject, html = html, attachments = attachments, open = false, modifiedAt = System.currentTimeMillis(),
+    threadId = threadId, inReplyTo = inReplyTo, to = to, cc = cc.orEmpty(), bcc = bcc.orEmpty(), subject = subject, html = html, attachments = attachments, open = false, modifiedAt = System.currentTimeMillis(),
 )
 
 /** Sends mail as an account. An interface so the API can be tested without Gmail. */

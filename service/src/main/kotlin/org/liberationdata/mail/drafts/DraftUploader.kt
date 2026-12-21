@@ -325,13 +325,32 @@ class DraftUploader(
     }
 
     /**
+     * The Bcc of draft [message] made elsewhere, in [account]'s Drafts, read from the server now (#254), under the draft
+     * lock: what Compose shows in its Bcc field as that draft opens, so it is never sent without them. Null when the
+     * server no longer has it, or it isn't one of this account's drafts made elsewhere. Throws when the server can't be asked.
+     */
+    fun bccOf(message: MessageNode): List<Address>? {
+        if (message.account != account || Gmail.DRAFT !in message.labelIds.orEmpty()) return null
+        return lock.withLock { server.bcc(message) }
+    }
+
+    /** Whether every Bcc of draft [m] made elsewhere, as its server has it now, is one draft [d] goes to: else adopting it would drop them. */
+    private fun bccHeld(m: MessageNode, d: DraftNode): Boolean {
+        // Not reached: thrown, as the adopt after it would be, and tried again.
+        val bcc = server.bcc(m) ?: return false
+        val kept = listOf(d.to, d.cc, d.bcc).flatMap { Addresses.lenient(it) }.map { it.email.lowercase() }.toSet()
+        return bcc.all { it.email.lowercase() in kept }
+    }
+
+    /**
      * Draft [id] takes the draft made elsewhere it was opened from as its copy; or, when it can't, an unlinked one, so
      * it isn't asked again and is copied as any other.
      */
     private fun adopt(id: String): Unit = lock.withLock {
         val d = mine(id)?.takeIf { it.adopt != null && store.draftCopy(id, account) == null } ?: return
         val m = store.messages(listOf(d.adopt!!)).firstOrNull()?.takeIf { it.account == account && Gmail.DRAFT in it.labelIds.orEmpty() && copyHoldsAll(it, d) }
-        val h = m?.let { server.adopt(it) }
+        // Its Bcc, read from the server as it isn't stored (#254): each of them must still be one this draft goes to.
+        val h = m?.takeIf { bccHeld(it, d) }?.let { server.adopt(it) }
         val adopted = store.transaction {
             // As it is now: gone, or its From or an address changed, while the server was asked.
             val now = mine(id)?.takeIf { store.draftCopy(id, account) == null } ?: return@transaction false
@@ -347,8 +366,8 @@ class DraftUploader(
     /**
      * Whether Mail's copy can stand in for draft [m] made elsewhere without dropping anything: its copy holds only text
      * and HTML (no files, no inline pictures), is a reply to the same message as draft [d] if it is one ([answersSame]), and
-     * every address [m] goes to is still one draft [d] goes to. Else it isn't adopted: the server's draft stays as it is, and this one is a copy of its own. A Bcc is the
-     * provider's to look for ([DraftServer.adopt]): it isn't stored.
+     * every address [m] goes to is still one draft [d] goes to. Else it isn't adopted: the server's draft stays as it is, and this one is a copy of its own. Its Bcc
+     * isn't stored, so it is read from the server ([bccHeld]).
      *
      * Its body must have been read, and whole ([ContentFetcher.MAX_TEXT]): else Compose had only the start of it, and
      * the copy would put that in place of the rest. Plain text that is markup is kept as its words only (`plain` false). One part of text holds nothing else. A multipart/alternative may

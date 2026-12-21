@@ -46,7 +46,7 @@ class GmailCostTest {
             Triple("messages.list, a search", 5) { gmail.sentWithMessageId("<m>") },
             Triple("messages.get, metadata", 20) { gmail.message("a1") },
             Triple("messages.get, threading headers", 20) { gmail.threadingHeaders("a1") },
-            Triple("messages.get, one header", 20) { gmail.hasHeader("a1", "Bcc") },
+            Triple("messages.get, one header", 20) { gmail.header("a1", "Bcc") },
             Triple("messages.get, a reply's headers", 20) { gmail.replyHeaders("a1") },
             Triple("messages.get, full", 60) { gmail.messageFull("a1") },
             Triple("messages.attachments.get", 20) { gmail.attachment("a1", "f1") },
@@ -81,7 +81,7 @@ class GmailCostTest {
         // 80 units in hand, all kept for someone waiting: the background's next call is half an hour away.
         val limiter = RateLimiter(0.01, burst = 100.0, kept = 100.0).apply { acquire(20, urgent = true) }
         val gmail = GmailClient(OAuthToken(token), limiter, base = "http://127.0.0.1:${server.address.port}/gmail")
-        val asked = Thread { gmail.hasHeader("a1", "Bcc") }.apply { isDaemon = true; start() }
+        val asked = Thread { gmail.header("a1", "Bcc") }.apply { isDaemon = true; start() }
         asked.join(20_000)
         assertFalse(asked.isAlive)
     }

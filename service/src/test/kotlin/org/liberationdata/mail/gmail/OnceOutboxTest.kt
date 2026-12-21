@@ -283,8 +283,25 @@ class OnceOutboxTest {
     }
 
     @Test
+    fun `a changed Bcc is a change, and the same Bcc isn't, and no Bcc hashes as before Mail sent one (#254)`() {
+        val withBcc = request.copy(bcc = "boss@example.com")
+        assertTrue(withBcc.digest("a") != request.digest("a"))
+        assertEquals(withBcc.digest("a"), withBcc.copy(bcc = " boss@example.com ").digest("a"))
+        assertTrue(withBcc.digest("a") != withBcc.copy(bcc = "ana@example.com").digest("a"))
+        assertEquals(request.digest("a"), request.copy(bcc = "  ").digest("a"))
+        assertEquals(org.liberationdata.mail.store.SendNode.digestOf(request.sendId!!, "a", request.to, "", request.subject, request.html), request.digest("a"))
+        // Not a file of the same words: a Bcc is a part of its own.
+        assertTrue(withBcc.digest("a") != request.copy(attachments = listOf("boss@example.com")).digest("a"))
+        val once = OnceOutbox(inner(), find = { _, _, _ -> Look() })
+        once.send("a", withBcc)
+        assertEquals(Delivered("sent1", already = true), once.deliver("a", withBcc.copy(retry = true)))
+        assertEquals(Delivered("sent1", already = true, edited = true), once.deliver("a", request.copy(retry = true)))
+        assertEquals(1, sends.size)
+    }
+
+    @Test
     fun `it says whether the message was changed since the try that went`() {
-        val changes = listOf(request.copy(to = "kai@example.org"), request.copy(cc = "kai@example.org"), request.copy(subject = "Hi again"), request.copy(html = "<p>Hello!</p>"))
+        val changes = listOf(request.copy(to = "kai@example.org"), request.copy(cc = "kai@example.org"), request.copy(subject = "Hi again"), request.copy(html = "<p>Hello!</p>"), request.copy(bcc = "kai@example.org"))
         val once = OnceOutbox(inner(), find = { _, _, _ -> Look() })
         once.send("a", request)
         for (changed in changes) assertEquals(Delivered("sent1", already = true, edited = true), once.deliver("a", changed), changed.toString())

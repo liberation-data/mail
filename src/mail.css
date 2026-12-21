@@ -1426,6 +1426,21 @@ img.quicklook-picture.photo {
   padding: var(--desk-space-4) var(--desk-space-4) var(--desk-field-gap);
 }
 
+/*
+ * An address field (To, Cc, Bcc) in Compose, and Add Bcc (#254), which shows the Bcc field: a quiet button at the end of
+ * the last address field's label line, where Gmail and Outlook have theirs, so it takes no line of its own. Centred on
+ * that line: the small control is taller than the label, and reaches as far into the gap above as below.
+ */
+.compose-address {
+  position: relative;
+}
+
+.compose-bcc-hint {
+  position: absolute;
+  inset-block-start: calc((var(--desk-text-small) * 1.4 - var(--desk-control-height-small)) / 2);
+  inset-inline-end: 0;
+}
+
 /* People suggested under To and Cc (addressField.tsx): Desk's pop-up list, in the body, as wide as the field and placed by
    script. Over the windows (1000) and beneath a popover (1350). */
 .desk-popup-list.people-list {
@@ -1585,14 +1600,33 @@ img.quicklook-picture.photo {
 /* A short window: what is over the message scrolls, its files with it, so Send stays in sight. Labels go beside their
    fields, so a whole file is in sight too in the smallest. */
 @container compose (max-block-size: 30rem) {
-  .compose-fields > .desk-field {
+  .compose-fields > .desk-field,
+  .compose-address > .desk-field {
     display: grid;
     grid-template-columns: calc(3.5rem * var(--desk-text-scale)) minmax(0, 1fr);
     align-items: center;
   }
 
-  .compose-fields > .desk-field > :not(:first-child) {
+  .compose-fields > .desk-field > :not(:first-child),
+  .compose-address > .desk-field > :not(:first-child) {
     grid-column: 2;
+  }
+
+  /* Labels beside their fields leave no line above: Add Bcc goes after the field, in its row. */
+  .compose-address:has(> .compose-bcc-hint) {
+    display: flex;
+    align-items: start;
+    gap: var(--desk-space-2);
+  }
+
+  .compose-address > .desk-field {
+    flex: 1;
+    min-inline-size: 0;
+  }
+
+  .compose-address > .compose-bcc-hint {
+    position: static;
+    margin-block-start: calc((var(--desk-control-height) - var(--desk-control-height-small)) / 2);
   }
 
   .compose-fields:has(.attached) {

@@ -9,7 +9,7 @@ import { Icon } from './icons'
 import { accountHolding, conversationById, latest, messageHolding, newestFirst, threadById, useThreads } from './store'
 import { Editor, fromHTML, toHTML } from '@liberation-data/desk/editor'
 import { answeredMessage, appendOriginal, standInDraft, replySubject, composeRoute, forwardRoute, fromAccount, holdsForwarded, ownWords, quotedOriginal, replyRecipients, speaksOfFiles, startingBody, streamDraft, TEXT_KEPT, withoutDrafts, withoutText } from './compose'
-import { loadBodies, loadForwarded, loadForwardedFiles, SOURCE } from './source'
+import { draftBcc, loadBodies, loadForwarded, loadForwardedFiles, SOURCE } from './source'
 import type { NoText } from './source'
 import { originalRoute, outbox, takenBack } from './outbox'
 import { asWritten, draftFromElsewhere, draftIdOf, drafts, editorLines, isBlank, liveDraft, serverDraftOf, triesBefore } from './drafts'
@@ -18,7 +18,8 @@ import type { DraftInput } from './drafts'
 import { canSendFrom, useAccounts } from './accounts'
 import type { EditorHandle } from '@liberation-data/desk/editor'
 import { modelDoes } from './models'
-import { askForThread, Avatar, Commands, FileThumb, fullDate, ModelNote, SEND_KEY, sendKeyNamed, SHOW_THREAD, When } from './ui'
+import { askForThread, Avatar, BCC_KEY, bccKeyNamed, Commands, FileThumb, fullDate, ModelNote, SEND_KEY, sendKeyNamed, SHOW_THREAD, When } from './ui'
+import { setBccFieldShown } from './bccField'
 import { pictureUrl, useDownloadChoice } from './attachments'
 import { AddressField } from './addressField'
 import { entryEnd, noOneWords, notAddressWords, readField, recipients } from './addresses'
@@ -349,6 +350,46 @@ export function Compose() {
   // Cc only comes with a draft made elsewhere: its field shows then, so no one is sent to, or left out, unseen.
   const [cc, setCc] = useState(() => restored?.message.cc ?? kept?.cc ?? elsewhere?.cc ?? '')
   const [hasCc] = useState(cc !== '')
+  /*
+   * Bcc (#254), as in Apple Mail: its field is hidden until wanted (View › Show Bcc field, its key, or Add Bcc beside the
+   * last field shown), and shows whenever the message has Bcc people, so no one is sent to unseen. It can't be hidden
+   * while it holds someone. The service sends to them in the envelope only, never in a header those it goes to get.
+   */
+  const [bcc, setBcc] = useState(() => restored?.message.bcc ?? kept?.bcc ?? elsewhere?.bcc ?? '')
+  const [bccShown, setBccShown] = useState(bcc !== '')
+  /*
+   * A draft made elsewhere's Bcc isn't kept by the sync: read from its server as it opens (draftBcc). Until it has been,
+   * the message isn't sent, as it could go without them; `gone`: its server no longer has it, so whom it was Bcc'd to
+   * can't be known.
+   */
+  const bccFrom = SOURCE === 'service' && elsewhere ? serverDraftOf(route) : null
+  const [bccRead, setBccRead] = useState<'reading' | 'read' | 'failed' | 'gone'>(bccFrom ? 'reading' : 'read')
+  // The read whose answer counts: the last asked.
+  const bccAsk = useRef(0)
+  const readBcc = () => {
+    if (!bccFrom) return
+    const ask = ++bccAsk.current
+    setBccRead('reading')
+    void draftBcc(bccFrom).then(got => {
+      if (ask !== bccAsk.current) return
+      if (got === null || got === 'gone') return setBccRead(got === null ? 'failed' : 'gone')
+      if (got) {
+        // Anyone typed in meanwhile stays, after them; one there already isn't put in twice.
+        setBcc(now => {
+          const there = readField(now).emails
+          const theirs = readField(got).emails.filter(e => !there.includes(e))
+          return [...theirs, ...(now.trim() ? [now] : [])].join(', ')
+        })
+        setBccShown(true)
+        if (changed.current) save()
+      }
+      setBccRead('read')
+    })
+  }
+  useEffect(() => {
+    readBcc()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
   // The title bar says which message this is, beside New Message, Reply or Forward: with several open, or a draft opened
   // again, the name alone doesn't (HIG §3, a window's note).
   useWindowNote(subject.trim() || undefined)
@@ -604,7 +645,7 @@ export function Compose() {
     inReplyTo,
     to,
     cc,
-    bcc: kept?.bcc ?? '',
+    bcc,
     subject,
     open: true,
     modifiedAt: 0,
@@ -764,15 +805,16 @@ export function Compose() {
   }
 
   /*
-   * An entry in To or Cc that isn't an email address (letters typed, no one taken) is said beside its field as Send is
+   * An entry in To, Cc or Bcc that isn't an email address (letters typed, no one taken) is said beside its field as Send is
    * pressed, read by the service's own rule (addresses.ts), and the window stays, the keyboard in that field at the
    * end of the entry, so the list of people comes for it again (#235). Changing the entry lifts what was said.
    */
   const toField = useRef<HTMLInputElement>(null)
   const ccField = useRef<HTMLInputElement>(null)
-  const [notAddresses, setNotAddresses] = useState<{ readonly to: readonly string[]; readonly cc: readonly string[]; readonly told: number }>({ to: [], cc: [], told: 0 })
+  const bccField = useRef<HTMLInputElement>(null)
+  const [notAddresses, setNotAddresses] = useState<{ readonly to: readonly string[]; readonly cc: readonly string[]; readonly bcc: readonly string[]; readonly told: number }>({ to: [], cc: [], bcc: [], told: 0 })
   /** What is said of [field] once it reads [value]: the entries named still not addresses. */
-  const lift = (field: 'to' | 'cc', value: string) =>
+  const lift = (field: 'to' | 'cc' | 'bcc', value: string) =>
     setNotAddresses(was => {
       if (!was[field].length) return was
       const bad = readField(value).bad
@@ -780,10 +822,11 @@ export function Compose() {
     })
   useEffect(() => {
     if (!notAddresses.told) return
-    const [input, entry] = notAddresses.to.length ? [toField.current, notAddresses.to[0]!] : [ccField.current, notAddresses.cc[0]]
+    const [input, bad] = notAddresses.to.length ? [toField.current, notAddresses.to] : notAddresses.cc.length ? [ccField.current, notAddresses.cc] : [bccField.current, notAddresses.bcc]
+    const entry = bad[0]
     if (!input || entry === undefined) return
     // The keyboard there already (Send's key pressed in the field): no focus to read the field's words with, so said.
-    if (document.activeElement === input) setSaid(notAddressWords(input === toField.current ? notAddresses.to : notAddresses.cc))
+    if (document.activeElement === input) setSaid(notAddressWords(bad))
     input.focus()
     const end = entryEnd(input.value, entry)
     input.setSelectionRange(end, end)
@@ -807,16 +850,24 @@ export function Compose() {
     if (waiting && (filesComing() || (coming && !without))) return
     const refuse = (message: string) => toast.show({ message, tone: 'bad' })
     // Before any question: what is asked of the message comes once it can go to everyone in it.
+    // A draft made elsewhere whose Bcc isn't known yet: it could go without them.
+    if (bccRead !== 'read') {
+      if (bccRead === 'gone') return refuse('Not sent. This draft was changed or deleted elsewhere since it opened, so Mail can’t tell who it goes to in Bcc. Open it again from Drafts.')
+      if (bccRead === 'reading') return refuse('Not sent yet. Mail is still reading who this draft goes to in Bcc. Try again in a moment.')
+      readBcc()
+      return refuse('Not sent. Mail couldn’t read who this draft goes to in Bcc just now. Try again in a moment.')
+    }
     const toRead = readField(to)
     const ccRead = readField(cc)
-    if (toRead.bad.length || ccRead.bad.length) {
-      setNotAddresses(was => ({ to: toRead.bad, cc: ccRead.bad, told: was.told + 1 }))
+    const bccEntries = readField(bcc)
+    if (toRead.bad.length || ccRead.bad.length || bccEntries.bad.length) {
+      setNotAddresses(was => ({ to: toRead.bad, cc: ccRead.bad, bcc: bccEntries.bad, told: was.told + 1 }))
       return
     }
-    // Someone in To or Cc is enough, as in Apple Mail (#248). No one in either (nothing typed, or commas alone: someone
-    // taken, then deleted, leaves ", "): not sent, as the service would say once closed, and the window stays.
-    if (!recipients(to, cc).length) {
-      toast.show({ message: noOneWords(hasCc), tone: 'bad' })
+    // Someone in To, Cc or Bcc is enough, as in Apple Mail (#248, #254). No one in any (nothing typed, or commas alone:
+    // someone taken, then deleted, leaves ", "): not sent, as the service would say once closed, and the window stays.
+    if (!recipients(to, cc, bcc).length) {
+      toast.show({ message: noOneWords({ cc: hasCc, bcc: bccShown }), tone: 'bad' })
       return
     }
     // One whose Send was pressed before, without the text, goes so again.
@@ -866,6 +917,7 @@ export function Compose() {
       message: {
         to,
         ...(cc.trim() ? { cc } : {}),
+        ...(bcc.trim() ? { bcc } : {}),
         subject,
         text: editor?.text() ?? '',
         html: html.current ?? '',
@@ -876,8 +928,8 @@ export function Compose() {
         ...(from ? { account: from } : {}),
       },
       route: keptRoute,
-      // A message to Cc alone is shown by who it goes to there.
-      toShown: fieldShown(to) || fieldShown(cc),
+      // A message to Cc or Bcc alone is shown by who it goes to there.
+      toShown: fieldShown(to) || fieldShown(cc) || fieldShown(bcc),
       tries: restored?.tries ?? triesBefore(kept),
     })
     // The Outbox has them now, and gives them back with the message.
@@ -887,6 +939,43 @@ export function Compose() {
 
   // Message › Send and its key (#234): what pressing Send does, the same questions and all.
   useCommand(Commands.send, () => send(), { enabled: !waiting })
+
+  /** Shows the Bcc field, the keyboard in it; or hides it, when it holds no one (a comma left is no one). */
+  const showBcc = (on: boolean) => {
+    if (!on && readField(bcc).emails.length + readField(bcc).bad.length > 0) return
+    setBccShown(on)
+    if (on) setTimeout(() => bccField.current?.focus())
+    else {
+      if (bcc) {
+        setBcc('')
+        lift('bcc', '')
+        save()
+      }
+      if (document.activeElement === bccField.current) (hasCc ? ccField : toField).current?.focus()
+    }
+  }
+  const bccHolds = readField(bcc).emails.length + readField(bcc).bad.length > 0
+  // View › Show Bcc field and its key: off while the field holds someone, as hiding it would hide them.
+  useCommand(Commands.bccField, () => showBcc(!bccShown), { enabled: !(bccShown && bccHolds) })
+  useEffect(() => {
+    if (!id) return
+    setBccFieldShown(id, bccShown)
+  }, [id, bccShown])
+  useEffect(() => () => {
+    if (id) setBccFieldShown(id, false)
+  }, [id])
+  const bccHint = (
+    <Button
+      size="small"
+      intent="quiet"
+      className="compose-bcc-hint"
+      title={`Show the Bcc field (${formatShortcut(BCC_KEY)}), also in View`}
+      aria-keyshortcuts={bccKeyNamed()}
+      onClick={() => showBcc(true)}
+    >
+      Add Bcc
+    </Button>
+  )
 
   return (
     <form
@@ -930,30 +1019,51 @@ export function Compose() {
               options={senders.map(a => ({ value: a.email, label: fromLabel(a.email) }))} />
           )
         )}
-        <AddressField
-          ref={toField}
-          label="To"
-          value={to}
-          onChange={v => {
-            setTo(v)
-            lift('to', v)
-            save()
-          }}
-          placeholder="name@example.com"
-          error={notAddresses.to.length ? notAddressWords(notAddresses.to) : undefined}
-        />
-        {hasCc && (
+        <div className="compose-address">
           <AddressField
-            ref={ccField}
-            label="Cc"
-            value={cc}
+            ref={toField}
+            label="To"
+            value={to}
             onChange={v => {
-              setCc(v)
-              lift('cc', v)
+              setTo(v)
+              lift('to', v)
               save()
             }}
-            error={notAddresses.cc.length ? notAddressWords(notAddresses.cc) : undefined}
+            placeholder="name@example.com"
+            error={notAddresses.to.length ? notAddressWords(notAddresses.to) : undefined}
           />
+          {!hasCc && !bccShown && bccHint}
+        </div>
+        {hasCc && (
+          <div className="compose-address">
+            <AddressField
+              ref={ccField}
+              label="Cc"
+              value={cc}
+              onChange={v => {
+                setCc(v)
+                lift('cc', v)
+                save()
+              }}
+              error={notAddresses.cc.length ? notAddressWords(notAddresses.cc) : undefined}
+            />
+            {!bccShown && bccHint}
+          </div>
+        )}
+        {bccShown && (
+          <div className="compose-address">
+            <AddressField
+              ref={bccField}
+              label="Bcc"
+              value={bcc}
+              onChange={v => {
+                setBcc(v)
+                lift('bcc', v)
+                save()
+              }}
+              error={notAddresses.bcc.length ? notAddressWords(notAddresses.bcc) : undefined}
+            />
+          </div>
         )}
         <TextField
           label="Subject"

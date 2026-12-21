@@ -40,6 +40,7 @@ import java.io.OutputStream
 import java.time.Duration
 import java.time.Instant
 import java.time.ZoneId
+import java.time.ZonedDateTime
 import java.util.Properties
 import java.util.UUID
 import kotlin.concurrent.withLock
@@ -52,6 +53,11 @@ import kotlin.concurrent.withLock
  * References from the answered message as stored (or as it was, if it has been filed or deleted elsewhere since), and a Message-ID made from the send id. Those exact bytes go over
  * SMTP (Angus's transport, never Transport.send, which would rewrite the Message-ID) and, where the server doesn't
  * keep one itself, into Sent.
+ *
+ * Bcc (#254): its people are given to SMTP in the envelope (RCPT TO) with To's and Cc's, and the bytes that go over SMTP
+ * have no Bcc header ([Outgoing.written], `bcc` false), so no one it goes to can read who else it went to. The copy Mail
+ * puts in Sent is the same bytes with the Bcc header added, as Apple Mail and Thunderbird keep it: that copy is the
+ * person's own. A copy the server filed itself is what went over SMTP, without it.
  *
  * The copy in Sent. Some servers file what is sent over SMTP in Sent themselves (Zoho Mail; Gmail's IMAP), others
  * don't (iCloud Mail; most others), and a server's habit can change. So it is looked for, never assumed: after the
@@ -159,7 +165,10 @@ class ImapOutbox(
             messageId = Outgoing.messageIdFor(request.sendId ?: UUID.randomUUID().toString(), email),
             files = files,
         )
-        val mail = Outgoing.written(message)
+        // One time and one boundary for both: what goes over SMTP, without the Bcc header, and the copy for Sent, with it.
+        val date = ZonedDateTime.now()
+        val boundary = "mail-" + UUID.randomUUID()
+        val mail = Outgoing.written(message, date, boundary, bcc = false)
         // IMAP turned the password down already: SMTP, with the same one, would too.
         if (connection.refused) throw SendRefusedException(REFUSED.format(service))
         val password = connection.password() ?: throw SendRefusedException("Mail has no password for $email. Sign in to it again in Settings › Accounts.")
@@ -167,7 +176,8 @@ class ImapOutbox(
 
         val session = session(host, port, answer)
         val mime = mime(session, mail)
-        val to = (recipients.to + recipients.cc).map { InternetAddress(it.email) }.toTypedArray()
+        // The envelope: everyone it goes to, Bcc's people among them, each once.
+        val to = recipients.everyone.map { InternetAddress(it.email) }.toTypedArray()
         val transport = session.getTransport(protocol) as SMTPTransport
         try {
             try {
@@ -229,7 +239,8 @@ class ImapOutbox(
             runCatching { transport.close() }
         }
         log("Sent a message from $email through $service")
-        return fileInSent(request, mime, message.messageId!!, minOf(deadline, System.nanoTime() + within.toNanos()))
+        val copy = if (message.bcc.isEmpty()) mime else mime(Session.getInstance(Properties()), Outgoing.written(message, date, boundary))
+        return fileInSent(request, copy, message.messageId!!, minOf(deadline, System.nanoTime() + within.toNanos()))
     }
 
     /** A message with files that wasn't handed over to its end: the server never had it whole, so it surely didn't go. */
@@ -333,7 +344,7 @@ class ImapOutbox(
         try {
             val draft = store.draft(sent.id)
             val request = SendRequest(
-                to = draft?.to.orEmpty(), cc = draft?.cc, subject = draft?.subject.orEmpty(), text = HtmlSafety.text(draft?.html.orEmpty()), html = draft?.html.orEmpty(),
+                to = draft?.to.orEmpty(), cc = draft?.cc, bcc = draft?.bcc, subject = draft?.subject.orEmpty(), text = HtmlSafety.text(draft?.html.orEmpty()), html = draft?.html.orEmpty(),
                 inReplyTo = draft?.inReplyTo, sendId = sent.sendId, draft = sent.draft,
                 attachments = draft?.attachments.orEmpty(),
             )

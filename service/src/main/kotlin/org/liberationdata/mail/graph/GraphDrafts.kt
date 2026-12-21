@@ -12,6 +12,7 @@ import org.liberationdata.mail.drafts.CopyMessage
 import org.liberationdata.mail.drafts.CopyState
 import org.liberationdata.mail.drafts.DraftServer
 import org.liberationdata.mail.drafts.DraftSignInRefused
+import org.liberationdata.mail.gmail.Address
 import org.liberationdata.mail.gmail.Headers
 import org.liberationdata.mail.gmail.Ids
 import org.liberationdata.mail.gmail.Outgoing
@@ -88,16 +89,23 @@ class GraphDrafts(
     }
 
     override fun adopt(message: MessageNode): CopyHandle? = call {
-        val n = graph.fields(message.providerId, "id,changeKey,isDraft,parentFolderId,bccRecipients,internetMessageId") ?: return@call null
+        val n = graph.fields(message.providerId, "id,changeKey,isDraft,parentFolderId,internetMessageId") ?: return@call null
         if (!n.path("isDraft").asBoolean(false) || n.path("parentFolderId").asText() != folderId(FolderRole.DRAFTS)) return@call null
-        // A Bcc isn't stored, so Mail's copy would drop it: not adopted (both are kept).
-        if (n.path("bccRecipients").size() > 0) return@call null
         val messageId = n.path("internetMessageId").asText("").ifBlank { null } ?: message.messageId?.let { "<${it.removePrefix("<").removeSuffix(">")}>" }
             ?: Outgoing.draftMessageId(Ids.emailOf(account))
         handle(n, messageId)
     }
 
     override fun storedAs(h: CopyHandle): String? = h.id
+
+    override fun bcc(message: MessageNode): List<Address>? = call {
+        val n = graph.fields(message.providerId, "id,isDraft,parentFolderId,bccRecipients") ?: return@call null
+        if (!n.path("isDraft").asBoolean(false) || n.path("parentFolderId").asText() != folderId(FolderRole.DRAFTS)) return@call null
+        n.path("bccRecipients").mapNotNull { r ->
+            val a = r.path("emailAddress")
+            a.path("address").asText("").trim().takeIf { it.isNotEmpty() }?.let { Address(it.lowercase(), a.path("name").asText("").trim().ifEmpty { null }) }
+        }
+    }
 
     private fun handle(n: JsonNode, messageId: String) = CopyHandle(n.path("id").asText().ifEmpty { throw java.io.IOException("Graph gave no id") }, n.path("changeKey").asText(null), messageId)
 

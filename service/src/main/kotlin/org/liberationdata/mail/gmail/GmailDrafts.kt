@@ -5,6 +5,8 @@ import org.liberationdata.mail.drafts.CopyMessage
 import org.liberationdata.mail.drafts.CopyState
 import org.liberationdata.mail.drafts.DraftServer
 import org.liberationdata.mail.drafts.DraftSignInRefused
+import org.liberationdata.mail.gmail.Address
+import org.liberationdata.mail.gmail.Headers
 import org.liberationdata.mail.store.MessageNode
 import org.liberationdata.mail.sync.SyncProblem
 import java.util.Base64
@@ -49,12 +51,14 @@ class GmailDrafts(private val gmail: GmailClient) : DraftServer {
         val found = message.messageId?.let { gmail.findDraft(it) }?.takeIf { it.message == message.providerId }
             ?: gmail.draftHolding(message.providerId)
             ?: return@call null
-        // A Bcc isn't stored, so Mail's copy would drop it: not adopted (both are kept).
-        if (gmail.hasHeader(found.message, "Bcc") != false) return@call null
         CopyHandle(found.id, found.message, message.messageId ?: Outgoing.draftMessageId(message.account.substringAfter(':')))
     }
 
     override fun storedAs(h: CopyHandle): String? = h.message
+
+    override fun bcc(message: MessageNode): List<Address>? = call {
+        gmail.header(message.providerId, "Bcc")?.let { Headers.addresses(it) }
+    }
 
     private fun raw(m: CopyMessage) = Base64.getUrlEncoder().withoutPadding().encodeToString(m.rfc5322)
 

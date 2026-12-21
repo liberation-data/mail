@@ -16,25 +16,30 @@ describe('a To or Cc field, read as the service reads it to send', () => {
   })
 })
 
-/* The same table's To and Cc read together (SendRequest.recipients): someone in either is enough (#248). */
-describe('who a message goes to, To and Cc together, as the service sends it', () => {
-  for (const { to, cc, emails } of cases.recipients) {
-    it(JSON.stringify({ to, cc }), () => {
-      expect(recipients(to, cc)).toEqual(emails)
+/* The same table's To, Cc and Bcc read together (SendRequest.recipients): someone in any is enough (#248, #254). */
+describe('who a message goes to, To, Cc and Bcc together, as the service sends it', () => {
+  for (const c of cases.recipients) {
+    const bcc = (c as { bcc?: string }).bcc ?? ''
+    it(JSON.stringify({ to: c.to, cc: c.cc, bcc }), () => {
+      expect(recipients(c.to, c.cc, bcc)).toEqual(c.emails)
     })
   }
 
-  it('holds cases of each kind: To alone, Cc alone, both, and no one', () => {
-    const r = cases.recipients
-    expect(r.some(c => c.emails.length && !readField(c.to).emails.length)).toBe(true)
-    expect(r.some(c => c.emails.length && !readField(c.cc).emails.length)).toBe(true)
-    expect(r.some(c => readField(c.to).emails.length && readField(c.cc).emails.length)).toBe(true)
+  it('holds cases of each kind: To alone, Cc alone, Bcc alone, all three, and no one', () => {
+    const r = cases.recipients.map(c => ({ ...c, bcc: (c as { bcc?: string }).bcc ?? '' }))
+    const has = (field: string) => readField(field).emails.length > 0
+    expect(r.some(c => c.emails.length && !has(c.to) && !has(c.bcc))).toBe(true)
+    expect(r.some(c => c.emails.length && !has(c.cc) && !has(c.bcc))).toBe(true)
+    expect(r.some(c => c.emails.length && !has(c.to) && !has(c.cc))).toBe(true)
+    expect(r.some(c => has(c.to) && has(c.cc) && has(c.bcc))).toBe(true)
     expect(r.filter(c => !c.emails.length).length).toBeGreaterThan(2)
   })
 
-  it('with no one, says what the service says, and what to do: where to add someone', () => {
-    expect(noOneWords(true)).toBe(cases.noOne)
-    expect(noOneWords(false)).toBe('Add someone to send this to, in To.')
+  it('with no one, says what the service says, and what to do: where to add someone, in the fields shown', () => {
+    expect(noOneWords({ cc: true, bcc: true })).toBe(cases.noOne)
+    expect(noOneWords({ cc: false, bcc: false })).toBe('Add someone to send this to, in To.')
+    expect(noOneWords({ cc: true, bcc: false })).toBe('Add someone to send this to, in To or Cc.')
+    expect(noOneWords({ cc: false, bcc: true })).toBe('Add someone to send this to, in To or Bcc.')
   })
 })
 

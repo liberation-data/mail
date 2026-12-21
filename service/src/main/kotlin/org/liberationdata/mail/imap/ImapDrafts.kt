@@ -13,6 +13,8 @@ import org.liberationdata.mail.drafts.CopyMessage
 import org.liberationdata.mail.drafts.CopyState
 import org.liberationdata.mail.drafts.DraftServer
 import org.liberationdata.mail.drafts.DraftSignInRefused
+import org.liberationdata.mail.gmail.Address
+import org.liberationdata.mail.gmail.Headers
 import org.liberationdata.mail.drafts.NoDraftsFolder
 import org.liberationdata.mail.gmail.Ids
 import org.liberationdata.mail.gmail.Outgoing
@@ -105,9 +107,18 @@ class ImapDrafts(
         connection.folder(folder()) { f ->
             // Gone since the sync, or another message there: there is nothing to adopt.
             if (f.uidValidity != validity) return@folder null
+            f.getMessageByUID(uid)?.takeIf { live(f, it) && carries(it, h) }?.let { h }
+        }
+    }
+
+    override fun bcc(message: MessageNode): List<Address>? = call {
+        val (role, validity, uid) = ImapFolders.parse(message.providerId) ?: return@call null
+        if (role != FolderRole.DRAFTS) return@call null
+        val h = CopyHandle(message.providerId, null, message.messageId?.let { "<${bareOf(it)}>" } ?: "")
+        connection.folder(folder()) { f ->
+            if (f.uidValidity != validity) return@folder null
             val m = f.getMessageByUID(uid)?.takeIf { live(f, it) && carries(it, h) } ?: return@folder null
-            // A Bcc isn't stored, so Mail's copy would drop it: not adopted (both are kept).
-            h.takeIf { m.getHeader("Bcc").isNullOrEmpty() }
+            m.getHeader("Bcc").orEmpty().flatMap { Headers.addresses(it) }
         }
     }
 

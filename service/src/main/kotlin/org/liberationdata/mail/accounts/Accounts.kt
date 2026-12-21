@@ -803,6 +803,13 @@ class Accounts(
     /** A draft was kept, discarded or sent (#43): each account's uploader reads the store again. */
     fun draftsChanged() = runs.values.forEach { it.drafts?.wake() }
 
+    /**
+     * The Bcc of [message], a draft made elsewhere, read from its server now ([DraftUploader.bccOf], #254): null when it
+     * is gone from there. Throws an IOException when its account isn't connected, or its server can't be asked.
+     */
+    fun draftBcc(message: org.liberationdata.mail.store.MessageNode): List<org.liberationdata.mail.gmail.Address>? =
+        (runs[message.account]?.drafts ?: throw java.io.IOException("not connected")).bccOf(message)
+
     /** Before the discarded draft [id] of [account] is kept again (Undo): whether another device sent it ([DraftUploader.lookForSent]). */
     fun lookForSentDraft(account: String, id: String) = runs[account]?.drafts?.lookForSent(id)
 

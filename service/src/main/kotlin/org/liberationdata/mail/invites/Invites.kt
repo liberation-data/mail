@@ -243,6 +243,7 @@ class Invites(
         val sent = request.copy(
             to = organizer!!.email,
             cc = null,
+            bcc = null,
             subject = InviteReply.subject(invite, answer),
             text = words,
             html = InviteReply.html(words),

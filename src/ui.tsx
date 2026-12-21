@@ -27,12 +27,21 @@ export const SEND_KEY = 'mod+shift+d'
 /** Send's key as aria-keyshortcuts names it. */
 export const sendKeyNamed = (): string => (isApplePlatform() ? 'Meta+Shift+D' : 'Control+Shift+D')
 
+/**
+ * View › Show Bcc field's key (#254): ⌥⌘B on a Mac, as Apple Mail's View › Bcc Address Field; Ctrl+Alt+B elsewhere,
+ * which neither Mail, Desk, its editor, a text field nor GNOME, KDE or Windows takes. A text field leaves it to the menu.
+ */
+export const BCC_KEY = 'mod+alt+b'
+/** Its key as aria-keyshortcuts names it. */
+export const bccKeyNamed = (): string => (isApplePlatform() ? 'Meta+Alt+B' : 'Control+Alt+B')
+
 /** Commands the menus and keys send; the window in front answers them. */
 export const Commands = {
   compose: 'mail.compose',
   newInvitation: 'mail.newInvitation',
   send: 'mail.send',
   attachFiles: 'mail.attachFiles',
+  bccField: 'mail.bccField',
   openDraft: 'mail.openDraft',
   getMail: 'mail.getMail',
   reply: 'mail.reply',

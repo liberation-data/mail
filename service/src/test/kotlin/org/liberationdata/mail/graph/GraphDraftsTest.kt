@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import org.liberationdata.mail.drafts.DraftUploader
 import org.liberationdata.mail.drafts.readForTest
+import org.liberationdata.mail.gmail.Address
 import org.liberationdata.mail.gmail.Ids
 import org.liberationdata.mail.gmail.OAuthToken
 import org.liberationdata.mail.gmail.OnceOutbox
@@ -228,5 +229,28 @@ class GraphDraftsTest {
         uploader().round()
         assertEquals(listOf("From the phone, edited again"), drafts().map { it.subjectNow })
         assertNotNull(ms.messages["p1"])
+    }
+
+    @Test
+    fun `a draft made in Outlook with a Bcc is read as the page asks, adopted by one still holding it, not by one that dropped it (#254)`() {
+        val made = { id: String, subject: String -> FakeMicrosoft.Msg(id, "F-DRAFTS", subject, Instant.parse("2026-12-01T00:00:00Z"), isRead = true, from = email, isDraft = true, to = listOf("tess@example.com" to null), bcc = listOf("boss@example.com" to "The Boss")) }
+        ms.deliver(made("p1", "Kept Bcc"))
+        ms.deliver(made("p2", "Dropped Bcc"))
+        sync()
+        val listed = store.threads(acct, Place.DRAFTS, 10, null)
+        val phone = listed.associate { t -> t.subject to store.messagesOf(listOf(t.id)).single().also { store.readForTest(it, acct) } }
+        assertEquals(listOf(Address("boss@example.com", "The Boss")), uploader().bccOf(phone.getValue("Kept Bcc")))
+        // The save here holds boss@example.com in Bcc.
+        save(1, subject = "Kept Bcc, edited", open = true, adopt = phone.getValue("Kept Bcc").id)
+        uploader().round(all = true)
+        assertEquals("p1", copy()!!.serverId)
+        assertEquals(listOf("boss@example.com"), ms.messages.getValue("p1").bcc.map { it.first })
+        store.saveDraftIfNewer(
+            DraftNode(id = "d0000000-0000-4000-8000-000000000077", rev = 1, account = acct, kind = "new", route = "new", to = "tess@example.com", bcc = "", subject = "Dropped Bcc, edited", html = "<p>x</p>", open = true, modifiedAt = 0, adopt = phone.getValue("Dropped Bcc").id),
+        )
+        uploader().round(all = true)
+        assertNotEquals("p2", copy("d0000000-0000-4000-8000-000000000077")!!.serverId)
+        assertEquals(listOf("boss@example.com"), ms.messages.getValue("p2").bcc.map { it.first })
+        assertEquals(listOf("Dropped Bcc"), store.threads(acct, Place.DRAFTS, 10, null).map { it.subject })
     }
 }

@@ -1,5 +1,5 @@
 /*
- * The rule a To or Cc field is read by before a message goes (#235): the Mail service's own, mirrored here so Compose
+ * The rule a To, Cc or Bcc field is read by before a message goes (#235): the Mail service's own, mirrored here so Compose
  * can say which entry isn't an address before its window closes. The service's check (Addresses.parse, Outgoing.kt,
  * with Headers.splitList and Headers.mailbox) stays the last word; this one only says it sooner. The two are held
  * together by one table of cases, service/src/test/resources/address-cases.json, that both tests read
@@ -126,11 +126,15 @@ export const notAddressWords = (bad: readonly string[]): string =>
     : `${listed(bad)} aren’t email addresses. Choose people from the list or type whole addresses.`
 
 /**
- * Everyone To and Cc hold together, each once, as the service sends to them (SendRequest.recipients): someone in either
- * is enough, as in Apple Mail (#248). Empty: no one, and the message isn't sent. Read only once neither holds an entry
- * that isn't an address (readField's bad), which is said first.
+ * Everyone To, Cc and Bcc hold together, each once, as the service sends to them (SendRequest.recipients): someone in
+ * any of them is enough, as in Apple Mail (#248, #254). Empty: no one, and the message isn't sent. Read only once none
+ * holds an entry that isn't an address (readField's bad), which is said first.
  */
-export const recipients = (to: string, cc: string): readonly string[] => [...new Set([...readField(to).emails, ...readField(cc).emails])]
+export const recipients = (to: string, cc: string, bcc = ''): readonly string[] =>
+  [...new Set([...readField(to).emails, ...readField(cc).emails, ...readField(bcc).emails])]
 
-/** What Compose says as Send is pressed with no one in To or Cc ([cc]: the Cc field is shown), and what to do about it. */
-export const noOneWords = (cc: boolean): string => `Add someone to send this to, in To${cc ? ' or Cc' : ''}.`
+/** What Compose says as Send is pressed with no one to send to, naming the fields shown, and what to do about it. */
+export const noOneWords = (shown: { readonly cc: boolean; readonly bcc: boolean }): string => {
+  const fields = ['To', ...(shown.cc ? ['Cc'] : []), ...(shown.bcc ? ['Bcc'] : [])]
+  return `Add someone to send this to, in ${fields.length < 2 ? fields.join('') : `${fields.slice(0, -1).join(', ')} or ${fields.at(-1)}`}.`
+}

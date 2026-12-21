@@ -15,6 +15,7 @@ import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 private const val ID = "0b5b1a52-6c6e-4c1f"
@@ -188,6 +189,25 @@ class SendingTest {
     }
 
     @Test
+    fun `Bcc goes to Gmail as a Bcc header, which Gmail sends to, takes out of what it delivers, and keeps in Sent (#254)`() {
+        outbox().send(acct, reply().copy(inReplyTo = null, bcc = "The Boss <boss@example.com>, ana@example.com"))
+        val headers = sentMessage().substringBefore("\r\n\r\n").replace("\r\n ", " ")
+        assertTrue("\r\nBcc: \"The Boss\" <boss@example.com>, ana@example.com\r\n" in "\r\n$headers\r\n")
+        // To Bcc alone: no To at all.
+        outbox().send(acct, reply().copy(to = "", inReplyTo = null, bcc = "boss@example.com"))
+        val alone = sentMessage(1).substringBefore("\r\n\r\n")
+        assertTrue("\r\nBcc: boss@example.com" in "\r\n$alone")
+        assertFalse(alone.contains("\r\nTo:") || alone.startsWith("To:"))
+    }
+
+    @Test
+    fun `a Bcc entry that is not an address sends nothing, and says so (#254)`() {
+        val e = assertFailsWith<SendRefusedException> { outbox().send(acct, reply().copy(bcc = "boss")) }
+        assertEquals("Bcc has something that isn't an email address: boss", e.message)
+        assertTrue(sends.isEmpty())
+    }
+
+    @Test
     fun `a new message goes in no thread`() {
         outbox().send(acct, reply().copy(inReplyTo = null, subject = "Hello"))
         assertEquals(null, sends.single()["threadId"])
@@ -303,7 +323,7 @@ class SendingTest {
             "To has something that isn't an email address: Bo Smith",
             assertFailsWith<SendRefusedException> { box.send(acct, reply().copy(to = "tess@example.org, Bo Smith")) }.message,
         )
-        assertEquals("Add someone to send this to, in To or Cc.", assertFailsWith<SendRefusedException> { box.send(acct, reply().copy(to = " ")) }.message)
+        assertEquals("Add someone to send this to, in To, Cc or Bcc.", assertFailsWith<SendRefusedException> { box.send(acct, reply().copy(to = " ")) }.message)
         // A message of another account's can't be answered from this one.
         assertFailsWith<SendRefusedException> { box.send(acct, reply().copy(inReplyTo = Ids.message(other, "gm9"))) }
         assertFailsWith<SendRefusedException> { box.send(acct, reply().copy(inReplyTo = Ids.message(acct, "nope"))) }
