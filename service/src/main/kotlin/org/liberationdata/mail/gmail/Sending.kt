@@ -81,15 +81,16 @@ fun SendRequest.recipients(): Recipients =
 
 /**
  * The To, Cc and Bcc of [this], each address checked as [recipients] checks them, perhaps no one: for an invitation,
- * whose guests are its To, and which says in its own words that it has no one to invite.
+ * whose guests are its To, and which says in its own words that it has no one to invite. [toNamed] is what the refusal
+ * calls the To field: "Guests" for an invitation, which has no To (#245).
  */
-fun SendRequest.addressed(): Recipients {
+fun SendRequest.addressed(toNamed: String = "To"): Recipients {
     fun read(field: String, which: String): List<Address> = try {
         Addresses.parse(field)
     } catch (e: IllegalArgumentException) {
         throw SendRefusedException("$which has something that isn't an email address: ${e.message?.substringAfter(": ")}")
     }
-    return Recipients(read(to, "To"), cc?.let { read(it, "Cc") }.orEmpty(), bcc?.let { read(it, "Bcc") }.orEmpty())
+    return Recipients(read(to, toNamed), cc?.let { read(it, "Cc") }.orEmpty(), bcc?.let { read(it, "Bcc") }.orEmpty())
 }
 
 /**

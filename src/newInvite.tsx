@@ -3,12 +3,14 @@
  * (a place or a meeting link), the guests (suggested from contacts, as To is), a note, and the account it goes from.
  * GNOME Calendar can't send invitations, so Mail does: Send puts it in the Outbox, where it waits for Undo and goes
  * once, as any message; the service writes the mail and its calendar part (an iTIP REQUEST) from what is set here. As
- * in Compose, Return in a field never sends (#233): Send is its button, Message › Send and its key (#234).
+ * in Compose, Return in a field never sends (#233): Send is its button, Message › Send and its key (#234). A guest that
+ * isn't an address is said beside Guests before Send closes the window, by Compose's own rule (addresses.ts, #245).
  */
 import { useEffect, useId, useRef, useState } from 'react'
 import { formatShortcut } from '@liberation-data/desk'
 import { Button, Checkbox, PopUpButton, TextField, useCommand, useDesk, useWindowId, useWindowNote, useWindowRoute } from '@liberation-data/desk/react'
 import { AddressField } from './addressField'
+import { entryEnd, notAddressWords, readField } from './addresses'
 import { canSendFrom, useAccounts } from './accounts'
 import { Icon } from './icons'
 import { outbox, takenBack } from './outbox'
@@ -65,12 +67,16 @@ export function moveStart(form: InviteForm, start: string): InviteForm {
   return { ...form, start, end: asTime(Math.min(now + (end - was), 23 * 60 + 59)) }
 }
 
-/** What stops it going, by field, in words beside the field: nothing to call it, no guests, an end not after its start, no day. */
+/**
+ * What stops it going, by field, in words beside the field: nothing to call it, a guest that isn't an address (read by
+ * the service's rule, as Compose's To is), no guests (nothing typed, or commas alone), an end not after its start, no day.
+ */
 export function formProblems(f: InviteForm): { readonly summary?: string; readonly date?: string; readonly start?: string; readonly end?: string; readonly lastDay?: string; readonly guests?: string } {
   const out: Record<string, string> = {}
   if (!f.summary.trim()) out.summary = 'Add what the meeting is.'
-  // As Compose: an empty field is said here; an entry that isn't an address is said by the service, from the Outbox.
-  if (!f.guests.trim()) out.guests = 'Add someone to invite.'
+  const guests = readField(f.guests)
+  if (guests.bad.length) out.guests = notAddressWords(guests.bad)
+  else if (!guests.emails.length) out.guests = 'Add someone to invite.'
   if (!/^\d{4}-\d{2}-\d{2}$/.test(f.date)) out.date = 'Choose the day.'
   if (f.allDay) {
     if (f.lastDay && /^\d{4}-\d{2}-\d{2}$/.test(f.lastDay) && f.lastDay < f.date) out.lastDay = 'The last day is before the first. Choose a later one.'
@@ -122,9 +128,34 @@ export function NewInvitation() {
   const [shown, setShown] = useState<ReturnType<typeof formProblems>>({})
   // Errors are said once Send is pressed, and lifted as each is put right (HIG §6, Text input).
   const [pressed, setPressed] = useState(false)
+  /*
+   * The guests that weren't addresses as Send was last pressed, and how many times it has been (#245): as in Compose,
+   * what is said beside Guests names only those still there, so an entry being typed isn't called wrong mid-word, and
+   * the keyboard goes to the end of the first, so the list of people comes for it again.
+   */
+  const [notAddresses, setNotAddresses] = useState<{ readonly bad: readonly string[]; readonly told: number }>({ bad: [], told: 0 })
   useEffect(() => {
-    if (pressed) setShown(formProblems(form))
-  }, [form, pressed])
+    if (!pressed) return
+    const { guests, ...rest } = formProblems(form)
+    const bad = readField(form.guests).bad
+    const still = notAddresses.bad.filter(entry => bad.includes(entry))
+    // Lifted for good, as Compose's: one changed, then typed back, isn't said again until Send is pressed.
+    if (still.length < notAddresses.bad.length) setNotAddresses(was => ({ ...was, bad: still }))
+    setShown(still.length ? { ...rest, guests: notAddressWords(still) } : bad.length ? rest : { ...rest, ...(guests ? { guests } : {}) })
+  }, [form, pressed, notAddresses.bad])
+  const guestsField = useRef<HTMLInputElement>(null)
+  const [said, setSaid] = useState('')
+  useEffect(() => {
+    const input = guestsField.current
+    const entry = notAddresses.bad[0]
+    if (!notAddresses.told || !input || entry === undefined) return
+    // The keyboard there already (Send's key pressed in the field): no focus to read the field's words with, so said.
+    setSaid(document.activeElement === input ? notAddressWords(notAddresses.bad) : '')
+    input.focus()
+    const end = entryEnd(input.value, entry)
+    input.setSelectionRange(end, end)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [notAddresses.told])
   useWindowNote(form.summary.trim() || undefined)
   const sendId = useRef(restored?.message.sendId ?? crypto.randomUUID())
   const accounts = useAccounts()
@@ -147,6 +178,8 @@ export function NewInvitation() {
     setPressed(true)
     const problems = formProblems(form)
     setShown(problems)
+    const bad = readField(form.guests).bad
+    if (bad.length) setNotAddresses(was => ({ bad, told: was.told + 1 }))
     if (Object.keys(problems).length) return
     playSound('sent')
     takenBack.delete(sendId.current)
@@ -201,13 +234,14 @@ export function NewInvitation() {
         </div>
         <Checkbox label="All day" checked={form.allDay} onChange={on => set('allDay', on)} />
         <TextField label="Where" value={form.location} onChange={e => set('location', e.target.value)} placeholder="A place, or a meeting link" />
-        <AddressField label="Guests" value={form.guests} onChange={v => set('guests', v)} placeholder="name@example.com" error={shown.guests} />
+        <AddressField ref={guestsField} label="Guests" value={form.guests} onChange={v => set('guests', v)} placeholder="name@example.com" error={shown.guests} />
         <div className="desk-field invite-note">
           <label htmlFor={noteId} className="desk-label">Note</label>
           <textarea id={noteId} className="desk-input" rows={4} value={form.note} onChange={e => set('note', e.target.value)} />
         </div>
       </div>
       <div className="compose-foot">
+        <span className="visually-hidden" role="status">{said}</span>
         <span className="grow" />
         <Button onClick={close}>Cancel</Button>
         {/* As Compose's: no default button, Return doesn't press it (#230, HIG §6); its key said where it is pressed. */}

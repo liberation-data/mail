@@ -176,7 +176,9 @@ class ApiOrganisedTest {
         assertEquals(400 to mapOf<String, Any?>("error" to "Add someone to invite."), invite("refused-0000000-2", to = "ada.lovelace@example.org"))
         assertEquals("Add what the meeting is, so nothing was sent.", invite("refused-0000000-3", event = meeting.replace("\"Planning\"", "\"  \""))  .second["error"])
         assertEquals("The meeting ends before it starts, so nothing was sent.", invite("refused-0000000-4", event = meeting.replace("\"09:00\"", "\"07:30\"")).second["error"])
-        assertEquals("To has something that isn't an email address: bo", invite("refused-0000000-5", to = "bo").second["error"])
+        // Named as the window names it: an invitation has Guests, not To (#245).
+        assertEquals("Guests has something that isn't an email address: bo", invite("refused-0000000-5", to = "bo").second["error"])
+        assertEquals("Guests has something that isn't an email address: Bo Smith", invite("refused-0000000-12", to = "ada@example.com, Bo Smith").second["error"])
         assertEquals(400, invite("refused-0000000-6", extra = ""","calendarMethod":"REQUEST"""").first)
         assertEquals(400, invite("refused-0000000-7", extra = ""","calendarFile":true""").first)
         assertEquals(400, invite("refused-0000000-8", extra = ""","inReplyTo":"$acct:m:x"""").first)

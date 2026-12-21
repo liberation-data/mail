@@ -57,6 +57,13 @@ describe('the meeting as it is set', () => {
     expect(formProblems({ ...f, summary: 'x', guests: 'bo@example.net', end: '07:00', start: '08:00' })).toEqual({ end: 'It ends before it starts. Choose a later time.' })
     expect(formProblems({ ...f, summary: 'x', guests: 'bo@example.net', allDay: true, date: '2026-12-22', lastDay: '2026-12-21' })).toEqual({ lastDay: 'The last day is before the first. Choose a later one.' })
   })
+  it('reads Guests by Compose’s rule: an entry that isn’t an address named, commas alone no one (#245)', () => {
+    const f = { ...startingForm(new Date(2026, 11, 21, 7, 0)), summary: 'x' }
+    expect(formProblems({ ...f, guests: 'Sushila Rao <sushila.rao@example.com>, bo' })).toEqual({ guests: '“bo” isn’t an email address. Choose someone from the list or type a whole address.' })
+    expect(formProblems({ ...f, guests: 'te, bo@example' })).toEqual({ guests: '“te” and “bo@example” aren’t email addresses. Choose people from the list or type whole addresses.' })
+    expect(formProblems({ ...f, guests: ' , ' })).toEqual({ guests: 'Add someone to invite.' })
+    expect(formProblems({ ...f, guests: 'Sushila Rao <sushila.rao@example.com>; bo@example.net,' })).toEqual({})
+  })
   it('goes to the service as its fields and the zone it is set in', () => {
     const f = { ...startingForm(new Date(2026, 11, 21, 7, 0)), summary: ' Planning ', date: '2026-12-22', start: '08:00', end: '09:00', location: ' Room 4 ' }
     expect(eventOf(f, 'Australia/Sydney')).toEqual({ summary: 'Planning', date: '2026-12-22', start: '08:00', end: '09:00', zone: 'Australia/Sydney', location: 'Room 4' })
@@ -199,6 +206,70 @@ describe('New Invitation, in its window', () => {
     expect(outbox.items).toHaveLength(0)
     press(form(), 'Cancel')
     expect(document.querySelectorAll('form.new-invite')).toHaveLength(0)
+    expect(outbox.items).toHaveLength(0)
+  })
+
+  const said = (input: HTMLInputElement) => (input.getAttribute('aria-describedby')?.split(' ') ?? []).map(id => document.getElementById(id)?.textContent ?? '').join(' ')
+
+  it('a guest that isn’t an address: said beside Guests, the window open, the keyboard at the end of it (#245)', async () => {
+    const form = open()
+    fill(form())
+    type(form(), 'Guests', 'bo, Sushila Rao <sushila.rao@example.com>')
+    press(form(), 'Send')
+    const guests = field(form(), 'Guests')
+    await waitFor(() => expect(said(guests)).toBe('“bo” isn’t an email address. Choose someone from the list or type a whole address.'))
+    expect(guests.getAttribute('aria-invalid')).toBe('true')
+    expect(document.activeElement).toBe(guests)
+    expect(guests.selectionStart).toBe(2)
+    expect(outbox.items).toHaveLength(0)
+    expect(document.querySelectorAll('form.new-invite')).toHaveLength(1)
+    // Another entry being typed isn't called wrong mid-word; the one named stays until it is changed.
+    type(form(), 'Guests', 'bo, Sushila Rao <sushila.rao@example.com>, ta')
+    expect(said(field(form(), 'Guests'))).toBe('“bo” isn’t an email address. Choose someone from the list or type a whole address.')
+    type(form(), 'Guests', 'bo@example.net, Sushila Rao <sushila.rao@example.com>, ta')
+    await waitFor(() => expect(field(form(), 'Guests').getAttribute('aria-invalid')).toBeNull())
+    expect(form().querySelector('.desk-error')).toBeNull()
+    // Sent again, the one now named is "ta"; put right, it goes.
+    press(form(), 'Send')
+    await waitFor(() => expect(said(field(form(), 'Guests'))).toContain('“ta” isn’t an email address.'))
+    type(form(), 'Guests', 'bo@example.net, Sushila Rao <sushila.rao@example.com>')
+    press(form(), 'Send')
+    await waitFor(() => expect(outbox.items).toHaveLength(1))
+    expect(outbox.items[0]!.message.to).toBe('bo@example.net, Sushila Rao <sushila.rao@example.com>')
+  })
+
+  it('Send’s key pressed in Guests itself, with no focus to move: what is wrong is read out (#245)', async () => {
+    const form = open()
+    fill(form())
+    type(form(), 'Guests', 'bo')
+    const guests = field(form(), 'Guests')
+    guests.focus()
+    act(() => void fireEvent.keyDown(guests, { key: 'D', code: 'KeyD', ctrlKey: true, shiftKey: true }))
+    await waitFor(() => expect([...form().querySelectorAll('[role=status]')].map(s => s.textContent)).toContain('“bo” isn’t an email address. Choose someone from the list or type a whole address.'))
+    expect(document.activeElement).toBe(guests)
+    expect(outbox.items).toHaveLength(0)
+  })
+
+  it('a named guest changed, then typed back: not said again until Send is pressed, as in Compose', async () => {
+    const form = open()
+    fill(form())
+    type(form(), 'Guests', 'bo')
+    press(form(), 'Send')
+    await waitFor(() => expect(field(form(), 'Guests').getAttribute('aria-invalid')).toBe('true'))
+    type(form(), 'Guests', 'b')
+    await waitFor(() => expect(field(form(), 'Guests').getAttribute('aria-invalid')).toBeNull())
+    type(form(), 'Guests', 'bo')
+    await new Promise(r => setTimeout(r, 20))
+    expect(field(form(), 'Guests').getAttribute('aria-invalid')).toBeNull()
+    expect(form().querySelector('.desk-error')).toBeNull()
+  })
+
+  it('commas alone in Guests, someone taken then deleted: no one to invite, said beside it', async () => {
+    const form = open()
+    fill(form())
+    type(form(), 'Guests', ' , ')
+    press(form(), 'Send')
+    expect(await within(form()).findByText('Add someone to invite.')).toBeTruthy()
     expect(outbox.items).toHaveLength(0)
   })
 
