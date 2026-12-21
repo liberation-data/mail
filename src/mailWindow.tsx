@@ -12,6 +12,7 @@ import {
   useCommand,
   useDesk,
   useDeskEvent,
+  useLook,
   useToast,
   useWindowNote,
   useWindowRoute,
@@ -174,6 +175,7 @@ export function MailWindow({
   const accounts = useAccounts()
   const signedIn = (accounts?.accounts ?? []).filter(hasSignIn).map(a => a.email)
   const desk = useDesk()
+  const look = useLook()
   const toast = useToast()
   const labels = useMemo(() => accountLabels(signedIn), [signedIn.join(',')])
   // A change Gmail refused is already back as it was: say so.
@@ -717,10 +719,14 @@ export function MailWindow({
         <Button icon={<Icon name="compose" />} onClick={newMessage}>
           <span className="new-message-label">New message</span>
         </Button>
-        {/* Quieter than New message, which stays the main one; its icon alone, as in Apple Mail's toolbar, on every look:
-            the narrowest sidebar has no room for a word beside New message (HIG §2, Icons). Named, with a tooltip. */}
+        {/* A button as New message is, its height and edge (#268). On a Mac its icon alone, as in Apple Mail's toolbar; on
+            GNOME and Windows, where buttons carry words, "Invite" beside it where the row has room (mail.css hides the word
+            in a narrow sidebar, so New message keeps its own). Named, with a tooltip, in every look: "Invite" where that word can
+            show, so the name starts with what is seen (WCAG 2.5.3), shown or hidden; "New invitation" on a Mac. */}
         {onInvite && (
-          <Button intent="quiet" className="new-invite-button" icon={<Icon name="calendar" />} aria-label="New invitation" title="New invitation" onClick={() => { theirs(); onInvite() }} />
+          <Button className="new-invite-button" icon={<Icon name="calendar" />} aria-label={look === 'mac' ? 'New invitation' : 'Invite'} title="New invitation" onClick={() => { theirs(); onInvite() }}>
+            {look !== 'mac' && <span className="new-invite-label">Invite</span>}
+          </Button>
         )}
       </div>
       <Sidebar
