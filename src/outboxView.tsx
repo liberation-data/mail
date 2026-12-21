@@ -21,10 +21,6 @@ export const cameBackWords = (messages: number): string =>
     : `Mail’s window stopped and opened again. ${messages} messages you had sent may not have gone, so they’re open again. Sending them won’t send them twice.`
 
 /**
- * Tells what happens to each message: going (with Undo), sent, or not sent (with Edit). One for the app, inside its
- * DeskShell, so it is heard whichever window is in front and after the Compose window has gone.
- */
-/**
  * What is said once an invitation sent from Mail has gone, with Add to calendar beside it (#238); null for any other
  * message, and where there is nothing to add it with (a browser tab).
  */
@@ -33,6 +29,10 @@ export function invitationSentWords(item: Queued, organised: string | undefined,
   return `Invitation sent to ${item.toShown}. Add to calendar ${ADD_TO_CALENDAR_HELP.charAt(0).toLowerCase()}${ADD_TO_CALENDAR_HELP.slice(1)}`
 }
 
+/**
+ * Tells what happens to each message: going (with Undo), sent, or not sent (with Edit). One for the app, inside its
+ * DeskShell, so it is heard whichever window is in front and after the Compose window has gone.
+ */
 export function OutboxToasts() {
   const toast = useToast()
   useEffect(

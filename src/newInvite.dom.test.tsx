@@ -38,6 +38,12 @@ describe('the meeting as it is set', () => {
   it('starts at the next whole hour for an hour; late at night, at 9 the next morning', () => {
     expect(startingForm(new Date(2026, 11, 21, 14, 20))).toMatchObject({ date: '2026-12-21', start: '15:00', end: '16:00', allDay: false })
     expect(startingForm(new Date(2026, 11, 21, 23, 30))).toMatchObject({ date: '2026-12-22', start: '09:00', end: '10:00' })
+    // The month's last night: the next month's first morning, not a month on.
+    expect(startingForm(new Date(2026, 11, 31, 23, 30))).toMatchObject({ date: '2027-01-01', start: '09:00', end: '10:00' })
+    expect(startingForm(new Date(2026, 10, 30, 23, 5))).toMatchObject({ date: '2026-12-01', start: '09:00' })
+    // An hour from 11 pm would end at midnight, before its start on the clock: the next morning instead.
+    expect(startingForm(new Date(2026, 11, 21, 22, 30))).toMatchObject({ date: '2026-12-22', start: '09:00', end: '10:00' })
+    expect(formProblems({ ...startingForm(new Date(2026, 11, 21, 22, 30)), summary: 'x', guests: 'bo@example.net' })).toEqual({})
   })
   it('a new start keeps its length; an end that would pass midnight stops before it', () => {
     const f = { ...startingForm(new Date(2026, 11, 21, 7, 0)), start: '08:00', end: '09:30' }

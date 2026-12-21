@@ -184,4 +184,27 @@ class ApiOrganisedTest {
         assertEquals(200, invite("refused-0000000-10", event = """{"summary":"Picnic","date":"2026-12-26","endDate":"2026-12-27","allDay":true}""").first)
         assertTrue("DTSTART;VALUE=DATE:20261226\r\nDTEND;VALUE=DATE:20261228\r\n" in sent.single().second.calendar!!)
     }
+
+    @Test
+    fun `a guest typed twice, in another case, is invited once`() {
+        val (status, body) = invite("twice-00000000-1", to = "Bo <bo@example.net>, BO@Example.net, sushila.rao@example.com")
+        assertEquals(200, status, body.toString())
+        val request = sent.single().second
+        assertEquals("\"Bo\" <bo@example.net>, sushila.rao@example.com", request.to)
+        val invite = assertNotNull(Invitation.read(request.calendar!!.toByteArray(), ZoneId.of("UTC")))
+        assertEquals(listOf("ada.lovelace@example.org", "bo@example.net", "sushila.rao@example.com"), invite.attendees.map { it.party.email })
+    }
+
+    @Test
+    fun `changed after a try that went - not sent again, and the event kept as it went`() {
+        val sendId = "edited-0000000-1"
+        assertEquals(200, invite(sendId).first)
+        val eventId = OrganisedEventNode.idOf(acct, "$sendId@example.org")
+        val went = assertNotNull(store.organisedEvent(eventId))
+        // Taken back from the Outbox's failed list and its time changed, then sent again with the same send id.
+        val (status, body) = invite(sendId, event = meeting.replace("\"08:00\"", "\"07:00\""), extra = ""","retry":true""")
+        assertEquals(200 to mapOf<String, Any?>("id" to "sent1", "already" to true), status to body)
+        assertEquals(1, sent.size)
+        assertEquals(went, store.organisedEvent(eventId))
+    }
 }

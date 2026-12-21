@@ -37,15 +37,12 @@ const pad = (n: number) => String(n).padStart(2, '0')
 const dateText = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
 const timeText = (d: Date) => `${pad(d.getHours())}:${pad(d.getMinutes())}`
 
-/** A new meeting starts at the next whole hour, for an hour; past 11 pm, at 9 the next morning. */
+/** A new meeting starts at the next whole hour, for an hour; one that wouldn't end by midnight (from 10 pm), at 9 the next morning. */
 export function startingForm(now: Date = new Date()): InviteForm {
-  const start = new Date(now)
+  let start = new Date(now)
   start.setMinutes(0, 0, 0)
   start.setHours(start.getHours() + 1)
-  if (start.getDate() !== now.getDate() || start.getHours() === 0) {
-    start.setDate(now.getDate() + 1)
-    start.setHours(9)
-  }
+  if (start.getDate() !== now.getDate() || start.getHours() >= 23) start = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 9)
   const end = new Date(start.getTime() + 3_600_000)
   return { summary: '', allDay: false, date: dateText(start), start: timeText(start), end: timeText(end), lastDay: dateText(start), location: '', guests: '', note: '' }
 }

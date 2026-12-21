@@ -152,6 +152,7 @@ object Zones {
     /** "AEDT" at [at], as TZNAME has it; "UTC+0530" when Java knows no name. */
     fun shortName(zone: ZoneId, at: Instant): String = name(zone, zone.rules.isDaylightSavings(at))
 
+    /** [zone]'s VTIMEZONE lines for an event at [around], checked against Java's rules for the years about it. */
     fun vtimezone(zone: ZoneId, around: Instant): List<String> = vtimezone(zone, zone.rules, around)
 
     /** As above, from [rules] given: the tests try a zone's rules as a newer tzdata has them. */
