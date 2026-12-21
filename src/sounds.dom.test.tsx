@@ -27,28 +27,32 @@ describe('the app’s sounds', () => {
     const { outbox, UNDO_SECONDS } = await import('./outbox')
     const { SOUND_GAP } = await import('./sounds')
     render(<App />)
-    const write = (to = 'tess@example.org') => {
+    const pass = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms))
+    /** A message to [to], with a subject and words, so nothing is asked before it goes. */
+    const write = async (to = 'tess@example.org') => {
       let id = ''
       act(() => void (id = desk.openInstance('compose', { route: 'new' })))
       const form = document.querySelector<HTMLElement>(`[data-desk-window="${id}"] form.compose`)!
       fireEvent.change(within(form).getByLabelText('To'), { target: { value: to } })
+      fireEvent.change(within(form).getByLabelText('Subject'), { target: { value: 'Saturday' } })
+      form.querySelector('.ProseMirror p')!.textContent = 'See you then'
+      await pass(50)
       return form
     }
     expect(played).toEqual([])
     vi.useFakeTimers()
-    const pass = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms))
     // Refused at once: none.
-    fireEvent.submit(write(''))
+    fireEvent.submit(await write(''))
     expect(played).toEqual([])
     // Two at once: one sound.
-    fireEvent.submit(write())
+    fireEvent.submit(await write())
     expect(played).toHaveLength(1)
     expect(played[0]).toContain('sent')
-    fireEvent.submit(write())
+    fireEvent.submit(await write())
     await pass(UNDO_SECONDS * 1000 + SOUND_GAP.sent)
     expect(outbox.items).toEqual([])
     expect(played).toHaveLength(1)
-    fireEvent.submit(write())
+    fireEvent.submit(await write())
     expect(played).toHaveLength(2)
     await pass(SOUND_GAP.sent)
     act(() => void outbox.takeBack(outbox.items[0]!.message.sendId))
@@ -71,6 +75,7 @@ describe('the app’s sounds', () => {
     act(() => void (id = desk.openInstance('compose', { route: 'new' })))
     const form = document.querySelector<HTMLElement>(`[data-desk-window="${id}"] form.compose`)!
     fireEvent.change(within(form).getByLabelText('To'), { target: { value: 'tess@example.org' } })
+    fireEvent.change(within(form).getByLabelText('Subject'), { target: { value: 'The lease' } })
     fireEvent.change(form.querySelector('input[type=file]')!, { target: { files: [new File(['x'], 'a.pdf')] } })
     fireEvent.submit(form)
     expect(outbox.items).toHaveLength(0)

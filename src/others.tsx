@@ -298,6 +298,19 @@ function ForwardedText({ noText, files, waiting, onLoad, onWait, onSend }: { rea
   )
 }
 
+/** What a message lacks, asked about before it goes: a subject, words of the person's own, or both. */
+type Blank = 'subject' | 'nothing' | 'empty'
+
+/** What it lacks, with no subject in [about] and [nothing] written; null: it lacks neither. */
+export const blankness = (about: string, nothing: boolean): Blank | null =>
+  nothing ? (about.trim() ? 'nothing' : 'empty') : about.trim() ? null : 'subject'
+
+/** The question, as Apple Mail asks of a missing subject. */
+export const blankWords = (blank: Blank): string =>
+  blank === 'empty' ? 'Send this message with no subject and nothing written?'
+    : blank === 'nothing' ? 'Send this message with nothing written?'
+      : 'This message has no subject. Send it anyway?'
+
 export function Compose() {
   const [route] = useWindowRoute()
   const id = useWindowId()
@@ -729,10 +742,20 @@ export function Compose() {
   const room = limitWords(rows, limit, from)
   // "See attached" with no file on it: asked before it goes. Send anyway answers it for this message, taken back too.
   const [asking, setAsking] = useState(false)
+  const [blankAsked, setBlankAsked] = useState<Blank | null>(null)
   /** Whether the person's own words speak of a file, a new message's subject among them. */
   const speaks = (about: string, doc: Parameters<typeof ownWords>[0]) => speaksOfFiles(`${mode === 'new' ? about : ''}\n${ownWords(doc)}`)
   const [before] = useState(() => Boolean(restored && !restored.message.attachments && speaks(restored.message.subject, fromHTML(restored.message.html))))
   const answered = useRef(before)
+  /*
+   * A message with no subject, or nothing written, is asked about before it goes (#230), Cancel the default: one press
+   * can't send an empty message. What a reply quotes was written by someone else; a forward's message is what it sends.
+   * Sent anyway, the answer holds for this message, taken back too.
+   */
+  const blankOf = (about: string, doc: Parameters<typeof ownWords>[0], withFiles: boolean) =>
+    blankness(about, mode !== 'forward' && !withFiles && !ownWords(doc).trim())
+  const [blankBefore] = useState(() => Boolean(restored && blankOf(restored.message.subject, fromHTML(restored.message.html), Boolean(restored.message.attachments?.length))))
+  const answeredBlank = useRef(blankBefore)
   const dontSend = () => {
     setWaiting(false)
     body.current?.focus()
@@ -778,6 +801,11 @@ export function Compose() {
       return
     }
     if (room?.over) return refuse(`Not sent. ${room.words}`)
+    const blank = body.current ? blankOf(subject, body.current.view.state.doc, files.rows.length > 0) : null
+    if (blank && !answeredBlank.current) {
+      setBlankAsked(blank)
+      return
+    }
     if (!files.rows.length && !answered.current && body.current && speaks(subject, body.current.view.state.doc)) {
       setAsking(true)
       return
@@ -831,6 +859,11 @@ export function Compose() {
       onSubmit={e => {
         e.preventDefault()
         send()
+      }}
+      // Return in a field never sends (#230), though Send is the form's own button: the browser would press it. Send is
+      // its button, nothing else.
+      onKeyDown={e => {
+        if (e.key === 'Enter' && e.target instanceof HTMLInputElement && !e.nativeEvent.isComposing && e.keyCode !== 229) e.preventDefault()
       }}
     >
       <div className="compose-fields">
@@ -995,6 +1028,36 @@ export function Compose() {
               }}
             >
               Send anyway
+            </Button>
+          </>
+        }
+      />
+      <Sheet
+        open={blankAsked !== null}
+        onDismiss={() => setBlankAsked(null)}
+        title={blankAsked === 'subject' ? 'No subject' : 'Nothing written'}
+        description={blankWords(blankAsked ?? 'empty')}
+        actions={
+          <>
+            {/* First, so focus starts on it, and the default: Return cancels. */}
+            <Button
+              intent="default"
+              onClick={() => {
+                setBlankAsked(null)
+                setWaiting(false)
+                body.current?.focus()
+              }}
+            >
+              Cancel
+            </Button>
+            <Button
+              onClick={() => {
+                answeredBlank.current = true
+                setBlankAsked(null)
+                send(goWithout.current)
+              }}
+            >
+              Send
             </Button>
           </>
         }
