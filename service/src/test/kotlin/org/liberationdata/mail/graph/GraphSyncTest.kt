@@ -147,6 +147,28 @@ class GraphSyncTest {
     }
 
     @Test
+    fun `a folder that goes with its mail moved to another Mail syncs keeps that mail, moved (#209)`() {
+        ms.deliver(msg("m1"))
+        ms.deliver(msg("a1", "F-ARCHIVE"))
+        sync()
+        ms.folders.remove("archive")
+        ms.messages["a1"]!!.folder = "F-TRASH"
+        sync()
+        assertEquals(setOf("m1", "a1"), held())
+        assertTrue(Gmail.TRASH in labels("a1")!!)
+    }
+
+    @Test
+    fun `a mailbox whose folders all give 404 loses nothing here, and the round fails`() {
+        ms.deliver(msg("m1"))
+        ms.deliver(msg("a1", "F-ARCHIVE"))
+        sync()
+        ms.folders.clear()
+        assertFailsWith<GraphException> { sync() }
+        assertEquals(setOf("m1", "a1"), held())
+    }
+
+    @Test
     fun `a 429 is waited out as Retry-After says, the whole pool paused, and the round goes on`() {
         ms.deliver(msg("m1"))
         ms.throttle.set(1)

@@ -34,7 +34,7 @@ import java.time.format.DateTimeFormatter
  *  - a message `@removed` from the folder (deleted, or moved out) is asked for by itself: gone, it is deleted; in another
  *    folder Mail syncs, it is moved there; in one it doesn't, it is taken off this computer.
  *
- * Nothing is taken for gone on one listing (#209): when Graph no longer knows a delta link (410 Gone,
+ * Nothing is taken for gone on one listing (#209), nor on a folder's 404: when Graph no longer knows a delta link (410 Gone,
  * `syncStateNotFound`), the folder is listed again, and what was stored but not listed then is asked for by itself
  * before it is deleted. While a first listing takes long, the Inbox's newest messages are looked at when [Looks] says so.
  */
@@ -82,14 +82,18 @@ class GraphSync(
             progress.phase = "folders"
             val folders = FolderRole.entries.associateWith { graph.folder(it) }
             check()
+            // Every mailbox has an Inbox: without one Graph isn't answering for this mailbox (not one with mail, or
+            // not reachable now), and nothing is taken for gone on that.
+            if (folders[FolderRole.INBOX] == null) throw GraphException(404, "", "Graph gave no Inbox for this account")
             val states = store.folders(account).associateBy { it.role }
             val held = held()
-            // A folder the account no longer has (Graph said 404): its messages go too, as an IMAP folder's do.
+            val synced = folders.mapNotNull { (role, f) -> f?.let { it.id to role } }.toMap()
+            // A folder the account no longer has (Graph said 404): its messages are each asked for by themselves (#209),
+            // and go only when gone or in a folder Mail doesn't sync (a deleted folder's mail is in Deleted Items).
             for ((role, f) in folders) if (f == null && (states[role.id] != null || held[role] != null)) {
-                write { store.deleteMessages(held[role].orEmpty().map { it.id }, forget) }
+                confirm(held[role].orEmpty(), synced)
                 states[role.id]?.let { write { store.deleteFolder(it.id) } }
             }
-            val synced = folders.mapNotNull { (role, f) -> f?.let { it.id to role } }.toMap()
             val inbox = folders[FolderRole.INBOX]
             var total = 0L
             var complete = true
