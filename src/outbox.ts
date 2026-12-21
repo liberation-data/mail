@@ -53,9 +53,17 @@ export interface Queued {
 /**
  * What happened to a message, for the window that shows the Outbox to tell: taken back is Undo Send or Edit. `already`,
  * with sent: an earlier try had sent it, and this one only found that out; `draft`: what was changed since is kept in it;
- * `organised`: an invitation sent from Mail, the event the service keeps for it (its calendar copy, #238).
+ * `organised`: an invitation sent from Mail, the event the service keeps for it (its calendar copy, #238); `answered`: an
+ * invitation answered yes or maybe, the event to hand to the calendar app now that the answer has gone (#289).
  */
-export type OutboxEvent = { readonly kind: 'added' | 'again' | 'sent' | 'failed' | 'held' | 'taken'; readonly item: Queued; readonly already?: boolean; readonly draft?: Draft; readonly organised?: string }
+export type OutboxEvent = {
+  readonly kind: 'added' | 'again' | 'sent' | 'failed' | 'held' | 'taken'
+  readonly item: Queued
+  readonly already?: boolean
+  readonly draft?: Draft
+  readonly organised?: string
+  readonly answered?: string
+}
 
 type Send = (message: Outgoing) => Promise<SendResult>
 
@@ -96,7 +104,7 @@ export function createOutbox({ send = sendMessage as Send, now = () => Date.now(
     if (!current) return
     if (result.sent) {
       remove(sendId)
-      watchers.forEach(w => w({ kind: 'sent', item: current, ...(result.already ? { already: true } : {}), ...(result.draft ? { draft: result.draft } : {}), ...(result.event ? { organised: result.event } : {}) }))
+      watchers.forEach(w => w({ kind: 'sent', item: current, ...(result.already ? { already: true } : {}), ...(result.draft ? { draft: result.draft } : {}), ...(result.event ? { organised: result.event } : {}), ...(result.calendar ? { answered: result.calendar } : {}) }))
       return
     }
     if (result.locked && !current.anyway) {

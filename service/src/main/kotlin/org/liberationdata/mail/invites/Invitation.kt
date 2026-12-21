@@ -63,6 +63,8 @@ data class Invitation(
     /** The event's own lines, and the calendar's VTIMEZONEs by TZID: what a reply repeats. */
     val event: Component,
     val timezones: Map<String, Component>,
+    /** The whole calendar it came in: what its PUBLISH copy repeats ([Publish]). */
+    val calendar: Component,
 ) {
     val allDay: Boolean get() = start.date != null
     val organizerParty: Party? get() = organizer?.let(::party)
@@ -109,6 +111,7 @@ data class Invitation(
                 recurring = event.first("RRULE") != null || event.first("RDATE") != null,
                 event = event,
                 timezones = zones,
+                calendar = cal,
             )
         }
 

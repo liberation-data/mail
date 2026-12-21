@@ -6,11 +6,14 @@ import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
-/** An answer to an invitation: its PARTSTAT, the word the API and the store use, and how the reply says it. */
-enum class Answer(val partstat: String, val json: String, val subject: String, val says: String) {
-    ACCEPTED("ACCEPTED", "accepted", "Accepted", "has accepted"),
-    TENTATIVE("TENTATIVE", "tentative", "Maybe", "may attend"),
-    DECLINED("DECLINED", "declined", "Declined", "has declined");
+/**
+ * An answer to an invitation: its PARTSTAT, the word the API and the store use, how the reply says it, and how the
+ * person's own calendar copy says it to them ([Invites.publishAnswered]).
+ */
+enum class Answer(val partstat: String, val json: String, val subject: String, val says: String, val yours: String) {
+    ACCEPTED("ACCEPTED", "accepted", "Accepted", "has accepted", "You accepted."),
+    TENTATIVE("TENTATIVE", "tentative", "Maybe", "may attend", "You said maybe."),
+    DECLINED("DECLINED", "declined", "Declined", "has declined", "You declined.");
 
     companion object {
         fun of(json: String?): Answer? = entries.firstOrNull { it.json == json }

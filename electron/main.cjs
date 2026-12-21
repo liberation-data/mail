@@ -794,7 +794,8 @@ ipcMain.handle('mail:open-file', async (event, id, name) => {
   }
 });
 
-// Add to calendar (#238): an invitation sent from Mail, its PUBLISH copy opened with the system's calendar app.
+// Add to calendar: an invitation sent from Mail (#238), or one answered yes or maybe (#289), its PUBLISH copy opened
+// with the system's calendar app.
 ipcMain.handle('mail:add-to-calendar', async (event, id) => {
   if (!fromPage(event)) return null;
   try {

@@ -23,6 +23,7 @@ import org.liberationdata.mail.gmail.NotSentException
 import org.liberationdata.mail.gmail.Outbox
 import org.liberationdata.mail.gmail.SendRefusedException
 import org.liberationdata.mail.invites.Invites
+import org.liberationdata.mail.invites.ProviderCalendar
 import org.liberationdata.mail.gmail.SendRequest
 import org.liberationdata.mail.gmail.SendTooSlowException
 import org.liberationdata.mail.gmail.SendUncertainException
@@ -326,6 +327,9 @@ class ApiServer(
     private fun contentOf(account: String?): ContentFetcher? = if (accounts != null) account?.let { accounts.run(it)?.content } else content
     private fun outboxOf(account: String): Outbox? = if (accounts != null) accounts.run(account)?.outbox else outbox
     private fun engineOf(account: String?): MailSync? = if (accounts != null) account?.let { accounts.run(it)?.engine } else sync
+    /** The account with the address [email]: of those signed in, or (with no [accounts]) the one shown, whatever its provider; else a Gmail one. */
+    private fun accountByAddress(email: String): String =
+        accounts?.idOf(email) ?: shown().firstOrNull { Ids.emailOf(it) == email.trim().lowercase() } ?: Ids.account(email)
     /** The addresses of the accounts shown: each is "me". */
     private fun mine(ids: Set<String>): List<String> = ids.map(Ids::emailOf)
 
@@ -339,6 +343,7 @@ class ApiServer(
         },
         addresses = { account -> runCatching { outboxOf(account)?.addresses(account) }.getOrNull() ?: setOf(Ids.emailOf(account)) },
         onDisk = { a -> a.localPath?.let { files?.file(it) } },
+        ownCalendar = { account -> ProviderCalendar.adds(account, accounts?.imapHostOf(account)) },
     )
     private val media = MediaSearch(store)
     private val mailSearch = MailSearch(store, search)
@@ -455,13 +460,12 @@ class ApiServer(
             // The organiser's own copy of an event sent from Mail (#238), for the desktop's calendar app: METHOD:PUBLISH.
             segments.size == 4 && segments[1] == "organised" && segments[3] == "calendar" -> {
                 val e = store.organisedEvent(segments[2])?.takeIf { it.account in shown } ?: return send(ex, 404, mapOf("error" to "no such event"))
-                val bytes = invites.organised.publish(invites.organised.withAnswers(e)).toByteArray(Charsets.UTF_8)
-                ex.responseHeaders.set("Content-Type", "text/calendar; charset=UTF-8; method=PUBLISH")
-                ex.responseHeaders.set("Cache-Control", "no-store")
-                ex.responseHeaders.set("X-Content-Type-Options", "nosniff")
-                ex.responseHeaders.set("Content-Disposition", "attachment; filename=\"invitation.ics\"")
-                ex.sendResponseHeaders(200, bytes.size.toLong())
-                ex.responseBody.use { it.write(bytes) }
+                publishCopy(ex, invites.organised.publish(invites.organised.withAnswers(e)))
+            }
+            // A guest's own copy of an event they answered yes or maybe from Mail (#289), for the calendar app: METHOD:PUBLISH.
+            segments.size == 4 && segments[1] == "answered" && segments[3] == "calendar" -> {
+                val event = segments[2].takeIf { it.substringBefore(":i:", "") in shown } ?: return send(ex, 404, mapOf("error" to "no such event"))
+                publishCopy(ex, runCatching { invites.publishAnswered(event) }.getOrNull() ?: return send(ex, 404, mapOf("error" to "no such event")))
             }
             segments.size == 4 && segments[1] == "attachments" && segments[3] == "content" -> file(ex, segments[2], shown)
             segments.size == 4 && segments[1] == "attachments" && segments[3] == "thumb" -> thumb(ex, segments[2], shown)
@@ -816,7 +820,7 @@ class ApiServer(
                 if (given.id != rest || given.kind !in DRAFT_KINDS || given.attachments.size > MAX_FILES || given.sendId?.let { !SEND_ID.matches(it) } == true) {
                     return send(ex, 400, mapOf("error" to "Not a draft Mail can keep."))
                 }
-                val account = given.account?.trim()?.takeIf { it.isNotEmpty() }?.let { accounts?.idOf(it) ?: Ids.account(it) }
+                val account = given.account?.trim()?.takeIf { it.isNotEmpty() }?.let(::accountByAddress)
                 // Opened from a draft made elsewhere: adopted only if it is one, in the account it goes from.
                 val adopt = given.server?.takeIf { id -> account != null && Ids.accountOf(id) == account && store.messages(listOf(id)).any { Gmail.DRAFT in it.labelIds.orEmpty() } }
                 val node = DraftNode(
@@ -946,7 +950,7 @@ class ApiServer(
             return send(ex, 400, mapOf("error" to "Not a message Mail can send."))
         }
         val inviting = asked.event?.let { event ->
-            val from = asked.account?.let { accounts?.idOf(it) ?: Ids.account(it) } ?: shown().firstOrNull()
+            val from = asked.account?.let(::accountByAddress) ?: shown().firstOrNull()
                 ?: return send(ex, 503, mapOf("error" to "Mail isn't signed in to any account."))
             if (from !in shown()) return send(ex, 400, mapOf("error" to "Mail isn't signed in to ${Ids.emailOf(from)}."))
             try {
@@ -967,7 +971,7 @@ class ApiServer(
         if (request.sendId == null) return send(ex, 400, mapOf("error" to "Not a message Mail can send."))
         // From the account asked for; a reply from the account its message is in; else the first.
         val shown = shown()
-        val account = request.account?.let { accounts?.idOf(it) ?: Ids.account(it) }
+        val account = request.account?.let(::accountByAddress)
             ?: request.inReplyTo?.let(Ids::accountOf)
             ?: shown.firstOrNull()
             ?: return send(ex, 503, mapOf("error" to "Mail isn't signed in to any account."))
@@ -982,9 +986,11 @@ class ApiServer(
         try {
             val sent = outbox.deliver(account, request)
             // An invitation answered: the answer is kept, by the event, now that it has gone; an earlier try's going counts.
+            // Yes or maybe: the event the desktop hands to the calendar app now (#289), as `calendar`, once it is kept.
             answering?.let { (_, kept) ->
-                runCatching { store.saveInviteAnswer(kept) }.onFailure { log("An invitation's answer went and couldn't be kept (${it.javaClass.simpleName})") }
-                return send(ex, 200, if (sent.already) mapOf("id" to sent.id, "already" to true) else mapOf("id" to sent.id))
+                val saved = runCatching { store.saveInviteAnswer(kept) }.onFailure { log("An invitation's answer went and couldn't be kept (${it.javaClass.simpleName})") }.isSuccess
+                return send(ex, 200, mapOf("id" to sent.id) + (if (sent.already) mapOf("already" to true) else emptyMap()) +
+                    if (saved && invites.handsOver(kept)) mapOf("calendar" to kept.id) else emptyMap())
             }
             // An invitation sent: the event is kept, its guests' answers followed from here. One changed since a try that
             // went isn't: the guests have that try's, which isn't known, and the change goes with a later version (#241).
@@ -1169,6 +1175,17 @@ class ApiServer(
     }
 
     private fun contentUrl(attachmentId: String) = "/api/attachments/${URLEncoder.encode(attachmentId, StandardCharsets.UTF_8)}/content"
+
+    /** An event's copy for the desktop's calendar app (Add to calendar, #238 and #289): an iCalendar to save, never shown. */
+    private fun publishCopy(ex: HttpExchange, calendar: String) {
+        val bytes = calendar.toByteArray(Charsets.UTF_8)
+        ex.responseHeaders.set("Content-Type", "text/calendar; charset=UTF-8; method=PUBLISH")
+        ex.responseHeaders.set("Cache-Control", "no-store")
+        ex.responseHeaders.set("X-Content-Type-Options", "nosniff")
+        ex.responseHeaders.set("Content-Disposition", "attachment; filename=\"invitation.ics\"")
+        ex.sendResponseHeaders(200, bytes.size.toLong())
+        ex.responseBody.use { it.write(bytes) }
+    }
 
     /**
      * A file, served so it can do no harm on this origin: its own type only where that is a well-formed one, never

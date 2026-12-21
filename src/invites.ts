@@ -8,7 +8,7 @@
 import { useEffect, useState, useSyncExternalStore } from 'react'
 import type { Attachment, Message } from './data'
 import { outbox } from './outbox'
-import type { Outbox, Queued } from './outbox'
+import type { Outbox, OutboxEvent, Queued } from './outbox'
 import { SOURCE } from './source'
 
 export type InviteAnswer = 'accepted' | 'tentative' | 'declined'
@@ -58,6 +58,12 @@ export interface Invite {
   readonly guestAnswers?: readonly GuestAnswer[] | null
   /** On a reply to it: who answered, and what. */
   readonly reply?: (InviteParty & { readonly answer: InviteAnswer }) | null
+  /**
+   * This person's answer, yes or maybe, went from Mail and its event was for their calendar app (#289): on an
+   * invitation, the answer it shows; on a cancellation, the one before it. Never where the account's provider keeps
+   * its own calendar copy (Google's, Outlook's).
+   */
+  readonly handedOver?: boolean
 }
 
 /** The three answers, as the buttons, the subject and the banner say them. */
@@ -254,8 +260,9 @@ export const ADD_TO_CALENDAR_HELP = 'Opens it in your calendar app to add it.'
 
 /**
  * Add to calendar: the desktop app opens the event's own copy (METHOD:PUBLISH, the same UID) with the system's calendar
- * app, which shows it and offers to add it; nothing is added without the person. Null when it was handed over, else why
- * not, in words.
+ * app, which shows it and offers to add it; nothing is added without the person. For an event sent from Mail (#238) by
+ * its organised id, for one answered yes or maybe (#289) by its event. Null when it was handed over, else why not, in
+ * words.
  */
 export async function addToCalendar(event: string): Promise<string | null> {
   const add = calendarNative()
@@ -263,3 +270,23 @@ export async function addToCalendar(event: string): Promise<string | null> {
   const done = await add(event).catch(() => null)
   return done?.ok ? null : (done?.error ?? 'Mail couldn’t hand the event to your calendar app.')
 }
+
+// ---- invitations answered (#289) --------------------------------------------------------------------------------------
+
+/**
+ * An answer, yes or maybe, that has gone (not at the press: after Undo, once sent): the desktop app hands its event to
+ * the calendar app, as Add to calendar does, and the calendar app asks before adding it. The service names the event
+ * (`answered`) only where its copy is wanted: never for Decline, nor where the account's provider has put the
+ * invitation in a calendar of its own (Google's, Outlook's), which would make it twice. Null when nothing is handed
+ * over (a browser tab, [can] false); else what [addToCalendar] says: null when handed over, else why not.
+ */
+export function handOverAnswer(e: OutboxEvent, can: boolean = canAddToCalendar()): Promise<string | null> | null {
+  if (e.kind !== 'sent' || !e.answered || !e.item.message.invite || !can) return null
+  return addToCalendar(e.answered)
+}
+
+/** What is said when the answer went and its event couldn't go to the calendar app: the banner's Add to calendar tries again. */
+export const handOverFailedWords = (why: string) => `Your answer was sent. ${why}`
+
+/** On a cancellation of an event handed to the calendar app: Mail can't take it out of there. */
+export const CANCELLED_IN_CALENDAR = 'If you added it to your calendar, remove it there.'

@@ -2,8 +2,10 @@
  * The banner over a meeting invitation (#227): what, when (in the reader's own zone, and the event's when its clock
  * differs), where or its link, who organised it, and Accept, Maybe and Decline, the answer given shown pressed. A
  * press puts the answer in the Outbox (invites.ts): it waits there for Undo, then goes to the organiser; nothing is
- * sent without one. Mail has no calendar of its own, so nothing is added anywhere here: the organiser's calendar
- * takes the answer, and Google adds the event to a Google account's calendar once it is answered.
+ * sent without one. Mail has no calendar of its own: the organiser's calendar takes the answer; Google and Microsoft
+ * put the event in their own calendar for their accounts; for any other, once a yes or maybe has gone, the desktop
+ * app hands the event to the person's calendar app, which asks them (#289, invites.ts handOverAnswer), and the banner
+ * offers Add to calendar again. A cancellation of an event handed over says to remove it there.
  *
  * An invitation sent from Mail (#238) shows, on its copy in Sent, who has answered what and who hasn't, and Add to
  * calendar (the desktop app's: the person's calendar app is handed the event, and asks them). A guest's reply to it
@@ -12,7 +14,7 @@
 import { Button, useToast } from '@liberation-data/desk/react'
 import type { Message } from './data'
 import { Icon } from './icons'
-import { ADD_TO_CALENDAR_HELP, addToCalendar, ANSWERS, answerInvite, answerOf, answersLine, canAddToCalendar, inviteWhen, pendingAnswer, replyWords, useInvite } from './invites'
+import { ADD_TO_CALENDAR_HELP, addToCalendar, ANSWERS, answerInvite, answerOf, answersLine, CANCELLED_IN_CALENDAR, canAddToCalendar, inviteWhen, pendingAnswer, replyWords, useInvite } from './invites'
 import type { GuestAnswer, Invite } from './invites'
 import { useOutbox } from './outbox'
 import type { Queued } from './outbox'
@@ -35,6 +37,10 @@ export function answerWords(invite: Invite, pending: Queued | undefined): string
   if (invite.cancelled) return null
   return invite.answer ? answerOf(invite.answer).said : invite.answerable ? 'You haven’t answered yet' : null
 }
+
+/** Add to calendar beside a yes or maybe that went from Mail (#289), in the desktop app: again, or after it failed. Not while another answer waits. */
+export const answeredYes = (invite: Invite, pending: Queued | undefined, can: boolean = canAddToCalendar()): boolean =>
+  can && !pending && Boolean(invite.handedOver) && (invite.answer === 'accepted' || invite.answer === 'tentative')
 
 /** A guest's answer in words, beside their name. */
 const guestSays = (g: GuestAnswer) => (g.answer ? answerOf(g.answer).subject : 'No answer yet')
@@ -124,6 +130,11 @@ export function InviteBanner({ m, invite, items }: { readonly m: Message; readon
           <p id={`${titleId}-add`} className="invite-said">{ADD_TO_CALENDAR_HELP}</p>
         </div>
       )}
+      {invite.cancelled && invite.handedOver && canAddToCalendar() && (
+        <div className="invite-answer">
+          <p className="invite-why">{CANCELLED_IN_CALENDAR}</p>
+        </div>
+      )}
       {!invite.cancelled && !invite.organised && (
         <div className="invite-answer">
           {invite.answerable && (
@@ -144,6 +155,12 @@ export function InviteBanner({ m, invite, items }: { readonly m: Message; readon
           )}
           {said && <p className="invite-said" role="status">{said}</p>}
           {!invite.answerable && invite.why && <p className="invite-why">{invite.why}</p>}
+          {answeredYes(invite, pending) && (
+            <>
+              <AddToCalendar event={invite.event} describedBy={`${titleId}-add`} />
+              <p id={`${titleId}-add`} className="invite-said">{ADD_TO_CALENDAR_HELP}</p>
+            </>
+          )}
         </div>
       )}
     </section>
