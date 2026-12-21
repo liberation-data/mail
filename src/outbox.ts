@@ -197,11 +197,13 @@ export const setComposeOpener = (open: (route: string) => void) => {
 
 /**
  * Undo Send, or Edit on a message that wasn't sent: out of the Outbox and back into a Compose window, as it was
- * written and with its sendId. False if it is going now and can't be taken back.
+ * written and with its sendId; an invitation's answer only out of the Outbox. False if it is going now and can't be taken back.
  */
 export function reopen(sendId: string, box: Outbox = outbox): boolean {
   const item = box.takeBack(sendId)
   if (!item) return false
+  // An answer to an invitation has nothing to edit: taken back, it is gone, and the banner offers the answers again.
+  if (item.message.invite) return true
   takenBack.set(sendId, item)
   openCompose(`outbox:${sendId}`)
   return true

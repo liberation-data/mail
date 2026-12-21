@@ -2226,3 +2226,122 @@ button.attached-open:focus-visible {
 .keyring-notice p {
   margin: 0;
 }
+
+/* A meeting invitation over its message (inviteBanner.tsx): what, when, where, who, and the answers. */
+.invite {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: var(--desk-space-3);
+  margin-block-end: var(--desk-space-3);
+  padding: var(--desk-space-3) var(--desk-space-4);
+  border: 1px solid var(--desk-rule);
+  border-inline-start: 3px solid var(--desk-accent);
+  border-radius: var(--desk-radius);
+  background: color-mix(in srgb, var(--desk-accent) 6%, var(--desk-surface));
+}
+
+.invite.cancelled {
+  border-inline-start-color: var(--desk-muted);
+  background: var(--desk-surface);
+}
+
+.invite-icon {
+  flex: none;
+  color: var(--desk-accent);
+}
+
+.invite.cancelled .invite-icon {
+  color: var(--desk-muted);
+}
+
+.invite-main {
+  display: flex;
+  flex-direction: column;
+  gap: var(--desk-space-1);
+  flex: 1 1 16rem;
+  min-inline-size: 0;
+}
+
+.invite-main p {
+  margin: 0;
+}
+
+.invite-kind {
+  font-size: var(--desk-text-caption);
+  font-weight: 600;
+  color: var(--desk-muted);
+}
+
+.invite.cancelled .invite-kind {
+  color: var(--desk-bad);
+}
+
+.invite-title {
+  margin: 0;
+  font-size: var(--desk-text-lead);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.invite.cancelled .invite-title {
+  text-decoration: line-through;
+  color: var(--desk-muted);
+}
+
+.invite-when {
+  font-size: var(--desk-text-body);
+}
+
+.invite-there {
+  display: block;
+  font-size: var(--desk-text-small);
+  color: var(--desk-muted);
+}
+
+.invite-where,
+.invite-who {
+  font-size: var(--desk-text-small);
+  color: var(--desk-muted);
+  overflow-wrap: anywhere;
+}
+
+/* Mail's accent as a link is under 4.5:1 on light (3.6 on the banner's tint): ink is mixed in, 5:1 or more on both grounds. */
+.invite-where a {
+  color: color-mix(in srgb, var(--desk-link) 75%, var(--desk-ink));
+}
+
+.invite-answer {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: var(--desk-space-1);
+  margin-inline-start: auto;
+}
+
+.invite-buttons {
+  display: flex;
+  gap: var(--desk-space-1);
+}
+
+/* The answer given: pressed, so it reads as chosen without words being the only sign (the line below says it too). */
+.invite-buttons [aria-pressed='true'] {
+  background: color-mix(in srgb, var(--desk-accent) 18%, var(--desk-surface));
+  border-color: var(--desk-accent);
+  font-weight: 600;
+}
+
+.invite-said,
+.invite-why {
+  margin: 0;
+  max-inline-size: 22rem;
+  font-size: var(--desk-text-small);
+  color: var(--desk-muted);
+  text-align: end;
+}
+
+@media (forced-colors: active) {
+  .invite-buttons [aria-pressed='true'] {
+    border-color: Highlight;
+  }
+}

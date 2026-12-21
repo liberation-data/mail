@@ -62,7 +62,10 @@ export function OutboxToasts() {
             id,
             message: `${item.state.uncertain ? 'May have been sent' : 'Not sent'} to ${item.toShown}. ${item.state.error}`,
             tone: 'bad',
-            action: { label: 'Edit', onSelect: () => void reopen(item.message.sendId) },
+            // An invitation's answer has nothing to edit: it is tried again.
+            action: item.message.invite
+              ? { label: 'Send again', onSelect: () => outbox.retry(item.message.sendId) }
+              : { label: 'Edit', onSelect: () => void reopen(item.message.sendId) },
             // One Mail can't be sure about stays until it is read.
             duration: item.state.uncertain ? 0 : 10_000,
           })
@@ -128,6 +131,9 @@ function SendAgain({ item, about }: { readonly item: Queued; readonly about: str
   )
 }
 
+/** Edit opens a message in Compose again; an invitation's answer, which has nothing to edit, is only taken out. */
+const editLabel = (item: Queued) => (item.message.invite ? 'Remove' : 'Edit')
+
 /** The Outbox's list: each message with what it is doing, and Undo, Edit or Send again. */
 export function OutboxList() {
   const items = useOutbox()
@@ -178,7 +184,7 @@ export function OutboxList() {
               {item.state.k === 'held' && (
                 <>
                   <Button size="small" aria-describedby={about} onClick={() => reopen(id)}>
-                    Edit
+                    {editLabel(item)}
                   </Button>
                   {item.state.keyring === 'locked' && (
                     <Button size="small" aria-describedby={about} onClick={() => void unlockKeyring()}>
@@ -190,7 +196,7 @@ export function OutboxList() {
               {failed && (
                 <>
                   <Button size="small" aria-describedby={about} onClick={() => reopen(id)}>
-                    Edit
+                    {editLabel(item)}
                   </Button>
                   <SendAgain item={item} about={about} />
                 </>

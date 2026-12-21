@@ -33,7 +33,7 @@ class MailStore(private val file: Path) : AutoCloseable {
 
     init {
         val catalog = SchemaCatalog.fromFragments(
-            AccountNode::class, MessageNode::class, MessageIdNode::class, ThreadNode::class, PersonNode::class, LabelNode::class, AttachmentNode::class, BodyNode::class, ImapFolderNode::class, PictureNode::class, SplitNode::class, DraftNode::class, DraftCopyNode::class, DraftTombstoneNode::class, SendNode::class, OutgoingFileNode::class,
+            AccountNode::class, MessageNode::class, MessageIdNode::class, ThreadNode::class, PersonNode::class, LabelNode::class, AttachmentNode::class, BodyNode::class, ImapFolderNode::class, PictureNode::class, SplitNode::class, DraftNode::class, DraftCopyNode::class, DraftTombstoneNode::class, SendNode::class, OutgoingFileNode::class, InviteAnswerNode::class,
         ).forDatabase(DB)
         SchemaManager(drivine.persistenceManagerFactory, drivine.databaseRegistry, listOf(catalog)).enforce()
     }
@@ -131,7 +131,7 @@ class MailStore(private val file: Path) : AutoCloseable {
         for (batch in messages.chunked(500)) exec("UNWIND \$ids AS id MATCH (f:Attachment {messageId: id}) DETACH DELETE f", mapOf("ids" to batch))
         // A draft of no account stays, and what was kept of its sends doesn't: no longer known not to have been sent.
         exec("UNWIND \$ids AS id MATCH (d:Draft {sendId: id}) SET d.pressedAt = null", mapOf("ids" to sendsOf(id).map { it.sendId }))
-        for (label in listOf("Message", "Thread", "Label", "Body", "Attachment", "ImapFolder", "Picture", "Split", "Draft", "DraftCopy", "Send")) exec("MATCH (n:$label) WHERE n.account = \$a DETACH DELETE n", mapOf("a" to id))
+        for (label in listOf("Message", "Thread", "Label", "Body", "Attachment", "ImapFolder", "Picture", "Split", "Draft", "DraftCopy", "Send", "InviteAnswer")) exec("MATCH (n:$label) WHERE n.account = \$a DETACH DELETE n", mapOf("a" to id))
         exec("MATCH (a:Account {id: \$a}) DETACH DELETE a", mapOf("a" to id))
         departed.keys.removeIf { Ids.accountOf(it) == id }
         dropUnheldMessageIds(linked)
@@ -153,6 +153,17 @@ class MailStore(private val file: Path) : AutoCloseable {
     internal val path: Path get() = file
 
     // ---- sends: how far each got ------------------------------------------------------------------------------------
+
+    // ---- invitations' answers (#227) ----------------------------------------------------------------------------------
+
+    fun inviteAnswer(id: String): InviteAnswerNode? = pm.query(
+        QuerySpecification.withStatement("MATCH (i:InviteAnswer {id: \$id}) RETURN properties(i)").bind(mapOf("id" to id)).transform(InviteAnswerNode::class.java),
+    ).firstOrNull()
+
+    /** Keeps [a], in place of the answer before; not once its account has been signed out of. */
+    fun saveInviteAnswer(a: InviteAnswerNode): Unit = transaction {
+        if (account(a.account) != null) gom.save(a, nullPolicy = NullPolicy.CLEAR)
+    }
 
     /** How far the message [sendId] got from each account it was sent from: more than one when From was changed between tries. */
     fun sends(sendId: String): List<SendNode> = pm.query(

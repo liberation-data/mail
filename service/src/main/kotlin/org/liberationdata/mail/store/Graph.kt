@@ -17,6 +17,7 @@ import org.drivine.annotation.Unique
  *   (:Split)-[:SPLITS]->(:Message)                                         // Move to a new conversation ([SplitNode])
  *   (:Draft)                                                               // a message being written ([DraftNode])
  *   (:OutgoingFile)                                                        // a file to send ([OutgoingFileNode])
+ *   (:InviteAnswer)                                                        // an answer sent to an invitation ([InviteAnswerNode])
  *
  * Every id is the provider's own, namespaced by account (`gmail:<account>:<id>`), so a resync matches what is there
  * rather than adding to it. A few values are kept on the nodes as well as in the edges (a message's sender and
@@ -527,6 +528,37 @@ data class SendNode(
             val hash = java.security.MessageDigest.getInstance("SHA-256")
             for (part in listOf(sendId, account, to.trim(), cc.trim(), subject, html) + files) hash.update("${part.length}:$part".toByteArray())
             return hash.digest().joinToString("") { "%02x".format(it) }
+        }
+    }
+}
+
+/**
+ * The answer this account sent to an invitation (#227): kept by the event (its UID, and RECURRENCE-ID for one instance
+ * of a series), not by the message, so every copy and update of the invitation shows it. Written once the reply has
+ * gone. Goes with its account.
+ */
+@NodeFragment(labels = ["InviteAnswer"])
+data class InviteAnswerNode(
+    /** [idOf]. */
+    @NodeId @Unique val id: String,
+    @RangeIndex val account: String,
+    val uid: String,
+    /** The RECURRENCE-ID's value, or null for a whole event or series. */
+    val recurrenceId: String? = null,
+    /** The invitation's SEQUENCE answered: an update with a higher one may have changed what was answered. */
+    val sequence: Long,
+    /** accepted, tentative or declined ([org.liberationdata.mail.invites.Answer.json]). */
+    val answer: String,
+    /** The invitation's message the answer was sent from. */
+    val message: String,
+    /** When it went, epoch millis. */
+    val at: Long,
+) {
+    companion object {
+        fun idOf(account: String, uid: String, recurrenceId: String?): String {
+            val hash = java.security.MessageDigest.getInstance("SHA-256")
+            for (part in listOf(uid, recurrenceId.orEmpty())) hash.update("${part.length}:$part".toByteArray())
+            return "$account:i:" + hash.digest().joinToString("") { "%02x".format(it) }.take(32)
         }
     }
 }

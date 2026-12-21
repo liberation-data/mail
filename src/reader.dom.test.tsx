@@ -44,3 +44,25 @@ describe('a message drawn from its HTML', () => {
     expect(scheme).toBe('light')
   })
 })
+
+describe('a meeting invitation (#227)', () => {
+  it('shows its banner over the message, and a press of Accept puts one answer in the Outbox, nothing more', async () => {
+    const { THREADS } = await import('./data')
+    const { outbox, reopen } = await import('./outbox')
+    const thread = THREADS.find(t => t.id === 't-agm-invite')!
+    render(<DeskShell desk={createDesk()}><Reader thread={thread} onReply={() => {}} actions={{ onNewMessage: () => {}, onShowFrom: () => {} }} /></DeskShell>)
+    const banner = screen.getByRole('region', { name: 'Ridgeline AGM' })
+    expect(banner.textContent).toContain('Organised by Kai Nakamura')
+    const accept = screen.getByRole('button', { name: 'Accept' })
+    accept.click()
+    accept.click()
+    const mine = outbox.items.filter(i => i.message.invite?.message === 'm-agm-invite')
+    expect(mine).toHaveLength(1)
+    expect(mine[0]!.message.invite).toEqual({ message: 'm-agm-invite', answer: 'accepted' })
+    expect(await screen.findByText('Sending your answer: Accepted')).not.toBeNull()
+    expect(screen.getByRole('button', { name: 'Decline' }).hasAttribute('disabled')).toBe(true)
+    // Undo: out of the Outbox, and the answers are offered again.
+    reopen(mine[0]!.message.sendId)
+    expect(outbox.items.some(i => i.message.invite)).toBe(false)
+  })
+})

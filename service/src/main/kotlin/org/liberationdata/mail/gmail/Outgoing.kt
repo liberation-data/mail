@@ -18,7 +18,9 @@ import java.util.UUID
  * and words outside ASCII are RFC 2047 encoded words. Lists and encoded words are folded, one item a line, so no line
  * passes RFC 5322's 998 characters however long the thread or the subject. Both bodies go base64, so no line of them can be read as a
  * MIME boundary, whatever was typed. With files (#137) that same multipart/alternative is the first part of a
- * multipart/mixed, the files after it ([Outgoing.written]); without any, the message is what it was before files.
+ * multipart/mixed, the files after it ([Outgoing.written]); without any, the message is what it was before files. An
+ * answer to an invitation (#227) has a third form, its calendar part, last: `text/calendar; method=REPLY`, as RFC 6047
+ * has iTIP go by mail, and as Apple Mail and Outlook send it.
  */
 
 data class OutgoingMessage(
@@ -41,6 +43,8 @@ data class OutgoingMessage(
     val draft: Boolean = false,
     /** The files on it, in order ([Outgoing.written]). */
     val files: List<OutgoingFile> = emptyList(),
+    /** An iTIP reply's iCalendar (#227): a third part of the alternative, `text/calendar; method=REPLY` (RFC 6047). */
+    val calendar: String? = null,
 )
 
 /** A file to send: what Mail recorded of it as it was attached, and where its bytes are ([org.liberationdata.mail.store.OutgoingFiles]). */
@@ -193,9 +197,10 @@ object Outgoing {
 
     /** Both forms of the body, between [boundary]s. */
     private fun alternative(m: OutgoingMessage, boundary: String): String = buildString {
-        for ((type, content) in listOf("text/plain" to m.text, "text/html" to m.html)) {
+        val parts = listOf("text/plain" to m.text, "text/html" to m.html) + listOfNotNull(m.calendar?.let { "text/calendar" to it })
+        for ((type, content) in parts) {
             append("--$boundary\r\n")
-            append("Content-Type: $type; charset=UTF-8\r\n")
+            append("Content-Type: $type; charset=UTF-8${if (type == "text/calendar") "; method=REPLY" else ""}\r\n")
             append("Content-Transfer-Encoding: base64\r\n\r\n")
             append(base64Lines(content))
         }

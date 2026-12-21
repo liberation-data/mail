@@ -25,6 +25,7 @@ const PATHS = {
   close: 'M6 6l12 12M18 6L6 18',
   lock: 'M6 11h12v10H6zM8 11V7a4 4 0 0 1 8 0v4',
   update: 'M20 11a8 8 0 0 0-14.6-3.5L3 10M3 4v6h6M4 13a8 8 0 0 0 14.6 3.5L21 14M21 20v-6h-6',
+  calendar: 'M4 6h16v14H4zM4 10h16M8 3v5M16 3v5',
   warning: 'M10.3 4.2 2.5 18a2 2 0 0 0 1.7 3h15.6a2 2 0 0 0 1.7-3L13.7 4.2a2 2 0 0 0-3.4 0zM12 9v4M12 17h.01',
 } as const
 
