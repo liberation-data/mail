@@ -433,6 +433,104 @@ class ImapChangesTest {
         assertEquals(0, syncAsked)
     }
 
+    /**
+     * Between Mail and GreenMail: what Mail sends goes through [toServer], each line the server answers through
+     * [toMail] (lines as ISO-8859-1, so every byte passes unchanged), for a server that answers as GreenMail doesn't.
+     */
+    private inner class Between(val toServer: (String) -> String = { it }, val toMail: (String) -> String = { it }) {
+        private val listening = ServerSocket(0, 50, java.net.InetAddress.getByName("127.0.0.1"))
+        val connection = ImapConnection(settings.copy(imapPort = listening.localPort), { password })
+
+        init {
+            Thread {
+                while (!listening.isClosed) {
+                    val mail = runCatching { listening.accept() }.getOrNull() ?: break
+                    val server = java.net.Socket("127.0.0.1", green.imap.port)
+                    pass(mail.getInputStream(), server.getOutputStream(), toServer)
+                    pass(server.getInputStream(), mail.getOutputStream(), toMail)
+                }
+            }.apply { isDaemon = true }.start()
+        }
+
+        private fun pass(from: java.io.InputStream, to: java.io.OutputStream, change: (String) -> String) = Thread {
+            runCatching {
+                val line = java.io.ByteArrayOutputStream()
+                while (true) {
+                    val b = from.read()
+                    if (b < 0) break
+                    line.write(b)
+                    if (b == '\n'.code) {
+                        to.write(change(line.toString(Charsets.ISO_8859_1)).toByteArray(Charsets.ISO_8859_1))
+                        to.flush()
+                        line.reset()
+                    }
+                }
+            }
+            runCatching { to.close() }
+        }.apply { isDaemon = true }.start()
+
+        fun close() {
+            connection.close()
+            listening.close()
+        }
+    }
+
+    /**
+     * The first sync of [between]'s account, the newest Inbox message archived while the Inbox is still being read:
+     * what that change came to.
+     */
+    private fun archivedDuringFirstSync(between: Between): Result<Unit> {
+        folder("Archive")
+        folder("Trash")
+        append("INBOX", message("Older"))
+        append("INBOX", message("Newest"))
+        var made: Result<Unit>? = null
+        var id: String? = null
+        ImapSync(between.connection, store, email, batchSize = 1, log = {}, arrived = { batch ->
+            if (made == null && batch.isNotEmpty()) {
+                made = runCatching { ImapChanges(between.connection, store, acct, log = {}, syncSoon = { syncAsked++ }).apply(thread("Newest").id, ThreadChange(mailbox = "archive")) }
+                id = thread("Newest").id
+            }
+        }).run()
+        assertEquals(id, thread("Newest").id, "the mail was neither dropped nor read again as a new thread")
+        assertEquals("inbox", thread("Older").mailbox)
+        assertTrue(store.folders(acct).all { it.uidValidity > 0 })
+        return made!!
+    }
+
+    @Test
+    fun `a server whose STATUS gives no UIDVALIDITY has its folders stored in their own turns, as before (#265)`() {
+        // Angus gives -1 for a UIDVALIDITY STATUS doesn't answer: stored, the folder's own turn would take it for a
+        // reset and drop the mail archived into it (and read it again as a new thread). Unknown, Archive is not there
+        // until its turn, as before #265: the change is refused in words, and nothing is lost.
+        val between = Between(toMail = { if (it.startsWith("* STATUS")) it.replace(Regex("UIDVALIDITY \\d+"), "MESSAGES 0") else it })
+        try {
+            assertFailsWith<ChangeFailedException> { archivedDuringFirstSync(between).getOrThrow() }
+            assertEquals(setOf("Older", "Newest"), subjects("INBOX"))
+            assertEquals(2, store.held(acct).size)
+        } finally {
+            between.close()
+        }
+    }
+
+    @Test
+    fun `a folder whose STATUS is refused is left for its own turn, and the Inbox is still read (#265)`() {
+        // STATUS on Trash asks for a folder the server doesn't have, so it is answered NO (as a folder gone between LIST
+        // and STATUS would be); SELECT, in Trash's own turn, still finds it. Archive's STATUS was answered: its change
+        // is made.
+        append("Trash", message("Binned"))
+        val between = Between(toServer = { if (" STATUS " in it) it.replace("Trash", "Gone") else it })
+        try {
+            archivedDuringFirstSync(between).getOrThrow()
+            assertEquals(setOf("Newest"), subjects("Archive"))
+            assertEquals("archive", thread("Newest").mailbox)
+            assertEquals("trash", thread("Binned").mailbox)
+            assertEquals(3, store.held(acct).size)
+        } finally {
+            between.close()
+        }
+    }
+
     @Test
     fun `no Archive folder is said in words, and nothing is changed`() {
         append("INBOX", message("Keep"))

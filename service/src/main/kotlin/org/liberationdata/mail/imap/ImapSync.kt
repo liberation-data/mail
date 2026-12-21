@@ -5,6 +5,7 @@ import org.liberationdata.mail.store.Folders
 import jakarta.mail.FetchProfile
 import jakarta.mail.Flags
 import jakarta.mail.Message
+import jakarta.mail.MessagingException
 import jakarta.mail.UIDFolder
 import org.eclipse.angus.mail.imap.IMAPFolder
 import org.eclipse.angus.mail.imap.IMAPMessage
@@ -92,9 +93,16 @@ class ImapSync(
             // Every folder the account has is known before any is read: a change made while the Inbox is still being
             // read (archive, trash, junk) finds its folder, rather than being told the account has none (#265). A
             // folder new to Mail is stored with its UIDVALIDITY as STATUS gives it, without opening it; one already
-            // stored is left as it is, for its own turn to compare with the server.
-            val fresh = chosen.filterKeys { states[it.id] == null }.map { (role, name) ->
-                val uidValidity = (connection.store().getFolder(name) as IMAPFolder).uidValidity
+            // stored is left as it is, for its own turn to compare with the server. A STATUS refused (the folder gone
+            // since LIST), or answered without UIDVALIDITY (Angus's -1, which its turn would take for a reset), leaves
+            // the folder to be stored in its own turn, as before.
+            val fresh = chosen.filterKeys { states[it.id] == null }.mapNotNull { (role, name) ->
+                val uidValidity = try {
+                    (connection.store().getFolder(name) as IMAPFolder).uidValidity
+                } catch (_: MessagingException) {
+                    -1L
+                }
+                if (uidValidity <= 0) return@mapNotNull null
                 FolderNode(id = folderId(role), account = account, role = role.id, name = name, uidValidity = uidValidity)
                     .also { write { store.saveFolder(it) } }
             }.associateBy { it.role }
@@ -102,7 +110,7 @@ class ImapSync(
             var complete = true
             for ((role, name) in chosen.entries.sortedBy { it.key.ordinal }) {
                 check()
-                val f = syncFolder(role, name, states[role.id] ?: fresh.getValue(role.id), role.id in fresh, held[role].orEmpty(), changesSeen)
+                val f = syncFolder(role, name, states[role.id] ?: fresh[role.id], states[role.id] == null, held[role].orEmpty(), changesSeen)
                 total += f.messages ?: 0
                 complete = complete && f.complete == true
             }
@@ -136,11 +144,11 @@ class ImapSync(
         ListedFolder(f.fullName, runCatching { f.separator }.getOrNull(), attributes)
     }
 
-    private fun syncFolder(role: FolderRole, name: String, before: FolderNode, firstTime: Boolean, heldBefore: List<MailStore.Held>, changesSeen: Long): FolderNode =
+    private fun syncFolder(role: FolderRole, name: String, before: FolderNode?, firstTime: Boolean, heldBefore: List<MailStore.Held>, changesSeen: Long): FolderNode =
         connection.folder(name) { f ->
             progress.phase = role.id
             val uidValidity = f.uidValidity
-            var state: FolderNode? = before
+            var state = before
             var held = heldBefore
             data class OnServer(val uid: Long, val labels: Set<String>)
             // Compared with the server under the changes' lock, so a message a change moves is never seen moved on the
