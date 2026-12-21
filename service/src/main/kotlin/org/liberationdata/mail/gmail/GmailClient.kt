@@ -4,6 +4,7 @@ import com.fasterxml.jackson.core.JsonProcessingException
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import org.liberationdata.mail.sync.HistoryChange
+import org.liberationdata.mail.sync.RetryWait
 import java.io.ByteArrayInputStream
 import java.io.IOException
 import java.io.InputStream
@@ -24,9 +25,6 @@ import java.util.Base64
 import java.util.Collections
 import java.util.UUID
 import java.util.concurrent.ThreadLocalRandom
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.locks.ReentrantLock
-import kotlin.concurrent.withLock
 
 /** The mailbox's profile: its address, totals and current historyId. */
 data class Profile(val email: String, val messagesTotal: Long, val threadsTotal: Long, val historyId: String)
@@ -113,18 +111,15 @@ class GmailClient(
     /** When Gmail stopped answering (no network, say), while calls try again; null once it answers, whatever it says. */
     @Volatile var silentSince: Long? = null
         private set
-    private val waits = ReentrantLock()
-    private val nudged = waits.newCondition()
-    @Volatile private var nudges = 0
+    private val waits = RetryWait()
 
     /**
      * Calls waiting to try again because Gmail couldn't be reached do so now. Those Gmail turned away (a rate limit, a
      * 5xx) wait their time out.
      */
-    fun retryNow() = waits.withLock {
+    fun retryNow() {
         silentSince = null
-        nudges++
-        nudged.signalAll()
+        waits.nudge()
     }
 
     fun profile(): Profile {
@@ -510,7 +505,7 @@ class GmailClient(
             }
         }
         while (true) {
-            val nudge = nudges
+            val nudge = waits.nudges
             // Not after the deadline: the units would be taken for a call that is never made.
             if (!limiter.acquire(call.units, deadline, later, urgent)) throw SendTooSlowException()
             // The token before the time left: refreshing it (up to 30 s) mustn't let a send go after its deadline.
@@ -613,16 +608,7 @@ class GmailClient(
         if (attempt >= 3) log("Gmail $why: retrying in ${millis / 1000}s (attempt $attempt, rate ${limiter.rate.toInt()} units/s)")
         limiter.pause(1000)
         val wait = deadline?.let { minOf(millis, maxOf(0L, (it - System.nanoTime()) / 1_000_000)) } ?: millis
-        val until = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(wait)
-        waits.withLock {
-            while (nudge == null || nudges == nudge) {
-                if (urgent()) return true
-                val left = until - System.nanoTime()
-                if (left <= 0) break
-                nudged.awaitNanos(minOf(left, LOOK_NANOS))
-            }
-        }
-        return false
+        return waits.await(wait, nudge, urgent)
     }
 
     @Volatile private var explained = false
@@ -647,9 +633,6 @@ class GmailClient(
 
         /** The tries again of a message or file nobody waits for, after a 5xx or a dropped connection: some 4 s, then the caller puts it off. */
         const val PUT_OFF_RETRIES = 2
-
-        /** How often a wait to try again looks whether someone waits by now. */
-        private const val LOOK_NANOS = 100_000_000L
 
         /** A write's tries again when Gmail turns it away for the rate: its waits, about 1 s and 2 s, end well inside 60 s. */
         const val MAX_WRITE_RETRIES = 2

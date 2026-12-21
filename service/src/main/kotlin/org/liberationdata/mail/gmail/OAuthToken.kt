@@ -16,7 +16,7 @@ import java.time.Instant
 import java.time.format.DateTimeFormatter
 import java.time.temporal.ChronoUnit
 
-/** Google no longer takes the sign-in Mail has (access withdrawn, a password changed): only signing in again helps. */
+/** The provider (Google, Microsoft) no longer takes the sign-in Mail has (access withdrawn, a password changed): only signing in again helps. */
 class SignInEndedException(message: String) : IllegalStateException(message)
 
 /** Where a token is kept between runs: a file (the command line, tests) or the system keyring (the app). */
@@ -46,7 +46,16 @@ class FileTokenStore(private val file: Path) : TokenStore {
  * refreshed with the refresh token, and kept again. The values are never logged: errors name where it is kept and the
  * HTTP status, not what was sent or received.
  */
-class OAuthToken(private val store: TokenStore, private val http: HttpClient = HttpClient.newHttpClient(), private val clock: () -> Instant = Instant::now) {
+class OAuthToken(
+    private val store: TokenStore,
+    private val http: HttpClient = HttpClient.newHttpClient(),
+    private val clock: () -> Instant = Instant::now,
+    /**
+     * Whether the access token is kept with the refresh token: Google's are, as before. Microsoft's aren't: only the
+     * refresh token is kept, and the access token lives in memory, got again at each start.
+     */
+    private val keepAccess: Boolean = true,
+) {
 
     constructor(file: Path, http: HttpClient = HttpClient.newHttpClient(), clock: () -> Instant = Instant::now) : this(FileTokenStore(file), http, clock)
 
@@ -72,12 +81,14 @@ class OAuthToken(private val store: TokenStore, private val http: HttpClient = H
     }
 
     private fun refresh() {
-        val form = mapOf(
+        // A public client (Microsoft's) sends no secret at all: "Public clients ... must not use secrets".
+        val secret = doc.path("client_secret").asText("").ifEmpty { null }
+        val form = listOfNotNull(
             "grant_type" to "refresh_token",
             "refresh_token" to doc.path("refresh_token").asText(),
             "client_id" to doc.path("client_id").asText(),
-            "client_secret" to doc.path("client_secret").asText(),
-        ).entries.joinToString("&") { (k, v) -> "$k=${URLEncoder.encode(v, StandardCharsets.UTF_8)}" }
+            secret?.let { "client_secret" to it },
+        ).joinToString("&") { (k, v) -> "$k=${URLEncoder.encode(v, StandardCharsets.UTF_8)}" }
         val uri = doc.path("token_uri").asText("https://oauth2.googleapis.com/token")
         val res = http.send(
             HttpRequest.newBuilder(URI.create(uri))
@@ -88,19 +99,22 @@ class OAuthToken(private val store: TokenStore, private val http: HttpClient = H
             HttpResponse.BodyHandlers.ofString(),
         )
         if (res.statusCode() != 200) {
-            // Google's error body names the error ("invalid_grant") and holds no secret; the request is not shown.
+            // The error body names the error ("invalid_grant") and holds no secret; the request is not shown. Microsoft
+            // also says interaction_required when the person must sign in again (another step, or consent).
             val error = runCatching { json.readTree(res.body()).path("error").asText() }.getOrDefault("")
             val message = "Refreshing the OAuth token failed: HTTP ${res.statusCode()} $error"
-            throw if (error == "invalid_grant") SignInEndedException(message) else IllegalStateException(message)
+            throw if (error == "invalid_grant" || error == "interaction_required") SignInEndedException(message) else IllegalStateException(message)
         }
         val body = json.readTree(res.body())
         val next = doc.deepCopy()
         next.put("token", body.path("access_token").asText())
         val seconds = body.path("expires_in").asLong(3600)
         next.put("expiry", formatExpiry(clock().plusSeconds(seconds)))
-        // Google may hand out a new refresh token; keep it if so.
-        body.path("refresh_token").asText(null)?.takeIf { it.isNotEmpty() }?.let { next.put("refresh_token", it) }
-        store.write(next)
+        // Google may hand out a new refresh token, Microsoft does each time: kept if so, the old one let go of.
+        val renewed = body.path("refresh_token").asText(null)?.takeIf { it.isNotEmpty() }
+        renewed?.let { next.put("refresh_token", it) }
+        if (keepAccess) store.write(next)
+        else if (renewed != null) store.write(next.deepCopy().apply { remove("token"); remove("expiry") })
         doc = next
     }
 

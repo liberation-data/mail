@@ -5,6 +5,7 @@ import jakarta.mail.StoreClosedException
 import org.liberationdata.mail.accounts.KeyringNotOpenException
 import org.liberationdata.mail.gmail.GmailException
 import org.liberationdata.mail.gmail.SignInEndedException
+import org.liberationdata.mail.graph.GraphException
 import org.liberationdata.mail.imap.ImapSignInException
 import java.io.IOException
 
@@ -37,6 +38,11 @@ enum class SyncProblem(val json: String) {
                 c is GmailException -> when {
                     c.status == 401 -> SIGN_IN
                     c.status == 429 || (c.status == 403 && LIMIT.containsMatchIn(c.message.orEmpty())) -> LIMITED
+                    else -> FAILED
+                }
+                c is GraphException -> when {
+                    c.status == 401 || c.status == 403 -> SIGN_IN
+                    c.status == 429 || c.status == 503 -> LIMITED
                     else -> FAILED
                 }
                 c is IOException || c is FolderClosedException || c is StoreClosedException -> UNREACHABLE

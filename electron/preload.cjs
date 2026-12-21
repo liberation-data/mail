@@ -69,6 +69,8 @@ contextBridge.exposeInMainWorld('mailNative', {
   signIn: () => ipcRenderer.invoke('mail:sign-in'),
   // Opens Google's sign-in page in the browser; gives {ok} or {error}. With an account's id: to read its contacts too.
   startSignIn: contacts => ipcRenderer.invoke('mail:start-sign-in', contacts == null ? null : String(contacts)),
+  // Opens Microsoft's sign-in page in the browser; gives {ok} or {error}. With an account's address: to sign in to it again.
+  startMicrosoftSignIn: again => ipcRenderer.invoke('mail:start-microsoft-sign-in', again == null ? null : String(again)),
   accountsChanged: () => ipcRenderer.send('mail:accounts-changed'),
   onSignIn: listener => hear('mail:sign-in', listener),
   onOpenAccounts: listener => hear('mail:open-accounts', listener),

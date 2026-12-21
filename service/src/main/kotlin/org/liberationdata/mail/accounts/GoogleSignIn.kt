@@ -2,28 +2,17 @@ package org.liberationdata.mail.accounts
 
 import com.fasterxml.jackson.databind.node.ObjectNode
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
-import com.sun.net.httpserver.HttpExchange
-import com.sun.net.httpserver.HttpServer
 import org.liberationdata.mail.contacts.GoogleContacts
 import org.liberationdata.mail.gmail.OAuthToken
-import java.net.InetAddress
-import java.net.InetSocketAddress
 import java.net.URI
-import java.net.URLDecoder
-import java.net.URLEncoder
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.nio.file.Path
-import java.security.MessageDigest
-import java.security.SecureRandom
 import java.time.Duration
 import java.time.Instant
-import java.util.Base64
-import java.util.concurrent.Executors
-import java.util.concurrent.TimeUnit
 
 /** Mail's OAuth client with Google: a desktop ("installed") client, whose secret Google doesn't treat as secret. */
 data class OAuthClient(
@@ -54,10 +43,8 @@ class SignedIn(val email: String, val token: ObjectNode)
 class SignInFailed(message: String, cause: Throwable? = null) : Exception(message, cause)
 
 /**
- * Signs in to Google the way it asks desktop apps to (RFC 8252): Google's page opens in the person's own browser,
- * and its answer comes back to a listener on 127.0.0.1 that lives only for this sign-in. PKCE (S256) ties the answer
- * to this sign-in, and a random state turns away any other request to the listener. One sign-in at a time: a new one
- * ends the one before.
+ * Signs in to Google the way it asks desktop apps to ([BrowserSignIn]: the browser, a listener on 127.0.0.1, PKCE and a
+ * state check).
  *
  * Mail asks for `gmail.modify`: read, send, label and move to Trash, but not delete for good or change settings. Seeing
  * the account's contacts too is asked for only when someone turns that on for it ([start]'s contactsOf).
@@ -66,17 +53,17 @@ class GoogleSignIn(
     private val client: OAuthClient,
     private val http: HttpClient = HttpClient.newHttpClient(),
     private val profileUrl: String = "https://gmail.googleapis.com/gmail/v1/users/me/profile",
-    private val timeout: Duration = Duration.ofMinutes(10),
+    timeout: Duration = Duration.ofMinutes(10),
     private val clock: () -> Instant = Instant::now,
-) {
+) : BrowserSignIn<GoogleSignIn.Ask>(timeout) {
     private val json = jacksonObjectMapper()
-    private val random = SecureRandom()
-    private var current: Attempt? = null
 
     /** What is asked of Google: [contactsOf] null, a sign-in; else that this account's contacts may be read as well as its mail. */
-    private class Ask(val contactsOf: String?) {
+    class Ask(val contactsOf: String?) : BrowserSignIn.Ask {
         val scopes = if (contactsOf == null) SCOPES else SCOPES + GoogleContacts.SCOPE
-        val refused = if (contactsOf == null) "Google wasn't given permission, so Mail isn't signed in." else "Google wasn't given permission, so this account's contacts stay off. Its mail works as before."
+        override val refused = if (contactsOf == null) "Google wasn't given permission, so Mail isn't signed in." else "Google wasn't given permission, so this account's contacts stay off. Its mail works as before."
+
+        override fun saidNo(error: String) = "Google said no ($error)."
 
         /** Google lets a person untick permissions: without the mail's, Mail can't read or send, so its sign-in isn't taken. */
         fun check(granted: List<String>) {
@@ -92,23 +79,7 @@ class GoogleSignIn(
         }
 
         /** Not that Mail is signed in: the keyring has yet to keep it, and Mail says how that goes. */
-        fun done(email: String) = "Google has given its permission for $email. You can close this tab and go back to Mail."
-    }
-
-    private inner class Attempt(val server: HttpServer, val ask: Ask, val done: (Result<SignedIn>) -> Unit) {
-        @Volatile var finished = false
-
-        fun finish(result: Result<SignedIn>) {
-            synchronized(this) {
-                if (finished) return
-                finished = true
-            }
-            // Stopped off the listener's own thread, which is answering the browser now, and only once that answer has
-            // gone (up to 2 s): stopping at once could cut the page short, and the browser then asked again of a
-            // listener no longer there ("Unable to connect", though the sign-in had worked).
-            Thread { server.stop(2) }.start()
-            done(result)
-        }
+        override fun done(email: String) = "Google has given its permission for $email. You can close this tab and go back to Mail."
     }
 
     /**
@@ -121,66 +92,22 @@ class GoogleSignIn(
      * sign-in of its own: whole, for the same address and with both permissions, or a failure. Until whoever asked
      * keeps it, the one Mail has is as it was.
      */
-    @Synchronized
-    fun start(contactsOf: String? = null, done: (Result<SignedIn>) -> Unit): String {
-        current?.finish(Result.failure(SignInFailed("A newer sign-in took its place.")))
-        val state = token(32)
-        val verifier = token(48)
-        val challenge = b64(MessageDigest.getInstance("SHA-256").digest(verifier.toByteArray(StandardCharsets.US_ASCII)))
-        val server = HttpServer.create(InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0)
-        val redirect = "http://127.0.0.1:${server.address.port}/"
-        val ask = Ask(contactsOf)
-        val attempt = Attempt(server, ask, done)
-        server.executor = Executors.newSingleThreadExecutor { Thread(it, "sign-in").apply { isDaemon = true } }
-        server.createContext("/") { ex -> answer(ex, attempt, state, verifier, redirect) }
-        server.start()
-        current = attempt
-        Executors.newSingleThreadScheduledExecutor { Thread(it, "sign-in-timeout").apply { isDaemon = true } }
-            .schedule({ attempt.finish(Result.failure(SignInFailed("The sign-in took too long. Try again."))) }, timeout.toMillis(), TimeUnit.MILLISECONDS)
-        return client.authUri + "?" + form(
-            "client_id" to client.clientId,
-            "redirect_uri" to redirect,
-            "response_type" to "code",
-            "scope" to ask.scopes.joinToString(" "),
-            "state" to state,
-            "code_challenge" to challenge,
-            "code_challenge_method" to "S256",
-            // A refresh token, so Mail stays signed in; and a choice of account each time, for Add Account.
-            "access_type" to "offline",
-            *if (contactsOf == null) arrayOf("prompt" to "select_account consent") else arrayOf("prompt" to "consent", "login_hint" to contactsOf),
-        )
-    }
+    fun start(contactsOf: String? = null, done: (Result<SignedIn>) -> Unit): String = begin(Ask(contactsOf), done)
 
-    /** Ends the sign-in under way, if there is one: Google's answer to it, should it still come, is for no one. */
-    @Synchronized
-    fun cancel() {
-        current?.finish(Result.failure(SignInFailed("The sign-in was cancelled.")))
-    }
+    override fun page(ask: Ask, redirect: String, state: String, challenge: String): String = client.authUri + "?" + form(
+        "client_id" to client.clientId,
+        "redirect_uri" to redirect,
+        "response_type" to "code",
+        "scope" to ask.scopes.joinToString(" "),
+        "state" to state,
+        "code_challenge" to challenge,
+        "code_challenge_method" to "S256",
+        // A refresh token, so Mail stays signed in; and a choice of account each time, for Add Account.
+        "access_type" to "offline",
+        *if (ask.contactsOf == null) arrayOf("prompt" to "select_account consent") else arrayOf("prompt" to "consent", "login_hint" to ask.contactsOf),
+    )
 
-    private fun answer(ex: HttpExchange, attempt: Attempt, state: String, verifier: String, redirect: String) {
-        // The page is sent and its exchange closed before the attempt finishes (and its listener starts to stop).
-        val outcome: Result<SignedIn> = ex.use {
-            val q = query(ex.requestURI.rawQuery)
-            // Not this sign-in's answer (a favicon, another page, a forged request): turned away, still waiting.
-            if (ex.requestMethod != "GET" || ex.requestURI.path != "/" || q["state"] != state || attempt.finished) {
-                return page(ex, 400, "This isn't a sign-in Mail is waiting for.")
-            }
-            val result = runCatching {
-                q["error"]?.let { throw SignInFailed(if (it == "access_denied") attempt.ask.refused else "Google said no ($it).") }
-                val code = q["code"] ?: throw SignInFailed("Google's answer had no sign-in code.")
-                // Cancelled while Google was asked: the page doesn't say it went through.
-                exchange(code, verifier, redirect, attempt.ask).also { if (attempt.finished) throw SignInFailed("The sign-in was cancelled.") }
-            }
-            result.fold(
-                { page(ex, 200, attempt.ask.done(it.email)) },
-                { page(ex, 400, (it as? SignInFailed)?.message ?: "Mail couldn't finish signing in. Go back to Mail and try again.") },
-            )
-            result.recoverCatching { throw if (it is SignInFailed) it else SignInFailed("Mail couldn't finish signing in. Try again in a moment.", it) }
-        }
-        attempt.finish(outcome)
-    }
-
-    private fun exchange(code: String, verifier: String, redirect: String, ask: Ask): SignedIn {
+    override fun exchange(code: String, verifier: String, redirect: String, ask: Ask): SignedIn {
         val res = http.send(
             HttpRequest.newBuilder(URI.create(client.tokenUri))
                 .timeout(Duration.ofSeconds(30))
@@ -228,38 +155,13 @@ class GoogleSignIn(
 
     private fun errorOf(body: String): String = runCatching { json.readTree(body).path("error").asText() }.getOrDefault("")
 
-    private fun page(ex: HttpExchange, status: Int, words: String) {
-        val escaped = words.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-        val html = """<!doctype html><meta charset="utf-8"><title>Liberation Mail</title><meta name="viewport" content="width=device-width"><link rel="icon" href="data:,">""" +
-            """<body style="font: 16px system-ui, sans-serif; margin: 48px auto; max-width: 32em; padding: 0 16px"><h1 style="font-size: 20px">Liberation Mail</h1><p>$escaped</p>"""
-        val bytes = html.toByteArray(StandardCharsets.UTF_8)
-        ex.responseHeaders.add("Content-Type", "text/html; charset=utf-8")
-        ex.responseHeaders.add("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'")
-        ex.responseHeaders.add("Cache-Control", "no-store")
-        ex.responseHeaders.add("Referrer-Policy", "no-referrer")
-        ex.sendResponseHeaders(status, bytes.size.toLong())
-        ex.responseBody.write(bytes)
-    }
-
-    private fun token(bytes: Int) = b64(ByteArray(bytes).also(random::nextBytes))
-    private fun b64(bytes: ByteArray) = Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
-
     companion object {
         val SCOPES = listOf("https://www.googleapis.com/auth/gmail.modify")
 
-        fun form(vararg pairs: Pair<String, String>) = pairs.joinToString("&") { (k, v) -> "$k=${URLEncoder.encode(v, StandardCharsets.UTF_8)}" }
+        fun form(vararg pairs: Pair<String, String>) = BrowserSignIn.form(*pairs)
 
-        fun query(raw: String?): Map<String, String> = raw.orEmpty().split('&').filter { '=' in it }.associate {
-            val (k, v) = it.split('=', limit = 2)
-            URLDecoder.decode(k, StandardCharsets.UTF_8) to URLDecoder.decode(v, StandardCharsets.UTF_8)
-        }
+        fun query(raw: String?): Map<String, String> = BrowserSignIn.query(raw)
     }
-}
-
-private inline fun <T> HttpExchange.use(block: () -> T): T = try {
-    block()
-} finally {
-    close()
 }
 
 /**
@@ -295,13 +197,4 @@ fun oauthClientFiles(env: (String) -> String?, home: Path): List<Path> {
  * but can't be read is logged (by [oauthClientAt]) as passed over, and when none is left, that signing in is off. Logs
  * which file is used, never what is in it.
  */
-fun findOAuthClient(files: List<Path>, log: (String) -> Unit = ::println): OAuthClient? {
-    var unreadable = false
-    for (file in files) {
-        val client = oauthClientAt(file, then = "passed over") { unreadable = true; log(it) } ?: continue
-        log("Signing in to Google with the OAuth client in $file")
-        return client
-    }
-    if (unreadable) log("No readable Google client file: signing in is off until one is replaced")
-    return null
-}
+fun findOAuthClient(files: List<Path>, log: (String) -> Unit = ::println): OAuthClient? = findClient(files, "Google", OAuthClient::load, log)

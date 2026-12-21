@@ -8,6 +8,10 @@ import org.liberationdata.mail.accounts.elsewhere
 import org.liberationdata.mail.accounts.openSecrets
 
 import org.liberationdata.mail.accounts.findOAuthClient
+import org.liberationdata.mail.accounts.findMicrosoftClient
+import org.liberationdata.mail.accounts.microsoftClientFiles
+import org.liberationdata.mail.accounts.MicrosoftSignIn
+import org.liberationdata.mail.graph.GraphClient
 import org.liberationdata.mail.accounts.oauthClientFiles
 
 import org.liberationdata.mail.accounts.GoogleSignIn
@@ -80,6 +84,8 @@ private val dbFile: Path = System.getenv("MAIL_DB")?.let(Path::of) ?: home.resol
 private val tokenFile: Path = System.getenv("MAIL_TOKEN")?.let(Path::of) ?: home.resolve(".config/mail/token.json")
 /** Where Mail's OAuth client with Google may be, for signing in from the app (oauthClientFiles: the order they're tried). */
 private val clientFiles: List<Path> = oauthClientFiles(System::getenv, home)
+/** Where Mail's Microsoft client may be (microsoftClientFiles): with none, Microsoft accounts can't be added. */
+private val microsoftFiles: List<Path> = microsoftClientFiles(System::getenv, home)
 
 private val dataDir: Path get() = dbFile.toAbsolutePath().parent
 private val concurrency: Int get() = System.getenv("MAIL_GMAIL_CONCURRENCY")?.toInt() ?: 4
@@ -150,6 +156,8 @@ fun main(args: Array<String>) {
                 index = index,
                 gmailFor = { GmailClient(OAuthToken(it), log = ::say) },
                 signIn = findOAuthClient(clientFiles, ::say)?.let { GoogleSignIn(it) },
+                microsoft = findMicrosoftClient(microsoftFiles, ::say)?.let { MicrosoftSignIn(it) },
+                graphFor = { GraphClient(OAuthToken(it, keepAccess = false), log = ::say) },
                 concurrency = concurrency,
                 everyMillis = every,
                 sync = "--no-sync" !in opts,

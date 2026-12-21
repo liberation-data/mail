@@ -412,7 +412,7 @@ class ImapAccountsTest {
         // Nothing to withdraw at the provider, so the app says nothing about it.
         assertEquals(true, accounts.signOut(acct)!!.revoked)
         assertTrue(store.held(acct).isEmpty())
-        assertTrue(store.imapFolders(acct).isEmpty())
+        assertTrue(store.folders(acct).isEmpty())
         assertNull(store.account(acct))
         assertNull(secrets.get("imap:$email"))
         assertTrue(accounts.all().isEmpty())

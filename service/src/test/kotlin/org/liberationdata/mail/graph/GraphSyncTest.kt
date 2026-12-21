@@ -1,0 +1,389 @@
+package org.liberationdata.mail.graph
+
+import com.fasterxml.jackson.databind.node.ObjectNode
+import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
+import org.liberationdata.mail.gmail.Ids
+import org.liberationdata.mail.gmail.OAuthToken
+import org.liberationdata.mail.gmail.SignInEndedException
+import org.liberationdata.mail.gmail.TokenStore
+import org.liberationdata.mail.store.Gmail
+import org.liberationdata.mail.store.MailStore
+import org.liberationdata.mail.sync.Looks
+import org.liberationdata.mail.sync.SyncProblem
+import java.nio.file.Files
+import java.time.Instant
+import kotlin.io.path.deleteRecursively
+import kotlin.test.AfterTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+/** A Microsoft account's sync and its token against a made-up Graph and identity platform: nothing here reaches Microsoft. */
+class GraphSyncTest {
+    private val ms = FakeMicrosoft()
+    private val dir = Files.createTempDirectory("graph-sync-test")
+    private val store = MailStore(dir.resolve("mail.db"))
+    private val email = ms.email
+    private val acct = Ids.account(email, "microsoft")
+    private val json = jacksonObjectMapper()
+
+    /** What is kept between runs, as the keyring's holder keeps it. */
+    private class Kept(var node: ObjectNode?) : TokenStore {
+        val writes = mutableListOf<ObjectNode>()
+        override fun read() = node?.deepCopy()
+        override fun write(node: ObjectNode) {
+            writes += node.deepCopy()
+            this.node = node.deepCopy()
+        }
+        override fun describe() = "the test's token"
+    }
+
+    private val kept = Kept(
+        json.createObjectNode().put("refresh_token", "rt-0").put("token_uri", "${ms.root}/common/oauth2/v2.0/token").put("client_id", "00000000-0000-0000-0000-000000000001").put("account", email),
+    )
+    private val token = OAuthToken(kept, keepAccess = false)
+    private val logged = mutableListOf<String>()
+    private val graph = GraphClient(token, base = ms.base, pageSize = 3, log = { logged += it })
+
+    @OptIn(kotlin.io.path.ExperimentalPathApi::class)
+    @AfterTest
+    fun stop() {
+        ms.close()
+        store.close()
+        dir.deleteRecursively()
+    }
+
+    private fun sync(looks: Looks = Looks.NONE) = GraphSync(graph, store, email, log = { logged += it }).run(looks)
+
+    private fun msg(id: String, folder: String = "F-INBOX", minute: Long = id.filter(Char::isDigit).toLong(), read: Boolean = false, conversation: String = "conv-$id") =
+        FakeMicrosoft.Msg(id, folder, "Subject $id", Instant.parse("2026-12-01T00:00:00Z").plusSeconds(minute * 60), isRead = read, conversation = conversation)
+
+    private fun labels(id: String): Set<String>? = store.held(acct).firstOrNull { it.providerId == id }?.labelIds
+    private fun held(): Set<String> = store.held(acct).map { it.providerId }.toSet()
+
+    @Test
+    fun `a first sync of a big mailbox pages newest first, each page stored as it comes, folders as Gmail's labels`() {
+        for (i in 1..10) ms.deliver(msg("m$i", read = i % 2 == 0))
+        ms.deliver(msg("s1", "F-SENT", read = true))
+        ms.deliver(msg("t1", "F-TRASH"))
+        ms.deliver(msg("j1", "F-JUNK"))
+        ms.deliver(msg("a1", "F-ARCHIVE"))
+        ms.messages["m10"]!!.flagged = true
+        val seenAtPage = mutableListOf<Set<String>>()
+        ms.onLaterPage = { seenAtPage += held() }
+        sync()
+        // Asked for newest first, three at a time: the first page (the newest Inbox mail) is stored before the next is asked for.
+        assertEquals(setOf("m10", "m9", "m8"), seenAtPage.first())
+        assertEquals((1..10).map { "m$it" }.toSet() + setOf("s1", "t1", "j1", "a1"), held())
+        assertEquals(setOf(Gmail.INBOX, Gmail.STARRED), labels("m10"))
+        assertEquals(setOf(Gmail.INBOX, Gmail.UNREAD), labels("m9"))
+        assertEquals(setOf(Gmail.SENT), labels("s1"))
+        assertEquals(setOf(Gmail.TRASH, Gmail.UNREAD), labels("t1"))
+        assertEquals(setOf(Gmail.SPAM, Gmail.UNREAD), labels("j1"))
+        assertEquals(setOf(Gmail.UNREAD), labels("a1"))
+        val account = store.account(acct)!!
+        assertEquals("microsoft", account.provider)
+        assertEquals("ready", account.phase)
+        // Every request asked for immutable ids (the fake turns away any that doesn't), and was a GET.
+        assertTrue(ms.requests.all { it.startsWith("GET ") })
+        // Only the refresh token was ever kept: never an access token.
+        assertTrue(kept.writes.isNotEmpty() && kept.writes.all { !it.has("token") && !it.has("expiry") })
+    }
+
+    @Test
+    fun `messages and their conversation, one thread by conversationId, with the From, subject and dates Graph gives`() {
+        ms.deliver(msg("m1", conversation = "c-1"))
+        ms.deliver(msg("m2", conversation = "c-1"))
+        ms.deliver(msg("m3"))
+        sync()
+        val nodes = store.messages(listOf("m1", "m2", "m3").map { Ids.message(acct, it) }).associateBy { it.providerId }
+        assertEquals(nodes["m1"]!!.threadId, nodes["m2"]!!.threadId)
+        assertTrue(nodes["m3"]!!.threadId != nodes["m1"]!!.threadId)
+        assertEquals("tess@example.com", nodes["m1"]!!.fromEmail)
+        assertEquals("Subject m1", nodes["m1"]!!.subject)
+        assertEquals(Instant.parse("2026-12-01T00:01:00Z").toEpochMilli(), nodes["m1"]!!.at)
+        assertEquals("m1@example.com", nodes["m1"]!!.messageId)
+    }
+
+    @Test
+    fun `the next round brings what changed, new mail, a move seen as a move, a deletion, a message read`() {
+        for (i in 1..4) ms.deliver(msg("m$i"))
+        sync()
+        val before = store.messages(listOf(Ids.message(acct, "m2"))).single()
+        ms.deliver(msg("m5"))
+        ms.move("m2", "F-ARCHIVE")
+        ms.move("m3", "F-TRASH")
+        ms.delete("m4")
+        ms.read("m1")
+        sync()
+        assertEquals(setOf("m1", "m2", "m3", "m5"), held())
+        assertEquals(setOf(Gmail.INBOX), labels("m1"))
+        assertEquals(setOf(Gmail.UNREAD), labels("m2"))
+        assertEquals(setOf(Gmail.TRASH, Gmail.UNREAD), labels("m3"))
+        assertEquals(setOf(Gmail.INBOX, Gmail.UNREAD), labels("m5"))
+        // Moved, not deleted and read again: the same message, its id and thread as they were.
+        val after = store.messages(listOf(Ids.message(acct, "m2"))).single()
+        assertEquals(before.threadId, after.threadId)
+        // A move into a folder Mail doesn't sync takes it off this computer.
+        ms.folders["projects"] = "F-PROJECTS"
+        ms.move("m5", "F-PROJECTS")
+        sync()
+        assertFalse("m5" in held())
+    }
+
+    @Test
+    fun `a folder the account doesn't have is left out, and one that goes takes its mail with it`() {
+        ms.deliver(msg("m1"))
+        ms.deliver(msg("a1", "F-ARCHIVE"))
+        sync()
+        assertEquals(setOf("m1", "a1"), held())
+        ms.folders.remove("archive")
+        sync()
+        assertEquals(setOf("m1"), held())
+        assertTrue(store.folders(acct).none { it.role == "archive" })
+    }
+
+    @Test
+    fun `a folder that goes with its mail moved to another Mail syncs keeps that mail, moved (#209)`() {
+        ms.deliver(msg("m1"))
+        ms.deliver(msg("a1", "F-ARCHIVE"))
+        sync()
+        ms.folders.remove("archive")
+        ms.messages["a1"]!!.folder = "F-TRASH"
+        sync()
+        assertEquals(setOf("m1", "a1"), held())
+        assertTrue(Gmail.TRASH in labels("a1")!!)
+    }
+
+    @Test
+    fun `a mailbox whose folders all give 404 loses nothing here, and the round fails`() {
+        ms.deliver(msg("m1"))
+        ms.deliver(msg("a1", "F-ARCHIVE"))
+        sync()
+        ms.folders.clear()
+        assertFailsWith<GraphException> { sync() }
+        assertEquals(setOf("m1", "a1"), held())
+    }
+
+    @Test
+    fun `a 429 is waited out as Retry-After says, the whole pool paused, and the round goes on`() {
+        ms.deliver(msg("m1"))
+        ms.throttle.set(1)
+        ms.retryAfter = "1"
+        val began = System.nanoTime()
+        sync()
+        assertTrue(System.nanoTime() - began >= 900_000_000L, "waited the second asked for")
+        assertEquals(setOf("m1"), held())
+    }
+
+    @Test
+    fun `a 429 without Retry-After backs off and tries again, one that goes on is a rate limit in words`() {
+        ms.deliver(msg("m1"))
+        ms.throttle.set(1)
+        ms.retryAfter = null
+        sync()
+        assertEquals(setOf("m1"), held())
+        ms.throttle.set(100)
+        ms.retryAfter = "1"
+        val quick = GraphClient(OAuthToken(kept, keepAccess = false), base = ms.base, log = {}, maxAttempts = 2)
+        val e = assertFailsWith<GraphException> { quick.folder(org.liberationdata.mail.store.FolderRole.INBOX) }
+        assertEquals(SyncProblem.LIMITED, SyncProblem.of(e))
+    }
+
+    @Test
+    fun `an expired delta link lists the folder again, and what it doesn't list is asked for before anything is deleted (#209)`() {
+        for (i in 1..5) ms.deliver(msg("m$i"))
+        ms.deliver(msg("a1", "F-ARCHIVE"))
+        sync()
+        // Changes the delta would have said, lost with its link: m2 deleted, m3 moved to the Archive, m4 to a folder Mail doesn't sync.
+        ms.folders["projects"] = "F-PROJECTS"
+        ms.quietly {
+            ms.delete("m2")
+            ms.move("m3", "F-ARCHIVE")
+            ms.move("m4", "F-PROJECTS")
+        }
+        ms.deliver(msg("m6"))
+        ms.expireDeltas()
+        ms.requests.clear()
+        sync()
+        assertTrue(logged.any { "listed again" in it })
+        assertEquals(setOf("m1", "m3", "m5", "m6", "a1"), held())
+        assertEquals(setOf(Gmail.UNREAD), labels("m3"))
+        // Each one not listed was asked for by itself before it went.
+        assertTrue("GET /me/messages/m2" in ms.requests)
+        assertTrue("GET /me/messages/m4" in ms.requests)
+        // m3 moved to the Archive was asked for once in the Inbox (not listed) and stays, moved.
+        assertTrue("GET /me/messages/m3" in ms.requests)
+    }
+
+    @Test
+    fun `one not listed again but still in its folder is kept, a listing alone never deletes`() {
+        for (i in 1..3) ms.deliver(msg("m$i"))
+        sync()
+        ms.expireDeltas()
+        // The listing again leaves m2 out (as a short or replayed listing might); asked for by itself, it is there.
+        ms.unlisted += "m2"
+        sync()
+        assertTrue("GET /me/messages/m2" in ms.requests)
+        assertEquals(setOf("m1", "m2", "m3"), held())
+    }
+
+    @Test
+    fun `a first listing stopped part way writes nothing after, and the next round carries on from where it got to`() {
+        for (i in 1..8) ms.deliver(msg("m$i"))
+        var stopped = false
+        // Signed out (or Mail quit) as the second page is on its way: that page isn't stored.
+        ms.onLaterPage = { stopped = true }
+        assertFailsWith<org.liberationdata.mail.sync.SyncStoppedException> { GraphSync(graph, store, email, log = {}, stop = { stopped }).run() }
+        assertEquals(setOf("m8", "m7", "m6"), held())
+        val saved = store.folders(acct).single { it.role == "inbox" }
+        assertTrue(saved.delta!!.contains("skiptoken"), "the next link kept, not the start")
+        ms.onLaterPage = {}
+        ms.requests.clear()
+        sync()
+        assertEquals((1..8).map { "m$it" }.toSet(), held())
+        // Carried on from its next link: the two pages left (from the 4th message, then the 7th), not the three of a
+        // listing from the start, and nothing was asked for by itself.
+        assertEquals(2, ms.requests.count { it == "GET /me/mailFolders/F-INBOX/messages/delta" })
+        assertTrue(ms.requests.none { it.startsWith("GET /me/messages/") })
+        assertEquals("ready", store.account(acct)!!.phase)
+    }
+
+    @Test
+    fun `a first listing whose next link has expired meanwhile is listed again, nothing lost and nothing deleted (#209)`() {
+        for (i in 1..8) ms.deliver(msg("m$i"))
+        var stopped = false
+        ms.onLaterPage = { stopped = true }
+        assertFailsWith<org.liberationdata.mail.sync.SyncStoppedException> { GraphSync(graph, store, email, log = {}, stop = { stopped }).run() }
+        ms.onLaterPage = {}
+        ms.expireNextLinks()
+        ms.delete("m7")
+        sync()
+        assertTrue(logged.any { "listed again" in it })
+        assertEquals(setOf("m1", "m2", "m3", "m4", "m5", "m6", "m8"), held())
+        // m7, stored on the first page and gone since, went only once asked for by itself.
+        assertTrue("GET /me/messages/m7" in ms.requests)
+        assertEquals("ready", store.account(acct)!!.phase)
+    }
+
+    @Test
+    fun `a folder Graph won't list even from the start fails the round, rather than asking again for ever`() {
+        ms.deliver(msg("m1"))
+        sync()
+        ms.expireDeltas()
+        ms.freshGone = true
+        var stopped = false
+        var failed: Throwable? = null
+        val round = Thread { failed = runCatching { GraphSync(graph, store, email, log = {}, stop = { stopped }).run() }.exceptionOrNull() }
+        round.start()
+        round.join(20_000)
+        stopped = true
+        round.join(5_000)
+        assertTrue(failed is GraphException, "the round failed by itself, with Graph's answer: $failed")
+        assertEquals(setOf("m1"), held())
+    }
+
+    @Test
+    fun `a lookup Graph keeps turning away deletes nothing, and the next round finishes the job (#209)`() {
+        for (i in 1..4) ms.deliver(msg("m$i"))
+        sync()
+        ms.quietly { ms.delete("m2") }
+        ms.expireDeltas()
+        ms.throttleLookups = true
+        ms.retryAfter = "1"
+        val quick = GraphClient(token, base = ms.base, pageSize = 3, log = {}, maxAttempts = 2)
+        val e = assertFailsWith<GraphException> { GraphSync(quick, store, email, log = {}).run() }
+        assertEquals(SyncProblem.LIMITED, SyncProblem.of(e))
+        assertEquals(setOf("m1", "m2", "m3", "m4"), held())
+        ms.throttleLookups = false
+        sync()
+        assertEquals(setOf("m1", "m3", "m4"), held())
+    }
+
+    @Test
+    fun `new mail during a long first listing comes in at each look, not only at its end`() {
+        for (i in 1..9) ms.deliver(msg("a$i", "F-ARCHIVE"))
+        ms.deliver(msg("m1"))
+        var due = false
+        val looked = mutableListOf<String>()
+        val looks = object : Looks {
+            override fun due() = due
+            override fun began() { looked += "began"; due = false }
+            override fun worked() { looked += "worked" }
+        }
+        ms.onLaterPage = { offset ->
+            // The Archive's listing under way: new mail arrives, and it is time to look.
+            if (offset == 3 && ms.messages["m2"] == null) {
+                ms.deliver(msg("m2", minute = 100))
+                due = true
+            }
+        }
+        val seen = mutableListOf<Boolean>()
+        val sync = GraphSync(graph, store, email, log = {}, arrived = { m -> seen += m.any { it.node.providerId == "m2" } })
+        sync.run(looks)
+        assertEquals(listOf("began", "worked"), looked)
+        assertTrue("m2" in held())
+        // Told as it came in (a notification), before the Archive's last pages.
+        assertTrue(seen.contains(true))
+    }
+
+    @Test
+    fun `an access token that stops working is renewed once, and Microsoft's new refresh token replaces the old`() {
+        ms.deliver(msg("m1"))
+        sync()
+        val first = kept.node!!.path("refresh_token").asText()
+        assertTrue(first != "rt-0" && first in ms.refreshTokens)
+        assertFalse("rt-0" in ms.refreshTokens)
+        ms.expireAccess()
+        ms.deliver(msg("m2"))
+        sync()
+        assertEquals(setOf("m1", "m2"), held())
+        val second = kept.node!!.path("refresh_token").asText()
+        assertTrue(second != first)
+        // A public client: no secret ever sent.
+        assertTrue(ms.tokenRequests.none { it.containsKey("client_secret") })
+        assertTrue(ms.tokenRequests.all { it["client_id"] == "00000000-0000-0000-0000-000000000001" })
+    }
+
+    @Test
+    fun `an expired refresh token ends the sign-in, signing in again is asked for, and nothing is deleted`() {
+        ms.deliver(msg("m1"))
+        sync()
+        ms.expireAccess()
+        ms.refreshError = "invalid_grant"
+        val e = assertFailsWith<SignInEndedException> { sync() }
+        assertEquals(SyncProblem.SIGN_IN, SyncProblem.of(e))
+        assertEquals(setOf("m1"), held())
+        // Microsoft's word for "sign in again" (another step, or consent), too.
+        ms.refreshError = "interaction_required"
+        assertEquals(SyncProblem.SIGN_IN, SyncProblem.of(assertFailsWith<SignInEndedException> { OAuthToken(kept, keepAccess = false).accessToken() }))
+    }
+
+    @Test
+    fun `bodies and files come from the message's MIME, a file fetched only when wanted`() {
+        val mime = (
+            "Subject: Plans\r\nFrom: tess@example.com\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"b\"\r\n\r\n" +
+                "--b\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nThe plans are attached.\r\n" +
+                "--b\r\nContent-Type: application/pdf; name=\"plans.pdf\"\r\nContent-Disposition: attachment; filename=\"plans.pdf\"\r\nContent-Transfer-Encoding: base64\r\n\r\n" +
+                java.util.Base64.getMimeEncoder().encodeToString("%PDF-made-up".toByteArray()) + "\r\n--b--\r\n"
+            ).toByteArray()
+        ms.deliver(msg("m1").copy(mime = mime, hasAttachments = true))
+        sync()
+        val m = store.messages(listOf(Ids.message(acct, "m1"))).single()
+        assertTrue(m.hasAttachments == true)
+        val content = GraphContent(graph)
+        val walked = content.fetch(m) { false }!!
+        assertEquals("The plans are attached.", walked.text?.trim())
+        val file = walked.attachments.single()
+        assertEquals("plans.pdf", file.name)
+        assertNull(file.data)
+        val a = org.liberationdata.mail.store.AttachmentNode(id = "x", messageId = m.id, partId = file.partId, name = file.name, mimeType = file.mimeType, size = file.size)
+        assertEquals("%PDF-made-up", String(content.download(m, a) { true }!!))
+        // Gone from the mailbox: nothing, so the fetcher marks it.
+        ms.delete("m1")
+        assertNull(content.fetch(m) { false })
+    }
+}

@@ -50,7 +50,7 @@ class FlowedTest {
         val raw = "MIME-Version: 1.0\r\nContent-Type: text/plain; charset=iso-8859-1; format=flowed\r\n" +
             "Content-Transfer-Encoding: quoted-printable\r\n\r\nCaf=E9 at nine=20\r\nor ten, a ve=\r\nry long line.\r\n"
         val message = jakarta.mail.internet.MimeMessage(jakarta.mail.Session.getInstance(java.util.Properties()), raw.byteInputStream())
-        assertEquals("Café at nine or ten, a very long line.\n", org.liberationdata.mail.imap.MimeParts.walk(message).text)
+        assertEquals("Café at nine or ten, a very long line.\n", MimeParts.walk(message).text)
     }
 
     @Test

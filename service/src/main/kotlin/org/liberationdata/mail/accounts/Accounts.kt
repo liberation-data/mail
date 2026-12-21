@@ -16,6 +16,10 @@ import org.liberationdata.mail.gmail.OwnReplies
 import org.liberationdata.mail.gmail.Ids
 import org.liberationdata.mail.gmail.Look
 import org.liberationdata.mail.gmail.OAuthToken
+import org.liberationdata.mail.graph.GraphClient
+import org.liberationdata.mail.graph.GraphContent
+import org.liberationdata.mail.graph.GraphSync
+import org.liberationdata.mail.graph.ReadOnly
 import org.liberationdata.mail.gmail.OnceOutbox
 import org.liberationdata.mail.gmail.Outbox
 import org.liberationdata.mail.gmail.SendRequest
@@ -68,26 +72,27 @@ import java.util.concurrent.TimeUnit
 
 /**
  * An account as Mail keeps it, apart from its mail: its address, the name it sends as when it has one of its own (else
- * the one name in [PreferenceValues.name]), and whose it is: Gmail's API,
- * or an IMAP server with its settings. A list written before IMAP has no provider: those are Gmail's.
+ * the one name in [PreferenceValues.name]), and whose it is: Gmail's API, an IMAP server with its settings, or
+ * Microsoft Graph. A list written before IMAP has no provider: those are Gmail's.
  */
 data class AccountEntry(
     val email: String,
     val name: String? = null,
-    /** gmail or imap. */
+    /** gmail, imap or microsoft. */
     val provider: String = "gmail",
     /** An IMAP account's servers and username; null for Gmail. */
     val imap: ImapSettings? = null,
 )
 
-/** The account's id in the store: `gmail:<address>` or `imap:<address>`. */
+/** The account's id in the store: `gmail:<address>`, `imap:<address>` or `microsoft:<address>`. */
 val AccountEntry.id: String get() = Ids.account(email, provider)
 
 /**
  * The keyring entry holding the account's sign-in: a Gmail account's under its address (as always), an IMAP account's
- * password under `imap:<address>`, so neither is ever read as the other.
+ * password under `imap:<address>`, a Microsoft account's refresh token under `microsoft:<address>`, so none is ever
+ * read as another.
  */
-val AccountEntry.secretName: String get() = if (provider == "gmail") email else "imap:$email"
+val AccountEntry.secretName: String get() = if (provider == "gmail") email else "$provider:$email"
 
 /**
  * The accounts Mail is signed in to, in order, with their names: `accounts.json` beside the store, owner-only. The
@@ -124,7 +129,8 @@ internal fun writeOwnerOnly(file: Path, bytes: ByteArray) = OwnerOnly.write(file
 /**
  * One signed-in account at work: its sync, content fetch, outbox and changes, the sync and fetch each on a thread of
  * its own. Gmail's are [SyncEngine], [GmailContent], [GmailOutbox] and [ThreadChanges]; an IMAP account's are
- * [ImapSync], [ImapContent], [ImapOutbox] (SMTP, and the copy in Sent) and [ImapChanges].
+ * [ImapSync], [ImapContent], [ImapOutbox] (SMTP, and the copy in Sent) and [ImapChanges]; a Microsoft account's
+ * [GraphSync] and [GraphContent], reading only for now ([ReadOnly]).
  */
 class AccountRun(
     val id: String,
@@ -376,7 +382,7 @@ data class SignInState(val state: String, val email: String? = null, val error: 
  * (its IMAP server turned down the password Mail has, or Google its sign-in: signing in again resumes it); or send-refused
  * (its SMTP server turned it down: new mail still comes in, and it stays in From, but nothing is sent until it is
  * signed in to again).
- * `provider`: gmail or imap; `service`, for IMAP: zoho, icloud or other; `region`, for Zoho: its data centre;
+ * `provider`: gmail, imap or microsoft; `service`, for IMAP: zoho, icloud or other; `region`, for Zoho: its data centre;
  * `server`, for another server: its names, ports, security and username, so signing in again needn't ask for them;
  * `contacts`: its address books, null where Mail reads none.
  */
@@ -449,6 +455,10 @@ class Accounts(
     val addressBooks: AddressBooks? = null,
     /** Where Google's are read; tests give their own server. */
     private val peopleHttp: PeopleHttp = PeopleHttp(),
+    /** Signing in to Microsoft accounts; null without Mail's Microsoft client ([findMicrosoftClient]): none can be added. */
+    private val microsoft: MicrosoftSignIn? = null,
+    /** A Microsoft account's Graph, its refresh token in [TokenStore]. Tests give one reaching their own Graph. */
+    private val graphFor: (TokenStore) -> GraphClient = { GraphClient(OAuthToken(it, keepAccess = false), log = log) },
 ) {
     private val runs = ConcurrentHashMap<String, AccountRun>()
     private val json = jacksonObjectMapper()
@@ -545,6 +555,9 @@ class Accounts(
     /** Whether Mail can sign in from the app: it needs its OAuth client. */
     val canSignIn get() = signIn != null
 
+    /** Whether Microsoft accounts can be added: Mail needs its Microsoft client for that ([findMicrosoftClient]). */
+    val canSignInMicrosoft get() = microsoft != null
+
     /**
      * Before any account exists in the list: the accounts the store has, and a `token.json` from before the app could
      * sign in moved into the keyring (the file is left where it is), once that is open. Runs once.
@@ -601,6 +614,7 @@ class Accounts(
         // One stopped already has nothing to go on with: not kept, whatever the keyring gives.
         runs[id]?.takeIf { it.stopped }?.let { runs.remove(id, it) }
         if (entry.provider == "imap") return startImap(entry)
+        if (entry.provider == "microsoft") return startMicrosoft(entry)
         val email = entry.email
         val gmail = signedIn ?: gmailFor(signIns.holder(email))
         val syncNow = LinkedBlockingQueue<Unit>()
@@ -656,6 +670,23 @@ class Accounts(
         // Its drafts' copies in its Drafts folder (#43), over the same connection.
         val drafts = DraftUploader(id, store, ImapDrafts(connection, store, id, log), nameFor = ::nameOf, forget = ::forgetMessages, log = log)
         run = AccountRun(id, entry.email, engine, content, outbox, ImapChanges(connection, store, id, log, syncSoon = { syncNow.offer(Unit) }), syncNow, everyMillis, log, finish = imapOutbox::finish, onStop = connection::end, refused = { connection.refused }, sendRefused = { imapOutbox.refused }, idle = idle, afterSync = imapOutbox::fileWaiting, startAfter = { firstPages.await(it) }, newMail = newMail, drafts = drafts, stateChanged = tellAccount(id), waitForKeyring = keyring::await)
+        replaceWork(entry, run)
+    }
+
+    /**
+     * A Microsoft account's run: Graph, its refresh token in the keyring, for the sync and the bodies. Nothing is changed
+     * at Microsoft yet: sending, changes and drafts' copies are turned down in words ([ReadOnly]).
+     */
+    private fun startMicrosoft(entry: AccountEntry) {
+        val id = entry.id
+        val graph = graphFor(signIns.holder(entry.secretName))
+        val syncNow = LinkedBlockingQueue<Unit>()
+        var run: AccountRun? = null
+        val newMail = NewMail(store.changes, ::ownAddresses)
+        val engine = GraphSync(graph, store, entry.email, log = log, stop = { run?.stopped == true }, forget = ::forgetMessages, arrived = { newMail.arrived(it); run?.content?.newMail() })
+        // Two at a time beside the sync's one: Outlook takes four requests at once for a mailbox.
+        val content = ContentFetcher(GraphContent(graph), store, files, index, concurrency = 2, log = log, download = { preferences.get().download() })
+        run = AccountRun(id, entry.email, engine, content, ReadOnly, ReadOnly, syncNow, everyMillis, log, startAfter = { firstPages.await(it) }, newMail = newMail, stateChanged = tellAccount(id), waitForKeyring = keyring::await)
         replaceWork(entry, run)
     }
 
@@ -758,7 +789,7 @@ class Accounts(
     fun run(id: String): AccountRun? = runs[id]
 
     /** Whose servers [id]'s mail is on, in words: Gmail, Zoho Mail, iCloud Mail, or an IMAP server's name. */
-    fun serviceOf(id: String): String = list.all().firstOrNull { it.id == id }?.imap?.let(Presets::label) ?: "Gmail"
+    fun serviceOf(id: String): String = list.all().firstOrNull { it.id == id }?.let { e -> e.imap?.let(Presets::label) ?: if (e.provider == "microsoft") MICROSOFT else null } ?: "Gmail"
 
     fun runs(): Collection<AccountRun> = runs.values
 
@@ -831,6 +862,52 @@ class Accounts(
     fun signIn(done: (Result<AccountView>) -> Unit = {}): String = ask(null, ::add, done)
 
     /**
+     * Starts a sign-in to a Microsoft account; gives the address of Microsoft's page. [again]: the address of one Mail
+     * has, signed in to again. [done] hears the account signed in, or why not. Its progress is [signInState], as Google's.
+     */
+    fun signInMicrosoft(again: String? = null, done: (Result<AccountView>) -> Unit = {}): String {
+        val ms = microsoft ?: throw IllegalStateException("Mail has no Microsoft client to sign in with")
+        signIn?.cancel()
+        val attempt = Any()
+        latest = attempt
+        signInState = SignInState("waiting")
+        return ms.start(again) { result ->
+            val added = result.mapCatching { keyring.settle(); keepMicrosoft(it) }
+            added.exceptionOrNull()?.let { log("A sign-in didn't finish (${(it.cause ?: it).javaClass.simpleName})") }
+            if (latest === attempt) signInState = added.fold(
+                { SignInState("signed-in", email = it.email) },
+                { SignInState("failed", error = (it as? SignInFailed)?.message ?: "Mail couldn't finish signing in. Try again in a moment.") },
+            )
+            done(added)
+        }
+    }
+
+    /** A finished Microsoft sign-in kept as [keep] keeps Google's: the keyring, the list, the store, then its work. */
+    @Synchronized
+    private fun keepMicrosoft(signed: SignedIn): AccountView {
+        val email = signed.email.lowercase()
+        list.all().firstOrNull { it.email == email && it.provider != "microsoft" }?.let {
+            throw SignInFailed("Mail already has $email from ${serviceOf(it.id)}. Sign out of it first to add it as a Microsoft account.")
+        }
+        checkFits(signed)
+        val entry = AccountEntry(email, provider = "microsoft")
+        try {
+            signIns.putToken(entry.secretName, signed.token)
+        } catch (e: SecretNotKeptException) {
+            throw SignInFailed(notKept(e, "sign-in"), e)
+        }
+        list.update { now -> if (now.any { it.email == email }) now else now + entry }
+        if (store.account(entry.id) == null) store.saveAccount(AccountNode(id = entry.id, provider = "microsoft", email = email, subjectsJoined = true))
+        try {
+            start(list.all().first { it.email == email })
+        } catch (_: KeyringNotOpenException) {
+            runs.remove(entry.id)?.stop()
+        }
+        log("Signed in as $email (Microsoft)")
+        return all().first { it.id == entry.id }
+    }
+
+    /**
      * Asks Google, in the browser, to let Mail read the contacts of [id] as well as its mail; gives the address of
      * Google's page, or null: no Google account of Mail's. Once Google says yes, they are on ([allowContacts]).
      * Refused, cancelled, cut off, or another account chosen there: nothing has changed, and the mail goes on with the
@@ -853,6 +930,7 @@ class Accounts(
     /** A sign-in in the browser, with contacts too for [contactsOf]; what comes of it goes to [keep]. */
     private fun ask(contactsOf: AccountEntry?, keep: (SignedIn) -> AccountView, done: (Result<AccountView>) -> Unit): String {
         val google = signIn ?: throw IllegalStateException("Mail has no OAuth client to sign in with")
+        microsoft?.cancel()
         val id = contactsOf?.id
         // Only the latest sign-in says how it went: the one it ends ("a newer sign-in took its place") doesn't.
         val attempt = Any()
@@ -922,7 +1000,7 @@ class Accounts(
         // about 15 s, so 30 s is ample. Past that the sign-in goes ahead anyway (a revoke still running might then end it).
         withdrawing[email]?.await(30, TimeUnit.SECONDS)
         list.all().firstOrNull { it.email == email && it.provider != "gmail" }?.let {
-            throw SignInFailed("Mail already has $email from ${it.imap?.let(Presets::label) ?: "another server"}. Sign out of it first to add it as Gmail.")
+            throw SignInFailed("Mail already has $email from ${serviceOf(it.id)}. Sign out of it first to add it as Gmail.")
         }
         checkFits(signed)
         // From here on a refresh by the work before can't replace it (SignIns).
@@ -975,7 +1053,7 @@ class Accounts(
 
     private fun refuseOtherProvider(email: String) {
         list.all().firstOrNull { it.email == email && it.provider != "imap" }?.let {
-            throw ImapSettingsException("Mail already has $email as a Gmail account. Sign out of it first to add it this way.")
+            throw ImapSettingsException("Mail already has $email as ${if (it.provider == "microsoft") "a Microsoft" else "a Gmail"} account. Sign out of it first to add it this way.")
         }
     }
 
@@ -1093,7 +1171,9 @@ class Accounts(
 
     /**
      * What signing out did: [revoked] whether Mail's access at Google was withdrawn (false: the user removes it there).
-     * Always true for an IMAP account, which has none to withdraw. [left]: the name of its keyring entry, when that may still be
+     * Always true for an IMAP account, which has none to withdraw. False for a Microsoft account: Microsoft has no way
+     * for an app like Mail to withdraw one sign-in of its own, so its refresh token is only forgotten here (it lapses
+     * after 90 days unused), and the person removes Mail's access in their account if they want it gone there too. [left]: the name of its keyring entry, when that may still be
      * there (locked, say): Mail removes it once it can ([removeLeft]).
      */
     data class SignedOut(val revoked: Boolean, val left: String? = null)
@@ -1106,10 +1186,12 @@ class Accounts(
     fun signOut(id: String): SignedOut? {
         if (id !in ids()) return null
         keyring.ask()
+        val provider = list.all().firstOrNull { it.id == id }?.provider
         val (email, token, latch, gmail, left) = forgetAccount(id) ?: return null
         sweepFiles()
         // An IMAP account's password is only forgotten: there is no access at the provider to withdraw, so nothing failed.
-        if (!gmail) return SignedOut(revoked = true, left)
+        // A Microsoft account's refresh token is only forgotten too, but its access stays at Microsoft until removed there.
+        if (!gmail) return SignedOut(revoked = provider != "microsoft", left)
         // Outside the lock: Google may take seconds to answer, and other accounts' changes needn't wait for it.
         val revoked = try {
             revoke != null && token != null && revoke.invoke(token)
@@ -1202,6 +1284,9 @@ class Accounts(
 
         /** A sign-in refused as the keyring with the others doesn't answer: KeePassXC's Secret Service is only there while it runs, unlocked. */
         const val KEYRING_NOT_ANSWERING = "Mail keeps your sign-ins in your keyring, which isn't answering. If you use KeePassXC, open it and unlock its database, then try again."
+        /** A Microsoft account's service, in words (Outlook.com, Hotmail and Microsoft 365 alike). */
+        const val MICROSOFT = "Outlook"
+
         private val SIGNED_OUT = Regex("[a-z]+/[0-9a-zA-Z./-]+")
     }
 }

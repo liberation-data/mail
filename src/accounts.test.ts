@@ -437,3 +437,80 @@ describe('making an app password', () => {
     expect(IMAP_SERVICES.other.open).toBeNull()
   })
 })
+
+/* A Microsoft account (#217): read only for now, signed in through Microsoft's page. */
+describe('a Microsoft account', () => {
+  const ms = { id: 'microsoft:ada@example.org', email: 'ada@example.org', name: null, state: 'signed-in', provider: 'microsoft' } as const
+  beforeEach(() => {
+    vi.resetModules()
+    vi.stubEnv('VITE_MAIL_SOURCE', 'service')
+  })
+  afterEach(() => {
+    vi.unstubAllEnvs()
+    delete (globalThis as { mailNative?: unknown }).mailNative
+  })
+
+  it('is called Outlook, says Microsoft when its sign-in ends, and isn’t in From: Mail can’t send from it yet', async () => {
+    const { canSendFrom, changePlace, providerName, readOnly, sentAs, signInProblem } = await import('./accounts')
+    expect(providerName(ms)).toBe('Outlook')
+    expect(changePlace(ms)).toBe('in Outlook')
+    expect(signInProblem({ ...ms, state: 'refused' })).toBe('Microsoft no longer accepts Mail’s sign-in, so no new mail comes in. Sign in again.')
+    expect(canSendFrom(ms)).toBe(false)
+    expect(readOnly(ms)).toBe(true)
+    expect(readOnly({ provider: 'imap' })).toBe(false)
+    expect(sentAs(ms, null)).toBe('Mail can’t send from Microsoft accounts yet.')
+  })
+
+  it('signs in through the app’s Microsoft sign-in, naming the account signed in to again', async () => {
+    const opened: (string | undefined)[] = []
+    ;(globalThis as { mailNative?: unknown }).mailNative = {
+      startSignIn: async () => ({ error: 'Google’s, not this one' }),
+      startMicrosoftSignIn: async (again?: string) => {
+        opened.push(again)
+        return { ok: true }
+      },
+    }
+    const { signIn } = await import('./accounts')
+    const fetcher = (async (url: string) =>
+      new Response(
+        JSON.stringify(
+          url.startsWith('/api/accounts')
+            ? { accounts: [ms], canSignIn: false, canSignInMicrosoft: true, signIn: { state: 'signed-in', email: 'ada@example.org' } }
+            : { me: 'ada@example.org', mine: ['ada@example.org'], threads: [], next: null, total: 0 },
+        ),
+        { headers: { 'content-type': 'application/json' } },
+      )) as unknown as typeof fetch
+    expect(await signIn(fetcher, () => Promise.resolve(), () => false, undefined, {})).toEqual({ email: 'ada@example.org' })
+    expect(await signIn(fetcher, () => Promise.resolve(), () => false, undefined, { again: 'ada@example.org' })).toEqual({ email: 'ada@example.org' })
+    expect(opened).toEqual([undefined, 'ada@example.org'])
+  })
+
+  it('signed out of, says where Microsoft still lists Mail’s access, and names its keyring entry as a sign-in', async () => {
+    const { signOut, NOT_REVOKED_MICROSOFT, leftInKeyring } = await import('./accounts')
+    const answer = (done: Record<string, unknown>) =>
+      (async (_: string, init?: RequestInit) =>
+        new Response(init?.method === 'DELETE' ? JSON.stringify({ removed: 'x', ...done }) : '{"accounts":[],"canSignIn":true,"signIn":null}', { status: 200, headers: { 'content-type': 'application/json' } })) as unknown as typeof fetch
+    expect((await signOut(ms.id, answer({ revoked: false }))).notice).toBe(NOT_REVOKED_MICROSOFT)
+    expect(NOT_REVOKED_MICROSOFT).toContain('account.live.com/consent/Manage')
+    expect(leftInKeyring('Liberation Data Mail|microsoft:ada@example.org')).toMatch(/^Signed out, but the sign-in for ada@example\.org is still in your keyring\./)
+  })
+
+  it('reading its mail doesn’t try to mark it read there: Mail can’t change it yet', async () => {
+    const { refreshAccounts } = await import('./accounts')
+    const listed = new Response(JSON.stringify({ accounts: [ms], canSignIn: true, signIn: null }), { headers: { 'content-type': 'application/json' } })
+    await refreshAccounts((async () => listed) as unknown as typeof fetch)
+    const store = await import('./store')
+    const { THREADS } = await import('./data')
+    const t = THREADS.find(x => x.mailbox === 'inbox')!
+    store.replaceThreads([{ ...t, unread: true, account: 'ada@example.org' }])
+    const saved: string[][] = []
+    store.setChangeSink(async ids => {
+      saved.push([...ids])
+      return []
+    })
+    store.markRead(t.id)
+    await new Promise(r => setTimeout(r, 10))
+    expect(saved).toEqual([])
+    expect(store.threadById(t.id)!.unread).toBe(true)
+  })
+})

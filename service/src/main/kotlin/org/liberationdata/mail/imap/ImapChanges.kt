@@ -1,5 +1,7 @@
 package org.liberationdata.mail.imap
 
+import org.liberationdata.mail.store.FolderRole
+import org.liberationdata.mail.store.Folders
 import org.liberationdata.mail.accounts.KeyringNotOpenException
 import jakarta.mail.FetchProfile
 import jakarta.mail.Flags
@@ -70,10 +72,10 @@ class ImapChanges(
     private val email = Ids.emailOf(account)
 
     /** A stored message where the server has it, and its flags as they will be. */
-    private class At(val node: MessageNode, val role: Role, val uidValidity: Long, val uid: Long) {
+    private class At(val node: MessageNode, val role: FolderRole, val uidValidity: Long, val uid: Long) {
         var seen = Gmail.UNREAD !in node.labelIds.orEmpty()
         var flagged = Gmail.STARRED in node.labelIds.orEmpty()
-        fun labels(role: Role = this.role) = ImapFolders.labels(role, seen, flagged).toSet()
+        fun labels(role: FolderRole = this.role) = Folders.labels(role, seen, flagged).toSet()
     }
 
     override fun apply(threadId: String, change: ThreadChange, deadline: Long?) {
@@ -120,15 +122,15 @@ class ImapChanges(
         val messages = store.messagesOf(listOf(threadId)).sortedWith(compareBy({ it.at ?: 0 }, { it.id }))
         val at = messages.mapNotNull { m -> ImapFolders.parse(m.providerId)?.let { (r, v, u) -> At(m, r, v, u) } }
         if (at.isEmpty()) throw ChangeFailedException("That conversation is gone.")
-        val folders = store.imapFolders(account).mapNotNull { f -> Role.of(f.role)?.let { it to f.name } }.toMap()
+        val folders = store.folders(account).mapNotNull { f -> FolderRole.of(f.role)?.let { it to f.name } }.toMap()
         // Where each message goes, worked out first: a folder the server lacks is said before anything is changed.
-        val drafts = if (change.mailbox == "archive") draftsIn(at.filter { it.role == Role.TRASH }, folders) else emptySet()
+        val drafts = if (change.mailbox == "archive") draftsIn(at.filter { it.role == FolderRole.TRASH }, folders) else emptySet()
         val moves = change.mailbox?.let { mailbox -> at.mapNotNull { a -> target(a, mailbox, folders, a in drafts)?.takeIf { it != a.role }?.let { a to it } } }.orEmpty()
         moves.map { it.second }.firstOrNull { it !in folders }?.let { throw ChangeFailedException(noFolder(it)) }
 
-        val live = at.filter { it.role != Role.TRASH && it.role != Role.JUNK }
+        val live = at.filter { it.role != FolderRole.TRASH && it.role != FolderRole.JUNK }
         // Not a draft where there is mail, as for Gmail.
-        val latest = (live.filter { it.role != Role.DRAFTS }.ifEmpty { live }.ifEmpty { at }).last()
+        val latest = (live.filter { it.role != FolderRole.DRAFTS }.ifEmpty { live }.ifEmpty { at }).last()
         var gone = 0
         when (change.unread) {
             true -> if (latest.seen) gone += flag(listOf(latest), Flags.Flag.SEEN, false, folders, deadline)
@@ -156,15 +158,15 @@ class ImapChanges(
     }
 
     /** The folder [a] goes to for [mailbox], or null where it stays. */
-    private fun target(a: At, mailbox: String, folders: Map<Role, String>, draft: Boolean): Role? = when (mailbox) {
-        "trash" -> Role.TRASH
-        "inbox" -> if (a.role == Role.SENT || a.role == Role.DRAFTS) null else Role.INBOX
+    private fun target(a: At, mailbox: String, folders: Map<FolderRole, String>, draft: Boolean): FolderRole? = when (mailbox) {
+        "trash" -> FolderRole.TRASH
+        "inbox" -> if (a.role == FolderRole.SENT || a.role == FolderRole.DRAFTS) null else FolderRole.INBOX
         "archive" -> when (a.role) {
-            Role.INBOX, Role.JUNK -> Role.ARCHIVE
-            Role.TRASH -> when {
-                draft && Role.DRAFTS in folders -> Role.DRAFTS
-                sentByMe(a) && Role.SENT in folders -> Role.SENT
-                else -> Role.ARCHIVE
+            FolderRole.INBOX, FolderRole.JUNK -> FolderRole.ARCHIVE
+            FolderRole.TRASH -> when {
+                draft && FolderRole.DRAFTS in folders -> FolderRole.DRAFTS
+                sentByMe(a) && FolderRole.SENT in folders -> FolderRole.SENT
+                else -> FolderRole.ARCHIVE
             }
             else -> null
         }
@@ -174,8 +176,8 @@ class ImapChanges(
     private fun sentByMe(a: At) = a.node.fromEmail?.trim()?.lowercase() == email
 
     /** Those of [trashed] the server marks \Draft (the flag goes with a move; the stored labels say only Trash). */
-    private fun draftsIn(trashed: List<At>, folders: Map<Role, String>): Set<At> {
-        val name = folders[Role.TRASH] ?: return emptySet()
+    private fun draftsIn(trashed: List<At>, folders: Map<FolderRole, String>): Set<At> {
+        val name = folders[FolderRole.TRASH] ?: return emptySet()
         if (trashed.isEmpty()) return emptySet()
         return connection.folder(name) { f ->
             found(f, trashed).filter { it.second.isSet(Flags.Flag.DRAFT) }.map { it.first }.toSet()
@@ -183,7 +185,7 @@ class ImapChanges(
     }
 
     /** Sets or clears [flag] on [items], folder by folder; the store gets their labels. Gives how many weren't found. */
-    private fun flag(items: List<At>, flag: Flags.Flag, set: Boolean, folders: Map<Role, String>, deadline: Long?): Int {
+    private fun flag(items: List<At>, flag: Flags.Flag, set: Boolean, folders: Map<FolderRole, String>, deadline: Long?): Int {
         var gone = 0
         for ((role, group) in items.groupBy { it.role }) {
             val name = folders[role]
@@ -223,7 +225,7 @@ class ImapChanges(
      * Moves [items] from the folder [fromName] to [toName] ([to]'s), then sets their new provider ids and labels in
      * the store. Gives how many weren't found.
      */
-    private fun move(fromName: String, toName: String, to: Role, items: List<At>, deadline: Long?): Int {
+    private fun move(fromName: String, toName: String, to: FolderRole, items: List<At>, deadline: Long?): Int {
         beforeDeadline(deadline)
         val canMove = offers("MOVE")
         val uidPlus = offers("UIDPLUS")
@@ -311,9 +313,9 @@ class ImapChanges(
 
     private fun tooSlow() = "$service was too slow to answer just now."
 
-    private fun noFolder(role: Role) = when (role) {
-        Role.ARCHIVE -> "$service has no Archive folder, so Mail can't archive this. Make a folder named Archive in $service (Mail finds it at its next sync), or move this to the Trash."
-        Role.TRASH -> "$service has no Trash folder Mail can find, so Mail can't move this to the Trash. Make a folder named Trash in $service (Mail finds it at its next sync)."
+    private fun noFolder(role: FolderRole) = when (role) {
+        FolderRole.ARCHIVE -> "$service has no Archive folder, so Mail can't archive this. Make a folder named Archive in $service (Mail finds it at its next sync), or move this to the Trash."
+        FolderRole.TRASH -> "$service has no Trash folder Mail can find, so Mail can't move this to the Trash. Make a folder named Trash in $service (Mail finds it at its next sync)."
         else -> "$service has no ${role.id.replaceFirstChar(Char::uppercase)} folder Mail can find, so Mail can't move this there."
     }
 

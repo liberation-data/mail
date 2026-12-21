@@ -1,0 +1,291 @@
+package org.liberationdata.mail.graph
+
+import com.fasterxml.jackson.databind.JsonNode
+import org.liberationdata.mail.gmail.GmailMessage
+import org.liberationdata.mail.gmail.Ids
+import org.liberationdata.mail.gmail.Mapping
+import org.liberationdata.mail.gmail.ParsedMessage
+import org.liberationdata.mail.store.AccountNode
+import org.liberationdata.mail.store.FolderNode
+import org.liberationdata.mail.store.FolderRole
+import org.liberationdata.mail.store.Folders
+import org.liberationdata.mail.store.MailStore
+import org.liberationdata.mail.sync.ForgetMessages
+import org.liberationdata.mail.sync.Looks
+import org.liberationdata.mail.sync.MailSync
+import org.liberationdata.mail.sync.Progress
+import org.liberationdata.mail.sync.SyncStoppedException
+import org.liberationdata.mail.sync.deleteMessages
+import java.time.Instant
+import java.time.ZoneOffset
+import java.time.format.DateTimeFormatter
+
+/**
+ * A Microsoft account into the store through Graph, read-only. Its folders are synced as an IMAP account's are
+ * ([FolderRole], [Folders.labels]): Inbox, Sent Items, Drafts, Archive, Deleted Items (Trash) and Junk Email (Spam),
+ * each found by its well-known name; the person's own folders aren't synced. Each round, for each folder:
+ *
+ *  - its delta query, from the delta link the last round ended with ([FolderNode.delta]), else from the start, newest
+ *    first (`$orderby=receivedDateTime desc`): each page stored as it comes, so the newest mail is there at once, and
+ *    where the listing has got to kept after each, so a stopped one carries on;
+ *  - a message not stored is stored as Gmail's are (its thread Graph's conversation, joined with the store's threading
+ *    by its Message-ID); one stored gets its folder's labels and its read and flagged state again, so a message moved
+ *    between folders (the same immutable id) is seen as a move;
+ *  - a message `@removed` from the folder (deleted, or moved out) is asked for by itself: gone, it is deleted; in another
+ *    folder Mail syncs, it is moved there; in one it doesn't, it is taken off this computer.
+ *
+ * Nothing is taken for gone on one listing (#209), nor on a folder's 404: when Graph no longer knows a delta link (410 Gone,
+ * `syncStateNotFound`), the folder is listed again, and what was stored but not listed then is asked for by itself
+ * before it is deleted. While a first listing takes long, the Inbox's newest messages are looked at when [Looks] says so.
+ */
+class GraphSync(
+    private val graph: GraphClient,
+    private val store: MailStore,
+    private val email: String,
+    private val log: (String) -> Unit = ::println,
+    private val stop: () -> Boolean = { false },
+    private val clock: () -> Long = System::currentTimeMillis,
+    private val forget: ForgetMessages = { _, _ -> },
+    /** Told of the messages each round brings, once they are stored: see [org.liberationdata.mail.sync.NewMail]. */
+    private val arrived: (List<ParsedMessage>) -> Unit = {},
+    /** How many of the Inbox's newest messages a look during a first listing asks for. */
+    private val lookSize: Int = 50,
+) : MailSync {
+    override val progress = Progress()
+    override val account: String = Ids.account(email, "microsoft")
+
+    override val silentSince: Long? get() = graph.silentSince
+
+    override fun retryNow() = graph.retryNow()
+
+    private fun check() {
+        if (stop()) throw SyncStoppedException()
+    }
+
+    /** [block], which writes to the store, not once [stop] says so: looked at under the store's lock, as [org.liberationdata.mail.imap.ImapSync] does. */
+    private fun <T> write(block: () -> T): T = store.alone {
+        check()
+        block()
+    }
+
+    override fun run() = run(Looks.NONE)
+
+    override fun run(looks: Looks) {
+        progress.running = true
+        progress.runStartedAt = clock()
+        progress.lastError = null
+        try {
+            check()
+            val started = clock()
+            var acct = store.account(account) ?: AccountNode(id = account, provider = "microsoft", email = email, subjectsJoined = true).also { write { store.saveAccount(it) } }
+            if (acct.firstSyncStartedAt == null) acct = acct.copy(firstSyncStartedAt = started).also { write { store.saveAccount(it) } }
+            progress.phase = "folders"
+            val folders = FolderRole.entries.associateWith { graph.folder(it) }
+            check()
+            // Every mailbox has an Inbox: without one Graph isn't answering for this mailbox (not one with mail, or
+            // not reachable now), and nothing is taken for gone on that.
+            if (folders[FolderRole.INBOX] == null) throw GraphException(404, "", "Graph gave no Inbox for this account")
+            val states = store.folders(account).associateBy { it.role }
+            val held = held()
+            val synced = folders.mapNotNull { (role, f) -> f?.let { it.id to role } }.toMap()
+            // A folder the account no longer has (Graph said 404): its messages are each asked for by themselves (#209),
+            // and go only when gone or in a folder Mail doesn't sync (a deleted folder's mail is in Deleted Items).
+            for ((role, f) in folders) if (f == null && (states[role.id] != null || held[role] != null)) {
+                confirm(held[role].orEmpty(), synced)
+                states[role.id]?.let { write { store.deleteFolder(it.id) } }
+            }
+            val inbox = folders[FolderRole.INBOX]
+            var total = 0L
+            var complete = true
+            for ((role, f) in folders.entries.sortedBy { it.key.ordinal }) {
+                if (f == null) continue
+                check()
+                val state = syncFolder(f, states[role.id], synced, looks, inbox)
+                total += state.messages ?: 0
+                complete = complete && state.complete == true
+            }
+            acct = (store.account(account) ?: acct).copy(
+                phase = if (complete) "ready" else "fetching",
+                messagesTotal = total,
+                lastSyncAt = clock(),
+                firstSyncFinishedAt = acct.firstSyncFinishedAt ?: if (complete) clock() else null,
+            )
+            write { store.saveAccount(acct) }
+        } catch (e: SyncStoppedException) {
+            throw e
+        } catch (e: Exception) {
+            progress.lastError = "${e.javaClass.simpleName}: ${e.message}"
+            throw e
+        } finally {
+            progress.running = false
+            progress.phase = "idle"
+        }
+    }
+
+    /** What is stored, by the folder its labels put it in. */
+    private fun held(): Map<FolderRole, List<MailStore.Held>> = store.held(account).groupBy { Folders.roleOf(it.labelIds) }
+
+    /** One folder's delta query, page by page, to its end. [looks] are made between pages, in [inbox]. */
+    private fun syncFolder(f: GraphFolder, before: FolderNode?, synced: Map<String, FolderRole>, looks: Looks, inbox: GraphFolder?): FolderNode {
+        val role = f.role
+        progress.phase = role.id
+        var heldHere = held()[role].orEmpty().associateBy { it.providerId }
+        // New to Mail, or Graph's id for it changed: listed from the start, and what is stored already confirmed at the end.
+        var state: FolderNode = before?.takeIf { it.name == f.id }
+            ?: FolderNode(id = folderId(role), account = account, role = role.id, name = f.id, uidValidity = 0, relisting = heldHere.isNotEmpty())
+                .also { fresh -> write { store.saveFolder(fresh) } }
+        if (state.delta == null && heldHere.isEmpty()) log("Microsoft: reading ${f.total ?: "the"} messages in ${role.id}")
+        val seen = HashSet<String>()
+        while (true) {
+            check()
+            val page = try {
+                graph.delta(f.id, state.delta)
+            } catch (e: DeltaExpiredException) {
+                // Turned away from the start too: listing again would only be turned away again, for ever.
+                if (state.delta == null) throw GraphException(410, "", "Graph wouldn't list ${role.id} from the start")
+                log("Microsoft: ${role.id}'s delta link expired, so it is listed again (nothing is deleted before it is asked for)")
+                state = state.copy(delta = null, relisting = true, complete = false)
+                write { store.saveFolder(state) }
+                seen.clear()
+                continue
+            }
+            val items = page.items.associateBy { it.path("id").asText() }.filterKeys { it.isNotEmpty() }
+            val removed = items.filterValues { it.has("@removed") }.keys
+            val present = items.filterValues { !it.has("@removed") }
+            seen += present.keys
+            progress.listed.addAndGet(present.size.toLong())
+
+            val fresh = ArrayList<ParsedMessage>()
+            val relabel = HashMap<String, Set<String>>()
+            for ((id, n) in present) {
+                val h = heldHere[id]
+                if (h == null) {
+                    // A change Graph gives without the message's fields: it is asked for whole.
+                    val whole = if (n.hasNonNull("receivedDateTime")) n else graph.message(id) ?: continue
+                    fresh += Mapping.parse(account, message(whole, role))
+                } else {
+                    val labels = labels(n, role, h.labelIds).toSet()
+                    if (labels != h.labelIds) relabel[h.id] = labels
+                }
+            }
+            if (fresh.isNotEmpty()) {
+                write { store.saveFetched(account, fresh) }
+                arrived(fresh)
+                progress.fetchedThisRun.addAndGet(fresh.size.toLong())
+            }
+            if (relabel.isNotEmpty()) write { store.setLabels(account, relabel) }
+            // Removed from this folder, and still in it here: asked for by itself.
+            confirm(removed.mapNotNull { heldHere[it] }, synced)
+
+            val ended = page.next == null
+            state = state.copy(
+                delta = page.next ?: page.deltaLink ?: state.delta,
+                lastSyncAt = clock(),
+                messages = if (ended) f.total ?: state.messages else state.messages,
+            )
+            if (!ended) {
+                write { store.saveFolder(state) }
+                if (inbox != null && looks.due()) {
+                    look(looks, inbox)
+                    heldHere = held()[role].orEmpty().associateBy { it.providerId }
+                }
+                continue
+            }
+            if (state.relisting == true) {
+                // Listed again: what is stored here but wasn't listed is asked for by itself before anything goes.
+                heldHere = held()[role].orEmpty().associateBy { it.providerId }
+                confirm(heldHere.values.filter { it.providerId !in seen }, synced)
+            }
+            state = state.copy(complete = true, relisting = null)
+            write { store.saveFolder(state) }
+            return state
+        }
+    }
+
+    /**
+     * [these], stored in a folder whose listing says they left it (or didn't list them), each asked for by itself:
+     * gone from the mailbox, deleted; in a folder Mail syncs, moved there; in another, taken off this computer.
+     */
+    private fun confirm(these: List<MailStore.Held>, synced: Map<String, FolderRole>) {
+        if (these.isEmpty()) return
+        val gone = ArrayList<String>()
+        val moved = HashMap<String, Set<String>>()
+        for (h in these) {
+            check()
+            val n = graph.message(h.providerId)
+            val role = n?.path("parentFolderId")?.asText()?.let(synced::get)
+            if (role == null) gone += h.id
+            else labels(n, role, h.labelIds).toSet().takeIf { it != h.labelIds }?.let { moved[h.id] = it }
+        }
+        if (gone.isNotEmpty()) write { store.deleteMessages(gone, forget) }
+        if (moved.isNotEmpty()) write { store.setLabels(account, moved) }
+    }
+
+    /** A look for new mail during a long first listing: the Inbox's newest messages, those not stored yet stored. */
+    private fun look(looks: Looks, inbox: GraphFolder) {
+        looks.began()
+        val heldIds = store.held(account).map { it.providerId }.toHashSet()
+        val fresh = graph.newest(inbox.id, lookSize).filter { it.path("id").asText() !in heldIds }.map { Mapping.parse(account, message(it, FolderRole.INBOX)) }
+        if (fresh.isNotEmpty()) {
+            write { store.saveFetched(account, fresh) }
+            arrived(fresh)
+            progress.fetchedThisRun.addAndGet(fresh.size.toLong())
+        }
+        looks.worked()
+    }
+
+    private fun folderId(role: FolderRole) = "$account:f:${role.id}"
+
+    companion object {
+        private val RFC_1123 = DateTimeFormatter.RFC_1123_DATE_TIME.withZone(ZoneOffset.UTC)
+
+        /**
+         * A message's labels from what Graph says of it: [role]'s, unread when `isRead` is false, starred when its flag
+         * is `flagged`. A change that leaves one of those out keeps what [before] had of it.
+         */
+        fun labels(n: JsonNode, role: FolderRole, before: Set<String> = emptySet()): List<String> {
+            val seen = n.path("isRead").takeIf { it.isBoolean }?.asBoolean() ?: ("UNREAD" !in before)
+            val flagged = n.path("flag").path("flagStatus").takeIf { it.isTextual }?.asText()?.let { it == "flagged" } ?: ("STARRED" in before)
+            return Folders.labels(role, seen, flagged)
+        }
+
+        /**
+         * A Graph message (its delta fields, [GraphClient.SELECT]) as a Gmail message would come, for [Mapping.parse]:
+         * the immutable id, the conversation as its thread, headers made from its fields.
+         */
+        fun message(n: JsonNode, role: FolderRole): GmailMessage {
+            val id = n.path("id").asText()
+            val received = n.path("receivedDateTime").asText(null)?.let { runCatching { Instant.parse(it) }.getOrNull() }
+            val sent = n.path("sentDateTime").asText(null)?.let { runCatching { Instant.parse(it) }.getOrNull() } ?: received
+            val headers = buildMap {
+                address(n.path("from"))?.let { put("from", it) }
+                addresses(n.path("toRecipients"))?.let { put("to", it) }
+                addresses(n.path("ccRecipients"))?.let { put("cc", it) }
+                n.path("subject").asText(null)?.let { put("subject", it.replace(Regex("[\r\n]+"), " ")) }
+                sent?.let { put("date", RFC_1123.format(it)) }
+                n.path("internetMessageId").asText(null)?.takeIf { it.isNotBlank() }?.let { put("message-id", it) }
+            }
+            return GmailMessage(
+                id = id,
+                threadId = n.path("conversationId").asText("").ifEmpty { id },
+                labelIds = labels(n, role),
+                snippet = n.path("bodyPreview").asText(null)?.takeIf { it.isNotBlank() },
+                internalDate = received?.toEpochMilli(),
+                sizeEstimate = null,
+                // What a message with files is in MIME, so it is shown with a paper clip as Gmail's are.
+                mimeType = if (n.path("hasAttachments").asBoolean(false)) "multipart/mixed" else null,
+                headers = headers,
+            )
+        }
+
+        private fun addresses(list: JsonNode): String? = list.mapNotNull(::address).ifEmpty { null }?.joinToString(", ")
+
+        /** `{"emailAddress": {"name": …, "address": …}}` as a header's `"Name" <address>`. */
+        private fun address(n: JsonNode): String? {
+            val a = n.path("emailAddress")
+            val address = a.path("address").asText("").trim().ifEmpty { return null }
+            val name = a.path("name").asText("").trim().takeIf { it.isNotEmpty() && !it.equals(address, ignoreCase = true) }
+            return if (name == null) "<$address>" else "\"${name.replace("\\", "\\\\").replace("\"", "\\\"")}\" <$address>"
+        }
+    }
+}

@@ -102,7 +102,7 @@ class ImapSyncTest {
         val reply = inbox(Place.SENT).single()
         assertEquals(store.thread(lunch.id)!!.conversation ?: lunch.id, store.thread(reply.id)!!.conversation ?: reply.id)
         // Each folder's place is kept: its UIDVALIDITY and the highest UID stored.
-        val folders = store.imapFolders(acct).associateBy { it.role }
+        val folders = store.folders(acct).associateBy { it.role }
         assertEquals(setOf("inbox", "sent", "trash", "junk"), folders.keys)
         assertEquals(3L, folders["inbox"]!!.messages)
         assertEquals(folder("INBOX").uidValidity, folders["inbox"]!!.uidValidity)
@@ -169,7 +169,7 @@ class ImapSyncTest {
     fun `a folder whose UIDVALIDITY changed has its mail dropped and read again`() {
         append("Sent", message("Before", from = email, to = "tess@example.com", id = "before@example.org"), Flags.Flag.SEEN)
         sync()
-        val before = store.imapFolders(acct).single { it.role == "sent" }.uidValidity
+        val before = store.folders(acct).single { it.role == "sent" }.uidValidity
         assertEquals(listOf("Before"), inbox(Place.SENT).map { it.subject })
 
         hosts.deleteMailbox(user, "Sent")
@@ -179,7 +179,7 @@ class ImapSyncTest {
         assertNotEquals(before, folder("Sent").uidValidity)
         sync()
         assertEquals(listOf("After"), inbox(Place.SENT).map { it.subject })
-        assertEquals(folder("Sent").uidValidity, store.imapFolders(acct).single { it.role == "sent" }.uidValidity)
+        assertEquals(folder("Sent").uidValidity, store.folders(acct).single { it.role == "sent" }.uidValidity)
         // The Message-ID of the message gone is gone too.
         assertTrue(store.copiesOf("before@example.org").isEmpty())
     }
@@ -205,7 +205,7 @@ class ImapSyncTest {
         sync()
         assertTrue(inbox(Place.ARCHIVE).isEmpty())
         assertTrue(store.held(acct).none { it.providerId.startsWith("archive.") })
-        assertEquals(setOf("inbox"), store.imapFolders(acct).map { it.role }.toSet())
+        assertEquals(setOf("inbox"), store.folders(acct).map { it.role }.toSet())
     }
 
     @Test
