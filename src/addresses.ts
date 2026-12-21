@@ -133,8 +133,9 @@ export const notAddressWords = (bad: readonly string[]): string =>
 export const recipients = (to: string, cc: string, bcc = ''): readonly string[] =>
   [...new Set([...readField(to).emails, ...readField(cc).emails, ...readField(bcc).emails])]
 
-/** What Compose says as Send is pressed with no one to send to, naming the fields shown, and what to do about it. */
-export const noOneWords = (shown: { readonly cc: boolean; readonly bcc: boolean }): string => {
-  const fields = ['To', ...(shown.cc ? ['Cc'] : []), ...(shown.bcc ? ['Bcc'] : [])]
-  return `Add someone to send this to, in ${fields.length < 2 ? fields.join('') : `${fields.slice(0, -1).join(', ')} or ${fields.at(-1)}`}.`
-}
+/**
+ * What Compose says as Send is pressed with no one to send to, naming the fields shown (To and Cc always, #269; Bcc when
+ * shown), and what to do about it. With Bcc shown, the service's own words (address-cases.json `noOne`).
+ */
+export const noOneWords = (shown: { readonly bcc: boolean }): string =>
+  `Add someone to send this to, in ${shown.bcc ? 'To, Cc or Bcc' : 'To or Cc'}.`

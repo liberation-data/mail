@@ -1428,7 +1428,7 @@ img.quicklook-picture.photo {
 
 /*
  * An address field (To, Cc, Bcc) in Compose, and Add Bcc (#254), which shows the Bcc field: a quiet button at the end of
- * the last address field's label line, where Gmail and Outlook have theirs, so it takes no line of its own. Centred on
+ * Cc's label line (Cc always shows, #269), where Gmail and Outlook have theirs, so it takes no line of its own. Centred on
  * that line: the small control is taller than the label, and reaches as far into the gap above as below.
  */
 .compose-address {

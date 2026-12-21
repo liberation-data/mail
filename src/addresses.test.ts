@@ -36,10 +36,8 @@ describe('who a message goes to, To, Cc and Bcc together, as the service sends i
   })
 
   it('with no one, says what the service says, and what to do: where to add someone, in the fields shown', () => {
-    expect(noOneWords({ cc: true, bcc: true })).toBe(cases.noOne)
-    expect(noOneWords({ cc: false, bcc: false })).toBe('Add someone to send this to, in To.')
-    expect(noOneWords({ cc: true, bcc: false })).toBe('Add someone to send this to, in To or Cc.')
-    expect(noOneWords({ cc: false, bcc: true })).toBe('Add someone to send this to, in To or Bcc.')
+    expect(noOneWords({ bcc: true })).toBe(cases.noOne)
+    expect(noOneWords({ bcc: false })).toBe('Add someone to send this to, in To or Cc.')
   })
 })
 
