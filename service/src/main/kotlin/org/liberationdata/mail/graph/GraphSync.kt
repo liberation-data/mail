@@ -141,6 +141,8 @@ class GraphSync(
             val page = try {
                 graph.delta(f.id, state.delta)
             } catch (e: DeltaExpiredException) {
+                // Turned away from the start too: listing again would only be turned away again, for ever.
+                if (state.delta == null) throw GraphException(410, "", "Graph wouldn't list ${role.id} from the start")
                 log("Microsoft: ${role.id}'s delta link expired, so it is listed again (nothing is deleted before it is asked for)")
                 state = state.copy(delta = null, relisting = true, complete = false)
                 write { store.saveFolder(state) }

@@ -49,6 +49,18 @@ class FakeMicrosoft(val email: String = "ada@example.org", val name: String? = "
     fun expireDeltas() {
         expiredUpTo = seq.get()
     }
+    /** Every next link handed out so far stops working too, as a listing's do when it is left too long. */
+    fun expireNextLinks() {
+        expiredListings.addAll(listings.keys)
+    }
+    private val expiredListings: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
+    /** A delta query from the start is answered 410 Gone as well: a Graph that won't list the folder at all. */
+    @Volatile var freshGone = false
+
+    /** Asking for one message by its id gets a 429 (with [retryAfter]), as long as this says so. */
+    @Volatile var throttleLookups = false
+
     /** How many next requests get a 429, with [retryAfter] seconds (null: none said). */
     val throttle = AtomicInteger()
     @Volatile var retryAfter: String? = "1"
@@ -128,6 +140,10 @@ class FakeMicrosoft(val email: String = "ada@example.org", val name: String? = "
                 val top = q["\$top"]?.toInt() ?: 10
                 send(ex, 200, mapOf("value" to messages.values.filter { it.folder == parts[2] }.sortedByDescending { it.received }.take(top).map(::fields)))
             }
+            parts.size == 3 && parts[1] == "messages" && throttleLookups -> {
+                retryAfter?.let { ex.responseHeaders.add("Retry-After", it) }
+                send(ex, 429, error("ApplicationThrottled"))
+            }
             parts.size == 3 && parts[1] == "messages" -> messages[parts[2]]?.let { send(ex, 200, fields(it)) } ?: send(ex, 404, error("ErrorItemNotFound"))
             parts.size == 4 && parts[1] == "messages" && parts[3] == "\$value" -> {
                 val m = messages[parts[2]] ?: return send(ex, 404, error("ErrorItemNotFound"))
@@ -148,6 +164,9 @@ class FakeMicrosoft(val email: String = "ada@example.org", val name: String? = "
             return send(ex, 410, error("SyncStateNotFound"))
         }
         val skip = q["\$skiptoken"]
+        if ((skip != null && skip.substringBefore(':') in expiredListings) || (skip == null && deltaToken == null && freshGone)) {
+            return send(ex, 410, error("SyncStateNotFound"))
+        }
         val (listing, offset) = when {
             skip != null -> skip.substringBefore(':') to skip.substringAfter(':').toInt()
             deltaToken != null -> {

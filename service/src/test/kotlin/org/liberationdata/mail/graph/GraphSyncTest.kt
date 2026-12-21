@@ -232,6 +232,78 @@ class GraphSyncTest {
     }
 
     @Test
+    fun `a first listing stopped part way writes nothing after, and the next round carries on from where it got to`() {
+        for (i in 1..8) ms.deliver(msg("m$i"))
+        var stopped = false
+        // Signed out (or Mail quit) as the second page is on its way: that page isn't stored.
+        ms.onLaterPage = { stopped = true }
+        assertFailsWith<org.liberationdata.mail.sync.SyncStoppedException> { GraphSync(graph, store, email, log = {}, stop = { stopped }).run() }
+        assertEquals(setOf("m8", "m7", "m6"), held())
+        val saved = store.folders(acct).single { it.role == "inbox" }
+        assertTrue(saved.delta!!.contains("skiptoken"), "the next link kept, not the start")
+        ms.onLaterPage = {}
+        ms.requests.clear()
+        sync()
+        assertEquals((1..8).map { "m$it" }.toSet(), held())
+        // Carried on from its next link: the two pages left (from the 4th message, then the 7th), not the three of a
+        // listing from the start, and nothing was asked for by itself.
+        assertEquals(2, ms.requests.count { it == "GET /me/mailFolders/F-INBOX/messages/delta" })
+        assertTrue(ms.requests.none { it.startsWith("GET /me/messages/") })
+        assertEquals("ready", store.account(acct)!!.phase)
+    }
+
+    @Test
+    fun `a first listing whose next link has expired meanwhile is listed again, nothing lost and nothing deleted (#209)`() {
+        for (i in 1..8) ms.deliver(msg("m$i"))
+        var stopped = false
+        ms.onLaterPage = { stopped = true }
+        assertFailsWith<org.liberationdata.mail.sync.SyncStoppedException> { GraphSync(graph, store, email, log = {}, stop = { stopped }).run() }
+        ms.onLaterPage = {}
+        ms.expireNextLinks()
+        ms.delete("m7")
+        sync()
+        assertTrue(logged.any { "listed again" in it })
+        assertEquals(setOf("m1", "m2", "m3", "m4", "m5", "m6", "m8"), held())
+        // m7, stored on the first page and gone since, went only once asked for by itself.
+        assertTrue("GET /me/messages/m7" in ms.requests)
+        assertEquals("ready", store.account(acct)!!.phase)
+    }
+
+    @Test
+    fun `a folder Graph won't list even from the start fails the round, rather than asking again for ever`() {
+        ms.deliver(msg("m1"))
+        sync()
+        ms.expireDeltas()
+        ms.freshGone = true
+        var stopped = false
+        var failed: Throwable? = null
+        val round = Thread { failed = runCatching { GraphSync(graph, store, email, log = {}, stop = { stopped }).run() }.exceptionOrNull() }
+        round.start()
+        round.join(20_000)
+        stopped = true
+        round.join(5_000)
+        assertTrue(failed is GraphException, "the round failed by itself, with Graph's answer: $failed")
+        assertEquals(setOf("m1"), held())
+    }
+
+    @Test
+    fun `a lookup Graph keeps turning away deletes nothing, and the next round finishes the job (#209)`() {
+        for (i in 1..4) ms.deliver(msg("m$i"))
+        sync()
+        ms.quietly { ms.delete("m2") }
+        ms.expireDeltas()
+        ms.throttleLookups = true
+        ms.retryAfter = "1"
+        val quick = GraphClient(token, base = ms.base, pageSize = 3, log = {}, maxAttempts = 2)
+        val e = assertFailsWith<GraphException> { GraphSync(quick, store, email, log = {}).run() }
+        assertEquals(SyncProblem.LIMITED, SyncProblem.of(e))
+        assertEquals(setOf("m1", "m2", "m3", "m4"), held())
+        ms.throttleLookups = false
+        sync()
+        assertEquals(setOf("m1", "m3", "m4"), held())
+    }
+
+    @Test
     fun `new mail during a long first listing comes in at each look, not only at its end`() {
         for (i in 1..9) ms.deliver(msg("a$i", "F-ARCHIVE"))
         ms.deliver(msg("m1"))

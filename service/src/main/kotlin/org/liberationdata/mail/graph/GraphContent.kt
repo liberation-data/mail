@@ -12,8 +12,9 @@ import java.util.Properties
 
 /**
  * Bodies and files from Graph, read-only: the message's MIME (`/$value`), walked as an IMAP message's is
- * ([MimeParts]), so its text, its HTML and its files come as they do there. A file is listed with no data and fetched
- * when it is wanted ([download]), by its part in the message's MIME again, as Gmail's are by their attachment id.
+ * ([MimeParts]), so its text, its HTML and its files come as they do there. A file is listed with no data and kept
+ * when it is wanted ([download]), by its part in the message's MIME again, as Gmail's are by their attachment id. The
+ * MIME holds the files, so their bytes come down with the body too (not kept), and again for each file kept.
  * Asking for the MIME doesn't mark a message read.
  */
 class GraphContent(private val graph: GraphClient) : ContentSource {
