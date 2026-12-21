@@ -7,7 +7,9 @@ package org.liberationdata.mail.sync
  *
  * Only a failure while the server works counts for the message. While nothing has been heard from it since ([worked],
  * [answered]), having no connection say, each is tried again every round, and all of that counts as one failure however
- * long it lasts.
+ * long it lasts. One tried again so that fails again, the server having been heard from in between, has failed by itself:
+ * it waits its time with no try before, so an answer that comes just ahead of each try can't keep it from ever waiting. So
+ * in an outage, a message let go, the sync answered, then the connection dropped, may sit out its start for up to [MOST_MILLIS].
  *
  * Until something is fetched again, those not tried since the last that was go first, and after them those that failed
  * longest ago ([order]): so those that never come, however many, can't keep the rest from being tried.
@@ -17,8 +19,11 @@ package org.liberationdata.mail.sync
  * failed once, and any that hadn't before is tried at once: one that fails again by itself waits all the same.
  */
 internal class PutOff(private val clock: () -> Long) {
-    /** [heard]: how often the server had been heard from as it last failed; [order]: the how manieth failure that was. */
-    private data class Failed(val times: Int, val at: Long, val until: Long, val heard: Int, val order: Long)
+    /**
+     * [heard]: how often the server had been heard from as it last failed; [order]: the how manieth failure that was;
+     * [triedAgain]: [begin] let it go before its wait, nothing having been heard since; [mayTryAgain]: begin may.
+     */
+    private data class Failed(val times: Int, val at: Long, val until: Long, val heard: Int, val order: Long, val triedAgain: Boolean = false, val mayTryAgain: Boolean = true)
 
     private val failed = HashMap<String, Failed>()
     /** Those that failed since something was last fetched, and how often each had before. */
@@ -36,7 +41,7 @@ internal class PutOff(private val clock: () -> Long) {
     @Synchronized
     fun begin() {
         inARow = 0
-        failed.replaceAll { _, f -> if (f.heard == heard) f.copy(until = 0) else f }
+        failed.replaceAll { _, f -> if (f.heard == heard && f.mayTryAgain) f.copy(until = 0, triedAgain = true) else f }
     }
 
     /** Whether [id] is to wait still. Never longer than [MOST_MILLIS], should the clock have been put back meanwhile. */
@@ -53,7 +58,9 @@ internal class PutOff(private val clock: () -> Long) {
         val before = failed[id]
         val times = if (before != null && before.heard == heard) before.times else (before?.times ?: 0) + 1
         lately.putIfAbsent(id, before?.times ?: 0)
-        failed[id] = Failed(times, clock(), clock() + wait(times), heard, ++failures)
+        // Tried again for nothing heard, and the server heard from before this: its own failure, so it waits.
+        val own = before != null && before.triedAgain && before.heard != heard
+        failed[id] = Failed(times, clock(), clock() + wait(times), heard, ++failures, mayTryAgain = !own)
         inARow++
         return wait(times)
     }
