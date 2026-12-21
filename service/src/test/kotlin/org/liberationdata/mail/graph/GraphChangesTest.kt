@@ -261,6 +261,43 @@ class GraphChangesTest {
     }
 
     @Test
+    fun `a move whose answer was lost and whose look fails too is told as maybe made, never as not made`() {
+        ms.deliver(msg("m1"))
+        sync()
+        ms.fail = FakeMicrosoft.Fail.DROP
+        ms.failOnly = "/move"
+        ms.failWrites.set(1)
+        ms.throttleLookups = true
+        val e = assertFailsWith<ChangeFailedException> { apply(ThreadChange(mailbox = "archive")) }
+        assertTrue("can't tell whether the change was made" in e.message.orEmpty(), e.message)
+        assertEquals(1, moves())
+        assertEquals("F-ARCHIVE", ms.messages.getValue("m1").folder)
+        assertTrue(syncs > 0)
+    }
+
+    @Test
+    fun `a message new to a folder's page, changed by Mail after the page was asked for, keeps the change`() {
+        ms.deliver(msg("m1", folder = "F-ARCHIVE"))
+        sync()
+        val paged = GraphClient(token, base = ms.base, pageSize = 1)
+        val pagedChanges = GraphChanges(paged, store, acct)
+        // Moved to the Inbox in Outlook: the Inbox's next page lists it, new to that folder here.
+        ms.move("m1", "F-INBOX")
+        var pages = 0
+        var afterInbox: Set<String>? = null
+        // The Inbox's page is read (m1 there), then Mail moves it to the Trash before that page is stored.
+        ms.beforeAnswer = {
+            pages++
+            if (pages == 1) pagedChanges.apply(thread(), ThreadChange(mailbox = "trash"), null)
+            if (pages == 2) afterInbox = labels("m1")
+        }
+        GraphSync(paged, store, email).run()
+        assertEquals("F-TRASH", ms.messages.getValue("m1").folder)
+        assertEquals(setOf(Gmail.TRASH, Gmail.UNREAD), afterInbox)
+        assertEquals(setOf(Gmail.TRASH, Gmail.UNREAD), labels("m1"))
+    }
+
+    @Test
     fun `a message gone at Graph is said so, and the sync is asked to look, and Quiet is refused in words`() {
         two()
         ms.quietly { ms.delete("m2") }

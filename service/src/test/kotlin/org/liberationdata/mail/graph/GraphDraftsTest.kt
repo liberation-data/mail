@@ -172,6 +172,20 @@ class GraphDraftsTest {
     }
 
     @Test
+    fun `a discarded draft whose copy was edited in Outlook leaves that copy, never deleting it`() {
+        save(1)
+        val up = uploader()
+        up.round()
+        val theirs = drafts().single()
+        theirs.changeKey = "ck-elsewhere"
+        theirs.subjectNow = "Edited in Outlook"
+        store.removeDraft(id, DraftTombstoneNode.DISCARDED, rev = 1)
+        up.round()
+        assertEquals(listOf("Edited in Outlook"), drafts().map { it.subjectNow })
+        assertTrue(ms.requests.none { it.endsWith("/permanentDelete") })
+    }
+
+    @Test
     fun `a copy sent from Outlook (gone, its Message-ID in Sent Items) takes the unchanged draft from here`() {
         save(1)
         val up = uploader()

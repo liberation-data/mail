@@ -122,6 +122,11 @@ class ThreadChangesTest {
         changes().apply(thread, ThreadChange(mailbox = "inbox"))
         assertTrue(gmail.values.all { "INBOX" in it && "SPAM" !in it })
         assertEquals("inbox", shown().mailbox)
+        // Archived from Spam: out of Spam too, not left there.
+        changes().apply(thread, ThreadChange(mailbox = "spam"))
+        changes().apply(thread, ThreadChange(mailbox = "archive"))
+        assertTrue(gmail.values.all { "INBOX" !in it && "SPAM" !in it })
+        assertEquals("archive", shown().mailbox)
     }
 
     @Test

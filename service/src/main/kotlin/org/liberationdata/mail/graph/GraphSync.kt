@@ -160,6 +160,8 @@ class GraphSync(
             val relabel = HashMap<String, Set<String>>()
             for ((id, n) in present) {
                 val h = heldHere[id]
+                // Mail changed it since this page was asked for (so it is stored, in another folder): left as the change made it.
+                if (h == null && graph.changedSince(id, asked)) continue
                 if (h == null) {
                     // A change Graph gives without the message's fields: it is asked for whole.
                     val whole = if (n.hasNonNull("receivedDateTime")) n else graph.message(id) ?: continue

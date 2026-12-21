@@ -52,10 +52,12 @@ import java.time.Instant
  * not found, the person is asked, as for Gmail and IMAP.
  *
  * Files: Graph takes at most 4 MB in one request, and sendMail has no upload session, so a message is at most
- * [MIME_LIMIT] as MIME (its base64 inside 4 MB): about 2.1 MB of files. A larger one is refused in words before anything
+ * [MIME_LIMIT] as MIME (its base64 inside 4 MB): about 2 MB of files. A larger one is refused in words before anything
  * goes, and the page says the limit as files are attached ([filesLimit]). Larger files would need a draft with an upload
  * session (up to 150 MB), not done here.
  */
+
+/** Sends as a Microsoft account through Graph's sendMail, the MIME Mail wrote; Graph files it in Sent Items. */
 class GraphOutbox(
     private val graph: GraphClient,
     private val store: MailStore,
@@ -102,7 +104,7 @@ class GraphOutbox(
             files = files,
         ).copy(sendId = request.sendId)
         val mail = Outgoing.written(message)
-        if (mail.size > MIME_LIMIT) throw SendRefusedException(tooBig(total))
+        if (mail.size > MIME_LIMIT) throw SendRefusedException("The message is ${megabytes(mail.size)} as it would go, and Mail can send ${megabytes(MIME_LIMIT)} at most from an Outlook account, so nothing was sent. Make it shorter or remove a file, or send it from Outlook.")
         // Read whole before it is handed over: a file not as it was stops it here, where nothing has gone.
         val bytes = mail.open(deadline).use { it.readAllBytes() }
         // From here it may go: kept first, so a stop from now on is never taken for a message not sent.

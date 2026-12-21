@@ -168,6 +168,46 @@ class GraphOutboxTest {
     }
 
     @Test
+    fun `a 5xx on sendMail may have gone and isn't tried again, and a retry whose look fails stays uncertain, never sent`() {
+        sync()
+        ms.fail = FakeMicrosoft.Fail.ERROR
+        ms.failOnly = "/sendMail"
+        ms.failWrites.set(1)
+        assertFailsWith<SendUncertainException> { outbox().deliver(acct, hello()) }
+        assertEquals(1, ms.requests.count { it == "POST /me/sendMail" })
+        assertEquals(SendNode.LEFT, state("send-id-0123456789"))
+        // Outlook can't be asked: that says nothing about whether it went.
+        ms.offline()
+        val asked = assertFailsWith<SendUncertainException> { outbox().deliver(acct, hello().copy(retry = true)) }
+        assertTrue("couldn't be asked" in asked.message.orEmpty(), asked.message)
+        assertEquals(SendNode.LEFT, state("send-id-0123456789"))
+        ms.online()
+        graph.retryNow()
+        assertTrue(outbox().deliver(acct, hello().copy(retry = true)).already)
+        assertEquals(1, ms.sent.size)
+        assertEquals(1, ms.requests.count { it == "POST /me/sendMail" })
+    }
+
+    @Test
+    fun `a 401 on sendMail renews the sign-in once and sends once`() {
+        sync()
+        ms.expireAccess()
+        outbox().deliver(acct, hello())
+        assertEquals(1, ms.sent.size)
+        assertEquals(2, ms.requests.count { it == "POST /me/sendMail" })
+    }
+
+    @Test
+    fun `a message over the MIME limit with files under theirs is refused before anything goes`() {
+        sync()
+        val file = files.keep("at the limit.bin", kotlin.random.Random(3).nextBytes(GraphOutbox.FILES_LIMIT.toInt()).inputStream()).id
+        val long = "<p>${"words ".repeat(20_000)}</p>"
+        val e = assertFailsWith<SendRefusedException> { outbox().deliver(acct, hello("send-id-long-body-0001", file).copy(html = long, text = long)) }
+        assertTrue("Make it shorter or remove a file" in e.message.orEmpty(), e.message)
+        assertEquals(0, ms.requests.count { it == "POST /me/sendMail" })
+    }
+
+    @Test
     fun `a send Graph refuses says what to do, sent nothing, and goes when tried again`() {
         sync()
         ms.refuseSend = 403 to "ErrorSendAsDenied"

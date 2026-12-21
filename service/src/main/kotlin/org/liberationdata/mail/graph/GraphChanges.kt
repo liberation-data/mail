@@ -178,7 +178,12 @@ class GraphChanges(
                 graph.move(id, to.graph, deadline)
             } catch (e: GraphUncertainException) {
                 // Where is it now? There already: it moved. Gone: said so. Still elsewhere: moved again.
-                val now = graph.fields(id, "id,parentFolderId", deadline) ?: return false
+                // Not answered either, it says nothing: the move may still have been made.
+                val now = try {
+                    graph.fields(id, "id,parentFolderId", deadline)
+                } catch (look: IOException) {
+                    throw e.apply { addSuppressed(look) }
+                } ?: return false
                 if (now.path("parentFolderId").asText() == toId) now
                 else if (attempt == MOVE_TRIES - 1) throw e
                 else {
