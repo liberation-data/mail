@@ -11,6 +11,7 @@ import jakarta.mail.internet.MimeMessage
 import org.liberationdata.mail.gmail.Ids
 import org.liberationdata.mail.store.MailStore
 import org.liberationdata.mail.store.conversationOf
+import org.liberationdata.mail.sync.SyncStoppedException
 import java.nio.file.Files
 import java.util.Date
 import java.util.Properties
@@ -18,6 +19,7 @@ import kotlin.io.path.deleteRecursively
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
 import kotlin.test.assertNotEquals
 
@@ -44,7 +46,7 @@ class ImapThreadsTest {
         dir.deleteRecursively()
     }
 
-    private fun sync() = ImapSync(connection, store, email, batchSize = 2, log = {}).run()
+    private fun sync(log: (String) -> Unit = {}, stop: () -> Boolean = { false }) = ImapSync(connection, store, email, batchSize = 2, log = log, stop = stop).run()
 
     private fun message(subject: String, id: String, from: String = "Tess <tess@example.com>", to: String = email, headers: Map<String, String> = emptyMap(), at: Long = 1_700_000_000_000): MimeMessage =
         MimeMessage(session).apply {
@@ -214,5 +216,30 @@ class ImapThreadsTest {
         assertNotEquals(conversations().getValue("o1@example.com"), conversations().getValue("o2@example.net"))
         store.rejoin(split)
         assertOneConversation("o1@example.com", "o2@example.net", "o3@example.com")
+    }
+
+    @Test
+    fun `a new account is marked joined from the start, so the stored pass never runs for it`() {
+        append("INBOX", message("Answer about Nets", "n1@example.com", headers = mapOf("In-Reply-To" to "<nets@example.org>")), at = 1_700_000_100_000)
+        val logged = ArrayList<String>()
+        sync(log = { logged += it })
+        assertEquals(true, store.account(acct)!!.siblingsJoined)
+        assertEquals(emptyList(), logged.filter { "conversations of" in it })
+    }
+
+    @Test
+    fun `a round stopped before the stored pass is marked done leaves the account to be joined next round`() {
+        append("INBOX", message("Answer about Masts", "m1@example.com", headers = mapOf("In-Reply-To" to "<masts@example.org>")), at = 1_700_000_100_000)
+        append("INBOX", message("Answer about Masts", "m2@example.net", from = "Ben <ben@example.net>", headers = mapOf("In-Reply-To" to "<masts@example.org>")), at = 1_700_000_200_000)
+        sync()
+        store.clearConversationsForTest()
+        store.saveAccount(store.account(acct)!!.copy(subjectsJoined = null, siblingsJoined = null))
+        // Stopped (quitting, signing out) once the subjects' pass is done: the next writes are the siblings' pass and its mark.
+        var stopping = false
+        assertFailsWith<SyncStoppedException> { sync(log = { if ("by their subjects" in it) stopping = true }, stop = { stopping }) }
+        assertEquals(null, store.account(acct)!!.siblingsJoined)
+        sync()
+        assertEquals(true, store.account(acct)!!.siblingsJoined)
+        assertOneConversation("m1@example.com", "m2@example.net")
     }
 }
