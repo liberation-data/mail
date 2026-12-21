@@ -38,7 +38,7 @@ import java.io.IOException
  * A move isn't safe to repeat blind. When its answer is lost ([GraphUncertainException]), the message is asked for:
  * already in the folder, it moved; still where it was, it is moved again; gone, it is said so. A 429 is waited out as
  * Graph asks, a 401 renews the sign-in once, and nothing starts after the window's deadline. Each change is noted on the
- * client ([GraphClient.changedNow]) so a sync page asked for before it doesn't put the old state back.
+ * client ([GraphClient.changedNow]) so a sync page behind it (asked for before it, or lagging) doesn't put the old state back.
  *
  * Errors are said in words, never Graph's own text.
  */

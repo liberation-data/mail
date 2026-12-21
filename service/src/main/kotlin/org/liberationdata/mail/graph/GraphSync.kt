@@ -32,7 +32,10 @@ import java.time.format.DateTimeFormatter
  *    by its Message-ID); one stored gets its folder's labels and its read and flagged state again, so a message moved
  *    between folders (the same immutable id) is seen as a move;
  *  - a message `@removed` from the folder (deleted, or moved out) is asked for by itself: gone, it is deleted; in another
- *    folder Mail syncs, it is moved there; in one it doesn't, it is taken off this computer.
+ *    folder Mail syncs, it is moved there; in one it doesn't, it is taken off this computer;
+ *  - a message Mail changed lately ([GraphClient.changedLately]) whose page says otherwise than the store is asked for
+ *    by itself as well: the page may be behind Mail's change (asked for before it, or Graph's delta lagging after it,
+ *    #266), or say a later change made in Outlook, and only the message itself tells which.
  *
  * Nothing is taken for gone on one listing (#209), nor on a folder's 404: when Graph no longer knows a delta link (410 Gone,
  * `syncStateNotFound`), the folder is listed again, and what was stored but not listed then is asked for by itself
@@ -147,7 +150,6 @@ class GraphSync(
         val seen = HashSet<String>()
         while (true) {
             check()
-            val asked = System.nanoTime()
             val page = try {
                 graph.delta(f.id, state.delta)
             } catch (e: DeltaExpiredException) {
@@ -167,16 +169,30 @@ class GraphSync(
 
             val fresh = ArrayList<ParsedMessage>()
             val relabel = HashMap<String, Set<String>>()
+            // Those Mail changed lately, as stored now (heldHere is as the listing began). A page saying otherwise may be
+            // behind Mail's change, asked for before it or lagging after it (#266), or say a later change made elsewhere
+            // (moved back in Outlook): only the message asked for by itself can tell, so it is.
+            val lately = present.keys.filter(graph::changedLately).toSet()
+            val mine = if (lately.isEmpty()) emptyMap() else store.held(account).filter { it.providerId in lately }.associateBy { it.providerId }
+            val ask = ArrayList<MailStore.Held>()
             for ((id, n) in present) {
+                if (id in lately) {
+                    val now = mine[id]
+                    if (now != null) {
+                        if (labels(n, role, now.labelIds).toSet() != now.labelIds) ask += now
+                        continue
+                    }
+                    // Not stored (given another id by the change, or gone from here since): stored only if it is here still.
+                    val whole = graph.message(id)?.takeIf { it.path("parentFolderId").asText() == f.id } ?: continue
+                    fresh += Mapping.parse(account, message(whole, role))
+                    continue
+                }
                 val h = heldHere[id]
-                // Mail changed it since this page was asked for (so it is stored, in another folder): left as the change made it.
-                if (h == null && graph.changedSince(id, asked)) continue
                 if (h == null) {
                     // A change Graph gives without the message's fields: it is asked for whole.
                     val whole = if (n.hasNonNull("receivedDateTime")) n else graph.message(id) ?: continue
                     fresh += Mapping.parse(account, message(whole, role))
-                } else if (!graph.changedSince(id, asked)) {
-                    // One Mail changed since this page was asked for is left as the change made it: the next round's page says it.
+                } else {
                     val labels = labels(n, role, h.labelIds).toSet()
                     if (labels != h.labelIds) relabel[h.id] = labels
                 }
@@ -187,8 +203,8 @@ class GraphSync(
                 progress.fetchedThisRun.addAndGet(fresh.size.toLong())
             }
             if (relabel.isNotEmpty()) write { store.setLabels(account, relabel) }
-            // Removed from this folder, and still in it here: asked for by itself.
-            confirm(removed.mapNotNull { heldHere[it] }, synced)
+            // Removed from this folder, and still in it here, or changed lately and said otherwise: asked for by itself.
+            confirm(removed.mapNotNull { heldHere[it] } + ask, synced)
 
             val ended = page.next == null
             state = state.copy(

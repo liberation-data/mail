@@ -87,19 +87,20 @@ class GraphClient(
     @Volatile var silentSince: Long? = null
         private set
 
-    /** When Mail last changed each message here (System.nanoTime), by its id: what the sync's older pages don't undo. */
+    /** When Mail last changed each message here (System.nanoTime), by its id: what the sync doesn't take a page's word for. */
     private val changed = ConcurrentHashMap<String, Long>()
 
     /** Message [id] was just changed by Mail, at Graph and in the store. */
     fun changedNow(id: String) {
         changed[id] = System.nanoTime()
-        // A minute is many sync pages: older notes are no use.
-        val old = System.nanoTime() - 60_000_000_000L
-        if (changed.size > 1000) changed.values.removeIf { it < old }
+        if (changed.size > 1000) changed.values.removeIf { System.nanoTime() - it > CHANGES_KEPT_NANOS }
     }
 
-    /** Whether Mail changed message [id] at [since] (System.nanoTime) or after: a page read before then says what it was. */
-    fun changedSince(id: String, since: Long): Boolean = changed[id]?.let { it - since >= 0 } == true
+    /**
+     * Whether Mail changed message [id] lately ([CHANGES_KEPT_NANOS]): a sync page may be behind that change, asked for
+     * before it or lagging after it (#266), so the sync asks for the message by itself where its page says otherwise.
+     */
+    fun changedLately(id: String): Boolean = changed[id]?.let { System.nanoTime() - it <= CHANGES_KEPT_NANOS } == true
 
     /** Calls waiting to try again because Graph couldn't be reached do so now. Those Graph turned away wait their time out. */
     fun retryNow() {
@@ -320,6 +321,12 @@ class GraphClient(
 
         /** What a write's answer is read for: where the message is now, and its state. */
         const val CHANGED = "id,parentFolderId,isRead,flag,isDraft,changeKey,internetMessageId"
+
+        /**
+         * How long a change Mail made is remembered for [changedLately]: many pages of a long first listing. Remembered
+         * longer, it only costs a lookup when a page says otherwise; shorter, a page lagging that long is believed.
+         */
+        const val CHANGES_KEPT_NANOS = 10 * 60_000_000_000L
 
         /** How long one call may take, when no deadline is sooner. */
         val REQUEST_TIMEOUT: Duration = Duration.ofSeconds(60)
