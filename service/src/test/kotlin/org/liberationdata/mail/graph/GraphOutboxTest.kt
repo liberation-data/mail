@@ -267,4 +267,18 @@ class GraphOutboxTest {
         assertEquals(1, ms.requests.count { it == "POST /me/sendMail" })
         assertNotNull(store.sends("send-id-over-the-limit").singleOrNull()?.takeIf { it.state == SendNode.BEGUN })
     }
+
+    @Test
+    fun `an answer to an invitation goes with its calendar part, text-calendar method=REPLY, as Graph takes the MIME`() {
+        sync()
+        val calendar = "BEGIN:VCALENDAR\r\nMETHOD:REPLY\r\nEND:VCALENDAR\r\n"
+        outbox().deliver(acct, hello("send-id-invite-reply").copy(calendar = calendar))
+        val mime = ms.sent.single()
+        val alternative = mime.content as MimeMultipart
+        assertTrue(mime.contentType.startsWith("multipart/alternative"), mime.contentType)
+        val part = (0 until alternative.count).map(alternative::getBodyPart).single { it.isMimeType("text/calendar") }
+        assertTrue("method=REPLY" in part.contentType, part.contentType)
+        assertEquals(calendar, part.inputStream.readAllBytes().toString(Charsets.UTF_8))
+        assertEquals(1, ms.requests.count { it == "POST /me/sendMail" })
+    }
 }
