@@ -17,8 +17,6 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalTime
 import java.time.ZoneId
-import java.time.ZoneOffset
-import java.time.format.DateTimeFormatter
 import java.util.Collections
 import java.util.Locale
 
@@ -225,36 +223,13 @@ class Organised(
     }
 
     /**
-     * The organiser's own copy of [e], for the desktop's calendar app: the REQUEST as sent, METHOD:PUBLISH and a new
-     * DTSTAMP, the same UID and SEQUENCE, no ATTENDEE (PUBLISH has none, RFC 5546 §3.2.1), so a calendar adds it as the
-     * person's own event, not an invitation to answer; who was invited is said in its description instead.
+     * The organiser's own copy of [e], for the desktop's calendar app: the REQUEST as sent, as PUBLISH ([Publish]); who
+     * was invited is said in its description.
      */
     fun publish(e: OrganisedEventNode): String {
         val cal = ICalendar.parse(e.calendar.toByteArray(StandardCharsets.UTF_8)) ?: throw IllegalStateException("not a calendar")
         val invited = guests(e).joinToString(", ") { it.name ?: it.email }
-        val lines = buildList {
-            add("BEGIN:VCALENDAR")
-            for (p in cal.props) add(if (p.name == "METHOD") "METHOD:PUBLISH" else p.line)
-            for (c in cal.children) {
-                if (c.name != "VEVENT") { addAll(c.lines()); continue }
-                add("BEGIN:VEVENT")
-                val note = c.first("DESCRIPTION")?.value?.let(ICalendar::text)
-                for (p in c.props) when (p.name) {
-                    "ATTENDEE", "DESCRIPTION" -> {}
-                    "DTSTAMP" -> add("DTSTAMP:${STAMP.format(now())}")
-                    "ORGANIZER" -> {
-                        add(p.line)
-                        listOfNotNull(note, "Invited: $invited".takeIf { invited.isNotEmpty() }).joinToString("\n\n").takeIf { it.isNotEmpty() }
-                            ?.let { add("DESCRIPTION:${ICalendar.escape(it)}") }
-                    }
-                    else -> add(p.line)
-                }
-                c.children.forEach { addAll(it.lines()) }
-                add("END:VEVENT")
-            }
-            add("END:VCALENDAR")
-        }
-        return ICalendar.write(lines)
+        return Publish.of(cal, "Invited: $invited".takeIf { invited.isNotEmpty() }, now())
     }
 
     private fun day(s: String?): LocalDate? = s?.trim()?.let { runCatching { LocalDate.parse(it) }.getOrNull() }?.takeIf { it.year in 1900..2999 }
@@ -262,7 +237,6 @@ class Organised(
 
     companion object {
         private val JSON = jacksonObjectMapper()
-        private val STAMP = DateTimeFormatter.ofPattern("uuuuMMdd'T'HHmmss'Z'").withZone(ZoneOffset.UTC)
         const val MAX_SUMMARY = 500
         const val MAX_TEXT = 2000
         const val MAX_NOTE = 20_000

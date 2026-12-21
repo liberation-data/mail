@@ -57,6 +57,11 @@ data class InviteJson(
     val guestAnswers: List<GuestJson>? = null,
     /** On a reply (method `reply`) to an event organised here: who answered, and what. */
     val reply: ReplyJson? = null,
+    /**
+     * This person's answer to it, yes or maybe, went from Mail, and its copy is for the desktop's calendar app
+     * ([Invites.publishAnswered], #289): on an invitation, the answer it shows; on a cancellation, the one before it.
+     */
+    val handedOver: Boolean = false,
 )
 
 /** A copy of an invitation's event with a higher SEQUENCE: its message, whether it is in the same conversation, and whether it cancels. */
@@ -74,6 +79,8 @@ class Invites(
     private val addresses: (account: String) -> Set<String>,
     private val here: () -> ZoneId = { ZoneId.systemDefault() },
     private val onDisk: (AttachmentNode) -> Path? = fileOf,
+    /** Whether [account]'s provider puts the invitations it gets in a calendar of its own ([ProviderCalendar]). */
+    private val ownCalendar: (account: String) -> Boolean = { ProviderCalendar.adds(it) },
     /** Events organised from Mail (#238), and their replies. */
     val organised: Organised = Organised(store, fileOf, here),
 ) {
@@ -158,7 +165,8 @@ class Invites(
         val ours = if (invite.method == "REQUEST" && invite.recurrenceId == null && invite.organizerParty?.let { normal(it.email) in own(account) } == true) {
             store.organisedEvent(OrganisedEventNode.idOf(account, invite.uid))?.let(organised::withAnswers)
         } else null
-        val kept = store.inviteAnswer(event)?.takeIf { it.sequence >= invite.sequence }
+        val answered = store.inviteAnswer(event)
+        val kept = answered?.takeIf { it.sequence >= invite.sequence }
         val organizer = invite.organizerParty
         val newer = if (invite.cancelled) null else newer(m, invite)
         val why = when {
@@ -178,7 +186,27 @@ class Invites(
             why = why,
             organised = ours?.id,
             guestAnswers = ours?.let { e -> organised.guests(e).map { GuestJson(it.email, it.name, it.answer) } },
+            handedOver = (if (invite.cancelled) answered else kept)?.let(::handsOver) == true,
         )
+    }
+
+    /**
+     * Whether an answer sent from Mail hands its event to the person's calendar app (#289): yes or maybe, never no;
+     * and not where the account's provider has put the invitation in its own calendar already (Google's, Outlook's),
+     * which the person's calendar app may show too: a second copy there would be the same event twice.
+     */
+    fun handsOver(kept: InviteAnswerNode): Boolean = Answer.of(kept.answer).let { it != null && it != Answer.DECLINED } && !ownCalendar(kept.account)
+
+    /**
+     * The person's own copy of an event they answered yes or maybe from Mail (#289), for the desktop's calendar app:
+     * the invitation they answered, as PUBLISH ([Publish]), their answer in its description. Null when there is none to
+     * give ([handsOver]), or the invitation can't be read any more.
+     */
+    fun publishAnswered(event: String): String? {
+        val kept = store.inviteAnswer(event)?.takeIf(::handsOver) ?: return null
+        val (_, invite, _) = read(kept.message) ?: return null
+        if (eventOf(kept.account, invite) != event) return null
+        return Publish.of(invite.calendar, Answer.of(kept.answer)!!.yours)
     }
 
     /** A reply to an event organised here, as its banner shows it: the event, who answered and what. */

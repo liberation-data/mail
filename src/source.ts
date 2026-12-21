@@ -928,10 +928,11 @@ export interface NewEvent {
  * The outcome of a send. Not sent: `error` says why, for the person. `uncertain`: Gmail may have sent it before its
  * answer was lost, so it shouldn't simply be sent again. `looked`: it was looked for and not found in Sent, so only the
  * person can say whether to send it. `already`: an earlier try had sent it; `draft`: the draft of its own that what has
- * been changed since is kept in.
+ * been changed since is kept in. `event`: an invitation sent from Mail, the event kept for it (#238); `calendar`: an
+ * invitation answered yes or maybe, the event whose copy the desktop hands to the calendar app now (#289).
  */
 export type SendResult =
-  | { readonly sent: true; readonly id: string; readonly already?: boolean; readonly draft?: Draft; readonly event?: string }
+  | { readonly sent: true; readonly id: string; readonly already?: boolean; readonly draft?: Draft; readonly event?: string; readonly calendar?: string }
   | { readonly sent: false; readonly error: string; readonly uncertain: boolean; readonly looked?: boolean; readonly locked?: 'locked' | 'missing' }
 
 /** Sends through the Mail service (POST /api/send). Never throws: a failure is a result Compose shows. */
@@ -943,8 +944,8 @@ export async function sendMessage(message: Outgoing, fetcher: typeof fetch = fet
     // The request may have reached the service before the connection went.
     return { sent: false, error: "Mail lost touch with its service while sending. Look in Sent; Send again won't send it twice.", uncertain: true }
   }
-  const body = (await res.json().catch(() => ({}))) as { id?: string; already?: boolean; draft?: Draft; event?: string; error?: string; uncertain?: boolean; looked?: boolean; locked?: boolean; keyring?: string }
-  if (res.ok && body.id) return { sent: true, id: body.id, ...(body.already ? { already: true } : {}), ...(body.draft ? { draft: body.draft } : {}), ...(typeof body.event === 'string' ? { event: body.event } : {}) }
+  const body = (await res.json().catch(() => ({}))) as { id?: string; already?: boolean; draft?: Draft; event?: string; calendar?: string; error?: string; uncertain?: boolean; looked?: boolean; locked?: boolean; keyring?: string }
+  if (res.ok && body.id) return { sent: true, id: body.id, ...(body.already ? { already: true } : {}), ...(body.draft ? { draft: body.draft } : {}), ...(typeof body.event === 'string' ? { event: body.event } : {}), ...(typeof body.calendar === 'string' ? { calendar: body.calendar } : {}) }
   // A server error with no reason of the service's (a proxy's, a crash's) may have come after Gmail took it.
   if (body.error === undefined && res.status >= 500) {
     return { sent: false, error: `The Mail service didn't confirm it was sent (HTTP ${res.status}). Look in Sent; Send again won't send it twice.`, uncertain: true }

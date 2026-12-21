@@ -13,8 +13,9 @@
 //   tryAgain()      the splash's, after a failed start: starts Mail again, in the splash (#56)
 //   openFile(id, name)  Quick Look's Open: the app fetches the attachment from the service, keeps it in a folder only
 //                   you can read, and opens it in the system's app for its kind; { ok } or { error } in words
-//   addToCalendar(event)  an invitation sent from Mail (#238): the app fetches its PUBLISH copy from the service and
-//                   opens it with the system's calendar app, which offers to add it; { ok } or { error } in words
+//   addToCalendar(event)  an invitation sent from Mail (#238), or one answered yes or maybe (#289): the app fetches
+//                   its PUBLISH copy from the service and opens it with the system's calendar app, which offers to add
+//                   it; { ok } or { error } in words
 //   updates         new versions (updates.cjs), or null where Mail doesn't look for any (from source): { state(),
 //                   onState(fn), check(), setAutomatic(on), putAway(), restart() }
 //   doNotDisturb()  whether the system's Do Not Disturb is on, true or false: false when it can't be told

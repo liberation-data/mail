@@ -2,11 +2,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { ToastProvider } from '@liberation-data/desk/react'
 import type { Message } from './data'
-import { addToCalendar, answerInvite, answersLine, inviteWhen, loadInvite, pendingAnswer, replySubject, replyWords, watchAnswers } from './invites'
+import { addToCalendar, answerInvite, answersLine, CANCELLED_IN_CALENDAR, handOverAnswer, handOverFailedWords, inviteWhen, loadInvite, pendingAnswer, replySubject, replyWords, watchAnswers } from './invites'
 import type { Invite } from './invites'
-import { answerWords, InviteBanner, meetingName } from './inviteBanner'
+import { answeredYes, answerWords, InviteBanner, meetingName } from './inviteBanner'
 import { createOutbox, reopen } from './outbox'
-import type { Queued } from './outbox'
+import type { OutboxEvent, Queued } from './outbox'
 
 /* Invitations (#227): the banner's states, the answer through the Outbox, and when in words. */
 
@@ -256,5 +256,85 @@ describe('an invitation sent from Mail (#238)', () => {
     const g = (answer: Invite['answer']) => ({ email: 'x@example.com', name: null, answer })
     expect(answersLine([g('accepted'), g('accepted'), g('declined'), g(null), g(null)])).toBe('2 accepted, 1 declined, 2 haven’t answered')
     expect(answersLine([g('tentative')])).toBe('1 said maybe')
+  })
+})
+
+describe('an invitation answered yes or maybe (#289)', () => {
+  const native = globalThis as { mailNative?: unknown }
+  afterEach(() => void delete native.mailNative)
+  const calendar = 'imap:ada.lovelace@example.org:i:0123456789abcdef0123456789abcdef'
+  const desktop = () => {
+    const asked: string[] = []
+    native.mailNative = { addToCalendar: async (e: string) => (asked.push(e), { ok: true }) }
+    return asked
+  }
+
+  it('the event goes to the calendar app once the answer has gone, after the wait for Undo, not at the press', async () => {
+    vi.useFakeTimers()
+    try {
+      const asked = desktop()
+      const box = createOutbox({ send: async () => ({ sent: true as const, id: 'x', calendar }), undoSeconds: 1 })
+      const told: (string | null)[] = []
+      const off = box.watch(e => void handOverAnswer(e)?.then(why => told.push(why)))
+      answerInvite(m, invite, 'accepted', box, 'send-h1')
+      await vi.advanceTimersByTimeAsync(500)
+      expect(asked).toEqual([])
+      await vi.advanceTimersByTimeAsync(500)
+      expect(asked).toEqual([calendar])
+      expect(told).toEqual([null])
+
+      // Undone in time: nothing goes, to the organiser or the calendar app.
+      answerInvite(m, invite, 'tentative', box, 'send-h2')
+      expect(reopen('send-h2', box)).toBe(true)
+      await vi.advanceTimersByTimeAsync(2000)
+      expect(asked).toEqual([calendar])
+      off()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  const sent = (over: Partial<OutboxEvent> = {}): OutboxEvent => ({ kind: 'sent', item: queued({ k: 'sending' }), answered: calendar, ...over })
+
+  it('nothing for an answer the service names no event for (Decline, or a provider that keeps its own calendar), any other send, or in a browser tab', () => {
+    const asked = desktop()
+    expect(handOverAnswer(sent({ answered: undefined, item: queued({ k: 'sending' }, 'declined') }))).toBeNull()
+    expect(handOverAnswer(sent({ kind: 'failed' }))).toBeNull()
+    expect(handOverAnswer(sent({ item: { ...queued({ k: 'sending' }), message: { to: 'x@example.org', subject: 'Hi', text: '', html: '', sendId: 's2' } } }))).toBeNull()
+    expect(asked).toEqual([])
+    delete native.mailNative
+    expect(handOverAnswer(sent())).toBeNull()
+  })
+
+  it('one that can’t go says why, after saying the answer went', async () => {
+    native.mailNative = { addToCalendar: async () => ({ ok: false, error: 'No calendar app on this computer opens events.' }) }
+    const why = await handOverAnswer(sent())
+    expect(why).toBe('No calendar app on this computer opens events.')
+    expect(handOverFailedWords(why!)).toBe('Your answer was sent. No calendar app on this computer opens events.')
+  })
+
+  it('the banner offers Add to calendar again beside a yes or maybe handed over, in the desktop app only', () => {
+    desktop()
+    const yes: Invite = { ...invite, event: calendar, answer: 'accepted', handedOver: true }
+    const shown = (i: Invite, items: readonly Queued[] = []) => renderToStaticMarkup(<ToastProvider><InviteBanner m={m} invite={i} items={items} /></ToastProvider>)
+    expect(shown(yes)).toContain('>Add to calendar<')
+    expect(shown({ ...yes, answer: 'tentative' })).toContain('>Add to calendar<')
+    expect(shown({ ...yes, answer: 'declined' })).not.toContain('Add to calendar')
+    // Not handed over: answered elsewhere, or the provider's own calendar has it.
+    expect(shown({ ...yes, handedOver: false })).not.toContain('Add to calendar')
+    // Not while another answer waits in the Outbox.
+    expect(answeredYes(yes, queued({ k: 'waiting', until: 0 }))).toBe(false)
+    expect(answeredYes(yes, undefined, false)).toBe(false)
+    delete native.mailNative
+    expect(shown(yes)).not.toContain('Add to calendar')
+  })
+
+  it('a cancellation of an event handed over says to remove it from the calendar; one never handed over says nothing of it', () => {
+    desktop()
+    const cancelled: Invite = { ...invite, method: 'cancel', cancelled: true, answerable: false, handedOver: true }
+    expect(banner(cancelled)).toContain(CANCELLED_IN_CALENDAR)
+    expect(banner({ ...cancelled, handedOver: false })).not.toContain(CANCELLED_IN_CALENDAR)
+    delete native.mailNative
+    expect(banner(cancelled)).not.toContain(CANCELLED_IN_CALENDAR)
   })
 })

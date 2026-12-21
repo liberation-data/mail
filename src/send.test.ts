@@ -23,6 +23,14 @@ describe('sendMessage', () => {
     expect(JSON.parse((fetcher.mock.calls[0] as unknown as [string, RequestInit])[1].body as string).event).toEqual(event)
   })
 
+  it('an invitation answered yes or maybe (#289): the event for the calendar app comes back', async () => {
+    const calendar = 'imap:me@example.com:i:0123456789abcdef0123456789abcdef'
+    const invite = { message: 'imap:me@example.com:m:1', answer: 'accepted' as const }
+    expect(await sendMessage({ to: '', subject: '', text: '', html: '', sendId: message.sendId, invite }, answer(200, { id: 'sent3', calendar }))).toEqual({ sent: true, id: 'sent3', calendar })
+    // None named (Decline, or the provider's own calendar has it): none given.
+    expect(await sendMessage({ to: '', subject: '', text: '', html: '', sendId: message.sendId, invite }, answer(200, { id: 'sent3', calendar: 7 }))).toEqual({ sent: true, id: 'sent3' })
+  })
+
   it("gives the service's reason when it isn't sent", async () => {
     expect(await sendMessage(message, answer(400, { error: 'Add someone to send this to, in To or Cc.' }))).toEqual({ sent: false, error: 'Add someone to send this to, in To or Cc.', uncertain: false })
   })

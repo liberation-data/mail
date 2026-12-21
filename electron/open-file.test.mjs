@@ -169,6 +169,15 @@ describe('Add to calendar (#238)', () => {
     expect(readFileSync(opened[0])).toEqual(ics)
     expect(statSync(opened[0]).mode & 0o777).toBe(0o600)
   })
+  it('an invitation answered yes or maybe (#289): its own copy, by its event, from the service the same way', async () => {
+    const { asked, fetcher } = serving(ics)
+    const opened = []
+    const opener = createOpener({ service: () => 'http://127.0.0.1:5198', openPath: async p => (opened.push(p), ''), fetcher, tmp: tmp() })
+    const answered = 'imap:ada@example.org:i:0123456789abcdef0123456789abcdef'
+    expect(await opener.openCalendar(answered)).toEqual({ ok: true })
+    expect(asked).toEqual([`http://127.0.0.1:5198/api/answered/${encodeURIComponent(answered)}/calendar`])
+    expect(readFileSync(opened[0])).toEqual(ics)
+  })
   it('hands over nothing but an iCalendar, for an event id alone, and says why in words', async () => {
     const opened = []
     const openPath = async p => (opened.push(p), '')
@@ -176,7 +185,7 @@ describe('Add to calendar (#238)', () => {
     const web = createOpener({ service: () => 'http://x', openPath, fetcher: serving(Buffer.from('<html><script>')).fetcher, tmp: dir })
     expect(await web.openCalendar(event)).toEqual({ error: 'Mail couldn’t make the event for your calendar.' })
     const any = createOpener({ service: () => 'http://x', openPath, fetcher: serving(ics).fetcher, tmp: dir })
-    for (const id of ['gmail:ada@example.org:m:123', '../../etc', '', 42]) expect((await any.openCalendar(id)).error).toBe('Mail couldn’t find that event.')
+    for (const id of ['gmail:ada@example.org:m:123', 'gmail:ada@example.org:x:0123456789abcdef0123456789abcdef', 'gmail:ada@example.org:i:0123', '../../etc', '', 42]) expect((await any.openCalendar(id)).error).toBe('Mail couldn’t find that event.')
     const gone = createOpener({ service: () => 'http://x', openPath, fetcher: serving(Buffer.from(''), 404).fetcher, tmp: dir })
     expect(await gone.openCalendar(event)).toEqual({ error: 'This event is no longer in Mail.' })
     expect(opened).toEqual([])

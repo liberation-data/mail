@@ -9,7 +9,7 @@ import { unlockKeyring } from './accounts'
 import { openKept, outbox, reopen, UNDO_SECONDS, UNREAD_MS, useOutbox, watchCameBack } from './outbox'
 import { SOURCE } from './source'
 import { HasFiles } from './ui'
-import { ADD_TO_CALENDAR_HELP, addToCalendar, canAddToCalendar } from './invites'
+import { ADD_TO_CALENDAR_HELP, addToCalendar, canAddToCalendar, handOverAnswer, handOverFailedWords } from './invites'
 import type { Queued } from './outbox'
 
 const toastId = (item: Queued) => `outbox:${item.message.sendId}`
@@ -37,8 +37,11 @@ export function OutboxToasts() {
   const toast = useToast()
   useEffect(
     () =>
-      outbox.watch(({ kind, item, already, draft, organised }) => {
+      outbox.watch(e => {
+        const { kind, item, already, draft, organised } = e
         const id = toastId(item)
+        // An answer, yes or maybe, gone (#289): its event to the calendar app, which asks; said only when it couldn't go.
+        void handOverAnswer(e)?.then(why => why && toast.show({ message: handOverFailedWords(why), tone: 'bad' }))
         if (kind === 'added') {
           toast.show({
             id,

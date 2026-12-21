@@ -124,6 +124,10 @@ class ApiInvitesTest {
         val after = invite(id)!!
         assertEquals("accepted", after["answer"])
         assertTrue(after["answeredAt"] is String)
+        // Google has put it in Google Calendar already (#289): the send named no event for the calendar app, and there is no copy.
+        assertEquals(false, after["handedOver"])
+        val copy = http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:$port/api/answered/${enc(after["event"] as String)}/calendar")).GET().build(), HttpResponse.BodyHandlers.ofString())
+        assertEquals(404, copy.statusCode())
 
         // Another press is another answer, sent as a new reply.
         assertEquals(200, answer(id, "declined", "1c6c2b63-7d7f-5d2a").first)

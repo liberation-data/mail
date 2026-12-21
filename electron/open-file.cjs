@@ -84,6 +84,17 @@ const contentPath = id => {
 };
 
 /**
+ * Where the service has an event's copy for the calendar app (METHOD:PUBLISH): one sent from Mail by its organised id
+ * ("<account>:o:<hash>", #238), one answered yes or maybe from Mail by its event ("<account>:i:<hash>", #289). Null for
+ * anything else.
+ */
+const calendarPath = id => {
+  const kind = /:([oi]):[0-9a-f]{32}$/.exec(id)?.[1];
+  if (!kind) return null;
+  return `/api/${kind === 'o' ? 'organised' : 'answered'}/${encodeURIComponent(id)}/calendar`;
+};
+
+/**
  * Makes `open(id, name)`: fetches the file from `service()` (the service's URL), writes it under a folder made for
  * this run (0700, by mkdtemp), the file 0600, and opens it with `openPath`. Gives { ok: true } or { error } in words.
  */
@@ -124,17 +135,19 @@ function createOpener({ service, openPath, fetcher = fetch, tmp = os.tmpdir(), l
     return { ok: true };
   }
   /**
-   * Add to calendar (#238): the organiser's own copy of an event sent from Mail (METHOD:PUBLISH), fetched from the
-   * service by its id, written as event.ics in this run's folder and opened with the system's handler for calendars
-   * (GNOME Calendar, Calendar on a Mac, Outlook), which shows it and offers to add it. Only an iCalendar is handed over.
+   * Add to calendar: the person's own copy of an event (METHOD:PUBLISH, [calendarPath]), one sent from Mail (#238) or
+   * one they answered yes or maybe (#289), fetched from the service by its id, written as event.ics in this run's folder
+   * and opened with the system's handler for calendars (GNOME Calendar, Calendar on a Mac, Outlook), which shows it and
+   * offers to add it. Only an iCalendar is handed over.
    */
   async function openCalendar(id) {
-    if (!validId(id) || !/:o:[0-9a-f]{32}$/.test(id)) return { error: 'Mail couldn’t find that event.' };
+    const where = validId(id) ? calendarPath(id) : null;
+    if (!where) return { error: 'Mail couldn’t find that event.' };
     const base = service();
     if (!base) return { error: 'The Mail service is starting. Try again in a moment.' };
     let res;
     try {
-      res = await fetcher(`${base}/api/organised/${encodeURIComponent(id)}/calendar`, { signal: AbortSignal.timeout(30000) });
+      res = await fetcher(`${base}${where}`, { signal: AbortSignal.timeout(30000) });
     } catch (error) {
       log('Add to calendar: the service did not answer', error?.name);
       return { error: 'Mail couldn’t reach its service. Try again in a moment.' };

@@ -813,6 +813,9 @@ class Accounts(
     /** Whose servers [id]'s mail is on, in words: Gmail, Zoho Mail, iCloud Mail, or an IMAP server's name. */
     fun serviceOf(id: String): String = list.all().firstOrNull { it.id == id }?.let { e -> e.imap?.let(Presets::label) ?: if (e.provider == "microsoft") MICROSOFT else null } ?: "Gmail"
 
+    /** An IMAP account's server, for [org.liberationdata.mail.invites.ProviderCalendar]; null for any other. */
+    fun imapHostOf(id: String): String? = list.all().firstOrNull { it.id == id }?.imap?.imapHost
+
     fun runs(): Collection<AccountRun> = runs.values
 
     /** A draft was kept, discarded or sent (#43): each account's uploader reads the store again. */
