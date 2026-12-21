@@ -54,12 +54,13 @@ describe('Bcc in Compose (#254)', () => {
     for (const q of [...outbox.items]) outbox.takeBack(q.message.sendId)
   })
 
-  it('a new message has no Bcc field; Add Bcc, where the last field is, shows it with the keyboard in it, and goes', async () => {
+  it('a new message has no Bcc field; Add Bcc, on Cc\'s label line (#269), shows it with the keyboard in it, and goes', async () => {
     const { form } = open()
     expect(bccField(form())).toBeNull()
     const add = within(form()).getByRole('button', { name: 'Add Bcc' })
     expect(add.getAttribute('aria-keyshortcuts')).toBe('Control+Alt+B')
-    expect(add.closest('.compose-address')!.contains(field(form(), 'To'))).toBe(true)
+    expect(add.closest('.compose-address')!.contains(field(form(), 'Cc'))).toBe(true)
+    expect(add.closest('.compose-address')!.contains(field(form(), 'To'))).toBe(false)
     fireEvent.click(add)
     await settle()
     expect(bccField(form())).not.toBeNull()
@@ -73,9 +74,12 @@ describe('Bcc in Compose (#254)', () => {
     bccKey()
     await settle()
     expect(bccField(form())).not.toBeNull()
+    expect(document.activeElement).toBe(bccField(form()))
+    // Hidden from inside it: the keyboard goes to Cc, the field above it (#269).
     bccKey()
     await settle()
     expect(bccField(form())).toBeNull()
+    expect(document.activeElement).toBe(field(form(), 'Cc'))
     bccKey()
     await settle()
     type(form(), 'Bcc', 'boss@example.com')
@@ -172,7 +176,7 @@ describe('Bcc in Compose (#254)', () => {
     await write(form(), 'To whom?')
     fireEvent.submit(form())
     await settle()
-    expect(screen.getByText('Add someone to send this to, in To or Bcc.')).toBeTruthy()
+    expect(screen.getByText('Add someone to send this to, in To, Cc or Bcc.')).toBeTruthy()
     expect(outbox.items).toHaveLength(0)
   })
 
@@ -204,7 +208,7 @@ describe('Bcc in Compose (#254)', () => {
     }
   })
 
-  it('with Cc shown, Add Bcc is beside Cc, the last field', async () => {
+  it('with someone in Cc, Add Bcc is beside Cc still', async () => {
     drafts.add({ id: 'd-cc', rev: 1, account: null, kind: 'new', route: 'new', threadId: null, inReplyTo: null, to: 'tess@example.org', cc: 'sam@example.org', bcc: '', subject: 'Hi', html: '<p>Hi</p>', attachments: [], sendId: null, open: false, modifiedAt: 1 })
     const { form } = open('draft:d-cc')
     await settle()

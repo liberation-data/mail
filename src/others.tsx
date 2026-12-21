@@ -347,12 +347,11 @@ export function Compose() {
   const thread = whole && withoutDrafts(whole)
   const [to, setTo] = useState(() => restored?.message.to ?? kept?.to ?? elsewhere?.to ?? (writeTo || replyRecipients(mode, thread)))
   const [subject, setSubject] = useState(() => restored?.message.subject ?? kept?.subject ?? elsewhere?.subject ?? replySubject(mode, thread))
-  // Cc only comes with a draft made elsewhere: its field shows then, so no one is sent to, or left out, unseen.
+  // Cc always shows (#269), as in Apple Mail: To, Cc and Subject, and Bcc when wanted.
   const [cc, setCc] = useState(() => restored?.message.cc ?? kept?.cc ?? elsewhere?.cc ?? '')
-  const [hasCc] = useState(cc !== '')
   /*
-   * Bcc (#254), as in Apple Mail: its field is hidden until wanted (View › Show Bcc field, its key, or Add Bcc beside the
-   * last field shown), and shows whenever the message has Bcc people, so no one is sent to unseen. It can't be hidden
+   * Bcc (#254), as in Apple Mail: its field is hidden until wanted (View › Show Bcc field, its key, or Add Bcc on Cc's
+   * label line), and shows whenever the message has Bcc people, so no one is sent to unseen. It can't be hidden
    * while it holds someone. The service sends to them in the envelope only, never in a header those it goes to get.
    */
   const [bcc, setBcc] = useState(() => restored?.message.bcc ?? kept?.bcc ?? elsewhere?.bcc ?? '')
@@ -875,7 +874,7 @@ export function Compose() {
     // Someone in To, Cc or Bcc is enough, as in Apple Mail (#248, #254). No one in any (nothing typed, or commas alone:
     // someone taken, then deleted, leaves ", "): not sent, as the service would say once closed, and the window stays.
     if (!recipients(to, cc, bcc).length) {
-      toast.show({ message: noOneWords({ cc: hasCc, bcc: bccShown }), tone: 'bad' })
+      toast.show({ message: noOneWords({ bcc: bccShown }), tone: 'bad' })
       return
     }
     // One whose Send was pressed before, without the text, goes so again.
@@ -959,7 +958,7 @@ export function Compose() {
         lift('bcc', '')
         save()
       }
-      if (document.activeElement === bccField.current) (hasCc ? ccField : toField).current?.focus()
+      if (document.activeElement === bccField.current) ccField.current?.focus()
     }
   }
   const bccHolds = readField(bcc).emails.length + readField(bcc).bad.length > 0
@@ -1040,24 +1039,21 @@ export function Compose() {
             placeholder="name@example.com"
             error={notAddresses.to.length ? notAddressWords(notAddresses.to) : undefined}
           />
-          {!hasCc && !bccShown && bccHint}
         </div>
-        {hasCc && (
-          <div className="compose-address">
-            <AddressField
-              ref={ccField}
-              label="Cc"
-              value={cc}
-              onChange={v => {
-                setCc(v)
-                lift('cc', v)
-                save()
-              }}
-              error={notAddresses.cc.length ? notAddressWords(notAddresses.cc) : undefined}
-            />
-            {!bccShown && bccHint}
-          </div>
-        )}
+        <div className="compose-address">
+          <AddressField
+            ref={ccField}
+            label="Cc"
+            value={cc}
+            onChange={v => {
+              setCc(v)
+              lift('cc', v)
+              save()
+            }}
+            error={notAddresses.cc.length ? notAddressWords(notAddresses.cc) : undefined}
+          />
+          {!bccShown && bccHint}
+        </div>
         {bccShown && (
           <div className="compose-address">
             <AddressField
