@@ -46,7 +46,7 @@ describe('the sounds for new and sent mail', () => {
     })
     playSound('newMail')
     playSound('sent')
-    expect(levels).toEqual([1, 0.5])
+    expect(levels).toEqual([1, 0.22])
   })
 
   it('a burst is one sound, and later mail has its own', () => {

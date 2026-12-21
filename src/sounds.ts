@@ -17,8 +17,8 @@ export const sounds = createFx({ storageKey: 'mail.sounds-muted' })
 
 export type Sound = 'newMail' | 'sent'
 const FILES: Record<Sound, string> = { newMail, sent }
-/** How loud each plays, of the file's own level. The sent one is long and full, so it plays at half. */
-const VOLUME: Record<Sound, number> = { newMail: 1, sent: 0.5 }
+/** How loud each plays, of the file's own level. The sent one comes as Send is pressed, so it is soft: about 13 dB down (#231). */
+const VOLUME: Record<Sound, number> = { newMail: 1, sent: 0.22 }
 
 /**
  * How soon (ms) the same sound may play again: mail reaching two accounts seconds apart, or several messages going at
