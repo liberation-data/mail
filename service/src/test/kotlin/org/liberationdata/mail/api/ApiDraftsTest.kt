@@ -98,12 +98,24 @@ class ApiDraftsTest {
         val (_, saved) = call(port, "PUT", "/api/drafts/$draftId", draft().dropLast(1) + ""","server":"$web"}""")
         assertNull(saved["server"])
         assertEquals(web, store.draft(draftId)!!.adopt)
+        // Given back as the one it is still to adopt, listed too (after a restart, the page's one link to it: #260).
+        assertEquals(web, saved["adopt"])
+        assertEquals(web, listed(port).single()["adopt"])
         val other = "7f1c2d9e-0a4b-4c55-9d1e-3b2a1f0e9c90"
-        call(port, "PUT", "/api/drafts/$other", draft(id = other).dropLast(1) + ""","server":"${Ids.message(acct, "in1")}"}""")
+        val (_, notOne) = call(port, "PUT", "/api/drafts/$other", draft(id = other).dropLast(1) + ""","server":"${Ids.message(acct, "in1")}"}""")
         assertNull(store.draft(other)!!.adopt)
+        assertNull(notOne["adopt"])
+        // A save giving `adopt` back (the page saving a draft as listed) asks for nothing.
+        call(port, "PUT", "/api/drafts/$other", draft(id = other, rev = 2).dropLast(1) + ""","adopt":"$web"}""")
+        assertEquals(2, store.draft(other)!!.rev)
+        assertNull(store.draft(other)!!.adopt)
+        call(port, "DELETE", "/api/drafts/$other?rev=2")
         // The uploader's: it stays as it is through the page's saves, a Discard and its Undo, which know nothing of it.
         val copy = store.saveDraftCopy(DraftCopyNode(DraftCopyNode.idOf(draftId, acct), draftId, acct, "<d-1.mail@example.com>", "r-1", "m-1", 1))
-        call(port, "PUT", "/api/drafts/$draftId", draft(rev = 2, html = "<p>Later</p>"))
+        // Adopted (or found it couldn't be: a copy of its own either way), it has none to adopt.
+        assertNull(listed(port).single()["adopt"])
+        val (_, later) = call(port, "PUT", "/api/drafts/$draftId", draft(rev = 2, html = "<p>Later</p>"))
+        assertNull(later["adopt"])
         assertEquals(2, store.draft(draftId)!!.rev)
         assertEquals(copy, store.draftCopy(draftId, acct))
         call(port, "DELETE", "/api/drafts/$draftId?rev=2")

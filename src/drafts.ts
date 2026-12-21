@@ -72,6 +72,12 @@ export interface Draft {
    * so Compose reads it from the server as this one opens again, and sends nothing until it has. '' or null: none.
    */
   readonly bccFrom?: string | null
+  /**
+   * The service's only (a save's is ignored): the draft made elsewhere (its message's id) the service is still to adopt for this
+   * one, while its uploader hasn't (#260). The page's `server` isn't given back, so this is how Compose knows, after a
+   * restart too, that the two are one window. Null or absent: none.
+   */
+  readonly adopt?: string | null
 }
 
 /** A draft as Compose reads it: its revision is given as it is saved. */
@@ -272,7 +278,7 @@ export function isDraft(v: unknown): v is Draft {
     isStringOrNull(d.inReplyTo) && isString(d.to) && isString(d.cc) && isString(d.bcc) && isString(d.subject) &&
     isString(d.html) && Array.isArray(d.attachments) && d.attachments.every(isString) && isStringOrNull(d.sendId) &&
     typeof d.open === 'boolean' && Number.isFinite(d.modifiedAt) && (d.server === undefined || isStringOrNull(d.server)) &&
-    (d.bccFrom === undefined || isStringOrNull(d.bccFrom))
+    (d.bccFrom === undefined || isStringOrNull(d.bccFrom)) && (d.adopt === undefined || isStringOrNull(d.adopt))
   )
 }
 
@@ -596,13 +602,19 @@ export function createDrafts({
     /**
      * Drops the closed drafts the service no longer has: one changed or sent on another device goes there (#43), and
      * opening it from here would bring it back, to be sent again. One with a save or removal still to come stays.
+     * Takes the service's `adopt` of the rest, open ones too: one it found it couldn't adopt is a draft of its own (#260).
      */
     async refresh(): Promise<void> {
       const settled = (d: Draft) => !d.open && !pending.has(d.id) && !chains.has(d.id)
       const asked = items.filter(settled)
-      const held = new Set((await backend.list()).map(d => d.id))
+      const before = new Set(items)
+      const listed = await backend.list()
+      const held = new Set(listed.map(d => d.id))
       const went = asked.filter(d => !held.has(d.id) && settled(d) && items.includes(d))
-      if (went.length) set(items.filter(d => !went.includes(d)))
+      // Not one with a save still to come, on its way, or answered while the list was asked for: its answer says.
+      const adopts = new Map(listed.map(d => [d.id, d.adopt || null]))
+      const quiet = (d: Draft) => before.has(d) && !pending.has(d.id) && !chains.has(d.id) && adopts.has(d.id) && adopts.get(d.id) !== (d.adopt || null)
+      if (went.length || items.some(quiet)) set(items.filter(d => !went.includes(d)).map(d => (quiet(d) ? { ...d, adopt: adopts.get(d.id) } : d)))
     },
     /** A change to a draft: it is saved `delay` after the last one, UNSAVED_MS after the first at most, as `read` gives it then. */
     change(id: string, read: () => DraftInput) {
@@ -692,6 +704,20 @@ export const draftIdOf = (route: string): string | null => (route.startsWith('dr
 /** The Compose route that opens a draft made elsewhere (#43), by its message's id. */
 export const serverDraftRoute = (messageId: string) => `server-draft:${messageId}`
 export const serverDraftOf = (route: string): string | null => (route.startsWith('server-draft:') ? route.slice(13) || null : null)
+
+/**
+ * The Compose routes that open the same draft as [route] (#260): a kept draft's, and that of the draft made elsewhere it
+ * was opened from, whichever of the two is asked for: the one the service is still to adopt (`adopt`), the one this page
+ * names until the service answers (`server`), or `bccFrom` while its Bcc is still to be read. Any other route: itself.
+ */
+export function sameDraftRoutes(route: string, list: readonly Draft[]): readonly string[] {
+  const names = (d: Draft | undefined) => [...new Set([d?.adopt, d?.server, d?.bccFrom].filter((x): x is string => Boolean(x)))]
+  const id = draftIdOf(route)
+  if (id) return [route, ...names(list.find(x => x.id === id)).map(serverDraftRoute)]
+  const elsewhere = serverDraftOf(route)
+  if (elsewhere) return [route, ...list.filter(d => names(d).includes(elsewhere)).map(d => draftRoute(d.id))]
+  return [route]
+}
 
 /** A tag as the service writes it (HtmlSafety: attributes in double quotes), with its name and attributes. */
 const TAG = /<\/?([a-z][a-z0-9]*)((?:\s+[a-z-]+(?:="[^"]*")?)*)\s*\/?>/gi
