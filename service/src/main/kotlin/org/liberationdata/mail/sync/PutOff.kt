@@ -8,7 +8,8 @@ package org.liberationdata.mail.sync
  * Only a failure while the server works counts for the message. While nothing has been heard from it since ([worked],
  * [answered]), having no connection say, each is tried again every round, and all of that counts as one failure however
  * long it lasts. One tried again so that fails again, the server having been heard from in between, has failed by itself:
- * it waits its time with no try before, so an answer that comes just ahead of each try can't keep it from ever waiting.
+ * it waits its time with no try before, so an answer that comes just ahead of each try can't keep it from ever waiting. So
+ * in an outage, a message let go, the sync answered, then the connection dropped, may sit out its start for up to [MOST_MILLIS].
  *
  * Until something is fetched again, those not tried since the last that was go first, and after them those that failed
  * longest ago ([order]): so those that never come, however many, can't keep the rest from being tried.
