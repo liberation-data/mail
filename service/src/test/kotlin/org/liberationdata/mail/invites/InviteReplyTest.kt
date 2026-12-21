@@ -89,6 +89,20 @@ class InviteReplyTest {
     }
 
     @Test
+    fun `a line break the invitation hides in a copied line - a quoted name, a zone's own line - never starts a line of the reply`() {
+        // A lone CR is no line break to the reader (RFC 5545 breaks at CRLF), but may be to whoever reads the reply.
+        val hostile = MadeUpInvites.google
+            .replace("ORGANIZER;CN=Grace Hopper:", "ORGANIZER;CN=\"Grace\rATTENDEE;PARTSTAT=DECLINED:mailto:bo@example.net\":")
+            .replace("X-LIC-LOCATION:Australia/Sydney", "X-LIC-LOCATION:Australia/Sydney\rBEGIN:VEVENT\u000bX")
+        val invite = assertNotNull(Invitation.read(hostile.toByteArray(), sydney))
+        val reply = InviteReply.calendar(invite, invite.attendees[1], Answer.ACCEPTED, now)
+        val lines = reply.removeSuffix("\r\n").split("\r\n")
+        assertTrue(lines.none { line -> line.any { it.code < 0x20 && it != '\t' || it.code == 0x7f } }, reply)
+        assertEquals(1, lines.count { it.startsWith("ATTENDEE") }, reply)
+        assertEquals(1, lines.count { it == "BEGIN:VEVENT" }, reply)
+    }
+
+    @Test
     fun `the message carries it as a third form, text calendar with method REPLY`() {
         val calendar = "BEGIN:VCALENDAR\r\nMETHOD:REPLY\r\nEND:VCALENDAR\r\n"
         val m = OutgoingMessage(Address("ada@example.org", "Ada"), listOf(Address("grace@example.com", null)), subject = "Accepted: Planning", text = "Ada has accepted", html = "<p>Ada has accepted</p>", calendar = calendar)

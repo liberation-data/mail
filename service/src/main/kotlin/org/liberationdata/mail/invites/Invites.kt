@@ -74,9 +74,16 @@ class Invites(
 
     /** This account's line on [invite]: by its own address, or one of its aliases; Gmail's dots and +tags don't count. */
     fun me(invite: Invitation, account: String): Attendee? {
-        val own = (addresses(account) + Ids.emailOf(account)).map(::normal).toSet()
+        val own = own(account)
         return invite.attendees.firstOrNull { normal(it.party.email) in own }
     }
+
+    /** [account]'s own addresses, its aliases among them, as compared ([normal]). */
+    private fun own(account: String): Set<String> = (addresses(account) + Ids.emailOf(account)).map(::normal).toSet()
+
+    /** The organiser is this person: by the guest line that is theirs, or any address of the account's (an alias). */
+    private fun organisedBy(organizer: Party, me: Attendee, account: String): Boolean =
+        normal(organizer.email) == normal(me.party.email) || normal(organizer.email) in own(account)
 
     /** The banner's JSON for the invitation on message [id], or null. */
     fun json(id: String): InviteJson? {
@@ -89,7 +96,7 @@ class Invites(
             invite.cancelled -> null
             organizer == null -> "This invitation doesn’t say who organised it, so it can’t be answered from here."
             me == null -> "This invitation doesn’t list ${Ids.emailOf(account)} as a guest, so it can’t be answered from here. It may have come through a group, or been passed on."
-            normal(organizer.email) == normal(me.party.email) -> "You organised this event."
+            organisedBy(organizer, me, account) -> "You organised this event."
             else -> null
         }
         fun iso(t: EventTime) = t.date?.toString() ?: ISO.format(t.instant!!)
@@ -129,7 +136,7 @@ class Invites(
             invite.cancelled -> throw SendRefusedException("This event was cancelled, so nothing was sent.")
             organizer == null || !Addresses.valid(organizer.email) -> throw SendRefusedException("This invitation doesn’t say who organised it, so nothing was sent.")
             me == null -> throw SendRefusedException("This invitation doesn’t list ${Ids.emailOf(account)} as a guest, so nothing was sent.")
-            normal(organizer.email) == normal(me.party.email) -> throw SendRefusedException("You organised this event, so there is no one to answer.")
+            organisedBy(organizer, me, account) -> throw SendRefusedException("You organised this event, so there is no one to answer.")
         }
         val words = InviteReply.words(invite, me!!, answer, here())
         val sent = request.copy(

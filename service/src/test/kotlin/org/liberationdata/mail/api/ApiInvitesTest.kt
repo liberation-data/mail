@@ -176,4 +176,16 @@ class ApiInvitesTest {
         assertEquals(400, answer(Ids.message(Ids.account("someone@example.net"), "x"), "accepted", "8d3d92da-e4e6-ce91").first)
         assertTrue(sent.isEmpty())
     }
+
+    @Test
+    fun `an event organised from one of the account's aliases is the person's own - no buttons, and nothing sent to themselves`() {
+        aliases = setOf("ada.lovelace@example.org", "ada@alias.example")
+        val own = MadeUpInvites.google.replace("ORGANIZER;CN=Grace Hopper:mailto:grace.hopper@example.com", "ORGANIZER;CN=Ada:mailto:Ada@Alias.example")
+        val id = message("a1", 1000, listOf("text/calendar" to own))
+        val shown = invite(id)!!
+        assertEquals(false, shown["answerable"])
+        assertEquals("You organised this event.", shown["why"])
+        assertEquals(400, answer(id, "accepted", "9e4ea3eb-f5f7-df02").first)
+        assertTrue(sent.isEmpty())
+    }
 }

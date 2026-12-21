@@ -32,6 +32,9 @@ class Component(val name: String, val props: List<Prop>, val children: List<Comp
 }
 
 object ICalendar {
+    /** Every control character but the tab, which RFC 5545 allows in a value. */
+    private val CONTROL = Regex("[\\u0000-\\u0008\\u000a-\\u001f\\u007f]")
+
     /** The most of a calendar part read: an invitation is a few KB; more is not one. */
     const val MOST_BYTES = 1_000_000
 
@@ -153,9 +156,13 @@ object ICalendar {
         return if (clean.any { it == ':' || it == ';' || it == ',' }) "\"$clean\"" else clean
     }
 
-    /** [lines] as iCalendar: each folded at 75 bytes (never inside a character), CRLF after each. */
+    /**
+     * [lines] as iCalendar: each folded at 75 bytes (never inside a character), CRLF after each. A control character
+     * in a line (a lone CR or LF a copied line brought with it, which the reader doesn't break at) becomes a space, so
+     * nothing an invitation holds can start a line of its own in what Mail writes.
+     */
     fun write(lines: List<String>): String = buildString {
-        for (line in lines) {
+        for (line in lines.map { it.replace(CONTROL, " ") }) {
             var used = 0
             var first = true
             for (cp in line.codePoints()) {
