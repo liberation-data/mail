@@ -1,5 +1,5 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
-import type { KeyboardEvent } from 'react'
+import { useEffect, useId, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react'
+import type { KeyboardEvent, Ref } from 'react'
 import { createPortal } from 'react-dom'
 import { TextField } from '@liberation-data/desk/react'
 import { addressesIn, addressText, isTyped, marked, suggestPeople, taking, typingAt } from './people'
@@ -26,17 +26,20 @@ interface Found {
   readonly typed: string
 }
 
-export function AddressField({ label, value, onChange, placeholder, error, suggest = suggestPeople }: {
+export function AddressField({ label, value, onChange, placeholder, error, ref, suggest = suggestPeople }: {
   readonly label: string
   readonly value: string
   readonly onChange: (value: string) => void
   readonly placeholder?: string
-  /** What stops it going, beside the field. */
-  readonly error?: string
+  /** What is wrong with what is in it, or what stops it going, said beside it (#235). */
+  readonly error?: string | undefined
+  /** The field itself, for Compose to take the keyboard to. */
+  readonly ref?: Ref<HTMLInputElement>
   readonly suggest?: (typed: string, not: readonly string[], signal: AbortSignal) => Promise<readonly Suggested[]>
 }) {
   const id = useId()
   const input = useRef<HTMLInputElement>(null)
+  useImperativeHandle(ref, () => input.current!, [])
   const list = useRef<HTMLUListElement>(null)
   const [found, setFound] = useState<Found | null>(null)
   /**

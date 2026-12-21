@@ -350,7 +350,7 @@ describe('the Mail window', () => {
     })
 
     it('every command is one a draft answers for the conversation, or one that is the same wherever the keyboard is', () => {
-      const anywhere = [Commands.compose, Commands.newInvitation, Commands.attachFiles, Commands.getMail, Commands.unreadOnly, Commands.findInMail, Commands.undo, Commands.showMedia]
+      const anywhere = [Commands.compose, Commands.newInvitation, Commands.attachFiles, Commands.send, Commands.getMail, Commands.unreadOnly, Commands.findInMail, Commands.undo, Commands.showMedia]
       expect([...CONVERSATION_COMMANDS, Commands.trash, ...anywhere].toSorted()).toEqual(Object.values(Commands).toSorted())
     })
 

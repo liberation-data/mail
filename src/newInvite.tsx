@@ -3,10 +3,11 @@
  * (a place or a meeting link), the guests (suggested from contacts, as To is), a note, and the account it goes from.
  * GNOME Calendar can't send invitations, so Mail does: Send puts it in the Outbox, where it waits for Undo and goes
  * once, as any message; the service writes the mail and its calendar part (an iTIP REQUEST) from what is set here. As
- * in Compose, Return in a field never sends (#233): Send is its button, nothing else.
+ * in Compose, Return in a field never sends (#233): Send is its button, Message › Send and its key (#234).
  */
 import { useEffect, useId, useRef, useState } from 'react'
-import { Button, Checkbox, PopUpButton, TextField, useDesk, useWindowId, useWindowNote, useWindowRoute } from '@liberation-data/desk/react'
+import { formatShortcut } from '@liberation-data/desk'
+import { Button, Checkbox, PopUpButton, TextField, useCommand, useDesk, useWindowId, useWindowNote, useWindowRoute } from '@liberation-data/desk/react'
 import { AddressField } from './addressField'
 import { canSendFrom, useAccounts } from './accounts'
 import { Icon } from './icons'
@@ -15,6 +16,7 @@ import { fieldShown } from './people'
 import { playSound } from './sounds'
 import { SOURCE } from './source'
 import type { NewEvent } from './source'
+import { Commands, SEND_KEY, sendKeyNamed } from './ui'
 
 /** The route a New Invitation window opens with; one taken back from the Outbox opens with `outbox:<sendId>`. */
 export const INVITE_ROUTE = 'invite'
@@ -166,6 +168,9 @@ export function NewInvitation() {
     close()
   }
 
+  // Message › Send and its key (#234), as in Compose: what pressing Send does.
+  useCommand(Commands.send, send)
+
   return (
     <form
       className="compose new-invite"
@@ -205,7 +210,8 @@ export function NewInvitation() {
       <div className="compose-foot">
         <span className="grow" />
         <Button onClick={close}>Cancel</Button>
-        <Button intent="default" type="submit" icon={<Icon name="sent" />}>Send</Button>
+        {/* As Compose's: no default button, Return doesn't press it (#230, HIG §6); its key said where it is pressed. */}
+        <Button type="submit" icon={<Icon name="sent" />} title={`Send (${formatShortcut(SEND_KEY)})`} aria-keyshortcuts={sendKeyNamed()}>Send</Button>
       </div>
     </form>
   )

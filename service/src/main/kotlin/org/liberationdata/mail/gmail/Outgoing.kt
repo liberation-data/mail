@@ -59,7 +59,11 @@ data class OutgoingFile(val name: String, val type: String, val charset: String?
     val gone: String get() = "“$name” isn't on this computer any more, or has changed since it was attached, so nothing was sent. Remove it and attach it again."
 }
 
-/** The To and Cc fields as typed, read with [Headers]' parser, each address checked before anything is sent. */
+/**
+ * The To and Cc fields as typed, read with [Headers]' parser, each address checked before anything is sent. Compose
+ * mirrors this rule (src/addresses.ts) to say which entry isn't an address before its window closes: a change here
+ * goes there too, and into the table both tests read (address-cases.json, AddressCasesTest).
+ */
 object Addresses {
     private val EMAIL = Regex("""^[^\s@<>(),;:"\[\]\\]+@[^\s@<>(),;:"\[\]\\]+\.[^\s@<>(),;:"\[\]\\]+$""")
 
