@@ -1,5 +1,6 @@
 package org.liberationdata.mail.imap
 
+import org.liberationdata.mail.store.FolderRole
 import jakarta.mail.AuthenticationFailedException
 import jakarta.mail.Flags
 import jakarta.mail.MessagingException
@@ -257,7 +258,7 @@ class ImapOutbox(
      */
     fun findSent(account: String, sendId: String): String? {
         val name = sentFolder() ?: return null
-        return connection.folder(name) { f -> find(f, Outgoing.messageIdFor(sendId, Ids.emailOf(account)))?.let { ImapFolders.providerId(Role.SENT, f.uidValidity, it) } }
+        return connection.folder(name) { f -> find(f, Outgoing.messageIdFor(sendId, Ids.emailOf(account)))?.let { ImapFolders.providerId(FolderRole.SENT, f.uidValidity, it) } }
     }
 
     /**
@@ -376,7 +377,7 @@ class ImapOutbox(
         return connection.changing.withLock {
             try {
                 connection.folder(name) { f ->
-                    val fetched = ImapSync.fetchHeaders(f, Role.SENT, f.uidValidity, listOf(id))
+                    val fetched = ImapSync.fetchHeaders(f, FolderRole.SENT, f.uidValidity, listOf(id))
                     // Signed out of meanwhile, nothing of it is stored again.
                     store.alone { if (!connection.ended) store.saveFetched(account, fetched.map { Mapping.parse(account, it) }) }
                     fetched.firstOrNull()?.id
@@ -408,7 +409,7 @@ class ImapOutbox(
     }
 
     /** The Sent folder: as the sync found it, else as the server lists it now. */
-    private fun sentFolder(): String? = ImapFolders.named(connection, store, account, Role.SENT)
+    private fun sentFolder(): String? = ImapFolders.named(connection, store, account, FolderRole.SENT)
 
     /** iCloud's SMTP signs in with the whole address, also where its IMAP takes the address's own part. */
     private fun smtpUsername() = if (settings.service == Presets.ICLOUD) email else settings.username

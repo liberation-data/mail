@@ -1,5 +1,6 @@
 package org.liberationdata.mail.imap
 
+import org.liberationdata.mail.store.FolderRole
 import com.icegreen.greenmail.util.GreenMail
 import com.icegreen.greenmail.util.ServerSetup
 import jakarta.mail.Flags
@@ -152,7 +153,7 @@ class ImapDraftsTest {
         assertEquals(listOf("tess@example.com"), mime.getRecipients(Message.RecipientType.TO).map { (it as InternetAddress).address })
         val kept = copy()!!
         assertEquals(1, kept.rev)
-        assertEquals(ImapFolders.providerId(Role.DRAFTS, folder("Drafts").uidValidity, first.uid), kept.serverId)
+        assertEquals(ImapFolders.providerId(FolderRole.DRAFTS, folder("Drafts").uidValidity, first.uid), kept.serverId)
         assertEquals(kept.messageId, mime.getHeader("Message-ID").single())
 
         // Nothing changed: nothing uploaded again.
@@ -184,7 +185,7 @@ class ImapDraftsTest {
         // UID EXPUNGE of the old copy only: the other app's deleted message is still there for it to expunge.
         val all = folder("Drafts").messages
         assertTrue(all.any { it.mimeMessage.subject == "Another app's" && it.isSet(Flags.Flag.DELETED) })
-        assertTrue(all.none { ImapFolders.providerId(Role.DRAFTS, folder("Drafts").uidValidity, it.uid) == old })
+        assertTrue(all.none { ImapFolders.providerId(FolderRole.DRAFTS, folder("Drafts").uidValidity, it.uid) == old })
         assertEquals(1, drafts().size)
 
         // Without UIDPLUS: no EXPUNGE while anything else is marked deleted; the old copy is left marked, and taken as gone.
@@ -193,7 +194,7 @@ class ImapDraftsTest {
         uploader(lacking = setOf("UIDPLUS")).round()
         val again = folder("Drafts").messages
         assertTrue(again.any { it.mimeMessage.subject == "Another app's" })
-        assertTrue(again.single { ImapFolders.providerId(Role.DRAFTS, folder("Drafts").uidValidity, it.uid) == before }.isSet(Flags.Flag.DELETED))
+        assertTrue(again.single { ImapFolders.providerId(FolderRole.DRAFTS, folder("Drafts").uidValidity, it.uid) == before }.isSet(Flags.Flag.DELETED))
         assertEquals(listOf("<p>Draft 3</p>"), drafts().map { (it.mimeMessage.content as jakarta.mail.Multipart).getBodyPart(1).content.toString().trim() })
     }
 

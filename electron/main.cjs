@@ -187,24 +187,26 @@ async function readAccounts() {
 }
 
 /**
- * A sign-in from the page: the service starts it and gives Google's page, which opens in the person's own browser
- * (Google asks desktop apps to sign in there, not in a window of their own). Only a Google sign-in page is opened.
- * With [contacts], an account's id: Google is asked to let Mail read that account's contacts too.
+ * A sign-in from the page: the service starts it and gives the provider's page, which opens in the person's own
+ * browser (Google and Microsoft ask desktop apps to sign in there, not in a window of their own). Only that provider's
+ * sign-in page is opened (svc.signInPage). With [contacts], an account's id: Google is asked to let Mail read that
+ * account's contacts too. [microsoft]: Microsoft's sign-in, with [again] the address of an account Mail has.
  */
-async function startSignIn(contacts) {
+async function startSignIn(contacts, microsoft = null) {
   if (!service.url) return { error: 'The Mail service is starting. Try again in a moment.' };
+  const body = microsoft ? (microsoft.again ? { again: microsoft.again } : null) : contacts ? { contacts } : null;
   try {
-    const res = await fetch(`${service.url}/api/accounts/sign-in`, {
+    const res = await fetch(`${service.url}/api/accounts/${microsoft ? 'microsoft' : 'sign-in'}`, {
       method: 'POST',
-      headers: { 'x-mail-secret': SECRET, ...(contacts ? { 'content-type': 'application/json' } : {}) },
-      ...(contacts ? { body: JSON.stringify({ contacts }) } : {}),
+      headers: { 'x-mail-secret': SECRET, ...(body ? { 'content-type': 'application/json' } : {}) },
+      ...(body ? { body: JSON.stringify(body) } : {}),
       signal: AbortSignal.timeout(10000),
     });
-    const body = await res.json();
-    if (!res.ok) return { error: body?.error ?? `The Mail service said no (HTTP ${res.status}).` };
-    const url = new URL(body.url);
-    if (url.protocol !== 'https:' || url.hostname !== 'accounts.google.com') return { error: 'The sign-in page isn’t Google’s, so Mail didn’t open it.' };
-    await shell.openExternal(url.toString());
+    const answer = await res.json();
+    if (!res.ok) return { error: answer?.error ?? `The Mail service said no (HTTP ${res.status}).` };
+    const page = svc.signInPage(answer.url, microsoft ? 'microsoft' : 'google');
+    if (!page) return { error: `The sign-in page isn’t ${microsoft ? 'Microsoft’s' : 'Google’s'}, so Mail didn’t open it.` };
+    await shell.openExternal(page);
     return { ok: true };
   } catch (error) {
     log('Could not start the sign-in:', error.message);
@@ -752,6 +754,12 @@ ipcMain.handle('mail:sign-in', event => (fromPage(event) ? signIn : null));
 ipcMain.handle('mail:start-sign-in', async (event, contacts) => {
   if (!fromPage(event)) return null;
   const result = await startSignIn(typeof contacts === 'string' ? contacts : null);
+  if (result.error) log('Sign-in:', result.error);
+  return result;
+});
+ipcMain.handle('mail:start-microsoft-sign-in', async (event, again) => {
+  if (!fromPage(event)) return null;
+  const result = await startSignIn(null, { again: typeof again === 'string' ? again : null });
   if (result.error) log('Sign-in:', result.error);
   return result;
 });

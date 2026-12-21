@@ -86,6 +86,13 @@ describe('preload: signing in', () => {
     native.startSignIn('gmail:ada@example.org')
     expect(invoked).toEqual([['mail:start-sign-in', null], ['mail:start-sign-in', 'gmail:ada@example.org']])
   })
+
+  it('asks for Microsoft’s sign-in on its own channel, naming the account signed in to again', () => {
+    const { native, invoked } = load()
+    native.startMicrosoftSignIn()
+    native.startMicrosoftSignIn('ada@example.org')
+    expect(invoked).toEqual([['mail:start-microsoft-sign-in', null], ['mail:start-microsoft-sign-in', 'ada@example.org']])
+  })
 })
 
 describe('preload: the sign-in dialog’s Open Settings', () => {

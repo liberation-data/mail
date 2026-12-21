@@ -64,6 +64,13 @@ describe('an account’s contacts', () => {
     expect(document.body.textContent).not.toMatch(/next update|for now|come later/)
   })
 
+  it('offers no Microsoft sign-in without Mail’s Microsoft client (#217)', async () => {
+    await open()
+    fireEvent.click(screen.getByRole('button', { name: 'Add account…' }))
+    await screen.findByRole('menuitem', { name: 'iCloud Mail' })
+    expect(screen.queryByRole('menuitem', { name: /Outlook|Microsoft/ })).toBeNull()
+  })
+
   it('goes back when it couldn’t be changed, and says why', async () => {
     const toggle = await open()
     refuse = true

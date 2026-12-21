@@ -55,7 +55,7 @@ function signInQuestion(refused) {
   const names = new Intl.ListFormat('en', { type: 'conjunction' }).format(refused.map(a => a.email));
   const why = !one
     ? `No new mail comes in for ${names}, as their servers no longer accept Mail’s sign-in.`
-    : `${one.provider === 'imap' ? 'Its server turned down Mail’s password' : 'Gmail no longer accepts Mail’s sign-in'}, so no new mail comes in.`;
+    : `${one.provider === 'imap' ? 'Its server turned down Mail’s password' : one.provider === 'microsoft' ? 'Microsoft no longer accepts Mail’s sign-in' : 'Gmail no longer accepts Mail’s sign-in'}, so no new mail comes in.`;
   return {
     type: 'info',
     message: one ? `Sign in to ${one.email} again` : `Sign in to ${refused.length} accounts again`,
@@ -299,6 +299,12 @@ async function findRunning(dbFile, { find = holders, argsOf = commandLine, statu
 const OAUTH_CLIENT_FILE = 'oauth-client.json';
 
 /**
+ * Mail's Microsoft client ({"client_id": …}, its Application (client) ID; a public client, nothing secret), packed as
+ * resources/service/microsoft-client.json when a build carries one. None: Microsoft accounts can't be added (#217).
+ */
+const MICROSOFT_CLIENT_FILE = 'microsoft-client.json';
+
+/**
  * Where the service's files are, first found of: the app's own (electron/service, staged by electron/build-service.sh,
  * and packed as resources/service), then service/'s installDist for a run from source. `roots` are the resources
  * folder when packaged, then the app's folder.
@@ -312,11 +318,13 @@ function serviceFiles({ roots, exists = fs.existsSync, readFile = fs.readFileSyn
       const jars = readFile(list, 'utf8').split(/\r?\n/).map(s => s.trim()).filter(Boolean);
       const jre = path.join(dir, 'jre', 'bin', process.platform === 'win32' ? 'java.exe' : 'java');
       const client = path.join(dir, OAUTH_CLIENT_FILE);
+      const microsoft = path.join(dir, MICROSOFT_CLIENT_FILE);
       return {
         classpath: [...jars.map(jar => path.join(lib, jar)), path.join(dir, 'parent-watch.jar')],
         java: exists(jre) ? jre : null,
         watch: { kind: 'class' },
         oauthClient: exists(client) ? client : null,
+        microsoftClient: exists(microsoft) ? microsoft : null,
       };
     }
   }
@@ -410,7 +418,8 @@ function jvmOptions({ env = process.env, version = null } = {}) {
  * The installer's own OAuth client (OAUTH_CLIENT_FILE), when the staged service has one, is passed as
  * MAIL_BUNDLED_OAUTH_CLIENT: the service tries it after MAIL_OAUTH_CLIENT and ~/.config/mail/client_secret.json
  * (oauthClientFiles in GoogleSignIn.kt), so a person's own client still wins. One in the app's own environment is
- * never passed on.
+ * never passed on. Its Microsoft client (MICROSOFT_CLIENT_FILE) is passed the same way, as MAIL_BUNDLED_MICROSOFT_CLIENT,
+ * after MAIL_MICROSOFT_CLIENT and ~/.config/mail/microsoft-client.json (microsoftClientFiles in MicrosoftSignIn.kt).
  *
  * The rest of the environment passes on: MAIL_DB, MAIL_TOKEN, MAIL_GMAIL_UNITS, MAIL_GMAIL_CONCURRENCY. On Linux
  * MALLOC_ARENA_MAX=2, unless set already: glibc's malloc otherwise keeps an arena of up to 64 MB per thread that
@@ -445,6 +454,7 @@ function serviceCommand({ env = process.env, roots, port, parentPid, sync = true
       ...withoutOuterClient(keyringOnly(env, packaged)),
       MAIL_PARENT_PID: String(parentPid),
       ...(files.oauthClient ? { MAIL_BUNDLED_OAUTH_CLIENT: files.oauthClient } : {}),
+      ...(files.microsoftClient ? { MAIL_BUNDLED_MICROSOFT_CLIENT: files.microsoftClient } : {}),
       ...(secret ? { MAIL_SERVICE_SECRET: secret } : {}),
     },
   };
@@ -457,10 +467,23 @@ function keyringOnly(env, packaged) {
   return rest;
 }
 
-/** env without MAIL_BUNDLED_OAUTH_CLIENT: that one is the app's own (serviceCommand), never passed on from outside. */
+/** env without the MAIL_BUNDLED_ clients: those are the app's own (serviceCommand), never passed on from outside. */
 function withoutOuterClient(env) {
-  const { MAIL_BUNDLED_OAUTH_CLIENT: _, ...rest } = env;
+  const { MAIL_BUNDLED_OAUTH_CLIENT: _, MAIL_BUNDLED_MICROSOFT_CLIENT: __, ...rest } = env;
   return rest;
+}
+
+/** Where each provider's sign-in page may be: only such a page is opened in the browser. */
+const SIGN_IN_HOSTS = { google: 'accounts.google.com', microsoft: 'login.microsoftonline.com' };
+
+/** [href], the page the service gave for a sign-in to [provider], when it is that provider's over HTTPS; else null. */
+function signInPage(href, provider) {
+  try {
+    const url = new URL(href);
+    return url.protocol === 'https:' && url.hostname === SIGN_IN_HOSTS[provider] ? url.toString() : null;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -495,6 +518,7 @@ module.exports = {
   DEFAULT_PORT,
   MAIN_CLASS,
   NEEDS_JAVA,
+  MICROSOFT_CLIENT_FILE,
   OAUTH_CLIENT_FILE,
   WATCH_CLASS,
   commandLine,
@@ -514,6 +538,7 @@ module.exports = {
   serviceReady,
   serviceStatus,
   signInFromAccounts,
+  signInPage,
   signInQuestion,
   stopChild,
   waitForService,

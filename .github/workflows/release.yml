@@ -292,6 +292,26 @@ jobs:
           echo "MAIL_OAUTH_CLIENT_BUNDLED=true" >> "$GITHUB_ENV"
           echo "Mail's Google sign-in client is bundled (electron/service/oauth-client.json)."
 
+      # #217: Mail's Microsoft client, written into the staged service (packed as resources/service/microsoft-client.json;
+      # electron/service.cjs passes it to the service), so an installer can add Microsoft accounts. From the repository
+      # variable MAIL_MICROSOFT_CLIENT_ID: a public client's Application (client) ID, which isn't secret. Unset: no file,
+      # and Microsoft accounts can't be added.
+      - name: Bundle Mail's Microsoft sign-in client
+        env:
+          MAIL_MICROSOFT_CLIENT_ID: ${{ vars.MAIL_MICROSOFT_CLIENT_ID || '' }}
+        run: |
+          set -euo pipefail
+          if [ -z "$MAIL_MICROSOFT_CLIENT_ID" ]; then
+            echo "No MAIL_MICROSOFT_CLIENT_ID variable: this build can't add Microsoft accounts."
+            exit 0
+          fi
+          if ! printf '%s' "$MAIL_MICROSOFT_CLIENT_ID" | grep -Eq '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'; then
+            echo "::error::MAIL_MICROSOFT_CLIENT_ID isn't an Application (client) ID (a GUID)."
+            exit 1
+          fi
+          printf '{"client_id":"%s"}\n' "$MAIL_MICROSOFT_CLIENT_ID" > electron/service/microsoft-client.json
+          echo "Mail's Microsoft sign-in client is bundled (electron/service/microsoft-client.json)."
+
       # After the service is staged, so the tests that start the real staged JVM run rather than skip.
       - name: Test the UI and the app
         if: matrix.tests

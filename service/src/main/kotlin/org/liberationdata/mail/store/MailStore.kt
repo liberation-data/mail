@@ -33,7 +33,7 @@ class MailStore(private val file: Path) : AutoCloseable {
 
     init {
         val catalog = SchemaCatalog.fromFragments(
-            AccountNode::class, MessageNode::class, MessageIdNode::class, ThreadNode::class, PersonNode::class, LabelNode::class, AttachmentNode::class, BodyNode::class, ImapFolderNode::class, PictureNode::class, SplitNode::class, DraftNode::class, DraftCopyNode::class, DraftTombstoneNode::class, SendNode::class, OutgoingFileNode::class, InviteAnswerNode::class,
+            AccountNode::class, MessageNode::class, MessageIdNode::class, ThreadNode::class, PersonNode::class, LabelNode::class, AttachmentNode::class, BodyNode::class, FolderNode::class, PictureNode::class, SplitNode::class, DraftNode::class, DraftCopyNode::class, DraftTombstoneNode::class, SendNode::class, OutgoingFileNode::class, InviteAnswerNode::class,
         ).forDatabase(DB)
         SchemaManager(drivine.persistenceManagerFactory, drivine.databaseRegistry, listOf(catalog)).enforce()
     }
@@ -568,17 +568,17 @@ class MailStore(private val file: Path) : AutoCloseable {
 
     // ---- IMAP folders ---------------------------------------------------------------------------------------------
 
-    fun imapFolders(account: String): List<ImapFolderNode> = pm.query(
+    fun folders(account: String): List<FolderNode> = pm.query(
         QuerySpecification.withStatement("MATCH (f:ImapFolder) WHERE f.account = \$a RETURN properties(f)")
-            .bind(mapOf("a" to account)).transform(ImapFolderNode::class.java),
+            .bind(mapOf("a" to account)).transform(FolderNode::class.java),
     )
 
     /** The whole folder node as given: a null field clears what was there. */
-    fun saveImapFolder(f: ImapFolderNode) {
+    fun saveFolder(f: FolderNode) {
         transaction { gom.save(f, nullPolicy = NullPolicy.CLEAR) }
     }
 
-    fun deleteImapFolder(id: String) {
+    fun deleteFolder(id: String) {
         transaction { exec("MATCH (f:ImapFolder {id: \$id}) DETACH DELETE f", mapOf("id" to id)) }
     }
 

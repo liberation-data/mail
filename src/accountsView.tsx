@@ -37,9 +37,10 @@ import type { AccountJson, ImapField, ImapForm, ImapService, Preferences, Securi
 
 /**
  * Signing in, as one button: waiting on the browser, and what went wrong. Shared by first run and Add account, and,
- * with an account's id, by its contacts' switch: Google is asked to let Mail read them too.
+ * with an account's id, by its contacts' switch: Google is asked to let Mail read them too. With [microsoft], it is
+ * Microsoft's sign-in, for a new account or ([microsoft].again) one Mail has.
  */
-function useSignIn(contacts?: string) {
+function useSignIn(contacts?: string, microsoft?: { readonly again?: string }) {
   const [phase, setPhase] = useState<{ k: 'idle' } | { k: 'waiting' } | { k: 'allowed' } | { k: 'failed'; error: string }>({ k: 'idle' })
   // Each attempt's own flag: Cancel stops the one waiting, and a later attempt isn't stopped by an earlier Cancel.
   const attempt = useRef<{ cancelled: boolean } | null>(null)
@@ -55,7 +56,7 @@ function useSignIn(contacts?: string) {
     setPhase({ k: 'waiting' })
     await ending.current
     if (mine.cancelled) return
-    const done = await signIn(fetch, undefined, () => mine.cancelled, contacts)
+    const done = await signIn(fetch, undefined, () => mine.cancelled, contacts, microsoft)
     if (attempt.current !== mine) return
     setPhase(done.error ? { k: 'failed', error: done.error } : contacts && !done.cancelled ? { k: 'allowed' } : { k: 'idle' })
   }
@@ -84,10 +85,14 @@ function SignInStatus({ phase, onCancel, waiting = 'Finish signing in in your br
   return null
 }
 
+/** Said while Microsoft's page is open in the browser. */
+const WAITING_FOR_MICROSOFT = 'Finish signing in in your browser. Mail is waiting for Microsoft.'
+
 /** First run, with no account: what Mail is, and one thing to do. */
 export function Welcome() {
   const accounts = useAccounts()
   const { phase, start, cancel } = useSignIn()
+  const microsoft = useSignIn(undefined, {})
   const cannot = accounts && !accounts.canSignIn
   return (
     <div className="welcome">
@@ -105,16 +110,33 @@ export function Welcome() {
       )}
       <SignInStatus phase={phase} onCancel={cancel} />
       <p className="welcome-note">Mail asks Google to read, send and organise your mail. It can&rsquo;t delete mail for good or change your Gmail settings.</p>
-      <OtherAccountChoice onGoogle={null} label="Use Zoho Mail, iCloud Mail or another server…" />
+      <SignInStatus phase={microsoft.phase} onCancel={microsoft.cancel} waiting={WAITING_FOR_MICROSOFT} />
+      <OtherAccountChoice
+        onGoogle={null}
+        onMicrosoft={accounts?.canSignInMicrosoft ? () => void microsoft.start() : null}
+        label={accounts?.canSignInMicrosoft ? 'Use Outlook, Zoho Mail, iCloud Mail or another server…' : 'Use Zoho Mail, iCloud Mail or another server…'}
+        disabled={microsoft.phase.k === 'waiting'}
+      />
     </div>
   )
 }
 
 /**
- * Add account: Google, or an IMAP account (Zoho Mail, iCloud Mail, another server), chosen in an action sheet
- * beside the button (HIG §7: one thing done several ways), then the IMAP sheet. [onGoogle] null leaves Google out.
+ * Add account: Google, Microsoft, or an IMAP account (Zoho Mail, iCloud Mail, another server), chosen in an action
+ * sheet beside the button (HIG §7: one thing done several ways), then the IMAP sheet. [onGoogle] or [onMicrosoft]
+ * null leaves that one out: Mail has no client to sign in to it with.
  */
-function OtherAccountChoice({ onGoogle, label, disabled = false }: { readonly onGoogle: (() => void) | null; readonly label: string; readonly disabled?: boolean }) {
+function OtherAccountChoice({
+  onGoogle,
+  onMicrosoft = null,
+  label,
+  disabled = false,
+}: {
+  readonly onGoogle: (() => void) | null
+  readonly onMicrosoft?: (() => void) | null
+  readonly label: string
+  readonly disabled?: boolean
+}) {
   const anchor = useRef<HTMLButtonElement>(null)
   const [choosing, setChoosing] = useState(false)
   const [adding, setAdding] = useState<ImapService | null>(null)
@@ -129,7 +151,13 @@ function OtherAccountChoice({ onGoogle, label, disabled = false }: { readonly on
         anchor={anchor}
         title="Add an account"
         onDismiss={() => setChoosing(false)}
-        actions={[...(onGoogle ? [{ label: 'Google', onSelect: onGoogle }] : []), imap('zoho'), imap('icloud'), imap('other')]}
+        actions={[
+          ...(onGoogle ? [{ label: 'Google', onSelect: onGoogle }] : []),
+          ...(onMicrosoft ? [{ label: 'Outlook.com or Microsoft 365', onSelect: onMicrosoft }] : []),
+          imap('zoho'),
+          imap('icloud'),
+          imap('other'),
+        ]}
       />
       {adding && <ImapSheet service={adding} onDone={() => setAdding(null)} />}
     </>
@@ -309,8 +337,10 @@ function AccountRow({ account, oneName, onNotice }: { readonly account: AccountJ
   const [error, setError] = useState<string | null>(null)
   const [asking, setAsking] = useState(false)
   const [leaving, setLeaving] = useState(false)
-  // A signed-out account signs in again the same way as a new one: Google's page, or the IMAP sheet with a new password.
-  const again = useSignIn()
+  // A signed-out account signs in again the same way as a new one: Google's or Microsoft's page, or the IMAP sheet with a new password.
+  const ms = account.provider === 'microsoft'
+  const again = useSignIn(undefined, ms ? { again: account.email } : undefined)
+  const waitingFor = ms ? 'Microsoft' : 'Google'
   const imap = account.provider === 'imap'
   const [reentering, setReentering] = useState(false)
   const kind = providerName(account)
@@ -347,15 +377,15 @@ function AccountRow({ account, oneName, onNotice }: { readonly account: AccountJ
     <Section title={account.email} className="account">
       <div className="settings-rows">
         <p className="desk-text-small desk-text-muted account-kind">
-          {kind}
+          {ms ? `${kind}. Mail reads this account’s mail, but can’t send from it or change its mail yet.` : kind}
         </p>
-        <Toggle
+        {!ms && <Toggle
           checked={own}
           onChange={(on: boolean) => void switchOwn(on)}
           label="Use a different name for this account"
           description={own ? undefined : sentAs(account, oneName)}
-        />
-        {own && (
+        />}
+        {own && !ms && (
           <TextField
             label="Name for this account"
             value={name}
@@ -380,11 +410,11 @@ function AccountRow({ account, oneName, onNotice }: { readonly account: AccountJ
         <SignInStatus phase={contacts && permission.phase.k === 'allowed' ? { k: 'idle' } : permission.phase} onCancel={permission.cancel} waiting="Allow it in your browser, and tick both boxes there: its mail and its contacts. Mail is waiting for Google." />
         {contacts && permission.phase.k !== 'waiting' && permission.phase.k !== 'failed' && <p className={imap && account.contacts?.problem === 'refused' ? 'signin-status bad' : 'signin-status'}>{contacts}</p>}
         {problem && <p className="signin-status bad">{problem}</p>}
-        <SignInStatus phase={again.phase} onCancel={again.cancel} />
+        <SignInStatus phase={again.phase} onCancel={again.cancel} waiting={ms ? WAITING_FOR_MICROSOFT : undefined} />
         <div className="account-actions">
           {(problem || (imap && contacts && account.contacts?.problem === 'refused')) && (
             <Button onClick={() => (imap ? setReentering(true) : void again.start())} disabled={again.phase.k === 'waiting'}>
-              {again.phase.k === 'waiting' ? 'Waiting for Google…' : 'Sign in again…'}
+              {again.phase.k === 'waiting' ? `Waiting for ${waitingFor}…` : 'Sign in again…'}
             </Button>
           )}
           {/* Plain, not destructive: the mail stays at the provider. The Alert keeps Return on Cancel. */}
@@ -397,7 +427,9 @@ function AccountRow({ account, oneName, onNotice }: { readonly account: AccountJ
         open={asking}
         title={`Sign out of ${account.email}?`}
         message={
-          imap
+          ms
+            ? `Its mail on this computer is removed, and Mail forgets its sign-in. The mail stays in ${kind}, and comes back if you sign in again.`
+            : imap
             ? account.contacts
               ? `Its mail and contacts on this computer are removed, and Mail forgets its password. They stay in ${contactsPlace(account)}, and come back if you add the account again.`
               : `Its mail on this computer is removed, and Mail forgets its password. The mail stays in ${kind}, and comes back if you add the account again.`
@@ -428,6 +460,7 @@ export function ServiceAccountsSettings() {
   const accounts = useAccounts()
   const preferences = usePreferences()
   const { phase, start, cancel } = useSignIn()
+  const microsoft = useSignIn(undefined, {})
   // Said after a sign-out, which outlives the account's own row.
   const [notice, setNotice] = useState<string | null>(null)
   if (!accounts) return <p className="desk-text-muted">Asking the Mail service…</p>
@@ -444,12 +477,18 @@ export function ServiceAccountsSettings() {
         <div>
           <OtherAccountChoice
             onGoogle={accounts.canSignIn ? () => void start() : null}
-            label={phase.k === 'waiting' ? 'Waiting for Google…' : 'Add account…'}
-            disabled={phase.k === 'waiting'}
+            onMicrosoft={accounts.canSignInMicrosoft ? () => void microsoft.start() : null}
+            label={phase.k === 'waiting' ? 'Waiting for Google…' : microsoft.phase.k === 'waiting' ? 'Waiting for Microsoft…' : 'Add account…'}
+            disabled={phase.k === 'waiting' || microsoft.phase.k === 'waiting'}
           />
         </div>
         <SignInStatus phase={phase} onCancel={cancel} />
-        <p className="desk-text-small desk-text-muted">Gmail, Zoho Mail, iCloud Mail and other IMAP accounts. Microsoft accounts can’t be added yet.</p>
+        <SignInStatus phase={microsoft.phase} onCancel={microsoft.cancel} waiting={WAITING_FOR_MICROSOFT} />
+        <p className="desk-text-small desk-text-muted">
+          {accounts.canSignInMicrosoft
+            ? 'Gmail, Outlook.com, Microsoft 365, Zoho Mail, iCloud Mail and other IMAP accounts. Mail reads Microsoft accounts’ mail, but can’t send from them or change their mail yet.'
+            : 'Gmail, Zoho Mail, iCloud Mail and other IMAP accounts. Microsoft accounts can’t be added yet.'}
+        </p>
       </div>
       {accounts.accounts.length > 1 && <OwnRepliesSetting preferences={preferences} />}
     </div>
