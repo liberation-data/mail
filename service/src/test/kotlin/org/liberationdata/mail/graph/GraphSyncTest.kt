@@ -159,6 +159,35 @@ class GraphSyncTest {
     }
 
     @Test
+    fun `a folder whose Graph id changed, its round stopped before its listing, is listed from the start and what it lacks asked for (#258)`() {
+        for (i in 1..4) ms.deliver(msg("m$i"))
+        ms.deliver(msg("a1", "F-ARCHIVE"))
+        ms.deliver(msg("a2", "F-ARCHIVE"))
+        sync()
+        // Archive made again in Outlook: a new id, a1 in it, a2 moved to a folder Mail doesn't sync, neither said by a delta.
+        ms.folders["archive"] = "F-ARCHIVE2"
+        ms.folders["projects"] = "F-PROJECTS"
+        ms.quietly {
+            ms.move("a1", "F-ARCHIVE2")
+            ms.move("a2", "F-PROJECTS")
+        }
+        ms.expireDeltas()
+        // Stopped during the Inbox's listing: Archive is known by its new id, never listed.
+        var stopped = false
+        ms.onLaterPage = { stopped = true }
+        assertFailsWith<org.liberationdata.mail.sync.SyncStoppedException> { GraphSync(graph, store, email, log = {}, stop = { stopped }).run() }
+        val known = store.folders(acct).single { it.role == "archive" }
+        assertEquals("F-ARCHIVE2", known.name)
+        assertNull(known.delta)
+        ms.onLaterPage = {}
+        ms.requests.clear()
+        sync()
+        assertTrue("GET /me/messages/a2" in ms.requests)
+        assertEquals(setOf("m1", "m2", "m3", "m4", "a1"), held())
+        assertTrue(Gmail.INBOX !in labels("a1")!!)
+    }
+
+    @Test
     fun `a mailbox whose folders all give 404 loses nothing here, and the round fails`() {
         ms.deliver(msg("m1"))
         ms.deliver(msg("a1", "F-ARCHIVE"))
