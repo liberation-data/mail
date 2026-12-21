@@ -9,6 +9,7 @@ import org.liberationdata.mail.gmail.Mapping
 import org.liberationdata.mail.gmail.OnceOutbox
 import org.liberationdata.mail.gmail.Outbox
 import org.liberationdata.mail.gmail.SendRequest
+import org.liberationdata.mail.gmail.SendUncertainException
 import org.liberationdata.mail.invites.MadeUpInvites
 import org.liberationdata.mail.store.AccountNode
 import org.liberationdata.mail.store.AttachmentNode
@@ -40,8 +41,11 @@ class ApiAnsweredCalendarTest {
     private val acct = Ids.account("ada.lovelace@example.org", "imap")
     private val secret = "s".repeat(64)
     private val sent = Collections.synchronizedList(mutableListOf<Pair<String, SendRequest>>())
+    /** Thrown by the next send, once: its answer lost, though it may have gone. */
+    @Volatile private var lost: Exception? = null
     private val inner = object : Outbox {
         override fun send(account: String, request: SendRequest): String {
+            lost?.let { lost = null; throw it }
             sent += account to request
             return "sent${sent.size}"
         }
@@ -159,5 +163,36 @@ class ApiAnsweredCalendarTest {
         assertEquals(404, copy("${Ids.account("someone@example.net", "imap")}:i:0123456789abcdef0123456789abcdef").statusCode())
         assertEquals(404, copy("$acct:i:0123456789abcdef0123456789abcdef").statusCode())
         assertEquals(404, copy("nothing").statusCode())
+    }
+
+    @Test
+    fun `an answer that may not have gone names no event and keeps none, and its retry that sends it names it`() {
+        val id = message("q1", 1000, MadeUpInvites.google)
+        val event = banner(id)["event"] as String
+        lost = SendUncertainException("the connection was lost while sending")
+        val (status, body) = answer(id, "accepted", "5a0a6fa7-b1b3-9b6e")
+        assertEquals(502, status)
+        assertTrue("calendar" !in body && body["uncertain"] == true, body.toString())
+        assertEquals(false, banner(id)["handedOver"])
+        assertEquals(404, copy(event).statusCode())
+
+        val (again, retried) = answer(id, "accepted", "5a0a6fa7-b1b3-9b6e", ""","retry":true,"anyway":true""")
+        assertEquals(200 to event, again to retried["calendar"], retried.toString())
+        assertEquals(200, copy(event).statusCode())
+    }
+
+    @Test
+    fun `a message from an address names the account shown with it, whatever its provider, and no other`() {
+        val mail = """{"to":"grace.hopper@example.com","subject":"Hi","text":"Hi","html":"","sendId":"6b1b7ab8-c2c4-ac7f","account":"Ada.Lovelace@example.org"}"""
+        fun post(body: String) = http.send(
+            HttpRequest.newBuilder(URI.create("http://127.0.0.1:$port/api/send")).POST(HttpRequest.BodyPublishers.ofString(body))
+                .header("X-Mail-Secret", secret).header("Content-Type", "application/json").build(),
+            HttpResponse.BodyHandlers.ofString(),
+        )
+        assertEquals(200, post(mail).statusCode())
+        assertEquals(acct, sent.single().first)
+        val other = post(mail.replace("Ada.Lovelace@example.org", "someone@example.net").replace("6b1b7ab8", "7c2c8bc9"))
+        assertEquals(400, other.statusCode(), other.body())
+        assertEquals(1, sent.size)
     }
 }
