@@ -469,7 +469,8 @@ export function appPasswordPage(service: ImapService, region: ZohoRegion): strin
 // Copying may add spaces, line ends or a typographic hyphen around the groups, which aren't part of the password.
 const GAP = '[\\s\\-\\u2010\\u2011\\u2012\\u2013]*'
 const APPLE_FORM = new RegExp(`^([a-z]{4})${GAP}([a-z]{4})${GAP}([a-z]{4})${GAP}([a-z]{4})$`)
-const ZOHO_FORM = new RegExp(`^([a-z0-9]{4})${GAP}([a-z0-9]{4})${GAP}([a-z0-9]{4})$`, 'i')
+// Zoho shows its groups with spaces; a hyphen is no part of its form, and may be in a Zoho password of the person's own.
+const ZOHO_FORM = /^([a-z0-9]{4})\s*([a-z0-9]{4})\s*([a-z0-9]{4})$/i
 
 /**
  * A password pasted in [service]'s own form, tidied of what copying adds; null for anything else, which is left as it

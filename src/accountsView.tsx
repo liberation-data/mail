@@ -285,6 +285,10 @@ export function ImapSheet({ service, again, onDone }: { readonly service: ImapSe
             </div>
           </>
         )}
+        {/* A paste signs in with focus still in the field, so a screen reader hears it start, and a refusal said beside a field. */}
+        <span className="visually-hidden" role="status">
+          {busy ? 'Signing in…' : error && error.field !== null ? error.text : ''}
+        </span>
         {error && error.field === null && (
           <p className="signin-status bad" role="alert">
             {error.text}

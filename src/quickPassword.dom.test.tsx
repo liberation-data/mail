@@ -64,14 +64,15 @@ describe('pasting an app password', () => {
     expect(pastedAppPassword('icloud', 'abcdefghijklmnop')).toBe('abcd-efgh-ijkl-mnop')
     expect(pastedAppPassword('zoho', 'a1b2 c3d4 e5f6')).toBe('a1b2c3d4e5f6')
     expect(pastedAppPassword('zoho', ' A1b2C3d4E5f6 ')).toBe('A1b2C3d4E5f6')
-    expect(pastedAppPassword('zoho', 'a1b2-c3d4-e5f6')).toBe('a1b2c3d4e5f6')
+    expect(pastedAppPassword('zoho', 'a1b2\tc3d4\ne5f6')).toBe('a1b2c3d4e5f6')
   })
 
   it('leaves anything else as pasted: another form, a service’s other form, another server', async () => {
     const { pastedAppPassword } = await import('./accounts')
     for (const other of ['abcd-efgh-ijkl', 'ABCD-EFGH-IJKL-MNOP', 'abcd-efgh-ijkl-mnop-qrst', 'abc1-efgh-ijkl-mnop', 'correct horse battery', 'abcd-efgh-ijkl-mnop x', ''])
       expect(pastedAppPassword('icloud', other)).toBeNull()
-    for (const other of ['a1b2c3d4e5f', 'a1b2c3d4e5f6g', 'a1b2 c3d4 e5f!', 'abcd-efgh-ijkl-mnop'])
+    // Zoho shows its groups with spaces: hyphens may be a Zoho account password's own (no two-factor), so are kept.
+    for (const other of ['a1b2c3d4e5f', 'a1b2c3d4e5f6g', 'a1b2 c3d4 e5f!', 'abcd-efgh-ijkl-mnop', 'a1b2-c3d4-e5f6', 'a1b2\u2011c3d4\u2011e5f6'])
       expect(pastedAppPassword('zoho', other)).toBeNull()
     expect(pastedAppPassword('other', 'abcd-efgh-ijkl-mnop')).toBeNull()
     expect(pastedAppPassword('other', 'a1b2c3d4e5f6')).toBeNull()
@@ -127,6 +128,8 @@ describe('pasting an app password', () => {
     const busy = await screen.findByRole('button', { name: 'Signing in…' })
     expect((busy as HTMLButtonElement).disabled).toBe(true)
     expect((screen.getByRole('button', { name: 'Cancel' }) as HTMLButtonElement).disabled).toBe(true)
+    // Focus stays in the field, so a screen reader is told.
+    expect(screen.getByRole('status').textContent).toBe('Signing in…')
     paste('qrst-uvwx-yzab-cdef')
     await act(async () => release())
     await waitFor(() => expect(onDone).toHaveBeenCalled())
@@ -139,8 +142,9 @@ describe('pasting an app password', () => {
     const onDone = await open('icloud')
     address('ada@example.org')
     paste('abcd-efgh-ijkl-mnop')
-    await screen.findByText(refused)
+    await waitFor(() => expect(document.querySelector('.desk-error')?.textContent).toBe(refused))
     expect(field().getAttribute('aria-invalid')).toBe('true')
+    expect(screen.getByRole('status').textContent).toBe(refused)
     expect(field().value).toBe('abcd-efgh-ijkl-mnop')
     expect(onDone).not.toHaveBeenCalled()
     expect((screen.getByRole('button', { name: 'Add account' }) as HTMLButtonElement).disabled).toBe(false)
