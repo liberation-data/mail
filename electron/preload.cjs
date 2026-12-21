@@ -27,6 +27,8 @@
 //   window          a Desk HostWindow ({ minimize, zoom, close, state, onState }) for <MenuBar frame={…}>: the window
 //                   has no system title bar (desk issue), so the page's menu bar drags it and draws its controls; on a
 //                   Mac, for <Desktop frame={…}>, whose top drags it under the system's own controls (windowBar)
+//   swipeLog        true when the app runs with MAIL_SWIPE_LOG=1: the page records each swipe's wheel steps to the
+//                   app's log (src/swipe.tsx), as console lines the app picks out
 //   zoom()          how far the page is zoomed (View ▸ Zoom In), 1 when it isn't: a Mac's own window controls are not
 //                   scaled by it, so the page needs it to leave them room (--mail-zoom)
 const { contextBridge, ipcRenderer, webFrame } = require('electron');
@@ -111,6 +113,7 @@ contextBridge.exposeInMainWorld('mailNative', {
         .then(unsaved => (Array.isArray(unsaved) ? unsaved.filter(u => typeof u === 'string') : []), () => [])
         .then(unsaved => ipcRenderer.send('mail:drafts-flushed', id, unsaved));
     }),
+  swipeLog: process.argv.includes('--mail-swipe-log'),
   zoom: () => webFrame.getZoomFactor(),
   window: {
     minimize: () => ipcRenderer.send('mail:window', 'minimize'),

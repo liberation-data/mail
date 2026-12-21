@@ -1,0 +1,138 @@
+// @vitest-environment happy-dom
+import { act, cleanup, render } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { SwipeRow, logSwipesTo } from './swipe'
+import { WIDTH, type Wheel, freshTime, play, replay, swipeRecords } from './swipeTesting'
+
+/*
+ * The swipe log (#220): with MAIL_SWIPE_LOG=1 the app records each wheel step a row gets, and what the swipe made of
+ * it, so a real device's swipe can be played back here through real rows (`replay`) and become a test.
+ */
+
+/** A full swipe towards Trash: fingers speeding up to 2 px/ms over 80 ms, for 400 ms, a frame each 16 ms; then a glide. */
+const SWIPE: Wheel[] = Array.from({ length: 30 }, (_, i) => ({ t: 16 * (i + 1), dx: i < 5 ? 6 * (i + 1) : 32 }))
+const GLIDE: Wheel[] = Array.from({ length: 40 }, (_, i) => ({ t: 496 + 16 * (i + 1), dx: Math.max(2, Math.round(30 * 0.97 ** i)) }))
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'requestAnimationFrame', 'cancelAnimationFrame', 'performance', 'Date'] })
+  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(() => ({ top: 0, bottom: 80, height: 80, width: WIDTH, left: 0, right: WIDTH, x: 0, y: 0, toJSON: () => ({}) }))
+  vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {}, removeEventListener() {} }))
+})
+afterEach(() => {
+  logSwipesTo(null)
+  cleanup()
+  vi.useRealTimers()
+  vi.restoreAllMocks()
+  vi.unstubAllGlobals()
+})
+
+describe('the swipe log', () => {
+  it('writes nothing when off (the app not run with MAIL_SWIPE_LOG=1)', () => {
+    const debug = vi.spyOn(console, 'debug')
+    const log = vi.spyOn(console, 'log')
+    expect(play([...SWIPE, ...GLIDE]).done).toEqual(['Trash a'])
+    expect(debug).not.toHaveBeenCalled()
+    expect(log).not.toHaveBeenCalled()
+  })
+
+  it('...nor once turned off again', () => {
+    const lines: string[] = []
+    logSwipesTo(line => lines.push(line))
+    logSwipesTo(null)
+    play(SWIPE)
+    expect(lines).toEqual([])
+  })
+
+  it('records each wheel step, what the swipe made of it, the commit and the swipe’s end; rows by number only', () => {
+    const lines: string[] = []
+    logSwipesTo(line => lines.push(line))
+    // Rows that show what a message would: none of it may reach the log.
+    const rows = ['Lunch on Friday? from Ada Lovelace', 'Invoice 4471 from Grace Hopper']
+    render(
+      <div>
+        {rows.map(text => (
+          <div key={text} data-id={text}>
+            <SwipeRow leading={{ label: 'Flag', icon: null, tone: 'flag', removes: false, run: () => {} }} trailing={{ label: 'Trash', icon: null, tone: 'bad', removes: true, run: () => {} }}>
+              {text}
+            </SwipeRow>
+          </div>
+        ))}
+      </div>,
+    )
+    const [first] = document.querySelectorAll<HTMLElement>('.swipe')
+    const base = freshTime()
+    for (const e of [...SWIPE, ...GLIDE]) {
+      act(() => vi.advanceTimersByTime(16))
+      const ev = new WheelEvent('wheel', { deltaX: e.dx, deltaY: 0, bubbles: true, cancelable: true })
+      Object.defineProperty(ev, 'timeStamp', { value: base + e.t })
+      act(() => void first!.dispatchEvent(ev))
+    }
+    act(() => vi.advanceTimersByTime(3000))
+
+    expect(lines.length).toBeGreaterThan(SWIPE.length)
+    expect(lines.every(l => l.startsWith('swipe-log {'))).toBe(true)
+    const text = lines.join('\n')
+    for (const word of ['Lunch', 'Ada', 'Invoice', '4471', 'Grace', 'Trash', 'Flag']) expect(text).not.toContain(word)
+    const records = swipeRecords(text)
+    const wheel = records.filter(r => r.k === 'wheel')
+    expect(wheel).toHaveLength(SWIPE.length + GLIDE.length)
+    expect(Object.keys(wheel[0]!).sort()).toEqual(['again', 'axis', 'did', 'dx', 'dy', 'fingers', 'gestureRow', 'k', 'latched', 'mode', 'n', 'ownRow', 'pos', 'row', 'spent', 't', 'w', 'x'].sort())
+    expect(wheel[0]).toMatchObject({ k: 'wheel', t: base + 16, dx: 6, dy: 0, mode: 0, row: 0, pos: 0, w: WIDTH, axis: null, did: 'undecided', spent: false })
+    // The play before this one's swipe was spent; long after, a step starts a new one.
+    expect(wheel[0]!.again).toEqual({ starts: true, why: 'timed out' })
+    expect(wheel[1]).toMatchObject({ axis: 'x', gestureRow: 0, ownRow: true, did: 'moves' })
+    expect(wheel.find(r => (r.x as number) < 0)).toBeDefined()
+    // The commit, its way (a row drawn left is Trash's) and that it was by the wheel.
+    expect(records.filter(r => r.k === 'commit')).toEqual([expect.objectContaining({ row: 0, dir: -1, action: 'removes', byWheel: true, ignored: false })])
+    // What is left of the swipe after the commit is spent (each step records the state it leaves), and each step says
+    // why it does or doesn't start a new one.
+    const after = records.slice(records.findIndex(r => r.k === 'commit') + 1).filter(r => r.k === 'wheel' && r.did !== 'glide: let go')
+    expect(after.length).toBeGreaterThan(0)
+    expect(after.every(r => r.spent === true && r.did === 'spent')).toBe(true)
+    expect(after.every(r => typeof (r.again as { why?: unknown }).why === 'string' && (r.again as { starts: boolean }).starts === false)).toBe(true)
+  })
+
+  it('a row under the pointer that is not the gesture’s own says so', () => {
+    const lines: string[] = []
+    logSwipesTo(line => lines.push(line))
+    // The swipe begins over a and goes on over b (the pointer moved, or b slid up under it).
+    play(SWIPE, { on: e => (e.t > 200 ? 'b' : undefined) })
+    const moved = swipeRecords(lines.join('\n')).filter(r => r.k === 'wheel' && r.row === 1)
+    expect(moved.length).toBeGreaterThan(0)
+    expect(moved.every(r => r.ownRow === false && r.gestureRow === 0 && r.did === "another row's")).toBe(true)
+  })
+})
+
+describe('replay: a recorded swipe log played through real rows', () => {
+  /** Records a play of these events and gives the log, as the app's stdout would have it. */
+  const recordOf = (events: readonly Wheel[], options?: Parameters<typeof play>[1]) => {
+    const lines: string[] = []
+    logSwipesTo(line => lines.push(line))
+    const ran = play(events, options)
+    logSwipesTo(null)
+    cleanup()
+    return { log: lines.join('\n'), ran }
+  }
+
+  it('does what the recording did, and says what the app did then', () => {
+    const second = SWIPE.map(e => ({ ...e, t: e.t + 3000 }))
+    const { log, ran } = recordOf([...SWIPE, ...GLIDE, ...second])
+    expect(ran.done).toEqual(['Trash a', 'Trash b'])
+    const again = replay(log)
+    expect(again.recorded).toEqual(['Trash a', 'Trash b'])
+    expect(again.done).toEqual(['Trash a', 'Trash b'])
+  })
+
+  it('reads the app’s log file (each line after a time) and leaves other lines out', () => {
+    const { log } = recordOf([...SWIPE, ...GLIDE])
+    const file = ['[2026-12-21T09:00:00.000Z] Window shown, 412 ms after launch', ...log.split('\n').map(l => `[2026-12-21T09:00:01.000Z] ${l}`)].join('\n')
+    expect(swipeRecords(file)).toEqual(swipeRecords(log))
+    expect(replay(file).done).toEqual(['Trash a'])
+  })
+
+  it('sends each step to the row where the real one was in the list', () => {
+    // A swipe over the second row: the replay's rows are named for where they were, so it is b that goes.
+    const { log } = recordOf(SWIPE, { on: () => 'b' })
+    expect(replay(log)).toMatchObject({ done: ['Trash b'], recorded: ['Trash b'] })
+  })
+})

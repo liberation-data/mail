@@ -30,6 +30,7 @@ const isDev = process.env.ELECTRON_DEV === '1';
 // Made up each run, known only to this process and the service it starts: a send must carry it (app-protocol.cjs).
 const SECRET = require('node:crypto').randomBytes(32).toString('hex');
 const E2E = process.env.MAIL_E2E || null;
+const SWIPE_LOG = process.env.MAIL_SWIPE_LOG === '1';
 const ROOT = path.join(__dirname, '..');
 const ICON = path.join(__dirname, 'build', 'icon.png');
 
@@ -470,6 +471,8 @@ function createWindow(url) {
       contextIsolation: true,
       sandbox: true,
       preload: path.join(__dirname, 'preload.cjs'),
+      // The preload's mailNative.swipeLog: the page records its swipes (MAIL_SWIPE_LOG, below).
+      additionalArguments: SWIPE_LOG ? ['--mail-swipe-log'] : [],
       // The sounds for new and sent mail (src/sounds.ts) play with no click in the window first.
       autoplayPolicy: 'no-user-gesture-required',
     },
@@ -548,12 +551,13 @@ function createWindow(url) {
   });
   win.webContents.on('did-finish-load', () => tellSignIn());
 
-  // MAIL_DEBUG_SWIPE=1: the page logs each swipe's wheel steps, and they land in the app's log, to tune by.
-  if (process.env.MAIL_DEBUG_SWIPE) {
-    win.webContents.on('did-finish-load', () => void win.webContents.executeJavaScript("localStorage.setItem('mail.debugSwipe', '1'); console.debug('[swipe] logging on')"));
+  // MAIL_SWIPE_LOG=1: the page records each wheel step a row gets, and what the swipe made of it (src/swipe.tsx), as
+  // `swipe-log {json}` lines, which land in the app's log and on its stdout, to replay as a test (#220).
+  if (SWIPE_LOG) {
+    log('swipe-log on');
     win.webContents.on('console-message', (event, _level, legacy) => {
       const message = String(event?.message ?? legacy ?? '');
-      if (message.startsWith('[swipe]')) log(message);
+      if (message.startsWith('swipe-log ')) log(message);
     });
   }
 
