@@ -1192,6 +1192,29 @@ describe('drafts: made elsewhere (#43)', () => {
     expect(sameDraftRoutes(draftRoute(id), drafts.items)).toEqual([draftRoute(id)])
   })
 
+  it('a kept draft changed keeps the service\'s `adopt` until a save of it is answered: not answered, still one (#267)', async () => {
+    const web = 'gmail:me@example.com:m:web1'
+    const id = 'd-0000000000000001'
+    const route = serverDraftRoute(web)
+    let answer: () => void = () => {}
+    const drafts = createDrafts({
+      backend: {
+        list: async () => [draft({ id, rev: 2, adopt: web })],
+        save: () => new Promise((_, fail) => (answer = () => fail(new NotSavedYet('away')))),
+        remove: async () => {},
+      },
+    })
+    await drafts.load()
+    // As Compose reads it, opened from Drafts: no `server`, no `adopt`.
+    drafts.change(id, () => draft({ id, subject: 'Again' }))
+    const saving = drafts.flush(id)
+    expect(sameDraftRoutes(route, drafts.items)).toEqual([route, draftRoute(id)])
+    await new Promise(r => setTimeout(r, 0))
+    answer()
+    await saving
+    expect(sameDraftRoutes(route, drafts.items)).toEqual([route, draftRoute(id)])
+  })
+
   it('a list asked for before a save was answered doesn\'t put back the `adopt` that answer changed (#260)', async () => {
     const web = 'gmail:me@example.com:m:web1'
     const id = 'd-0000000000000001'

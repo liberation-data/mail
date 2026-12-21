@@ -89,14 +89,11 @@ const openCompose = (route: string, asked: boolean): void => {
     const upRoute = (up && routes?.[up]) || ''
     // One only through the service's `adopt` as last read is asked again first: since refused, the two are drafts of
     // their own (#267). Its change still to be saved goes first, whose answer says too. Not answered: one window still.
+    // Either way decided again as the windows are then: one may have closed meanwhile.
     if (up && !asked && sameOnlyThroughAdopt(route, upRoute, drafts.items)) {
       const kept = draftIdOf(upRoute) ?? draftIdOf(route)
-      void (kept ? drafts.flush(kept) : Promise.resolve())
-        .then(() => drafts.refresh())
-        .then(
-          () => openCompose(route, true),
-          () => desk.focus(up),
-        )
+      const again = () => openCompose(route, true)
+      void (kept ? drafts.flush(kept) : Promise.resolve()).then(() => drafts.refresh()).then(again, again)
       return
     }
     if (up) return desk.focus(up)

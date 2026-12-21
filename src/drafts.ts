@@ -443,8 +443,10 @@ export function createDrafts({
     if (!read || gone.has(id)) return chains.get(id)?.then(() => {}) ?? Promise.resolve()
     const draft = revise(id, read())
     unanswered.set(id, draft)
-    // Shown at once, the service's time following once it is kept; a try again changes nothing to show.
-    if (!retries.delete(id)) put({ ...draft, modifiedAt: Math.max(draft.modifiedAt, Date.now()) })
+    // Shown at once, the service's time following once it is kept; a try again changes nothing to show. The service's
+    // `adopt` stays until it answers (#267): not answered, the draft made elsewhere it adopts is still this one.
+    const adopt = items.find(x => x.id === id)?.adopt
+    if (!retries.delete(id)) put({ ...draft, ...(adopt === undefined ? {} : { adopt }), modifiedAt: Math.max(draft.modifiedAt, Date.now()) })
     /** Answered with a newer version saying something else: this one is saved again above it, once for that answer. */
     let again = false
     const step = chain(id, async () => {
