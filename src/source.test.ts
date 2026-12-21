@@ -45,7 +45,7 @@ describe('the Mail service as a source', () => {
     const t = asked([{ id: 'm1', from: ada, to: [{ email: 'me@example.com', name: null }, bo], cc: [alias, cy], replyTo: [{ email: 'List@Example.org', name: null }], at, snippet: 'Ride?', subject: 'Ride', hasAttachments: false }])
     expect(t.messages[0]!.replyTo).toEqual(['list@example.org'])
     expect(replyRecipients('replyAll', t)).toEqual({ to: 'list@example.org, bo@example.net', cc: 'cy@example.net' })
-    expect(replyRecipients('reply', t)).toEqual({ to: 'ada@example.org', cc: '' })
+    expect(replyRecipients('reply', t)).toEqual({ to: 'list@example.org', cc: '' })
     // None: no Reply-To, so the sender.
     const plain = asked([{ id: 'm1', from: ada, to: [bo], cc: [alias, cy], at, snippet: 'Ride?', subject: 'Ride', hasAttachments: false }])
     expect(plain.messages[0]).not.toHaveProperty('replyTo')

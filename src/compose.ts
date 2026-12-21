@@ -184,8 +184,8 @@ const sentTo = (m: Message) => {
 /**
  * Who a reply goes to, as addresses for the To and Cc fields. Apple Mail's way: a reply answers the newest message
  * someone else sent, so replying in a thread whose newest message is your own goes to the other person, not to you.
- * Reply goes to its sender alone. Reply all, as in Apple Mail, Gmail and Outlook (#272): To has its sender (its
- * Reply-To, when it has one) and everyone it went to in To; Cc has everyone it was Cc'd to; anyone your own later
+ * Reply goes to its sender alone, or its Reply-To when it has one (one that is only you leaves the sender). Reply
+ * all, as in Apple Mail, Gmail and Outlook (#272): To has its sender (or that Reply-To) and everyone it went to in To; Cc has everyone it was Cc'd to; anyone your own later
  * messages added goes in To or Cc as they had them. With no message from anyone else (a thread of your own), Reply
  * goes to everyone your newest message went to, and Reply all to its To and its Cc as they were. You (every address
  * of yours), and people with no address, are never included, and no one is in both: To keeps them. Empty for a forward.
@@ -195,10 +195,12 @@ export function replyRecipients(mode: ComposeMode, thread: Thread | null | undef
   if (mode === 'forward' || mode === 'new' || !messages.length) return { to: '', cc: '' }
   const answered = answeredMessage(thread)
   const emails = (ids: readonly string[]) => [...new Set(ids.filter(id => id !== ME).map(id => person(id).email).filter(Boolean))]
-  if (mode === 'reply') return { to: emails(answered ? [answered.from] : messages.at(-1)!.to).join(', '), cc: '' }
+  // Its Reply-To in place of its sender (RFC 5322 §3.6.2), unless that is only you.
+  const answerTo = answered?.replyTo?.filter(id => id !== ME)
+  const sender = answered ? (answerTo?.length ? answerTo : [answered.from]) : []
+  if (mode === 'reply') return { to: emails(answered ? sender : messages.at(-1)!.to).join(', '), cc: '' }
   // Reply all: the message answered, and your own after it; or, in a thread of your own, your newest.
   const sent = answered ? [answered, ...messages.slice(messages.indexOf(answered) + 1)].map(sentTo) : [sentTo(messages.at(-1)!)]
-  const sender = answered ? (answered.replyTo?.length ? answered.replyTo : [answered.from]) : []
   const to = emails([...sender, ...sent.flatMap(m => m.to)])
   const cc = emails(sent.flatMap(m => m.cc)).filter(e => !to.includes(e))
   return { to: to.join(', '), cc: cc.join(', ') }

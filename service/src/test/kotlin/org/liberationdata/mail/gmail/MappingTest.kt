@@ -39,7 +39,7 @@ class MappingTest {
         assertEquals(listOf("me@example.com", "bo@example.net"), n.toEmails)
         assertEquals(listOf("j@example.org"), n.ccEmails)
         assertEquals(Address("j@example.org", "Jürgen"), p.cc.single())
-        // Where Reply all sends in place of the sender (#272); not one of the message's people.
+        // Where Reply and Reply all send in place of the sender (#272); not one of the message's people.
         assertEquals(listOf("bikes@ferri.example", "team@ferri.example"), n.replyToEmails)
         assertTrue(n.hasAttachments == true)
         assertEquals(true, n.fetched)

@@ -208,7 +208,7 @@ data class MessageJson(
     /** Such a draft's: the message it is a reply to, when its account holds it ([MailStore.answeredBy]). Only then. */
     @get:com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
     val answers: AnsweredJson? = null,
-    /** Its Reply-To, by address, where Reply all sends in place of the sender. Only when it has one. */
+    /** Its Reply-To, by address, where Reply and Reply all send in place of the sender. Only when it has one. */
     @get:com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
     val replyTo: List<PersonJson>? = null,
 )

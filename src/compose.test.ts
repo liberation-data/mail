@@ -185,12 +185,15 @@ describe('replyRecipients', () => {
     expect(replyRecipients('replyAll', of(msg('tess', ['me'], ['noah'])))).toEqual({ to: TESS, cc: NOAH })
   })
 
-  it("sends Reply all to the Reply-To in place of the sender; plain Reply stays with the sender (#272)", () => {
+  it('sends Reply and Reply all to the Reply-To in place of the sender, as RFC 5322 says (#272)', () => {
     const listed = of(msg('tess', ['me', 'priya'], ['noah'], ['lena']))
     expect(replyRecipients('replyAll', listed)).toEqual({ to: `${LENA}, ${PRIYA}`, cc: NOAH })
-    expect(replyRecipients('reply', listed)).toEqual({ to: TESS, cc: '' })
-    // A Reply-To of yours alone leaves the To people.
-    expect(replyRecipients('replyAll', of(msg('tess', ['priya'], [], ['me'])))).toEqual({ to: PRIYA, cc: '' })
+    expect(replyRecipients('reply', listed)).toEqual({ to: LENA, cc: '' })
+    // Several Reply-To addresses all get it; yours among them doesn't.
+    expect(replyRecipients('reply', of(msg('tess', ['me'], [], ['lena', 'me', 'noah'])))).toEqual({ to: `${LENA}, ${NOAH}`, cc: '' })
+    // A Reply-To of yours alone goes to the sender, for Reply and for Reply all.
+    expect(replyRecipients('reply', of(msg('tess', ['priya'], [], ['me'])))).toEqual({ to: TESS, cc: '' })
+    expect(replyRecipients('replyAll', of(msg('tess', ['priya'], [], ['me'])))).toEqual({ to: `${TESS}, ${PRIYA}`, cc: '' })
   })
 
   it('puts no one in both: someone in To and Cc, or the sender Cc\'d too, stays in To (#272)', () => {
