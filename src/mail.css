@@ -114,9 +114,32 @@ textarea {
   min-inline-size: 0;
 }
 
-/* New invitation (#238): its icon beside New message, quieter, never pushing it narrower than its words. */
+/* New invitation (#238, #268): a button of New message's height and edge, never pushing it narrower than its words. Its
+   icon alone, square, until the row has room for "Invite" too (GNOME and Windows only; on a Mac it has no word). */
 .mail-side-head > .new-invite-button {
   flex: none;
+}
+
+.mail-side-head > .new-invite-button:not([data-icon-only]) {
+  padding: 0;
+  inline-size: var(--desk-control-height);
+}
+
+.new-invite-label {
+  display: none;
+}
+
+/* Room for New message's icon and words, and the calendar's with "Invite" (about 15.5em of them at body size), with some
+   to spare so neither crowds the other. */
+@container (inline-size >= 17em) {
+  .mail-side-head > .new-invite-button:not([data-icon-only]) {
+    padding: 0 var(--desk-space-3);
+    inline-size: auto;
+  }
+
+  .new-invite-label {
+    display: inline;
+  }
 }
 
 .new-message-label {
@@ -125,13 +148,24 @@ textarea {
   text-overflow: ellipsis;
 }
 
-/* A sidebar too narrow for both (a small window, large text) keeps the words rather than the icon. */
+/* A sidebar too narrow for both (a small window, large text) keeps the words rather than the icon: below 9.7em alone, and
+   below 12.5em with New invitation's square beside it, so its words aren't cut at the narrowest the sidebar drags to. */
 @container (inline-size < 9.7em) {
   .mail-side-head > .desk-button:first-child {
     padding-inline: var(--desk-space-1);
   }
 
   .mail-side-head > .desk-button:first-child .desk-button-icon {
+    display: none;
+  }
+}
+
+@container (inline-size < 12.5em) {
+  .mail-side-head:has(> .new-invite-button) > .desk-button:first-child {
+    padding-inline: var(--desk-space-1);
+  }
+
+  .mail-side-head:has(> .new-invite-button) > .desk-button:first-child .desk-button-icon {
     display: none;
   }
 }

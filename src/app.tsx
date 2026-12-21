@@ -39,7 +39,7 @@ import { modelDoes } from './models'
 import { archiveKey, attachKey, BCC_KEY, Commands, isEditing, MODELS, SEND_KEY, setPictureLookups } from './ui'
 import { bccFieldShown, useBccFields } from './bccField'
 import { openedElsewhere, originalRoute, outbox, setComposeOpener, takenBack, tellCameBack } from './outbox'
-import { draftIdOf, drafts, reopenDrafts, serverDraftOf } from './drafts'
+import { draftIdOf, drafts, reopenDrafts, sameDraftRoutes, serverDraftOf } from './drafts'
 import { letFilesFall, sendFiles } from './sendFiles'
 import { OutboxToasts } from './outboxView'
 import { signedIn, useAccounts, usePreferences } from './accounts'
@@ -73,13 +73,16 @@ const newInvitation = (route: string = INVITE_ROUTE) => {
   desk.setRoute(id, route)
 }
 
-const compose = (route: string) => {
+/** Opens [route] in a Compose window, or brings the one it is in already to the front. */
+export const compose = (route: string) => {
   // An invitation taken back from the Outbox (Undo, Edit) is edited where it was written.
   if (route.startsWith('outbox:') && takenBack.get(route.slice(7))?.route === INVITE_ROUTE) return newInvitation(route)
-  // A draft already in a window comes to the front, rather than open twice and become two.
+  // A draft already in a window comes to the front, rather than open twice and become two: a draft made elsewhere and
+  // the kept draft opened from it are one (#260).
   if (draftIdOf(route) || serverDraftOf(route)) {
     const { stack, routes } = desk.getState()
-    const up = stack.find(w => routes?.[w] === route)
+    const same = sameDraftRoutes(route, drafts.items)
+    const up = stack.find(w => same.includes(routes?.[w] ?? ''))
     if (up) return desk.focus(up)
     const elsewhere = serverDraftOf(route)
     if (elsewhere) openedElsewhere(elsewhere)
