@@ -323,6 +323,32 @@ class GraphChangesTest {
     }
 
     @Test
+    fun `mail archived while a first sync is still reading the Inbox goes to Archive, its folder known from the start (#258)`() {
+        // Two conversations in the Inbox, read a page at a time: the newest is stored before the Inbox's listing ends,
+        // and long before Archive's turn comes.
+        ms.deliver(msg("m1", conversation = "c-1"))
+        ms.deliver(msg("m2", conversation = "c-2"))
+        val paged = GraphClient(token, base = ms.base, pageSize = 1)
+        var made: Result<Unit>? = null
+        var foldersThen = emptySet<String>()
+        ms.onLaterPage = {
+            if (made == null) {
+                foldersThen = store.folders(acct).map { it.role }.toSet()
+                made = runCatching { apply(ThreadChange(mailbox = "archive"), thread("m2")) }
+            }
+        }
+        GraphSync(paged, store, email, log = { logged += it }).run()
+        made!!.getOrThrow()
+        assertEquals(setOf("inbox", "sent", "drafts", "archive", "trash", "junk"), foldersThen)
+        assertEquals("F-ARCHIVE", ms.messages.getValue("m2").folder)
+        assertEquals(setOf(Gmail.UNREAD), labels("m2"))
+        // The rest of the round, Archive's listing among it, leaves it there.
+        GraphSync(paged, store, email).run()
+        assertEquals(setOf(Gmail.UNREAD), labels("m2"))
+        assertEquals(setOf(Gmail.INBOX, Gmail.UNREAD), labels("m1"))
+    }
+
+    @Test
     fun `a change made while a sync page is on its way, the page read before it doesn't put the old state back`() {
         two()
         val paged = GraphClient(token, base = ms.base, pageSize = 1)
