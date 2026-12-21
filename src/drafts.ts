@@ -719,6 +719,13 @@ export function sameDraftRoutes(route: string, list: readonly Draft[]): readonly
   return [route]
 }
 
+/**
+ * Whether [other] opens the same draft as [route] only through a kept draft's `adopt` (#267): the service's answer as
+ * last read, which the uploader may have taken back since (it found it couldn't adopt that one). Asked again first.
+ */
+export const sameOnlyThroughAdopt = (route: string, other: string, list: readonly Draft[]): boolean =>
+  sameDraftRoutes(route, list).includes(other) && !sameDraftRoutes(route, list.map(d => ({ ...d, adopt: null }))).includes(other)
+
 /** A tag as the service writes it (HtmlSafety: attributes in double quotes), with its name and attributes. */
 const TAG = /<\/?([a-z][a-z0-9]*)((?:\s+[a-z-]+(?:="[^"]*")?)*)\s*\/?>/gi
 /**

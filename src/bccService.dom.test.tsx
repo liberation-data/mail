@@ -326,6 +326,31 @@ describe('a draft made elsewhere with Bcc, with the service', () => {
       expect(front(app)).toBe(window)
     })
 
+    it('the kept draft in a window, the service since refusing to adopt the one made elsewhere: that one, opened, opens in a window of its own (#267)', async () => {
+      const { app } = await openKept({ ...keptDraft(null), adopt: DRAFT })
+      const [window] = composeWindows(app)
+      // The uploader found it couldn't adopt it (a copy of its own now): the service no longer names it. Drafts isn't shown.
+      kept['d-0000000000000001'] = { ...kept['d-0000000000000001'], adopt: null }
+      act(() => app.desk.focus('mail'))
+      act(() => app.compose(`server-draft:${DRAFT}`))
+      await settle()
+      expect(composeWindows(app)).toHaveLength(2)
+      expect(app.desk.getState().routes?.[front(app)!]).toBe(`server-draft:${DRAFT}`)
+      expect(app.desk.getState().routes?.[window!]).toBe('draft:d-0000000000000001')
+    })
+
+    it('the kept draft in a window, the service not answering: the draft made elsewhere it adopts, opened, still brings that window to the front (#267)', async () => {
+      const { app } = await openKept({ ...keptDraft(null), adopt: DRAFT })
+      const [window] = composeWindows(app)
+      const fetcher = fetch
+      vi.stubGlobal('fetch', vi.fn(async (input: string, init?: RequestInit) => (decodeURIComponent(input) === '/api/drafts' ? new Response('{}', { status: 503 }) : fetcher(input, init))))
+      act(() => app.desk.focus('mail'))
+      act(() => app.compose(`server-draft:${DRAFT}`))
+      await settle()
+      expect(composeWindows(app)).toEqual([window])
+      expect(front(app)).toBe(window)
+    })
+
     it('a draft made elsewhere no kept draft was opened from opens in a window of its own', async () => {
       const { app } = await openKept(keptDraft(null))
       const [window] = composeWindows(app)

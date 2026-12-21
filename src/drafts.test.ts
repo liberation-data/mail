@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { asWritten, closedDrafts, createDrafts, draftFromElsewhere, draftIdOf, draftRoute, isBlank, isDraft, liveDraft, memoryBackend, NotSavedYet, reopenDrafts, sameDraftRoutes, serverDraftOf, serverDraftRoute, serviceBackend, storageCopies, textHtml, textOf, triesBefore } from './drafts'
+import { asWritten, closedDrafts, createDrafts, draftFromElsewhere, draftIdOf, draftRoute, isBlank, isDraft, liveDraft, memoryBackend, NotSavedYet, reopenDrafts, sameDraftRoutes, sameOnlyThroughAdopt, serverDraftOf, serverDraftRoute, serviceBackend, storageCopies, textHtml, textOf, triesBefore } from './drafts'
 import { fromAccount } from './compose'
 import type { Draft, DraftBackend } from './drafts'
 import { createOutbox } from './outbox'
@@ -1146,6 +1146,18 @@ describe('drafts: made elsewhere (#43)', () => {
     expect(sameDraftRoutes(serverDraftRoute('gmail:me@example.com:m:web4'), list)).toEqual([serverDraftRoute('gmail:me@example.com:m:web4'), draftRoute('d4')])
     expect(sameDraftRoutes(serverDraftRoute('gmail:me@example.com:m:other'), list)).toEqual([serverDraftRoute('gmail:me@example.com:m:other')])
     expect(sameDraftRoutes('new', list)).toEqual(['new'])
+  })
+
+  it('tells a match only through the service\'s `adopt` as last read, which is asked again before it is taken (#267)', () => {
+    const web = 'gmail:me@example.com:m:web1'
+    const list = [draft({ id: 'd1', adopt: web }), draft({ id: 'd2', adopt: web, server: web }), draft({ id: 'd3', adopt: web, bccFrom: web })]
+    expect(sameOnlyThroughAdopt(serverDraftRoute(web), draftRoute('d1'), list)).toBe(true)
+    expect(sameOnlyThroughAdopt(draftRoute('d1'), serverDraftRoute(web), list)).toBe(true)
+    // Named by this page too (`server`, before the service answers) or still to read its Bcc from it: one, as it is.
+    expect(sameOnlyThroughAdopt(serverDraftRoute(web), draftRoute('d2'), list)).toBe(false)
+    expect(sameOnlyThroughAdopt(serverDraftRoute(web), draftRoute('d3'), list)).toBe(false)
+    expect(sameOnlyThroughAdopt(draftRoute('d1'), draftRoute('d1'), list)).toBe(false)
+    expect(sameOnlyThroughAdopt(serverDraftRoute(web), draftRoute('d4'), list)).toBe(false)
   })
 
   it('a kept draft is one with the draft made elsewhere only while the service says it is to adopt it (#260)', async () => {

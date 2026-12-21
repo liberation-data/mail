@@ -39,7 +39,7 @@ import { modelDoes } from './models'
 import { archiveKey, attachKey, BCC_KEY, Commands, isEditing, MODELS, SEND_KEY, setPictureLookups } from './ui'
 import { bccFieldShown, useBccFields } from './bccField'
 import { openedElsewhere, originalRoute, outbox, setComposeOpener, takenBack, tellCameBack } from './outbox'
-import { draftIdOf, drafts, reopenDrafts, sameDraftRoutes, serverDraftOf } from './drafts'
+import { draftIdOf, drafts, reopenDrafts, sameDraftRoutes, sameOnlyThroughAdopt, serverDraftOf } from './drafts'
 import { letFilesFall, sendFiles } from './sendFiles'
 import { OutboxToasts } from './outboxView'
 import { signedIn, useAccounts, usePreferences } from './accounts'
@@ -74,7 +74,10 @@ const newInvitation = (route: string = INVITE_ROUTE) => {
 }
 
 /** Opens [route] in a Compose window, or brings the one it is in already to the front. */
-export const compose = (route: string) => {
+export const compose = (route: string) => openCompose(route, false)
+
+/** [asked]: the drafts' `adopt` was just asked of the service again. */
+const openCompose = (route: string, asked: boolean): void => {
   // An invitation taken back from the Outbox (Undo, Edit) is edited where it was written.
   if (route.startsWith('outbox:') && takenBack.get(route.slice(7))?.route === INVITE_ROUTE) return newInvitation(route)
   // A draft already in a window comes to the front, rather than open twice and become two: a draft made elsewhere and
@@ -83,6 +86,19 @@ export const compose = (route: string) => {
     const { stack, routes } = desk.getState()
     const same = sameDraftRoutes(route, drafts.items)
     const up = stack.find(w => same.includes(routes?.[w] ?? ''))
+    const upRoute = (up && routes?.[up]) || ''
+    // One only through the service's `adopt` as last read is asked again first: since refused, the two are drafts of
+    // their own (#267). Its change still to be saved goes first, whose answer says too. Not answered: one window still.
+    if (up && !asked && sameOnlyThroughAdopt(route, upRoute, drafts.items)) {
+      const kept = draftIdOf(upRoute) ?? draftIdOf(route)
+      void (kept ? drafts.flush(kept) : Promise.resolve())
+        .then(() => drafts.refresh())
+        .then(
+          () => openCompose(route, true),
+          () => desk.focus(up),
+        )
+      return
+    }
     if (up) return desk.focus(up)
     const elsewhere = serverDraftOf(route)
     if (elsewhere) openedElsewhere(elsewhere)
