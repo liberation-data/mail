@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { asWritten, closedDrafts, createDrafts, draftFromElsewhere, draftIdOf, draftRoute, isBlank, isDraft, liveDraft, memoryBackend, NotSavedYet, reopenDrafts, sameDraftRoutes, serverDraftOf, serverDraftRoute, serviceBackend, storageCopies, textHtml, textOf, triesBefore } from './drafts'
+import { asWritten, closedDrafts, createDrafts, draftFromElsewhere, draftIdOf, draftRoute, isBlank, isDraft, liveDraft, memoryBackend, NotSavedYet, reopenDrafts, sameDraftRoutes, sameOnlyThroughAdopt, serverDraftOf, serverDraftRoute, serviceBackend, storageCopies, textHtml, textOf, triesBefore } from './drafts'
 import { fromAccount } from './compose'
 import type { Draft, DraftBackend } from './drafts'
 import { createOutbox } from './outbox'
@@ -1148,6 +1148,18 @@ describe('drafts: made elsewhere (#43)', () => {
     expect(sameDraftRoutes('new', list)).toEqual(['new'])
   })
 
+  it('tells a match only through the service\'s `adopt` as last read, which is asked again before it is taken (#267)', () => {
+    const web = 'gmail:me@example.com:m:web1'
+    const list = [draft({ id: 'd1', adopt: web }), draft({ id: 'd2', adopt: web, server: web }), draft({ id: 'd3', adopt: web, bccFrom: web })]
+    expect(sameOnlyThroughAdopt(serverDraftRoute(web), draftRoute('d1'), list)).toBe(true)
+    expect(sameOnlyThroughAdopt(draftRoute('d1'), serverDraftRoute(web), list)).toBe(true)
+    // Named by this page too (`server`, before the service answers) or still to read its Bcc from it: one, as it is.
+    expect(sameOnlyThroughAdopt(serverDraftRoute(web), draftRoute('d2'), list)).toBe(false)
+    expect(sameOnlyThroughAdopt(serverDraftRoute(web), draftRoute('d3'), list)).toBe(false)
+    expect(sameOnlyThroughAdopt(draftRoute('d1'), draftRoute('d1'), list)).toBe(false)
+    expect(sameOnlyThroughAdopt(serverDraftRoute(web), draftRoute('d4'), list)).toBe(false)
+  })
+
   it('a kept draft is one with the draft made elsewhere only while the service says it is to adopt it (#260)', async () => {
     const web = 'gmail:me@example.com:m:web1'
     const route = serverDraftRoute(web)
@@ -1178,6 +1190,29 @@ describe('drafts: made elsewhere (#43)', () => {
     await drafts.flush(id)
     expect(sameDraftRoutes(route, drafts.items)).toEqual([route])
     expect(sameDraftRoutes(draftRoute(id), drafts.items)).toEqual([draftRoute(id)])
+  })
+
+  it('a kept draft changed keeps the service\'s `adopt` until a save of it is answered: not answered, still one (#267)', async () => {
+    const web = 'gmail:me@example.com:m:web1'
+    const id = 'd-0000000000000001'
+    const route = serverDraftRoute(web)
+    let answer: () => void = () => {}
+    const drafts = createDrafts({
+      backend: {
+        list: async () => [draft({ id, rev: 2, adopt: web })],
+        save: () => new Promise((_, fail) => (answer = () => fail(new NotSavedYet('away')))),
+        remove: async () => {},
+      },
+    })
+    await drafts.load()
+    // As Compose reads it, opened from Drafts: no `server`, no `adopt`.
+    drafts.change(id, () => draft({ id, subject: 'Again' }))
+    const saving = drafts.flush(id)
+    expect(sameDraftRoutes(route, drafts.items)).toEqual([route, draftRoute(id)])
+    await new Promise(r => setTimeout(r, 0))
+    answer()
+    await saving
+    expect(sameDraftRoutes(route, drafts.items)).toEqual([route, draftRoute(id)])
   })
 
   it('a list asked for before a save was answered doesn\'t put back the `adopt` that answer changed (#260)', async () => {

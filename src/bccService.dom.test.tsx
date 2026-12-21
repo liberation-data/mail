@@ -24,6 +24,8 @@ describe('a draft made elsewhere with Bcc, with the service', () => {
   let kept: Record<string, Record<string, unknown>>
   /** Each draft saved, as the page sent it. */
   let saved: Record<string, unknown>[]
+  /** Whether the service's drafts answer 503 (away): reading them, and saves. */
+  let draftsDown: boolean
   const thread = (): ThreadJson => {
     const from = { email: ADA, name: 'Ada' }
     const to = [{ email: 'tess@example.org', name: null }]
@@ -41,6 +43,7 @@ describe('a draft made elsewhere with Bcc, with the service', () => {
     asked = []
     kept = {}
     saved = []
+    draftsDown = false
     vi.stubGlobal('EventSource', class { addEventListener() {} close() {} })
     vi.stubGlobal('fetch', vi.fn(async (input: string, init?: RequestInit) => {
       const url = decodeURIComponent(input)
@@ -54,6 +57,7 @@ describe('a draft made elsewhere with Bcc, with the service', () => {
         if (bcc.status) return Response.json({ error: 'no' }, { status: bcc.status })
         return Response.json({ bcc: bcc.people })
       }
+      if (draftsDown && url.startsWith('/api/drafts')) return Response.json({}, { status: 503 })
       if (url === '/api/drafts') return Response.json({ drafts: Object.values(kept) })
       if (url.startsWith('/api/drafts/') && init?.method === 'PUT') {
         const d = JSON.parse(String(init.body)) as Record<string, unknown>
@@ -324,6 +328,54 @@ describe('a draft made elsewhere with Bcc, with the service', () => {
       await settle()
       expect(composeWindows(app)).toEqual([window])
       expect(front(app)).toBe(window)
+    })
+
+    it('the kept draft in a window, the service since refusing to adopt the one made elsewhere: that one, opened, opens in a window of its own (#267)', async () => {
+      const { app } = await openKept({ ...keptDraft(null), adopt: DRAFT })
+      const [window] = composeWindows(app)
+      // The uploader found it couldn't adopt it (a copy of its own now): the service no longer names it. Drafts isn't shown.
+      kept['d-0000000000000001'] = { ...kept['d-0000000000000001'], adopt: null }
+      act(() => app.desk.focus('mail'))
+      act(() => app.compose(`server-draft:${DRAFT}`))
+      await settle()
+      expect(composeWindows(app)).toHaveLength(2)
+      expect(app.desk.getState().routes?.[front(app)!]).toBe(`server-draft:${DRAFT}`)
+      expect(app.desk.getState().routes?.[window!]).toBe('draft:d-0000000000000001')
+    })
+
+    it('the kept draft in a window, the service not answering: the draft made elsewhere it adopts, opened, still brings that window to the front (#267)', async () => {
+      const { app } = await openKept({ ...keptDraft(null), adopt: DRAFT })
+      const [window] = composeWindows(app)
+      // Refused since, but not asked: the page's list is the last word.
+      kept['d-0000000000000001'] = { ...kept['d-0000000000000001'], adopt: null }
+      draftsDown = true
+      act(() => app.desk.focus('mail'))
+      act(() => app.compose(`server-draft:${DRAFT}`))
+      await settle()
+      expect(composeWindows(app)).toEqual([window])
+      expect(front(app)).toBe(window)
+    })
+
+    it('the kept draft in a window closed while the service is asked, not answering: the draft made elsewhere, opened, still opens (#267)', async () => {
+      const { app } = await openKept({ ...keptDraft(null), adopt: DRAFT })
+      const [window] = composeWindows(app)
+      draftsDown = true
+      act(() => app.desk.focus('mail'))
+      act(() => app.compose(`server-draft:${DRAFT}`))
+      act(() => app.desk.close(window!))
+      await settle()
+      expect(composeWindows(app)).toHaveLength(1)
+      expect(app.desk.getState().routes?.[front(app)!]).toBe(`server-draft:${DRAFT}`)
+    })
+
+    it('the service since refusing to adopt it: the draft made elsewhere, opened twice quickly, opens one window of its own (#267)', async () => {
+      const { app } = await openKept({ ...keptDraft(null), adopt: DRAFT })
+      kept['d-0000000000000001'] = { ...kept['d-0000000000000001'], adopt: null }
+      act(() => app.desk.focus('mail'))
+      act(() => app.compose(`server-draft:${DRAFT}`))
+      act(() => app.compose(`server-draft:${DRAFT}`))
+      await settle()
+      expect(composeWindows(app)).toHaveLength(2)
     })
 
     it('a draft made elsewhere no kept draft was opened from opens in a window of its own', async () => {

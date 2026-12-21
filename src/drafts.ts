@@ -443,8 +443,10 @@ export function createDrafts({
     if (!read || gone.has(id)) return chains.get(id)?.then(() => {}) ?? Promise.resolve()
     const draft = revise(id, read())
     unanswered.set(id, draft)
-    // Shown at once, the service's time following once it is kept; a try again changes nothing to show.
-    if (!retries.delete(id)) put({ ...draft, modifiedAt: Math.max(draft.modifiedAt, Date.now()) })
+    // Shown at once, the service's time following once it is kept; a try again changes nothing to show. The service's
+    // `adopt` stays until it answers (#267): not answered, the draft made elsewhere it adopts is still this one.
+    const adopt = items.find(x => x.id === id)?.adopt
+    if (!retries.delete(id)) put({ ...draft, ...(adopt === undefined ? {} : { adopt }), modifiedAt: Math.max(draft.modifiedAt, Date.now()) })
     /** Answered with a newer version saying something else: this one is saved again above it, once for that answer. */
     let again = false
     const step = chain(id, async () => {
@@ -718,6 +720,13 @@ export function sameDraftRoutes(route: string, list: readonly Draft[]): readonly
   if (elsewhere) return [route, ...list.filter(d => names(d).includes(elsewhere)).map(d => draftRoute(d.id))]
   return [route]
 }
+
+/**
+ * Whether [other] opens the same draft as [route] only through a kept draft's `adopt` (#267): the service's answer as
+ * last read, which the uploader may have taken back since (it found it couldn't adopt that one). Asked again first.
+ */
+export const sameOnlyThroughAdopt = (route: string, other: string, list: readonly Draft[]): boolean =>
+  sameDraftRoutes(route, list).includes(other) && !sameDraftRoutes(route, list.map(d => ({ ...d, adopt: null }))).includes(other)
 
 /** A tag as the service writes it (HtmlSafety: attributes in double quotes), with its name and attributes. */
 const TAG = /<\/?([a-z][a-z0-9]*)((?:\s+[a-z-]+(?:="[^"]*")?)*)\s*\/?>/gi
