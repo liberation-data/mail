@@ -17,7 +17,10 @@ describe('a draft made elsewhere with Bcc, with the service', () => {
   /** What GET …/bcc answers: the people, a status, or a wait. */
   let bcc: { people?: { email: string; name: string | null }[]; status?: number; held?: Promise<void> }
   let asked: string[]
-  /** The drafts the made-up service keeps, as it gives them back: never `server`, as the service doesn't. */
+  /**
+   * The drafts the made-up service keeps, as it gives them back: never `server`, as the service doesn't, but `adopt`, the
+   * one made elsewhere it is still to adopt (no uploader here: it stays to adopt).
+   */
   let kept: Record<string, Record<string, unknown>>
   /** Each draft saved, as the page sent it. */
   let saved: Record<string, unknown>[]
@@ -56,7 +59,7 @@ describe('a draft made elsewhere with Bcc, with the service', () => {
         const d = JSON.parse(String(init.body)) as Record<string, unknown>
         saved.push(d)
         const { server: _, ...rest } = d
-        kept[String(d.id)] = { ...rest, bccFrom: d.bccFrom || null, modifiedAt: Date.now() }
+        kept[String(d.id)] = { ...rest, bccFrom: d.bccFrom || null, adopt: kept[String(d.id)]?.adopt ?? d.server ?? null, modifiedAt: Date.now() }
         return Response.json(kept[String(d.id)])
       }
       if (url.startsWith('/api/drafts')) return Response.json({})
@@ -310,6 +313,17 @@ describe('a draft made elsewhere with Bcc, with the service', () => {
       // Closed, its save lands here rather than in the next test's service.
       act(() => app.desk.close(window!))
       await settle()
+    })
+
+    it('after a restart, the kept draft in a window, its Bcc read: the draft made elsewhere it adopts, opened, brings that window to the front', async () => {
+      // As the service lists it at the start: neither `server` nor `bccFrom`, only the one it is still to adopt.
+      const { app } = await openKept({ ...keptDraft(null), adopt: DRAFT })
+      const [window] = composeWindows(app)
+      act(() => app.desk.focus('mail'))
+      act(() => app.compose(`server-draft:${DRAFT}`))
+      await settle()
+      expect(composeWindows(app)).toEqual([window])
+      expect(front(app)).toBe(window)
     })
 
     it('a draft made elsewhere no kept draft was opened from opens in a window of its own', async () => {

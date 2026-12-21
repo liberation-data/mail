@@ -1136,13 +1136,48 @@ describe('drafts: made elsewhere (#43)', () => {
 
   it('a kept draft and the one made elsewhere it was opened from are one draft, either way round (#260)', () => {
     const web = 'gmail:me@example.com:m:web1'
-    const list = [draft({ id: 'd1', server: web }), draft({ id: 'd2', bccFrom: 'gmail:me@example.com:m:web2' }), draft({ id: 'd3', server: null, bccFrom: '' })]
+    const list = [draft({ id: 'd1', server: web }), draft({ id: 'd2', bccFrom: 'gmail:me@example.com:m:web2' }), draft({ id: 'd3', server: null, bccFrom: '', adopt: null }), draft({ id: 'd4', adopt: 'gmail:me@example.com:m:web4' })]
     expect(sameDraftRoutes(serverDraftRoute(web), list)).toEqual([serverDraftRoute(web), draftRoute('d1')])
     expect(sameDraftRoutes(draftRoute('d1'), list)).toEqual([draftRoute('d1'), serverDraftRoute(web)])
     expect(sameDraftRoutes(serverDraftRoute('gmail:me@example.com:m:web2'), list)).toEqual([serverDraftRoute('gmail:me@example.com:m:web2'), draftRoute('d2')])
     expect(sameDraftRoutes(draftRoute('d3'), list)).toEqual([draftRoute('d3')])
+    // As the service lists it after a restart: only the one it is still to adopt.
+    expect(sameDraftRoutes(draftRoute('d4'), list)).toEqual([draftRoute('d4'), serverDraftRoute('gmail:me@example.com:m:web4')])
+    expect(sameDraftRoutes(serverDraftRoute('gmail:me@example.com:m:web4'), list)).toEqual([serverDraftRoute('gmail:me@example.com:m:web4'), draftRoute('d4')])
     expect(sameDraftRoutes(serverDraftRoute('gmail:me@example.com:m:other'), list)).toEqual([serverDraftRoute('gmail:me@example.com:m:other')])
     expect(sameDraftRoutes('new', list)).toEqual(['new'])
+  })
+
+  it('a kept draft is one with the draft made elsewhere only while the service says it is to adopt it (#260)', async () => {
+    const web = 'gmail:me@example.com:m:web1'
+    const route = serverDraftRoute(web)
+    // As the service answers: never `server`; `adopt` while the one made elsewhere is still to be adopted.
+    let adopt: string | null = web
+    const kept = new Map<string, Draft>()
+    const drafts = createDrafts({
+      backend: {
+        list: async () => [...kept.values()],
+        save: async ({ server: _, ...d }) => {
+          kept.set(d.id, { ...d, adopt })
+          return kept.get(d.id)!
+        },
+        remove: async () => {},
+      },
+    })
+    const id = 'd-0000000000000001'
+    drafts.change(id, () => draft({ id, server: web }))
+    await drafts.flush(id)
+    expect(sameDraftRoutes(route, drafts.items)).toEqual([route, draftRoute(id)])
+    // The uploader found it couldn't adopt it (its Bcc isn't this one's, say): two drafts, each its own window.
+    adopt = null
+    kept.set(id, { ...kept.get(id)!, adopt })
+    await drafts.refresh()
+    expect(sameDraftRoutes(route, drafts.items)).toEqual([route])
+    // Nor is one the service wouldn't adopt (not a draft, another account's) taken for it as it is saved again.
+    drafts.change(id, () => draft({ id, server: web, subject: 'Again' }))
+    await drafts.flush(id)
+    expect(sameDraftRoutes(route, drafts.items)).toEqual([route])
+    expect(sameDraftRoutes(draftRoute(id), drafts.items)).toEqual([draftRoute(id)])
   })
 
   it('a plain-text body becomes the editor\'s paragraphs, every character escaped', () => {

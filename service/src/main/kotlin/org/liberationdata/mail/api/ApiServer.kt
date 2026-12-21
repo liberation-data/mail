@@ -266,6 +266,12 @@ data class DraftJson(
      * Given back so Compose reads it as the draft opens again: a draft kept before #254 gives its [DraftNode.adopt] (#257).
      */
     val bccFrom: String? = null,
+    /**
+     * Given back only (a save's is ignored): the draft made elsewhere the service is still to adopt for this one
+     * ([DraftNode.adopt], while the uploader has made no copy of it: neither adopted nor found it couldn't), so Compose
+     * keeps the two in one window (#260). Not [server]: a page that sent that back would ask for it again.
+     */
+    val adopt: String? = null,
 )
 /** A file to send: its name made safe, its type and `kind` ([FileKind]) as the service found them. */
 data class OutgoingJson(val id: String, val name: String, val type: String, val size: Long, val kind: String)
@@ -848,6 +854,7 @@ class ApiServer(
         id = id, rev = rev, account = account?.let(Ids::emailOf), kind = kind, route = route, threadId = threadId, inReplyTo = inReplyTo,
         to = to, cc = cc, bcc = bcc, subject = subject, html = html, attachments = attachments, sendId = sendId, open = open, modifiedAt = modifiedAt,
         bccFrom = bccFrom ?: adopt.orEmpty(),
+        adopt = adopt?.takeIf { account != null && store.draftCopy(id, account) == null },
     )
 
     private fun OutgoingFileNode.json() = OutgoingJson(id, name, type, size, kind.json)
