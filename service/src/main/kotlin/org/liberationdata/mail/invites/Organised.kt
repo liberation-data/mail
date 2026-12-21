@@ -104,7 +104,7 @@ class Organised(
         }
         if (e.allDay && last < first) throw SendRefusedException("The last day is before the first, so nothing was sent.")
         if (!e.allDay && !end!!.isAfter(start)) throw SendRefusedException("The meeting ends before it starts, so nothing was sent.")
-        val guests = asked.addressed().let { it.to + it.cc }.filter { Invites.normal(it.email) !in own }
+        val guests = asked.addressed(toNamed = "Guests").let { it.to + it.cc }.filter { Invites.normal(it.email) !in own }
             .ifEmpty { throw SendRefusedException("Add someone to invite.") }
         if (guests.size > MAX_GUESTS) throw SendRefusedException("Mail sends an invitation to $MAX_GUESTS guests at most, so nothing was sent.")
         val planned = Planned(
