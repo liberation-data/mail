@@ -3,6 +3,7 @@ import { act, cleanup, createEvent, fireEvent, render, screen, waitFor, within }
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { App, desk } from './app'
 import { eventOf, formProblems, moveStart, startingForm } from './newInvite'
+import { drafts } from './drafts'
 import { outbox, reopen } from './outbox'
 
 /* New invitation (#238): the window's states, Return that never sends, Send into the Outbox once, Undo back into it. */
@@ -122,6 +123,44 @@ describe('New Invitation, in its window', () => {
     act(() => void fireEvent.keyDown(at, { key: 'D', code: 'KeyD', ctrlKey: true, shiftKey: true, repeat: true }))
     await waitFor(() => expect(outbox.items).toHaveLength(1))
     expect(document.querySelectorAll('form.new-invite')).toHaveLength(0)
+  })
+
+  it('with Compose open too, Message › Send and its key send only the window in front, held or not', async () => {
+    let compose = ''
+    act(() => {
+      compose = desk.openInstance('compose', { route: 'new' })
+      desk.setRoute(compose, 'new')
+    })
+    const composeForm = () => document.querySelector<HTMLElement>(`[data-desk-window="${CSS.escape(compose)}"] form.compose`)!
+    type(composeForm(), 'To', 'tess@example.org')
+    type(composeForm(), 'Subject', 'Saturday')
+    const form = open()
+    fill(form())
+    const at = field(form(), 'Guests')
+    at.focus()
+    // Held: the invitation goes, and the repeats don't press Send in Compose, in front once it has gone.
+    act(() => void fireEvent.keyDown(at, { key: 'D', code: 'KeyD', ctrlKey: true, shiftKey: true }))
+    for (let i = 0; i < 3; i++) act(() => void fireEvent.keyDown(document.activeElement ?? document.body, { key: 'D', code: 'KeyD', ctrlKey: true, shiftKey: true, repeat: true }))
+    await waitFor(() => expect(outbox.items).toHaveLength(1))
+    await act(() => new Promise(r => setTimeout(r, 20)))
+    expect(outbox.items).toHaveLength(1)
+    expect(outbox.items[0]!.message.subject).toBe('Invitation: Planning')
+    expect(desk.getState().stack).toContain(compose)
+    expect(document.querySelector('[role=dialog]')).toBeNull()
+    // Another invitation behind Compose: Message › Send is Compose's, and the invitation stays.
+    const second = open()
+    fill(second())
+    act(() => desk.focus(compose))
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Message' }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: /^Send/ }))
+    await act(() => new Promise(r => setTimeout(r, 20)))
+    expect(outbox.items.filter(q => q.message.event)).toHaveLength(1)
+    expect(document.querySelectorAll('form.new-invite')).toHaveLength(1)
+    act(() => {
+      if (desk.getState().stack.includes(compose)) desk.close(compose)
+    })
+    await act(() => new Promise(r => setTimeout(r, 20)))
+    for (const d of [...drafts.items]) await drafts.remove(d.id)
   })
 
   it('Undo brings it back as it was, with the same send id, so it still goes once', async () => {
