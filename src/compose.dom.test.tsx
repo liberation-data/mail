@@ -897,6 +897,24 @@ describe('A forward whose text is still on its way (#86)', () => {
     expect(outbox.items[0]!.message.text.trim()).toBe('See below')
   })
 
+  it('Send without it, after Send waited, with no subject: asked, and Escape leaves Send to be pressed again, as Cancel does (#230)', async () => {
+    const { form } = await forward()
+    type(form(), 'Subject', '')
+    fireEvent.submit(form())
+    await answer(new TypeError('offline'))
+    for (const close of ['Escape', 'Cancel']) {
+      press(form(), 'Send without it')
+      const sheet = document.querySelector<HTMLElement>('[role=dialog]')!
+      expect(sheet.textContent).toContain('This message has no subject. Send it anyway?')
+      if (close === 'Escape') fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+      else press(sheet, 'Cancel')
+      await settle()
+      expect(document.querySelector('[role=dialog]')).toBeNull()
+      expect(outbox.items).toHaveLength(0)
+      expect(sendButton(form()).disabled).toBe(false)
+    }
+  })
+
   it('its message filed or deleted elsewhere while it loads: says it is no longer in Mail', async () => {
     vi.stubGlobal('fetch', (url: string) => (String(url).endsWith('/bodies')
       ? new Promise<Response>(ok => asks.push(r => ok(r as Response)))
