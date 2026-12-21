@@ -28,7 +28,8 @@ class InviteCasesTest {
     private val table: Table = jacksonObjectMapper().readValue(javaClass.getResource("/invite-cases.json")!!)
     private val dir = Files.createTempDirectory("invite-cases-test")
     private val store = MailStore(dir.resolve("mail.db"))
-    private val organised = Organised(store, fileOf = { null }, here = { ZoneId.of("UTC") })
+    // As ApiServer's: the account's own addresses its own address, no aliases here.
+    private val invites = Invites(store, fileOf = { null }, addresses = { emptySet() }, here = { ZoneId.of("UTC") })
 
     @OptIn(ExperimentalPathApi::class)
     @AfterTest
@@ -41,8 +42,8 @@ class InviteCasesTest {
         val acct = Ids.account(from)
         val event = NewEvent("Planning", "2026-12-22", "08:00", "09:00", zone = "UTC")
         val asked = SendRequest(to = guests, subject = "", text = "", html = "", sendId = "send-id-invite-cases", account = from, event = event)
-        // The account's own addresses as the service finds them (Invites.own): its address, no aliases here.
-        return organised.plan(asked, event, acct, null, setOf(Invites.normal(from))).first
+        // Planned as ApiServer plans it, the account's own addresses as the service finds them (Invites.own).
+        return invites.organised.plan(asked, event, acct, null, invites.own(acct)).first
     }
 
     @Test
