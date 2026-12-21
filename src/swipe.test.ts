@@ -76,6 +76,19 @@ describe('lockAxis', () => {
     expect(g.row).toBe(row)
     expect(g.spent).not.toBeNull()
   })
+  it('...and so is one whose stall comes just after a frame the page missed (#220)', () => {
+    // The same, but the frame before the 101 ms stall came late, with two frames' travel: 101 ms is not 4 times 33.
+    const row = {}
+    const next = {}
+    const g = newGesture()
+    lockAxis(g, -150, 0, 0, row)
+    lockAxis(g, -140, 0, 17, row)
+    spend(g, -1)
+    let t = 17
+    for (const [gap, d] of [[17, -129], [9, -67], [33, -250], [101, -104], [34, -192], [16, -87], [17, -88], [24, -122], [16, -76], [8, -37], [16, -74]] as const) expect(lockAxis(g, d, 0, (t += gap), next)).toBe('x')
+    expect(g.row).toBe(row)
+    expect(g.spent).not.toBeNull()
+  })
   it('a spent glide whose steps come two at once, or out of order, is still the old gesture', () => {
     const row = {}
     const next = {}
