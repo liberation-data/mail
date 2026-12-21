@@ -219,6 +219,31 @@ class AccountsTest {
         assertTrue(adas.none(Files::exists))
         // Its words may be in the index still: it stays in the list, to sign out of again.
         assertEquals(listOf(ada), accounts.ids())
+        // Shown so too, as needing signing in again, its sign-in gone (#252): not hidden as though still on its way out.
+        assertEquals(listOf(ada to "signed-out"), accounts.all().map { it.id to it.state })
+    }
+
+    @Test
+    fun `an account being signed out of, its sign-in gone but not yet off the list, isn't listed as signed out`() {
+        val accounts = accounts()
+        accounts.migrate(dir.resolve("no-token.json"))
+        val ada = accounts.add(SignedIn("ada@example.org", token("ada@example.org"))).id
+        val bob = accounts.add(SignedIn("bob@example.org", token("bob@example.org"))).id
+        // Asked as its mail is about to be removed, its sign-in gone and the list still with it: what a window asking then is told (#252).
+        var asked = false
+        var listed: List<String>? = null
+        var between: List<Pair<String, String>>? = null
+        store.arriving = {
+            if (!asked && secrets.get("ada@example.org") == null) {
+                asked = true
+                listed = accounts.ids()
+                between = accounts.all().map { it.id to it.state }
+            }
+        }
+        assertTrue(accounts.remove(ada))
+        assertEquals(listOf(ada, bob), listed)
+        assertEquals(listOf(bob to "signed-in"), between)
+        assertEquals(listOf(bob to "signed-in"), accounts.all().map { it.id to it.state })
     }
 
     /** An account's bodies, each with its HTML on the disk, long ago: the files. */

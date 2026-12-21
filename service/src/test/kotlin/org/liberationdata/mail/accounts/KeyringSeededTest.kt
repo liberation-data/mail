@@ -64,8 +64,6 @@ class KeyringSeededTest {
         /** How often each message went. */
         private val went = ConcurrentHashMap<String, AtomicInteger>()
         private val unsent = CopyOnWriteArrayList<Pair<String, String>>()
-        /** Those being signed out of, once a sign-out. */
-        private val leaving = CopyOnWriteArrayList<String>()
         private var messages = 0
         private val logged = CopyOnWriteArrayList<String>()
         private var there = true
@@ -156,21 +154,15 @@ class KeyringSeededTest {
                     5 -> press("press unlock") { call("POST", "/api/keyring/unlock") }
                     6 -> press("get new mail") { call("POST", "/api/sync") }
                     7 -> press("sign in $email") { signIn(email) }
-                    8 -> if (email != people[0]) {
-                        // Before its thread starts, so no look comes first.
-                        leaving += email
-                        press("sign out $email") { call("DELETE", "/api/accounts/${Ids.account(email)}"); leaving.remove(email) }
-                    }
+                    8 -> if (email != people[0]) press("sign out $email") { call("DELETE", "/api/accounts/${Ids.account(email)}") }
                     9 -> { done += "send"; send(people[0], "message-${++messages}-${"x".repeat(12)}") }
                     10 -> { done += "stop, start"; allowed++; stop(); start() }
                 }
                 // Mostly one thing after another, and now and then the next meanwhile.
                 if (random.nextInt(4) > 0) presses.forEach { it.join(10_000); check(!it.isAlive) { "still at it, after $done" } }
                 Thread.sleep(random.nextInt(40).toLong())
-                // One being signed out of may be on its way off the list. Who those are is read first: a sign-out
-                // ending while the accounts are read leaves it gone from leaving, though the accounts were read halfway.
-                val away = leaving.toSet()
-                val says = accounts.all().filter { it.email !in away }
+                // One being signed out of too, on its way off the list: it is left out until it is off (#252).
+                val says = accounts.all()
                 check(says.none { it.state == "signed-out" }) { "signed out: $says, after $done" }
                 check(fake.asked.get() <= allowed) { "asked ${fake.asked.get()} times, not $allowed, after $done" }
                 check(!Files.exists(file)) { "kept in the file, after $done" }
