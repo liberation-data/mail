@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { readFileSync } from 'node:fs'
 import { act, cleanup, render } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { SwipeRow, logSwipesTo } from './swipe'
@@ -166,5 +167,52 @@ describe('replay: a recorded swipe log played through real rows', () => {
     // A swipe over the second row: the replay's rows are named for where they were, so it is b that goes.
     const { log } = recordOf(SWIPE, { on: () => 'b' })
     expect(replay(log)).toMatchObject({ done: ['Trash b'], recorded: ['Trash b'] })
+  })
+})
+
+/*
+ * Swipes recorded on a real Magic Mouse (#220), through mousetouch, in the app with MAIL_SWIPE_LOG=1: the records only,
+ * times and sizes of each wheel step and where the row was, no mail. Its steps come two ways: while the fingers move,
+ * whole notches (multiples of 48 px) 11 or 22 ms apart; after they lift, a glide in smooth 16 ms frames (now and then 8
+ * or 24) that slows, and stalls now and then for a frame or many (101, 266 and 786 ms here) with the list busy.
+ */
+const capture = (n: number) => readFileSync(`src/fixtures/swipe-capture-${n}.jsonl`, 'utf8')
+/** The log up to `t` (the app's clock, as recorded), and the time on the replay's clock (ms from its first step). */
+const upTo = (text: string, t: number) => text.split('\n').filter(l => l && (JSON.parse(l) as { t: number }).t <= t).join('\n')
+const at = (text: string, t: number) => t - swipeRecords(text).find(r => r.k === 'wheel')!.t
+
+describe('swipes recorded on a real Magic Mouse', () => {
+  it('four full swipes, each sending one row away', () => {
+    const log = capture(1)
+    const ran = replay(log)
+    expect(ran.recorded).toEqual(['Trash a', 'Trash b', 'Trash c', 'Trash d'])
+    expect(ran.done).toEqual(ran.recorded)
+  })
+
+  it('...and the glide of the third, back after 786 ms in steps of 4 to 19 px, moves no row', () => {
+    // The commit at 1079339; the glide stalls after 1079449 and comes back on the next row at 1080235, until 1080724.
+    const log = upTo(capture(1), 1081000)
+    const ran = replay(log, { from: at(log, 1079340) })
+    expect(ran.done).toEqual(['Trash a', 'Trash b', 'Trash c'])
+    expect(ran.moved.d).toBe(0)
+  })
+
+  it('a big swipe’s glide that stalls 266 ms after its commit moves no row (#220, as reported)', () => {
+    // Row d sent away at 2109085; its glide goes on, 90 px a frame and slowing, stalls after 2109202 and comes back
+    // on e (now under the pointer) at 2109467, 66 px and on down, until 2109634. The app drew e open. (126 ms later the
+    // fingers move again, in whole notches from 48 px every 35-90 ms and speeding up: that swipe sends e away.)
+    const log = upTo(capture(2), 2109700)
+    const ran = replay(log, { from: at(log, 2109086) })
+    expect(ran.done).toEqual(['Trash d'])
+    expect(ran.moved.e).toBe(0)
+  })
+
+  it('a big swipe’s glide that stalls 101 ms after its commit doesn’t send the next row away (#220, as reported)', () => {
+    // Six swipes, and the sixth's glide: i sent away at 2116369, its glide 157 px a frame and slowing, a 101 ms
+    // stall after 2116478, then on over j, 104 px and on down. The app sent j away too.
+    const ran = replay(capture(2))
+    expect(ran.recorded).toEqual(['Trash d', 'Trash e', 'Trash f', 'Trash g', 'Trash h', 'Trash i', 'Trash j'])
+    expect(ran.done).toEqual(['Trash d', 'Trash e', 'Trash f', 'Trash g', 'Trash h', 'Trash i'])
+    expect(ran.moved.j).toBe(0)
   })
 })

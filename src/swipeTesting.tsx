@@ -115,13 +115,14 @@ export function play(events: readonly Wheel[], { ids = ['a', 'b', 'c', 'd'], on,
 export type SwipeRecord = { readonly k: 'wheel' | 'commit' | 'end'; readonly t: number; readonly row: number | null } & Readonly<Record<string, unknown>>
 
 /**
- * The swipe log's records in some text: the app's log file (each line after a time), its stdout, or lines pasted from
- * either. Other lines are left out.
+ * The swipe log's records in some text: the app's log file (each line after a time), its stdout, lines pasted from
+ * either, or the records alone, one JSON object a line (src/fixtures/swipe-capture-*.jsonl). Other lines are left out.
  */
 export function swipeRecords(text: string): SwipeRecord[] {
   return text.split('\n').flatMap(line => {
     const at = line.indexOf('swipe-log {')
-    return at < 0 ? [] : [JSON.parse(line.slice(at + 'swipe-log '.length)) as SwipeRecord]
+    if (at >= 0) return [JSON.parse(line.slice(at + 'swipe-log '.length)) as SwipeRecord]
+    return line.startsWith('{"k":') ? [JSON.parse(line) as SwipeRecord] : []
   })
 }
 
