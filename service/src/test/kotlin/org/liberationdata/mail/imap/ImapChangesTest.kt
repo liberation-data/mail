@@ -402,6 +402,38 @@ class ImapChangesTest {
     }
 
     @Test
+    fun `mail archived while a first sync is still reading the Inbox goes to Archive, its folder known from the start (#265)`() {
+        folder("Archive")
+        folder("Trash")
+        append("INBOX", message("Older"))
+        append("INBOX", message("Newest"))
+        var made: Result<Unit>? = null
+        var foldersThen = emptySet<String>()
+        // A message at a time, newest first: the newest is stored while the Inbox is still being read, long before
+        // Archive's and Trash's turns come.
+        val first = ImapSync(connection, store, email, batchSize = 1, log = {}, arrived = { batch ->
+            if (made == null && batch.isNotEmpty()) {
+                foldersThen = store.folders(acct).map { it.role }.toSet()
+                made = runCatching { changes().apply(thread("Newest").id, ThreadChange(mailbox = "archive")) }
+            }
+        })
+        first.run()
+        made!!.getOrThrow()
+        assertEquals(setOf("inbox", "archive", "trash"), foldersThen)
+        assertEquals(setOf("Newest"), subjects("Archive"))
+        assertEquals(setOf("Older"), subjects("INBOX"))
+        val t = thread("Newest")
+        assertEquals("archive", t.mailbox)
+        // The rest of that round, Archive's listing among it, and the next one keep it there, under its id.
+        sync()
+        assertEquals(t.id, thread("Newest").id)
+        assertEquals("archive", thread("Newest").mailbox)
+        assertEquals("inbox", thread("Older").mailbox)
+        assertEquals(2, store.held(acct).size)
+        assertEquals(0, syncAsked)
+    }
+
+    @Test
     fun `no Archive folder is said in words, and nothing is changed`() {
         append("INBOX", message("Keep"))
         sync()
