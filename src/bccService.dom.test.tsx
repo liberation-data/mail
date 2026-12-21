@@ -69,13 +69,15 @@ describe('a draft made elsewhere with Bcc, with the service', () => {
     vi.unstubAllEnvs()
   })
   const settle = (ms = 60) => act(() => new Promise(r => setTimeout(r, ms)))
-  const openDraft = async () => {
+  /** The app started, then the draft made elsewhere opened; [whole]: its body read first, as the Drafts place does, so it is adopted. */
+  const openDraft = async (whole = false) => {
     vi.resetModules()
-    const { loadFromService } = await import('./source')
+    const { loadDraft, loadFromService } = await import('./source')
     const app = await import('./app')
     const { outbox } = await import('./outbox')
     render(<StrictMode><app.App /></StrictMode>)
     await act(async () => void (await loadFromService()))
+    if (whole) await act(async () => void (await loadDraft(THREAD)))
     act(() => {
       const id = app.desk.openInstance('compose', { route: `server-draft:${DRAFT}` })
       app.desk.setRoute(id, `server-draft:${DRAFT}`)
@@ -92,7 +94,7 @@ describe('a draft made elsewhere with Bcc, with the service', () => {
     const close = () => act(() => {
       for (const w of [...app.desk.getState().stack]) if (w.startsWith('compose')) app.desk.close(w)
     })
-    return { form: () => document.querySelector<HTMLElement>('form.compose')!, outbox, open, close }
+    return { form: () => document.querySelector<HTMLElement>('form.compose')!, outbox, open, close, app }
   }
   /** A kept draft, as the service gives it back, opened from a draft made elsewhere that names it in `bccFrom`. */
   const keptDraft = (bccFrom: string | null) => ({
@@ -116,7 +118,7 @@ describe('a draft made elsewhere with Bcc, with the service', () => {
       app.desk.setRoute(id, `draft:${String(draft.id)}`)
     })
     await settle()
-    return { form: () => document.querySelector<HTMLElement>('form.compose')!, outbox }
+    return { form: () => document.querySelector<HTMLElement>('form.compose')!, outbox, app }
   }
   const bccField = (form: HTMLElement) => within(form).queryByLabelText<HTMLInputElement>('Bcc')
 
@@ -269,5 +271,55 @@ describe('a draft made elsewhere with Bcc, with the service', () => {
     await settle()
     expect(outbox.items).toHaveLength(0)
     expect(screen.getByText('Not sent. Mail couldn’t read who this draft goes to in Bcc just now. Try again in a moment.')).toBeTruthy()
+  })
+
+  describe('one window for a draft made elsewhere and the kept draft opened from it (#260)', () => {
+    type App = typeof import('./app')
+    const composeWindows = (app: App) => app.desk.getState().stack.filter(w => w.startsWith('compose'))
+    const front = (app: App) => app.desk.getState().stack.at(-1)
+
+    it('the draft made elsewhere in a window: its kept draft, opened, brings that window to the front', async () => {
+      const { form, app } = await openDraft(true)
+      await waitFor(() => expect(bccField(form())?.value).toBe('boss@example.com'))
+      fireEvent.change(within(form()).getByLabelText('To'), { target: { value: 'tess@example.org, kai@example.org' } })
+      await settle(1500)
+      // Kept, naming the one it adopts, its Bcc read: the service gives back neither `server` nor `bccFrom` now.
+      const id = String(saved.findLast(d => d.server === DRAFT)!.id)
+      expect(kept[id]!.bccFrom || null).toBeNull()
+      expect('server' in kept[id]!).toBe(false)
+      const [window] = composeWindows(app)
+      act(() => app.desk.focus('mail'))
+      act(() => app.compose(`draft:${id}`))
+      await settle()
+      expect(composeWindows(app)).toEqual([window])
+      expect(front(app)).toBe(window)
+      expect(document.querySelectorAll('form.compose')).toHaveLength(1)
+    })
+
+    it('the kept draft in a window: the draft made elsewhere it was opened from, opened, brings that window to the front', async () => {
+      // Its Bcc still being read, as it names the one made elsewhere (`bccFrom`).
+      bcc = { ...bcc, held: new Promise(() => {}) }
+      const { app } = await openKept(keptDraft(DRAFT))
+      const [window] = composeWindows(app)
+      act(() => app.desk.focus('mail'))
+      act(() => app.compose(`server-draft:${DRAFT}`))
+      await settle()
+      expect(composeWindows(app)).toEqual([window])
+      expect(front(app)).toBe(window)
+      expect(document.querySelectorAll('form.compose')).toHaveLength(1)
+      // Closed, its save lands here rather than in the next test's service.
+      act(() => app.desk.close(window!))
+      await settle()
+    })
+
+    it('a draft made elsewhere no kept draft was opened from opens in a window of its own', async () => {
+      const { app } = await openKept(keptDraft(null))
+      const [window] = composeWindows(app)
+      act(() => app.compose(`server-draft:${DRAFT}`))
+      await settle()
+      expect(composeWindows(app)).toHaveLength(2)
+      expect(front(app)).not.toBe(window)
+      expect(app.desk.getState().routes?.[front(app)!]).toBe(`server-draft:${DRAFT}`)
+    })
   })
 })

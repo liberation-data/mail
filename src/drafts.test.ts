@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { asWritten, closedDrafts, createDrafts, draftFromElsewhere, draftIdOf, draftRoute, isBlank, isDraft, liveDraft, memoryBackend, NotSavedYet, reopenDrafts, serverDraftOf, serverDraftRoute, serviceBackend, storageCopies, textHtml, textOf, triesBefore } from './drafts'
+import { asWritten, closedDrafts, createDrafts, draftFromElsewhere, draftIdOf, draftRoute, isBlank, isDraft, liveDraft, memoryBackend, NotSavedYet, reopenDrafts, sameDraftRoutes, serverDraftOf, serverDraftRoute, serviceBackend, storageCopies, textHtml, textOf, triesBefore } from './drafts'
 import { fromAccount } from './compose'
 import type { Draft, DraftBackend } from './drafts'
 import { createOutbox } from './outbox'
@@ -1132,6 +1132,17 @@ describe('drafts: made elsewhere (#43)', () => {
     expect(serverDraftOf(serverDraftRoute(id))).toBe(id)
     expect(serverDraftOf(draftRoute('d1'))).toBeNull()
     expect(serverDraftOf('server-draft:')).toBeNull()
+  })
+
+  it('a kept draft and the one made elsewhere it was opened from are one draft, either way round (#260)', () => {
+    const web = 'gmail:me@example.com:m:web1'
+    const list = [draft({ id: 'd1', server: web }), draft({ id: 'd2', bccFrom: 'gmail:me@example.com:m:web2' }), draft({ id: 'd3', server: null, bccFrom: '' })]
+    expect(sameDraftRoutes(serverDraftRoute(web), list)).toEqual([serverDraftRoute(web), draftRoute('d1')])
+    expect(sameDraftRoutes(draftRoute('d1'), list)).toEqual([draftRoute('d1'), serverDraftRoute(web)])
+    expect(sameDraftRoutes(serverDraftRoute('gmail:me@example.com:m:web2'), list)).toEqual([serverDraftRoute('gmail:me@example.com:m:web2'), draftRoute('d2')])
+    expect(sameDraftRoutes(draftRoute('d3'), list)).toEqual([draftRoute('d3')])
+    expect(sameDraftRoutes(serverDraftRoute('gmail:me@example.com:m:other'), list)).toEqual([serverDraftRoute('gmail:me@example.com:m:other')])
+    expect(sameDraftRoutes('new', list)).toEqual(['new'])
   })
 
   it('a plain-text body becomes the editor\'s paragraphs, every character escaped', () => {

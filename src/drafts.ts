@@ -481,7 +481,9 @@ export function createDrafts({
           return
         }
         // Shown unless a newer version is shown already (read since, on its way).
-        if (kept.rev >= (items.find(x => x.id === id)?.rev ?? 0)) put(kept)
+        // The service never gives back the draft made elsewhere it adopts (`server`): kept here, so Compose knows its
+        // window is that one's too (#260).
+        if (kept.rev >= (items.find(x => x.id === id)?.rev ?? 0)) put(draft.server && !kept.server ? { ...kept, server: draft.server } : kept)
       } else if (!pending.has(id) && !unanswered.has(id)) drop(id)
     })
     // Outside the chain (a step waiting on its own chain would wait for ever), and before a flush resolves.
@@ -692,6 +694,22 @@ export const draftIdOf = (route: string): string | null => (route.startsWith('dr
 /** The Compose route that opens a draft made elsewhere (#43), by its message's id. */
 export const serverDraftRoute = (messageId: string) => `server-draft:${messageId}`
 export const serverDraftOf = (route: string): string | null => (route.startsWith('server-draft:') ? route.slice(13) || null : null)
+
+/**
+ * The Compose routes that open the same draft as [route] (#260): a kept draft's, and that of the draft made elsewhere it
+ * was opened from (`server`, the one the service adopts, or `bccFrom` while its Bcc is still to be read), whichever of
+ * the two is asked for. Any other route: itself.
+ */
+export function sameDraftRoutes(route: string, list: readonly Draft[]): readonly string[] {
+  const id = draftIdOf(route)
+  if (id) {
+    const d = list.find(x => x.id === id)
+    return [route, ...[d?.server, d?.bccFrom].filter((x): x is string => Boolean(x)).map(serverDraftRoute)]
+  }
+  const elsewhere = serverDraftOf(route)
+  if (elsewhere) return [route, ...list.filter(d => d.server === elsewhere || d.bccFrom === elsewhere).map(d => draftRoute(d.id))]
+  return [route]
+}
 
 /** A tag as the service writes it (HtmlSafety: attributes in double quotes), with its name and attributes. */
 const TAG = /<\/?([a-z][a-z0-9]*)((?:\s+[a-z-]+(?:="[^"]*")?)*)\s*\/?>/gi
