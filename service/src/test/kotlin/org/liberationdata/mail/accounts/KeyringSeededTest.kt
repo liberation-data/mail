@@ -167,8 +167,10 @@ class KeyringSeededTest {
                 // Mostly one thing after another, and now and then the next meanwhile.
                 if (random.nextInt(4) > 0) presses.forEach { it.join(10_000); check(!it.isAlive) { "still at it, after $done" } }
                 Thread.sleep(random.nextInt(40).toLong())
-                // One being signed out of may be on its way off the list.
-                val says = accounts.all().filter { it.email !in leaving }
+                // One being signed out of may be on its way off the list. Who those are is read first: a sign-out
+                // ending while the accounts are read leaves it gone from leaving, though the accounts were read halfway.
+                val away = leaving.toSet()
+                val says = accounts.all().filter { it.email !in away }
                 check(says.none { it.state == "signed-out" }) { "signed out: $says, after $done" }
                 check(fake.asked.get() <= allowed) { "asked ${fake.asked.get()} times, not $allowed, after $done" }
                 check(!Files.exists(file)) { "kept in the file, after $done" }
