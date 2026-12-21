@@ -87,6 +87,58 @@ class PutOffTest {
         assertFalse(putOff.waits("a"))
     }
 
+    /**
+     * Each state a message can be in, by the steps that lead there, and how each event finds it: f it failed, b a round
+     * begins, h the server is heard from, w it came, r Get new mail, t a minute and five seconds go by. Then whether it
+     * waits, and how many minutes its last failure put it off for.
+     */
+    @Test
+    fun `each state, as each event finds it`() {
+        val cases = listOf(
+            "" to (false to 0L),
+            "f" to (true to 1L),
+            "f t" to (false to 1L),
+            // Failed, nothing heard since: tried again at once.
+            "f b" to (false to 1L),
+            // Failed, heard since: waits.
+            "f h b" to (true to 1L),
+            // Freed and failed again, nothing heard: the same failure, freed again each round.
+            "f b f" to (true to 1L),
+            "f b f b" to (false to 1L),
+            // Freed, the server heard, failed: its own, it waits its time (#277).
+            "f b h f" to (true to 2L),
+            "f b h f b" to (true to 2L),
+            "f b h f b b b" to (true to 2L),
+            "f b h f t t b" to (false to 2L),
+            "f b h f r" to (false to 2L),
+            // After that wait, a failure may be tried again as any other.
+            "f b h f t t h f b" to (false to 4L),
+            "f b h f t t f b" to (false to 2L),
+            // Freed and came: cleared, so the next failure starts afresh.
+            "f b w" to (false to 1L),
+            "f b h f w f" to (true to 1L),
+            "f b h f w f b" to (false to 1L),
+            // Never freed, the server heard, failed after its wait: tried again for nothing heard, as before.
+            "f h t f" to (true to 2L),
+            "f h t f b" to (false to 2L),
+        )
+        for ((steps, expected) in cases) {
+            var now = 1_000L
+            val putOff = PutOff { now }
+            var last = 0L
+            for (step in steps.split(" ").filter { it.isNotEmpty() }) when (step) {
+                "f" -> last = putOff.failed("a") / 60_000
+                "b" -> putOff.begin()
+                "h" -> putOff.answered()
+                "w" -> putOff.worked("a")
+                "r" -> putOff.retry()
+                "t" -> now += 65_000
+            }
+            assertEquals(expected, putOff.waits("a") to last, "after \"$steps\"")
+            if (steps.endsWith("w")) assertEquals(0, putOff.size, "after \"$steps\"")
+        }
+    }
+
     @Test
     fun `while nothing works, those that failed longest ago go first after those that haven't, and Get new mail tries all at once`() {
         listOf("a", "b", "c").forEach(putOff::failed)
