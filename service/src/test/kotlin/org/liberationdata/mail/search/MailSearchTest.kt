@@ -231,6 +231,16 @@ class MailSearchTest {
     }
 
     @Test
+    fun `with no words, pages hold each thread once, though a thread's latest message isn't the one that matches`() {
+        mail("r1", "revived", 500, ada, "A question")
+        mail("r2", "revived", 9000, bo, "An answer, much later")
+        val narrow = Narrow(from = setOf(ada))
+        val all = found("", narrow)
+        assertEquals(setOf("revived", "lunch", "bills"), all.toSet())
+        assertEquals(all, all.indices.flatMap { search.find(setOf(acct), "", narrow, 1, offset = it).map { f -> f.thread.id.substringAfterLast(':') } })
+    }
+
+    @Test
     fun `a message moved to a conversation of its own is found there`() {
         store.splitOff(Ids.message(acct, "a2"))
         val paid = search.find(setOf(acct), "paid", Narrow(from = setOf(bo)), 50).single()

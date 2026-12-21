@@ -4,7 +4,6 @@ import org.liberationdata.mail.store.AttachmentNode
 import org.liberationdata.mail.store.FileKind
 import org.liberationdata.mail.store.MailStore
 import org.liberationdata.mail.store.MessageNode
-import org.liberationdata.mail.store.PageCursor
 import org.liberationdata.mail.store.ThreadNode
 import org.liberationdata.mail.store.facts
 import org.liberationdata.mail.store.live
@@ -186,7 +185,8 @@ class MailSearch(
 
     /**
      * Newest first, with no words: read from the listed files when a kind is asked for, else from the messages for a
-     * sender or a date, else from the threads. No score but order.
+     * sender or a date (by each thread's newest matching one), else from the threads. No score but order: the order
+     * read, so a longer [limit] only adds to the end, and pages follow on.
      */
     private fun newest(accounts: Set<String>, narrow: Narrow, limit: Int): List<Found> {
         val matches = when {
@@ -194,7 +194,7 @@ class MailSearch(
             narrow.unread || narrow.flagged -> store.markedThreads(accounts, narrow.unread, narrow.flagged, limit).associateWith { setOf(it.latestMessageId.orEmpty()) }
             else -> emptyMap()
         }
-        return matches.entries.sortedWith { a, b -> PageCursor.NEWEST_FIRST.compare(a.key, b.key) }
+        return matches.entries
             .mapIndexed { i, (thread, messages) -> Found(thread, (matches.size - i).toDouble(), messages.first(), messages = messages) }
     }
 

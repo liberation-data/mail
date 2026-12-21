@@ -408,6 +408,28 @@ describe('Mail opens where it was left', () => {
     expect(listedNow()).toEqual(['in3', 'in4', 'in0'])
   })
 
+  it('a long list of results asks for the page after when it is scrolled near its end, and again after one that failed (issue #285)', async () => {
+    mail.push(...Array.from({ length: 60 }, (_, i) => ({ id: `gmail:${ADA}:t:old${i}`, place: 'archive', minute: 40 - i })))
+    const old = mail.map((_, i) => i).slice(-60)
+    await start()
+    findsInPages(old, [0])
+    await searchFor('hello')
+    await waitFor(() => expect(listedNow()).toHaveLength(60))
+    await settle()
+    // Long enough to scroll: nothing more is asked for until it is.
+    expect(searches()).toHaveLength(1)
+    const answering = vi.mocked(fetch).getMockImplementation()!
+    vi.mocked(fetch).mockImplementation(async (url, init) => (String(url).includes('after=') ? new Response('', { status: 500 }) : answering(url, init)))
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    fireEvent.scroll(screen.getByRole('listbox'))
+    await settle()
+    expect([searches().length, listedNow().length]).toEqual([2, 60])
+    vi.mocked(fetch).mockImplementation(answering)
+    fireEvent.scroll(screen.getByRole('listbox'))
+    await waitFor(() => expect(listedNow()).toHaveLength(61))
+    expect(listedNow().at(-1)).toBe('in0')
+  })
+
   it("a search's next page that comes after the words changed is dropped (issue #285)", async () => {
     await start()
     findsInPages([0, 1], [2, 3])
