@@ -426,6 +426,12 @@ describe('making an app password', () => {
       expect(IMAP_SERVICES[s].steps).toHaveLength(3)
       expect(IMAP_SERVICES[s].open).toMatch(/^Open /)
     }
+    // In the providers' own words (#219): Zoho's button opens App passwords itself; Apple's the account page.
+    expect(IMAP_SERVICES.zoho.steps.join(' ')).toContain('it opens at Security › App passwords')
+    expect(IMAP_SERVICES.zoho.steps.join(' ')).toContain('Generate New Password')
+    expect(IMAP_SERVICES.icloud.steps.join(' ')).toContain('Sign-In and Security, choose App-Specific Passwords')
+    expect(IMAP_SERVICES.icloud.steps.join(' ')).toContain('Generate an app-specific password')
+    for (const s of ['zoho', 'icloud'] as const) expect(IMAP_SERVICES[s].notes).toContain('With your address filled in, Mail signs in as soon as the password is pasted.')
     expect(IMAP_SERVICES.other.steps).toEqual([])
     expect(IMAP_SERVICES.other.notes).toHaveLength(1)
     expect(IMAP_SERVICES.other.open).toBeNull()

@@ -408,6 +408,9 @@ export const emptyImapForm = (service: ImapService): ImapForm => ({
   username: '',
 })
 
+/** Said under Zoho's and Apple's steps: a password pasted in the provider's own form (pastedAppPassword) signs in. */
+const PASTE_SIGNS_IN = 'With your address filled in, Mail signs in as soon as the password is pasted.'
+
 /**
  * How each service is named, and how its app password is made, in the providers' own words: numbered steps, then
  * notes, under the password field, with a button to the page where it is made. Few people know app passwords exist.
@@ -420,11 +423,12 @@ export const IMAP_SERVICES: Record<
     name: 'Zoho Mail',
     title: 'Add a Zoho Mail account',
     steps: [
-      'Open Zoho Accounts and go to Security › App passwords.',
-      'Choose Generate new password, name it Liberation Mail, and choose Generate.',
+      'Open Zoho Accounts, and sign in if Zoho asks: it opens at Security › App passwords.',
+      'Choose Generate New Password, name it Liberation Mail, and choose Generate.',
       'Copy the password (Zoho shows it only once) and paste it here.',
     ],
     notes: [
+      PASTE_SIGNS_IN,
       'Without two-factor authentication, use your Zoho password.',
       'Turn on IMAP first: in Zoho Mail, Settings › Mail accounts › your address › IMAP › IMAP access, then Save. Work accounts: your administrator may need to allow it.',
     ],
@@ -436,9 +440,9 @@ export const IMAP_SERVICES: Record<
     steps: [
       'Sign in at account.apple.com.',
       'In Sign-In and Security, choose App-Specific Passwords.',
-      'Choose Generate an app-specific password, name it Liberation Mail, and paste the password here.',
+      'Choose Generate an app-specific password, name it Liberation Mail, then copy the password and paste it here.',
     ],
-    notes: ['Your Apple Account needs two-factor authentication.'],
+    notes: [PASTE_SIGNS_IN, 'Your Apple Account needs two-factor authentication.'],
     open: 'Open Apple Account',
   },
   other: {
@@ -450,12 +454,38 @@ export const IMAP_SERVICES: Record<
   },
 }
 
-/** The page where [service]'s app password is made, opened in the browser; Zoho's at the chosen data centre. Null: none known. */
+/**
+ * The page where [service]'s app password is made, opened in the browser; null: none known. Zoho's is its App passwords
+ * page itself, at the chosen data centre, as Zoho Mail's help links it
+ * (https://www.zoho.com/mail/help/adminconsole/two-factor-authentication.html). Apple's is the account page: Apple's
+ * help (https://support.apple.com/102654) gives no address for Sign-In and Security › App-Specific Passwords.
+ */
 export function appPasswordPage(service: ImapService, region: ZohoRegion): string | null {
   if (service === 'zoho') return `https://accounts.zoho.${ZOHO_REGIONS.some(r => r.value === region) ? region : 'com'}/home#security/app_password`
   if (service === 'icloud') return 'https://account.apple.com/'
   return null
 }
+
+// Copying may add spaces, line ends or a typographic hyphen around the groups, which aren't part of the password.
+const GAP = '[\\s\\-\\u2010\\u2011\\u2012\\u2013]*'
+const APPLE_FORM = new RegExp(`^([a-z]{4})${GAP}([a-z]{4})${GAP}([a-z]{4})${GAP}([a-z]{4})$`)
+// Zoho shows its groups with spaces; a hyphen is no part of its form, and may be in a Zoho password of the person's own.
+const ZOHO_FORM = /^([a-z0-9]{4})\s*([a-z0-9]{4})\s*([a-z0-9]{4})$/i
+
+/**
+ * A password pasted in [service]'s own form, tidied of what copying adds; null for anything else, which is left as it
+ * was pasted. Apple's is four groups of four lowercase letters, kept as Apple shows it, xxxx-xxxx-xxxx-xxxx. Zoho's
+ * is 12 letters and digits, sometimes shown in groups, and entered "without any spaces", as Zoho Mail's help says.
+ */
+export function pastedAppPassword(service: ImapService, text: string): string | null {
+  const t = text.trim()
+  if (service === 'icloud') return APPLE_FORM.exec(t)?.slice(1).join('-') ?? null
+  if (service === 'zoho') return ZOHO_FORM.exec(t)?.slice(1).join('') ?? null
+  return null
+}
+
+/** Whether [email] is a whole address, such as name@example.com: a password pasted then signs in at once. */
+export const wholeAddress = (email: string): boolean => ADDRESS.test(email.trim())
 
 /** What an account is, in a word or two: Gmail, Zoho Mail, iCloud Mail, IMAP. */
 export const providerName = (a: Pick<AccountJson, 'provider' | 'service'>): string =>
