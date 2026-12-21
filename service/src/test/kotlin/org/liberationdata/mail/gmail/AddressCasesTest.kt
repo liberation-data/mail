@@ -1,0 +1,34 @@
+package org.liberationdata.mail.gmail
+
+import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
+import com.fasterxml.jackson.module.kotlin.readValue
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertTrue
+
+/**
+ * How a To or Cc field is read before a message goes, by the table Compose's own check reads too (src/addresses.ts,
+ * addresses.test.ts, #235): Compose says of an entry what the service would, before its window closes.
+ */
+class AddressCasesTest {
+    private data class Case(val field: String, val emails: List<String>, val bad: List<String>)
+    private data class Table(val about: String, val cases: List<Case>)
+
+    private val table: Table = jacksonObjectMapper().readValue(javaClass.getResource("/address-cases.json")!!)
+
+    @Test
+    fun `each field is read as the table says, who it goes to or the first entry that is not an address`() {
+        assertTrue(table.cases.size > 10)
+        for (case in table.cases) {
+            if (case.bad.isEmpty()) {
+                assertEquals(case.emails, Addresses.parse(case.field).map { it.email }, case.field)
+            } else {
+                val e = assertFailsWith<IllegalArgumentException>(case.field) { Addresses.parse(case.field) }
+                assertEquals("not an email address: ${case.bad.first()}", e.message, case.field)
+            }
+            // A draft's copy keeps the entries that are addresses alone.
+            assertEquals(case.emails, Addresses.lenient(case.field).map { it.email }, case.field)
+        }
+    }
+}
