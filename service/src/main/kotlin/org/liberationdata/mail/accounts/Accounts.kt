@@ -1098,7 +1098,7 @@ class Accounts(
         }
         addressBooks?.signedIn(entry.id)
         list.update { now -> if (now.any { it.email == email }) now.map { if (it.email == email) it.copy(imap = settings) else it } else now + entry }
-        if (store.account(entry.id) == null) store.saveAccount(AccountNode(id = entry.id, provider = "imap", email = email, subjectsJoined = true))
+        if (store.account(entry.id) == null) store.saveAccount(AccountNode(id = entry.id, provider = "imap", email = email, subjectsJoined = true, siblingsJoined = true))
         start(list.all().first { it.email == email })
         log("Signed in as $email (${Presets.label(settings)})")
         return all().first { it.id == entry.id }

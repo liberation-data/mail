@@ -71,6 +71,11 @@ data class AccountNode(
      * stored before replies without threading headers were joined by their subjects.
      */
     val subjectsJoined: Boolean? = null,
+    /**
+     * IMAP: its stored messages' conversations have been joined again once ([MailStore.joinStoredConversations]), for
+     * mail stored before replies to one message Mail doesn't hold were joined with each other (#286).
+     */
+    val siblingsJoined: Boolean? = null,
 )
 
 /**

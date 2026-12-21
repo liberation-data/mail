@@ -715,7 +715,8 @@ class MailStore(private val file: Path) : AutoCloseable {
 
     /**
      * Joins the conversation of each of [nodes]' threads with those of every thread holding a message related to it:
-     * the same Message-ID, one it answers or refers to, or one that answers or refers to it. The joined conversation
+     * the same Message-ID, one it answers or refers to, one that answers or refers to it, or one that answers or refers
+     * to a message it answers or refers to that isn't held (two replies to a message sent from elsewhere). The joined conversation
      * takes the smallest id of those it joins. Conversations are split only by the person ([splitOff]): a message deleted later leaves
      * its threads joined. The threads moved are published as changed ([Changes.Kind.CONTENT]). Call in a transaction, after the links are made.
      */
@@ -730,9 +731,25 @@ class MailStore(private val file: Path) : AutoCloseable {
         for (n in nodes) n.messageId?.let { pointing[it] }?.let { related.getValue(n.threadId) += it }
         val ids = related.values.flatten().distinct()
         val threadsOf = HashMap<String, MutableSet<String>>()  // Message-ID -> threads of messages that are it
-        for (batch in ids.chunked(500)) for (row in pairs(
-            "UNWIND \$ids AS id MATCH (m:Message)-[:IS]->(:MessageId {id: id}) RETURN {a: id, b: m.threadId}", batch,
-        )) threadsOf.getOrPut(row.first) { HashSet() } += row.second
+        fun threadsOf(ids: Collection<String>) {
+            for (batch in ids.toList().chunked(500)) for (row in pairs(
+                "UNWIND \$ids AS id MATCH (m:Message)-[:IS]->(:MessageId {id: id}) RETURN {a: id, b: m.threadId}", batch,
+            )) threadsOf.getOrPut(row.first) { HashSet() } += row.second
+        }
+        threadsOf(ids)
+        // A message answered or referred to that no message here is (sent from elsewhere, in a folder Mail doesn't sync,
+        // deleted, or not read yet: IMAP reads the Inbox before Sent) joins nothing by itself, so the messages that
+        // answer or refer to it are related to each other through it, as in JWZ's threading (#286). Gmail's threads
+        // hold such replies together by themselves; an IMAP message is a thread of its own.
+        val unheld = nodes.flatMap(::ancestorsOf).distinct().filter { it !in threadsOf }
+        if (unheld.isNotEmpty()) {
+            val siblings = HashMap<String, MutableSet<String>>()  // Message-ID not held -> Message-IDs that answer or refer to it
+            for (batch in unheld.chunked(500)) for (row in pairs(
+                "UNWIND \$ids AS id MATCH (i:MessageId)-[e]->(:MessageId {id: id}) WHERE type(e) IN ['REPLIES_TO', 'REFERS_TO'] RETURN {a: id, b: i.id}", batch,
+            )) siblings.getOrPut(row.first) { HashSet() } += row.second
+            for (n in nodes) for (a in ancestorsOf(n)) siblings[a]?.let { related.getValue(n.threadId) += it }
+            threadsOf(siblings.values.flatten().distinct().filter { it !in threadsOf })
+        }
         // Never across a split ([Splits]): a reply to a split-off message names the messages before it too.
         mergeThreads(related.map { (t, rel) -> rel.flatMap { threadsOf[it].orEmpty() }.filter { Splits.sideOf(it) == Splits.sideOf(t) }.toSet() + t })
     }
