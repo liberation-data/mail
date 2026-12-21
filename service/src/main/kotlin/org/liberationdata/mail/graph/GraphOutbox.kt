@@ -57,7 +57,7 @@ import java.time.Instant
  * session (up to 150 MB), not done here.
  */
 
-/** Sends as a Microsoft account through Graph's sendMail, the MIME Mail wrote; Graph files it in Sent Items. */
+/** Sends as a Microsoft account through Graph's sendMail, the MIME Mail wrote; Graph files it in Sent Items. Not with Bcc yet: [BCC_REFUSED] (#254). */
 class GraphOutbox(
     private val graph: GraphClient,
     private val store: MailStore,
@@ -81,6 +81,9 @@ class GraphOutbox(
     override fun send(account: String, request: SendRequest): String {
         val started = System.nanoTime()
         val recipients = request.recipients()
+        // Graph's documentation doesn't say that sendMail sends to a MIME message's Bcc header, and one report says it
+        // doesn't: sent so, they could be left out unseen. So a message with Bcc isn't sent from an Outlook account yet (#254).
+        if (recipients.bcc.isNotEmpty()) throw SendRefusedException(BCC_REFUSED)
         val files = filesOf(request.attachments)
         val total = files.sumOf { it.size }
         if (total > FILES_LIMIT) throw SendRefusedException(tooBig(total))
@@ -197,6 +200,9 @@ class GraphOutbox(
         "The files are ${megabytes(total)} together, and Mail can send ${megabytes(FILES_LIMIT)} of files at most from an Outlook account, so nothing was sent. Remove one, or send it from Outlook."
 
     companion object {
+        /** Why a message with Bcc isn't sent from an Outlook account. */
+        const val BCC_REFUSED = "Mail can't send to Bcc from an Outlook account yet, so nothing was sent. Move them to To or Cc, or send it from Outlook."
+
         /** The most a message may be as MIME: its base64, as sendMail takes it, inside Graph's 4 MB for one request. */
         const val MIME_LIMIT = 3_000_000L
 

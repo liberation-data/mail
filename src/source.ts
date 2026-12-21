@@ -685,6 +685,23 @@ export async function loadDraft(threadId: string, fetcher: typeof fetch = fetch)
   await loadBodies(threadId, fetcher)
 }
 
+/**
+ * The Bcc of a draft made elsewhere (#254), [messageId] as the store holds it, read from its server as it opens in
+ * Compose: the sync keeps no message's Bcc. Its addresses, as such a draft's To is given (empty: none); `gone` when its
+ * server no longer has it (changed or deleted elsewhere), null when it couldn't be asked now. Never throws.
+ */
+export async function draftBcc(messageId: string, fetcher: typeof fetch = fetch): Promise<string | 'gone' | null> {
+  try {
+    const res = await fetcher(`/api/messages/${encodeURIComponent(messageId)}/bcc`)
+    if (res.status === 404) return 'gone'
+    if (!res.ok) return null
+    const { bcc } = (await res.json()) as { bcc?: readonly PersonJson[] }
+    return Array.isArray(bcc) ? addresses(bcc) : null
+  } catch {
+    return null
+  }
+}
+
 /** What each message gets from its body: the text (the snippet stays when there is none) and the safe HTML. */
 export function bodyPatches(messages: readonly BodyJson[]): Map<string, Partial<Message>> {
   return new Map(
@@ -864,6 +881,8 @@ export function earlierMail(address: string, before: string, fetcher: typeof fet
 export interface Outgoing {
   readonly to: string
   readonly cc?: string
+  /** Who it goes to unseen (#254): the service never puts them in a header that anyone it goes to gets. */
+  readonly bcc?: string
   readonly subject: string
   readonly text: string
   readonly html: string

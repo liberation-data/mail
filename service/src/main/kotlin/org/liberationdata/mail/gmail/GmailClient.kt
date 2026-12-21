@@ -267,8 +267,8 @@ class GmailClient(
         return parseMessage(n)
     }
 
-    /** Whether message [id] has a [header] header (messages.get, metadata); null when it is gone. */
-    fun hasHeader(id: String, header: String): Boolean? {
+    /** Message [id]'s [header] header (messages.get, metadata), its lines joined; empty with none, null when the message is gone. */
+    fun header(id: String, header: String): String? {
         val q = query("format" to "metadata", "metadataHeaders" to header, "fields" to "id,threadId,payload(headers)")
         val n = try {
             get("/messages/${enc(id)}$q", GmailCall.MESSAGES_GET_METADATA, URGENT)
@@ -276,7 +276,7 @@ class GmailClient(
             if (e.status == 404) return null
             throw e
         }
-        return parseMessage(n).headers.containsKey(header.lowercase())
+        return parseMessage(n).headers[header.lowercase()].orEmpty()
     }
 
     /** A message's Message-ID and References headers, for a reply to it; null when it is gone. */

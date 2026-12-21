@@ -380,6 +380,12 @@ data class DraftNode(
      */
     val adopt: String? = null,
     /**
+     * The draft made elsewhere, by its message's store id, whose Bcc Compose hasn't read into this one yet (#254): the
+     * sync stores none, so Compose reads it as this draft opens again, and the uploader doesn't adopt until it has. ""
+     * once read, or none to read; null on a draft kept before #254, whose [adopt] is read in its place (#257).
+     */
+    val bccFrom: String? = null,
+    /**
      * What it says of the message it answers, noted as that one leaves the store under [inReplyTo] (deleted, or filed
      * on another device, which gives it a new id on IMAP): see [Answered]. The service's own, never the page's.
      * [answersMessageId] is null until then.
@@ -394,7 +400,7 @@ data class DraftNode(
     val pressedAt: Long? = null,
 ) {
     /** [SendNode.digestOf] what it says, as the message [sendId], from [from] if it names no account. */
-    fun sendDigest(sendId: String, from: String) = SendNode.digestOf(sendId, account ?: from, to, cc, subject, html, attachments)
+    fun sendDigest(sendId: String, from: String) = SendNode.digestOf(sendId, account ?: from, to, cc, subject, html, attachments, bcc)
 
     /** What was noted of the message it answers, once that one has gone. */
     fun answered(): Answered? = answersMessageId?.let { Answered(it, answersReferences.orEmpty(), answersThread) }
@@ -534,9 +540,12 @@ data class SendNode(
         fun isId(id: String) = ":s:" in id
 
         /** A hash of what the person can change in the message [sendId]: who it is from and goes to, its subject, body and files. */
-        fun digestOf(sendId: String, account: String, to: String, cc: String, subject: String, html: String, files: List<String> = emptyList()): String {
+        fun digestOf(sendId: String, account: String, to: String, cc: String, subject: String, html: String, files: List<String> = emptyList(), bcc: String = ""): String {
             val hash = java.security.MessageDigest.getInstance("SHA-256")
-            for (part in listOf(sendId, account, to.trim(), cc.trim(), subject, html) + files) hash.update("${part.length}:$part".toByteArray())
+            // A Bcc, when there is one (#254), is a part of its own, marked so no file's id can stand for it: a message
+            // without one hashes as before Mail sent Bcc, so a try kept then still matches.
+            val bccPart = bcc.trim().takeIf { it.isNotEmpty() }?.let { listOf("\u0000bcc:$it") }.orEmpty()
+            for (part in listOf(sendId, account, to.trim(), cc.trim(), subject, html) + files + bccPart) hash.update("${part.length}:$part".toByteArray())
             return hash.digest().joinToString("") { "%02x".format(it) }
         }
     }

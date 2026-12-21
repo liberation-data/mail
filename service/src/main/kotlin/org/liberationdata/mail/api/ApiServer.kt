@@ -133,6 +133,9 @@ import java.util.concurrent.TimeUnit
  *   GET /api/models[?check=1]           Mail's local models: whether Fornax4j runs on this computer (state, version) and
  *                                       each role's model (id, title, available, loaded); check=1 looks again first.
  *                                       Never the server's token or URL.
+ *   GET /api/messages/<id>/bcc          the Bcc of a draft made elsewhere (#254), read from its server now, as the sync
+ *                                       stores none: {bcc: [PersonJson]}. 404: not a draft of an account shown, or gone
+ *                                       from its server; 502: its server couldn't be asked
  *   GET /api/pictures/<hash>            a sender's picture (a BIMI logo, made safe: SvgSafety) as image/svg+xml, under a
  *                                       CSP that allows no script and no fetch; a message names its own by `picture`
  *   GET /api/preferences                the settings the service acts on ({ownRepliesRead, name, downloadAttachments,
@@ -258,6 +261,11 @@ data class DraftJson(
      */
     @get:com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
     val server: String? = null,
+    /**
+     * The draft made elsewhere whose Bcc Compose hasn't read into this one yet ([DraftNode.bccFrom], #254): "" for none.
+     * Given back so Compose reads it as the draft opens again: a draft kept before #254 gives its [DraftNode.adopt] (#257).
+     */
+    val bccFrom: String? = null,
 )
 /** A file to send: its name made safe, its type and `kind` ([FileKind]) as the service found them. */
 data class OutgoingJson(val id: String, val name: String, val type: String, val size: Long, val kind: String)
@@ -417,6 +425,18 @@ class ApiServer(
                 send(ex, 200, mapOf("thread" to t.id, "messages" to bodies(t)))
             }
             segments.size == 3 && segments[1] == "pictures" -> picture(ex, segments[2], shown)
+            // A draft made elsewhere's Bcc, read from its server as it opens in Compose (#254): the sync stores none.
+            segments.size == 4 && segments[1] == "messages" && segments[3] == "bcc" -> {
+                val m = store.messages(listOf(segments[2])).firstOrNull()?.takeIf { it.account in shown && Gmail.DRAFT in it.labelIds.orEmpty() }
+                    ?: return send(ex, 404, mapOf("error" to "no such draft"))
+                val bcc = try {
+                    accounts?.draftBcc(m) ?: return send(ex, 404, mapOf("error" to "no such draft"))
+                } catch (e: Exception) {
+                    log("Couldn't read a draft's Bcc (${e.javaClass.simpleName})")
+                    return send(ex, 502, mapOf("error" to "Mail couldn't ask ${accounts?.serviceOf(m.account) ?: "the mail server"} just now."))
+                }
+                send(ex, 200, mapOf("bcc" to bcc.map { PersonJson(it.email, it.name) }))
+            }
             segments.size == 3 && segments[1] == "invites" -> {
                 // An invitation it can't read is none: the message shows as it is, never with an error.
                 val id = segments[2]
@@ -794,6 +814,7 @@ class ApiServer(
                     id = rest, rev = given.rev, account = account, kind = given.kind, route = given.route.take(2048), threadId = given.threadId,
                     inReplyTo = given.inReplyTo, to = given.to, cc = given.cc, bcc = given.bcc, subject = given.subject, html = given.html,
                     attachments = given.attachments, sendId = given.sendId, open = given.open, modifiedAt = System.currentTimeMillis(), adopt = adopt,
+                    bccFrom = given.bccFrom?.take(2048),
                 )
                 // An Undo: sent on another device meanwhile, it must not come back to be sent again.
                 if (account != null && store.draftTombstone(rest)?.let { it.reason == DraftTombstoneNode.DISCARDED && given.rev > it.rev } == true) accounts?.lookForSentDraft(account, rest)
@@ -826,6 +847,7 @@ class ApiServer(
     private fun DraftNode.json() = DraftJson(
         id = id, rev = rev, account = account?.let(Ids::emailOf), kind = kind, route = route, threadId = threadId, inReplyTo = inReplyTo,
         to = to, cc = cc, bcc = bcc, subject = subject, html = html, attachments = attachments, sendId = sendId, open = open, modifiedAt = modifiedAt,
+        bccFrom = bccFrom ?: adopt.orEmpty(),
     )
 
     private fun OutgoingFileNode.json() = OutgoingJson(id, name, type, size, kind.json)
@@ -908,9 +930,9 @@ class ApiServer(
             return send(ex, 400, mapOf("error" to "Not a message Mail can send."))
         }
         // An answer to an invitation: the service writes it, from what the invitation says; the page gives only the choice.
-        if (asked.calendar != null || asked.calendarMethod != null || asked.calendarFile || (asked.invite != null && asked.attachments.isNotEmpty())) return send(ex, 400, mapOf("error" to "Not a message Mail can send."))
+        if (asked.calendar != null || asked.calendarMethod != null || asked.calendarFile || (asked.invite != null && (asked.attachments.isNotEmpty() || !asked.bcc.isNullOrBlank()))) return send(ex, 400, mapOf("error" to "Not a message Mail can send."))
         // A new invitation (#238): the service writes it too, from the meeting as the person set it; the page gives the guests in To.
-        if (asked.event != null && (asked.invite != null || asked.attachments.isNotEmpty() || asked.inReplyTo != null || asked.draft != null || !asked.cc.isNullOrBlank())) {
+        if (asked.event != null && (asked.invite != null || asked.attachments.isNotEmpty() || asked.inReplyTo != null || asked.draft != null || !asked.cc.isNullOrBlank() || !asked.bcc.isNullOrBlank())) {
             return send(ex, 400, mapOf("error" to "Not a message Mail can send."))
         }
         val inviting = asked.event?.let { event ->

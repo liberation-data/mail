@@ -67,10 +67,16 @@ interface DraftServer {
     fun remove(h: CopyHandle)
 
     /**
-     * The handle of a draft made elsewhere, stored as [message]; null when the server no longer has it, or it has a
-     * Bcc (which Mail's copy, made from what is stored, would drop).
+     * The handle of a draft made elsewhere, stored as [message]; null when the server no longer has it. Its Bcc isn't
+     * stored, so [DraftUploader] asks [bcc] before it adopts one: Mail's copy keeps those people only if its draft does.
      */
     fun adopt(message: MessageNode): CopyHandle?
+
+    /**
+     * The Bcc of a draft made elsewhere, stored as [message], read from the server now (#254): the sync stores no
+     * message's Bcc. Empty with none; null when the server no longer has it there.
+     */
+    fun bcc(message: MessageNode): List<org.liberationdata.mail.gmail.Address>?
 
     /** The provider id the sync stores the copy [h] under, if it is known. */
     fun storedAs(h: CopyHandle): String?

@@ -327,6 +327,7 @@ class GetNewMailTest {
             override fun replace(h: CopyHandle, m: CopyMessage) = create(m, h.messageId)
             override fun remove(h: CopyHandle) = Unit
             override fun adopt(message: MessageNode): CopyHandle? = null
+            override fun bcc(message: MessageNode): List<org.liberationdata.mail.gmail.Address>? = emptyList()
             override fun storedAs(h: CopyHandle): String? = null
         }
         val drafts = DraftUploader(acct, store, server, log = {})

@@ -16,6 +16,7 @@ import java.nio.file.Files
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /** When the uploader uploads (#43), and what a failure or a refused sign-in does: against a server in memory, on a made-up clock. */
@@ -83,8 +84,17 @@ class DraftUploaderTest {
             meanwhile()
             return adoptAs
         }
+        override fun bcc(message: MessageNode): List<org.liberationdata.mail.gmail.Address>? {
+            bccAsked++
+            return bccAs()
+        }
         override fun storedAs(h: CopyHandle): String? = h.message
     }
+
+    private var bccAsked = 0
+
+    /** The Bcc the server's draft made elsewhere holds (#254). */
+    private var bccAs: () -> List<org.liberationdata.mail.gmail.Address>? = { emptyList() }
 
     private val logged = mutableListOf<String>()
 
@@ -371,6 +381,82 @@ class DraftUploaderTest {
         assertEquals(3L, copy()!!.rev)
         // One copy of each draft.
         assertEquals(2, copies.size)
+    }
+
+    @Test
+    fun `a draft made elsewhere with a Bcc is adopted only by one that still goes to each of them, in any field (#254)`() {
+        val made = GmailMessage("m-web", "gt-web", listOf("DRAFT"), "s", 1000, 100, "text/plain", mapOf("from" to "me@example.com", "to" to "tess@example.org", "subject" to "From the web", "message-id" to "<web-1@mail.gmail.com>"))
+        store.saveFetched(acct, listOf(Mapping.parse(acct, made)))
+        val message = store.messagesOf(listOf(store.threads(acct, Place.DRAFTS, 10, null).single().id)).single().also { store.readForTest(it, acct) }
+        adoptAs = CopyHandle("r-web", "m-web", "<web-1@mail.gmail.com>")
+        copies["r-web"] = "From the web"
+        bccAs = { listOf(org.liberationdata.mail.gmail.Address("Boss@Example.com", "The Boss"), org.liberationdata.mail.gmail.Address("ana@example.com", null)) }
+        // Bcc to one of them only: not adopted, a copy of its own.
+        store.saveDraftIfNewer(DraftNode(id = id, rev = 1, account = acct, kind = "new", route = "new", to = "tess@example.org", bcc = "boss@example.com", subject = "From the web", html = "<p>v1</p>", modifiedAt = now, adopt = message.id))
+        now += 20_000
+        uploader.round()
+        assertEquals(listOf("create"), calls)
+        assertEquals(1, bccAsked)
+        assertEquals(1, store.threads(acct, Place.DRAFTS, 10, null).size)
+        // Another opened from it, still going to both (one moved to Cc, in another case): adopted.
+        val other = "d0000000-0000-4000-8000-000000000099"
+        calls.clear()
+        store.saveDraftIfNewer(DraftNode(id = other, rev = 1, account = acct, kind = "new", route = "new", to = "tess@example.org", cc = "ANA@example.com", bcc = "boss@example.com", subject = "From the web", html = "<p>v1</p>", modifiedAt = now, adopt = message.id))
+        now += 20_000
+        uploader.round()
+        assertEquals(listOf("adopt", "replace"), calls)
+        assertEquals("r-web", store.draftCopy(other, acct)!!.serverId)
+    }
+
+    @Test
+    fun `a draft made elsewhere whose Bcc can't be read now is neither adopted nor copied, and is tried again (#254)`() {
+        val made = GmailMessage("m-web", "gt-web", listOf("DRAFT"), "s", 1000, 100, "text/plain", mapOf("from" to "me@example.com", "to" to "tess@example.org", "subject" to "From the web", "message-id" to "<web-1@mail.gmail.com>"))
+        store.saveFetched(acct, listOf(Mapping.parse(acct, made)))
+        val message = store.messagesOf(listOf(store.threads(acct, Place.DRAFTS, 10, null).single().id)).single().also { store.readForTest(it, acct) }
+        adoptAs = CopyHandle("r-web", "m-web", "<web-1@mail.gmail.com>")
+        copies["r-web"] = "From the web"
+        bccAs = { throw java.io.IOException("no answer") }
+        store.saveDraftIfNewer(DraftNode(id = id, rev = 1, account = acct, kind = "new", route = "new", to = "tess@example.org", subject = "From the web", html = "<p>v1</p>", modifiedAt = now, adopt = message.id))
+        now += 20_000
+        runCatching { uploader.round() }
+        assertEquals(emptyList(), calls)
+        assertNull(copy())
+        bccAs = { emptyList() }
+        now += 60_000
+        uploader.round(all = true)
+        assertEquals(listOf("adopt", "replace"), calls)
+        assertEquals("r-web", copy()!!.serverId)
+    }
+
+    @Test
+    fun `a draft whose Compose hasn't read the Bcc of the one it was opened from is neither adopted nor copied until it has (#254)`() {
+        val made = GmailMessage("m-web", "gt-web", listOf("DRAFT"), "s", 1000, 100, "text/plain", mapOf("from" to "me@example.com", "to" to "tess@example.org", "subject" to "From the web", "message-id" to "<web-1@mail.gmail.com>"))
+        store.saveFetched(acct, listOf(Mapping.parse(acct, made)))
+        val message = store.messagesOf(listOf(store.threads(acct, Place.DRAFTS, 10, null).single().id)).single().also { store.readForTest(it, acct) }
+        adoptAs = CopyHandle("r-web", "m-web", "<web-1@mail.gmail.com>")
+        copies["r-web"] = "From the web"
+        bccAs = { listOf(org.liberationdata.mail.gmail.Address("boss@example.com", null)) }
+        store.saveDraftIfNewer(DraftNode(id = id, rev = 1, account = acct, kind = "new", route = "new", to = "tess@example.org", subject = "From the web", html = "<p>v1</p>", modifiedAt = now, adopt = message.id, bccFrom = message.id))
+        now += 60_000
+        uploader.round()
+        uploader.round(all = true)
+        assertEquals(emptyList(), calls)
+        assertEquals(0, bccAsked)
+        assertNull(copy())
+        // Read, the Bcc kept: adopted.
+        store.saveDraftIfNewer(DraftNode(id = id, rev = 2, account = acct, kind = "new", route = "new", to = "tess@example.org", bcc = "boss@example.com", subject = "From the web", html = "<p>v1</p>", modifiedAt = now, adopt = message.id, bccFrom = ""))
+        now += 20_000
+        uploader.round()
+        assertEquals(listOf("adopt", "replace"), calls)
+        assertEquals("r-web", copy()!!.serverId)
+    }
+
+    @Test
+    fun `a draft whose one made elsewhere has gone is copied though Compose never read its Bcc (#254)`() {
+        store.saveDraftIfNewer(DraftNode(id = id, rev = 1, account = acct, kind = "new", route = "new", to = "tess@example.org", subject = "From the web", html = "<p>v1</p>", modifiedAt = now, adopt = Ids.message(acct, "gone"), bccFrom = Ids.message(acct, "gone")))
+        now += 20_000
+        uploader.round()
+        assertEquals(listOf("create"), calls)
     }
 
     @Test

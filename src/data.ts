@@ -105,9 +105,10 @@ export interface Message {
   /**
    * Such a draft's own subject ('' for none) and addresses, as Compose opens it: the thread's subject is its
    * conversation's, or "(no subject)", and in `to` the account's own addresses are ME, as is no one. `answers`: the
-   * message it is a reply to and that message's thread, by their ids, when its own account holds it.
+   * message it is a reply to and that message's thread, by their ids, when its own account holds it. `bcc` only in the
+   * made-up mail: real mail's is read from its server as it opens (`draftBcc`, #254), as the sync keeps none.
    */
-  readonly written?: { readonly subject: string; readonly to: string; readonly cc: string; readonly answers?: { readonly id: string; readonly thread: string } }
+  readonly written?: { readonly subject: string; readonly to: string; readonly cc: string; readonly bcc?: string; readonly answers?: { readonly id: string; readonly thread: string } }
 }
 
 export interface Thread {

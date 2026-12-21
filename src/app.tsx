@@ -36,7 +36,8 @@ import { DOWNLOAD_CHOICES, setDownloadChoice, useDownloadChoice } from './attach
 import type { DownloadChoice } from './attachments'
 import { useCanUndo } from './store'
 import { modelDoes } from './models'
-import { archiveKey, attachKey, Commands, isEditing, MODELS, SEND_KEY, setPictureLookups } from './ui'
+import { archiveKey, attachKey, BCC_KEY, Commands, isEditing, MODELS, SEND_KEY, setPictureLookups } from './ui'
+import { bccFieldShown, useBccFields } from './bccField'
 import { openedElsewhere, originalRoute, outbox, setComposeOpener, takenBack, tellCameBack } from './outbox'
 import { draftIdOf, drafts, reopenDrafts, serverDraftOf } from './drafts'
 import { letFilesFall, sendFiles } from './sendFiles'
@@ -222,7 +223,7 @@ const CLOSE_KEY = parseShortcut('mod+w')
  * conversations below, Flag and Mark as unread to go back and forth, and Send to press Send again in the window
  * that comes in front once it has gone. Undo repeats, as everywhere.
  */
-const ONCE_KEYS = [CLOSE_KEY, ...['mod+m', 'mod+n', 'mod+alt+n', 'mod+shift+l', 'mod+shift+m', archiveKey(), attachKey(), SEND_KEY].map(parseShortcut)]
+const ONCE_KEYS = [CLOSE_KEY, ...['mod+m', 'mod+n', 'mod+alt+n', 'mod+shift+l', 'mod+shift+m', archiveKey(), attachKey(), SEND_KEY, BCC_KEY].map(parseShortcut)]
 /** Move to Trash's keys: Ctrl+Backspace, and either alone in the list. In a text field they are the field's, and repeat. */
 const TRASH_KEYS = ['Backspace', 'Delete']
 const actsOnce = (e: KeyboardEvent) => (TRASH_KEYS.includes(e.key) ? !isEditing() : ONCE_KEYS.some(k => matchesShortcut(e, k)))
@@ -265,6 +266,8 @@ function useMenusFollowFocus() {
 
 function MailMenuBar() {
   useMenusFollowFocus()
+  // View › Show Bcc field's tick, as the window in front's field shows or hides.
+  useBccFields()
   // A file dropped beside a message being written, which takes it.
   useEffect(() => letFilesFall(window), [])
   useShortcuts(OLDER_KEYS)
@@ -329,6 +332,10 @@ function MailMenuBar() {
       items: [
         menuCommand('Show unread only', Commands.unreadOnly, { shortcut: 'mod+shift+u' }),
         menuCommand('Media', Commands.showMedia, { shortcut: 'mod+alt+t' }),
+        menuSeparator(),
+        // As Apple Mail's View › Bcc Address Field (#254): answered by the message being written, in front, ticked while
+        // its Bcc field shows. Off while that field holds someone: hiding it would hide who the message goes to.
+        menuCommand('Show Bcc field', Commands.bccField, { shortcut: BCC_KEY, checked: () => bccFieldShown(focusedId(desk.getState())) }),
         menuSeparator(),
         menuCommand('Expand all messages', Commands.expandAll, { shortcut: 'mod+alt+arrowright' }),
         menuCommand('Collapse all messages', Commands.collapseAll, { shortcut: 'mod+alt+arrowleft' }),

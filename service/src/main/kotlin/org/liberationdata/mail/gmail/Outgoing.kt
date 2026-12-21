@@ -39,7 +39,13 @@ data class OutgoingMessage(
     val messageId: String? = null,
     /** Sent through Gmail, which gives a message another Message-ID (#151): the send id, in [Outgoing.SEND_ID], to find it by. */
     val sendId: String? = null,
-    /** Only a draft's copy in the account's Drafts (#43) carries Bcc: a message sent never shows it. */
+    /**
+     * Who it goes to unseen (#254). Written as a Bcc header only where nobody it goes to can read it: a draft's copy in the
+     * account's Drafts (#43); a message handed to Gmail or Outlook, which take its recipients from its headers and take the
+     * Bcc header out of what they deliver, keeping it in the sender's own copy in Sent; and the copy an IMAP account's Sent
+     * is given ([Outgoing.written] with `bcc` true). What goes over SMTP never carries it (`bcc` false): there the Bcc
+     * people are the envelope's alone, as for every SMTP client.
+     */
     val bcc: List<Address> = emptyList(),
     /** A draft's copy (#43): it may have no one to go to yet. */
     val draft: Boolean = false,
@@ -115,13 +121,13 @@ object Outgoing {
     fun draftMessageId(from: String): String = "<d-${UUID.randomUUID()}.mail@${from.substringAfter('@')}>"
 
     /** The message as RFC 5322 text, CRLF line ends: one without files. [boundary] and [date] are fixed by tests; made up otherwise. */
-    fun rfc5322(m: OutgoingMessage, date: ZonedDateTime = ZonedDateTime.now(), boundary: String = "mail-" + UUID.randomUUID()): String {
+    fun rfc5322(m: OutgoingMessage, date: ZonedDateTime = ZonedDateTime.now(), boundary: String = "mail-" + UUID.randomUUID(), bcc: Boolean = true): String {
         require(m.files.isEmpty()) { "a message with files is written by written()" }
         if (m.calendarFile) {
             val outer = "files-$boundary"
-            return headers(m, date, mixedType(outer)) + "--$outer\r\nContent-Type: ${alternativeType(boundary)}\r\n\r\n" + alternative(m, boundary) + icsFile(m, outer) + "--$outer--\r\n"
+            return headers(m, date, mixedType(outer), bcc) + "--$outer\r\nContent-Type: ${alternativeType(boundary)}\r\n\r\n" + alternative(m, boundary) + icsFile(m, outer) + "--$outer--\r\n"
         }
-        return headers(m, date, alternativeType(boundary)) + alternative(m, boundary)
+        return headers(m, date, alternativeType(boundary), bcc) + alternative(m, boundary)
     }
 
     private fun mixedType(outer: String) = "multipart/mixed; boundary=\"$outer\""
@@ -142,13 +148,16 @@ object Outgoing {
      * do; a short plain ASCII name is written as it is in both. Its type is Mail's own ([org.liberationdata.mail.store.FileKind.typeOf]):
      * text that isn't UTF-8, or a message kept as a file (which RFC 2046 doesn't let be base64), goes as plain bytes, so
      * nothing on the way converts it; its name still says what it is.
+     *
+     * [bcc]: whether [OutgoingMessage.bcc] is written as a header. False for what goes over SMTP, whose Bcc people are
+     * the envelope's alone; otherwise the same bytes, so the two differ by that header only.
      */
-    fun written(m: OutgoingMessage, date: ZonedDateTime = ZonedDateTime.now(), boundary: String = "mail-" + UUID.randomUUID()): WrittenMail {
+    fun written(m: OutgoingMessage, date: ZonedDateTime = ZonedDateTime.now(), boundary: String = "mail-" + UUID.randomUUID(), bcc: Boolean = true): WrittenMail {
         fun bytes(s: String) = s.toByteArray(StandardCharsets.UTF_8)
-        if (m.files.isEmpty() && !m.calendarFile) return WrittenMail(bytes(headers(m, date, alternativeType(boundary))), listOf(bytes(alternative(m, boundary))))
+        if (m.files.isEmpty() && !m.calendarFile) return WrittenMail(bytes(headers(m, date, alternativeType(boundary), bcc)), listOf(bytes(alternative(m, boundary))))
         val outer = "files-$boundary"
         return WrittenMail(
-            bytes(headers(m, date, mixedType(outer))),
+            bytes(headers(m, date, mixedType(outer), bcc)),
             buildList {
                 add(bytes("--$outer\r\nContent-Type: ${alternativeType(boundary)}\r\n\r\n" + alternative(m, boundary) + icsFile(m, outer)))
                 for (f in m.files) {
@@ -192,16 +201,15 @@ object Outgoing {
     }
 
     /** The header lines and the empty line after them, with [contentType] the whole message's. */
-    private fun headers(m: OutgoingMessage, date: ZonedDateTime, contentType: String): String {
-        require(m.draft || m.to.isNotEmpty() || m.cc.isNotEmpty()) { "a message needs someone to go to" }
-        require(m.draft || m.bcc.isEmpty()) { "only a draft keeps Bcc" }
+    private fun headers(m: OutgoingMessage, date: ZonedDateTime, contentType: String, bcc: Boolean): String {
+        require(m.draft || m.to.isNotEmpty() || m.cc.isNotEmpty() || m.bcc.isNotEmpty()) { "a message needs someone to go to" }
         // Checked here too, so no caller can put a line break or a second address into From, To, Cc or Bcc.
         (listOf(m.from) + m.to + m.cc + m.bcc).forEach { require(Addresses.valid(it.email)) { "not an email address: ${it.email}" } }
         val headers = buildList {
             add("From: ${address(m.from)}")
             if (m.to.isNotEmpty()) add("To: ${m.to.joinToString(",\r\n ") { address(it) }}")
             if (m.cc.isNotEmpty()) add("Cc: ${m.cc.joinToString(",\r\n ") { address(it) }}")
-            if (m.bcc.isNotEmpty()) add("Bcc: ${m.bcc.joinToString(",\r\n ") { address(it) }}")
+            if (bcc && m.bcc.isNotEmpty()) add("Bcc: ${m.bcc.joinToString(",\r\n ") { address(it) }}")
             add("Subject: ${words(m.subject)}")
             add("Date: ${RFC_1123.format(date)}")
             m.messageId?.let { messageId(it) }?.let { add("Message-ID: $it") }

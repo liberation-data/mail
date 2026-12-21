@@ -10,6 +10,7 @@ import jakarta.mail.internet.InternetAddress
 import jakarta.mail.internet.MimeMessage
 import org.liberationdata.mail.drafts.DraftUploader
 import org.liberationdata.mail.drafts.readForTest
+import org.liberationdata.mail.gmail.Address
 import org.liberationdata.mail.gmail.Look
 import org.liberationdata.mail.gmail.Ids
 import org.liberationdata.mail.gmail.withThreading
@@ -353,7 +354,7 @@ class ImapDraftsTest {
     }
 
     @Test
-    fun `a draft made elsewhere holding what Mail's copy can't (a Bcc, a file, a reply's headers) isn't replaced, both are kept`() {
+    fun `a draft made elsewhere holding what Mail's copy can't (a Bcc this one doesn't hold, a file, a reply's headers) isn't replaced, both are kept`() {
         elsewhere("With a Bcc", "<phone-bcc@example.com>", bcc = "boss@example.com")
         elsewhere("With a file", "<phone-file@example.com>", file = true)
         elsewhere("A reply", "<phone-reply@example.com>", replyTo = "<earlier@example.com>")
@@ -371,6 +372,22 @@ class ImapDraftsTest {
             drafts().map { it.mimeMessage.subject }.toSet(),
         )
         assertEquals(3, store.threads(acct, Place.DRAFTS, 10, null).size)
+    }
+
+    @Test
+    fun `a draft made elsewhere with a Bcc is read from the server as the page asks, and adopted by one still holding it, its copy keeping it (#254)`() {
+        elsewhere("With a Bcc", "<phone-bcc@example.com>", bcc = "The Boss <boss@example.com>, ana@example.com")
+        sync()
+        val m = store.messagesOf(listOf(store.threads(acct, Place.DRAFTS, 10, null).single().id)).single().also { store.readForTest(it, acct) }
+        assertEquals(listOf(Address("boss@example.com", "The Boss"), Address("ana@example.com", null)), uploader().bccOf(m))
+        store.saveDraftIfNewer(DraftNode(id = id, rev = 1, account = acct, kind = "new", route = "new", to = "tess@example.com", bcc = "boss@example.com, ana@example.com", subject = "With a Bcc, edited", html = "<p>edited</p>", open = true, modifiedAt = 0, adopt = m.id))
+        uploader().round(all = true)
+        val copy = drafts().single().mimeMessage
+        assertEquals("With a Bcc, edited", copy.subject)
+        assertEquals(listOf("boss@example.com", "ana@example.com"), copy.getRecipients(Message.RecipientType.BCC).map { (it as InternetAddress).address })
+        assertTrue(store.threads(acct, Place.DRAFTS, 10, null).isEmpty())
+        // Gone from the server: nothing to read.
+        assertNull(uploader().bccOf(m))
     }
 
     @Test

@@ -34,6 +34,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /** Sending from a Microsoft account (#217), each message once, against a made-up Graph: nothing here reaches Microsoft, and no mail is sent. */
@@ -103,6 +104,19 @@ class GraphOutboxTest {
         assertTrue(again.already)
         assertEquals(1, ms.sent.size)
         assertEquals(1, ms.requests.count { it == "POST /me/sendMail" })
+    }
+
+    @Test
+    fun `a message with Bcc isn't sent from an Outlook account yet, in words, and nothing goes (#254)`() {
+        sync()
+        val e = assertFailsWith<SendRefusedException> { outbox().deliver(acct, hello().copy(bcc = "boss@example.com")) }
+        assertEquals(GraphOutbox.BCC_REFUSED, e.message)
+        assertTrue(ms.sent.isEmpty())
+        assertEquals(0, ms.requests.count { it == "POST /me/sendMail" })
+        // Bcc emptied (commas alone are no one), it goes.
+        outbox().deliver(acct, hello().copy(bcc = " , "))
+        assertEquals(1, ms.sent.size)
+        assertNull(ms.sent.single().getHeader("Bcc"))
     }
 
     @Test

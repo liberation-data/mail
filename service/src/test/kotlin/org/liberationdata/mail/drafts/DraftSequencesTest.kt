@@ -140,6 +140,11 @@ class DraftSequencesTest {
             call("remove ${h.id}", elsewhere = false) { held()?.let { drafts.remove(it.id) } }
         }
 
+        // Drafts made elsewhere here hold no Bcc; asked as a server is, so it may fail as one.
+        override fun bcc(message: MessageNode) = call("bcc ${message.providerId}", elsewhere = false) {
+            drafts.values.firstOrNull { it.message == message.providerId }?.let { emptyList<org.liberationdata.mail.gmail.Address>() }
+        }
+
         override fun adopt(message: MessageNode) = call("adopt ${message.providerId}", elsewhere = false) {
             drafts.values.firstOrNull { it.message == message.providerId }?.let { held ->
                 asked += held.message

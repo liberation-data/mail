@@ -190,9 +190,9 @@ class GmailDraftsTest {
         return OnceOutbox(g, g::findSent)
     }
 
-    private fun save(rev: Long, subject: String = "Plans", open: Boolean = false, draftId: String = id, adopt: String? = null, sendId: String? = null) = store.saveDraftIfNewer(
+    private fun save(rev: Long, subject: String = "Plans", open: Boolean = false, draftId: String = id, adopt: String? = null, sendId: String? = null, bcc: String = "boss@example.com") = store.saveDraftIfNewer(
         DraftNode(
-            id = draftId, rev = rev, account = acct, kind = "new", route = "new", to = "tess@example.org", bcc = "boss@example.com", subject = subject,
+            id = draftId, rev = rev, account = acct, kind = "new", route = "new", to = "tess@example.org", bcc = bcc, subject = subject,
             html = "<p>Draft $rev</p>", open = open, modifiedAt = 0, adopt = adopt, sendId = sendId,
         ),
     )
@@ -680,18 +680,49 @@ class GmailDraftsTest {
         assertNull(copy())
     }
 
-    @Test
-    fun `a Gmail draft made elsewhere with a Bcc isn't replaced by a copy without it, both are kept`() {
-        drafts["r-web"] = "m-web" to "Message-ID: <web-2@mail.gmail.com>\r\nBcc: boss@example.com\r\nSubject: From the web\r\n"
+    /** A draft made in Gmail on the web Bcc'd to boss@example.com, stored and read, and one here opened from it holding [bcc]. */
+    private fun bccElsewhere(bcc: String) {
+        drafts["r-web"] = "m-web" to "Message-ID: <web-2@mail.gmail.com>\r\nBcc: The Boss <boss@example.com>\r\nSubject: From the web\r\n"
         val made = GmailMessage("m-web", "gt-web", listOf("DRAFT"), "s", 1000, 100, "text/plain", mapOf("from" to "me@example.com", "subject" to "From the web", "message-id" to "<web-2@mail.gmail.com>"))
         store.saveFetched(acct, listOf(Mapping.parse(acct, made)))
         val message = store.messagesOf(listOf(store.threads(acct, Place.DRAFTS, 10, null).single().id)).single().also { store.readForTest(it, acct) }
-        save(1, subject = "From the web, edited", adopt = message.id, open = true)
+        save(1, subject = "From the web, edited", adopt = message.id, open = true, bcc = bcc)
+    }
+
+    @Test
+    fun `a Gmail draft made elsewhere with a Bcc this one still holds is adopted, its copy keeping the Bcc (#254)`() {
+        bccElsewhere("boss@example.com")
+        uploader().round(all = true)
+        assertEquals(listOf("PUT /drafts/r-web"), writes())
+        assertTrue("\r\nBcc: boss@example.com\r\n" in drafts.getValue("r-web").second)
+        assertTrue("\r\nSubject: From the web, edited\r\n" in drafts.getValue("r-web").second)
+        assertEquals("r-web", copy()!!.serverId)
+        assertTrue(store.threads(acct, Place.DRAFTS, 10, null).isEmpty())
+    }
+
+    @Test
+    fun `a Gmail draft made elsewhere Bcc'd to someone this one no longer is isn't replaced, both are kept (#254)`() {
+        bccElsewhere("ana@example.com")
         uploader().round(all = true)
         assertEquals(listOf("POST /drafts"), writes())
-        assertTrue("\r\nBcc: boss@example.com\r\n" in drafts.getValue("r-web").second)
+        assertTrue("\r\nBcc: The Boss <boss@example.com>\r\n" in drafts.getValue("r-web").second)
         assertEquals(1, store.threads(acct, Place.DRAFTS, 10, null).size)
         assertNotEquals("r-web", copy()!!.serverId)
+    }
+
+    @Test
+    fun `a Gmail draft made elsewhere has its Bcc read from Gmail, as the page asks as it opens it (#254)`() {
+        bccElsewhere("")
+        val m = store.messages(listOf(Ids.message(acct, "m-web"))).single()
+        assertEquals(listOf(Address("boss@example.com", "The Boss")), uploader().bccOf(m))
+        drafts["r-web"] = "m-web" to "Message-ID: <web-2@mail.gmail.com>\r\nSubject: From the web\r\n"
+        assertEquals(emptyList(), uploader().bccOf(m))
+        drafts.remove("r-web")
+        assertNull(uploader().bccOf(m))
+        // Only the account's own drafts: never a message of another, nor one not a draft.
+        assertNull(uploader().bccOf(m.copy(labelIds = listOf("SENT"))))
+        assertNull(uploader().bccOf(m.copy(account = "gmail:other@example.com")))
+        assertTrue(writes().isEmpty())
     }
 
     /** A draft made in Gmail on the web as [made] (multipart/alternative), stored, and one here opened from it: its draft id. */

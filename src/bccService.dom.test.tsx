@@ -1,0 +1,273 @@
+// @vitest-environment happy-dom
+import { StrictMode } from 'react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { ThreadJson } from './source'
+
+/*
+ * A draft made elsewhere with Bcc people, on real mail's path, against a made-up service (#254): the sync keeps no Bcc,
+ * so Compose reads it from the server as the draft opens, shows it, and sends nothing until it has it.
+ */
+
+const ADA = 'ada@example.org'
+const THREAD = `gmail:${ADA}:t:9`
+const DRAFT = `gmail:${ADA}:m:web`
+
+describe('a draft made elsewhere with Bcc, with the service', () => {
+  /** What GET …/bcc answers: the people, a status, or a wait. */
+  let bcc: { people?: { email: string; name: string | null }[]; status?: number; held?: Promise<void> }
+  let asked: string[]
+  /** The drafts the made-up service keeps, as it gives them back: never `server`, as the service doesn't. */
+  let kept: Record<string, Record<string, unknown>>
+  /** Each draft saved, as the page sent it. */
+  let saved: Record<string, unknown>[]
+  const thread = (): ThreadJson => {
+    const from = { email: ADA, name: 'Ada' }
+    const to = [{ email: 'tess@example.org', name: null }]
+    const at = '2026-12-19T08:00:00Z'
+    return {
+      id: THREAD, subject: 'Plans', mailbox: 'drafts', quiet: null, unread: false, flagged: false, hasAttachments: false, messageCount: 1, account: ADA, conversation: THREAD,
+      latest: { id: DRAFT, from, to, at, snippet: 'Hi Tess' },
+      messages: [{ id: DRAFT, from, to, cc: [], at, snippet: 'Hi Tess', subject: 'Plans', hasAttachments: false, draft: true } as ThreadJson['messages'][number]],
+    }
+  }
+  beforeEach(() => {
+    vi.stubEnv('VITE_MAIL_SOURCE', 'service')
+    localStorage.clear()
+    bcc = { people: [{ email: 'boss@example.com', name: 'Boss' }] }
+    asked = []
+    kept = {}
+    saved = []
+    vi.stubGlobal('EventSource', class { addEventListener() {} close() {} })
+    vi.stubGlobal('fetch', vi.fn(async (input: string, init?: RequestInit) => {
+      const url = decodeURIComponent(input)
+      asked.push(`${init?.method ?? 'GET'} ${url}`)
+      if (url === '/api/accounts') return Response.json({ accounts: [{ id: `gmail:${ADA}`, email: ADA, name: null, state: 'signed-in' }], canSignIn: true, signIn: null })
+      if (url.startsWith('/api/threads?ids=')) return Response.json({ me: ADA, mine: [ADA], threads: [thread()], next: null })
+      if (url.startsWith('/api/threads?')) return Response.json({ me: ADA, mine: [ADA], threads: url.includes('place=drafts') ? [thread()] : [], next: null, total: 1, totals: {} })
+      if (url.endsWith('/bodies')) return Response.json({ messages: [{ id: DRAFT, text: 'Hi Tess', html: null, remoteImages: false, fetched: true }] })
+      if (url === `/api/messages/${DRAFT}/bcc`) {
+        await bcc.held
+        if (bcc.status) return Response.json({ error: 'no' }, { status: bcc.status })
+        return Response.json({ bcc: bcc.people })
+      }
+      if (url === '/api/drafts') return Response.json({ drafts: Object.values(kept) })
+      if (url.startsWith('/api/drafts/') && init?.method === 'PUT') {
+        const d = JSON.parse(String(init.body)) as Record<string, unknown>
+        saved.push(d)
+        const { server: _, ...rest } = d
+        kept[String(d.id)] = { ...rest, bccFrom: d.bccFrom || null, modifiedAt: Date.now() }
+        return Response.json(kept[String(d.id)])
+      }
+      if (url.startsWith('/api/drafts')) return Response.json({})
+      return new Response('{}', { status: 404 })
+    }))
+  })
+  afterEach(() => {
+    cleanup()
+    vi.unstubAllGlobals()
+    vi.unstubAllEnvs()
+  })
+  const settle = (ms = 60) => act(() => new Promise(r => setTimeout(r, ms)))
+  const openDraft = async () => {
+    vi.resetModules()
+    const { loadFromService } = await import('./source')
+    const app = await import('./app')
+    const { outbox } = await import('./outbox')
+    render(<StrictMode><app.App /></StrictMode>)
+    await act(async () => void (await loadFromService()))
+    act(() => {
+      const id = app.desk.openInstance('compose', { route: `server-draft:${DRAFT}` })
+      app.desk.setRoute(id, `server-draft:${DRAFT}`)
+    })
+    await settle()
+    const open = (route: string) => {
+      let id = ''
+      act(() => {
+        id = app.desk.openInstance('compose', { route })
+        app.desk.setRoute(id, route)
+      })
+      return id
+    }
+    const close = () => act(() => {
+      for (const w of [...app.desk.getState().stack]) if (w.startsWith('compose')) app.desk.close(w)
+    })
+    return { form: () => document.querySelector<HTMLElement>('form.compose')!, outbox, open, close }
+  }
+  /** A kept draft, as the service gives it back, opened from a draft made elsewhere that names it in `bccFrom`. */
+  const keptDraft = (bccFrom: string | null) => ({
+    id: 'd-0000000000000001', rev: 2, account: ADA, kind: 'new', route: 'new', threadId: null, inReplyTo: null, to: 'tess@example.org', cc: '', bcc: '',
+    subject: 'Plans', html: '<p>Hi Tess</p>', attachments: [], sendId: null, open: false, modifiedAt: 1, bccFrom,
+  })
+  /** The app started with [draft] kept, then it opened from Drafts. */
+  const openKept = async (draft: Record<string, unknown>) => {
+    kept[String(draft.id)] = draft
+    // As at a start: the drafts are read again, not taken as read by an earlier test's app.
+    delete (globalThis as { mailDraftsReopened?: unknown }).mailDraftsReopened
+    vi.resetModules()
+    const { loadFromService } = await import('./source')
+    const app = await import('./app')
+    const { outbox } = await import('./outbox')
+    render(<StrictMode><app.App /></StrictMode>)
+    await act(async () => void (await loadFromService()))
+    await act(async () => void (await app.restoreDrafts()))
+    act(() => {
+      const id = app.desk.openInstance('compose', { route: `draft:${String(draft.id)}` })
+      app.desk.setRoute(id, `draft:${String(draft.id)}`)
+    })
+    await settle()
+    return { form: () => document.querySelector<HTMLElement>('form.compose')!, outbox }
+  }
+  const bccField = (form: HTMLElement) => within(form).queryByLabelText<HTMLInputElement>('Bcc')
+
+  it('reads its Bcc from the server as it opens, shows it, and sends to them', async () => {
+    const { form, outbox } = await openDraft()
+    expect(asked).toContain(`GET /api/messages/${DRAFT}/bcc`)
+    expect(within(form()).getByLabelText<HTMLInputElement>('To').value).toBe('tess@example.org')
+    expect(bccField(form())!.value).toBe('boss@example.com')
+    fireEvent.submit(form())
+    await waitFor(() => expect(outbox.items).toHaveLength(1))
+    expect(outbox.items[0]!.message).toMatchObject({ to: 'tess@example.org', bcc: 'boss@example.com' })
+  })
+
+  it('with none, opens without the field and sends none', async () => {
+    bcc = { people: [] }
+    const { form, outbox } = await openDraft()
+    expect(bccField(form())).toBeNull()
+    fireEvent.submit(form())
+    await waitFor(() => expect(outbox.items).toHaveLength(1))
+    expect('bcc' in outbox.items[0]!.message).toBe(false)
+  })
+
+  it('while it is read, nothing is sent; it comes, and then it goes to them too', async () => {
+    let answer = () => {}
+    bcc = { ...bcc, held: new Promise(r => (answer = r)) }
+    const { form, outbox } = await openDraft()
+    fireEvent.submit(form())
+    await settle()
+    expect(outbox.items).toHaveLength(0)
+    expect(screen.getByText('Not sent yet. Mail is still reading who this draft goes to in Bcc. Try again in a moment.')).toBeTruthy()
+    answer()
+    await waitFor(() => expect(bccField(form())?.value).toBe('boss@example.com'))
+    fireEvent.submit(form())
+    await waitFor(() => expect(outbox.items).toHaveLength(1))
+    expect(outbox.items[0]!.message).toMatchObject({ bcc: 'boss@example.com' })
+  })
+
+  it('someone typed in Bcc while it is read stays, after them, and one typed already isn’t put in twice', async () => {
+    let answer = () => {}
+    bcc = { people: [{ email: 'boss@example.com', name: null }, { email: 'kai@example.org', name: null }], held: new Promise(r => (answer = r)) }
+    const { form, outbox } = await openDraft()
+    fireEvent.click(within(form()).getByRole('button', { name: 'Add Bcc' }))
+    fireEvent.change(bccField(form())!, { target: { value: 'ana@example.com, kai@example.org' } })
+    answer()
+    await waitFor(() => expect(bccField(form())?.value).toBe('boss@example.com, ana@example.com, kai@example.org'))
+    fireEvent.submit(form())
+    await waitFor(() => expect(outbox.items).toHaveLength(1))
+    expect(outbox.items[0]!.message).toMatchObject({ bcc: 'boss@example.com, ana@example.com, kai@example.org' })
+  })
+
+  it('its server not answering: not sent, in words; Send asks again, and once read it goes', async () => {
+    bcc = { status: 502 }
+    const { form, outbox } = await openDraft()
+    fireEvent.submit(form())
+    await settle()
+    expect(outbox.items).toHaveLength(0)
+    expect(screen.getByText('Not sent. Mail couldn’t read who this draft goes to in Bcc just now. Try again in a moment.')).toBeTruthy()
+    const before = asked.filter(a => a.endsWith('/bcc')).length
+    bcc = { people: [{ email: 'boss@example.com', name: null }] }
+    // Pressed again, it asks again, and still sends nothing until the answer has come.
+    fireEvent.submit(form())
+    expect(outbox.items).toHaveLength(0)
+    await waitFor(() => expect(bccField(form())?.value).toBe('boss@example.com'))
+    expect(asked.filter(a => a.endsWith('/bcc')).length).toBeGreaterThan(before)
+    fireEvent.submit(form())
+    await waitFor(() => expect(outbox.items).toHaveLength(1))
+    expect(outbox.items[0]!.message).toMatchObject({ bcc: 'boss@example.com' })
+  })
+
+  it('gone from its server since it opened: not sent, as whom it went to in Bcc can’t be known', async () => {
+    bcc = { status: 404 }
+    const { form, outbox } = await openDraft()
+    fireEvent.submit(form())
+    await settle()
+    expect(outbox.items).toHaveLength(0)
+    expect(screen.getByText('Not sent. This draft was changed or deleted elsewhere since it opened, so Mail can’t tell who it goes to in Bcc. Open it again from Drafts.')).toBeTruthy()
+    expect(document.querySelector('form.compose')).not.toBeNull()
+  })
+  it('closed before its Bcc was read: kept naming it, opened again it reads it, holds Send until then, and sends to them', async () => {
+    let answer = () => {}
+    bcc = { ...bcc, held: new Promise(r => (answer = r)) }
+    const { form, outbox, open, close } = await openDraft()
+    fireEvent.change(within(form()).getByLabelText('To'), { target: { value: 'tess@example.org, kai@example.org' } })
+    close()
+    await settle()
+    const last = saved.at(-1)!
+    expect(last).toMatchObject({ to: 'tess@example.org, kai@example.org', bcc: '', bccFrom: DRAFT })
+    const before = asked.filter(a => a.endsWith('/bcc')).length
+    open(`draft:${String(last.id)}`)
+    await settle()
+    expect(asked.filter(a => a.endsWith('/bcc')).length).toBeGreaterThan(before)
+    fireEvent.submit(form())
+    await settle()
+    expect(outbox.items).toHaveLength(0)
+    expect(screen.getByText('Not sent yet. Mail is still reading who this draft goes to in Bcc. Try again in a moment.')).toBeTruthy()
+    answer()
+    await waitFor(() => expect(bccField(form())?.value).toBe('boss@example.com'))
+    // Saved with them, read: not read again.
+    await waitFor(() => expect(saved.at(-1)).toMatchObject({ bcc: 'boss@example.com', bccFrom: '' }))
+    fireEvent.submit(form())
+    await waitFor(() => expect(outbox.items).toHaveLength(1))
+    expect(outbox.items[0]!.message).toMatchObject({ to: 'tess@example.org, kai@example.org', bcc: 'boss@example.com' })
+  })
+
+  it('closed before its Bcc was read, the answer coming after: kept closed, still naming it', async () => {
+    let answer = () => {}
+    bcc = { ...bcc, held: new Promise(r => (answer = r)) }
+    const { form, close } = await openDraft()
+    fireEvent.change(within(form()).getByLabelText('To'), { target: { value: 'tess@example.org, kai@example.org' } })
+    close()
+    await settle()
+    const closed = saved.length
+    answer()
+    await settle(1500)
+    expect(saved.length).toBe(closed)
+    expect(Object.values(kept)).toEqual([expect.objectContaining({ open: false, bccFrom: DRAFT })])
+  })
+
+  it('a draft kept before Bcc was read from the server (#257) reads it as it opens, and sends to them', async () => {
+    const { form, outbox } = await openKept(keptDraft(DRAFT))
+    expect(asked).toContain(`GET /api/messages/${DRAFT}/bcc`)
+    await waitFor(() => expect(bccField(form())?.value).toBe('boss@example.com'))
+    fireEvent.submit(form())
+    await waitFor(() => expect(outbox.items).toHaveLength(1))
+    expect(outbox.items[0]!.message).toMatchObject({ to: 'tess@example.org', bcc: 'boss@example.com' })
+  })
+
+  it('a kept draft whose Bcc was read isn’t read again: one taken out of Bcc stays out', async () => {
+    const { form, outbox } = await openKept(keptDraft(null))
+    expect(asked.filter(a => a.endsWith('/bcc'))).toHaveLength(0)
+    expect(bccField(form())).toBeNull()
+    fireEvent.submit(form())
+    await waitFor(() => expect(outbox.items).toHaveLength(1))
+    expect('bcc' in outbox.items[0]!.message).toBe(false)
+  })
+
+  it('a kept draft whose draft made elsewhere has gone (adopted, so this one is it) isn’t held: it is sent', async () => {
+    bcc = { status: 404 }
+    const { form, outbox } = await openKept(keptDraft(DRAFT))
+    expect(asked).toContain(`GET /api/messages/${DRAFT}/bcc`)
+    fireEvent.submit(form())
+    await waitFor(() => expect(outbox.items).toHaveLength(1))
+    expect(outbox.items[0]!.message).toMatchObject({ to: 'tess@example.org' })
+  })
+
+  it('a kept draft whose Bcc read fails is held, in words, until it is read', async () => {
+    bcc = { status: 502 }
+    const { form, outbox } = await openKept(keptDraft(DRAFT))
+    fireEvent.submit(form())
+    await settle()
+    expect(outbox.items).toHaveLength(0)
+    expect(screen.getByText('Not sent. Mail couldn’t read who this draft goes to in Bcc just now. Try again in a moment.')).toBeTruthy()
+  })
+})

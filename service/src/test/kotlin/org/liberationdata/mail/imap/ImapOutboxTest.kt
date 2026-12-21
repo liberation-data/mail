@@ -266,6 +266,42 @@ class ImapOutboxTest {
         assertNull(store.answered(acct, answered, null))
     }
 
+    /** [m] as its bytes, as whoever it went to has it. */
+    private fun raw(m: MimeMessage) = java.io.ByteArrayOutputStream().also { m.writeTo(it) }.toString(Charsets.UTF_8)
+    private fun inboxOf(address: String): List<MimeMessage> = green.managers.userManager.getUser(address)?.let { hosts.getInbox(it).messages.map { m -> m.mimeMessage } }.orEmpty()
+
+    @Test
+    fun `Bcc goes in the SMTP envelope alone, each person gets it, none sees who else it went to Bcc, and Sent keeps them (#254)`() {
+        folder("Sent")
+        val request = SendRequest(to = "tess@example.com", cc = "bob@example.com", bcc = "The Boss <boss@example.com>, ana@example.com", subject = "Plans", text = "Hi", html = "<p>Hi</p>", sendId = "send-id-with-bcc")
+        outbox().send(acct, request)
+        for (address in listOf("tess@example.com", "bob@example.com", "boss@example.com", "ana@example.com")) {
+            val got = inboxOf(address).single()
+            assertNull(got.getHeader("Bcc"), address)
+            assertFalse(raw(got).contains("boss@example.com") || raw(got).contains("ana@example.com"), address)
+            assertEquals("Plans", got.subject)
+        }
+        // The copy Mail puts in Sent is the person's own, and says whom it went to Bcc, as Apple Mail's does.
+        val copy = sent().single().mimeMessage
+        assertEquals(listOf("boss@example.com", "ana@example.com"), copy.getRecipients(Message.RecipientType.BCC).map { (it as InternetAddress).address })
+        assertEquals(Outgoing.messageIdFor("send-id-with-bcc", email), copy.getHeader("Message-ID").single())
+    }
+
+    @Test
+    fun `Bcc alone, with files, goes in the envelope, never in the bytes that go over SMTP (#254)`() {
+        folder("Sent")
+        val (a, one) = attach("plan.bin", 50_000)
+        withFiles().send(acct, hello(a).copy(to = "", bcc = "boss@example.com"))
+        val got = inboxOf("boss@example.com").single()
+        assertNull(got.getHeader("Bcc"))
+        assertNull(got.getHeader("To"))
+        assertFalse(raw(got).contains("Bcc:"))
+        assertEquals(listOf("plan.bin" to one.toList()), filesIn(got))
+        val copy = sent().single().mimeMessage
+        assertEquals(listOf("boss@example.com"), copy.getRecipients(Message.RecipientType.BCC).map { (it as InternetAddress).address })
+        assertEquals(listOf("plan.bin" to one.toList()), filesIn(copy))
+    }
+
     @Test
     fun `a server that files the sent message itself gets no second copy`() {
         folder("Sent")
@@ -794,6 +830,80 @@ class ImapOutboxTest {
             assertEquals(1, received().size)
             assertEquals(1, sent().size)
             assertEquals(listOf("Hi"), store.threads(acct, Place.SENT, 10, null).map { it.subject })
+        } finally {
+            server.stop()
+            accounts.runs().forEach { it.stop() }
+        }
+    }
+
+    @Test
+    fun `through the API, a draft made elsewhere's Bcc is read from the server, and a message with Bcc goes to them unseen (#254)`() {
+        folder("Sent")
+        folder("Drafts").appendMessage(
+            MimeMessage(session).apply {
+                setFrom(InternetAddress(email))
+                setRecipients(Message.RecipientType.TO, "tess@example.com")
+                setRecipients(Message.RecipientType.BCC, "The Boss <boss@example.com>")
+                subject = "Plans"
+                setText("written on the phone")
+                saveChanges()
+            },
+            Flags(Flags.Flag.DRAFT), Date(),
+        )
+        folder("INBOX").appendMessage(
+            MimeMessage(session).apply {
+                setFrom(InternetAddress("Tess <tess@example.com>"))
+                setRecipients(Message.RecipientType.TO, email)
+                setRecipients(Message.RecipientType.BCC, email)
+                subject = "Lunch"
+                setText("Lunch on Friday?")
+                saveChanges()
+            },
+            Flags(), Date(),
+        )
+        val accounts = Accounts(
+            store, MemorySecrets(), AccountList(dir.resolve("accounts.json")), ContentFiles(dir), null,
+            gmailFor = { GmailClient(OAuthToken(it)) }, signIn = null, sync = false, log = { logged += it },
+        )
+        accounts.migrate(dir.resolve("no-token.json"))
+        val secret = "s".repeat(64)
+        val port = ServerSocket(0).use { it.localPort }
+        val server = ApiServer(store, null, port, secret = secret, accounts = accounts).apply { start() }
+        val json = jacksonObjectMapper()
+        val http = HttpClient.newHttpClient()
+        fun call(req: HttpRequest.Builder): Pair<Int, Map<String, Any?>> =
+            http.send(req.header("X-Mail-Secret", secret).build(), HttpResponse.BodyHandlers.ofString()).let { it.statusCode() to json.readValue(it.body()) }
+        fun post(path: String, body: Any) = call(HttpRequest.newBuilder(URI.create("http://127.0.0.1:$port$path")).POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(body))).header("Content-Type", "application/json"))
+        fun bccOf(id: String) = call(HttpRequest.newBuilder(URI.create("http://127.0.0.1:$port/api/messages/${java.net.URLEncoder.encode(id, Charsets.UTF_8)}/bcc")).GET())
+        try {
+            val add = mapOf(
+                "email" to email, "password" to password, "provider" to "other",
+                "imapHost" to "127.0.0.1", "imapPort" to green.imap.port, "imapSecurity" to "none",
+                "smtpHost" to "127.0.0.1", "smtpPort" to green.smtp.port, "smtpSecurity" to "none",
+            )
+            assertEquals(200, post("/api/accounts/imap", add).first)
+            accounts.run(acct)!!.engine.run()
+            val draft = store.messagesOf(listOf(store.threads(acct, Place.DRAFTS, 10, null).single().id)).single()
+            val (status, body) = bccOf(draft.id)
+            assertEquals(200, status, body.toString())
+            assertEquals(listOf(mapOf("email" to "boss@example.com", "name" to "The Boss")), body["bcc"])
+            // Only a draft: never another message's Bcc, nor one Mail doesn't hold.
+            val inbox = store.messagesOf(listOf(store.threads(acct, Place.INBOX, 10, null).single().id)).single()
+            assertEquals(404, bccOf(inbox.id).first)
+            assertEquals(404, bccOf("$acct:m:nothing").first)
+            val message = mapOf("to" to "tess@example.com", "bcc" to "boss@example.com", "subject" to "Hi", "text" to "Hi", "html" to "<p>Hi</p>", "sendId" to "c".repeat(20), "account" to email)
+            assertEquals(200, post("/api/send", message).first)
+            assertNull(inboxOf("tess@example.com").single().getHeader("Bcc"))
+            assertNull(inboxOf("boss@example.com").single().getHeader("Bcc"))
+            // Gone from the server since: nothing to say who it went to, so 404.
+            folder("Drafts").messages.forEach { folder("Drafts").setFlags(Flags(Flags.Flag.DELETED), true, it.uid, null, false) }
+            folder("Drafts").expunge()
+            assertEquals(404, bccOf(draft.id).first)
+            // Its server can't be asked: 502, in words, never an empty Bcc that would let it go without them.
+            green.stop()
+            val (down, said) = bccOf(draft.id)
+            assertEquals(502, down, said.toString())
+            assertEquals(null, said["bcc"])
         } finally {
             server.stop()
             accounts.runs().forEach { it.stop() }
