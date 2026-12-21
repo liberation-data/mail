@@ -221,6 +221,20 @@ describe('a draft made elsewhere with Bcc, with the service', () => {
     expect(outbox.items[0]!.message).toMatchObject({ to: 'tess@example.org, kai@example.org', bcc: 'boss@example.com' })
   })
 
+  it('closed before its Bcc was read, the answer coming after: kept closed, still naming it', async () => {
+    let answer = () => {}
+    bcc = { ...bcc, held: new Promise(r => (answer = r)) }
+    const { form, close } = await openDraft()
+    fireEvent.change(within(form()).getByLabelText('To'), { target: { value: 'tess@example.org, kai@example.org' } })
+    close()
+    await settle()
+    const closed = saved.length
+    answer()
+    await settle(1500)
+    expect(saved.length).toBe(closed)
+    expect(Object.values(kept)).toEqual([expect.objectContaining({ open: false, bccFrom: DRAFT })])
+  })
+
   it('a draft kept before Bcc was read from the server (#257) reads it as it opens, and sends to them', async () => {
     const { form, outbox } = await openKept(keptDraft(DRAFT))
     expect(asked).toContain(`GET /api/messages/${DRAFT}/bcc`)

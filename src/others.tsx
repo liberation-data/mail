@@ -388,8 +388,9 @@ export function Compose() {
       }
       bccDone.current = true
       setBccRead('read')
-      // Kept with them, and as read: not read again, so one taken out of Bcc after stays out.
-      if (changed.current) save()
+      // Kept with them, and as read: not read again, so one taken out of Bcc after stays out. Not once the window has
+      // closed, been sent or discarded: kept closed then, naming it still, it reads it as it opens again.
+      if (changed.current && !finished.current) save()
     })
   }
   useEffect(() => {
