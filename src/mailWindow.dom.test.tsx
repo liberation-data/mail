@@ -165,11 +165,16 @@ describe('the Mail window', () => {
     const places = () => allThreads().map(t => [t.id, t.mailbox, t.flagged, t.unread])
     const written = () => screen.queryAllByRole('button', { name: 'Open draft' })
     const selected = () => screen.queryByRole('option', { selected: true })?.id
-    /** The Message menu's items that can be chosen, opened by the pointer, which leaves the keyboard where it is. */
+    /**
+     * The Message menu's items that can be chosen, opened by the pointer, which leaves the keyboard where it is. New
+     * invitation (#238) acts on nothing selected, so is always there: left out.
+     */
     const offered = () => {
       const title = screen.getByRole('menuitem', { name: 'Message' })
       fireEvent.click(title)
-      const on = within(screen.getByRole('menu')).getAllByRole('menuitem').filter(i => i.getAttribute('aria-disabled') !== 'true').map(i => i.textContent)
+      const items = within(screen.getByRole('menu')).getAllByRole('menuitem').filter(i => i.getAttribute('aria-disabled') !== 'true').map(i => i.textContent)
+      expect(items[0]).toBe('New invitation')
+      const on = items.slice(1)
       fireEvent.click(title)
       return on
     }
@@ -345,7 +350,7 @@ describe('the Mail window', () => {
     })
 
     it('every command is one a draft answers for the conversation, or one that is the same wherever the keyboard is', () => {
-      const anywhere = [Commands.compose, Commands.attachFiles, Commands.getMail, Commands.unreadOnly, Commands.findInMail, Commands.undo, Commands.showMedia]
+      const anywhere = [Commands.compose, Commands.newInvitation, Commands.attachFiles, Commands.getMail, Commands.unreadOnly, Commands.findInMail, Commands.undo, Commands.showMedia]
       expect([...CONVERSATION_COMMANDS, Commands.trash, ...anywhere].toSorted()).toEqual(Object.values(Commands).toSorted())
     })
 

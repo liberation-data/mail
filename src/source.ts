@@ -882,6 +882,24 @@ export interface Outgoing {
   readonly attachments?: readonly string[]
   /** An answer to an invitation (invites.ts): the service writes the message from it; To, Subject and the text are only shown. */
   readonly invite?: { readonly message: string; readonly answer: 'accepted' | 'tentative' | 'declined' }
+  /** A new invitation (newInvite.tsx): the service writes the message and its calendar from it; To is the guests. */
+  readonly event?: NewEvent
+}
+
+/**
+ * A meeting as New invitation sets it (#238): its first day, its wall times in the person's own zone (an IANA name),
+ * or all day with a last day; where, as typed (a place or a meeting link); a note.
+ */
+export interface NewEvent {
+  readonly summary: string
+  readonly date: string
+  readonly start?: string
+  readonly end?: string
+  readonly endDate?: string
+  readonly allDay?: boolean
+  readonly zone?: string
+  readonly location?: string
+  readonly note?: string
 }
 
 /**
@@ -891,7 +909,7 @@ export interface Outgoing {
  * been changed since is kept in.
  */
 export type SendResult =
-  | { readonly sent: true; readonly id: string; readonly already?: boolean; readonly draft?: Draft }
+  | { readonly sent: true; readonly id: string; readonly already?: boolean; readonly draft?: Draft; readonly event?: string }
   | { readonly sent: false; readonly error: string; readonly uncertain: boolean; readonly looked?: boolean; readonly locked?: 'locked' | 'missing' }
 
 /** Sends through the Mail service (POST /api/send). Never throws: a failure is a result Compose shows. */
@@ -903,8 +921,8 @@ export async function sendMessage(message: Outgoing, fetcher: typeof fetch = fet
     // The request may have reached the service before the connection went.
     return { sent: false, error: "Mail lost touch with its service while sending. Look in Sent; Send again won't send it twice.", uncertain: true }
   }
-  const body = (await res.json().catch(() => ({}))) as { id?: string; already?: boolean; draft?: Draft; error?: string; uncertain?: boolean; looked?: boolean; locked?: boolean; keyring?: string }
-  if (res.ok && body.id) return { sent: true, id: body.id, ...(body.already ? { already: true } : {}), ...(body.draft ? { draft: body.draft } : {}) }
+  const body = (await res.json().catch(() => ({}))) as { id?: string; already?: boolean; draft?: Draft; event?: string; error?: string; uncertain?: boolean; looked?: boolean; locked?: boolean; keyring?: string }
+  if (res.ok && body.id) return { sent: true, id: body.id, ...(body.already ? { already: true } : {}), ...(body.draft ? { draft: body.draft } : {}), ...(typeof body.event === 'string' ? { event: body.event } : {}) }
   // A server error with no reason of the service's (a proxy's, a crash's) may have come after Gmail took it.
   if (body.error === undefined && res.status >= 500) {
     return { sent: false, error: `The Mail service didn't confirm it was sent (HTTP ${res.status}). Look in Sent; Send again won't send it twice.`, uncertain: true }

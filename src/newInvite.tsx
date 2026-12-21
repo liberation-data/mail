@@ -1,0 +1,215 @@
+/*
+ * New invitation (#238): a window in Compose's style for a meeting: what, when (a day and its times, or all day), where
+ * (a place or a meeting link), the guests (suggested from contacts, as To is), a note, and the account it goes from.
+ * GNOME Calendar can't send invitations, so Mail does: Send puts it in the Outbox, where it waits for Undo and goes
+ * once, as any message; the service writes the mail and its calendar part (an iTIP REQUEST) from what is set here. As
+ * in Compose, Return in a field never sends (#233): Send is its button, nothing else.
+ */
+import { useEffect, useId, useRef, useState } from 'react'
+import { Button, Checkbox, PopUpButton, TextField, useDesk, useWindowId, useWindowNote, useWindowRoute } from '@liberation-data/desk/react'
+import { AddressField } from './addressField'
+import { canSendFrom, useAccounts } from './accounts'
+import { Icon } from './icons'
+import { outbox, takenBack } from './outbox'
+import { fieldShown } from './people'
+import { playSound } from './sounds'
+import { SOURCE } from './source'
+import type { NewEvent } from './source'
+
+/** The route a New Invitation window opens with; one taken back from the Outbox opens with `outbox:<sendId>`. */
+export const INVITE_ROUTE = 'invite'
+
+/** The fields as they are set. Dates are `2026-12-22`, times `08:00`, as the browser's date and time fields give them. */
+export interface InviteForm {
+  readonly summary: string
+  readonly allDay: boolean
+  readonly date: string
+  readonly start: string
+  readonly end: string
+  /** All day: the last day. */
+  readonly lastDay: string
+  readonly location: string
+  readonly guests: string
+  readonly note: string
+}
+
+const pad = (n: number) => String(n).padStart(2, '0')
+const dateText = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
+const timeText = (d: Date) => `${pad(d.getHours())}:${pad(d.getMinutes())}`
+
+/** A new meeting starts at the next whole hour, for an hour; past 11 pm, at 9 the next morning. */
+export function startingForm(now: Date = new Date()): InviteForm {
+  const start = new Date(now)
+  start.setMinutes(0, 0, 0)
+  start.setHours(start.getHours() + 1)
+  if (start.getDate() !== now.getDate() || start.getHours() === 0) {
+    start.setDate(now.getDate() + 1)
+    start.setHours(9)
+  }
+  const end = new Date(start.getTime() + 3_600_000)
+  return { summary: '', allDay: false, date: dateText(start), start: timeText(start), end: timeText(end), lastDay: dateText(start), location: '', guests: '', note: '' }
+}
+
+/** Minutes since midnight of a `08:30`; null for anything else. */
+const minutes = (t: string): number | null => {
+  const m = /^(\d{2}):(\d{2})$/.exec(t)
+  return m ? Number(m[1]) * 60 + Number(m[2]) : null
+}
+const asTime = (n: number) => `${pad(Math.floor(n / 60))}:${pad(n % 60)}`
+
+/** A new start, the meeting keeping its length; an end that would pass midnight stops at 23:59. */
+export function moveStart(form: InviteForm, start: string): InviteForm {
+  const was = minutes(form.start)
+  const end = minutes(form.end)
+  const now = minutes(start)
+  if (was === null || end === null || now === null || end <= was) return { ...form, start }
+  return { ...form, start, end: asTime(Math.min(now + (end - was), 23 * 60 + 59)) }
+}
+
+/** What stops it going, by field, in words beside the field: nothing to call it, no guests, an end not after its start, no day. */
+export function formProblems(f: InviteForm): { readonly summary?: string; readonly date?: string; readonly start?: string; readonly end?: string; readonly lastDay?: string; readonly guests?: string } {
+  const out: Record<string, string> = {}
+  if (!f.summary.trim()) out.summary = 'Add what the meeting is.'
+  // As Compose: an empty field is said here; an entry that isn't an address is said by the service, from the Outbox.
+  if (!f.guests.trim()) out.guests = 'Add someone to invite.'
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(f.date)) out.date = 'Choose the day.'
+  if (f.allDay) {
+    if (f.lastDay && /^\d{4}-\d{2}-\d{2}$/.test(f.lastDay) && f.lastDay < f.date) out.lastDay = 'The last day is before the first. Choose a later one.'
+  } else {
+    const s = minutes(f.start)
+    const e = minutes(f.end)
+    if (s === null) out.start = 'Choose when it starts.'
+    if (e === null) out.end = 'Choose when it ends.'
+    else if (s !== null && e <= s) out.end = 'It ends before it starts. Choose a later time.'
+  }
+  return out
+}
+
+/** The meeting as the service takes it ([NewEvent]), in [zone], the person's own. */
+export function eventOf(f: InviteForm, zone: string = Intl.DateTimeFormat().resolvedOptions().timeZone): NewEvent {
+  return {
+    summary: f.summary.trim(),
+    date: f.date,
+    ...(f.allDay ? { allDay: true, ...(f.lastDay && f.lastDay !== f.date ? { endDate: f.lastDay } : {}) } : { start: f.start, end: f.end }),
+    ...(zone ? { zone } : {}),
+    ...(f.location.trim() ? { location: f.location.trim() } : {}),
+    ...(f.note.trim() ? { note: f.note.trim() } : {}),
+  }
+}
+
+/** The form an invitation taken back from the Outbox was sent with. */
+export function formOf(event: NewEvent, guests: string): InviteForm {
+  return {
+    summary: event.summary,
+    allDay: event.allDay === true,
+    date: event.date,
+    start: event.start ?? '09:00',
+    end: event.end ?? '10:00',
+    lastDay: event.endDate ?? event.date,
+    location: event.location ?? '',
+    guests,
+    note: event.note ?? '',
+  }
+}
+
+export function NewInvitation() {
+  const [route] = useWindowRoute()
+  const id = useWindowId()
+  const desk = useDesk()
+  // Undo Send, or Edit on one not sent: as it was, with its send id, so it still goes once.
+  const [restored] = useState(() => (route.startsWith('outbox:') ? takenBack.get(route.slice(7)) : undefined))
+  const [form, setForm] = useState<InviteForm>(() => (restored?.message.event ? formOf(restored.message.event, restored.message.to) : startingForm()))
+  const set = <K extends keyof InviteForm>(key: K, value: InviteForm[K]) => setForm(f => ({ ...f, [key]: value }))
+  const [shown, setShown] = useState<ReturnType<typeof formProblems>>({})
+  // Errors are said once Send is pressed, and lifted as each is put right (HIG §6, Text input).
+  const [pressed, setPressed] = useState(false)
+  useEffect(() => {
+    if (pressed) setShown(formProblems(form))
+  }, [form, pressed])
+  useWindowNote(form.summary.trim() || undefined)
+  const sendId = useRef(restored?.message.sendId ?? crypto.randomUUID())
+  const accounts = useAccounts()
+  const senders = SOURCE === 'service' ? (accounts?.accounts.filter(canSendFrom) ?? []) : []
+  const [from, setFrom] = useState<string | null>(() => restored?.message.account ?? null)
+  const fromNow = from ?? senders[0]?.email ?? null
+  const fromLabel = (email: string) => {
+    const name = senders.find(a => a.email === email)?.name
+    return name ? `${name} <${email}>` : email
+  }
+  const what = useRef<HTMLInputElement>(null)
+  const noteId = useId()
+  useEffect(() => what.current?.focus(), [])
+
+  const close = () => {
+    if (id) desk.close(id)
+  }
+
+  const send = () => {
+    setPressed(true)
+    const problems = formProblems(form)
+    setShown(problems)
+    if (Object.keys(problems).length) return
+    playSound('sent')
+    takenBack.delete(sendId.current)
+    const event = eventOf(form)
+    outbox.add({
+      message: {
+        to: form.guests,
+        subject: `Invitation: ${event.summary}`,
+        text: '',
+        html: '',
+        sendId: sendId.current,
+        event,
+        ...(fromNow ? { account: fromNow } : {}),
+      },
+      route: INVITE_ROUTE,
+      toShown: fieldShown(form.guests),
+      tries: restored?.tries ?? 0,
+    })
+    close()
+  }
+
+  return (
+    <form
+      className="compose new-invite"
+      onSubmit={e => {
+        e.preventDefault()
+        send()
+      }}
+      // Return in a field never sends (#233): Send is the form's button, and the browser would press it.
+      onKeyDown={e => {
+        if (e.key === 'Enter' && e.target instanceof HTMLInputElement && !e.nativeEvent.isComposing && e.keyCode !== 229) e.preventDefault()
+      }}
+    >
+      <div className="compose-fields invite-fields">
+        {senders.length > 1 && fromNow && (
+          <PopUpButton label="From" value={fromNow} onChange={setFrom} options={senders.map(a => ({ value: a.email, label: fromLabel(a.email) }))} />
+        )}
+        <TextField ref={what} label="What" value={form.summary} onChange={e => set('summary', e.target.value)} placeholder="Planning" error={shown.summary} />
+        <div className="invite-when-fields">
+          <TextField label={form.allDay ? 'First day' : 'Date'} type="date" value={form.date} onChange={e => setForm(f => ({ ...f, date: e.target.value, lastDay: f.lastDay < e.target.value ? e.target.value : f.lastDay }))} error={shown.date} />
+          {form.allDay ? (
+            <TextField label="Last day" type="date" value={form.lastDay} min={form.date} onChange={e => set('lastDay', e.target.value)} error={shown.lastDay} />
+          ) : (
+            <>
+              <TextField label="Start" type="time" value={form.start} onChange={e => setForm(f => moveStart(f, e.target.value))} error={shown.start} />
+              <TextField label="End" type="time" value={form.end} onChange={e => set('end', e.target.value)} error={shown.end} />
+            </>
+          )}
+        </div>
+        <Checkbox label="All day" checked={form.allDay} onChange={on => set('allDay', on)} />
+        <TextField label="Where" value={form.location} onChange={e => set('location', e.target.value)} placeholder="A place, or a meeting link" />
+        <AddressField label="Guests" value={form.guests} onChange={v => set('guests', v)} placeholder="name@example.com" error={shown.guests} />
+        <div className="desk-field invite-note">
+          <label htmlFor={noteId} className="desk-label">Note</label>
+          <textarea id={noteId} className="desk-input" rows={4} value={form.note} onChange={e => set('note', e.target.value)} />
+        </div>
+      </div>
+      <div className="compose-foot">
+        <span className="grow" />
+        <Button onClick={close}>Cancel</Button>
+        <Button intent="default" type="submit" icon={<Icon name="sent" />}>Send</Button>
+      </div>
+    </form>
+  )
+}

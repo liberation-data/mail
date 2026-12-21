@@ -41,8 +41,14 @@ data class SendRequest(
     val attachments: List<String> = emptyList(),
     /** An answer to an invitation (#227): the service writes the message ([org.liberationdata.mail.invites.Invites.reply]). */
     val invite: org.liberationdata.mail.invites.InviteChoice? = null,
-    /** The iTIP reply's calendar part ([Outgoing]): made by the service for [invite], never taken from the page. */
+    /** The iTIP reply's or request's calendar part ([Outgoing]): made by the service for [invite] or [event], never taken from the page. */
     val calendar: String? = null,
+    /** A new meeting to invite To to (#238): the service writes the message and its REQUEST ([org.liberationdata.mail.invites.Organised.plan]). */
+    val event: org.liberationdata.mail.invites.NewEvent? = null,
+    /** The calendar part's METHOD, as its Content-Type says it: REPLY or REQUEST. Made by the service, never the page's. */
+    val calendarMethod: String? = null,
+    /** The calendar part goes as invite.ics too, as Google's invitations carry it. Made by the service, never the page's. */
+    val calendarFile: Boolean = false,
 )
 
 /** A request that can't be sent as it is: the message says what to fix, for the person. */
@@ -97,6 +103,8 @@ fun SendRequest.message(
     messageId = messageId,
     files = files,
     calendar = calendar,
+    calendarMethod = calendarMethod ?: "REPLY",
+    calendarFile = calendarFile,
 )
 
 /** The files [SendRequest.attachments] names, as they are kept; refused in words ([SendRefusedException]) when one isn't there as it was. */

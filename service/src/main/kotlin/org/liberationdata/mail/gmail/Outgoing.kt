@@ -20,7 +20,9 @@ import java.util.UUID
  * MIME boundary, whatever was typed. With files (#137) that same multipart/alternative is the first part of a
  * multipart/mixed, the files after it ([Outgoing.written]); without any, the message is what it was before files. An
  * answer to an invitation (#227) has a third form, its calendar part, last: `text/calendar; method=REPLY`, as RFC 6047
- * has iTIP go by mail, and as Apple Mail and Outlook send it.
+ * has iTIP go by mail, and as Apple Mail and Outlook send it. An invitation sent from Mail (#238) is the same with
+ * `method=REQUEST`, and its calendar part attached as invite.ics as well, as Google's are: the alternative and that file
+ * are then a multipart/mixed, before any other file.
  */
 
 data class OutgoingMessage(
@@ -43,8 +45,12 @@ data class OutgoingMessage(
     val draft: Boolean = false,
     /** The files on it, in order ([Outgoing.written]). */
     val files: List<OutgoingFile> = emptyList(),
-    /** An iTIP reply's iCalendar (#227): a third part of the alternative, `text/calendar; method=REPLY` (RFC 6047). */
+    /** An iTIP message's iCalendar (#227, #238): a third part of the alternative, `text/calendar; method=<calendarMethod>` (RFC 6047). */
     val calendar: String? = null,
+    /** REPLY or REQUEST: the calendar part's METHOD, which its Content-Type repeats. */
+    val calendarMethod: String = "REPLY",
+    /** The calendar part attached as invite.ics too (`application/ics`), as Google's invitations carry it. */
+    val calendarFile: Boolean = false,
 )
 
 /** A file to send: what Mail recorded of it as it was attached, and where its bytes are ([org.liberationdata.mail.store.OutgoingFiles]). */
@@ -107,7 +113,20 @@ object Outgoing {
     /** The message as RFC 5322 text, CRLF line ends: one without files. [boundary] and [date] are fixed by tests; made up otherwise. */
     fun rfc5322(m: OutgoingMessage, date: ZonedDateTime = ZonedDateTime.now(), boundary: String = "mail-" + UUID.randomUUID()): String {
         require(m.files.isEmpty()) { "a message with files is written by written()" }
+        if (m.calendarFile) {
+            val outer = "files-$boundary"
+            return headers(m, date, mixedType(outer)) + "--$outer\r\nContent-Type: ${alternativeType(boundary)}\r\n\r\n" + alternative(m, boundary) + icsFile(m, outer) + "--$outer--\r\n"
+        }
         return headers(m, date, alternativeType(boundary)) + alternative(m, boundary)
+    }
+
+    private fun mixedType(outer: String) = "multipart/mixed; boundary=\"$outer\""
+
+    /** The calendar part again, as the file invite.ics, after [outer]'s boundary; nothing without one. */
+    private fun icsFile(m: OutgoingMessage, outer: String): String {
+        val cal = m.calendar?.takeIf { m.calendarFile } ?: return ""
+        return "--$outer\r\nContent-Type: application/ics; name=\"invite.ics\"\r\nContent-Transfer-Encoding: base64\r\n" +
+            "Content-Disposition: attachment; filename=\"invite.ics\"\r\n\r\n" + base64Lines(cal)
     }
 
     /**
@@ -122,12 +141,12 @@ object Outgoing {
      */
     fun written(m: OutgoingMessage, date: ZonedDateTime = ZonedDateTime.now(), boundary: String = "mail-" + UUID.randomUUID()): WrittenMail {
         fun bytes(s: String) = s.toByteArray(StandardCharsets.UTF_8)
-        if (m.files.isEmpty()) return WrittenMail(bytes(headers(m, date, alternativeType(boundary))), listOf(bytes(alternative(m, boundary))))
+        if (m.files.isEmpty() && !m.calendarFile) return WrittenMail(bytes(headers(m, date, alternativeType(boundary))), listOf(bytes(alternative(m, boundary))))
         val outer = "files-$boundary"
         return WrittenMail(
-            bytes(headers(m, date, "multipart/mixed; boundary=\"$outer\"")),
+            bytes(headers(m, date, mixedType(outer))),
             buildList {
-                add(bytes("--$outer\r\nContent-Type: ${alternativeType(boundary)}\r\n\r\n" + alternative(m, boundary)))
+                add(bytes("--$outer\r\nContent-Type: ${alternativeType(boundary)}\r\n\r\n" + alternative(m, boundary) + icsFile(m, outer)))
                 for (f in m.files) {
                     // An empty file still has its (empty) line, so the boundary after it stands on a line of its own.
                     add(bytes("--$outer\r\n" + fileHeaders(f) + "\r\n\r\n" + if (f.size == 0L) "\r\n" else ""))
@@ -200,12 +219,15 @@ object Outgoing {
         val parts = listOf("text/plain" to m.text, "text/html" to m.html) + listOfNotNull(m.calendar?.let { "text/calendar" to it })
         for ((type, content) in parts) {
             append("--$boundary\r\n")
-            append("Content-Type: $type; charset=UTF-8${if (type == "text/calendar") "; method=REPLY" else ""}\r\n")
+            append("Content-Type: $type; charset=UTF-8${if (type == "text/calendar") "; method=${method(m.calendarMethod)}" else ""}\r\n")
             append("Content-Transfer-Encoding: base64\r\n\r\n")
             append(base64Lines(content))
         }
         append("--$boundary--\r\n")
     }
+
+    /** A calendar part's METHOD for its Content-Type: one of iTIP's that Mail sends, nothing else. */
+    private fun method(m: String): String = m.takeIf { it in setOf("REPLY", "REQUEST") } ?: throw IllegalArgumentException("not a method Mail sends")
 
     /** The whole message, base64url, as Gmail's `raw` takes it: one without files. */
     fun raw(m: OutgoingMessage, date: ZonedDateTime = ZonedDateTime.now()): String =

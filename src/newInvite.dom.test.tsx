@@ -1,0 +1,142 @@
+// @vitest-environment happy-dom
+import { act, cleanup, createEvent, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { App, desk } from './app'
+import { eventOf, formProblems, moveStart, startingForm } from './newInvite'
+import { outbox, reopen } from './outbox'
+
+/* New invitation (#238): the window's states, Return that never sends, Send into the Outbox once, Undo back into it. */
+
+const open = () => {
+  act(() => {
+    const id = desk.openInstance('invite', { route: 'invite' })
+    desk.setRoute(id, 'invite')
+  })
+  return () => [...document.querySelectorAll<HTMLElement>('form.new-invite')].at(-1)!
+}
+const field = (form: HTMLElement, label: string) => within(form).getByLabelText<HTMLInputElement>(label)
+const type = (form: HTMLElement, label: string, value: string) => fireEvent.change(field(form, label), { target: { value } })
+const press = (form: HTMLElement, name: string) => fireEvent.click(within(form).getByRole('button', { name }))
+/** Return in a field, as a browser has it: left alone, it presses the form's submit button (which happy-dom doesn't do). */
+const pressReturn = (input: HTMLInputElement) => {
+  input.focus()
+  const e = createEvent.keyDown(input, { key: 'Enter' })
+  fireEvent(input, e)
+  const button = input.form && [...input.form.elements].find((b): b is HTMLButtonElement => (b as HTMLButtonElement).type === 'submit')
+  if (!e.defaultPrevented && button) fireEvent.click(button)
+}
+const fill = (form: HTMLElement) => {
+  type(form, 'What', 'Planning')
+  type(form, 'Date', '2026-12-22')
+  type(form, 'Start', '08:00')
+  type(form, 'End', '09:00')
+  type(form, 'Where', 'Room 4')
+  type(form, 'Guests', 'Sushila Rao <sushila.rao@example.com>, bo@example.net')
+}
+
+describe('the meeting as it is set', () => {
+  it('starts at the next whole hour for an hour; late at night, at 9 the next morning', () => {
+    expect(startingForm(new Date(2026, 11, 21, 14, 20))).toMatchObject({ date: '2026-12-21', start: '15:00', end: '16:00', allDay: false })
+    expect(startingForm(new Date(2026, 11, 21, 23, 30))).toMatchObject({ date: '2026-12-22', start: '09:00', end: '10:00' })
+  })
+  it('a new start keeps its length; an end that would pass midnight stops before it', () => {
+    const f = { ...startingForm(new Date(2026, 11, 21, 7, 0)), start: '08:00', end: '09:30' }
+    expect(moveStart(f, '10:00')).toMatchObject({ start: '10:00', end: '11:30' })
+    expect(moveStart(f, '23:00')).toMatchObject({ end: '23:59' })
+  })
+  it('says what stops it beside each field', () => {
+    const f = { ...startingForm(new Date(2026, 11, 21, 7, 0)), summary: '' }
+    expect(formProblems(f)).toEqual({ summary: 'Add what the meeting is.', guests: 'Add someone to invite.' })
+    expect(formProblems({ ...f, summary: 'x', guests: 'bo@example.net', end: '07:00', start: '08:00' })).toEqual({ end: 'It ends before it starts. Choose a later time.' })
+    expect(formProblems({ ...f, summary: 'x', guests: 'bo@example.net', allDay: true, date: '2026-12-22', lastDay: '2026-12-21' })).toEqual({ lastDay: 'The last day is before the first. Choose a later one.' })
+  })
+  it('goes to the service as its fields and the zone it is set in', () => {
+    const f = { ...startingForm(new Date(2026, 11, 21, 7, 0)), summary: ' Planning ', date: '2026-12-22', start: '08:00', end: '09:00', location: ' Room 4 ' }
+    expect(eventOf(f, 'Australia/Sydney')).toEqual({ summary: 'Planning', date: '2026-12-22', start: '08:00', end: '09:00', zone: 'Australia/Sydney', location: 'Room 4' })
+    expect(eventOf({ ...f, allDay: true, lastDay: '2026-12-23' }, 'Australia/Sydney')).toEqual({ summary: 'Planning', date: '2026-12-22', allDay: true, endDate: '2026-12-23', zone: 'Australia/Sydney', location: 'Room 4' })
+  })
+})
+
+describe('New Invitation, in its window', () => {
+  beforeEach(() => void render(<App />))
+  afterEach(() => {
+    act(() => {
+      for (const id of [...desk.getState().stack]) if (id.startsWith('invite')) desk.close(id)
+    })
+    cleanup()
+    for (const q of [...outbox.items]) outbox.takeBack(q.message.sendId)
+  })
+
+  it('has every field labelled, What first with the keyboard, and Cancel before Send', () => {
+    const form = open()()
+    for (const label of ['What', 'Date', 'Start', 'End', 'All day', 'Where', 'Guests', 'Note']) expect(field(form, label)).toBeTruthy()
+    expect(document.activeElement).toBe(field(form, 'What'))
+    expect(within(form).getAllByRole('button').map(b => b.textContent)).toEqual(['Cancel', 'Send'])
+    // All day: its first and last day, no times.
+    fireEvent.click(field(form, 'All day'))
+    expect(within(form).queryByLabelText('Start')).toBeNull()
+    expect(field(form, 'Last day').value).toBe(field(form, 'First day').value)
+  })
+
+  it('Return in a field never sends; Send does, once, into the Outbox, and the window closes', async () => {
+    const form = open()
+    fill(form())
+    for (const label of ['What', 'Where', 'Guests', 'Start']) pressReturn(field(form(), label))
+    expect(outbox.items).toHaveLength(0)
+    expect(document.querySelectorAll('form.new-invite')).toHaveLength(1)
+    press(form(), 'Send')
+    await waitFor(() => expect(outbox.items).toHaveLength(1))
+    const [queued] = outbox.items
+    expect(queued!.route).toBe('invite')
+    expect(queued!.toShown).toContain('Sushila Rao')
+    expect(queued!.message).toMatchObject({ to: 'Sushila Rao <sushila.rao@example.com>, bo@example.net', subject: 'Invitation: Planning', event: { summary: 'Planning', date: '2026-12-22', start: '08:00', end: '09:00', location: 'Room 4' } })
+    expect(queued!.message.event!.zone).toBeTruthy()
+    expect(document.querySelectorAll('form.new-invite')).toHaveLength(0)
+  })
+
+  it('Undo brings it back as it was, with the same send id, so it still goes once', async () => {
+    const form = open()
+    fill(form())
+    press(form(), 'Send')
+    await waitFor(() => expect(outbox.items).toHaveLength(1))
+    const sendId = outbox.items[0]!.message.sendId
+    act(() => void reopen(sendId))
+    await waitFor(() => expect(document.querySelectorAll('form.new-invite')).toHaveLength(1))
+    expect(field(form(), 'What').value).toBe('Planning')
+    expect(field(form(), 'Guests').value).toBe('Sushila Rao <sushila.rao@example.com>, bo@example.net')
+    expect(document.querySelectorAll('form.compose:not(.new-invite)')).toHaveLength(0)
+    press(form(), 'Send')
+    await waitFor(() => expect(outbox.items).toHaveLength(1))
+    expect(outbox.items[0]!.message.sendId).toBe(sendId)
+  })
+
+  it('nothing to call it, no guests, an end before its start: said, and nothing sent', async () => {
+    const form = open()
+    type(form(), 'What', '')
+    press(form(), 'Send')
+    expect(await within(form()).findByText('Add what the meeting is.')).toBeTruthy()
+    type(form(), 'Guests', 'bo@example.net')
+    type(form(), 'What', 'Planning')
+    // Put right, it is lifted.
+    await waitFor(() => expect(within(form()).queryByText('Add what the meeting is.')).toBeNull())
+    type(form(), 'Start', '10:00')
+    type(form(), 'End', '09:00')
+    press(form(), 'Send')
+    expect(await within(form()).findByText('It ends before it starts. Choose a later time.')).toBeTruthy()
+    type(form(), 'End', '11:00')
+    type(form(), 'Guests', '')
+    press(form(), 'Send')
+    expect(await within(form()).findByText('Add someone to invite.')).toBeTruthy()
+    expect(outbox.items).toHaveLength(0)
+    press(form(), 'Cancel')
+    expect(document.querySelectorAll('form.new-invite')).toHaveLength(0)
+    expect(outbox.items).toHaveLength(0)
+  })
+
+  it('opens from the Message menu and from the button beside New message', async () => {
+    const button = await screen.findByRole('button', { name: /invit/i })
+    fireEvent.click(button)
+    await waitFor(() => expect(document.querySelectorAll('form.new-invite')).toHaveLength(1))
+    expect(button.getAttribute('title')).toBe('New invitation')
+  })
+})

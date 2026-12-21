@@ -158,9 +158,12 @@ function leftAt() {
 
 export function MailWindow({
   onCompose: openCompose,
+  onInvite,
   onSearchWindow,
 }: {
   readonly onCompose: (route: string) => void
+  /** New invitation (#238): the button beside New message, as the Message menu's item. */
+  readonly onInvite?: () => void
   /** Opens this search in a Mail window of its own. */
   readonly onSearchWindow: (query: string) => void
 }) {
@@ -714,6 +717,11 @@ export function MailWindow({
         <Button icon={<Icon name="compose" />} onClick={newMessage}>
           <span className="new-message-label">New message</span>
         </Button>
+        {/* Quieter than New message, which stays the main one; its icon alone, as in Apple Mail's toolbar, on every look:
+            the narrowest sidebar has no room for a word beside New message (HIG §2, Icons). Named, with a tooltip. */}
+        {onInvite && (
+          <Button intent="quiet" className="new-invite-button" icon={<Icon name="calendar" />} aria-label="New invitation" title="New invitation" onClick={() => { theirs(); onInvite() }} />
+        )}
       </div>
       <Sidebar
         label="Mailboxes"

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { cameBackWords, outboxStatus } from './outboxView'
+import { cameBackWords, invitationSentWords, outboxStatus } from './outboxView'
 import type { Queued } from './outbox'
 
 const waiting = (until: number): Queued => ({
@@ -30,4 +30,12 @@ describe('what a message in the Outbox is doing', () => {
 it('says that messages are open again after the window died, and that sending them is safe', () => {
   expect(cameBackWords(1)).toContain('A message you had sent may not have gone, so it’s open again.')
   expect(cameBackWords(2)).toContain('2 messages you had sent may not have gone, so they’re open again.')
+})
+
+it('offers Add to calendar once an invitation sent from Mail has gone, in the desktop app only (#238)', () => {
+  const sent: Queued = { ...waiting(0), toShown: 'Sushila Rao', message: { ...waiting(0).message, event: { summary: 'Planning', date: '2026-12-22', start: '08:00', end: '09:00' } } }
+  expect(invitationSentWords(sent, 'a:o:0123', true)).toBe('Invitation sent to Sushila Rao. Add to calendar opens it in your calendar app to add it.')
+  expect(invitationSentWords(sent, 'a:o:0123', false)).toBeNull()
+  expect(invitationSentWords(sent, undefined, true)).toBeNull()
+  expect(invitationSentWords(waiting(0), 'a:o:0123', true)).toBeNull()
 })

@@ -23,6 +23,9 @@ const OPENS = new Set([
 
 const REFUSED = 'This kind of file could run a program, so Mail won’t open it. Save it, then open it yourself if you trust it.';
 
+/** The biggest calendar Add to calendar hands over: an event is a few KB. */
+const CALENDAR_BYTES = 1024 * 1024;
+
 /** The biggest file Open fetches. */
 const MAX_BYTES = 512 * 1024 * 1024;
 
@@ -121,6 +124,37 @@ function createOpener({ service, openPath, fetcher = fetch, tmp = os.tmpdir(), l
     return { ok: true };
   }
   /**
+   * Add to calendar (#238): the organiser's own copy of an event sent from Mail (METHOD:PUBLISH), fetched from the
+   * service by its id, written as event.ics in this run's folder and opened with the system's handler for calendars
+   * (GNOME Calendar, Calendar on a Mac, Outlook), which shows it and offers to add it. Only an iCalendar is handed over.
+   */
+  async function openCalendar(id) {
+    if (!validId(id) || !/:o:[0-9a-f]{32}$/.test(id)) return { error: 'Mail couldn’t find that event.' };
+    const base = service();
+    if (!base) return { error: 'The Mail service is starting. Try again in a moment.' };
+    let res;
+    try {
+      res = await fetcher(`${base}/api/organised/${encodeURIComponent(id)}/calendar`, { signal: AbortSignal.timeout(30000) });
+    } catch (error) {
+      log('Add to calendar: the service did not answer', error?.name);
+      return { error: 'Mail couldn’t reach its service. Try again in a moment.' };
+    }
+    if (!res.ok) return { error: res.status === 404 ? 'This event is no longer in Mail.' : 'Mail couldn’t make the event for your calendar. Try again in a moment.' };
+    const bytes = Buffer.from(await res.arrayBuffer());
+    if (bytes.length > CALENDAR_BYTES || !bytes.subarray(0, 15).toString('latin1').startsWith('BEGIN:VCALENDAR')) {
+      return { error: 'Mail couldn’t make the event for your calendar.' };
+    }
+    const into = fs.mkdtempSync(path.join(folder(), 'e-'));
+    const target = path.join(into, 'event.ics');
+    fs.writeFileSync(target, bytes, { mode: 0o600, flag: 'wx' });
+    const failed = await openPath(target);
+    if (failed) {
+      log('Add to calendar: the system could not open it:', failed);
+      return { error: 'No calendar app on this computer opens events. Install one, such as GNOME Calendar, then try again.' };
+    }
+    return { ok: true };
+  }
+  /**
    * Removes the folders earlier runs left (at start): only folders, owned by this user. This run's stays after it quits,
    * since an app may still have a file of it open.
    */
@@ -137,7 +171,7 @@ function createOpener({ service, openPath, fetcher = fetch, tmp = os.tmpdir(), l
       }
     }
   }
-  return { open, clean, folder: () => dir };
+  return { open, openCalendar, clean, folder: () => dir };
 }
 
 module.exports = { OPENS, MAX_BYTES, PREFIX, createOpener, runnable, safeName, validId };

@@ -16,6 +16,13 @@ describe('sendMessage', () => {
     expect(JSON.parse(init.body as string)).toEqual(message)
   })
 
+  it('an invitation (#238): its meeting goes with it, and the event the service keeps comes back', async () => {
+    const event = { summary: 'Planning', date: '2026-12-22', start: '08:00', end: '09:00', zone: 'Australia/Sydney' }
+    const fetcher = answer(200, { id: 'sent2', event: 'gmail:me@example.com:o:0123456789abcdef0123456789abcdef' })
+    expect(await sendMessage({ to: message.to, subject: message.subject, text: '', html: '', sendId: message.sendId, event }, fetcher)).toEqual({ sent: true, id: 'sent2', event: 'gmail:me@example.com:o:0123456789abcdef0123456789abcdef' })
+    expect(JSON.parse((fetcher.mock.calls[0] as unknown as [string, RequestInit])[1].body as string).event).toEqual(event)
+  })
+
   it("gives the service's reason when it isn't sent", async () => {
     expect(await sendMessage(message, answer(400, { error: 'Add someone to send this to.' }))).toEqual({ sent: false, error: 'Add someone to send this to.', uncertain: false })
   })

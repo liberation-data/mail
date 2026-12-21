@@ -26,11 +26,13 @@ interface Found {
   readonly typed: string
 }
 
-export function AddressField({ label, value, onChange, placeholder, suggest = suggestPeople }: {
+export function AddressField({ label, value, onChange, placeholder, error, suggest = suggestPeople }: {
   readonly label: string
   readonly value: string
   readonly onChange: (value: string) => void
   readonly placeholder?: string
+  /** What stops it going, beside the field. */
+  readonly error?: string
   readonly suggest?: (typed: string, not: readonly string[], signal: AbortSignal) => Promise<readonly Suggested[]>
 }) {
   const id = useId()
@@ -208,6 +210,7 @@ export function AddressField({ label, value, onChange, placeholder, suggest = su
         label={label}
         value={value}
         placeholder={placeholder}
+        error={error}
         role="combobox"
         aria-autocomplete="list"
         aria-expanded={open}

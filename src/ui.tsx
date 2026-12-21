@@ -22,6 +22,7 @@ export const attachKey = (): string => (isApplePlatform() ? 'mod+shift+a' : 'mod
 /** Commands the menus and keys send; the window in front answers them. */
 export const Commands = {
   compose: 'mail.compose',
+  newInvitation: 'mail.newInvitation',
   attachFiles: 'mail.attachFiles',
   openDraft: 'mail.openDraft',
   getMail: 'mail.getMail',
