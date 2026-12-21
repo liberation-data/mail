@@ -345,6 +345,29 @@ describe('people suggested as an address is typed', () => {
     expect(field().value).toBe('Ada Lindqvist <ada@example.org>, ')
     expect(submit).not.toHaveBeenCalled()
   })
+
+  it('typed on to a whole address before the answer comes, the list still shown chooses no one else for it', async () => {
+    render(<Form />)
+    await type('ad')
+    expect(chosen()).toContain('ada@example.org')
+    suggest.mockReturnValueOnce(new Promise(() => {}))
+    await type('ada@example.or')
+    expect(options().map(o => o.textContent)).toEqual(['Ada Lindqvistada@example.org'])
+    expect(chosen()).toBeUndefined()
+    expect(key('Enter')).toBe(false)
+    expect(field().value).toBe('ada@example.or')
+  })
+
+  it('past a comma the list of the word before is gone, and Return and Tab take no one', async () => {
+    render(<Form />)
+    await type('ad')
+    expect(options()).toHaveLength(3)
+    await type('ad, ')
+    expect(options()).toHaveLength(0)
+    expect(key('Tab')).toBe(true)
+    key('Enter')
+    expect(field().value).toBe('ad, ')
+  })
 })
 
 it('in Compose, someone taken is in the draft kept', async () => {
