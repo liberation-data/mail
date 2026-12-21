@@ -116,6 +116,21 @@ describe('accounts', () => {
     expect(calls.some(c => c.startsWith('GET /api/threads'))).toBe(true)
   })
 
+  it('a sign-out that fails asks for the accounts again: one left out while on its way out is listed again (#252)', async () => {
+    const { signOut, refreshAccounts } = await import('./accounts')
+    const calls: string[] = []
+    let failed = false
+    const fetcher = (async (url: string, init?: RequestInit) => {
+      calls.push(`${init?.method ?? 'GET'} ${url}`)
+      if (init?.method === 'DELETE') return ((failed = true), answer({ error: 'Mail couldn’t forget the account.' }, 500))
+      // Left out while it is on its way out; listed again, signed out, once its sign-out has failed.
+      return answer({ accounts: failed ? [{ ...ada, state: 'signed-out' }] : [], canSignIn: true, signIn: null })
+    }) as unknown as typeof fetch
+    expect((await refreshAccounts(fetcher))?.accounts).toEqual([])
+    expect(await signOut(ada.id, fetcher)).toEqual({ error: 'Mail couldn’t forget the account.', notice: null })
+    expect(calls.at(-1)).toBe('GET /api/accounts')
+  })
+
   it('stops waiting when cancelled, without asking the service again', async () => {
     ;(globalThis as { mailNative?: unknown }).mailNative = { startSignIn: async () => ({ ok: true }) }
     const { signIn } = await import('./accounts')

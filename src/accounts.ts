@@ -265,7 +265,11 @@ export async function cancelContacts(id: string, fetcher: typeof fetch = fetch):
 /** Signs out of an account: its sign-in and its mail on this computer go, and Mail's access at Google ends. Gives an error in words, or a notice when that access couldn't be ended. */
 export async function signOut(id: string, fetcher: typeof fetch = fetch): Promise<{ readonly error: string | null; readonly notice: string | null }> {
   const res = await write(fetcher, 'DELETE', accountPath(id))
-  if (typeof res === 'string') return { error: res, notice: null }
+  if (typeof res === 'string') {
+    // Left out of the list while on its way out (#252), it is listed again, signed out, once that failed.
+    await refreshAccounts(fetcher)
+    return { error: res, notice: null }
+  }
   // `revoked` false: Mail couldn't withdraw its access at Google, so the user can remove it there. `left`: the keyring
   // entry that may still be there.
   const done = (await res.json().catch(() => null)) as { revoked?: boolean; left?: string } | null
