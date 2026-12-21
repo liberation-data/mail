@@ -168,8 +168,10 @@ export function ImapSheet({ service, again, onDone }: { readonly service: ImapSe
   // would; anything else pasted is left as it is. Only the paste's own text is read, never the clipboard otherwise.
   const paste = (e: ClipboardEvent<HTMLInputElement>) => {
     const password = pastedAppPassword(service, e.clipboardData.getData('text/plain'))
-    if (password === null || busy) return
+    if (password === null) return
+    // Taken while signing in too, so the browser doesn't add it to the password being tried.
     e.preventDefault()
+    if (busy) return
     set('password')(password)
     if (wholeAddress(form.email)) void submit({ ...form, password })
   }

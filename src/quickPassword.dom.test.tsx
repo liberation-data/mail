@@ -130,7 +130,22 @@ describe('pasting an app password', () => {
     expect((screen.getByRole('button', { name: 'Cancel' }) as HTMLButtonElement).disabled).toBe(true)
     // Focus stays in the field, so a screen reader is told.
     expect(screen.getByRole('status').textContent).toBe('Signing in…')
-    paste('qrst-uvwx-yzab-cdef')
+    // Taken, so the browser doesn't add it to the one being sent: the field keeps what is being tried.
+    expect(paste('qrst-uvwx-yzab-cdef')).toBe(true)
+    expect(field().value).toBe('abcd-efgh-ijkl-mnop')
+    await act(async () => release())
+    await waitFor(() => expect(onDone).toHaveBeenCalled())
+    expect(posts).toHaveLength(1)
+  })
+
+  it('a paste then Return, or then Add account, signs in once', async () => {
+    let release!: () => void
+    hold = new Promise(r => (release = r))
+    const onDone = await open('icloud')
+    address('ada@example.org')
+    paste('abcd-efgh-ijkl-mnop')
+    fireEvent.submit(document.getElementById('imap-add')!)
+    fireEvent.click(screen.getByRole('button', { name: 'Signing in…' }))
     await act(async () => release())
     await waitFor(() => expect(onDone).toHaveBeenCalled())
     expect(posts).toHaveLength(1)
