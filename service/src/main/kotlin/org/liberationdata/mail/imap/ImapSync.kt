@@ -37,7 +37,7 @@ import kotlin.concurrent.withLock
  *    marked \Deleted) are deleted, and those whose flags changed get their labels again ([ImapFolders.labels]);
  *  - the messages not stored yet, newest first, have their headers, flags, size and arrival time fetched, [batchSize]
  *    at a time, and are stored as Gmail's are (each its own thread; conversations join them by their Message-IDs,
- *    or a reply with none by its subject).
+ *    replies to one message not held with each other, or a reply with none by its subject).
  *
  * A first sync and a stopped one are the same round: what isn't stored is fetched, so a stopped sync carries on
  * where it was. [stop] is checked between batches, and inside every write ([write]). Nothing is ever written to the server: changes are [ImapChanges]'s,
@@ -79,7 +79,7 @@ class ImapSync(
         try {
             check()
             val started = clock()
-            var acct = store.account(account) ?: AccountNode(id = account, provider = "imap", email = email, subjectsJoined = true).also { write { store.saveAccount(it) } }
+            var acct = store.account(account) ?: AccountNode(id = account, provider = "imap", email = email, subjectsJoined = true, siblingsJoined = true).also { write { store.saveAccount(it) } }
             if (acct.firstSyncStartedAt == null) acct = acct.copy(firstSyncStartedAt = started).also { write { store.saveAccount(it) } }
             progress.phase = "folders"
             val chosen = ImapFolders.choose(listFolders())
@@ -130,7 +130,16 @@ class ImapSync(
                 val joined = store.joinStoredSubjects(account, stop = stop)
                 check()
                 log("${Presets.label(connection.settings)}: joined $joined stored replies without threading headers by their subjects")
-                write { store.saveAccount(acct.copy(subjectsJoined = true)) }
+                acct = acct.copy(subjectsJoined = true).also { write { store.saveAccount(it) } }
+            }
+            // Mail stored before replies to a message not held were joined with each other (#286): once, a batch of
+            // messages to a transaction. It only joins threads' conversations: no message moves, and none is lost.
+            if (acct.siblingsJoined != true) {
+                check()
+                val joined = store.joinStoredConversations(account, stop = stop)
+                check()
+                log("${Presets.label(connection.settings)}: joined the conversations of $joined stored messages again")
+                write { store.saveAccount((store.account(account) ?: acct).copy(siblingsJoined = true)) }
             }
         } catch (e: SyncStoppedException) {
             throw e

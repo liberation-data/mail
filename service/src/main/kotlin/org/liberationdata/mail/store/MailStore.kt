@@ -715,7 +715,8 @@ class MailStore(private val file: Path) : AutoCloseable {
 
     /**
      * Joins the conversation of each of [nodes]' threads with those of every thread holding a message related to it:
-     * the same Message-ID, one it answers or refers to, or one that answers or refers to it. The joined conversation
+     * the same Message-ID, one it answers or refers to, one that answers or refers to it, or one that answers or refers
+     * to a message it answers or refers to that isn't held (two replies to a message sent from elsewhere). The joined conversation
      * takes the smallest id of those it joins. Conversations are split only by the person ([splitOff]): a message deleted later leaves
      * its threads joined. The threads moved are published as changed ([Changes.Kind.CONTENT]). Call in a transaction, after the links are made.
      */
@@ -730,11 +731,32 @@ class MailStore(private val file: Path) : AutoCloseable {
         for (n in nodes) n.messageId?.let { pointing[it] }?.let { related.getValue(n.threadId) += it }
         val ids = related.values.flatten().distinct()
         val threadsOf = HashMap<String, MutableSet<String>>()  // Message-ID -> threads of messages that are it
-        for (batch in ids.chunked(500)) for (row in pairs(
-            "UNWIND \$ids AS id MATCH (m:Message)-[:IS]->(:MessageId {id: id}) RETURN {a: id, b: m.threadId}", batch,
-        )) threadsOf.getOrPut(row.first) { HashSet() } += row.second
+        fun threadsOf(ids: Collection<String>) {
+            for (batch in ids.toList().chunked(500)) for (row in pairs(
+                "UNWIND \$ids AS id MATCH (m:Message)-[:IS]->(:MessageId {id: id}) RETURN {a: id, b: m.threadId}", batch,
+            )) threadsOf.getOrPut(row.first) { HashSet() } += row.second
+        }
+        threadsOf(ids)
+        // A message answered or referred to that no message here is (sent from elsewhere, in a folder Mail doesn't sync,
+        // deleted, or not read yet: IMAP reads the Inbox before Sent) joins nothing by itself, so the messages that
+        // answer or refer to it are related to each other through it, as in JWZ's threading (#286). Gmail's threads
+        // hold such replies together by themselves; an IMAP message is a thread of its own.
+        val unheld = nodes.flatMap(::ancestorsOf).distinct().filter { it !in threadsOf }
+        val siblingGroups = ArrayList<Set<String>>()
+        if (unheld.isNotEmpty()) {
+            val siblings = HashMap<String, MutableSet<String>>()  // Message-ID not held -> Message-IDs that answer or refer to it
+            for (batch in unheld.chunked(500)) for (row in pairs(
+                "UNWIND \$ids AS id MATCH (i:MessageId)-[e]->(:MessageId {id: id}) WHERE type(e) IN ['REPLIES_TO', 'REFERS_TO'] RETURN {a: id, b: i.id}", batch,
+            )) siblings.getOrPut(row.first) { HashSet() } += row.second
+            threadsOf(siblings.values.flatten().distinct().filter { it !in threadsOf })
+            // One group for each message not held and side of a split, not its replies added to each of [nodes]' threads:
+            // thousands of replies to one (a bot's alerts, an issue's notifications) would be thousands squared.
+            val naming = HashMap<Pair<String, String?>, MutableSet<String>>()  // (Message-ID not held, side) -> threads of [nodes] naming it
+            for (n in nodes) for (a in ancestorsOf(n)) if (a in siblings) naming.getOrPut(a to Splits.sideOf(n.threadId)) { HashSet() } += n.threadId
+            for ((key, ts) in naming) siblingGroups += siblings.getValue(key.first).flatMap { threadsOf[it].orEmpty() }.filter { Splits.sideOf(it) == key.second }.toSet() + ts
+        }
         // Never across a split ([Splits]): a reply to a split-off message names the messages before it too.
-        mergeThreads(related.map { (t, rel) -> rel.flatMap { threadsOf[it].orEmpty() }.filter { Splits.sideOf(it) == Splits.sideOf(t) }.toSet() + t })
+        mergeThreads(related.map { (t, rel) -> rel.flatMap { threadsOf[it].orEmpty() }.filter { Splits.sideOf(it) == Splits.sideOf(t) }.toSet() + t } + siblingGroups)
     }
 
     /**
@@ -773,7 +795,8 @@ class MailStore(private val file: Path) : AutoCloseable {
 
     /**
      * Joins the conversations of every stored message of [account] that has a Message-ID, [batch] at a time, each
-     * batch in its own transaction: once per account, for mail linked before conversations were kept. Gives the count.
+     * batch in its own transaction: once per account, for mail linked before conversations were kept, and once more for
+     * an IMAP account's mail stored before replies to a message not held were joined ([AccountNode.siblingsJoined]). Gives the count.
      * Ends between batches once [stop] says so, the rest not done.
      */
     fun joinStoredConversations(account: String, batch: Int = 500, stop: () -> Boolean = { false }): Int {
