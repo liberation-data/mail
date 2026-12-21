@@ -371,20 +371,20 @@ class GraphChangesTest {
     /**
      * A first listing of five conversations in the Inbox, two a page, Graph's delta lagging behind m4 (#266): once the
      * first page is stored, Mail archives m4, then [after] runs; the later pages, asked for after both, still list m4
-     * in the Inbox as it was when the listing began. Gives m4's labels once the second page is stored.
+     * in the Inbox as it was when the listing began. Gives m4's labels once the second page is stored (null, none stored).
      */
-    private fun archivedDuringALaggingListing(after: () -> Unit): Set<String>? {
+    private fun archivedDuringALaggingListing(change: ThreadChange = ThreadChange(mailbox = "archive"), after: () -> Unit): Set<String>? {
         for (i in 1..5) ms.deliver(msg("m$i", conversation = "c-$i"))
         ms.lagging += "m4"
         val paged = GraphClient(token, base = ms.base, pageSize = 2)
         val pagedChanges = GraphChanges(paged, store, acct)
         var archived = false
         var afterInbox: Set<String>? = null
-        ms.onLaterPage = { if (it == 4) afterInbox = labels("m4") }
+        ms.onLaterPage = { if (it == 4) afterInbox = store.held(acct).firstOrNull { h -> h.providerId == "m4" }?.labelIds }
         GraphSync(paged, store, email, arrived = {
             if (!archived) {
                 archived = true
-                pagedChanges.apply(thread("m4"), ThreadChange(mailbox = "archive"), null)
+                pagedChanges.apply(thread("m4"), change, null)
                 after()
             }
         }).run()
@@ -413,5 +413,20 @@ class GraphChangesTest {
         ms.lagging.clear()
         sync()
         assertEquals(setOf(Gmail.INBOX, Gmail.UNREAD), labels("m4"))
+    }
+
+    @Test
+    fun `a later page lagging behind marking it read doesn't mark it unread again (#266)`() {
+        archivedDuringALaggingListing(ThreadChange(unread = false)) {}
+        assertTrue(ms.messages.getValue("m4").isRead)
+        assertEquals(setOf(Gmail.INBOX), labels("m4"))
+        assertTrue(ms.requests.count { it == "GET /me/messages/m4" } >= 1)
+    }
+
+    @Test
+    fun `deleted in Outlook after Mail's move, the lagging page's message is asked for and taken off (#266)`() {
+        assertEquals(null, archivedDuringALaggingListing { ms.delete("m4") })
+        assertTrue(store.held(acct).none { it.providerId == "m4" })
+        assertEquals(setOf(Gmail.INBOX, Gmail.UNREAD), labels("m3"))
     }
 }
