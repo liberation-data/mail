@@ -51,33 +51,36 @@ describe('people suggested as an address is typed', () => {
     submit.mockClear()
   })
 
-  it('shows them under the field, name and address, with none chosen, and says how many', async () => {
+  it('shows them under the field, name and address, the first chosen, and says how many and whom Return takes', async () => {
     render(<Form />)
     expect(field().getAttribute('aria-expanded')).toBe('false')
     await type('ad')
     expect(options().map(o => o.getAttribute('aria-label'))).toEqual(['Ada Lindqvist, ada@example.org', 'Berg, Adam, adam@example.net', 'adventures@example.com'])
     expect([...options()[0]!.querySelectorAll('mark')].map(m => m.textContent)).toEqual(['Ad', 'ad'])
-    expect(chosen()).toBeUndefined()
+    expect(chosen()).toContain('ada@example.org')
     expect(field().getAttribute('role')).toBe('combobox')
     expect(field().getAttribute('aria-expanded')).toBe('true')
     expect(field().getAttribute('aria-controls')).toBe(screen.getByRole('listbox').id)
-    expect(field().hasAttribute('aria-activedescendant')).toBe(false)
-    await waitFor(() => expect(screen.getByRole('status').textContent).toBe('3 people suggested. Press Down Arrow to choose.'))
+    expect(field().getAttribute('aria-activedescendant')).toBe(options()[0]!.id)
+    await waitFor(() => expect(screen.getByRole('status').textContent).toBe('3 people suggested. Return takes Ada Lindqvist; Down Arrow chooses another.'))
     await type('adz')
     await type('zz')
     expect(options()).toHaveLength(0)
     expect(screen.getByRole('status').textContent).toBe('')
   })
 
-  it('↓ and ↑ go through them, and back to none; Return takes the chosen one, and goes on to the next', async () => {
+  it('↓ and ↑ go through them, and through none; Return takes the chosen one, and goes on to the next', async () => {
     render(<Form start="bo@example.net, " />)
     await type('bo@example.net, ad')
     expect(suggest).toHaveBeenLastCalledWith('ad', ['bo@example.net'], expect.anything())
-    expect(key('ArrowDown')).toBe(false)
     expect(chosen()).toContain('ada@example.org')
-    expect(field().getAttribute('aria-activedescendant')).toBe(options()[0]!.id)
+    expect(key('ArrowDown')).toBe(false)
+    expect(chosen()).toContain('adam@example.net')
+    expect(field().getAttribute('aria-activedescendant')).toBe(options()[1]!.id)
+    key('ArrowUp')
     key('ArrowUp')
     expect(chosen()).toBeUndefined()
+    expect(field().hasAttribute('aria-activedescendant')).toBe(false)
     key('ArrowUp')
     expect(chosen()).toBe('adventures@example.com')
     key('ArrowUp')
@@ -88,19 +91,22 @@ describe('people suggested as an address is typed', () => {
     expect(submit).not.toHaveBeenCalled()
   })
 
-  it('Tab takes the chosen one and stays; with none chosen, Tab and Return do as they do without a list', async () => {
+  it('Tab takes the chosen one and stays; with none chosen, Tab moves on and Return only closes the list', async () => {
     render(<Form />)
     await type('ad')
+    expect(key('Tab')).toBe(false)
+    expect(field().value).toBe('Ada Lindqvist <ada@example.org>, ')
+    await type('ad')
+    key('ArrowUp')
     expect(key('Tab')).toBe(true)
     expect(field().value).toBe('ad')
     expect(options()).toHaveLength(0)
     await type('ada')
-    expect(key('Enter')).toBe(true)
+    key('ArrowUp')
+    expect(key('Enter')).toBe(false)
     expect(field().value).toBe('ada')
-    await type('ad')
-    key('ArrowDown')
-    expect(key('Tab')).toBe(false)
-    expect(field().value).toBe('Ada Lindqvist <ada@example.org>, ')
+    expect(options()).toHaveLength(0)
+    expect(submit).not.toHaveBeenCalled()
   })
 
   it('a click takes one, and the field keeps the keyboard', async () => {
@@ -129,7 +135,6 @@ describe('people suggested as an address is typed', () => {
       render(<Form />)
       await type('bo@example.net, ad, cy@example.net', 18)
       const asked = suggest.mock.calls.length
-      key('ArrowDown')
       await act(async () => void key('Enter'))
       expect(insert).toHaveBeenCalledExactlyOnceWith('insertText', false, 'Ada Lindqvist <ada@example.org>')
       expect(field().value).toBe('bo@example.net, Ada Lindqvist <ada@example.org>, cy@example.net')
@@ -161,12 +166,12 @@ describe('people suggested as an address is typed', () => {
     key('ArrowDown')
     await type('ada')
     expect(field().value).toBe('ada')
-    expect(chosen()).toContain('ada@example.org')
-    suggest.mockResolvedValueOnce([ADAM])
+    expect(chosen()).toContain('adam@example.net')
+    suggest.mockResolvedValueOnce([ADA, BARE])
     await type('adam')
     expect(field().value).toBe('adam')
-    expect(chosen()).toBeUndefined()
-    expect(key('Enter')).toBe(true)
+    // Adam isn't there: the first is chosen again.
+    expect(chosen()).toContain('ada@example.org')
   })
 
   it('a late answer to what was typed before is dropped', async () => {
@@ -208,7 +213,7 @@ describe('people suggested as an address is typed', () => {
     render(<Form />)
     await type('ad')
     expect(key('ArrowDown', { isComposing: true })).toBe(true)
-    expect(chosen()).toBeUndefined()
+    expect(chosen()).toContain('ada@example.org')
     key('ArrowDown')
     // Safari's Return that ends a composition comes after it, and is told by its code alone.
     expect(key('Enter', { keyCode: 229 })).toBe(true)
@@ -230,7 +235,7 @@ describe('people suggested as an address is typed', () => {
     await type('adx')
     await type('ad')
     expect(options()).toHaveLength(3)
-    expect(chosen()).toBeUndefined()
+    expect(chosen()).toContain('ada@example.org')
   })
 
   it('someone found by a name that isn’t shown stays, and stays chosen, while more of that name is typed', async () => {
@@ -240,7 +245,6 @@ describe('people suggested as an address is typed', () => {
     expect(ada.name).toBeNull()
     suggest.mockResolvedValueOnce([ada])
     await type('ada')
-    key('ArrowDown')
     suggest.mockReturnValueOnce(new Promise(() => {}))
     await type('ada l')
     expect(chosen()).toBe('al87@mailhost.example')
@@ -249,7 +253,6 @@ describe('people suggested as an address is typed', () => {
     expect(options()).toHaveLength(0)
     suggest.mockResolvedValueOnce([ada])
     await type('ada')
-    key('ArrowDown')
     key('Enter')
     expect(field().value).toBe('al87@mailhost.example, ')
   })
@@ -261,7 +264,6 @@ describe('people suggested as an address is typed', () => {
     suggest.mockReturnValueOnce(new Promise(r => (late = r)))
     await type('ada')
     expect(options()).toHaveLength(2)
-    key('ArrowDown')
     key('ArrowDown')
     expect(chosen()).toContain('adam@example.net')
     await act(async () => late([ADA]))
@@ -301,7 +303,7 @@ describe('people suggested as an address is typed', () => {
       }
       expect(heard).toEqual(['', '', ''])
       await act(() => vi.advanceTimersByTimeAsync(1000))
-      expect(screen.getByRole('status').textContent).toBe('1 person suggested. Press Down Arrow to choose.')
+      expect(screen.getByRole('status').textContent).toBe('1 person suggested. Return takes Ada Lindqvist.')
     } finally {
       vi.useRealTimers()
     }
@@ -325,6 +327,24 @@ describe('people suggested as an address is typed', () => {
     await type('Ada@example.org')
     await waitFor(() => expect(options()).toHaveLength(1))
   })
+
+  it('an address typed whole is kept by Return: no one else is chosen for it, but its own name is', async () => {
+    render(<Form />)
+    suggest.mockResolvedValueOnce([ADA])
+    await type('ada@example.or')
+    expect(options()).toHaveLength(1)
+    expect(chosen()).toBeUndefined()
+    await waitFor(() => expect(screen.getByRole('status').textContent).toBe('1 person suggested. Press Down Arrow to choose.'))
+    expect(key('Enter')).toBe(false)
+    expect(field().value).toBe('ada@example.or')
+    expect(options()).toHaveLength(0)
+    suggest.mockResolvedValueOnce([ADA])
+    await type('Ada@example.org')
+    expect(chosen()).toContain('ada@example.org')
+    expect(key('Enter')).toBe(false)
+    expect(field().value).toBe('Ada Lindqvist <ada@example.org>, ')
+    expect(submit).not.toHaveBeenCalled()
+  })
 })
 
 it('in Compose, someone taken is in the draft kept', async () => {
@@ -332,7 +352,6 @@ it('in Compose, someone taken is in the draft kept', async () => {
   act(() => desk.setRoute(desk.openInstance('compose', { route: 'new' }), 'new'))
   await type('te')
   await waitFor(() => expect(screen.getByRole('listbox', { name: 'People' }).children).toHaveLength(1))
-  key('ArrowDown')
   act(() => void key('Enter'))
   expect(field().value).toBe('Tess Calder <tess@harbourside.example>, ')
   await waitFor(() => expect(drafts.items.map(d => d.to)).toEqual(['Tess Calder <tess@harbourside.example>, ']))

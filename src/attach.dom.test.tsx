@@ -86,6 +86,7 @@ describe('attaching', () => {
   it('several files chosen are listed in order under the subject, with their size and kind, and go with the message', async () => {
     const { form } = open()
     type(form(), 'To', 'tess@example.org')
+    type(form(), 'Subject', 'Lease')
     const picked = vi.spyOn(HTMLInputElement.prototype, 'click').mockImplementation(() => {})
     press(form(), 'Attach files…')
     expect(picked).toHaveBeenCalledOnce()
@@ -107,6 +108,8 @@ describe('attaching', () => {
   it('a message without files names none, as before', async () => {
     const { form } = open()
     type(form(), 'To', 'tess@example.org')
+    type(form(), 'Subject', 'Lease')
+    await write(form(), 'Here it is.')
     fireEvent.submit(form())
     expect(sent()[0]).not.toHaveProperty('attachments')
   })
@@ -164,6 +167,8 @@ describe('attaching', () => {
   it('Remove takes one off, the keyboard going on to the next, then the one before, then Attach files…; Undo puts it back in its place', async () => {
     const { form } = open()
     type(form(), 'To', 'tess@example.org')
+    type(form(), 'Subject', 'Lease')
+    await write(form(), 'Here it is.')
     await choose(form(), file('a.pdf'), file('b.pdf'), file('c.pdf'))
     press(form(), 'Remove b.pdf')
     expect(names(form())).toEqual(['a.pdf', 'c.pdf'])
@@ -190,6 +195,8 @@ describe('attaching', () => {
     vi.spyOn(fileBackend, 'keep').mockRejectedValueOnce(new NotAttached('This file is over 100 MB, more than Mail can attach. Send a link to it instead.', false))
     const { form } = open()
     type(form(), 'To', 'tess@example.org')
+    type(form(), 'Subject', 'Lease')
+    await write(form(), 'Here it is.')
     await choose(form(), file('film.mov', 'video/quicktime'))
     expect(list(form())!.textContent).toContain('This file is over 100 MB, more than Mail can attach. Send a link to it instead.')
     expect(said(form())).toContain('film.mov: This file is over 100 MB')
@@ -345,6 +352,7 @@ describe('the account’s limit', () => {
   it('says nothing until the files come near it, then how much is used, and past it what to do, refusing Send', async () => {
     const { form } = open()
     type(form(), 'To', 'tess@example.org')
+    type(form(), 'Subject', 'Lease')
     await choose(form(), file('a.mov', 'video/quicktime', 12 * MB))
     expect(form().querySelector('.attached-note')).toBeNull()
     await choose(form(), file('b.mov', 'video/quicktime', 9.3 * MB))
@@ -364,6 +372,7 @@ describe('the account’s limit', () => {
     vi.spyOn(fileBackend, 'limit').mockResolvedValue(null)
     const { form } = open()
     type(form(), 'To', 'tess@example.org')
+    type(form(), 'Subject', 'Lease')
     await choose(form(), file('a.mov', 'video/quicktime', 90 * MB))
     expect(form().querySelector('.attached-note')).toBeNull()
     fireEvent.submit(form())
@@ -376,6 +385,7 @@ describe('Send, while files are on their way', () => {
     const asks = slowly()
     const { id, form } = open()
     type(form(), 'To', 'tess@example.org')
+    type(form(), 'Subject', 'Lease')
     await choose(form(), file('a.pdf'), file('b.pdf'))
     fireEvent.submit(form())
     fireEvent.submit(form())
@@ -424,6 +434,7 @@ describe('"See attached", with nothing attached', () => {
   it('asks before it goes: Cancel, where the keyboard starts, keeps it; Send anyway sends it', async () => {
     const { form } = open()
     type(form(), 'To', 'tess@example.org')
+    type(form(), 'Subject', 'Lease')
     await write(form(), 'The lease is attached.')
     fireEvent.submit(form())
     expect(outbox.items).toHaveLength(0)
@@ -439,6 +450,7 @@ describe('"See attached", with nothing attached', () => {
   it('taken back after Send anyway it isn’t asked again; with a file taken off it since, it is', async () => {
     const { form } = open()
     type(form(), 'To', 'tess@example.org')
+    type(form(), 'Subject', 'Lease')
     await write(form(), 'The lease is attached.')
     fireEvent.submit(form())
     press(dialog()!, 'Send anyway')
@@ -452,6 +464,7 @@ describe('"See attached", with nothing attached', () => {
     await settle()
     const other = open()
     type(other.form(), 'To', 'tess@example.org')
+    type(other.form(), 'Subject', 'Lease')
     await write(other.form(), 'The lease is attached.')
     await choose(other.form(), file('lease.pdf'))
     fireEvent.submit(other.form())
@@ -468,6 +481,7 @@ describe('"See attached", with nothing attached', () => {
   it('a file on it: nothing is asked', async () => {
     const { form } = open()
     type(form(), 'To', 'tess@example.org')
+    type(form(), 'Subject', 'Lease')
     await write(form(), 'The lease is attached.')
     await choose(form(), file('lease.pdf'))
     fireEvent.submit(form())
@@ -613,6 +627,7 @@ describe('drafts', () => {
   it('Undo Send brings them back, and sent again as it was it is the same message; the Outbox shows its paperclip', async () => {
     const { form } = open()
     type(form(), 'To', 'tess@example.org')
+    type(form(), 'Subject', 'Lease')
     await choose(form(), file('a.pdf'), file('b.pdf'))
     fireEvent.submit(form())
     const [message] = sent()

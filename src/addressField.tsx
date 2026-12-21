@@ -7,8 +7,10 @@ import type { Suggested } from './people'
 
 /*
  * A field of addresses (To, Cc) that suggests people from the mail as one is typed (#152): a combobox, as ARIA has it,
- * over Desk's TextField, with Desk's pop-up list. The field keeps the keyboard and stays plain text. No one is chosen
- * until the person does, with ↓ or ↑, so what they type, and Return, do what they would without a list.
+ * over Desk's TextField, with Desk's pop-up list. The field keeps the keyboard and stays plain text. As in Apple Mail, the
+ * first one shown is chosen, and Return or Tab takes whoever is chosen; ↓ and ↑ choose another, or none. An address
+ * typed whole is kept as typed: no one is chosen for it but that address itself, with its name. Return in the field
+ * never sends the message (#230): with the list showing it takes the one chosen, or only closes the list.
  */
 
 /** How far the list keeps from its field and from the window's edges. */
@@ -35,24 +37,27 @@ export function AddressField({ label, value, onChange, placeholder, suggest = su
   const input = useRef<HTMLInputElement>(null)
   const list = useRef<HTMLUListElement>(null)
   const [found, setFound] = useState<Found | null>(null)
-  /** The address of the one chosen: it stays chosen if it is in the next answer too. */
-  const [chosen, setChosen] = useState<string | null>(null)
+  /**
+   * The address of the one chosen: it stays chosen if it is in the next answer too. Null: none, chosen with ↓ or ↑.
+   * Undefined: the person hasn't chosen, and the first shown is (`first`).
+   */
+  const [chosen, setChosen] = useState<string | null | undefined>(undefined)
   const asking = useRef<AbortController>(undefined)
   /** Where the caret was when it was last typed in: moved since, the list is of something else. */
   const typedAt = useRef(0)
   const people = found?.people ?? []
-  const active = people.findIndex(p => p.email === chosen)
+  const active = chosen === undefined ? first(people, found?.typed ?? '') : people.findIndex(p => p.email === chosen)
 
   const close = () => {
     asking.current?.abort()
     setFound(null)
-    setChosen(null)
+    setChosen(undefined)
   }
   useEffect(() => () => asking.current?.abort(), [])
-  /** Shows [people] for what was [typed]; someone chosen and not among them is chosen no more. */
+  /** Shows [people] for what was [typed]; someone chosen and not among them is chosen no more, and the first is again. */
   const show = (people: readonly Suggested[], typed: string) => {
     setFound(people.length ? { people, typed } : null)
-    setChosen(was => (people.some(p => p.email === was) ? was : null))
+    setChosen(was => (people.some(p => p.email === was) ? was : undefined))
   }
 
   const ask = async (text: string, caret: number) => {
@@ -95,7 +100,7 @@ export function AddressField({ label, value, onChange, placeholder, suggest = su
   const onKeyDown = (e: KeyboardEvent) => {
     // A key that ends or steps through an input method's own list is that list's.
     if (e.nativeEvent.isComposing || e.keyCode === 229 || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return
-    // Return held down took someone: it doesn't go on to send the message.
+    // Return held down took someone: it doesn't go on to take another, nor to anything else.
     if (e.key === 'Enter' && e.repeat) return e.preventDefault()
     const step = e.key === 'ArrowDown' ? 1 : e.key === 'ArrowUp' ? -1 : 0
     if (!open) {
@@ -114,6 +119,8 @@ export function AddressField({ label, value, onChange, placeholder, suggest = su
       const next = (active + 1 + step + people.length + 1) % (people.length + 1)
       setChosen(people[next - 1]?.email ?? null)
     } else if (e.key === 'Enter' || e.key === 'Tab') {
+      // Return with no one chosen only closes the list: the field keeps what was typed, and the Return goes no further.
+      if (e.key === 'Enter') e.preventDefault()
       if (active < 0) return close()
       e.preventDefault()
       take(people[active]!)
@@ -180,12 +187,17 @@ export function AddressField({ label, value, onChange, placeholder, suggest = su
     if (active >= 0) list.current?.children[active]?.scrollIntoView?.({ block: 'nearest' })
   }, [active])
 
-  /** How many, read out once the typing rests rather than at every letter. */
+  /** How many, and who Return takes, read out once the typing rests rather than at every letter. */
   const [said, setSaid] = useState('')
   const count = people.length
+  const taken = useRef<Suggested | undefined>(undefined)
+  taken.current = people[active]
   useEffect(() => {
     if (!count) return setSaid('')
-    const rests = setTimeout(() => setSaid(`${count} ${count === 1 ? 'person' : 'people'} suggested. Press Down Arrow to choose.`), PAUSE)
+    const rests = setTimeout(() => {
+      const who = taken.current
+      setSaid(`${count} ${count === 1 ? 'person' : 'people'} suggested. ${who ? `Return takes ${who.name ?? who.email}${count > 1 ? '; Down Arrow chooses another' : ''}.` : 'Press Down Arrow to choose.'}`)
+    }, PAUSE)
     return () => clearTimeout(rests)
   }, [count, found])
 
@@ -243,6 +255,18 @@ export function AddressField({ label, value, onChange, placeholder, suggest = su
       <span className="visually-hidden" role="status">{said}</span>
     </>
   )
+}
+
+/** An address as typed whole: "ada@example.org", with a dot in its domain. */
+const WHOLE = /^[^\s@<>",;]+@[^\s@<>",;.]+(\.[^\s@<>",;.]+)+$/
+
+/**
+ * Who is chosen until the person chooses: the first, as Apple Mail's list has it. For an address typed whole, only
+ * that address (shown for the name that goes with it); else none, so Return keeps what was typed.
+ */
+export function first(people: readonly Suggested[], typed: string): number {
+  if (!WHOLE.test(typed)) return people.length ? 0 : -1
+  return people.findIndex(p => p.email.toLowerCase() === typed.toLowerCase())
 }
 
 const Marked = ({ text, typed, address }: { readonly text: string; readonly typed: string; readonly address?: boolean }) =>

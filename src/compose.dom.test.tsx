@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, createEvent, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { fromHTML, toPlainText } from '@liberation-data/desk/editor'
 import { App, desk } from './app'
@@ -227,6 +227,7 @@ describe('Compose, in its window', () => {
   it('Send saves the draft with the send id the Outbox sends with, so a restart before it goes is a retry', async () => {
     const { id, form } = open()
     type(form(), 'To', 'tess@example.org')
+    type(form(), 'Subject', 'Late')
     await write(form(), 'On my way')
     await act(() => drafts.flushAll())
     expect(drafts.items[0]!.sendId).toBeNull()
@@ -274,6 +275,7 @@ describe('Compose, in its window', () => {
   it('spaces the editor drops as it opens a message again are no change of the person\'s, nor are they lost', async () => {
     const { form } = open()
     type(form(), 'To', 'tess@example.org')
+    type(form(), 'Subject', 'Friday')
     await write(form(), 'Friday works.  See you there. ')
     fireEvent.submit(form())
     const { message } = outbox.items[0]!
@@ -294,6 +296,7 @@ describe('Compose, in its window', () => {
     const { form } = open()
     type(form(), 'To', 'tess@example.org')
     type(form(), 'Subject', 'Saturday')
+    await write(form(), 'See you')
     fireEvent.submit(form())
     await waitFor(() => expect(outbox.items).toHaveLength(1))
     const list = render(<OutboxList />)
@@ -430,6 +433,7 @@ describe('Compose, in its window', () => {
       type(form(), 'To', 'tess@example.org')
       act(() => mergeThreads([answer]))
       await settle()
+      if (mode === 'reply') await write(form(), 'Saturday it is')
       fireEvent.submit(form())
       await waitFor(() => expect(outbox.items).toHaveLength(1))
       expect(outbox.items[0]!.message, mode).toMatchObject({ account: 'first@example.com' })
@@ -1151,6 +1155,151 @@ describe('A forward whose text is still on its way (#86)', () => {
     await write(form(), 'Yes')
     expect(within(form()).queryByText(/Getting/)).toBeNull()
     fireEvent.submit(form())
+    expect(outbox.items).toHaveLength(1)
+  })
+})
+
+describe('Return never sends; a message with nothing in it is asked about (#230)', () => {
+  beforeEach(() => void render(<App />))
+  afterEach(async () => {
+    act(() => {
+      for (const id of [...desk.getState().stack]) if (id.startsWith('compose')) desk.close(id)
+    })
+    await settle()
+    cleanup()
+    for (const d of [...drafts.items]) await drafts.remove(d.id)
+    for (const q of [...outbox.items]) outbox.takeBack(q.message.sendId)
+  })
+
+  /** Types [value] in a field as a person does, the caret at its end, so the list of people is asked for. */
+  const typeIn = (input: HTMLInputElement, value: string) =>
+    act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value)
+      input.setSelectionRange(value.length, value.length)
+      fireEvent(input, new Event('input', { bubbles: true }))
+    })
+  /**
+   * Return in [input] as a browser has it: the page hears the key first, and left alone in a field of a form with a
+   * submit button, it presses that button (HTML's implicit submission, which happy-dom doesn't do).
+   */
+  const pressReturn = (input: HTMLInputElement) => {
+    input.focus()
+    const e = createEvent.keyDown(input, { key: 'Enter' })
+    fireEvent(input, e)
+    const button = input.form && [...input.form.elements].find((b): b is HTMLButtonElement => (b as HTMLButtonElement).type === 'submit')
+    if (!e.defaultPrevented && button && !button.disabled) fireEvent.click(button)
+  }
+  const people = () => screen.queryByRole('listbox', { name: 'People' })
+  const dialog = () => document.querySelector<HTMLElement>('[role=dialog]')
+
+  it("Return on a suggestion takes it, with no one chosen with ↓, and sends nothing: as the owner pressed it", async () => {
+    const { id, form } = open()
+    const to = field(form(), 'To')
+    await typeIn(to, 'te')
+    await waitFor(() => expect(people()?.children).toHaveLength(1))
+    pressReturn(to)
+    expect(to.value).toBe('Tess Calder <tess@harbourside.example>, ')
+    expect(people()).toBeNull()
+    // The list closed, the address whole: Return again sends nothing either.
+    pressReturn(to)
+    await settle()
+    expect(outbox.items).toHaveLength(0)
+    expect(dialog()).toBeNull()
+    expect(desk.getState().stack).toContain(id)
+  })
+
+  it('Return with no one chosen only closes the list, keeping what was typed', async () => {
+    const { form } = open()
+    const to = field(form(), 'To')
+    await typeIn(to, 'te')
+    await waitFor(() => expect(people()).not.toBeNull())
+    fireEvent.keyDown(to, { key: 'ArrowUp' })
+    pressReturn(to)
+    expect(to.value).toBe('te')
+    expect(people()).toBeNull()
+    await settle()
+    expect(outbox.items).toHaveLength(0)
+  })
+
+  it('Return in To, Cc and Subject sends nothing; Send sends', async () => {
+    drafts.add({ id: 'd-cc', rev: 1, account: null, kind: 'new', route: 'new', threadId: null, inReplyTo: null, to: 'tess@example.org', cc: 'sam@example.org', bcc: '', subject: 'Hi', html: '<p>Hi both</p>', attachments: [], sendId: null, open: false, modifiedAt: 1 })
+    const { form } = open('draft:d-cc')
+    await settle()
+    for (const label of ['To', 'Cc', 'Subject']) pressReturn(field(form(), label))
+    await settle()
+    expect(outbox.items).toHaveLength(0)
+    expect(dialog()).toBeNull()
+    press(form(), 'Send')
+    await waitFor(() => expect(outbox.items).toHaveLength(1))
+    expect(outbox.items[0]!.message).toMatchObject({ to: 'tess@example.org', cc: 'sam@example.org', subject: 'Hi' })
+  })
+
+  it('nothing written and no subject: asked, Cancel the default, where focus starts, and what Return does; Send sends', async () => {
+    const { form } = open()
+    type(form(), 'To', 'tess@example.org')
+    fireEvent.submit(form())
+    expect(outbox.items).toHaveLength(0)
+    expect(dialog()!.textContent).toContain('Send this message with no subject and nothing written?')
+    const cancel = within(dialog()!).getByRole('button', { name: 'Cancel' })
+    await waitFor(() => expect(document.activeElement).toBe(cancel))
+    expect(cancel.dataset.intent).toBe('default')
+    expect(within(dialog()!).getByRole('button', { name: 'Send' }).dataset.intent).toBe('normal')
+    // Return anywhere in the sheet that isn't a button presses its default, Cancel.
+    fireEvent.keyDown(dialog()!, { key: 'Enter' })
+    expect(dialog()).toBeNull()
+    expect(outbox.items).toHaveLength(0)
+    fireEvent.submit(form())
+    press(dialog()!, 'Send')
+    expect(outbox.items).toHaveLength(1)
+  })
+
+  it('no subject alone is asked as Apple Mail asks; nothing written alone too; with both, nothing is', async () => {
+    const { form } = open()
+    type(form(), 'To', 'tess@example.org')
+    await write(form(), 'See you Saturday')
+    fireEvent.submit(form())
+    expect(dialog()!.textContent).toContain('This message has no subject. Send it anyway?')
+    press(dialog()!, 'Cancel')
+    type(form(), 'Subject', 'Saturday')
+    await write(form(), '')
+    fireEvent.submit(form())
+    expect(dialog()!.textContent).toContain('Send this message with nothing written?')
+    press(dialog()!, 'Cancel')
+    await write(form(), 'See you Saturday')
+    fireEvent.submit(form())
+    expect(dialog()).toBeNull()
+    expect(outbox.items).toHaveLength(1)
+  })
+
+  it('a reply that only quotes is asked about: the quote was written by someone else; a forward as it came is not', async () => {
+    const reply = open(`reply:${THREADS[0]!.id}`)
+    await settle()
+    type(reply.form(), 'To', 'tess@example.org')
+    fireEvent.submit(reply.form())
+    expect(dialog()!.textContent).toContain('Send this message with nothing written?')
+    press(dialog()!, 'Cancel')
+    await write(reply.form(), 'Thanks')
+    fireEvent.submit(reply.form())
+    expect(dialog()).toBeNull()
+    expect(outbox.items).toHaveLength(1)
+    const forward = open(`forward:${THREADS[0]!.id}`)
+    await settle()
+    type(forward.form(), 'To', 'sam@example.org')
+    fireEvent.submit(forward.form())
+    await waitFor(() => expect(outbox.items).toHaveLength(2))
+    expect(dialog()).toBeNull()
+  })
+
+  it('sent anyway, then taken back and sent as it was, it is not asked again', async () => {
+    const { form } = open()
+    type(form(), 'To', 'tess@example.org')
+    fireEvent.submit(form())
+    press(dialog()!, 'Send')
+    await settle()
+    act(() => void reopen(outbox.items[0]!.message.sendId))
+    await settle()
+    fireEvent.submit(document.querySelector<HTMLElement>('form.compose')!)
+    expect(dialog()).toBeNull()
     expect(outbox.items).toHaveLength(1)
   })
 })
