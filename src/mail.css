@@ -2428,8 +2428,18 @@ button.attached-open:focus-visible {
   font-weight: 600;
 }
 
-.invite-said,
-.invite-why {
+/* Add to calendar beside an answer (#289): its own pair, set apart from the answer above it. */
+.invite-add {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: var(--desk-space-1);
+  padding-block-start: var(--desk-space-2);
+}
+
+/* .invite: over .message-body p, whose margin and measure would otherwise space and size these lines. */
+.invite .invite-said,
+.invite .invite-why {
   margin: 0;
   max-inline-size: 22rem;
   font-size: var(--desk-text-small);

@@ -156,10 +156,10 @@ export function InviteBanner({ m, invite, items }: { readonly m: Message; readon
           {said && <p className="invite-said" role="status">{said}</p>}
           {!invite.answerable && invite.why && <p className="invite-why">{invite.why}</p>}
           {answeredYes(invite, pending) && (
-            <>
+            <div className="invite-add">
               <AddToCalendar event={invite.event} describedBy={`${titleId}-add`} />
               <p id={`${titleId}-add`} className="invite-said">{ADD_TO_CALENDAR_HELP}</p>
-            </>
+            </div>
           )}
         </div>
       )}
