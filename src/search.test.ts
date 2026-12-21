@@ -294,7 +294,7 @@ describe('months', () => {
   })
 })
 
-describe('Top hits, then newest first (issue #44)', () => {
+describe('Top hits, then every result (issues #44, #285)', () => {
   type R = { id: string; score: number; at: string }
   const r = (id: string, score: number, day: number): R => ({ id, score, at: `2026-12-${String(day).padStart(2, '0')}T09:00:00Z` })
   const split = (rs: readonly R[], ranked = true) => sections(rs, x => x.at, x => x.id, ranked)
@@ -302,14 +302,16 @@ describe('Top hits, then newest first (issue #44)', () => {
   // A person's name: many messages match about equally, a few by subject and sender too.
   const pack = Array.from({ length: 20 }, (_, i) => r(`p${i}`, 5 + (i % 5) * 0.1, (i % 9) + 1))
 
-  it('lists every result newest first, Top hits included', () => {
-    const rs = [...pack, r('best', 40, 2), r('next', 30, 12)]
+  it('lists every result, Top hits included: a search with words in the order ranked, one without newest first (#285)', () => {
+    const rs = [r('best', 40, 2), r('next', 30, 12), ...pack]
     const { top, all } = split(rs)
     expect(ids(top)).toEqual(['best', 'next'])
-    expect(all).toHaveLength(rs.length)
-    for (let i = 1; i < all.length; i++) expect(all[i - 1]!.at >= all[i]!.at).toBe(true)
-    expect(ids(all)[0]).toBe('next')
-    expect(ids(all)).toContain('best')
+    // As the scorer gave them: a later page of the service's goes below, though its mail is newer.
+    expect(ids(all)).toEqual(ids(rs))
+    const plain = split(rs, false).all
+    expect(plain).toHaveLength(rs.length)
+    for (let i = 1; i < plain.length; i++) expect(plain[i - 1]!.at >= plain[i]!.at).toBe(true)
+    expect(ids(plain)[0]).toBe('next')
   })
 
   it('keeps one order for equal dates: the better score, then the id', () => {

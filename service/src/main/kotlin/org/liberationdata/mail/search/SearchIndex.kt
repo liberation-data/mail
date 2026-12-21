@@ -55,18 +55,15 @@ class SearchIndex(file: Path) : Search, AutoCloseable {
     init {
         conn.createStatement().use { st ->
             st.execute("PRAGMA journal_mode=WAL")
-            // `at`: the message's time, for the score (#285). An index from before it had none: its text is dropped, to
-            // be built again from the Body nodes, as a missing index is (ContentFetcher).
+            // `at`: the message's time, for the score (#285). An index from before it had none: it is added, and the
+            // index is built again from the Body nodes, as a missing one is (ContentFetcher), while it is searched as it
+            // is (a message not yet dated counts as from 1970).
             st.execute("CREATE TABLE IF NOT EXISTS doc (rowid INTEGER PRIMARY KEY, mid TEXT NOT NULL UNIQUE, tid TEXT NOT NULL, at INTEGER)")
             val dated = st.executeQuery("PRAGMA table_info(doc)").use { rs -> generateSequence { if (rs.next()) rs.getString("name") else null }.any { it == "at" } }
             st.execute(
                 "CREATE VIRTUAL TABLE IF NOT EXISTS body USING fts5(subject, sender, text, tokenize = 'unicode61 remove_diacritics 2')",
             )
-            if (!dated) {
-                st.execute("DELETE FROM body")
-                st.execute("DROP TABLE doc")
-                st.execute("CREATE TABLE doc (rowid INTEGER PRIMARY KEY, mid TEXT NOT NULL UNIQUE, tid TEXT NOT NULL, at INTEGER)")
-            }
+            if (!dated) st.execute("ALTER TABLE doc ADD COLUMN at INTEGER")
             // Files: a name like "Invoice_2026-03.pdf" is split at _ - . so each part is a word.
             st.execute("CREATE TABLE IF NOT EXISTS fdoc (rowid INTEGER PRIMARY KEY, aid TEXT NOT NULL UNIQUE, mid TEXT NOT NULL, tid TEXT NOT NULL)")
             // Files are forgotten by their message when it is deleted.
@@ -125,6 +122,19 @@ class SearchIndex(file: Path) : Search, AutoCloseable {
 
     @Synchronized
     fun count(): Long = conn.createStatement().use { st -> st.executeQuery("SELECT count(*) FROM doc").use { it.next(); it.getLong(1) } }
+
+    /**
+     * Whether the index was built in full from the Body nodes (ContentFetcher), with their times: false for a new one, one
+     * from before times were kept, and one whose build was stopped part way, so each is built again.
+     */
+    @Synchronized
+    fun built(): Boolean = conn.createStatement().use { st -> st.executeQuery("PRAGMA user_version").use { it.next(); it.getInt(1) >= BUILT } }
+
+    /** Says the index was built in full ([built]). */
+    @Synchronized
+    fun builtInFull() {
+        conn.createStatement().use { it.execute("PRAGMA user_version = $BUILT") }
+    }
 
     @Synchronized
     fun fileCount(): Long = conn.createStatement().use { st -> st.executeQuery("SELECT count(*) FROM fdoc").use { it.next(); it.getLong(1) } }
@@ -269,5 +279,10 @@ class SearchIndex(file: Path) : Search, AutoCloseable {
                 out
             }
         }
+    }
+
+    private companion object {
+        /** The `user_version` of an index built in full, with messages' times (#285). */
+        const val BUILT = 1
     }
 }

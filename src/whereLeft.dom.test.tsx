@@ -381,7 +381,9 @@ describe('Mail opens where it was left', () => {
       const u = decodeURIComponent(String(url))
       if (!u.startsWith('/api/search')) return real(url, init)
       const at = Number(new URL(u, 'http://mail').searchParams.get('after')?.split(':')[1] ?? 0)
-      const hits = pages[at]!.map(i => ({ thread: made(mail[i]!), score: 9 - i, passage: 'Hello', from: null, at: null }))
+      // Best first across the pages, as the service ranks them.
+      const before = pages.slice(0, at).flat().length
+      const hits = pages[at]!.map((i, n) => ({ thread: made(mail[i]!), score: 9 - before - n, passage: 'Hello', from: null, at: null }))
       return Response.json({ hits, next: at + 1 < pages.length ? `1800000000000:${at + 1}` : null })
     })
   }
@@ -395,6 +397,15 @@ describe('Mail opens where it was left', () => {
     await settle()
     expect(searches()).toEqual(['/api/search?q=hello&limit=60', '/api/search?q=hello&limit=60&after=1800000000000:1', '/api/search?q=hello&limit=60&after=1800000000000:2'])
     expect(listedNow()).toEqual(['in0', 'in1', 'in2', 'in3', 'in5'])
+  })
+
+  it('a later page goes below the rows already there, though its mail is newer: results in the order the service ranked them (issue #285)', async () => {
+    await start()
+    findsInPages([3, 4], [0])
+    await searchFor('hello')
+    await waitFor(() => expect(searches()).toHaveLength(2))
+    await settle()
+    expect(listedNow()).toEqual(['in3', 'in4', 'in0'])
   })
 
   it("a search's next page that comes after the words changed is dropped (issue #285)", async () => {
@@ -581,7 +592,8 @@ describe('Mail opens where it was left', () => {
     await settle()
     await letGo()
     await settle()
-    expect([listedNow(), selected(), unread('in2')]).toEqual([['in2', 'in4'], ['in2'], false])
+    // Below what the service ranked, as results are in the order ranked (#285).
+    expect([listedNow(), selected(), unread('in2')]).toEqual([['in4', 'in2'], ['in2'], false])
   })
 
   it("what is here already stays when the service's answer lacks it: an unread one below a sender's newest 200", async () => {

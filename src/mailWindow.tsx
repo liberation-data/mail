@@ -300,7 +300,7 @@ export function MailWindow({
   }, [searchesService, remote, searchFilters, localHits, threads, kept])
   const hitBy = useMemo(() => new Map(hits?.map(h => [h.thread.id, h])), [hits])
   const hitOf = (t: Thread): Hit | undefined => hitBy.get(t.id)
-  // As shown: Top hits, for a search with words, then every result newest first (search.ts, `sections`).
+  // As shown: Top hits, for a search with words, then every result: best first with words, newest first without (search.ts, `sections`).
   const found = useMemo(() => (hits ? hitSections(hits, Boolean(searchFilters?.topic.length)) : null), [hits, searchFilters])
   // Media shows files, newest first, with no Top hits.
   const topHits: readonly Thread[] = useMemo(() => (found && scope !== 'media' ? found.top.map(h => h.thread) : []), [found, scope])

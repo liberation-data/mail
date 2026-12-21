@@ -5,6 +5,7 @@ import java.nio.file.Files
 import java.sql.DriverManager
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class FileSearchTest {
@@ -50,7 +51,7 @@ class FileSearchTest {
     }
 
     @Test
-    fun `an index from before messages' times were kept drops its text, to be built again, and keeps its files`() {
+    fun `an index from before messages' times were kept is searched as it is until built again, its files kept`() {
         val file = Files.createTempDirectory("old").resolve("search.db")
         SearchIndex(file).use { idx ->
             idx.index(listOf(BodyNode("m1", "t1", "a", 1000, "Hello", "Ada", "kiwi", true)))
@@ -67,13 +68,18 @@ class FileSearchTest {
             }
         }
         SearchIndex(file).use { idx ->
-            assertEquals(0, idx.count())
-            assertEquals(emptyList(), idx.search("kiwi", 10))
+            assertEquals(1, idx.count())
+            assertFalse(idx.built())
+            assertEquals(listOf("m1"), idx.search("kiwi", 10).map { it.messageId })
+            assertEquals(listOf("m1"), idx.ranked("kiwi", 2000, 10, 0).map { it.messageId })
             assertEquals(listOf("a1"), idx.searchFiles("kiwi", 10).map { it.attachmentId })
             idx.index(listOf(BodyNode("m1", "t1", "a", 1000, "Hello", "Ada", "kiwi", true)))
-            assertEquals(listOf("m1"), idx.ranked("kiwi", 2000, 10, 0).map { it.messageId })
+            idx.builtInFull()
         }
-        // Opened again, it is kept.
-        SearchIndex(file).use { assertEquals(1, it.count()) }
+        // Opened again, it is kept, and known to be built.
+        SearchIndex(file).use {
+            assertEquals(1, it.count())
+            assertTrue(it.built())
+        }
     }
 }
