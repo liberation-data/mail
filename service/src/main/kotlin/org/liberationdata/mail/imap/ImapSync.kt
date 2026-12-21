@@ -5,7 +5,9 @@ import org.liberationdata.mail.store.Folders
 import jakarta.mail.FetchProfile
 import jakarta.mail.Flags
 import jakarta.mail.Message
+import jakarta.mail.FolderClosedException
 import jakarta.mail.MessagingException
+import jakarta.mail.StoreClosedException
 import jakarta.mail.UIDFolder
 import org.eclipse.angus.mail.imap.IMAPFolder
 import org.eclipse.angus.mail.imap.IMAPMessage
@@ -95,11 +97,13 @@ class ImapSync(
             // folder new to Mail is stored with its UIDVALIDITY as STATUS gives it, without opening it; one already
             // stored is left as it is, for its own turn to compare with the server. A STATUS refused (the folder gone
             // since LIST), or answered without UIDVALIDITY (Angus's -1, which its turn would take for a reset), leaves
-            // the folder to be stored in its own turn, as before.
+            // the folder to be stored in its own turn, as before. A connection lost meanwhile ends the round, as it would
+            // in any folder's turn, rather than signing in again for each folder left.
             val fresh = chosen.filterKeys { states[it.id] == null }.mapNotNull { (role, name) ->
                 val uidValidity = try {
                     (connection.store().getFolder(name) as IMAPFolder).uidValidity
-                } catch (_: MessagingException) {
+                } catch (e: MessagingException) {
+                    if (e is StoreClosedException || e is FolderClosedException) throw e
                     -1L
                 }
                 if (uidValidity <= 0) return@mapNotNull null

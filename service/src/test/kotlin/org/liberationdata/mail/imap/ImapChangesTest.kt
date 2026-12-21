@@ -440,11 +440,14 @@ class ImapChangesTest {
     private inner class Between(val toServer: (String) -> String = { it }, val toMail: (String) -> String = { it }) {
         private val listening = ServerSocket(0, 50, java.net.InetAddress.getByName("127.0.0.1"))
         val connection = ImapConnection(settings.copy(imapPort = listening.localPort), { password })
+        /** The connections Mail has made through it. */
+        @Volatile var accepted = 0
 
         init {
             Thread {
                 while (!listening.isClosed) {
                     val mail = runCatching { listening.accept() }.getOrNull() ?: break
+                    accepted++
                     val server = java.net.Socket("127.0.0.1", green.imap.port)
                     pass(mail.getInputStream(), server.getOutputStream(), toServer)
                     pass(server.getInputStream(), mail.getOutputStream(), toMail)
@@ -526,6 +529,26 @@ class ImapChangesTest {
             assertEquals("archive", thread("Newest").mailbox)
             assertEquals("trash", thread("Binned").mailbox)
             assertEquals(3, store.held(acct).size)
+        } finally {
+            between.close()
+        }
+    }
+
+    @Test
+    fun `a connection lost during STATUS ends the round, as a lost connection does, without signing in again for each folder (#265)`() {
+        folder("Archive")
+        folder("Trash")
+        append("INBOX", message("Newest"))
+        var dropped = false
+        // A line that throws ends the relay's way to the server: the server, then Mail, sees the connection close.
+        val between = Between(toServer = { if (" STATUS " in it && !dropped) { dropped = true; error("dropped") } else it })
+        try {
+            assertFailsWith<jakarta.mail.StoreClosedException> { ImapSync(between.connection, store, email, log = {}).run() }
+            assertEquals(1, between.accepted)
+            assertTrue(store.held(acct).isEmpty())
+            // The next round finds a connection again, and reads it all.
+            ImapSync(between.connection, store, email, log = {}).run()
+            assertEquals("inbox", thread("Newest").mailbox)
         } finally {
             between.close()
         }
