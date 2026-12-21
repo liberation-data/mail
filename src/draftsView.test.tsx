@@ -55,6 +55,12 @@ describe('Drafts: those written here', () => {
     expect(html.match(/aria-label="Delete draft"/g)).toHaveLength(2)
   })
 
+  it('a draft to Cc alone shows who it goes to there, not No recipients (#248)', async () => {
+    const { text } = await place([draft({ id: 'a-0000000000000001', cc: 'Sam Reed <sam@example.org>', subject: 'Hi' })])
+    expect(text).toContain('Sam Reed <sam@example.org>')
+    expect(text).not.toContain('No recipients')
+  })
+
   it('names a row’s button in the app’s words, never the draft’s, which describe it instead (HIG §6)', async () => {
     const { html } = await place([draft({ id: 'a-0000000000000001', to: 'Tess Calder <tess@example.org>', subject: 'Saturday' })])
     const open = html.match(/<button[^>]*class="draft-open"[^>]*>/)![0]

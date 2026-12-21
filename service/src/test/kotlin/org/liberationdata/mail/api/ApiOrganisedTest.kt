@@ -170,7 +170,9 @@ class ApiOrganisedTest {
 
     @Test
     fun `refused in words - no guests, only oneself, no title, an end before the start, and never a calendar of the page own`() {
-        assertEquals(400 to mapOf<String, Any?>("error" to "Add someone to send this to, in To or Cc."), invite("refused-0000000-1", to = ""))
+        // An invitation has no To or Cc to name: its guests are what it has no one in (#248).
+        assertEquals(400 to mapOf<String, Any?>("error" to "Add someone to invite."), invite("refused-0000000-1", to = ""))
+        assertEquals(400 to mapOf<String, Any?>("error" to "Add someone to invite."), invite("refused-0000000-11", to = " , "))
         assertEquals(400 to mapOf<String, Any?>("error" to "Add someone to invite."), invite("refused-0000000-2", to = "ada.lovelace@example.org"))
         assertEquals("Add what the meeting is, so nothing was sent.", invite("refused-0000000-3", event = meeting.replace("\"Planning\"", "\"  \""))  .second["error"])
         assertEquals("The meeting ends before it starts, so nothing was sent.", invite("refused-0000000-4", event = meeting.replace("\"09:00\"", "\"07:30\"")).second["error"])
