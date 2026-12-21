@@ -1180,6 +1180,37 @@ describe('drafts: made elsewhere (#43)', () => {
     expect(sameDraftRoutes(draftRoute(id), drafts.items)).toEqual([draftRoute(id)])
   })
 
+  it('a list asked for before a save was answered doesn\'t put back the `adopt` that answer changed (#260)', async () => {
+    const web = 'gmail:me@example.com:m:web1'
+    const id = 'd-0000000000000001'
+    let adopt: string | null = web
+    const kept = new Map<string, Draft>()
+    let listed: (v: Draft[]) => void = () => {}
+    const drafts = createDrafts({
+      backend: {
+        list: () => new Promise<Draft[]>(r => (listed = r)),
+        save: async ({ server: _, ...d }) => {
+          kept.set(d.id, { ...d, adopt })
+          return kept.get(d.id)!
+        },
+        remove: async () => {},
+      },
+    })
+    drafts.change(id, () => draft({ id, server: web }))
+    await drafts.flush(id)
+    // The list, as the service had it then: still to adopt.
+    const asked = drafts.refresh()
+    const stale = [{ ...kept.get(id)! }]
+    // Found it couldn't meanwhile, as a save's answer says.
+    adopt = null
+    drafts.change(id, () => draft({ id, subject: 'Again' }))
+    await drafts.flush(id)
+    listed(stale)
+    await asked
+    expect(drafts.get(id)?.adopt).toBeNull()
+    expect(sameDraftRoutes(serverDraftRoute(web), drafts.items)).toEqual([serverDraftRoute(web)])
+  })
+
   it('a plain-text body becomes the editor\'s paragraphs, every character escaped', () => {
     expect(textHtml('Hi <b>Tess</b> & co\nSee you')).toBe('<p>Hi &lt;b&gt;Tess&lt;/b&gt; &amp; co</p><p>See you</p>')
     expect(textOf(textHtml('a < b'))).toBe('a < b')
@@ -1193,6 +1224,10 @@ describe('drafts: made elsewhere (#43)', () => {
     expect(isDraft({ ...d, server: 'gmail:me@example.com:m:web1' })).toBe(true)
     expect(isDraft({ ...d, server: null })).toBe(true)
     expect(isDraft({ ...d, server: 7 })).toBe(false)
+    // A listed draft's `adopt`, copied with it into a save (#260): text or nothing, else the service refuses the save.
+    expect(isDraft({ ...d, adopt: 'gmail:me@example.com:m:web1' })).toBe(true)
+    expect(isDraft({ ...d, adopt: null })).toBe(true)
+    expect(isDraft({ ...d, adopt: {} })).toBe(false)
   })
 })
 
