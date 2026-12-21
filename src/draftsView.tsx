@@ -12,7 +12,7 @@ import { pushStep } from './store'
 import { Commands, CONVERSATION_COMMANDS, HasFiles, When } from './ui'
 
 /** Who a draft goes to, as its row shows it. */
-export const draftTo = (d: Draft): string => d.to.trim() || 'No recipients'
+export const draftTo = (d: Draft): string => d.to.trim() || d.cc.trim() || 'No recipients'
 
 /**
  * Deletes a draft, saying so with Undo, which keeps it again (in Drafts); so does Edit › Undo, in its turn (#114).

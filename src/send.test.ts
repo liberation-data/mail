@@ -24,7 +24,7 @@ describe('sendMessage', () => {
   })
 
   it("gives the service's reason when it isn't sent", async () => {
-    expect(await sendMessage(message, answer(400, { error: 'Add someone to send this to.' }))).toEqual({ sent: false, error: 'Add someone to send this to.', uncertain: false })
+    expect(await sendMessage(message, answer(400, { error: 'Add someone to send this to, in To or Cc.' }))).toEqual({ sent: false, error: 'Add someone to send this to, in To or Cc.', uncertain: false })
   })
 
   it("says when Gmail may have sent it, so it isn't simply sent again", async () => {

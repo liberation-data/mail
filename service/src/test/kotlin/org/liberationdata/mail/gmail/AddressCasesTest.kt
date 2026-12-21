@@ -13,7 +13,8 @@ import kotlin.test.assertTrue
  */
 class AddressCasesTest {
     private data class Case(val field: String, val emails: List<String>, val bad: List<String>)
-    private data class Table(val about: String, val cases: List<Case>)
+    private data class Recipient(val to: String, val cc: String, val emails: List<String>)
+    private data class Table(val about: String, val cases: List<Case>, val aboutRecipients: String, val noOne: String, val recipients: List<Recipient>)
 
     private val table: Table = jacksonObjectMapper().readValue(javaClass.getResource("/address-cases.json")!!)
 
@@ -29,6 +30,21 @@ class AddressCasesTest {
             }
             // A draft's copy keeps the entries that are addresses alone.
             assertEquals(case.emails, Addresses.lenient(case.field).map { it.email }, case.field)
+        }
+    }
+
+    @Test
+    fun `To and Cc are read together, someone in either enough, as the table says (#248)`() {
+        assertTrue(table.recipients.any { it.to.isBlank() && it.emails.isNotEmpty() })
+        for (case in table.recipients) {
+            val request = SendRequest(to = case.to, cc = case.cc, subject = "", text = "", html = "")
+            if (case.emails.isEmpty()) {
+                val e = assertFailsWith<SendRefusedException>(case.toString()) { request.recipients() }
+                assertEquals(table.noOne, e.message, case.toString())
+            } else {
+                val read = request.recipients()
+                assertEquals(case.emails, (read.to + read.cc).map { it.email }.distinct(), case.toString())
+            }
         }
     }
 }

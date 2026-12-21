@@ -75,7 +75,7 @@ fun SendRequest.recipients(): Recipients {
     }
     val to = read(to, "To")
     val cc = cc?.let { read(it, "Cc") }.orEmpty()
-    if (to.isEmpty() && cc.isEmpty()) throw SendRefusedException("Add someone to send this to.")
+    if (to.isEmpty() && cc.isEmpty()) throw SendRefusedException("Add someone to send this to, in To or Cc.")
     return Recipients(to, cc)
 }
 

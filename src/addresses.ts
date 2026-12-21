@@ -124,3 +124,13 @@ export const notAddressWords = (bad: readonly string[]): string =>
   bad.length === 1
     ? `${listed(bad)} isn’t an email address. Choose someone from the list or type a whole address.`
     : `${listed(bad)} aren’t email addresses. Choose people from the list or type whole addresses.`
+
+/**
+ * Everyone To and Cc hold together, each once, as the service sends to them (SendRequest.recipients): someone in either
+ * is enough, as in Apple Mail (#248). Empty: no one, and the message isn't sent. Read only once neither holds an entry
+ * that isn't an address (readField's bad), which is said first.
+ */
+export const recipients = (to: string, cc: string): readonly string[] => [...new Set([...readField(to).emails, ...readField(cc).emails])]
+
+/** What Compose says as Send is pressed with no one in To or Cc ([cc]: the Cc field is shown), and what to do about it. */
+export const noOneWords = (cc: boolean): string => `Add someone to send this to, in To${cc ? ' or Cc' : ''}.`

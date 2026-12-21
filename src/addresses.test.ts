@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import cases from '../service/src/test/resources/address-cases.json'
-import { entryEnd, notAddressWords, readField } from './addresses'
+import { entryEnd, noOneWords, notAddressWords, readField, recipients } from './addresses'
 
 /* The table the service's own test reads too (AddressCasesTest.kt): Compose and the service read a field alike (#235). */
 describe('a To or Cc field, read as the service reads it to send', () => {
@@ -13,6 +13,28 @@ describe('a To or Cc field, read as the service reads it to send', () => {
   it('holds cases of each kind: whole addresses, none, and entries that are not addresses', () => {
     expect(cases.cases.filter(c => c.bad.length === 0 && c.emails.length > 0).length).toBeGreaterThan(5)
     expect(cases.cases.filter(c => c.bad.length > 0).length).toBeGreaterThan(5)
+  })
+})
+
+/* The same table's To and Cc read together (SendRequest.recipients): someone in either is enough (#248). */
+describe('who a message goes to, To and Cc together, as the service sends it', () => {
+  for (const { to, cc, emails } of cases.recipients) {
+    it(JSON.stringify({ to, cc }), () => {
+      expect(recipients(to, cc)).toEqual(emails)
+    })
+  }
+
+  it('holds cases of each kind: To alone, Cc alone, both, and no one', () => {
+    const r = cases.recipients
+    expect(r.some(c => c.emails.length && !readField(c.to).emails.length)).toBe(true)
+    expect(r.some(c => c.emails.length && !readField(c.cc).emails.length)).toBe(true)
+    expect(r.some(c => readField(c.to).emails.length && readField(c.cc).emails.length)).toBe(true)
+    expect(r.filter(c => !c.emails.length).length).toBeGreaterThan(2)
+  })
+
+  it('with no one, says what the service says, and what to do: where to add someone', () => {
+    expect(noOneWords(true)).toBe(cases.noOne)
+    expect(noOneWords(false)).toBe('Add someone to send this to, in To.')
   })
 })
 

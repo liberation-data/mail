@@ -303,7 +303,7 @@ class SendingTest {
             "To has something that isn't an email address: Bo Smith",
             assertFailsWith<SendRefusedException> { box.send(acct, reply().copy(to = "tess@example.org, Bo Smith")) }.message,
         )
-        assertEquals("Add someone to send this to.", assertFailsWith<SendRefusedException> { box.send(acct, reply().copy(to = " ")) }.message)
+        assertEquals("Add someone to send this to, in To or Cc.", assertFailsWith<SendRefusedException> { box.send(acct, reply().copy(to = " ")) }.message)
         // A message of another account's can't be answered from this one.
         assertFailsWith<SendRefusedException> { box.send(acct, reply().copy(inReplyTo = Ids.message(other, "gm9"))) }
         assertFailsWith<SendRefusedException> { box.send(acct, reply().copy(inReplyTo = Ids.message(acct, "nope"))) }
