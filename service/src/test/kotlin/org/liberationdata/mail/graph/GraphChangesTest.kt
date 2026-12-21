@@ -367,4 +367,51 @@ class GraphChangesTest {
         GraphSync(paged, store, email).run()
         assertEquals(setOf(Gmail.INBOX), labels("m1"))
     }
+
+    /**
+     * A first listing of five conversations in the Inbox, two a page, Graph's delta lagging behind m4 (#266): once the
+     * first page is stored, Mail archives m4, then [after] runs; the later pages, asked for after both, still list m4
+     * in the Inbox as it was when the listing began. Gives m4's labels once the second page is stored.
+     */
+    private fun archivedDuringALaggingListing(after: () -> Unit): Set<String>? {
+        for (i in 1..5) ms.deliver(msg("m$i", conversation = "c-$i"))
+        ms.lagging += "m4"
+        val paged = GraphClient(token, base = ms.base, pageSize = 2)
+        val pagedChanges = GraphChanges(paged, store, acct)
+        var archived = false
+        var afterInbox: Set<String>? = null
+        ms.onLaterPage = { if (it == 4) afterInbox = labels("m4") }
+        GraphSync(paged, store, email, arrived = {
+            if (!archived) {
+                archived = true
+                pagedChanges.apply(thread("m4"), ThreadChange(mailbox = "archive"), null)
+                after()
+            }
+        }).run()
+        assertTrue(archived)
+        return afterInbox
+    }
+
+    @Test
+    fun `a later page lagging behind a move Mail made doesn't put the message back where it was (#266)`() {
+        val afterInbox = archivedDuringALaggingListing {}
+        assertEquals("F-ARCHIVE", ms.messages.getValue("m4").folder)
+        assertEquals(setOf(Gmail.UNREAD), afterInbox)
+        assertEquals(setOf(Gmail.UNREAD), labels("m4"))
+        // Looked up by itself, not taken from the page: once for each later page that lagged.
+        assertTrue(ms.requests.count { it == "GET /me/messages/m4" } >= 1)
+        assertEquals(setOf(Gmail.INBOX, Gmail.UNREAD), labels("m3"))
+    }
+
+    @Test
+    fun `moved back in Outlook during the round, after Mail's move, the later page's Inbox is taken (#266)`() {
+        // The person moves it back elsewhere: a page can't tell that from one lagging, and asking for it by itself can.
+        val afterInbox = archivedDuringALaggingListing { ms.move("m4", "F-INBOX") }
+        assertEquals(setOf(Gmail.INBOX, Gmail.UNREAD), afterInbox)
+        assertEquals(setOf(Gmail.INBOX, Gmail.UNREAD), labels("m4"))
+        // The next round leaves it there too.
+        ms.lagging.clear()
+        sync()
+        assertEquals(setOf(Gmail.INBOX, Gmail.UNREAD), labels("m4"))
+    }
 }

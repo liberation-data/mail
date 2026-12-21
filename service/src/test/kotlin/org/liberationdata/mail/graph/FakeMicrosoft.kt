@@ -111,6 +111,12 @@ class FakeMicrosoft(val email: String = "ada@example.org", val name: String? = "
     val requests = CopyOnWriteArrayList<String>()
     /** Messages a delta listing leaves out, though asking for them by id finds them. */
     val unlisted: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    /**
+     * Messages a listing from the start lags behind on: its later pages give each again, as it was when the listing
+     * began, whatever was done to it since (Graph's delta behind a move, #266).
+     */
+    val lagging: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    private val snapshots = ConcurrentHashMap<String, Map<String, Map<String, Any?>>>()
     /** Called as each delta page after the first of a listing is served: a test looks at the store then. */
     @Volatile var onLaterPage: (offset: Int) -> Unit = {}
     /** Called as each delta page has been read, before it is answered. */
@@ -252,12 +258,14 @@ class FakeMicrosoft(val email: String = "ada@example.org", val name: String? = "
             }
             else -> {
                 require(q["\$orderby"] == "receivedDateTime desc") { "the delta asks newest first" }
-                newListing(messages.values.filter { it.folder == folder && it.id !in unlisted }.sortedByDescending { it.received }.map { "c:${it.id}" }) to 0
+                val listed = messages.values.filter { it.folder == folder && it.id !in unlisted }.sortedByDescending { it.received }
+                newListing(listed.map { "c:${it.id}" }).also { l -> snapshots[l] = listed.associate { it.id to fields(it) } } to 0
             }
         }
         val all = listings.getValue(listing)
         if (offset > 0) onLaterPage(offset)
-        val page = all.drop(offset).take(pageSize).map { entry ->
+        val late = if (offset == 0) emptyList() else all.take(offset).map { it.removePrefix("c:") }.filter { it in lagging }.mapNotNull { snapshots[listing]?.get(it) }
+        val page = late + all.drop(offset).take(pageSize).map { entry ->
             val id = entry.removePrefix("c:")
             val m = messages[id]
             if (m != null && m.folder == folder) fields(m) else mapOf("id" to id, "@removed" to mapOf("reason" to "deleted"))
