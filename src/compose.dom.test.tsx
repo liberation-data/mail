@@ -1689,6 +1689,14 @@ describe('Send checks To and Cc before the window closes (#235)', () => {
     expect(outbox.items[0]!.message).toMatchObject({ to: '', cc: 'Sam Reed <sam@example.org>', subject: 'Hi' })
     expect(outbox.items[0]!.toShown).toBe('Sam Reed <sam@example.org>')
     expect(desk.getState().stack).not.toContain(id)
+    // Undo Send: back as it was, To empty and Cc kept, and sent again to Cc.
+    const sendId = outbox.items[0]!.message.sendId
+    act(() => void reopen(sendId))
+    expect(field(form(), 'To').value).toBe('')
+    expect(field(form(), 'Cc').value).toBe('Sam Reed <sam@example.org>')
+    press(form(), 'Send')
+    await waitFor(() => expect(outbox.items).toHaveLength(1))
+    expect(outbox.items[0]!.message).toMatchObject({ to: '', cc: 'Sam Reed <sam@example.org>', sendId })
   })
 
   it('no one in To or Cc, the Cc field shown: not sent, and said where to add someone, the window open', async () => {
