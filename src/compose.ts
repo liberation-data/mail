@@ -172,22 +172,36 @@ export function withoutDrafts(t: Thread): Thread {
 export const answeredMessage = (thread: Thread | null | undefined) => thread?.messages.findLast(m => m.from !== ME)
 
 /**
- * Who a reply goes to, as addresses for the To field. Apple Mail's way: a reply answers the newest message someone
- * else sent, so replying in a thread whose newest message is your own goes to the other person, not to you. Reply
- * All adds everyone that message went to, and anyone your own later messages added. With no message from anyone
- * else (a thread of your own), it goes to whoever your newest message went to. You, and people with no address,
- * are never included. Empty for a forward.
+ * The people a message went to in To, and those in Cc, as ids. `to` holds both: `cc` says which were Cc, and real
+ * mail's header which were in To as well (an address of real mail is its id).
  */
-export function replyRecipients(mode: ComposeMode, thread: Thread | null | undefined): string {
+const sentTo = (m: Message) => {
+  const cc = m.cc ?? []
+  const inTo = new Set(m.header?.to.map(p => p.email.toLowerCase()))
+  return { to: m.to.filter(id => !cc.includes(id) || inTo.has(id)), cc }
+}
+
+/**
+ * Who a reply goes to, as addresses for the To and Cc fields. Apple Mail's way: a reply answers the newest message
+ * someone else sent, so replying in a thread whose newest message is your own goes to the other person, not to you.
+ * Reply goes to its sender alone. Reply all, as in Apple Mail, Gmail and Outlook (#272): To has its sender (its
+ * Reply-To, when it has one) and everyone it went to in To; Cc has everyone it was Cc'd to; anyone your own later
+ * messages added goes in To or Cc as they had them. With no message from anyone else (a thread of your own), Reply
+ * goes to everyone your newest message went to, and Reply all to its To and its Cc as they were. You (every address
+ * of yours), and people with no address, are never included, and no one is in both: To keeps them. Empty for a forward.
+ */
+export function replyRecipients(mode: ComposeMode, thread: Thread | null | undefined): { to: string; cc: string } {
   const messages = thread?.messages ?? []
-  if (mode === 'forward' || mode === 'new' || !messages.length) return ''
+  if (mode === 'forward' || mode === 'new' || !messages.length) return { to: '', cc: '' }
   const answered = answeredMessage(thread)
-  const i = answered ? messages.indexOf(answered) : -1
-  const ids = answered
-    ? mode === 'replyAll' ? [answered.from, ...answered.to, ...messages.slice(i + 1).flatMap(m => m.to)] : [answered.from]
-    : (messages.at(-1)?.to ?? [])
-  const emails = ids.filter(id => id !== ME).map(id => person(id).email).filter(Boolean)
-  return [...new Set(emails)].join(', ')
+  const emails = (ids: readonly string[]) => [...new Set(ids.filter(id => id !== ME).map(id => person(id).email).filter(Boolean))]
+  if (mode === 'reply') return { to: emails(answered ? [answered.from] : messages.at(-1)!.to).join(', '), cc: '' }
+  // Reply all: the message answered, and your own after it; or, in a thread of your own, your newest.
+  const sent = answered ? [answered, ...messages.slice(messages.indexOf(answered) + 1)].map(sentTo) : [sentTo(messages.at(-1)!)]
+  const sender = answered ? (answered.replyTo?.length ? answered.replyTo : [answered.from]) : []
+  const to = emails([...sender, ...sent.flatMap(m => m.to)])
+  const cc = emails(sent.flatMap(m => m.cc)).filter(e => !to.includes(e))
+  return { to: to.join(', '), cc: cc.join(', ') }
 }
 
 /** The first name in a display name, or null when it isn't one (empty, or an address or a handle with no letters). */

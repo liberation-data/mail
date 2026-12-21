@@ -74,6 +74,8 @@ export interface Message {
   readonly to: readonly string[]
   /** Those of `to` who were Cc, for the reader to show apart. */
   readonly cc?: readonly string[]
+  /** Its Reply-To, as ids: where Reply all sends in place of the sender (#272). Absent with none. */
+  readonly replyTo?: readonly string[]
   /** ISO time. */
   readonly at: string
   /** The text: the whole body, or for real mail its snippet until the body has come (`loaded` false). */

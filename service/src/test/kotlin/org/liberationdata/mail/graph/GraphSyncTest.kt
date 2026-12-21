@@ -109,6 +109,15 @@ class GraphSyncTest {
     }
 
     @Test
+    fun `a message's replyTo is its Reply-To, as Mail reads the header (#272)`() {
+        val n = jacksonObjectMapper().readTree("""{"id":"x","conversationId":"c","from":{"emailAddress":{"name":"Ada","address":"ada@example.org"}},
+            "replyTo":[{"emailAddress":{"name":"List","address":"list@example.org"}}]}""")
+        val m = GraphSync.message(n, org.liberationdata.mail.store.FolderRole.INBOX)
+        assertEquals(listOf("list@example.org"), org.liberationdata.mail.gmail.Mapping.parse(acct, m).node.replyToEmails)
+        assertNull(GraphSync.message(jacksonObjectMapper().readTree("""{"id":"x","replyTo":[]}"""), org.liberationdata.mail.store.FolderRole.INBOX).headers["reply-to"])
+    }
+
+    @Test
     fun `the next round brings what changed, new mail, a move seen as a move, a deletion, a message read`() {
         for (i in 1..4) ms.deliver(msg("m$i"))
         sync()

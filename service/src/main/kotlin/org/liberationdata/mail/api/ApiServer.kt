@@ -208,6 +208,9 @@ data class MessageJson(
     /** Such a draft's: the message it is a reply to, when its account holds it ([MailStore.answeredBy]). Only then. */
     @get:com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
     val answers: AnsweredJson? = null,
+    /** Its Reply-To, by address, where Reply all sends in place of the sender. Only when it has one. */
+    @get:com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    val replyTo: List<PersonJson>? = null,
 )
 /** The message a draft made elsewhere answers, and the thread it is in, by their ids. */
 data class AnsweredJson(val id: String, val thread: String)
@@ -1106,6 +1109,7 @@ class ApiServer(
                         first = firsts?.let { m.id in it },
                         draft = true.takeIf { Gmail.DRAFT in m.labelIds.orEmpty() },
                         answers = answered[m.id]?.let { AnsweredJson(it.id, it.threadId) },
+                        replyTo = m.replyToEmails?.ifEmpty { null }?.map { PersonJson(it, null) },
                     )
                 },
             )

@@ -95,6 +95,17 @@ class ApiServerTest {
 
     @Suppress("UNCHECKED_CAST")
     @Test
+    fun `a message's Reply-To is given by address, only when it has one (#272)`() {
+        store.saveFetched(acct, listOf(Mapping.parse(acct, GmailMessage("m9", "t9", listOf("INBOX"), "s", 9000, 100, "text/plain",
+            mapOf("from" to "Ada <ada@example.org>", "to" to "me@example.com", "reply-to" to "List <List@example.org>", "subject" to "Rides")))))
+        val threads = get("/api/threads?place=inbox").second["threads"] as List<Map<String, Any?>>
+        val messages = threads.flatMap { it["messages"] as List<Map<String, Any?>> }.associateBy { it["id"] }
+        assertEquals(listOf(mapOf("email" to "list@example.org", "name" to null)), messages[Ids.message(acct, "m9")]!!["replyTo"])
+        assertFalse(messages[Ids.message(acct, "m1")]!!.containsKey("replyTo"))
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    @Test
     fun `threads by place, newest first, with their messages`() {
         val (status, body) = get("/api/threads?place=inbox&limit=1")
         assertEquals(200, status)

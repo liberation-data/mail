@@ -670,7 +670,7 @@ class GmailClient(
             sleep: (Long) -> Unit = { Thread.sleep(it) },
         ) = maxOf(unitsPerSecond * KEPT_SECONDS, KEPT_LEAST).let { kept -> RateLimiter(unitsPerSecond, burst = kept + BACKGROUND_BURST, kept = kept, nanoTime = nanoTime, sleep = sleep) }
 
-        const val METADATA_HEADERS = "From,To,Cc,Subject,Date,Message-ID,In-Reply-To,References,Authentication-Results"
+        const val METADATA_HEADERS = "From,To,Cc,Reply-To,Subject,Date,Message-ID,In-Reply-To,References,Authentication-Results"
 
         /** The most messages [findSent] reads: about what its time (8 s) allows at the default rate, and then some. */
         const val SENT_MOST = 100

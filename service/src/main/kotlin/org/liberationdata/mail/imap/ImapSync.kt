@@ -207,7 +207,7 @@ class ImapSync(
 
     companion object {
         /** The headers stored for every message: who, what, when, and the threading ones. */
-        val HEADERS = listOf("From", "To", "Cc", "Subject", "Date", "Message-ID", "In-Reply-To", "References", "Content-Type")
+        val HEADERS = listOf("From", "To", "Cc", "Reply-To", "Subject", "Date", "Message-ID", "In-Reply-To", "References", "Content-Type")
 
         /**
          * The headers, flags, size and arrival time of [uids] in [f] (open), as a Gmail message would bring them: the
