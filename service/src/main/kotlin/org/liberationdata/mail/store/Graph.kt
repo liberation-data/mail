@@ -285,18 +285,20 @@ data class BodyNode(
 )
 
 /**
- * An IMAP folder Mail syncs, and where its sync has got to: its UIDVALIDITY (a change means its UIDs mean other
- * messages now, so its messages are dropped and read again) and the highest UID stored.
+ * A folder Mail syncs ([FolderRole]), and where its sync has got to. An IMAP folder's UIDVALIDITY (a change means its
+ * UIDs mean other messages now, so its messages are dropped and read again) and the highest UID stored; a Microsoft
+ * account's folder's Graph id and its delta link. Still labelled ImapFolder, as stores kept before Graph name it so.
  */
 @NodeFragment(labels = ["ImapFolder"])
-data class ImapFolderNode(
+data class FolderNode(
     /** `<account>:f:<role>`. */
     @NodeId @Unique val id: String,
     val account: String,
     /** inbox, sent, drafts, archive, trash or junk. */
     val role: String,
-    /** The folder's name on the server. */
+    /** The folder's name on the IMAP server; Graph's id of the folder. */
     val name: String,
+    /** IMAP's UIDVALIDITY; 0 for Graph. */
     val uidValidity: Long,
     val lastUid: Long? = null,
     /** How many messages the folder held at the last sync. */
@@ -304,6 +306,13 @@ data class ImapFolderNode(
     /** Every message the folder held was stored once: the first sync of it is done. */
     val complete: Boolean? = null,
     val lastSyncAt: Long? = null,
+    /** Graph: where its delta query goes on from, the `@odata.nextLink` of a listing under way or the `@odata.deltaLink` after it. */
+    val delta: String? = null,
+    /**
+     * Graph: the listing under way is one over mail already here (its delta link expired): what it doesn't bring is
+     * asked for by itself at its end before anything is deleted.
+     */
+    val relisting: Boolean? = null,
 )
 
 /**

@@ -1,5 +1,6 @@
 package org.liberationdata.mail.imap
 
+import org.liberationdata.mail.store.FolderRole
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import com.fasterxml.jackson.module.kotlin.readValue
 import com.icegreen.greenmail.util.GreenMail
@@ -147,7 +148,7 @@ class ImapOutboxTest {
         assertTrue(copy.isSet(Flags.Flag.SEEN))
         assertEquals(got.getHeader("Message-ID").single(), copy.mimeMessage.getHeader("Message-ID").single())
         assertEquals("Re: Lunch", copy.mimeMessage.subject)
-        assertEquals(ImapFolders.providerId(Role.SENT, folder("Sent").uidValidity, copy.uid), id)
+        assertEquals(ImapFolders.providerId(FolderRole.SENT, folder("Sent").uidValidity, copy.uid), id)
 
         // In the store at once, in Sent and in the conversation of the message it answers.
         val inSent = store.threads(acct, Place.SENT, 10, null).single()
@@ -278,7 +279,7 @@ class ImapOutboxTest {
         val id = outbox(checks = List(10) { Duration.ofMillis(100) }).send(acct, SendRequest(to = "tess@example.com", subject = "Hello", text = "Hi.", html = "<p>Hi.</p>", sendId = "send-id-filed-by-server"))
         filer.join()
         assertEquals(1, sent().size)
-        assertEquals(ImapFolders.providerId(Role.SENT, folder("Sent").uidValidity, sent().single().uid), id)
+        assertEquals(ImapFolders.providerId(FolderRole.SENT, folder("Sent").uidValidity, sent().single().uid), id)
         assertEquals(listOf("Hello"), store.threads(acct, Place.SENT, 10, null).map { it.subject })
     }
 

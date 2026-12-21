@@ -1,5 +1,6 @@
 package org.liberationdata.mail.imap
 
+import org.liberationdata.mail.store.FolderRole
 import jakarta.mail.FetchProfile
 import jakarta.mail.Flags
 import jakarta.mail.Session
@@ -62,13 +63,13 @@ class ImapDrafts(
 
     /** Whether the account's Sent holds a message carrying [messageId]; no Sent folder: no. */
     private fun sentHas(messageId: String): Boolean {
-        val name = ImapFolders.named(connection, store, account, Role.SENT) ?: return false
+        val name = ImapFolders.named(connection, store, account, FolderRole.SENT) ?: return false
         return connection.folder(name) { f -> find(f, messageId) != null }
     }
 
     override fun find(messageId: String): CopyHandle? = call {
         if (messageId.isBlank()) return@call null
-        connection.folder(folder()) { f -> find(f, messageId)?.let { CopyHandle(ImapFolders.providerId(Role.DRAFTS, f.uidValidity, it), null, messageId) } }
+        connection.folder(folder()) { f -> find(f, messageId)?.let { CopyHandle(ImapFolders.providerId(FolderRole.DRAFTS, f.uidValidity, it), null, messageId) } }
     }
 
     override fun create(m: CopyMessage, messageId: String): CopyHandle = call {
@@ -91,7 +92,7 @@ class ImapDrafts(
             when {
                 h.id != null -> removeUid(name, h)
                 // A copy whose making's answer was lost: found by its Message-ID (Mail's own, made for it alone).
-                h.messageId.isNotBlank() -> connection.folder(name) { f -> find(f, h.messageId)?.let { ImapFolders.providerId(Role.DRAFTS, f.uidValidity, it) } }
+                h.messageId.isNotBlank() -> connection.folder(name) { f -> find(f, h.messageId)?.let { ImapFolders.providerId(FolderRole.DRAFTS, f.uidValidity, it) } }
                     ?.let { removeUid(name, h.copy(id = it)) }
             }
         }
@@ -99,7 +100,7 @@ class ImapDrafts(
 
     override fun adopt(message: MessageNode): CopyHandle? = call {
         val (role, validity, uid) = ImapFolders.parse(message.providerId) ?: return@call null
-        if (role != Role.DRAFTS) return@call null
+        if (role != FolderRole.DRAFTS) return@call null
         val h = CopyHandle(message.providerId, null, message.messageId?.let { "<${bareOf(it)}>" } ?: Outgoing.draftMessageId(Ids.emailOf(account)))
         connection.folder(folder()) { f ->
             // Gone since the sync, or another message there: there is nothing to adopt.
@@ -113,7 +114,7 @@ class ImapDrafts(
     override fun storedAs(h: CopyHandle): String? = h.id
 
     /** The Drafts folder: as the sync found it, else as the server lists it now. */
-    private fun folder(): String = ImapFolders.named(connection, store, account, Role.DRAFTS) ?: throw NoDraftsFolder()
+    private fun folder(): String = ImapFolders.named(connection, store, account, FolderRole.DRAFTS) ?: throw NoDraftsFolder()
 
     /** APPENDs [m] to [name], \Draft and \Seen: its handle, the UID from APPENDUID, else found by its Message-ID. */
     private fun append(name: String, m: CopyMessage, messageId: String): CopyHandle {
@@ -127,7 +128,7 @@ class ImapDrafts(
         val (validity, uid) = appended?.let { it.uidvalidity to it.uid }
             ?: connection.folder(name) { f -> find(f, messageId)?.let { f.uidValidity to it } }
             ?: throw java.io.IOException("the copy wasn't found after APPEND")
-        return CopyHandle(ImapFolders.providerId(Role.DRAFTS, validity, uid), null, messageId)
+        return CopyHandle(ImapFolders.providerId(FolderRole.DRAFTS, validity, uid), null, messageId)
     }
 
     /**

@@ -122,7 +122,8 @@
           "jre/**/*",
           "classpath.txt",
           "parent-watch.jar",
-          "oauth-client.json"
+          "oauth-client.json",
+          "microsoft-client.json"
         ]
       }
     ],

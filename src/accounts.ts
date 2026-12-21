@@ -5,7 +5,7 @@
 import { useEffect, useState, useSyncExternalStore } from 'react'
 import type { DownloadChoice } from './attachments'
 import { loadFromService, setAccountsTold, SOURCE } from './source'
-import { setChangePlace, setKeyringOpens } from './store'
+import { setChangePlace, setKeyringOpens, setReadOnly } from './store'
 import { forgetWhereLeft } from './whereLeft'
 
 export interface AccountJson {
@@ -13,12 +13,15 @@ export interface AccountJson {
   readonly email: string
   readonly name: string | null
   /**
-   * refused: the IMAP server turned down the password Mail has, or Google its sign-in, so no new mail comes in until it is signed in to again.
+   * refused: the IMAP server turned down the password Mail has, or Google or Microsoft its sign-in, so no new mail comes in until it is signed in to again.
    * send-refused: the SMTP server turned it down: new mail still comes in, but nothing is sent until it is signed in to again.
    */
   readonly state: 'signed-in' | 'signed-out' | 'refused' | 'send-refused'
-  /** gmail, or imap (Zoho Mail, iCloud Mail, another server); a service from before IMAP gives none: Gmail. */
-  readonly provider?: 'gmail' | 'imap'
+  /**
+   * gmail, imap (Zoho Mail, iCloud Mail, another server) or microsoft (Outlook.com, Hotmail, Microsoft 365, through
+   * Graph: read only for now); a service from before IMAP gives none: Gmail.
+   */
+  readonly provider?: 'gmail' | 'imap' | 'microsoft'
   /** For IMAP: whose servers. */
   readonly service?: ImapService | null
   /** For Zoho Mail: its data centre. */
@@ -50,9 +53,13 @@ export const hasSignIn = (a: Pick<AccountJson, 'state'>): boolean => a.state !==
 
 /**
  * An account From lists: one signed in, or one whose password was turned down for sending only (a send from it is
- * refused in words, saying to sign in again).
+ * refused in words, saying to sign in again). Not a Microsoft account: Mail can't send from those yet.
  */
-export const canSendFrom = (a: Pick<AccountJson, 'state'>): boolean => a.state === 'signed-in' || a.state === 'send-refused'
+export const canSendFrom = (a: Pick<AccountJson, 'state' | 'provider'>): boolean =>
+  a.provider !== 'microsoft' && (a.state === 'signed-in' || a.state === 'send-refused')
+
+/** An account whose mail Mail can't change yet (a Microsoft account's): reading it doesn't try to mark it read there. */
+export const readOnly = (a: Pick<AccountJson, 'provider'>): boolean => a.provider === 'microsoft'
 export interface SignInJson {
   readonly state: 'waiting' | 'signed-in' | 'failed' | 'cancelled'
   readonly email?: string | null
@@ -70,11 +77,15 @@ export interface AccountsJson {
   readonly accounts: readonly AccountJson[]
   readonly keyring?: KeyringState
   readonly canSignIn: boolean
+  /** Whether Microsoft accounts can be added: Mail has its Microsoft client. A service from before gives none: no. */
+  readonly canSignInMicrosoft?: boolean
   readonly signIn: SignInJson | null
 }
 
 interface Native {
   readonly startSignIn?: (contacts?: string) => Promise<{ ok?: boolean; error?: string } | null>
+  /** Opens Microsoft's sign-in page in the browser; [again], an account's address, to sign in to it again. */
+  readonly startMicrosoftSignIn?: (again?: string) => Promise<{ ok?: boolean; error?: string } | null>
   readonly accountsChanged?: () => void
 }
 const native = (): Native | undefined => (globalThis as { mailNative?: Native }).mailNative
@@ -182,7 +193,8 @@ async function changed(fetcher: typeof fetch) {
 /**
  * Signs in: the desktop app opens Google's page in the browser, then this asks the service how it went every second,
  * for up to ten minutes. Resolves with the account signed in, or an error in words. With [contacts], an account's id:
- * Google is asked to let Mail read its contacts too, and they are on once it resolves with no error.
+ * Google is asked to let Mail read its contacts too, and they are on once it resolves with no error. With [microsoft],
+ * it is Microsoft's page, for a new account or ([microsoft].again) one Mail has.
  */
 export async function signIn(
   fetcher: typeof fetch = fetch,
@@ -190,10 +202,12 @@ export async function signIn(
   /** Asked between checks: true stops waiting (Google can block a sign-in on its own page, and never come back). */
   cancelled: () => boolean = () => false,
   contacts?: string,
+  microsoft?: { readonly again?: string },
 ): Promise<{ email?: string; error?: string; cancelled?: true }> {
-  const start = native()?.startSignIn
+  const n = native()
+  const start = microsoft ? n?.startMicrosoftSignIn : n?.startSignIn
   if (!start) return { error: 'Sign in from the Mail app: a browser tab can’t sign in.' }
-  const opened = await (contacts ? start(contacts) : start())
+  const opened = await (microsoft ? start(microsoft.again) : contacts ? start(contacts) : start())
   if (!opened?.ok) return { error: opened?.error ?? 'Mail couldn’t start the sign-in.' }
   for (let i = 0; i < 600; i++) {
     await wait(1000)
@@ -263,19 +277,28 @@ export async function signOut(id: string, fetcher: typeof fetch = fetch): Promis
   await changed(fetcher)
   // The last account: whichever signs in next starts at its Inbox.
   if (known && !known.accounts.some(hasSignIn)) forgetWhereLeft()
-  const notices = [done?.left ? leftInKeyring(done.left) : null, done?.revoked === false ? NOT_REVOKED : null].filter(n => n !== null)
+  const notRevoked = id.startsWith('microsoft:') ? NOT_REVOKED_MICROSOFT : NOT_REVOKED
+  const notices = [done?.left ? leftInKeyring(done.left) : null, done?.revoked === false ? notRevoked : null].filter(n => n !== null)
   return { error: null, notice: notices.length ? notices.join(' ') : null }
 }
 
 /** Said when signing out couldn't remove the sign-in from the keyring (locked, or not answering): [entry] is its name there. */
 export const leftInKeyring = (entry: string): string => {
-  const email = entry.slice(entry.indexOf('|') + 1).replace(/^imap:/, '')
-  return `Signed out, but the password for ${email} is still in your keyring. Mail will remove it the next time your keyring is unlocked. To remove it yourself, open your keyring app (Passwords and Keys, KWalletManager or KeePassXC) and delete “${entry}”.`
+  const name = entry.slice(entry.indexOf('|') + 1)
+  const email = name.replace(/^(imap|microsoft):/, '')
+  return `Signed out, but the ${name.startsWith('microsoft:') ? 'sign-in' : 'password'} for ${email} is still in your keyring. Mail will remove it the next time your keyring is unlocked. To remove it yourself, open your keyring app (Passwords and Keys, KWalletManager or KeePassXC) and delete “${entry}”.`
 }
 
 /** Said when signing out couldn't withdraw Mail's access at Google (offline, Google refused, or no sign-in to revoke). */
 export const NOT_REVOKED =
   'Signed out, but Mail couldn’t end its access at Google. To end it, remove Mail in your Google Account, under Security, Your connections to third-party apps.'
+
+/**
+ * Said on signing out of a Microsoft account: Microsoft gives apps like Mail no way to end one sign-in of their own, so
+ * Mail forgets it on this computer, and the person removes Mail's access in their account if they want it gone there.
+ */
+export const NOT_REVOKED_MICROSOFT =
+  'Signed out. Mail has forgotten its sign-in, but Microsoft still lists Mail’s access until you remove it: for an Outlook.com or Hotmail account, at account.live.com/consent/Manage; for a work or school account, at myapps.microsoft.com.'
 
 /** The settings the Mail service acts on itself (GET /api/preferences). */
 export interface Preferences {
@@ -298,6 +321,7 @@ export function nameChange(kept: string | null | undefined, typed: string): stri
 /** Under an account's "Use a different name" switch, while it is off: what its mail says it's from. */
 export function sentAs(a: Pick<AccountJson, 'provider'>, oneName: string | null | undefined): string {
   if (oneName) return `Sent as ${oneName}, your name above.`
+  if (a.provider === 'microsoft') return 'Mail can’t send from Microsoft accounts yet.'
   return a.provider === 'imap' ? 'Sent with the address alone.' : 'Sent with Gmail’s name for you, or the address alone.'
 }
 
@@ -487,13 +511,13 @@ export function pastedAppPassword(service: ImapService, text: string): string | 
 /** Whether [email] is a whole address, such as name@example.com: a password pasted then signs in at once. */
 export const wholeAddress = (email: string): boolean => ADDRESS.test(email.trim())
 
-/** What an account is, in a word or two: Gmail, Zoho Mail, iCloud Mail, IMAP. */
+/** What an account is, in a word or two: Gmail, Zoho Mail, iCloud Mail, IMAP, Outlook. */
 export const providerName = (a: Pick<AccountJson, 'provider' | 'service'>): string =>
-  a.provider === 'imap' ? IMAP_SERVICES[a.service ?? 'other'].name : 'Gmail'
+  a.provider === 'imap' ? IMAP_SERVICES[a.service ?? 'other'].name : a.provider === 'microsoft' ? 'Outlook' : 'Gmail'
 
 /** Where an account's changes are made, for "couldn’t be changed …": in Gmail, in Zoho Mail, in iCloud Mail, or on another server. */
 export const changePlace = (a: Pick<AccountJson, 'provider' | 'service'>): string =>
-  a.provider === 'imap' ? (a.service === 'zoho' || a.service === 'icloud' ? `in ${providerName(a)}` : 'on the mail server') : 'in Gmail'
+  a.provider === 'imap' ? (a.service === 'zoho' || a.service === 'icloud' ? `in ${providerName(a)}` : 'on the mail server') : `in ${providerName(a)}`
 
 /** [changePlace] of the account with the address [email], as last listed; null for one not listed. */
 export const changePlaceOf = (email: string | undefined): string | null => {
@@ -501,10 +525,15 @@ export const changePlaceOf = (email: string | undefined): string | null => {
   return a ? changePlace(a) : null
 }
 setChangePlace(changePlaceOf)
+setReadOnly(email => {
+  const a = email ? known?.accounts.find(x => x.email.toLowerCase() === email.toLowerCase()) : undefined
+  return a ? readOnly(a) : false
+})
 
 /** What is wrong with an account's sign-in, said on its row in Settings, with what to do; null when nothing is. */
 export function signInProblem(a: AccountJson): string | null {
   if (a.state === 'signed-out') return 'Mail isn’t signed in to this account, so no new mail comes in.'
+  if (a.state === 'refused' && a.provider === 'microsoft') return 'Microsoft no longer accepts Mail’s sign-in, so no new mail comes in. Sign in again.'
   if (a.state === 'refused' && a.provider !== 'imap') return 'Gmail no longer accepts Mail’s sign-in, so no new mail comes in. Sign in again.'
   if (a.state === 'refused')
     return `${providerName(a)} turned down Mail’s password, so no new mail comes in. Sign in again with a new ${a.service === 'other' ? 'password' : 'app password'}.`

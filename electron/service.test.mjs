@@ -6,7 +6,7 @@ import { delimiter, join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import svc from './service.cjs'
 
-const { OAUTH_CLIENT_FILE, exitedBeforeAnswer, findRunning, freePort, holders, installDistJars, javaVersion, jvmOptions, mailCommand, outputTail, paths, refusedIn, serviceCommand, serviceReady, serviceStatus, signInFromAccounts, signInQuestion, stopChild, waitForService } = svc
+const { MICROSOFT_CLIENT_FILE, OAUTH_CLIENT_FILE, exitedBeforeAnswer, findRunning, freePort, holders, installDistJars, javaVersion, jvmOptions, mailCommand, outputTail, paths, refusedIn, serviceCommand, serviceReady, serviceStatus, signInFromAccounts, signInPage, signInQuestion, stopChild, waitForService } = svc
 
 const scratch = () => mkdtempSync(join(tmpdir(), 'mail-electron-'))
 
@@ -63,6 +63,20 @@ describe('signInFromAccounts', () => {
   })
 })
 
+describe('signInPage', () => {
+  it('opens only the provider’s own sign-in page, over HTTPS', () => {
+    expect(signInPage('https://accounts.google.com/o/oauth2/v2/auth?x=1', 'google')).toBe('https://accounts.google.com/o/oauth2/v2/auth?x=1')
+    expect(signInPage('https://login.microsoftonline.com/common/oauth2/v2.0/authorize?x=1', 'microsoft')).toBe('https://login.microsoftonline.com/common/oauth2/v2.0/authorize?x=1')
+    // Another provider's page, a look-alike, plain HTTP, or nothing a URL: not opened.
+    expect(signInPage('https://login.microsoftonline.com/common/oauth2/v2.0/authorize', 'google')).toBeNull()
+    expect(signInPage('https://accounts.google.com/o/oauth2/v2/auth', 'microsoft')).toBeNull()
+    expect(signInPage('https://login.microsoftonline.com.example.org/authorize', 'microsoft')).toBeNull()
+    expect(signInPage('http://login.microsoftonline.com/common/oauth2/v2.0/authorize', 'microsoft')).toBeNull()
+    expect(signInPage('not a url', 'microsoft')).toBeNull()
+    expect(signInPage(undefined, 'google')).toBeNull()
+  })
+})
+
 describe('refusedIn', () => {
   it('reads the accounts’ states, never an error’s words', () => {
     const lastError = 'IllegalStateException: Refreshing the OAuth token failed: HTTP 503'
@@ -87,6 +101,7 @@ describe('signInQuestion', () => {
       cancelId: 1,
     })
     expect(signInQuestion([{ ...refusedAda, provider: 'imap' }]).detail).toMatch(/^Its server turned down Mail’s password, so no new mail comes in\./)
+    expect(signInQuestion([{ ...refusedAda, provider: 'microsoft' }]).detail).toMatch(/^Microsoft no longer accepts Mail’s sign-in, so no new mail comes in\./)
   })
 
   it('asks once for several', () => {
@@ -146,6 +161,18 @@ describe('serviceCommand', () => {
     expect(bundled({ MAIL_BUNDLED_OAUTH_CLIENT: '/elsewhere.json' }).MAIL_BUNDLED_OAUTH_CLIENT).toBe(join(root, 'service', 'oauth-client.json'))
     // A person's own client (MAIL_OAUTH_CLIENT) still goes to the service, which tries it first.
     expect(bundled({ MAIL_OAUTH_CLIENT: '/mine.json' })).toMatchObject({ MAIL_OAUTH_CLIENT: '/mine.json', MAIL_BUNDLED_OAUTH_CLIENT: join(root, 'service', 'oauth-client.json') })
+  })
+
+  it('passes the installer’s Microsoft client the same way, and none from outside (#217)', () => {
+    const root = scratch()
+    mkdirSync(join(root, 'service', 'lib'), { recursive: true })
+    writeFileSync(join(root, 'service', 'classpath.txt'), 'mail-service.jar\n')
+    const bundled = env => serviceCommand({ env, roots: [root], port: 6000, parentPid: 42, version: () => 25 }).env
+    expect(bundled({}).MAIL_BUNDLED_MICROSOFT_CLIENT).toBeUndefined()
+    expect(bundled({ MAIL_BUNDLED_MICROSOFT_CLIENT: '/elsewhere.json' }).MAIL_BUNDLED_MICROSOFT_CLIENT).toBeUndefined()
+    writeFileSync(join(root, 'service', MICROSOFT_CLIENT_FILE), '{"client_id":"00000000-0000-0000-0000-000000000000"}')
+    expect(bundled({}).MAIL_BUNDLED_MICROSOFT_CLIENT).toBe(join(root, 'service', 'microsoft-client.json'))
+    expect(bundled({ MAIL_MICROSOFT_CLIENT: '/mine.json' })).toMatchObject({ MAIL_MICROSOFT_CLIENT: '/mine.json', MAIL_BUNDLED_MICROSOFT_CLIENT: join(root, 'service', 'microsoft-client.json') })
   })
 
   it('keeps an installed app’s sign-ins in the keyring: MAIL_SECRETS=file only from source or in an end-to-end run', () => {

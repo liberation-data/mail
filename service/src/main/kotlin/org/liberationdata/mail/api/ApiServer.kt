@@ -511,10 +511,13 @@ class ApiServer(
 
     private fun jsonBody(ex: HttpExchange): Boolean = ex.requestHeaders.getFirst("Content-Type")?.substringBefore(';')?.trim()?.lowercase() == "application/json"
 
-    /** GET /api/accounts: each account, whether Mail can sign in from the app, and the latest sign-in's progress. */
+    /**
+     * GET /api/accounts: each account, whether Mail can sign in from the app (to Google: canSignIn; to Microsoft:
+     * canSignInMicrosoft), and the latest sign-in's progress.
+     */
     private fun accountsJson(): Map<String, Any?> {
         val list = accounts?.all() ?: shown().map { AccountView(it, Ids.emailOf(it), null, "signed-in") }
-        return mapOf("accounts" to list, "keyring" to (accounts?.keyringState ?: KeyringState.OPEN).json, "canSignIn" to (accounts?.canSignIn == true), "signIn" to accounts?.signInState)
+        return mapOf("accounts" to list, "keyring" to (accounts?.keyringState ?: KeyringState.OPEN).json, "canSignIn" to (accounts?.canSignIn == true), "canSignInMicrosoft" to (accounts?.canSignInMicrosoft == true), "signIn" to accounts?.signInState)
     }
 
     /**
@@ -523,6 +526,8 @@ class ApiServer(
      *                                   JSON {contacts: <id>}: asks for that Google account's contacts as well, and turns them
      *                                   on once Google says yes
      *   DELETE /api/accounts/sign-in?contacts=<id>  gives that asking up
+     *   POST /api/accounts/microsoft    starts a sign-in to a Microsoft account; gives {url}, Microsoft's page. JSON
+     *                                   {again: <address>}: one Mail has, signed in to again
      *   POST /api/accounts/imap         JSON {email, password, provider: zoho|icloud|other, region?, imapHost?,
      *                                   imapPort?, imapSecurity?, smtpHost?, smtpPort?, smtpSecurity?, username?}:
      *                                   logs in to check, then adds the account; gives it, or {error} saying what to do
@@ -546,6 +551,11 @@ class ApiServer(
             ex.requestMethod == "DELETE" && rest == "sign-in" -> {
                 params(ex.requestURI)["contacts"]?.let(accounts::cancelAskContacts)
                 send(ex, 200, emptyMap<String, Any?>())
+            }
+            ex.requestMethod == "POST" && rest == "microsoft" -> {
+                if (!accounts.canSignInMicrosoft) return send(ex, 503, mapOf("error" to "Microsoft accounts can't be added yet."))
+                val again = if (jsonBody(ex)) runCatching { json.readTree(ex.requestBody.readNBytes(4096)) }.getOrNull()?.path("again")?.takeIf { it.isTextual }?.asText() else null
+                send(ex, 200, mapOf("url" to accounts.signInMicrosoft(again?.trim()?.lowercase()?.takeIf { '@' in it })))
             }
             ex.requestMethod == "POST" && rest == "imap" -> addImap(ex, accounts)
             ex.requestMethod == "PUT" && '/' !in rest -> {

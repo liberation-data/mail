@@ -7,20 +7,20 @@ import org.liberationdata.mail.store.Subjects
 
 /** Ids in the store: the provider's own, namespaced by account, as docs/ARCHITECTURE.md says. */
 object Ids {
-    /** The providers an account id can name: Gmail's API, or an IMAP server (Zoho Mail, iCloud Mail, any other). */
-    val PROVIDERS = setOf("gmail", "imap")
+    /** The providers an account id can name: Gmail's API, an IMAP server (Zoho Mail, iCloud Mail, any other), or Microsoft Graph. */
+    val PROVIDERS = setOf("gmail", "imap", "microsoft")
 
-    /** An account's id: `<provider>:<address>`, so `gmail:ada@example.org` or `imap:ada@example.org`. */
+    /** An account's id: `<provider>:<address>`, so `gmail:ada@example.org`, `imap:ada@example.org` or `microsoft:ada@example.org`. */
     fun account(email: String, provider: String = "gmail"): String {
         require(provider in PROVIDERS) { "Unknown provider" }
         return "$provider:${email.lowercase()}"
     }
     /** The address of an account id ([account]'s reverse). */
     fun emailOf(account: String) = account.substringAfter(':')
-    /** The provider of an account id: `gmail` or `imap`. */
+    /** The provider of an account id: `gmail`, `imap` or `microsoft`. */
     fun providerOf(account: String) = account.substringBefore(':')
     /** The account a message, thread or file id belongs to: everything before its `:m:`, `:t:` or `:l:`. */
-    fun accountOf(id: String): String? = Regex("^((?:gmail|imap):[^:]+):[mtl]:").find(id)?.groupValues?.get(1)
+    fun accountOf(id: String): String? = Regex("^((?:gmail|imap|microsoft):[^:]+):[mtl]:").find(id)?.groupValues?.get(1)
     fun message(account: String, providerId: String) = "$account:m:$providerId"
     fun thread(account: String, providerId: String) = "$account:t:$providerId"
     fun label(account: String, providerId: String) = "$account:l:$providerId"

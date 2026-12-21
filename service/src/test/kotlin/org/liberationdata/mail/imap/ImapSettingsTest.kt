@@ -1,5 +1,7 @@
 package org.liberationdata.mail.imap
 
+import org.liberationdata.mail.store.FolderRole
+import org.liberationdata.mail.store.Folders
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import org.liberationdata.mail.accounts.AccountEntry
 import org.liberationdata.mail.accounts.AccountList
@@ -73,7 +75,7 @@ class ImapSettingsTest {
             ListedFolder("Papierkorb", '/', setOf("\\Trash")),
             ListedFolder("Archive", '/', setOf("\\Noselect")),
         ))
-        assertEquals(mapOf(Role.INBOX to "INBOX", Role.SENT to "Gesendet", Role.TRASH to "Papierkorb"), marked)
+        assertEquals(mapOf(FolderRole.INBOX to "INBOX", FolderRole.SENT to "Gesendet", FolderRole.TRASH to "Papierkorb"), marked)
         val apple = ImapFolders.choose(listOf(
             ListedFolder("INBOX", '.', emptySet()),
             ListedFolder("INBOX.Sent Messages", '.', emptySet()),
@@ -83,19 +85,19 @@ class ImapSettingsTest {
             ListedFolder("Archive", '.', emptySet()),
             ListedFolder("Spam", '.', emptySet()),
         ))
-        assertEquals(mapOf(Role.INBOX to "INBOX", Role.SENT to "INBOX.Sent Messages", Role.DRAFTS to "Drafts", Role.ARCHIVE to "Archive", Role.TRASH to "Deleted Messages", Role.JUNK to "Junk"), apple)
+        assertEquals(mapOf(FolderRole.INBOX to "INBOX", FolderRole.SENT to "INBOX.Sent Messages", FolderRole.DRAFTS to "Drafts", FolderRole.ARCHIVE to "Archive", FolderRole.TRASH to "Deleted Messages", FolderRole.JUNK to "Junk"), apple)
     }
 
     @Test
     fun `labels from the folder and flags, as Gmail's would be`() {
-        assertEquals(listOf("INBOX", "UNREAD"), ImapFolders.labels(Role.INBOX, seen = false, flagged = false))
-        assertEquals(listOf("INBOX", "STARRED"), ImapFolders.labels(Role.INBOX, seen = true, flagged = true))
-        assertEquals(listOf("SENT"), ImapFolders.labels(Role.SENT, seen = false, flagged = false))
-        assertEquals(listOf("DRAFT"), ImapFolders.labels(Role.DRAFTS, seen = false, flagged = false))
-        assertEquals(emptyList(), ImapFolders.labels(Role.ARCHIVE, seen = true, flagged = false))
-        assertEquals(listOf("TRASH"), ImapFolders.labels(Role.TRASH, seen = true, flagged = false))
-        assertEquals(listOf("SPAM", "UNREAD"), ImapFolders.labels(Role.JUNK, seen = false, flagged = false))
-        assertEquals(Triple(Role.SENT, 7L, 42L), ImapFolders.parse(ImapFolders.providerId(Role.SENT, 7, 42)))
+        assertEquals(listOf("INBOX", "UNREAD"), Folders.labels(FolderRole.INBOX, seen = false, flagged = false))
+        assertEquals(listOf("INBOX", "STARRED"), Folders.labels(FolderRole.INBOX, seen = true, flagged = true))
+        assertEquals(listOf("SENT"), Folders.labels(FolderRole.SENT, seen = false, flagged = false))
+        assertEquals(listOf("DRAFT"), Folders.labels(FolderRole.DRAFTS, seen = false, flagged = false))
+        assertEquals(emptyList(), Folders.labels(FolderRole.ARCHIVE, seen = true, flagged = false))
+        assertEquals(listOf("TRASH"), Folders.labels(FolderRole.TRASH, seen = true, flagged = false))
+        assertEquals(listOf("SPAM", "UNREAD"), Folders.labels(FolderRole.JUNK, seen = false, flagged = false))
+        assertEquals(Triple(FolderRole.SENT, 7L, 42L), ImapFolders.parse(ImapFolders.providerId(FolderRole.SENT, 7, 42)))
         assertNull(ImapFolders.parse("18c2f0a9b1e"))
     }
 

@@ -1,5 +1,6 @@
 package org.liberationdata.mail.imap
 
+import org.liberationdata.mail.store.FolderRole
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import com.fasterxml.jackson.module.kotlin.readValue
 import com.icegreen.greenmail.user.GreenMailUser
@@ -139,7 +140,7 @@ class ImapChangesTest {
         val after = store.messagesOf(listOf(t.id)).single()
         assertEquals(before.id, after.id)
         val (role, validity, uid) = ImapFolders.parse(after.providerId)!!
-        assertEquals(Role.ARCHIVE, role)
+        assertEquals(FolderRole.ARCHIVE, role)
         assertEquals(folder("Archive").uidValidity, validity)
         assertEquals(folder("Archive").messageUids.single(), uid)
         assertEquals("archive", store.thread(t.id)!!.mailbox)
@@ -175,7 +176,7 @@ class ImapChangesTest {
         assertEquals(setOf("Party"), subjects("INBOX"))
         assertEquals(emptySet(), subjects("Trash"))
         assertEquals("inbox", store.thread(t.id)!!.mailbox)
-        assertEquals(Role.INBOX, ImapFolders.parse(providerIdOf(t))!!.first)
+        assertEquals(FolderRole.INBOX, ImapFolders.parse(providerIdOf(t))!!.first)
         sync()
         assertEquals(t.id, only().id)
         assertEquals("inbox", only().mailbox)
@@ -210,7 +211,7 @@ class ImapChangesTest {
         assertEquals(setOf("Half written"), subjects("Drafts"))
         assertEquals(emptySet(), subjects("Sent"))
         assertEquals(emptySet(), subjects("Archive"))
-        assertEquals(Role.DRAFTS, ImapFolders.parse(providerIdOf(t))!!.first)
+        assertEquals(FolderRole.DRAFTS, ImapFolders.parse(providerIdOf(t))!!.first)
         assertContains(store.messagesOf(listOf(t.id)).single().labelIds.orEmpty(), Gmail.DRAFT)
         sync()
         assertEquals(t.id, only().id)
@@ -240,7 +241,7 @@ class ImapChangesTest {
         assertEquals(setOf("Bill"), subjects("Archive"))
         // Only Bill was expunged: the other message marked \Deleted (another app's) is still there, still marked.
         assertEquals(listOf("Other"), folder("INBOX").messages.map { it.mimeMessage.subject })
-        assertEquals(Role.ARCHIVE, ImapFolders.parse(providerIdOf(t))!!.first)
+        assertEquals(FolderRole.ARCHIVE, ImapFolders.parse(providerIdOf(t))!!.first)
         sync()
         assertEquals(t.id, only().id)
     }
@@ -263,7 +264,7 @@ class ImapChangesTest {
         assertEquals(setOf("Bill", "Note"), subjects("Archive"))
         assertTrue(logged.any { "left marked deleted" in it })
         // The new UID was found by Message-ID: in place, no sync needed.
-        assertEquals(Role.ARCHIVE, ImapFolders.parse(providerIdOf(note))!!.first)
+        assertEquals(FolderRole.ARCHIVE, ImapFolders.parse(providerIdOf(note))!!.first)
         assertEquals(0, syncAsked)
         sync()
         assertEquals(setOf(note.id, thread("Bill").id), store.threads(acct, Place.ARCHIVE, 10, null).map { it.id }.toSet())
@@ -276,7 +277,7 @@ class ImapChangesTest {
         sync()
         val t = thread("Plain")
         changes(lacking = setOf("MOVE", "UIDPLUS")).apply(t.id, ThreadChange(mailbox = "archive"))
-        assertEquals(Role.ARCHIVE, ImapFolders.parse(providerIdOf(t))!!.first)
+        assertEquals(FolderRole.ARCHIVE, ImapFolders.parse(providerIdOf(t))!!.first)
         assertEquals(0, syncAsked)
         sync()
         assertEquals(t.id, only().id)
@@ -295,7 +296,7 @@ class ImapChangesTest {
         ImapChanges(connection, store, acct, log = { append("Archive", message("Arrived", id = null)) }, syncSoon = { syncAsked++ }, lacking = setOf("MOVE", "UIDPLUS"))
             .apply(t.id, ThreadChange(mailbox = "archive"))
         assertEquals(1, syncAsked)
-        assertEquals(Role.INBOX, ImapFolders.parse(providerIdOf(t))!!.first)
+        assertEquals(FolderRole.INBOX, ImapFolders.parse(providerIdOf(t))!!.first)
         assertTrue(folder("INBOX").messages.all { it.isSet(Flags.Flag.DELETED) })
 
         // Before that sync: Trash and Read act on nothing, say so, and ask for the sync again.
@@ -309,7 +310,7 @@ class ImapChangesTest {
 
         sync()
         assertEquals(setOf("Plain", "Arrived"), store.threads(acct, Place.ARCHIVE, 10, null).map { it.subject }.toSet())
-        assertEquals(Role.ARCHIVE, ImapFolders.parse(providerIdOf(thread("Plain")))!!.first)
+        assertEquals(FolderRole.ARCHIVE, ImapFolders.parse(providerIdOf(thread("Plain")))!!.first)
     }
 
     @Test
