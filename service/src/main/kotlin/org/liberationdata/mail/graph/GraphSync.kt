@@ -94,13 +94,21 @@ class GraphSync(
                 confirm(held[role].orEmpty(), synced)
                 states[role.id]?.let { write { store.deleteFolder(it.id) } }
             }
+            // Every folder the account has is known before any is listed: a change made while the Inbox is still being
+            // read (archive, junk, trash) finds its folder, rather than being told the account has none (#258). New to
+            // Mail, or Graph's id for it changed, a folder is listed from the start.
+            val known = folders.entries.mapNotNull { (role, f) ->
+                f ?: return@mapNotNull null
+                role to (states[role.id]?.takeIf { it.name == f.id }
+                    ?: FolderNode(id = folderId(role), account = account, role = role.id, name = f.id, uidValidity = 0).also { fresh -> write { store.saveFolder(fresh) } })
+            }.toMap()
             val inbox = folders[FolderRole.INBOX]
             var total = 0L
             var complete = true
             for ((role, f) in folders.entries.sortedBy { it.key.ordinal }) {
                 if (f == null) continue
                 check()
-                val state = syncFolder(f, states[role.id], synced, looks, inbox)
+                val state = syncFolder(f, known.getValue(role), synced, looks, inbox)
                 total += state.messages ?: 0
                 complete = complete && state.complete == true
             }
@@ -126,14 +134,15 @@ class GraphSync(
     private fun held(): Map<FolderRole, List<MailStore.Held>> = store.held(account).groupBy { Folders.roleOf(it.labelIds) }
 
     /** One folder's delta query, page by page, to its end. [looks] are made between pages, in [inbox]. */
-    private fun syncFolder(f: GraphFolder, before: FolderNode?, synced: Map<String, FolderRole>, looks: Looks, inbox: GraphFolder?): FolderNode {
+    private fun syncFolder(f: GraphFolder, before: FolderNode, synced: Map<String, FolderRole>, looks: Looks, inbox: GraphFolder?): FolderNode {
         val role = f.role
         progress.phase = role.id
         var heldHere = held()[role].orEmpty().associateBy { it.providerId }
-        // New to Mail, or Graph's id for it changed: listed from the start, and what is stored already confirmed at the end.
-        var state: FolderNode = before?.takeIf { it.name == f.id }
-            ?: FolderNode(id = folderId(role), account = account, role = role.id, name = f.id, uidValidity = 0, relisting = heldHere.isNotEmpty())
-                .also { fresh -> write { store.saveFolder(fresh) } }
+        var state = before
+        // Listed from the start with mail already stored here (new to Mail, or Graph's id for it changed): what is
+        // stored is confirmed at the end. Looked at now, not when the folder was first known: a change may have put
+        // mail here since.
+        if (state.delta == null && state.relisting != true && heldHere.isNotEmpty()) state = state.copy(relisting = true).also { write { store.saveFolder(it) } }
         if (state.delta == null && heldHere.isEmpty()) log("Microsoft: reading ${f.total ?: "the"} messages in ${role.id}")
         val seen = HashSet<String>()
         while (true) {
