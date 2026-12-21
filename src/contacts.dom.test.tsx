@@ -293,7 +293,11 @@ describe('an account’s contacts', () => {
     gone = false
     state = 'signed-out'
     fail()
-    expect((await screen.findByText('Mail couldn’t sign out of ada@example.org. Try again.')).closest('.account')).toBeNull()
+    const said = await screen.findByText('Mail couldn’t sign out of ada@example.org. Try again.')
+    expect(said.closest('.account')).toBeNull()
+    // A refusal, in the page's error style like the rest of its refusals.
+    expect(said.getAttribute('role')).toBe('alert')
+    expect(said.className).toContain('bad')
     expect(document.body.textContent).not.toContain('UNAVAILABLE')
     // Listed again, signed out, to sign out of again or in to.
     await screen.findByText('ada@example.org')

@@ -329,7 +329,7 @@ export function ImapSheet({ service, again, onDone }: { readonly service: ImapSe
   )
 }
 
-function AccountRow({ account, oneName, onNotice }: { readonly account: AccountJson; readonly oneName: string | null; readonly onNotice: (notice: string | null) => void }) {
+function AccountRow({ account, oneName, onNotice }: { readonly account: AccountJson; readonly oneName: string | null; readonly onNotice: (notice: string | null, refused?: boolean) => void }) {
   // On: this account sends as a name of its own, over the one name. Kept here too, so turning it on with nothing to
   // prefill (no one name yet) shows the field until a name is typed.
   const [own, setOwn] = useState(account.name != null)
@@ -453,7 +453,8 @@ function AccountRow({ account, oneName, onNotice }: { readonly account: AccountJ
           setLeaving(false)
           if (failed && shown.current) setError(failed)
           // Each sign-out replaces the last one's notice, so a fixed one doesn't linger.
-          onNotice(failed && !shown.current ? `Mail couldn’t sign out of ${account.email}. Try again.` : notice)
+          if (failed && !shown.current) onNotice(`Mail couldn’t sign out of ${account.email}. Try again.`, true)
+          else onNotice(notice)
         }}
       />
       {reentering && <ImapSheet service={account.service ?? 'other'} again={account} onDone={() => setReentering(false)} />}
@@ -468,12 +469,13 @@ export function ServiceAccountsSettings() {
   const { phase, start, cancel } = useSignIn()
   const microsoft = useSignIn(undefined, {})
   // Said after a sign-out, which outlives the account's own row.
-  const [notice, setNotice] = useState<string | null>(null)
+  const [said, setSaid] = useState<{ readonly text: string; readonly refused: boolean } | null>(null)
+  const setNotice = (text: string | null, refused = false) => setSaid(text ? { text, refused } : null)
   if (!accounts) return <p className="desk-text-muted">Asking the Mail service…</p>
   const oneName = preferences[0]?.name ?? null
   return (
     <div className="accounts-list">
-      {notice && <p className="signin-status" role="status">{notice}</p>}
+      {said && <p className={said.refused ? 'signin-status bad' : 'signin-status'} role={said.refused ? 'alert' : 'status'}>{said.text}</p>}
       <KeyringNotice className="keyring-settings" />
       {accounts.accounts.length > 0 && <OneNameSetting preferences={preferences} />}
       {accounts.accounts.map(a => (
