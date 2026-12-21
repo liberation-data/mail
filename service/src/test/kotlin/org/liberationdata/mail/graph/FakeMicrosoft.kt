@@ -385,6 +385,8 @@ class FakeMicrosoft(val email: String = "ada@example.org", val name: String? = "
                         id = "sent$n", folder = folders.getValue("sentitems"), subject = mime.subject.orEmpty(), received = Instant.now(), isRead = true,
                         conversation = conversation ?: "conv-sent$n", from = email,
                         internetMessageId = if (rewriteMessageId) "<rewritten-$n@outlook.example>" else given, headers = headers,
+                        // Its MIME as sent, for `/$value`: Graph's copy keeps its parts (a calendar part, invite.ics).
+                        mime = raw, hasAttachments = mime.isMimeType("multipart/mixed"),
                         to = mime.getRecipients(jakarta.mail.Message.RecipientType.TO).orEmpty().map { (it as jakarta.mail.internet.InternetAddress).address to null },
                     ),
                 )

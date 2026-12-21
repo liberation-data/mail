@@ -13,13 +13,20 @@ import org.liberationdata.mail.gmail.SendRefusedException
 import org.liberationdata.mail.gmail.SendRequest
 import org.liberationdata.mail.gmail.SendUncertainException
 import org.liberationdata.mail.gmail.TokenStore
+import org.liberationdata.mail.invites.ICalendar
+import org.liberationdata.mail.invites.Invites
+import org.liberationdata.mail.invites.NewEvent
+import org.liberationdata.mail.invites.Organised
+import org.liberationdata.mail.store.ContentFiles
 import org.liberationdata.mail.store.Gmail
 import org.liberationdata.mail.store.MailStore
 import org.liberationdata.mail.store.OutgoingFiles
 import org.liberationdata.mail.store.SendNode
+import org.liberationdata.mail.sync.ContentFetcher
 import java.nio.file.Files
 import java.time.Duration
 import java.time.Instant
+import java.time.ZoneId
 import kotlin.io.path.deleteRecursively
 import kotlin.test.AfterTest
 import kotlin.test.Test
@@ -280,5 +287,48 @@ class GraphOutboxTest {
         assertTrue("method=REPLY" in part.contentType, part.contentType)
         assertEquals(calendar, part.inputStream.readAllBytes().toString(Charsets.UTF_8))
         assertEquals(1, ms.requests.count { it == "POST /me/sendMail" })
+    }
+
+    @Test
+    fun `a new invitation goes once, multipart-mixed with its REQUEST and invite ics, and its Sent copy and a guest's reply link to the event kept`() {
+        sync()
+        val organised = Organised(store, fileOf = { null }, here = { ZoneId.of("UTC") })
+        val asked = SendRequest(to = "Tess <tess@example.com>", subject = "", text = "", html = "", sendId = "send-id-invite-new", account = email,
+            event = NewEvent("Planning", "2026-12-22", "08:00", "09:00", zone = "Australia/Sydney"))
+        val (request, kept) = organised.plan(asked, asked.event!!, acct, "Ada Lovelace", setOf(email))
+        val sent = outbox().deliver(acct, request)
+        // Asked again (the answer lost): found, not sent twice.
+        assertTrue(outbox().deliver(acct, request.copy(retry = true)).already)
+        assertEquals(1, ms.requests.count { it == "POST /me/sendMail" })
+        val mime = ms.sent.single()
+        assertTrue(mime.isMimeType("multipart/mixed"), mime.contentType)
+        val mixed = mime.content as MimeMultipart
+        val alternative = mixed.getBodyPart(0).content as MimeMultipart
+        val part = (0 until alternative.count).map(alternative::getBodyPart).single { it.isMimeType("text/calendar") }
+        assertTrue("method=REQUEST" in part.contentType, part.contentType)
+        assertEquals(request.calendar, part.inputStream.readAllBytes().toString(Charsets.UTF_8))
+        val ics = mixed.getBodyPart(1)
+        assertEquals("invite.ics", ics.fileName)
+        assertEquals(request.calendar, ics.inputStream.readAllBytes().toString(Charsets.UTF_8))
+        store.saveOrganisedEvent(kept)
+
+        // Its copy in Sent Items, brought by the sync and its files by Graph's MIME, is known for the event kept, by its UID.
+        val tess = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nMETHOD:REPLY\r\nBEGIN:VEVENT\r\nUID:${kept.uid}\r\nSEQUENCE:0\r\nDTSTAMP:20261221T100000Z\r\n" +
+            "ORGANIZER:mailto:$email\r\nATTENDEE;PARTSTAT=ACCEPTED:mailto:tess@example.com\r\nSUMMARY:Planning\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+        ms.deliver(FakeMicrosoft.Msg("r1", "F-INBOX", "Accepted: Planning", Instant.now(), hasAttachments = true, mime = (
+            "From: Tess <tess@example.com>\r\nTo: $email\r\nSubject: Accepted: Planning\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"b\"\r\n\r\n" +
+                "--b\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\nYes\r\n--b\r\nContent-Type: text/calendar; method=REPLY; charset=UTF-8\r\n" +
+                "Content-Disposition: attachment; filename=\"invite.ics\"\r\n\r\n$tess--b--\r\n").toByteArray()))
+        sync()
+        val data = ContentFiles(dir.resolve("data"))
+        ContentFetcher(GraphContent(graph), store, data, null, concurrency = 1, log = {}).use { content ->
+            val copy = Ids.message(acct, sent.id)
+            content.bodiesNow(listOf(copy, Ids.message(acct, "r1")))
+            val invites = Invites(store, fileOf = { a -> a.localPath?.let(data::file) ?: content.fileNow(a.id)?.second }, addresses = { setOf(email) })
+            val banner = assertNotNull(invites.json(copy))
+            assertEquals(kept.id, banner.organised)
+            assertEquals(listOf("accepted"), banner.guestAnswers?.map { it.answer })
+            assertEquals("reply", invites.json(Ids.message(acct, "r1"))?.method)
+        }
     }
 }
