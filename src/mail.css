@@ -104,8 +104,19 @@ textarea {
   font-size: var(--desk-text-body);
 }
 
-.mail-side-head > .desk-button {
-  inline-size: 100%;
+.mail-side-head {
+  display: flex;
+  gap: var(--desk-space-1);
+}
+
+.mail-side-head > .desk-button:first-child {
+  flex: 1;
+  min-inline-size: 0;
+}
+
+/* New invitation (#238): its icon beside New message, quieter, never pushing it narrower than its words. */
+.mail-side-head > .new-invite-button {
+  flex: none;
 }
 
 .new-message-label {
@@ -116,11 +127,11 @@ textarea {
 
 /* A sidebar too narrow for both (a small window, large text) keeps the words rather than the icon. */
 @container (inline-size < 9.7em) {
-  .mail-side-head > .desk-button {
+  .mail-side-head > .desk-button:first-child {
     padding-inline: var(--desk-space-1);
   }
 
-  .mail-side-head .desk-button-icon {
+  .mail-side-head > .desk-button:first-child .desk-button-icon {
     display: none;
   }
 }
@@ -1514,6 +1525,24 @@ img.quicklook-picture.photo {
   flex-basis: 100%;
 }
 
+/* New invitation (newInvite.tsx): Compose's fields, the day and its times on one row where they fit; the note grows. */
+.new-invite .invite-fields {
+  flex: 1;
+  overflow: auto;
+}
+
+.invite-when-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr));
+  gap: var(--desk-field-gap);
+}
+
+.invite-note textarea {
+  resize: vertical;
+  min-block-size: calc(var(--desk-control-height) * 2.5);
+  font: inherit;
+}
+
 .compose-foot {
   display: flex;
   align-items: center;
@@ -2338,6 +2367,41 @@ button.attached-open:focus-visible {
   font-size: var(--desk-text-small);
   color: var(--desk-muted);
   text-align: end;
+}
+
+/* An invitation sent from Mail (#238): its guests, each with their answer in words; a reply's one line. */
+.invite-guests {
+  display: grid;
+  grid-template-columns: minmax(0, max-content) max-content;
+  column-gap: var(--desk-space-3);
+  row-gap: var(--desk-space-1);
+  margin: var(--desk-space-1) 0 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--desk-text-small);
+}
+
+.invite-guests > li {
+  display: contents;
+}
+
+.invite-guest {
+  overflow-wrap: anywhere;
+}
+
+.invite-guest-answer {
+  color: var(--desk-muted);
+}
+
+/* An answer given reads at full strength; one still to come stays muted. Words carry it, never the colour alone. */
+.invite-guests > li:not([data-answer='none']) > .invite-guest-answer {
+  color: var(--desk-ink);
+  font-weight: 500;
+}
+
+.invite-reply {
+  font-size: var(--desk-text-body);
+  overflow-wrap: anywhere;
 }
 
 @media (forced-colors: active) {

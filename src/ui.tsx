@@ -30,6 +30,7 @@ export const sendKeyNamed = (): string => (isApplePlatform() ? 'Meta+Shift+D' : 
 /** Commands the menus and keys send; the window in front answers them. */
 export const Commands = {
   compose: 'mail.compose',
+  newInvitation: 'mail.newInvitation',
   send: 'mail.send',
   attachFiles: 'mail.attachFiles',
   openDraft: 'mail.openDraft',

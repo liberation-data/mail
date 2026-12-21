@@ -1,7 +1,8 @@
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
+import { ToastProvider } from '@liberation-data/desk/react'
 import type { Message } from './data'
-import { answerInvite, inviteWhen, loadInvite, pendingAnswer, replySubject, watchAnswers } from './invites'
+import { addToCalendar, answerInvite, answersLine, inviteWhen, loadInvite, pendingAnswer, replySubject, replyWords, watchAnswers } from './invites'
 import type { Invite } from './invites'
 import { answerWords, InviteBanner, meetingName } from './inviteBanner'
 import { createOutbox, reopen } from './outbox'
@@ -203,4 +204,57 @@ it("an answer that goes asks again for every copy of its event, so each shows th
   await loadInvite('gmail:a@x.org:m:c1', f)
   await loadInvite('gmail:a@x.org:m:c2', f)
   expect(fetcher).toHaveBeenCalledTimes(4)
+})
+
+describe('an invitation sent from Mail (#238)', () => {
+  const ours: Invite = {
+    ...invite,
+    organizer: { email: 'ada.lovelace@example.org', name: 'Ada Lovelace' },
+    answerable: false,
+    organised: 'gmail:ada.lovelace@example.org:o:0123456789abcdef0123456789abcdef',
+    guestAnswers: [
+      { email: 'sushila.rao@example.com', name: 'Sushila Rao', answer: 'accepted' },
+      { email: 'bo@example.net', name: null, answer: null },
+    ],
+  }
+  const native = (globalThis as { mailNative?: unknown })
+  afterEach(() => void delete native.mailNative)
+
+  it('its copy in Sent: who answered what, and who hasn’t; no answer buttons', () => {
+    const out = banner(ours)
+    expect(out).toContain('Your invitation')
+    expect(out).toContain('1 accepted, 1 hasn’t answered')
+    expect(out).toContain('<span class="invite-guest">Sushila Rao</span><span class="invite-guest-answer">Accepted</span>')
+    expect(out).toContain('<span class="invite-guest">bo@example.net</span><span class="invite-guest-answer">No answer yet</span>')
+    expect(out).not.toContain('>Accept<')
+    // In a browser tab, nothing to add it with.
+    expect(out).not.toContain('Add to calendar')
+  })
+
+  it('in the desktop app, Add to calendar, saying what it does; it hands over the event and nothing else', async () => {
+    const asked: string[] = []
+    native.mailNative = { addToCalendar: async (e: string) => (asked.push(e), { ok: true }) }
+    const out = renderToStaticMarkup(<ToastProvider><InviteBanner m={m} invite={ours} items={[]} /></ToastProvider>)
+    expect(out).toContain('>Add to calendar<')
+    expect(out).toContain('Opens it in your calendar app to add it.')
+    expect(await addToCalendar(ours.organised!)).toBeNull()
+    expect(asked).toEqual([ours.organised])
+    native.mailNative = { addToCalendar: async () => ({ ok: false, error: 'No calendar app on this computer opens events.' }) }
+    expect(await addToCalendar(ours.organised!)).toBe('No calendar app on this computer opens events.')
+  })
+
+  it('a guest’s reply: one line, who answered what and when, no buttons', () => {
+    const reply: Invite = { ...ours, method: 'reply', guestAnswers: null, reply: { email: 'sushila.rao@example.com', name: 'Sushila Rao', answer: 'accepted' } }
+    expect(replyWords(reply, 'Australia/Sydney')).toBe('Sushila Rao accepted: Planning, Tue 22 Dec 8:00')
+    expect(replyWords({ ...reply, reply: { ...reply.reply!, answer: 'tentative' } }, 'Australia/Sydney')).toBe('Sushila Rao said maybe: Planning, Tue 22 Dec 8:00')
+    const out = banner(reply)
+    expect(out).toContain('Answer to your invitation')
+    expect(out).not.toContain('<button')
+  })
+
+  it('the answers in a line', () => {
+    const g = (answer: Invite['answer']) => ({ email: 'x@example.com', name: null, answer })
+    expect(answersLine([g('accepted'), g('accepted'), g('declined'), g(null), g(null)])).toBe('2 accepted, 1 declined, 2 haven’t answered')
+    expect(answersLine([g('tentative')])).toBe('1 said maybe')
+  })
 })

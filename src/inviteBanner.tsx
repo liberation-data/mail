@@ -4,12 +4,16 @@
  * press puts the answer in the Outbox (invites.ts): it waits there for Undo, then goes to the organiser; nothing is
  * sent without one. Mail has no calendar of its own, so nothing is added anywhere here: the organiser's calendar
  * takes the answer, and Google adds the event to a Google account's calendar once it is answered.
+ *
+ * An invitation sent from Mail (#238) shows, on its copy in Sent, who has answered what and who hasn't, and Add to
+ * calendar (the desktop app's: the person's calendar app is handed the event, and asks them). A guest's reply to it
+ * shows one line: who answered what, no buttons.
  */
-import { Button } from '@liberation-data/desk/react'
+import { Button, useToast } from '@liberation-data/desk/react'
 import type { Message } from './data'
 import { Icon } from './icons'
-import { ANSWERS, answerInvite, answerOf, inviteWhen, pendingAnswer, useInvite } from './invites'
-import type { Invite } from './invites'
+import { ADD_TO_CALENDAR_HELP, addToCalendar, ANSWERS, answerInvite, answerOf, answersLine, canAddToCalendar, inviteWhen, pendingAnswer, replyWords, useInvite } from './invites'
+import type { GuestAnswer, Invite } from './invites'
 import { useOutbox } from './outbox'
 import type { Queued } from './outbox'
 
@@ -32,7 +36,57 @@ export function answerWords(invite: Invite, pending: Queued | undefined): string
   return invite.answer ? answerOf(invite.answer).said : invite.answerable ? 'You haven’t answered yet' : null
 }
 
+/** A guest's answer in words, beside their name. */
+const guestSays = (g: GuestAnswer) => (g.answer ? answerOf(g.answer).subject : 'No answer yet')
+
+/** A guest's reply to an event sent from Mail: who answered what, in a line. */
+export function ReplyBanner({ m, invite }: { readonly m: Message; readonly invite: Invite }) {
+  const titleId = `invite-${m.id}-title`
+  return (
+    <section className="invite reply" aria-labelledby={titleId}>
+      <Icon name="calendar" size={20} className="invite-icon" />
+      <div className="invite-main">
+        <p className="invite-kind">Answer to your invitation</p>
+        <p id={titleId} className="invite-reply">{replyWords(invite)}</p>
+      </div>
+    </section>
+  )
+}
+
+/** Add to calendar, with what it does in words: hands the event to the person's calendar app, which asks them. */
+export function AddToCalendar({ event, describedBy }: { readonly event: string; readonly describedBy: string }) {
+  const toast = useToast()
+  return (
+    <Button
+      size="small"
+      icon={<Icon name="calendar" />}
+      aria-describedby={describedBy}
+      onClick={() => void addToCalendar(event).then(why => why && toast.show({ message: why, tone: 'bad' }))}
+    >
+      Add to calendar
+    </Button>
+  )
+}
+
+/** The guests of an event sent from Mail, and each one's answer. */
+function GuestList({ guests, label }: { readonly guests: readonly GuestAnswer[]; readonly label: string }) {
+  return (
+    <>
+      <p className="invite-who">{answersLine(guests)}</p>
+      <ul className="invite-guests" aria-label={label}>
+        {guests.map(g => (
+          <li key={g.email} data-answer={g.answer ?? 'none'}>
+            <span className="invite-guest">{g.name ?? g.email}</span>
+            <span className="invite-guest-answer">{guestSays(g)}</span>
+          </li>
+        ))}
+      </ul>
+    </>
+  )
+}
+
 export function InviteBanner({ m, invite, items }: { readonly m: Message; readonly invite: Invite; readonly items: readonly Queued[] }) {
+  if (invite.method === 'reply') return <ReplyBanner m={m} invite={invite} />
   const pending = pendingAnswer(items, m.id, invite.event)
   const { here, there } = inviteWhen(invite)
   const title = invite.summary ?? '(no title)'
@@ -43,7 +97,7 @@ export function InviteBanner({ m, invite, items }: { readonly m: Message; readon
     <section className={invite.cancelled ? 'invite cancelled' : 'invite'} aria-labelledby={titleId}>
       <Icon name="calendar" size={20} className="invite-icon" />
       <div className="invite-main">
-        <p className="invite-kind">{invite.cancelled ? 'Cancelled' : invite.recurring ? 'Invitation to a repeating event' : 'Invitation'}</p>
+        <p className="invite-kind">{invite.cancelled ? 'Cancelled' : invite.organised ? 'Your invitation' : invite.recurring ? 'Invitation to a repeating event' : 'Invitation'}</p>
         <h2 id={titleId} className="invite-title">{title}</h2>
         <p className="invite-when">
           {here}
@@ -55,14 +109,22 @@ export function InviteBanner({ m, invite, items }: { readonly m: Message; readon
             <a href={invite.link} target="_blank" rel="noopener noreferrer nofollow">{meetingName(invite.link)}</a>
           </p>
         )}
-        {invite.organizer && (
+        {invite.guestAnswers ? (
+          <GuestList guests={invite.guestAnswers} label={`Guests of ${title}`} />
+        ) : invite.organizer && (
           <p className="invite-who">
             Organised by {invite.organizer.name ?? invite.organizer.email}
             {invite.guests > 1 && ` · ${invite.guests} guests`}
           </p>
         )}
       </div>
-      {!invite.cancelled && (
+      {invite.organised && !invite.cancelled && canAddToCalendar() && (
+        <div className="invite-answer">
+          <AddToCalendar event={invite.organised} describedBy={`${titleId}-add`} />
+          <p id={`${titleId}-add`} className="invite-said">{ADD_TO_CALENDAR_HELP}</p>
+        </div>
+      )}
+      {!invite.cancelled && !invite.organised && (
         <div className="invite-answer">
           {invite.answerable && (
             <div className="invite-buttons" role="group" aria-label={`Answer the invitation to ${title}`}>

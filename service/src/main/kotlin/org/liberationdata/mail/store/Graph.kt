@@ -18,6 +18,7 @@ import org.drivine.annotation.Unique
  *   (:Draft)                                                               // a message being written ([DraftNode])
  *   (:OutgoingFile)                                                        // a file to send ([OutgoingFileNode])
  *   (:InviteAnswer)                                                        // an answer sent to an invitation ([InviteAnswerNode])
+ *   (:OrganisedEvent)                                                      // an invitation sent from Mail ([OrganisedEventNode])
  *
  * Every id is the provider's own, namespaced by account (`gmail:<account>:<id>`), so a resync matches what is there
  * rather than adding to it. A few values are kept on the nodes as well as in the edges (a message's sender and
@@ -568,6 +569,33 @@ data class InviteAnswerNode(
             val hash = java.security.MessageDigest.getInstance("SHA-256")
             for (part in listOf(uid, recurrenceId.orEmpty())) hash.update("${part.length}:$part".toByteArray())
             return "$account:i:" + hash.digest().joinToString("") { "%02x".format(it) }.take(32)
+        }
+    }
+}
+
+/**
+ * An event this account organised and sent invitations to from Mail (#238): the iCalendar REQUEST as it was sent, and
+ * each guest's answer as their replies say it. Written once the invitation has gone; goes with its account.
+ */
+@NodeFragment(labels = ["OrganisedEvent"])
+data class OrganisedEventNode(
+    /** [idOf]. */
+    @NodeId @Unique val id: String,
+    @RangeIndex val account: String,
+    val uid: String,
+    val sequence: Long,
+    /** The REQUEST's calendar part, as sent: what the banner reads and the calendar's PUBLISH copy is made from. */
+    val calendar: String,
+    /** Each guest and their answer, as JSON ([org.liberationdata.mail.invites.Guest]), in the order invited. */
+    val guests: String,
+    val sendId: String,
+    /** When it went, epoch millis: replies are looked for among the mail that came after. */
+    val sentAt: Long,
+) {
+    companion object {
+        fun idOf(account: String, uid: String): String {
+            val hash = java.security.MessageDigest.getInstance("SHA-256").digest(uid.toByteArray())
+            return "$account:o:" + hash.joinToString("") { "%02x".format(it) }.take(32)
         }
     }
 }
