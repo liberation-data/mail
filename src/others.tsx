@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { ReactNode } from 'react'
 import { createPortal } from 'react-dom'
+import { formatShortcut } from '@liberation-data/desk'
 import { Button, menuAction, PopUpButton, Sheet, Spinner, TextField, useCommand, useContextMenu, useDesk, usePublish, useToast, useWindowId, useWindowNote, useWindowRoute } from '@liberation-data/desk/react'
 import { PEOPLE, person } from './data'
 import type { Attachment, Message, Thread } from './data'
@@ -17,9 +18,10 @@ import type { DraftInput } from './drafts'
 import { canSendFrom, useAccounts } from './accounts'
 import type { EditorHandle } from '@liberation-data/desk/editor'
 import { modelDoes } from './models'
-import { askForThread, Avatar, Commands, FileThumb, fullDate, ModelNote, SHOW_THREAD, When } from './ui'
+import { askForThread, Avatar, Commands, FileThumb, fullDate, ModelNote, SEND_KEY, sendKeyNamed, SHOW_THREAD, When } from './ui'
 import { pictureUrl, useDownloadChoice } from './attachments'
 import { AddressField } from './addressField'
+import { entryEnd, notAddressWords, readField } from './addresses'
 import { fieldShown } from './people'
 import { AttachedFiles, DropSign, focusFile, useFileDrop } from './attachedFiles'
 import { droppedFiles, limitWords, pastedFiles, pastedName, sendFiles } from './sendFiles'
@@ -762,10 +764,37 @@ export function Compose() {
   }
 
   /*
+   * An entry in To or Cc that isn't an email address (letters typed, no one taken) is said beside its field as Send is
+   * pressed, read by the service's own rule (addresses.ts), and the window stays, the keyboard in that field at the
+   * end of the entry, so the list of people comes for it again (#235). Changing the entry lifts what was said.
+   */
+  const toField = useRef<HTMLInputElement>(null)
+  const ccField = useRef<HTMLInputElement>(null)
+  const [notAddresses, setNotAddresses] = useState<{ readonly to: readonly string[]; readonly cc: readonly string[]; readonly told: number }>({ to: [], cc: [], told: 0 })
+  /** What is said of [field] once it reads [value]: the entries named still not addresses. */
+  const lift = (field: 'to' | 'cc', value: string) =>
+    setNotAddresses(was => {
+      if (!was[field].length) return was
+      const bad = readField(value).bad
+      return { ...was, [field]: was[field].filter(entry => bad.includes(entry)) }
+    })
+  useEffect(() => {
+    if (!notAddresses.told) return
+    const [input, entry] = notAddresses.to.length ? [toField.current, notAddresses.to[0]!] : [ccField.current, notAddresses.cc[0]]
+    if (!input || entry === undefined) return
+    input.focus()
+    const end = entryEnd(input.value, entry)
+    input.setSelectionRange(end, end)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [notAddresses.told])
+
+  /*
    * Send closes the window: the message waits in the Outbox, with Undo, and goes from there (outbox.ts), so
    * nothing holds this window open while it is sent. Undo, or Edit on one not sent, reopens it here as it was.
    */
   const send = (without = false) => {
+    // Sent, or discarded, already: a second press of its key on the way out sends nothing more.
+    if (finished.current) return
     /** Send was pressed, and waits: its sound is the press's, so it plays now, not as the message goes to the Outbox. */
     const wait = () => {
       playSound('sent')
@@ -777,6 +806,13 @@ export function Compose() {
     const refuse = (message: string) => toast.show({ message, tone: 'bad' })
     if (!to.trim()) {
       toast.show({ message: 'Add someone to send this to.', tone: 'bad' })
+      return
+    }
+    // Before any question: what is asked of the message comes once it can go to everyone in it.
+    const badTo = readField(to).bad
+    const badCc = readField(cc).bad
+    if (badTo.length || badCc.length) {
+      setNotAddresses(was => ({ to: badTo, cc: badCc, told: was.told + 1 }))
       return
     }
     // One whose Send was pressed before, without the text, goes so again.
@@ -844,6 +880,9 @@ export function Compose() {
     if (id) desk.close(id)
   }
 
+  // Message › Send and its key (#234): what pressing Send does, the same questions and all.
+  useCommand(Commands.send, () => send(), { enabled: !waiting })
+
   return (
     <form
       ref={form}
@@ -887,22 +926,28 @@ export function Compose() {
           )
         )}
         <AddressField
+          ref={toField}
           label="To"
           value={to}
           onChange={v => {
             setTo(v)
+            lift('to', v)
             save()
           }}
           placeholder="name@example.com"
+          error={notAddresses.to.length ? notAddressWords(notAddresses.to) : undefined}
         />
         {hasCc && (
           <AddressField
+            ref={ccField}
             label="Cc"
             value={cc}
             onChange={v => {
               setCc(v)
+              lift('cc', v)
               save()
             }}
+            error={notAddresses.cc.length ? notAddressWords(notAddresses.cc) : undefined}
           />
         )}
         <TextField
@@ -1009,7 +1054,11 @@ export function Compose() {
         >
           Discard
         </Button>
-        <Button intent="default" type="submit" icon={<Icon name="sent" />} disabled={waiting}>Send</Button>
+        {/*
+          * Not the default button, in the accent: Return doesn't press it (#230), and the accent says it does (HIG §6,
+          * "Return performs it"). Its key is said where it is pressed, and in Message › Send.
+          */}
+        <Button type="submit" icon={<Icon name="sent" />} disabled={waiting} title={`Send (${formatShortcut(SEND_KEY)})`} aria-keyshortcuts={sendKeyNamed()}>Send</Button>
       </div>
       {over && <DropSign />}
       <Sheet

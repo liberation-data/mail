@@ -124,8 +124,11 @@ const itemKey = item => keyName(item.accelerator ?? (item.role ? ROLES[item.role
  * Mac Blink binds no ⌘A, ⌘Z, ⌘X/C/V (editing_behavior.cc): the field has those only through the Edit menu's roles.
  * While a field has focus, then, the menus that act on the selection lose their keys, every page item loses a key a
  * field uses, and no page item on such a key stands in for an editing role (merge); all stay shown, enabled, to click.
+ * Message › Send keeps its key (⇧⌘D, which no field uses): it acts on the message being written, in front, whose
+ * fields have the keyboard while it is written (#234), never on the selection.
  */
 const ACTS_ON_SELECTION = new Set(['Message']);
+const ACTS_ON_THE_WINDOW = new Set(['Send']);
 const EDITING_KEYS = new Set(['BACKSPACE', 'DELETE', 'LEFT', 'RIGHT', 'UP', 'DOWN', 'HOME', 'END', 'PAGEUP', 'PAGEDOWN', 'RETURN', 'ENTER', 'TAB', 'SPACE']);
 /** Whether a text field uses this key: any without ⌘ (typing, ⌥ and ⌃ editing), ⌘ with an editing key, ⌘A/X/C/V, ⌘Z, ⇧⌘Z. */
 function typingKey(acc) {
@@ -144,7 +147,8 @@ function leaveFieldKeys(bar) {
   return bar.map(menu => ({
     ...menu,
     submenu: menu.submenu.map(item => {
-      if (item.role || !item.accelerator || !(ACTS_ON_SELECTION.has(menu.label) || typingKey(item.accelerator))) return item;
+      const onSelection = ACTS_ON_SELECTION.has(menu.label) && !ACTS_ON_THE_WINDOW.has(item.label);
+      if (item.role || !item.accelerator || !(onSelection || typingKey(item.accelerator))) return item;
       const { accelerator: _, registerAccelerator: __, ...keyless } = item;
       return keyless;
     }),

@@ -127,7 +127,7 @@ function mailMenus(editing) {
       it('view', 'Expand all messages', 'mod+alt+arrowright'), it('view', 'Collapse all messages', 'mod+alt+arrowleft'),
     ] },
     { id: 'format', label: 'Format', items: [it('format', 'Bold', 'mod+b'), it('format', 'Italic', 'mod+i'), sep, it('format', 'Increase quote level', "mod+'")] },
-    { id: 'message', label: 'Message', items: [it('message', 'Reply', 'mod+r'), it('message', 'Reply all', 'mod+shift+r'), it('message', 'Archive', 'mod+ctrl+a'), it('message', 'Move to Trash', 'mod+backspace')] },
+    { id: 'message', label: 'Message', items: [it('message', 'Send', 'mod+shift+d', { enabled: editing }), sep, it('message', 'Reply', 'mod+r'), it('message', 'Reply all', 'mod+shift+r'), it('message', 'Archive', 'mod+ctrl+a'), it('message', 'Move to Trash', 'mod+backspace')] },
     { id: 'window', label: 'Window', items: [it('window', 'Minimize', 'mod+m'), it('window', 'Zoom'), it('window', 'Arrange', 'mod+alt+a'), sep, it('window', 'Liberation Mail', 'mod+alt+0')] },
   ]
 }
@@ -228,7 +228,7 @@ describe('the menu bar while typing in a text field', () => {
   for (const editing of [false, true]) {
     it(`leaves no item acting on messages a key, and no page item a key the field uses (${editing ? 'body' : 'search'})`, () => {
       const items = all(bar(mailMenus(editing)))
-      for (const { menu, item } of items.filter(({ menu }) => menu === 'Message')) {
+      for (const { menu, item } of items.filter(({ menu, item }) => menu === 'Message' && item.label && item.label !== 'Send')) {
         expect(item.accelerator, item.label).toBeUndefined()
         expect(item.enabled, item.label).toBe(true)
       }
@@ -239,6 +239,16 @@ describe('the menu bar while typing in a text field', () => {
       expect(items.find(({ item }) => item.role === 'selectAll')).toBeDefined()
     })
   }
+
+  it('keeps Send’s key (⇧⌘D) in a field, in To, Subject or the body: it acts on the message being written, not the selection (#234)', () => {
+    for (const inField of [true, false]) {
+      const message = bar(mailMenus(true), inField).find(m => m.label === 'Message').submenu
+      expect(message[0]).toMatchObject({ label: 'Send', accelerator: 'CmdOrCtrl+Shift+D', enabled: true })
+      expect(message[1]).toEqual({ type: 'separator' })
+      // Reply's goes in a field still: it would answer the message selected behind the one being written.
+      expect(message.find(i => i.label === 'Reply').accelerator).toBe(inField ? undefined : 'CmdOrCtrl+R')
+    }
+  })
 
   it('keeps the keys of items that act on the field or the app (Bold, Paste as quotation, Settings…)', () => {
     const items = all(bar(mailMenus(true))).map(({ item }) => item)
