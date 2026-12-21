@@ -3,7 +3,7 @@
  * Settings › Accounts, the one home for your name (one for every account, or a different one on an account), signing
  * out, and adding another.
  */
-import { useId, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import type { ClipboardEvent } from 'react'
 import { flushSync } from 'react-dom'
 import { ActionSheet, Alert, Button, PopUpButton, Section, SegmentedControl, Sheet, TextField, Toggle } from '@liberation-data/desk/react'
@@ -337,6 +337,12 @@ function AccountRow({ account, oneName, onNotice }: { readonly account: AccountJ
   const [error, setError] = useState<string | null>(null)
   const [asking, setAsking] = useState(false)
   const [leaving, setLeaving] = useState(false)
+  // Off once the row is gone: the account left out of the list on its way out (#252), a sign-out failing after says so on the page.
+  const shown = useRef(true)
+  useEffect(() => {
+    shown.current = true
+    return () => void (shown.current = false)
+  }, [])
   // A signed-out account signs in again the same way as a new one: Google's or Microsoft's page, or the IMAP sheet with a new password.
   const ms = account.provider === 'microsoft'
   const again = useSignIn(undefined, ms ? { again: account.email } : undefined)
@@ -445,9 +451,9 @@ function AccountRow({ account, oneName, onNotice }: { readonly account: AccountJ
           setLeaving(true)
           const { error: failed, notice } = await signOut(account.id)
           setLeaving(false)
-          if (failed) setError(failed)
+          if (failed && shown.current) setError(failed)
           // Each sign-out replaces the last one's notice, so a fixed one doesn't linger.
-          onNotice(notice)
+          onNotice(failed && !shown.current ? `Mail couldn’t sign out of ${account.email}. Try again.` : notice)
         }}
       />
       {reentering && <ImapSheet service={account.service ?? 'other'} again={account} onDone={() => setReentering(false)} />}
