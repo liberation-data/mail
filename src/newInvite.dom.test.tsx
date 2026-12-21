@@ -3,7 +3,9 @@ import { act, cleanup, createEvent, fireEvent, render, screen, waitFor, within }
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { setLookChoice } from '@liberation-data/desk/react'
 import { App, desk } from './app'
-import { eventOf, formProblems, moveStart, startingForm } from './newInvite'
+import cases from '../service/src/test/resources/invite-cases.json'
+import { eventOf, formProblems, invitedOf, MAX_GUESTS, moveStart, NO_GUESTS, startingForm, tooManyWords } from './newInvite'
+import { setOwnAddresses } from './data'
 import { drafts } from './drafts'
 import { outbox, reopen } from './outbox'
 
@@ -64,6 +66,26 @@ describe('the meeting as it is set', () => {
     expect(formProblems({ ...f, guests: 'te, bo@example' })).toEqual({ guests: '“te” and “bo@example” aren’t email addresses. Choose people from the list or type whole addresses.' })
     expect(formProblems({ ...f, guests: ' , ' })).toEqual({ guests: 'Add someone to invite.' })
     expect(formProblems({ ...f, guests: 'Sushila Rao <sushila.rao@example.com>; bo@example.net,' })).toEqual({})
+  })
+  it('invites whom the service would, the From account’s own left out, by the table its test reads too (#262)', () => {
+    const f = { ...startingForm(new Date(2026, 11, 21, 7, 0)), summary: 'x' }
+    expect(cases.cases.some(c => c.invited.length === 0) && cases.cases.some(c => c.invited.length > 0)).toBe(true)
+    for (const c of cases.cases) {
+      expect(invitedOf(c.guests, [c.from]), JSON.stringify(c)).toEqual(c.invited)
+      expect(formProblems({ ...f, guests: c.guests }, [c.from]), JSON.stringify(c)).toEqual(c.invited.length ? {} : { guests: cases.noGuests })
+    }
+    expect(NO_GUESTS).toBe(cases.noGuests)
+  })
+  it('as many guests as the service sends to, and no more: one over, said how many to take out (#262)', () => {
+    const f = { ...startingForm(new Date(2026, 11, 21, 7, 0)), summary: 'x' }
+    expect(MAX_GUESTS).toBe(cases.maxGuests)
+    const guests = (n: number) => Array.from({ length: n }, (_, i) => `guest${i + 1}@example.net`).join(', ')
+    // The service's words, less "so nothing was sent": nothing has been yet.
+    expect(cases.tooMany.startsWith(tooManyWords(101).split('.')[0]!)).toBe(true)
+    expect(formProblems({ ...f, guests: guests(MAX_GUESTS) })).toEqual({})
+    expect(formProblems({ ...f, guests: `ada.lovelace@example.org, ${guests(MAX_GUESTS)}` }, ['ada.lovelace@example.org'])).toEqual({})
+    expect(formProblems({ ...f, guests: guests(MAX_GUESTS + 1) })).toEqual({ guests: `Mail sends an invitation to ${cases.maxGuests} guests at most. Take out 1.` })
+    expect(formProblems({ ...f, guests: guests(MAX_GUESTS + 3) })).toEqual({ guests: `Mail sends an invitation to ${cases.maxGuests} guests at most. Take out 3.` })
   })
   it('goes to the service as its fields and the zone it is set in', () => {
     const f = { ...startingForm(new Date(2026, 11, 21, 7, 0)), summary: ' Planning ', date: '2026-12-22', start: '08:00', end: '09:00', location: ' Room 4 ' }
@@ -272,6 +294,62 @@ describe('New Invitation, in its window', () => {
     press(form(), 'Send')
     expect(await within(form()).findByText('Add someone to invite.')).toBeTruthy()
     expect(outbox.items).toHaveLength(0)
+  })
+
+  it('guests that are only your own address: no one to invite, said beside Guests, the keyboard there (#262)', async () => {
+    setOwnAddresses(['ada.lovelace@example.org'])
+    try {
+      const form = open()
+      fill(form())
+      type(form(), 'Guests', 'Ada Lovelace <Ada.Lovelace@example.org>')
+      press(form(), 'Send')
+      const guests = field(form(), 'Guests')
+      await waitFor(() => expect(said(guests)).toBe('Add someone to invite.'))
+      expect(guests.getAttribute('aria-invalid')).toBe('true')
+      expect(document.activeElement).toBe(guests)
+      expect(guests.selectionStart).toBe(guests.value.length)
+      expect(outbox.items).toHaveLength(0)
+      // Put right, it is lifted, and it goes.
+      type(form(), 'Guests', 'Ada Lovelace <Ada.Lovelace@example.org>, bo@example.net')
+      await waitFor(() => expect(field(form(), 'Guests').getAttribute('aria-invalid')).toBeNull())
+      press(form(), 'Send')
+      await waitFor(() => expect(outbox.items).toHaveLength(1))
+    } finally {
+      setOwnAddresses([])
+    }
+  })
+
+  it('from an account, its own address is who isn’t a guest, at Gmail dots and a +tag ignored (#262)', async () => {
+    const sendId = crypto.randomUUID()
+    act(() => outbox.add({ message: { to: 'Ada <a.d.a.lovelace+work@googlemail.com>', subject: 'Invitation: Planning', text: '', html: '', sendId, event: { summary: 'Planning', date: '2026-12-22', start: '08:00', end: '09:00' }, account: 'ada.lovelace@gmail.com' }, route: 'invite', toShown: 'Ada', tries: 0 }))
+    act(() => void reopen(sendId))
+    await waitFor(() => expect(document.querySelectorAll('form.new-invite')).toHaveLength(1))
+    const form = () => document.querySelector<HTMLElement>('form.new-invite')!
+    press(form(), 'Send')
+    await waitFor(() => expect(said(field(form(), 'Guests'))).toBe('Add someone to invite.'))
+    expect(outbox.items).toHaveLength(0)
+  })
+
+  it('more guests than an invitation goes to: said beside Guests with how many to take out, read out from the field itself (#262)', async () => {
+    const form = open()
+    fill(form())
+    const many = Array.from({ length: MAX_GUESTS + 2 }, (_, i) => `guest${i + 1}@example.net`)
+    type(form(), 'Guests', many.join(', '))
+    const guests = field(form(), 'Guests')
+    guests.focus()
+    act(() => void fireEvent.keyDown(guests, { key: 'D', code: 'KeyD', ctrlKey: true, shiftKey: true }))
+    const words = `Mail sends an invitation to ${MAX_GUESTS} guests at most. Take out 2.`
+    await waitFor(() => expect(said(field(form(), 'Guests'))).toBe(words))
+    expect([...form().querySelectorAll('[role=status]')].map(s => s.textContent)).toContain(words)
+    expect(document.activeElement).toBe(field(form(), 'Guests'))
+    expect(outbox.items).toHaveLength(0)
+    // One taken out: still one too many, said as it is now.
+    type(form(), 'Guests', many.slice(1).join(', '))
+    await waitFor(() => expect(said(field(form(), 'Guests'))).toContain('Take out 1.'))
+    type(form(), 'Guests', many.slice(2).join(', '))
+    await waitFor(() => expect(field(form(), 'Guests').getAttribute('aria-invalid')).toBeNull())
+    press(form(), 'Send')
+    await waitFor(() => expect(outbox.items).toHaveLength(1))
   })
 
   it('opens from the Message menu and from the button beside New message', async () => {

@@ -4,7 +4,8 @@
  * GNOME Calendar can't send invitations, so Mail does: Send puts it in the Outbox, where it waits for Undo and goes
  * once, as any message; the service writes the mail and its calendar part (an iTIP REQUEST) from what is set here. As
  * in Compose, Return in a field never sends (#233): Send is its button, Message › Send and its key (#234). A guest that
- * isn't an address is said beside Guests before Send closes the window, by Compose's own rule (addresses.ts, #245).
+ * isn't an address is said beside Guests before Send closes the window, by Compose's own rule (addresses.ts, #245); so
+ * are guests that are only the From account's own addresses, and more than the service sends an invitation to (#262).
  */
 import { useEffect, useId, useRef, useState } from 'react'
 import { formatShortcut } from '@liberation-data/desk'
@@ -16,6 +17,7 @@ import { Icon } from './icons'
 import { outbox, takenBack } from './outbox'
 import { fieldShown } from './people'
 import { playSound } from './sounds'
+import { ownAddresses } from './data'
 import { SOURCE } from './source'
 import type { NewEvent } from './source'
 import { Commands, SEND_KEY, sendKeyNamed } from './ui'
@@ -51,6 +53,30 @@ export function startingForm(now: Date = new Date()): InviteForm {
   return { summary: '', allDay: false, date: dateText(start), start: timeText(start), end: timeText(end), lastDay: dateText(start), location: '', guests: '', note: '' }
 }
 
+/**
+ * The most guests the service sends an invitation to (Organised.MAX_GUESTS): kept to it by the table both tests read,
+ * service/src/test/resources/invite-cases.json (InviteCasesTest.kt, newInvite.dom.test.tsx), as its words are.
+ */
+export const MAX_GUESTS = 100
+export const NO_GUESTS = 'Add someone to invite.'
+export const tooManyWords = (guests: number): string => `Mail sends an invitation to ${MAX_GUESTS} guests at most. Take out ${guests - MAX_GUESTS}.`
+
+/** An address to compare, as the service compares them (Invites.normal): lower case; at Gmail, dots and a +tag before the @ ignored. */
+export function sameAddress(email: string): string {
+  const e = email.trim().toLowerCase()
+  const at = e.lastIndexOf('@')
+  const local = at < 0 ? e : e.slice(0, at)
+  const domain = at < 0 ? e : e.slice(at + 1)
+  if (domain !== 'gmail.com' && domain !== 'googlemail.com') return e
+  return `${local.split('+')[0]!.replaceAll('.', '')}@gmail.com`
+}
+
+/** Who an invitation goes to, as the service plans it (Organised.plan): Guests' addresses, [own] (the From account's) left out. */
+export function invitedOf(guests: string, own: readonly string[]): readonly string[] {
+  const mine = new Set(own.map(sameAddress))
+  return readField(guests).emails.filter(e => !mine.has(sameAddress(e)))
+}
+
 /** Minutes since midnight of a `08:30`; null for anything else. */
 const minutes = (t: string): number | null => {
   const m = /^(\d{2}):(\d{2})$/.exec(t)
@@ -69,14 +95,19 @@ export function moveStart(form: InviteForm, start: string): InviteForm {
 
 /**
  * What stops it going, by field, in words beside the field: nothing to call it, a guest that isn't an address (read by
- * the service's rule, as Compose's To is), no guests (nothing typed, or commas alone), an end not after its start, no day.
+ * the service's rule, as Compose's To is), no guests (nothing typed, commas alone, or only [own], the From account's
+ * addresses, #262), more guests than the service sends to, an end not after its start, no day.
  */
-export function formProblems(f: InviteForm): { readonly summary?: string; readonly date?: string; readonly start?: string; readonly end?: string; readonly lastDay?: string; readonly guests?: string } {
+export function formProblems(f: InviteForm, own: readonly string[] = []): { readonly summary?: string; readonly date?: string; readonly start?: string; readonly end?: string; readonly lastDay?: string; readonly guests?: string } {
   const out: Record<string, string> = {}
   if (!f.summary.trim()) out.summary = 'Add what the meeting is.'
   const guests = readField(f.guests)
   if (guests.bad.length) out.guests = notAddressWords(guests.bad)
-  else if (!guests.emails.length) out.guests = 'Add someone to invite.'
+  else {
+    const invited = invitedOf(f.guests, own).length
+    if (!invited) out.guests = NO_GUESTS
+    else if (invited > MAX_GUESTS) out.guests = tooManyWords(invited)
+  }
   if (!/^\d{4}-\d{2}-\d{2}$/.test(f.date)) out.date = 'Choose the day.'
   if (f.allDay) {
     if (f.lastDay && /^\d{4}-\d{2}-\d{2}$/.test(f.lastDay) && f.lastDay < f.date) out.lastDay = 'The last day is before the first. Choose a later one.'
@@ -125,6 +156,13 @@ export function NewInvitation() {
   const [restored] = useState(() => (route.startsWith('outbox:') ? takenBack.get(route.slice(7)) : undefined))
   const [form, setForm] = useState<InviteForm>(() => (restored?.message.event ? formOf(restored.message.event, restored.message.to) : startingForm()))
   const set = <K extends keyof InviteForm>(key: K, value: InviteForm[K]) => setForm(f => ({ ...f, [key]: value }))
+  const accounts = useAccounts()
+  const senders = SOURCE === 'service' ? (accounts?.accounts.filter(canSendFrom) ?? []) : []
+  const [from, setFrom] = useState<string | null>(() => restored?.message.account ?? null)
+  const fromNow = from ?? senders[0]?.email ?? null
+  // Who isn't a guest (#262): the From account's own address, as the service leaves out; with no account to go from
+  // (the made-up mail), the addresses Mail calls "me".
+  const own = fromNow ? [fromNow] : [...ownAddresses()]
   const [shown, setShown] = useState<ReturnType<typeof formProblems>>({})
   // Errors are said once Send is pressed, and lifted as each is put right (HIG §6, Text input).
   const [pressed, setPressed] = useState(false)
@@ -136,13 +174,14 @@ export function NewInvitation() {
   const [notAddresses, setNotAddresses] = useState<{ readonly bad: readonly string[]; readonly told: number }>({ bad: [], told: 0 })
   useEffect(() => {
     if (!pressed) return
-    const { guests, ...rest } = formProblems(form)
+    const { guests, ...rest } = formProblems(form, own)
     const bad = readField(form.guests).bad
     const still = notAddresses.bad.filter(entry => bad.includes(entry))
     // Lifted for good, as Compose's: one changed, then typed back, isn't said again until Send is pressed.
     if (still.length < notAddresses.bad.length) setNotAddresses(was => ({ ...was, bad: still }))
     setShown(still.length ? { ...rest, guests: notAddressWords(still) } : bad.length ? rest : { ...rest, ...(guests ? { guests } : {}) })
-  }, [form, pressed, notAddresses.bad])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [form, pressed, notAddresses.bad, own.join()])
   const guestsField = useRef<HTMLInputElement>(null)
   const [said, setSaid] = useState('')
   useEffect(() => {
@@ -156,12 +195,20 @@ export function NewInvitation() {
     input.setSelectionRange(end, end)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [notAddresses.told])
+  /*
+   * Guests all addresses but no one to invite (only the From account's own) or too many (#262): as for one that isn't
+   * an address, the keyboard goes to the end of Guests, and what is wrong is read out if it is there already.
+   */
+  const [guestsTold, setGuestsTold] = useState<{ readonly words: string; readonly told: number }>({ words: '', told: 0 })
+  useEffect(() => {
+    const input = guestsField.current
+    if (!guestsTold.told || !input) return
+    setSaid(document.activeElement === input ? guestsTold.words : '')
+    input.focus()
+    input.setSelectionRange(input.value.length, input.value.length)
+  }, [guestsTold])
   useWindowNote(form.summary.trim() || undefined)
   const sendId = useRef(restored?.message.sendId ?? crypto.randomUUID())
-  const accounts = useAccounts()
-  const senders = SOURCE === 'service' ? (accounts?.accounts.filter(canSendFrom) ?? []) : []
-  const [from, setFrom] = useState<string | null>(() => restored?.message.account ?? null)
-  const fromNow = from ?? senders[0]?.email ?? null
   const fromLabel = (email: string) => {
     const name = senders.find(a => a.email === email)?.name
     return name ? `${name} <${email}>` : email
@@ -176,10 +223,11 @@ export function NewInvitation() {
 
   const send = () => {
     setPressed(true)
-    const problems = formProblems(form)
+    const problems = formProblems(form, own)
     setShown(problems)
-    const bad = readField(form.guests).bad
+    const { emails, bad } = readField(form.guests)
     if (bad.length) setNotAddresses(was => ({ bad, told: was.told + 1 }))
+    else if (problems.guests && emails.length) setGuestsTold(was => ({ words: problems.guests!, told: was.told + 1 }))
     if (Object.keys(problems).length) return
     playSound('sent')
     takenBack.delete(sendId.current)
