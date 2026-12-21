@@ -21,7 +21,7 @@ import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 
 /**
- * A Microsoft account into the store through Graph, read-only. Its folders are synced as an IMAP account's are
+ * A Microsoft account into the store through Graph. Its folders are synced as an IMAP account's are
  * ([FolderRole], [Folders.labels]): Inbox, Sent Items, Drafts, Archive, Deleted Items (Trash) and Junk Email (Spam),
  * each found by its well-known name; the person's own folders aren't synced. Each round, for each folder:
  *
@@ -138,6 +138,7 @@ class GraphSync(
         val seen = HashSet<String>()
         while (true) {
             check()
+            val asked = System.nanoTime()
             val page = try {
                 graph.delta(f.id, state.delta)
             } catch (e: DeltaExpiredException) {
@@ -163,7 +164,8 @@ class GraphSync(
                     // A change Graph gives without the message's fields: it is asked for whole.
                     val whole = if (n.hasNonNull("receivedDateTime")) n else graph.message(id) ?: continue
                     fresh += Mapping.parse(account, message(whole, role))
-                } else {
+                } else if (!graph.changedSince(id, asked)) {
+                    // One Mail changed since this page was asked for is left as the change made it: the next round's page says it.
                     val labels = labels(n, role, h.labelIds).toSet()
                     if (labels != h.labelIds) relabel[h.id] = labels
                 }

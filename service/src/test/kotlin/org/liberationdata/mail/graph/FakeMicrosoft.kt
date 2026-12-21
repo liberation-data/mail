@@ -14,7 +14,9 @@ import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * A made-up Microsoft on 127.0.0.1: the identity platform's token endpoint (`/common/oauth2/v2.0/token`) and a Graph
- * (`/v1.0`) holding one mailbox, with delta queries as Graph documents them. Nothing here reaches Microsoft.
+ * (`/v1.0`) holding one mailbox, with delta queries as Graph documents them, and the writes Mail makes: PATCH of a
+ * message, move, sendMail (MIME), drafts made in Drafts, permanentDelete. Ids are immutable: a move keeps a message's
+ * id, unless [moveGivesNewId]. Nothing here reaches Microsoft.
  */
 class FakeMicrosoft(val email: String = "ada@example.org", val name: String? = "Ada Lovelace") : AutoCloseable {
     private val json = jacksonObjectMapper()
@@ -30,7 +32,49 @@ class FakeMicrosoft(val email: String = "ada@example.org", val name: String? = "
         val from: String = "tess@example.com",
         val mime: ByteArray? = null,
         val hasAttachments: Boolean = false,
+        var isDraft: Boolean = false,
+        var changeKey: String = "ck-0",
+        val internetMessageId: String = "<$id@example.com>",
+        var to: List<Pair<String, String?>> = emptyList(),
+        var cc: List<Pair<String, String?>> = emptyList(),
+        var bcc: List<Pair<String, String?>> = emptyList(),
+        var body: String? = null,
+        var subjectNow: String = subject,
+        /** Headers as `internetMessageHeaders` gives them (name, value). */
+        val headers: List<Pair<String, String>> = emptyList(),
+        /** `singleValueExtendedProperties` given when it was made or changed, by id. */
+        val extended: MutableMap<String, String> = mutableMapOf(),
     )
+
+    /** What sendMail was given, each as the MIME Graph took. */
+    val sent = CopyOnWriteArrayList<jakarta.mail.internet.MimeMessage>()
+
+    /** A move answers with a new id, as a mailbox without immutable ids would: Mail must cope all the same. */
+    @Volatile var moveGivesNewId = false
+
+    /**
+     * How the next [failWrites] writes (PATCH or POST) go wrong: [Fail.DROP] makes the write, then closes the connection
+     * unanswered; [Fail.SLOW] makes it, then answers after [slowMillis]; [Fail.ERROR] makes it and answers 500;
+     * [Fail.THROTTLE] answers 429 with [retryAfter], not making it; [Fail.LOST] closes the connection unanswered without
+     * making it (lost on its way in).
+     */
+    enum class Fail { DROP, SLOW, ERROR, THROTTLE, LOST }
+    @Volatile var fail: Fail = Fail.DROP
+    val failWrites = AtomicInteger()
+    /** Only writes whose path ends so fail: `/move`, `/sendMail`… (null: any). */
+    @Volatile var failOnly: String? = null
+    @Volatile var slowMillis = 5_000L
+
+    /** sendMail is answered with this error (status to code), not sent. */
+    @Volatile var refuseSend: Pair<Int, String>? = null
+
+    /** sendMail gives the message another Message-ID, as a server may: it is then found by its X-Send-ID. */
+    @Volatile var rewriteMessageId = false
+
+    /** Graph's most for one request. */
+    val requestLimit = 4 * 1024 * 1024
+    private val drafts = AtomicInteger()
+    private val changeKeys = AtomicInteger()
 
     /** Well-known names to folder ids; one left out is a folder the account doesn't have (404). */
     val folders = ConcurrentHashMap(mapOf("inbox" to "F-INBOX", "sentitems" to "F-SENT", "drafts" to "F-DRAFTS", "archive" to "F-ARCHIVE", "deleteditems" to "F-TRASH", "junkemail" to "F-JUNK"))
@@ -69,6 +113,8 @@ class FakeMicrosoft(val email: String = "ada@example.org", val name: String? = "
     val unlisted: MutableSet<String> = ConcurrentHashMap.newKeySet()
     /** Called as each delta page after the first of a listing is served: a test looks at the store then. */
     @Volatile var onLaterPage: (offset: Int) -> Unit = {}
+    /** Called as each delta page has been read, before it is answered. */
+    @Volatile var beforeAnswer: (offset: Int) -> Unit = {}
 
     // ---- the identity platform -----------------------------------------------------------------------------------
 
@@ -82,13 +128,26 @@ class FakeMicrosoft(val email: String = "ada@example.org", val name: String? = "
     /** The error a refresh is answered with, instead of a new token: invalid_grant, interaction_required. */
     @Volatile var refreshError: String? = null
 
-    private val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
+    private var server = serve(0)
+    private val port = server.address.port
+    val root = "http://127.0.0.1:$port"
+    val base = "$root/v1.0"
+
+    private fun serve(port: Int) = HttpServer.create(InetSocketAddress("127.0.0.1", port), 0).apply {
         createContext("/common/oauth2/v2.0/token") { ex -> token(ex) }
         createContext("/v1.0/") { ex -> graph(ex) }
+        // A slow answer mustn't hold up the rest.
+        executor = java.util.concurrent.Executors.newCachedThreadPool()
         start()
     }
-    val root = "http://127.0.0.1:${server.address.port}"
-    val base = "$root/v1.0"
+
+    /** No Microsoft to reach: nothing listens on its port (connections refused), as when offline. */
+    @Synchronized fun offline() = server.stop(0)
+
+    /** Back again, on the same port, with the same mailbox. */
+    @Synchronized fun online() {
+        server = serve(port)
+    }
 
     override fun close() = server.stop(0)
 
@@ -119,7 +178,6 @@ class FakeMicrosoft(val email: String = "ada@example.org", val name: String? = "
         val path = ex.requestURI.rawPath.removePrefix("/v1.0")
         val q = query(ex.requestURI.rawQuery)
         requests += "${ex.requestMethod} $path"
-        if (ex.requestMethod != "GET") return send(ex, 405, error("ErrorInvalidRequest"))
         val bearer = ex.requestHeaders.getFirst("Authorization")?.removePrefix("Bearer ")
         if (bearer !in accessTokens) return send(ex, 401, error("InvalidAuthenticationToken"))
         if (path == "/me") return send(ex, 200, mapOf("displayName" to name, "mail" to email, "userPrincipalName" to email))
@@ -130,6 +188,7 @@ class FakeMicrosoft(val email: String = "ada@example.org", val name: String? = "
         val immutable = ex.requestHeaders.getFirst("Prefer").orEmpty().contains("IdType=\"ImmutableId\"")
         if (!immutable) return send(ex, 400, error("ImmutableIdNotAsked"))
         val parts = path.removePrefix("/").split('/').map { URLDecoder.decode(it, StandardCharsets.UTF_8) }
+        if (ex.requestMethod != "GET") return write(ex, parts)
         when {
             parts.size == 3 && parts[1] == "mailFolders" -> {
                 val id = folders[parts[2]] ?: return send(ex, 404, error("ErrorItemNotFound"))
@@ -138,7 +197,23 @@ class FakeMicrosoft(val email: String = "ada@example.org", val name: String? = "
             parts.size == 5 && parts[1] == "mailFolders" && parts[4] == "delta" -> delta(ex, parts[2], q)
             parts.size == 4 && parts[1] == "mailFolders" && parts[3] == "messages" -> {
                 val top = q["\$top"]?.toInt() ?: 10
-                send(ex, 200, mapOf("value" to messages.values.filter { it.folder == parts[2] }.sortedByDescending { it.received }.take(top).map(::fields)))
+                val folder = folders[parts[2]] ?: parts[2]
+                var list = messages.values.filter { it.folder == folder }.sortedByDescending { it.received }
+                val filter = q["\$filter"]
+                if (filter != null) {
+                    val mid = Regex("^internetMessageId eq '(.*)'$").find(filter)?.groupValues?.get(1)?.replace("''", "'")
+                    val since = Regex("^sentDateTime ge (\\S+)$").find(filter)?.groupValues?.get(1)?.let(Instant::parse)
+                    list = when {
+                        mid != null -> list.filter { it.internetMessageId == mid }
+                        since != null -> list.filter { !it.received.isBefore(since) }
+                        else -> return send(ex, 400, error("ErrorInvalidUrlQueryFilter"))
+                    }
+                }
+                val page = list.take(top)
+                send(ex, 200, buildMap {
+                    put("value", page.map(::fields))
+                    if (list.size > top) put("@odata.nextLink", "$base/me/mailFolders/$folder/messages?\$skip=$top")
+                })
             }
             parts.size == 3 && parts[1] == "messages" && throttleLookups -> {
                 retryAfter?.let { ex.responseHeaders.add("Retry-After", it) }
@@ -187,6 +262,7 @@ class FakeMicrosoft(val email: String = "ada@example.org", val name: String? = "
             val m = messages[id]
             if (m != null && m.folder == folder) fields(m) else mapOf("id" to id, "@removed" to mapOf("reason" to "deleted"))
         }
+        beforeAnswer(offset)
         val next = offset + pageSize
         val body = if (next < all.size) mapOf("value" to page, "@odata.nextLink" to "$link?\$skiptoken=$listing:$next")
         else mapOf("value" to page, "@odata.deltaLink" to "$link?\$deltatoken=${seq.get()}")
@@ -195,23 +271,130 @@ class FakeMicrosoft(val email: String = "ada@example.org", val name: String? = "
 
     private fun newListing(entries: List<String>): String = "L${listingIds.incrementAndGet()}".also { listings[it] = entries }
 
-    private fun fields(m: Msg) = mapOf(
+    private fun people(list: List<Pair<String, String?>>) = list.map { (a, n) -> mapOf("emailAddress" to mapOf("name" to n, "address" to a)) }
+
+    fun fields(m: Msg) = mapOf(
         "id" to m.id,
         "conversationId" to m.conversation,
-        "internetMessageId" to "<${m.id}@example.com>",
-        "subject" to m.subject,
+        "internetMessageId" to m.internetMessageId,
+        "subject" to m.subjectNow,
         "from" to mapOf("emailAddress" to mapOf("name" to "Tess", "address" to m.from)),
-        "toRecipients" to listOf(mapOf("emailAddress" to mapOf("name" to name, "address" to email))),
-        "ccRecipients" to emptyList<Any>(),
+        "toRecipients" to if (m.to.isEmpty() && !m.isDraft) listOf(mapOf("emailAddress" to mapOf("name" to name, "address" to email))) else people(m.to),
+        "ccRecipients" to people(m.cc),
+        "bccRecipients" to people(m.bcc),
         "receivedDateTime" to m.received.toString(),
         "sentDateTime" to m.received.toString(),
         "isRead" to m.isRead,
-        "isDraft" to false,
+        "isDraft" to m.isDraft,
         "flag" to mapOf("flagStatus" to if (m.flagged) "flagged" else "notFlagged"),
         "hasAttachments" to m.hasAttachments,
-        "bodyPreview" to "Hello from ${m.subject}",
+        "bodyPreview" to "Hello from ${m.subjectNow}",
         "parentFolderId" to m.folder,
+        "changeKey" to m.changeKey,
+        "internetMessageHeaders" to m.headers.map { (n, v) -> mapOf("name" to n, "value" to v) },
     )
+
+    // ---- writes ---------------------------------------------------------------------------------------------------
+
+    private fun write(ex: HttpExchange, parts: List<String>) {
+        val body = ex.requestBody.readAllBytes()
+        if (body.size > requestLimit) return send(ex, 413, error("RequestEntityTooLarge"))
+        val failing = (failOnly == null || ex.requestURI.rawPath.endsWith(failOnly!!)) && failWrites.get() > 0 && failWrites.getAndDecrement() > 0
+        if (failing && fail == Fail.THROTTLE) {
+            retryAfter?.let { ex.responseHeaders.add("Retry-After", it) }
+            return send(ex, 429, error("ApplicationThrottled"))
+        }
+        if (failing && fail == Fail.LOST) return ex.close()
+        val (status, answer) = synchronized(this) { made(ex.requestMethod, parts, body) }
+        if (failing) when (fail) {
+            Fail.DROP -> return ex.close()
+            Fail.SLOW -> Thread.sleep(slowMillis)
+            Fail.ERROR -> return send(ex, 500, error("ErrorInternalServerError"))
+            Fail.THROTTLE, Fail.LOST -> {}
+        }
+        if (answer == null) {
+            ex.sendResponseHeaders(status, -1)
+            ex.close()
+        } else send(ex, status, answer)
+    }
+
+    /** Makes the write: its status and its answer (null: none). */
+    private fun made(method: String, parts: List<String>, body: ByteArray): Pair<Int, Any?> {
+        fun tree() = json.readTree(body)
+        return when {
+            method == "PATCH" && parts.size == 3 && parts[1] == "messages" -> {
+                val m = messages[parts[2]] ?: return 404 to error("ErrorItemNotFound")
+                val n = tree()
+                n.path("isRead").takeIf { it.isBoolean }?.let { m.isRead = it.asBoolean() }
+                n.path("flag").path("flagStatus").takeIf { it.isTextual }?.let { m.flagged = it.asText() == "flagged" }
+                if (m.isDraft) {
+                    n.path("subject").takeIf { it.isTextual }?.let { m.subjectNow = it.asText() }
+                    n.path("body").path("content").takeIf { it.isTextual }?.let { m.body = it.asText() }
+                    if (n.has("toRecipients")) m.to = recipients(n.path("toRecipients"))
+                    if (n.has("ccRecipients")) m.cc = recipients(n.path("ccRecipients"))
+                    if (n.has("bccRecipients")) m.bcc = recipients(n.path("bccRecipients"))
+                    n.path("singleValueExtendedProperties").forEach { m.extended[it.path("id").asText()] = it.path("value").asText() }
+                }
+                m.changeKey = "ck-${changeKeys.incrementAndGet()}"
+                changes += Triple(seq.incrementAndGet(), m.folder, m.id)
+                200 to fields(m)
+            }
+            method == "POST" && parts.size == 4 && parts[1] == "messages" && parts[3] == "move" -> {
+                val m = messages[parts[2]] ?: return 404 to error("ErrorItemNotFound")
+                val dest = tree().path("destinationId").asText().let { folders[it] ?: it }
+                if (dest !in folders.values) return 400 to error("ErrorInvalidIdMalformed")
+                move(m.id, dest)
+                val now = if (moveGivesNewId) {
+                    val moved = messages.remove(m.id)!!.copy(id = "${m.id}-moved")
+                    messages[moved.id] = moved
+                    changes += Triple(seq.incrementAndGet(), dest, moved.id)
+                    moved
+                } else m
+                201 to fields(now)
+            }
+            method == "POST" && parts.size == 4 && parts[1] == "messages" && parts[3] == "permanentDelete" -> {
+                messages[parts[2]] ?: return 404 to error("ErrorItemNotFound")
+                delete(parts[2])
+                204 to null
+            }
+            method == "POST" && parts == listOf("me", "mailFolders", "drafts", "messages") -> {
+                val n = tree()
+                val m = Msg(
+                    id = "d${drafts.incrementAndGet()}", folder = folders.getValue("drafts"), subject = n.path("subject").asText(""),
+                    received = Instant.now(), isRead = true, from = email, isDraft = true, changeKey = "ck-${changeKeys.incrementAndGet()}",
+                    internetMessageId = n.path("internetMessageId").asText("").ifEmpty { "<d${drafts.get()}@example.com>" },
+                    to = recipients(n.path("toRecipients")), cc = recipients(n.path("ccRecipients")), bcc = recipients(n.path("bccRecipients")),
+                    body = n.path("body").path("content").asText(null),
+                )
+                n.path("singleValueExtendedProperties").forEach { m.extended[it.path("id").asText()] = it.path("value").asText() }
+                deliver(m)
+                201 to fields(m)
+            }
+            method == "POST" && parts == listOf("me", "sendMail") -> {
+                refuseSend?.let { (status, code) -> return status to error(code) }
+                val raw = java.util.Base64.getMimeDecoder().decode(body)
+                val mime = jakarta.mail.internet.MimeMessage(jakarta.mail.Session.getInstance(java.util.Properties()), raw.inputStream())
+                sent += mime
+                val given = mime.getHeader("Message-ID", null)!!
+                val inReplyTo = mime.getHeader("In-Reply-To", null)
+                val conversation = messages.values.firstOrNull { inReplyTo != null && it.internetMessageId == inReplyTo }?.conversation
+                val n = sent.size
+                val headers = listOf("Message-ID", "In-Reply-To", "References", "X-Send-ID").mapNotNull { h -> mime.getHeader(h, " ")?.let { h to it } }
+                deliver(
+                    Msg(
+                        id = "sent$n", folder = folders.getValue("sentitems"), subject = mime.subject.orEmpty(), received = Instant.now(), isRead = true,
+                        conversation = conversation ?: "conv-sent$n", from = email,
+                        internetMessageId = if (rewriteMessageId) "<rewritten-$n@outlook.example>" else given, headers = headers,
+                        to = mime.getRecipients(jakarta.mail.Message.RecipientType.TO).orEmpty().map { (it as jakarta.mail.internet.InternetAddress).address to null },
+                    ),
+                )
+                202 to null
+            }
+            else -> 404 to error("ErrorInvalidUrl")
+        }
+    }
+
+    private fun recipients(n: com.fasterxml.jackson.databind.JsonNode) = n.map { it.path("emailAddress").path("address").asText() to it.path("emailAddress").path("name").asText(null) }
 
     // ---- the mailbox changing ------------------------------------------------------------------------------------
 

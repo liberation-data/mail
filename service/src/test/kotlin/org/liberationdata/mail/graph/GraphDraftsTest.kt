@@ -1,0 +1,218 @@
+package org.liberationdata.mail.graph
+
+import com.fasterxml.jackson.databind.node.ObjectNode
+import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
+import org.liberationdata.mail.drafts.DraftUploader
+import org.liberationdata.mail.drafts.readForTest
+import org.liberationdata.mail.gmail.Ids
+import org.liberationdata.mail.gmail.OAuthToken
+import org.liberationdata.mail.gmail.OnceOutbox
+import org.liberationdata.mail.gmail.SendRequest
+import org.liberationdata.mail.gmail.TokenStore
+import org.liberationdata.mail.store.DraftNode
+import org.liberationdata.mail.store.DraftTombstoneNode
+import org.liberationdata.mail.store.MailStore
+import org.liberationdata.mail.store.Place
+import java.nio.file.Files
+import java.time.Duration
+import java.time.Instant
+import kotlin.io.path.deleteRecursively
+import kotlin.test.AfterTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertNotEquals
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+/** A draft's copy in a Microsoft account's Drafts (#43, #217), against a made-up Graph: nothing here reaches Microsoft. */
+class GraphDraftsTest {
+    private val ms = FakeMicrosoft()
+    private val dir = Files.createTempDirectory("graph-drafts-test")
+    private val store = MailStore(dir.resolve("mail.db"))
+    private val email = ms.email
+    private val acct = Ids.account(email, "microsoft")
+    private val json = jacksonObjectMapper()
+
+    private class Kept(var node: ObjectNode?) : TokenStore {
+        override fun read() = node?.deepCopy()
+        override fun write(node: ObjectNode) {
+            this.node = node.deepCopy()
+        }
+        override fun describe() = "the test's token"
+    }
+
+    private val token = OAuthToken(
+        Kept(json.createObjectNode().put("refresh_token", "rt-0").put("token_uri", "${ms.root}/common/oauth2/v2.0/token").put("client_id", "00000000-0000-0000-0000-000000000001").put("account", email)),
+        keepAccess = false,
+    )
+    private val logged = mutableListOf<String>()
+    private val graph = GraphClient(token, base = ms.base, log = { logged += it }, maxAttempts = 2)
+    private val id = "d0000000-0000-4000-8000-000000000001"
+
+    init {
+        sync()
+    }
+
+    @OptIn(kotlin.io.path.ExperimentalPathApi::class)
+    @AfterTest
+    fun stop() {
+        ms.close()
+        store.close()
+        dir.deleteRecursively()
+    }
+
+    private fun sync() = GraphSync(graph, store, email, log = { logged += it }).run()
+
+    /** Checks every round (rule 3), not every 5 minutes. */
+    private fun uploader() = DraftUploader(acct, store, GraphDrafts(graph, store, acct), nameFor = { "Ada Lovelace" }, log = { logged += it }, quietMillis = 0, maxWaitMillis = 0, checkEveryMillis = 0)
+
+    private fun save(rev: Long, subject: String = "Plans", open: Boolean = false, inReplyTo: String? = null, adopt: String? = null) = store.saveDraftIfNewer(
+        DraftNode(
+            id = id, rev = rev, account = acct, kind = if (inReplyTo != null) "reply" else "new", route = "new", to = "Tess <tess@example.com>, half-typed",
+            bcc = "boss@example.com", subject = subject, html = "<p>Draft $rev</p>", open = open, modifiedAt = 0, inReplyTo = inReplyTo, adopt = adopt,
+        ),
+    )
+
+    private fun copy(draftId: String = id) = store.draftCopy(draftId, acct)
+    private fun drafts() = ms.messages.values.filter { it.folder == "F-DRAFTS" }
+
+    @Test
+    fun `a draft is copied to Drafts as a draft, and its next revision replaces it in place`() {
+        save(1)
+        val up = uploader()
+        up.round()
+        val first = drafts().single()
+        assertTrue(first.isDraft)
+        assertEquals("Plans", first.subjectNow)
+        assertEquals("<p>Draft 1</p>", first.body)
+        // Bcc kept in the copy; what isn't an address yet left out of it.
+        assertEquals(listOf("boss@example.com"), first.bcc.map { it.first })
+        assertEquals(listOf("tess@example.com" to "Tess"), first.to)
+        val kept = copy()!!
+        assertEquals(first.id, kept.serverId)
+        assertEquals(first.changeKey, kept.serverMessage)
+        assertEquals(kept.messageId, first.internetMessageId)
+
+        // Nothing changed: nothing uploaded again.
+        up.round()
+        assertEquals(1, ms.requests.count { it == "POST /me/mailFolders/drafts/messages" })
+
+        save(2, subject = "Plans for Friday")
+        up.round()
+        val second = drafts().single()
+        assertEquals(first.id, second.id)
+        assertEquals("Plans for Friday", second.subjectNow)
+        assertEquals(2, copy()!!.rev)
+        assertEquals(second.changeKey, copy()!!.serverMessage)
+
+        // Mail's own copy isn't listed as the server's draft.
+        sync()
+        assertTrue(store.threads(acct, Place.DRAFTS, 10, null).isEmpty())
+        // Nothing of what it says in the log.
+        assertTrue(logged.none { "Plans" in it || "tess" in it })
+    }
+
+    @Test
+    fun `a copy whose making's answer was lost is found by its Message-ID, not made twice`() {
+        save(1)
+        ms.fail = FakeMicrosoft.Fail.DROP
+        ms.failOnly = "/drafts/messages"
+        ms.failWrites.set(1)
+        uploader().round()
+        assertEquals(1, drafts().size)
+        assertNull(copy()!!.serverId)
+        save(2, subject = "Plans, again")
+        uploader().round()
+        assertEquals(1, drafts().size)
+        assertEquals("Plans, again", drafts().single().subjectNow)
+        assertEquals(drafts().single().id, copy()!!.serverId)
+    }
+
+    @Test
+    fun `a discarded draft's copy is removed for good, and one sent has its copy removed after the send`() {
+        save(1)
+        val up = uploader()
+        up.round()
+        store.removeDraft(id, DraftTombstoneNode.DISCARDED, rev = 1)
+        up.round()
+        assertTrue(drafts().isEmpty())
+        // For good: not left in Deleted Items.
+        assertTrue(ms.messages.values.none { it.folder == "F-TRASH" })
+        assertTrue(ms.requests.any { it.endsWith("/permanentDelete") })
+        assertNull(copy())
+
+        // Undo: copied again; then sent.
+        save(2)
+        up.round()
+        assertEquals(1, drafts().size)
+        val outbox = GraphOutbox(graph, store, acct, sentChecks = listOf(Duration.ofMillis(10)))
+        OnceOutbox(outbox, outbox::findSent).send(acct, SendRequest(to = "tess@example.com", subject = "Plans", text = "Hi", html = "<p>Hi</p>", sendId = "send-id-draft-000001", draft = id))
+        // The copy stays until the send has gone; then (as the API does) the draft goes, and the uploader removes its copy.
+        assertEquals(1, drafts().size)
+        store.removeDraft(id, DraftTombstoneNode.SENT)
+        up.round()
+        assertTrue(drafts().isEmpty())
+        assertEquals(1, ms.sent.size)
+    }
+
+    @Test
+    fun `a copy changed elsewhere is left as the server's own, and this draft, changed too, gets a copy of its own`() {
+        save(1)
+        val up = uploader()
+        up.round()
+        val theirs = drafts().single()
+        // Edited in Outlook: a new changeKey.
+        theirs.changeKey = "ck-elsewhere"
+        theirs.subjectNow = "Edited in Outlook"
+        save(2, subject = "Edited here")
+        up.round()
+        assertEquals(setOf("Edited in Outlook", "Edited here"), drafts().map { it.subjectNow }.toSet())
+        assertNotEquals(theirs.id, copy()!!.serverId)
+    }
+
+    @Test
+    fun `a copy sent from Outlook (gone, its Message-ID in Sent Items) takes the unchanged draft from here`() {
+        save(1)
+        val up = uploader()
+        up.round()
+        val theirs = drafts().single()
+        // Sent there: the draft leaves Drafts, and its message (under a new id) is in Sent Items with its Message-ID.
+        ms.messages.remove(theirs.id)
+        ms.deliver(FakeMicrosoft.Msg("s-out", "F-SENT", "Plans", Instant.now(), isRead = true, from = email, internetMessageId = theirs.internetMessageId))
+        up.round()
+        assertNull(store.draft(id))
+        assertNull(copy())
+    }
+
+    @Test
+    fun `a reply's copy carries In-Reply-To and References as Outlook keeps them`() {
+        ms.deliver(FakeMicrosoft.Msg("m1", "F-INBOX", "Lunch", Instant.parse("2026-12-01T00:00:00Z")))
+        sync()
+        save(1, inReplyTo = Ids.message(acct, "m1"))
+        uploader().round()
+        val copy = drafts().single()
+        assertEquals("<m1@example.com>", copy.extended["String 0x1042"])
+        assertEquals("<m1@example.com>", copy.extended["String 0x1039"])
+    }
+
+    @Test
+    fun `a draft made in Outlook is listed, and editing it here adopts it in place`() {
+        ms.deliver(FakeMicrosoft.Msg("p1", "F-DRAFTS", "From the phone", Instant.parse("2026-12-01T00:00:00Z"), isRead = true, from = email, isDraft = true, to = listOf("tess@example.com" to null)))
+        sync()
+        val listed = store.threads(acct, Place.DRAFTS, 10, null)
+        assertEquals(listOf("From the phone"), listed.map { it.subject })
+        val phone = store.messagesOf(listOf(listed.single().id)).single().also { store.readForTest(it, acct) }
+        save(1, subject = "From the phone, edited", open = true, adopt = phone.id)
+        uploader().round(all = true)
+        val adopted = copy()!!
+        assertEquals("p1", adopted.serverId)
+        assertEquals("<p1@example.com>", adopted.messageId)
+        // Listed once, as this computer's draft; on the server, its new version in place of the old.
+        assertTrue(store.threads(acct, Place.DRAFTS, 10, null).isEmpty())
+        save(2, subject = "From the phone, edited again", open = true, adopt = phone.id)
+        uploader().round()
+        assertEquals(listOf("From the phone, edited again"), drafts().map { it.subjectNow })
+        assertNotNull(ms.messages["p1"])
+    }
+}

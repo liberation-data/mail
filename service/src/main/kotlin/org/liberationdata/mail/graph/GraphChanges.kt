@@ -1,0 +1,218 @@
+package org.liberationdata.mail.graph
+
+import com.fasterxml.jackson.databind.JsonNode
+import org.liberationdata.mail.accounts.KeyringNotOpenException
+import org.liberationdata.mail.gmail.ChangeFailedException
+import org.liberationdata.mail.gmail.Ids
+import org.liberationdata.mail.gmail.SignInEndedException
+import org.liberationdata.mail.gmail.ThreadChange
+import org.liberationdata.mail.gmail.ThreadChanger
+import org.liberationdata.mail.store.FolderRole
+import org.liberationdata.mail.store.Folders
+import org.liberationdata.mail.store.Gmail
+import org.liberationdata.mail.store.MailStore
+import org.liberationdata.mail.store.MessageNode
+import org.liberationdata.mail.sync.SyncProblem
+import java.io.IOException
+
+/**
+ * Read, flag, Archive, Trash, Junk and back (Undo) on a Microsoft account, made through Graph, then in the store as
+ * Graph answers. A message's place is its folder, as on IMAP ([Folders]), and each message of the thread is changed
+ * where it is, by the same rules as [org.liberationdata.mail.imap.ImapChanges]:
+ *
+ *  - read: `isRead` true on every unread one; unread: false on the latest (not a draft), as Gmail's Mark as Unread
+ *    does. Flag: `flag.flagStatus` flagged on the latest; unflag: notFlagged on every flagged one. Each a PATCH, safe
+ *    to repeat, so tried again after anything ([GraphClient.Write.SAFE]).
+ *  - a mailbox: each message not there yet is moved (`POST /me/messages/{id}/move`, to the folder's well-known name).
+ *    Inbox: to `inbox` (Sent Items and Drafts stay where they are, unless in Deleted Items or Junk Email). Archive: to
+ *    `archive`; out of Deleted Items, a draft goes back to `drafts` and other mail the account sent to `sentitems`.
+ *    Trash: to `deleteditems`. Spam (junk): to `junkemail`; not junk is Inbox or Archive from there. An account with no
+ *    Archive is said so in words; Mail never makes one up.
+ *  - Quiet: Mail has nothing in Outlook to keep it in yet, so putting mail in Quiet is refused in words; taking it out
+ *    is nothing to do.
+ *
+ * Ids are immutable (`Prefer: IdType="ImmutableId"`), so a moved message keeps its id: the stored one gets its new
+ * folder's labels, its id and its thread's the same. Should Graph answer with another id all the same, the stored
+ * message takes it in place ([MailStore.moveMessages]), so the conversation never leaves the window to come back.
+ *
+ * A move isn't safe to repeat blind. When its answer is lost ([GraphUncertainException]), the message is asked for:
+ * already in the folder, it moved; still where it was, it is moved again; gone, it is said so. A 429 is waited out as
+ * Graph asks, a 401 renews the sign-in once, and nothing starts after the window's deadline. Each change is noted on the
+ * client ([GraphClient.changedNow]) so a sync page asked for before it doesn't put the old state back.
+ *
+ * Errors are said in words, never Graph's own text.
+ */
+class GraphChanges(
+    private val graph: GraphClient,
+    private val store: MailStore,
+    private val account: String,
+    private val log: (String) -> Unit = ::println,
+    /** Asks the account's sync to run now: after a change Graph may have made only in part, or mail not where it was. */
+    private val syncSoon: () -> Unit = {},
+) : ThreadChanger {
+    private val email = Ids.emailOf(account)
+
+    /** A stored message, its folder, and its flags as they will be. */
+    private class At(val node: MessageNode) {
+        val role = Folders.roleOf(node.labelIds.orEmpty())
+        var seen = Gmail.UNREAD !in node.labelIds.orEmpty()
+        var flagged = Gmail.STARRED in node.labelIds.orEmpty()
+        fun labels(role: FolderRole = this.role) = Folders.labels(role, seen, flagged).toSet()
+    }
+
+    override fun apply(threadId: String, change: ThreadChange, deadline: Long?) {
+        if (change.isEmpty) return
+        if (change.quiet != null && change.quiet != "none") throw ChangeFailedException(NO_QUIET)
+        if (store.thread(threadId) == null) throw ChangeFailedException("That conversation is gone.")
+        try {
+            make(threadId, change, deadline)
+        } catch (e: ChangeFailedException) {
+            throw e
+        } catch (e: KeyringNotOpenException) {
+            // Not made: the window keeps it, and asks again once the keyring is open.
+            throw e
+        } catch (e: GraphTooSlowException) {
+            syncSoon()
+            // Still trying to reach it when the window stopped waiting: offline, most likely.
+            throw ChangeFailedException(if (graph.silentSince != null) OFFLINE else TOO_SLOW)
+        } catch (e: GraphUncertainException) {
+            syncSoon()
+            throw ChangeFailedException("$SERVICE didn't answer, so Mail can't tell whether the change was made. Mail is checking $SERVICE again; try again in a moment.")
+        } catch (e: SignInEndedException) {
+            // The caller says so, as a send does.
+            throw e
+        } catch (e: GraphException) {
+            syncSoon()
+            if (SyncProblem.of(e) == SyncProblem.SIGN_IN) throw SignInEndedException("$SERVICE no longer accepts Mail's sign-in")
+            log("$SERVICE didn't make a change (HTTP ${e.status} ${e.code})")
+            throw ChangeFailedException(
+                if (e.status == 429 || e.status >= 500) "$SERVICE is busy just now, so the change wasn't made. Try again in a moment."
+                else "$SERVICE didn't make the change (HTTP ${e.status}). Try again, or make it in Outlook.",
+            )
+        } catch (e: IOException) {
+            // Offline, or Graph unreachable: anything made before is in the store; the rest wasn't.
+            syncSoon()
+            log("$SERVICE couldn't be reached for a change (${e.javaClass.simpleName})")
+            throw ChangeFailedException(OFFLINE)
+        }
+    }
+
+    private fun make(threadId: String, change: ThreadChange, deadline: Long?) {
+        val messages = store.messagesOf(listOf(threadId)).sortedWith(compareBy({ it.at ?: 0 }, { it.id }))
+        if (messages.isEmpty()) throw ChangeFailedException("That conversation is gone.")
+        val at = messages.map(::At)
+        val folders = store.folders(account).mapNotNull { f -> FolderRole.of(f.role)?.let { it to f.name } }.toMap()
+        // Where each message goes, worked out first: a folder the account lacks is said before anything is changed.
+        val drafts = if (change.mailbox == "archive") draftsIn(at.filter { it.role == FolderRole.TRASH }, deadline) else emptySet()
+        val moves = change.mailbox?.let { mailbox -> at.mapNotNull { a -> target(a, mailbox, folders, a in drafts)?.takeIf { it != a.role }?.let { a to it } } }.orEmpty()
+        moves.map { it.second }.firstOrNull { it !in folders }?.let { throw ChangeFailedException(noFolder(it)) }
+
+        val live = at.filter { it.role != FolderRole.TRASH && it.role != FolderRole.JUNK }
+        // Not a draft where there is mail, as for Gmail.
+        val latest = (live.filter { it.role != FolderRole.DRAFTS }.ifEmpty { live }.ifEmpty { at }).last()
+        var gone = 0
+        when (change.unread) {
+            true -> if (latest.seen) gone += patch(listOf(latest), mapOf("isRead" to false), deadline) { it.seen = false }
+            false -> gone += patch(at.filter { !it.seen }, mapOf("isRead" to true), deadline) { it.seen = true }
+            null -> {}
+        }
+        when (change.flagged) {
+            true -> if (!latest.flagged) gone += patch(listOf(latest), mapOf("flag" to mapOf("flagStatus" to "flagged")), deadline) { it.flagged = true }
+            false -> gone += patch(at.filter { it.flagged }, mapOf("flag" to mapOf("flagStatus" to "notFlagged")), deadline) { it.flagged = false }
+            null -> {}
+        }
+        for ((a, to) in moves) if (!move(a, to, folders.getValue(to), deadline)) gone++
+        if (gone > 0) {
+            syncSoon()
+            throw ChangeFailedException("That message isn't where Mail last saw it in $SERVICE: it was moved or deleted there. Mail is checking $SERVICE again.")
+        }
+    }
+
+    /** The folder [a] goes to for [mailbox], or null where it stays. */
+    private fun target(a: At, mailbox: String, folders: Map<FolderRole, String>, draft: Boolean): FolderRole? = when (mailbox) {
+        "trash" -> FolderRole.TRASH
+        "spam" -> FolderRole.JUNK
+        "inbox" -> if (a.role == FolderRole.SENT || a.role == FolderRole.DRAFTS) null else FolderRole.INBOX
+        "archive" -> when (a.role) {
+            FolderRole.INBOX, FolderRole.JUNK -> FolderRole.ARCHIVE
+            FolderRole.TRASH -> when {
+                draft && FolderRole.DRAFTS in folders -> FolderRole.DRAFTS
+                sentByMe(a) && FolderRole.SENT in folders -> FolderRole.SENT
+                else -> FolderRole.ARCHIVE
+            }
+            else -> null
+        }
+        else -> null
+    }
+
+    private fun sentByMe(a: At) = a.node.fromEmail?.trim()?.lowercase() == email
+
+    /** Those of [trashed] Graph says are drafts (the stored labels say only Trash). */
+    private fun draftsIn(trashed: List<At>, deadline: Long?): Set<At> =
+        trashed.filter { graph.fields(it.node.providerId, "id,isDraft", deadline)?.path("isDraft")?.asBoolean(false) == true }.toSet()
+
+    /** PATCHes [fields] on each of [items]; the store gets their labels as [made] leaves them. Gives how many were gone. */
+    private fun patch(items: List<At>, fields: Map<String, Any?>, deadline: Long?, made: (At) -> Unit): Int {
+        var gone = 0
+        for (a in items) {
+            val now = graph.update(a.node.providerId, fields, deadline)
+            if (now == null) {
+                gone++
+                continue
+            }
+            made(a)
+            graph.changedNow(a.node.providerId)
+            store.setLabels(account, mapOf(a.node.id to a.labels()))
+        }
+        return gone
+    }
+
+    /**
+     * Moves [a] to [to] (whose folder id is [toId]), then its stored message: false when the mailbox no longer has it.
+     * A move whose answer was lost is looked for before it is asked again ([MOVE_TRIES] at most).
+     */
+    private fun move(a: At, to: FolderRole, toId: String, deadline: Long?): Boolean {
+        val id = a.node.providerId
+        repeat(MOVE_TRIES) { attempt ->
+            val moved: JsonNode? = try {
+                graph.move(id, to.graph, deadline)
+            } catch (e: GraphUncertainException) {
+                // Where is it now? There already: it moved. Gone: said so. Still elsewhere: moved again.
+                val now = graph.fields(id, "id,parentFolderId", deadline) ?: return false
+                if (now.path("parentFolderId").asText() == toId) now
+                else if (attempt == MOVE_TRIES - 1) throw e
+                else {
+                    log("$SERVICE: a move's answer was lost and it wasn't made, so it is asked again")
+                    return@repeat
+                }
+            }
+            if (moved == null) return false
+            val newId = moved.path("id").asText("").ifEmpty { id }
+            graph.changedNow(id)
+            if (newId != a.node.providerId) {
+                // Immutable ids keep it, as Graph promises; should it come back under another, the stored message takes it.
+                log("$SERVICE gave a moved message another id; the stored one takes it")
+                graph.changedNow(newId)
+                store.moveMessages(account, mapOf(a.node.id to (newId to a.labels(to))))
+            } else store.setLabels(account, mapOf(a.node.id to a.labels(to)))
+            return true
+        }
+        return false
+    }
+
+    private fun noFolder(role: FolderRole) = when (role) {
+        FolderRole.ARCHIVE -> "$SERVICE has no Archive folder for this account, so Mail can't archive this. Archive one message in Outlook (it makes the folder; Mail finds it at its next sync), or move this to the Trash."
+        FolderRole.JUNK -> "$SERVICE has no Junk Email folder for this account, so Mail can't mark this as junk. Mark it as junk in Outlook."
+        else -> "$SERVICE has no ${role.id.replaceFirstChar(Char::uppercase)} folder Mail can find, so Mail can't move this there. Move it in Outlook."
+    }
+
+    companion object {
+        const val SERVICE = "Outlook"
+        const val NO_QUIET = "Outlook has nothing Mail keeps Quiet in yet, so Mail can't put this mail in Quiet. Leave it in the Inbox, or archive it."
+        const val OFFLINE = "Mail couldn't reach Outlook, so the change wasn't made there. Try again when you're online."
+        const val TOO_SLOW = "Outlook was too slow to answer just now, so the change may not have been made. Try again in a moment."
+
+        /** How many times a move whose answer was lost, and that wasn't made, is asked for. */
+        private const val MOVE_TRIES = 3
+    }
+}

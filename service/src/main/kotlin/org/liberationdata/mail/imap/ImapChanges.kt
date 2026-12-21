@@ -33,7 +33,7 @@ import java.util.concurrent.TimeUnit
  *  - a mailbox: each message that isn't there yet is moved. Inbox: to INBOX (Sent and Drafts stay where they are,
  *    unless in the Trash). Archive: to the server's Archive folder; out of the Trash, a draft (\Draft) goes back to
  *    Drafts and other mail the account sent to Sent (that is where Undo of Trash on them asks for "archive").
- *    Trash: to the Trash folder. A server with no Archive (or Trash) folder is said so in words; Mail never makes one up.
+ *    Trash: to the Trash folder. Spam (junk): to the Junk folder; not junk is Inbox or Archive from there. A server with no Archive (or Trash) folder is said so in words; Mail never makes one up.
  *  - a move is MOVE (RFC 6851) where the server offers it; otherwise COPY, STORE +FLAGS (\Deleted), then UID EXPUNGE
  *    of just those messages where the server offers UIDPLUS. Without UIDPLUS, EXPUNGE would also remove whatever else
  *    is marked \Deleted in that folder (another app's choice to make), so it is sent only when a SEARCH DELETED finds
@@ -160,6 +160,7 @@ class ImapChanges(
     /** The folder [a] goes to for [mailbox], or null where it stays. */
     private fun target(a: At, mailbox: String, folders: Map<FolderRole, String>, draft: Boolean): FolderRole? = when (mailbox) {
         "trash" -> FolderRole.TRASH
+        "spam" -> FolderRole.JUNK
         "inbox" -> if (a.role == FolderRole.SENT || a.role == FolderRole.DRAFTS) null else FolderRole.INBOX
         "archive" -> when (a.role) {
             FolderRole.INBOX, FolderRole.JUNK -> FolderRole.ARCHIVE
@@ -316,6 +317,7 @@ class ImapChanges(
     private fun noFolder(role: FolderRole) = when (role) {
         FolderRole.ARCHIVE -> "$service has no Archive folder, so Mail can't archive this. Make a folder named Archive in $service (Mail finds it at its next sync), or move this to the Trash."
         FolderRole.TRASH -> "$service has no Trash folder Mail can find, so Mail can't move this to the Trash. Make a folder named Trash in $service (Mail finds it at its next sync)."
+        FolderRole.JUNK -> "$service has no Junk folder Mail can find, so Mail can't mark this as junk. Make a folder named Junk in $service (Mail finds it at its next sync)."
         else -> "$service has no ${role.id.replaceFirstChar(Char::uppercase)} folder Mail can find, so Mail can't move this there."
     }
 

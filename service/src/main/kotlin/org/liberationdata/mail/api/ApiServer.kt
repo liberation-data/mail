@@ -138,7 +138,8 @@ import java.util.concurrent.TimeUnit
  *   GET /api/preferences                the settings the service acts on ({ownRepliesRead, name, downloadAttachments,
  *                                       pictureLookups}); PUT changes them
  *   POST /api/threads/change            JSON {threads: [ids], unread?, flagged?, mailbox?, quiet?}: makes it so in
- *                                       each thread's Gmail or IMAP server (see ThreadChange); gives {failed: [{id, error}]};
+ *                                       each thread's Gmail, IMAP server or Outlook (see ThreadChange; mailbox: inbox,
+ *                                       archive, trash or spam); gives {failed: [{id, error}]};
  *                                       waits: true on one not made for want of the keyring, for the window to ask again
  *   GET /api/drafts                     the messages being written, kept in the store (#42): {drafts: [DraftJson]},
  *                                       the most recently changed first

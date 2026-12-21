@@ -107,14 +107,6 @@ let changePlace: (account: string | undefined) => string | null = () => null
 export const setChangePlace = (f: (account: string | undefined) => string | null) => {
   changePlace = f
 }
-/**
- * Whether a thread's account can't be changed yet, by its address (a Microsoft account's: accounts.ts sets it). Reading
- * one doesn't mark it read: that change would only be turned down.
- */
-let readOnly: (account: string | undefined) => boolean = () => false
-export const setReadOnly = (f: (account: string | undefined) => boolean) => {
-  readOnly = f
-}
 const failureListeners = new Set<(message: string) => void>()
 /** Told, in words, when changes couldn't be saved and were put back: for a toast. */
 export const onChangeFailed = (l: (message: string) => void) => {
@@ -456,7 +448,7 @@ export const setUnread = (ids: readonly string[], unread: boolean) =>
 /** Reading a message marks it read, quietly: not a step anyone would undo. */
 export const markRead = (id: string) => {
   const reached = new Set(withConversations([id]))
-  const unread = state.threads.filter(t => t.unread && reached.has(t.id) && !readOnly(t.account))
+  const unread = state.threads.filter(t => t.unread && reached.has(t.id))
   if (unread.length === 0) return
   for (const t of unread) touched.add(t.id)
   const ids = new Set(unread.map(t => t.id))

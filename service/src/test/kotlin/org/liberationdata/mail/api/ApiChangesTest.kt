@@ -116,7 +116,7 @@ class ApiChangesTest {
         assertEquals(400, change("not json").first)
         assertEquals(400, change("""{"threads":[],"unread":false}""").first)
         assertEquals(400, change("""{"threads":${(1..501).map { "\"x$it\"" }},"unread":false}""").first)
-        assertEquals(400, change("""{"threads":["${Ids.thread(ada, "t1")}"],"mailbox":"spam"}""").first)
+        assertEquals(400, change("""{"threads":["${Ids.thread(ada, "t1")}"],"mailbox":"elsewhere"}""").first)
         assertTrue(calls.isEmpty())
     }
 

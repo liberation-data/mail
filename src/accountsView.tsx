@@ -377,15 +377,15 @@ function AccountRow({ account, oneName, onNotice }: { readonly account: AccountJ
     <Section title={account.email} className="account">
       <div className="settings-rows">
         <p className="desk-text-small desk-text-muted account-kind">
-          {ms ? `${kind}. Mail reads this account’s mail, but can’t send from it or change its mail yet.` : kind}
+          {kind}
         </p>
-        {!ms && <Toggle
+        <Toggle
           checked={own}
           onChange={(on: boolean) => void switchOwn(on)}
           label="Use a different name for this account"
           description={own ? undefined : sentAs(account, oneName)}
-        />}
-        {own && !ms && (
+        />
+        {own && (
           <TextField
             label="Name for this account"
             value={name}
@@ -486,7 +486,7 @@ export function ServiceAccountsSettings() {
         <SignInStatus phase={microsoft.phase} onCancel={microsoft.cancel} waiting={WAITING_FOR_MICROSOFT} />
         <p className="desk-text-small desk-text-muted">
           {accounts.canSignInMicrosoft
-            ? 'Gmail, Outlook.com, Microsoft 365, Zoho Mail, iCloud Mail and other IMAP accounts. Mail reads Microsoft accounts’ mail, but can’t send from them or change their mail yet.'
+            ? 'Gmail, Outlook.com, Microsoft 365, Zoho Mail, iCloud Mail and other IMAP accounts.'
             : 'Gmail, Zoho Mail, iCloud Mail and other IMAP accounts. Microsoft accounts can’t be added yet.'}
         </p>
       </div>

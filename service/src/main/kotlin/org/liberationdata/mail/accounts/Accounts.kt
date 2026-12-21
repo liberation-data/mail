@@ -19,7 +19,9 @@ import org.liberationdata.mail.gmail.OAuthToken
 import org.liberationdata.mail.graph.GraphClient
 import org.liberationdata.mail.graph.GraphContent
 import org.liberationdata.mail.graph.GraphSync
-import org.liberationdata.mail.graph.ReadOnly
+import org.liberationdata.mail.graph.GraphChanges
+import org.liberationdata.mail.graph.GraphDrafts
+import org.liberationdata.mail.graph.GraphOutbox
 import org.liberationdata.mail.gmail.OnceOutbox
 import org.liberationdata.mail.gmail.Outbox
 import org.liberationdata.mail.gmail.SendRequest
@@ -130,7 +132,7 @@ internal fun writeOwnerOnly(file: Path, bytes: ByteArray) = OwnerOnly.write(file
  * One signed-in account at work: its sync, content fetch, outbox and changes, the sync and fetch each on a thread of
  * its own. Gmail's are [SyncEngine], [GmailContent], [GmailOutbox] and [ThreadChanges]; an IMAP account's are
  * [ImapSync], [ImapContent], [ImapOutbox] (SMTP, and the copy in Sent) and [ImapChanges]; a Microsoft account's
- * [GraphSync] and [GraphContent], reading only for now ([ReadOnly]).
+ * [GraphSync], [GraphContent], [GraphOutbox] (sendMail, filed in Sent Items by Graph) and [GraphChanges].
  */
 class AccountRun(
     val id: String,
@@ -674,8 +676,9 @@ class Accounts(
     }
 
     /**
-     * A Microsoft account's run: Graph, its refresh token in the keyring, for the sync and the bodies. Nothing is changed
-     * at Microsoft yet: sending, changes and drafts' copies are turned down in words ([ReadOnly]).
+     * A Microsoft account's run: Graph, its refresh token in the keyring, for the sync, the bodies, sending (each message
+     * once, as Gmail's: a lost answer looked for in Sent Items), changes and its drafts' copies in its Drafts, all sharing
+     * one [GraphClient]'s pace.
      */
     private fun startMicrosoft(entry: AccountEntry) {
         val id = entry.id
@@ -686,7 +689,11 @@ class Accounts(
         val engine = GraphSync(graph, store, entry.email, log = log, stop = { run?.stopped == true }, forget = ::forgetMessages, arrived = { newMail.arrived(it); run?.content?.newMail() })
         // Two at a time beside the sync's one: Outlook takes four requests at once for a mailbox.
         val content = ContentFetcher(GraphContent(graph), store, files, index, concurrency = 2, log = log, download = { preferences.get().download() })
-        run = AccountRun(id, entry.email, engine, content, ReadOnly, ReadOnly, syncNow, everyMillis, log, startAfter = { firstPages.await(it) }, newMail = newMail, stateChanged = tellAccount(id), waitForKeyring = keyring::await)
+        val graphOutbox = GraphOutbox(graph, store, id, nameFor = ::nameOf, log = log, syncSoon = { syncNow.offer(Unit) }, outcomes = outcomes, filesOf = outgoing::forSending)
+        val outbox = OnceOutbox(graphOutbox, graphOutbox::findSent, service = MICROSOFT, outcomes = outcomes)
+        val changes = GraphChanges(graph, store, id, log, syncSoon = { syncNow.offer(Unit) })
+        val drafts = DraftUploader(id, store, GraphDrafts(graph, store, id), nameFor = ::nameOf, forget = ::forgetMessages, log = log)
+        run = AccountRun(id, entry.email, engine, content, outbox, changes, syncNow, everyMillis, log, startAfter = { firstPages.await(it) }, newMail = newMail, drafts = drafts, stateChanged = tellAccount(id), waitForKeyring = keyring::await)
         replaceWork(entry, run)
     }
 
