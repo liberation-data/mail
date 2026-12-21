@@ -37,7 +37,7 @@ import { modelDoes } from './models'
 import { archiveKey, Commands, isEditing, MODELS, ModelNote, peekPendingThread, SHOW_THREAD, takePendingThread, useLatest, usePerson, When } from './ui'
 import { UpdateNotice } from './updatesView'
 import { KeyringNotice } from './keyringView'
-import { asksService, loadBodies, loadDraft, loadMore, loadThrough, placeState, searchService, SOURCE, usePlaceFailed, usePlaceLoaded, usePlaceReaching, usePlaceTotal } from './source'
+import { asksService, loadBodies, loadDraft, loadMore, loadThrough, placeState, searchService, SOURCE, usePlaceFailed, usePlaceLoaded, usePlaceReaching, usePlaceTotal, withNextPage } from './source'
 import { useNarrowedMedia } from './mediaQuery'
 import { anchorLeaving, anchorOn, cameBack, choosing, leavingBehind, listKey, opening, placeId, placeOfId, rowsPending as pendingRows, selectedIn, settled, unchosen } from './selection'
 import { isFieldKey } from './mailHtml'
@@ -239,8 +239,11 @@ export function MailWindow({
   // `kept`: in an unread search, the result being read stays, or reading it would empty the list one by one.
   const localHits = useMemo(() => (searchFilters ? search(threads, searchFilters, kept) : null), [threads, searchFilters, kept])
   // Real mail: the service searches all of it, by words and by what narrows them, a moment after typing stops; the
-  // threads already here are searched meanwhile. `hits` null: it couldn't, and what is here is all there is.
-  const [remote, setRemote] = useState<{ readonly filters: Filters; readonly hits: readonly Hit[] | null } | null>(null)
+  // threads already here are searched meanwhile. `hits` null: it couldn't, and what is here is all there is. `next`:
+  // where its next page starts, asked for as the list nears its end (`searchMore`); null, it found no more.
+  const [remote, setRemote] = useState<{ readonly filters: Filters; readonly hits: readonly Hit[] | null; readonly next: string | null } | null>(null)
+  // The next page being asked for: one at a time, dropped when the search changes.
+  const paging = useRef<AbortController | null>(null)
   const searchesService = SOURCE === 'service' && searchFilters !== null && asksService(searchFilters)
   /** The service is still to answer this search. */
   const searching = searchesService && remote?.filters !== searchFilters
@@ -251,20 +254,39 @@ export function MailWindow({
     const abort = new AbortController()
     const timer = setTimeout(() => {
       searchService(searchFilters, kept, fetch, abort.signal)
-        .then(found => setRemote({ filters: searchFilters, hits: found }))
+        .then(found => setRemote({ filters: searchFilters, hits: found.hits, next: found.next }))
         .catch(e => {
           if (abort.signal.aborted) return
           console.warn('Search failed.', e)
-          setRemote({ filters: searchFilters, hits: null })
+          setRemote({ filters: searchFilters, hits: null, next: null })
         })
     }, 180)
     return () => {
       clearTimeout(timer)
       abort.abort()
+      paging.current?.abort()
+      paging.current = null
     }
     // `kept` changes as results are read; the search need not run again for it.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [searchesService, searchFilters])
+  /** Real mail: the next page of what the service found, as the list nears its end (nothing while one is asked for). */
+  const searchMore =
+    searchesService && remote?.filters === searchFilters && remote.hits && remote.next != null
+      ? () => {
+          if (paging.current) return
+          const { filters: asked, hits: had, next } = remote
+          const abort = new AbortController()
+          paging.current = abort
+          searchService(asked, kept, fetch, abort.signal, next)
+            .then(page => setRemote(now => (now?.filters === asked && now.next === next && now.hits ? { filters: asked, hits: withNextPage(now.hits, page.hits), next: page.next } : now)))
+            // The next scroll to the end asks again.
+            .catch(e => abort.signal.aborted || console.warn('Search failed.', e))
+            .finally(() => {
+              if (paging.current === abort) paging.current = null
+            })
+        }
+      : undefined
   const hits = useMemo(() => {
     // With no words, what the service found is in the store, so among the threads here: its answer alone would lose
     // what is here but not in it (an unread one below the sender's newest 200).
@@ -383,6 +405,14 @@ export function MailWindow({
   useEffect(() => {
     if (accountShort) void loadMore(view)
   }, [accountShort, view, threads.length])
+  // So too a search's rows, when what the service found is mostly left out here (read since, moved since): the next
+  // page at once, as no scroll would ask for it.
+  const searchShort = searchMore !== undefined && listed.length < 50
+  useEffect(() => {
+    if (searchShort) searchMore?.()
+    // `searchMore` is made anew each render; a page come (`remote`) is what may leave the list short again.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchShort, remote])
   const quietTotal = usePlaceTotal('quiet')
   const quietCount = Math.max(quietTotal ?? 0, threadsIn(threads, 'quiet').length)
   const quietUnread = threadsIn(threads, 'quiet').filter(t => t.unread).length
@@ -944,7 +974,7 @@ export function MailWindow({
         // Only a draft's own row: a conversation elsewhere that holds one is for reading.
         onOpen={t => ((view === 'drafts' && !filters) || t.mailbox === 'drafts') && openDraft(t)}
         onDelete={() => thread && thread.mailbox !== 'trash' && trash(thread)}
-        onEndReached={more}
+        onEndReached={filters ? searchMore : more}
         detail={filters ? detail : undefined}
         extra={hits ? (scope !== 'messages' ? t => hitOf(t)?.matched : undefined) : view === 'media' ? t => t.messages.flatMap(m => m.attachments ?? []) : undefined}
         badge={view === 'quiet' && !filters ? (t, row) => t.quiet && <QuietReason thread={t} row={row} onInbox={moveToInbox} /> : undefined}
@@ -1026,7 +1056,7 @@ export function MailWindow({
       items={files}
       empty={mediaBrowse ? (mediaAsks ? mediaEmpty(mediaKind, mediaQuery) : listEmpty({ loaded: placeLoaded, failed: placeFailed, searching: false, place: VIEWS.media, empty: mediaEmpty(mediaKind, mediaQuery) })) : nothingYet || searchFailed ? null : undefined}
       // Narrowed, real mail: the next page of what the service found (none until its first answer), not of Media.
-      onEndReached={mediaServed ? narrowedMedia.scrolledToEnd : mediaAsks ? undefined : more}
+      onEndReached={mediaServed ? narrowedMedia.scrolledToEnd : mediaAsks ? undefined : filters ? searchMore : more}
       // As a row chosen (`open`): the message takes the grid's place, and no row of the list's is remembered.
       onOpen={f => open(f.thread.id)}
     />

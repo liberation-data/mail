@@ -374,6 +374,42 @@ describe('Mail opens where it was left', () => {
     })
   }
 
+  /** The service's search in pages: [pages] of mail's indexes, each page's `next` naming the one after it. */
+  const findsInPages = (...pages: number[][]) => {
+    const real = vi.mocked(fetch).getMockImplementation()!
+    vi.mocked(fetch).mockImplementation(async (url, init) => {
+      const u = decodeURIComponent(String(url))
+      if (!u.startsWith('/api/search')) return real(url, init)
+      const at = Number(new URL(u, 'http://mail').searchParams.get('after')?.split(':')[1] ?? 0)
+      const hits = pages[at]!.map(i => ({ thread: made(mail[i]!), score: 9 - i, passage: 'Hello', from: null, at: null }))
+      return Response.json({ hits, next: at + 1 < pages.length ? `1800000000000:${at + 1}` : null })
+    })
+  }
+
+  it('a search the service answers a page at a time: the pages after come as the list ends, each asked for once (issue #285)', async () => {
+    await start()
+    findsInPages([0, 1], [2, 3], [5])
+    await searchFor('hello')
+    // A list too short to scroll asks for the next page at once, until there are no more.
+    await waitFor(() => expect(searches()).toHaveLength(3))
+    await settle()
+    expect(searches()).toEqual(['/api/search?q=hello&limit=60', '/api/search?q=hello&limit=60&after=1800000000000:1', '/api/search?q=hello&limit=60&after=1800000000000:2'])
+    expect(listedNow()).toEqual(['in0', 'in1', 'in2', 'in3', 'in5'])
+  })
+
+  it("a search's next page that comes after the words changed is dropped (issue #285)", async () => {
+    await start()
+    findsInPages([0, 1], [2, 3])
+    const letGo = hold('/api/search?q=hello&limit=60&after=')
+    await searchFor('hello')
+    await waitFor(() => expect(searches()).toHaveLength(2))
+    findsInPages([4])
+    await searchFor('hello there')
+    await waitFor(() => expect(listedNow()).toEqual(['in4']))
+    await letGo()
+    expect(listedNow()).toEqual(['in4'])
+  })
+
   it('a search the service answered: what is moved to the Trash leaves the results, and Undo brings it back', async () => {
     await start()
     finds(1, 2, 3)

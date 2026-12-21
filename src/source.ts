@@ -753,12 +753,25 @@ const narrowing = (filters: Filters): string => {
 /** Whether there is anything to ask the service for: words, or what narrows a search. */
 export const asksService = (filters: Filters): boolean => filters.topic.length > 0 || narrowing(filters) !== ''
 
+/** A page of the service's search: its hits, and where the next page starts (null: no more). */
+export interface SearchPage {
+  readonly hits: Hit[]
+  readonly next: string | null
+}
+
 /**
  * A search of all the mail, by the service: the topic's words in every body, subject and sender (its full-text index),
- * best first, narrowed by the other filters (who from, unread, flagged, since, kind of file); with no words, the newest
- * mail they leave. The threads found join the store, so they can be opened like any other.
+ * best first (the words' relevance and how recent), narrowed by the other filters (who from, unread, flagged, since,
+ * kind of file); with no words, the newest mail they leave. A page at a time: `after`, the page before's `next`. The
+ * threads found join the store, so they can be opened like any other.
  */
-export async function searchService(filters: Filters, keep: ReadonlySet<string> | undefined, fetcher: typeof fetch = fetch, signal?: AbortSignal): Promise<Hit[]> {
+export async function searchService(
+  filters: Filters,
+  keep: ReadonlySet<string> | undefined,
+  fetcher: typeof fetch = fetch,
+  signal?: AbortSignal,
+  after: string | null = null,
+): Promise<SearchPage> {
   const q = filters.topic.join(' ')
   // Looking for files: the service finds them by name too, not only by the words of their messages.
   const files = filters.has ? '&files=1' : ''
@@ -766,11 +779,21 @@ export async function searchService(filters: Filters, keep: ReadonlySet<string> 
   // More when anything narrows them: an older service ignores it, and the hits are narrowed here after it ranks them.
   const limit = narrowed || filters.from ? 200 : 60
   const asked = asking()
-  const res = await fetcher(`/api/search?q=${encodeURIComponent(q)}&limit=${limit}${files}${narrowed}`, signal ? { signal } : undefined)
+  const page = after ? `&after=${encodeURIComponent(after)}` : ''
+  const res = await fetcher(`/api/search?q=${encodeURIComponent(q)}&limit=${limit}${files}${narrowed}${page}`, signal ? { signal } : undefined)
   if (!res.ok) throw new Error(`/api/search: HTTP ${res.status}`)
-  const { hits } = (await res.json()) as { hits: readonly HitJson[] }
+  // An older service gives no `next`: its one page is all.
+  const { hits, next } = (await res.json()) as { hits: readonly HitJson[]; next?: string | null }
+  // Asked for no more (other words, the search left) by the time it came: nothing changes.
+  if (signal?.aborted) throw new DOMException('Search aborted.', 'AbortError')
   take([{ me, threads: hits.map(h => h.thread), next: null }], asked)
-  return toHits(hits, filters, keep)
+  return { hits: toHits(hits, filters, keep), next: next ?? null }
+}
+
+/** A search's hits with the next page's after them, each thread once (the first, ranked higher, stays). */
+export const withNextPage = (had: readonly Hit[], page: readonly Hit[]): Hit[] => {
+  const ids = new Set(had.map(h => h.thread.id))
+  return [...had, ...page.filter(h => !ids.has(h.thread.id))]
 }
 
 /** The service's hits as the UI's, narrowed as `search` does: an older service doesn't, nor does one know what changed here since. */
