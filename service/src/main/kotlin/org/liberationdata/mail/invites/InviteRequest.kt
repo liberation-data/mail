@@ -8,6 +8,7 @@ import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.time.zone.ZoneOffsetTransition
 import java.time.zone.ZoneOffsetTransitionRule
+import java.time.zone.ZoneRules
 import java.util.Locale
 import java.util.TimeZone
 
@@ -151,30 +152,32 @@ object Zones {
     /** "AEDT" at [at], as TZNAME has it; "UTC+0530" when Java knows no name. */
     fun shortName(zone: ZoneId, at: Instant): String = name(zone, zone.rules.isDaylightSavings(at))
 
-    fun vtimezone(zone: ZoneId, around: Instant): List<String> {
-        val rules = zone.rules
+    fun vtimezone(zone: ZoneId, around: Instant): List<String> = vtimezone(zone, zone.rules, around)
+
+    /** As above, from [rules] given: the tests try a zone's rules as a newer tzdata has them. */
+    internal fun vtimezone(zone: ZoneId, rules: ZoneRules, around: Instant): List<String> {
         val from = around.atZone(ZoneOffset.UTC).year - 1
-        val checks = changes(zone, from, from + 3)
-        val yearly = yearly(zone)
-        if (yearly != null && agrees(yearly, checks, rules)) return yearly
-        return plain(zone, around, checks)
+        val checks = changes(rules, from, from + 3)
+        val yearly = yearly(zone, rules)
+        if (yearly != null && agrees(yearly, checks, rules, from)) return yearly
+        return plain(zone, rules, around, checks)
     }
 
     /** The zone's changes from the start of [from] to the start of [until]. */
-    private fun changes(zone: ZoneId, from: Int, until: Int): List<ZoneOffsetTransition> {
+    private fun changes(rules: ZoneRules, from: Int, until: Int): List<ZoneOffsetTransition> {
         val out = mutableListOf<ZoneOffsetTransition>()
         val end = LocalDate.of(until, 1, 1).atStartOfDay(ZoneOffset.UTC).toInstant()
-        var t = zone.rules.nextTransition(LocalDate.of(from, 1, 1).atStartOfDay(ZoneOffset.UTC).toInstant().minusSeconds(1))
+        var t = rules.nextTransition(LocalDate.of(from, 1, 1).atStartOfDay(ZoneOffset.UTC).toInstant().minusSeconds(1))
         while (t != null && t.instant < end) {
             out += t
-            t = zone.rules.nextTransition(t.instant)
+            t = rules.nextTransition(t.instant)
         }
         return out
     }
 
     /** The zone's present rules as yearly observances; null when they can't be said so. */
-    private fun yearly(zone: ZoneId): List<String>? {
-        val list = zone.rules.transitionRules
+    private fun yearly(zone: ZoneId, rules: ZoneRules): List<String>? {
+        val list = rules.transitionRules
         if (list.isEmpty()) return null
         return buildList {
             add("BEGIN:VTIMEZONE")
@@ -212,8 +215,7 @@ object Zones {
     }
 
     /** Each of [changes] an observance of its own, after one for the offset before the first. */
-    private fun plain(zone: ZoneId, around: Instant, changes: List<ZoneOffsetTransition>): List<String> = buildList {
-        val rules = zone.rules
+    private fun plain(zone: ZoneId, rules: ZoneRules, around: Instant, changes: List<ZoneOffsetTransition>): List<String> = buildList {
         add("BEGIN:VTIMEZONE")
         add("TZID:${zone.id}")
         add("X-LIC-LOCATION:${zone.id}")
@@ -240,11 +242,17 @@ object Zones {
         add("END:VTIMEZONE")
     }
 
-    /** Whether Mail's own reader gives the zone's offset from [lines] an hour each side of each of [changes]. */
-    private fun agrees(lines: List<String>, changes: List<ZoneOffsetTransition>, rules: java.time.zone.ZoneRules): Boolean {
+    /**
+     * Whether Mail's own reader gives the zone's offset from [lines] an hour each side of each of [changes], and at noon
+     * (UTC) each day of the three years from [from]: yearly rules may say a change in a year that has none (Cuba skips
+     * 2026's in tzdata 2026f, its rules starting again later), which the changes alone can't show.
+     */
+    private fun agrees(lines: List<String>, changes: List<ZoneOffsetTransition>, rules: ZoneRules, from: Int): Boolean {
         val cal = ICalendar.parse(ICalendar.write(listOf("BEGIN:VCALENDAR") + lines + "END:VCALENDAR").toByteArray()) ?: return false
         val tz = cal.children("VTIMEZONE").singleOrNull() ?: return false
-        for (c in changes) for (at in listOf(c.instant.minusSeconds(3600), c.instant.plusSeconds(3600))) {
+        val start = LocalDate.of(from, 1, 1)
+        val days = (0 until java.time.temporal.ChronoUnit.DAYS.between(start, start.plusYears(3))).map { start.plusDays(it).atTime(12, 0).toInstant(ZoneOffset.UTC) }
+        for (at in changes.flatMap { listOf(it.instant.minusSeconds(3600), it.instant.plusSeconds(3600)) } + days) {
             val want = rules.getOffset(at)
             if (Invitation.offsetAt(tz, LocalDateTime.ofInstant(at, want)) != want) return false
         }

@@ -7,6 +7,9 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.ZoneId
+import java.time.zone.ZoneOffsetTransitionRule
+import java.time.zone.ZoneRules
+import java.time.zone.ZoneOffsetTransition
 import java.time.ZoneOffset
 import java.time.ZonedDateTime
 import java.util.Base64
@@ -171,6 +174,31 @@ class InviteRequestTest {
                 assertEquals(want, Invitation.offsetAt(tz, LocalDateTime.ofInstant(at, want)), "$id at $at")
                 at = at.plusSeconds(9 * 86_400L)
             }
+        }
+    }
+
+    @Test
+    fun `a zone whose newer tzdata changes its rules - Cuba in 2026f, which skips 2026's fall-back and then keeps CST`() {
+        val cst = ZoneOffset.ofHours(-5)
+        val cdt = ZoneOffset.ofHours(-4)
+        fun change(at: String, before: ZoneOffset, after: ZoneOffset) = ZoneOffsetTransition.of(LocalDateTime.parse(at), before, after)
+        val rules = ZoneRules.of(
+            cst, cst,
+            emptyList(),
+            listOf(change("2025-03-09T00:00", cst, cdt), change("2025-11-02T01:00", cdt, cst), change("2026-03-08T00:00", cst, cdt), change("2027-11-07T01:00", cdt, cst)),
+            // Yearly rules again from 2028, as a JDK may have them: they agree at every real change, and are wrong for 2026.
+            listOf(
+                ZoneOffsetTransitionRule.of(java.time.Month.MARCH, 8, java.time.DayOfWeek.SUNDAY, java.time.LocalTime.MIDNIGHT, false, ZoneOffsetTransitionRule.TimeDefinition.WALL, cst, cst, cdt),
+                ZoneOffsetTransitionRule.of(java.time.Month.NOVEMBER, 1, java.time.DayOfWeek.SUNDAY, java.time.LocalTime.of(1, 0), false, ZoneOffsetTransitionRule.TimeDefinition.WALL, cst, cdt, cst),
+            ),
+        )
+        val lines = Zones.vtimezone(ZoneId.of("America/Havana"), rules, now)
+        val tz = assertNotNull(ICalendar.parse(ICalendar.write(listOf("BEGIN:VCALENDAR") + lines + "END:VCALENDAR").toByteArray())).children("VTIMEZONE").single()
+        var at = Instant.parse("2026-01-01T12:00:00Z")
+        while (at < Instant.parse("2028-01-01T00:00:00Z")) {
+            val want = rules.getOffset(at)
+            assertEquals(want, Invitation.offsetAt(tz, LocalDateTime.ofInstant(at, want)), "at $at\n" + lines.joinToString("\n"))
+            at = at.plusSeconds(86_400L)
         }
     }
 
