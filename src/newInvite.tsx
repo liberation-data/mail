@@ -139,6 +139,8 @@ export function NewInvitation() {
     const { guests, ...rest } = formProblems(form)
     const bad = readField(form.guests).bad
     const still = notAddresses.bad.filter(entry => bad.includes(entry))
+    // Lifted for good, as Compose's: one changed, then typed back, isn't said again until Send is pressed.
+    if (still.length < notAddresses.bad.length) setNotAddresses(was => ({ ...was, bad: still }))
     setShown(still.length ? { ...rest, guests: notAddressWords(still) } : bad.length ? rest : { ...rest, ...(guests ? { guests } : {}) })
   }, [form, pressed, notAddresses.bad])
   const guestsField = useRef<HTMLInputElement>(null)

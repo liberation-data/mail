@@ -250,6 +250,20 @@ describe('New Invitation, in its window', () => {
     expect(outbox.items).toHaveLength(0)
   })
 
+  it('a named guest changed, then typed back: not said again until Send is pressed, as in Compose', async () => {
+    const form = open()
+    fill(form())
+    type(form(), 'Guests', 'bo')
+    press(form(), 'Send')
+    await waitFor(() => expect(field(form(), 'Guests').getAttribute('aria-invalid')).toBe('true'))
+    type(form(), 'Guests', 'b')
+    await waitFor(() => expect(field(form(), 'Guests').getAttribute('aria-invalid')).toBeNull())
+    type(form(), 'Guests', 'bo')
+    await new Promise(r => setTimeout(r, 20))
+    expect(field(form(), 'Guests').getAttribute('aria-invalid')).toBeNull()
+    expect(form().querySelector('.desk-error')).toBeNull()
+  })
+
   it('commas alone in Guests, someone taken then deleted: no one to invite, said beside it', async () => {
     const form = open()
     fill(form())
