@@ -160,6 +160,13 @@ class MailStore(private val file: Path) : AutoCloseable {
         QuerySpecification.withStatement("MATCH (i:InviteAnswer {id: \$id}) RETURN properties(i)").bind(mapOf("id" to id)).transform(InviteAnswerNode::class.java),
     ).firstOrNull()
 
+    /** [account]'s calendar parts (text/calendar, application/ics) of messages from [since] (epoch millis) on, the latest [limit], newest first. */
+    fun calendarFilesSince(account: String, since: Long, limit: Int): List<AttachmentNode> = pm.query(
+        QuerySpecification.withStatement(
+            "MATCH (a:Attachment) WHERE a.account = \$a AND a.at >= \$since AND a.mimeType IN \$types RETURN properties(a) ORDER BY a.at DESC LIMIT \$n",
+        ).bind(mapOf("a" to account, "since" to since, "types" to CALENDAR_TYPES, "n" to limit)).transform(AttachmentNode::class.java),
+    )
+
     /** Keeps [a], in place of the answer before; not once its account has been signed out of. */
     fun saveInviteAnswer(a: InviteAnswerNode): Unit = transaction {
         if (account(a.account) != null) gom.save(a, nullPolicy = NullPolicy.CLEAR)
@@ -1913,6 +1920,8 @@ class MailStore(private val file: Path) : AutoCloseable {
 
     companion object {
         const val DB = "mail"
+        /** The types a calendar part is stored as ([calendarFilesSince]). */
+        private val CALENDAR_TYPES = listOf("text/calendar", "application/ics", "application/x-ics")
 
         private const val DEPARTED_KEPT = 5_000
 

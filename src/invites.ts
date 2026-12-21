@@ -44,6 +44,8 @@ export interface Invite {
   /** Accept, Maybe and Decline can be offered; when not, `why` says so in words (a cancellation needs none). */
   readonly answerable: boolean
   readonly why: string | null
+  /** The event (by account, UID and RECURRENCE-ID): every copy of an invitation to it says the same. */
+  readonly event: string
 }
 
 /** The three answers, as the buttons, the subject and the banner say them. */
@@ -61,6 +63,8 @@ export const calendarFile = (a: Attachment): boolean => {
 }
 
 const asked = new Map<string, Promise<Invite | null>>()
+/** The event each message asked about is for, so an answer that goes asks again for every copy of it. */
+const eventOf = new Map<string, string>()
 
 /** The invitation on message [id], from the service; null for none (or none Mail can read). Asked once, until [forgetInvite]. */
 export function loadInvite(id: string, fetcher: typeof fetch = fetch): Promise<Invite | null> {
@@ -68,6 +72,10 @@ export function loadInvite(id: string, fetcher: typeof fetch = fetch): Promise<I
   if (!p) {
     p = fetcher(`/api/invites/${encodeURIComponent(id)}`)
       .then(async res => (res.ok ? (((await res.json()) as { invite?: Invite | null }).invite ?? null) : null))
+      .then(invite => {
+        if (invite) eventOf.set(id, invite.event)
+        return invite
+      })
       .catch(() => {
         asked.delete(id)
         return null
@@ -98,6 +106,8 @@ export function watchAnswers(box: Outbox = outbox) {
     if (!invite || kind !== 'sent') return
     sentHere.set(invite.message, { answer: invite.answer, at: new Date().toISOString() })
     forgetInvite(invite.message)
+    // Every copy of the event shows the answer now kept for it.
+    for (const [id, event] of eventOf) if (event === item.event) forgetInvite(id)
     changed()
   })
 }
@@ -121,8 +131,9 @@ export function useInvite(m: Message): Invite | null {
   return invite && here && SOURCE !== 'service' ? { ...invite, answer: here.answer, answeredAt: here.at } : invite
 }
 
-/** This message's answer in the Outbox, if one is waiting, going, held or not sent. */
-export const pendingAnswer = (items: readonly Queued[], message: string): Queued | undefined => items.find(i => i.message.invite?.message === message)
+/** This message's answer in the Outbox, or one for its [event] from another copy, if one is waiting, going, held or not sent. */
+export const pendingAnswer = (items: readonly Queued[], message: string, event?: string): Queued | undefined =>
+  items.find(i => i.message.invite?.message === message) ?? (event ? items.find(i => i.message.invite && i.event === event) : undefined)
 
 /** "Accepted: Planning", as the service writes it. */
 export const replySubject = (invite: Invite, answer: InviteAnswer) => `${answerOf(answer).subject}: ${invite.summary ?? '(no title)'}`
@@ -135,11 +146,12 @@ const newSendId = () => globalThis.crypto?.randomUUID?.() ?? `${Date.now().toStr
 
 /** A press of Accept, Maybe or Decline: the answer goes into the Outbox, a send of its own, and waits there for Undo. */
 export function answerInvite(m: Message, invite: Invite, answer: InviteAnswer, box: Outbox = outbox, sendId: string = newSendId()) {
-  if (!invite.answerable || pendingAnswer(box.items, m.id)) return
+  if (!invite.answerable || pendingAnswer(box.items, m.id, invite.event)) return
   box.add({
     message: { to: invite.organizer?.email ?? '', subject: replySubject(invite, answer), text: '', html: '', sendId, invite: { message: m.id, answer } },
     route: '',
     toShown: organiserShown(invite),
+    event: invite.event,
   })
 }
 

@@ -33,7 +33,7 @@ export function answerWords(invite: Invite, pending: Queued | undefined): string
 }
 
 export function InviteBanner({ m, invite, items }: { readonly m: Message; readonly invite: Invite; readonly items: readonly Queued[] }) {
-  const pending = pendingAnswer(items, m.id)
+  const pending = pendingAnswer(items, m.id, invite.event)
   const { here, there } = inviteWhen(invite)
   const title = invite.summary ?? '(no title)'
   const said = answerWords(invite, pending)
@@ -71,7 +71,7 @@ export function InviteBanner({ m, invite, items }: { readonly m: Message; readon
                   key={a.answer}
                   size="small"
                   aria-pressed={invite.answer === a.answer && !pending}
-                  // One answer at a time: the one in the Outbox goes, or is undone, first.
+                  // One answer at a time, for every copy of the event: the one in the Outbox goes, or is undone, first.
                   disabled={Boolean(pending)}
                   onClick={() => answerInvite(m, invite, a.answer)}
                 >

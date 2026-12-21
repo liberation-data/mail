@@ -50,13 +50,13 @@ class ApiInvitesTest {
     private val http = HttpClient.newHttpClient()
     private val json = jacksonObjectMapper()
 
-    private fun message(id: String, at: Long, calendars: List<Pair<String, String>>, name: String = "invite.ics"): String {
-        val m = GmailMessage(id, "t-$id", listOf("INBOX"), "Invitation", at, 100, "multipart/mixed",
+    private fun message(id: String, at: Long, calendars: List<Pair<String, String>>, name: String = "invite.ics", thread: String = "t-$id"): String {
+        val m = GmailMessage(id, thread, listOf("INBOX"), "Invitation", at, 100, "multipart/mixed",
             mapOf("from" to "Grace Hopper <calendar-notification@google.com>", "to" to "ada.lovelace@example.org", "subject" to "Invitation: Planning"))
         store.saveFetched(acct, listOf(Mapping.parse(acct, m)))
         val mid = Ids.message(acct, id)
-        store.saveContent(listOf(MailStore.Content(mid, Ids.thread(acct, "t-$id"), null, calendars.mapIndexed { i, (type, text) ->
-            AttachmentNode("$mid:a:$i", mid, acct, Ids.thread(acct, "t-$id"), at, "$i", null, name, type, text.length.toLong(), inline = false, listed = true,
+        store.saveContent(listOf(MailStore.Content(mid, Ids.thread(acct, thread), null, calendars.mapIndexed { i, (type, text) ->
+            AttachmentNode("$mid:a:$i", mid, acct, Ids.thread(acct, thread), at, "$i", null, name, type, text.length.toLong(), inline = false, listed = true,
                 localPath = files.saveFile("$mid:a:$i", text.toByteArray()))
         })))
         return mid
@@ -135,8 +135,37 @@ class ApiInvitesTest {
         val update = message("g2", 2000, listOf("text/calendar" to MadeUpInvites.googleUpdate))
         assertNull(invite(update)!!["answer"])
         assertEquals("2026-12-21T22:00:00Z", invite(update)!!["start"])
-        // The first invitation, older, still shows what was sent.
-        assertEquals("declined", invite(id)!!["answer"])
+        // The first invitation, older, still shows what was sent, and points to the newest, which is the one to answer.
+        val older = invite(id)!!
+        assertEquals("declined", older["answer"])
+        assertEquals(false, older["answerable"])
+        assertEquals("This invitation has been updated. The newest one is in another message.", older["why"])
+        assertEquals(400, answer(id, "accepted", "2a7d3c74-8e80-6e3c").first)
+        assertEquals(2, sent.size)
+    }
+
+    @Test
+    fun `an older copy of an event, in the same conversation - no buttons, and the words say where the newest is`() {
+        val first = message("u1", 1000, listOf("text/calendar" to MadeUpInvites.google), thread = "t-u")
+        val update = message("u2", 2000, listOf("text/calendar" to MadeUpInvites.googleUpdate), thread = "t-u")
+        // A copy of the same SEQUENCE (sent twice) is no older: both may be answered.
+        val again = message("u3", 3000, listOf("text/calendar" to MadeUpInvites.googleUpdate), thread = "t-u")
+        val older = invite(first)!!
+        assertEquals(false, older["answerable"])
+        assertEquals("This invitation has been updated. The newest one is in this conversation.", older["why"])
+        assertEquals(true, invite(update)!!["answerable"])
+        assertEquals(true, invite(again)!!["answerable"])
+        // Every copy names the same event, for the page to hold all their buttons while one answer waits.
+        assertEquals(invite(first)!!["event"], invite(again)!!["event"])
+
+        // One instance of another event doesn't count.
+        assertEquals(true, invite(message("w1", 1000, listOf("text/calendar" to MadeUpInvites.instance)))!!["answerable"])
+
+        // Cancelled since: said so, and where.
+        message("u4", 4000, listOf("text/calendar" to MadeUpInvites.googleCancel), thread = "t-u")
+        assertEquals("This event has since been cancelled. The cancellation is in this conversation.", invite(update)!!["why"])
+        assertEquals(400, answer(update, "accepted", "3b8e4d85-9f91-7f4d").first)
+        assertTrue(sent.isEmpty())
     }
 
     @Test

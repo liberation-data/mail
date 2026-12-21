@@ -7,11 +7,13 @@ import org.liberationdata.mail.gmail.SendRequest
 import org.liberationdata.mail.store.AttachmentNode
 import org.liberationdata.mail.store.InviteAnswerNode
 import org.liberationdata.mail.store.MailStore
+import org.liberationdata.mail.store.MessageNode
 import java.nio.file.Files
 import java.nio.file.Path
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import java.util.Collections
 import java.util.Locale
 
 /** What Accept, Maybe or Decline asks for: the invitation's message, and the answer. */
@@ -46,30 +48,82 @@ data class InviteJson(
     val answeredAt: String?,
     val answerable: Boolean,
     val why: String?,
+    /** The event, by account, UID and RECURRENCE-ID ([InviteAnswerNode.idOf]): every copy of it has the same one. */
+    val event: String,
 )
+
+/** A copy of an invitation's event with a higher SEQUENCE: its message, whether it is in the same conversation, and whether it cancels. */
+data class Newer(val message: String, val sameThread: Boolean, val cancelled: Boolean, val sequence: Long)
 
 /**
  * Invitations on messages (#227): found among a message's files (a text/calendar part, or an .ics), read
  * ([Invitation]), matched to this person, and answered by mail ([reply]). [fileOf] gives an attachment's bytes on
- * disk, fetching them if needed (null when it can't); [addresses] the account's own addresses, its aliases among them.
+ * disk, fetching them if needed (null when it can't); [onDisk] only those already on disk; [addresses] the account's
+ * own addresses, its aliases among them.
  */
 class Invites(
     private val store: MailStore,
     private val fileOf: (AttachmentNode) -> Path?,
     private val addresses: (account: String) -> Set<String>,
     private val here: () -> ZoneId = { ZoneId.systemDefault() },
+    private val onDisk: (AttachmentNode) -> Path? = fileOf,
 ) {
     /** The invitation on message [id], with [account]'s part in it; null when it has none Mail can read. */
-    fun of(id: String): Pair<Invitation, Attendee?>? {
+    fun of(id: String): Pair<Invitation, Attendee?>? = read(id)?.let { (_, invite, me) -> invite to me }
+
+    private fun read(id: String): Triple<MessageNode, Invitation, Attendee?>? {
         val m = store.messages(listOf(id)).firstOrNull() ?: return null
-        val files = store.attachmentsOf(listOf(id))[id].orEmpty().filter(::calendarFile)
-            .sortedBy { if (it.mimeType?.lowercase(Locale.ROOT) == "text/calendar") 0 else 1 }
-        for (a in files.take(4)) {
-            val bytes = runCatching { fileOf(a)?.let(Files::readAllBytes) }.getOrNull() ?: continue
-            val invite = Invitation.read(bytes, here()) ?: continue
-            return invite to me(invite, m.account)
+        val invite = invitationIn(store.attachmentsOf(listOf(id))[id].orEmpty(), fileOf).first ?: return null
+        return Triple(m, invite, me(invite, m.account))
+    }
+
+    /** The invitation in [files] (a calendar part first), opened by [open]; and whether every one could be opened. */
+    private fun invitationIn(files: List<AttachmentNode>, open: (AttachmentNode) -> Path?): Pair<Invitation?, Boolean> {
+        var all = true
+        for (a in files.filter(::calendarFile).sortedBy { if (it.mimeType?.lowercase(Locale.ROOT) == "text/calendar") 0 else 1 }.take(4)) {
+            val bytes = runCatching { open(a)?.let(Files::readAllBytes) }.getOrNull()
+            if (bytes == null) { all = false; continue }
+            Invitation.read(bytes, here())?.let { return it to true }
         }
-        return null
+        return null to all
+    }
+
+    /** What a message's invitation is, for [newer]: its event and SEQUENCE. */
+    private data class Seen(val event: String, val sequence: Long, val cancelled: Boolean)
+
+    /** [Seen] by message, null for one with none; a message's files don't change. At most [SEEN_KEPT], the least used going first. */
+    private val seen: MutableMap<String, Seen?> = Collections.synchronizedMap(object : LinkedHashMap<String, Seen?>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Seen?>?) = size > SEEN_KEPT
+    })
+
+    private fun seenOf(id: String, account: String, files: List<AttachmentNode>, open: (AttachmentNode) -> Path?): Seen? {
+        synchronized(seen) { if (seen.containsKey(id)) return seen[id] }
+        val (invite, all) = invitationIn(files, open)
+        val s = invite?.let { Seen(eventOf(account, it), it.sequence, it.cancelled) }
+        // One with a file not on disk yet is read again next time.
+        if (invite != null || all) seen[id] = s
+        return s
+    }
+
+    /**
+     * The newest copy of [invite]'s event (its UID and RECURRENCE-ID) in [m]'s account, if one has a higher SEQUENCE:
+     * that is the one to answer. Among the [NEWER_FILES] latest calendar parts that came with [m] or after; those in
+     * [m]'s conversation are fetched if need be, the rest read only if on disk (a calendar part is fetched ahead with the
+     * last three months' files).
+     */
+    internal fun newer(m: MessageNode, invite: Invitation): Newer? {
+        val event = eventOf(m.account, invite)
+        val others = store.calendarFilesSince(m.account, m.at ?: 0, NEWER_FILES).filter { it.messageId != m.id }.groupBy { it.messageId }
+        if (others.isEmpty()) return null
+        val threads = store.messages(others.keys).associate { it.id to it.threadId }
+        var best: Newer? = null
+        for ((id, files) in others) {
+            val thread = threads[id] ?: continue
+            val same = thread == m.threadId
+            val s = seenOf(id, m.account, files, if (same) fileOf else onDisk) ?: continue
+            if (s.event == event && s.sequence > invite.sequence && (best == null || s.sequence > best.sequence)) best = Newer(id, same, s.cancelled, s.sequence)
+        }
+        return best
     }
 
     /** This account's line on [invite]: by its own address, or one of its aliases; Gmail's dots and +tags don't count. */
@@ -87,13 +141,15 @@ class Invites(
 
     /** The banner's JSON for the invitation on message [id], or null. */
     fun json(id: String): InviteJson? {
-        val (invite, me) = of(id) ?: return null
+        val (m, invite, me) = read(id) ?: return null
         val account = Ids.accountOf(id) ?: return null
-        val kept = store.inviteAnswer(InviteAnswerNode.idOf(account, invite.uid, invite.recurrenceId?.value?.trim()))
-            ?.takeIf { it.sequence >= invite.sequence }
+        val event = eventOf(account, invite)
+        val kept = store.inviteAnswer(event)?.takeIf { it.sequence >= invite.sequence }
         val organizer = invite.organizerParty
+        val newer = if (invite.cancelled) null else newer(m, invite)
         val why = when {
             invite.cancelled -> null
+            newer != null -> supersededWords(newer)
             organizer == null -> "This invitation doesn’t say who organised it, so it can’t be answered from here."
             me == null -> "This invitation doesn’t list ${Ids.emailOf(account)} as a guest, so it can’t be answered from here. It may have come through a group, or been passed on."
             organisedBy(organizer, me, account) -> "You organised this event."
@@ -120,7 +176,14 @@ class Invites(
             answeredAt = kept?.at?.let { ISO.format(Instant.ofEpochMilli(it)) },
             answerable = !invite.cancelled && why == null,
             why = why,
+            event = event,
         )
+    }
+
+    /** An older copy's words: where the one to answer is. */
+    private fun supersededWords(n: Newer): String {
+        val where = if (n.sameThread) "in this conversation" else "in another message"
+        return if (n.cancelled) "This event has since been cancelled. The cancellation is $where." else "This invitation has been updated. The newest one is $where."
     }
 
     /**
@@ -130,10 +193,11 @@ class Invites(
     fun reply(request: SendRequest, choice: InviteChoice): Pair<SendRequest, InviteAnswerNode> {
         val answer = Answer.of(choice.answer) ?: throw SendRefusedException("Not an answer Mail can send.")
         val account = Ids.accountOf(choice.message) ?: throw SendRefusedException("That invitation isn't in Mail.")
-        val (invite, me) = of(choice.message) ?: throw SendRefusedException("Mail can't read this invitation any more, so nothing was sent.")
+        val (m, invite, me) = read(choice.message) ?: throw SendRefusedException("Mail can't read this invitation any more, so nothing was sent.")
         val organizer = invite.organizerParty
         when {
             invite.cancelled -> throw SendRefusedException("This event was cancelled, so nothing was sent.")
+            newer(m, invite) != null -> throw SendRefusedException("This invitation has been updated, so nothing was sent. Answer the newest one.")
             organizer == null || !Addresses.valid(organizer.email) -> throw SendRefusedException("This invitation doesn’t say who organised it, so nothing was sent.")
             me == null -> throw SendRefusedException("This invitation doesn’t list ${Ids.emailOf(account)} as a guest, so nothing was sent.")
             organisedBy(organizer, me, account) -> throw SendRefusedException("You organised this event, so there is no one to answer.")
@@ -152,7 +216,7 @@ class Invites(
             calendar = InviteReply.calendar(invite, me, answer),
         )
         val kept = InviteAnswerNode(
-            id = InviteAnswerNode.idOf(account, invite.uid, invite.recurrenceId?.value?.trim()),
+            id = eventOf(account, invite),
             account = account,
             uid = invite.uid,
             recurrenceId = invite.recurrenceId?.value?.trim(),
@@ -166,6 +230,12 @@ class Invites(
 
     companion object {
         private val ISO = DateTimeFormatter.ISO_INSTANT
+        /** The most calendar parts [newer] looks through, and the most messages' invitations [seen] keeps. */
+        const val NEWER_FILES = 50
+        private const val SEEN_KEPT = 2000
+
+        /** The event an invitation is about, in [account]: its UID and RECURRENCE-ID. */
+        fun eventOf(account: String, invite: Invitation): String = InviteAnswerNode.idOf(account, invite.uid, invite.recurrenceId?.value?.trim())
 
         /** A file that may be an invitation: a calendar part or an .ics, small enough to be one. */
         fun calendarFile(a: AttachmentNode): Boolean {

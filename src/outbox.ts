@@ -39,6 +39,8 @@ export interface Queued {
   readonly route: string
   /** Who it goes to, as shown. */
   readonly toShown: string
+  /** An invitation's answer: the event it answers (invites.ts), whose every banner holds its buttons meanwhile. Never sent. */
+  readonly event?: string
   readonly state: OutboxState
   /** Tries made so far: the second and later are retries. */
   readonly tries: number

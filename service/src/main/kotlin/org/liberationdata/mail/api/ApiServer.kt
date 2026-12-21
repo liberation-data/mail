@@ -320,6 +320,7 @@ class ApiServer(
             a.localPath?.let { files?.file(it) } ?: runCatching { contentOf(a.account ?: Ids.accountOf(a.id))?.fileNow(a.id)?.second }.getOrNull()
         },
         addresses = { account -> runCatching { outboxOf(account)?.addresses(account) }.getOrNull() ?: setOf(Ids.emailOf(account)) },
+        onDisk = { a -> a.localPath?.let { files?.file(it) } },
     )
     private val media = MediaSearch(store)
     private val mailSearch = MailSearch(store, search)

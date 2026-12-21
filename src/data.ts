@@ -430,6 +430,7 @@ export const THREADS: readonly Thread[] = [
           answeredAt: null,
           answerable: true,
           why: null,
+          event: 'agm-2026',
         },
       },
     ],

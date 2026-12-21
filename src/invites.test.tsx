@@ -29,6 +29,7 @@ const invite: Invite = {
   answeredAt: null,
   answerable: true,
   why: null,
+  event: 'gmail:ada.lovelace@example.org:i:planning',
 }
 const m = { id: 'gmail:ada.lovelace@example.org:m:g1', from: 'grace', to: [], at: '2026-12-21T02:00:00Z', body: '' } as unknown as Message
 const banner = (i: Invite, items: readonly Queued[] = []) => renderToStaticMarkup(<InviteBanner m={m} invite={i} items={items} />)
@@ -36,6 +37,7 @@ const queued = (state: Queued['state'], answer: 'accepted' | 'declined' = 'accep
   message: { to: 'grace.hopper@example.com', subject: 'Accepted: Planning', text: '', html: '', sendId: 's1', invite: { message: m.id, answer } },
   route: '',
   toShown: 'Grace Hopper',
+  event: invite.event,
   state,
   tries: 0,
 })
@@ -85,6 +87,27 @@ describe('the banner', () => {
     expect(answerWords(invite, queued({ k: 'failed', error: 'x', uncertain: true }))).toBe('Your answer (Accepted) may have been sent. See the Outbox.')
   })
 
+  it("another copy of the event's answer in the Outbox: this copy's buttons wait too, and another press adds nothing", () => {
+    const copy = { ...m, id: 'gmail:ada.lovelace@example.org:m:g2' } as Message
+    const going = queued({ k: 'waiting', until: 0 })
+    const out = renderToStaticMarkup(<InviteBanner m={copy} invite={invite} items={[going]} />)
+    expect((out.match(/disabled=""/g) ?? []).length).toBe(3)
+    expect(out).toContain('Sending your answer: Accepted')
+    // Another event's answer holds nothing.
+    expect(renderToStaticMarkup(<InviteBanner m={copy} invite={{ ...invite, event: 'other' }} items={[going]} />)).not.toContain('disabled=""')
+    const box = createOutbox({ send: async () => ({ sent: true, id: 'x' }) })
+    answerInvite(m, invite, 'accepted', box, 'send-c1')
+    answerInvite(copy, invite, 'declined', box, 'send-c2')
+    expect(box.items.map(i => i.message.sendId)).toEqual(['send-c1'])
+  })
+
+  it('an older copy: no buttons, and where the newest is', () => {
+    const why = 'This invitation has been updated. The newest one is in this conversation.'
+    const out = banner({ ...invite, answerable: false, why })
+    expect(out).not.toContain('Accept')
+    expect(out).toContain(why)
+  })
+
   it('cancelled: said, with no answers', () => {
     const out = banner({ ...invite, cancelled: true, method: 'cancel', answerable: false })
     expect(out).toContain('class="invite cancelled"')
@@ -115,6 +138,7 @@ describe('an answer goes through the Outbox', () => {
     const item = box.items[0]!
     expect(item.message).toEqual({ to: 'grace.hopper@example.com', subject: 'Accepted: Planning', text: '', html: '', sendId: 'send-1', invite: { message: m.id, answer: 'accepted' } })
     expect(item.toShown).toBe('Grace Hopper')
+    expect(item.event).toBe(invite.event)
     expect(pendingAnswer(box.items, m.id)).toBe(item)
     // Nothing for one that can't be answered.
     answerInvite({ ...m, id: 'other' }, { ...invite, answerable: false }, 'accepted', box, 'send-3')
@@ -162,4 +186,21 @@ it('asks the service once for a message, and a failure is no invitation', async 
   expect(fetcher).toHaveBeenCalledWith('/api/invites/gmail%3Aa%40x.org%3Am%3A1')
   const failing = vi.fn(async () => new Response('{}', { status: 500 }))
   expect(await loadInvite('gmail:a@x.org:m:2', failing as unknown as typeof fetch)).toBeNull()
+})
+
+it("an answer that goes asks again for every copy of its event, so each shows the answer kept", async () => {
+  const fetcher = vi.fn(async () => new Response(JSON.stringify({ invite }), { status: 200 }))
+  const f = fetcher as unknown as typeof fetch
+  await loadInvite('gmail:a@x.org:m:c1', f)
+  await loadInvite('gmail:a@x.org:m:c2', f)
+  expect(fetcher).toHaveBeenCalledTimes(2)
+  const box = createOutbox({ send: async () => ({ sent: true, id: 'x' }), undoSeconds: 0 })
+  const stop = watchAnswers(box)
+  const sent = new Promise<void>(done => box.watch(e => e.kind === 'sent' && done()))
+  answerInvite({ ...m, id: 'gmail:a@x.org:m:c1' } as Message, invite, 'accepted', box, 'send-again-1')
+  await sent
+  stop()
+  await loadInvite('gmail:a@x.org:m:c1', f)
+  await loadInvite('gmail:a@x.org:m:c2', f)
+  expect(fetcher).toHaveBeenCalledTimes(4)
 })
