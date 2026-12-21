@@ -380,6 +380,12 @@ data class DraftNode(
      */
     val adopt: String? = null,
     /**
+     * The draft made elsewhere, by its message's store id, whose Bcc Compose hasn't read into this one yet (#254): the
+     * sync stores none, so Compose reads it as this draft opens again, and the uploader doesn't adopt until it has. ""
+     * once read, or none to read; null on a draft kept before #254, whose [adopt] is read in its place (#257).
+     */
+    val bccFrom: String? = null,
+    /**
      * What it says of the message it answers, noted as that one leaves the store under [inReplyTo] (deleted, or filed
      * on another device, which gives it a new id on IMAP): see [Answered]. The service's own, never the page's.
      * [answersMessageId] is null until then.

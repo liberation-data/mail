@@ -67,6 +67,11 @@ export interface Draft {
    * one, so this draft takes its place there rather than becoming a second.
    */
   readonly server?: string | null
+  /**
+   * The draft made elsewhere (its message's id) whose Bcc this one hasn't read yet (#254, #257): the sync keeps no Bcc,
+   * so Compose reads it from the server as this one opens again, and sends nothing until it has. '' or null: none.
+   */
+  readonly bccFrom?: string | null
 }
 
 /** A draft as Compose reads it: its revision is given as it is saved. */
@@ -266,7 +271,8 @@ export function isDraft(v: unknown): v is Draft {
     isString(d.kind) && DRAFT_KINDS.includes(d.kind) && isString(d.route) && isStringOrNull(d.threadId) &&
     isStringOrNull(d.inReplyTo) && isString(d.to) && isString(d.cc) && isString(d.bcc) && isString(d.subject) &&
     isString(d.html) && Array.isArray(d.attachments) && d.attachments.every(isString) && isStringOrNull(d.sendId) &&
-    typeof d.open === 'boolean' && Number.isFinite(d.modifiedAt) && (d.server === undefined || isStringOrNull(d.server))
+    typeof d.open === 'boolean' && Number.isFinite(d.modifiedAt) && (d.server === undefined || isStringOrNull(d.server)) &&
+    (d.bccFrom === undefined || isStringOrNull(d.bccFrom))
   )
 }
 
@@ -278,7 +284,7 @@ export const isBlank = (d: Pick<Draft, 'to' | 'cc' | 'bcc' | 'subject' | 'html' 
 export const sameContent = (a: Draft, b: Draft): boolean =>
   (a.account?.toLowerCase() ?? null) === (b.account?.toLowerCase() ?? null) && a.kind === b.kind && a.route === b.route &&
   a.threadId === b.threadId && a.inReplyTo === b.inReplyTo && a.to === b.to && a.cc === b.cc && a.bcc === b.bcc &&
-  a.subject === b.subject && a.html === b.html && a.sendId === b.sendId && a.open === b.open &&
+  a.subject === b.subject && a.html === b.html && a.sendId === b.sendId && a.open === b.open && (a.bccFrom || null) === (b.bccFrom || null) &&
   a.attachments.length === b.attachments.length && a.attachments.every((x, i) => x === b.attachments[i])
 
 /** Plain text as the editor's HTML: each line a paragraph, every character escaped, its indents and columns kept. */

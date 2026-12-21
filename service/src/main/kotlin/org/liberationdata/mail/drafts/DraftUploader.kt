@@ -157,6 +157,9 @@ class DraftUploader(
         for (d in drafts) {
             if (stopped || refused) return next
             if (d.adopt != null && store.draftCopy(d.id, account) == null) {
+                // Compose hasn't read the Bcc of the one it was opened from yet (#254): adopting now would find none
+                // kept, and the copy would be a second draft. Neither until it has, while that one is still here.
+                if (!d.bccFrom.isNullOrEmpty() && store.messages(listOf(d.adopt)).isNotEmpty()) continue
                 if (waiting(d.id, now, all) == null) {
                     later(failures.getValue(d.id).second)
                     continue

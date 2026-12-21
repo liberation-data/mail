@@ -261,6 +261,11 @@ data class DraftJson(
      */
     @get:com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
     val server: String? = null,
+    /**
+     * The draft made elsewhere whose Bcc Compose hasn't read into this one yet ([DraftNode.bccFrom], #254): "" for none.
+     * Given back so Compose reads it as the draft opens again: a draft kept before #254 gives its [DraftNode.adopt] (#257).
+     */
+    val bccFrom: String? = null,
 )
 /** A file to send: its name made safe, its type and `kind` ([FileKind]) as the service found them. */
 data class OutgoingJson(val id: String, val name: String, val type: String, val size: Long, val kind: String)
@@ -809,6 +814,7 @@ class ApiServer(
                     id = rest, rev = given.rev, account = account, kind = given.kind, route = given.route.take(2048), threadId = given.threadId,
                     inReplyTo = given.inReplyTo, to = given.to, cc = given.cc, bcc = given.bcc, subject = given.subject, html = given.html,
                     attachments = given.attachments, sendId = given.sendId, open = given.open, modifiedAt = System.currentTimeMillis(), adopt = adopt,
+                    bccFrom = given.bccFrom?.take(2048),
                 )
                 // An Undo: sent on another device meanwhile, it must not come back to be sent again.
                 if (account != null && store.draftTombstone(rest)?.let { it.reason == DraftTombstoneNode.DISCARDED && given.rev > it.rev } == true) accounts?.lookForSentDraft(account, rest)
@@ -841,6 +847,7 @@ class ApiServer(
     private fun DraftNode.json() = DraftJson(
         id = id, rev = rev, account = account?.let(Ids::emailOf), kind = kind, route = route, threadId = threadId, inReplyTo = inReplyTo,
         to = to, cc = cc, bcc = bcc, subject = subject, html = html, attachments = attachments, sendId = sendId, open = open, modifiedAt = modifiedAt,
+        bccFrom = bccFrom ?: adopt.orEmpty(),
     )
 
     private fun OutgoingFileNode.json() = OutgoingJson(id, name, type, size, kind.json)

@@ -115,6 +115,29 @@ class ApiDraftsTest {
     }
 
     @Test
+    fun `a draft names the draft made elsewhere whose Bcc Compose hasn't read yet, and one kept before #254 names the one it adopts (#257)`() {
+        val port = serve()
+        fun gm(id: String) = org.liberationdata.mail.gmail.GmailMessage(id, "gt-$id", listOf("DRAFT"), "s", 1000, 100, "text/plain", mapOf("from" to "me@example.com", "subject" to "Plans"))
+        store.saveFetched(acct, listOf(org.liberationdata.mail.gmail.Mapping.parse(acct, gm("web1"))))
+        val web = Ids.message(acct, "web1")
+        // Not read yet: given back, so Compose reads it as the draft opens again.
+        call(port, "PUT", "/api/drafts/$draftId", draft().dropLast(1) + ""","server":"$web","bccFrom":"$web"}""")
+        assertEquals(web, listed(port).single()["bccFrom"])
+        // Read: none.
+        call(port, "PUT", "/api/drafts/$draftId", draft(rev = 2).dropLast(1) + ""","server":"$web","bccFrom":""}""")
+        assertEquals("", listed(port).single()["bccFrom"])
+        assertEquals(web, store.draft(draftId)!!.adopt)
+        // Kept before #254 (no bccFrom): the one it adopts, read as it opens.
+        store.transaction { store.count("MATCH (d:Draft {id: ${'$'}id}) REMOVE d.bccFrom RETURN count(d)", mapOf("id" to draftId)) }
+        assertNull(store.draft(draftId)!!.bccFrom)
+        assertEquals(web, listed(port).single()["bccFrom"])
+        // A draft never opened from one names none.
+        val other = "7f1c2d9e-0a4b-4c55-9d1e-3b2a1f0e9c90"
+        call(port, "PUT", "/api/drafts/$other", draft(id = other))
+        assertEquals("", listed(port).single { it["id"] == other }["bccFrom"])
+    }
+
+    @Test
     fun `a draft made elsewhere names the message it is a reply to, only when its own account holds it and it is one message`() {
         val port = serve()
         val other = Ids.account("other@example.com")

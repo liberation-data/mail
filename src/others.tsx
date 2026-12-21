@@ -360,20 +360,24 @@ export function Compose() {
   /*
    * A draft made elsewhere's Bcc isn't kept by the sync: read from its server as it opens (draftBcc). Until it has been,
    * the message isn't sent, as it could go without them; `gone`: its server no longer has it, so whom it was Bcc'd to
-   * can't be known.
+   * can't be known. A kept draft opened from one, closed before that read was answered (or kept before #254: #257),
+   * names it still (`bccFrom`), and reads it as it opens again; gone then, it was adopted (this draft is it now) or
+   * deleted elsewhere, and this one is sent as it is.
    */
-  const bccFrom = SOURCE === 'service' && elsewhere ? serverDraftOf(route) : null
+  const bccFrom = SOURCE !== 'service' ? null : elsewhere ? serverDraftOf(route) : kept?.bccFrom || null
   const [bccRead, setBccRead] = useState<'reading' | 'read' | 'failed' | 'gone'>(bccFrom ? 'reading' : 'read')
   // The read whose answer counts: the last asked.
   const bccAsk = useRef(0)
+  // Read (a save reads this, made before the read's answer renders): the draft no longer names whose Bcc to read.
+  const bccDone = useRef(!bccFrom)
   const readBcc = () => {
     if (!bccFrom) return
     const ask = ++bccAsk.current
     setBccRead('reading')
     void draftBcc(bccFrom).then(got => {
       if (ask !== bccAsk.current) return
-      if (got === null || got === 'gone') return setBccRead(got === null ? 'failed' : 'gone')
-      if (got) {
+      if (got === null || (got === 'gone' && !kept)) return setBccRead(got === null ? 'failed' : 'gone')
+      if (got && got !== 'gone') {
         // Anyone typed in meanwhile stays, after them; one there already isn't put in twice.
         setBcc(now => {
           const there = readField(now).emails
@@ -381,9 +385,11 @@ export function Compose() {
           return [...theirs, ...(now.trim() ? [now] : [])].join(', ')
         })
         setBccShown(true)
-        if (changed.current) save()
       }
+      bccDone.current = true
       setBccRead('read')
+      // Kept with them, and as read: not read again, so one taken out of Bcc after stays out.
+      if (changed.current) save()
     })
   }
   useEffect(() => {
@@ -650,6 +656,7 @@ export function Compose() {
     open: true,
     modifiedAt: 0,
     server: kept?.server ?? elsewhere?.server ?? null,
+    bccFrom: bccDone.current ? '' : (bccFrom ?? ''),
   }
   // Read when saved: the body as the editor holds it then (typing in it doesn't re-render), else as it last changed,
   // and the send id once Send is pressed (Send saves before Compose renders again).

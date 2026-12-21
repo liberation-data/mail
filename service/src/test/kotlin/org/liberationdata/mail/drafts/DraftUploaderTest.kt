@@ -429,6 +429,37 @@ class DraftUploaderTest {
     }
 
     @Test
+    fun `a draft whose Compose hasn't read the Bcc of the one it was opened from is neither adopted nor copied until it has (#254)`() {
+        val made = GmailMessage("m-web", "gt-web", listOf("DRAFT"), "s", 1000, 100, "text/plain", mapOf("from" to "me@example.com", "to" to "tess@example.org", "subject" to "From the web", "message-id" to "<web-1@mail.gmail.com>"))
+        store.saveFetched(acct, listOf(Mapping.parse(acct, made)))
+        val message = store.messagesOf(listOf(store.threads(acct, Place.DRAFTS, 10, null).single().id)).single().also { store.readForTest(it, acct) }
+        adoptAs = CopyHandle("r-web", "m-web", "<web-1@mail.gmail.com>")
+        copies["r-web"] = "From the web"
+        bccAs = { listOf(org.liberationdata.mail.gmail.Address("boss@example.com", null)) }
+        store.saveDraftIfNewer(DraftNode(id = id, rev = 1, account = acct, kind = "new", route = "new", to = "tess@example.org", subject = "From the web", html = "<p>v1</p>", modifiedAt = now, adopt = message.id, bccFrom = message.id))
+        now += 60_000
+        uploader.round()
+        uploader.round(all = true)
+        assertEquals(emptyList(), calls)
+        assertEquals(0, bccAsked)
+        assertNull(copy())
+        // Read, the Bcc kept: adopted.
+        store.saveDraftIfNewer(DraftNode(id = id, rev = 2, account = acct, kind = "new", route = "new", to = "tess@example.org", bcc = "boss@example.com", subject = "From the web", html = "<p>v1</p>", modifiedAt = now, adopt = message.id, bccFrom = ""))
+        now += 20_000
+        uploader.round()
+        assertEquals(listOf("adopt", "replace"), calls)
+        assertEquals("r-web", copy()!!.serverId)
+    }
+
+    @Test
+    fun `a draft whose one made elsewhere has gone is copied though Compose never read its Bcc (#254)`() {
+        store.saveDraftIfNewer(DraftNode(id = id, rev = 1, account = acct, kind = "new", route = "new", to = "tess@example.org", subject = "From the web", html = "<p>v1</p>", modifiedAt = now, adopt = Ids.message(acct, "gone"), bccFrom = Ids.message(acct, "gone")))
+        now += 20_000
+        uploader.round()
+        assertEquals(listOf("create"), calls)
+    }
+
+    @Test
     fun `a draft made elsewhere isn't adopted by one that drops its recipient while it is being adopted`() {
         val made = GmailMessage("m-web", "gt-web", listOf("DRAFT"), "s", 1000, 100, "text/plain", mapOf("from" to "me@example.com", "to" to "tess@example.org", "subject" to "From the web", "message-id" to "<web-1@mail.gmail.com>"))
         store.saveFetched(acct, listOf(Mapping.parse(acct, made)))
