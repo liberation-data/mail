@@ -65,6 +65,29 @@ class PutOffTest {
     }
 
     @Test
+    fun `one tried again for nothing heard, that fails once more after the server answered, waits`() {
+        putOff.failed("a")
+        now += 65_000
+        // Nothing heard since: tried again.
+        putOff.begin()
+        assertFalse(putOff.waits("a"))
+        // The sync answers in that round, just before it is asked for: what it fails now is its own.
+        putOff.answered()
+        assertEquals(120_000, putOff.failed("a"))
+        now += 65_000
+        putOff.begin()
+        assertTrue(putOff.waits("a"))
+        now += 55_000
+        assertFalse(putOff.waits("a"))
+        // A failure after its wait may be tried again as any other.
+        putOff.answered()
+        assertEquals(240_000, putOff.failed("a"))
+        now += 65_000
+        putOff.begin()
+        assertFalse(putOff.waits("a"))
+    }
+
+    @Test
     fun `while nothing works, those that failed longest ago go first after those that haven't, and Get new mail tries all at once`() {
         listOf("a", "b", "c").forEach(putOff::failed)
         putOff.begin()
