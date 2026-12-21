@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest'
 
 const source = readFileSync(new URL('./preload.cjs', import.meta.url), 'utf8')
 
-function load() {
+function load({ argv = [] } = {}) {
   class Element {
     constructor(textField) { this.textField = textField }
     closest() { return this.textField ? this : null }
@@ -22,7 +22,7 @@ function load() {
     webFrame: { getZoomFactor: () => 1.2 },
   }
   const window = { addEventListener: (type, fn) => (listeners[type] = fn) }
-  runInNewContext(source, { require: () => electron, process: { platform: 'darwin' }, window, document, Element, setTimeout: fn => fn() })
+  runInNewContext(source, { require: () => electron, process: { platform: 'darwin', argv }, window, document, Element, setTimeout: fn => fn() })
   const focus = textField => {
     const from = document.activeElement
     document.activeElement = textField === null ? { body: true } : new Element(textField)
@@ -33,6 +33,11 @@ function load() {
 }
 
 it('preload: says how far the page is zoomed', () => expect(load().native.zoom()).toBe(1.2))
+
+it('preload: tells the page to record its swipes only when the app says so (MAIL_SWIPE_LOG)', () => {
+  expect(load().native.swipeLog).toBe(false)
+  expect(load({ argv: ['electron', '--mail-swipe-log'] }).native.swipeLog).toBe(true)
+})
 
 describe('preload: the menus and whether focus is in a text field', () => {
   it('sends the menus with where focus is, and again only when that changes', () => {

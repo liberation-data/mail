@@ -43,7 +43,8 @@ import type { PointerEvent as ReactPointerEvent, ReactNode } from 'react'
  *   - Chromium exposing a wheel event's phase (began / changed / ended / momentum) to pages, as macOS gives apps
  *     natively;
  *   - mousetouch marking where the fingers lift, or leaving momentum to the app (as the trackpad does).
- * Run with MAIL_DEBUG_SWIPE=1 to log each step (and each step that is skipped, and why) to tune by.
+ * Run the desktop app with MAIL_SWIPE_LOG=1 to record each wheel step and what the swipe made of it (`swipeLog`), to
+ * replay as a test (swipeTesting.tsx).
  *
  * Position is written straight to the DOM each frame; React re-renders only when the side, latch or phase
  * changes. A trackpad's two-finger sideways scroll swipes, and so do touch and pen; a mouse drag does not,
@@ -161,24 +162,27 @@ export function spend(g: Gesture, dir: number) {
 function startsAgain(g: Gesture, s: Spent, dx: number, dy: number, raw: number, now: number, dt: number) {
   if (now - s.at > SPENT_MAX_MS || raw * s.dir < 0) {
     s.carry = { dx: 0, ax: 0, ay: 0, n: 0 }
-    return true
+    return said(true, raw * s.dir < 0 ? 'other way' : 'timed out')
   }
-  if (!raw) return false
+  if (!raw) return said(false, 'no step across')
   if (dt < MIN_DT) {
     s.carry = { dx: s.carry.dx + dx, ax: s.carry.ax + Math.abs(dx), ay: s.carry.ay + Math.abs(dy), n: s.carry.n + 1 }
-    return false
+    return said(false, 'part of the last step')
   }
   // Over this step and the one before, so a step that came early or late doesn't read as a change of speed.
   const speed = (Math.abs(raw) + g.lastD) / (dt + g.lastDt)
-  if (debugSwipe()) console.debug(`[swipe] spent t=${Math.round(now)} dx=${raw} speed=${speed.toFixed(2)} slowest=${s.floor.toFixed(2)} rising=${s.rising}`)
+  const slowest = s.floor
+  let why = 'not rising'
   if (speed < s.floor) {
     s.floor = speed
     s.rising = 0
     s.carry = { dx: 0, ax: 0, ay: 0, n: 0 }
+    why = 'slowest yet'
   } else if (speed < RISE * s.floor) s.rising = 0
-  else if (++s.rising >= RISE_STEPS) return true
+  else if (++s.rising >= RISE_STEPS) return said(true, 'rose', speed, slowest, s.rising)
+  else why = 'rising'
   s.carry = { dx: s.carry.dx + dx, ax: s.carry.ax + Math.abs(dx), ay: s.carry.ay + Math.abs(dy), n: s.carry.n + 1 }
-  return false
+  return said(false, why, speed, slowest, s.rising)
 }
 
 /**
@@ -217,14 +221,36 @@ export function lockAxis(g: Gesture, dx: number, dy: number, now: number, row: o
 
 const gesture = newGesture()
 
-/** Wheel steps logged for tuning, when localStorage has mail.debugSwipe (the desktop app sets it with MAIL_DEBUG_SWIPE=1). */
-const debugSwipe = () => {
-  try {
-    return localStorage.getItem('mail.debugSwipe') === '1'
-  } catch {
-    return false
-  }
+/**
+ * The swipe log (#220): the wheel steps a row gets, with their times, and what the swipe made of each, one JSON line
+ * apiece starting `swipe-log `, for a real device's swipes to be replayed as a test (swipeTesting.tsx). On when the
+ * desktop app runs with MAIL_SWIPE_LOG=1 (its preload says so as mailNative.swipeLog), and the lines go to the app's
+ * log. Rows are numbered in the order seen, and where they are in the list: nothing of a message is written. Off, it
+ * costs a check of `swipeLog` a step.
+ */
+let swipeLog: ((line: string) => void) | null = (globalThis as { mailNative?: { swipeLog?: boolean } }).mailNative?.swipeLog === true ? line => console.debug(line) : null
+let rowsSeen = new WeakMap<object, number>()
+let rowsCounted = 0
+/** For tests: where the log goes, or null for off; rows are numbered afresh. */
+export function logSwipesTo(sink: ((line: string) => void) | null) {
+  swipeLog = sink
+  rowsSeen = new WeakMap()
+  rowsCounted = 0
 }
+const rowNo = (row: object | null) => {
+  if (!row) return null
+  let n = rowsSeen.get(row)
+  if (n === undefined) rowsSeen.set(row, (n = rowsCounted++))
+  return n
+}
+const record = (what: Record<string, unknown>) => swipeLog?.(`swipe-log ${JSON.stringify(what)}`)
+/** What `startsAgain` made of the last step, for the log. */
+let again: { starts: boolean; why: string; speed?: number; slowest?: number; rising?: number } | null = null
+function said(starts: boolean, why: string, speed?: number, slowest?: number, rising?: number) {
+  if (swipeLog) again = { starts, why, speed: round(speed), slowest: round(slowest), rising }
+  return starts
+}
+const round = (n: number | undefined) => (n === undefined || !Number.isFinite(n) ? undefined : Math.round(n * 1000) / 1000)
 
 export function isGlide(steps: readonly number[]): boolean {
   if (steps.length < GLIDE_STEPS + 1) return false
@@ -449,6 +475,7 @@ export function SwipeRow({ leading, trailing, children }: { readonly leading: Ro
   /** `byWheel`: what is left of the wheel's gesture is spent, so it acts on no row again (#220). */
   const commit = (action: RowAction, direction: 1 | -1, byWheel = false) => {
     const l = live.current
+    if (swipeLog) record({ k: 'commit', t: round(performance.now()), row: rowNo(row.current), dir: direction, action: action.removes ? 'removes' : 'stays', byWheel, ignored: l.leaving })
     if (l.leaving) return
     // A row drawn left (trailing) went with steps across of the other sign.
     if (byWheel) {
@@ -527,8 +554,9 @@ export function SwipeRow({ leading, trailing, children }: { readonly leading: Ro
     return () => el.removeEventListener('wheel', onWheel)
   }, [])
   {
-    onWheelRef.current = (e: WheelEvent) => {
-      if (e.ctrlKey || e.shiftKey) return
+    /** One wheel step; what it did, for the swipe log. */
+    const onWheel = (e: WheelEvent): string => {
+      if (e.ctrlKey || e.shiftKey) return 'modifier key'
       const unit = e.deltaMode === 1 ? LINE_PX : e.deltaMode === 2 ? width() : 1
       // Undecided before this step, spent (a step that starts a new swipe decides it afresh), or not yet any row's (all
       // of it so far is this row's to take up).
@@ -536,40 +564,46 @@ export function SwipeRow({ leading, trailing, children }: { readonly leading: Ro
       // A row leaving is no row to begin on: a fast swipe after the one that sent it away goes to the row after it.
       const axis = lockAxis(gesture, wheelStep(e.deltaX, unit), e.deltaY * unit, e.timeStamp, live.current.leaving ? null : row.current, e.deltaX * unit)
       // A scroll scrolls; an undecided step moves nothing yet; only the row the swipe began on swipes.
-      if (axis !== 'x' || gesture.row !== row.current) {
-        if (debugSwipe() && Math.abs(e.deltaX) > Math.abs(e.deltaY)) console.debug(`[swipe] skip t=${Math.round(e.timeStamp)} dx=${e.deltaX} dy=${e.deltaY} axis=${axis} ownRow=${gesture.row === row.current} spent=${!!gesture.spent} n=${gesture.n}`)
-        return
-      }
+      if (axis !== 'x') return axis === 'y' ? 'scroll' : 'undecided'
+      if (gesture.row !== row.current) return "another row's"
       const swiping = wheel.current !== 0
       e.preventDefault()
       // What is left of the swipe that sent the row away, the row still here: not another.
-      if (gesture.spent) return
+      if (gesture.spent) return 'spent'
       window.clearTimeout(wheel.current)
       wheel.current = window.setTimeout(() => {
         wheel.current = 0
         steps.current = []
-        if (debugSwipe()) console.debug(`[swipe] end x=${Math.round(live.current.x)} latched=${live.current.latched}`)
+        if (swipeLog) record({ k: 'end', t: round(performance.now()), row: rowNo(row.current), x: round(live.current.x), fingers: round(live.current.target), latched: live.current.latched, gliding: gliding.current })
         if (gliding.current) gliding.current = false
         else release(true)
       }, WHEEL_END_MS)
       // The glide after the fingers lift moves nothing; the row was let go when it began.
-      if (gliding.current || live.current.leaving) return
+      if (gliding.current) return 'glide'
+      if (live.current.leaving) return 'leaving'
       // Deciding: the travel across so far counts, not just this step.
       const dx = before === 'x' ? wheelStep(e.deltaX, unit) : gesture.dx
-      if (debugSwipe()) console.debug(`[swipe] t=${Math.round(e.timeStamp)} dx=${e.deltaX} dy=${e.deltaY} mode=${e.deltaMode} x=${Math.round(live.current.x)} w=${Math.round(width())}`)
       if (!swiping) {
         live.current.raw = live.current.target = unresist(live.current.x)
         steps.current = []
       }
       steps.current.push(dx)
       if (isGlide(steps.current)) {
-        if (debugSwipe()) console.debug('[swipe] glide: released')
         gliding.current = true
         release(true)
-        return
+        return 'glide: let go'
       }
       setPhase('moving')
       chase(live.current.target - dx)
+      return 'moves'
+    }
+    onWheelRef.current = (e: WheelEvent) => {
+      if (!swipeLog) return void onWheel(e)
+      again = null
+      const did = onWheel(e)
+      const el = row.current
+      // Where the row is in the list (the pointer's place, as rows leave and slide up), and the gesture's own row.
+      record({ k: 'wheel', t: round(e.timeStamp), dx: e.deltaX, dy: e.deltaY, mode: e.deltaMode, row: rowNo(el), pos: el ? [...document.querySelectorAll('.swipe')].indexOf(el) : null, w: Math.round(width()), axis: gesture.axis, gestureRow: rowNo(gesture.row), ownRow: gesture.row === el, n: gesture.n, spent: gesture.spent !== null, again, x: round(live.current.x), fingers: round(live.current.target), latched: live.current.latched, did })
     }
   }
 

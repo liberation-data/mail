@@ -1,8 +1,7 @@
 // @vitest-environment happy-dom
 import { act, cleanup, render } from '@testing-library/react'
-import { useState } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { SwipeRow } from './swipe'
+import { List, WIDTH, type Wheel, play, rowEl, shownX } from './swipeTesting'
 
 /*
  * Issue #220: after a long swipe sends a message away, what is left of the same swipe must not move the message that
@@ -21,11 +20,6 @@ import { SwipeRow } from './swipe'
  * is, over whichever row is now first.
  */
 
-interface Wheel {
-  readonly t: number
-  readonly dx: number
-  readonly dy?: number
-}
 /** Fingers down at `at`, up to `speed` px/ms (signed) over `ramp` ms, moving for `hold` ms more, then lifted. */
 interface Touch {
   readonly at: number
@@ -102,96 +96,6 @@ function wheel(touches: readonly Touch[], device: Device, { seed = 1, busy = [] 
     if (stall) at = stall[0] + stall[1]
   }
   return got
-}
-
-const WIDTH = 364
-interface Ran {
-  /** What was done, in order: "Trash a", and when (ms, to the frame). */
-  readonly done: string[]
-  readonly when: number[]
-  /** For each row, the furthest it was drawn from rest, px. */
-  readonly moved: Record<string, number>
-  /** The scrolls (events more down than across) a row took from the list. */
-  readonly scrollsTaken: number
-}
-
-function List({ ids, done, back, stays }: { ids: readonly string[]; done: string[]; back?: (id: string) => boolean; stays?: boolean }) {
-  const [rows, setRows] = useState(ids)
-  return (
-    <div>
-      {rows.map(id => (
-        <div key={id} data-id={id}>
-          <SwipeRow
-            leading={{ label: 'Flag', icon: null, tone: 'flag', removes: false, run: () => done.push(`Flag ${id}`) }}
-            trailing={{
-              label: 'Trash',
-              icon: null,
-              tone: 'bad',
-              removes: true,
-              run: () => {
-                done.push(`Trash ${id}`)
-                // A Trash that fails: the row stays.
-                if (stays) return
-                setRows(r => r.filter(x => x !== id))
-                // Put back at once, as a new row with the same key (a sync that still has it).
-                if (back?.(id)) setTimeout(() => setRows(r => [id, ...r]), 30)
-              },
-            }}
-          >
-            {id}
-          </SwipeRow>
-        </div>
-      ))}
-    </div>
-  )
-}
-
-/** Each play starts far on from the last: the swipe's gesture is the page's, kept from one to the next. */
-let epoch = 0
-const rowEl = (id: string) => document.querySelector<HTMLElement>(`[data-id="${id}"] .swipe`)
-const shownX = (el: HTMLElement) => Number(/translateX\((.*)px\)/.exec(el.querySelector<HTMLElement>('.swipe-content')!.style.transform)?.[1] ?? 0)
-
-/**
- * Plays the events over the list of rows a, b, c..., the pointer over the first row; `on` sends an event elsewhere.
- * `moved` counts from `from` (ms) on.
- */
-function play(events: readonly Wheel[], { ids = ['a', 'b', 'c', 'd'], on, back, stays, from = 0 }: { ids?: string[]; on?: (e: Wheel) => string | undefined; back?: (id: string) => boolean; stays?: boolean; from?: number } = {}): Ran {
-  const done: string[] = []
-  const base = (epoch += 100_000)
-  render(<List ids={ids} done={done} back={back} stays={stays} />)
-  const moved: Record<string, number> = Object.fromEntries(ids.map(id => [id, 0]))
-  let scrollsTaken = 0
-  let now = 0
-  const when: number[] = []
-  const look = () => {
-    while (when.length < done.length) when.push(now)
-    if (now < from) return
-    for (const id of ids) {
-      const el = rowEl(id)
-      if (el) moved[id] = Math.max(moved[id]!, Math.abs(shownX(el)))
-    }
-  }
-  const until = (t: number) => {
-    while (now < t) {
-      const by = Math.min(8, t - now)
-      act(() => vi.advanceTimersByTime(by))
-      now += by
-      look()
-    }
-  }
-  for (const e of events) {
-    until(e.t)
-    const id = on?.(e)
-    const target = id ? rowEl(id) : document.querySelector<HTMLElement>('.swipe')
-    if (!target) continue
-    const ev = new WheelEvent('wheel', { deltaX: e.dx, deltaY: e.dy ?? 0, deltaMode: 0, bubbles: true, cancelable: true })
-    Object.defineProperty(ev, 'timeStamp', { value: base + e.t })
-    act(() => void target.dispatchEvent(ev))
-    if (ev.defaultPrevented && Math.abs(e.dy ?? 0) > Math.abs(e.dx)) scrollsTaken++
-    look()
-  }
-  until(now + 1500)
-  return { done, when, moved, scrollsTaken }
 }
 
 /** The time of the first event, at or after `from`, by which row `id` has been drawn away from rest. */
