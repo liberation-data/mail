@@ -191,6 +191,10 @@ class GmailClient(
             .firstOrNull { it.path("sendAsEmail").asText().equals(email, ignoreCase = true) }
             ?.path("displayName")?.asText(null)?.takeIf { it.isNotBlank() }
 
+    /** Every address Gmail sends as for the account (settings.sendAs, a read): its own and its aliases, lower case. */
+    fun sendAsEmails(): List<String> =
+        get("/settings/sendAs", GmailCall.SEND_AS_LIST, URGENT).path("sendAs").mapNotNull { it.path("sendAsEmail").asText(null)?.lowercase()?.takeIf { e -> '@' in e } }
+
     /**
      * Looks for the message sent as [sendId], with the Message-ID [messageId], among those in Sent since [since] (epoch
      * millis), the Trash included. Gmail gives what it sends a Message-ID of its own (#151), and its search covers no other

@@ -1,0 +1,206 @@
+import { describe, expect, it, vi } from 'vitest'
+import { renderToStaticMarkup } from 'react-dom/server'
+import type { Message } from './data'
+import { answerInvite, inviteWhen, loadInvite, pendingAnswer, replySubject, watchAnswers } from './invites'
+import type { Invite } from './invites'
+import { answerWords, InviteBanner, meetingName } from './inviteBanner'
+import { createOutbox, reopen } from './outbox'
+import type { Queued } from './outbox'
+
+/* Invitations (#227): the banner's states, the answer through the Outbox, and when in words. */
+
+const invite: Invite = {
+  method: 'request',
+  cancelled: false,
+  summary: 'Planning',
+  allDay: false,
+  start: '2026-12-21T21:00:00Z',
+  end: '2026-12-21T22:00:00Z',
+  startLocal: '2026-12-22T08:00',
+  endLocal: '2026-12-22T09:00',
+  zone: 'Australia/Sydney',
+  location: null,
+  link: 'https://meet.google.com/abc-defg-hij',
+  organizer: { email: 'grace.hopper@example.com', name: 'Grace Hopper' },
+  recurring: false,
+  guests: 3,
+  me: { email: 'ada.lovelace@example.org', name: 'Ada Lovelace' },
+  answer: null,
+  answeredAt: null,
+  answerable: true,
+  why: null,
+  event: 'gmail:ada.lovelace@example.org:i:planning',
+}
+const m = { id: 'gmail:ada.lovelace@example.org:m:g1', from: 'grace', to: [], at: '2026-12-21T02:00:00Z', body: '' } as unknown as Message
+const banner = (i: Invite, items: readonly Queued[] = []) => renderToStaticMarkup(<InviteBanner m={m} invite={i} items={items} />)
+const queued = (state: Queued['state'], answer: 'accepted' | 'declined' = 'accepted'): Queued => ({
+  message: { to: 'grace.hopper@example.com', subject: 'Accepted: Planning', text: '', html: '', sendId: 's1', invite: { message: m.id, answer } },
+  route: '',
+  toShown: 'Grace Hopper',
+  event: invite.event,
+  state,
+  tries: 0,
+})
+
+describe('when, in words', () => {
+  it("in the reader's own zone, and in the event's when its clock says otherwise", () => {
+    expect(inviteWhen(invite, 'Australia/Sydney')).toEqual({ here: 'Tue 22 Dec, 8:00 am – 9:00 am', there: null })
+    expect(inviteWhen(invite, 'Europe/London')).toEqual({ here: 'Mon 21 Dec, 9:00 pm – 10:00 pm', there: 'Tue 22 Dec, 8:00 am – 9:00 am Australia/Sydney' })
+    // Outlook's zone names are said as they are written.
+    expect(inviteWhen({ ...invite, zone: 'W. Europe Standard Time' }, 'Europe/London').there).toBe('Tue 22 Dec, 8:00 am – 9:00 am W. Europe Standard Time')
+    // UTC as written: the reader's zone alone.
+    expect(inviteWhen({ ...invite, startLocal: null, endLocal: null, zone: null }, 'Europe/London').there).toBeNull()
+  })
+
+  it('an all-day event is its days, the same everywhere', () => {
+    const day = { ...invite, allDay: true, start: '2026-12-26', end: '2026-12-27', startLocal: null, endLocal: null, zone: null }
+    expect(inviteWhen(day, 'America/Los_Angeles')).toEqual({ here: 'Sat 26 Dec, all day', there: null })
+    expect(inviteWhen({ ...day, end: '2026-12-28' }, 'Asia/Tokyo').here).toBe('Sat 26 Dec – Sun 27 Dec, all day')
+  })
+})
+
+describe('the banner', () => {
+  it('waiting for an answer: what, where, who, and the three answers, none pressed', () => {
+    const out = banner(invite)
+    expect(out).toContain('<h2 id="invite-gmail:ada.lovelace@example.org:m:g1-title" class="invite-title">Planning</h2>')
+    expect(out).toContain('>Join with Google Meet</a>')
+    expect(out).toContain('href="https://meet.google.com/abc-defg-hij" target="_blank" rel="noopener noreferrer nofollow"')
+    expect(out).toContain('Organised by Grace Hopper · 3 guests')
+    expect((out.match(/aria-pressed="false"/g) ?? []).length).toBe(3)
+    expect(out).toContain('>Accept<')
+    expect(out).toContain('>Maybe<')
+    expect(out).toContain('>Decline<')
+    expect(out).toContain('You haven’t answered yet')
+  })
+
+  it('answered: that answer pressed and said', () => {
+    const out = banner({ ...invite, answer: 'tentative' })
+    expect(out).toMatch(/aria-pressed="true"[^>]*>(<[^>]+>)*Maybe/)
+    expect(out).toContain('You said maybe')
+  })
+
+  it('an answer in the Outbox: the buttons wait, and it says what is going', () => {
+    const out = banner(invite, [queued({ k: 'waiting', until: 0 })])
+    expect((out.match(/disabled=""/g) ?? []).length).toBe(3)
+    expect(out).toContain('Sending your answer: Accepted')
+    expect(answerWords(invite, queued({ k: 'failed', error: 'x', uncertain: false }, 'declined'))).toBe('Your answer (Declined) wasn’t sent. See the Outbox.')
+    expect(answerWords(invite, queued({ k: 'failed', error: 'x', uncertain: true }))).toBe('Your answer (Accepted) may have been sent. See the Outbox.')
+  })
+
+  it("another copy of the event's answer in the Outbox: this copy's buttons wait too, and another press adds nothing", () => {
+    const copy = { ...m, id: 'gmail:ada.lovelace@example.org:m:g2' } as Message
+    const going = queued({ k: 'waiting', until: 0 })
+    const out = renderToStaticMarkup(<InviteBanner m={copy} invite={invite} items={[going]} />)
+    expect((out.match(/disabled=""/g) ?? []).length).toBe(3)
+    expect(out).toContain('Sending your answer: Accepted')
+    // Another event's answer holds nothing.
+    expect(renderToStaticMarkup(<InviteBanner m={copy} invite={{ ...invite, event: 'other' }} items={[going]} />)).not.toContain('disabled=""')
+    const box = createOutbox({ send: async () => ({ sent: true, id: 'x' }) })
+    answerInvite(m, invite, 'accepted', box, 'send-c1')
+    answerInvite(copy, invite, 'declined', box, 'send-c2')
+    expect(box.items.map(i => i.message.sendId)).toEqual(['send-c1'])
+  })
+
+  it('an older copy: no buttons, and where the newest is', () => {
+    const why = 'This invitation has been updated. The newest one is in this conversation.'
+    const out = banner({ ...invite, answerable: false, why })
+    expect(out).not.toContain('Accept')
+    expect(out).toContain(why)
+  })
+
+  it('cancelled: said, with no answers', () => {
+    const out = banner({ ...invite, cancelled: true, method: 'cancel', answerable: false })
+    expect(out).toContain('class="invite cancelled"')
+    expect(out).toContain('>Cancelled<')
+    expect(out).not.toContain('Accept')
+  })
+
+  it("not this person's to answer: no buttons, and why in words", () => {
+    const why = 'This invitation doesn’t list ada@example.org as a guest, so it can’t be answered from here.'
+    const out = banner({ ...invite, me: null, answerable: false, why })
+    expect(out).not.toContain('Accept')
+    expect(out).toContain(why)
+  })
+
+  it('names the meeting service, not the address', () => {
+    expect(meetingName('https://us02web.zoom.us/j/123')).toBe('Join with Zoom')
+    expect(meetingName('https://teams.microsoft.com/l/meetup-join/x')).toBe('Join with Microsoft Teams')
+    expect(meetingName('https://video.example/room')).toBe('Join at video.example')
+  })
+})
+
+describe('an answer goes through the Outbox', () => {
+  it('a press queues one send naming the message and the answer; another press meanwhile adds nothing', () => {
+    const box = createOutbox({ send: async () => ({ sent: true, id: 'x' }) })
+    answerInvite(m, invite, 'accepted', box, 'send-1')
+    answerInvite(m, invite, 'declined', box, 'send-2')
+    expect(box.items).toHaveLength(1)
+    const item = box.items[0]!
+    expect(item.message).toEqual({ to: 'grace.hopper@example.com', subject: 'Accepted: Planning', text: '', html: '', sendId: 'send-1', invite: { message: m.id, answer: 'accepted' } })
+    expect(item.toShown).toBe('Grace Hopper')
+    expect(item.event).toBe(invite.event)
+    expect(pendingAnswer(box.items, m.id)).toBe(item)
+    // Nothing for one that can't be answered.
+    answerInvite({ ...m, id: 'other' }, { ...invite, answerable: false }, 'accepted', box, 'send-3')
+    expect(box.items).toHaveLength(1)
+  })
+
+  it('Undo takes it out, opening no Compose window', () => {
+    const box = createOutbox({ send: async () => ({ sent: true, id: 'x' }) })
+    answerInvite(m, invite, 'declined', box, 'send-4')
+    expect(reopen('send-4', box)).toBe(true)
+    expect(box.items).toHaveLength(0)
+  })
+
+  it('sent once, after the wait, and told to the banner', async () => {
+    vi.useFakeTimers()
+    try {
+      const send = vi.fn(async () => ({ sent: true as const, id: 'x' }))
+      const box = createOutbox({ send, undoSeconds: 1 })
+      const told = vi.fn()
+      const stop = watchAnswers(box)
+      const off = box.watch(e => e.kind === 'sent' && told(e.item.message.invite))
+      answerInvite(m, invite, 'accepted', box, 'send-5')
+      expect(send).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(send).toHaveBeenCalledTimes(1)
+      expect(told).toHaveBeenCalledWith({ message: m.id, answer: 'accepted' })
+      stop()
+      off()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('the subject the Outbox shows', () => {
+    expect(replySubject(invite, 'tentative')).toBe('Maybe: Planning')
+    expect(replySubject({ ...invite, summary: null }, 'declined')).toBe('Declined: (no title)')
+  })
+})
+
+it('asks the service once for a message, and a failure is no invitation', async () => {
+  const fetcher = vi.fn(async () => new Response(JSON.stringify({ invite }), { status: 200 }))
+  expect(await loadInvite('gmail:a@x.org:m:1', fetcher as unknown as typeof fetch)).toEqual(invite)
+  expect(await loadInvite('gmail:a@x.org:m:1', fetcher as unknown as typeof fetch)).toEqual(invite)
+  expect(fetcher).toHaveBeenCalledTimes(1)
+  expect(fetcher).toHaveBeenCalledWith('/api/invites/gmail%3Aa%40x.org%3Am%3A1')
+  const failing = vi.fn(async () => new Response('{}', { status: 500 }))
+  expect(await loadInvite('gmail:a@x.org:m:2', failing as unknown as typeof fetch)).toBeNull()
+})
+
+it("an answer that goes asks again for every copy of its event, so each shows the answer kept", async () => {
+  const fetcher = vi.fn(async () => new Response(JSON.stringify({ invite }), { status: 200 }))
+  const f = fetcher as unknown as typeof fetch
+  await loadInvite('gmail:a@x.org:m:c1', f)
+  await loadInvite('gmail:a@x.org:m:c2', f)
+  expect(fetcher).toHaveBeenCalledTimes(2)
+  const box = createOutbox({ send: async () => ({ sent: true, id: 'x' }), undoSeconds: 0 })
+  const stop = watchAnswers(box)
+  const sent = new Promise<void>(done => box.watch(e => e.kind === 'sent' && done()))
+  answerInvite({ ...m, id: 'gmail:a@x.org:m:c1' } as Message, invite, 'accepted', box, 'send-again-1')
+  await sent
+  stop()
+  await loadInvite('gmail:a@x.org:m:c1', f)
+  await loadInvite('gmail:a@x.org:m:c2', f)
+  expect(fetcher).toHaveBeenCalledTimes(4)
+})

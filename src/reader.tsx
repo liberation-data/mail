@@ -4,6 +4,7 @@ import type { MenuItem } from '@liberation-data/desk/react'
 import { person, ME } from './data'
 import type { Message, Thread } from './data'
 import { Icon } from './icons'
+import { MessageInvite } from './inviteBanner'
 import { passKeys, SANDBOX, srcdoc, whenParsed } from './mailHtml'
 import { opensWith } from './quotes'
 import { letFilesFall } from './sendFiles'
@@ -408,6 +409,7 @@ export function Reader({
               />
               {isOpen && (
                 <div className="message-body">
+                  <MessageInvite m={m} />
                   <Body m={m} />
                   {m.attachments && m.attachments.length > 0 && (
                     <div className="files">

@@ -1,0 +1,203 @@
+/*
+ * Meeting invitations (#227). The service reads a message's calendar part (a text/calendar, or an invite.ics), and
+ * says what the event is and this person's part in it (GET /api/invites/<message>); the reader shows that over the
+ * message (inviteBanner.tsx). Accept, Maybe and Decline go through the Outbox as any message does: it waits for Undo,
+ * goes once however often it is tried, and the service writes the reply (iTIP's REPLY, by mail) from the invitation,
+ * so the page names only the message and the answer. Made-up mail carries its invitation on the message (data.ts).
+ */
+import { useEffect, useState, useSyncExternalStore } from 'react'
+import type { Attachment, Message } from './data'
+import { outbox } from './outbox'
+import type { Outbox, Queued } from './outbox'
+import { SOURCE } from './source'
+
+export type InviteAnswer = 'accepted' | 'tentative' | 'declined'
+
+export interface InviteParty {
+  readonly email: string
+  readonly name: string | null
+}
+
+/** An invitation as the service reads it. Times are ISO instants, or dates for an all-day event (`end` the day after). */
+export interface Invite {
+  readonly method: 'request' | 'cancel'
+  readonly cancelled: boolean
+  readonly summary: string | null
+  readonly allDay: boolean
+  readonly start: string
+  readonly end: string
+  /** The wall times as the invitation wrote them, in its own zone; none for UTC or a date. */
+  readonly startLocal: string | null
+  readonly endLocal: string | null
+  /** The event's zone: an IANA name, or the name the invitation gives (Outlook's "W. Europe Standard Time"). */
+  readonly zone: string | null
+  readonly location: string | null
+  readonly link: string | null
+  readonly organizer: InviteParty | null
+  readonly recurring: boolean
+  readonly guests: number
+  /** This account's place on the guest list; null when it isn't on it. */
+  readonly me: InviteParty | null
+  /** This person's answer: as Mail sent it, else as the invitation says; null for none yet. */
+  readonly answer: InviteAnswer | null
+  readonly answeredAt: string | null
+  /** Accept, Maybe and Decline can be offered; when not, `why` says so in words (a cancellation needs none). */
+  readonly answerable: boolean
+  readonly why: string | null
+  /** The event (by account, UID and RECURRENCE-ID): every copy of an invitation to it says the same. */
+  readonly event: string
+}
+
+/** The three answers, as the buttons, the subject and the banner say them. */
+export const ANSWERS: readonly { readonly answer: InviteAnswer; readonly label: string; readonly subject: string; readonly said: string }[] = [
+  { answer: 'accepted', label: 'Accept', subject: 'Accepted', said: 'You accepted' },
+  { answer: 'tentative', label: 'Maybe', subject: 'Maybe', said: 'You said maybe' },
+  { answer: 'declined', label: 'Decline', subject: 'Declined', said: 'You declined' },
+]
+export const answerOf = (a: InviteAnswer) => ANSWERS.find(x => x.answer === a)!
+
+/** A file that may hold an invitation: a calendar part or an .ics. */
+export const calendarFile = (a: Attachment): boolean => {
+  const type = (a.mimeType ?? '').split(';')[0]!.trim().toLowerCase()
+  return type === 'text/calendar' || type === 'application/ics' || type === 'application/x-ics' || a.name.toLowerCase().endsWith('.ics')
+}
+
+const asked = new Map<string, Promise<Invite | null>>()
+/** The event each message asked about is for, so an answer that goes asks again for every copy of it. */
+const eventOf = new Map<string, string>()
+
+/** The invitation on message [id], from the service; null for none (or none Mail can read). Asked once, until [forgetInvite]. */
+export function loadInvite(id: string, fetcher: typeof fetch = fetch): Promise<Invite | null> {
+  let p = asked.get(id)
+  if (!p) {
+    p = fetcher(`/api/invites/${encodeURIComponent(id)}`)
+      .then(async res => (res.ok ? (((await res.json()) as { invite?: Invite | null }).invite ?? null) : null))
+      .then(invite => {
+        if (invite) eventOf.set(id, invite.event)
+        return invite
+      })
+      .catch(() => {
+        asked.delete(id)
+        return null
+      })
+    asked.set(id, p)
+  }
+  return p
+}
+export const forgetInvite = (id: string) => void asked.delete(id)
+
+/** Answers that went in this run, by message: made-up mail has no service to keep them. */
+const sentHere = new Map<string, { readonly answer: InviteAnswer; readonly at: string }>()
+const listeners = new Set<() => void>()
+let version = 0
+const changed = () => {
+  version++
+  listeners.forEach(l => l())
+}
+const subscribe = (l: () => void) => {
+  listeners.add(l)
+  return () => void listeners.delete(l)
+}
+
+/** Told as an answer goes: kept for the banner, and the service's own view asked for again. */
+export function watchAnswers(box: Outbox = outbox) {
+  return box.watch(({ kind, item }) => {
+    const invite = item.message.invite
+    if (!invite || kind !== 'sent') return
+    sentHere.set(invite.message, { answer: invite.answer, at: new Date().toISOString() })
+    forgetInvite(invite.message)
+    // Every copy of the event shows the answer now kept for it.
+    for (const [id, event] of eventOf) if (event === item.event) forgetInvite(id)
+    changed()
+  })
+}
+watchAnswers()
+
+/** The invitation on [m] as the banner shows it, the answers sent in this run over it; null for none, or while asked. */
+export function useInvite(m: Message): Invite | null {
+  const v = useSyncExternalStore(subscribe, () => version)
+  const ask = SOURCE === 'service' && !m.invite && (m.attachments ?? []).some(calendarFile)
+  const [loaded, setLoaded] = useState<Invite | null>(null)
+  useEffect(() => {
+    if (!ask) return
+    let live = true
+    void loadInvite(m.id).then(i => live && setLoaded(i))
+    return () => {
+      live = false
+    }
+  }, [ask, m.id, v])
+  const invite = m.invite ?? (ask ? loaded : null)
+  const here = sentHere.get(m.id)
+  return invite && here && SOURCE !== 'service' ? { ...invite, answer: here.answer, answeredAt: here.at } : invite
+}
+
+/** This message's answer in the Outbox, or one for its [event] from another copy, if one is waiting, going, held or not sent. */
+export const pendingAnswer = (items: readonly Queued[], message: string, event?: string): Queued | undefined =>
+  items.find(i => i.message.invite?.message === message) ?? (event ? items.find(i => i.message.invite && i.event === event) : undefined)
+
+/** "Accepted: Planning", as the service writes it. */
+export const replySubject = (invite: Invite, answer: InviteAnswer) => `${answerOf(answer).subject}: ${invite.summary ?? '(no title)'}`
+
+/** The organiser as the Outbox shows them. */
+export const organiserShown = (invite: Invite) => invite.organizer?.name ?? invite.organizer?.email ?? 'the organiser'
+
+let sendCount = 0
+const newSendId = () => globalThis.crypto?.randomUUID?.() ?? `${Date.now().toString(36)}-${(sendCount++).toString(36)}-${Math.random().toString(36).slice(2, 10)}`
+
+/** A press of Accept, Maybe or Decline: the answer goes into the Outbox, a send of its own, and waits there for Undo. */
+export function answerInvite(m: Message, invite: Invite, answer: InviteAnswer, box: Outbox = outbox, sendId: string = newSendId()) {
+  if (!invite.answerable || pendingAnswer(box.items, m.id, invite.event)) return
+  box.add({
+    message: { to: invite.organizer?.email ?? '', subject: replySubject(invite, answer), text: '', html: '', sendId, invite: { message: m.id, answer } },
+    route: '',
+    toShown: organiserShown(invite),
+    event: invite.event,
+  })
+}
+
+// ---- when, in words -------------------------------------------------------------------------------------------------
+
+/** "Tue 22 Dec", as the reader's dates are written. */
+const dayOf = (d: Date, timeZone?: string) => {
+  const p = Object.fromEntries(new Intl.DateTimeFormat('en-AU', { weekday: 'short', day: 'numeric', month: 'short', timeZone }).formatToParts(d).map(x => [x.type, x.value]))
+  return `${p.weekday} ${p.day} ${p.month}`
+}
+const TIME: Intl.DateTimeFormatOptions = { hour: 'numeric', minute: '2-digit' }
+const dateOf = (iso: string) => new Date(`${iso.slice(0, 10)}T12:00:00Z`)
+const wallOf = (local: string) => new Date(`${local.slice(0, 16)}:00Z`)
+/** A wall time as `2026-12-22T08:00`, of [d] in [timeZone] (the reader's own when none). */
+const wallIn = (d: Date, timeZone?: string) => {
+  const p = Object.fromEntries(
+    new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
+      .formatToParts(d)
+      .map(x => [x.type, x.value]),
+  )
+  return `${p.year}-${p.month}-${p.day}T${p.hour}:${p.minute}`
+}
+
+/** Start and end on one line: "Tue 22 Dec, 8:00 am – 9:00 am", or each with its day when they differ. */
+function span(start: Date, end: Date, timeZone: string | undefined) {
+  const day = (d: Date) => dayOf(d, timeZone)
+  const time = (d: Date) => d.toLocaleTimeString('en-AU', { ...TIME, timeZone })
+  if (day(start) === day(end)) return `${day(start)}, ${time(start)} – ${time(end)}`
+  return `${day(start)}, ${time(start)} – ${day(end)}, ${time(end)}`
+}
+
+/**
+ * When, in the reader's own zone ([timeZone], for tests), and in the event's when its clock says otherwise ("8:00 pm –
+ * 9:00 pm W. Europe Standard Time"). An all-day event is its days, the same everywhere.
+ */
+export function inviteWhen(invite: Invite, timeZone?: string): { readonly here: string; readonly there: string | null } {
+  if (invite.allDay) {
+    const start = dateOf(invite.start)
+    const last = new Date(dateOf(invite.end).getTime() - 86_400_000)
+    const day = (d: Date) => dayOf(d, 'UTC')
+    return { here: last <= start ? `${day(start)}, all day` : `${day(start)} – ${day(last)}, all day`, there: null }
+  }
+  const start = new Date(invite.start)
+  const end = new Date(invite.end)
+  const here = span(start, end, timeZone)
+  if (!invite.startLocal || wallIn(start, timeZone) === invite.startLocal.slice(0, 16)) return { here, there: null }
+  const there = span(wallOf(invite.startLocal), wallOf(invite.endLocal ?? invite.startLocal), 'UTC')
+  return { here, there: invite.zone ? `${there} ${invite.zone.replace(/_/g, ' ')}` : there }
+}

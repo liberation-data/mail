@@ -22,6 +22,7 @@ import org.liberationdata.mail.gmail.Ids
 import org.liberationdata.mail.gmail.NotSentException
 import org.liberationdata.mail.gmail.Outbox
 import org.liberationdata.mail.gmail.SendRefusedException
+import org.liberationdata.mail.invites.Invites
 import org.liberationdata.mail.gmail.SendRequest
 import org.liberationdata.mail.gmail.SendTooSlowException
 import org.liberationdata.mail.gmail.SendUncertainException
@@ -312,6 +313,15 @@ class ApiServer(
 
 
     private val json = jacksonObjectMapper()
+    /** Invitations on messages (#227): their files from disk, or fetched now; "me" by the account's addresses, its aliases among them. */
+    private val invites = Invites(
+        store,
+        fileOf = { a ->
+            a.localPath?.let { files?.file(it) } ?: runCatching { contentOf(a.account ?: Ids.accountOf(a.id))?.fileNow(a.id)?.second }.getOrNull()
+        },
+        addresses = { account -> runCatching { outboxOf(account)?.addresses(account) }.getOrNull() ?: setOf(Ids.emailOf(account)) },
+        onDisk = { a -> a.localPath?.let { files?.file(it) } },
+    )
     private val media = MediaSearch(store)
     private val mailSearch = MailSearch(store, search)
     private val mailContacts = MailContacts(store)
@@ -406,6 +416,12 @@ class ApiServer(
                 send(ex, 200, mapOf("thread" to t.id, "messages" to bodies(t)))
             }
             segments.size == 3 && segments[1] == "pictures" -> picture(ex, segments[2], shown)
+            segments.size == 3 && segments[1] == "invites" -> {
+                // An invitation it can't read is none: the message shows as it is, never with an error.
+                val id = segments[2]
+                val m = store.messages(listOf(id)).firstOrNull()?.takeIf { it.account in shown } ?: return send(ex, 404, mapOf("error" to "no such message"))
+                send(ex, 200, mapOf("invite" to runCatching { invites.json(m.id) }.getOrNull()))
+            }
             segments.size == 4 && segments[1] == "attachments" && segments[3] == "content" -> file(ex, segments[2], shown)
             segments.size == 4 && segments[1] == "attachments" && segments[3] == "thumb" -> thumb(ex, segments[2], shown)
             segments.size == 4 && segments[1] == "attachments" && segments[3] == "pages" -> pageCount(ex, segments[2], shown)
@@ -859,16 +875,28 @@ class ApiServer(
         if (!jsonBody(ex)) return send(ex, 415, mapOf("error" to "JSON only"))
         val bytes = ex.requestBody.readNBytes(MAX_SEND_BYTES + 1)
         if (bytes.size > MAX_SEND_BYTES) return send(ex, 413, mapOf("error" to "This message is too large to send."))
-        val request = try {
+        val asked = try {
             json.readValue<SendRequest>(bytes)
         } catch (_: Exception) {
             return send(ex, 400, mapOf("error" to "Not a message Mail can send."))
         }
         // Every send names itself, so a retry of it can't send it twice (OnceOutbox).
-        if (request.sendId == null || !SEND_ID.matches(request.sendId) || request.draft?.let { !DRAFT_ID.matches(it) } == true ||
-            request.attachments.size > MAX_FILES || request.attachments.any { !OutgoingFiles.ID.matches(it) }) {
+        if (asked.sendId == null || !SEND_ID.matches(asked.sendId) || asked.draft?.let { !DRAFT_ID.matches(it) } == true ||
+            asked.attachments.size > MAX_FILES || asked.attachments.any { !OutgoingFiles.ID.matches(it) }) {
             return send(ex, 400, mapOf("error" to "Not a message Mail can send."))
         }
+        // An answer to an invitation: the service writes it, from what the invitation says; the page gives only the choice.
+        if (asked.calendar != null || (asked.invite != null && asked.attachments.isNotEmpty())) return send(ex, 400, mapOf("error" to "Not a message Mail can send."))
+        val answering = asked.invite?.let { choice ->
+            if (Ids.accountOf(choice.message)?.takeIf { it in shown() } == null) return send(ex, 400, mapOf("error" to "That invitation isn't in an account Mail is signed in to."))
+            try {
+                invites.reply(asked, choice)
+            } catch (e: SendRefusedException) {
+                return send(ex, 400, mapOf("error" to e.message))
+            }
+        }
+        val request = answering?.first ?: asked
+        if (request.sendId == null) return send(ex, 400, mapOf("error" to "Not a message Mail can send."))
         // From the account asked for; a reply from the account its message is in; else the first.
         val shown = shown()
         val account = request.account?.let { accounts?.idOf(it) ?: Ids.account(it) }
@@ -885,6 +913,11 @@ class ApiServer(
         val outbox = outboxOf(account) ?: return notNow(503, "Mail isn't connected to $service for ${Ids.emailOf(account)}. Sign in again in Settings.")
         try {
             val sent = outbox.deliver(account, request)
+            // An invitation answered: the answer is kept, by the event, now that it has gone; an earlier try's going counts.
+            answering?.let { (_, kept) ->
+                runCatching { store.saveInviteAnswer(kept) }.onFailure { log("An invitation's answer went and couldn't be kept (${it.javaClass.simpleName})") }
+                return send(ex, 200, if (sent.already) mapOf("id" to sent.id, "already" to true) else mapOf("id" to sent.id))
+            }
             // Changed since the try that went: those words are kept as a draft of their own, to send as a new message.
             if (sent.edited) {
                 val draft = try {

@@ -39,6 +39,10 @@ data class SendRequest(
     val draft: String? = null,
     /** The files on it, in order, by the ids Mail keeps them under ([org.liberationdata.mail.store.OutgoingFiles]). */
     val attachments: List<String> = emptyList(),
+    /** An answer to an invitation (#227): the service writes the message ([org.liberationdata.mail.invites.Invites.reply]). */
+    val invite: org.liberationdata.mail.invites.InviteChoice? = null,
+    /** The iTIP reply's calendar part ([Outgoing]): made by the service for [invite], never taken from the page. */
+    val calendar: String? = null,
 )
 
 /** A request that can't be sent as it is: the message says what to fix, for the person. */
@@ -92,6 +96,7 @@ fun SendRequest.message(
     references = references,
     messageId = messageId,
     files = files,
+    calendar = calendar,
 )
 
 /** The files [SendRequest.attachments] names, as they are kept; refused in words ([SendRefusedException]) when one isn't there as it was. */
@@ -134,6 +139,9 @@ fun interface Outbox {
 
     /** The most bytes of files a message from [account] may have, before they are written as mail; null: not known, or no limit said. */
     fun filesLimit(account: String): Long? = null
+
+    /** [account]'s own addresses, its aliases among them where the provider says: whose invitations it may answer (#227). */
+    fun addresses(account: String): Set<String> = setOf(Ids.emailOf(account).lowercase())
 }
 
 /**
@@ -168,6 +176,17 @@ class GmailOutbox(
     @Volatile private var name: Pair<String, String?>? = null
 
     override fun filesLimit(account: String): Long = FILE_LIMIT
+
+    @Volatile private var aliases: Pair<Long, Set<String>>? = null
+
+    /** The account's address and its send-as aliases, read from Gmail at most every 10 minutes; its address alone if that read fails. */
+    override fun addresses(account: String): Set<String> {
+        val own = Ids.emailOf(account).lowercase()
+        aliases?.takeIf { System.nanoTime() - it.first < Duration.ofMinutes(10).toNanos() }?.let { return it.second + own }
+        val found = runCatching { gmail.sendAsEmails().toSet() }.getOrElse { return setOf(own) }
+        aliases = System.nanoTime() to found
+        return found + own
+    }
 
     override fun send(account: String, request: SendRequest): String {
         val started = System.nanoTime()
@@ -443,6 +462,7 @@ class OnceOutbox(
     private val attempts = outcomes.attempts
 
     override fun filesLimit(account: String): Long? = inner.filesLimit(account)
+    override fun addresses(account: String): Set<String> = inner.addresses(account)
 
     override fun send(account: String, request: SendRequest): String = deliver(account, request).id
 

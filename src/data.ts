@@ -3,6 +3,7 @@
  * captions and tags stand in for what Qwen3-VL 4B would write when the mail arrives; the summaries for
  * what Qwen3 4B would write. Nothing here is real mail.
  */
+import type { Invite } from './invites'
 
 export type MailboxId = 'inbox' | 'drafts' | 'sent' | 'archive' | 'trash'
 
@@ -59,6 +60,8 @@ export interface Named {
 
 export interface Message {
   readonly id: string
+  /** Made-up mail: the meeting invitation it carries, as the service would read it (invites.ts). */
+  readonly invite?: Invite
   readonly from: string
   /**
    * The sender's name as this message gives it, when it differs by message: one address can carry many names
@@ -388,6 +391,47 @@ export const THREADS: readonly Thread[] = [
           'Kai\n-- \nKai Nakamura\nRide captain, Ridgeline Trail Club\n\n' +
           'On Mon 14 Dec 2026 at 1:30 pm, Sam Whitlock wrote:\n> Can we add the junior coaching grant? Ten minutes is plenty.\n>\n> Sam\n>\n' +
           '> On Mon 14 Dec 2026 at 3:30 am, Kai Nakamura <kai@trailclub.example> wrote:\n> > Draft agenda for the AGM, Thursday 7 pm at the clubhouse:\n>>\n>> 1. Treasurer\'s report\n>> 2. Trail fund: new drainage on the Fern Gully descent\n>> 3. Ride captains for next season',
+      },
+    ],
+  },
+  {
+    // A meeting invitation, as Google Calendar sends one: the reader shows its banner, with Accept, Maybe and Decline (#227).
+    id: 't-agm-invite',
+    subject: 'Invitation: Ridgeline AGM @ Thu 17 Dec 2026 7pm - 9pm (AEDT)',
+    mailbox: 'inbox',
+    unread: true,
+    flagged: false,
+    messages: [
+      {
+        id: 'm-agm-invite',
+        from: 'kai',
+        to: [ME, 'sam'],
+        at: ago(3),
+        body:
+          'Kai Nakamura has invited you to an event.\n\nRidgeline AGM\nThursday 17 Dec 2026, 7pm – 9pm (Australian Eastern Daylight Time)\nClubhouse, 12 Ridge Road\n\n' +
+          'Reply for alex@example.com: Yes, No or Maybe.\n\nInvitation from Google Calendar. You are receiving this email because you are an attendee on the event.',
+        invite: {
+          method: 'request',
+          cancelled: false,
+          summary: 'Ridgeline AGM',
+          allDay: false,
+          start: '2026-12-17T08:00:00Z',
+          end: '2026-12-17T10:00:00Z',
+          startLocal: '2026-12-17T19:00',
+          endLocal: '2026-12-17T21:00',
+          zone: 'Australia/Sydney',
+          location: 'Clubhouse, 12 Ridge Road',
+          link: 'https://meet.google.com/abc-defg-hij',
+          organizer: { email: 'kai@trailclub.example', name: 'Kai Nakamura' },
+          recurring: false,
+          guests: 3,
+          me: { email: 'alex@example.com', name: 'Alex Morgan' },
+          answer: null,
+          answeredAt: null,
+          answerable: true,
+          why: null,
+          event: 'agm-2026',
+        },
       },
     ],
   },

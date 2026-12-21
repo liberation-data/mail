@@ -880,6 +880,8 @@ export interface Outgoing {
   readonly draft?: string
   /** Its files, by the service's ids of the files to send (sendFiles.ts), in order. None: left out. */
   readonly attachments?: readonly string[]
+  /** An answer to an invitation (invites.ts): the service writes the message from it; To, Subject and the text are only shown. */
+  readonly invite?: { readonly message: string; readonly answer: 'accepted' | 'tentative' | 'declined' }
 }
 
 /**
