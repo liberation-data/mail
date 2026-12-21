@@ -4,6 +4,7 @@
  * out, and adding another.
  */
 import { useId, useRef, useState } from 'react'
+import type { ClipboardEvent } from 'react'
 import { flushSync } from 'react-dom'
 import { ActionSheet, Alert, Button, PopUpButton, Section, SegmentedControl, Sheet, TextField, Toggle } from '@liberation-data/desk/react'
 import { Icon } from './icons'
@@ -18,6 +19,7 @@ import {
   emptyImapForm,
   IMAP_SERVICES,
   nameChange,
+  pastedAppPassword,
   providerName,
   renameAccount,
   sentAs,
@@ -28,6 +30,7 @@ import {
   suggestContacts,
   useAccounts,
   usePreferences,
+  wholeAddress,
   ZOHO_REGIONS,
 } from './accounts'
 import type { AccountJson, ImapField, ImapForm, ImapService, Preferences, Security } from './accounts'
@@ -153,13 +156,24 @@ export function ImapSheet({ service, again, onDone }: { readonly service: ImapSe
   const info = IMAP_SERVICES[service]
   const helpId = useId()
   const page = appPasswordPage(service, form.region)
-  const submit = async () => {
+  const submit = async (sent: ImapForm = form) => {
     if (busy) return
     setBusy(true)
-    const done = await addImapAccount(form)
+    const done = await addImapAccount(sent)
     setBusy(false)
     if (done.error) setError({ field: done.field ?? null, text: done.error })
     else onDone()
+  }
+  // A password pasted in the provider's own form, tidied, signs in at once once the address is whole, as Add account
+  // would; anything else pasted is left as it is. Only the paste's own text is read, never the clipboard otherwise.
+  const paste = (e: ClipboardEvent<HTMLInputElement>) => {
+    const password = pastedAppPassword(service, e.clipboardData.getData('text/plain'))
+    if (password === null) return
+    // Taken while signing in too, so the browser doesn't add it to the password being tried.
+    e.preventDefault()
+    if (busy) return
+    set('password')(password)
+    if (wholeAddress(form.email)) void submit({ ...form, password })
   }
   // Under a label of its own, as the port beside it is (HIG §6: every field has a visible label).
   const security = (label: string, value: Security, onChange: (v: Security) => void) => (
@@ -219,12 +233,22 @@ export function ImapSheet({ service, again, onDone }: { readonly service: ImapSe
             autoFocus={!email}
           />
         )}
+        {/* Before the password: the button opens the chosen data centre's page, and a pasted password signs in there. */}
+        {service === 'zoho' && (
+          <PopUpButton
+            label="Data centre"
+            value={form.region}
+            onChange={set('region')}
+            options={ZOHO_REGIONS.map(r => ({ value: r.value, label: r.label, description: r.description }))}
+          />
+        )}
         <TextField
           label={service === 'other' ? 'Password' : 'App password'}
           type="password"
           autoComplete="off"
           value={form.password}
           onChange={on('password')}
+          onPaste={paste}
           error={fieldError('password')}
           autoFocus={Boolean(email)}
           // Desk's own description of the field (its error) gives way to ours only while there is no error.
@@ -248,14 +272,6 @@ export function ImapSheet({ service, again, onDone }: { readonly service: ImapSe
             </div>
           )}
         </div>
-        {service === 'zoho' && (
-          <PopUpButton
-            label="Data centre"
-            value={form.region}
-            onChange={set('region')}
-            options={ZOHO_REGIONS.map(r => ({ value: r.value, label: r.label, description: r.description }))}
-          />
-        )}
         {service === 'other' && (
           <>
             <TextField label="IMAP server" placeholder="imap.example.com" spellCheck={false} value={form.imapHost} onChange={on('imapHost')} error={fieldError('imapHost')} />
@@ -271,6 +287,10 @@ export function ImapSheet({ service, again, onDone }: { readonly service: ImapSe
             </div>
           </>
         )}
+        {/* A paste signs in with focus still in the field, so a screen reader hears it start, and a refusal said beside a field. */}
+        <span className="visually-hidden" role="status">
+          {busy ? 'Signing in…' : error && error.field !== null ? error.text : ''}
+        </span>
         {error && error.field === null && (
           <p className="signin-status bad" role="alert">
             {error.text}
