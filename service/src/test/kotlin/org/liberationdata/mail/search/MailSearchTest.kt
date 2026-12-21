@@ -221,6 +221,16 @@ class MailSearchTest {
     }
 
     @Test
+    fun `threads with files, a page at a time - by name and by the words of their messages, each thread once (#285)`() {
+        for (t in 1..40) mail("f$t", "heronfile$t", 10_000L + t, ada, "heron " + "word ".repeat(t % 7), "heron_$t.pdf" to "application/pdf")
+        for ((files, narrow) in listOf(true to Narrow(), false to Narrow(kind = HasFile.PDF))) {
+            val all = search.find(setOf(acct), "heron", narrow, 1000, files = files).map { it.thread.id }
+            assertEquals(40, all.size)
+            assertEquals(all, (0 until 40 step 7).flatMap { search.find(setOf(acct), "heron", narrow, 7, files = files, offset = it).map { f -> f.thread.id } }, "$narrow")
+        }
+    }
+
+    @Test
     fun `a message moved to a conversation of its own is found there`() {
         store.splitOff(Ids.message(acct, "a2"))
         val paid = search.find(setOf(acct), "paid", Narrow(from = setOf(bo)), 50).single()

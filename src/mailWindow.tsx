@@ -292,7 +292,9 @@ export function MailWindow({
     // what is here but not in it (an unread one below the sender's newest 200).
     if (!searchesService || !searchFilters?.topic.length || remote?.filters !== searchFilters || !remote.hits) return localHits
     // The threads as they are now (read since, flagged since), not as they were found; in the Trash since, not at all.
-    const served = remote.hits.map(h => ({ ...h, thread: threads.find(t => t.id === h.thread.id) ?? h.thread })).filter(h => h.thread.mailbox !== 'trash')
+    // By id: the hits grow a page at a time (#285), so not a look through every thread for each.
+    const current = new Map(threads.map(t => [t.id, t]))
+    const served = remote.hits.map(h => ({ ...h, thread: current.get(h.thread.id) ?? h.thread })).filter(h => h.thread.mailbox !== 'trash')
     if (!searchFilters.unread) return served
     // The one being read was no longer unread to the service: it stays, below what the service ranked.
     const reading = (localHits ?? []).filter(h => kept.has(h.thread.id) && !served.some(s => s.thread.id === h.thread.id))
