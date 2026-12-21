@@ -55,6 +55,24 @@ class InvitationTest {
     }
 
     @Test
+    fun `a VTIMEZONE's rules on the days the clocks change, and a southern summer that began the year before`() {
+        fun at(start: String, end: String = start.replaceRange(9, 11, "23")) =
+            read(MadeUpInvites.outlook.replace("20260715T140000", start).replace("20260715T150000", end))?.start?.instant
+        // Central Europe: summer time from 2:00 on the last Sunday of March, back at 3:00 on the last Sunday of October.
+        assertEquals(Instant.parse("2027-03-28T00:30:00Z"), at("20270328T013000"))
+        assertEquals(Instant.parse("2027-03-28T01:30:00Z"), at("20270328T033000"))
+        assertEquals(Instant.parse("2026-10-24T23:30:00Z"), at("20261025T013000"))
+        assertEquals(Instant.parse("2026-10-25T02:30:00Z"), at("20261025T033000"))
+        // Sydney in Outlook's words: daylight time from October, so January is +11, from the onset of the year before.
+        val aus = MadeUpInvites.outlook.replace("W. Europe Standard Time", "AUS Eastern Standard Time")
+            .replace("TZOFFSETFROM:+0200\r\nTZOFFSETTO:+0100\r\nRRULE:FREQ=YEARLY;INTERVAL=1;BYDAY=-1SU;BYMONTH=10", "TZOFFSETFROM:+1100\r\nTZOFFSETTO:+1000\r\nRRULE:FREQ=YEARLY;INTERVAL=1;BYDAY=1SU;BYMONTH=4")
+            .replace("TZOFFSETFROM:+0100\r\nTZOFFSETTO:+0200\r\nRRULE:FREQ=YEARLY;INTERVAL=1;BYDAY=-1SU;BYMONTH=3", "TZOFFSETFROM:+1000\r\nTZOFFSETTO:+1100\r\nRRULE:FREQ=YEARLY;INTERVAL=1;BYDAY=1SU;BYMONTH=10")
+        assertTrue("BYMONTH=4" in aus && "BYDAY=1SU;BYMONTH=10" in aus)
+        assertEquals(Instant.parse("2027-01-13T23:00:00Z"), read(aus.replace("20260715T140000", "20270114T100000").replace("20260715T150000", "20270114T110000"))?.start?.instant)
+        assertEquals(Instant.parse("2026-07-15T04:00:00Z"), read(aus)?.start?.instant)
+    }
+
+    @Test
     fun `Apple's - all day over two days, a quoted name with a comma, a place over two lines`() {
         val i = assertNotNull(read(MadeUpInvites.apple))
         assertTrue(i.allDay)

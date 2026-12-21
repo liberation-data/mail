@@ -81,7 +81,8 @@ class Invites(
     private fun invitationIn(files: List<AttachmentNode>, open: (AttachmentNode) -> Path?): Pair<Invitation?, Boolean> {
         var all = true
         for (a in files.filter(::calendarFile).sortedBy { if (it.mimeType?.lowercase(Locale.ROOT) == "text/calendar") 0 else 1 }.take(4)) {
-            val bytes = runCatching { open(a)?.let(Files::readAllBytes) }.getOrNull()
+            // No more than the reader reads: a file's size may not be known (an IMAP server's), so it isn't trusted.
+            val bytes = runCatching { open(a)?.let { p -> Files.newInputStream(p).use { it.readNBytes(ICalendar.MOST_BYTES + 1) } } }.getOrNull()
             if (bytes == null) { all = false; continue }
             Invitation.read(bytes, here())?.let { return it to true }
         }
