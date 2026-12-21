@@ -345,10 +345,13 @@ export function Compose() {
   // The conversation as the reader showed it: a reply answers its newest message, whichever thread holds it.
   const whole = conversationById(threadId ?? null, mode === 'new' ? null : startFrom)
   const thread = whole && withoutDrafts(whole)
-  const [to, setTo] = useState(() => restored?.message.to ?? kept?.to ?? elsewhere?.to ?? (writeTo || replyRecipients(mode, thread)))
+  // Who a reply goes to (Reply all fills Cc too, #272): worked out once, as the window opens.
+  const [answerTo] = useState(() => replyRecipients(mode, thread))
+  const [to, setTo] = useState(() => restored?.message.to ?? kept?.to ?? elsewhere?.to ?? (writeTo || answerTo.to))
   const [subject, setSubject] = useState(() => restored?.message.subject ?? kept?.subject ?? elsewhere?.subject ?? replySubject(mode, thread))
   // Cc always shows (#269), as in Apple Mail: To, Cc and Subject, and Bcc when wanted.
-  const [cc, setCc] = useState(() => restored?.message.cc ?? kept?.cc ?? elsewhere?.cc ?? '')
+  // A message taken back from the Outbox with no one in Cc keeps none: its Cc was emptied, not never filled.
+  const [cc, setCc] = useState(() => (restored ? (restored.message.cc ?? '') : (kept?.cc ?? elsewhere?.cc ?? answerTo.cc)))
   /*
    * Bcc (#254), as in Apple Mail: its field is hidden until wanted (View › Show Bcc field, its key, or Add Bcc on Cc's
    * label line), and shows whenever the message has Bcc people, so no one is sent to unseen. It can't be hidden
@@ -399,13 +402,15 @@ export function Compose() {
   // The title bar says which message this is, beside New Message, Reply or Forward: with several open, or a draft opened
   // again, the name alone doesn't (HIG §3, a window's note).
   useWindowNote(subject.trim() || undefined)
-  // A Compose window restored at launch opens before the mail has loaded: fill To and Subject once its thread
+  // A Compose window restored at launch opens before the mail has loaded: fill To, Cc and Subject once its thread
   // comes, leaving anything already typed in them.
   const filled = useRef(Boolean(thread || restored || kept || elsewhere))
   useEffect(() => {
     if (!thread || filled.current) return
     filled.current = true
-    setTo(now => now || replyRecipients(mode, thread))
+    const { to: replyTo, cc: replyCc } = replyRecipients(mode, thread)
+    setTo(now => now || replyTo)
+    setCc(now => now || replyCc)
     setSubject(now => now || replySubject(mode, thread))
   }, [thread, mode])
   const [drafting, setDrafting] = useState(false)

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { ME } from './data'
+import { addPeople, ME } from './data'
+import { replyRecipients } from './compose'
 import { draftFromElsewhere } from './drafts'
 import { SOURCE, toThreads } from './source'
 import type { HitJson, MediaJson, ThreadJson, ThreadsJson } from './source'
@@ -25,6 +26,33 @@ const thread = (over: Partial<ThreadJson>): ThreadJson => ({
 describe('the Mail service as a source', () => {
   it('is the made-up mailbox unless asked for', () => {
     expect(SOURCE).toBe('fake')
+  })
+
+  it('gives a message its Reply-To, and Reply all keeps To and Cc apart, none of your addresses in either (#272)', () => {
+    const ada = { email: 'ada@example.org', name: 'Ada' }
+    const bo = { email: 'bo@example.net', name: 'Bo' }
+    const cy = { email: 'cy@example.net', name: null }
+    const alias = { email: 'Me.Too@Example.com', name: 'Me' }
+    const at = '2026-12-15T09:00:00Z'
+    const page = (messages: ThreadJson['messages']) =>
+      toThreads([{ me: 'me@example.com', mine: ['me@example.com', 'me.too@example.com'], threads: [thread({ messages })], next: null }])
+    const asked = (messages: ThreadJson['messages']) => {
+      const { threads, people } = page(messages)
+      addPeople(people)
+      return threads[0]!
+    }
+    // Sent to you and Bo, Cc you (by your other address) and Cy, Reply-To a list.
+    const t = asked([{ id: 'm1', from: ada, to: [{ email: 'me@example.com', name: null }, bo], cc: [alias, cy], replyTo: [{ email: 'List@Example.org', name: null }], at, snippet: 'Ride?', subject: 'Ride', hasAttachments: false }])
+    expect(t.messages[0]!.replyTo).toEqual(['list@example.org'])
+    expect(replyRecipients('replyAll', t)).toEqual({ to: 'list@example.org, bo@example.net', cc: 'cy@example.net' })
+    expect(replyRecipients('reply', t)).toEqual({ to: 'list@example.org', cc: '' })
+    // None: no Reply-To, so the sender.
+    const plain = asked([{ id: 'm1', from: ada, to: [bo], cc: [alias, cy], at, snippet: 'Ride?', subject: 'Ride', hasAttachments: false }])
+    expect(plain.messages[0]).not.toHaveProperty('replyTo')
+    expect(replyRecipients('replyAll', plain)).toEqual({ to: 'ada@example.org, bo@example.net', cc: 'cy@example.net' })
+    // Your own sent message, from your other address: its To and its Cc as they were; one in both stays in To.
+    const own = asked([{ id: 'm1', from: alias, to: [ada, bo], cc: [bo, cy, { email: 'me@example.com', name: null }], at, snippet: 'Ride?', subject: 'Ride', hasAttachments: false }])
+    expect(replyRecipients('replyAll', own)).toEqual({ to: 'ada@example.org, bo@example.net', cc: 'cy@example.net' })
   })
 
   it("gives the UI's threads: the account is ME, people by address, bodies are snippets", () => {

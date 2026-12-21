@@ -274,6 +274,7 @@ class GraphSync(
                 address(n.path("from"))?.let { put("from", it) }
                 addresses(n.path("toRecipients"))?.let { put("to", it) }
                 addresses(n.path("ccRecipients"))?.let { put("cc", it) }
+                addresses(n.path("replyTo"))?.let { put("reply-to", it) }
                 n.path("subject").asText(null)?.let { put("subject", it.replace(Regex("[\r\n]+"), " ")) }
                 sent?.let { put("date", RFC_1123.format(it)) }
                 n.path("internetMessageId").asText(null)?.takeIf { it.isNotBlank() }?.let { put("message-id", it) }

@@ -339,6 +339,57 @@ describe('Compose, in its window', () => {
     expect(outbox.items[0]!.message.to).not.toBe('')
   })
 
+  it('Reply all keeps the Cc people in Cc, in the window, the draft kept and the message sent; Reply leaves Cc empty (#272)', async () => {
+    act(() => mergeThreads([{ ...THREADS[0]!, id: 't-cc', subject: 'Ride', messages: [
+      { id: 'm-cc', from: 'tess', to: ['me', 'priya', 'noah', 'lena'], cc: ['noah', 'lena'], at: '2026-12-19T01:00:00Z', body: 'Saturday?' },
+    ] }]))
+    const plain = open('reply:t-cc')
+    expect([field(plain.form(), 'To').value, field(plain.form(), 'Cc').value]).toEqual([person('tess').email, ''])
+    act(() => desk.close(plain.id))
+    const kept = open('replyAll:t-cc')
+    expect(field(kept.form(), 'To').value).toBe(`${person('tess').email}, ${person('priya').email}`)
+    expect(field(kept.form(), 'Cc').value).toBe(`${person('noah').email}, ${person('lena').email}`)
+    await write(kept.form(), 'In')
+    act(() => desk.close(kept.id))
+    await waitFor(() => expect(drafts.items).toHaveLength(1))
+    expect(drafts.items[0]).toMatchObject({ kind: 'replyAll', to: `${person('tess').email}, ${person('priya').email}`, cc: `${person('noah').email}, ${person('lena').email}` })
+    const again = open(`draft:${drafts.items[0]!.id}`)
+    expect(field(again.form(), 'Cc').value).toBe(`${person('noah').email}, ${person('lena').email}`)
+    fireEvent.submit(again.form())
+    await waitFor(() => expect(outbox.items).toHaveLength(1))
+    expect(outbox.items[0]!.message).toMatchObject({ to: `${person('tess').email}, ${person('priya').email}`, cc: `${person('noah').email}, ${person('lena').email}`, inReplyTo: 'm-cc' })
+    // Its Cc emptied and sent, then taken back with Undo Send: the Cc people stay out.
+    act(() => void reopen(outbox.items[0]!.message.sendId))
+    type(again.form(), 'Cc', '')
+    fireEvent.submit(again.form())
+    await waitFor(() => expect(outbox.items).toHaveLength(1))
+    expect(outbox.items[0]!.message.cc).toBeUndefined()
+    act(() => void reopen(outbox.items[0]!.message.sendId))
+    expect(field(again.form(), 'Cc').value).toBe('')
+    act(() => mergeThreads([], ['t-cc']))
+  })
+
+  it('Reply all opened before its thread has come fills Cc once it does, leaving a Cc already typed (#272)', () => {
+    // Each window's own form: `form()` gives the newest.
+    const blank = open('replyAll:t-late')
+    const blankForm = blank.form()
+    const typed = open('replyAll:t-late2')
+    type(typed.form(), 'Cc', 'zoe@example.org')
+    expect(field(blankForm, 'Cc').value).toBe('')
+    const ride = (id: string) => ({ ...THREADS[0]!, id, subject: 'Ride', messages: [
+      { id: `m-${id}`, from: 'tess', to: ['me', 'priya', 'noah'], cc: ['noah'], at: '2026-12-19T01:00:00Z', body: 'Saturday?' },
+    ] })
+    act(() => mergeThreads([ride('t-late'), ride('t-late2')]))
+    const to = `${person('tess').email}, ${person('priya').email}`
+    expect([field(blankForm, 'To').value, field(blankForm, 'Cc').value]).toEqual([to, person('noah').email])
+    expect([field(typed.form(), 'To').value, field(typed.form(), 'Cc').value]).toEqual([to, 'zoe@example.org'])
+    act(() => {
+      desk.close(blank.id)
+      desk.close(typed.id)
+    })
+    act(() => mergeThreads([], ['t-late', 't-late2']))
+  })
+
   it('Send with no one to send to says so, and leaves the window and its text', async () => {
     const { id, form } = open()
     await write(form(), 'To whom?')

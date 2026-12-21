@@ -114,6 +114,20 @@ class ImapSyncTest {
     }
 
     @Test
+    fun `a message's Reply-To is read with its headers, names, groups and encoded words and all (#272)`() {
+        append("INBOX", message("Rides", id = "rides@example.com").apply {
+            setHeader("Reply-To", "\"Ferri, Bikes\" <Bikes@Ferri.example>, =?UTF-8?Q?J=C3=BCrgen?= <j@example.org>, Team: t@example.net;")
+            saveChanges()
+            setHeader("Message-ID", "<rides@example.com>")
+        })
+        append("INBOX", message("Plain", id = "plain@example.com"), at = 1_700_000_100_000)
+        sync()
+        val nodes = store.messages(store.held(acct).map { it.id }).associateBy { it.subject }
+        assertEquals(listOf("bikes@ferri.example", "j@example.org", "t@example.net"), nodes["Rides"]!!.replyToEmails)
+        assertNull(nodes["Plain"]!!.replyToEmails)
+    }
+
+    @Test
     fun `a reply with References only, and one from a mail app that sends no threading headers, join what they answer`() {
         append("INBOX", message("Plans for the lake", id = "lake@example.com"), at = 1_700_000_000_000)
         append("INBOX", MimeMessage(session).apply {

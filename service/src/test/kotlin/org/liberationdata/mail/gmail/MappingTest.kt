@@ -16,6 +16,7 @@ class MappingTest {
            {"name":"To","value":"me@example.com"},
            {"name":"To","value":"Bo <bo@example.net>"},
            {"name":"Cc","value":"=?UTF-8?Q?J=C3=BCrgen?= <j@example.org>"},
+           {"name":"Reply-To","value":"Bikes <Bikes@Ferri.example>, team@ferri.example"},
            {"name":"Subject","value":"=?UTF-8?B?QmlrZSDinJM=?="},
            {"name":"Date","value":"Tue, 15 Dec 2026 20:30:00 +1100"}]}}
     """.trimIndent()
@@ -38,9 +39,17 @@ class MappingTest {
         assertEquals(listOf("me@example.com", "bo@example.net"), n.toEmails)
         assertEquals(listOf("j@example.org"), n.ccEmails)
         assertEquals(Address("j@example.org", "Jürgen"), p.cc.single())
+        // Where Reply and Reply all send in place of the sender (#272); not one of the message's people.
+        assertEquals(listOf("bikes@ferri.example", "team@ferri.example"), n.replyToEmails)
         assertTrue(n.hasAttachments == true)
         assertEquals(true, n.fetched)
         assertEquals(4, p.people.size)
+    }
+
+    @Test
+    fun `a message without Reply-To has none`() {
+        val n = Mapping.parse(acct, GmailMessage("m1", "t1", listOf("INBOX"), "s", 1, 1, "text/plain", mapOf("from" to "ada@example.org"))).node
+        assertEquals(null, n.replyToEmails)
     }
 
     @Test

@@ -155,53 +155,125 @@ describe('composeRoute', () => {
 })
 
 describe('replyRecipients', () => {
-  const msg = (from: string, to: string[]) => ({ id: from + to.join(), from, to, at: '2026-12-15T09:00:00Z', body: '' })
+  // `to` is everyone it went to, To and Cc together, as the store has it; `cc` says which were Cc.
+  const msg = (from: string, to: string[], cc: string[] = [], replyTo?: string[]) =>
+    ({ id: from + to.join() + cc.join(), from, to: [...to, ...cc], ...(cc.length ? { cc } : {}), ...(replyTo ? { replyTo } : {}), at: '2026-12-15T09:00:00Z', body: '' })
   const of = (...messages: ReturnType<typeof msg>[]) => ({ ...thread, messages }) as unknown as Thread
+  const TESS = 'tess@harbourside.example'
+  const PRIYA = 'priya@northwind.example'
+  const NOAH = 'noah@northwind.example'
+  const LENA = 'lena.vos@example.net'
 
   it('replies to the sender of the newest message', () => {
-    expect(replyRecipients('reply', of(msg('tess', ['me'])))).toBe('tess@harbourside.example')
+    expect(replyRecipients('reply', of(msg('tess', ['me'])))).toEqual({ to: TESS, cc: '' })
   })
 
   it("replies to the other person when the newest message is your own, even one that went only to you", () => {
-    expect(replyRecipients('reply', of(msg('tess', ['me']), msg('me', ['me'])))).toBe('tess@harbourside.example')
+    expect(replyRecipients('reply', of(msg('tess', ['me']), msg('me', ['me'])))).toEqual({ to: TESS, cc: '' })
   })
 
   it('adds everyone the answered message went to for Reply all, never you, each once', () => {
-    const to = replyRecipients('replyAll', of(msg('tess', ['me', 'priya', 'tess'])))
-    expect(to.split(', ')).toEqual(['tess@harbourside.example', expect.stringContaining('@')])
-    expect(to).not.toContain('alex@')
+    expect(replyRecipients('replyAll', of(msg('tess', ['me', 'priya', 'tess'])))).toEqual({ to: `${TESS}, ${PRIYA}`, cc: '' })
+  })
+
+  it('keeps the Cc people in Cc for Reply all: To has the sender and the To people (#272)', () => {
+    expect(replyRecipients('replyAll', of(msg('tess', ['me', 'priya'], ['noah', 'lena'])))).toEqual({ to: `${TESS}, ${PRIYA}`, cc: `${NOAH}, ${LENA}` })
+  })
+
+  it('leaves you out of Cc when you were Cc, and out of To when you were in To (#272)', () => {
+    expect(replyRecipients('replyAll', of(msg('tess', ['priya'], ['me', 'noah'])))).toEqual({ to: `${TESS}, ${PRIYA}`, cc: NOAH })
+    expect(replyRecipients('replyAll', of(msg('tess', ['me'], ['noah'])))).toEqual({ to: TESS, cc: NOAH })
+  })
+
+  it('sends Reply and Reply all to the Reply-To in place of the sender, as RFC 5322 says (#272)', () => {
+    const listed = of(msg('tess', ['me', 'priya'], ['noah'], ['lena']))
+    expect(replyRecipients('replyAll', listed)).toEqual({ to: `${LENA}, ${PRIYA}`, cc: NOAH })
+    expect(replyRecipients('reply', listed)).toEqual({ to: LENA, cc: '' })
+    // Several Reply-To addresses all get it; yours among them doesn't.
+    expect(replyRecipients('reply', of(msg('tess', ['me'], [], ['lena', 'me', 'noah'])))).toEqual({ to: `${LENA}, ${NOAH}`, cc: '' })
+    // A Reply-To of yours alone goes to the sender, for Reply and for Reply all.
+    expect(replyRecipients('reply', of(msg('tess', ['priya'], [], ['me'])))).toEqual({ to: TESS, cc: '' })
+    expect(replyRecipients('replyAll', of(msg('tess', ['priya'], [], ['me'])))).toEqual({ to: `${TESS}, ${PRIYA}`, cc: '' })
+  })
+
+  it('puts no one in both: someone in To and Cc, or the sender Cc\'d too, stays in To (#272)', () => {
+    expect(replyRecipients('replyAll', of(msg('tess', ['priya', 'noah'], ['tess', 'lena'])))).toEqual({ to: `${TESS}, ${PRIYA}, ${NOAH}`, cc: LENA })
+    // Real mail's header says who was in To: one in both its To and its Cc is in To. Its people's ids are their addresses.
+    addPeople([TESS, PRIYA, LENA].map(email => ({ id: email, name: email, email, hue: 0 })))
+    const both = { ...msg(TESS, [PRIYA], [PRIYA, LENA]), to: [PRIYA, LENA], header: { to: [{ email: 'Priya@Northwind.example' }], cc: [{ email: PRIYA }, { email: LENA }] } }
+    expect(replyRecipients('replyAll', of(both))).toEqual({ to: `${TESS}, ${PRIYA}`, cc: LENA })
+    // Two of your own addresses (an alias) are both you: neither is anywhere.
+    expect(replyRecipients('replyAll', of(msg('tess', ['me', 'priya'], ['me'])))).toEqual({ to: `${TESS}, ${PRIYA}`, cc: '' })
   })
 
   it('goes to whoever your newest message went to in a thread of your own', () => {
-    expect(replyRecipients('reply', of(msg('me', ['tess'])))).toBe('tess@harbourside.example')
+    expect(replyRecipients('reply', of(msg('me', ['tess'])))).toEqual({ to: TESS, cc: '' })
   })
 
-  it('leaves To empty for a forward, a new message, or no thread', () => {
-    expect(replyRecipients('forward', of(msg('tess', ['me'])))).toBe('')
-    expect(replyRecipients('new', of(msg('tess', ['me'])))).toBe('')
-    expect(replyRecipients('reply', null)).toBe('')
+  it('replies all to your own sent message with its To in To and its Cc in Cc; plain Reply as before, all in To (#272)', () => {
+    const own = of(msg('me', ['tess', 'priya'], ['noah']))
+    expect(replyRecipients('replyAll', own)).toEqual({ to: `${TESS}, ${PRIYA}`, cc: NOAH })
+    expect(replyRecipients('reply', own)).toEqual({ to: `${TESS}, ${PRIYA}, ${NOAH}`, cc: '' })
+  })
+
+  it('leaves To and Cc empty for a forward, a new message, or no thread', () => {
+    const none = { to: '', cc: '' }
+    expect(replyRecipients('forward', of(msg('tess', ['me'], ['noah'])))).toEqual(none)
+    expect(replyRecipients('new', of(msg('tess', ['me'])))).toEqual(none)
+    expect(replyRecipients('reply', null)).toEqual(none)
+    expect(replyRecipients('replyAll', null)).toEqual(none)
+  })
+
+  // Every case, Reply and Reply all, as Apple Mail answers it: [what, thread, Reply, Reply all] (To, Cc). One in both
+  // To and Cc needs real mail's header to say so: above.
+  const cases: [string, ReturnType<typeof msg>[], [string, string], [string, string]][] = [
+    ['you in To', [msg('tess', ['me', 'priya'], ['noah'])], [TESS, ''], [`${TESS}, ${PRIYA}`, NOAH]],
+    ['you in Cc', [msg('tess', ['priya'], ['me', 'noah'])], [TESS, ''], [`${TESS}, ${PRIYA}`, NOAH]],
+    ['you in both', [msg('tess', ['me', 'priya'], ['me'])], [TESS, ''], [`${TESS}, ${PRIYA}`, '']],
+    ['you in neither (Bcc)', [msg('tess', ['priya'], ['noah'])], [TESS, ''], [`${TESS}, ${PRIYA}`, NOAH]],
+    ['someone twice in To', [msg('tess', ['priya', 'me', 'priya'])], [TESS, ''], [`${TESS}, ${PRIYA}`, '']],
+    ['the sender Cc\'d to themselves', [msg('tess', ['me'], ['tess'])], [TESS, ''], [TESS, '']],
+    ['Reply-To someone else', [msg('tess', ['me', 'priya'], ['noah'], ['lena'])], [LENA, ''], [`${LENA}, ${PRIYA}`, NOAH]],
+    ['Reply-To only you', [msg('tess', ['me', 'priya'], ['noah'], ['me'])], [TESS, ''], [`${TESS}, ${PRIYA}`, NOAH]],
+    ['Reply-To you and another', [msg('tess', ['me'], [], ['me', 'lena'])], [LENA, ''], [LENA, '']],
+    ['Reply-To the sender', [msg('tess', ['me'], ['noah'], ['tess'])], [TESS, ''], [TESS, NOAH]],
+    ['Reply-To someone in Cc', [msg('tess', ['me'], ['noah'], ['noah'])], [NOAH, ''], [NOAH, '']],
+    ['Reply-To someone in To', [msg('tess', ['me', 'priya'], [], ['priya'])], [PRIYA, ''], [PRIYA, '']],
+    ['Reply-To twice', [msg('tess', ['me'], [], ['lena', 'lena'])], [LENA, ''], [LENA, '']],
+    ['your later reply adding people', [msg('tess', ['me']), msg('me', ['tess', 'priya'], ['noah'])], [TESS, ''], [`${TESS}, ${PRIYA}`, NOAH]],
+    ['your later reply to a Reply-To', [msg('tess', ['me'], [], ['lena']), msg('me', ['lena'], ['noah'])], [LENA, ''], [LENA, NOAH]],
+    ['your later reply moving one from Cc to To', [msg('tess', ['me'], ['priya']), msg('me', ['tess', 'priya'])], [TESS, ''], [`${TESS}, ${PRIYA}`, '']],
+    ['a thread of your own', [msg('me', ['tess'], ['noah'])], [`${TESS}, ${NOAH}`, ''], [TESS, NOAH]],
+    ['a thread of your own, to you only', [msg('me', ['me'])], ['', ''], ['', '']],
+  ]
+  it.each(cases)('%s', (_, messages, [replyTo, replyCc], [allTo, allCc]) => {
+    expect(replyRecipients('reply', of(...messages))).toEqual({ to: replyTo, cc: replyCc })
+    expect(replyRecipients('replyAll', of(...messages))).toEqual({ to: allTo, cc: allCc })
   })
 })
 
 describe('replyRecipients on real mail', () => {
-  const msg = (from: string, to: string[]) => ({ id: from + to.join(), from, to, at: '2026-12-15T09:00:00Z', body: '' })
+  const msg = (from: string, to: string[], cc: string[] = []) => ({ id: from + to.join(), from, to: [...to, ...cc], ...(cc.length ? { cc } : {}), at: '2026-12-15T09:00:00Z', body: '' })
   const of = (...messages: ReturnType<typeof msg>[]) => ({ ...thread, messages }) as unknown as Thread
   addPeople([{ id: 'unknown', name: 'Unknown sender', email: '', hue: 0 }])
 
   it('leaves To empty when the newest message from someone else has no address, rather than answering an older one', () => {
-    expect(replyRecipients('reply', of(msg('tess', ['me']), msg('unknown', ['me'])))).toBe('')
+    expect(replyRecipients('reply', of(msg('tess', ['me']), msg('unknown', ['me'])))).toEqual({ to: '', cc: '' })
   })
 
   it('leaves To empty in a thread of your own messages that named no one', () => {
-    expect(replyRecipients('reply', of(msg('me', ['me']), msg('me', ['me'])))).toBe('')
-    expect(replyRecipients('replyAll', of(msg('me', ['me'])))).toBe('')
+    expect(replyRecipients('reply', of(msg('me', ['me']), msg('me', ['me'])))).toEqual({ to: '', cc: '' })
+    expect(replyRecipients('replyAll', of(msg('me', ['me'])))).toEqual({ to: '', cc: '' })
   })
 
-  it('keeps, for Reply all, the people your own later message added', () => {
-    expect(replyRecipients('replyAll', of(msg('tess', ['me']), msg('me', ['tess', 'priya'])))).toBe(
-      'tess@harbourside.example, priya@northwind.example',
-    )
-    expect(replyRecipients('reply', of(msg('tess', ['me']), msg('me', ['tess', 'priya'])))).toBe('tess@harbourside.example')
+  it('keeps, for Reply all, the people your own later message added, in To or Cc as it had them', () => {
+    expect(replyRecipients('replyAll', of(msg('tess', ['me']), msg('me', ['tess', 'priya'])))).toEqual({
+      to: 'tess@harbourside.example, priya@northwind.example', cc: '',
+    })
+    expect(replyRecipients('replyAll', of(msg('tess', ['me'], ['priya']), msg('me', ['tess', 'priya'], ['noah'])))).toEqual({
+      to: 'tess@harbourside.example, priya@northwind.example', cc: 'noah@northwind.example',
+    })
+    expect(replyRecipients('reply', of(msg('tess', ['me']), msg('me', ['tess', 'priya'])))).toEqual({ to: 'tess@harbourside.example', cc: '' })
   })
 })
 

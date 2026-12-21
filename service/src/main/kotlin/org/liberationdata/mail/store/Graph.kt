@@ -102,6 +102,8 @@ data class MessageNode(
     val fromName: String? = null,
     val toEmails: List<String>? = null,
     val ccEmails: List<String>? = null,
+    /** Its Reply-To addresses, where a reply goes in place of the sender: null with none (or mail stored before Mail read it). */
+    val replyToEmails: List<String>? = null,
     /** The top MIME type. */
     val mimeType: String? = null,
     /**

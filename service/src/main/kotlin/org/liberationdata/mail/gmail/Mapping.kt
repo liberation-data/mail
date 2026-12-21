@@ -52,6 +52,7 @@ object Mapping {
         val from = Headers.addresses(m.headers["from"]).firstOrNull()
         val to = Headers.addresses(m.headers["to"])
         val cc = Headers.addresses(m.headers["cc"])
+        val replyTo = Headers.addresses(m.headers["reply-to"])
         val node = MessageNode(
             id = Ids.message(account, m.id),
             account = account,
@@ -69,6 +70,7 @@ object Mapping {
             fromName = from?.name,
             toEmails = to.map { it.email },
             ccEmails = cc.map { it.email },
+            replyToEmails = replyTo.map { it.email }.ifEmpty { null },
             mimeType = m.mimeType,
             hasAttachments = m.mimeType.equals("multipart/mixed", ignoreCase = true),
             dmarcDomain = dmarcDomain(account, m, from),
