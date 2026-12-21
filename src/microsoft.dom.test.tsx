@@ -40,15 +40,17 @@ describe('Microsoft accounts in Settings', () => {
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Outlook.com or Microsoft 365' }))
     await waitFor(() => expect(started).toEqual([undefined]))
     await screen.findByText('Finish signing in in your browser. Mail is waiting for Microsoft.')
-    expect(document.body.textContent).toContain('Mail reads Microsoft accounts’ mail, but can’t send from them or change their mail yet.')
+    expect(document.body.textContent).toContain('Gmail, Outlook.com, Microsoft 365, Zoho Mail, iCloud Mail and other IMAP accounts.')
     expect(document.body.textContent).not.toContain('Microsoft accounts can’t be added yet.')
   })
 
-  it('shows a Microsoft account as Outlook, read only, with no name to send as, and Sign in again through Microsoft', async () => {
+  it('shows a Microsoft account as Outlook, with a name to send as, and Sign in again through Microsoft', async () => {
     accounts = [{ id: 'microsoft:ada@example.org', email: 'ada@example.org', name: null, state: 'refused', provider: 'microsoft', contacts: null }]
     await open()
-    await screen.findByText('Outlook. Mail reads this account’s mail, but can’t send from it or change its mail yet.')
-    expect(screen.queryByRole('switch', { name: 'Use a different name for this account' })).toBeNull()
+    await screen.findByText('Outlook')
+    expect(screen.getByRole('switch', { name: 'Use a different name for this account' })).toBeTruthy()
+    expect(document.body.textContent).toContain('Sent with the address alone.')
+    expect(document.body.textContent).not.toContain('can’t send')
     expect(document.body.textContent).toContain('Microsoft no longer accepts Mail’s sign-in, so no new mail comes in. Sign in again.')
     fireEvent.click(screen.getByRole('button', { name: 'Sign in again…' }))
     await waitFor(() => expect(started).toEqual(['ada@example.org']))

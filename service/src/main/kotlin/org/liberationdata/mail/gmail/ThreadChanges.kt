@@ -9,8 +9,8 @@ import org.liberationdata.mail.store.MailStore
  * - [unread]: false marks every message read; true marks the latest unread (not a draft), as Gmail's own Mark as
  *   Unread does.
  * - [flagged]: true stars the latest message (not a draft); false unstars every one.
- * - [mailbox]: `inbox`, `archive` or `trash`. Out of the Trash, the thread gets back the labels it had, then goes
- *   where asked.
+ * - [mailbox]: `inbox`, `archive`, `trash` or `spam` (junk). Out of the Trash, the thread gets back the labels it had,
+ *   then goes where asked; out of Spam (not junk), it loses that label and goes where asked.
  * - [quiet]: `none` takes it out of Quiet (Gmail's Primary category); `newsletter` or `notification` puts it back
  *   (Promotions, or Updates).
  */
@@ -28,7 +28,7 @@ data class ThreadChange(
     val isEmpty: Boolean get() = unread == null && flagged == null && mailbox == null && quiet == null
 
     companion object {
-        val MAILBOXES = setOf("inbox", "archive", "trash")
+        val MAILBOXES = setOf("inbox", "archive", "trash", "spam")
         val QUIET = setOf("none", "newsletter", "notification")
     }
 }
@@ -69,12 +69,14 @@ class ThreadChanges(private val store: MailStore, private val gmail: GmailClient
         try {
             when (change.mailbox) {
                 "trash" -> if (split) messages.forEach { gmail.trashMessage(it.providerId, deadline) } else gmail.trashThread(t, deadline)
+                "spam" -> modify(add = listOf(Gmail.SPAM), remove = listOf(Gmail.INBOX))
                 "inbox", "archive" -> {
                     if (thread.mailbox == "trash") {
                         if (split) messages.filter { Gmail.TRASH in it.labelIds.orEmpty() }.forEach { gmail.untrashMessage(it.providerId, deadline) }
                         else gmail.untrashThread(t, deadline)
                     }
-                    if (change.mailbox == "inbox") modify(add = listOf(Gmail.INBOX)) else modify(remove = listOf(Gmail.INBOX))
+                    val notJunk = if (messages.any { Gmail.SPAM in it.labelIds.orEmpty() }) listOf(Gmail.SPAM) else emptyList()
+                    if (change.mailbox == "inbox") modify(add = listOf(Gmail.INBOX), remove = notJunk) else modify(remove = listOf(Gmail.INBOX) + notJunk)
                 }
             }
             when (change.unread) {

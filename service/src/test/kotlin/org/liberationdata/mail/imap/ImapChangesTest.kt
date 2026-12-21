@@ -183,6 +183,22 @@ class ImapChangesTest {
     }
 
     @Test
+    fun `junk moves to the Junk folder, and not junk (its Undo) back to the Inbox`() {
+        folder("Junk")
+        append("INBOX", message("Offer"))
+        sync()
+        val t = thread("Offer")
+        changes().apply(t.id, ThreadChange(mailbox = "spam"))
+        assertEquals(setOf("Offer"), subjects("Junk"))
+        assertEquals("spam", store.thread(t.id)!!.mailbox)
+        changes().apply(t.id, ThreadChange(mailbox = "inbox"))
+        assertEquals(setOf("Offer"), subjects("INBOX"))
+        assertEquals("inbox", store.thread(t.id)!!.mailbox)
+        sync()
+        assertEquals(t.id, only().id)
+    }
+
+    @Test
     fun `a sent message out of the Trash (Undo asks for archive) goes back to Sent`() {
         folder("Trash")
         folder("Archive")

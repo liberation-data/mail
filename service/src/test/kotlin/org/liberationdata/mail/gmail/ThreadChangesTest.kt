@@ -115,6 +115,21 @@ class ThreadChangesTest {
     }
 
     @Test
+    fun `junk takes it out of the Inbox into Spam, and not junk (its Undo) brings it back`() {
+        changes().apply(thread, ThreadChange(mailbox = "spam"))
+        assertTrue(gmail.values.all { "SPAM" in it && "INBOX" !in it })
+        assertEquals("spam", shown().mailbox)
+        changes().apply(thread, ThreadChange(mailbox = "inbox"))
+        assertTrue(gmail.values.all { "INBOX" in it && "SPAM" !in it })
+        assertEquals("inbox", shown().mailbox)
+        // Archived from Spam: out of Spam too, not left there.
+        changes().apply(thread, ThreadChange(mailbox = "spam"))
+        changes().apply(thread, ThreadChange(mailbox = "archive"))
+        assertTrue(gmail.values.all { "INBOX" !in it && "SPAM" !in it })
+        assertEquals("archive", shown().mailbox)
+    }
+
+    @Test
     fun `a flag stars the latest message, and unflagging unstars every one`() {
         gmail.getValue("gm1").add("STARRED")
         changes().apply(thread, ThreadChange(flagged = true))

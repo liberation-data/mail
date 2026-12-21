@@ -1,0 +1,344 @@
+package org.liberationdata.mail.graph
+
+import com.fasterxml.jackson.databind.node.ObjectNode
+import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
+import org.liberationdata.mail.gmail.ChangeFailedException
+import org.liberationdata.mail.gmail.Ids
+import org.liberationdata.mail.gmail.OAuthToken
+import org.liberationdata.mail.gmail.ThreadChange
+import org.liberationdata.mail.gmail.TokenStore
+import org.liberationdata.mail.store.Gmail
+import org.liberationdata.mail.store.MailStore
+import java.nio.file.Files
+import java.time.Instant
+import kotlin.io.path.deleteRecursively
+import kotlin.test.AfterTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
+
+/** Actions on a Microsoft account (#217) and their Undo, against a made-up Graph: nothing here reaches Microsoft. */
+class GraphChangesTest {
+    private val ms = FakeMicrosoft()
+    private val dir = Files.createTempDirectory("graph-changes-test")
+    private val store = MailStore(dir.resolve("mail.db"))
+    private val email = ms.email
+    private val acct = Ids.account(email, "microsoft")
+    private val json = jacksonObjectMapper()
+
+    private class Kept(var node: ObjectNode?) : TokenStore {
+        override fun read() = node?.deepCopy()
+        override fun write(node: ObjectNode) {
+            this.node = node.deepCopy()
+        }
+        override fun describe() = "the test's token"
+    }
+
+    private val token = OAuthToken(
+        Kept(json.createObjectNode().put("refresh_token", "rt-0").put("token_uri", "${ms.root}/common/oauth2/v2.0/token").put("client_id", "00000000-0000-0000-0000-000000000001").put("account", email)),
+        keepAccess = false,
+    )
+    private val logged = mutableListOf<String>()
+    private val graph = GraphClient(token, base = ms.base, log = { logged += it }, maxAttempts = 2)
+    private var syncs = 0
+    private val changes = GraphChanges(graph, store, acct, log = { logged += it }, syncSoon = { syncs++ })
+
+    @OptIn(kotlin.io.path.ExperimentalPathApi::class)
+    @AfterTest
+    fun stop() {
+        ms.close()
+        store.close()
+        dir.deleteRecursively()
+    }
+
+    private fun sync() = GraphSync(graph, store, email, log = { logged += it }).run()
+
+    private fun msg(id: String, folder: String = "F-INBOX", minute: Long = id.filter(Char::isDigit).toLong(), read: Boolean = false, conversation: String = "c-1", from: String = "tess@example.com") =
+        FakeMicrosoft.Msg(id, folder, "Subject $id", Instant.parse("2026-12-01T00:00:00Z").plusSeconds(minute * 60), isRead = read, conversation = conversation, from = from)
+
+    private fun labels(id: String): Set<String> = store.held(acct).first { it.providerId == id }.labelIds
+    private fun thread(id: String = "m1") = store.messages(listOf(Ids.message(acct, id))).single().threadId
+    private fun apply(change: ThreadChange, t: String = thread(), within: Long = 20_000) = changes.apply(t, change, System.nanoTime() + within * 1_000_000)
+    private fun moves() = ms.requests.count { it.endsWith("/move") }
+
+    /** A conversation of two unread messages in the Inbox, synced. */
+    private fun two() {
+        ms.deliver(msg("m1"))
+        ms.deliver(msg("m2"))
+        sync()
+    }
+
+    @Test
+    fun `read marks every message read, and its Undo marks the latest unread, as Gmail does`() {
+        two()
+        apply(ThreadChange(unread = false))
+        assertTrue(ms.messages.values.all { it.isRead })
+        assertEquals(setOf(Gmail.INBOX), labels("m1"))
+        assertEquals(setOf(Gmail.INBOX), labels("m2"))
+        apply(ThreadChange(unread = true))
+        assertTrue(ms.messages.getValue("m1").isRead)
+        assertFalse(ms.messages.getValue("m2").isRead)
+        assertEquals(setOf(Gmail.INBOX, Gmail.UNREAD), labels("m2"))
+        // PATCHes, each with immutable ids asked for (the fake turns away any that doesn't).
+        assertEquals(3, ms.requests.count { it.startsWith("PATCH /me/messages/") })
+        // The next sync agrees.
+        sync()
+        assertEquals(setOf(Gmail.INBOX, Gmail.UNREAD), labels("m2"))
+        assertEquals(setOf(Gmail.INBOX), labels("m1"))
+    }
+
+    @Test
+    fun `flag flags the latest, and its Undo unflags every one`() {
+        two()
+        apply(ThreadChange(flagged = true))
+        assertTrue(ms.messages.getValue("m2").flagged)
+        assertFalse(ms.messages.getValue("m1").flagged)
+        assertTrue(Gmail.STARRED in labels("m2"))
+        apply(ThreadChange(flagged = false))
+        assertTrue(ms.messages.values.none { it.flagged })
+        assertFalse(Gmail.STARRED in labels("m2"))
+    }
+
+    @Test
+    fun `archive moves to Archive under the same id, the conversation stays, and its Undo moves it back`() {
+        two()
+        val before = store.messages(listOf(Ids.message(acct, "m1"))).single()
+        apply(ThreadChange(mailbox = "archive"))
+        assertEquals(setOf("F-ARCHIVE"), ms.messages.values.map { it.folder }.toSet())
+        // To Graph's well-known name, as the move asked.
+        assertEquals(2, moves())
+        val after = store.messages(listOf(Ids.message(acct, "m1"))).single()
+        assertEquals(before.id, after.id)
+        assertEquals(before.threadId, after.threadId)
+        assertEquals("m1", after.providerId)
+        assertEquals(setOf(Gmail.UNREAD), labels("m1"))
+        assertEquals("archive", store.thread(before.threadId)!!.mailbox)
+        // The sync sees nothing new: the same ids, where the store has them already.
+        sync()
+        assertEquals(setOf("m1", "m2"), store.held(acct).map { it.providerId }.toSet())
+        assertEquals(setOf(Gmail.UNREAD), labels("m1"))
+
+        apply(ThreadChange(mailbox = "inbox"))
+        assertEquals(setOf("F-INBOX"), ms.messages.values.map { it.folder }.toSet())
+        assertEquals(setOf(Gmail.INBOX, Gmail.UNREAD), labels("m2"))
+        assertEquals(before.threadId, store.messages(listOf(Ids.message(acct, "m2"))).single().threadId)
+    }
+
+    @Test
+    fun `trash moves to Deleted Items, and its Undo brings it back where it was`() {
+        two()
+        apply(ThreadChange(mailbox = "trash"))
+        assertEquals(setOf("F-TRASH"), ms.messages.values.map { it.folder }.toSet())
+        assertEquals(setOf(Gmail.TRASH, Gmail.UNREAD), labels("m1"))
+        apply(ThreadChange(mailbox = "inbox"))
+        assertEquals(setOf("F-INBOX"), ms.messages.values.map { it.folder }.toSet())
+
+        // Archived, then trashed: Undo of Trash archives it again.
+        apply(ThreadChange(mailbox = "archive"))
+        apply(ThreadChange(mailbox = "trash"))
+        apply(ThreadChange(mailbox = "archive"))
+        assertEquals(setOf("F-ARCHIVE"), ms.messages.values.map { it.folder }.toSet())
+    }
+
+    @Test
+    fun `out of Deleted Items, mail the account sent goes back to Sent Items and a draft to Drafts`() {
+        ms.deliver(msg("m1"))
+        ms.deliver(msg("m2", from = email))
+        ms.deliver(msg("m3", from = email).apply { isDraft = true })
+        sync()
+        apply(ThreadChange(mailbox = "trash"))
+        apply(ThreadChange(mailbox = "archive"))
+        assertEquals("F-ARCHIVE", ms.messages.getValue("m1").folder)
+        assertEquals("F-SENT", ms.messages.getValue("m2").folder)
+        assertEquals("F-DRAFTS", ms.messages.getValue("m3").folder)
+    }
+
+    @Test
+    fun `junk moves to Junk Email, and not junk (its Undo) back to the Inbox`() {
+        two()
+        apply(ThreadChange(mailbox = "spam"))
+        assertEquals(setOf("F-JUNK"), ms.messages.values.map { it.folder }.toSet())
+        assertEquals(setOf(Gmail.SPAM, Gmail.UNREAD), labels("m1"))
+        assertEquals("spam", store.thread(thread())!!.mailbox)
+        apply(ThreadChange(mailbox = "inbox"))
+        assertEquals(setOf("F-INBOX"), ms.messages.values.map { it.folder }.toSet())
+        assertEquals(setOf(Gmail.INBOX, Gmail.UNREAD), labels("m1"))
+    }
+
+    @Test
+    fun `a move answered with another id moves the stored message to it in place, its conversation kept`() {
+        ms.deliver(msg("m1"))
+        sync()
+        val before = store.messages(listOf(Ids.message(acct, "m1"))).single()
+        ms.moveGivesNewId = true
+        apply(ThreadChange(mailbox = "archive"))
+        val after = store.messages(listOf(before.id)).single()
+        assertEquals("m1-moved", after.providerId)
+        assertEquals(before.threadId, after.threadId)
+        assertEquals(setOf(Gmail.UNREAD), labels("m1-moved"))
+    }
+
+    @Test
+    fun `offline, a change fails in words and changes nothing here, and online again it is made`() {
+        two()
+        ms.offline()
+        val e = assertFailsWith<ChangeFailedException> { apply(ThreadChange(mailbox = "archive"), within = 10_000) }
+        assertEquals(GraphChanges.OFFLINE, e.message)
+        assertEquals(setOf(Gmail.INBOX, Gmail.UNREAD), labels("m1"))
+        val read = assertFailsWith<ChangeFailedException> { apply(ThreadChange(unread = false), within = 10_000) }
+        assertEquals(GraphChanges.OFFLINE, read.message)
+        assertTrue(Gmail.UNREAD in labels("m2"))
+        assertTrue(syncs > 0)
+        ms.online()
+        graph.retryNow()
+        apply(ThreadChange(mailbox = "archive"))
+        apply(ThreadChange(unread = false))
+        assertEquals(setOf("F-ARCHIVE"), ms.messages.values.map { it.folder }.toSet())
+        assertTrue(ms.messages.values.all { it.isRead })
+        assertEquals(emptySet(), labels("m1"))
+    }
+
+    @Test
+    fun `a 429 during a move is waited out as Graph asks, and the message is moved once`() {
+        ms.deliver(msg("m1"))
+        sync()
+        ms.fail = FakeMicrosoft.Fail.THROTTLE
+        ms.failOnly = "/move"
+        ms.retryAfter = "1"
+        ms.failWrites.set(1)
+        val started = System.nanoTime()
+        apply(ThreadChange(mailbox = "archive"))
+        assertTrue(System.nanoTime() - started >= 900_000_000L, "waited for Retry-After")
+        assertEquals(2, moves())
+        assertEquals("F-ARCHIVE", ms.messages.getValue("m1").folder)
+        assertEquals(emptySet<String>() + Gmail.UNREAD, labels("m1"))
+    }
+
+    @Test
+    fun `a 429 longer than the window waits is too slow, and nothing is moved`() {
+        ms.deliver(msg("m1"))
+        sync()
+        ms.fail = FakeMicrosoft.Fail.THROTTLE
+        ms.failOnly = "/move"
+        ms.retryAfter = "30"
+        ms.failWrites.set(1)
+        val e = assertFailsWith<ChangeFailedException> { apply(ThreadChange(mailbox = "archive"), within = 3_000) }
+        assertEquals(GraphChanges.TOO_SLOW, e.message)
+        assertEquals("F-INBOX", ms.messages.getValue("m1").folder)
+        assertEquals(setOf(Gmail.INBOX, Gmail.UNREAD), labels("m1"))
+    }
+
+    @Test
+    fun `a move whose answer was lost is looked for, not made twice, and one lost on its way is made again`() {
+        ms.deliver(msg("m1"))
+        ms.deliver(msg("m2", conversation = "c-2"))
+        sync()
+        // Made, its answer lost: found in Archive, so it isn't asked again.
+        ms.fail = FakeMicrosoft.Fail.DROP
+        ms.failOnly = "/move"
+        ms.failWrites.set(1)
+        apply(ThreadChange(mailbox = "archive"))
+        assertEquals(1, moves())
+        assertEquals("F-ARCHIVE", ms.messages.getValue("m1").folder)
+        assertEquals(setOf(Gmail.UNREAD), labels("m1"))
+
+        // Answered 500 after it was made: the same.
+        ms.fail = FakeMicrosoft.Fail.ERROR
+        ms.failWrites.set(1)
+        apply(ThreadChange(mailbox = "inbox"))
+        assertEquals(2, moves())
+        assertEquals("F-INBOX", ms.messages.getValue("m1").folder)
+
+        // Lost before Graph had it: still in the Inbox, so it is asked again, once.
+        ms.fail = FakeMicrosoft.Fail.LOST
+        ms.failWrites.set(1)
+        apply(ThreadChange(mailbox = "trash"), thread("m2"))
+        assertEquals(4, moves())
+        assertEquals("F-TRASH", ms.messages.getValue("m2").folder)
+        assertEquals(setOf(Gmail.TRASH, Gmail.UNREAD), labels("m2"))
+    }
+
+    @Test
+    fun `a move whose answer was lost and whose look fails too is told as maybe made, never as not made`() {
+        ms.deliver(msg("m1"))
+        sync()
+        ms.fail = FakeMicrosoft.Fail.DROP
+        ms.failOnly = "/move"
+        ms.failWrites.set(1)
+        ms.throttleLookups = true
+        val e = assertFailsWith<ChangeFailedException> { apply(ThreadChange(mailbox = "archive")) }
+        assertTrue("can't tell whether the change was made" in e.message.orEmpty(), e.message)
+        assertEquals(1, moves())
+        assertEquals("F-ARCHIVE", ms.messages.getValue("m1").folder)
+        assertTrue(syncs > 0)
+    }
+
+    @Test
+    fun `a message new to a folder's page, changed by Mail after the page was asked for, keeps the change`() {
+        ms.deliver(msg("m1", folder = "F-ARCHIVE"))
+        sync()
+        val paged = GraphClient(token, base = ms.base, pageSize = 1)
+        val pagedChanges = GraphChanges(paged, store, acct)
+        // Moved to the Inbox in Outlook: the Inbox's next page lists it, new to that folder here.
+        ms.move("m1", "F-INBOX")
+        var pages = 0
+        var afterInbox: Set<String>? = null
+        // The Inbox's page is read (m1 there), then Mail moves it to the Trash before that page is stored.
+        ms.beforeAnswer = {
+            pages++
+            if (pages == 1) pagedChanges.apply(thread(), ThreadChange(mailbox = "trash"), null)
+            if (pages == 2) afterInbox = labels("m1")
+        }
+        GraphSync(paged, store, email).run()
+        assertEquals("F-TRASH", ms.messages.getValue("m1").folder)
+        assertEquals(setOf(Gmail.TRASH, Gmail.UNREAD), afterInbox)
+        assertEquals(setOf(Gmail.TRASH, Gmail.UNREAD), labels("m1"))
+    }
+
+    @Test
+    fun `a message gone at Graph is said so, and the sync is asked to look, and Quiet is refused in words`() {
+        two()
+        ms.quietly { ms.delete("m2") }
+        val e = assertFailsWith<ChangeFailedException> { apply(ThreadChange(mailbox = "archive")) }
+        assertTrue("isn't where Mail last saw it in Outlook" in e.message.orEmpty())
+        assertTrue(syncs > 0)
+        assertEquals("F-ARCHIVE", ms.messages.getValue("m1").folder)
+        val quiet = assertFailsWith<ChangeFailedException> { apply(ThreadChange(quiet = "newsletter")) }
+        assertEquals(GraphChanges.NO_QUIET, quiet.message)
+        // Out of Quiet is nothing to do.
+        apply(ThreadChange(quiet = "none"))
+    }
+
+    @Test
+    fun `an account without an Archive says so before anything is changed`() {
+        two()
+        ms.folders.remove("archive")
+        store.folders(acct).firstOrNull { it.role == "archive" }?.let { store.deleteFolder(it.id) }
+        val e = assertFailsWith<ChangeFailedException> { apply(ThreadChange(mailbox = "archive", unread = false)) }
+        assertTrue("no Archive folder" in e.message.orEmpty())
+        assertEquals(0, moves())
+        assertTrue(ms.messages.values.none { it.isRead })
+    }
+
+    @Test
+    fun `a change made while a sync page is on its way, the page read before it doesn't put the old state back`() {
+        two()
+        val paged = GraphClient(token, base = ms.base, pageSize = 1)
+        val pagedChanges = GraphChanges(paged, store, acct)
+        ms.read("m1", read = false)
+        ms.read("m2", read = false)
+        var made = false
+        // The first page is read (m1 unread), then the change is made before it is stored.
+        ms.beforeAnswer = { offset -> if (offset == 0 && !made) { made = true; pagedChanges.apply(thread(), ThreadChange(unread = false), null) } }
+        GraphSync(paged, store, email).run()
+        assertTrue(made)
+        assertEquals(setOf(Gmail.INBOX), labels("m1"))
+        assertEquals(setOf(Gmail.INBOX), labels("m2"))
+        // The next round's page says it as it is.
+        ms.beforeAnswer = {}
+        GraphSync(paged, store, email).run()
+        assertEquals(setOf(Gmail.INBOX), labels("m1"))
+    }
+}

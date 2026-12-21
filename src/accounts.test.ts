@@ -438,7 +438,7 @@ describe('making an app password', () => {
   })
 })
 
-/* A Microsoft account (#217): read only for now, signed in through Microsoft's page. */
+/* A Microsoft account (#217): signed in through Microsoft's page, sent from and changed like the others. */
 describe('a Microsoft account', () => {
   const ms = { id: 'microsoft:ada@example.org', email: 'ada@example.org', name: null, state: 'signed-in', provider: 'microsoft' } as const
   beforeEach(() => {
@@ -450,15 +450,15 @@ describe('a Microsoft account', () => {
     delete (globalThis as { mailNative?: unknown }).mailNative
   })
 
-  it('is called Outlook, says Microsoft when its sign-in ends, and isn’t in From: Mail can’t send from it yet', async () => {
-    const { canSendFrom, changePlace, providerName, readOnly, sentAs, signInProblem } = await import('./accounts')
+  it('is called Outlook, says Microsoft when its sign-in ends, and is in From', async () => {
+    const { canSendFrom, changePlace, providerName, sentAs, signInProblem } = await import('./accounts')
     expect(providerName(ms)).toBe('Outlook')
     expect(changePlace(ms)).toBe('in Outlook')
     expect(signInProblem({ ...ms, state: 'refused' })).toBe('Microsoft no longer accepts Mail’s sign-in, so no new mail comes in. Sign in again.')
-    expect(canSendFrom(ms)).toBe(false)
-    expect(readOnly(ms)).toBe(true)
-    expect(readOnly({ provider: 'imap' })).toBe(false)
-    expect(sentAs(ms, null)).toBe('Mail can’t send from Microsoft accounts yet.')
+    expect(canSendFrom(ms)).toBe(true)
+    expect(canSendFrom({ ...ms, state: 'refused' })).toBe(false)
+    expect(sentAs(ms, null)).toBe('Sent with the address alone.')
+    expect(sentAs(ms, 'Ada')).toBe('Sent as Ada, your name above.')
   })
 
   it('signs in through the app’s Microsoft sign-in, naming the account signed in to again', async () => {
@@ -495,7 +495,7 @@ describe('a Microsoft account', () => {
     expect(leftInKeyring('Liberation Data Mail|microsoft:ada@example.org')).toMatch(/^Signed out, but the sign-in for ada@example\.org is still in your keyring\./)
   })
 
-  it('reading its mail doesn’t try to mark it read there: Mail can’t change it yet', async () => {
+  it('reading its mail marks it read there, as for any account', async () => {
     const { refreshAccounts } = await import('./accounts')
     const listed = new Response(JSON.stringify({ accounts: [ms], canSignIn: true, signIn: null }), { headers: { 'content-type': 'application/json' } })
     await refreshAccounts((async () => listed) as unknown as typeof fetch)
@@ -510,7 +510,7 @@ describe('a Microsoft account', () => {
     })
     store.markRead(t.id)
     await new Promise(r => setTimeout(r, 10))
-    expect(saved).toEqual([])
-    expect(store.threadById(t.id)!.unread).toBe(true)
+    expect(saved).toEqual([[t.id]])
+    expect(store.threadById(t.id)!.unread).toBe(false)
   })
 })

@@ -10,6 +10,7 @@ import org.liberationdata.mail.gmail.SendRequest
 import org.liberationdata.mail.gmail.ThreadChange
 import org.liberationdata.mail.graph.FakeMicrosoft
 import org.liberationdata.mail.graph.GraphClient
+import org.liberationdata.mail.graph.GraphOutbox
 import org.liberationdata.mail.store.ContentFiles
 import org.liberationdata.mail.store.MailStore
 import java.net.URI
@@ -24,6 +25,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -76,7 +78,7 @@ class MicrosoftAccountsTest {
     }
 
     @Test
-    fun `signed in, its refresh token alone is in the keyring, its mail comes in, and nothing can be sent or changed yet`() {
+    fun `signed in, its refresh token alone is in the keyring, its mail comes in, can be changed, and mail goes from it once`() {
         ms.deliver(FakeMicrosoft.Msg("m1", "F-INBOX", "Hello", Instant.parse("2026-12-01T00:00:00Z")))
         val accounts = accounts()
         assertTrue(accounts.canSignInMicrosoft)
@@ -95,10 +97,19 @@ class MicrosoftAccountsTest {
         eventually("its mail") { store.held(id).any { it.providerId == "m1" } }
 
         val run = accounts.run(id)!!
-        assertFailsWith<SendRefusedException> { run.outbox.send(id, SendRequest(to = "tess@example.com", subject = "Hi", text = "Hi", html = "<p>Hi</p>")) }
-        assertFailsWith<ChangeFailedException> { run.changes.apply("t", ThreadChange(unread = false)) }
-        // Only GETs ever reached Graph.
-        assertTrue(ms.requests.all { it.startsWith("GET ") })
+        val thread = store.messages(listOf(Ids.message(id, "m1"))).single().threadId
+        run.changes.apply(thread, ThreadChange(unread = false, mailbox = "archive"))
+        assertTrue(ms.messages.getValue("m1").isRead)
+        assertEquals("F-ARCHIVE", ms.messages.getValue("m1").folder)
+        assertFailsWith<ChangeFailedException> { run.changes.apply(thread, ThreadChange(quiet = "newsletter")) }
+        val request = SendRequest(to = "tess@example.com", subject = "Hi", text = "Hi", html = "<p>Hi</p>", sendId = "send-id-microsoft-01")
+        run.outbox.deliver(id, request)
+        assertTrue(run.outbox.deliver(id, request).already)
+        assertEquals(1, ms.sent.size)
+        assertEquals(GraphOutbox.FILES_LIMIT, run.outbox.filesLimit(id))
+        assertNotNull(run.drafts)
+        // Nothing without a recipient goes: refused in words before Graph is asked.
+        assertFailsWith<SendRefusedException> { run.outbox.send(id, SendRequest(to = "", subject = "Hi", text = "Hi", html = "<p>Hi</p>", sendId = "send-id-microsoft-02")) }
     }
 
     @Test

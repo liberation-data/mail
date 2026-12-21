@@ -7,20 +7,34 @@ import org.liberationdata.mail.gmail.RateLimiter
 import org.liberationdata.mail.store.FolderRole
 import org.liberationdata.mail.sync.RetryWait
 import java.io.IOException
+import java.net.ConnectException
 import java.net.URI
 import java.net.URLEncoder
 import java.net.http.HttpClient
+import java.net.http.HttpConnectTimeoutException
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
 import java.nio.charset.StandardCharsets
 import java.time.Duration
+import java.time.Instant
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
+import java.util.Base64
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Semaphore
 import java.util.concurrent.ThreadLocalRandom
 
 /** Graph answered with an error: its status and its error code (`ErrorItemNotFound`, …), never what was sent. */
 class GraphException(val status: Int, val code: String, message: String) : IOException(message)
+
+/**
+ * A write whose answer was lost after Graph may have had it (the connection dropped once the request was on its way, no
+ * answer in time, a 5xx): it may or may not have been made. Never tried again blind: the caller looks first.
+ */
+class GraphUncertainException(message: String, cause: Throwable? = null) : IOException(message, cause)
+
+/** A call that wasn't made, or made again, because its [deadline][GraphClient] came first (a long Retry-After, say). */
+class GraphTooSlowException : IOException("Graph was too slow to answer just now")
 
 /** Graph no longer knows a folder's delta link (410 Gone, or `syncStateNotFound` and its kin): the folder is listed again. */
 class DeltaExpiredException : IOException("Graph no longer knows that delta link")
@@ -35,7 +49,14 @@ data class DeltaPage(val items: List<JsonNode>, val next: String?, val deltaLink
 data class GraphUser(val email: String, val name: String?)
 
 /**
- * Microsoft Graph's mail API, for one account, read-only: every call is a GET, and [request] refuses any other.
+ * Microsoft Graph's mail API, for one account: the sync's and the bodies' GETs, and the writes Mail makes (#217).
+ *
+ * - **Writes** are of two kinds. Those safe to repeat ([Write.SAFE]: a PATCH of fields, a permanent delete) are tried
+ *   again after anything, as reads are. Those that aren't ([Write.ONCE]: a move, a draft made, `sendMail`) are tried again
+ *   only where Graph surely didn't have them: a connection that was never made, a 401 (renewed once), a 429 (Graph
+ *   throttled it before doing anything). A dropped connection after the request left, a timeout or a 5xx throws
+ *   [GraphUncertainException], and the caller looks before it asks again. A [deadline] (System.nanoTime) stops any try
+ *   from starting after it, and any wait from going past it ([GraphTooSlowException]).
  *
  * - **Ids** are immutable (`Prefer: IdType="ImmutableId"` on every request): a message keeps its id when it moves
  *   between folders, so a move is seen as a move ([outlook-immutable-id](https://learn.microsoft.com/en-us/graph/outlook-immutable-id)).
@@ -65,6 +86,20 @@ class GraphClient(
     /** When Graph stopped answering (no network, say), while calls try again; null once it answers, whatever it says. */
     @Volatile var silentSince: Long? = null
         private set
+
+    /** When Mail last changed each message here (System.nanoTime), by its id: what the sync's older pages don't undo. */
+    private val changed = ConcurrentHashMap<String, Long>()
+
+    /** Message [id] was just changed by Mail, at Graph and in the store. */
+    fun changedNow(id: String) {
+        changed[id] = System.nanoTime()
+        // A minute is many sync pages: older notes are no use.
+        val old = System.nanoTime() - 60_000_000_000L
+        if (changed.size > 1000) changed.values.removeIf { it < old }
+    }
+
+    /** Whether Mail changed message [id] at [since] (System.nanoTime) or after: a page read before then says what it was. */
+    fun changedSince(id: String, since: Long): Boolean = changed[id]?.let { it - since >= 0 } == true
 
     /** Calls waiting to try again because Graph couldn't be reached do so now. Those Graph turned away wait their time out. */
     fun retryNow() {
@@ -104,42 +139,123 @@ class GraphClient(
     fun mime(id: String, urgent: () -> Boolean = BACKGROUND): ByteArray? =
         request("$base/me/messages/${enc(id)}/\$value", urgent, later = true, missing = true, putsOff = true)?.body()
 
+    // ---- writes (#217, part 2) ----------------------------------------------------------------------------------
+
+    /** How a write may be tried again: see the class's words. */
+    enum class Write { NONE, SAFE, ONCE }
+
+    /**
+     * Sets [fields] of message [id] (`isRead`, `flag`; a draft's subject, body and recipients): a PATCH, safe to repeat.
+     * Gives the message as Graph holds it after ([CHANGED] fields); null when the mailbox no longer has it.
+     */
+    fun update(id: String, fields: Map<String, Any?>, deadline: Long? = null): JsonNode? =
+        write("PATCH", "$base/me/messages/${enc(id)}?\$select=$CHANGED", json.writeValueAsBytes(fields), Write.SAFE, deadline, missing = true)
+
+    /**
+     * Moves message [id] to [destination] (a folder's id, or its well-known name): `POST /me/messages/{id}/move`, which
+     * Graph gives the moved message back for, its id the same with immutable ids. Not safe to repeat blind: on a lost
+     * answer [GraphUncertainException], and the caller looks where the message is. Null when it is gone.
+     */
+    fun move(id: String, destination: String, deadline: Long? = null): JsonNode? =
+        write("POST", "$base/me/messages/${enc(id)}/move", json.writeValueAsBytes(mapOf("destinationId" to destination)), Write.ONCE, deadline, missing = true)
+
+    /**
+     * Sends [mime] (a whole RFC 5322 message) as the account: `POST /me/sendMail`, the MIME base64 as text/plain, which
+     * Graph takes as it is (its Message-ID, In-Reply-To, References and other headers kept) and files in Sent Items
+     * itself. Answered 202, with no id. Never tried again once it may have reached Graph ([GraphUncertainException]).
+     */
+    fun sendMime(mime: ByteArray, deadline: Long? = null) {
+        write("POST", "$base/me/sendMail", Base64.getEncoder().encode(mime), Write.ONCE, deadline, contentType = "text/plain")
+    }
+
+    /** Makes a message in the account's Drafts from [fields] (JSON, as Graph's message resource): not safe to repeat blind. */
+    fun createDraft(fields: Map<String, Any?>, deadline: Long? = null): JsonNode =
+        write("POST", "$base/me/mailFolders/drafts/messages", json.writeValueAsBytes(fields), Write.ONCE, deadline)!!
+
+    /** Deletes message [id] for good (`permanentDelete`, not to Deleted Items): safe to repeat; one gone already is done. */
+    fun deleteForGood(id: String, deadline: Long? = null) {
+        write("POST", "$base/me/messages/${enc(id)}/permanentDelete", null, Write.SAFE, deadline, missing = true)
+    }
+
+    /** Message [id]'s [select]ed fields; null when the mailbox no longer has it. Someone waits for it. */
+    fun fields(id: String, select: String, deadline: Long? = null): JsonNode? =
+        request("$base/me/messages/${enc(id)}?\$select=$select", URGENT, missing = true, deadline = deadline)?.let { json.readTree(it.body()) }
+
+    /** The messages in [folder] (an id or a well-known name) whose `internetMessageId` is [messageId], newest first. */
+    fun withMessageId(folder: String, messageId: String, select: String = SELECT, deadline: Long? = null): List<JsonNode> {
+        val filter = enc("internetMessageId eq '${messageId.replace("'", "''")}'")
+        return request("$base/me/mailFolders/${enc(folder)}/messages?\$filter=$filter&\$select=$select&\$top=10", URGENT, deadline = deadline)!!
+            .let { json.readTree(it.body()) }.path("value").toList()
+    }
+
+    /**
+     * Sent Items' messages sent at [since] or after, newest first, [top] at most, with their headers: what an earlier
+     * try is looked for in when its Message-ID wasn't found. [DeltaPage.next] non-null: there were more.
+     */
+    fun sentSince(since: Instant, top: Int, deadline: Long? = null): DeltaPage {
+        val filter = enc("sentDateTime ge ${DateTimeFormatter.ISO_INSTANT.format(since)}")
+        val n = request(
+            "$base/me/mailFolders/sentitems/messages?\$filter=$filter&\$orderby=sentDateTime%20desc&\$top=$top&\$select=id,internetMessageId,sentDateTime,internetMessageHeaders",
+            URGENT, deadline = deadline,
+        )!!.let { json.readTree(it.body()) }
+        return DeltaPage(n.path("value").toList(), n.path("@odata.nextLink").asText(null), null)
+    }
+
+    private fun write(
+        method: String, url: String, body: ByteArray?, write: Write, deadline: Long?, missing: Boolean = false, contentType: String = "application/json",
+    ): JsonNode? {
+        val res = request(url, URGENT, missing = missing, method = method, body = body, contentType = contentType, write = write, deadline = deadline) ?: return null
+        val bytes = res.body()
+        return if (bytes.isEmpty()) json.createObjectNode() else runCatching { json.readTree(bytes) }.getOrElse { json.createObjectNode() }
+    }
+
     private fun get(url: String, urgent: () -> Boolean, missing: Boolean = false, delta: Boolean = false): JsonNode? =
         request(url, urgent, missing = missing, delta = delta)?.let { json.readTree(it.body()) }
 
     /**
-     * A GET of [url], tried again after a dropped connection, a 429 or a 5xx. [missing]: a 404 is null, not an error.
-     * [putsOff]: one nobody waits for gives up after a few tries, for its caller to put off.
+     * A call to [url], tried again after a dropped connection, a 429 or a 5xx, as [write] allows. [missing]: a 404 is
+     * null, not an error. [putsOff]: one nobody waits for gives up after a few tries, for its caller to put off.
      */
     private fun request(
         url: String, urgent: () -> Boolean, later: Boolean = false, missing: Boolean = false, delta: Boolean = false, putsOff: Boolean = false,
+        method: String = "GET", body: ByteArray? = null, contentType: String = "application/json", write: Write = Write.NONE, deadline: Long? = null,
     ): HttpResponse<ByteArray>? {
         require(url.startsWith("$base/")) { "not an address of Graph's" }
+        require((method == "GET") == (write == Write.NONE)) { "a write says how it may be tried again" }
         var attempt = 0
         var failures = 0
         var refreshed = false
         fun givesUp() = attempt >= maxAttempts || (putsOff && failures > PUT_OFF_RETRIES && !urgent())
         while (true) {
             val nudge = waits.nudges
-            limiter.acquire(1, null, later, urgent)
+            if (deadline != null && System.nanoTime() >= deadline) throw GraphTooSlowException()
+            if (!limiter.acquire(1, deadline, later, urgent)) throw GraphTooSlowException()
             val bearer = token.accessToken()
             val prefer = if (delta) "IdType=\"ImmutableId\", odata.maxpagesize=$pageSize" else "IdType=\"ImmutableId\""
+            val timeout = deadline?.let { Duration.ofNanos(maxOf(1_000_000L, minOf(it - System.nanoTime(), REQUEST_TIMEOUT.toNanos()))) } ?: REQUEST_TIMEOUT
             val req = HttpRequest.newBuilder(URI.create(url))
-                .timeout(Duration.ofSeconds(60))
+                .timeout(timeout)
                 .header("Authorization", "Bearer $bearer")
                 .header("Accept", "application/json")
                 .header("Prefer", prefer)
-                .GET()
+                .apply {
+                    if (body == null) method(method, HttpRequest.BodyPublishers.noBody())
+                    else header("Content-Type", contentType).method(method, HttpRequest.BodyPublishers.ofByteArray(body))
+                }
                 .build()
             atOnce.acquire()
             val res = try {
                 http.send(req, HttpResponse.BodyHandlers.ofByteArray())
             } catch (e: IOException) {
                 if (silentSince == null) silentSince = System.currentTimeMillis()
+                // Never connected: Graph had none of it. Anything after that may have reached it.
+                if (write == Write.ONCE && e !is ConnectException && e !is HttpConnectTimeoutException) {
+                    throw GraphUncertainException("the connection to Graph was lost during a write (${e.javaClass.simpleName})", e)
+                }
                 attempt++
                 failures++
                 if (givesUp()) throw e
-                backoff(attempt, "network: ${e.javaClass.simpleName}", nudge, urgent, putsOff)
+                backoff(attempt, "network: ${e.javaClass.simpleName}", nudge, urgent, putsOff, deadline)
                 continue
             } finally {
                 atOnce.release()
@@ -148,13 +264,15 @@ class GraphClient(
             val status = res.statusCode()
             val code = if (status >= 400) codeOf(res.body()) else ""
             when {
-                status == 200 -> {
+                status in 200..299 -> {
                     limiter.speedUp()
                     return res
                 }
                 status == 401 && !refreshed -> { refreshed = true; token.accessToken(force = true) }
                 status == 404 && missing && code != SYNC_STATE_NOT_FOUND -> return null
                 delta && (status == 410 || code in EXPIRED) -> throw DeltaExpiredException()
+                // A write Graph answered with a 5xx may have been made, all or in part.
+                status >= 500 && write == Write.ONCE -> throw GraphUncertainException("Graph HTTP $status $code during a write")
                 status == 429 || status >= 500 -> {
                     attempt++
                     if (status >= 500) failures++
@@ -165,8 +283,9 @@ class GraphClient(
                         // As long as Graph asks, for every call: none goes before.
                         if (attempt >= 2) log("Graph HTTP $status: waiting ${asked / 1000}s as asked (attempt $attempt)")
                         limiter.pause(asked)
+                        if (deadline != null && System.nanoTime() + asked * 1_000_000 >= deadline) throw GraphTooSlowException()
                         waits.await(asked, null, BACKGROUND)
-                    } else backoff(attempt, "HTTP $status $code", nudge, urgent, putsOff)
+                    } else backoff(attempt, "HTTP $status $code", nudge, urgent, putsOff, deadline)
                 }
                 else -> throw GraphException(status, code, "Graph HTTP $status: $code")
             }
@@ -174,8 +293,9 @@ class GraphClient(
     }
 
     /** Exponential backoff with jitter (1 s, 2 s … 64 s), the pool paused a moment; Get new mail or someone waiting ends it. */
-    private fun backoff(attempt: Int, why: String, nudge: Int, urgent: () -> Boolean, putsOff: Boolean) {
+    private fun backoff(attempt: Int, why: String, nudge: Int, urgent: () -> Boolean, putsOff: Boolean, deadline: Long? = null) {
         val millis = minOf(64_000L, 1000L shl (attempt - 1)) + ThreadLocalRandom.current().nextLong(1000)
+        if (deadline != null && System.nanoTime() + millis * 1_000_000 >= deadline) throw GraphTooSlowException()
         if (attempt >= 3) log("Graph $why: retrying in ${millis / 1000}s (attempt $attempt)")
         limiter.pause(1000)
         waits.await(millis, nudge, if (putsOff && !urgent()) urgent else BACKGROUND)
@@ -197,6 +317,12 @@ class GraphClient(
         /** What Mail reads of each message as it is listed: enough for the list, its conversation and its place. */
         const val SELECT = "id,conversationId,internetMessageId,subject,from,toRecipients,ccRecipients,receivedDateTime,sentDateTime," +
             "isRead,isDraft,flag,hasAttachments,bodyPreview,parentFolderId"
+
+        /** What a write's answer is read for: where the message is now, and its state. */
+        const val CHANGED = "id,parentFolderId,isRead,flag,isDraft,changeKey,internetMessageId"
+
+        /** How long one call may take, when no deadline is sooner. */
+        val REQUEST_TIMEOUT: Duration = Duration.ofSeconds(60)
 
         /** Outlook's limit of requests at once for a mailbox. */
         const val AT_ONCE = 4

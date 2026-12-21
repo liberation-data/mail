@@ -5,7 +5,7 @@
 import { useEffect, useState, useSyncExternalStore } from 'react'
 import type { DownloadChoice } from './attachments'
 import { loadFromService, setAccountsTold, SOURCE } from './source'
-import { setChangePlace, setKeyringOpens, setReadOnly } from './store'
+import { setChangePlace, setKeyringOpens } from './store'
 import { forgetWhereLeft } from './whereLeft'
 
 export interface AccountJson {
@@ -19,7 +19,7 @@ export interface AccountJson {
   readonly state: 'signed-in' | 'signed-out' | 'refused' | 'send-refused'
   /**
    * gmail, imap (Zoho Mail, iCloud Mail, another server) or microsoft (Outlook.com, Hotmail, Microsoft 365, through
-   * Graph: read only for now); a service from before IMAP gives none: Gmail.
+   * Graph); a service from before IMAP gives none: Gmail.
    */
   readonly provider?: 'gmail' | 'imap' | 'microsoft'
   /** For IMAP: whose servers. */
@@ -53,13 +53,9 @@ export const hasSignIn = (a: Pick<AccountJson, 'state'>): boolean => a.state !==
 
 /**
  * An account From lists: one signed in, or one whose password was turned down for sending only (a send from it is
- * refused in words, saying to sign in again). Not a Microsoft account: Mail can't send from those yet.
+ * refused in words, saying to sign in again).
  */
-export const canSendFrom = (a: Pick<AccountJson, 'state' | 'provider'>): boolean =>
-  a.provider !== 'microsoft' && (a.state === 'signed-in' || a.state === 'send-refused')
-
-/** An account whose mail Mail can't change yet (a Microsoft account's): reading it doesn't try to mark it read there. */
-export const readOnly = (a: Pick<AccountJson, 'provider'>): boolean => a.provider === 'microsoft'
+export const canSendFrom = (a: Pick<AccountJson, 'state'>): boolean => a.state === 'signed-in' || a.state === 'send-refused'
 export interface SignInJson {
   readonly state: 'waiting' | 'signed-in' | 'failed' | 'cancelled'
   readonly email?: string | null
@@ -321,8 +317,7 @@ export function nameChange(kept: string | null | undefined, typed: string): stri
 /** Under an account's "Use a different name" switch, while it is off: what its mail says it's from. */
 export function sentAs(a: Pick<AccountJson, 'provider'>, oneName: string | null | undefined): string {
   if (oneName) return `Sent as ${oneName}, your name above.`
-  if (a.provider === 'microsoft') return 'Mail can’t send from Microsoft accounts yet.'
-  return a.provider === 'imap' ? 'Sent with the address alone.' : 'Sent with Gmail’s name for you, or the address alone.'
+  return a.provider === 'imap' || a.provider === 'microsoft' ? 'Sent with the address alone.' : 'Sent with Gmail’s name for you, or the address alone.'
 }
 
 /** The service's settings, or null while it is asked (or has none); and a setter that saves, giving an error in words. */
@@ -525,10 +520,6 @@ export const changePlaceOf = (email: string | undefined): string | null => {
   return a ? changePlace(a) : null
 }
 setChangePlace(changePlaceOf)
-setReadOnly(email => {
-  const a = email ? known?.accounts.find(x => x.email.toLowerCase() === email.toLowerCase()) : undefined
-  return a ? readOnly(a) : false
-})
 
 /** What is wrong with an account's sign-in, said on its row in Settings, with what to do; null when nothing is. */
 export function signInProblem(a: AccountJson): string | null {
