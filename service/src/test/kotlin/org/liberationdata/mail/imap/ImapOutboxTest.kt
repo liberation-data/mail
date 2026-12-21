@@ -899,6 +899,11 @@ class ImapOutboxTest {
             folder("Drafts").messages.forEach { folder("Drafts").setFlags(Flags(Flags.Flag.DELETED), true, it.uid, null, false) }
             folder("Drafts").expunge()
             assertEquals(404, bccOf(draft.id).first)
+            // Its server can't be asked: 502, in words, never an empty Bcc that would let it go without them.
+            green.stop()
+            val (down, said) = bccOf(draft.id)
+            assertEquals(502, down, said.toString())
+            assertEquals(null, said["bcc"])
         } finally {
             server.stop()
             accounts.runs().forEach { it.stop() }

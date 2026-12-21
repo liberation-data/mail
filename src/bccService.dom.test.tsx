@@ -105,6 +105,19 @@ describe('a draft made elsewhere with Bcc, with the service', () => {
     expect(outbox.items[0]!.message).toMatchObject({ bcc: 'boss@example.com' })
   })
 
+  it('someone typed in Bcc while it is read stays, after them, and one typed already isn’t put in twice', async () => {
+    let answer = () => {}
+    bcc = { people: [{ email: 'boss@example.com', name: null }, { email: 'kai@example.org', name: null }], held: new Promise(r => (answer = r)) }
+    const { form, outbox } = await openDraft()
+    fireEvent.click(within(form()).getByRole('button', { name: 'Add Bcc' }))
+    fireEvent.change(bccField(form())!, { target: { value: 'ana@example.com, kai@example.org' } })
+    answer()
+    await waitFor(() => expect(bccField(form())?.value).toBe('boss@example.com, ana@example.com, kai@example.org'))
+    fireEvent.submit(form())
+    await waitFor(() => expect(outbox.items).toHaveLength(1))
+    expect(outbox.items[0]!.message).toMatchObject({ bcc: 'boss@example.com, ana@example.com, kai@example.org' })
+  })
+
   it('its server not answering: not sent, in words; Send asks again, and once read it goes', async () => {
     bcc = { status: 502 }
     const { form, outbox } = await openDraft()
