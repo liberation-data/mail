@@ -310,7 +310,7 @@ describe('Compose, in its window', () => {
     await write(form(), 'To whom?')
     fireEvent.submit(form())
     await settle()
-    expect(screen.getByText('Add someone to send this to.')).toBeTruthy()
+    expect(screen.getByText('Add someone to send this to, in To.')).toBeTruthy()
     expect(outbox.items).toHaveLength(0)
     expect(desk.getState().stack).toContain(id)
     expect(form().querySelector('.ProseMirror')!.textContent).toBe('To whom?')
@@ -1252,6 +1252,15 @@ describe('Return never sends; a message with nothing in it is asked about (#230)
     expect(outbox.items[0]!.message).toMatchObject({ to: 'tess@example.org', cc: 'sam@example.org', subject: 'Hi' })
   })
 
+  it('Return in Cc, with no one in To, sends nothing either', async () => {
+    drafts.add({ id: 'd-cc-return', rev: 1, account: null, kind: 'new', route: 'new', threadId: null, inReplyTo: null, to: '', cc: 'sam@example.org', bcc: '', subject: 'Hi', html: '<p>Hi Sam</p>', attachments: [], sendId: null, open: false, modifiedAt: 1 })
+    const { form } = open('draft:d-cc-return')
+    await settle()
+    for (const label of ['To', 'Cc']) pressReturn(field(form(), label))
+    await settle()
+    expect(outbox.items).toHaveLength(0)
+  })
+
   it('nothing written and no subject: asked, Cancel the default, where focus starts, and what Return does; Send sends', async () => {
     const { form } = open()
     type(form(), 'To', 'tess@example.org')
@@ -1541,7 +1550,7 @@ describe('Message › Send and its key, Ctrl+Shift+D off a Mac (#234)', () => {
     const { id, form } = open()
     sendKey(field(form(), 'To'))
     await settle()
-    expect(screen.getByText('Add someone to send this to.')).toBeTruthy()
+    expect(screen.getByText('Add someone to send this to, in To.')).toBeTruthy()
     expect(outbox.items).toHaveLength(0)
     expect(desk.getState().stack).toContain(id)
   })
@@ -1653,7 +1662,7 @@ describe('Send checks To and Cc before the window closes (#235)', () => {
     type(form(), 'To', ' , ')
     press(form(), 'Send')
     await settle()
-    expect(screen.getByText('Add someone to send this to.')).toBeTruthy()
+    expect(screen.getByText('Add someone to send this to, in To.')).toBeTruthy()
     expect(dialog()).toBeNull()
     expect(outbox.items).toHaveLength(0)
     expect(desk.getState().stack).toContain(id)
@@ -1669,6 +1678,39 @@ describe('Send checks To and Cc before the window closes (#235)', () => {
     const status = [...form().querySelectorAll('[role=status]')].map(s => s.textContent)
     expect(status).toContain('“te” isn’t an email address. Choose someone from the list or type a whole address.')
     expect(document.activeElement).toBe(to)
+  })
+
+  it('Cc and no To: sent to Cc, as in Apple Mail, and shown in the Outbox by who it goes to (#248)', async () => {
+    drafts.add({ id: 'd-cc-only', rev: 1, account: null, kind: 'new', route: 'new', threadId: null, inReplyTo: null, to: '', cc: 'Sam Reed <sam@example.org>', bcc: '', subject: 'Hi', html: '<p>Hi Sam</p>', attachments: [], sendId: null, open: false, modifiedAt: 1 })
+    const { id, form } = open('draft:d-cc-only')
+    await settle()
+    press(form(), 'Send')
+    await waitFor(() => expect(outbox.items).toHaveLength(1))
+    expect(outbox.items[0]!.message).toMatchObject({ to: '', cc: 'Sam Reed <sam@example.org>', subject: 'Hi' })
+    expect(outbox.items[0]!.toShown).toBe('Sam Reed <sam@example.org>')
+    expect(desk.getState().stack).not.toContain(id)
+    // Undo Send: back as it was, To empty and Cc kept, and sent again to Cc.
+    const sendId = outbox.items[0]!.message.sendId
+    act(() => void reopen(sendId))
+    expect(field(form(), 'To').value).toBe('')
+    expect(field(form(), 'Cc').value).toBe('Sam Reed <sam@example.org>')
+    press(form(), 'Send')
+    await waitFor(() => expect(outbox.items).toHaveLength(1))
+    expect(outbox.items[0]!.message).toMatchObject({ to: '', cc: 'Sam Reed <sam@example.org>', sendId })
+  })
+
+  it('no one in To or Cc, the Cc field shown: not sent, and said where to add someone, the window open', async () => {
+    drafts.add({ id: 'd-no-one', rev: 1, account: null, kind: 'new', route: 'new', threadId: null, inReplyTo: null, to: 'tess@example.org', cc: 'sam@example.org', bcc: '', subject: 'Hi', html: '<p>Hi both</p>', attachments: [], sendId: null, open: false, modifiedAt: 1 })
+    const { id, form } = open('draft:d-no-one')
+    await settle()
+    type(form(), 'To', ' ')
+    type(form(), 'Cc', ', ')
+    press(form(), 'Send')
+    await settle()
+    expect(screen.getByText('Add someone to send this to, in To or Cc.')).toBeTruthy()
+    expect(dialog()).toBeNull()
+    expect(outbox.items).toHaveLength(0)
+    expect(desk.getState().stack).toContain(id)
   })
 
   it('Cc too: said beside it, the keyboard taken there when To is whole', async () => {

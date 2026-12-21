@@ -21,7 +21,7 @@ import { modelDoes } from './models'
 import { askForThread, Avatar, Commands, FileThumb, fullDate, ModelNote, SEND_KEY, sendKeyNamed, SHOW_THREAD, When } from './ui'
 import { pictureUrl, useDownloadChoice } from './attachments'
 import { AddressField } from './addressField'
-import { entryEnd, notAddressWords, readField } from './addresses'
+import { entryEnd, noOneWords, notAddressWords, readField, recipients } from './addresses'
 import { fieldShown } from './people'
 import { AttachedFiles, DropSign, focusFile, useFileDrop } from './attachedFiles'
 import { droppedFiles, limitWords, pastedFiles, pastedName, sendFiles } from './sendFiles'
@@ -806,10 +806,6 @@ export function Compose() {
     const coming = !textIn || fetching
     if (waiting && (filesComing() || (coming && !without))) return
     const refuse = (message: string) => toast.show({ message, tone: 'bad' })
-    if (!to.trim()) {
-      toast.show({ message: 'Add someone to send this to.', tone: 'bad' })
-      return
-    }
     // Before any question: what is asked of the message comes once it can go to everyone in it.
     const toRead = readField(to)
     const ccRead = readField(cc)
@@ -817,9 +813,10 @@ export function Compose() {
       setNotAddresses(was => ({ to: toRead.bad, cc: ccRead.bad, told: was.told + 1 }))
       return
     }
-    // Commas and nothing else (someone taken, then deleted, leaves ", "): no one, as the service would say once closed.
-    if (!toRead.emails.length && !ccRead.emails.length) {
-      toast.show({ message: 'Add someone to send this to.', tone: 'bad' })
+    // Someone in To or Cc is enough, as in Apple Mail (#248). No one in either (nothing typed, or commas alone: someone
+    // taken, then deleted, leaves ", "): not sent, as the service would say once closed, and the window stays.
+    if (!recipients(to, cc).length) {
+      toast.show({ message: noOneWords(hasCc), tone: 'bad' })
       return
     }
     // One whose Send was pressed before, without the text, goes so again.
@@ -879,7 +876,8 @@ export function Compose() {
         ...(from ? { account: from } : {}),
       },
       route: keptRoute,
-      toShown: fieldShown(to),
+      // A message to Cc alone is shown by who it goes to there.
+      toShown: fieldShown(to) || fieldShown(cc),
       tries: restored?.tries ?? triesBefore(kept),
     })
     // The Outbox has them now, and gives them back with the message.

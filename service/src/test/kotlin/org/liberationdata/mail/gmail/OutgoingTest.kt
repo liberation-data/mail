@@ -140,6 +140,18 @@ class OutgoingTest {
     }
 
     @Test
+    fun `a message to Cc alone goes with a Cc and no To, as Apple Mail sends it (#248)`() {
+        val h = headers(Outgoing.rfc5322(message(to = emptyList()).copy(cc = listOf(Address("sam@example.org", null))), date))
+        assertTrue("Cc: sam@example.org" in h)
+        assertFalse(h.any { it.startsWith("To:") })
+    }
+
+    @Test
+    fun `a message to Bcc alone is refused, as only a draft keeps Bcc`() {
+        assertFailsWith<IllegalArgumentException> { Outgoing.rfc5322(message(to = emptyList()).copy(bcc = listOf(Address("sam@example.org", null))), date) }
+    }
+
+    @Test
     fun `raw is the message base64url, for messages send`() {
         val raw = Outgoing.raw(message(), date)
         assertFalse(raw.contains('+') || raw.contains('/') || raw.contains('='))

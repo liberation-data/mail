@@ -68,7 +68,7 @@ class OnceOutboxTest {
 
     @Test
     fun `after a send that surely failed, it may be sent again`() {
-        val once = OnceOutbox(inner(SendRefusedException("Add someone to send this to."), SendTooSlowException()), find = { _, _, _ -> error("not needed") })
+        val once = OnceOutbox(inner(SendRefusedException("Add someone to send this to, in To or Cc."), SendTooSlowException()), find = { _, _, _ -> error("not needed") })
         assertFailsWith<SendRefusedException> { once.send("a", request) }
         assertFailsWith<SendTooSlowException> { once.send("a", request) }
         assertEquals("sent1", once.send("a", request))

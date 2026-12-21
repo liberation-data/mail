@@ -135,8 +135,8 @@ class ApiSendTest {
     @Test
     fun `refusals and Gmail's failures are told plainly`() {
         val port = serve()
-        fails = SendRefusedException("Add someone to send this to.")
-        assertEquals(400 to mapOf<String, Any?>("error" to "Add someone to send this to."), post(port))
+        fails = SendRefusedException("Add someone to send this to, in To or Cc.")
+        assertEquals(400 to mapOf<String, Any?>("error" to "Add someone to send this to, in To or Cc."), post(port))
         fails = SendUncertainException("Gmail answered HTTP 503")
         val (status, body) = post(port)
         assertEquals(502, status)

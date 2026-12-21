@@ -67,16 +67,20 @@ data class Recipients(val to: List<Address>, val cc: List<Address>)
  * The To and Cc of [this], each address checked, with someone to send to: refused in words naming the field and the
  * entry that isn't an address. Every outbox reads them here, before anything else is asked of its provider.
  */
-fun SendRequest.recipients(): Recipients {
+fun SendRequest.recipients(): Recipients =
+    addressed().also { if (it.to.isEmpty() && it.cc.isEmpty()) throw SendRefusedException("Add someone to send this to, in To or Cc.") }
+
+/**
+ * The To and Cc of [this], each address checked as [recipients] checks them, perhaps no one: for an invitation, whose
+ * guests are its To, and which says in its own words that it has no one to invite.
+ */
+fun SendRequest.addressed(): Recipients {
     fun read(field: String, which: String): List<Address> = try {
         Addresses.parse(field)
     } catch (e: IllegalArgumentException) {
         throw SendRefusedException("$which has something that isn't an email address: ${e.message?.substringAfter(": ")}")
     }
-    val to = read(to, "To")
-    val cc = cc?.let { read(it, "Cc") }.orEmpty()
-    if (to.isEmpty() && cc.isEmpty()) throw SendRefusedException("Add someone to send this to.")
-    return Recipients(to, cc)
+    return Recipients(read(to, "To"), cc?.let { read(it, "Cc") }.orEmpty())
 }
 
 /**
