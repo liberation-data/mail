@@ -92,6 +92,38 @@ describe('the swipe log', () => {
     expect(after.every(r => typeof (r.again as { why?: unknown }).why === 'string' && (r.again as { starts: boolean }).starts === false)).toBe(true)
   })
 
+  it('changes nothing it records: the same streams give the same outcomes, times and movement, on or off', async () => {
+    const second = SWIPE.map(e => ({ ...e, t: e.t + 3000 }))
+    const streams: Array<[Wheel[], Parameters<typeof play>[1]?]> = [
+      [[...SWIPE, ...GLIDE, ...second]],
+      [SWIPE, { on: e => (e.t > 200 ? 'b' : undefined) }],
+      [SWIPE.map(e => ({ ...e, dy: 40 }))],
+      [[...SWIPE, ...GLIDE], { stays: true }],
+      [[...SWIPE, ...GLIDE], { back: () => true }],
+    ]
+    // The page's gesture is module state and the fake clock runs on from one play to the next: each run gets both afresh.
+    const run = async (events: Wheel[], options: Parameters<typeof play>[1], on: boolean) => {
+      vi.resetModules()
+      vi.useRealTimers()
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'requestAnimationFrame', 'cancelAnimationFrame', 'performance', 'Date'] })
+      const swipe = await import('./swipe')
+      const testing = await import('./swipeTesting')
+      const lines: string[] = []
+      swipe.logSwipesTo(on ? line => lines.push(line) : null)
+      const ran = testing.play(events, options)
+      cleanup()
+      return { ran, lines }
+    }
+    for (const [events, options] of streams) {
+      const off = await run(events, options, false)
+      const on = await run(events, options, true)
+      
+      expect(on.lines.length).toBeGreaterThan(0)
+      expect(off.lines).toEqual([])
+      expect(on.ran).toEqual(off.ran)
+    }
+  })
+
   it('a row under the pointer that is not the gesture’s own says so', () => {
     const lines: string[] = []
     logSwipesTo(line => lines.push(line))
