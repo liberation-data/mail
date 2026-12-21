@@ -5,6 +5,9 @@ import org.liberationdata.mail.store.Folders
 import jakarta.mail.FetchProfile
 import jakarta.mail.Flags
 import jakarta.mail.Message
+import jakarta.mail.FolderClosedException
+import jakarta.mail.MessagingException
+import jakarta.mail.StoreClosedException
 import jakarta.mail.UIDFolder
 import org.eclipse.angus.mail.imap.IMAPFolder
 import org.eclipse.angus.mail.imap.IMAPMessage
@@ -25,8 +28,8 @@ import java.util.Locale
 import kotlin.concurrent.withLock
 
 /**
- * An IMAP account into the store, read-only. Each round, for each folder Mail syncs ([ImapFolders.choose]), newest
- * first:
+ * An IMAP account into the store, read-only. Each round first stores every folder Mail syncs ([ImapFolders.choose])
+ * that it hasn't yet, so changes find them from the start; then, for each, newest first:
  *
  *  - the folder's UIDVALIDITY is checked: changed (or the folder renamed), its messages are dropped and it is synced
  *    again from the start;
@@ -89,11 +92,29 @@ class ImapSync(
                 write { store.deleteMessages(held[role].orEmpty().map { it.id }, forget) }
                 states[role.id]?.let { write { store.deleteFolder(it.id) } }
             }
+            // Every folder the account has is known before any is read: a change made while the Inbox is still being
+            // read (archive, trash, junk) finds its folder, rather than being told the account has none (#265). A
+            // folder new to Mail is stored with its UIDVALIDITY as STATUS gives it, without opening it; one already
+            // stored is left as it is, for its own turn to compare with the server. A STATUS refused (the folder gone
+            // since LIST), or answered without UIDVALIDITY (Angus's -1, which its turn would take for a reset), leaves
+            // the folder to be stored in its own turn, as before. A connection lost meanwhile ends the round, as it would
+            // in any folder's turn, rather than signing in again for each folder left.
+            val fresh = chosen.filterKeys { states[it.id] == null }.mapNotNull { (role, name) ->
+                val uidValidity = try {
+                    (connection.store().getFolder(name) as IMAPFolder).uidValidity
+                } catch (e: MessagingException) {
+                    if (e is StoreClosedException || e is FolderClosedException) throw e
+                    -1L
+                }
+                if (uidValidity <= 0) return@mapNotNull null
+                FolderNode(id = folderId(role), account = account, role = role.id, name = name, uidValidity = uidValidity)
+                    .also { write { store.saveFolder(it) } }
+            }.associateBy { it.role }
             var total = 0L
             var complete = true
             for ((role, name) in chosen.entries.sortedBy { it.key.ordinal }) {
                 check()
-                val f = syncFolder(role, name, states[role.id], held[role].orEmpty(), changesSeen)
+                val f = syncFolder(role, name, states[role.id] ?: fresh[role.id], states[role.id] == null, held[role].orEmpty(), changesSeen)
                 total += f.messages ?: 0
                 complete = complete && f.complete == true
             }
@@ -127,7 +148,7 @@ class ImapSync(
         ListedFolder(f.fullName, runCatching { f.separator }.getOrNull(), attributes)
     }
 
-    private fun syncFolder(role: FolderRole, name: String, before: FolderNode?, heldBefore: List<MailStore.Held>, changesSeen: Long): FolderNode =
+    private fun syncFolder(role: FolderRole, name: String, before: FolderNode?, firstTime: Boolean, heldBefore: List<MailStore.Held>, changesSeen: Long): FolderNode =
         connection.folder(name) { f ->
             progress.phase = role.id
             val uidValidity = f.uidValidity
@@ -186,7 +207,7 @@ class ImapSync(
             // Mail's own copies of its drafts (#43) aren't the server's drafts: not fetched (nor stored: saveFetched).
             val copies = if (role == FolderRole.DRAFTS) store.draftCopies(account).providerIds else emptySet()
             val missing = onServer.keys.filter { it !in heldByUid && ImapFolders.providerId(role, uidValidity, it) !in copies }.sortedDescending()
-            if (missing.isNotEmpty() && before == null) log("${Presets.label(connection.settings)}: reading ${missing.size} messages in $name")
+            if (missing.isNotEmpty() && firstTime) log("${Presets.label(connection.settings)}: reading ${missing.size} messages in $name")
             var lastUid = maxOf(state!!.lastUid ?: 0, heldByUid.keys.maxOrNull() ?: 0)
             for (batch in missing.chunked(batchSize)) {
                 check()
