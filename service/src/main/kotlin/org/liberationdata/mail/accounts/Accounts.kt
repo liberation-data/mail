@@ -504,6 +504,9 @@ class Accounts(
      */
     private val withdrawing = ConcurrentHashMap<String, CountDownLatch>()
 
+    /** The accounts whose sign-in [forgetAccount] is taking away, until they are off the list or that has failed: not in [all] meanwhile. */
+    private val leaving: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
     private val keyring = Keyring.of(secrets)
 
     /** Every account's sign-in, and the one owner of its changes (see [SignIns]). */
@@ -741,7 +744,7 @@ class Accounts(
         val entry = list.all().firstOrNull { it.id == id } ?: return null
         val now = contactsOf(entry, peek(entry).getOrNull()) ?: return null
         // As it was found here: the keyring may give the sign-in when asked again, and nothing was turned on.
-        if (on && now.ask) return all().first { it.id == id }.copy(contacts = now)
+        if (on && now.ask) return all().firstOrNull { it.id == id }?.copy(contacts = now)
         if (on && runs[id]?.google?.let { GoogleContacts.SCOPE !in it.scopes } == true) {
             // Google's yes was kept, but its work couldn't start with it then ([allowContacts]): now it does.
             startAllowed(entry)
@@ -779,12 +782,24 @@ class Accounts(
     /** [entry]'s sign-in, for showing: fails while the keyring doesn't say, with nothing more made of that. */
     private fun peek(entry: AccountEntry): Result<String?> = runCatching { signIns.peek(entry.secretName) }
 
-    fun all(): List<AccountView> = list.all().map {
-        // One the keyring doesn't give now (it is locked, or not open yet) isn't gone, and takes neither the others nor the list with it.
-        val asked = peek(it)
-        val signIn = asked.getOrNull()
-        val state = if (asked.isSuccess && signIn == null) "signed-out" else runs[it.id]?.state ?: "signed-in"
-        AccountView(it.id, it.email, it.name, state, it.provider, it.imap?.service, it.imap?.region, it.imap?.takeIf { s -> s.service == Presets.OTHER }, contactsOf(it, signIn))
+    /**
+     * Every account in the list, but one being signed out of ([leaving]): its sign-in goes from the keyring a moment before
+     * it leaves the list, and in between it would be said to be signed out, which means it needs signing in again (#252).
+     */
+    fun all(): List<AccountView> {
+        val views = list.all().map {
+            // One the keyring doesn't give now (it is locked, or not open yet) isn't gone, and takes neither the others nor the list with it.
+            val asked = peek(it)
+            val signIn = asked.getOrNull()
+            val state = if (asked.isSuccess && signIn == null) "signed-out" else runs[it.id]?.state ?: "signed-in"
+            AccountView(it.id, it.email, it.name, state, it.provider, it.imap?.service, it.imap?.region, it.imap?.takeIf { s -> s.service == Presets.OTHER }, contactsOf(it, signIn))
+        }
+        if (views.none { it.state == "signed-out" }) return views
+        // Looked at after the keyring, in this order: one not leaving now either was never signed out of, or its sign-out
+        // has ended, and the list read again says how (gone; or still there after a sign-out that failed, signed out).
+        val away = views.filter { it.state == "signed-out" && it.id in leaving }.mapTo(HashSet()) { it.id }
+        val listed = list.all().mapTo(HashSet()) { it.id }
+        return views.filter { it.state != "signed-out" || (it.id !in away && it.id in listed) }
     }
 
     /** The ids of the accounts whose mail is shown: every account in the list. */
@@ -1279,9 +1294,14 @@ class Accounts(
         // Its people first, as nothing of them waits for the mail's work to end.
         forgetContacts(id)
         runs.remove(id)?.stop()
-        // A refresh still in flight can't put the sign-in back after (SignIns).
-        val left = removeSignIn(entry)
-        forget(entry)
+        // A refresh still in flight can't put the sign-in back after (SignIns). Left out of [all] meanwhile; listed again,
+        // signed out, should forget fail, so it can be signed out of again, or in to.
+        leaving += id
+        val left = try {
+            removeSignIn(entry).also { forget(entry) }
+        } finally {
+            leaving -= id
+        }
         log("Signed out of ${entry.email}")
         // Marked last, still in the lock: a sign-out that failed above leaves no mark for signOut to clear, and so no
         // sign-in to the address waiting on it.

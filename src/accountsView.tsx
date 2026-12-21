@@ -3,7 +3,7 @@
  * Settings › Accounts, the one home for your name (one for every account, or a different one on an account), signing
  * out, and adding another.
  */
-import { useId, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import type { ClipboardEvent } from 'react'
 import { flushSync } from 'react-dom'
 import { ActionSheet, Alert, Button, PopUpButton, Section, SegmentedControl, Sheet, TextField, Toggle } from '@liberation-data/desk/react'
@@ -329,7 +329,7 @@ export function ImapSheet({ service, again, onDone }: { readonly service: ImapSe
   )
 }
 
-function AccountRow({ account, oneName, onNotice }: { readonly account: AccountJson; readonly oneName: string | null; readonly onNotice: (notice: string | null) => void }) {
+function AccountRow({ account, oneName, onNotice }: { readonly account: AccountJson; readonly oneName: string | null; readonly onNotice: (notice: string | null, refused?: boolean) => void }) {
   // On: this account sends as a name of its own, over the one name. Kept here too, so turning it on with nothing to
   // prefill (no one name yet) shows the field until a name is typed.
   const [own, setOwn] = useState(account.name != null)
@@ -337,6 +337,12 @@ function AccountRow({ account, oneName, onNotice }: { readonly account: AccountJ
   const [error, setError] = useState<string | null>(null)
   const [asking, setAsking] = useState(false)
   const [leaving, setLeaving] = useState(false)
+  // Off once the row is gone: the account left out of the list on its way out (#252), a sign-out failing after says so on the page.
+  const shown = useRef(true)
+  useEffect(() => {
+    shown.current = true
+    return () => void (shown.current = false)
+  }, [])
   // A signed-out account signs in again the same way as a new one: Google's or Microsoft's page, or the IMAP sheet with a new password.
   const ms = account.provider === 'microsoft'
   const again = useSignIn(undefined, ms ? { again: account.email } : undefined)
@@ -445,9 +451,10 @@ function AccountRow({ account, oneName, onNotice }: { readonly account: AccountJ
           setLeaving(true)
           const { error: failed, notice } = await signOut(account.id)
           setLeaving(false)
-          if (failed) setError(failed)
+          if (failed && shown.current) setError(failed)
           // Each sign-out replaces the last one's notice, so a fixed one doesn't linger.
-          onNotice(notice)
+          if (failed && !shown.current) onNotice(`Mail couldn’t sign out of ${account.email}. Try again.`, true)
+          else onNotice(notice)
         }}
       />
       {reentering && <ImapSheet service={account.service ?? 'other'} again={account} onDone={() => setReentering(false)} />}
@@ -462,12 +469,13 @@ export function ServiceAccountsSettings() {
   const { phase, start, cancel } = useSignIn()
   const microsoft = useSignIn(undefined, {})
   // Said after a sign-out, which outlives the account's own row.
-  const [notice, setNotice] = useState<string | null>(null)
+  const [said, setSaid] = useState<{ readonly text: string; readonly refused: boolean } | null>(null)
+  const setNotice = (text: string | null, refused = false) => setSaid(text ? { text, refused } : null)
   if (!accounts) return <p className="desk-text-muted">Asking the Mail service…</p>
   const oneName = preferences[0]?.name ?? null
   return (
     <div className="accounts-list">
-      {notice && <p className="signin-status" role="status">{notice}</p>}
+      {said && <p className={said.refused ? 'signin-status bad' : 'signin-status'} role={said.refused ? 'alert' : 'status'}>{said.text}</p>}
       <KeyringNotice className="keyring-settings" />
       {accounts.accounts.length > 0 && <OneNameSetting preferences={preferences} />}
       {accounts.accounts.map(a => (

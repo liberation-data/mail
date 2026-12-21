@@ -271,6 +271,38 @@ describe('an account’s contacts', () => {
     })
   })
 
+  it('a sign-out that fails after its row has gone says so on the page, by the account’s address (#252)', async () => {
+    await open()
+    let fail!: () => void
+    const failing = new Promise<Response>(resolve => (fail = () => resolve(Response.json({ error: 'IMAP said NO [UNAVAILABLE]' }, { status: 500 }))))
+    const answer = vi.mocked(globalThis.fetch).getMockImplementation()!
+    let gone = false
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      if (init?.method === 'DELETE') return failing
+      // Left out while on its way out; back, signed out, once that failed.
+      if (url === '/api/accounts' && gone) return Response.json({ accounts: [{ id: 'imap:bo@example.net', email: 'bo@example.net', name: null, state: 'signed-in', provider: 'imap', service: 'other', contacts: null }], canSignIn: true, signIn: null })
+      return answer(url, init)
+    }))
+    fireEvent.click(screen.getAllByRole('button', { name: 'Sign out…' })[0]!)
+    fireEvent.click(await screen.findByRole('button', { name: 'Sign out' }))
+    await screen.findByRole('button', { name: 'Signing out…' })
+    gone = true
+    const { refreshAccounts } = await import('./accounts')
+    await refreshAccounts()
+    await waitFor(() => expect(screen.queryByText('ada@example.org')).toBeNull())
+    gone = false
+    state = 'signed-out'
+    fail()
+    const said = await screen.findByText('Mail couldn’t sign out of ada@example.org. Try again.')
+    expect(said.closest('.account')).toBeNull()
+    // A refusal, in the page's error style like the rest of its refusals.
+    expect(said.getAttribute('role')).toBe('alert')
+    expect(said.className).toContain('bad')
+    expect(document.body.textContent).not.toContain('UNAVAILABLE')
+    // Listed again, signed out, to sign out of again or in to.
+    await screen.findByText('ada@example.org')
+  })
+
   it('signing out says its contacts go too', async () => {
     await open()
     fireEvent.click(screen.getAllByRole('button', { name: 'Sign out…' })[0]!)
