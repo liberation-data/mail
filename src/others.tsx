@@ -782,6 +782,8 @@ export function Compose() {
     if (!notAddresses.told) return
     const [input, entry] = notAddresses.to.length ? [toField.current, notAddresses.to[0]!] : [ccField.current, notAddresses.cc[0]]
     if (!input || entry === undefined) return
+    // The keyboard there already (Send's key pressed in the field): no focus to read the field's words with, so said.
+    if (document.activeElement === input) setSaid(notAddressWords(input === toField.current ? notAddresses.to : notAddresses.cc))
     input.focus()
     const end = entryEnd(input.value, entry)
     input.setSelectionRange(end, end)
@@ -809,10 +811,15 @@ export function Compose() {
       return
     }
     // Before any question: what is asked of the message comes once it can go to everyone in it.
-    const badTo = readField(to).bad
-    const badCc = readField(cc).bad
-    if (badTo.length || badCc.length) {
-      setNotAddresses(was => ({ to: badTo, cc: badCc, told: was.told + 1 }))
+    const toRead = readField(to)
+    const ccRead = readField(cc)
+    if (toRead.bad.length || ccRead.bad.length) {
+      setNotAddresses(was => ({ to: toRead.bad, cc: ccRead.bad, told: was.told + 1 }))
+      return
+    }
+    // Commas and nothing else (someone taken, then deleted, leaves ", "): no one, as the service would say once closed.
+    if (!toRead.emails.length && !ccRead.emails.length) {
+      toast.show({ message: 'Add someone to send this to.', tone: 'bad' })
       return
     }
     // One whose Send was pressed before, without the text, goes so again.

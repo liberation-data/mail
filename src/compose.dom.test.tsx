@@ -1537,13 +1537,35 @@ describe('Message › Send and its key, Ctrl+Shift+D off a Mac (#234)', () => {
     expect(outbox.items).toHaveLength(0)
   })
 
-  it('does nothing while Send waits, as the button is off then; and with no one to send to says so', async () => {
+  it('with no one to send to, says so, the window open', async () => {
     const { id, form } = open()
     sendKey(field(form(), 'To'))
     await settle()
     expect(screen.getByText('Add someone to send this to.')).toBeTruthy()
     expect(outbox.items).toHaveLength(0)
     expect(desk.getState().stack).toContain(id)
+  })
+
+  it('sends only the message in front, of two open; with the Mail window in front, none', async () => {
+    const first = await ready()
+    const second = await ready()
+    const formOf = (id: string) => document.querySelector<HTMLElement>(`[data-desk-window="${CSS.escape(id)}"] form.compose`)!
+    type(formOf(second.id), 'Subject', 'Sunday')
+    act(() => desk.focus('mail'))
+    sendKey(document.body)
+    await settle()
+    expect(outbox.items).toHaveLength(0)
+    act(() => desk.focus(first.id))
+    field(formOf(first.id), 'Subject').focus()
+    sendKey()
+    await waitFor(() => expect(outbox.items).toHaveLength(1))
+    expect(outbox.items[0]!.message.subject).toBe('Saturday')
+    expect(desk.getState().stack).toContain(second.id)
+    // The first gone, with Undo to come: the Mail window in front sends nothing more.
+    act(() => desk.focus('mail'))
+    sendKey(document.body)
+    await settle()
+    expect(outbox.items).toHaveLength(1)
   })
 
   it('the Send button says its key, and is no default button: Return doesn’t press it (#230)', async () => {
@@ -1624,6 +1646,29 @@ describe('Send checks To and Cc before the window closes (#235)', () => {
     await settle()
     expect(said(field(form(), 'To'))).toContain('“tess@harbourside” isn’t an email address.')
     expect(outbox.items).toHaveLength(0)
+  })
+
+  it('commas and nothing else, someone taken then deleted: no one to send to, said with the window open', async () => {
+    const { id, form } = open()
+    type(form(), 'To', ' , ')
+    press(form(), 'Send')
+    await settle()
+    expect(screen.getByText('Add someone to send this to.')).toBeTruthy()
+    expect(dialog()).toBeNull()
+    expect(outbox.items).toHaveLength(0)
+    expect(desk.getState().stack).toContain(id)
+  })
+
+  it('Send’s key pressed in the field itself, with no focus to move: what is wrong is read out', async () => {
+    const { form } = open()
+    type(form(), 'To', 'te')
+    const to = field(form(), 'To')
+    to.focus()
+    act(() => void fireEvent.keyDown(to, { key: 'D', code: 'KeyD', ctrlKey: true, shiftKey: true }))
+    await settle()
+    const status = [...form().querySelectorAll('[role=status]')].map(s => s.textContent)
+    expect(status).toContain('“te” isn’t an email address. Choose someone from the list or type a whole address.')
+    expect(document.activeElement).toBe(to)
   })
 
   it('Cc too: said beside it, the keyboard taken there when To is whole', async () => {
