@@ -13,6 +13,8 @@ import org.liberationdata.mail.gmail.Mapping
 import org.liberationdata.mail.gmail.OAuthToken
 import org.liberationdata.mail.gmail.Outbox
 import org.liberationdata.mail.gmail.SendRequest
+import org.liberationdata.mail.invites.MadeUpInvites
+import org.liberationdata.mail.store.AttachmentNode
 import org.liberationdata.mail.store.ContentFiles
 import org.liberationdata.mail.store.MailStore
 import java.net.ServerSocket
@@ -115,6 +117,21 @@ class ApiAccountsTest {
         assertEquals("bob@example.org", Ids.emailOf(sent.single().first))
         // Someone else's that Ada may send as is a guest.
         assertEquals(200, invite("aliases-000000-3", "ada@example.org", "manager@example.org").first)
+    }
+
+    @Test
+    fun `an invitation to an account's alias is answered as the account's, where its provider's sending names no aliases (#275)`() {
+        val mid = Ids.message(ada, "m1")
+        val file = "$mid:a:0"
+        val text = MadeUpInvites.google.toByteArray()
+        store.saveContent(listOf(MailStore.Content(mid, Ids.thread(ada, "t1"), null, listOf(
+            AttachmentNode(file, mid, ada, Ids.thread(ada, "t1"), 1000, "0", null, "invite.ics", "text/calendar", text.size.toLong(), inline = false, listed = true, localPath = files.saveFile(file, text)),
+        ))))
+        @Suppress("UNCHECKED_CAST") fun invite() = call("GET", "/api/invites/${enc(mid)}").second["invite"] as Map<String, Any?>
+        assertEquals(false, invite()["answerable"])
+        AccountList(dir.resolve("accounts.json")).update { all -> all.map { if (it.email == "ada@example.org") it.copy(aliases = listOf("ada.lovelace@example.org")) else it } }
+        assertEquals(true, invite()["answerable"])
+        assertEquals("ada.lovelace@example.org", (invite()["me"] as Map<*, *>)["email"])
     }
 
     @Test
