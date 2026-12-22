@@ -133,6 +133,8 @@ class InviteRequestTest {
                 assertEquals("08:00", back.event().start, id)
             }
         }
+        // The same moments in another zone are the same time: a change of zone alone asks nobody again.
+        assertEquals(planned().time, planned(zone = ZoneId.of("UTC")).copy(start = LocalDateTime.of(2026, 12, 21, 21, 0), end = LocalDateTime.of(2026, 12, 21, 22, 0)).time)
         assertEquals("EST5EDT", Planned.of(InviteRequest.request(planned(zone = ZoneId.of("EST5EDT")), now))!!.event().zone)
     }
 

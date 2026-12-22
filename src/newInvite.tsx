@@ -249,8 +249,9 @@ export function NewInvitation() {
   const close = () => {
     if (id) desk.close(id)
   }
-  // The window came back without what it was changing (the page started again): never a new invitation in its place.
-  const lost = changedBy(route) !== null && !change
+  // The window came back without what it was changing, or what was taken back into it (the page started again): never a
+  // new invitation in its place.
+  const lost = route.startsWith('outbox:') ? !restored : changedBy(route) !== null && !change
   // eslint-disable-next-line react-hooks/exhaustive-deps
   useEffect(() => void (lost && close()), [lost])
 
@@ -268,8 +269,8 @@ export function NewInvitation() {
     else if (problems.guests && emails.length) setGuestsTold(was => ({ words: problems.guests!, told: was.told + 1 }))
     if (Object.keys(problems).length) return
     const event = change?.event.zone ? eventOf(form, change.event.zone) : eventOf(form)
-    // One taken back is sent all the same: a try of it may have gone.
-    if (change && !restored && sameMeeting(event, form.guests, change.event, change.guests)) return setUnchanged(true)
+    // Once a try of it may have gone, it is sent all the same: the guests may have what that said.
+    if (change && !fromFixed && sameMeeting(event, form.guests, change.event, change.guests)) return setUnchanged(true)
     playSound('sent')
     takenBack.delete(sendId.current)
     // What a try that may have gone said, if it has been changed since: those only it invited are then told (#241).

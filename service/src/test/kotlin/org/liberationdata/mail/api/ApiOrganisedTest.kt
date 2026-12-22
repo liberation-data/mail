@@ -498,6 +498,10 @@ class ApiOrganisedTest {
         assertEquals(3, sent.size)
         assertEquals(listOf("sushila.rao@example.com", "bo@example.net"), guestsOf(sent.last().second).map { it.first })
         assertEquals(2, read(sent.last().second).sequence)
+        // Its answer lost, asked again: Bo is owed nothing by now, so it names other guests, and still nothing goes twice.
+        assertEquals(200 to true, cancel("owed-000000000-3", eventId, 1, ""","retry":true""").let { it.first to it.second["already"] })
+        assertEquals(3, sent.size)
+        assertEquals(2, store.organisedEvent(eventId)!!.sequence)
     }
 
     @Test

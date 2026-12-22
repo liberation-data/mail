@@ -240,6 +240,12 @@ describe('New Invitation, in its window', () => {
     // Undone before it was tried: nothing may have gone. The same change still, with its send id.
     act(() => void reopen(first.message.sendId))
     await waitFor(() => expect(forms()).toHaveLength(1))
+    // Put back as the guests have it: nothing to send, though it was in the Outbox once.
+    type(form(), 'Start', '08:00')
+    press(form(), 'Send')
+    expect(await within(form()).findByText('Nothing has changed, so there is nothing to send.')).toBeTruthy()
+    expect(outbox.items).toHaveLength(0)
+    type(form(), 'Start', '10:00')
     type(form(), 'Guests', 'bo@example.net')
     press(form(), 'Send')
     await waitFor(() => expect(outbox.items).toHaveLength(1))
@@ -284,6 +290,12 @@ describe('New Invitation, in its window', () => {
     act(() => {
       const id = desk.openInstance('invite', { route: 'invite:change:gmail:ada.lovelace@example.org:o:lost' })
       desk.setRoute(id, 'invite:change:gmail:ada.lovelace@example.org:o:lost')
+    })
+    await waitFor(() => expect(desk.getState().stack.filter(w => w.startsWith('invite'))).toHaveLength(0))
+    // One taken back from the Outbox, by Undo, before the page started again.
+    act(() => {
+      const id = desk.openInstance('invite', { route: 'outbox:lost-0000000-1' })
+      desk.setRoute(id, 'outbox:lost-0000000-1')
     })
     await waitFor(() => expect(desk.getState().stack.filter(w => w.startsWith('invite'))).toHaveLength(0))
     expect(outbox.items).toHaveLength(0)
