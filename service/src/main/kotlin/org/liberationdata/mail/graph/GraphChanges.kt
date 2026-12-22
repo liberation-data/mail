@@ -3,6 +3,7 @@ package org.liberationdata.mail.graph
 import com.fasterxml.jackson.databind.JsonNode
 import org.liberationdata.mail.accounts.KeyringNotOpenException
 import org.liberationdata.mail.gmail.ChangeFailedException
+import org.liberationdata.mail.gmail.Did
 import org.liberationdata.mail.gmail.Ids
 import org.liberationdata.mail.gmail.SignInEndedException
 import org.liberationdata.mail.gmail.ThreadChange
@@ -66,6 +67,9 @@ class GraphChanges(
         var flagged = Gmail.STARRED in node.labelIds.orEmpty()
         fun labels(role: FolderRole = this.role) = Folders.labels(role, seen, flagged).toSet()
 
+        /** [label] was given to it, or taken off. */
+        fun did(label: String, given: Boolean) = Did(node.id, node.providerId, added = if (given) setOf(label) else emptySet(), removed = if (given) emptySet() else setOf(label))
+
         /** Read and flagged as Graph says in [n], its answer to a change. */
         fun took(n: JsonNode) {
             GraphSync.readAndFlagged(n, seen, flagged).let { (s, f) -> seen = s; flagged = f }
@@ -79,12 +83,19 @@ class GraphChanges(
         data object Gone : Moved
     }
 
-    override fun apply(threadId: String, change: ThreadChange, deadline: Long?) {
+    override fun apply(threadId: String, change: ThreadChange, deadline: Long?, did: (Did) -> Unit) {
         if (change.isEmpty) return
         if (change.quiet != null && change.quiet != "none") throw ChangeFailedException(NO_QUIET)
         if (store.thread(threadId) == null) throw ChangeFailedException("That conversation is gone.")
+        changing { make(threadId, change, deadline, did) }
+    }
+
+    override fun undo(did: List<Did>, deadline: Long?) = changing { takeBack(did, deadline) }
+
+    /** [block], a change made through Graph: what goes wrong is said in words. */
+    private fun changing(block: () -> Unit) {
         try {
-            make(threadId, change, deadline)
+            block()
         } catch (e: ChangeFailedException) {
             throw e
         } catch (e: KeyringNotOpenException) {
@@ -116,7 +127,7 @@ class GraphChanges(
         }
     }
 
-    private fun make(threadId: String, change: ThreadChange, deadline: Long?) {
+    private fun make(threadId: String, change: ThreadChange, deadline: Long?, did: (Did) -> Unit) {
         val messages = store.messagesOf(listOf(threadId)).sortedWith(compareBy({ it.at ?: 0 }, { it.id }))
         if (messages.isEmpty()) throw ChangeFailedException("That conversation is gone.")
         val at = messages.map(::At)
@@ -131,27 +142,62 @@ class GraphChanges(
         val latest = (live.filter { it.role != FolderRole.DRAFTS }.ifEmpty { live }.ifEmpty { at }).last()
         // The one message is asked for either way; of several, those the store or Graph has otherwise.
         val listed = if (at.size > 1 && (change.unread == false || change.flagged == false)) listed(at, deadline) else emptyMap()
+        // As Graph has them where it was asked, else the store: one so already isn't changed, and Undo leaves it so.
+        val unread = at.filter { !(listed[it.node.providerId]?.first ?: it.seen) }.toSet()
+        val flagged = at.filter { listed[it.node.providerId]?.second ?: it.flagged }.toSet()
         var gone = 0
         when (change.unread) {
             // Never a draft, read or unread: Mail shows none unread, and any PATCH can give it a new changeKey, by which
             // GraphDrafts takes it for one edited elsewhere.
-            true -> gone += patch(listOf(latest).filter { it.role != FolderRole.DRAFTS }, mapOf("isRead" to false), deadline, { !it.seen }) { it.seen = false }
+            true -> gone += patch(listOf(latest).filter { it.role != FolderRole.DRAFTS }, mapOf("isRead" to false), deadline, { !it.seen }, did = { if (it !in unread) did(it.did(Gmail.UNREAD, given = true)) }) { it.seen = false }
             false -> {
-                val unread = at.filter { it.role != FolderRole.DRAFTS && (at.size == 1 || !it.seen || listed[it.node.providerId]?.first == false) }
-                gone += patch(unread, mapOf("isRead" to true), deadline, { it.seen }) { it.seen = true }
+                val these = at.filter { it.role != FolderRole.DRAFTS && (at.size == 1 || !it.seen || listed[it.node.providerId]?.first == false) }
+                gone += patch(these, mapOf("isRead" to true), deadline, { it.seen }, did = { if (it in unread) did(it.did(Gmail.UNREAD, given = false)) }) { it.seen = true }
             }
             null -> {}
         }
         when (change.flagged) {
-            true -> gone += patch(listOf(latest), mapOf("flag" to mapOf("flagStatus" to "flagged")), deadline, { it.flagged }) { it.flagged = true }
-            false -> gone += patch(at.filter { at.size == 1 || it.flagged || listed[it.node.providerId]?.second == true }, mapOf("flag" to mapOf("flagStatus" to "notFlagged")), deadline, { !it.flagged }) { it.flagged = false }
+            true -> gone += patch(listOf(latest), mapOf("flag" to mapOf("flagStatus" to "flagged")), deadline, { it.flagged }, did = { if (it !in flagged) did(it.did(Gmail.STARRED, given = true)) }) { it.flagged = true }
+            false -> gone += patch(at.filter { at.size == 1 || it.flagged || listed[it.node.providerId]?.second == true }, mapOf("flag" to mapOf("flagStatus" to "notFlagged")), deadline, { !it.flagged }, did = { if (it in flagged) did(it.did(Gmail.STARRED, given = false)) }) { it.flagged = false }
             null -> {}
         }
-        for ((a, to) in moves) if (!move(a, to, folders.getValue(to), deadline)) gone++
-        if (gone > 0) {
-            syncSoon()
-            throw ChangeFailedException("That message isn't where Mail last saw it in $SERVICE: it was moved or deleted there. Mail is checking $SERVICE again.")
+        for ((a, to) in moves) {
+            val d = Did(a.node.id, a.node.providerId, from = a.role, to = to)
+            if (orNoted({ did(d) }) { move(a, to, folders.getValue(to), deadline) }) did(d) else gone++
         }
+        if (gone > 0) notWhereItWas()
+    }
+
+    /** [block], a call to Graph: when it fails, it may have been made all the same, and is noted ([note]) as if it was. */
+    private fun <T> orNoted(note: () -> Unit, block: () -> T): T = try {
+        block()
+    } catch (e: IOException) {
+        note()
+        throw e
+    }
+
+    private fun notWhereItWas(): Nothing {
+        syncSoon()
+        throw ChangeFailedException("That message isn't where Mail last saw it in $SERVICE: it was moved or deleted there. Mail is checking $SERVICE again.")
+    }
+
+    /** [undo]: read and flagged, then its move, if it is still where that took it. */
+    private fun takeBack(did: List<Did>, deadline: Long?) {
+        // By Graph's id: a draft flagged is stored under another of its own by the next sync ([GraphSync.draftId]).
+        val at = store.messages(store.heldAs(account, did.map { it.providerId }.distinct())).associate { it.providerId to At(it) }
+        val folders = store.folders(account).mapNotNull { f -> FolderRole.of(f.role)?.let { it to f.name } }.toMap()
+        fun those(which: (Did) -> Boolean) = did.filter(which).mapNotNull { at[it.providerId] }.distinct()
+        var gone = did.map { it.providerId }.distinct().count { it !in at }
+        gone += patch(those { Gmail.UNREAD in it.added }, mapOf("isRead" to true), deadline, { it.seen }) { it.seen = true }
+        gone += patch(those { Gmail.UNREAD in it.removed }, mapOf("isRead" to false), deadline, { !it.seen }) { it.seen = false }
+        gone += patch(those { Gmail.STARRED in it.added }, mapOf("flag" to mapOf("flagStatus" to "notFlagged")), deadline, { !it.flagged }) { it.flagged = false }
+        gone += patch(those { Gmail.STARRED in it.removed }, mapOf("flag" to mapOf("flagStatus" to "flagged")), deadline, { it.flagged }) { it.flagged = true }
+        for (d in did) {
+            val a = at[d.providerId]?.takeIf { d.to != null && it.role == d.to } ?: continue
+            val back = d.from!!
+            if (!move(a, back, folders[back] ?: throw ChangeFailedException(noFolder(back)), deadline)) gone++
+        }
+        if (gone > 0) notWhereItWas()
     }
 
     /** The folder [a] goes to for [mailbox], or null where it stays. */
@@ -196,11 +242,11 @@ class GraphChanges(
      * PATCHes [fields] on each of [items]; the store gets their labels as [made] and Graph's answer leave them, unless a
      * sync stored newer meanwhile. Gives how many were gone that weren't [so] already, as far as the store knew.
      */
-    private fun patch(items: List<At>, fields: Map<String, Any?>, deadline: Long?, so: (At) -> Boolean, made: (At) -> Unit): Int {
+    private fun patch(items: List<At>, fields: Map<String, Any?>, deadline: Long?, so: (At) -> Boolean, did: (At) -> Unit = {}, made: (At) -> Unit): Int {
         var gone = 0
         var behind = false
         for (a in items) {
-            val now = store.askThenWrite({ graph.update(a.node.providerId, fields, deadline) }) { now, changedHere ->
+            val now = store.askThenWrite({ orNoted({ did(a) }) { graph.update(a.node.providerId, fields, deadline) } }) { now, changedHere ->
                 if (now == null) return@askThenWrite
                 made(a)
                 a.took(now)
@@ -208,7 +254,7 @@ class GraphChanges(
                 if (a.node.id in changedHere) behind = true
                 else store.setLabels(account, mapOf(a.node.id to a.labels()))
             }
-            if (now == null && !so(a)) gone++
+            if (now != null) did(a) else if (!so(a)) gone++
         }
         // A sync stored the message while Graph was asked, maybe from a listing before the change: it puts that right.
         if (behind) syncSoon()

@@ -14,6 +14,7 @@ import org.liberationdata.mail.gmail.Addresses
 import org.liberationdata.mail.gmail.ChangeFailedException
 import org.liberationdata.mail.gmail.GmailException
 import org.liberationdata.mail.gmail.ThreadChange
+import org.liberationdata.mail.gmail.Steps
 import org.liberationdata.mail.gmail.ThreadChanger
 import org.liberationdata.mail.gmail.ThreadChanges
 import org.liberationdata.mail.imap.ImapRequest
@@ -150,7 +151,10 @@ import java.util.concurrent.TimeUnit
  *   POST /api/threads/change            JSON {threads: [ids], unread?, flagged?, mailbox?, quiet?}: makes it so in
  *                                       each thread's Gmail, IMAP server or Outlook (see ThreadChange; mailbox: inbox,
  *                                       archive, trash or spam); gives {failed: [{id, error}]};
- *                                       waits: true on one not made for want of the keyring, for the window to ask again
+ *                                       waits: true on one not made for want of the keyring, for the window to ask again.
+ *                                       `step`: the window's id for it, for its Undo: {threads, undo: <step>} takes back
+ *                                       what that step did in each thread, and only that ([Steps]); `forgotten`: true
+ *                                       on one it isn't known of any more (Mail restarted since)
  *   GET /api/drafts                     the messages being written, kept in the store (#42): {drafts: [DraftJson]},
  *                                       the most recently changed first
  *   PUT /api/drafts/<id>                JSON DraftJson: keeps it, in place of what was kept under the id, if its `rev`
@@ -745,6 +749,9 @@ class ApiServer(
         send(ex, 200, mapOf("failed" to accounts.checkNow().map { (email, problem) -> mapOf("account" to email, "problem" to problem.json) }))
     }
 
+    /** What the window's steps did, for Undo. */
+    private val steps = Steps()
+
     /**
      * POST /api/threads/change: the secret, the body, then each thread's change in its account's Gmail, one at a time.
      * A thread that fails is named with why, for the window to put it back and say so; the rest go ahead.
@@ -758,6 +765,8 @@ class ApiServer(
         if (ids == null || ids.isEmpty() || ids.size > 500) return send(ex, 400, mapOf("error" to "Name 1 to 500 threads."))
         fun bool(name: String) = body.path(name).takeIf { it.isBoolean }?.asBoolean()
         fun text(name: String) = body.path(name).takeIf { it.isTextual }?.asText()
+        val step = text("step")?.take(64)
+        val undo = text("undo")?.take(64)
         val change = runCatching { ThreadChange(bool("unread"), bool("flagged"), text("mailbox"), text("quiet")) }.getOrNull()
             ?: return send(ex, 400, mapOf("error" to "Not a change Mail can make."))
         val shown = shown()
@@ -768,7 +777,11 @@ class ApiServer(
             val changes = changesOf(thread.account)
                 ?: return@mapNotNull keyringSays()?.let { mapOf("id" to id, "error" to it, "waits" to true) } ?: mapOf("id" to id, "error" to "Mail isn't signed in to ${Ids.emailOf(thread.account)}.")
             try {
-                changes.apply(id, change, deadline)
+                if (undo != null) {
+                    val did = steps.of(undo, id) ?: return@mapNotNull mapOf("id" to id, "error" to Steps.FORGOTTEN, "forgotten" to true)
+                    if (did.isNotEmpty()) changes.undo(did, deadline)
+                    steps.undone(undo, id)
+                } else changes.apply(id, change, deadline, step?.let { steps.begin(it, id) } ?: {})
                 null
             } catch (e: KeyringNotOpenException) {
                 mapOf("id" to id, "error" to e.message, "waits" to true)

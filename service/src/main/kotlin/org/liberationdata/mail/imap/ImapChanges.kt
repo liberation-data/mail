@@ -14,6 +14,7 @@ import org.eclipse.angus.mail.imap.AppendUID
 import org.eclipse.angus.mail.imap.IMAPFolder
 import org.eclipse.angus.mail.imap.IMAPMessage
 import org.liberationdata.mail.gmail.ChangeFailedException
+import org.liberationdata.mail.gmail.Did
 import org.liberationdata.mail.gmail.Ids
 import org.liberationdata.mail.gmail.ThreadChange
 import org.liberationdata.mail.gmail.ThreadChanger
@@ -77,16 +78,26 @@ class ImapChanges(
         var seen = Gmail.UNREAD !in node.labelIds.orEmpty()
         var flagged = Gmail.STARRED in node.labelIds.orEmpty()
         fun labels(role: FolderRole = this.role) = Folders.labels(role, seen, flagged).toSet()
+
+        /** [label] was given to it, or taken off. */
+        fun did(label: String, given: Boolean) = Did(node.id, node.providerId, added = if (given) setOf(label) else emptySet(), removed = if (given) emptySet() else setOf(label))
     }
 
-    override fun apply(threadId: String, change: ThreadChange, deadline: Long?) {
+    override fun apply(threadId: String, change: ThreadChange, deadline: Long?, did: (Did) -> Unit) {
         if (change.isEmpty) return
         if (change.quiet != null && change.quiet != "none") throw ChangeFailedException(NO_QUIET.format(service))
         if (store.thread(threadId) == null) throw ChangeFailedException("That conversation is gone.")
+        changing(deadline) { make(threadId, change, deadline, did) }
+    }
+
+    override fun undo(did: List<Did>, deadline: Long?) = changing(deadline) { takeBack(did, deadline) }
+
+    /** [block], a change on the server, under the lock the sync takes too: what goes wrong is said in words. */
+    private fun changing(deadline: Long?, block: () -> Unit) {
         val wait = deadline?.let { it - System.nanoTime() } ?: LOCK_WAIT.toNanos()
         if (!connection.changing.tryLock(maxOf(0, wait), TimeUnit.NANOSECONDS)) throw ChangeFailedException(tooSlow())
         try {
-            make(threadId, change, deadline)
+            block()
         } catch (e: ChangeFailedException) {
             throw e
         } catch (e: ImapSignInException) {
@@ -119,7 +130,7 @@ class ImapChanges(
         }
     }
 
-    private fun make(threadId: String, change: ThreadChange, deadline: Long?) {
+    private fun make(threadId: String, change: ThreadChange, deadline: Long?, did: (Did) -> Unit) {
         val messages = store.messagesOf(listOf(threadId)).sortedWith(compareBy({ it.at ?: 0 }, { it.id }))
         val at = messages.mapNotNull { m -> ImapFolders.parse(m.providerId)?.let { (r, v, u) -> At(m, r, v, u) } }
         if (at.isEmpty()) throw ChangeFailedException("That conversation is gone.")
@@ -134,13 +145,13 @@ class ImapChanges(
         val latest = (live.filter { it.role != FolderRole.DRAFTS }.ifEmpty { live }.ifEmpty { at }).last()
         var gone = 0
         when (change.unread) {
-            true -> gone += flag(listOf(latest), Flags.Flag.SEEN, false, folders, deadline)
-            false -> gone += flag(at, Flags.Flag.SEEN, true, folders, deadline)
+            true -> gone += flag(listOf(latest), Flags.Flag.SEEN, false, folders, deadline, did)
+            false -> gone += flag(at, Flags.Flag.SEEN, true, folders, deadline, did)
             null -> {}
         }
         when (change.flagged) {
-            true -> gone += flag(listOf(latest), Flags.Flag.FLAGGED, true, folders, deadline)
-            false -> gone += flag(at, Flags.Flag.FLAGGED, false, folders, deadline)
+            true -> gone += flag(listOf(latest), Flags.Flag.FLAGGED, true, folders, deadline, did)
+            false -> gone += flag(at, Flags.Flag.FLAGGED, false, folders, deadline, did)
             null -> {}
         }
         for ((route, items) in moves.groupBy({ it.first.role to it.second }, { it.first })) {
@@ -150,12 +161,35 @@ class ImapChanges(
                 gone += items.size
                 continue
             }
-            gone += move(fromName, folders.getValue(to), to, items, deadline)
+            gone += move(fromName, folders.getValue(to), to, items, deadline, did)
         }
-        if (gone > 0) {
-            syncSoon()
-            throw ChangeFailedException("That message isn't where Mail last saw it in $service: it was moved or deleted there. Mail is checking $service again.")
+        if (gone > 0) notWhereItWas()
+    }
+
+    private fun notWhereItWas(): Nothing {
+        syncSoon()
+        throw ChangeFailedException("That message isn't where Mail last saw it in $service: it was moved or deleted there. Mail is checking $service again.")
+    }
+
+    /** [undo], under the lock: read and flagged where the message is now, then its move, if it is still where that took it. */
+    private fun takeBack(did: List<Did>, deadline: Long?) {
+        val stored = store.messages(did.map { it.message }.distinct()).associateBy { it.id }
+        val at = stored.mapValues { (_, m) -> ImapFolders.parse(m.providerId)?.let { (r, v, u) -> At(m, r, v, u) } }
+        val folders = store.folders(account).mapNotNull { f -> FolderRole.of(f.role)?.let { it to f.name } }.toMap()
+        fun those(which: (Did) -> Boolean) = did.filter(which).mapNotNull { at[it.message] }.distinct()
+        // Moved, and brought by the sync as another message or not yet found where it went.
+        var gone = did.map { it.message }.distinct().count { at[it] == null }
+        gone += flag(those { Gmail.UNREAD in it.added }, Flags.Flag.SEEN, true, folders, deadline)
+        gone += flag(those { Gmail.UNREAD in it.removed }, Flags.Flag.SEEN, false, folders, deadline)
+        gone += flag(those { Gmail.STARRED in it.added }, Flags.Flag.FLAGGED, false, folders, deadline)
+        gone += flag(those { Gmail.STARRED in it.removed }, Flags.Flag.FLAGGED, true, folders, deadline)
+        val moves = did.filter { it.to != null }.mapNotNull { d -> at[d.message]?.let { d to it } }
+        gone += moves.count { (d, a) -> a.role != d.to && Folders.roleOf(a.node.labelIds.orEmpty()) == d.to }
+        for ((route, items) in moves.filter { (d, a) -> a.role == d.to }.groupBy({ it.first.to!! to it.first.from!! }, { it.second })) {
+            val (now, back) = route
+            gone += move(folders[now] ?: throw ChangeFailedException(noFolder(now)), folders[back] ?: throw ChangeFailedException(noFolder(back)), back, items.distinct(), deadline)
         }
+        if (gone > 0) notWhereItWas()
     }
 
     /** The folder [a] goes to for [mailbox], or null where it stays. */
@@ -190,7 +224,7 @@ class ImapChanges(
      * Sets or clears [flag] on those of [items] the server doesn't have so already, folder by folder; the store gets
      * the labels of all it found. Gives how many it was to change, as far as the store knew, that weren't found.
      */
-    private fun flag(items: List<At>, flag: Flags.Flag, set: Boolean, folders: Map<FolderRole, String>, deadline: Long?): Int {
+    private fun flag(items: List<At>, flag: Flags.Flag, set: Boolean, folders: Map<FolderRole, String>, deadline: Long?, did: (Did) -> Unit = {}): Int {
         fun At.isSo() = (if (flag == Flags.Flag.SEEN) seen else flagged) == set
         var gone = 0
         for ((role, group) in items.groupBy { it.role }) {
@@ -203,6 +237,8 @@ class ImapChanges(
             val found = connection.writable(name) { f ->
                 val here = found(f, group)
                 val others = here.filter { !it.first.isSo() }
+                // Noted first: a STORE whose answer is lost may have been made.
+                for ((a, _) in others) did(a.did(if (flag == Flags.Flag.SEEN) Gmail.UNREAD else Gmail.STARRED, given = set != (flag == Flags.Flag.SEEN)))
                 if (others.isNotEmpty()) f.setFlags(others.map { it.second }.toTypedArray(), Flags(flag), set)
                 here.map { it.first }.toSet()
             }
@@ -234,7 +270,7 @@ class ImapChanges(
      * Moves [items] from the folder [fromName] to [toName] ([to]'s), then sets their new provider ids and labels in
      * the store. Gives how many weren't found.
      */
-    private fun move(fromName: String, toName: String, to: FolderRole, items: List<At>, deadline: Long?): Int {
+    private fun move(fromName: String, toName: String, to: FolderRole, items: List<At>, deadline: Long?, did: (Did) -> Unit = {}): Int {
         beforeDeadline(deadline)
         val canMove = offers("MOVE")
         val uidPlus = offers("UIDPLUS")
@@ -249,6 +285,7 @@ class ImapChanges(
             destValidity = dest.uidValidity
             uidNext = dest.uidNext
             val msgs = here.map { it.second }.toTypedArray()
+            for ((a, _) in here) did(Did(a.node.id, a.node.providerId, from = a.role, to = to))
             val uids: Array<AppendUID?>? = when {
                 canMove && uidPlus -> f.moveUIDMessages(msgs, dest)
                 canMove -> { f.moveMessages(msgs, dest); null }

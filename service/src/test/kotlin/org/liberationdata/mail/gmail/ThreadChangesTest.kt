@@ -316,4 +316,95 @@ class ThreadChangesTest {
         assertEquals(setOf("UNREAD", "CATEGORY_PROMOTIONS"), store.labelsOf(listOf(Ids.message(acct, "gm2"))).values.single())
         assertEquals("archive", shown().mailbox)
     }
+
+    /** Makes [change], and gives what it did, for [ThreadChanges.undo]. */
+    private fun done(change: ThreadChange, changes: ThreadChanges = changes()): List<Did> = mutableListOf<Did>().also { did -> changes.apply(thread, change, null) { did += it } }
+
+    /** A message come to the thread since, in Gmail and here. */
+    private fun arrives(id: String, vararg labels: String) {
+        gmail[id] = labels.toMutableSet()
+        store.saveFetched(acct, listOf(Mapping.parse(acct, GmailMessage(id, "gt1", labels.toList(), "s", 3000, 100, "text/plain", mapOf("from" to "Tess <tess@example.org>", "to" to "me@example.com", "subject" to "Re: Saturday")))))
+    }
+
+    @Test
+    fun `Undo puts back each message as it was, and leaves alone a reply that came since (#337)`() {
+        gmail["gm1"] = mutableSetOf("SENT")
+        gmail["gm2"] = mutableSetOf("INBOX", "UNREAD", "STARRED", "CATEGORY_UPDATES")
+        store.setLabels(acct, gmail.mapKeys { Ids.message(acct, it.key) }.mapValues { it.value.toSet() })
+        val was = gmail.mapValues { it.value.toSet() }
+        for (change in listOf(ThreadChange(mailbox = "archive"), ThreadChange(mailbox = "trash"), ThreadChange(mailbox = "spam"), ThreadChange(unread = false), ThreadChange(unread = true), ThreadChange(flagged = false), ThreadChange(flagged = true), ThreadChange(quiet = "none"), ThreadChange(quiet = "newsletter"))) {
+            val did = done(change)
+            arrives("gm3", "INBOX", "UNREAD", "STARRED", "CATEGORY_PROMOTIONS")
+            changes().undo(did)
+            assertEquals(was + ("gm3" to setOf("INBOX", "UNREAD", "STARRED", "CATEGORY_PROMOTIONS")), gmail.mapValues { it.value.toSet() }, "$change")
+            assertEquals(was["gm2"], store.messages(listOf(Ids.message(acct, "gm2"))).single().labelIds.orEmpty().toSet(), "$change")
+            gmail.remove("gm3")
+            store.deleteMessages(listOf(Ids.message(acct, "gm3")))
+        }
+        assertTrue(requests.filter { !it.startsWith("GET ") }.all { w -> GmailClient.WRITES.any { it.matches(w) } })
+    }
+
+    @Test
+    fun `Undo of a message brought back from the Trash trashes it again, and only it`() {
+        gmail.getValue("gm2").apply { clear(); add("TRASH") }
+        store.setLabels(acct, mapOf(Ids.message(acct, "gm1") to setOf("TRASH"), Ids.message(acct, "gm2") to setOf("TRASH")))
+        gmail.getValue("gm1").apply { clear(); add("TRASH") }
+        val did = done(ThreadChange(mailbox = "inbox"))
+        arrives("gm3", "INBOX")
+        changes().undo(did)
+        assertEquals(setOf("gm1", "gm2"), gmail.filterValues { "TRASH" in it }.keys)
+        assertEquals(setOf("INBOX"), gmail.getValue("gm3").toSet())
+    }
+
+    @Test
+    fun `Undo leaves a message where it was moved since, but takes back the rest`() {
+        val did = done(ThreadChange(mailbox = "archive", unread = false))
+        gmail.getValue("gm2").add("TRASH")
+        store.setLabels(acct, mapOf(Ids.message(acct, "gm2") to gmail.getValue("gm2").toSet()))
+        changes().undo(did)
+        assertEquals(setOf("INBOX", "CATEGORY_PROMOTIONS"), gmail.getValue("gm1").toSet())
+        assertEquals(setOf("TRASH", "UNREAD", "CATEGORY_PROMOTIONS"), gmail.getValue("gm2").toSet())
+    }
+
+    @Test
+    fun `Undo of a change whose answer was lost takes it back, and of one never made changes nothing`() {
+        val was = gmail.mapValues { it.value.toSet() }
+        val did = mutableListOf<Did>()
+        // Made in Gmail, then said to have failed.
+        refuse["POST /threads/gt1/modify"] = 500
+        assertFailsWith<ChangeFailedException> { changes().apply(thread, ThreadChange(mailbox = "archive"), null) { did += it } }
+        changes().undo(did)
+        assertEquals(was, gmail.mapValues { it.value.toSet() })
+        gmail.values.forEach { it.remove("INBOX") }
+        store.setLabels(acct, gmail.mapKeys { Ids.message(acct, it.key) }.mapValues { it.value.toSet() })
+        changes().undo(did)
+        assertEquals(was, gmail.mapValues { it.value.toSet() })
+    }
+
+    @Test
+    fun `Undo puts back what is left when a message was deleted since, and says so only when all are`() {
+        val did = done(ThreadChange(mailbox = "archive"))
+        store.deleteMessages(listOf(Ids.message(acct, "gm2")))
+        changes().undo(did)
+        assertTrue("INBOX" in gmail.getValue("gm1"))
+        store.deleteMessages(listOf(Ids.message(acct, "gm1")))
+        assertFailsWith<ChangeFailedException> { changes().undo(did) }
+    }
+
+    @Test
+    fun `the steps kept are the latest, each thread's apart, and one taken back has nothing more to take back`() {
+        val steps = Steps(most = 2)
+        val d = Did("m", "p")
+        steps.begin("a", "t1")(d)
+        steps.begin("a", "t2")
+        assertEquals(listOf(d), steps.of("a", "t1"))
+        assertEquals(emptyList(), steps.of("a", "t2"))
+        assertEquals(null, steps.of("a", "t3"))
+        steps.undone("a", "t1")
+        assertEquals(emptyList(), steps.of("a", "t1"))
+        steps.begin("b", "t1")
+        steps.begin("c", "t1")
+        assertEquals(null, steps.of("a", "t1"))
+        assertEquals(emptyList(), steps.of("b", "t1"))
+    }
 }

@@ -2065,6 +2065,18 @@ describe('changes saved through the service', () => {
     expect(failed.at(-1)).toEqual({ id: `t${CHANGE_CHUNK * 2}`, error: 'Mail couldn’t reach its service.' })
   })
 
+  it('names the step a change is of, and to take one back names it alone', async () => {
+    const { sendChanges } = await import('./source')
+    const bodies: unknown[] = []
+    const f = (async (_: RequestInfo | URL, init?: RequestInit) => {
+      bodies.push(JSON.parse(String(init!.body)))
+      return Response.json({ failed: [] })
+    }) as typeof fetch
+    await sendChanges(['t1'], { mailbox: 'archive' }, f, { id: 's1' })
+    await sendChanges(['t1'], { mailbox: 'inbox' }, f, { id: 's1', undo: true })
+    expect(bodies).toEqual([{ threads: ['t1'], mailbox: 'archive', step: 's1' }, { threads: ['t1'], undo: 's1' }])
+  })
+
   it('a refusal without words still says what the service answered', async () => {
     const { sendChanges } = await import('./source')
     const f = (async () => new Response('not json', { status: 502 })) as typeof fetch

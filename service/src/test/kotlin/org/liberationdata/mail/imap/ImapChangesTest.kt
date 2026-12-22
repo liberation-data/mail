@@ -14,6 +14,7 @@ import jakarta.mail.internet.MimeMessage
 import org.liberationdata.mail.api.ApiServer
 import org.liberationdata.mail.gmail.ChangeFailedException
 import org.liberationdata.mail.gmail.Ids
+import org.liberationdata.mail.gmail.Did
 import org.liberationdata.mail.gmail.ThreadChange
 import org.liberationdata.mail.store.ContentFiles
 import org.liberationdata.mail.store.Gmail
@@ -734,5 +735,68 @@ class ImapChangesTest {
         } finally {
             server.stop()
         }
+    }
+
+    /** Each message's folder, whether it is read and flagged, on the server. */
+    private fun onServer() = listOf("INBOX", "Sent", "Archive", "Trash", "Spam").flatMap { f ->
+        folder(f).messages.filter { !it.isSet(Flags.Flag.DELETED) }.map { Triple(f, it.isSet(Flags.Flag.SEEN), it.isSet(Flags.Flag.FLAGGED)) to it.mimeMessage.messageID }
+    }.associate { it.second to it.first }
+
+    /** Message [id] of one conversation, an answer to [parent] or its first. */
+    private fun of(id: String, parent: String?, from: String = "Tess <tess@example.com>") =
+        message(if (parent == null) "Picnic plans" else "Re: Picnic plans", from = from, id = "$id@example.com").apply {
+            if (parent != null) for (h in listOf("In-Reply-To", "References")) setHeader(h, "<$parent@example.com>")
+        }
+
+    @Test
+    fun `Undo puts back each message as it was, and leaves alone a reply that came since (#337)`() {
+        listOf("Archive", "Trash", "Spam").forEach(::folder)
+        append("INBOX", of("a", null), at = 1_700_000_000_000)
+        append("Sent", of("b", "a", from = email), Flags.Flag.SEEN, at = 1_700_000_100_000)
+        append("Archive", of("c", "a"), Flags.Flag.SEEN, Flags.Flag.FLAGGED, at = 1_700_000_200_000)
+        sync()
+        val was = onServer()
+        // Each message a thread of its own, one conversation: the window changes them together, as one step.
+        fun threads() = Place.entries.flatMap { store.threads(acct, it, 100, null) }.map { it.id }.distinct()
+        val step = threads()
+        assertEquals(3, step.size)
+        for ((i, change) in listOf(ThreadChange(mailbox = "archive"), ThreadChange(mailbox = "trash"), ThreadChange(mailbox = "inbox"), ThreadChange(unread = false), ThreadChange(unread = true), ThreadChange(flagged = false), ThreadChange(flagged = true)).withIndex()) {
+            val did = mutableListOf<Did>()
+            step.forEach { t -> changes().apply(t, change) { did += it } }
+            val uid = append("INBOX", of("r$i", "a"), Flags.Flag.FLAGGED, at = 1_700_000_300_000)
+            sync()
+            assertEquals(4, store.held(acct).size)
+            changes().undo(did)
+            assertEquals(was + ("<r$i@example.com>" to Triple("INBOX", false, true)), onServer(), "$change")
+            folder("INBOX").setFlags(Flags(Flags.Flag.DELETED), true, uid, null, false)
+            folder("INBOX").expunge()
+            sync()
+        }
+        assertEquals(0, syncAsked)
+    }
+
+    @Test
+    fun `Undo of Mark as unread for sent mail reads it on the server again, though the store never has it unread`() {
+        val uid = append("Sent", message("Reply", from = email, to = "tess@example.com"), Flags.Flag.SEEN)
+        sync()
+        val did = mutableListOf<Did>()
+        changes().apply(thread("Reply").id, ThreadChange(unread = true)) { did += it }
+        assertFalse(byUid("Sent", uid).isSet(Flags.Flag.SEEN))
+        changes().undo(did)
+        assertTrue(byUid("Sent", uid).isSet(Flags.Flag.SEEN))
+    }
+
+    @Test
+    fun `Undo leaves a message where it was moved since`() {
+        folder("Archive"); folder("Trash")
+        append("INBOX", message("Lunch"))
+        sync()
+        val t = thread("Lunch").id
+        val did = mutableListOf<Did>()
+        changes().apply(t, ThreadChange(mailbox = "archive")) { did += it }
+        changes().apply(t, ThreadChange(mailbox = "trash"))
+        changes().undo(did)
+        assertEquals(setOf("Lunch"), subjects("Trash"))
+        assertEquals(emptySet(), subjects("INBOX"))
     }
 }
