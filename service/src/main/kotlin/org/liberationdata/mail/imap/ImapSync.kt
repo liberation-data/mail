@@ -20,9 +20,7 @@ import org.liberationdata.mail.store.AccountNode
 import org.liberationdata.mail.store.FolderNode
 import org.liberationdata.mail.store.MailStore
 import org.liberationdata.mail.sync.ForgetMessages
-import org.liberationdata.mail.sync.Looks
 import org.liberationdata.mail.sync.MailSync
-import org.liberationdata.mail.sync.NamesAgain
 import org.liberationdata.mail.sync.deleteMessages
 import org.liberationdata.mail.sync.Progress
 import org.liberationdata.mail.sync.SyncStoppedException
@@ -57,12 +55,9 @@ class ImapSync(
     private val forget: ForgetMessages = { _, _ -> },
     /** Told of the messages each round brings, once they are stored: see [org.liberationdata.mail.sync.NewMail]. */
     private val arrived: (List<ParsedMessage>) -> Unit = {},
-    /** The most messages one round reads again for the names in their To and Cc: see [NamesAgain]. */
-    namesPerRound: Int = 1000,
 ) : MailSync {
     override val progress = Progress()
     override val account: String = Ids.account(email, "imap")
-    private val names = NamesAgain(store, namesPerRound, batchSize, log)
 
     private fun check() {
         if (stop()) throw SyncStoppedException()
@@ -77,9 +72,7 @@ class ImapSync(
         block()
     }
 
-    override fun run() = run(Looks.NONE)
-
-    override fun run(looks: Looks) {
+    override fun run() {
         progress.running = true
         progress.runStartedAt = clock()
         progress.lastError = null
@@ -148,7 +141,6 @@ class ImapSync(
                 log("${Presets.label(connection.settings)}: joined the conversations of $joined stored messages again")
                 write { store.saveAccount((store.account(account) ?: acct).copy(siblingsJoined = true)) }
             }
-            names.read(account, { write(it) }, looks) { unnamed -> headersOf(unnamed.map { it.providerId }, chosen) }
         } catch (e: SyncStoppedException) {
             throw e
         } catch (e: Exception) {
@@ -159,15 +151,6 @@ class ImapSync(
             progress.phase = "idle"
         }
     }
-
-    /** The headers of the messages [providerIds] name, by those: of the ones still in the folders [chosen]. */
-    private fun headersOf(providerIds: List<String>, chosen: Map<FolderRole, String>): Map<String, Map<String, String>> =
-        providerIds.mapNotNull(ImapFolders::parse).groupBy({ it.first to it.second }, { it.third }).flatMap { (at, uids) ->
-            check()
-            val (role, uidValidity) = at
-            val name = chosen[role] ?: return@flatMap emptyList()
-            connection.folder(name) { f -> if (f.uidValidity == uidValidity) fetchHeaders(f, role, uidValidity, uids) else emptyList() }
-        }.associate { it.id to it.headers }
 
     private fun listFolders(): List<ListedFolder> = connection.store().defaultFolder.list("*").map { f ->
         val attributes = (f as? IMAPFolder)?.attributes?.toSet().orEmpty()

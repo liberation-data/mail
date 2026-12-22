@@ -1,49 +1,102 @@
 package org.liberationdata.mail.sync
 
+import org.liberationdata.mail.gmail.GmailClient
+import org.liberationdata.mail.gmail.GmailException
 import org.liberationdata.mail.gmail.Mapping
 import org.liberationdata.mail.store.MailStore
 
-/**
- * Reads again what mail stored before Mail kept it calls those it went to (#104): the names in its To and Cc
- * ([org.liberationdata.mail.store.MessageNode.toNames]). At the end of a sync's round, once the new mail is in, newest
- * first and [perRound] at most, so new mail never waits long behind it; the rest in later rounds. Once every message
- * has them, a round costs nothing. The round's mail is in by then, so what goes wrong here is only logged, and tried
- * again in a later round: the round worked.
- */
-class NamesAgain(private val store: MailStore, private val perRound: Int, private val batchSize: Int, private val log: (String) -> Unit = {}) {
-    @Volatile private var done = false
+/** Where [NamesAgain] reads older mail's To and Cc: Gmail ([GmailNames]), an IMAP server, Microsoft Graph. */
+interface NamesSource {
+    /** How many messages are asked about at once: what a sync round that begins meanwhile may find on its way. */
+    val atOnce: Int get() = 1
 
     /**
-     * One round's of [account], the same each time. [ask] gives the To and Cc headers (by lowercased name) of the messages it is given, by provider id;
-     * one it leaves out is gone, or refused for good: stored as giving no names, so it isn't asked for again. [write]
-     * runs what writes to the store, or throws once the sync is stopped. [looks] are told that the round worked before anything is asked for, so
-     * Get new mail doesn't wait for the names; once they say another is due it ends after the batch it is at.
+     * The To and Cc headers (by lowercased name) of [messages], by provider id, read-only and behind the sync's own
+     * requests. One left out is gone, or refused for good.
      */
-    fun read(account: String, write: (() -> Unit) -> Unit, looks: Looks = Looks.NONE, ask: (List<MailStore.Unnamed>) -> Map<String, Map<String, String>>) {
-        if (done || perRound <= 0) return
-        val unnamed = store.unnamed(account, perRound)
-        if (unnamed.isEmpty()) {
-            done = true
-            return
+    fun headers(messages: List<MailStore.Unnamed>): Map<String, Map<String, String>>
+}
+
+/** Gmail's: a metadata fetch each. */
+class GmailNames(private val gmail: GmailClient) : NamesSource {
+    override fun headers(messages: List<MailStore.Unnamed>) = messages.mapNotNull { m ->
+        val got = try {
+            gmail.recipientHeaders(m.providerId)
+        } catch (e: GmailException) {
+            // Refused for good, as in SyncEngine.
+            if (e.status != 400) throw e
+            null
         }
-        looks.worked()
-        for (batch in unnamed.chunked(batchSize)) {
-            val headers = try {
-                batch.filter { it.to.isNotEmpty() || it.cc.isNotEmpty() }.let { if (it.isEmpty()) emptyMap() else ask(it) }
-            } catch (e: SyncStoppedException) {
+        got?.let { m.providerId to it.headers }
+    }.toMap()
+}
+
+/**
+ * Reads again what mail stored before Mail kept it calls those it went to (#104): the names in its To and Cc
+ * ([org.liberationdata.mail.store.MessageNode.toNames]), newest first. On a thread of its own beside the sync, never in
+ * its rounds, and only while the sync rests between two: new mail never comes later for it (#376). Once every message
+ * has them it ends, at one look at the store a start. What can't be read is tried again after [retryMillis], and then
+ * passed over until the next start, so one message never keeps the rest waiting.
+ */
+class NamesAgain(
+    private val store: MailStore,
+    private val account: String,
+    private val source: NamesSource,
+    private val log: (String) -> Unit = {},
+    private val retryMillis: Long = 120_000,
+) {
+    /**
+     * Reads them all. [rest] comes back once the sync rests, and is waited in before each question; it throws once
+     * [stop] says so (signed out of), after which nothing is written.
+     */
+    fun run(stop: () -> Boolean, rest: () -> Unit) {
+        val passed = HashSet<String>()
+        while (true) {
+            rest()
+            val unnamed = store.unnamed(account, SLICE + passed.size).filter { it.id !in passed }
+            if (unnamed.isEmpty()) return
+            // Those that went to nobody have nothing to ask about.
+            val (some, none) = unnamed.partition { it.to.isNotEmpty() || it.cc.isNotEmpty() }
+            save(none.map { Triple(it, emptyList(), emptyList()) }, stop)
+            for (batch in some.chunked(source.atOnce)) {
+                val headers = ask(batch, stop, rest)
+                if (headers == null) {
+                    batch.mapTo(passed) { it.id }
+                    continue
+                }
+                save(batch.map { m ->
+                    val h = headers[m.providerId].orEmpty()
+                    Triple(m, Mapping.names(m.to, h["to"]), Mapping.names(m.cc, h["cc"]))
+                }, stop)
+            }
+        }
+    }
+
+    /** [batch]'s headers; null when they couldn't be read twice. */
+    private fun ask(batch: List<MailStore.Unnamed>, stop: () -> Boolean, rest: () -> Unit): Map<String, Map<String, String>>? {
+        for (attempt in 0..1) {
+            if (attempt > 0) Thread.sleep(retryMillis)
+            rest()
+            try {
+                return source.headers(batch)
+            } catch (e: InterruptedException) {
                 throw e
             } catch (e: Exception) {
-                // Stopped meanwhile, whatever that made of what it was at: this throws.
-                write {}
-                log("Couldn't read the names in older mail's To and Cc (${(e.cause ?: e).javaClass.simpleName}): trying again in a later round")
-                return
+                // Whatever stopping it made of what it was at.
+                if (stop()) throw SyncStoppedException()
+                log("Couldn't read the names in older mail's To and Cc (${(e.cause ?: e).javaClass.simpleName}): ${if (attempt == 0) "trying again later" else "passed over until Mail next starts"}")
             }
-            val named = batch.map { m ->
-                val h = headers[m.providerId].orEmpty()
-                Triple(m, Mapping.names(m.to, h["to"]), Mapping.names(m.cc, h["cc"]))
-            }
-            write { store.saveNames(named) }
-            if (looks.due()) return
         }
+        return null
+    }
+
+    private fun save(named: List<Triple<MailStore.Unnamed, List<String>, List<String>>>, stop: () -> Boolean) = store.alone {
+        if (stop()) throw SyncStoppedException()
+        store.saveNames(named)
+    }
+
+    private companion object {
+        /** How many messages are looked for in the store at once. */
+        const val SLICE = 1000
     }
 }

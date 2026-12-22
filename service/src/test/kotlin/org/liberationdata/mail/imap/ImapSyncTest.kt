@@ -15,7 +15,7 @@ import jakarta.mail.util.ByteArrayDataSource
 import org.liberationdata.mail.gmail.Ids
 import org.liberationdata.mail.store.ContentFiles
 import org.liberationdata.mail.store.MailStore
-import org.liberationdata.mail.sync.Looks
+import org.liberationdata.mail.sync.NamesAgain
 import org.liberationdata.mail.store.Place
 import org.liberationdata.mail.store.conversationOf
 import org.liberationdata.mail.sync.ContentFetcher
@@ -441,29 +441,42 @@ class ImapSyncTest {
     @Test
     fun `what a message calls those it went to is kept, and read again once for mail stored before that, whatever its folder (#104)`() {
         append("INBOX", message("In", to = "Ada at work <$email>, bo@example.com"))
+        val gone = append("INBOX", message("Gone", to = "Ada <$email>"))
         append("Sent", message("Out", from = email, to = "\"Kim, of Out\" <kim@example.com>"))
         sync()
         fun names() = store.messages(store.held(acct).map { it.id }).associate { it.subject to it.toNames }
-        val given = mapOf<String?, List<String>?>("In" to listOf("Ada at work", ""), "Out" to listOf("Kim, of Out"))
+        val given = mapOf<String?, List<String>?>("In" to listOf("Ada at work", ""), "Gone" to listOf("Ada"), "Out" to listOf("Kim, of Out"))
         assertEquals(given, names())
         store.execForTest("MATCH (m:Message) SET m.toNames = null, m.ccNames = null", emptyMap())
         sync()
-        assertEquals(given, names())
+        assertEquals(3, store.unnamed(acct, 10).size, "never in a round")
+        folder("INBOX").setFlags(Flags(Flags.Flag.DELETED), true, gone, null, true)
+        folder("INBOX").expunge()
+        NamesAgain(store, acct, ImapNames(connection, store, acct), log = { error(it) }).run({ false }) {}
+        assertEquals(given + ("Gone" to listOf("")), names())
         assertTrue(store.unnamed(acct, 10).isEmpty())
     }
 
     @Test
-    fun `reading names again makes way for a round asked for, whoever waited for this one told first (#104)`() {
-        for (i in 1..5) append("INBOX", message("In $i", to = "Ada at work <$email>"))
+    fun `a message being moved as its names are read isn't taken for one that gives none (#376)`() {
+        append("INBOX", message("In", to = "Ada at work <$email>"))
         sync()
         store.execForTest("MATCH (m:Message) SET m.toNames = null, m.ccNames = null", emptyMap())
-        val leftByThen = mutableListOf<Int>()
-        ImapSync(connection, store, email, batchSize = 2, log = {}).run(object : Looks {
-            override fun due() = true
-            override fun began() {}
-            override fun worked() { leftByThen += store.unnamed(acct, 10).size }
-        })
-        assertEquals(listOf(5), leftByThen)
-        assertEquals(3, store.unnamed(acct, 10).size, "one batch, then the round ends")
+        val before = store.unnamed(acct, 10).single()
+        // Moved on the server, and not in the store yet: the change holds this lock until it is.
+        folder("INBOX").deleteAllMessages()
+        connection.changing.lock()
+        val names = ImapNames(connection, store, acct)
+        var got: Map<String, Map<String, String>>? = null
+        val asking = kotlin.concurrent.thread { got = names.headers(listOf(before)) }
+        try {
+            asking.join(500)
+            assertTrue(asking.isAlive, "waits for the change to be stored")
+            assertNull(got)
+        } finally {
+            connection.changing.unlock()
+        }
+        asking.join(10_000)
+        assertEquals(emptyMap(), got)
     }
 }
