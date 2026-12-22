@@ -973,6 +973,22 @@ class ApiServer(
             (asked.cancel != null && (asked.event != null || asked.invite != null || asked.attachments.isNotEmpty() || asked.inReplyTo != null || asked.draft != null || !asked.cc.isNullOrBlank() || !asked.bcc.isNullOrBlank()))) {
             return send(ex, 400, mapOf("error" to "Not a message Mail can send."))
         }
+        // One change or cancellation of an event at a time (#241): two made from the same version would both go, with one SEQUENCE.
+        val event = (asked.change ?: asked.cancel)?.event ?: return sendAsked(ex, asked)
+        val going = changing.putIfAbsent(event, asked.sendId)
+        if (going != null && going != asked.sendId) return send(ex, 400, mapOf("error" to "Another change of this invitation is being sent, so this one wasn't. Try again in a moment."))
+        try {
+            sendAsked(ex, asked)
+        } finally {
+            if (going == null) changing.remove(event)
+        }
+    }
+
+    /** The events a change or a cancellation is being sent of now, each with its send id. */
+    private val changing = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    /** Sends [asked], checked by [sendMail]: the message as it is, or the one the service writes for an invitation or an answer to one. */
+    private fun sendAsked(ex: HttpExchange, asked: SendRequest) {
         // From the account that sent the invitation, whatever the page says.
         val changed = (asked.change ?: asked.cancel)?.let { v -> store.organisedEvent(v.event)?.account?.takeIf { it in shown() } ?: return send(ex, 400, mapOf("error" to "This invitation is no longer in Mail, so nothing was sent.")) }
         val cancelling = asked.cancel?.let { version ->
@@ -1028,8 +1044,9 @@ class ApiServer(
             // An invitation sent, changed or cancelled: the event is kept, its guests' answers followed from here. Changed
             // since a try that went: the guests have that try's, so what it says now follows as a later version (#241).
             inviting?.let { plan ->
-                val follows = sent.edited && cancelling == null
-                val gone = if (!follows) plan else invites.organised.follow(asked, asked.event!!, account, accounts?.nameOf(Ids.emailOf(account)), invites.own(account))
+                val name = accounts?.nameOf(Ids.emailOf(account))
+                val follows = cancelling == null && (sent.edited || (sent.already && invites.organised.overtaken(asked, asked.event!!, account, name, invites.own(account))))
+                val gone = if (!follows) plan else invites.organised.follow(asked, asked.event!!, account, name, invites.own(account))
                 val went = if (!follows) sent else try {
                     outbox.deliver(account, gone.send)
                 } catch (e: KeyringNotOpenException) {

@@ -328,6 +328,29 @@ describe('an invitation sent from Mail (#238)', () => {
     expect(off).not.toContain('Cancel event')
   })
 
+  it('cancelled (#241): every copy of the event asks again, an older one the service names no event for too', async () => {
+    const uid = 'gmail:ada.lovelace@example.org:i:cancelled-copies'
+    const newest: Invite = { ...ours, event: uid, organised: 'gmail:ada.lovelace@example.org:o:cancelled-copies', sequence: 1, planned: { summary: 'Planning', date: '2026-12-22', start: '08:00', end: '09:00' } }
+    const older: Invite = { ...invite, event: uid, answerable: false, why: 'You’ve changed this invitation since. The newest one is in Sent.' }
+    const serving = (i: Invite) => vi.fn(async () => new Response(JSON.stringify({ invite: i }), { status: 200 }))
+    const [a, b, c] = [serving(newest), serving(older), serving({ ...invite, event: 'gmail:ada.lovelace@example.org:i:another' })]
+    const load = async () => {
+      await loadInvite('gmail:ada.lovelace@example.org:m:copy-new', a as unknown as typeof fetch)
+      await loadInvite('gmail:ada.lovelace@example.org:m:copy-old', b as unknown as typeof fetch)
+      await loadInvite('gmail:ada.lovelace@example.org:m:copy-other', c as unknown as typeof fetch)
+    }
+    await load()
+    vi.useFakeTimers()
+    const box = createOutbox({ send: async () => ({ sent: true, id: 'x' }) })
+    const stop = watchAnswers(box)
+    cancelEvent(newest, box, 'cancel-copies')
+    await vi.advanceTimersByTimeAsync(10_000)
+    stop()
+    vi.useRealTimers()
+    await load()
+    expect([a, b, c].map(f => f.mock.calls.length)).toEqual([2, 2, 1])
+  })
+
   it('the answers in a line', () => {
     const g = (answer: Invite['answer']) => ({ email: 'x@example.com', name: null, answer })
     expect(answersLine([g('accepted'), g('accepted'), g('declined'), g(null), g(null)])).toBe('2 accepted, 1 declined, 2 haven’t answered')

@@ -156,6 +156,18 @@ class Organised(
         return update(asked, planned.copy(sequence = sequence), kept, tries(asked, account, organizerName, own), account, derived(asked.sendId!!, "update", sequence))
     }
 
+    /**
+     * Whether [asked], which went as it is, was changed after that and changed back (#241): the version between may have
+     * gone since, so the guests may have that one, and this must follow it ([follow]). Not once it has.
+     */
+    fun overtaken(asked: SendRequest, e: NewEvent, account: String, organizerName: String?, own: Set<String>): Boolean {
+        val planned = planned(asked, e, account, organizerName, own)
+        val tries = tries(asked, account, organizerName, own)
+        if (planned !in tries || tries.last() == planned) return false
+        val kept = store.organisedEvent(OrganisedEventNode.idOf(account, planned.uid))
+        return kept == null || kept.sequence < (asked.change?.let { it.sequence + 1 } ?: 0) + asked.tried.size
+    }
+
     /** The meetings [asked]'s earlier tries set. One that couldn't be read as a meeting was refused then, so it never went. */
     private fun tries(asked: SendRequest, account: String, organizerName: String?, own: Set<String>): List<Planned> =
         asked.tried.mapNotNull { t -> runCatching { planned(asked.copy(to = t.to), t.event, account, organizerName, own) }.getOrNull() }

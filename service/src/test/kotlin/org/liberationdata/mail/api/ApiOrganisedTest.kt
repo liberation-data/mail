@@ -30,6 +30,9 @@ import java.net.http.HttpResponse
 import java.nio.file.Files
 import java.time.ZoneId
 import java.util.Collections
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -464,5 +467,49 @@ class ApiOrganisedTest {
         // Nothing more can be made of it.
         assertEquals("This event was cancelled, so nothing was sent.", change("cancel-0000000-3", eventId, 1, "bo@example.net").second["error"])
         assertEquals("This event was cancelled, so nothing was sent.", cancel("cancel-0000000-4", eventId, 1).second["error"])
+    }
+
+    @Test
+    fun `changed back to what the first try said, a later one having gone - it follows too, and a guest put back isn't told they are off (#241)`() {
+        val sendId = "back-000000000-1"
+        assertEquals(200, invite(sendId).first)
+        val eventId = OrganisedEventNode.idOf(acct, "$sendId@example.org")
+        val both = "Sushila Rao <sushila.rao@example.com>, bo@example.net"
+        val a = """{"to":"$both","event":$meeting}"""
+        val b = """{"to":"sushila.rao@example.com","event":$meeting}"""
+        // Its answer lost, Bo taken out: that follows, but he can't be told.
+        refuse = { it.calendarMethod == "CANCEL" }
+        assertEquals(502, invite(sendId, to = "sushila.rao@example.com", extra = ""","retry":true,"tried":[$a]""").first)
+        refuse = { false }
+        // Edited: Bo put back. The guests have the one without him.
+        fun again() = invite(sendId, to = both, extra = ""","retry":true,"tried":[$a,$b]""")
+        assertEquals(200, again().first)
+        assertEquals(listOf("REQUEST" to 0L, "REQUEST" to 1L, "REQUEST" to 2L), sent.map { it.second.calendarMethod to read(it.second).sequence })
+        assertEquals(listOf("sushila.rao@example.com", "bo@example.net"), guestsOf(sent.last().second).map { it.first })
+        assertEquals(2L to null, store.organisedEvent(eventId)!!.let { it.sequence to it.untold })
+        assertEquals(200, again().first)
+        assertEquals(3, sent.size)
+    }
+
+    @Test
+    fun `a change while the event's cancellation is going is refused, not sent beside it (#241)`() {
+        val sendId = "atonce-0000000-1"
+        assertEquals(200, invite(sendId).first)
+        val eventId = OrganisedEventNode.idOf(acct, "$sendId@example.org")
+        val going = CountDownLatch(1)
+        val go = CountDownLatch(1)
+        refuse = { if (it.calendarMethod == "CANCEL") { going.countDown(); go.await(20, TimeUnit.SECONDS) }; false }
+        val cancelled = CompletableFuture.supplyAsync { cancel("atonce-0000000-2", eventId, 0) }
+        try {
+            assertTrue(going.await(20, TimeUnit.SECONDS))
+            assertEquals(400 to "Another change of this invitation is being sent, so this one wasn't. Try again in a moment.",
+                change("atonce-0000000-3", eventId, 0, "bo@example.net").let { it.first to it.second["error"] })
+        } finally {
+            go.countDown()
+        }
+        assertEquals(200, cancelled.get(20, TimeUnit.SECONDS).first)
+        assertEquals(listOf("REQUEST", "CANCEL"), sent.map { it.second.calendarMethod })
+        // Once it has gone, the event is held no longer: refused for what it is now.
+        assertEquals("This event was cancelled, so nothing was sent.", change("atonce-0000000-3", eventId, 0, "bo@example.net").second["error"])
     }
 }

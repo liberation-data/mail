@@ -151,7 +151,10 @@ export function watchAnswers(box: Outbox = outbox) {
     const version = item.message.change ?? item.message.cancel
     if (version) {
       if (item.message.cancel) cancelledHere.add(version.event)
-      // Every copy of the event asks again: what it is now, or that it was cancelled (#241).
+      // Every copy of the event asks again: what it is now, or that it was cancelled (#241). An older one, or the
+      // cancellation of those taken off, says no `organised`: known by the event it shares with one that does.
+      const same = new Set([...organisedOf].filter(([, event]) => event === version.event).map(([id]) => eventOf.get(id)))
+      for (const [id, event] of eventOf) if (same.has(event)) forgetInvite(id)
       answersCounted([version.event])
       changed()
     }
