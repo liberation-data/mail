@@ -273,6 +273,74 @@ class GraphDraftsTest {
     }
 
     @Test
+    fun `only a copy changed in Outlook and still in Drafts is read to be stored (#340)`() {
+        save(1)
+        uploader().round()
+        val server = GraphDrafts(graph, store, acct)
+        val c = copy()!!
+        val h = org.liberationdata.mail.drafts.CopyHandle(c.serverId, c.serverMessage, c.messageId!!)
+        assertNull(server.changed(h))
+        ms.edit(h.id!!, "Edited in Outlook")
+        assertEquals("Edited in Outlook", server.changed(h)!!.node.subject)
+        ms.move(h.id!!, "F-ARCHIVE")
+        assertNull(server.changed(h))
+        ms.delete(h.id!!)
+        assertNull(server.changed(h))
+    }
+
+    /** A draft made in Outlook, taken by draft [id] here, then edited in Outlook: the store id of the version taken. */
+    private fun takenThenEdited(): String {
+        ms.deliver(FakeMicrosoft.Msg("p1", "F-DRAFTS", "From the phone", Instant.parse("2026-12-01T00:00:00Z"), isRead = true, from = email, isDraft = true, to = listOf("tess@example.com" to null)))
+        sync()
+        val made = stored("p1").also { store.readForTest(it, acct) }.id
+        save(1, subject = "From the phone, edited", adopt = made)
+        uploader().round()
+        assertEquals("p1", copy()!!.serverId)
+        ms.edit("p1", "Edited in Outlook")
+        sync()
+        return made
+    }
+
+    @Test
+    fun `Outlook's version, let go by the draft here and then opened from Written elsewhere, is taken by the draft that makes (#340)`() {
+        takenThenEdited()
+        save(2, subject = "Edited here")
+        val up = uploader()
+        up.round()
+        assertEquals(listOf("Edited in Outlook"), listed())
+        val second = "d0000000-0000-4000-8000-000000000002"
+        val theirs = stored("p1").also { store.readForTest(it, acct) }
+        store.saveDraftIfNewer(store.draft(id)!!.copy(id = second, rev = 1, subject = "Outlook's, edited here", adopt = theirs.id))
+        up.round()
+        assertEquals("p1", copy(second)!!.serverId)
+        assertEquals("Outlook's, edited here", ms.messages.getValue("p1").subjectNow)
+        assertEquals(setOf("Outlook's, edited here", "Edited here"), drafts().map { it.subjectNow }.toSet())
+        assertEquals(emptyList(), listed())
+    }
+
+    @Test
+    fun `words kept as a draft of their own from one that took Outlook's draft never take it either, once it was changed there (#340)`() {
+        takenThenEdited()
+        // The message went though its answer was lost, and was changed since: kept in place of the draft it was written in.
+        val edited = "d0000000-0000-4000-8000-000000000003"
+        store.keepEdited(store.draft(id)!!.copy(id = edited, rev = 1, subject = "Changed since", adopt = null), id)
+        store.removeDraft(id, DraftTombstoneNode.SENT)
+        val up = uploader()
+        up.round()
+        assertEquals(listOf("Edited in Outlook"), listed())
+        store.readForTest(stored("p1"), acct)
+        val kept = store.draft(edited)!!
+        store.removeDraft(edited, DraftTombstoneNode.DISCARDED)
+        up.round()
+        store.saveDraftIfNewer(kept.copy(rev = 5, adopt = null))
+        up.round()
+        store.saveDraftIfNewer(kept.copy(rev = 6, adopt = null))
+        up.round()
+        assertEquals("Edited in Outlook", ms.messages.getValue("p1").subjectNow)
+        assertEquals(listOf("Edited in Outlook"), listed())
+    }
+
+    @Test
     fun `a copy edited in Outlook is listed as Outlook's once the draft here is given files or goes from another account, and not as its account is signed out of (#340)`() {
         val ways = mapOf<String, () -> Unit>(
             "files" to { store.saveDraftIfNewer(store.draft(id)!!.copy(rev = 20, attachments = listOf("f0000000-0000-4000-8000-000000000001"))) },
