@@ -17,6 +17,9 @@ const ENDED = `Gmail no longer accepts Mail's sign-in. Sign in to ${ADA} again i
 /** Its newer version, made on another device, to someone else. */
 const LATEST = `gmail:${ADA}:m:web2`
 
+/** A file on it. */
+const FILE = `gmail:${ADA}:a:1`
+
 describe('a draft made elsewhere with Bcc, with the service', () => {
   /** What GET …/opened answers (#347): the draft made elsewhere as it was read, unless a test says otherwise; or a status. */
   let opened: { signIn?: boolean; same?: boolean; changed?: boolean; latest?: { id: string; thread: string } | null; status?: number; held?: Promise<void> }
@@ -34,6 +37,11 @@ describe('a draft made elsewhere with Bcc, with the service', () => {
   let saved: Record<string, unknown>[]
   /** Whether the service's drafts answer 503 (away): reading them, and saves. */
   let draftsDown: boolean
+  /** Whether the draft has a file; and what fetching it to send gives: its id, a refusal, or a wait. */
+  let withFile: boolean
+  let file: { id: string; status?: number; held?: Promise<void> }
+  /** The ids of files to send the service has let go of. */
+  let letGo: string[]
   const thread = (): ThreadJson => {
     const from = { email: ADA, name: 'Ada' }
     const to = [{ email: 'tess@example.org', name: null }]
@@ -41,7 +49,7 @@ describe('a draft made elsewhere with Bcc, with the service', () => {
     return {
       id: THREAD, subject: 'Plans', mailbox: 'drafts', quiet: null, unread: false, flagged: false, hasAttachments: false, messageCount: 1, account: ADA, conversation: THREAD,
       latest: { id: DRAFT, from, to, at, snippet: 'Hi Tess' },
-      messages: [{ id: DRAFT, from, to, cc: [], at, snippet: 'Hi Tess', subject: 'Plans', hasAttachments: false, draft: true } as ThreadJson['messages'][number]],
+      messages: [{ id: DRAFT, from, to, cc: [], at, snippet: 'Hi Tess', subject: 'Plans', hasAttachments: withFile, draft: true, ...(withFile ? { attachments: [{ id: FILE, name: 'plan.pdf', mimeType: 'application/pdf', size: 2048, inline: false, local: false, kind: 'pdf' }] } : {}) } as ThreadJson['messages'][number]],
     }
   }
   const newer = (): ThreadJson => {
@@ -59,6 +67,9 @@ describe('a draft made elsewhere with Bcc, with the service', () => {
     kept = {}
     saved = []
     draftsDown = false
+    withFile = false
+    file = { id: 'f0000000-0000-4000-8000-000000000001' }
+    letGo = []
     vi.stubGlobal('EventSource', class { addEventListener() {} close() {} })
     vi.stubGlobal('fetch', vi.fn(async (input: string, init?: RequestInit) => {
       const url = decodeURIComponent(input)
@@ -75,6 +86,16 @@ describe('a draft made elsewhere with Bcc, with the service', () => {
       if (url.startsWith('/api/drafts/') && url.includes('/opened?')) {
         await opened.held
         return Response.json(opened.signIn ? { error: ENDED, signIn: true } : opened, { status: opened.status ?? 200 })
+      }
+      const kind = { name: 'plan.pdf', type: 'application/pdf', size: 2048, kind: 'pdf' }
+      if (url === `/api/outgoing?attachment=${FILE}`) {
+        const { id, status, held } = file
+        await held
+        return status ? Response.json({ error: 'Gmail didn’t give Mail the file just now.' }, { status }) : Response.json({ id, ...kind })
+      }
+      if (url.startsWith('/api/outgoing?ids=')) {
+        const ids = url.slice(18).split(',')
+        return Response.json({ files: ids.filter(id => !letGo.includes(id)).map(id => ({ id, ...kind })), missing: ids.filter(id => letGo.includes(id)) })
       }
       if (draftsDown && url.startsWith('/api/drafts')) return Response.json({}, { status: 503 })
       if (url === '/api/drafts') return Response.json({ drafts: Object.values(kept) })
@@ -156,6 +177,70 @@ describe('a draft made elsewhere with Bcc, with the service', () => {
     fireEvent.submit(form())
     await waitFor(() => expect(outbox.items).toHaveLength(1))
     expect(outbox.items[0]!.message).toMatchObject({ to: 'tess@example.org', bcc: 'boss@example.com' })
+  })
+
+  describe('with a file on it (#157)', () => {
+    beforeEach(() => {
+      withFile = true
+    })
+    const type = async (form: HTMLElement, subject: string) => {
+      fireEvent.change(within(form).getByLabelText('Subject'), { target: { value: subject } })
+      await settle(1300)
+    }
+
+    it('opens with it, and Send waits until it has come, then sends it', async () => {
+      let come = () => {}
+      file.held = new Promise(r => (come = r))
+      const { form, outbox } = await openDraft(true)
+      expect(form().textContent).toContain('plan.pdf')
+      fireEvent.submit(form())
+      await settle()
+      expect(outbox.items).toHaveLength(0)
+      come()
+      await waitFor(() => expect(outbox.items).toHaveLength(1))
+      expect(outbox.items[0]!.message.attachments).toEqual([file.id])
+    })
+
+    it('left as it opened, saves nothing: kept, it would be taken over, and closed, deleted there', async () => {
+      const { close } = await openDraft(true)
+      await settle(1300)
+      close()
+      await settle()
+      expect(saved).toEqual([])
+      expect(asked.filter(a => a.startsWith('DELETE /api/drafts/'))).toEqual([])
+    })
+
+    it('changed, says to the service that it has its files, and names each', async () => {
+      const { form } = await openDraft(true)
+      await type(form(), 'Plans, again')
+      expect(saved.at(-1)).toMatchObject({ server: DRAFT, serverFiles: true, attachments: [file.id] })
+    })
+
+    it('one that can’t be fetched stays on it, named by where it is, and nothing goes without it', async () => {
+      file.status = 502
+      const { form, outbox } = await openDraft(true)
+      await type(form(), 'Plans, again')
+      expect(saved.at(-1)).toMatchObject({ server: DRAFT, attachments: [`received:${FILE}`] })
+      fireEvent.submit(form())
+      await settle()
+      expect(outbox.items).toHaveLength(0)
+    })
+
+    it('open as it was for more than a day, its file let go of by the service meanwhile: fetched again before it is sent', async () => {
+      const { form, outbox } = await openDraft(true)
+      await settle()
+      letGo = [file.id]
+      file = { id: 'f0000000-0000-4000-8000-000000000002' }
+      const later = Date.now() + 25 * 3600_000
+      const clock = vi.spyOn(Date, 'now').mockImplementation(() => later)
+      try {
+        fireEvent.submit(form())
+        await waitFor(() => expect(outbox.items).toHaveLength(1))
+      } finally {
+        clock.mockRestore()
+      }
+      expect(outbox.items[0]!.message.attachments).toEqual([file.id])
+    })
   })
 
   it('with none, opens without the field and sends none', async () => {

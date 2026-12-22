@@ -473,7 +473,15 @@ data class DraftNode(
     val pressedAt: Long? = null,
     /** The address it goes from when that isn't [account]'s own (#275): see [org.liberationdata.mail.gmail.SendRequest.fromAddress]. */
     val fromAddress: String? = null,
+    /**
+     * Compose put the files of [adopt] on this one as it opened (#157), so one not on it now was taken off by the person,
+     * and nothing is lost as this takes its place. Null when it has none, or on a draft kept before that.
+     */
+    val tookFiles: Boolean? = null,
 ) {
+    /** A file of it isn't kept here yet, or couldn't be: Compose names such a one by what it is to be made of (`received:<id>`). */
+    val awaitsFiles: Boolean get() = attachments.any { ':' in it }
+
     companion object {
         const val TAKEN = "taken"
         const val LEFT = "left"

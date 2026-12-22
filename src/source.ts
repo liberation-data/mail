@@ -704,11 +704,15 @@ export async function loadForwardedFiles(threadIds: readonly string[], account: 
  * A draft made elsewhere, about to open in Compose: told again by the service, then its body. Its own thread isn't told
  * as changed when the message it answers comes, or moves to another id (IMAP: filed on another device), and a reply
  * naming one that has gone couldn't be sent. As it is here when the service can't be asked. A reply's draft asks so for the
- * conversation it is still to quote, too (#368).
+ * conversation it is still to quote, too (#368). Its files are only known once the service has read it (#157), so one read
+ * just now that shows none is asked for again: false when that couldn't be asked, as it may have some. Never throws.
  */
-export async function loadDraft(threadId: string, fetcher: typeof fetch = fetch): Promise<void> {
+export async function loadDraft(threadId: string, fetcher: typeof fetch = fetch): Promise<boolean> {
   await loadStarts([threadId], fetcher)
+  const unread = new Set(conversationById(threadId)?.messages.filter(m => m.draft && m.loaded === false).map(m => m.id))
   await loadBodies(threadId, fetcher)
+  const now = conversationById(threadId)?.messages.filter(m => unread.has(m.id) && m.loaded !== false && !m.attachments)
+  return !now?.length || refreshThreads([threadId], fetcher).then(() => true, () => false)
 }
 
 /** A draft's own account has to be signed in to again before its server can be asked: [signIn] says so, in words (#364). */

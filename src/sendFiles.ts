@@ -5,13 +5,13 @@
  *
  * The list belongs to the app, not to its window, so a file on its way when the window closes still arrives: on its own
  * draft, never another's. Everything listed is in the draft, whatever became of it (`ids`): a file kept, by the service's
- * id; one of a forwarded message not fetched yet, as `received:<its id>`, fetched when the draft is next opened; one whose
+ * id; one of a forwarded message, or a draft made elsewhere (#157), not fetched yet, as `received:<its id>`, fetched when the draft is next opened; one whose
  * upload hasn't ended, or failed, as `unfinished:<its name>`, which a draft opened after a restart says wasn't attached;
  * and `forwarded:`, while it isn't known yet what files a forwarded message has.
  * So none goes from a draft without a word. Only files kept go on a send: Send waits for the rest, or says why not.
  */
 import type { Attachment } from './data'
-import { drafts as appDrafts } from './drafts'
+import { drafts as appDrafts, RECEIVED } from './drafts'
 import type { Drafts } from './drafts'
 import { filesWith } from './attachments'
 import { size, SOURCE } from './source'
@@ -172,7 +172,6 @@ export const MOST_FILES = 100
 /** How many are copied at a time: the rest wait their turn. */
 const AT_ONCE = 3
 
-const RECEIVED = 'received:'
 const UNFINISHED = 'unfinished:'
 const FORWARDED = 'forwarded:'
 const GONE = 'This file isn’t on this computer any more, so it can’t be sent. Remove it, and attach it again if you have it.'
@@ -203,6 +202,11 @@ export interface MessageFiles {
   /** Takes one off (one on its way is cancelled); gives how to put it back. */
   remove(key: string): (() => void) | null
   again(key: string): void
+  /**
+   * Looks again for the files made of received ones, and fetches any the service has let go of since: it does a day after
+   * nothing names them, as when the window of a draft made elsewhere stays open as it opened (#157). Each is on its way meanwhile.
+   */
+  lookAgain(): void
   /** Fetches and looks for what a draft opened again named. Asked twice, it does it once. */
   start(): void
   readonly coming: boolean
@@ -291,7 +295,13 @@ export function createSendFiles({ backend, drafts, received = id => filesWith(id
       try {
         const { files, missing } = await backend.read(ids)
         for (const k of files) if (row(k.id)) patch(row(k.id)!.key, { ...arrived(k), error: undefined, again: undefined })
-        for (const id of missing) if (row(id)) patch(row(id)!.key, { state: 'gone', error: GONE, again: undefined })
+        for (const id of missing) {
+          const r = row(id)
+          if (r && asks.has(r.key)) {
+            patch(r.key, { id: undefined, state: 'coming' })
+            run(r.key)
+          } else if (r) patch(r.key, { state: 'gone', error: GONE, again: undefined })
+        }
       } catch (e) {
         for (const id of ids) {
           const r = row(id)
@@ -367,6 +377,12 @@ export function createSendFiles({ backend, drafts, received = id => filesWith(id
         patch(key, { state: 'coming', error: undefined, again: undefined })
         if (row.id) void look([row.id])
         else run(key)
+      },
+      lookAgain() {
+        const ids = rows.flatMap(r => (r.state === 'kept' && r.received && r.id && asks.has(r.key) ? [r.id] : []))
+        if (!ids.length) return
+        set(rows.map(r => (r.id && ids.includes(r.id) ? { ...r, state: 'coming' as const } : r)))
+        void look(ids)
       },
       start() {
         if (started) return
