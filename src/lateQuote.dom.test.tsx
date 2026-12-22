@@ -21,6 +21,8 @@ let thread: ThreadJson | null
 /** Another thread of the conversation, the reply begun from it: in the Inbox's first page, or only by its id. */
 let other: ThreadJson | null
 let listed: boolean
+/** What each thread asked for by its id waits for, when a test says which comes first. */
+let until: Record<string, Promise<void>>
 let draft: Record<string, unknown>
 /** Each test's draft has an id of its own: the app of the one before saves what it holds as the next starts. */
 let n = 0
@@ -31,6 +33,7 @@ beforeEach(() => {
   asked = []
   other = null
   listed = false
+  until = {}
   const latest = { id: LEASE, from: { email: 'tess@example.org', name: 'Tess Calder' }, to: [{ email: ADA, name: 'Ada' }], at: '2026-01-19T08:00:00Z', snippet: 'The whole' }
   thread = {
     id: THREAD, subject: 'Lease', mailbox: 'archive', quiet: null, unread: false, flagged: false, hasAttachments: false, messageCount: 1, account: ADA, conversation: THREAD, latest,
@@ -45,10 +48,12 @@ beforeEach(() => {
     const url = decodeURIComponent(input)
     asked.push(url)
     if (url === '/api/accounts') return Response.json({ accounts: [{ id: `gmail:${ADA}`, email: ADA, name: null, state: 'signed-in' }], canSignIn: true, signIn: null })
+    if (url.startsWith('/api/threads?ids=')) await until[url.slice('/api/threads?ids='.length)]
     if (url.startsWith('/api/threads?ids=')) return Response.json({ me: ADA, mine: [ADA], threads: [thread, other].filter(t => t && url.endsWith(`=${t.id}`)), next: null })
     if (url.startsWith('/api/threads?place=inbox') && other && listed) return Response.json({ me: ADA, mine: [ADA], threads: [other], next: null, total: 1, totals: {} })
     if (url.startsWith('/api/threads?')) return Response.json({ me: ADA, mine: [ADA], threads: [], next: null, total: 0, totals: {} })
-    if (url === `/api/threads/${THREAD}/bodies` || url === `/api/threads/${FIRST}/bodies`) return Response.json({ messages: [{ id: LEASE, text: words, html: null, remoteImages: false, fetched: true }] })
+    const read = [thread, other].find(t => t && url === `/api/threads/${t.id}/bodies`)
+    if (read) return Response.json({ messages: read.messages.map(m => ({ id: m.id, text: m.id === LEASE ? words : 'Not this', html: null, remoteImages: false, fetched: true })) })
     if (url === '/api/drafts') return Response.json({ drafts: [draft] })
     if (url === `/api/drafts/${String(draft.id)}` && init?.method === 'PUT') {
       const { server: _, ...given } = JSON.parse(String(init.body)) as Record<string, unknown>
@@ -114,6 +119,36 @@ it('the thread it names gone, the message filed in the one the reply was begun f
   const form = await start()
   expect(body(form).textContent).toContain(words)
   expect(body(form).querySelectorAll('blockquote')).toHaveLength(1)
+})
+
+it.each([
+  ['the one it was begun from first', [FIRST, THREAD], ADA, ''],
+  ['the one holding the message first', [THREAD, FIRST], ADA, ''],
+  ['begun from another account’s, which comes first', [FIRST, THREAD], 'bea@example.org', ''],
+  ['begun in its own account’s mailbox, another account’s first', [FIRST, THREAD], 'bea@example.org', `@${ADA}`],
+])('neither thread here, they come one after the other (%s): it quotes the message it was to, and goes as it was to', async (_, order, account, by) => {
+  // Newer than the message quoted, and from someone else: neither may be taken for it.
+  const after = { ...thread!.latest, id: 'gmail:x:m:after', from: { email: 'sam@example.org', name: 'Sam Reed' }, at: '2026-01-19T08:30:00Z' }
+  other = { ...thread!, id: FIRST, account, conversation: FIRST, latest: after, messages: [{ ...thread!.messages[0]!, ...after }] }
+  thread = { ...thread!, conversation: FIRST }
+  draft = { ...draft, threadId: FIRST, route: `reply=${encodeURIComponent(LEASE)}+${by}:${THREAD}` }
+  const come: Record<string, () => void> = {}
+  for (const id of order) until[id] = new Promise(r => (come[id] = r))
+  const form = await start()
+  expect(body(form).textContent).toBe('Yes, Friday')
+  for (const id of order) {
+    come[id]!()
+    await settle()
+    expect(body(form).textContent).not.toContain('Not this')
+  }
+  const { drafts } = await import('./drafts')
+  await act(() => drafts.flushAll())
+  expect(body(form).textContent).toMatch(/^Yes, Friday.*Tess Calder wrote:/)
+  expect(body(form).textContent).toContain(words)
+  expect(body(form).querySelectorAll('blockquote')).toHaveLength(1)
+  expect(within(form).getByLabelText<HTMLInputElement>('To').value).toBe('tess@example.org')
+  expect(draft).toMatchObject({ route: `reply${by}:${THREAD}`, threadId: FIRST, inReplyTo: LEASE, account: ADA, to: 'tess@example.org', cc: '', subject: 'Re: Lease' })
+  expect(draft.html).toContain(words)
 })
 
 it('its conversation gone: it opens as it was kept, still to quote it', async () => {
