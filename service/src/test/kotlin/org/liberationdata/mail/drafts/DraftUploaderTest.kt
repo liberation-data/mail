@@ -219,6 +219,20 @@ class DraftUploaderTest {
     }
 
     @Test
+    fun `a draft from an alias has a copy that says so, and one whose From changes to an alias is copied again (#275)`() {
+        save(1, open = false)
+        uploader.round()
+        assertTrue("From: me@example.com\r\n" in copies.values.single(), copies.values.single())
+        val d = store.draft(id)!!
+        assertTrue(d.says() != d.copy(fromAddress = "alias@example.com").says())
+        assertTrue(d.sendDigest("s", acct) != d.copy(fromAddress = "alias@example.com").sendDigest("s", acct))
+        store.saveDraftIfNewer(d.copy(rev = 2, fromAddress = "alias@example.com"))
+        uploader.round()
+        assertEquals(listOf("create", "replace"), calls)
+        assertTrue("From: alias@example.com\r\n" in copies.values.single(), copies.values.single())
+    }
+
+    @Test
     fun `a draft whose From changes to another account has its copy removed from the old one's Drafts and made in the new one's`() {
         val other = Ids.account("other@example.com")
         store.saveAccount(AccountNode(id = other, provider = "gmail", email = "other@example.com"))

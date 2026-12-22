@@ -932,6 +932,8 @@ export interface Outgoing {
   readonly inReplyTo?: string
   /** The address to send from; none: the reply's own account, else the first. */
   readonly account?: string
+  /** The address it says it is from, when not its account's own (#275): an alias, or someone else's the account may send as. */
+  readonly fromAddress?: string
   /** Made when Send is first pressed, the same for every retry of this message: the service sends it once. */
   readonly sendId: string
   /** Sent before (a retry): a service that has forgotten that try looks for it (in Gmail, or an IMAP account's Sent) before sending. */

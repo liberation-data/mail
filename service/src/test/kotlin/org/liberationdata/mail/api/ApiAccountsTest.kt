@@ -261,6 +261,38 @@ class ApiAccountsTest {
     }
 
     @Test
+    fun `sends from an alias, or someone else's address the account may send as, and from no other (#275)`() {
+        AccountList(dir.resolve("accounts.json")).update { all ->
+            all.map { if (it.email == "ada@example.org") it.copy(aliases = listOf("ada.l@example.net"), sendsAs = listOf("manager@example.org")) else it } +
+                AccountEntry("mo@example.net", provider = "microsoft", aliases = listOf("mo.b@example.net"))
+        }
+        @Suppress("UNCHECKED_CAST") val views = call("GET", "/api/accounts").second["accounts"] as List<Map<String, Any?>>
+        assertEquals(listOf("manager@example.org"), views.first()["sendsAs"])
+        fun send(account: String, from: String?) = call("POST", "/api/send", json.writeValueAsString(mapOf("to" to "tess@example.com", "subject" to "Hi", "text" to "Hi", "html" to "<p>Hi</p>", "sendId" to "0b5b1a52-6c6e-4c1f", "account" to account, "fromAddress" to from)))
+        for ((from, goes) in listOf("Ada.L@example.net" to "ada.l@example.net", "manager@example.org" to "manager@example.org", "Ada@example.org" to null, "" to null, null to null)) {
+            assertEquals(200, send("ada@example.org", from).first, from)
+            assertEquals(ada to goes, sent.last().let { it.first to it.second.fromAddress })
+        }
+        val before = sent.size
+        for ((account, from) in listOf("bob@example.org" to "ada.l@example.net", "ada@example.org" to "eve@example.org", "ada@example.org" to "bob@example.org")) {
+            val (status, body) = send(account, from)
+            assertEquals(400, status)
+            assertEquals("$account doesn’t have $from as another address to send from now, so nothing was sent. Choose another in From.", body["error"])
+        }
+        assertEquals(before, sent.size)
+        // Exchange may put the main address in its place (#317).
+        assertEquals(emptySet(), accounts.sendsFrom("microsoft:mo@example.net"))
+    }
+
+    @Test
+    fun `a draft keeps the address it goes from, and one from the account's own keeps none (#275)`() {
+        fun keep(rev: Int, from: String?) = call("PUT", "/api/drafts/d0000000-0000-4000-8000-000000000001", json.writeValueAsString(mapOf("id" to "d0000000-0000-4000-8000-000000000001", "rev" to rev, "kind" to "new", "route" to "new", "account" to "ada@example.org", "subject" to "Hi", "fromAddress" to from))).second["fromAddress"]
+        assertEquals("ada.l@example.net", keep(1, "Ada.L@example.net"))
+        assertEquals(null, keep(2, "ada@example.org"))
+        assertEquals(null, keep(3, null))
+    }
+
+    @Test
     fun `the settings - anyone on this machine reads them, only the app changes them, and only to true or false`() {
         assertEquals(200 to mapOf<String, Any?>("ownRepliesRead" to true, "name" to null, "downloadAttachments" to "recent", "pictureLookups" to true), call("GET", "/api/preferences", withSecret = false))
         assertEquals(403, call("PUT", "/api/preferences", """{"ownRepliesRead":false}""", withSecret = false).first)

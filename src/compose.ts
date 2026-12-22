@@ -7,6 +7,7 @@ import { closeHistory } from 'prosemirror-history'
 import type { Node as PMNode, Slice } from 'prosemirror-model'
 import { Plugin, PluginKey } from 'prosemirror-state'
 import type { EditorState, Transaction } from 'prosemirror-state'
+import type { AccountJson } from './accounts'
 import { ME, person } from './data'
 import type { Message, Named, Thread } from './data'
 
@@ -154,6 +155,40 @@ export function fromAccount(o: {
 }): string | null {
   const start = o.startFrom && o.senders.includes(o.startFrom) ? o.startFrom : null
   return (o.replying ? o.threadAccount : null) ?? o.chosen ?? o.threadAccount ?? start ?? o.senders[0] ?? null
+}
+
+/** An address a message can go from: an account's own, an alias of its (#275), or someone else's it may send as. */
+export interface FromChoice {
+  /** The account that sends it, by its address. */
+  readonly account: string
+  readonly address: string
+  /** Someone else's address: set apart in the menu, and never chosen for the person. */
+  readonly theirs: boolean
+}
+
+/** Whether Mail can send from [a]'s aliases: not a Microsoft account's yet, as Exchange may put its main address in their place (#317). */
+const sendsFromAliases = (a: Pick<AccountJson, 'provider'>) => a.provider !== 'microsoft'
+
+/**
+ * What From offers: each account's address and then its aliases, and after them all someone else's addresses (#275).
+ * An address two accounts have is offered from each. [only]: a reply's account, whose addresses alone it can go from.
+ */
+export function fromChoices(senders: readonly Pick<AccountJson, 'email' | 'provider' | 'aliases' | 'sendsAs'>[], only: string | null): FromChoice[] {
+  const from = senders.filter(a => only === null || a.email === only)
+  const more = from.filter(sendsFromAliases)
+  return [
+    ...from.flatMap(a => [a.email, ...(sendsFromAliases(a) ? (a.aliases ?? []) : [])].map(address => ({ account: a.email, address, theirs: false }))),
+    ...more.flatMap(a => (a.sendsAs ?? []).map(address => ({ account: a.email, address, theirs: true }))),
+  ]
+}
+
+/**
+ * The address a reply to [answered] starts from (#275), as in Apple Mail and Gmail: the first of the person's own in
+ * [choices] that it was sent to, in To and then Cc; null for none, and it goes from the account's own.
+ */
+export function answersFrom(answered: Message | undefined, choices: readonly FromChoice[]): string | null {
+  const to = [...(answered?.header?.to ?? []), ...(answered?.header?.cc ?? [])].map(p => p.email.toLowerCase())
+  return to.find(email => choices.some(c => !c.theirs && c.address.toLowerCase() === email)) ?? null
 }
 
 /** A reply's or forward's subject: "Re: " or "Fwd: " before the thread's, not doubled. Empty for a new message. */

@@ -454,7 +454,7 @@ class DraftUploader(
     private fun copyOf(d: DraftNode, messageId: String): CopyMessage {
         val reply = answered(d)
         val message = OutgoingMessage(
-            from = Address(email, nameFor(email)),
+            from = (d.fromAddress ?: email).let { Address(it, nameFor(it)) },
             to = Addresses.lenient(d.to),
             cc = Addresses.lenient(d.cc),
             bcc = Addresses.lenient(d.bcc),

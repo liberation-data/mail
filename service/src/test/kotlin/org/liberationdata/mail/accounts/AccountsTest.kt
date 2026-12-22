@@ -100,6 +100,13 @@ class AccountsTest {
             repeat(2) { accounts.run(ada)!!.afterSync!!.invoke { false } }
             // Neither one not verified, nor one Gmail is told is someone else's.
             assertEquals(listOf("ada.l@example.net"), accounts.all().single().aliases, logged.toString())
+            // Those are someone else's that Ada may send as: offered in From, and not under Ada's name.
+            assertEquals(listOf("manager@example.org", "team@example.org"), accounts.all().single().sendsAs)
+            assertEquals(setOf("ada.l@example.net", "manager@example.org", "team@example.org"), accounts.sendsFrom(ada))
+            accounts.setName("Ada Lovelace")
+            assertEquals(listOf("Ada Lovelace", "Ada Lovelace", null), listOf("ada@example.org", "Ada.L@example.net", "team@example.org").map(accounts::nameOf))
+            accounts.rename(ada, "Ada at work")
+            assertEquals("Ada at work", accounts.nameOf("ada.l@example.net"))
             assertEquals(1, asked)
             assertEquals(listOf(setOf(ada)), told)
             // Known at the next start before any sync, and kept when they can't be read.

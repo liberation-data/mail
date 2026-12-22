@@ -26,6 +26,8 @@ export interface AccountJson {
   readonly service?: ImapService | null
   /** Its other addresses, the person's own too (#275), lower case. A service from before gives none. */
   readonly aliases?: readonly string[]
+  /** Someone else's addresses it may send as (#275), lower case: offered in From, set apart, and never the person's own. A service from before gives none. */
+  readonly sendsAs?: readonly string[]
   /** For Zoho Mail: its data centre. */
   readonly region?: string | null
   /** For another server: its names, ports, security and username (never its password), for Sign in again. */

@@ -8,7 +8,7 @@ import type { Attachment, Message, Thread } from './data'
 import { Icon } from './icons'
 import { accountHolding, conversationById, latest, messageHolding, newestFirst, threadById, useThreads } from './store'
 import { Editor, fromHTML, toHTML } from '@liberation-data/desk/editor'
-import { answeredMessage, appendOriginal, standInDraft, replySubject, composeRoute, forwardRoute, fromAccount, holdsForwarded, ownWords, quotedOriginal, replyRecipients, speaksOfFiles, startingBody, streamDraft, TEXT_KEPT, withoutDrafts, withoutText } from './compose'
+import { answeredMessage, answersFrom, appendOriginal, standInDraft, replySubject, composeRoute, forwardRoute, fromAccount, fromChoices, holdsForwarded, ownWords, quotedOriginal, replyRecipients, speaksOfFiles, startingBody, streamDraft, TEXT_KEPT, withoutDrafts, withoutText } from './compose'
 import { draftBcc, loadBodies, loadForwarded, loadForwardedFiles, SOURCE } from './source'
 import type { NoText } from './source'
 import { originalRoute, outbox, takenBack } from './outbox'
@@ -308,6 +308,9 @@ type Blank = 'subject' | 'nothing' | 'empty'
 export const blankness = (about: string, nothing: boolean): Blank | null =>
   nothing ? (about.trim() ? 'nothing' : 'empty') : about.trim() ? null : 'subject'
 
+/** One of From's choices by a value of its own, as two accounts may have the same address. */
+const fromKey = (c: { readonly account: string; readonly address: string }) => `${c.account} ${c.address}`
+
 /** The question, as Apple Mail asks of a missing subject. */
 export const blankWords = (blank: Blank): string =>
   blank === 'empty' ? 'Send this message with no subject and nothing written?'
@@ -424,11 +427,11 @@ export function Compose() {
   // A reply's own thread is the one holding the message it answers: a conversation's newest may be another account's.
   // None of this changes once its conversation is here: the message it answers may be filed or deleted elsewhere (its
   // conversation then gone from here, or holding others only) or followed by another, while To stays as it opened.
-  const opened = useRef<{ readonly answers?: string; readonly account?: string; readonly last?: Message; readonly lastIn?: string } | null>(null)
+  const opened = useRef<{ readonly answers?: string; readonly answered?: Message; readonly account?: string; readonly last?: Message; readonly lastIn?: string } | null>(null)
   if (thread && !opened.current) {
     const answering = replying ? answeredMessage(thread) : undefined
     const last = newestThen(thread)
-    opened.current = { answers: answering?.id, account: (answering && accountHolding(answering.id)) ?? thread.account, last, lastIn: last && messageHolding(last.id)?.thread.id }
+    opened.current = { answers: answering?.id, answered: answering, account: (answering && accountHolding(answering.id)) ?? thread.account, last, lastIn: last && messageHolding(last.id)?.thread.id }
   }
   // Quoted: the conversation up to the message that was its newest then (or that one's copy in another account).
   const isLast = (m: Message) => {
@@ -599,8 +602,8 @@ export function Compose() {
   }
 
   /*
-   * From: with more than one account, a new message or a forward chooses one; a reply goes from the account its
-   * conversation is in (its headers come from that mailbox), shown but fixed.
+   * From: a new message or a forward chooses any address of any account; a reply goes from the account its conversation
+   * is in (its headers come from that mailbox), so from one of that account's own (#275), fixed when it has only the one.
    */
   const accounts = useAccounts()
   const senders = SOURCE === 'service' ? (accounts?.accounts.filter(canSendFrom) ?? []) : []
@@ -613,9 +616,19 @@ export function Compose() {
   const answers = (opened.current?.account ?? null) === threadAccount ? opened.current?.answers : null
   const inReplyTo = replying ? asWritten(restored?.message.inReplyTo ?? kept?.inReplyTo ?? elsewhere?.inReplyTo, answers) : null
   const from = fromAccount({ replying, threadAccount, chosen, startFrom, senders: senders.map(a => a.email) })
-  const fromLabel = (email: string) => {
-    const name = senders.find(a => a.email === email)?.name
-    return name ? `${name} <${email}>` : email
+  const fromMenu = fromChoices(senders, replying ? from : null)
+  /*
+   * The address it goes from: the one chosen, or kept with it as it was written, while the account still has it; a new
+   * reply starts from the one its message was sent to; else the account's own.
+   */
+  const wrote = restored?.message ?? kept ?? elsewhere
+  const [chosenAddress, setChosenAddress] = useState<string | null>(() => wrote?.fromAddress ?? null)
+  const wanted = chosenAddress ?? (replying && !wrote ? answersFrom(opened.current?.answered, fromMenu) : null)
+  const fromChoice = fromMenu.find(c => c.account === from && c.address === wanted) ?? fromMenu.find(c => c.account === from)
+  const fromAddress = fromChoice && fromChoice.address !== from ? fromChoice.address : null
+  const fromLabel = (c: { readonly account: string; readonly address: string; readonly theirs?: boolean }) => {
+    const name = c.theirs ? null : senders.find(a => a.email === c.account)?.name
+    return name ? `${name} <${c.address}>` : c.address
   }
 
   // This message's send id, kept through Undo and every retry, so the service sends it once (OnceOutbox).
@@ -650,6 +663,7 @@ export function Compose() {
   fields.current = {
     id: draftId.current,
     account: from,
+    fromAddress,
     kind: mode,
     route: keptRoute,
     threadId: kept?.threadId ?? threadId ?? null,
@@ -938,6 +952,7 @@ export function Compose() {
         ...(files.rows.length ? { attachments: files.kept() } : {}),
         ...(inReplyTo ? { inReplyTo } : {}),
         ...(from ? { account: from } : {}),
+        ...(fromAddress ? { fromAddress } : {}),
       },
       route: keptRoute,
       // A message to Cc or Bcc alone is shown by who it goes to there.
@@ -1012,23 +1027,25 @@ export function Compose() {
       }}
     >
       <div className="compose-fields">
-        {senders.length > 1 && from && (
-          replying ? (
+        {from && (fromMenu.length > 1 || senders.length > 1) && (
+          fromMenu.length < 2 ? (
             // Fixed, so shown as text rather than a field that looks as if it could be typed in.
             <div className="desk-field" role="group" aria-label="From">
               <span className="desk-label" aria-hidden="true">From</span>
-              <span>{fromLabel(from)}</span>
+              <span>{fromLabel({ account: from, address: from })}</span>
               <span className="desk-help">A reply goes from the account its conversation is in.</span>
             </div>
           ) : (
             <PopUpButton
               label="From"
-              value={from}
+              value={fromChoice ? fromKey(fromChoice) : null}
               onChange={v => {
-                setChosen(v)
+                const c = fromMenu.find(x => fromKey(x) === v)!
+                setChosen(c.account)
+                setChosenAddress(c.address)
                 save()
               }}
-              options={senders.map(a => ({ value: a.email, label: fromLabel(a.email) }))} />
+              options={fromMenu.map(c => ({ value: fromKey(c), label: fromLabel(c), ...(c.theirs ? { description: `Someone else’s address. ${c.account} can send as it.` } : {}) }))} />
           )
         )}
         <div className="compose-address">

@@ -23,6 +23,7 @@ import org.liberationdata.mail.graph.GraphChanges
 import org.liberationdata.mail.graph.GraphDrafts
 import org.liberationdata.mail.graph.GraphOutbox
 import org.liberationdata.mail.gmail.OnceOutbox
+import org.liberationdata.mail.gmail.OtherAddresses
 import org.liberationdata.mail.gmail.Outbox
 import org.liberationdata.mail.gmail.SendRequest
 import org.liberationdata.mail.gmail.ThreadChanger
@@ -86,6 +87,8 @@ data class AccountEntry(
     val imap: ImapSettings? = null,
     /** Its other addresses, the person's own too (#275), lower case: as its provider last gave them ([Accounts.learnAliases]), or an IMAP account's as the person set them ([Accounts.setAliases]). */
     val aliases: List<String> = emptyList(),
+    /** Someone else's addresses it may send as (Gmail's send-as addresses not treated as aliases), lower case: offered in From, never the person's own. */
+    val sendsAs: List<String> = emptyList(),
 )
 
 /** The account's id in the store: `gmail:<address>`, `imap:<address>` or `microsoft:<address>`. */
@@ -393,7 +396,8 @@ data class SignInState(val state: String, val email: String? = null, val error: 
  * signed in to again).
  * `provider`: gmail, imap or microsoft; `service`, for IMAP: zoho, icloud or other; `region`, for Zoho: its data centre;
  * `server`, for another server: its names, ports, security and username, so signing in again needn't ask for them;
- * `contacts`: its address books, null where Mail reads none; `aliases`: its other addresses ([AccountEntry.aliases]).
+ * `contacts`: its address books, null where Mail reads none; `aliases`: its other addresses ([AccountEntry.aliases]);
+ * `sendsAs`: someone else's it may send as ([AccountEntry.sendsAs]).
  */
 data class AccountView(
     val id: String,
@@ -406,6 +410,7 @@ data class AccountView(
     val server: ImapSettings? = null,
     val contacts: ContactsView? = null,
     val aliases: List<String> = emptyList(),
+    val sendsAs: List<String> = emptyList(),
 )
 
 /**
@@ -513,7 +518,7 @@ class Accounts(
      * provider: at the first since the service started, then every hour. Kept with the account, so they are known before the next start's first round, and with no
      * network; a read that fails leaves them as they were, and is made again after an hour. The window is told of a change.
      */
-    private fun learnAliases(id: String, read: () -> List<String>): (() -> Boolean) -> Unit {
+    private fun learnAliases(id: String, read: () -> OtherAddresses): (() -> Boolean) -> Unit {
         var asked: Long? = null
         return learn@{ stop ->
             if (stop() || asked?.let { System.nanoTime() - it < ALIASES_EVERY_NANOS } == true) return@learn
@@ -522,7 +527,7 @@ class Accounts(
                 val found = read()
                 var changed = false
                 list.update { now ->
-                    now.map { e -> if (e.id != id) e else e.withAliases(found.sorted()).also { changed = it != e } }
+                    now.map { e -> if (e.id != id) e else e.withAliases(found.own.sorted()).copy(sendsAs = found.sendsAs.sorted()).also { changed = it != e } }
                 }
                 if (changed) tellAccount(id)()
             }
@@ -549,6 +554,13 @@ class Accounts(
 
     /** [id]'s other addresses, the person's own too (#275). */
     fun aliasesOf(id: String): List<String> = list.all().firstOrNull { it.id == id }?.aliases.orEmpty()
+
+    /**
+     * The addresses besides its own that account [id] can send from (#275). None for a Microsoft account: Exchange puts
+     * the main address in place of an alias unless its organisation allows them (#317).
+     */
+    fun sendsFrom(id: String): Set<String> =
+        list.all().firstOrNull { it.id == id && it.provider != "microsoft" }?.let { (it.aliases + it.sendsAs).toSet() }.orEmpty()
 
     /**
      * The addresses whose access at Google a sign-out is withdrawing. Google's revoke ends the whole grant, so a
@@ -682,7 +694,7 @@ class Accounts(
         val engine = SyncEngine(gmail, store, concurrency = concurrency, log = log, stop = { run?.stopped == true }, arrived = { a, messages -> newMail.arrived(messages); run?.content?.newMail(); own.arrived(a, messages) }, forget = ::forgetMessages, number = { list.all().indexOfFirst { it.id == id } + 1 })
         val content = ContentFetcher(gmail, store, files, index, concurrency = concurrency, log = log, download = { preferences.get().download() })
         val outbox = outboxFor(gmail, { syncNow.offer(Unit) }, ::nameOf)
-        val aliases = learnAliases(id, gmail::aliases)
+        val aliases = learnAliases(id, gmail::otherAddresses)
         val pictures = picturesAfterSync(id)
         val drafts = DraftUploader(id, store, GmailDrafts(gmail), nameFor = ::nameOf, forget = ::forgetMessages, log = log)
         run = AccountRun(id, email, engine, content, outbox, ThreadChanges(store, gmail), syncNow, everyMillis, log, afterSync = { stop -> aliases(stop); pictures(stop) }, afterLook = aliases, startAfter = { firstPages.await(it) }, newMail = newMail, drafts = drafts, stateChanged = tellAccount(id), google = gmail.token, waitForKeyring = keyring::await)
@@ -749,7 +761,7 @@ class Accounts(
         val content = ContentFetcher(GraphContent(graph), store, files, index, concurrency = 2, log = log, download = { preferences.get().download() })
         val graphOutbox = GraphOutbox(graph, store, id, nameFor = ::nameOf, log = log, syncSoon = { syncNow.offer(Unit) }, outcomes = outcomes, filesOf = outgoing::forSending)
         val outbox = OnceOutbox(graphOutbox, graphOutbox::findSent, service = MICROSOFT, outcomes = outcomes)
-        val aliases = learnAliases(id, graph::aliases)
+        val aliases = learnAliases(id) { OtherAddresses(graph.aliases()) }
         val changes = GraphChanges(graph, store, id, log, syncSoon = { syncNow.offer(Unit) })
         val drafts = DraftUploader(id, store, GraphDrafts(graph, store, id), nameFor = ::nameOf, forget = ::forgetMessages, log = log)
         run = AccountRun(id, entry.email, engine, content, outbox, changes, syncNow, everyMillis, log, afterSync = aliases, afterLook = aliases, startAfter = { firstPages.await(it) }, newMail = newMail, drafts = drafts, stateChanged = tellAccount(id), waitForKeyring = keyring::await)
@@ -848,7 +860,7 @@ class Accounts(
             val asked = peek(it)
             val signIn = asked.getOrNull()
             val state = if (asked.isSuccess && signIn == null) "signed-out" else runs[it.id]?.state ?: "signed-in"
-            AccountView(it.id, it.email, it.name, state, it.provider, it.imap?.service, it.imap?.region, it.imap?.takeIf { s -> s.service == Presets.OTHER }, contactsOf(it, signIn), it.aliases)
+            AccountView(it.id, it.email, it.name, state, it.provider, it.imap?.service, it.imap?.region, it.imap?.takeIf { s -> s.service == Presets.OTHER }, contactsOf(it, signIn), it.aliases, it.sendsAs)
         }
         if (views.none { it.state == "signed-out" }) return views
         // Looked at after the keyring, in this order: one not leaving now either was never signed out of, or its sign-out
@@ -918,10 +930,17 @@ class Accounts(
     }
 
     /**
-     * The name [email]'s mail goes out under: the account's own, else the one name for every account, else null (the
-     * outbox then uses the provider's name for the user, or the address alone).
+     * The name [email]'s mail goes out under: the account's own (an alias's is its account's), else the one name for every
+     * account, else null (the outbox then uses the provider's name for the user, or the address alone). None for someone
+     * else's address an account may send as (#275): the person's name isn't its.
      */
-    fun nameOf(email: String): String? = list.all().firstOrNull { it.email == email.trim().lowercase() }?.name ?: preferences.get().name
+    fun nameOf(email: String): String? {
+        val address = email.trim().lowercase()
+        val all = list.all()
+        val its = all.firstOrNull { it.email == address } ?: all.firstOrNull { address in it.aliases }
+        if (its == null && all.any { address in it.sendsAs }) return null
+        return its?.name ?: preferences.get().name
+    }
 
     /** Sets the one name every account sends as, unless it has its own; blank for none. Gives the settings as they now are. */
     fun setName(name: String?): PreferenceValues = preferences.update { it.copy(name = oneLineName(name)) }

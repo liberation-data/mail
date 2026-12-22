@@ -40,6 +40,11 @@ data class SendRequest(
     val anyway: Boolean = false,
     /** The address to send from, one of the accounts signed in; none: a reply's own account, else the first. */
     val account: String? = null,
+    /**
+     * The address it says it is from, when that isn't its account's own (#275): an alias of the account's, or someone
+     * else's it may send as ([org.liberationdata.mail.accounts.Accounts.sendsFrom]), lower case. The account is still what sends it.
+     */
+    val fromAddress: String? = null,
     /** The draft it was written in (#42): forgotten once the message has been sent, and kept if it wasn't. */
     val draft: String? = null,
     /** The files on it, in order, by the ids Mail keeps them under ([org.liberationdata.mail.store.OutgoingFiles]). */
@@ -107,14 +112,15 @@ fun SendRequest.addressed(toNamed: String = "To"): Recipients {
 /**
  * The message [this] asks for, as every outbox sends it: from [from] (the address and the name it goes out under),
  * to [recipients], a reply carrying the answered message's Message-ID ([inReplyTo]) and its [references], and its
- * own Message-ID made from the send id ([Outgoing.messageIdFor]) unless [messageId] gives one.
+ * own Message-ID, [messageId]: made from the send id and the account's own address ([Outgoing.messageIdFor]), whatever
+ * address it is from, as a look for it later has only those.
  */
 fun SendRequest.message(
     from: Address,
     recipients: Recipients,
     inReplyTo: String? = null,
     references: List<String> = emptyList(),
-    messageId: String? = sendId?.let { Outgoing.messageIdFor(it, from.email) },
+    messageId: String?,
     files: List<OutgoingFile> = emptyList(),
 ): OutgoingMessage = OutgoingMessage(
     from = from,
@@ -152,12 +158,13 @@ object SendTime {
 internal fun megabytes(bytes: Long): String = "%.1f MB".format(java.util.Locale.ROOT, bytes / 1024.0 / 1024.0)
 
 /** A hash of what [this] hands over when sent from [account], its files included: a later try says whether the person has changed it since. */
-fun SendRequest.digest(account: String): String = SendNode.digestOf(sendId.orEmpty(), account, to, cc.orEmpty(), subject, html, attachments, bcc.orEmpty())
+fun SendRequest.digest(account: String): String = SendNode.digestOf(sendId.orEmpty(), account, to, cc.orEmpty(), subject, html, attachments, bcc.orEmpty(), fromAddress)
 
 /** What [this] says, sent from [account], as a draft of its own: [id], never sent, in no window. [threadId]: the conversation it answers, if it is still here. */
 fun SendRequest.asDraft(id: String, account: String, threadId: String? = null): DraftNode = DraftNode(
     id = id, rev = 1, account = account, kind = if (inReplyTo != null) "reply" else "new", route = if (inReplyTo != null) "reply:${threadId.orEmpty()}" else "new",
     threadId = threadId, inReplyTo = inReplyTo, to = to, cc = cc.orEmpty(), bcc = bcc.orEmpty(), subject = subject, html = html, attachments = attachments, open = false, modifiedAt = System.currentTimeMillis(),
+    fromAddress = fromAddress,
 )
 
 /** Sends mail as an account. An interface so the API can be tested without Gmail. */
@@ -238,11 +245,14 @@ class GmailOutbox(
                 ?: m.messageId?.let { ReplyHeaders(it, m.references, m.thread?.takeIf { t -> store.holdsProviderThread(account, t, besides = id) }) }
                 ?: throw SendRefusedException("The message this replies to is gone from Gmail.")
         }
+        // From an address with no name anywhere, Gmail puts the account's own.
+        val from = request.fromAddress ?: acct.email
         val message = request.message(
-            from = Address(acct.email, nameFor(acct.email) ?: displayName(acct.email)),
+            from = Address(from, nameFor(from) ?: displayName(from)),
             recipients = recipients,
             inReplyTo = reply?.messageId,
             references = reply?.references.orEmpty(),
+            messageId = request.sendId?.let { Outgoing.messageIdFor(it, acct.email) },
             files = files,
         ).copy(sendId = request.sendId)
         // Kept first, whichever way it goes: from here it may have gone, and a restart must know (#102).
