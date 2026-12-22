@@ -55,6 +55,9 @@ class DraftSequencesTest {
     private class Held(val id: String, var message: String, var messageId: String, var text: String, var foreign: Boolean) {
         /** Replaced, the answer lost: its new message isn't known, so it is taken for another app's and kept (ARCHITECTURE). */
         var unsure = false
+
+        /** What it said before each edit elsewhere. */
+        val said = mutableSetOf<String>()
     }
 
     /** A draft as the person left it. */
@@ -64,6 +67,9 @@ class DraftSequencesTest {
 
         /** The revision its words were last changed at: an Undo may keep it again as it was. */
         var words = rev
+
+        /** It has a recipient half typed, which its copy leaves out: only a send elsewhere finishes it (#341). */
+        val half = id.last().digitToInt() % 2 == 0
     }
 
     private inner class Account(val world: World, val name: String) : DraftServer {
@@ -209,7 +215,7 @@ class DraftSequencesTest {
             if (!undo || w.rev % 2 == 0L) w.words = w.rev
             told += "keep ${w.id} rev ${w.rev} in ${w.account.name} open=${w.open}"
             store.saveDraftIfNewer(
-                DraftNode(id = w.id, rev = w.rev, account = w.account.id, kind = "new", route = "new", subject = "${w.id} ${w.words}", html = "<p>${w.words}</p>", open = w.open, modifiedAt = now, adopt = adopt),
+                DraftNode(id = w.id, rev = w.rev, account = w.account.id, kind = "new", route = "new", to = if (w.half) "tess@example.com, Be" else "", subject = "${w.id} ${w.words}", html = "<p>${w.words}</p>", open = w.open, modifiedAt = now, adopt = adopt),
             )
         }
 
@@ -252,8 +258,8 @@ class DraftSequencesTest {
             val known = a.drafts.values.filter { h -> store.draftCopiesIn(a.id).none { it.messageId == h.messageId && it.serverId == null } }
             when (random.nextInt(5)) {
                 0 -> a.drafts["r${++n}"] = Held("r$n", "m$n", "<web-$n@example.com>", "web $n", foreign = true)
-                1 -> known.randomOrNull(random)?.let { finished += it.text; it.message = "m${++n}"; it.text = "web $n"; it.foreign = true; told += "edit ${it.id} elsewhere" }
-                2 -> known.randomOrNull(random)?.let { finished += it.text; a.drafts.remove(it.id); a.sentIds += it.messageId; told += "send ${it.id} elsewhere" }
+                1 -> known.randomOrNull(random)?.let { finished += it.text; it.said += it.text; it.message = "m${++n}"; it.text = "web $n"; it.foreign = true; told += "edit ${it.id} elsewhere" }
+                2 -> known.randomOrNull(random)?.let { finished += it.text; sentThere += it.said + it.text; a.drafts.remove(it.id); a.sentIds += it.messageId; told += "send ${it.id} elsewhere" }
                 3 -> known.randomOrNull(random)?.let { a.drafts.remove(it.id); told += "delete ${it.id} elsewhere" }
                 // One made there is opened here, and changed.
                 else -> if (a.signedIn) a.sync().also {
@@ -280,12 +286,16 @@ class DraftSequencesTest {
                 }
                 assertTrue(!w.open, "${w.id} went while open")
                 assertTrue("${w.id} ${w.words}" in finished, "${w.id} went, its last words not changed or sent elsewhere")
+                assertTrue(!w.half || "${w.id} ${w.words}" in sentThere, "${w.id} went with a recipient half typed, not sent elsewhere")
                 w.live = false
             }
         }
 
         /** What each copy said as it was changed or sent elsewhere. */
         private val finished = mutableSetOf<String>()
+
+        /** What each copy sent elsewhere said, there or before it was changed there. */
+        private val sentThere = mutableSetOf<String>()
 
         fun settle() {
             failing = false

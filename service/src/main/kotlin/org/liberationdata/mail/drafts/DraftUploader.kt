@@ -69,6 +69,9 @@ class DraftUploader(
     private val failures = HashMap<String, Pair<Int, Long>>()
     private var lastCheck = 0L
 
+    /** The last check kept a draft without its copy ([finishedElsewhere]): a new one is made at once. */
+    private var copyAgain = false
+
     @Volatile private var stopped = false
 
     /** The account's sign-in was refused, or its keyring is locked: nothing more is uploaded until it works again ([signInWorks]). */
@@ -198,7 +201,9 @@ class DraftUploader(
         // Not on a flush: quitting only pushes what is left, and never removes a draft here (rule 3).
         if (!all && now - lastCheck >= checkEveryMillis) {
             lastCheck = now
+            copyAgain = false
             check()
+            if (copyAgain) later(now)
         }
         return next
     }
@@ -417,8 +422,8 @@ class DraftUploader(
 
     /**
      * Each closed draft whose copy is up to date, checked: one changed or sent elsewhere was finished there, so it goes
-     * from here (rule 3). One whose copy is only missing (nothing says why: deleted elsewhere, or a renamed or another
-     * Drafts folder, a new UIDVALIDITY) is kept and unlinked: it makes a new copy once it changes. An open one is
+     * from here (rule 3), but for one changed there that holds more here than its copy could ([finishedElsewhere]). One
+     * whose copy is only missing (nothing says why: deleted elsewhere, or a renamed or another Drafts folder, a new UIDVALIDITY) is kept and unlinked: it makes a new copy once it changes. An open one is
      * never checked here.
      */
     private fun check() {
@@ -447,9 +452,13 @@ class DraftUploader(
     private fun finishedElsewhere(c: DraftCopyNode, sent: Boolean, theirs: ParsedMessage? = null): Unit = store.transaction {
         val d = mine(c.draftId)
         // Changed or opened here meanwhile: kept, and copied anew once it changes.
-        val goes = d != null && !d.open && (!due(d, c) || c.says == d.says())
-        if (!store.updateDraftCopy(c) { if (goes) null else it.unlinked() }) return@transaction
+        val same = d != null && !d.open && (!due(d, c) || c.says == d.says())
+        // A recipient half typed is only here, the copy without it: both are kept, this one copied anew at once (#341).
+        val more = same && !sent && listOf(d!!.to, d.cc, d.bcc).any(Addresses::halfTyped)
+        val goes = same && !more
+        if (!store.updateDraftCopy(c) { if (goes) null else if (more) it.unlinked(DraftCopyNode.NONE) else it.unlinked() }) return@transaction
         keepTheirs(theirs)
+        if (more) copyAgain = true
         if (goes) {
             store.removeDraft(c.draftId, DraftTombstoneNode.DISCARDED)
             if (sent) c.says?.let { store.noteSentElsewhere(c.draftId, it) }

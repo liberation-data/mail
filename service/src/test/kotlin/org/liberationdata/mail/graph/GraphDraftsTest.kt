@@ -68,9 +68,9 @@ class GraphDraftsTest {
     /** Checks every round (rule 3), not every 5 minutes. */
     private fun uploader() = DraftUploader(acct, store, GraphDrafts(graph, store, acct), nameFor = { "Ada Lovelace" }, log = { logged += it }, quietMillis = 0, maxWaitMillis = 0, checkEveryMillis = 0)
 
-    private fun save(rev: Long, subject: String = "Plans", open: Boolean = false, inReplyTo: String? = null, adopt: String? = null) = store.saveDraftIfNewer(
+    private fun save(rev: Long, subject: String = "Plans", open: Boolean = false, inReplyTo: String? = null, adopt: String? = null, to: String = "Tess <tess@example.com>, half-typed") = store.saveDraftIfNewer(
         DraftNode(
-            id = id, rev = rev, account = acct, kind = if (inReplyTo != null) "reply" else "new", route = "new", to = "Tess <tess@example.com>, half-typed",
+            id = id, rev = rev, account = acct, kind = if (inReplyTo != null) "reply" else "new", route = "new", to = to,
             bcc = "boss@example.com", subject = subject, html = "<p>Draft $rev</p>", open = open, modifiedAt = 0, inReplyTo = inReplyTo, adopt = adopt,
         ),
     )
@@ -191,7 +191,7 @@ class GraphDraftsTest {
     @Test
     fun `an unchanged draft whose copy was edited in Outlook is listed as Outlook's, whether the sync or the check came first (#340)`() {
         for (syncFirst in listOf(true, false)) {
-            save(if (syncFirst) 1 else 2)
+            save(if (syncFirst) 1 else 2, to = "tess@example.com")
             val up = uploader()
             up.round()
             val copy = copy()!!.serverId!!
@@ -574,8 +574,26 @@ class GraphDraftsTest {
     }
 
     @Test
-    fun `a draft stays until what its copy is now has been read (#340)`() {
+    fun `an unchanged draft with a recipient half typed stays, with a copy of its own, as its copy is edited in Outlook (#341)`() {
         save(1)
+        val up = uploader()
+        up.round()
+        val first = copy()!!.serverId!!
+        ms.edit(first, "Edited in Outlook")
+        sync()
+        up.round()
+        up.round()
+        assertEquals("Tess <tess@example.com>, half-typed", store.draft(id)!!.to)
+        assertNotEquals(first, copy()!!.serverId)
+        assertEquals(setOf("Plans", "Edited in Outlook"), drafts().map { it.subjectNow }.toSet())
+        assertEquals(listOf("Edited in Outlook"), listed())
+        sync()
+        assertEquals(listOf("Edited in Outlook"), listed())
+    }
+
+    @Test
+    fun `a draft stays until what its copy is now has been read (#340)`() {
+        save(1, to = "tess@example.com")
         val up = uploader()
         up.round()
         ms.edit(copy()!!.serverId!!, "Edited in Outlook")
