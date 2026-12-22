@@ -10,6 +10,7 @@ import org.liberationdata.mail.accounts.KeyringNotOpenException
 import org.liberationdata.mail.accounts.KeyringState
 import org.liberationdata.mail.contacts.ContactBook
 import org.liberationdata.mail.contacts.MailContacts
+import org.liberationdata.mail.gmail.Addresses
 import org.liberationdata.mail.gmail.ChangeFailedException
 import org.liberationdata.mail.gmail.GmailException
 import org.liberationdata.mail.gmail.ThreadChange
@@ -596,7 +597,8 @@ class ApiServer(
      *                                   imapPort?, imapSecurity?, smtpHost?, smtpPort?, smtpSecurity?, username?}:
      *                                   logs in to check, then adds the account; gives it, or {error} saying what to do
      *   PUT /api/accounts/<id>          JSON {name}: the name it sends as; {contacts: true|false}: whether people from its
-     *                                   address books are suggested (off removes those read); 409: Google is to be asked first
+     *                                   address books are suggested (off removes those read); 409: Google is to be asked first;
+     *                                   {aliases: [address]}: an IMAP account's other addresses, all of them (404: another's, whose provider says them)
      *   DELETE /api/accounts/<id>       signs out: its sign-in and its mail on this computer gone; `left` names the keyring
      *                                   entry that may still be there, which is removed once it can be
      */
@@ -624,8 +626,17 @@ class ApiServer(
             ex.requestMethod == "POST" && rest == "imap" -> addImap(ex, accounts)
             ex.requestMethod == "PUT" && '/' !in rest -> {
                 if (!jsonBody(ex)) return send(ex, 415, mapOf("error" to "JSON only"))
-                val body = runCatching { json.readTree(ex.requestBody.readNBytes(4096)) }.getOrNull()
+                val body = runCatching { json.readTree(ex.requestBody.readNBytes(16_384)) }.getOrNull()
                     ?: return send(ex, 400, mapOf("error" to "Not something Mail understands."))
+                val aliases = body.path("aliases")
+                if (!aliases.isMissingNode) {
+                    if (!aliases.isArray || aliases.any { !it.isTextual }) return send(ex, 400, mapOf("error" to "aliases is a list of addresses."))
+                    if (aliases.size() > MAX_ALIASES) return send(ex, 400, mapOf("error" to "Mail keeps $MAX_ALIASES other addresses at most for an account."))
+                    val given = aliases.map { it.asText().trim() }
+                    given.firstOrNull { !Addresses.valid(it) }?.let { return send(ex, 400, mapOf("error" to "“${it.take(100)}” isn’t an email address.")) }
+                    val done = accounts.setAliases(rest, given) ?: return send(ex, 404, mapOf("error" to "This account’s other addresses can’t be set in Mail."))
+                    return send(ex, 200, done)
+                }
                 val contacts = body.path("contacts")
                 if (!contacts.isMissingNode) {
                     if (!contacts.isBoolean) return send(ex, 400, mapOf("error" to "contacts is true or false."))
@@ -1482,6 +1493,9 @@ class ApiServer(
         const val MAX_SEND_BYTES = 10 * 1024 * 1024
         /** The most files on one message. */
         const val MAX_FILES = 100
+
+        /** The most other addresses the person can give an account (#275). */
+        const val MAX_ALIASES = 50
         /** The most read and dropped of a file turned down. */
         const val DRAIN_BYTES = 1024L * 1024 * 1024
         /** A send id, and a draft's id: Compose makes both (UUIDs). */
