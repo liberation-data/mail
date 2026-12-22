@@ -49,8 +49,8 @@ import kotlin.test.Test
  * its answer, and a service that stops, or whose disk is full, at any moment of a send. Whatever the order: nothing goes
  * twice unless Send again was pressed after Mail said it may, nothing is said to have gone, or not to have, or to have
  * been changed, when that isn't so, the last words written are always somewhere, and what went is in Sent once, as it
- * went. Each account's own Drafts (#43) holds only copies of the drafts kept, each once, as last written, and none of what
- * went or was discarded, nor of one with files (#137), which go with the words they were attached to: the uploaders run between the steps, on a throw of their own, so a seed's steps are as without them.
+ * went. Each account's own Drafts (#43) holds only copies of the drafts kept, each once, as last written, with its files (#137, #157), and none of what
+ * went or was discarded: the uploaders run between the steps, on a throw of their own, so a seed's steps are as without them.
  * Gmail gives what it sends a Message-ID of its own, and, by the seed, keeps the other headers, the one it was given elsewhere, or neither.
  * Drafts made elsewhere, and calls to Drafts that fail, are DraftSequencesTest's. Not covered: a message whose account was signed out of before the service stopped, of which nothing is kept.
  *
@@ -512,22 +512,24 @@ class SendSequencesTest {
         fun inSent(e: AccountEntry, all: Boolean) {
             val copies = green.managers.imapHostManager.getFolder(green.managers.userManager.getUser(e.email), "Sent").messages.map { it.mimeMessage }
             for ((id, n) in copies.groupingBy { it.messageID }.eachCount()) if (n > 1) fail("$id is in Sent $n times")
-            for (c in copies) if (taken.none { it.sendId in c.messageID && it.words == wordsIn(String(c.inputStream.readAllBytes().let { body -> "Subject: ${c.subject}\r\n\r\n".toByteArray() + body })) }) fail("${c.subject} is in Sent, and that didn't go")
+            for (c in copies) if (taken.none { it.sendId in c.messageID && it.words == wordsIn(c) }) fail("${c.subject} is in Sent, and that didn't go")
             if (all && mail.store.sendsToFile().isNotEmpty()) fail("one that went isn't filed in Sent")
             if (all) for (s in mail.store.sendsOf(e.id)) if (s.went && copies.none { s.sendId in it.messageID }) fail("${s.sendId} went, and isn't in Sent")
         }
 
+        private fun wordsIn(m: jakarta.mail.internet.MimeMessage) = wordsIn(String("Subject: ${m.subject}\r\n\r\n".toByteArray() + m.inputStream.readAllBytes()))
+
         /** What is in an account's own Drafts: each one's id, and its words. */
         fun inDrafts(e: AccountEntry): List<Pair<String, String>> =
             if (e.provider != "imap") gmailDrafts[e.email].orEmpty().map { (id, held) -> "${e.email} $id" to held.second }
-            else green.managers.imapHostManager.getFolder(green.managers.userManager.getUser(e.email), "Drafts").messages.filter { !it.isSet(Flags.Flag.DELETED) }.map { "${e.email} ${it.uid}" to it.mimeMessage.subject }
+            else green.managers.imapHostManager.getFolder(green.managers.userManager.getUser(e.email), "Drafts").messages.filter { !it.isSet(Flags.Flag.DELETED) }.map { "${e.email} ${it.uid}" to wordsIn(it.mimeMessage) }
 
         /** Each account's uploader makes its Drafts follow the store, as it does a while after each change. */
         fun upload() {
             steps += "  the drafts are copied"
             for (e in signedIn) mail.accounts.run(e.id)!!.drafts!!.round(all = true)
             for (e in signedIn) {
-                val kept = drafts().filter { it["account"] == e.email && (it["attachments"] as List<*>).isEmpty() }.map { it["subject"] as String }
+                val kept = drafts().filter { it["account"] == e.email }.map(::words)
                 val copies = inDrafts(e).filter { it.first !in left }.map { it.second }
                 (copies - kept.toSet()).firstOrNull()?.let { fail("$it is in ${e.email}'s Drafts, and no draft here says that") }
                 if (copies.size != copies.toSet().size) fail("${e.email}'s Drafts holds one twice: $copies")
@@ -539,7 +541,7 @@ class SendSequencesTest {
             for (d in drafts()) mail.call("PUT", "/api/drafts/${d["id"]}", d + ("rev" to (d["rev"] as Number).toLong() + 1)).let { if (it.first != 200) fail("${words(d)} isn't kept again: $it") }
             upload()
             for (e in signedIn) {
-                val kept = drafts().filter { it["account"] == e.email && (it["attachments"] as List<*>).isEmpty() }.map { it["subject"] as String }
+                val kept = drafts().filter { it["account"] == e.email }.map(::words)
                 val copies = inDrafts(e).filter { it.first !in left }.map { it.second }
                 if (copies.sorted() != kept.sorted()) fail("${e.email}'s Drafts holds $copies, and its drafts here are $kept")
             }
