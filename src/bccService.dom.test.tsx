@@ -12,14 +12,16 @@ import type { ThreadJson } from './source'
 const ADA = 'ada@example.org'
 const THREAD = `gmail:${ADA}:t:9`
 const DRAFT = `gmail:${ADA}:m:web`
+/** What the service says when the draft's account has to be signed in to again (#364). */
+const ENDED = `Gmail no longer accepts Mail's sign-in. Sign in to ${ADA} again in Settings › Accounts.`
 /** Its newer version, made on another device, to someone else. */
 const LATEST = `gmail:${ADA}:m:web2`
 
 describe('a draft made elsewhere with Bcc, with the service', () => {
   /** What GET …/opened answers (#347): the draft made elsewhere as it was read, unless a test says otherwise; or a status. */
-  let opened: { same?: boolean; changed?: boolean; latest?: { id: string; thread: string } | null; status?: number; held?: Promise<void> }
+  let opened: { signIn?: boolean; same?: boolean; changed?: boolean; latest?: { id: string; thread: string } | null; status?: number; held?: Promise<void> }
   /** What GET …/bcc answers: the people, a status, or a wait. */
-  let bcc: { people?: { email: string; name: string | null }[]; status?: number; held?: Promise<void> }
+  let bcc: { signIn?: boolean; people?: { email: string; name: string | null }[]; status?: number; held?: Promise<void> }
   let asked: string[]
   /** The draft's HTML, if it has any. */
   let draftHtml: string | null
@@ -67,12 +69,12 @@ describe('a draft made elsewhere with Bcc, with the service', () => {
       if (url.endsWith('/bodies')) return Response.json({ messages: [{ id: url.includes(`${THREAD}2`) ? LATEST : DRAFT, text: 'Hi Tess', html: draftHtml, remoteImages: false, fetched: true }] })
       if (url === `/api/messages/${DRAFT}/bcc`) {
         await bcc.held
-        if (bcc.status) return Response.json({ error: 'no' }, { status: bcc.status })
+        if (bcc.status) return Response.json(bcc.signIn ? { error: ENDED, signIn: true } : { error: 'no' }, { status: bcc.status })
         return Response.json({ bcc: bcc.people })
       }
       if (url.startsWith('/api/drafts/') && url.includes('/opened?')) {
         await opened.held
-        return Response.json(opened, { status: opened.status ?? 200 })
+        return Response.json(opened.signIn ? { error: ENDED, signIn: true } : opened, { status: opened.status ?? 200 })
       }
       if (draftsDown && url.startsWith('/api/drafts')) return Response.json({}, { status: 503 })
       if (url === '/api/drafts') return Response.json({ drafts: Object.values(kept) })
@@ -336,6 +338,26 @@ describe('a draft made elsewhere with Bcc, with the service', () => {
     opened = { status: 502 }
     fireEvent.submit(form())
     expect(await screen.findByText('Not sent. Mail couldn’t check whether this draft was changed on another device. Try again in a moment.')).toBeTruthy()
+    expect(outbox.items).toHaveLength(0)
+    opened = { same: true }
+    fireEvent.submit(form())
+    await waitFor(() => expect(outbox.items).toHaveLength(1))
+  })
+
+  it('its account to be signed in to again: not sent, and said so, whichever is asked; checked once it is (#364)', async () => {
+    bcc = { status: 502, signIn: true }
+    const { form, outbox } = await openDraft()
+    fireEvent.submit(form())
+    expect(await screen.findByText(`Not sent. ${ENDED}`)).toBeTruthy()
+    // Signed in to since: what it says is as it is now, and whom it goes to is seen before it goes.
+    bcc = { people: [{ email: 'boss@example.com', name: null }] }
+    fireEvent.submit(form())
+    expect(await screen.findByText('Not sent yet. Mail has now read who this draft goes to in Bcc. Check them, then send.')).toBeTruthy()
+    expect(bccField(form())?.value).toBe('boss@example.com')
+    expect(outbox.items).toHaveLength(0)
+    opened = { status: 502, signIn: true }
+    fireEvent.submit(form())
+    await waitFor(() => expect(screen.getByText(`Not sent. ${ENDED}`)).toBeTruthy())
     expect(outbox.items).toHaveLength(0)
     opened = { same: true }
     fireEvent.submit(form())

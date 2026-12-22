@@ -892,10 +892,11 @@ class ImapOutboxTest {
             },
             Flags(), Date(),
         )
-        val accounts = accounts()
+        val secrets = MemorySecrets()
+        val accounts = accounts(secrets)
         accounts.migrate(dir.resolve("no-token.json"))
         val secret = "s".repeat(64)
-        val port = ServerSocket(0).use { it.localPort }
+        var port = ServerSocket(0).use { it.localPort }
         val server = ApiServer(store, null, port, secret = secret, accounts = accounts).apply { start() }
         val json = jacksonObjectMapper()
         val http = HttpClient.newHttpClient()
@@ -932,12 +933,29 @@ class ImapOutboxTest {
             folder("Drafts").expunge()
             assertEquals(404, bccOf(draft.id).first)
             assertEquals(200 to mapOf("same" to false, "changed" to false, "latest" to null), openedOf(draft.id))
+            // Mail started again, its password changed at the provider, or none kept: said, with what to do about it (#364).
+            accounts.runs().forEach { it.stop() }
+            user.setPassword("changed-at-the-provider")
+            val first = port
+            for ((kept, says) in listOf(secrets to "127.0.0.1 no longer accepts Mail's sign-in. Sign in to $email again in Settings › Accounts.", MemorySecrets() to "Mail isn't signed in to $email. Sign in to it again in Settings › Accounts.")) {
+                val later = accounts(kept).apply { startAll() }
+                port = ServerSocket(0).use { it.localPort }
+                val again = ApiServer(store, null, port, secret = secret, accounts = later).apply { start() }
+                try {
+                    for (answer in listOf(bccOf(draft.id), openedOf(draft.id))) assertEquals(502 to mapOf("error" to says, "signIn" to true), answer)
+                } finally {
+                    again.stop()
+                    later.runs().forEach { it.stop() }
+                }
+            }
+            port = first
             // Its server can't be asked: 502, in words, never an empty Bcc that would let it go without them.
             green.stop()
             val (down, said) = bccOf(draft.id)
             assertEquals(502, down, said.toString())
             assertEquals(null, said["bcc"])
             assertEquals(502, openedOf(draft.id).first)
+            assertNull(said["signIn"])
         } finally {
             server.stop()
             accounts.runs().forEach { it.stop() }
