@@ -965,6 +965,37 @@ describe('A forward whose text is still on its way (#86)', () => {
       expect(quotes(second.form())).toBe(0)
     })
 
+    it('still in its first window as the text comes, it is kept with it though nothing more is typed, and opened again quotes once', async () => {
+      const w = open('reply:t-fwd')
+      await write(w.form(), 'Yes, Friday')
+      await act(() => drafts.flushAll())
+      expect(drafts.items[0]!.route).toBe('reply=m-fwd+:t-fwd')
+      await comes()
+      await act(() => drafts.flushAll())
+      expect(drafts.items[0]!.route).toBe('reply:t-fwd')
+      expect(drafts.items[0]!.html).toContain(words)
+      act(() => desk.close(w.id))
+      await settle()
+      const { form } = open(`draft:${drafts.items[0]!.id}`)
+      await settle()
+      expect(quotes(form())).toBe(1)
+    })
+
+    it('kept with only its subject changed, it opens with an empty line above the quote, and Send still asks as nothing is written', async () => {
+      const w = open('reply:t-fwd')
+      type(w.form(), 'Subject', 'Re: The lease')
+      act(() => desk.close(w.id))
+      await waitFor(() => expect(drafts.items).toHaveLength(1))
+      await comes()
+      const { form } = open(`draft:${drafts.items[0]!.id}`)
+      await settle()
+      expect(quotes(form())).toBe(1)
+      expect(form().querySelector('.ProseMirror')!.firstElementChild!.textContent).toBe('')
+      fireEvent.submit(form())
+      expect(outbox.items).toHaveLength(0)
+      expect(screen.getByText('Send this message with nothing written?')).toBeTruthy()
+    })
+
     it('its text here as it opens, the quote is in what is saved and sent, HTML and text alike', async () => {
       const again = await kept()
       await comes()
