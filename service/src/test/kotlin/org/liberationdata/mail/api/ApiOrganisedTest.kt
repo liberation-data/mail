@@ -786,9 +786,12 @@ class ApiOrganisedTest {
         assertEquals(assertNotNull(now.untold), organised.owed(now, change)!!.calendar)
 
         val version = EventVersion(now.id, now.sequence)
-        val cancelled = organised.cancel(asked("stamp-00000000-3", "").copy(cancel = version), version)
+        val cancel = asked("stamp-00000000-3", "").copy(cancel = version)
+        val cancelled = organised.cancel(cancel, version)
         assertEquals("CANCEL", cancelled.send.calendarMethod)
         assertEquals(cancelled.event.calendar, cancelled.send.calendar)
+        organised.begin(cancelled)
+        assertEquals(cancelled.event.calendar, organised.cancel(cancel.copy(retry = true), version).send.calendar)
     }
 
     @Test

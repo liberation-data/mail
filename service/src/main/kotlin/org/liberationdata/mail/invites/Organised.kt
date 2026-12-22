@@ -316,11 +316,8 @@ class Organised(
      * always at GMT, a quote in a name, a time the clocks skip. Its calendar is [next]'s own, as it is kept (#328).
      */
     private fun message(asked: SendRequest, planned: Planned, next: OrganisedEventNode, sendId: String, retry: Boolean): SendRequest {
-        val p = planned.copy(sequence = next.sequence)
-        if (cancelled(next)) return message(asked, p, InviteRequest.Kind.CANCELLED, next.calendar, sendId, retry)
-        val kind = if (next.sequence == 0L) InviteRequest.Kind.NEW else InviteRequest.Kind.CHANGED
-        val kept = guests(next).associateBy { Invites.normal(it.email) }
-        return message(asked, p.copy(answers = answers(p.guests.mapNotNull { g -> kept[Invites.normal(g.email)]?.copy(email = g.email) })), kind, next.calendar, sendId, retry)
+        val kind = if (cancelled(next)) InviteRequest.Kind.CANCELLED else if (next.sequence == 0L) InviteRequest.Kind.NEW else InviteRequest.Kind.CHANGED
+        return message(asked, planned, kind, next.calendar, sendId, retry)
     }
 
     /** [p] as the message [kind] says, with [calendar], to its guests, sent as [sendId]. */
