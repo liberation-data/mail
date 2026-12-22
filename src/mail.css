@@ -484,7 +484,7 @@ textarea {
   text-decoration: underline;
 }
 
-/* The accent ring would vanish into the focused fill: in the row's ink, as the link is. */
+/* On the selection's accent-tinted fill an accent ring would fade: in the row's ink, as the link is. */
 .row[aria-selected="true"] .link:focus-visible {
   outline-color: currentColor;
 }

@@ -32,3 +32,10 @@ describe('the selected row', () => {
     expect(css).toMatch(/\n\.list:focus-visible \.row\[aria-selected="true"\] \.swipe-content \{[^}]*--desk-muted: var\(--desk-on-accent\);/)
   })
 })
+
+describe('a row’s snippet', () => {
+  it('shows two lines, and one only under Quiet’s reason line, so a Quiet row keeps the others’ height (#339)', () => {
+    expect(css).toMatch(/\n\.row-snippet \{[^}]*-webkit-line-clamp: 2;/)
+    expect(css).toMatch(/\n\.reason \+ \.row-snippet \{\s*-webkit-line-clamp: 1;/)
+  })
+})

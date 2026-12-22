@@ -641,7 +641,7 @@ export function MailWindow({
     menuAction('Forward', () => onCompose(answerRoute('forward', t.id, answering)), { shortcut: 'mod+shift+f' }),
     menuSeparator(),
     // Quiet's Move to Inbox, which the row also shows, from the menu and so from the keyboard too (HIG §6 Lists).
-    ...(t.quiet && t.mailbox !== 'trash' ? [menuAction('Move to Inbox', () => toInbox(t, row))] : []),
+    ...(placeOf(t) === 'quiet' ? [menuAction('Move to Inbox', () => toInbox(t, row))] : []),
     ...(t.mailbox === 'archive' ? [] : [menuAction('Archive', () => archive(t, row), { shortcut: archiveKey() })]),
     t.mailbox === 'trash' ? menuAction('Move to Inbox', () => move(t, 'inbox', row)) : menuAction('Move to Trash', () => trash(t, row), { shortcut: 'mod+backspace' }),
   ]
