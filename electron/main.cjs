@@ -122,6 +122,18 @@ const timings = { splashShown: null, serviceAnswered: null, windowShown: null };
 /** Where the service's files are: the app's resources when packaged, else this checkout (staged, then installDist). */
 const roots = () => (app.isPackaged ? [process.resourcesPath] : [__dirname, ROOT]);
 
+/** The app's logs folder, made owner-only, for the service JVM's crash report (svc.serviceCommand); null if it can't be made. */
+function crashDir() {
+  try {
+    const dir = app.getPath('logs');
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    return dir;
+  } catch (error) {
+    logError('No logs folder for the service\'s crash report:', error.message);
+    return null;
+  }
+}
+
 /**
  * The service's output, a line at a time, in the log and in tail (svc.outputTail, for the error if it stops before it
  * answers).
@@ -239,7 +251,7 @@ async function startService() {
     const port = fixed ?? (await svc.freePort());
     // Quit while it started (the window closed), the port's wait included: no other JVM.
     if (quitting) throw new Error('Mail quit while its service started');
-    const { command, args, env } = svc.serviceCommand({ roots: roots(), port, parentPid: process.pid, sync, secret: SECRET, packaged: app.isPackaged });
+    const { command, args, env } = svc.serviceCommand({ roots: roots(), port, parentPid: process.pid, sync, secret: SECRET, packaged: app.isPackaged, crashDir: crashDir() });
     log('Starting the Mail service:', command, args.join(' '));
     const child = spawn(command, args, { env, stdio: ['ignore', 'pipe', 'pipe'] });
     // Until it answers, quitting stops it too (before-quit).

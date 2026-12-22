@@ -118,6 +118,40 @@ class FileSweepTest {
         assertEquals(1, Files.walk(dir.resolve("bodies")).use { all -> all.filter(Files::isRegularFile).count() })
     }
 
+    /**
+     * The look for another database never opens the store's `-shm` (#297): closing it would drop the service's POSIX
+     * locks on it, and another program opening the store would then take it as unused, cut it short under the service's
+     * mapping of it, and crash the service. Another JVM asks for the whole file, which it gets only when no lock is held.
+     */
+    @Test
+    fun `the look for another database leaves the service holding the store's shared memory`() {
+        val shm = dir.resolve("mail.db-shm")
+        assertEquals("held", lockFromAnotherProcess(shm), "the store holds its -shm once open")
+        FileSweep(store, files).run()
+        assertEquals("held", lockFromAnotherProcess(shm), "the service lost its locks on -shm")
+    }
+
+    private fun lockFromAnotherProcess(file: Path): String {
+        val source = dir.resolve("TryLock.java")
+        Files.writeString(source, """
+            import java.nio.channels.FileChannel;
+            import java.nio.file.*;
+            public class TryLock {
+                public static void main(String[] a) throws Exception {
+                    try (var c = FileChannel.open(Path.of(a[0]), StandardOpenOption.READ, StandardOpenOption.WRITE)) {
+                        var lock = c.tryLock(0, Long.MAX_VALUE, false);
+                        System.out.print(lock == null ? "held" : "free");
+                    }
+                }
+            }
+        """.trimIndent())
+        val java = ProcessHandle.current().info().command().get()
+        val p = ProcessBuilder(java, source.toString(), file.toString()).redirectErrorStream(true).start()
+        val out = p.inputStream.bufferedReader().readText()
+        assertEquals(0, p.waitFor(), out)
+        return out
+    }
+
     @Test
     fun `a store that knows hardly any of the files isn't theirs, and nothing is removed`() {
         repeat(150) { files.saveHtml("lost$it", "") }
