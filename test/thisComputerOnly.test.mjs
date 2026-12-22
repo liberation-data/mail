@@ -1,6 +1,8 @@
 import http from 'node:http'
 import https from 'node:https'
 import net from 'node:net'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
 /* That the guard is in place (thisComputerOnly.mjs). Were it not, nothing here would reach anyone either: .invalid is no one's (RFC 2606). */
@@ -20,6 +22,7 @@ describe('a test', () => {
     expect((await failed(net.connect(993, 'mail.invalid'))).message).toMatch(REFUSED)
     // Kept for documentation (RFC 5737).
     expect((await failed(net.connect({ port: 443, host: '192.0.2.1' }))).message).toMatch(REFUSED)
+    expect((await failed(new net.Socket().connect('443', '192.0.2.1'))).message).toMatch(REFUSED)
   })
 
   it('reaches this one', async () => {
@@ -27,6 +30,23 @@ describe('a test', () => {
     expect(await (await fetch(`http://127.0.0.1:${port}/`)).text()).toBe('here')
     const socket = net.connect(port, '127.0.0.1')
     await new Promise((resolve, reject) => socket.once('connect', resolve).once('error', reject))
+    socket.destroy()
+  })
+
+  it.each([
+    ['a port alone', port => [port]],
+    ['a port as text', port => [String(port)]],
+    ['localhost', port => [port, 'localhost']],
+    ['::1', port => [port, '::1']],
+    ['0.0.0.0', port => [port, '0.0.0.0']],
+    ['::', port => [port, '::']],
+    ['a socket file', () => [join(tmpdir(), 'mail-no-such.sock')]],
+  ])('is not refused %s', async (_, args) => {
+    // Whether anything listens there is the system's to say: only the guard's own refusal is wrong.
+    const socket = new net.Socket()
+    const outcome = new Promise(r => socket.once('connect', () => r('connected')).once('error', e => r(e.message)))
+    socket.connect(...args(server.address().port))
+    expect(await outcome).not.toMatch(REFUSED)
     socket.destroy()
   })
 })

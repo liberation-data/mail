@@ -34,6 +34,9 @@ class ThisComputerOnlyTest {
         refused("socket.invalid") { Socket(it, 993).close() }
         refused("url.invalid") { (URI("http://$it/").toURL().openConnection() as HttpURLConnection).responseCode }
         refused("http.invalid") { get("http://$it/") }
+        // Its name asked for by its number (kept for documentation, RFC 5737): Java gives the number back.
+        assertEquals("192.0.2.1", InetAddress.getByName("192.0.2.1").canonicalHostName)
+        assertTrue("192.0.2.1" in ThisComputerOnly.refused)
         assertEquals<TxtAnswer>(TxtAnswer.Failed, SystemTxtResolver().txt("txt.invalid"))
     }
 

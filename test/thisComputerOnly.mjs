@@ -6,7 +6,8 @@ import net from 'node:net'
  * through a net.Socket: fetch, http, https and tls, and a browser page's fetch in happy-dom. What a test starts as a
  * program of its own (Electron, the service) isn't covered.
  */
-const HERE = /^(localhost|127(\.\d{1,3}){3}|::1|::ffff:127(\.\d{1,3}){3})$/i
+// 0.0.0.0 and :: are this computer too, to connect to: what a server listening on every address gives as its own.
+const HERE = /^(localhost|127(\.\d{1,3}){3}|::1|::ffff:127(\.\d{1,3}){3}|0\.0\.0\.0|::)$/i
 const connect = net.Socket.prototype.connect
 
 net.Socket.prototype.connect = function (...args) {

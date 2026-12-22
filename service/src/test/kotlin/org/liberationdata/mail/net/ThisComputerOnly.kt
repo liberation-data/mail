@@ -30,12 +30,16 @@ class ThisComputerOnly : InetAddressResolverProvider() {
 
             override fun lookupByAddress(address: ByteArray): String =
                 if (InetAddress.getByAddress(address).isLoopbackAddress) system.lookupByAddress(address)
-                else throw UnknownHostException("Tests don't leave this computer (#323)")
+                else {
+                    val number = InetAddress.getByAddress(address).hostAddress
+                    refused += number
+                    throw UnknownHostException("$number: tests don't leave this computer (#323)")
+                }
         }
     }
 
     companion object {
-        /** The names refused, as asked for: many a client says only that it couldn't connect. */
+        /** The names (and numbers whose name was asked for) refused, as asked for: many a client says only that it couldn't connect. */
         val refused: MutableSet<String> = ConcurrentHashMap.newKeySet()
     }
 }
