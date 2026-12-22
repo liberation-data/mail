@@ -114,7 +114,8 @@ export function entryEnd(field: string, entry: string): number {
   return at ? at.index + at[0].length : field.length
 }
 
-const listed = (entries: readonly string[]): string => {
+/** [entries] in quotation marks, as a sentence lists them: “a”, “b” and “c”. */
+export const listed = (entries: readonly string[]): string => {
   const quoted = entries.map(e => `“${e}”`)
   return quoted.length < 2 ? quoted.join('') : `${quoted.slice(0, -1).join(', ')} and ${quoted.at(-1)}`
 }

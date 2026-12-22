@@ -50,7 +50,11 @@ data class SendRequest(
     val calendar: String? = null,
     /** A new meeting to invite To to (#238): the service writes the message and its REQUEST ([org.liberationdata.mail.invites.Organised.plan]). */
     val event: org.liberationdata.mail.invites.NewEvent? = null,
-    /** The calendar part's METHOD, as its Content-Type says it: REPLY or REQUEST. Made by the service, never the page's. */
+    /** [event] changes this event sent from Mail (#241), as the page had it: the guests it had and To, now, are told. */
+    val change: org.liberationdata.mail.invites.EventVersion? = null,
+    /** Cancels this event sent from Mail (#241): the service writes the message, to its guests. */
+    val cancel: org.liberationdata.mail.invites.EventVersion? = null,
+    /** The calendar part's METHOD, as its Content-Type says it: REPLY, REQUEST or CANCEL. Made by the service, never the page's. */
     val calendarMethod: String? = null,
     /** The calendar part goes as invite.ics too, as Google's invitations carry it. Made by the service, never the page's. */
     val calendarFile: Boolean = false,
@@ -64,6 +68,13 @@ class SendRefusedException(message: String) : IllegalArgumentException(message)
  * message says so in words for the person, never in the server's own (which can quote what was sent).
  */
 class NotSentException(message: String) : java.io.IOException(message)
+
+/**
+ * Why a try didn't go, from what it threw ([e]), with no full stop, for when an earlier try may have: without "nothing
+ * was sent", which is true of this try only, and would be read as of both.
+ */
+internal fun whyNotSent(e: Exception, service: String): String = (e as? NotSentException ?: e as? SendRefusedException)?.message?.trimEnd('.')
+    ?.removePrefix("Nothing was sent: ")?.replace(Regex("(, so|;) nothing was sent"), "") ?: "$service didn't take it"
 
 /** Who a message goes to: the To, Cc and Bcc fields as typed, read ([SendRequest.recipients]). */
 data class Recipients(val to: List<Address>, val cc: List<Address>, val bcc: List<Address> = emptyList()) {
@@ -559,9 +570,7 @@ class OnceOutbox(
 
     /** This try surely didn't go, for [e], but an earlier one may have: never told as not sent. */
     private fun stillLost(e: Exception, notFound: String): SendUncertainException {
-        // "Nothing was sent" is true of this try only, and would be read as of both.
-        val why = (e as? NotSentException ?: e as? SendRefusedException)?.message?.trimEnd('.')
-            ?.removePrefix("Nothing was sent: ")?.replace(Regex("(, so|;) nothing was sent"), "") ?: "$service didn't take it"
+        val why = whyNotSent(e, service)
         return SendUncertainException("The first try's answer was lost, and sending it again didn't work. $why. $notFound", e, looked = true)
     }
 

@@ -10,6 +10,7 @@ import org.liberationdata.mail.accounts.KeyringNotOpenException
 import org.liberationdata.mail.accounts.KeyringState
 import org.liberationdata.mail.contacts.ContactBook
 import org.liberationdata.mail.contacts.MailContacts
+import org.liberationdata.mail.gmail.Addresses
 import org.liberationdata.mail.gmail.ChangeFailedException
 import org.liberationdata.mail.gmail.GmailException
 import org.liberationdata.mail.gmail.ThreadChange
@@ -30,6 +31,7 @@ import org.liberationdata.mail.gmail.SendTooSlowException
 import org.liberationdata.mail.gmail.SendUncertainException
 import org.liberationdata.mail.gmail.asDraft
 import org.liberationdata.mail.gmail.digest
+import org.liberationdata.mail.gmail.whyNotSent
 import org.liberationdata.mail.html.HtmlSafety
 import org.liberationdata.mail.pictures.SvgSafety
 import org.liberationdata.mail.search.MailSearch
@@ -118,7 +120,7 @@ import java.util.concurrent.TimeUnit
  *   GET /api/events                     Server-Sent Events: `threads` {kind: mail|content|arrived, ids} as threads
  *                                       change; arrived: new mail just in the Inbox, beside its mail (Changes.Kind);
  *                                       `accounts` {ids} when an account's sign-in stopped working, or works again,
- *                                       or its address books can't be read, or can again, or the keyring is another: GET /api/accounts says which
+ *                                       or its address books can't be read, or can again, or its aliases changed (#275), or the keyring is another: GET /api/accounts says which
  *   GET /api/ready                      {service: "mail", ready: true}, at once: that the service answers (counts nothing)
  *   GET /api/sync/status[?light=1]      counts, progress, the last historyId; light=1 without the counts (stored,
  *                                       places and content.stored null): each account's state (signed-in, signed-out, refused or
@@ -334,9 +336,8 @@ class ApiServer(
     /** The account with the address [email]: of those signed in, or (with no [accounts]) the one shown, whatever its provider; else a Gmail one. */
     private fun accountByAddress(email: String): String =
         accounts?.idOf(email) ?: shown().firstOrNull { Ids.emailOf(it) == email.trim().lowercase() } ?: Ids.account(email)
-    /** The addresses of the accounts shown: each is "me". */
-    private fun mine(ids: Set<String>): List<String> = ids.map(Ids::emailOf)
-
+    /** The addresses of the accounts shown, then their aliases (#275): each is "me". */
+    private fun mine(ids: Set<String>): List<String> = (ids.map(Ids::emailOf) + ids.flatMap { accounts?.aliasesOf(it).orEmpty() }).distinct()
 
     private val json = jacksonObjectMapper()
     /** Invitations on messages (#227): their files from disk, or fetched now; "me" by the account's addresses, its aliases among them. */
@@ -345,7 +346,7 @@ class ApiServer(
         fileOf = { a ->
             a.localPath?.let { files?.file(it) } ?: runCatching { contentOf(a.account ?: Ids.accountOf(a.id))?.fileNow(a.id)?.second }.getOrNull()
         },
-        addresses = { account -> runCatching { outboxOf(account)?.addresses(account) }.getOrNull() ?: setOf(Ids.emailOf(account)) },
+        addresses = { account -> (runCatching { outboxOf(account)?.addresses(account) }.getOrNull() ?: setOf(Ids.emailOf(account))) + accounts?.aliasesOf(account).orEmpty() },
         onDisk = { a -> a.localPath?.let { files?.file(it) } },
         ownCalendar = { account -> ProviderCalendar.adds(account, accounts?.imapHostOf(account)) },
     )
@@ -596,7 +597,8 @@ class ApiServer(
      *                                   imapPort?, imapSecurity?, smtpHost?, smtpPort?, smtpSecurity?, username?}:
      *                                   logs in to check, then adds the account; gives it, or {error} saying what to do
      *   PUT /api/accounts/<id>          JSON {name}: the name it sends as; {contacts: true|false}: whether people from its
-     *                                   address books are suggested (off removes those read); 409: Google is to be asked first
+     *                                   address books are suggested (off removes those read); 409: Google is to be asked first;
+     *                                   {aliases: [address]}: an IMAP account's other addresses, all of them (404: another's, whose provider says them)
      *   DELETE /api/accounts/<id>       signs out: its sign-in and its mail on this computer gone; `left` names the keyring
      *                                   entry that may still be there, which is removed once it can be
      */
@@ -624,8 +626,17 @@ class ApiServer(
             ex.requestMethod == "POST" && rest == "imap" -> addImap(ex, accounts)
             ex.requestMethod == "PUT" && '/' !in rest -> {
                 if (!jsonBody(ex)) return send(ex, 415, mapOf("error" to "JSON only"))
-                val body = runCatching { json.readTree(ex.requestBody.readNBytes(4096)) }.getOrNull()
+                val body = runCatching { json.readTree(ex.requestBody.readNBytes(16_384)) }.getOrNull()
                     ?: return send(ex, 400, mapOf("error" to "Not something Mail understands."))
+                val aliases = body.path("aliases")
+                if (!aliases.isMissingNode) {
+                    if (!aliases.isArray || aliases.any { !it.isTextual }) return send(ex, 400, mapOf("error" to "aliases is a list of addresses."))
+                    if (aliases.size() > MAX_ALIASES) return send(ex, 400, mapOf("error" to "Mail keeps $MAX_ALIASES other addresses at most for an account."))
+                    val given = aliases.map { it.asText().trim() }
+                    given.firstOrNull { !Addresses.valid(it) }?.let { return send(ex, 400, mapOf("error" to "“${it.take(100)}” isn’t an email address.")) }
+                    val done = accounts.setAliases(rest, given) ?: return send(ex, 404, mapOf("error" to "This account’s other addresses can’t be set in Mail."))
+                    return send(ex, 200, done)
+                }
                 val contacts = body.path("contacts")
                 if (!contacts.isMissingNode) {
                     if (!contacts.isBoolean) return send(ex, 400, mapOf("error" to "contacts is true or false."))
@@ -968,12 +979,44 @@ class ApiServer(
         if (asked.event != null && (asked.invite != null || asked.attachments.isNotEmpty() || asked.inReplyTo != null || asked.draft != null || !asked.cc.isNullOrBlank() || !asked.bcc.isNullOrBlank())) {
             return send(ex, 400, mapOf("error" to "Not a message Mail can send."))
         }
-        val inviting = asked.event?.let { event ->
-            val from = asked.account?.let(::accountByAddress) ?: shown().firstOrNull()
+        // A change of one sent, or its cancellation (#241): the event it names, and nothing else of a message.
+        if ((asked.change != null && asked.event == null) ||
+            (asked.cancel != null && (asked.event != null || asked.invite != null || asked.attachments.isNotEmpty() || asked.inReplyTo != null || asked.draft != null || !asked.cc.isNullOrBlank() || !asked.bcc.isNullOrBlank()))) {
+            return send(ex, 400, mapOf("error" to "Not a message Mail can send."))
+        }
+        // One change or cancellation of an event at a time (#241): two made from the same version would both go, with one SEQUENCE.
+        val event = (asked.change ?: asked.cancel)?.event ?: return sendAsked(ex, asked)
+        val going = changing.putIfAbsent(event, asked.sendId)
+        if (going != null && going != asked.sendId) return send(ex, 400, mapOf("error" to "Another change of this invitation is being sent, so this one wasn't. Try again in a moment."))
+        try {
+            sendAsked(ex, asked)
+        } finally {
+            if (going == null) changing.remove(event)
+        }
+    }
+
+    /** The events a change or a cancellation is being sent of now, each with its send id. */
+    private val changing = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    /** Sends [asked], checked by [sendMail]: the message as it is, or the one the service writes for an invitation or an answer to one. */
+    private fun sendAsked(ex: HttpExchange, asked: SendRequest) {
+        // From the account that sent the invitation, whatever the page says.
+        val changed = (asked.change ?: asked.cancel)?.let { v -> store.organisedEvent(v.event)?.account?.takeIf { it in shown() } ?: return send(ex, 400, mapOf("error" to "This invitation is no longer in Mail, so nothing more was sent.")) }
+        val cancelling = asked.cancel?.let { version ->
+            try {
+                invites.organised.cancel(asked, version)
+            } catch (e: SendRefusedException) {
+                return send(ex, 400, mapOf("error" to e.message))
+            }
+        }
+        val inviting = cancelling ?: asked.event?.let { event ->
+            val from = changed ?: asked.account?.let(::accountByAddress) ?: shown().firstOrNull()
                 ?: return send(ex, 503, mapOf("error" to "Mail isn't signed in to any account."))
             if (from !in shown()) return send(ex, 400, mapOf("error" to "Mail isn't signed in to ${Ids.emailOf(from)}."))
             try {
-                invites.organised.plan(asked, event, from, accounts?.nameOf(Ids.emailOf(from)), invites.own(from))
+                // Who isn't a guest: as the page has it, so not someone else they may send as, who is one (#275).
+                val own = accounts?.let { a -> (a.aliasesOf(from) + Ids.emailOf(from)).map(Invites::normal).toSet() } ?: invites.own(from)
+                invites.organised.plan(asked, event, from, accounts?.nameOf(Ids.emailOf(from)), own)
             } catch (e: SendRefusedException) {
                 return send(ex, 400, mapOf("error" to e.message))
             }
@@ -986,7 +1029,7 @@ class ApiServer(
                 return send(ex, 400, mapOf("error" to e.message))
             }
         }
-        val request = answering?.first ?: inviting?.first ?: asked
+        val request = answering?.first ?: inviting?.send ?: asked
         if (request.sendId == null) return send(ex, 400, mapOf("error" to "Not a message Mail can send."))
         // From the account asked for; a reply from the account its message is in; else the first.
         val shown = shown()
@@ -995,7 +1038,7 @@ class ApiServer(
             ?: shown.firstOrNull()
             ?: return send(ex, 503, mapOf("error" to "Mail isn't signed in to any account."))
         // Nothing goes now; but an earlier try may have, and isn't said not to.
-        fun notNow(status: Int, why: String) = send(ex, status, mapOf("error" to why) + if (accounts?.mayHaveGone(account, request) == true) mapOf("uncertain" to true) else emptyMap())
+        fun notNow(status: Int, why: String) = send(ex, status, mapOf("error" to why) + if (inviting?.edited == true || accounts?.mayHaveGone(account, request) == true) mapOf("uncertain" to true) else emptyMap())
         if (account !in shown) return notNow(400, "Mail isn't signed in to ${Ids.emailOf(account)}.")
         val service = accounts?.serviceOf(account) ?: "Gmail"
         // Nor is this a try: the window keeps it as it is, and sends it once the keyring is open.
@@ -1003,7 +1046,27 @@ class ApiServer(
         if (accounts?.waitsForKeyring(account) == true) return locked(KeyringNotOpenException(accounts.keyringState))
         val outbox = outboxOf(account) ?: return notNow(503, "Mail isn't connected to $service for ${Ids.emailOf(account)}. Sign in again in Settings.")
         try {
-            val sent = outbox.deliver(account, request)
+            inviting?.let(invites.organised::begin)
+            val sent = try {
+                outbox.deliver(account, request)
+            } catch (e: Exception) {
+                if (inviting == null) throw e
+                if (e is SendUncertainException) {
+                    invites.organised.mayHaveGone(inviting)
+                    throw e
+                }
+                invites.organised.notSent(inviting)
+                if (!inviting.edited || e is KeyringNotOpenException) throw e
+                // Never told as nothing sent: the guests have, or may have, what an earlier try said (#241).
+                log("What was changed since a try of an invitation couldn't be sent (${e.javaClass.simpleName})")
+                val why = if (SyncProblem.of(e) == SyncProblem.SIGN_IN) signInEnded(account, service).trimEnd('.') else whyNotSent(e, service)
+                return send(ex, 502, mapOf("error" to "Your changes couldn't be sent. $why. An earlier try may have sent this invitation as it was before you changed it. Send again sends your changes.", "uncertain" to true))
+            }
+            // Its first try went with other words, and nothing is kept of it (signed out of since): what it says now didn't go.
+            if (inviting?.fresh == true && sent.edited) {
+                invites.organised.notSent(inviting)
+                return send(ex, 502, mapOf("error" to "An earlier try sent this invitation as it was before you changed it, and Mail no longer knows what that said, so your changes weren't sent. Look in Sent.", "uncertain" to true))
+            }
             // An invitation answered: the answer is kept, by the event, now that it has gone; an earlier try's going counts.
             // Yes or maybe: the event the desktop hands to the calendar app now (#289), as `calendar`, once it is kept.
             answering?.let { (_, kept) ->
@@ -1011,16 +1074,24 @@ class ApiServer(
                 return send(ex, 200, mapOf("id" to sent.id) + (if (sent.already) mapOf("already" to true) else emptyMap()) +
                     if (saved && invites.handsOver(kept)) mapOf("calendar" to kept.id) else emptyMap())
             }
-            // An invitation sent: the event is kept, its guests' answers followed from here. One changed since a try that
-            // went isn't: the guests have that try's, which isn't known, and the change goes with a later version (#241).
-            inviting?.let { (_, kept) ->
-                if (sent.edited) {
-                    log("An invitation went as an earlier try had it; the event wasn't kept")
-                    return send(ex, 200, mapOf("id" to sent.id, "already" to true))
+            // An invitation sent, changed or cancelled: the event is kept, its guests' answers followed from here. Its send id
+            // is its version's own (#301), so what went is what it says, whatever a kept hash of it makes of that.
+            inviting?.let { plan ->
+                val kept = runCatching { invites.organised.keep(plan) }
+                    .onFailure { log("An invitation went and its event couldn't be kept (${it.javaClass.simpleName})") }.getOrDefault(plan.event)
+                // Those a change took off it: told once the others have it. Not told, they are kept, and Send again tells them.
+                invites.organised.owed(kept, asked)?.let { owed ->
+                    try {
+                        outbox.deliver(account, owed)
+                    } catch (e: Exception) {
+                        // The keyring locked by now too: held as not sent yet, it would say the change hadn't gone.
+                        log("A change of an invitation went; those taken off it couldn't be told (${e.javaClass.simpleName})")
+                        return send(ex, 502, mapOf("error" to "The change was sent, but Mail couldn't tell those you took off the invitation. Send again tells them, and sends nothing twice to the others.", "uncertain" to true) +
+                            if (e is SendUncertainException && e.looked) mapOf("looked" to true) else emptyMap())
+                    }
+                    runCatching { invites.organised.told(kept) }
                 }
-                // A try that only found an earlier one's going keeps the event as that one kept it (its answers too).
-                if (!sent.already || store.organisedEvent(kept.id) == null) runCatching { store.saveOrganisedEvent(kept) }.onFailure { log("An invitation went and its event couldn't be kept (${it.javaClass.simpleName})") }
-                return send(ex, 200, mapOf("id" to sent.id, "event" to kept.id) + if (sent.already) mapOf("already" to true) else emptyMap())
+                return send(ex, 200, mapOf("id" to sent.id) + (if (cancelling == null) mapOf("event" to kept.id) else emptyMap()) + if (sent.already) mapOf("already" to true) else emptyMap())
             }
             // Changed since the try that went: those words are kept as a draft of their own, to send as a new message.
             if (sent.edited) {
@@ -1067,7 +1138,7 @@ class ApiServer(
             send(ex, 502, mapOf("error" to "Gmail didn't send it (HTTP ${e.status}). $why"))
         } catch (e: NotSentException) {
             // A send that surely didn't go (an IMAP account's SMTP server), already in words.
-            send(ex, 502, mapOf("error" to e.message))
+            send(ex, 502, mapOf("error" to e.message) + if (inviting?.edited == true) mapOf("uncertain" to true) else emptyMap())
         } catch (e: IOException) {
             log("A send from ${Ids.emailOf(account)} couldn't reach $service (${e.javaClass.simpleName})")
             send(ex, 502, mapOf("error" to "Mail couldn't reach $service. Nothing was sent; try again."))
@@ -1422,6 +1493,9 @@ class ApiServer(
         const val MAX_SEND_BYTES = 10 * 1024 * 1024
         /** The most files on one message. */
         const val MAX_FILES = 100
+
+        /** The most other addresses the person can give an account (#275). */
+        const val MAX_ALIASES = 50
         /** The most read and dropped of a file turned down. */
         const val DRAIN_BYTES = 1024L * 1024 * 1024
         /** A send id, and a draft's id: Compose makes both (UUIDs). */

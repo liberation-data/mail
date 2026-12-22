@@ -10,6 +10,7 @@ import org.liberationdata.mail.store.AccountNode
 import org.liberationdata.mail.store.BodyNode
 import org.liberationdata.mail.store.ContentFiles
 import org.liberationdata.mail.store.MailStore
+import org.liberationdata.mail.store.conversationOf
 import org.liberationdata.mail.sync.SyncProblem
 import java.nio.file.Files
 import java.time.Duration
@@ -19,6 +20,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -53,12 +55,92 @@ class AccountsTest {
             pictureDns = { throw NoClassDefFoundError("made up") }, pictureMarks = { error("never fetched") }, pictureCrls = { error("never fetched") },
         )
         accounts.migrate(dir.resolve("no-token.json"))
-        accounts.add(SignedIn("ada@example.org", token("ada@example.org")))
+        // Its aliases are asked for after a round too: nowhere, never Google.
+        accounts.add(SignedIn("ada@example.org", token("ada@example.org").put("token_uri", "http://127.0.0.1:1/none")))
         val ada = Ids.account("ada@example.org")
         val m = org.liberationdata.mail.gmail.GmailMessage("p1", "t1", listOf("INBOX"), "s", 5000, 1, "text/plain", mapOf("from" to "News <news@example.com>", "to" to "ada@example.org", "subject" to "Hi"), authResults = "mx.google.com; dmarc=pass header.from=example.com")
         store.saveFetched(ada, listOf(org.liberationdata.mail.gmail.Mapping.parse(ada, m)))
         accounts.run(ada)!!.afterSync!!.invoke { false }
         assertTrue(logged.any { it.startsWith("Sender pictures failed for $ada") }, logged.toString())
+    }
+
+    @Test
+    fun `an account's aliases are learned after a sync round, kept, and asked for once an hour (#275)`() {
+        var asked = 0
+        var status = 200
+        val sendAs = mutableListOf(
+            mapOf("sendAsEmail" to "ada@example.org", "isPrimary" to true, "treatAsAlias" to false),
+            mapOf("sendAsEmail" to "Ada.L@Example.net", "treatAsAlias" to true, "verificationStatus" to "accepted"),
+            mapOf("sendAsEmail" to "unproven@example.net", "treatAsAlias" to true, "verificationStatus" to "pending"),
+            mapOf("sendAsEmail" to "manager@example.org", "treatAsAlias" to false, "verificationStatus" to "accepted"),
+            // Its false left out, as JSON from Google may have it.
+            mapOf("sendAsEmail" to "team@example.org", "verificationStatus" to "accepted"),
+        )
+        val server = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/") { ex ->
+            asked++
+            val body = json.writeValueAsBytes(if (status == 200) mapOf("sendAs" to sendAs) else mapOf("error" to mapOf("code" to status)))
+            ex.sendResponseHeaders(status, body.size.toLong())
+            ex.responseBody.use { it.write(body) }
+        }
+        server.start()
+        try {
+            fun service() = Accounts(
+                store, secrets, AccountList(dir.resolve("accounts.json")), ContentFiles(dir), null,
+                gmailFor = { GmailClient(OAuthToken(it), base = "http://127.0.0.1:${server.address.port}") }, signIn = null, sync = false, log = { logged += it },
+            )
+            val accounts = service()
+            accounts.migrate(dir.resolve("no-token.json"))
+            val ada = accounts.add(SignedIn("ada@example.org", token("ada@example.org").put("expiry", "2999-01-01T00:00:00Z").put("token_uri", "http://127.0.0.1:1/none"))).id
+            val told = mutableListOf<Set<String>>()
+            store.changes.listen { kind, ids -> if (kind == org.liberationdata.mail.store.Changes.Kind.ACCOUNTS) told += ids }
+            // Mail waiting to be fetched goes first.
+            accounts.run(ada)!!.afterSync!!.invoke { true }
+            assertEquals(0, asked)
+            repeat(2) { accounts.run(ada)!!.afterSync!!.invoke { false } }
+            // Neither one not verified, nor one Gmail is told is someone else's.
+            assertEquals(listOf("ada.l@example.net"), accounts.all().single().aliases, logged.toString())
+            assertEquals(1, asked)
+            assertEquals(listOf(setOf(ada)), told)
+            // Known at the next start before any sync, and kept when they can't be read.
+            status = 403
+            val next = service()
+            next.migrate(dir.resolve("no-token.json"))
+            next.startAll()
+            assertEquals(listOf("ada.l@example.net"), next.aliasesOf(ada))
+            next.run(ada)!!.afterSync!!.invoke { false }
+            assertEquals(2, asked)
+            assertEquals(listOf("ada.l@example.net"), next.aliasesOf(ada))
+            assertEquals(1, told.size)
+            // Taken away at Gmail, it is no longer the person's own.
+            status = 200
+            sendAs.removeAt(1)
+            val later = service()
+            later.startAll()
+            later.run(ada)!!.afterSync!!.invoke { false }
+            assertEquals(emptyList(), later.aliasesOf(ada))
+            assertEquals(2, told.size)
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
+    fun `an alias, as the account's own address, makes no one the same people (#275)`() {
+        AccountList(dir.resolve("accounts.json")).save(listOf(AccountEntry("ada@example.org", aliases = listOf("ada.l@example.net"))))
+        val ada = Ids.account("ada@example.org")
+        store.saveAccount(AccountNode(ada, "gmail", "ada@example.org"))
+        accounts()
+        fun save(id: String, subject: String, at: Long, from: String, to: String) = store.saveFetched(ada, listOf(org.liberationdata.mail.gmail.Mapping.parse(ada, org.liberationdata.mail.gmail.GmailMessage(
+            id, "t-$id", listOf("INBOX"), "s", at, 1, "text/plain", mapOf("from" to from, "to" to to, "subject" to subject, "message-id" to "<$id@x>"),
+        ))))
+        fun conversation(id: String) = store.thread(Ids.thread(ada, "t-$id"))!!.conversationOf
+        // One subject sent from the alias to two people apart: Tess's header-less reply answers hers, not Bo's, sent later.
+        save("toTess", "Invoice December 2026", 1000, "ada.l@example.net", "tess@example.com")
+        save("toBo", "Invoice December 2026", 2000, "ada.l@example.net", "bo@example.com")
+        save("fromTess", "Re: Invoice December 2026", 3000, "tess@example.com", "ada.l@example.net")
+        assertEquals(conversation("toTess"), conversation("fromTess"))
+        assertNotEquals(conversation("toBo"), conversation("fromTess"))
     }
 
     @Test

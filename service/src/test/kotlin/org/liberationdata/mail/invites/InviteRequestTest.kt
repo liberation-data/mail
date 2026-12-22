@@ -16,6 +16,7 @@ import java.util.Base64
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /** An invitation sent from Mail (#238), exactly: iTIP's REQUEST (RFC 5546 §3.2.2) in Google Calendar's shape. */
@@ -84,6 +85,57 @@ class InviteRequestTest {
                 "Guests: Ada Lovelace, Sushila Rao, bo@example.net\n\nBring the Q1 numbers.\nAnd ideas.",
             InviteRequest.text(planned()),
         )
+    }
+
+    /** The VEVENT's lines, unfolded. */
+    private fun event(text: String) = text.replace("\r\n ", "").substringAfter("BEGIN:VEVENT\r\n").substringBefore("END:VEVENT").trim().split("\r\n")
+
+    @Test
+    fun `an update and a cancellation, exactly, and the meeting read back from each (#241)`() {
+        val p = planned().copy(sequence = 3, answers = mapOf("sushila.rao@example.com" to Answer.ACCEPTED))
+        val head = listOf(
+            "UID:0b5b1a52-6c6e-4c1f-9d2a-3e4f5a6b7c8d@example.org", "SEQUENCE:3", "DTSTAMP:20261221T093000Z",
+            "DTSTART;TZID=Australia/Sydney:20261222T080000", "DTEND;TZID=Australia/Sydney:20261222T090000",
+            "SUMMARY:Planning\\, and lunch\\; maybe", "LOCATION:Room 4\\, Level 2", "DESCRIPTION:Bring the Q1 numbers.\\nAnd ideas.",
+            "ORGANIZER;CN=Ada Lovelace:mailto:ada.lovelace@example.org",
+            "ATTENDEE;CUTYPE=INDIVIDUAL;ROLE=REQ-PARTICIPANT;PARTSTAT=ACCEPTED;CN=Ada Lovelace:mailto:ada.lovelace@example.org",
+        )
+        val update = InviteRequest.request(p, now)
+        assertEquals(head + listOf(
+            "ATTENDEE;CUTYPE=INDIVIDUAL;ROLE=REQ-PARTICIPANT;PARTSTAT=ACCEPTED;RSVP=TRUE;CN=Sushila Rao:mailto:sushila.rao@example.com",
+            "ATTENDEE;CUTYPE=INDIVIDUAL;ROLE=REQ-PARTICIPANT;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:bo@example.net",
+            "STATUS:CONFIRMED", "TRANSP:OPAQUE",
+        ), event(update))
+        val cancel = InviteRequest.cancel(p.copy(answers = emptyMap()), now)
+        assertTrue("\r\nMETHOD:CANCEL\r\n" in cancel)
+        assertEquals(head + listOf(
+            "ATTENDEE;CUTYPE=INDIVIDUAL;ROLE=REQ-PARTICIPANT;PARTSTAT=NEEDS-ACTION;CN=Sushila Rao:mailto:sushila.rao@example.com",
+            "ATTENDEE;CUTYPE=INDIVIDUAL;ROLE=REQ-PARTICIPANT;PARTSTAT=NEEDS-ACTION:mailto:bo@example.net",
+            "STATUS:CANCELLED", "TRANSP:OPAQUE",
+        ), event(cancel))
+        assertTrue(assertNotNull(Invitation.read(cancel.toByteArray())).cancelled)
+        for (text in listOf(update, cancel)) assertEquals(p.copy(answers = emptyMap()), Planned.of(text))
+        // All day, and in UTC: read back as they were set.
+        val days = p.copy(allDay = true, startDate = LocalDate.of(2026, 12, 26), endDate = LocalDate.of(2026, 12, 28), start = null, end = null)
+        assertEquals("2026-12-26" to "2026-12-27", Planned.of(InviteRequest.request(days, now))!!.event().let { it.date to it.endDate })
+        // No zone of its own: given times in New invitation, they are the person's, not UTC's.
+        assertNull(Planned.of(InviteRequest.request(days, now))!!.event().zone)
+        assertEquals("08:00" to "UTC", Planned.of(InviteRequest.request(planned(zone = ZoneId.of("UTC")), now))!!.event().let { it.start to it.zone })
+    }
+
+    @Test
+    fun `read back at the time it was sent with, whatever zone the computer names - EST5EDT and CET have no slash (#241)`() {
+        for (id in listOf("Europe/London", "EST5EDT", "CET", "GMT", "Etc/GMT+5")) {
+            val p = planned(zone = ZoneId.of(id))
+            for (text in listOf(InviteRequest.request(p, now), InviteRequest.cancel(p, now))) {
+                val back = assertNotNull(Planned.of(text), id)
+                assertEquals(p.time, back.time, id)
+                assertEquals("08:00", back.event().start, id)
+            }
+        }
+        // The same moments in another zone are the same time: a change of zone alone asks nobody again.
+        assertEquals(planned().time, planned(zone = ZoneId.of("UTC")).copy(start = LocalDateTime.of(2026, 12, 21, 21, 0), end = LocalDateTime.of(2026, 12, 21, 22, 0)).time)
+        assertEquals("EST5EDT", Planned.of(InviteRequest.request(planned(zone = ZoneId.of("EST5EDT")), now))!!.event().zone)
     }
 
     @Test

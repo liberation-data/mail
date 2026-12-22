@@ -46,6 +46,8 @@ export interface Queued {
   readonly tries: number
   /** Send again was pressed on one said to have been looked for and not found: this try sends it whether or not it went. */
   readonly anyway?: boolean
+  /** A try of it may have gone, whatever was said or changed since (a keyring locked, Undo of a later try, an edit): an invitation's From stays, and it is sent even if changed back (#241). */
+  readonly maybe?: boolean
   /** When it was last said not to have been sent, or that it may have been. */
   readonly toldAt?: number
 }
@@ -118,6 +120,7 @@ export function createOutbox({ send = sendMessage as Send, now = () => Date.now(
       ...current,
       tries: current.tries + 1,
       anyway: false,
+      ...(result.uncertain ? { maybe: true } : {}),
       toldAt: now(),
       state: { k: 'failed', error: result.error, uncertain: result.uncertain, ...(result.looked ? { looked: true } : {}) },
     }
@@ -206,6 +209,9 @@ export const setComposeOpener = (open: (route: string) => void) => {
   openCompose = open
 }
 
+/** Whether a message taken back opens in a window to change it: not an invitation's answer, nor an event's cancellation. */
+export const editable = (item: Queued): boolean => !item.message.invite && !item.message.cancel
+
 /**
  * Undo Send, or Edit on a message that wasn't sent: out of the Outbox and back into a Compose window, as it was
  * written and with its sendId; an invitation's answer only out of the Outbox. False if it is going now and can't be taken back.
@@ -214,7 +220,8 @@ export function reopen(sendId: string, box: Outbox = outbox): boolean {
   const item = box.takeBack(sendId)
   if (!item) return false
   // An answer to an invitation has nothing to edit: taken back, it is gone, and the banner offers the answers again.
-  if (item.message.invite) return true
+  // Nor has a cancellation (#241).
+  if (!editable(item)) return true
   takenBack.set(sendId, item)
   openCompose(`outbox:${sendId}`)
   return true

@@ -69,7 +69,7 @@ object Subjects {
 
     /**
      * Whether [reply] could answer [earlier] by who they are between: someone besides the accounts' own addresses
-     * ([own], lowercased) is on both (sender, To or Cc). Keeps a stranger's "Re: Weekly digest" out of a newsletter's,
+     * ([own], their aliases among them, lowercased) is on both (sender, To or Cc). Keeps a stranger's "Re: Weekly digest" out of a newsletter's,
      * and Ada's reply out of the same subject sent to Bob apart: the account itself is on every message it holds.
      */
     fun between(earlier: MessageNode, reply: MessageNode, own: Set<String>): Boolean {

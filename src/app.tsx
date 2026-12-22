@@ -30,7 +30,8 @@ import { person } from './data'
 import { Icon } from './icons'
 import { MailWindow } from './mailWindow'
 import { Compose, PersonPage } from './others'
-import { INVITE_ROUTE, NewInvitation } from './newInvite'
+import { setChangeOpener } from './invites'
+import { changedBy, changeRoute, INVITE_ROUTE, inviteRoute, NewInvitation } from './newInvite'
 import { QuickLook, quickLookTitle } from './quickLook'
 import { DOWNLOAD_CHOICES, setDownloadChoice, useDownloadChoice } from './attachments'
 import type { DownloadChoice } from './attachments'
@@ -73,13 +74,21 @@ const newInvitation = (route: string = INVITE_ROUTE) => {
   desk.setRoute(id, route)
 }
 
+// Change… on an invitation sent from Mail (#241): one window for each event, in front if it is open.
+setChangeOpener(event => {
+  const { stack, routes } = desk.getState()
+  const up = stack.find(w => windowType(w) === 'invite' && changedBy(routes?.[w] ?? '') === event)
+  if (up) desk.focus(up)
+  else newInvitation(changeRoute(event))
+})
+
 /** Opens [route] in a Compose window, or brings the one it is in already to the front. */
 export const compose = (route: string) => openCompose(route, false)
 
 /** [asked]: the drafts' `adopt` was just asked of the service again. */
 const openCompose = (route: string, asked: boolean): void => {
   // An invitation taken back from the Outbox (Undo, Edit) is edited where it was written.
-  if (route.startsWith('outbox:') && takenBack.get(route.slice(7))?.route === INVITE_ROUTE) return newInvitation(route)
+  if (route.startsWith('outbox:') && inviteRoute(takenBack.get(route.slice(7))?.route)) return newInvitation(route)
   // A draft already in a window comes to the front, rather than open twice and become two: a draft made elsewhere and
   // the kept draft opened from it are one (#260).
   if (draftIdOf(route) || serverDraftOf(route)) {
@@ -155,7 +164,7 @@ function title(id: string): string {
       const route = desk.getState().routes?.[id] ?? ''
       return route.startsWith('search:') ? `“${route.slice(7)}”` : 'Liberation Mail'
     }
-    case 'invite': return 'New Invitation'
+    case 'invite': return changedBy(desk.getState().routes?.[id] ?? '') === null ? 'New Invitation' : 'Change Invitation'
     case 'person': return person(desk.getState().routes?.[id] ?? '').name
     case 'preview': return quickLookTitle(desk.getState().routes?.[id] ?? '')
     case 'compose': {

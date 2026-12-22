@@ -108,6 +108,14 @@ class GraphClient(
         waits.nudge()
     }
 
+    /**
+     * Every address the account gets mail at (#275), lower case: `/me`'s `proxyAddresses`, where only those marked smtp:
+     * (SMTP:, its main one) are mail's. A personal account has none there.
+     */
+    fun aliases(): List<String> =
+        get("$base/me?\$select=proxyAddresses", BACKGROUND)!!.path("proxyAddresses").map { it.asText("").trim().lowercase() }
+            .filter { it.startsWith("smtp:") }.map { it.removePrefix("smtp:") }.filter { '@' in it }
+
     /** The account's folder for [role] by its well-known name; null when the account has none (an Archive, often). */
     fun folder(role: FolderRole): GraphFolder? {
         val n = get("$base/me/mailFolders/${role.graph}?\$select=id,displayName,totalItemCount", URGENT, missing = true) ?: return null

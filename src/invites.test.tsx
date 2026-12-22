@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { ToastProvider } from '@liberation-data/desk/react'
 import type { Message } from './data'
-import { addToCalendar, answerInvite, answersCounted, answersLine, CANCELLED_IN_CALENDAR, guestSays, handOverAnswer, handOverFailedWords, inviteWhen, loadInvite, pendingAnswer, replyNote, replySubject, replyWords, watchAnswers } from './invites'
+import { addToCalendar, answerInvite, answersCounted, answersLine, cancelEvent, changeWords, CANCELLED_IN_CALENDAR, guestSays, handOverAnswer, handOverFailedWords, inviteWhen, loadInvite, pendingAnswer, replyNote, replySubject, replyWords, watchAnswers } from './invites'
 import type { Invite } from './invites'
 import { answeredYes, answerWords, InviteBanner, meetingName } from './inviteBanner'
 import { createOutbox, reopen } from './outbox'
@@ -301,6 +301,70 @@ describe('an invitation sent from Mail (#238)', () => {
     expect(await loadInvite(id, (async () => new Response('{}', { status: 503 })) as unknown as typeof fetch)).toEqual(ours)
     answersCounted(null)
     expect(await loadInvite(id, (async () => Promise.reject(new TypeError('offline'))) as unknown as typeof fetch)).toEqual(ours)
+  })
+
+  it('changed or cancelled (#241): its two buttons, held while either is in the Outbox; the cancellation waits for Undo, once', () => {
+    const planned = { summary: 'Planning', date: '2026-12-22', start: '08:00', end: '09:00', zone: 'Australia/Sydney' }
+    const on: Invite = { ...ours, sequence: 2, planned }
+    expect(banner(ours)).not.toContain('Cancel event')
+    expect(banner(on)).toContain('>Change…<')
+    const box = createOutbox({ send: async () => ({ sent: true, id: 'x' }) })
+    cancelEvent(on, box, 'cancel-1')
+    cancelEvent(on, box, 'cancel-2')
+    expect(box.items).toHaveLength(1)
+    expect(box.items[0]!.message).toMatchObject({ sendId: 'cancel-1', to: 'Sushila Rao <sushila.rao@example.com>, bo@example.net', cancel: { event: ours.organised, sequence: 2 } })
+    const held = renderToStaticMarkup(<ToastProvider><InviteBanner m={m} invite={on} items={box.items} /></ToastProvider>)
+    expect(held.match(/disabled=""/g)).toHaveLength(2)
+    expect(held).toContain('Sending your cancellation')
+    const item = box.items[0]!
+    expect(changeWords({ ...item, state: { k: 'held', keyring: 'locked' } })).toBe('Your cancellation waits in the Outbox')
+    expect(changeWords({ ...item, state: { k: 'failed', error: 'x', uncertain: true } })).toBe('Your cancellation may have been sent. See the Outbox.')
+    expect(changeWords({ ...item, message: { ...item.message, cancel: undefined, change: { event: 'e', sequence: 0 } }, state: { k: 'failed', error: 'x', uncertain: false } })).toBe('Your change wasn’t sent. See the Outbox.')
+    // Undo: out of the Outbox, nothing opened.
+    expect(reopen('cancel-1', box)).toBe(true)
+    expect(box.items).toHaveLength(0)
+    const off = banner({ ...on, cancelled: true, planned: null, sequence: null, guestAnswers: null })
+    expect(off).toContain('Cancelled')
+    expect(off).not.toContain('Cancel event')
+  })
+
+  it('cancelled (#241): every copy of the event asks again, an older one the service names no event for too', async () => {
+    const uid = 'gmail:ada.lovelace@example.org:i:cancelled-copies'
+    const newest: Invite = { ...ours, event: uid, organised: 'gmail:ada.lovelace@example.org:o:cancelled-copies', sequence: 1, planned: { summary: 'Planning', date: '2026-12-22', start: '08:00', end: '09:00' } }
+    const older: Invite = { ...invite, event: uid, answerable: false, why: 'You’ve changed this invitation since. The newest one is in Sent.' }
+    const serving = (i: Invite) => vi.fn(async () => new Response(JSON.stringify({ invite: i }), { status: 200 }))
+    const [a, b, c] = [serving(newest), serving(older), serving({ ...invite, event: 'gmail:ada.lovelace@example.org:i:another' })]
+    const load = async () => {
+      await loadInvite('gmail:ada.lovelace@example.org:m:copy-new', a as unknown as typeof fetch)
+      await loadInvite('gmail:ada.lovelace@example.org:m:copy-old', b as unknown as typeof fetch)
+      await loadInvite('gmail:ada.lovelace@example.org:m:copy-other', c as unknown as typeof fetch)
+    }
+    await load()
+    vi.useFakeTimers()
+    const box = createOutbox({ send: async () => ({ sent: true, id: 'x' }) })
+    const stop = watchAnswers(box)
+    cancelEvent(newest, box, 'cancel-copies')
+    await vi.advanceTimersByTimeAsync(10_000)
+    stop()
+    vi.useRealTimers()
+    await load()
+    expect([a, b, c].map(f => f.mock.calls.length)).toEqual([2, 2, 1])
+  })
+
+  it('a change that may have gone (#301): its event is asked about again, so the next Change… knows', async () => {
+    const event = 'gmail:ada.lovelace@example.org:o:unsure-copies'
+    const mine: Invite = { ...ours, organised: event, sequence: 0, planned: { summary: 'Planning', date: '2026-12-22', start: '08:00', end: '09:00' } }
+    const fetcher = vi.fn(async () => new Response(JSON.stringify({ invite: { ...mine, unsure: fetcher.mock.calls.length > 1 } }), { status: 200 }))
+    const load = () => loadInvite('gmail:ada.lovelace@example.org:m:unsure', fetcher as unknown as typeof fetch)
+    expect((await load())?.unsure).toBe(false)
+    vi.useFakeTimers()
+    const box = createOutbox({ send: async () => ({ sent: false, error: 'x', uncertain: true }) })
+    const stop = watchAnswers(box)
+    cancelEvent(mine, box, 'cancel-unsure')
+    await vi.advanceTimersByTimeAsync(10_000)
+    stop()
+    vi.useRealTimers()
+    expect((await load())?.unsure).toBe(true)
   })
 
   it('the answers in a line', () => {

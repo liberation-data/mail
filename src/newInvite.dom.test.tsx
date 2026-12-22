@@ -1,13 +1,17 @@
 // @vitest-environment happy-dom
 import { act, cleanup, createEvent, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { setLookChoice } from '@liberation-data/desk/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { setLookChoice, ToastProvider } from '@liberation-data/desk/react'
 import { App, desk } from './app'
 import cases from '../service/src/test/resources/invite-cases.json'
 import { eventOf, formProblems, invitedOf, MAX_GUESTS, moveStart, NO_GUESTS, startingForm, tooManyWords } from './newInvite'
-import { setOwnAddresses } from './data'
+import { setOwnAddresses, THREADS } from './data'
 import { drafts } from './drafts'
-import { outbox, reopen } from './outbox'
+import { changeInvite } from './invites'
+import type { Invite } from './invites'
+import { MessageInvite } from './inviteBanner'
+import { outbox, reopen, takenBack } from './outbox'
+import { OutboxToasts } from './outboxView'
 
 /* New invitation (#238): the window's states, Return that never sends, Send into the Outbox once, Undo back into it. */
 
@@ -209,6 +213,110 @@ describe('New Invitation, in its window', () => {
     expect(outbox.items[0]!.message.sendId).toBe(sendId)
   })
 
+  const sentInvite = {
+    organised: 'gmail:ada.lovelace@example.org:o:1', sequence: 1, cancelled: false,
+    planned: { summary: 'Planning', date: '2026-12-22', start: '08:00', end: '09:00', zone: 'Europe/London', location: 'Room 4' },
+    guestAnswers: [{ email: 'sushila.rao@example.com', name: 'Sushila Rao', answer: null }, { email: 'bo@example.net', name: null, answer: null }],
+    organizer: { email: 'ada.lovelace@example.org', name: 'Ada Lovelace' },
+  } as unknown as Invite
+
+  it('Change… (#241): filled in as it is, in its own zone, one window; unchanged isn’t sent; a try that may have gone is named', async () => {
+    act(() => changeInvite(sentInvite))
+    act(() => changeInvite(sentInvite))
+    const forms = () => [...document.querySelectorAll<HTMLElement>('form.new-invite')]
+    expect(forms()).toHaveLength(1)
+    const form = () => forms().at(-1)!
+    expect(field(form(), 'What').value).toBe('Planning')
+    expect(field(form(), 'Guests').value).toBe('Sushila Rao <sushila.rao@example.com>, bo@example.net')
+    expect(within(form()).getByText('Times are in Europe/London.')).toBeTruthy()
+    press(form(), 'Send')
+    expect(await within(form()).findByText('Nothing has changed, so there is nothing to send.')).toBeTruthy()
+    expect(outbox.items).toHaveLength(0)
+    type(form(), 'Start', '10:00')
+    press(form(), 'Send')
+    await waitFor(() => expect(outbox.items).toHaveLength(1))
+    const first = outbox.items[0]!
+    expect(first.message).toMatchObject({ change: { event: sentInvite.organised, sequence: 1 }, event: { start: '10:00', end: '11:00', zone: 'Europe/London' }, account: 'ada.lovelace@example.org' })
+    // Undone before it was tried: nothing may have gone. The same change still, with its send id.
+    act(() => void reopen(first.message.sendId))
+    await waitFor(() => expect(forms()).toHaveLength(1))
+    // Put back as the guests have it: nothing to send, though it was in the Outbox once.
+    type(form(), 'Start', '08:00')
+    press(form(), 'Send')
+    expect(await within(form()).findByText('Nothing has changed, so there is nothing to send.')).toBeTruthy()
+    expect(outbox.items).toHaveLength(0)
+    type(form(), 'Start', '10:00')
+    type(form(), 'Guests', 'bo@example.net')
+    press(form(), 'Send')
+    await waitFor(() => expect(outbox.items).toHaveLength(1))
+    expect(outbox.items[0]!.message).toMatchObject({ sendId: first.message.sendId, to: 'bo@example.net', change: { sequence: 1 } })
+    expect(outbox.items[0]!.maybe).toBeUndefined()
+    // One that may have gone, then edited: still one that may have.
+    const maybe = { ...outbox.takeBack(first.message.sendId)!, tries: 1, maybe: true, state: { k: 'failed', error: 'x', uncertain: true } } as const
+    takenBack.set(first.message.sendId, maybe)
+    act(() => {
+      const id = desk.openInstance('invite', { route: `outbox:${first.message.sendId}` })
+      desk.setRoute(id, `outbox:${first.message.sendId}`)
+    })
+    await waitFor(() => expect(forms()).toHaveLength(1))
+    type(form(), 'Where', 'Room 5')
+    press(form(), 'Send')
+    await waitFor(() => expect(outbox.items).toHaveLength(1))
+    expect(outbox.items[0]!.maybe).toBe(true)
+    // Sent again as it was, undone, and only then changed: so it stays.
+    act(() => void outbox.takeBack(first.message.sendId))
+    takenBack.set(first.message.sendId, { ...maybe, state: { k: 'held', keyring: 'locked' } })
+    const reopened = async () => {
+      act(() => {
+        const id = desk.openInstance('invite', { route: `outbox:${first.message.sendId}` })
+        desk.setRoute(id, `outbox:${first.message.sendId}`)
+      })
+      await waitFor(() => expect(forms()).toHaveLength(1))
+    }
+    await reopened()
+    press(form(), 'Send')
+    await waitFor(() => expect(outbox.items).toHaveLength(1))
+    expect(outbox.items[0]!.maybe).toBe(true)
+    act(() => void reopen(first.message.sendId))
+    await waitFor(() => expect(forms()).toHaveLength(1))
+    type(form(), 'Where', 'Room 6')
+    press(form(), 'Send')
+    await waitFor(() => expect(outbox.items).toHaveLength(1))
+    expect(outbox.items[0]!.maybe).toBe(true)
+    // Put back as the guests first had it: sent all the same, as they may have what that try said.
+    act(() => void reopen(first.message.sendId))
+    await waitFor(() => expect(forms()).toHaveLength(1))
+    type(form(), 'Start', '08:00')
+    type(form(), 'Where', 'Room 4')
+    type(form(), 'Guests', 'Sushila Rao <sushila.rao@example.com>, bo@example.net')
+    press(form(), 'Send')
+    await waitFor(() => expect(outbox.items).toHaveLength(1))
+    expect(outbox.items[0]!.message).toMatchObject({ event: { start: '08:00', location: 'Room 4' } })
+  })
+
+  it('Change… (#301): guests who may have a later version are sent this one, though nothing here is changed', async () => {
+    act(() => changeInvite({ ...sentInvite, unsure: true }))
+    const form = () => [...document.querySelectorAll<HTMLElement>('form.new-invite')].at(-1)!
+    press(form(), 'Send')
+    await waitFor(() => expect(outbox.items).toHaveLength(1))
+    expect(outbox.items[0]!.message).toMatchObject({ change: { event: sentInvite.organised, sequence: 1 }, event: { start: '08:00' } })
+  })
+
+  it('Change… (#241): a window come back without what it was changing closes, never a new invitation in its place', async () => {
+    act(() => {
+      const id = desk.openInstance('invite', { route: 'invite:change:gmail:ada.lovelace@example.org:o:lost' })
+      desk.setRoute(id, 'invite:change:gmail:ada.lovelace@example.org:o:lost')
+    })
+    await waitFor(() => expect(desk.getState().stack.filter(w => w.startsWith('invite'))).toHaveLength(0))
+    // One taken back from the Outbox, by Undo, before the page started again.
+    act(() => {
+      const id = desk.openInstance('invite', { route: 'outbox:lost-0000000-1' })
+      desk.setRoute(id, 'outbox:lost-0000000-1')
+    })
+    await waitFor(() => expect(desk.getState().stack.filter(w => w.startsWith('invite'))).toHaveLength(0))
+    expect(outbox.items).toHaveLength(0)
+  })
+
   it('nothing to call it, no guests, an end before its start: said, and nothing sent', async () => {
     const form = open()
     type(form(), 'What', '')
@@ -388,5 +496,24 @@ describe('the New invitation button in each look', () => {
         expect(button.hasAttribute('data-icon-only')).toBe(false)
       }
     })
+  }
+})
+
+it('Cancel event on the made-up invitation (#241): held while it waits, and once it has gone the banner says Cancelled', async () => {
+  const m = THREADS.flatMap(t => t.messages).find(x => x.id === 'm-roadmap-invite')!
+  vi.useFakeTimers()
+  try {
+    render(<ToastProvider><OutboxToasts /><MessageInvite m={m} /></ToastProvider>)
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel event' }))
+    expect(screen.getByText('Sending your cancellation')).toBeTruthy()
+    expect(screen.getByText(/^Sending the cancellation to /)).toBeTruthy()
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Change…' }).disabled).toBe(true)
+    await act(async () => void (await vi.advanceTimersByTimeAsync(10_000)))
+    expect(screen.getByText('Cancelled')).toBeTruthy()
+    expect(screen.getByText(/^Cancellation sent to /)).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Cancel event' })).toBeNull()
+  } finally {
+    vi.useRealTimers()
+    cleanup()
   }
 })

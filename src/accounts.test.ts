@@ -45,6 +45,47 @@ describe('accounts', () => {
     expect(accountsChanged).toHaveBeenCalled()
   })
 
+  it('what is held is asked for again when the service says an account’s aliases changed (#275), and only then', async () => {
+    const alias = 'ada.l@example.net'
+    let aliases: string[] = []
+    let state = 'signed-in'
+    let pages = 0
+    const from = { email: alias, name: 'Ada' }
+    const to = [{ email: 'bo@example.net', name: 'Bo' }]
+    const at = '2026-12-15T09:00:00Z'
+    const fetcher = vi.fn(async (url: string) => {
+      if (url === '/api/accounts') return answer({ accounts: [{ ...ada, state, aliases }], canSignIn: true, signIn: null })
+      pages++
+      const threads = [{ id: 't1', subject: 'Plans', mailbox: 'sent', quiet: null, unread: false, flagged: false, hasAttachments: false, messageCount: 1, latest: { id: 'm1', from, to, at, snippet: 'Hi' }, messages: [{ id: 'm1', from, to, cc: [], at, snippet: 'Hi', subject: 'Plans', hasAttachments: false }] }]
+      return answer({ me: ada.email, mine: [ada.email, ...aliases], threads, next: null, total: 1 })
+    }) as unknown as typeof fetch
+    vi.stubGlobal('fetch', fetcher)
+    const { refreshAccounts } = await import('./accounts')
+    const { connectEvents, loadFromService } = await import('./source')
+    const { threadById } = await import('./store')
+    const { knownPeople } = await import('./data')
+    const listeners: Record<string, (e: unknown) => void> = {}
+    await refreshAccounts()
+    await loadFromService(fetcher)
+    const stop = connectEvents(fetcher, () => ({ addEventListener: (k: string, l: (e: unknown) => void) => (listeners[k] = l), close() {} }) as unknown as EventSource)
+    try {
+      expect(threadById('t1')!.messages[0]!.from).toBe(alias)
+      const before = pages
+      state = 'refused'
+      listeners.accounts!({ data: '{}' })
+      await new Promise(r => setTimeout(r, 20))
+      expect(pages).toBe(before)
+      aliases = [alias]
+      listeners.accounts!({ data: '{}' })
+      await vi.waitFor(() => expect(threadById('t1')!.messages[0]!.from).toBe('me'))
+      // Nor is it someone a search by name finds, where it would find none of the mail that is now from you.
+      expect(knownPeople().map(p => p.email)).toEqual(['bo@example.net'])
+    } finally {
+      stop()
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('says why a sign-in failed, and what the app said when it couldn’t start one', async () => {
     ;(globalThis as { mailNative?: unknown }).mailNative = { startSignIn: async () => ({ ok: true }) }
     const { signIn } = await import('./accounts')

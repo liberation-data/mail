@@ -11,6 +11,7 @@ import org.liberationdata.mail.gmail.ThreadChange
 import org.liberationdata.mail.graph.FakeMicrosoft
 import org.liberationdata.mail.graph.GraphClient
 import org.liberationdata.mail.graph.GraphOutbox
+import org.liberationdata.mail.store.Changes
 import org.liberationdata.mail.store.ContentFiles
 import org.liberationdata.mail.store.MailStore
 import java.net.URI
@@ -19,6 +20,7 @@ import java.net.http.HttpRequest
 import java.net.http.HttpResponse
 import java.nio.file.Files
 import java.time.Instant
+import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.io.path.deleteRecursively
 import kotlin.test.AfterTest
 import kotlin.test.Test
@@ -68,6 +70,24 @@ class MicrosoftAccountsTest {
         val redirect = asked.getValue("redirect_uri").replace("//localhost:", "//127.0.0.1:")
         http.send(HttpRequest.newBuilder(URI.create(redirect + "?" + BrowserSignIn.form("state" to asked.getValue("state"), "code" to "code-1"))).GET().build(), HttpResponse.BodyHandlers.ofString())
         eventually("signed in") { accounts.signInState?.state != "waiting" }
+    }
+
+    @Test
+    fun `its other mail addresses are learned after a sync, and are the person's own (#275)`() {
+        ms.proxyAddresses = listOf("SMTP:${ms.email.uppercase()}", "smtp:Sales@Example.org", "SIP:${ms.email}", "x500:/o=example")
+        val accounts = accounts()
+        signIn(accounts)
+        eventually("its aliases") { accounts.all().single().aliases == listOf("sales@example.org") }
+        // Mail from one is from the person: it has no sound, where Tess's beside it does.
+        val id = Ids.account(ms.email, "microsoft")
+        val arrived = CopyOnWriteArrayList<String>()
+        store.changes.listen { kind, ids -> if (kind == Changes.Kind.ARRIVED) arrived += ids }
+        ms.deliver(FakeMicrosoft.Msg("own", "F-INBOX", "Note to self", Instant.now(), from = "Sales@Example.org"))
+        ms.deliver(FakeMicrosoft.Msg("tess", "F-INBOX", "Hello", Instant.now()))
+        accounts.run(id)!!.syncSoon()
+        eventually("the new mail told") { arrived.isNotEmpty() }
+        assertEquals(setOf("own", "tess"), store.held(id).map { it.providerId }.toSet())
+        assertEquals(listOf(store.messages(listOf(Ids.message(id, "tess"))).single().threadId), arrived.toList())
     }
 
     @Test

@@ -19,6 +19,7 @@ import org.drivine.annotation.Unique
  *   (:OutgoingFile)                                                        // a file to send ([OutgoingFileNode])
  *   (:InviteAnswer)                                                        // an answer sent to an invitation ([InviteAnswerNode])
  *   (:OrganisedEvent)                                                      // an invitation sent from Mail ([OrganisedEventNode])
+ *   (:EventTry)                                                            // a version of one, handed over to be sent ([EventTryNode])
  *
  * Every id is the provider's own, namespaced by account (`gmail:<account>:<id>`), so a resync matches what is there
  * rather than adding to it. A few values are kept on the nodes as well as in the edges (a message's sender and
@@ -595,8 +596,8 @@ data class InviteAnswerNode(
 }
 
 /**
- * An event this account organised and sent invitations to from Mail (#238): the iCalendar REQUEST as it was sent, and
- * each guest's answer as their replies say it. Written once the invitation has gone; goes with its account.
+ * An event this account organised and sent invitations to from Mail (#238): the iCalendar REQUEST as it was last sent (or
+ * its CANCEL, once cancelled, #241), and each guest's answer as their replies say it. Written once the invitation has gone; goes with its account.
  */
 @NodeFragment(labels = ["OrganisedEvent"])
 data class OrganisedEventNode(
@@ -605,19 +606,58 @@ data class OrganisedEventNode(
     @RangeIndex val account: String,
     val uid: String,
     val sequence: Long,
-    /** The REQUEST's calendar part, as sent: what the banner reads and the calendar's PUBLISH copy is made from. */
+    /** The REQUEST's calendar part (the CANCEL's, once cancelled), as last sent: what the banner reads and the calendar's PUBLISH copy is made from. */
     val calendar: String,
     /** Each guest and their answer, as JSON ([org.liberationdata.mail.invites.Guest]), in the order invited. */
     val guests: String,
+    /** The send that made it what it is: the invitation's, or its last change's or cancellation's (#241). */
     val sendId: String,
-    /** When it went, epoch millis: replies are looked for among the mail that came after. */
+    /** When it first went, epoch millis: replies are looked for among the mail that came after. */
     val sentAt: Long,
+    /**
+     * The SEQUENCE everyone was last asked to answer at (#241): the first, or that of the last change of its time. An
+     * answer to an earlier one doesn't count. Null, one never changed since it was sent: [sequence].
+     */
+    val askedAt: Long? = null,
+    /**
+     * The CANCEL for guests taken off the invitation by its last change, while it hasn't gone to them (#241); null for
+     * none. Kept, so Send again, or the next change, still tells them.
+     */
+    val untold: String? = null,
 ) {
     companion object {
         fun idOf(account: String, uid: String): String {
             val hash = java.security.MessageDigest.getInstance("SHA-256").digest(uid.toByteArray())
             return "$account:o:" + hash.joinToString("") { "%02x".format(it) }.take(32)
         }
+    }
+}
+
+/**
+ * A version of an event organised here that was handed over to be sent (#301): kept before it goes, so one whose answer
+ * is lost, then changed or abandoned, still counts. The next version's SEQUENCE is above it, and anyone only it invited
+ * is told. One that surely didn't go is dropped; one that went stays, for a retry of it, until a later one goes. Each has
+ * a send id of its own, so its send is one message, whatever is changed after.
+ */
+@NodeFragment(labels = ["EventTry"])
+data class EventTryNode(
+    /** [idOf]. */
+    @NodeId @Unique val id: String,
+    /** The event's id ([OrganisedEventNode.idOf]), which for an invitation that hasn't gone is not kept yet. */
+    @RangeIndex val event: String,
+    val account: String,
+    val sequence: Long,
+    /** The page's send id: the same for every try of one press, edited or not. */
+    val press: String,
+    /** The send id it goes with. */
+    val sendId: String,
+    /** What the page asked for, as JSON: a try that asks for the same again is this one. */
+    val said: String,
+    /** The event to keep once it has gone, as JSON ([OrganisedEventNode]). */
+    val next: String,
+) {
+    companion object {
+        fun idOf(event: String, sequence: Long) = "$event:$sequence"
     }
 }
 

@@ -95,7 +95,7 @@ export interface ThreadJson {
 }
 export interface ThreadsJson {
   readonly me: string | null
-  /** Every signed-in account's address: each is "me". */
+  /** Every signed-in account's address, and their aliases (#275): each is "me". */
   readonly mine?: readonly string[]
   readonly threads: readonly ThreadJson[]
   /** Where the next page starts, the service's to make: only handed back (`before`). Null: no more. */
@@ -131,7 +131,7 @@ const hueOf = (email: string): number => [...email].reduce((h, c) => (h * 31 + c
 
 /** The account's own address, from the first page that named it. */
 let me: string | null = null
-/** Every signed-in account's address, as the service last said: mail from any of them is from ME. */
+/** Every signed-in account's address and its aliases, as the service last said: mail from any of them is from ME. */
 let mine: ReadonlySet<string> = new Set()
 
 /** "48 KB", "1.2 MB". */
@@ -482,9 +482,12 @@ export const subscribeMail = (l: () => void) => {
 /** How many times mail has come or changed since the window opened. */
 export const mailSeenNow = (): number => mailSeen
 
-/** Told when an account's sign-in changed: set by accounts.ts, which asks the service which. */
-let accountsTold: () => void = () => {}
-export const setAccountsTold = (told: () => void) => {
+/**
+ * Told when an account changed: its sign-in, or its aliases (#275). Set by accounts.ts, which asks the service which, and
+ * says whether the addresses that are the person's own are others now.
+ */
+let accountsTold: () => Promise<boolean> = () => Promise.resolve(false)
+export const setAccountsTold = (told: () => Promise<boolean>) => {
   accountsTold = told
 }
 /** Told when guests' answers to events sent from Mail were counted (#244), by event; null: any may have been. Set by invites.ts. */
@@ -509,7 +512,7 @@ export const REOPEN_AFTER = 3000
  * below the first pages is asked for again by id, so a thread deleted or changed meanwhile doesn't stay as it was; else
  * a place keeps its own. Mail the service says has just arrived in the Inbox (`arrived`, beside its `mail`; the service's
  * NewMail decides) is [newMail]'s: the sound.
- * An account's sign-in that stopped working, or works again (`accounts`), is [setAccountsTold]'s, as is each time the
+ * An account's sign-in that stopped working, or works again, or its aliases (`accounts`), is [setAccountsTold]'s, as is each time the
  * stream opens, for what changed while it wasn't; so too guests' answers counted (`answers`, #244), [setAnswersTold]'s.
  */
 export function connectEvents(
@@ -581,7 +584,14 @@ export function connectEvents(
       if (kind === 'content') filledElsewhere(ids.filter(id => !threadById(id)))
       changed(kind === 'mail' ? ids : ids.filter(id => threadById(id)))
     })
-    es.addEventListener('accounts', () => accountsTold())
+    es.addEventListener('accounts', () => {
+      // What is held has who is "me" worked into it: asked for again, all of it, when that changed (#275).
+      void accountsTold().then(mine => {
+        if (!mine || stopped) return
+        missed = true
+        void again()
+      })
+    })
     es.addEventListener('answers', e => answersTold((JSON.parse((e as MessageEvent<string>).data) as { ids: string[] }).ids))
     es.addEventListener('error', () => {
       dropped = true
@@ -589,7 +599,7 @@ export function connectEvents(
       if (es.readyState === 2) reopening = setTimeout(connect, REOPEN_AFTER)
     })
     es.addEventListener('open', () => {
-      accountsTold()
+      void accountsTold()
       answersTold(null)
       missed = true
       if (dropped) void again()
@@ -936,6 +946,16 @@ export interface Outgoing {
   readonly invite?: { readonly message: string; readonly answer: 'accepted' | 'tentative' | 'declined' }
   /** A new invitation (newInvite.tsx): the service writes the message and its calendar from it; To is the guests. */
   readonly event?: NewEvent
+  /** `event` changes this event sent from Mail (#241): everyone invited gets it, and those taken off it are told. */
+  readonly change?: EventVersion
+  /** Cancels this event sent from Mail (#241): the service writes the message to its guests; To and Subject are only shown. */
+  readonly cancel?: EventVersion
+}
+
+/** An event sent from Mail as the page had it (#241): its id, and the SEQUENCE it had. */
+export interface EventVersion {
+  readonly event: string
+  readonly sequence: number
 }
 
 /**

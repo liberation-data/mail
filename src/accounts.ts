@@ -24,6 +24,8 @@ export interface AccountJson {
   readonly provider?: 'gmail' | 'imap' | 'microsoft'
   /** For IMAP: whose servers. */
   readonly service?: ImapService | null
+  /** Its other addresses, the person's own too (#275), lower case. A service from before gives none. */
+  readonly aliases?: readonly string[]
   /** For Zoho Mail: its data centre. */
   readonly region?: string | null
   /** For another server: its names, ports, security and username (never its password), for Sign in again. */
@@ -93,6 +95,7 @@ const keyringListeners = new Set<() => void>()
 const set = (next: AccountsJson) => {
   const opens = known !== null && keyringOpen(next) && !keyringOpen(known)
   known = next
+  heldWith ??= aliasesIn(next)
   listeners.forEach(l => l())
   if (opens) keyringListeners.forEach(l => l())
 }
@@ -176,13 +179,28 @@ export function useAccounts(): AccountsJson | null {
 /** Signed in to at least one account (or the made-up mail, which needs none). */
 export const signedIn = (a: AccountsJson | null): boolean => SOURCE !== 'service' || Boolean(a?.accounts.some(hasSignIn))
 
-/** The service says a sign-in stopped working, or works again: Settings says so at once, and so does the app. */
-setAccountsTold(() => void refreshAccounts().then(now => now && native()?.accountsChanged?.()))
+/** Every alias of every account when the mail held was last asked for whole; null until the accounts are known. */
+let heldWith: string | null = null
+
+/** Every alias of every account, to compare. */
+const aliasesIn = (a: AccountsJson | null): string => (a?.accounts ?? []).flatMap(x => x.aliases ?? []).sort().join()
+
+/** The service says a sign-in stopped working, or works again: Settings says so at once, and so does the app. True: the aliases changed. */
+setAccountsTold(async () => {
+  const now = await refreshAccounts()
+  if (!now) return false
+  native()?.accountsChanged?.()
+  // Not by what was known before this: another answer (Settings saving them, say) may have brought them already.
+  const changed = aliasesIn(now) !== heldWith
+  heldWith = aliasesIn(now)
+  return changed
+})
 
 /** After a sign-in or sign-out: the mail shown again from every account now signed in, and the app told. */
 async function changed(fetcher: typeof fetch) {
-  await refreshAccounts(fetcher)
-  await loadFromService(fetcher)
+  const now = await refreshAccounts(fetcher)
+  // Whole, so an alias that went with its account, given again later, is a change again.
+  if ((await loadFromService(fetcher)) && now) heldWith = aliasesIn(now)
   native()?.accountsChanged?.()
 }
 
@@ -243,6 +261,14 @@ const accountPath = (id: string) => `/api/accounts/${encodeURIComponent(id)}`
 /** Sets the name an account's mail is sent under, over the one name for every account; empty for none. Gives an error in words, or null. */
 export async function renameAccount(id: string, name: string, fetcher: typeof fetch = fetch): Promise<string | null> {
   const res = await write(fetcher, 'PUT', accountPath(id), { name: name.trim() || null })
+  if (typeof res === 'string') return res
+  await refreshAccounts(fetcher)
+  return null
+}
+
+/** Sets an IMAP account's other addresses, all of them (#275): the service tells of the change. Gives an error in words, or null. */
+export async function setAliases(id: string, aliases: readonly string[], fetcher: typeof fetch = fetch): Promise<string | null> {
+  const res = await write(fetcher, 'PUT', accountPath(id), { aliases })
   if (typeof res === 'string') return res
   await refreshAccounts(fetcher)
   return null

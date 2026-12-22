@@ -62,6 +62,11 @@ data class InviteJson(
      * ([Invites.publishAnswered], #289): on an invitation, the answer it shows; on a cancellation, the one before it.
      */
     val handedOver: Boolean = false,
+    /** Sent from Mail and still on: the SEQUENCE it has, and the meeting as New invitation sets it, to change or cancel it (#241). */
+    val sequence: Long? = null,
+    val planned: NewEvent? = null,
+    /** A later version of it may have gone (#301): its guests may have that one, so even changed back to this it is sent. */
+    val unsure: Boolean = false,
 )
 
 /** A copy of an invitation's event with a higher SEQUENCE: its message, whether it is in the same conversation, and whether it cancels. */
@@ -162,9 +167,11 @@ class Invites(
         val account = Ids.accountOf(id) ?: return null
         val event = eventOf(account, invite)
         // Sent from Mail: who has answered what, as their replies say (counted as they come, those on disk not yet read first).
-        val ours = if (invite.method == "REQUEST" && invite.recurrenceId == null && invite.organizerParty?.let { normal(it.email) in own(account) } == true) {
-            store.organisedEvent(OrganisedEventNode.idOf(account, invite.uid))?.let(organised::current)
+        val sentHere = if (invite.recurrenceId == null && invite.organizerParty?.let { normal(it.email) in own(account) } == true) {
+            store.organisedEvent(OrganisedEventNode.idOf(account, invite.uid))
         } else null
+        if (sentHere != null) sentCopy(sentHere, invite, event)?.let { return it }
+        val ours = sentHere?.let(organised::current)
         val answered = store.inviteAnswer(event)
         val kept = answered?.takeIf { it.sequence >= invite.sequence }
         val organizer = invite.organizerParty
@@ -185,9 +192,26 @@ class Invites(
             answerable = !invite.cancelled && why == null && ours == null,
             why = why,
             organised = ours?.id,
+            sequence = ours?.sequence,
+            planned = ours?.let(organised::event),
+            unsure = ours?.let(organised::unsure) == true,
             guestAnswers = ours?.let { e -> organised.guests(e).map { g -> GuestJson(g.email, g.name, g.answer, g.delegate?.let { PartyJson(it.email, it.name) }) } },
             handedOver = (if (invite.cancelled) answered else kept)?.let(::handsOver) == true,
         )
+    }
+
+    /**
+     * The banner of a copy in Sent of [e] that isn't its newest invitation (#241): cancelled, whichever copy; the
+     * cancellation of only those taken off it; or one changed since. Null for the newest, whose banner has everything.
+     */
+    private fun sentCopy(e: OrganisedEventNode, invite: Invitation, event: String): InviteJson? {
+        val copy = base(invite, event)
+        return when {
+            organised.cancelled(e) -> copy.copy(cancelled = true, organised = e.id)
+            invite.cancelled -> copy.copy(cancelled = false, why = "You took ${invite.attendees.map { it.party }.filter { normal(it.email) != normal(invite.organizerParty!!.email) }.joinToString(", ") { it.name ?: it.email }} off this invitation.")
+            invite.sequence < e.sequence -> copy.copy(why = "You’ve changed this invitation since. The newest one is in Sent.")
+            else -> null
+        }
     }
 
     /**

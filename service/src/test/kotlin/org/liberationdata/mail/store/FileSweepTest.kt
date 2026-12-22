@@ -118,6 +118,76 @@ class FileSweepTest {
         assertEquals(1, Files.walk(dir.resolve("bodies")).use { all -> all.filter(Files::isRegularFile).count() })
     }
 
+    /**
+     * The look for another database never opens the store's `-shm` (#297): closing it would drop the service's POSIX
+     * locks on it, and another program opening the store would then take it as unused, cut it short under the service's
+     * mapping of it, and crash the service. Another JVM asks for the whole file, which it gets only when no lock is held.
+     */
+    @Test
+    fun `the look for another database leaves the service holding the store's shared memory`() {
+        val shm = dir.resolve("mail.db-shm")
+        assertEquals("held", lockFromAnotherProcess(shm), "the store holds its -shm once open")
+        FileSweep(store, files).run()
+        assertEquals("held", lockFromAnotherProcess(shm), "the service lost its locks on -shm")
+    }
+
+    /**
+     * Nor the store itself under another name (#297): a second link to it in the folder, or on a Mac's folder, which
+     * ignores case, `Mail.db` for a store opened as `mail.db`. Closing a descriptor of the store drops the service's
+     * POSIX locks on it just as one of `-shm` does.
+     */
+    @Test
+    fun `the look for another database never opens the store under another name`() {
+        val db = dir.resolve("mail.db")
+        assertEquals("held", lockFromAnotherProcess(db), "the store holds its file once open")
+        Files.createLink(dir.resolve("also.db"), db)
+        FileSweep(store, files).run()
+        assertEquals("held", lockFromAnotherProcess(db), "the service lost its locks on the store")
+    }
+
+    /** A link to the store is the store, looked through and left shut; one to nothing isn't a database: the sweep goes on. */
+    @Test
+    fun `the look for another database looks through links, to the store and to nothing`() {
+        val db = dir.resolve("mail.db")
+        Files.createSymbolicLink(dir.resolve("link.db"), db)
+        Files.createSymbolicLink(dir.resolve("gone.db"), dir.resolve("nothing.db"))
+        assertEquals(0, FileSweep(store, files).run())
+        assertEquals("held", lockFromAnotherProcess(db), "the service lost its locks on the store")
+    }
+
+    /** Nor either's `-shm` under a name of its own, nor the search index, open beside the store as in the service. */
+    @Test
+    fun `the look for another database never opens the store's nor the index's files under other names`() {
+        org.liberationdata.mail.search.SearchIndex(dir.resolve("search.db")).use {
+            val held = listOf("mail.db-shm", "search.db", "search.db-shm").map(dir::resolve)
+            for (f in held) assertEquals("held", lockFromAnotherProcess(f), "${f.fileName} is held once open")
+            held.forEachIndexed { i, f -> Files.createLink(dir.resolve("also$i.db"), f) }
+            FileSweep(store, files).run()
+            for (f in held) assertEquals("held", lockFromAnotherProcess(f), "the service lost its locks on ${f.fileName}")
+        }
+    }
+
+    private fun lockFromAnotherProcess(file: Path): String {
+        val source = dir.resolve("TryLock.java")
+        Files.writeString(source, """
+            import java.nio.channels.FileChannel;
+            import java.nio.file.*;
+            public class TryLock {
+                public static void main(String[] a) throws Exception {
+                    try (var c = FileChannel.open(Path.of(a[0]), StandardOpenOption.READ, StandardOpenOption.WRITE)) {
+                        var lock = c.tryLock(0, Long.MAX_VALUE, false);
+                        System.out.print(lock == null ? "held" : "free");
+                    }
+                }
+            }
+        """.trimIndent())
+        val java = ProcessHandle.current().info().command().get()
+        val p = ProcessBuilder(java, source.toString(), file.toString()).redirectErrorStream(true).start()
+        val out = p.inputStream.bufferedReader().readText()
+        assertEquals(0, p.waitFor(), out)
+        return out
+    }
+
     @Test
     fun `a store that knows hardly any of the files isn't theirs, and nothing is removed`() {
         repeat(150) { files.saveHtml("lost$it", "") }

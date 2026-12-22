@@ -192,8 +192,11 @@ export const setOwnAddresses = (addresses: Iterable<string>) => {
 }
 export const ownAddresses = (): ReadonlySet<string> => OWN
 const realMail = () => import.meta.env?.VITE_MAIL_SOURCE === 'service'
-/** Everyone a search can name: with real mail the service's people only, else the made-up ones too. */
-export const knownPeople = (): readonly Person[] => (realMail() ? [...OTHERS.values()] : OTHERS.size ? [PEOPLE[0]!, ...OTHERS.values()] : PEOPLE)
+/**
+ * Everyone a search can name: with real mail the service's people only, else the made-up ones too. Not one whose address
+ * turned out to be yours (an alias learned since, #275): their mail is from ME now.
+ */
+export const knownPeople = (): readonly Person[] => (realMail() ? [...OTHERS.values()].filter(p => !OWN.has(p.id)) : OTHERS.size ? [PEOPLE[0]!, ...OTHERS.values()] : PEOPLE)
 
 /** With real mail, never one of the made-up people: you are "Me", and someone not named yet is their address. */
 export const person = (id: string): Person => {
@@ -791,6 +794,16 @@ export const THREADS: readonly Thread[] = [
           why: null,
           event: 'roadmap-2026',
           organised: 'roadmap-2026',
+          sequence: 0,
+          planned: {
+            summary: 'Q1 roadmap',
+            date: '2026-12-22',
+            start: '08:00',
+            end: '09:00',
+            zone: 'Australia/Sydney',
+            location: 'https://meet.example.com/q1-roadmap',
+            note: 'A first pass at what we ship in Q1. Bring one thing you would cut.',
+          },
           guestAnswers: [
             { email: 'noah@northwind.example', name: 'Noah Okafor', answer: 'accepted' },
             { email: 'priya@northwind.example', name: 'Priya Raman', answer: 'tentative' },
