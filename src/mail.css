@@ -5,7 +5,8 @@
   --mail-flag: #f29a1f;
   --mail-unread: var(--desk-accent);
   --mail-selected: color-mix(in srgb, var(--desk-accent) 30%, var(--desk-surface));
-  --mail-selected-focus: var(--desk-accent);
+  /* The accent a shade darker: white words on it at 5.1:1, where on the accent itself they are 3.9:1. */
+  --mail-selected-focus: color-mix(in srgb, var(--desk-accent) 85%, black);
   --mail-side: color-mix(in srgb, var(--desk-ground) 55%, var(--desk-surface));
   /* The first row of the main window's panes: a Desk toolbar's height, more in large text. */
   --mail-top-row: calc(max(var(--desk-control-height), var(--desk-text-body) * 1.45 + 2px) + var(--desk-space-2) * 2 + 1px);
@@ -448,21 +449,48 @@ textarea {
   will-change: transform;
 }
 
+/*
+ * On the selection the text is ink, never muted (HIG §2 Colour): the summary, time and count keep their smaller size
+ * and are set apart by that. Muted is ink here, so whatever in the row reads it (a passage, a reason) follows.
+ */
 .row[aria-selected="true"] .swipe-content {
   background: var(--mail-selected);
+  --desk-muted: var(--desk-ink);
 }
 
 .list:focus-visible .row[aria-selected="true"] .swipe-content {
   background: var(--mail-selected-focus);
   color: var(--desk-on-accent);
+  --desk-muted: var(--desk-on-accent);
 }
 
-.list:focus-visible .row[aria-selected="true"] :is(.row-when, .row-snippet, .row-count) {
-  color: color-mix(in srgb, var(--desk-on-accent) 80%, transparent);
+/* The unread dot, the flag and a link are drawn in the row's ink too: in their own colours they fade into the fill. */
+.row[aria-selected="true"] .dot {
+  background: currentColor;
 }
 
-.list:focus-visible .row[aria-selected="true"] .dot {
-  background: var(--desk-on-accent);
+.row[aria-selected="true"] :is(.flag-mark, .link) {
+  color: inherit;
+}
+
+.row[aria-selected="true"] .link {
+  text-decoration: underline;
+}
+
+/* A passage's marked words on the focused selection: the mark's tint with black in it, white words on it at 6:1. */
+.list:focus-visible .row[aria-selected="true"] .passage mark {
+  background: color-mix(in srgb, var(--mail-flag) 30%, black 20%);
+}
+
+/* A forced palette replaces the fill: the selection is Highlight, and everything on it HighlightText. */
+@media (forced-colors: active) {
+  .row[aria-selected="true"] .swipe-content,
+  .list:focus-visible .row[aria-selected="true"] .swipe-content {
+    forced-color-adjust: none;
+    background: Highlight;
+    color: HighlightText;
+    --desk-muted: HighlightText;
+  }
 }
 
 .swipe-actions {
