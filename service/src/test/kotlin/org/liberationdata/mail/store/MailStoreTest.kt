@@ -167,6 +167,34 @@ class MailStoreTest {
     }
 
     @Test
+    fun `askThenWrite gives the write the messages relabelled while it asked, inside alone, and writes nothing when the ask throws (#300)`() {
+        store.saveFetched(acct, (1..3).map { Mapping.parse(acct, gm("m$it", "t$it", it * 1000L, listOf("INBOX"))) })
+        val (m1, m2, m3) = (1..3).map { Ids.message(acct, "m$it") }
+        var other: Thread? = null
+        var otherWrote = false
+        // Before the ask: not counted.
+        store.setLabels(acct, mapOf(m1 to setOf("INBOX", "UNREAD")))
+        val answer = store.askThenWrite({ store.setLabels(acct, mapOf(m2 to setOf("STARRED"))); "answer" }) { said, meanwhile ->
+            assertEquals("answer", said)
+            assertEquals(setOf(m2), meanwhile)
+            // Inside alone: no one else's write can come between this look and the write.
+            other = Thread { store.alone { otherWrote = true } }.apply { start() }
+            other!!.join(200)
+            assertTrue(!otherWrote)
+            store.setLabels(acct, mapOf(m3 to setOf("TRASH")).filterKeys { it !in meanwhile })
+        }
+        assertEquals("answer", answer)
+        other!!.join()
+        assertTrue(otherWrote)
+        assertEquals(setOf("TRASH"), store.labelsOf(listOf(m3))[m3])
+
+        var wrote = false
+        val thrown = runCatching { store.askThenWrite<String>({ throw java.io.IOException("offline") }) { _, _ -> wrote = true } }.exceptionOrNull()
+        assertTrue(thrown is java.io.IOException)
+        assertTrue(!wrote)
+    }
+
+    @Test
     fun `relationships are the graph ARCHITECTURE draws`() {
         store.saveFetched(acct, listOf(Mapping.parse(acct, gm("m1", "t1", 1000, listOf("INBOX", "UNREAD"), to = "me@example.com, Bo <bo@example.net>"))))
         // Fetched again with other labels: its relationships are replaced, not added to.
