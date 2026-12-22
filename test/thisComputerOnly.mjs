@@ -15,8 +15,10 @@ net.Socket.prototype.connect = function (...args) {
   const [first, second] = Array.isArray(args[0]) ? args[0] : args
   const { host, path } = first && typeof first === 'object' ? first : typeof first === 'number' || /^\d+$/.test(first) ? { host: typeof second === 'string' ? second : undefined } : { path: first }
   if (!path && host && !HERE.test(host)) {
-    // As a connection that fails does: told by an error event, after this returns.
-    this.destroy(Object.assign(new Error(`${host}: tests don't leave this computer (#323)`), { code: 'ENOTFOUND' }))
+    // As a connection that fails does: after this returns, by an error event. Till then it is connecting: tls and
+    // fetch go on setting it up, and what is written waits.
+    this.connecting = true
+    process.nextTick(() => this.destroy(Object.assign(new Error(`${host}: tests don't leave this computer (#323)`), { code: 'ENOTFOUND' })))
     return this
   }
   return connect.apply(this, args)
