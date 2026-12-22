@@ -593,7 +593,7 @@ describe('saving changes to Gmail', () => {
   })
 
   it('Undo that left a message moved on another device says just that, not that nothing was changed, and apart from one not made (#353)', async () => {
-    const left = 'A message was moved on another device since, so Undo left it there.'
+    const left = 'A message was moved since, so Undo left it where it is.'
     for (const [failed, words] of [
       [[{ id: 't-falls', error: left, left: true }, { id: 't-ride', error: left, left: true }], [left]],
       [[{ id: 't-falls', error: left, left: true }, { id: 't-ride', error: 'No.' }], [left, 'A conversation couldn’t be changed, so it is back as it was: No.']],

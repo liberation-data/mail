@@ -789,7 +789,9 @@ class ApiServer(
                 mapOf("id" to id, "error" to e.message, "waits" to true)
             } catch (e: ChangeFailedException) {
                 // Left where it was moved since, the rest taken back: the window says only that (#353).
-                mapOf("id" to id, "error" to e.message) + if (e.message == Steps.MOVED_SINCE) mapOf("left" to true) else emptyMap()
+                val left = undo != null && e.message == Steps.MOVED_SINCE
+                if (left) steps.undone(undo, id)
+                mapOf("id" to id, "error" to e.message) + if (left) mapOf("left" to true) else emptyMap()
             } catch (e: Exception) {
                 // Never a token or a body: the class only, and that in the log.
                 log("A change to ${Ids.emailOf(thread.account)} failed (${e.javaClass.simpleName})")

@@ -46,6 +46,6 @@ class Steps(private val most: Int = 500) {
         const val FORGOTTEN = "Can’t undo this now: Mail restarted since."
 
         /** Said of a message left where another device put it after the step (#353): the rest is taken back. */
-        const val MOVED_SINCE = "A message was moved on another device since, so Undo left it there."
+        const val MOVED_SINCE = "A message was moved since, so Undo left it where it is."
     }
 }

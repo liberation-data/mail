@@ -267,7 +267,7 @@ class ApiChangesTest {
     }
 
     @Test
-    fun `Undo that left a message moved since says so, marked as taken back for the rest (#353)`() {
+    fun `Undo that left a message moved since says so, marked as taken back for the rest, once (#353)`() {
         val t = Ids.thread(ada, "t1")
         val at = ServerSocket(0).use { it.localPort }
         val changer = object : ThreadChanger {
@@ -279,6 +279,8 @@ class ApiChangesTest {
         try {
             change("""{"threads":["$t"],"mailbox":"archive","step":"s1"}""", at = at)
             assertEquals(listOf(mapOf("id" to t, "error" to Steps.MOVED_SINCE, "left" to true)), change("""{"threads":["$t"],"undo":"s1"}""", at = at).second["failed"])
+            // Asked again (the answer was lost), the rest isn't taken back a second time.
+            assertEquals(emptyList<Any>(), change("""{"threads":["$t"],"undo":"s1"}""", at = at).second["failed"])
         } finally {
             left.stop()
         }
