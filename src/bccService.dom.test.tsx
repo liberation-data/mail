@@ -349,19 +349,36 @@ describe('a draft made elsewhere with Bcc, with the service', () => {
     const { form, outbox } = await openDraft()
     fireEvent.submit(form())
     expect(await screen.findByText(`Not sent. ${ENDED}`)).toBeTruthy()
+    // Send can be pressed again, as after each answer below (a submit here goes through a disabled one too).
+    const canSend = () => !within(form()).getByRole<HTMLButtonElement>('button', { name: 'Send' }).disabled
+    expect(canSend()).toBe(true)
     // Signed in to since: what it says is as it is now, and whom it goes to is seen before it goes.
     bcc = { people: [{ email: 'boss@example.com', name: null }] }
     fireEvent.submit(form())
     expect(await screen.findByText('Not sent yet. Mail has now read who this draft goes to in Bcc. Check them, then send.')).toBeTruthy()
     expect(bccField(form())?.value).toBe('boss@example.com')
+    expect(canSend()).toBe(true)
     expect(outbox.items).toHaveLength(0)
     opened = { status: 502, signIn: true }
     fireEvent.submit(form())
-    await waitFor(() => expect(screen.getByText(`Not sent. ${ENDED}`)).toBeTruthy())
+    expect(canSend()).toBe(false)
+    await waitFor(() => expect(canSend()).toBe(true))
+    expect(screen.getAllByText(`Not sent. ${ENDED}`).length).toBeGreaterThan(0)
     expect(outbox.items).toHaveLength(0)
     opened = { same: true }
     fireEvent.submit(form())
     await waitFor(() => expect(outbox.items).toHaveLength(1))
+  })
+
+  it('signed in to again but its server not reached then: said as that, not to sign in (#364)', async () => {
+    bcc = { status: 502, signIn: true }
+    const { form, outbox } = await openDraft()
+    bcc = { status: 502 }
+    fireEvent.submit(form())
+    expect(await screen.findByText('Not sent. Mail couldn’t read who this draft goes to in Bcc just now. Try again in a moment.')).toBeTruthy()
+    expect(screen.queryByText(`Not sent. ${ENDED}`)).toBeNull()
+    expect(within(form()).getByRole<HTMLButtonElement>('button', { name: 'Send' }).disabled).toBe(false)
+    expect(outbox.items).toHaveLength(0)
   })
 
   it('Send pressed again while its server is asked once more: asked once, nothing sent, and with no one in Bcc none are said to be there (#364)', async () => {
