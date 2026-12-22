@@ -4,7 +4,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSyn
 import { tmpdir } from 'node:os'
 import { basename, dirname, isAbsolute, join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { MAX_AGE, makeRunFolder, old, parentFolder, removeFolder } from './test-temp.mjs'
+import { MAX_AGE, RUN, makeRunFolder, old, parentFolder, removeFolder } from './test-temp.mjs'
 
 const hours = h => Math.floor(Date.now() / 1000) - h * 60 * 60
 
@@ -132,6 +132,32 @@ describe('a test run’s temp folder', () => {
     const base = join(mkdtempSync(join(tmpdir(), 'dangling-')), 'tmp')
     symlinkSync(join(dirname(base), 'gone'), base)
     expect(() => makeRunFolder('vitest', parentFolder(base))).toThrow(/ENOENT/)
+  })
+
+  it('is the end-to-end scripts’ own, their temp folder and removed as they exit, but never MAIL_E2E_DIR', async () => {
+    const script = `import { e2eFolder } from ${JSON.stringify(new URL('./test-temp.mjs', import.meta.url).href)}
+      console.log(JSON.stringify([e2eFolder(), e2eFolder(), process.env.TMPDIR]))`
+    const runScript = env =>
+      new Promise((resolve, reject) => {
+        const child = spawn(process.execPath, ['--input-type=module', '-e', script], { env, stdio: ['ignore', 'pipe', 'inherit'] })
+        let out = ''
+        child.stdout.on('data', d => (out += d))
+        child.on('error', reject)
+        child.on('exit', code => (code === 0 ? resolve(JSON.parse(out)) : reject(new Error(`exit ${code}`))))
+      })
+    const base = mkdtempSync(join(tmpdir(), 'e2e-'))
+    const env = { ...process.env, TMPDIR: base, TMP: base, TEMP: base }
+    delete env.MAIL_E2E_DIR
+    const [own, again, temp] = await runScript(env)
+    expect(dirname(own)).toBe(parentFolder(base))
+    expect(basename(own)).toMatch(RUN)
+    expect([again, temp]).toEqual([own, own])
+    expect(existsSync(own)).toBe(false)
+    // The caller's folder: used as it is, and left, with what is in it.
+    const given = mkdtempSync(join(tmpdir(), 'given-'))
+    writeFileSync(join(given, 'keep.txt'), 'x')
+    expect(await runScript({ ...env, MAIL_E2E_DIR: given })).toEqual([given, given, base])
+    expect(existsSync(join(given, 'keep.txt'))).toBe(true)
   })
 
   it('is in an absolute folder, whatever TMPDIR says', () => {
