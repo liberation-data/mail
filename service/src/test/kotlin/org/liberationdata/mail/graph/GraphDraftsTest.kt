@@ -412,6 +412,69 @@ class GraphDraftsTest {
     }
 
     @Test
+    fun `a draft edited in Outlook, then sent or put in the Trash there before the listing that gives the edit ends, has its last words (#355)`() {
+        for ((n, folder) in listOf("F-SENT", "F-TRASH").withIndex()) {
+            val (one, two) = "p$n" to "q$n"
+            outlooks(one)
+            outlooks(two)
+            ms.edit(one, "Second words")
+            ms.edit(two, "Second words too")
+            ms.givenAgain += one
+            // Its new version stored from the first page, its text read; the next page says it has left Drafts, after Sent was listed (the Trash is later).
+            var left = false
+            GraphSync(GraphClient(token, base = ms.base, pageSize = 1), store, email, arrived = {
+                if (!left) {
+                    left = true
+                    assertEquals("Second words", stored(one).subject)
+                    store.readForTest(stored(one), acct)
+                    ms.edit(one, "Last words")
+                    ms.messages.getValue(one).isDraft = folder != "F-SENT"
+                    ms.move(one, folder)
+                }
+            }).run()
+            assertTrue(left)
+            assertEquals("Last words", stored(one).subject, folder)
+            assertNull(stored(one).bodyFetched, folder)
+            assertEquals(listOf("Second words too"), listed())
+            ms.givenAgain.clear()
+            sync()
+            assertEquals("Last words", stored(one).subject, folder)
+            ms.delete(two)
+            sync()
+        }
+    }
+
+    @Test
+    fun `a draft edited and put in the Trash in Outlook between two rounds has its last words there, and those it is given as it is put back (#355)`() {
+        outlooks("p1")
+        ms.edit("p1", "Second words")
+        ms.move("p1", "F-TRASH")
+        sync()
+        assertEquals(emptyList(), listed())
+        assertEquals(listOf("Second words"), store.threads(acct, Place.TRASH, 10, null).map { it.subject })
+        assertNull(stored("p1").bodyFetched)
+        store.readForTest(stored("p1"), acct)
+        // Put back and edited once Drafts has been listed, as Archive is: the Trash's listing says it left.
+        ms.deliver(FakeMicrosoft.Msg("a1", "F-ARCHIVE", "Archived", Instant.parse("2026-12-02T00:00:00Z")))
+        var back = false
+        GraphSync(graph, store, email, arrived = {
+            if (!back) {
+                back = true
+                ms.move("p1", "F-DRAFTS")
+                ms.edit("p1", "Last words")
+            }
+        }).run()
+        assertTrue(back)
+        assertEquals(listOf("Last words"), listed())
+        assertNull(stored("p1").bodyFetched)
+        assertEquals(GraphSync.draftId(acct, json.valueToTree(ms.fields(ms.messages.getValue("p1")))), stored("p1").id)
+        val whole = stored("p1").id
+        sync()
+        assertEquals(whole, stored("p1").id)
+        assertEquals(emptyList(), store.threads(acct, Place.TRASH, 10, null).map { it.subject })
+    }
+
+    @Test
     fun `a copy let go to Outlook during a listing, then deleted there before its page, goes (#340)`() {
         outlooks("p1")
         save(1)
