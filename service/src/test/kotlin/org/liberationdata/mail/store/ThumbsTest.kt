@@ -272,7 +272,7 @@ class ThumbsTest {
         val zip = attachment("m3", 2000, "code.zip", "application/zip", byteArrayOf(1, 2, 3))
         val gone = attachment("m4", 4000, "gone.png", "image/png", null)
         val broken = attachment("m5", 500, "broken.jpg", "image/jpeg", byteArrayOf(1, 2, 3))
-        assertEquals(listOf(gone, pdf, zip, photo, broken), store.thumbsToMake(10).map { it.id })
+        assertEquals(listOf(gone, pdf, zip, photo, broken), store.thumbsToMake())
 
         // Stopped after the first batch of two: the newest two only.
         var batches = 0
@@ -290,7 +290,7 @@ class ThumbsTest {
         assertEquals(true, store.attachment(zip)!!.noThumb)
         assertEquals(true, store.attachment(broken)!!.noThumb)
         assertNull(store.attachment(broken)!!.thumbPath)
-        assertTrue(store.thumbsToMake(10).isEmpty())
+        assertTrue(store.thumbsToMake().isEmpty())
         // Once: nothing to do the next time.
         assertEquals(0, thumbs.backlog(pauseMillis = 0))
 
@@ -304,11 +304,28 @@ class ThumbsTest {
     }
 
     @Test
+    fun `the backlog passes over files deleted or tried after its list was read`() {
+        val newest = attachment("m1", 3000, "newest.jpg", "image/jpeg", Samples.picture(300, 200))
+        val tried = attachment("m2", 2000, "tried.jpg", "image/jpeg", Samples.picture(300, 200))
+        val oldest = attachment("m3", 1000, "oldest.jpg", "image/jpeg", Samples.picture(300, 200))
+        // Asked first once the list is read: the newest's message deleted, the next one tried meanwhile.
+        var asked = false
+        val stop = {
+            if (!asked) { asked = true; store.deleteMessages(listOf(Ids.message(acct, "m1"))); store.markNoThumb(tried) }
+            false
+        }
+        assertEquals(1, Thumbs(store, files).backlog(stop = stop, batch = 1, pauseMillis = 0))
+        assertNull(store.attachment(newest))
+        assertNull(store.attachment(tried)!!.thumbPath)
+        assertNotNull(store.attachment(oldest)!!.thumbPath)
+    }
+
+    @Test
     fun `an account signed out takes its thumbnails with it`() {
         val photo = attachment("m1", 1000, "photo.jpg", "image/jpeg", Samples.picture(300, 200))
         Thumbs(store, files).backlog(pauseMillis = 0)
         val thumb = store.attachment(photo)!!.thumbPath!!
         assertTrue(thumb in store.removeAccount(acct))
-        assertFalse(store.thumbsToMake(10).any())
+        assertFalse(store.thumbsToMake().any())
     }
 }

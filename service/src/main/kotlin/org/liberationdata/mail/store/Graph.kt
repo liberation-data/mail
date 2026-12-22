@@ -85,6 +85,10 @@ data class AccountNode(
  * is not written.
  */
 @NodeFragment(labels = ["Message"])
+// By sender within an account: a sender's mail found by index (the first-time sender check, GET /api/sender; a search
+// narrowed to senders), not by reading every message of the account (#298). Drivine's SQL on SQLite looks up only an
+// equality by an index, so both are asked as one (`{account: …, fromEmail: …}`).
+@RangeIndex(properties = ["account", "fromEmail"])
 data class MessageNode(
     @NodeId @Unique val id: String,
     /** Indexed for an account's counts (GET /api/sync/status), found by `{account: $a}`. */

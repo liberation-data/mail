@@ -1,0 +1,93 @@
+package org.liberationdata.mail.store
+
+import org.liberationdata.mail.gmail.GmailMessage
+import org.liberationdata.mail.gmail.Ids
+import org.liberationdata.mail.gmail.Mapping
+import java.nio.file.Files
+import java.nio.file.Path
+import java.sql.DriverManager
+import kotlin.io.path.ExperimentalPathApi
+import kotlin.io.path.deleteRecursively
+import kotlin.test.AfterTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertTrue
+
+/**
+ * What a mailbox ten times a heavy user's showed slow (#298, ScaleBench): reads that went through every message of an
+ * account where an index finds the few they want, and the passes over the whole store, which read every row for each
+ * batch. On SQLite, Drivine's SQL finds rows by an index for an equality only; SQLite's plan says SEARCH … USING INDEX
+ * for that, and SCAN for a read of every row (but of an UNWIND's list, a VIRTUAL TABLE, and of a co-routine's rows).
+ */
+class ScaleIndexesTest {
+    private val dir: Path = Files.createTempDirectory("scale-indexes")
+    private val acct = Ids.account("me@example.com")
+
+    @OptIn(ExperimentalPathApi::class)
+    @AfterTest
+    fun cleanup() = dir.deleteRecursively()
+
+    private fun MailStore.searchesBy(index: String, cypher: String, params: Map<String, Any?>, equalities: Int) {
+        val plan = planOf(cypher, params)
+        val line = plan.firstOrNull { it.trim().startsWith("SEARCH") && "USING INDEX drivine_ix2_${index}_" in it }
+        // Each property an equality matches is two of the index's columns (Drivine's type and value).
+        assertTrue(line != null && Regex("<expr>=\\?").findAll(line).count() == equalities, "$cypher\n${plan.joinToString("\n")}")
+        // A count reads its own subquery's rows (a co-routine's), which are those found.
+        val coroutines = plan.mapNotNull { Regex("CO-ROUTINE (\\w+)").find(it)?.groupValues?.get(1) }.toSet()
+        assertTrue(plan.none { it.trim().startsWith("SCAN") && "VIRTUAL TABLE" !in it && it.trim().removePrefix("SCAN ") !in coroutines }, "$cypher\n${plan.joinToString("\n")}")
+    }
+
+    @Test
+    fun `a sender's mail is found by the index on account and sender, never by every message of the account`() {
+        MailStore(dir.resolve("mail.db")).use { store ->
+            store.searchesBy("MessageaccountfromEmail", MailStore.SENT_BEFORE, mapOf("a" to acct, "e" to "ada@example.org", "b" to 5L), equalities = 4)
+            store.searchesBy("MessageaccountfromEmail", MailStore.newestMessageIdsCypher(bySender = true),
+                mapOf("accounts" to listOf(acct), "from" to listOf("ada@example.org", "bo@example.org"), "since" to 0L, "until" to 9L, "n" to 10), equalities = 4)
+        }
+    }
+
+    @Test
+    fun `a store from before the index on account and sender has it made as it opens`() {
+        val file = dir.resolve("mail.db")
+        MailStore(file).use { store ->
+            store.saveAccount(AccountNode(id = acct, provider = "gmail", email = "me@example.com"))
+            store.saveFetched(acct, listOf(
+                Mapping.parse(acct, GmailMessage("m1", "t1", listOf("INBOX"), null, 1000, 100, "text/plain", mapOf("from" to "Ada <ada@example.org>", "message-id" to "<m1@x>"))),
+                Mapping.parse(acct, GmailMessage("m2", "t1", listOf("INBOX", "SPAM"), null, 2000, 100, "text/plain", mapOf("from" to "Ada <ada@example.org>", "message-id" to "<m2@x>"))),
+                Mapping.parse(acct, GmailMessage("m3", "t2", listOf("INBOX"), null, 3000, 100, "text/plain", mapOf("from" to "Bo <bo@example.org>", "message-id" to "<m3@x>"))),
+            ))
+        }
+        // As a store an older Mail kept: no such index, and Drivine's own record of the schema without it.
+        DriverManager.getConnection("jdbc:sqlite:$file").use { c ->
+            c.createStatement().use { st ->
+                val names = st.executeQuery("SELECT name FROM sqlite_master WHERE type = 'index' AND name LIKE 'drivine_ix2_MessageaccountfromEmail_%'").use { rs ->
+                    generateSequence { if (rs.next()) rs.getString(1) else null }.toList()
+                }
+                assertEquals(1, names.size, "made by the schema: $names")
+                st.execute("DROP INDEX ${names.single()}")
+                assertEquals(1, st.executeUpdate("DELETE FROM drivine_schema WHERE label = 'Message' AND properties = '[\"account\",\"fromEmail\"]'"))
+            }
+        }
+        MailStore(file).use { store ->
+            store.searchesBy("MessageaccountfromEmail", MailStore.SENT_BEFORE, mapOf("a" to acct, "e" to "ada@example.org", "b" to 5L), equalities = 4)
+            // And what is asked of it is answered as before: Spam's aside, before the time given, the address in any case.
+            assertEquals(1, store.sentBefore(acct, "ADA@example.org", 5000))
+            assertEquals(0, store.sentBefore(acct, "ada@example.org", 1000))
+            assertEquals(listOf(Ids.message(acct, "m2"), Ids.message(acct, "m1")), store.newestMessageIds(listOf(acct), listOf("ada@example.org"), null, null, 10).map { it.first })
+            // Several senders: newest first across them, within the times.
+            assertEquals(listOf("m3", "m2", "m1").map { Ids.message(acct, it) }, store.newestMessageIds(listOf(acct), listOf("bo@example.org", "ada@example.org"), null, null, 10).map { it.first })
+            assertEquals(listOf("m2", "m1").map { Ids.message(acct, it) }, store.newestMessageIds(listOf(acct), listOf("bo@example.org", "ada@example.org"), null, 2500, 10).map { it.first })
+            // The limit is over all senders together, not each sender's.
+            assertEquals(listOf("m3", "m2").map { Ids.message(acct, it) }, store.newestMessageIds(listOf(acct), listOf("ada@example.org", "bo@example.org"), null, null, 2).map { it.first })
+        }
+    }
+
+    @Test
+    fun `the passes over an account's stored mail find its messages by the index on account, read once`() {
+        MailStore(dir.resolve("mail.db")).use { store ->
+            for (q in listOf(MailStore.STORED_WITH_MESSAGE_ID, MailStore.STORED_WITH_SUBJECT, MailStore.STORED_UNTHREADED)) {
+                store.searchesBy("Messageaccount", q, mapOf("a" to acct), equalities = 2)
+            }
+        }
+    }
+}

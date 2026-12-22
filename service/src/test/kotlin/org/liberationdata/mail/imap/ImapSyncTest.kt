@@ -375,7 +375,7 @@ class ImapSyncTest {
         assertEquals("Your order has shipped.", snippets["Shipped"])
         assertEquals("Preheader This week's news", snippets["Weekly"])
         // The HTML labelled text/plain is kept, searched and read as its words, not its markup.
-        val shipped = store.bodiesAfter(null, 10).single { it.subject == "Shipped" }
+        val shipped = store.bodies(store.bodyIds()).values.single { it.subject == "Shipped" }
         assertEquals("Your order has shipped.", shipped.text)
         assertEquals(false, shipped.plain)
     }

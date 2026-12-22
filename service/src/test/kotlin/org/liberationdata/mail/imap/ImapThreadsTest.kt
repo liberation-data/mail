@@ -200,6 +200,19 @@ class ImapThreadsTest {
     }
 
     @Test
+    fun `a stored pass leaves out a message deleted after its ids were read`() {
+        for (i in 1..4) append("INBOX", message("Answer about Sails", "s$i@example.com", headers = mapOf("In-Reply-To" to "<sails@example.org>")), at = 1_700_000_000_000 + i * 100_000)
+        sync()
+        store.clearConversationsForTest()
+        val last = store.held(acct).map { it.id }.max()
+        var asked = false
+        val stop = { if (!asked) { asked = true; store.deleteMessages(listOf(last)) }; false }
+        assertEquals(3, store.joinStoredConversations(acct, batch = 1, stop = stop))
+        assertEquals(3, conversations().size)
+        assertEquals(1, conversations().values.distinct().size)
+    }
+
+    @Test
     fun `a reply to a message not held, moved to a new conversation, stays out of its siblings' until Undo`() {
         append("INBOX", message("Answer about Oars", "o1@example.com", headers = mapOf("In-Reply-To" to "<oars@example.org>")), at = 1_700_000_100_000)
         append("INBOX", message("Answer about Oars", "o2@example.net", from = "Ben <ben@example.net>", headers = mapOf("In-Reply-To" to "<oars@example.org>")), at = 1_700_000_200_000)

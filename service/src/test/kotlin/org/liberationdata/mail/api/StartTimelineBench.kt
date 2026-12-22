@@ -156,13 +156,7 @@ class StartTimelineBench {
         }
         pass("filesToPreload $a") { store.filesToPreload(a, 0, 400) }
         if (index.fileCount() == 0L) pass("reindexFiles scan") {
-            var after: String? = null
-            while (true) {
-                val page = store.bodiesAfter(after, 500)
-                if (page.isEmpty()) break
-                store.attachmentsOf(page.map { it.id })
-                after = page.last().id
-            }
+            for (some in store.bodyIds().chunked(500)) store.attachmentsOf(store.bodies(some).keys)
         }
     }
 }

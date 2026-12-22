@@ -295,7 +295,7 @@ class MailSearchTest {
             MailStore.LISTED_FILES to "Attachmentaccount",
             MailStore.NEWEST_FILES to "Attachmentaccount",
             MailStore.newestMessageIdsCypher(false) to "Messageaccount",
-            MailStore.newestMessageIdsCypher(true) to "Messageaccount",
+            MailStore.newestMessageIdsCypher(true) to "MessageaccountfromEmail",
             MailStore.markedThreadsCypher(unread = true, flagged = false) to "Threadaccountmailbox",
             MailStore.markedThreadsCypher(unread = false, flagged = true) to "Threadaccountmailbox",
             MailStore.markedThreadsCypher(unread = true, flagged = true) to "Threadaccountmailbox",

@@ -289,6 +289,20 @@ tasks.withType<Test> {
 val memoryFlags = ((groovy.json.JsonSlurper().parse(file("../package.json")) as Map<String, Any>)
     .let { it["mailService"] as Map<String, Any> }.let { it["jvm"] as Map<String, Any> })["memory"] as List<String>
 
+// ScaleBench (#298) measures the service's memory: its test JVM gets the service's own flags, and glibc's arenas bounded
+// as the desktop app bounds them (docs/DESKTOP.md). Only when it is asked for, so the normal run is as it was.
+if (System.getenv("MAIL_SCALE_BENCH") != null || System.getenv("MAIL_SCALE_BENCH_KEEP") != null) {
+    tasks.withType<Test> {
+        // The heap's bounds as Test's own settings, which would otherwise stand (512 MB at most).
+        memoryFlags.firstOrNull { it.startsWith("-Xmx") }?.let { maxHeapSize = it.removePrefix("-Xmx") }
+        memoryFlags.firstOrNull { it.startsWith("-Xms") }?.let { minHeapSize = it.removePrefix("-Xms") }
+        jvmArgs(memoryFlags.filterNot { it.startsWith("-Xmx") || it.startsWith("-Xms") })
+        environment("MALLOC_ARENA_MAX", "2")
+        // A run of a mailbox this big takes longer than any test: its output as it goes.
+        testLogging.showStandardStreams = true
+    }
+}
+
 application {
     mainClass.set("org.liberationdata.mail.MainKt")
     applicationDefaultJvmArgs = memoryFlags + listOf("--enable-native-access=ALL-UNNAMED", "-Djava.awt.headless=true")

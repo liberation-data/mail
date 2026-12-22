@@ -872,21 +872,26 @@ class MailStore(private val file: Path) : AutoCloseable {
      * Ends between batches once [stop] says so, the rest not done.
      */
     fun joinStoredConversations(account: String, batch: Int = 500, stop: () -> Boolean = { false }): Int {
-        var after = ""
         var n = 0
-        while (true) {
+        for (some in passIds(STORED_WITH_MESSAGE_ID, mapOf("a" to account)).chunked(batch)) {
             if (stop()) return n
-            val nodes = pm.query(
-                QuerySpecification.withStatement(
-                    "MATCH (m:Message) WHERE m.account = \$a AND m.messageId IS NOT NULL AND m.id > \$after RETURN properties(m) ORDER BY m.id LIMIT \$n",
-                ).bind(mapOf("a" to account, "after" to after, "n" to batch)).transform(MessageNode::class.java),
-            )
-            if (nodes.isEmpty()) return n
-            transaction { joinConversations(nodes) }
+            // Read again: one deleted since the ids were is left out.
+            val nodes = messages(some).filter { it.messageId != null }.sortedBy { it.id }
+            if (nodes.isNotEmpty()) transaction { joinConversations(nodes) }
             n += nodes.size
-            after = nodes.last().id
         }
+        return n
     }
+
+    /**
+     * The ids [cypher] gives (it returns one id a row), in order: what a pass over the whole store goes through, a batch
+     * at a time, each batch read by id. On SQLite, Drivine's SQL finds rows by an index for an equality only, never for a
+     * range or an order (#298): a pass that asked for each batch as `id > $after ORDER BY id LIMIT n` read and sorted
+     * every row it might take, every batch, and took time as the square of the mailbox (a minute and a half for an account
+     * of 120,000 messages). The ids read once, and each batch by them, read each row once or twice.
+     */
+    private fun passIds(cypher: String, params: Map<String, Any?> = emptyMap()): List<String> =
+        pm.query(QuerySpecification.withStatement(cypher).bind(params).transform(String::class.java)).sorted()
 
     /**
      * The one fallback of threads from headers, JWZ's: a reply whose mail app sent no In-Reply-To or References
@@ -938,39 +943,20 @@ class MailStore(private val file: Path) : AutoCloseable {
      * before. Gives the count of replies looked at. Ends between batches once [stop] says so, the rest not done.
      */
     fun joinStoredSubjects(account: String, batch: Int = 500, stop: () -> Boolean = { false }): Int {
-        var after = ""
-        while (true) {
+        for (some in passIds(STORED_WITH_SUBJECT, mapOf("a" to account)).chunked(batch)) {
             if (stop()) return 0
-            val rows = pm.query(
-                QuerySpecification.withStatement(
-                    "MATCH (m:Message) WHERE m.account = \$a AND m.subject IS NOT NULL AND m.id > \$after RETURN {a: m.id, b: m.subject} ORDER BY m.id LIMIT \$n",
-                ).bind(mapOf("a" to account, "after" to after, "n" to batch)).transform(Map::class.java),
-            )
-            if (rows.isEmpty()) break
-            val keys = rows.mapNotNull { r -> Subjects.key(r["b"] as String)?.let { mapOf("m" to r["a"], "k" to it) } }
+            val keys = messages(some).mapNotNull { m -> m.subject?.let(Subjects::key)?.let { mapOf("m" to m.id, "k" to it) } }
             if (keys.isNotEmpty()) transaction { exec("UNWIND \$rows AS r MATCH (m:Message {id: r.m}) SET m.subjectKey = r.k", mapOf("rows" to keys)) }
-            after = rows.last()["a"] as String
         }
         // With every key set, each reply finds what it answers whatever batch that was in.
-        after = ""
         var n = 0
-        while (true) {
+        for (some in passIds(STORED_UNTHREADED, mapOf("a" to account)).chunked(batch)) {
             if (stop()) return n
-            val nodes = pm.query(
-                QuerySpecification.withStatement(
-                    """
-                    MATCH (m:Message) WHERE m.account = ${'$'}a AND m.subjectKey IS NOT NULL AND m.idsRead = true
-                      AND m.inReplyTo IS NULL AND m.id > ${'$'}after
-                    RETURN properties(m) ORDER BY m.id LIMIT ${'$'}n
-                    """.trimIndent(),
-                ).bind(mapOf("a" to account, "after" to after, "n" to batch)).transform(MessageNode::class.java),
-            )
-            if (nodes.isEmpty()) return n
-            val replies = nodes.filter(Subjects::headerless)
+            val replies = messages(some).filter { it.subjectKey != null && it.idsRead == true && it.inReplyTo == null && Subjects.headerless(it) }.sortedBy { it.id }
             if (replies.isNotEmpty()) transaction { joinBySubject(replies) }
             n += replies.size
-            after = nodes.last().id
         }
+        return n
     }
 
     /**
@@ -1064,6 +1050,10 @@ class MailStore(private val file: Path) : AutoCloseable {
 
     private fun ids(cypher: String, batch: List<String>): List<String> =
         pm.query(QuerySpecification.withStatement(cypher).bind(mapOf("ids" to batch)).transform(String::class.java))
+
+    /** A read as given, its rows as maps: for tests and benches that look at the store as Mail doesn't (ScaleBench). */
+    internal fun rowsForTest(cypher: String, params: Map<String, Any?> = emptyMap()): List<Map<*, *>> =
+        pm.query(QuerySpecification.withStatement(cypher).bind(params).transform(Map::class.java))
 
     /** Runs a change as given, for tests that need the store in a state Mail never writes (a damaged node). */
     internal fun execForTest(cypher: String, params: Map<String, Any?> = emptyMap()) = transaction { exec(cypher, params) }
@@ -1649,10 +1639,7 @@ class MailStore(private val file: Path) : AutoCloseable {
      * a first-time sender, whose name the app checks more closely (the app's senderCheck.ts). Mail the sender got into
      * Spam is no acquaintance, or one harmless-looking message there would vouch for the next.
      */
-    fun sentBefore(account: String, email: String, before: Long): Long = count(
-        "MATCH (m:Message) WHERE m.account = \$a AND m.fromEmail = \$e AND m.at < \$b AND NOT 'SPAM' IN coalesce(m.labelIds, []) RETURN count(m)",
-        mapOf("a" to account, "e" to email.lowercase(), "b" to before),
-    )
+    fun sentBefore(account: String, email: String, before: Long): Long = count(SENT_BEFORE, mapOf("a" to account, "e" to email.lowercase(), "b" to before))
 
     /**
      * The ids of [accounts]' newest messages, each with its thread's, by time and then id: those from [from] (addresses;
@@ -1830,29 +1817,18 @@ class MailStore(private val file: Path) : AutoCloseable {
         }
     }
 
-    /** Every body, [limit] at a time after [after] (a body id), by id: for building the search index again. */
-    fun bodiesAfter(after: String?, limit: Int): List<BodyNode> = pm.query(
-        QuerySpecification.withStatement(
-            "MATCH (b:Body) WHERE b.id > \$after RETURN properties(b) ORDER BY b.id LIMIT \$n",
-        ).bind(mapOf("after" to (after ?: ""), "n" to limit)).transform(BodyNode::class.java),
-    )
+    /** Every body's id, in order: for building the search index again, a batch at a time by [bodies] ([passIds]). */
+    fun bodyIds(): List<String> = passIds("MATCH (b:Body) RETURN b.id")
 
-    /** Messages whose snippet holds a `<`, [limit] at a time after [after] (a message id), by id: see [SnippetRepair]. */
-    fun snippetsWithBracket(after: String?, limit: Int): List<MessageNode> = pm.query(
-        QuerySpecification.withStatement(
-            "MATCH (m:Message) WHERE m.id > \$after AND m.snippet CONTAINS '<' RETURN properties(m) ORDER BY m.id LIMIT \$n",
-        ).bind(mapOf("after" to (after ?: ""), "n" to limit)).transform(MessageNode::class.java),
-    )
+    /** The ids of the messages whose snippet holds a `<`, in order: see [SnippetRepair]. */
+    fun snippetIdsWithBracket(): List<String> = passIds("MATCH (m:Message) WHERE m.snippet CONTAINS '<' RETURN m.id")
 
     /**
-     * Bodies kept from a text/plain part with a `<` near its start (one that may be HTML, after spaces or a blank line),
-     * [limit] at a time after [after], by id.
+     * The ids of the bodies kept from a text/plain part with a `<` near its start (one that may be HTML, after spaces or
+     * a blank line), in order: see [SnippetRepair].
      */
-    fun plainBodiesStartingWithBracket(after: String?, limit: Int): List<BodyNode> = pm.query(
-        QuerySpecification.withStatement(
-            "MATCH (b:Body) WHERE b.id > \$after AND b.plain = true AND left(b.text, 64) CONTAINS '<' RETURN properties(b) ORDER BY b.id LIMIT \$n",
-        ).bind(mapOf("after" to (after ?: ""), "n" to limit)).transform(BodyNode::class.java),
-    )
+    fun plainBodyIdsStartingWithBracket(): List<String> =
+        passIds("MATCH (b:Body) WHERE b.plain = true AND left(b.text, 64) CONTAINS '<' RETURN b.id")
 
     /** Bodies saved again as they are given (their messages and threads unchanged): see [SnippetRepair]. */
     fun saveBodies(bodies: List<BodyNode>) {
@@ -1922,16 +1898,20 @@ class MailStore(private val file: Path) : AutoCloseable {
     }
 
     /**
-     * Files on disk with no thumbnail tried yet, newest first: the thumbnail backlog ([Thumbs.backlog]), for files
-     * kept before thumbnails were made. Every kind of file, so the backlog passes those that can have none too.
+     * The ids of the files on disk with no thumbnail tried yet, newest first: the thumbnail backlog ([Thumbs.backlog]),
+     * for files kept before thumbnails were made. Every kind of file, so the backlog passes those that can have none too.
      */
-    fun thumbsToMake(limit: Int): List<AttachmentNode> = pm.query(
+    fun thumbsToMake(): List<String> = pm.query(
         QuerySpecification.withStatement(
-            """
-            MATCH (a:Attachment) WHERE a.localPath IS NOT NULL AND a.thumbPath IS NULL AND a.noThumb IS NULL
-            RETURN properties(a) ORDER BY a.at DESC LIMIT ${'$'}n
-            """.trimIndent(),
-        ).bind(mapOf("n" to limit)).transform(AttachmentNode::class.java),
+            "MATCH (a:Attachment) WHERE a.localPath IS NOT NULL AND a.thumbPath IS NULL AND a.noThumb IS NULL RETURN {a: a.id, b: a.at}",
+        ).transform(Map::class.java),
+    // Ordered here, as [passIds]: read once, not a batch at a time (#298).
+    ).sortedWith(compareByDescending<Map<*, *>> { (it["b"] as Number?)?.toLong() ?: Long.MIN_VALUE }.thenBy { it["a"] as String }).map { it["a"] as String }
+
+    /** The attachments of these ids that are still there, in no order. */
+    fun attachments(ids: Collection<String>): List<AttachmentNode> = if (ids.isEmpty()) emptyList() else pm.query(
+        QuerySpecification.withStatement("UNWIND \$ids AS id MATCH (a:Attachment {id: id}) RETURN properties(a)")
+            .bind(mapOf("ids" to ids.toList())).transform(AttachmentNode::class.java),
     )
 
     /** Attachments of messages since [since] (epoch millis) with no file yet, newest first: what to fetch ahead. */
@@ -2041,6 +2021,14 @@ class MailStore(private val file: Path) : AutoCloseable {
 
         private const val DEPARTED_KEPT = 5_000
 
+        /** The passes over an account's stored mail ([passIds]): messages with a Message-ID ([joinStoredConversations]). */
+        internal const val STORED_WITH_MESSAGE_ID = "MATCH (m:Message) WHERE m.account = \$a AND m.messageId IS NOT NULL RETURN m.id"
+        /** Messages with a subject, to key ([joinStoredSubjects]). */
+        internal const val STORED_WITH_SUBJECT = "MATCH (m:Message) WHERE m.account = \$a AND m.subject IS NOT NULL RETURN m.id"
+        /** Keyed messages with their threading headers read and no In-Reply-To: those a subject may join ([joinStoredSubjects]). */
+        internal const val STORED_UNTHREADED =
+            "MATCH (m:Message) WHERE m.account = \$a AND m.subjectKey IS NOT NULL AND m.idsRead = true AND m.inReplyTo IS NULL RETURN m.id"
+
         /** The threads of each conversation in `$ids` that another thread names: `{a: conversation, b: thread}`. */
         internal const val MEMBERS_BY_CONVERSATION = "UNWIND \$ids AS id MATCH (t:Thread {conversation: id}) RETURN {a: id, b: t.id}"
         /** Messages by subject key, each `$rows` row's key within its times: `{k, lo, hi}` ([joinBySubject]). */
@@ -2074,10 +2062,18 @@ class MailStore(private val file: Path) : AutoCloseable {
             "UNWIND \$accounts AS account MATCH (a:Attachment {account: account}) WHERE a.listed = true " +
                 "AND (a.at < \$at OR (a.at = \$at AND a.id < \$id)) RETURN properties(a) ORDER BY a.at DESC, a.id DESC LIMIT \$n"
 
-        /** [newestMessageIds], [bySender] or anyone's. */
+        /**
+         * [newestMessageIds], [bySender] or anyone's. By sender, each account and sender is its own row, found by the index
+         * on both: an `IN` a list goes by none, and read every message of the account (#298).
+         */
         internal fun newestMessageIdsCypher(bySender: Boolean) =
-            "UNWIND \$accounts AS account MATCH (m:Message {account: account}) WHERE m.at >= \$since AND m.at < \$until" +
-                "${if (bySender) " AND m.fromEmail IN \$from" else ""} RETURN {a: m.id, b: m.threadId} ORDER BY m.at DESC, m.id DESC LIMIT \$n"
+            (if (bySender) "UNWIND \$accounts AS account UNWIND \$from AS sender MATCH (m:Message {account: account, fromEmail: sender})"
+            else "UNWIND \$accounts AS account MATCH (m:Message {account: account})") +
+                " WHERE m.at >= \$since AND m.at < \$until RETURN {a: m.id, b: m.threadId} ORDER BY m.at DESC, m.id DESC LIMIT \$n"
+
+        /** [sentBefore]: by the index on account and sender. */
+        internal const val SENT_BEFORE =
+            "MATCH (m:Message {account: \$a, fromEmail: \$e}) WHERE m.at < \$b AND NOT 'SPAM' IN coalesce(m.labelIds, []) RETURN count(m)"
 
         /** [newestFiles]. */
         internal const val NEWEST_FILES =
