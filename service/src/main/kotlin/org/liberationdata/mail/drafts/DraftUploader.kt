@@ -189,7 +189,7 @@ class DraftUploader(
                 // Compose hasn't read the Bcc of the one it was opened from yet (#254): adopting now would find none
                 // kept, and the copy would be a second draft. Neither until it has, while that one is still here.
                 // Nor while a file of it is still to come from there (#157): taken over, its message goes from here, and its files.
-                if ((d.awaitsFiles || !d.bccFrom.isNullOrEmpty()) && store.messages(listOf(d.adopt)).isNotEmpty()) continue
+                if ((awaits(d) || !d.bccFrom.isNullOrEmpty()) && store.messages(listOf(d.adopt)).isNotEmpty()) continue
                 if (waiting(d.id, now, all) == null) {
                     later(failures.getValue(d.id).at)
                     continue
@@ -291,6 +291,12 @@ class DraftUploader(
     /** Whether the account's Drafts can hold [d], its files too. */
     private fun fits(d: DraftNode): Boolean = d.attachments.isEmpty() ||
         (server.filesLimit?.let { it > 0 && filesSize(d) <= it } != false && refusedFor[d.id] != d.attachments)
+
+    /**
+     * Whether a file of [d] isn't here: still to come ([DraftNode.awaitsFiles]), or let go of since, nothing having named it
+     * for a day (its window left as it opened). Compose fetches it from the one made elsewhere, so that one isn't taken over yet.
+     */
+    private fun awaits(d: DraftNode): Boolean = d.awaitsFiles || (d.tookFiles == true && store.outgoing(d.attachments).size < d.attachments.distinct().size)
 
     private fun large(d: DraftNode) = d.attachments.isNotEmpty() && filesSize(d) >= LARGE
 
@@ -502,13 +508,13 @@ class DraftUploader(
      * it isn't asked again and is copied as any other.
      */
     private fun adopt(id: String): Unit = lock.withLock {
-        val d = mine(id)?.takeIf { it.adopt != null && store.draftCopy(id, account) == null && (!it.awaitsFiles || store.messages(listOf(it.adopt)).isEmpty()) } ?: return
+        val d = mine(id)?.takeIf { it.adopt != null && store.draftCopy(id, account) == null && (!awaits(it) || store.messages(listOf(it.adopt)).isEmpty()) } ?: return
         val m = store.messages(listOf(d.adopt!!)).firstOrNull()?.takeIf { it.account == account && Gmail.DRAFT in it.labelIds.orEmpty() && copyHoldsAll(it, d) }
         // Its Bcc, read from the server as it isn't stored (#254): each of them must still be one this draft goes to.
         val h = m?.takeIf { bccHeld(it, d) }?.let { server.adopt(it) }
         val adopted = store.transaction {
             // As it is now: gone, or its From or an address changed, while the server was asked.
-            val now = mine(id)?.takeIf { store.draftCopy(id, account) == null && (m == null || !it.awaitsFiles) } ?: return@transaction false
+            val now = mine(id)?.takeIf { store.draftCopy(id, account) == null && (m == null || !awaits(it)) } ?: return@transaction false
             val none = DraftCopyNode(DraftCopyNode.idOf(id, account), id, account)
             val ours = m != null && h != null && copyHoldsAll(m, now)
             store.saveDraftCopy(if (ours) none.copy(messageId = h!!.messageId, serverId = h.id, serverMessage = h.message) else none)
@@ -549,9 +555,14 @@ class DraftUploader(
         }
     }
 
-    /** Whether [m] has files, all of them ones Compose lists, and [d] took them ([DraftNode.tookFiles]) and can be copied with those it has now. */
+    /**
+     * Whether [m] has files, all of them ones Compose lists, and [d] took them ([DraftNode.tookFiles]) and can be copied with those it has now. Never where copies hold no files (Microsoft): replaced there, the copy would keep one the person took off.
+     * Nor one with words Compose didn't show ([org.liberationdata.mail.store.BodyNode.textApart]), or that may have: they would go with it.
+     */
     private fun filesHeld(m: MessageNode, d: DraftNode): Boolean =
-        m.hasAttachments == true && d.tookFiles == true && fits(d) && store.attachmentsOf(listOf(m.id))[m.id].orEmpty().all { it.listed == true && it.inline != true }
+        m.hasAttachments == true && d.tookFiles == true && server.filesLimit != 0L && fits(d) &&
+            store.bodies(listOf(m.id))[m.id].let { it?.htmlFile == null || it.textApart == false } &&
+            store.attachmentsOf(listOf(m.id))[m.id].orEmpty().all { it.listed == true && it.inline != true }
 
     /** [address], to compare: googlemail.com is gmail.com's other name, and Google may give either for one mailbox. */
     private fun mailbox(address: String) = address.lowercase().let { if (it.endsWith("@googlemail.com")) it.substringBeforeLast('@') + "@gmail.com" else it }

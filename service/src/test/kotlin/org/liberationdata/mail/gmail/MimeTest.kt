@@ -130,6 +130,35 @@ class MimeTest {
     }
 
     @Test
+    fun `plain text beside the HTML, not another form of it, is told apart, from Gmail and IMAP alike (#157)`() {
+        val html = "text/html" to "<p>Hi</p>"
+        fun mixed(vararg parts: Pair<String, String>) = "multipart/mixed" to parts.toList()
+        val both = "multipart/alternative" to listOf("text/plain" to "Hi", html)
+        for ((parts, apart) in listOf(
+            mixed(html, "text/plain" to "Sent with a footer") to true,
+            mixed(html, "text/plain" to "\r\n ") to false,
+            mixed("text/plain" to "Hi", "text/plain" to "More") to false,
+            both to false,
+        )) {
+            val gmail = Parts.part("", parts.first, parts = parts.second.mapIndexed { i, (type, data) -> Parts.part("$i", type, data = data) })
+            assertEquals(apart, Mime.walk(Parts.tree(gmail)).textApart, "$parts")
+            val body = jakarta.mail.internet.MimeMultipart(parts.first.substringAfter('/'))
+            for ((type, data) in parts.second) body.addBodyPart(jakarta.mail.internet.MimeBodyPart().apply { setContent(data, type); setHeader("Content-Type", type) })
+            val imap = jakarta.mail.internet.MimeMessage(jakarta.mail.Session.getInstance(java.util.Properties())).apply { setContent(body); saveChanges() }
+            assertEquals(apart, MimeParts.walk(imap).textApart, "$parts")
+        }
+        // The usual draft with a file: its text in both forms, in one part of it.
+        val usual = Parts.part("", "multipart/mixed", parts = listOf(
+            Parts.part("0", "multipart/alternative", parts = listOf(Parts.part("0.0", "text/plain", data = "Hi"), Parts.part("0.1", "text/html", data = "<p>Hi</p>"))),
+            Parts.part("1", "application/pdf", filename = "plan.pdf", attachmentId = "A", size = 5),
+        ))
+        assertEquals(false, Mime.walk(Parts.tree(usual)).textApart)
+        // Large, its HTML or its text still to be fetched: told all the same.
+        val large = Parts.part("", "multipart/mixed", parts = listOf(Parts.part("0", "text/html", attachmentId = "H", size = 9), Parts.part("1", "text/plain", attachmentId = "T", size = 9)))
+        assertEquals(true, Mime.walk(Parts.tree(large)).textApart)
+    }
+
+    @Test
     fun `an unnamed file gets a name from its type`() {
         val c = Mime.walk(Parts.tree(Parts.part("", "multipart/mixed", parts = listOf(Parts.part("0", "text/plain", data = "x"), Parts.part("1", "image/png", attachmentId = "A", size = 5)))))
         assertEquals("image.png", c.attachments.single().name)

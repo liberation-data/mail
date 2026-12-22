@@ -1062,7 +1062,7 @@ class DraftUploaderTest {
     }
 
     /** A draft made elsewhere with files [names], on the server as `w1`; [inline]: a picture its text shows, too. */
-    private fun withFiles(vararg names: String, inline: Boolean = false, type: String = "multipart/mixed"): MessageNode {
+    private fun withFiles(vararg names: String, inline: Boolean = false, type: String = "multipart/mixed", html: Boolean = false, textApart: Boolean? = false): MessageNode {
         val made = GmailMessage("w1", "gt-w1", listOf("DRAFT"), "s", 1000, 100, type, mapOf("from" to "me@example.com", "to" to "tess@example.com", "subject" to "From the web", "message-id" to "<w1@example.com>"))
         store.saveFetched(acct, listOf(Mapping.parse(acct, made)))
         copies["w1"] = "Message-ID: <w1@example.com>"
@@ -1070,7 +1070,7 @@ class DraftUploaderTest {
         val m = store.messages(listOf(Ids.message(acct, "w1"))).single()
         val files = names.map { org.liberationdata.mail.store.AttachmentNode(id = "${m.id}:$it", messageId = m.id, threadId = m.threadId, account = acct, name = it, mimeType = "application/pdf", size = 100, inline = false, listed = true) } +
             listOfNotNull(if (inline) org.liberationdata.mail.store.AttachmentNode(id = "${m.id}:logo", messageId = m.id, threadId = m.threadId, account = acct, name = "logo.png", mimeType = "image/png", size = 100, inline = true, listed = false) else null)
-        store.saveContent(listOf(MailStore.Content(m.id, m.threadId, BodyNode(m.id, m.threadId, acct, 1000, m.subject, "me", "Hi", true), files)))
+        store.saveContent(listOf(MailStore.Content(m.id, m.threadId, BodyNode(m.id, m.threadId, acct, 1000, m.subject, "me", "Hi", true, htmlFile = if (html) "w1.html" else null, textApart = textApart), files)))
         return store.messages(listOf(m.id)).single()
     }
 
@@ -1113,6 +1113,21 @@ class DraftUploaderTest {
     }
 
     @Test
+    fun `a draft made elsewhere with files is left there when it has words its HTML doesn't show, or may have (#157)`() {
+        limit = 10_000
+        file("plan.pdf", 100)
+        for ((n, apart) in listOf(true, null, false).withIndex()) {
+            val m = withFiles("plan.pdf", html = true, textApart = apart)
+            openedWith(m, n + 1L, "plan.pdf")
+            filing.round()
+            assertEquals(if (apart == false) DraftNode.TAKEN else DraftNode.LEFT, store.draft(id)!!.adopted, "$apart")
+            assertEquals(apart != false, store.messages(listOf(m.id)).isNotEmpty(), "$apart")
+            store.draftCopy(id, acct)?.let { store.updateDraftCopy(it) { null } }
+            calls.clear()
+        }
+    }
+
+    @Test
     fun `a file the person took off a draft made elsewhere doesn't keep it from being taken over (#157)`() {
         limit = 10_000
         val m = withFiles("plan.pdf")
@@ -1139,6 +1154,64 @@ class DraftUploaderTest {
             assertFalse("adopt" in calls, case)
             assertTrue("w1" in copies, case)
         }
+    }
+
+    @Test
+    fun `a draft made elsewhere isn't taken over while a file taken from it is here no more, as it is fetched from there again (#157)`() {
+        limit = 10_000
+        val m = withFiles("plan.pdf")
+        openedWith(m, 1, "plan.pdf")
+        filing.round(all = true)
+        assertEquals(emptyList(), calls)
+        assertEquals(1, store.messages(listOf(m.id)).size)
+        file("plan.pdf", 100)
+        filing.round()
+        assertEquals(listOf("adopt", "replace"), calls)
+    }
+
+    @Test
+    fun `a draft made elsewhere, discarded before it was taken over and undone after a restart, is still taken over with its files (#157)`() {
+        limit = 10_000
+        file("plan.pdf", 100)
+        val m = withFiles("plan.pdf")
+        openedWith(m, 1, "received:${m.id}:plan.pdf")
+        filing.round()
+        store.removeDraft(id, DraftTombstoneNode.DISCARDED)
+        filing.round()
+        assertTrue("w1" in copies)
+        // The page no longer says so: the service doesn't give it back.
+        openedWith(m, 2, "plan.pdf", took = null)
+        filing.round()
+        assertEquals(listOf("adopt", "replace"), calls)
+        assertEquals(DraftNode.TAKEN, store.draft(id)!!.adopted)
+    }
+
+    @Test
+    fun `a draft made elsewhere goes on another account with its files, and is left where it was (#157)`() {
+        limit = 10_000
+        file("plan.pdf", 100)
+        val other = "gmail:other@example.com"
+        store.saveAccount(AccountNode(id = other, provider = "gmail", email = "other@example.com"))
+        val m = withFiles("plan.pdf")
+        openedWith(m, 1, "received:${m.id}:plan.pdf")
+        store.saveDraftIfNewer(store.draft(id)!!.copy(rev = 2, account = other, attachments = listOf("plan.pdf")))
+        val there = DraftUploader(other, store, server, log = { logged += it }, clock = { now }, filesOf = { ids -> store.outgoing(ids).map { org.liberationdata.mail.gmail.OutgoingFile(it.name, it.type, null, it.size, it.sha256, dir.resolve(it.id)) } })
+        filing.round()
+        there.round()
+        assertEquals(listOf("create"), calls)
+        assertTrue("w1" in copies)
+        assertEquals(1, store.messages(listOf(m.id)).size)
+        assertTrue("filename=\"plan.pdf\"" in copies.getValue(copy(other)!!.serverId!!))
+    }
+
+    @Test
+    fun `where copies hold no files (Microsoft), a draft made elsewhere with files is left there, though they were all taken off here (#157)`() {
+        limit = 0
+        openedWith(withFiles("plan.pdf"), 1)
+        filing.round()
+        assertFalse("adopt" in calls, "replaced in place, it would keep the file the person took off")
+        assertEquals(DraftNode.LEFT, store.draft(id)!!.adopted)
+        assertTrue("w1" in copies)
     }
 
     @Test

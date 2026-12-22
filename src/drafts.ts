@@ -288,7 +288,7 @@ export function isDraft(v: unknown): v is Draft {
     isString(d.kind) && DRAFT_KINDS.includes(d.kind) && isString(d.route) && isStringOrNull(d.threadId) &&
     isStringOrNull(d.inReplyTo) && isString(d.to) && isString(d.cc) && isString(d.bcc) && isString(d.subject) &&
     isString(d.html) && Array.isArray(d.attachments) && d.attachments.every(isString) && isStringOrNull(d.sendId) &&
-    typeof d.open === 'boolean' && Number.isFinite(d.modifiedAt) && (d.server === undefined || isStringOrNull(d.server)) &&
+    typeof d.open === 'boolean' && Number.isFinite(d.modifiedAt) && (d.server === undefined || isStringOrNull(d.server)) && (d.serverFiles === undefined || typeof d.serverFiles === 'boolean') &&
     (d.fromAddress === undefined || isStringOrNull(d.fromAddress)) && (d.bccFrom === undefined || isStringOrNull(d.bccFrom)) && (d.adopt === undefined || isStringOrNull(d.adopt)) && (d.openedFrom === undefined || isStringOrNull(d.openedFrom))
   )
 }

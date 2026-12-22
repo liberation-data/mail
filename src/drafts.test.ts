@@ -1259,6 +1259,7 @@ describe('drafts: made elsewhere (#43)', () => {
     expect(isDraft({ ...d, server: 'gmail:me@example.com:m:web1' })).toBe(true)
     expect(isDraft({ ...d, server: null })).toBe(true)
     expect(isDraft({ ...d, server: 7 })).toBe(false)
+    expect([isDraft({ ...d, serverFiles: true }), isDraft({ ...d, serverFiles: 'yes' })]).toEqual([true, false])
     // A listed draft's `adopt`, copied with it into a save (#260): text or nothing, else the service refuses the save.
     expect(isDraft({ ...d, adopt: 'gmail:me@example.com:m:web1' })).toBe(true)
     expect(isDraft({ ...d, adopt: null })).toBe(true)

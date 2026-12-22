@@ -2145,7 +2145,7 @@ describe('a draft made elsewhere, opened', () => {
     expect(held()).toMatchObject({ body: 'Yes', loaded: true, written: { answers: { id: 'new', thread: 't-new' } } })
     // The service away: opened as it is here.
     down = true
-    await loadDraft('t-reply', f)
+    expect(await loadDraft('t-reply', f)).toBe(true)
     expect(held()).toMatchObject({ body: 'Yes', loaded: true })
     mergeThreads([], ['t-reply'])
   })
@@ -2169,6 +2169,8 @@ describe('a draft made elsewhere, opened', () => {
     mergeThreads(toThreads([page(false)]).threads)
     expect(await loadDraft('t-files', f)).toBe(false)
     expect(held().attachments).toBeUndefined()
+    // Again, the service still away: read already, but its files still not known.
+    expect(await loadDraft('t-files', f)).toBe(false)
     downOnceRead = false
     // Tried again: told again by the service, which knows them now.
     expect(await loadDraft('t-files', f)).toBe(true)

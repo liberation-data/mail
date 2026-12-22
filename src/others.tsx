@@ -25,7 +25,7 @@ import { AddressField } from './addressField'
 import { entryEnd, noOneWords, notAddressWords, readField, recipients } from './addresses'
 import { fieldShown } from './people'
 import { AttachedFiles, DropSign, focusFile, useFileDrop } from './attachedFiles'
-import { droppedFiles, limitWords, pastedFiles, pastedName, sendFiles } from './sendFiles'
+import { droppedFiles, limitWords, MOST_FILES, pastedFiles, pastedName, sendFiles } from './sendFiles'
 import type { Row } from './sendFiles'
 import { openQuickLook } from './quickLook'
 import { playSound } from './sounds'
@@ -777,7 +777,8 @@ export function Compose() {
         finished.current = true
         // Left as it opened: no draft, so a forwarded file on its way isn't wanted.
         if (!changed.current) {
-          if (asksVersion.current) toast.show({ message: 'Not sent. The message is in Drafts.' })
+          // A draft made elsewhere is in Drafts still; a forward left so isn't, so nothing is said of it.
+          if (asksVersion.current || (elsewhere && waits.current)) toast.show({ message: 'Not sent. The message is in Drafts.' })
           if (drafts.get(draftId.current)) void drafts.remove(draftId.current)
           return sendFiles.drop(draftId.current)
         }
@@ -1066,7 +1067,9 @@ export function Compose() {
         }
         setWaiting(false)
         if (!filesKnown) return refuse('Not sent. This draft was changed on another device, and Mail couldn’t find out what files are on it now. Try again in a moment.')
-        const here = latest && messageHolding(latest.id)?.message.loaded !== false && messageHolding(latest.id) ? latest.id : null
+        const newest = latest && messageHolding(latest.id)?.message
+        // One with more files than a message can have can't be opened here (mailWindow.tsx).
+        const here = newest && newest.loaded !== false && (newest.attachments?.length ?? 0) <= MOST_FILES ? latest.id : null
         if (here && !changed.current) {
           openLatest(here)
           return refuse('Not sent. This draft was changed on another device. Check who it goes to, then send.')

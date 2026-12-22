@@ -26,18 +26,22 @@ object MimeParts {
         val htmls = mutableListOf<String>()
         val files = mutableListOf<MimeAttachment>()
 
-        fun visit(part: Part, id: String) {
+        var apart = false
+
+        fun visit(part: Part, id: String, within: String?) {
             val mime = baseType(part)
             if (mime.startsWith("multipart/")) {
                 val mp = part.content as? Multipart ?: return
-                for (i in 0 until mp.count) visit(mp.getBodyPart(i), if (id.isEmpty()) "$i" else "$id.$i")
+                for (i in 0 until mp.count) visit(mp.getBodyPart(i), if (id.isEmpty()) "$i" else "$id.$i", mime)
                 return
             }
             val disposition = runCatching { part.disposition }.getOrNull()?.lowercase(Locale.ROOT)
             val name = runCatching { part.fileName }.getOrNull()?.let { Mime.fileName(it, null, null) }
             val isText = mime == "text/plain" || mime == "text/html"
             if (isText && disposition != Part.ATTACHMENT && name == null) {
-                (if (mime == "text/html") htmls else texts) += Mime.bodyText(bytes(part), mime == "text/html", runCatching { part.contentType }.getOrNull())
+                val data = bytes(part)
+                if (Mime.isApart(mime, within, data)) apart = true
+                (if (mime == "text/html") htmls else texts) += Mime.bodyText(data, mime == "text/html", runCatching { part.contentType }.getOrNull())
                 return
             }
             val contentId = (part as? MimePart)?.let { runCatching { it.contentID }.getOrNull() }
@@ -53,12 +57,13 @@ object MimeParts {
                 inline = false,
             )
         }
-        visit(root, "")
+        visit(root, "", null)
         val html = htmls.takeIf { it.isNotEmpty() }?.joinToString("\n")
         return MessageContent(
             text = texts.takeIf { it.isNotEmpty() }?.joinToString("\n\n"),
             html = html,
             attachments = Mime.markInline(files, html),
+            textApart = apart && html != null,
         )
     }
 

@@ -347,6 +347,8 @@ data class BodyNode(
     val plain: Boolean? = null,
     val htmlFile: String? = null,
     val fetchedAt: Long? = null,
+    /** It has words its HTML doesn't show ([org.liberationdata.mail.gmail.MessageContent.textApart]), so nor does Compose. Null: read before this was noted. */
+    val textApart: Boolean? = null,
 )
 
 /**
@@ -572,10 +574,11 @@ data class DraftTombstoneNode(
      * if it says something else, or the message could be sent a second time.
      */
     val sentElsewhere: String? = null,
-    /** The draft's [DraftNode.adopt], and what became of it ([DraftNode.adopted], [DraftNode.changedTo]), for an Undo. */
+    /** The draft's [DraftNode.adopt], and what became of it ([DraftNode.adopted], [DraftNode.changedTo]), and [DraftNode.tookFiles], for an Undo. */
     val adopt: String? = null,
     val adopted: String? = null,
     val changedTo: String? = null,
+    val tookFiles: Boolean? = null,
 ) {
     companion object {
         const val SENT = "sent"

@@ -39,6 +39,9 @@ describe('a draft made elsewhere with Bcc, with the service', () => {
   let draftsDown: boolean
   /** Whether the draft has a file; and what fetching it to send gives: its id, a refusal, or a wait. */
   let withFile: boolean
+  /** How many files it has then, and whether its threads can't be asked for once it was read. */
+  let files: number
+  let downOnceRead: boolean
   let file: { id: string; status?: number; held?: Promise<void> }
   /** The ids of files to send the service has let go of. */
   let letGo: string[]
@@ -49,7 +52,7 @@ describe('a draft made elsewhere with Bcc, with the service', () => {
     return {
       id: THREAD, subject: 'Plans', mailbox: 'drafts', quiet: null, unread: false, flagged: false, hasAttachments: false, messageCount: 1, account: ADA, conversation: THREAD,
       latest: { id: DRAFT, from, to, at, snippet: 'Hi Tess' },
-      messages: [{ id: DRAFT, from, to, cc: [], at, snippet: 'Hi Tess', subject: 'Plans', hasAttachments: withFile, draft: true, ...(withFile ? { attachments: [{ id: FILE, name: 'plan.pdf', mimeType: 'application/pdf', size: 2048, inline: false, local: false, kind: 'pdf' }] } : {}) } as ThreadJson['messages'][number]],
+      messages: [{ id: DRAFT, from, to, cc: [], at, snippet: 'Hi Tess', subject: 'Plans', hasAttachments: withFile, draft: true, ...(withFile ? { attachments: Array.from({ length: files }, (_, i) => ({ id: i ? `${FILE}${i}` : FILE, name: 'plan.pdf', mimeType: 'application/pdf', size: 2048, inline: false, local: false, kind: 'pdf' as const })) } : {}) } as ThreadJson['messages'][number]],
     }
   }
   const newer = (): ThreadJson => {
@@ -68,6 +71,8 @@ describe('a draft made elsewhere with Bcc, with the service', () => {
     saved = []
     draftsDown = false
     withFile = false
+    files = 1
+    downOnceRead = false
     file = { id: 'f0000000-0000-4000-8000-000000000001' }
     letGo = []
     vi.stubGlobal('EventSource', class { addEventListener() {} close() {} })
@@ -75,6 +80,7 @@ describe('a draft made elsewhere with Bcc, with the service', () => {
       const url = decodeURIComponent(input)
       asked.push(`${init?.method ?? 'GET'} ${url}`)
       if (url === '/api/accounts') return Response.json({ accounts: [{ id: `gmail:${ADA}`, email: ADA, name: null, state: 'signed-in' }], canSignIn: true, signIn: null })
+      if (downOnceRead && url.startsWith('/api/threads?ids=') && asked.some(a => a.endsWith('/bodies'))) return Response.json({}, { status: 503 })
       if (url.startsWith('/api/threads?ids=')) return Response.json({ me: ADA, mine: [ADA], threads: [url.includes(`${THREAD}2`) ? newer() : thread()], next: null })
       if (url.startsWith('/api/threads?')) return Response.json({ me: ADA, mine: [ADA], threads: url.includes('place=drafts') ? [thread()] : [], next: null, total: 1, totals: {} })
       if (url.endsWith('/bodies')) return Response.json({ messages: [{ id: url.includes(`${THREAD}2`) ? LATEST : DRAFT, text: 'Hi Tess', html: draftHtml, remoteImages: false, fetched: true }] })
@@ -199,6 +205,86 @@ describe('a draft made elsewhere with Bcc, with the service', () => {
       come()
       await waitFor(() => expect(outbox.items).toHaveLength(1))
       expect(outbox.items[0]!.message.attachments).toEqual([file.id])
+    })
+
+    it('closed while Send waits for it, left as it opened: said that it wasn’t sent, and nothing is kept', async () => {
+      file.held = new Promise(() => {})
+      const { form, outbox, close } = await openDraft(true)
+      fireEvent.submit(form())
+      await settle()
+      close()
+      expect(await screen.findByText('Not sent. The message is in Drafts.')).toBeTruthy()
+      expect(outbox.items).toHaveLength(0)
+      expect(saved).toEqual([])
+    })
+
+    it('closed, changed, while it is on its way: named by where it is, then by its own id once it has come', async () => {
+      let come = () => {}
+      file.held = new Promise(r => (come = r))
+      const { form, close } = await openDraft(true)
+      await type(form(), 'Plans, again')
+      close()
+      await settle()
+      expect(saved.at(-1)).toMatchObject({ open: false, attachments: [`received:${FILE}`] })
+      come()
+      await waitFor(() => expect(saved.at(-1)).toMatchObject({ subject: 'Plans, again', open: false, attachments: [file.id] }))
+    })
+
+    /** Opens it from Drafts, as a person does. */
+    const fromDrafts = async () => {
+      vi.resetModules()
+      const { loadFromService } = await import('./source')
+      const app = await import('./app')
+      render(<StrictMode><app.App /></StrictMode>)
+      await act(async () => void (await loadFromService()))
+      fireEvent.click(screen.getAllByText('Drafts')[0]!)
+      await settle()
+      const row = await waitFor(() => document.querySelector<HTMLElement>(`[id="row-${THREAD}"]`)!)
+      fireEvent.doubleClick(row)
+      await settle()
+    }
+
+    it('with more files than a message can have, isn’t opened, as no draft of it could be kept, and it is said', async () => {
+      files = 101
+      await fromDrafts()
+      expect(await screen.findByText('This draft has more than 100 files, the most Mail can send. Open it in the app it was made in.')).toBeTruthy()
+      expect(document.querySelector('form.compose')).toBeNull()
+      cleanup()
+      files = 100
+      await fromDrafts()
+      await waitFor(() => expect(document.querySelector('form.compose')).not.toBeNull())
+    })
+
+    it('its files not known, isn’t opened as if it had none, and it is said', async () => {
+      withFile = false
+      downOnceRead = true
+      await fromDrafts()
+      expect(await screen.findByText('Mail couldn’t find out what files are on this draft. Try again in a moment.')).toBeTruthy()
+      expect(document.querySelector('form.compose')).toBeNull()
+    })
+
+    it('changed on another device, what files are on it now not known: not sent, and not opened without them', async () => {
+      const { form, outbox, app } = await openDraft(true)
+      opened = { same: false, changed: true, latest: { id: LATEST, thread: `${THREAD}2` } }
+      withFile = false
+      const { mergeThreads } = await import('./store')
+      const { toThreads } = await import('./source')
+      act(() => void mergeThreads(toThreads([{ me: ADA, mine: [ADA], threads: [newer()], next: null } as unknown as Parameters<typeof toThreads>[0][number]]).threads))
+      downOnceRead = true
+      fireEvent.submit(form())
+      expect(await screen.findByText('Not sent. This draft was changed on another device, and Mail couldn’t find out what files are on it now. Try again in a moment.')).toBeTruthy()
+      expect(Object.values(app.desk.getState().routes ?? {})).not.toContain(`server-draft:${LATEST}`)
+      expect(outbox.items).toHaveLength(0)
+    })
+
+    it('changed on another device to have more files than a message can: that one isn’t offered here', async () => {
+      const { form, outbox } = await openDraft(true)
+      opened = { same: false, changed: true, latest: { id: LATEST, thread: `${THREAD}2` } }
+      files = 101
+      fireEvent.submit(form())
+      const box = await screen.findByRole('dialog', { name: /^This draft was changed/ })
+      expect(within(box).queryByRole('button', { name: 'Open latest version' })).toBeNull()
+      expect(outbox.items).toHaveLength(0)
     })
 
     it('left as it opened, saves nothing: kept, it would be taken over, and closed, deleted there', async () => {
