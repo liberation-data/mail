@@ -370,6 +370,28 @@ class ApiOrganisedTest {
     }
 
     @Test
+    fun `a change edited after a try of it that went - it follows as the version after, answers kept, nobody told twice (#241)`() {
+        val sendId = "again-00000000-1"
+        assertEquals(200, invite(sendId).first)
+        val uid = "$sendId@example.org"
+        val eventId = OrganisedEventNode.idOf(acct, uid)
+        message("r1", 2_000_000_100_000, "sushila.rao@example.com", reply(uid, "sushila.rao@example.com" to "ACCEPTED"))
+        waitFor { answersOf(eventId).first().second == "accepted" }
+        val room5 = meeting.replace("Room 4", "Room 5")
+        assertEquals(200, change("again-00000000-2", eventId, 0, "sushila.rao@example.com", room5).first)
+        // Its answer lost, the place changed again: the same send, from the version the page had.
+        fun again() = change("again-00000000-2", eventId, 0, "sushila.rao@example.com", meeting.replace("Room 4", "Room 6"),
+            ""","retry":true,"tried":[{"to":"sushila.rao@example.com","event":$room5}]""")
+        assertEquals(200 to eventId, again().let { it.first to it.second["event"] })
+        assertEquals(200, again().first)
+        assertEquals(listOf("REQUEST" to 0L, "REQUEST" to 1L, "CANCEL" to 1L, "REQUEST" to 2L), sent.map { it.second.calendarMethod to read(it.second).sequence })
+        assertEquals(uid to "Room 6", read(sent.last().second).let { it.uid to it.location })
+        assertEquals(listOf("sushila.rao@example.com" to "ACCEPTED"), guestsOf(sent.last().second))
+        assertEquals(2L, store.organisedEvent(eventId)!!.sequence)
+        assertEquals(listOf("sushila.rao@example.com" to "accepted"), answersOf(eventId))
+    }
+
+    @Test
     fun `an answer that comes while a change of the place is going is kept (#241)`() {
         val sendId = "during-0000000-1"
         assertEquals(200, invite(sendId).first)
