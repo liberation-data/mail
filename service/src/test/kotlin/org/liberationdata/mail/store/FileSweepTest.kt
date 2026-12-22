@@ -145,6 +145,16 @@ class FileSweepTest {
         assertEquals("held", lockFromAnotherProcess(db), "the service lost its locks on the store")
     }
 
+    /** A link to the store is the store, looked through and left shut; one to nothing isn't a database: the sweep goes on. */
+    @Test
+    fun `the look for another database looks through links, to the store and to nothing`() {
+        val db = dir.resolve("mail.db")
+        Files.createSymbolicLink(dir.resolve("link.db"), db)
+        Files.createSymbolicLink(dir.resolve("gone.db"), dir.resolve("nothing.db"))
+        assertEquals(0, FileSweep(store, files).run())
+        assertEquals("held", lockFromAnotherProcess(db), "the service lost its locks on the store")
+    }
+
     private fun lockFromAnotherProcess(file: Path): String {
         val source = dir.resolve("TryLock.java")
         Files.writeString(source, """

@@ -93,6 +93,8 @@ class FileSweep(private val store: MailStore, private val files: ContentFiles, p
      * while the service still had it mapped: a SIGBUS, and the service gone. Nor is the store opened, nor the index, nor
      * either's `-shm`, under another name: by its identity on the disk (a second link, or `Mail.db` on a Mac's folder,
      * which ignores case, for a store opened as `mail.db`), as a close of any of them drops those locks just the same.
+     * Their identity is taken at each look, through links. On Windows there is none (fileKey null), and no need: SQLite's
+     * locks there are the handle's own, which a close of another handle leaves, so a second name is only looked into.
      */
     private fun anotherStore(): Boolean {
         val ours = setOf(store.path.fileName.toString(), SEARCH)
