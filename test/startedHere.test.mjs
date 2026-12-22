@@ -70,7 +70,7 @@ describe('a program a test starts', () => {
         try { System.out.println(java.net.InetAddress.getByName("why.invalid")); } catch (Exception e) { System.out.println(e.getMessage()); }
       }
     }`)
-    const [first, local, other, why] = (await said('java', [source, here, here.replace('127.0.0.1', 'localhost'), 'http://mail.invalid/'])).trim().split('\n')
+    const [first, local, other, why] = (await said('java', [source, here, here.replace('127.0.0.1', 'localhost'), 'http://mail.invalid/'])).trim().split(/\r?\n/)
     expect([first, local]).toEqual(['here', 'here'])
     expect(other).toMatch(/UnknownHostException/)
     expect(why).toMatch(/why\.invalid in hosts file .*hosts\.txt/)
