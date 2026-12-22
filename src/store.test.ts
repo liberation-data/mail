@@ -531,6 +531,45 @@ describe('saving changes to Gmail', () => {
     expect(get(t.id).flagged).toBe(!t.flagged)
   })
 
+  // The service never shows sent mail as unread on an IMAP or Outlook account, though its server has it so (#333).
+  it('Undo sends the reverse of its change, whatever the service has shown since', async () => {
+    const sent = sink()
+    const t = THREADS.find(x => x.mailbox === 'sent' && !x.unread)!
+    store.setUnread([t.id], true)
+    await settle()
+    store.mergeThreads([t])
+    expect(get(t.id).unread).toBe(false)
+    store.undo()
+    await settle()
+    expect(sent).toEqual([
+      { ids: [t.id], change: { unread: true } },
+      { ids: [t.id], change: { unread: false } },
+    ])
+    expect(get(t.id).unread).toBe(false)
+  })
+
+  it('Undo sends the reverse of a step on several threads in one request, however each is shown', async () => {
+    const sent = sink()
+    store.setFlagged(['t-falls', 't-ride'], true)
+    const was = [THREADS.find(t => t.id === 't-falls')!, THREADS.find(t => t.id === 't-ride')!]
+    expect(was.map(t => t.flagged ?? false)).toEqual([false, false])
+    await settle()
+    store.mergeThreads([was[0]!])
+    store.undo()
+    await settle()
+    expect(sent.slice(1)).toEqual([{ ids: ['t-falls', 't-ride'], change: { flagged: false } }])
+  })
+
+  it('Undo of a step that couldn’t be saved sends nothing, for the threads it failed on', async () => {
+    const sent = sink(({ ids }) => (sent.length > 1 ? [] : ids.filter(id => id === 't-falls').map(id => ({ id, error: 'no' }))))
+    store.moveTo(['t-falls', 't-ride'], 'archive')
+    await settle()
+    expect([get('t-falls').mailbox, get('t-ride').mailbox]).toEqual(['inbox', 'archive'])
+    store.undo()
+    await settle()
+    expect(sent.slice(1)).toEqual([{ ids: ['t-ride'], change: { mailbox: 'inbox' } }])
+  })
+
   it('Undo of an Archive sends the Inbox back, not a Quiet category Gmail still has', async () => {
     const sent = sink()
     store.moveTo(['t-rail'], 'archive')
