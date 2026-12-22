@@ -574,6 +574,8 @@ class GraphDraftsTest {
         val changes = GraphChanges(graph, store, acct, syncSoon = { asked++ })
         val did = mutableListOf<org.liberationdata.mail.gmail.Did>()
         changes.apply(stored("p1").threadId, org.liberationdata.mail.gmail.ThreadChange(flagged = true, mailbox = "trash"), null) { did += it }
+        // For the flag, on a draft in Drafts then (#372).
+        assertEquals(1, asked)
         // A round between the Undo's two steps, the flag and the move: it finds the draft in the Trash still.
         ms.afterWrite = { method, _ ->
             if (method == "PATCH") {
@@ -584,7 +586,7 @@ class GraphDraftsTest {
         changes.undo(did)
         assertEquals("F-DRAFTS", ms.messages.getValue("p1").folder)
         // Neither step could be stored on the version it began with.
-        assertEquals(2, asked)
+        assertEquals(1 + 2, asked)
         sync()
         assertEquals(listOf("First words"), listed())
         assertEquals(emptyList(), store.threads(acct, Place.TRASH, 10, null).map { it.subject })

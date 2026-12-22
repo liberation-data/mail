@@ -56,7 +56,7 @@ class GraphChanges(
     private val store: MailStore,
     private val account: String,
     private val log: (String) -> Unit = ::println,
-    /** Asks the account's sync to run now: after a change Graph may have made only in part, or mail not where it was. */
+    /** Asks the account's sync to run now: after a change Graph may have made only in part, mail not where it was, or a draft whose version the store doesn't have yet. */
     private val syncSoon: () -> Unit = {},
 ) : ThreadChanger {
     private val email = Ids.emailOf(account)
