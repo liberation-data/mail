@@ -4,6 +4,7 @@ import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import com.fasterxml.jackson.module.kotlin.readValue
 import org.liberationdata.mail.accounts.KeyringNotOpenException
 import org.liberationdata.mail.accounts.KeyringState
+import org.liberationdata.mail.gmail.Address
 import org.liberationdata.mail.gmail.GmailMessage
 import org.liberationdata.mail.gmail.Ids
 import org.liberationdata.mail.gmail.Look
@@ -11,8 +12,11 @@ import org.liberationdata.mail.gmail.Mapping
 import org.liberationdata.mail.gmail.NotSentException
 import org.liberationdata.mail.gmail.OnceOutbox
 import org.liberationdata.mail.gmail.Outbox
+import org.liberationdata.mail.gmail.Outgoing
 import org.liberationdata.mail.gmail.SendRequest
 import org.liberationdata.mail.gmail.SendUncertainException
+import org.liberationdata.mail.gmail.message
+import org.liberationdata.mail.gmail.recipients
 import org.liberationdata.mail.invites.ICalendar
 import org.liberationdata.mail.invites.Invitation
 import org.liberationdata.mail.invites.Organised
@@ -29,6 +33,7 @@ import java.net.http.HttpRequest
 import java.net.http.HttpResponse
 import java.nio.file.Files
 import java.time.ZoneId
+import java.util.Base64
 import java.util.Collections
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CountDownLatch
@@ -56,6 +61,9 @@ class ApiOrganisedTest {
             if (refuse(request)) throw NotSentException("Turned down.")
             if (lose(request)) throw SendUncertainException("the connection was lost")
             if (lock(request)) throw KeyringNotOpenException(KeyringState.LOCKED)
+            // Written as every account's outbox writes it: what can't be written doesn't go.
+            val mail = Outgoing.raw(request.message(Address(Ids.emailOf(account), null), request.recipients()))
+            assertTrue("; method=${request.calendarMethod}\r\n" in String(Base64.getUrlDecoder().decode(mail)))
             sent += account to request
             return "sent${sent.size}"
         }
@@ -374,6 +382,52 @@ class ApiOrganisedTest {
         assertEquals(200, change("untold-0000000-2", eventId, 0, "sushila.rao@example.com", extra = ""","retry":true""").first)
         assertEquals(listOf("REQUEST", "REQUEST", "CANCEL"), sent.map { it.second.calendarMethod })
         assertNull(store.organisedEvent(eventId)!!.untold)
+    }
+
+    @Test
+    fun `those taken off told anyway after a change that went - the event stays the version that went (#241)`() {
+        val sendId = "stays-00000000-1"
+        assertEquals(200, invite(sendId).first)
+        val eventId = OrganisedEventNode.idOf(acct, "$sendId@example.org")
+        // Kai was in a try the page lost touch over, which never went.
+        val tried = ""","tried":[{"to":"sushila.rao@example.com, kai@example.com","event":$meeting}]"""
+        fun again(extra: String = "") = change("stays-00000000-2", eventId, 0, "sushila.rao@example.com", extra = tried + extra)
+        lose = { it.calendarMethod == "CANCEL" }
+        assertEquals(502, again().first)
+        assertEquals(true, again(""","retry":true""").second["looked"])
+        lose = { false }
+        assertEquals(200, again(""","retry":true,"anyway":true""").first)
+        assertEquals(listOf("REQUEST" to 0L, "REQUEST" to 1L, "CANCEL" to 1L), sent.map { it.second.calendarMethod to read(it.second).sequence })
+        assertEquals("bo@example.net", sent.last().second.to)
+        assertEquals(1L to null, store.organisedEvent(eventId)!!.let { it.sequence to it.untold })
+        // So its copy in Sent is the newest still, to change or cancel.
+        assertNotNull(banner(message("s2", 2_000_000_000_000, "ada.lovelace@example.org", sent[1].second.calendar!!, listOf("SENT")))!!["planned"])
+    }
+
+    @Test
+    fun `the keyring locked before what was changed can follow - it waits for the keyring, then goes once (#241)`() {
+        val sendId = "waits-00000000-1"
+        assertEquals(200, invite(sendId).first)
+        val first = """{"to":"Sushila Rao <sushila.rao@example.com>, bo@example.net","event":$meeting}"""
+        fun again() = invite(sendId, event = meeting.replace("Room 4", "Room 5"), extra = ""","retry":true,"tried":[$first]""")
+        lock = { true }
+        assertEquals(503 to true, again().let { it.first to it.second["locked"] })
+        lock = { false }
+        assertEquals(200, again().first)
+        assertEquals(200, again().first)
+        assertEquals(listOf(0L, 1L), sent.map { read(it.second).sequence })
+    }
+
+    @Test
+    fun `refused - a change with no meeting, a cancellation with one, tries of no invitation or too many (#241)`() {
+        val version = """{"event":"$acct:o:any","sequence":0}"""
+        val one = """{"to":"bo@example.net","event":$meeting}"""
+        fun plain(extra: String) = post("""{"to":"bo@example.net","subject":"","text":"","html":"","sendId":"shape-00000000-1"$extra}""").first
+        assertEquals(400, plain(""","change":$version"""))
+        assertEquals(400, plain(""","tried":[$one]"""))
+        assertEquals(400, plain(""","cancel":$version,"event":$meeting"""))
+        assertEquals(400, invite("shape-00000000-1", extra = ""","tried":[${List(21) { one }.joinToString(",")}]""").first)
+        assertTrue(sent.isEmpty())
     }
 
     @Test

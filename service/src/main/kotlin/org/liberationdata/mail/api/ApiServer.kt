@@ -1062,7 +1062,9 @@ class ApiServer(
                     }
                     return send(ex, 502, mapOf("error" to "An earlier try sent this invitation as it was before you changed it. $why", "uncertain" to true) + if (looked) mapOf("looked" to true) else emptyMap())
                 }
-                val kept = runCatching { invites.organised.keep(gone.event) }
+                // One that only found this send's going keeps the event as it was kept then: sent anyway now, [plan] numbers it higher than what went.
+                val asWent = if (sent.already && !follows) store.organisedEvent(gone.event.id)?.takeIf { it.sendId == gone.event.sendId } else null
+                val kept = asWent ?: runCatching { invites.organised.keep(gone.event) }
                     .onFailure { log("An invitation went and its event couldn't be kept (${it.javaClass.simpleName})") }.getOrDefault(gone.event)
                 // Those a change took off it: told once the others have it. Not told, they are kept, and Send again tells them.
                 invites.organised.owed(kept, asked)?.let { owed ->

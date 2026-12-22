@@ -239,7 +239,7 @@ object Outgoing {
     }
 
     /** A calendar part's METHOD for its Content-Type: one of iTIP's that Mail sends, nothing else. */
-    private fun method(m: String): String = m.takeIf { it in setOf("REPLY", "REQUEST") } ?: throw IllegalArgumentException("not a method Mail sends")
+    private fun method(m: String): String = m.takeIf { it in setOf("REPLY", "REQUEST", "CANCEL") } ?: throw IllegalArgumentException("not a method Mail sends")
 
     /** The whole message, base64url, as Gmail's `raw` takes it: one without files. */
     fun raw(m: OutgoingMessage, date: ZonedDateTime = ZonedDateTime.now()): String =
