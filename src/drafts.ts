@@ -69,6 +69,8 @@ export interface Draft {
    * one, so this draft takes its place there rather than becoming a second.
    */
   readonly server?: string | null
+  /** A save's only: that one has files, and Compose put them on this one as it opened (#157), so the service may let it go. */
+  readonly serverFiles?: boolean
   /**
    * The draft made elsewhere (its message's id) whose Bcc this one hasn't read yet (#254, #257): the sync keeps no Bcc,
    * so Compose reads it from the server as this one opens again, and sends nothing until it has. '' or null: none.
@@ -286,7 +288,7 @@ export function isDraft(v: unknown): v is Draft {
     isString(d.kind) && DRAFT_KINDS.includes(d.kind) && isString(d.route) && isStringOrNull(d.threadId) &&
     isStringOrNull(d.inReplyTo) && isString(d.to) && isString(d.cc) && isString(d.bcc) && isString(d.subject) &&
     isString(d.html) && Array.isArray(d.attachments) && d.attachments.every(isString) && isStringOrNull(d.sendId) &&
-    typeof d.open === 'boolean' && Number.isFinite(d.modifiedAt) && (d.server === undefined || isStringOrNull(d.server)) &&
+    typeof d.open === 'boolean' && Number.isFinite(d.modifiedAt) && (d.server === undefined || isStringOrNull(d.server)) && (d.serverFiles === undefined || typeof d.serverFiles === 'boolean') &&
     (d.fromAddress === undefined || isStringOrNull(d.fromAddress)) && (d.bccFrom === undefined || isStringOrNull(d.bccFrom)) && (d.adopt === undefined || isStringOrNull(d.adopt)) && (d.openedFrom === undefined || isStringOrNull(d.openedFrom))
   )
 }
@@ -858,6 +860,9 @@ export function elsewhereRoute({ thread, message }: { readonly thread: Thread; r
   return answers && thread.account ? answerRoute('reply', answers.thread, thread.account) : newMessageRoute(thread.account ?? null)
 }
 
+/** How a draft names a received file it is to have (`received:<its id>`), until it is fetched (sendFiles.ts). */
+export const RECEIVED = 'received:'
+
 /**
  * Compose's fields from a draft made elsewhere (#43), [held] as the store holds its message, and the draft to adopt
  * (`server`): none while its body hasn't come (the snippet), as its copy would put that in place of the whole text; nor
@@ -867,8 +872,12 @@ export function draftFromElsewhere(id: string | null, held: { readonly thread: T
   if (!id || !held) return undefined
   const m = held.message
   const cc = (m.cc ?? []).filter(p => p !== ME)
+  const server = m.loaded === false || !composeKeeps(m.html ?? '') ? null : id
   return {
-    server: m.loaded === false || !composeKeeps(m.html ?? '') ? null : id,
+    server,
+    ...(server && m.attachments?.length ? { serverFiles: true } : {}),
+    // Its files, fetched as it opens (#157).
+    attachments: (m.attachments ?? []).map(f => RECEIVED + f.id),
     account: held.thread.account ?? null,
     // As its own From says: an alias it was begun from stays, if Mail can send from it.
     fromAddress: m.header?.from?.email.toLowerCase() ?? null,

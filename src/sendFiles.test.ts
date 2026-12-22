@@ -74,6 +74,28 @@ describe('the service’s files to send', () => {
     list.again(list.rows[0]!.key)
     await vi.waitFor(() => expect(list.rows[0]).toMatchObject({ state: 'kept', name: 'plan & more.pdf' }))
   })
+
+  it('looked for again with the service away, one made of a received file stays named; tried again, it is fetched if let go of (#157)', async () => {
+    let away = false
+    let id = ID
+    const backend = serviceFiles(async (url, init) => {
+      if (away) throw new TypeError('network')
+      return Response.json(init?.method === 'POST' ? { ...json, id } : { files: [], missing: [String(url).split('=')[1]] })
+    })
+    const received = () => ({ id: 'a:1', name: 'plan.pdf', kind: 'pdf' as const, size: '', tags: [] })
+    const list = createSendFiles({ backend, drafts: createDrafts({ backend: memoryBackend() }), received }).open('d1', ['received:a:1'])
+    list.start()
+    await vi.waitFor(() => expect(list.ids()).toEqual([ID]))
+    away = true
+    list.lookAgain()
+    expect(list.coming).toBe(true)
+    await vi.waitFor(() => expect(list.rows[0]).toMatchObject({ state: 'failed', again: true }))
+    expect([list.ids(), list.kept()]).toEqual([[ID], []])
+    away = false
+    id = ID.replace('0b6a', '1c7b')
+    list.again(list.rows[0]!.key)
+    await vi.waitFor(() => expect(list.kept()).toEqual([id]))
+  })
 })
 
 it('quitting waits for a file on its way, but not for ever', async () => {

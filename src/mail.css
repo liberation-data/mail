@@ -5,9 +5,7 @@
   --mail-flag: #f29a1f;
   --mail-unread: var(--desk-accent);
   --mail-selected: color-mix(in srgb, var(--desk-accent) 30%, var(--desk-surface));
-  /* The accent a shade darker, for every fill with white words on it (the focused selection, a swipe's neutral button,
-     a chosen person): 5.1:1, where on the accent itself they are 3.9:1. */
-  --mail-selected-focus: color-mix(in srgb, var(--desk-accent) 85%, black);
+  /* Dark's sidebar, under Desk's recessed ground, which is see-through in dark (desk#391). */
   --mail-side: color-mix(in srgb, var(--desk-ground) 55%, var(--desk-surface));
   /* The first row of the main window's panes: a Desk toolbar's height, more in large text. */
   --mail-top-row: calc(max(var(--desk-control-height), var(--desk-text-body) * 1.45 + 2px) + var(--desk-space-2) * 2 + 1px);
@@ -85,7 +83,8 @@ textarea {
 
 .mail-side {
   block-size: 100%;
-  background: var(--mail-side);
+  /* The recessed ground in light, as Desk's Sidebar under it; Mail's own sidebar tone shows through it in dark. */
+  background: linear-gradient(var(--desk-recess) 0 0), var(--mail-side);
   display: flex;
   flex-direction: column;
 }
@@ -258,6 +257,8 @@ textarea {
   /* Ends in line with the rows, which keep clear of a Mac's scroll bar (Desk's HIG §2, #169). */
   padding: var(--desk-space-2) var(--desk-scroll-room) var(--desk-space-2) var(--desk-space-3);
   border-block-end: 1px solid var(--desk-rule);
+  /* The list's title and search on the header band, over its white rows (desk#391). */
+  background: var(--desk-band);
 }
 
 .search {
@@ -274,7 +275,7 @@ textarea {
 }
 
 .search:focus-within {
-  outline: 2px solid var(--desk-accent);
+  outline: 2px solid var(--desk-focus-ring);
   outline-offset: 0;
 }
 
@@ -365,7 +366,8 @@ textarea {
   border: 0;
   padding: 0;
   background: none;
-  color: var(--desk-accent);
+  /* Desk's link: the accent held dark enough for 4.5:1 on white, the band and the recess, lightened in dark (desk#391). */
+  color: var(--desk-link);
   cursor: pointer;
   text-align: start;
 }
@@ -375,7 +377,7 @@ textarea {
 }
 
 .link:focus-visible {
-  outline: 2px solid var(--desk-accent);
+  outline: 2px solid var(--desk-focus-ring);
   outline-offset: 2px;
   border-radius: 2px;
 }
@@ -466,7 +468,9 @@ textarea {
 }
 
 .list:focus-visible .row[aria-selected="true"] .swipe-content {
-  background: var(--mail-selected-focus);
+  /* Desk's accent fill (the list is .desk-accent-filled): the accent held dark enough for white words at 4.5:1 or more,
+     5.4:1 on Mail's blue, where on the accent itself they are 3.9:1. */
+  background: var(--desk-accent-filled);
   color: var(--desk-on-accent);
   --desk-muted: var(--desk-on-accent);
 }
@@ -525,7 +529,7 @@ textarea {
 }
 
 .swipe-actions[data-tone="neutral"] {
-  background: var(--mail-selected-focus);
+  background: var(--desk-accent-filled);
 }
 
 .swipe-button {
@@ -729,11 +733,13 @@ textarea {
 
 /* ---- Reader ---- */
 
+/* Light reads in layers (desk#391): the messages, white cards, stand on the recessed ground, under a header band with the
+   buttons, the subject and who is in it. Both are see-through in dark, where the page under them keeps its own look. */
 .reader,
 .reader-empty {
   block-size: 100%;
   overflow-y: auto;
-  background: var(--desk-page, var(--desk-surface));
+  background: linear-gradient(var(--desk-recess) 0 0), var(--desk-page, var(--desk-surface));
 }
 
 .reader-empty {
@@ -754,7 +760,7 @@ textarea {
   box-sizing: border-box;
   min-block-size: var(--mail-top-row);
   padding: var(--desk-space-2) var(--desk-space-4);
-  background: color-mix(in srgb, var(--desk-page, var(--desk-surface)) 85%, transparent);
+  background: linear-gradient(var(--desk-band) 0 0), color-mix(in srgb, var(--desk-page, var(--desk-surface)) 85%, transparent);
   backdrop-filter: blur(12px);
   border-block-end: 1px solid var(--desk-rule);
 }
@@ -767,8 +773,13 @@ textarea {
   padding-inline: var(--desk-space-4);
 }
 
+.reader-head {
+  padding-block: var(--desk-space-5) var(--desk-space-3);
+  background: var(--desk-band);
+}
+
 .reader-head h1 {
-  margin: var(--desk-space-5) 0 var(--desk-space-1);
+  margin: 0 0 var(--desk-space-1);
   font-size: var(--desk-text-display);
   line-height: 1.2;
 }
@@ -805,6 +816,8 @@ textarea {
   border: 1px solid var(--desk-rule);
   border-radius: var(--desk-radius);
   background: var(--desk-surface);
+  /* A card has no Desk part of its own: the surface, the rule and the raised shadow (none in dark). */
+  box-shadow: var(--desk-shadow-raised);
 }
 
 .message-head {
@@ -834,7 +847,7 @@ textarea {
 }
 
 .message-toggle:focus-visible {
-  outline: 2px solid var(--desk-accent);
+  outline: 2px solid var(--desk-focus-ring);
   outline-offset: 2px;
 }
 
@@ -894,7 +907,7 @@ textarea {
 }
 
 .sender-name:focus-visible {
-  outline: 2px solid var(--desk-accent);
+  outline: 2px solid var(--desk-focus-ring);
   outline-offset: 2px;
 }
 
@@ -1359,7 +1372,8 @@ img.quicklook-picture.photo {
   gap: var(--desk-space-3);
   align-items: center;
   padding: var(--desk-space-2) var(--desk-space-4);
-  background: color-mix(in srgb, var(--desk-page, var(--desk-surface)) 85%, transparent);
+  /* On the header band in light, as the list's and the reader's bars it stands in for (desk#391); dark's as before. */
+  background: linear-gradient(var(--desk-band) 0 0), color-mix(in srgb, var(--desk-page, var(--desk-surface)) 85%, transparent);
   backdrop-filter: blur(12px);
   border-block-end: 1px solid var(--desk-rule);
 }
@@ -1409,7 +1423,7 @@ img.quicklook-picture.photo {
 
 .tile:hover .tile-picture,
 .tile:focus-visible .tile-picture {
-  outline: 3px solid var(--desk-accent);
+  outline: 3px solid var(--desk-focus-ring);
 }
 
 .tile-name {
@@ -1558,12 +1572,6 @@ img.quicklook-picture.photo {
 /* Read to be sure of who it is: as clear as the name on the chosen row, and on the one under the pointer. */
 .people-list .desk-popup-option:is([data-active], :hover) .people-address {
   color: inherit;
-}
-
-@media not (forced-colors: active) {
-  .people-list .desk-popup-option[data-active] {
-    background: var(--mail-selected-focus);
-  }
 }
 
 .people-list mark {
@@ -1803,7 +1811,7 @@ button.attached-open:hover {
 }
 
 button.attached-open:focus-visible {
-  outline: 2px solid var(--desk-accent);
+  outline: 2px solid var(--desk-focus-ring);
   outline-offset: 2px;
 }
 
@@ -2066,7 +2074,7 @@ button.attached-open:focus-visible {
 }
 
 .icon-button:focus-visible {
-  outline: 2px solid var(--desk-accent);
+  outline: 2px solid var(--desk-focus-ring);
   outline-offset: 2px;
 }
 
@@ -2080,7 +2088,7 @@ button.attached-open:focus-visible {
 /* Its focus ring, 2 px out, stays inside its row: a margin of 4 holds it, the padding keeps the text where it was. */
 .draft-open { flex: 1; min-width: 0; min-height: 44px; display: flex; flex-direction: column; gap: var(--desk-space-1); margin: var(--desk-space-1); padding: var(--desk-space-2) var(--desk-space-3); border: none; background: none; color: inherit; font: inherit; text-align: start; cursor: default; border-radius: var(--desk-radius-small, 6px); }
 .draft-open:hover { background: var(--desk-hover, color-mix(in srgb, currentColor 6%, transparent)); }
-.draft-open:focus-visible { outline: 2px solid var(--desk-accent); outline-offset: 2px; }
+.draft-open:focus-visible { outline: 2px solid var(--desk-focus-ring); outline-offset: 2px; }
 .draft-line { display: flex; gap: var(--desk-space-2); align-items: baseline; }
 .draft-to { flex: 1; min-width: 0; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .draft-when { display: inline-flex; align-items: center; gap: var(--desk-space-1); flex: none; color: var(--desk-muted); font-size: var(--desk-text-small); font-variant-numeric: tabular-nums; }
