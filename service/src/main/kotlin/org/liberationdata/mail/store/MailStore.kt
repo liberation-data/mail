@@ -1648,22 +1648,73 @@ class MailStore(private val file: Path) : AutoCloseable {
      * listings (or from before the rules [Listings.KEPT] names), in the background at start. Until it has finished, list
      * pages read the threads themselves, as before. Gives how many threads were looked at; ends between batches once
      * [stop] says so, the rest left for the next start (what is listed already is found unchanged then, and not written).
+     * Once they are kept, it checks them instead ([checkListings]), and gives how many threads it listed again.
      */
     fun keepListings(batch: Int = 500, stop: () -> Boolean = { false }): Int {
-        if (listingsKept) return 0
+        if (listingsKept) return checkListings(batch, stop)
         // Those listed already too: a thread gone that a store from other rules lists.
         val ids = (passIds("MATCH (t:Thread) RETURN t.id") + passIds("MATCH (l:Listing) RETURN DISTINCT l.thread")).distinct().sorted()
         var n = 0
         for (some in ids.chunked(batch)) {
             if (stop()) return n
-            // Read in the transaction, so no summary saved meanwhile is listed as it was.
-            transaction { relist(some.associateWith { null as ThreadNode? } + threadsById(some).associateBy { it.id }) }
+            relistStored(some)
             n += some.size
         }
         transaction { gom.save(ListingsKeptNode(Listings.KEPT)) }
         listingsKept = true
         return n
     }
+
+    /**
+     * Once they are kept, at each start ([keepListings]): the listings checked against the threads, an account and a
+     * place at a time, and what differs listed again. A Mail from before listings, run on this store meanwhile, changes
+     * threads and leaves their listings and counts as they were, as it knows none (#359); a span counted wrong is
+     * counted again. Read outside the writer lock, so a write meanwhile may look like a difference: each is put right
+     * in a transaction, from what it reads there. Gives how many threads were listed again.
+     */
+    private fun checkListings(batch: Int, stop: () -> Boolean): Int {
+        var n = 0
+        for (a in accounts().map { it.id }) {
+            if (stop()) return n
+            // Read as plain rows, which is several times quicker than as nodes, and only what the listings are made from.
+            val listings = rows(THREADS_TO_LIST, mapOf("a" to a)).flatMap { t ->
+                Listings.of(ThreadNode(
+                    id = t["id"] as String, account = a, providerId = "", mailbox = t["mailbox"] as String?, quiet = t["quiet"] as String?,
+                    flagged = t["flagged"] as Boolean?, inSent = t["inSent"] as Boolean?, inDrafts = t["inDrafts"] as Boolean?,
+                    hasAttachments = t["hasAttachments"] as Boolean?, lastAt = (t["lastAt"] as Number?)?.toLong(),
+                ))
+            }.groupBy { it.place }
+            for (p in Place.entries) {
+                val wanted = listings[p.id].orEmpty().associateBy { it.id }
+                val held = rows(LISTINGS_OF_PLACE, mapOf("a" to a, "p" to p.id)).map { l ->
+                    ListingNode(l["id"] as String, a, p.id, (l["span"] as Number).toLong(), (l["lastAt"] as Number).toLong(), l["thread"] as String)
+                }
+                val off = HashSet<String>()
+                for (l in held) if (wanted[l.id] != l) off += l.thread
+                held.mapTo(HashSet()) { it.id }.let { ids -> wanted.values.filter { it.id !in ids }.mapTo(off) { it.thread } }
+                for (some in off.sorted().chunked(batch)) {
+                    relistStored(some)
+                    n += some.size
+                }
+                val counted = held.groupingBy { it.span }.eachCount()
+                if (off.isEmpty() && spans(a, p).let { s -> s.size == counted.size && s.all { counted[it.span]?.toLong() == it.n } }) continue
+                transaction {
+                    val now = rows(LISTINGS_OF_PLACE, mapOf("a" to a, "p" to p.id)).groupingBy { (it["span"] as Number).toLong() }.eachCount()
+                    val was = spans(a, p).associateBy { it.span }
+                    val wrong = now.filter { (s, c) -> was[s]?.n != c.toLong() }.map { (s, c) -> Listings.SpanKey(a, p.id, s).let { ListingSpanNode(it.id, a, p.id, s, c.toLong()) } }
+                    if (wrong.isNotEmpty()) gom.saveAll(wrong, nullPolicy = NullPolicy.CLEAR)
+                    for (s in was.values.filter { it.span !in now }) exec("MATCH (s:ListingSpan {id: \$id}) DETACH DELETE s", mapOf("id" to s.id))
+                }
+            }
+        }
+        return n
+    }
+
+    /** [relist]s [ids] as they are stored: the threads read in the transaction, so no summary saved meanwhile is listed as it was. */
+    private fun relistStored(ids: List<String>) = transaction { relist(ids.associateWith { null as ThreadNode? } + threadsById(ids).associateBy { it.id }) }
+
+    private fun rows(cypher: String, params: Map<String, Any?>): List<Map<*, *>> =
+        pm.query(QuerySpecification.withStatement(cypher).bind(params).transform(Map::class.java))
 
     /** The spans [place] lists any of [account]'s threads from, newest first, with how many. */
     private fun spans(account: String, place: Place): List<ListingSpanNode> = pm.query(
@@ -2238,6 +2289,12 @@ class MailStore(private val file: Path) : AutoCloseable {
         internal const val LISTING_SPANS = "MATCH (s:ListingSpan {account: \$a, place: \$p}) RETURN properties(s)"
         /** The listings of an account's place in each span of `$spans`: each span its own row, an equality on all three. */
         internal const val LISTINGS_IN = "UNWIND \$spans AS s MATCH (l:Listing {account: \$a, place: \$p, span: s}) RETURN properties(l)"
+        /** Every listing of an account's place, by the index on account, place and span ([checkListings]). */
+        internal const val LISTINGS_OF_PLACE = "MATCH (l:Listing {account: \$a, place: \$p}) RETURN {id: l.id, thread: l.thread, span: l.span, lastAt: l.lastAt}"
+        /** What an account's summarised threads' listings are made from ([Listings.of]), for [checkListings]: by the index on account. */
+        internal const val THREADS_TO_LIST = "MATCH (t:Thread {account: \$a}) WHERE t.mailbox IS NOT NULL " +
+            "RETURN {id: t.id, mailbox: t.mailbox, quiet: t.quiet, flagged: t.flagged, " +
+            "inSent: t.inSent, inDrafts: t.inDrafts, hasAttachments: t.hasAttachments, lastAt: t.lastAt}"
         /** How many listings one span holds. */
         internal const val LISTED_IN_SPAN = "MATCH (l:Listing {account: \$a, place: \$p, span: \$s}) RETURN count(l)"
         /** How many listings of one span are from `$at` on. */

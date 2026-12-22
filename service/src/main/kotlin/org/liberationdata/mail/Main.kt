@@ -190,6 +190,7 @@ fun main(args: Array<String>) {
                     .onFailure { say("Making old snippets again stopped: ${it.javaClass.simpleName}") }
             }
             // Each place's listings, for a store from before them (#359): made once, in the background; till then each list page reads every thread of its place.
+            // Once made, checked at each start against the threads, which a Mail from before them may have changed.
             Thread.ofPlatform().daemon().name("listings").priority(Thread.MIN_PRIORITY).start {
                 runCatching {
                     firstPages.await()

@@ -114,19 +114,53 @@ class ListPagesTest {
         }
     }
 
+    /** Each span's count is how many listings it holds, and the listings are exactly those the summaries make. */
+    private fun assertCounted(store: MailStore, why: String) {
+        val listings = store.rowsForTest("MATCH (l:Listing) RETURN properties(l)")
+        val held = listings.groupBy { Listings.SpanKey(it["account"] as String, it["place"] as String, (it["span"] as Number).toLong()).id }.mapValues { it.value.size.toLong() }
+        val counted = store.rowsForTest("MATCH (s:ListingSpan) RETURN properties(s)").associate { it["id"] as String to (it["n"] as Number).toLong() }
+        assertEquals(held, counted, "$why: counts")
+        val wanted = store.rowsForTest("MATCH (t:Thread) RETURN {id: t.id}").map { it["id"] as String }
+            .let(store::threadsById).flatMap(Listings::of).map { it.id }.sorted()
+        assertEquals(wanted, listings.map { it["id"] as String }.sorted(), "$why: listings")
+    }
+
+    @Test
+    fun `what a Mail from before listings changed in a store that keeps them is listed again at the next start, and a count gone wrong counted again`() {
+        val file = dir.resolve("mail.db")
+        MailStore(file).use { store ->
+            fill(store, Random(11), n = 200, threads = 60)
+            assertEquals(0, store.keepListings(), "nothing to list again")
+            // As an older Mail leaves it: threads changed, made and deleted, and their listings and counts left as they were.
+            val inbox = store.threadsScanned(a1, Place.INBOX, 10_000, null)
+            assertTrue(inbox.size >= 4)
+            store.execForTest("MATCH (t:Thread {id: \$id}) SET t.lastAt = t.lastAt + 1", mapOf("id" to inbox[0].id)) // a reply, the same span
+            store.execForTest("MATCH (t:Thread {id: \$id}) SET t.lastAt = 1600000000000", mapOf("id" to inbox[1].id)) // another span
+            store.execForTest("MATCH (t:Thread {id: \$id}) SET t.mailbox = 'archive'", mapOf("id" to inbox[2].id)) // archived
+            store.execForTest("MATCH (m:Message {threadId: \$id}) DETACH DELETE m", mapOf("id" to inbox[3].id)) // deleted
+            store.execForTest("MATCH (t:Thread {id: \$id}) DETACH DELETE t", mapOf("id" to inbox[3].id))
+            store.execForTest(
+                "CREATE (t:Thread {id: \$id, account: \$a, providerId: 'new', mailbox: 'inbox', lastAt: 1700000000001, flagged: true, inSent: false, inDrafts: false, hasAttachments: false, unread: true, messageCount: 1})",
+                mapOf("id" to "$a1:t:new", "a" to a1),
+            ) // new mail
+            // And a count gone wrong: one too many, and a span with listings and no count.
+            store.execForTest("MATCH (s:ListingSpan {account: \$a, place: 'archive'}) WITH s LIMIT 1 SET s.n = s.n + 1", mapOf("a" to a2))
+            store.execForTest("MATCH (s:ListingSpan {account: \$a, place: 'sent'}) WITH s LIMIT 1 DETACH DELETE s", mapOf("a" to a2))
+        }
+        MailStore(file).use { store ->
+            assertTrue(store.keepListings() >= 5, "listed again")
+            assertCounted(store, "after an older Mail")
+            assertSame(store, "after an older Mail")
+            assertEquals(0, store.keepListings(), "nothing more")
+        }
+    }
+
     @Test
     fun `a span's count is how many listings it holds, and a span with none has no count`() {
         MailStore(dir.resolve("mail.db")).use { store ->
             fill(store, Random(7))
             churn(store, Random(8))
-            val listings = store.rowsForTest("MATCH (l:Listing) RETURN properties(l)")
-            val held = listings.groupBy { Listings.SpanKey(it["account"] as String, it["place"] as String, (it["span"] as Number).toLong()).id }.mapValues { it.value.size.toLong() }
-            val counted = store.rowsForTest("MATCH (s:ListingSpan) RETURN properties(s)").associate { it["id"] as String to (it["n"] as Number).toLong() }
-            assertEquals(held, counted)
-            // One listing a place a summarised thread is in, and nothing else.
-            val wanted = store.rowsForTest("MATCH (t:Thread) RETURN {id: t.id}").map { it["id"] as String }
-                .let(store::threadsById).flatMap(Listings::of).map { it.id }.sorted()
-            assertEquals(wanted, listings.map { it["id"] as String }.sorted())
+            assertCounted(store, "churned")
         }
     }
 

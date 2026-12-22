@@ -98,6 +98,9 @@ class ScaleIndexesTest {
             store.searchesBy("Listingaccountplacespan", MailStore.LISTED_FROM, mapOf("a" to acct, "p" to "inbox", "s" to 1L, "at" to 5L), equalities = 6)
             store.searchesBy("ListingSpanaccountplace", MailStore.LISTING_SPANS, mapOf("a" to acct, "p" to "inbox"), equalities = 4)
             store.searchesBy("Listingthread", MailStore.LISTINGS_OF_THREADS, mapOf("ids" to listOf("t1", "t2")), equalities = 2)
+            // The check at each start: a place's listings, and an account's threads.
+            store.searchesBy("Listingaccountplacespan", MailStore.LISTINGS_OF_PLACE, mapOf("a" to acct, "p" to "inbox"), equalities = 4)
+            store.searchesBy("ThreadaccountmailboxlastAt", MailStore.THREADS_TO_LIST, mapOf("a" to acct), equalities = 2)
         }
     }
 }
