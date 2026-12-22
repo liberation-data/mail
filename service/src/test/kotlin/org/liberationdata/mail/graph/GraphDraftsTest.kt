@@ -412,6 +412,26 @@ class GraphDraftsTest {
     }
 
     @Test
+    fun `a copy let go to Outlook during a listing, then deleted there before its page, goes (#340)`() {
+        outlooks("p1")
+        save(1)
+        uploader().round()
+        val copy = copy()!!.serverId!!
+        sync()
+        ms.edit("p1", "Second words")
+        ms.edit(copy, "Edited in Outlook")
+        // The first page read, the uploader stores the copy as Outlook's; the next page says it is gone.
+        GraphSync(GraphClient(token, base = ms.base, pageSize = 1), store, email, arrived = {
+            uploader().round()
+            assertEquals(setOf("Second words", "Edited in Outlook"), listed().toSet())
+            ms.delete(copy)
+        }).run()
+        assertEquals(listOf("Second words"), listed())
+        sync()
+        assertEquals(listOf("Second words"), listed())
+    }
+
+    @Test
     fun `a draft opened here and edited again in Outlook keeps Outlook's words, whether the sync has brought them or not (#343)`() {
         for (synced in listOf(true, false)) {
             val opened = outlooks("p-$synced")

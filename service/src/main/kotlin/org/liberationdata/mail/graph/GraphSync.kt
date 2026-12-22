@@ -176,6 +176,9 @@ class GraphSync(
                 seen.clear()
                 continue
             }
+            // Drafts as stored by now: an earlier page may have put a version in another's place, or the uploader stored a
+            // copy it let go, and this page may say it is gone.
+            if (role == FolderRole.DRAFTS && page.items.isNotEmpty()) heldHere = held()[role].orEmpty().associateBy { it.providerId }
             val items = page.items.associateBy { it.path("id").asText() }.filterKeys { it.isNotEmpty() }
             val removed = items.filterValues { it.has("@removed") }.keys
             val present = items.filterValues { !it.has("@removed") }
@@ -184,7 +187,7 @@ class GraphSync(
 
             val fresh = ArrayList<ParsedMessage>()
             val relabel = HashMap<String, Set<String>>()
-            // Those Mail changed lately, as stored now (heldHere is as the listing began). A page saying otherwise may be
+            // Those Mail changed lately, as stored now (heldHere is as the listing began, but for Drafts). A page saying otherwise may be
             // behind Mail's change, asked for before it or lagging after it (#266), or say a later change made elsewhere
             // (moved back in Outlook): only the message asked for by itself can tell, so it is.
             val lately = present.keys.filter(graph::changedLately).toSet()
@@ -215,8 +218,6 @@ class GraphSync(
             }
             if (fresh.isNotEmpty()) {
                 write { store.saveInPlace(account, fresh, forget) }
-                // Drafts, under their ids now: a later page may say one of them is gone, and its older version isn't there to delete.
-                if (role == FolderRole.DRAFTS) heldHere = heldHere + fresh.associate { it.node.providerId to MailStore.Held(it.node.id, it.node.providerId, it.node.labelIds.orEmpty().toSet()) }
                 arrived(fresh)
                 progress.fetchedThisRun.addAndGet(fresh.size.toLong())
             }
