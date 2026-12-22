@@ -10,6 +10,7 @@ import jakarta.mail.Message
 import jakarta.mail.MessagingException
 import jakarta.mail.UIDFolder
 import jakarta.mail.search.FlagTerm
+import jakarta.mail.search.HeaderTerm
 import org.eclipse.angus.mail.imap.AppendUID
 import org.eclipse.angus.mail.imap.IMAPFolder
 import org.eclipse.angus.mail.imap.IMAPMessage
@@ -173,23 +174,53 @@ class ImapChanges(
 
     /** [undo], under the lock: read and flagged where the message is now, then its move, if it is still where that took it. */
     private fun takeBack(did: List<Did>, deadline: Long?) {
-        val stored = store.messages(did.map { it.message }.distinct()).associateBy { it.id }
-        val at = stored.mapValues { (_, m) -> ImapFolders.parse(m.providerId)?.let { (r, v, u) -> At(m, r, v, u) } }
         val folders = store.folders(account).mapNotNull { f -> FolderRole.of(f.role)?.let { it to f.name } }.toMap()
+        fun stored() = store.messages(did.map { it.message }.distinct()).associate { m -> m.id to ImapFolders.parse(m.providerId)?.let { (r, v, u) -> At(m, r, v, u) } }
+        val lost = findLost(did, stored(), folders, deadline)
+        val at = stored()
         fun those(which: (Did) -> Boolean) = did.filter(which).mapNotNull { at[it.message] }.distinct()
-        // Moved, and brought by the sync as another message or not yet found where it went.
-        var gone = did.map { it.message }.distinct().count { at[it] == null }
+        // Moved, and brought by the sync as another message; or found neither where it was nor where it went.
+        var gone = lost + did.map { it.message }.distinct().count { at[it] == null }
         gone += flag(those { Gmail.UNREAD in it.added }, Flags.Flag.SEEN, true, folders, deadline)
         gone += flag(those { Gmail.UNREAD in it.removed }, Flags.Flag.SEEN, false, folders, deadline)
         gone += flag(those { Gmail.STARRED in it.added }, Flags.Flag.FLAGGED, false, folders, deadline)
         gone += flag(those { Gmail.STARRED in it.removed }, Flags.Flag.FLAGGED, true, folders, deadline)
         val moves = did.filter { it.to != null }.mapNotNull { d -> at[d.message]?.let { d to it } }
-        gone += moves.count { (d, a) -> a.role != d.to && Folders.roleOf(a.node.labelIds.orEmpty()) == d.to }
         for ((route, items) in moves.filter { (d, a) -> a.role == d.to }.groupBy({ it.first.to!! to it.first.from!! }, { it.second })) {
             val (now, back) = route
             gone += move(folders[now] ?: throw ChangeFailedException(noFolder(now)), folders[back] ?: throw ChangeFailedException(noFolder(back)), back, items.distinct(), deadline)
         }
         if (gone > 0) notWhereItWas()
+    }
+
+    /**
+     * Those [did] moved that Mail still has under their old UID ([at]): the move's answer was lost, or didn't say the new
+     * one. Not in the folder they were in any more, they are looked for by Message-ID in the one they went to, and the
+     * store takes where they are. Gives how many are in neither.
+     */
+    private fun findLost(did: List<Did>, at: Map<String, At?>, folders: Map<FolderRole, String>, deadline: Long?): Int {
+        var lost = 0
+        for ((route, items) in did.filter { it.to != null }.mapNotNull { d -> at[d.message]?.takeIf { it.role == d.from }?.let { (d.from to d.to!!) to it } }.distinct().groupBy({ it.first }, { it.second })) {
+            val (from, to) = route
+            beforeDeadline(deadline)
+            val still = folders[from]?.let { name -> connection.folder(name) { f -> found(f, items).map { it.first }.toSet() } }.orEmpty()
+            val left = items - still
+            if (left.isEmpty()) continue
+            val there = folders[to]?.let { name ->
+                connection.folder(name) { f ->
+                    left.mapNotNull { a ->
+                        val id = a.node.messageId?.let(::bare) ?: return@mapNotNull null
+                        val hits = f.search(HeaderTerm("Message-ID", id)).filter { !it.isExpunged && !it.isSet(Flags.Flag.DELETED) && (it as IMAPMessage).messageID?.let(::bare) == id }
+                            .map { ImapFolders.providerId(to, f.uidValidity, f.getUID(it)) }
+                        // Another copy of it, there before and stored as a message of its own, isn't this one.
+                        hits.filter { store.heldAs(account, listOf(it)).isEmpty() }.singleOrNull()?.let { a to it }
+                    }
+                }
+            }.orEmpty()
+            store.moveMessages(account, there.associate { (a, pid) -> a.node.id to (pid to a.labels(to)) })
+            lost += left.size - there.size
+        }
+        return lost
     }
 
     /** The folder [a] goes to for [mailbox], or null where it stays. */

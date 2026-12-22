@@ -815,4 +815,31 @@ class ImapChangesTest {
         assertEquals(setOf("Lunch"), subjects("Trash"))
         assertEquals(emptySet(), subjects("INBOX"))
     }
+
+    @Test
+    fun `Undo of a move whose answer was lost finds the message where it went, and says so when it is nowhere`() {
+        folder("Archive")
+        val uid = append("INBOX", message("Lunch"), Flags.Flag.FLAGGED)
+        sync()
+        val m = store.messagesOf(listOf(thread("Lunch").id)).single()
+        val did = listOf(Did(m.id, m.providerId, from = org.liberationdata.mail.store.FolderRole.INBOX, to = org.liberationdata.mail.store.FolderRole.ARCHIVE))
+        // Never made: it is where it was, and stays there.
+        changes().undo(did)
+        assertEquals(setOf("Lunch"), subjects("INBOX"))
+        assertEquals(0, syncAsked)
+        fun goes(from: String, uid: Long) = folder(from).run { setFlags(Flags(Flags.Flag.DELETED), true, uid, null, false); expunge() }
+        // Made on the server, which Mail hasn't heard of; and a copy of it there before, which Mail knows.
+        append("Archive", message("Lunch"), Flags.Flag.SEEN)
+        sync()
+        goes("INBOX", uid)
+        append("Archive", message("Lunch"), Flags.Flag.FLAGGED)
+        changes().undo(did)
+        assertEquals(listOf(true), folder("INBOX").messages.map { it.isSet(Flags.Flag.FLAGGED) })
+        assertEquals(listOf(true), folder("Archive").messages.filter { !it.isSet(Flags.Flag.DELETED) }.map { it.isSet(Flags.Flag.SEEN) })
+        assertEquals(setOf(Gmail.INBOX, Gmail.STARRED, Gmail.UNREAD), store.messages(listOf(m.id)).single().labelIds.orEmpty().toSet())
+        // In neither: said, and the account is synced.
+        goes("INBOX", folder("INBOX").messageUids.max())
+        assertFailsWith<ChangeFailedException> { changes().undo(did) }
+        assertEquals(1, syncAsked)
+    }
 }
