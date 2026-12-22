@@ -153,6 +153,17 @@ class MimeTest {
             Parts.part("1", "application/pdf", filename = "plan.pdf", attachmentId = "A", size = 5),
         ))
         assertEquals(false, Mime.walk(Parts.tree(usual)).textApart)
+        // An alternative without HTML is no other form of the HTML beside it: its words show nowhere.
+        val textOnly = Parts.part("", "multipart/mixed", parts = listOf(Parts.part("0", "multipart/alternative", parts = listOf(Parts.part("0.0", "text/plain", data = "Hi"))), Parts.part("1", "text/html", data = "<p>A footer</p>")))
+        assertEquals(true, Mime.walk(Parts.tree(textOnly)).textApart)
+        val imap = "Content-Type: multipart/mixed; boundary=b\r\n\r\n--b\r\nContent-Type: multipart/alternative; boundary=c\r\n\r\n--c\r\nContent-Type: text/plain\r\n\r\nHi\r\n--c--\r\n--b\r\nContent-Type: text/html\r\n\r\n<p>A footer</p>\r\n--b--\r\n"
+        assertEquals(true, MimeParts.walk(jakarta.mail.internet.MimeMessage(jakarta.mail.Session.getInstance(java.util.Properties()), imap.byteInputStream())).textApart)
+        // As Apple Mail writes a file among the words: its HTML a level further in, still the text's other form.
+        val among = Parts.part("", "multipart/alternative", parts = listOf(Parts.part("0", "text/plain", data = "Hi"), Parts.part("1", "multipart/mixed", parts = listOf(Parts.part("1.0", "text/html", data = "<p>Hi</p>"), Parts.part("1.1", "application/pdf", filename = "plan.pdf", attachmentId = "A", size = 5)))))
+        assertEquals(false, Mime.walk(Parts.tree(among)).textApart)
+        // An empty text part, which Gmail gives without data or an id to fetch it by, has no words.
+        val empty = Parts.part("", "multipart/mixed", parts = listOf(Parts.part("0", "text/html", data = "<p>Hi</p>"), Parts.part("1", "text/plain")))
+        assertEquals(false, Mime.walk(Parts.tree(empty)).textApart)
         // Large, its HTML or its text still to be fetched: told all the same.
         val large = Parts.part("", "multipart/mixed", parts = listOf(Parts.part("0", "text/html", attachmentId = "H", size = 9), Parts.part("1", "text/plain", attachmentId = "T", size = 9)))
         assertEquals(true, Mime.walk(Parts.tree(large)).textApart)

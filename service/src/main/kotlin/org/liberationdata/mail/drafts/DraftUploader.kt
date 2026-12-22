@@ -534,7 +534,7 @@ class DraftUploader(
      * isn't stored, so it is read from the server ([bccHeld]).
      *
      * Its body must have been read, and whole ([ContentFetcher.MAX_TEXT]): else Compose had only the start of it, and
-     * the copy would put that in place of the rest. Plain text that is markup is kept as its words only (`plain` false). One part of text holds nothing else. A multipart/alternative may
+     * the copy would put that in place of the rest. Plain text that is markup is kept as its words only (`plain` false). Nor may it have words Compose didn't show ([org.liberationdata.mail.store.BodyNode.textApart]). One part of text holds nothing else. A multipart/alternative may
      * hold a picture in a multipart/related inside it (Apple Mail writes them so), which its type doesn't show: adopted
      * only when no part of it was kept as an inline picture, or a file [d] hasn't. So a multipart/mixed with files. Any other type isn't.
      */
@@ -545,7 +545,9 @@ class DraftUploader(
         val kept = listOf(d.to, d.cc, d.bcc).flatMap { Addresses.lenient(it) }.map { it.email.lowercase() }.toSet()
         if ((m.toEmails.orEmpty() + m.ccEmails.orEmpty()).any { it.lowercase() !in kept }) return false
         if (m.bodyFetched != true) return false
-        if (store.bodies(listOf(m.id))[m.id]?.let { it.htmlFile == null && (it.plain == false || it.text.orEmpty().length >= ContentFetcher.MAX_TEXT) } == true) return false
+        val body = store.bodies(listOf(m.id))[m.id]
+        if (body != null && body.htmlFile == null && (body.plain == false || body.text.orEmpty().length >= ContentFetcher.MAX_TEXT)) return false
+        if (body?.htmlFile != null && body.textApart == true) return false
         val type = m.mimeType?.lowercase()
         return when {
             type == null || type.startsWith("text/") -> m.hasAttachments != true
@@ -557,7 +559,7 @@ class DraftUploader(
 
     /**
      * Whether [m] has files, all of them ones Compose lists, and [d] took them ([DraftNode.tookFiles]) and can be copied with those it has now. Never where copies hold no files (Microsoft): replaced there, the copy would keep one the person took off.
-     * Nor one with words Compose didn't show ([org.liberationdata.mail.store.BodyNode.textApart]), or that may have: they would go with it.
+     * Nor one read before words Compose doesn't show were noted ([org.liberationdata.mail.store.BodyNode.textApart] null): it may have some, which would go with it.
      */
     private fun filesHeld(m: MessageNode, d: DraftNode): Boolean =
         m.hasAttachments == true && d.tookFiles == true && server.filesLimit != 0L && fits(d) &&

@@ -1116,7 +1116,8 @@ class DraftUploaderTest {
     fun `a draft made elsewhere with files is left there when it has words its HTML doesn't show, or may have (#157)`() {
         limit = 10_000
         file("plan.pdf", 100)
-        for ((n, apart) in listOf(true, null, false).withIndex()) {
+        // Null first: saved over what was noted, it leaves that as it is.
+        for ((n, apart) in listOf(null, true, false).withIndex()) {
             val m = withFiles("plan.pdf", html = true, textApart = apart)
             openedWith(m, n + 1L, "plan.pdf")
             filing.round()
@@ -1125,6 +1126,30 @@ class DraftUploaderTest {
             store.draftCopy(id, acct)?.let { store.updateDraftCopy(it) { null } }
             calls.clear()
         }
+    }
+
+    @Test
+    fun `one without files is left there too when it has words its HTML doesn't show (#157)`() {
+        // Null first: saved over what was noted, it leaves that as it is.
+        for ((n, apart) in listOf(null, true, false).withIndex()) {
+            val m = withFiles(type = "multipart/alternative", html = true, textApart = apart)
+            openedWith(m, n + 1L, took = null)
+            filing.round()
+            assertEquals(apart != true, "adopt" in calls, "$apart")
+            assertEquals(apart == true, store.messages(listOf(m.id)).isNotEmpty(), "$apart")
+            calls.clear()
+            store.draftCopy(id, acct)?.let { store.updateDraftCopy(it) { null } }
+        }
+    }
+
+    @Test
+    fun `a draft with a file among its words, as Apple Mail writes it, is taken over with it (#157)`() {
+        limit = 10_000
+        file("plan.pdf", 100)
+        openedWith(withFiles("plan.pdf", type = "multipart/alternative", html = true), 1, "plan.pdf")
+        filing.round()
+        assertEquals(listOf("adopt", "replace"), calls)
+        assertTrue("filename=\"plan.pdf\"" in copies.values.single())
     }
 
     @Test

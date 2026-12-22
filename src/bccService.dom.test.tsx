@@ -327,6 +327,21 @@ describe('a draft made elsewhere with Bcc, with the service', () => {
       }
       expect(outbox.items[0]!.message.attachments).toEqual([file.id])
     })
+
+    it('first changed after more than a day, its file let go of meanwhile: fetched again, and named as it is then', async () => {
+      const { form } = await openDraft(true)
+      await settle()
+      letGo = [file.id]
+      file = { id: 'f0000000-0000-4000-8000-000000000002' }
+      const later = Date.now() + 25 * 3600_000
+      const clock = vi.spyOn(Date, 'now').mockImplementation(() => later)
+      try {
+        await type(form(), 'Plans, again')
+        await waitFor(() => expect(saved.at(-1)).toMatchObject({ server: DRAFT, serverFiles: true, subject: 'Plans, again', attachments: [file.id] }))
+      } finally {
+        clock.mockRestore()
+      }
+    })
   })
 
   it('with none, opens without the field and sends none', async () => {
