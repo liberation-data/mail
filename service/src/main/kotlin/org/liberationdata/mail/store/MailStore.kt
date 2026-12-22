@@ -1346,6 +1346,8 @@ class MailStore(private val file: Path) : AutoCloseable {
             linkThreading(messages.map { it.node })
             joinBySubject(messages.map { it.node })
             val ids = messages.map { it.node.id }
+            // Their labels set too, as setLabels does: for watchingLabels.
+            for (watch in labelWatches) watch += ids
             exec(
                 """
                 UNWIND ${'$'}ids AS id
@@ -1439,7 +1441,7 @@ class MailStore(private val file: Path) : AutoCloseable {
     private val labelWatches = mutableListOf<MutableSet<String>>()
 
     /**
-     * Runs [block] with the messages whose labels [setLabels] has set since it began, kept up as it runs: for writing
+     * Runs [block] with the messages whose labels [setLabels] or [saveFetched] has set since it began, kept up as it runs: for writing
      * what a server said a while ago, but not over something newer. To be read inside [alone].
      */
     fun <T> watchingLabels(block: (Set<String>) -> T): T {
