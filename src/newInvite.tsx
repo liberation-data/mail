@@ -35,6 +35,8 @@ export const changedBy = (route: string): string | null => {
   const from = route.startsWith('outbox:') ? takenBack.get(route.slice(7))?.route : route
   return from?.startsWith(CHANGE_ROUTE) ? from.slice(CHANGE_ROUTE.length) : null
 }
+/** Beside Send while the accounts aren't known yet, as Mail starts. */
+const WAITING = 'Getting your accounts…'
 export const NOTHING_CHANGED = 'Nothing has changed, so there is nothing to send.'
 
 /** The fields as they are set. Dates are `2026-12-22`, times `08:00`, as the browser's date and time fields give them. */
@@ -184,9 +186,11 @@ export function NewInvitation() {
   const senders = SOURCE === 'service' ? (accounts?.accounts.filter(canSendFrom) ?? []) : []
   const [from, setFrom] = useState<string | null>(() => restored?.message.account ?? change?.account ?? null)
   const fromNow = from ?? senders[0]?.email ?? null
-  // Who isn't a guest (#262): the From account's own address, as the service leaves out; with no account to go from
+  // Until the accounts are known, neither is whose addresses aren't guests: Send waits for them (#275).
+  const waiting = SOURCE === 'service' && !accounts
+  // Who isn't a guest (#262): the From account's own address and its aliases, as the service leaves out; with no account to go from
   // (the made-up mail), the addresses Mail calls "me".
-  const own = fromNow ? [fromNow] : [...ownAddresses()]
+  const own = fromNow ? [fromNow, ...(accounts?.accounts.find(a => a.email === fromNow)?.aliases ?? [])] : [...ownAddresses()]
   const [shown, setShown] = useState<ReturnType<typeof formProblems>>({})
   // Errors are said once Send is pressed, and lifted as each is put right (HIG §6, Text input).
   const [pressed, setPressed] = useState(false)
@@ -259,6 +263,7 @@ export function NewInvitation() {
   const elsewhere = zone && !form.allDay && zone !== Intl.DateTimeFormat().resolvedOptions().timeZone ? `Times are in ${zone.replace(/_/g, ' ')}.` : null
 
   const send = () => {
+    if (waiting) return
     setPressed(true)
     const problems = formProblems(form, own)
     setShown(problems)
@@ -334,11 +339,11 @@ export function NewInvitation() {
       </div>
       <div className="compose-foot">
         <span className="visually-hidden" role="status">{said}</span>
-        <span className="invite-unchanged" role="status">{unchanged ? NOTHING_CHANGED : ''}</span>
+        <span className="invite-unchanged" role="status">{waiting ? WAITING : unchanged ? NOTHING_CHANGED : ''}</span>
         <span className="grow" />
         <Button onClick={close}>Cancel</Button>
         {/* As Compose's: no default button, Return doesn't press it (#230, HIG §6); its key said where it is pressed. */}
-        <Button type="submit" icon={<Icon name="sent" />} title={`Send (${formatShortcut(SEND_KEY)})`} aria-keyshortcuts={sendKeyNamed()}>Send</Button>
+        <Button type="submit" icon={<Icon name="sent" />} title={`Send (${formatShortcut(SEND_KEY)})`} aria-keyshortcuts={sendKeyNamed()} disabled={waiting}>Send</Button>
       </div>
     </form>
   )

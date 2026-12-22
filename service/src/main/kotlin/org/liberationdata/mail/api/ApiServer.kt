@@ -1003,7 +1003,9 @@ class ApiServer(
                 ?: return send(ex, 503, mapOf("error" to "Mail isn't signed in to any account."))
             if (from !in shown()) return send(ex, 400, mapOf("error" to "Mail isn't signed in to ${Ids.emailOf(from)}."))
             try {
-                invites.organised.plan(asked, event, from, accounts?.nameOf(Ids.emailOf(from)), invites.own(from))
+                // Who isn't a guest: as the page has it, so not someone else they may send as, who is one (#275).
+                val own = accounts?.let { a -> (a.aliasesOf(from) + Ids.emailOf(from)).map(Invites::normal).toSet() } ?: invites.own(from)
+                invites.organised.plan(asked, event, from, accounts?.nameOf(Ids.emailOf(from)), own)
             } catch (e: SendRefusedException) {
                 return send(ex, 400, mapOf("error" to e.message))
             }

@@ -92,6 +92,24 @@ class ApiAccountsTest {
     }
 
     @Test
+    fun `an account's aliases are the person's own, in the lists and among guests, but no other account's (#275)`() {
+        AccountList(dir.resolve("accounts.json")).update { all -> all.map { if (it.email == "ada@example.org") it.copy(aliases = listOf("ada.l@example.net")) else it } }
+        assertEquals(listOf("ada@example.org", "bob@example.org", "ada.l@example.net"), call("GET", "/api/threads?place=inbox").second["mine"])
+        @Suppress("UNCHECKED_CAST") val views = call("GET", "/api/accounts").second["accounts"] as List<Map<String, Any?>>
+        assertEquals(listOf(listOf("ada.l@example.net"), emptyList<String>()), views.map { it["aliases"] })
+        fun invite(sendId: String, from: String, to: String) = call("POST", "/api/send", json.writeValueAsString(mapOf(
+            "to" to to, "subject" to "", "text" to "", "html" to "", "sendId" to sendId, "account" to from,
+            "event" to mapOf("summary" to "Planning", "date" to "2026-12-22", "start" to "08:00", "end" to "09:00", "zone" to "Australia/Sydney"),
+        )))
+        val (status, body) = invite("aliases-000000-1", "ada@example.org", "Ada <Ada.L@example.net>")
+        assertEquals(400, status)
+        assertTrue("invite" in body["error"].toString(), body.toString())
+        assertTrue(sent.isEmpty())
+        assertEquals(200, invite("aliases-000000-2", "bob@example.org", "Ada <Ada.L@example.net>").first)
+        assertEquals("bob@example.org", Ids.emailOf(sent.single().first))
+    }
+
+    @Test
     fun `signing out of an account takes its people from who to write to`() {
         store.saveFetched(bob, listOf(Mapping.parse(bob, GmailMessage("m2", "t2", listOf("INBOX"), "hi", 3000, 100, "text/plain", mapOf("from" to "Teo <teo@example.com>", "to" to "bob@example.org", "subject" to "Hi")))))
         @Suppress("UNCHECKED_CAST") fun people() = (call("GET", "/api/people?q=te").second["people"] as List<Map<String, Any?>>).map { it["name"] }.toSet()
