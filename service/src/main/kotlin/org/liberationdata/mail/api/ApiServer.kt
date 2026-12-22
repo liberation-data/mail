@@ -335,9 +335,8 @@ class ApiServer(
     /** The account with the address [email]: of those signed in, or (with no [accounts]) the one shown, whatever its provider; else a Gmail one. */
     private fun accountByAddress(email: String): String =
         accounts?.idOf(email) ?: shown().firstOrNull { Ids.emailOf(it) == email.trim().lowercase() } ?: Ids.account(email)
-    /** The addresses of the accounts shown: each is "me". */
-    private fun mine(ids: Set<String>): List<String> = ids.map(Ids::emailOf)
-
+    /** The addresses of the accounts shown, then their aliases (#275): each is "me". */
+    private fun mine(ids: Set<String>): List<String> = (ids.map(Ids::emailOf) + ids.flatMap { accounts?.aliasesOf(it).orEmpty() }).distinct()
 
     private val json = jacksonObjectMapper()
     /** Invitations on messages (#227): their files from disk, or fetched now; "me" by the account's addresses, its aliases among them. */
@@ -346,7 +345,7 @@ class ApiServer(
         fileOf = { a ->
             a.localPath?.let { files?.file(it) } ?: runCatching { contentOf(a.account ?: Ids.accountOf(a.id))?.fileNow(a.id)?.second }.getOrNull()
         },
-        addresses = { account -> runCatching { outboxOf(account)?.addresses(account) }.getOrNull() ?: setOf(Ids.emailOf(account)) },
+        addresses = { account -> (runCatching { outboxOf(account)?.addresses(account) }.getOrNull() ?: setOf(Ids.emailOf(account))) + accounts?.aliasesOf(account).orEmpty() },
         onDisk = { a -> a.localPath?.let { files?.file(it) } },
         ownCalendar = { account -> ProviderCalendar.adds(account, accounts?.imapHostOf(account)) },
     )

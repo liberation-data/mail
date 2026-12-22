@@ -71,6 +71,14 @@ class MicrosoftAccountsTest {
     }
 
     @Test
+    fun `its other mail addresses are learned after a sync, and are the person's own (#275)`() {
+        ms.proxyAddresses = listOf("SMTP:${ms.email.uppercase()}", "smtp:Sales@Example.org", "SIP:${ms.email}", "x500:/o=example")
+        val accounts = accounts()
+        signIn(accounts)
+        eventually("its aliases") { accounts.all().single().aliases == listOf("sales@example.org") }
+    }
+
+    @Test
     fun `without Mail's Microsoft client none can be added`() {
         val accounts = accounts(microsoft = null)
         assertFalse(accounts.canSignInMicrosoft)

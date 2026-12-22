@@ -62,6 +62,57 @@ class AccountsTest {
     }
 
     @Test
+    fun `an account's aliases are learned after a sync round, kept, and asked for once an hour (#275)`() {
+        var asked = 0
+        var status = 200
+        val sendAs = listOf(
+            mapOf("sendAsEmail" to "ada@example.org", "isPrimary" to true, "treatAsAlias" to false),
+            mapOf("sendAsEmail" to "Ada.L@Example.net", "treatAsAlias" to true, "verificationStatus" to "accepted"),
+            mapOf("sendAsEmail" to "unproven@example.net", "treatAsAlias" to true, "verificationStatus" to "pending"),
+            mapOf("sendAsEmail" to "manager@example.org", "treatAsAlias" to false, "verificationStatus" to "accepted"),
+        )
+        val server = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/") { ex ->
+            asked++
+            val body = json.writeValueAsBytes(if (status == 200) mapOf("sendAs" to sendAs) else mapOf("error" to mapOf("code" to status)))
+            ex.sendResponseHeaders(status, body.size.toLong())
+            ex.responseBody.use { it.write(body) }
+        }
+        server.start()
+        try {
+            fun service() = Accounts(
+                store, secrets, AccountList(dir.resolve("accounts.json")), ContentFiles(dir), null,
+                gmailFor = { GmailClient(OAuthToken(it), base = "http://127.0.0.1:${server.address.port}") }, signIn = null, sync = false, log = { logged += it },
+            )
+            val accounts = service()
+            accounts.migrate(dir.resolve("no-token.json"))
+            val ada = accounts.add(SignedIn("ada@example.org", token("ada@example.org").put("expiry", "2999-01-01T00:00:00Z").put("token_uri", "http://127.0.0.1:1/none"))).id
+            val told = mutableListOf<Set<String>>()
+            store.changes.listen { kind, ids -> if (kind == org.liberationdata.mail.store.Changes.Kind.ACCOUNTS) told += ids }
+            // Mail waiting to be fetched goes first.
+            accounts.run(ada)!!.afterSync!!.invoke { true }
+            assertEquals(0, asked)
+            repeat(2) { accounts.run(ada)!!.afterSync!!.invoke { false } }
+            // Neither one not verified, nor one Gmail is told is someone else's.
+            assertEquals(listOf("ada.l@example.net"), accounts.all().single().aliases, logged.toString())
+            assertEquals(1, asked)
+            assertEquals(listOf(setOf(ada)), told)
+            // Known at the next start before any sync, and kept when they can't be read.
+            status = 403
+            val next = service()
+            next.migrate(dir.resolve("no-token.json"))
+            next.startAll()
+            assertEquals(listOf("ada.l@example.net"), next.aliasesOf(ada))
+            next.run(ada)!!.afterSync!!.invoke { false }
+            assertEquals(2, asked)
+            assertEquals(listOf("ada.l@example.net"), next.aliasesOf(ada))
+            assertEquals(1, told.size)
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
     fun `a sign-in from before moves into the keyring once, the file left, and the list starts from the store`() {
         store.saveAccount(AccountNode(Ids.account("me@example.com"), "gmail", "me@example.com"))
         val file = dir.resolve("token.json")

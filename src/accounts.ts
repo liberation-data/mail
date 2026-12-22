@@ -24,6 +24,8 @@ export interface AccountJson {
   readonly provider?: 'gmail' | 'imap' | 'microsoft'
   /** For IMAP: whose servers. */
   readonly service?: ImapService | null
+  /** Its other addresses, the person's own too (#275), lower case. A service from before gives none. */
+  readonly aliases?: readonly string[]
   /** For Zoho Mail: its data centre. */
   readonly region?: string | null
   /** For another server: its names, ports, security and username (never its password), for Sign in again. */
@@ -176,8 +178,16 @@ export function useAccounts(): AccountsJson | null {
 /** Signed in to at least one account (or the made-up mail, which needs none). */
 export const signedIn = (a: AccountsJson | null): boolean => SOURCE !== 'service' || Boolean(a?.accounts.some(hasSignIn))
 
-/** The service says a sign-in stopped working, or works again: Settings says so at once, and so does the app. */
-setAccountsTold(() => void refreshAccounts().then(now => now && native()?.accountsChanged?.()))
+/** Every alias of every account, to compare. */
+const aliasesIn = (a: AccountsJson | null): string => (a?.accounts ?? []).flatMap(x => x.aliases ?? []).sort().join()
+
+/** The service says a sign-in stopped working, or works again: Settings says so at once, and so does the app. True: the aliases changed. */
+setAccountsTold(async () => {
+  const before = aliasesIn(known)
+  const now = await refreshAccounts()
+  if (now) native()?.accountsChanged?.()
+  return now !== null && aliasesIn(now) !== before
+})
 
 /** After a sign-in or sign-out: the mail shown again from every account now signed in, and the app told. */
 async function changed(fetcher: typeof fetch) {
