@@ -29,7 +29,8 @@ import java.util.concurrent.TimeUnit
  * join them; many are handled the same way):
  *
  *  - read: STORE +FLAGS (\Seen) on every unread one; unread: -FLAGS (\Seen) on the latest (not a draft), as Gmail's
- *    Mark as Unread does. Flag: +FLAGS (\Flagged) on the latest; unflag: -FLAGS on every flagged one.
+ *    Mark as Unread does. Flag: +FLAGS (\Flagged) on the latest; unflag: -FLAGS on every flagged one. Which are unread
+ *    or flagged is asked of the server: another app may have changed one since the last sync (#324).
  *  - a mailbox: each message that isn't there yet is moved. Inbox: to INBOX (Sent and Drafts stay where they are,
  *    unless in the Trash). Archive: to the server's Archive folder; out of the Trash, a draft (\Draft) goes back to
  *    Drafts and other mail the account sent to Sent (that is where Undo of Trash on them asks for "archive").
@@ -133,13 +134,13 @@ class ImapChanges(
         val latest = (live.filter { it.role != FolderRole.DRAFTS }.ifEmpty { live }.ifEmpty { at }).last()
         var gone = 0
         when (change.unread) {
-            true -> if (latest.seen) gone += flag(listOf(latest), Flags.Flag.SEEN, false, folders, deadline)
-            false -> gone += flag(at.filter { !it.seen }, Flags.Flag.SEEN, true, folders, deadline)
+            true -> gone += flag(listOf(latest), Flags.Flag.SEEN, false, folders, deadline)
+            false -> gone += flag(at, Flags.Flag.SEEN, true, folders, deadline)
             null -> {}
         }
         when (change.flagged) {
-            true -> if (!latest.flagged) gone += flag(listOf(latest), Flags.Flag.FLAGGED, true, folders, deadline)
-            false -> gone += flag(at.filter { it.flagged }, Flags.Flag.FLAGGED, false, folders, deadline)
+            true -> gone += flag(listOf(latest), Flags.Flag.FLAGGED, true, folders, deadline)
+            false -> gone += flag(at, Flags.Flag.FLAGGED, false, folders, deadline)
             null -> {}
         }
         for ((route, items) in moves.groupBy({ it.first.role to it.second }, { it.first })) {
@@ -185,22 +186,27 @@ class ImapChanges(
         }
     }
 
-    /** Sets or clears [flag] on [items], folder by folder; the store gets their labels. Gives how many weren't found. */
+    /**
+     * Sets or clears [flag] on those of [items] the server doesn't have so already, folder by folder; the store gets
+     * the labels of all it found. Gives how many it was to change, as far as the store knew, that weren't found.
+     */
     private fun flag(items: List<At>, flag: Flags.Flag, set: Boolean, folders: Map<FolderRole, String>, deadline: Long?): Int {
+        fun At.isSo() = (if (flag == Flags.Flag.SEEN) seen else flagged) == set
         var gone = 0
         for ((role, group) in items.groupBy { it.role }) {
             val name = folders[role]
             if (name == null) {
-                gone += group.size
+                gone += group.count { !it.isSo() }
                 continue
             }
             beforeDeadline(deadline)
             val found = connection.writable(name) { f ->
                 val here = found(f, group)
-                if (here.isNotEmpty()) f.setFlags(here.map { it.second }.toTypedArray(), Flags(flag), set)
-                here.map { it.first }
+                val others = here.filter { !it.first.isSo() }
+                if (others.isNotEmpty()) f.setFlags(others.map { it.second }.toTypedArray(), Flags(flag), set)
+                here.map { it.first }.toSet()
             }
-            gone += group.size - found.size
+            gone += group.count { it !in found && !it.isSo() }
             for (a in found) if (flag == Flags.Flag.SEEN) a.seen = set else a.flagged = set
             store.setLabels(account, found.associate { it.node.id to it.labels() })
         }
