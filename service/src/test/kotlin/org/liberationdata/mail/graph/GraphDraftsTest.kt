@@ -412,6 +412,39 @@ class GraphDraftsTest {
     }
 
     @Test
+    fun `a draft edited in Outlook, then sent or put in the Trash there before the listing that gives the edit ends, has its last words (#355)`() {
+        for ((n, folder) in listOf("F-SENT", "F-TRASH").withIndex()) {
+            val (one, two) = "p$n" to "q$n"
+            outlooks(one)
+            outlooks(two)
+            ms.edit(one, "Second words")
+            ms.edit(two, "Second words too")
+            ms.givenAgain += one
+            // Its new version stored from the first page, its text read; the next page says it has left Drafts, after the other folder was listed.
+            var left = false
+            GraphSync(GraphClient(token, base = ms.base, pageSize = 1), store, email, arrived = {
+                if (!left) {
+                    left = true
+                    assertEquals("Second words", stored(one).subject)
+                    store.readForTest(stored(one), acct)
+                    ms.edit(one, "Last words")
+                    ms.messages.getValue(one).isDraft = folder != "F-SENT"
+                    ms.move(one, folder)
+                }
+            }).run()
+            assertTrue(left)
+            assertEquals("Last words", stored(one).subject, folder)
+            assertNull(stored(one).bodyFetched, folder)
+            assertEquals(listOf("Second words too"), listed())
+            ms.givenAgain.clear()
+            sync()
+            assertEquals("Last words", stored(one).subject, folder)
+            ms.delete(two)
+            sync()
+        }
+    }
+
+    @Test
     fun `a copy let go to Outlook during a listing, then deleted there before its page, goes (#340)`() {
         outlooks("p1")
         save(1)

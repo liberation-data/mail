@@ -250,20 +250,31 @@ class GraphSync(
     /**
      * [these], stored in a folder whose listing says they left it (or didn't list them), each asked for by itself:
      * gone from the mailbox, deleted; in a folder Mail syncs, moved there; in another, taken off this computer.
+     * A draft is stored whole as it is now, in place of the version here: it may have been edited before it was sent (#355).
      */
     private fun confirm(these: List<MailStore.Held>, synced: Map<String, FolderRole>) {
         if (these.isEmpty()) return
         val gone = ArrayList<String>()
         val moved = HashMap<String, Set<String>>()
+        val whole = ArrayList<ParsedMessage>()
         for (h in these) {
             check()
             val n = graph.message(h.providerId)
             val role = n?.path("parentFolderId")?.asText()?.let(synced::get)
-            if (role == null) gone += h.id
+            if (role == null) {
+                gone += h.id
+                continue
+            }
+            val draft = if (role == FolderRole.DRAFTS || Folders.roleOf(h.labelIds) == FolderRole.DRAFTS) parse(account, n, role) else null
+            if (draft != null && draft.node.id != h.id) whole += draft
             else labels(n, role, h.labelIds).toSet().takeIf { it != h.labelIds }?.let { moved[h.id] = it }
         }
         if (gone.isNotEmpty()) write { store.deleteMessages(gone, forget) }
         if (moved.isNotEmpty()) write { store.setLabels(account, moved) }
+        if (whole.isNotEmpty()) {
+            write { store.saveInPlace(account, whole, forget) }
+            arrived(whole)
+        }
     }
 
     /** A look for new mail during a long first listing: the Inbox's newest messages, those not stored yet stored. */
