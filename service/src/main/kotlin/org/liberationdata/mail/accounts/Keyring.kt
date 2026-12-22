@@ -79,6 +79,9 @@ class Keyring(
     /** Chosen for want of a keyring: a file. */
     internal val isFile get() = chosen is FileSecrets
 
+    /** Whether [later] does anything. */
+    internal val rereads get() = chosen?.asksToRead == false
+
     override fun state(): KeyringState = state
 
     /** Opens it on this thread, where that asks nobody and takes no time: the Keychain, Credential Manager, a file. */
@@ -130,9 +133,10 @@ class Keyring(
     /**
      * [work] is done in a while, on the thread that looks, if it is OPEN still: a sign-in wasn't given though it is. Asked for
      * again by [work] itself, it comes later each time, up to [LONGEST] times [every], as an entry may be damaged for good.
-     * Not OPEN by then, it is dropped: opening does it ([changed]).
+     * Not OPEN by then, it is dropped: opening does it ([changed]). Never where reading may ask the person ([Secrets.asksToRead]).
      */
     fun later(work: () -> Unit) = lock.withLock {
+        if (!rereads) return@withLock
         again = work
         startLooking()
         moved.signalAll()

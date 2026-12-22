@@ -313,6 +313,103 @@ class KeyringTest {
     }
 
     @Test
+    fun `signed in to again, and not given back at once, its work goes on, and is started again with the new sign-in once that is (#391)`() {
+        val fails = java.util.concurrent.atomic.AtomicBoolean(false)
+        withAccounts(ada, given = { if (fails.get()) throw IllegalStateException("not given") }) { accounts ->
+            accounts.startAll()
+            until("not started") { accounts.runs().size == 1 }
+            val before = accounts.runs().single()
+            fails.set(true)
+            val token = com.fasterxml.jackson.module.kotlin.jacksonObjectMapper().createObjectNode().put("token", "new").put("refresh_token", "r").put("expiry", "2999-01-01T00:00:00Z").put("account", ada)
+            assertFailsWith<IllegalStateException> { accounts.add(SignedIn(ada, token)) }
+            assertTrue(accounts.runs().single() === before && !before.stopped)
+            told.clear()
+            fails.set(false)
+            until("still at work with the sign-in before") { accounts.runs().singleOrNull().let { it != null && it !== before } }
+            assertTrue(before.stopped)
+            assertEquals("new", accounts.runs().single().google!!.accessToken())
+            until("the window isn't told") { told.isNotEmpty() }
+            // Once: it has the new one now.
+            val now = accounts.runs().single()
+            accounts.startAll(idle = true)
+            assertTrue(accounts.runs().single() === now && !now.stopped)
+        }
+    }
+
+    @Test
+    fun `what signing out left in the keyring can't be read, and the accounts start all the same (#391)`() {
+        Files.createDirectory(dir.resolve(Accounts.LEFT_IN_KEYRING))
+        val log = CopyOnWriteArrayList<String>()
+        withAccounts(ada, log = log) { accounts ->
+            accounts.startAll()
+            until("not started: $log") { accounts.runs().size == 1 }
+            assertTrue(log.any { "Removing what signing out left in the keyring stopped" in it }, "$log")
+        }
+    }
+
+    @Test
+    fun `a sign-in from before, the open keyring not saying whether it has one, is moved and its account started once it does (#391)`() {
+        fake.locked = true
+        fake.answer = false
+        val log = CopyOnWriteArrayList<String>()
+        withAccounts(log = log) { accounts ->
+            Files.delete(dir.resolve("accounts.json"))
+            val old = dir.resolve("token.json")
+            Files.writeString(old, """{"token":"at","refresh_token":"r","expiry":"2999-01-01T00:00:00Z","account":"$ada"}""")
+            accounts.migrate(old)
+            accounts.startAll()
+            until("not locked") { accounts.keyringState == KeyringState.LOCKED }
+            fake.silent = setOf("SearchItems")
+            fake.locked = false
+            until("not tried: $log") { log.any { "Couldn't start" in it } }
+            assertTrue(fake.entries.isEmpty())
+            fake.silent = emptySet()
+            until("not started: $log") { accounts.runs().map { it.email } == listOf(ada) }
+            assertEquals(listOf(ada), fake.entries.values.map { it.its["account"] })
+            assertTrue(Files.exists(dir.resolve("accounts.json")))
+        }
+    }
+
+    @Test
+    fun `where reading may ask the person, what couldn't be started isn't read again by itself (#391)`() {
+        assertTrue(KeyringSecrets("Mail (test)", null, other = { throw IllegalStateException("not opened") }) { null }.asksToRead)
+        assertFalse(secrets().asksToRead)
+        val tried = java.util.concurrent.atomic.AtomicInteger()
+        val asks = object : Secrets by MemorySecrets() {
+            override val asksToRead = true
+        }
+        val keyring = Keyring({ asks }, Duration.ofMillis(5)).apply { open() }
+        keyring.later { tried.incrementAndGet() }
+        Thread.sleep(200)
+        assertEquals(0, tried.get())
+        assertFalse(keyring.rereads)
+    }
+
+    @Test
+    fun `locked while something waits to be tried again, that isn't tried until it is open (#391)`() {
+        val locked = java.util.concurrent.atomic.AtomicBoolean(false)
+        val store = object : Secrets by MemorySecrets() {
+            override fun get(name: String): String? = if (locked.get()) throw KeyringNotOpenException(KeyringState.LOCKED) else null
+            override fun state() = if (locked.get()) KeyringState.LOCKED else KeyringState.OPEN
+        }
+        val opened = java.util.concurrent.atomic.AtomicInteger()
+        val tried = CopyOnWriteArrayList<KeyringState>()
+        val keyring = Keyring({ store }, Duration.ofMillis(300)).apply { open() }
+        keyring.changed = { if (it == KeyringState.OPEN) opened.incrementAndGet() }
+        keyring.later { tried += keyring.state }
+        locked.set(true)
+        assertFailsWith<KeyringNotOpenException> { keyring.get(ada) }
+        Thread.sleep(700)
+        assertFalse(KeyringState.LOCKED in tried, "$tried")
+        locked.set(false)
+        until("not open") { opened.get() == 1 }
+        // And what is asked for then is done.
+        val again = CompletableFuture<Unit>()
+        keyring.later { again.complete(Unit) }
+        again.get(5, TimeUnit.SECONDS)
+    }
+
+    @Test
     fun `what couldn't be read of what was left to remove doesn't end the watch for the keyring (#391)`() {
         fake.locked = true
         fake.answer = false
