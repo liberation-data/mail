@@ -57,6 +57,7 @@ class GmailDraftsTest {
     private val inSent = MadeUpSent()
 
     /** The statuses drafts.send answers with, in turn (500: it went, but the answer was lost; 0: no answer, the connection closed); 200 once they run out. */
+    private val uploadedAbout = Collections.synchronizedList(mutableListOf<String>())
     private val sendAnswers = Collections.synchronizedList(mutableListOf<Int>())
     private var n = 0
 
@@ -74,6 +75,25 @@ class GmailDraftsTest {
 
     init {
         server.createContext("/gmail") { ex -> ex.use { handle(it) } }
+        // drafts.create and drafts.update at the upload address (multipart/related: the draft's JSON, then the message).
+        server.createContext("/upload/gmail") { ex ->
+            ex.use {
+                val whole = String(ex.requestBody.readAllBytes(), StandardCharsets.ISO_8859_1)
+                val boundary = ex.requestHeaders.getFirst("Content-Type").substringAfter("boundary=\"").substringBefore('"')
+                val (about, message) = whole.split("--$boundary").drop(1).take(2).map { it.substringAfter("\r\n\r\n").removeSuffix("\r\n") }
+                val path = ex.requestURI.path.removePrefix("/upload/gmail")
+                val d = synchronized(this) {
+                    requests += "${ex.requestMethod} /upload$path"
+                    uploadedAbout += about
+                    val d = if (ex.requestMethod == "POST") "r-${++n}" else path.removePrefix("/drafts/")
+                    drafts[d] = "m-${++n}" to message
+                    d
+                }
+                val bytes = json.writeValueAsBytes(mapOf("id" to d, "message" to mapOf("id" to drafts.getValue(d).first)))
+                ex.sendResponseHeaders(200, bytes.size.toLong())
+                ex.responseBody.write(bytes)
+            }
+        }
         server.start()
         store.saveAccount(AccountNode(id = acct, provider = "gmail", email = "me@example.com"))
     }
@@ -845,5 +865,42 @@ class GmailDraftsTest {
         error = "invalid_grant"
         up.round(all = true)
         assertTrue(up.refused)
+    }
+
+    @Test
+    fun `a copy carries its draft's files, a large one by the upload address, and one too large for Gmail stays here (#157)`() {
+        val id = "d0000000-0000-4000-8000-00000000f157"
+        fun file(name: String, content: ByteArray, size: Long = content.size.toLong()) {
+            Files.write(dir.resolve(name), content)
+            store.saveOutgoing(org.liberationdata.mail.store.OutgoingFileNode(id = name, name = name, type = "application/pdf", size = size, sha256 = java.security.MessageDigest.getInstance("SHA-256").digest(content).joinToString("") { "%02x".format(it) }, at = 0))
+        }
+        file("small.pdf", ByteArray(1000) { 7 })
+        val large = ByteArray(5_000_000) { (it % 251).toByte() }
+        file("large.pdf", large)
+        // As recorded, over what Gmail takes: its bytes are never read.
+        file("huge.pdf", ByteArray(1), size = 26L * 1024 * 1024)
+        val up = DraftUploader(acct, store, GmailDrafts(gmail), log = { logged += it }, quietMillis = 0, maxWaitMillis = 0, filesOf = { ids ->
+            store.outgoing(ids).map { OutgoingFile(it.name, it.type, null, it.size, it.sha256, dir.resolve(it.id)) }
+        })
+        fun save(rev: Long, vararg files: String) = store.saveDraftIfNewer(DraftNode(id = id, rev = rev, account = acct, kind = "new", route = "new", subject = "Plans", html = "<p>v$rev</p>", attachments = files.toList(), open = false, modifiedAt = 0))
+        save(1, "small.pdf")
+        up.round()
+        assertEquals(listOf("POST /drafts"), writes())
+        assertTrue("filename=\"small.pdf\"" in drafts.values.single().second)
+        save(2, "small.pdf", "large.pdf")
+        up.round()
+        assertEquals("PUT /upload/drafts/r-1", writes().last())
+        assertEquals("r-1", json.readTree(uploadedAbout.single())["id"].asText())
+        val there = drafts.values.single().second
+        assertTrue(Base64.getMimeEncoder(76, "\r\n".toByteArray()).encodeToString(large) in there)
+        assertEquals(store.draftCopy(id, acct)!!.messageId, messageIdOf(there))
+        save(3, "huge.pdf")
+        repeat(2) { up.round(all = true) }
+        assertEquals("DELETE /drafts/r-1", writes().last())
+        assertEquals("Kept on this computer only: too large for Gmail’s Drafts", up.keptHere(store.draft(id)!!))
+        save(4, "large.pdf")
+        up.round()
+        assertEquals("POST /upload/drafts", writes().last())
+        assertEquals(null, up.keptHere(store.draft(id)!!))
     }
 }

@@ -18,6 +18,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -57,6 +58,8 @@ class DraftUploaderTest {
     private var adoptAs: CopyHandle? = null
 
     private val server = object : DraftServer {
+        override val service get() = "Gmail"
+        override val filesLimit get() = limit
         override fun state(h: CopyHandle): CopyState {
             whileAsked()
             return if (h.id in copies) CopyState.SAME else goneAs
@@ -750,6 +753,162 @@ class DraftUploaderTest {
         repeat(2) { uploader.round() }
         assertEquals(listOf("adopt", "remove"), calls)
         assertTrue(copies.isEmpty())
+    }
+
+    // ---- with files (#157) ------------------------------------------------------------------------------------------
+
+    private var limit: Long? = 0
+
+    /** File [name] as attached: recorded, and on the disk. */
+    private fun file(name: String, bytes: Int) {
+        val content = ByteArray(bytes) { (it % 251).toByte() }
+        val path = dir.resolve(name)
+        Files.write(path, content)
+        store.saveOutgoing(org.liberationdata.mail.store.OutgoingFileNode(id = name, name = name, type = "application/pdf", size = bytes.toLong(), sha256 = java.security.MessageDigest.getInstance("SHA-256").digest(content).joinToString("") { "%02x".format(it) }, at = now))
+    }
+
+    private val filing = DraftUploader(acct, store, server, log = { logged += it }, clock = { now }, filesOf = { ids ->
+        store.outgoing(ids).map { org.liberationdata.mail.gmail.OutgoingFile(it.name, it.type, null, it.size, it.sha256, dir.resolve(it.id)) }
+    })
+
+    private fun saveWith(rev: Long, vararg files: String, open: Boolean = false, words: String = "v$rev", to: String = "") = store.saveDraftIfNewer(
+        DraftNode(id = id, rev = rev, account = acct, kind = "new", route = "new", to = to, html = "<p>$words</p>", attachments = files.toList(), open = open, modifiedAt = now),
+    )
+
+    @Test
+    fun `a copy carries its draft's files, sent again only once the words or the files change`() {
+        limit = 10_000
+        file("plan.pdf", 100)
+        file("map.pdf", 200)
+        saveWith(1, "plan.pdf")
+        filing.round()
+        assertEquals(listOf("create"), calls)
+        assertTrue("filename=\"plan.pdf\"" in copies.values.single())
+        // Opened and closed again: a newer revision that says the same.
+        saveWith(2, "plan.pdf", words = "v1")
+        filing.round()
+        assertEquals(listOf("create"), calls)
+        assertEquals(2, copy()!!.rev)
+        saveWith(3, "plan.pdf", "map.pdf", words = "v1")
+        filing.round()
+        saveWith(4, "plan.pdf", "map.pdf", words = "v4")
+        filing.round()
+        assertEquals(listOf("create", "replace", "replace"), calls)
+        assertTrue("filename=\"map.pdf\"" in copies.values.single())
+        assertEquals(null, filing.keptHere(store.draft(id)!!))
+    }
+
+    @Test
+    fun `large files aren't sent at each pause in typing, but after two minutes of quiet, ten at most, or once the window closes`() {
+        limit = null
+        file("film.mp4", 1024 * 1024)
+        saveWith(1, "film.mp4", open = true)
+        filing.round()
+        now += 60_000
+        filing.round()
+        assertEquals(emptyList(), calls)
+        now += 60_000
+        filing.round()
+        assertEquals(listOf("create"), calls)
+        // Typing on: ten minutes at most.
+        val from = now
+        var rev = 2L
+        while (calls.size == 1) {
+            saveWith(rev++, "film.mp4", open = true)
+            filing.round()
+            now += 30_000
+        }
+        assertEquals(10 * 60_000L, now - 30_000 - from)
+        saveWith(rev, "film.mp4", open = false)
+        filing.round()
+        assertEquals(listOf("create", "replace", "replace"), calls)
+    }
+
+    @Test
+    fun `files over what the account's Drafts take aren't sent, its copy goes, and that is said until they fit`() {
+        limit = 1000
+        file("plan.pdf", 100)
+        file("large.pdf", 950)
+        saveWith(1, "plan.pdf")
+        filing.round()
+        saveWith(2, "plan.pdf", "large.pdf")
+        repeat(3) { filing.round(all = it == 2) }
+        assertEquals(listOf("create", "remove"), calls)
+        assertTrue(copies.isEmpty())
+        assertEquals("Kept on this computer only: too large for Gmail’s Drafts", filing.keptHere(store.draft(id)!!))
+        saveWith(3, "large.pdf")
+        filing.round()
+        assertEquals(listOf("create", "remove", "create"), calls)
+        assertEquals(null, filing.keptHere(store.draft(id)!!))
+    }
+
+    @Test
+    fun `a server that turns one down for its size isn't asked again with the same files, and is with others`() {
+        limit = null
+        file("large.pdf", 100)
+        file("small.pdf", 10)
+        failWith = CopyTooLarge()
+        saveWith(1, "large.pdf")
+        filing.round()
+        repeat(3) {
+            now += 24 * 60 * 60_000L
+            saveWith(2L + it, "large.pdf")
+            filing.round(all = true)
+        }
+        assertEquals(1, calls.count { it == "create" })
+        assertEquals("Kept on this computer only: too large for Gmail’s Drafts", filing.keptHere(store.draft(id)!!))
+        failWith = null
+        saveWith(9, "small.pdf")
+        filing.round()
+        assertEquals(1, copies.size)
+        assertEquals(null, filing.keptHere(store.draft(id)!!))
+    }
+
+    @Test
+    fun `large files that couldn't be sent are tried again after ten minutes, then twice as long each time`() {
+        limit = null
+        file("film.mp4", 1024 * 1024)
+        failWith = java.io.IOException("away")
+        saveWith(1, "film.mp4")
+        filing.round()
+        now += 9 * 60_000
+        filing.round()
+        assertEquals(1, calls.size)
+        now += 60_000
+        filing.round()
+        assertEquals(2, calls.size)
+        now += 19 * 60_000
+        filing.round()
+        assertEquals(2, calls.size)
+        now += 60_000
+        filing.round()
+        assertEquals(3, calls.size)
+    }
+
+    @Test
+    fun `a file no longer as it was attached, the copy isn't made without it`() {
+        limit = null
+        val broken = DraftUploader(acct, store, server, log = { logged += it }, clock = { now }, filesOf = { throw org.liberationdata.mail.gmail.SendRefusedException("gone") })
+        saveWith(1, "gone.pdf")
+        broken.round()
+        assertTrue(copies.isEmpty())
+        assertNotNull(store.draft(id))
+    }
+
+    @Test
+    fun `a copy with files changed on another device is left there, the draft here kept with its files and copied anew`() {
+        limit = null
+        file("plan.pdf", 100)
+        saveWith(1, "plan.pdf")
+        filing.round()
+        copies.clear()
+        goneAs = CopyState.CHANGED
+        now += 5 * 60_000
+        filing.round()
+        filing.round()
+        assertEquals(listOf("plan.pdf"), store.draft(id)!!.attachments)
+        assertEquals(1, copies.size)
+        assertEquals(listOf("create", "create"), calls)
     }
 
     @Test

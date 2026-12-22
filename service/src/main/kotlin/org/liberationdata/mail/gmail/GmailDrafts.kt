@@ -9,7 +9,6 @@ import org.liberationdata.mail.gmail.Address
 import org.liberationdata.mail.gmail.Headers
 import org.liberationdata.mail.store.MessageNode
 import org.liberationdata.mail.sync.SyncProblem
-import java.util.Base64
 
 /**
  * A Gmail account's drafts (#43): a draft's copy is a Gmail draft, made with drafts.create, replaced with drafts.update
@@ -19,6 +18,9 @@ import java.util.Base64
  * would find it ([SyncProblem.SIGN_IN]: a 401 after a refresh, a withdrawn grant), stops the uploader; anything else is tried again.
  */
 class GmailDrafts(private val gmail: GmailClient) : DraftServer {
+    override val service get() = "Gmail"
+    override val filesLimit get() = GmailOutbox.FILE_LIMIT
+
     override fun state(h: CopyHandle): CopyState = call {
         when (val now = gmail.draftMessage(h.id ?: return@call CopyState.MISSING)) {
             // Gone: sent only when Gmail's Sent has a message carrying the copy's Message-ID; else nothing says why.
@@ -33,11 +35,11 @@ class GmailDrafts(private val gmail: GmailClient) : DraftServer {
     }
 
     override fun create(m: CopyMessage, messageId: String): CopyHandle = call {
-        gmail.createDraft(raw(m), m.threadId).let { CopyHandle(it.id, it.message, messageId) }
+        gmail.createDraft(m.mail, m.threadId).let { CopyHandle(it.id, it.message, messageId) }
     }
 
     override fun replace(h: CopyHandle, m: CopyMessage): CopyHandle = call {
-        gmail.updateDraft(h.id ?: throw java.io.IOException("no draft id"), raw(m), m.threadId).let { CopyHandle(it.id, it.message, h.messageId) }
+        gmail.updateDraft(h.id ?: throw java.io.IOException("no draft id"), m.mail, m.threadId).let { CopyHandle(it.id, it.message, h.messageId) }
     }
 
     override fun remove(h: CopyHandle) = call {
@@ -61,8 +63,6 @@ class GmailDrafts(private val gmail: GmailClient) : DraftServer {
     override fun bcc(message: MessageNode): List<Address>? = call {
         gmail.header(message.providerId, "Bcc")?.let { Headers.addresses(it) }
     }
-
-    private fun raw(m: CopyMessage) = Base64.getUrlEncoder().withoutPadding().encodeToString(m.rfc5322)
 
     private fun <T> call(block: () -> T): T = try {
         block()

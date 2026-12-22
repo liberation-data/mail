@@ -85,6 +85,8 @@ export interface Draft {
    * before it sends (#347). The service keeps the first a save names, and gives it back. Null or absent: none.
    */
   readonly openedFrom?: string | null
+  /** The service's only (a save's is ignored): why it isn't in its account's Drafts too, in words, when its files are too large (#157). */
+  readonly keptHere?: string | null
 }
 
 /** A draft as Compose reads it: its revision is given as it is saved. */

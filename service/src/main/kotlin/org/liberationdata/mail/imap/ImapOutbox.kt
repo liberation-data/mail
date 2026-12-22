@@ -36,7 +36,6 @@ import org.liberationdata.mail.store.DraftNode
 import org.liberationdata.mail.store.MailStore
 import org.liberationdata.mail.store.SendNode
 import java.io.ByteArrayInputStream
-import java.io.OutputStream
 import java.time.Duration
 import java.time.Instant
 import java.time.ZoneId
@@ -250,18 +249,7 @@ class ImapOutbox(
         if (!mail.whole) throw NotSentException("Nothing was sent: the connection to $service was lost while the files were on their way. Try again in a moment.")
     }
 
-    private fun mime(session: Session, mail: WrittenMail): MimeMessage =
-        if (mail.hasFiles) FilesMime(session, mail) else MimeMessage(session, ByteArrayInputStream(mail.bytes()))
-
-    /** [mail] for Angus, which asks a message to write itself: its body read from the disk each time, not past [until] (System.nanoTime). */
-    private class FilesMime(session: Session, private val mail: WrittenMail) : MimeMessage(session, ByteArrayInputStream(mail.headers)) {
-        @Volatile var until: Long? = null
-
-        override fun writeTo(os: OutputStream, ignoreList: Array<String>?) {
-            mail.open(until).use { it.copyTo(os, 64 * 1024) }
-            os.flush()
-        }
-    }
+    private fun mime(session: Session, mail: WrittenMail): MimeMessage = FilesMime.of(session, mail)
 
     /**
      * The id of the message sent with [sendId] from [account], if it is in Sent (the server's copy, or Mail's); else

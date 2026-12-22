@@ -149,7 +149,10 @@ internal val NO_FILES: FilesOf = { ids -> if (ids.isEmpty()) emptyList() else th
 object SendTime {
     /** As slow as 1 Mbit a second up, a poor line's; four minutes at most, as the app waits five for a send with files (app-protocol.cjs). */
     fun forFiles(files: List<OutgoingFile>): Duration =
-        Duration.ofMillis(minOf(files.sumOf { WrittenMail.encodedSize(it.size) } / 125, MOST.toMillis()))
+        forBytes(files.sumOf { WrittenMail.encodedSize(it.size) })
+
+    /** [forFiles], of what they come to in the message. */
+    fun forBytes(bytes: Long): Duration = Duration.ofMillis(minOf(bytes / 125, MOST.toMillis()))
 
     private val MOST: Duration = Duration.ofMinutes(4)
 }

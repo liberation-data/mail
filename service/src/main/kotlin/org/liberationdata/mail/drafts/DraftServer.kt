@@ -1,6 +1,7 @@
 package org.liberationdata.mail.drafts
 
 import org.liberationdata.mail.gmail.ParsedMessage
+import org.liberationdata.mail.gmail.WrittenMail
 import org.liberationdata.mail.store.MessageNode
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.locks.ReentrantLock
@@ -38,11 +39,17 @@ enum class CopyState {
     MISSING,
 }
 
-/** A draft as its copy is written: the message (RFC 5322), and for Gmail the thread of the conversation it answers. */
-class CopyMessage(val rfc5322: ByteArray, val threadId: String?)
+/** A draft as its copy is written: the message, its files read from the disk as it goes, and for Gmail the thread of the conversation it answers. */
+class CopyMessage(val mail: WrittenMail, val threadId: String?) {
+    /** All of it at once (RFC 5322), for one without files. */
+    val rfc5322: ByteArray get() = mail.bytes()
+}
 
 /** The account's sign-in was turned down (or withdrawn): nothing more is uploaded until it is signed in to again. */
 class DraftSignInRefused(message: String) : Exception(message)
+
+/** The server won't take a copy as large as this one, with its files: not tried again until the draft changes. */
+class CopyTooLarge : Exception("too large")
 
 /** The account has no Drafts folder Mail can find: its drafts stay on this computer only. */
 class NoDraftsFolder : Exception("no Drafts folder")
@@ -52,6 +59,12 @@ class NoDraftsFolder : Exception("no Drafts folder")
  * later), [DraftSignInRefused], [NoDraftsFolder]. None of them is told what a draft says beyond the copy's bytes.
  */
 interface DraftServer {
+    /** What the person knows it as, for words shown: "Gmail". */
+    val service: String get() = "the account"
+
+    /** The most bytes of files a copy may carry; 0: none can (Microsoft, for now); null: the server doesn't say, and may refuse one ([CopyTooLarge]). */
+    val filesLimit: Long? get() = 0
+
     /** Whether [h] (with an [CopyHandle.id]) is still the copy Mail made. */
     fun state(h: CopyHandle): CopyState
 

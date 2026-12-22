@@ -586,4 +586,70 @@ class ImapDraftsTest {
         sync()
         assertEquals(listOf("From the phone"), store.threads(acct, Place.DRAFTS, 10, null).map { it.subject })
     }
+
+    // ---- with files (#157) ------------------------------------------------------------------------------------------
+
+    private fun filing(lacking: Set<String> = emptySet()): DraftUploader {
+        val content = ByteArray(300_000) { (it % 251).toByte() }
+        java.nio.file.Files.write(dir.resolve("plan.pdf"), content)
+        store.saveOutgoing(org.liberationdata.mail.store.OutgoingFileNode(id = "plan.pdf", name = "plan.pdf", type = "application/pdf", size = content.size.toLong(), sha256 = java.security.MessageDigest.getInstance("SHA-256").digest(content).joinToString("") { "%02x".format(it) }, at = 0))
+        return DraftUploader(
+            acct, store, ImapDrafts(connection, store, acct, log = { logged += it }, lacking = lacking), log = { logged += it }, quietMillis = 0, maxWaitMillis = 0, checkEveryMillis = 60_000,
+            filesOf = { ids -> store.outgoing(ids).map { org.liberationdata.mail.gmail.OutgoingFile(it.name, it.type, null, it.size, it.sha256, dir.resolve(it.id)) } },
+        )
+    }
+
+    private fun saveWithFile(rev: Long, words: String = "Draft $rev") = store.saveDraftIfNewer(
+        DraftNode(id = id, rev = rev, account = acct, kind = "new", route = "new", subject = "Plans", html = "<p>$words</p>", attachments = listOf("plan.pdf"), open = false, modifiedAt = 0),
+    )
+
+    /** The bytes of the one file on the one draft on the server. */
+    private fun fileThere(): ByteArray {
+        val m = MimeMessage(session, java.io.ByteArrayInputStream(java.io.ByteArrayOutputStream().also { drafts().single().mimeMessage.writeTo(it) }.toByteArray()))
+        return (m.content as jakarta.mail.Multipart).let { mp -> (0 until mp.count).map(mp::getBodyPart).single { it.fileName == "plan.pdf" }.inputStream.readAllBytes() }
+    }
+
+    @Test
+    fun `a copy carries its draft's file whole, and is replaced with it, with UIDPLUS or without`() {
+        for (lacking in listOf(emptySet(), setOf("UIDPLUS"))) {
+            val up = filing(lacking)
+            saveWithFile(1)
+            up.round()
+            assertTrue(fileThere().contentEquals(java.nio.file.Files.readAllBytes(dir.resolve("plan.pdf"))))
+            saveWithFile(2)
+            up.round()
+            assertTrue(fileThere().contentEquals(java.nio.file.Files.readAllBytes(dir.resolve("plan.pdf"))))
+            assertEquals(2, copy()!!.rev)
+            // The sync takes it for Mail's own, not a draft made elsewhere.
+            sync()
+            assertEquals(emptyList(), store.threads(acct, org.liberationdata.mail.store.Place.DRAFTS, 10, null).map { it.id })
+            store.removeDraft(id, org.liberationdata.mail.store.DraftTombstoneNode.DISCARDED)
+            up.round()
+            assertEquals(0, drafts().size)
+            store.execForTest("MATCH (n) WHERE n:Draft OR n:DraftCopy OR n:DraftTombstone DETACH DELETE n")
+        }
+    }
+
+    @Test
+    fun `a copy with a file is put there while a change or the sync holds the account's lock, so new mail never waits for it`() {
+        val up = filing()
+        saveWithFile(1)
+        connection.changing.lock()
+        val round = Thread { up.round() }.apply { start() }
+        try {
+            val until = System.nanoTime() + 20_000_000_000
+            while (drafts().isEmpty() && System.nanoTime() < until) Thread.sleep(20)
+            assertEquals(1, drafts().size)
+        } finally {
+            connection.changing.unlock()
+        }
+        round.join(20_000)
+        assertEquals(1, copy()!!.rev)
+    }
+
+    @Test
+    fun `only an answer about the message's size says it is too large`() {
+        for (said in listOf("NO [TOOBIG] Message exceeds the limit", "A3 NO Message too large", "A3 NO [LIMIT] maximum message size exceeded", "NO APPENDLIMIT exceeded")) assertTrue(ImapDrafts.saysTooLarge(said), said)
+        for (said in listOf("NO [OVERQUOTA] Mailbox is too large", "NO [TRYCREATE] No such mailbox", "NO Internal error")) assertTrue(!ImapDrafts.saysTooLarge(said), said)
+    }
 }
