@@ -571,11 +571,39 @@ describe('saving changes to Gmail', () => {
     expect(sent).toEqual([{ ids: [t.id], change: { mailbox: 'trash' } }])
   })
 
+  it('Undo of Archive or Move to Trash sends the Inbox back, though a reply has the conversation there since', async () => {
+    const t = get('t-falls')
+    for (const mailbox of ['archive', 'trash'] as const) {
+      const sent = sink()
+      store.moveTo([t.id], mailbox)
+      await settle()
+      store.mergeThreads([t])
+      expect(get(t.id).mailbox).toBe('inbox')
+      store.undo()
+      await settle()
+      expect(sent.map(s => s.change)).toEqual([{ mailbox }, { mailbox: 'inbox' }])
+    }
+  })
+
+  it('Undo of a step said to have failed, but shown since as made, takes it back', async () => {
+    const sent = sink(({ ids }) => (sent.length > 1 ? [] : ids.map(id => ({ id, error: 'no answer' }))))
+    const t = get('t-falls')
+    store.moveTo([t.id], 'archive')
+    await settle()
+    expect(get(t.id).mailbox).toBe('inbox')
+    store.mergeThreads([{ ...t, mailbox: 'archive' }])
+    store.undo()
+    await settle()
+    expect(sent.map(s => s.change)).toEqual([{ mailbox: 'archive' }, { mailbox: 'inbox' }])
+  })
+
   it('Undo of a step that couldn’t be saved sends nothing, for the threads it failed on', async () => {
     const sent = sink(({ ids }) => (sent.length > 1 ? [] : ids.filter(id => id === 't-falls').map(id => ({ id, error: 'no' }))))
     store.moveTo(['t-falls', 't-ride'], 'archive')
     await settle()
     expect([get('t-falls').mailbox, get('t-ride').mailbox]).toEqual(['inbox', 'archive'])
+    // Both shown in the Inbox: only the one that was archived is sent back.
+    store.mergeThreads([{ ...get('t-ride'), mailbox: 'inbox' }])
     store.undo()
     await settle()
     expect(sent.slice(1)).toEqual([{ ids: ['t-ride'], change: { mailbox: 'inbox' } }])
