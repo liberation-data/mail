@@ -16,6 +16,8 @@ import java.nio.file.Files
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -48,6 +50,9 @@ class DraftUploaderTest {
     /** Gmail's message id of a replacement: the sync stores it under that. */
     private var replacedAs: String? = null
 
+    /** Gmail's message id of a draft found by its Message-ID. */
+    private var foundAs: String? = null
+
     /** What the server finds for a draft made elsewhere. */
     private var adoptAs: CopyHandle? = null
 
@@ -57,7 +62,7 @@ class DraftUploaderTest {
             return if (h.id in copies) CopyState.SAME else goneAs
         }
         override fun find(messageId: String): CopyHandle? =
-            copies.entries.firstOrNull { "Message-ID: $messageId" in it.value }?.let { CopyHandle(it.key, null, messageId) }
+            copies.entries.firstOrNull { "Message-ID: $messageId" in it.value }?.let { CopyHandle(it.key, foundAs, messageId) }
         override fun create(m: CopyMessage, messageId: String): CopyHandle {
             calls += "create"
             failWith?.let { throw it }
@@ -760,6 +765,226 @@ class DraftUploaderTest {
         uploader.round()
         assertEquals("m-new", copy()!!.serverMessage)
         assertTrue(store.threads(acct, Place.DRAFTS, 10, null).isEmpty())
+    }
+
+    // ---- before a send: is the draft made elsewhere still as it was opened (#347)? ----------------------------------
+
+    /** A draft made elsewhere, as the sync stored it, on the server as `w1`. */
+    private fun elsewheres(): MessageNode {
+        val made = GmailMessage("w1", "gt-w1", listOf("DRAFT"), "s", 1000, 100, "text/plain", mapOf("from" to "me@example.com", "to" to "tess@example.com", "subject" to "From the web", "message-id" to "<w1@example.com>"))
+        store.saveFetched(acct, listOf(Mapping.parse(acct, made)))
+        copies["w1"] = "Message-ID: <w1@example.com>"
+        adoptAs = CopyHandle("w1", null, "<w1@example.com>")
+        return store.messagesOf(listOf(store.threads(acct, Place.DRAFTS, 10, null).single().id)).single().also { store.readForTest(it, acct) }
+    }
+
+    private fun opened(m: MessageNode, rev: Long = 1) = store.saveDraftIfNewer(DraftNode(id = id, rev = rev, account = acct, kind = "new", route = "new", to = "tess@example.com", html = "<p>v$rev</p>", open = true, modifiedAt = now, adopt = m.id, bccFrom = ""))
+
+    @Test
+    fun `asked before a send, a draft made elsewhere not taken over yet is as opened only while its server has it so (#347)`() {
+        val m = elsewheres()
+        assertTrue(uploader.asOpened(id, m.id).same)
+        adoptAs = null
+        copies.clear()
+        assertEquals(DraftUploader.Opened(false), uploader.asOpened(id, m.id))
+        // Not kept, and its message gone from here (the sync put its newer version in its place): not the one opened.
+        store.deleteMessages(listOf(m.id))
+        assertEquals(DraftUploader.Opened(false), uploader.asOpened(id, m.id))
+        // One not opened from another is nothing to ask about.
+        assertTrue(uploader.asOpened(id, null).same)
+    }
+
+    @Test
+    fun `asked before a send, one taken over is as opened though Mail changed it, and not once another device did (#347)`() = changedThere(byUploader = false)
+
+    @Test
+    fun `one taken over and changed on another device, found by the uploader, is said though it has a copy of its own since (#347)`() = changedThere(byUploader = true)
+
+    private fun changedThere(byUploader: Boolean) {
+        val m = elsewheres()
+        fun kept(rev: Long) {
+            opened(m, rev)
+            now += 60_000
+            uploader.round()
+        }
+        kept(1)
+        assertEquals(DraftNode.TAKEN, store.draft(id)!!.adopted)
+        assertTrue(uploader.asOpened(id, m.id).same)
+        // Mail's own change to it is none.
+        kept(2)
+        assertTrue(uploader.asOpened(id, m.id).same)
+        copies.clear()
+        goneAs = CopyState.CHANGED
+        if (byUploader) {
+            kept(3)
+            assertTrue(copy()!!.serverId in copies)
+        }
+        repeat(2) { assertEquals(false to true, uploader.asOpened(id, m.id).let { it.same to it.changed }) }
+        // A save says nothing of it, and a Discard undone keeps it.
+        opened(m, 4)
+        store.removeDraft(id, DraftTombstoneNode.DISCARDED)
+        opened(m, 5)
+        assertFalse(uploader.asOpened(id, m.id).same)
+    }
+
+    @Test
+    fun `given files, a draft taken over whose copy Mail removed is as opened still (#347)`() {
+        val m = elsewheres()
+        opened(m)
+        now += 60_000
+        uploader.round()
+        store.saveDraftIfNewer(store.draft(id)!!.copy(rev = 2, attachments = listOf("f1")))
+        uploader.round()
+        assertFalse("w1" in copies)
+        assertTrue(uploader.asOpened(id, m.id).same)
+    }
+
+    @Test
+    fun `asked before a send with its server not reached, it throws (#347)`() {
+        val m = elsewheres()
+        whileAsked = { throw IOException("offline") }
+        opened(m)
+        now += 60_000
+        uploader.round()
+        assertFailsWith<IOException> { uploader.asOpened(id, m.id) }
+    }
+
+    @Test
+    fun `changed there before it was changed here, so Mail had nothing to take, it isn't as opened though it has a copy of its own (#347)`() {
+        val m = elsewheres()
+        // The sync put the newer version in its place while the window was open; the first change here was kept after.
+        store.deleteMessages(listOf(m.id))
+        adoptAs = null
+        store.saveDraftIfNewer(DraftNode(id = id, rev = 1, account = acct, kind = "new", route = "new", to = "tess@example.com", html = "<p>v1</p>", open = true, modifiedAt = now, bccFrom = ""))
+        now += 60_000
+        uploader.round()
+        assertTrue(copy()!!.serverId in copies)
+        assertFalse(uploader.asOpened(id, m.id).same)
+    }
+
+    @Test
+    fun `one Compose couldn't hold all of is never taken over, and is asked about still once Mail has made its copy (#347)`() {
+        val m = elsewheres()
+        store.saveDraftIfNewer(DraftNode(id = id, rev = 1, account = acct, kind = "new", route = "new", to = "tess@example.com", html = "<p>v1</p>", open = true, modifiedAt = now, adopt = m.id, adopted = DraftNode.APART, bccFrom = ""))
+        now += 60_000
+        uploader.round()
+        assertTrue("w1" in copies)
+        assertTrue(copy()!!.serverId.let { it != null && it != "w1" })
+        assertEquals(listOf(m.id), store.messages(listOf(m.id)).map { it.id })
+        assertTrue(uploader.asOpened(id, null).same)
+        // Kept so through a save and a Discard undone.
+        opened(m, 2)
+        store.removeDraft(id, DraftTombstoneNode.DISCARDED)
+        opened(m, 3)
+        assertEquals(DraftNode.APART, store.draft(id)!!.adopted)
+        adoptAs = null
+        assertFalse(uploader.asOpened(id, null).same)
+    }
+
+    @Test
+    fun `gone from its message here, its newer version is found by the Message-ID Compose read (#347)`() {
+        val m = elsewheres()
+        store.deleteMessages(listOf(m.id))
+        adoptAs = null
+        store.saveFetched(acct, listOf(Mapping.parse(acct, GmailMessage("w2", "gt-w1", listOf("DRAFT"), "s", 1000, 100, "text/plain", mapOf("from" to "me@example.com", "to" to "kai@example.com", "message-id" to "<w1@example.com>")))))
+        copies["w1"] = "Message-ID: <w1@example.com>"
+        foundAs = "w2"
+        assertEquals(DraftUploader.Opened(false, true, Ids.message(acct, "w2")), uploader.asOpened(id, m.id, m.messageId))
+    }
+
+    @Test
+    fun `taken over, then sent from another account, and back, it is as opened, and not once changed there (#347)`() {
+        val m = elsewheres()
+        val b = Ids.account("other@example.com")
+        store.saveAccount(AccountNode(id = b, provider = "gmail", email = "other@example.com"))
+        val theirs = DraftUploader(b, store, server, log = {}, clock = { now })
+        opened(m)
+        now += 60_000
+        uploader.round()
+        fun from(account: String, rev: Long) = store.saveDraftIfNewer(store.draft(id)!!.copy(rev = rev, account = account, modifiedAt = now)).also { now += 60_000 }
+        from(b, 2)
+        theirs.round()
+        assertTrue(uploader.asOpened(id, m.id).same)
+        uploader.round()
+        assertTrue(uploader.asOpened(id, m.id).same)
+        from(acct, 3)
+        uploader.round()
+        assertTrue(uploader.asOpened(id, m.id).same)
+        copies.clear()
+        goneAs = CopyState.CHANGED
+        assertFalse(uploader.asOpened(id, m.id).same)
+    }
+
+    @Test
+    fun `sent from another account before Mail took it, then from its own, which takes it, it is as opened (#347)`() {
+        val m = elsewheres()
+        val b = Ids.account("other@example.com")
+        store.saveAccount(AccountNode(id = b, provider = "gmail", email = "other@example.com"))
+        store.saveDraftIfNewer(opened(m).copy(rev = 2, account = b))
+        now += 60_000
+        DraftUploader(b, store, server, log = {}, clock = { now }).round()
+        store.saveDraftIfNewer(store.draft(id)!!.copy(rev = 3, account = acct))
+        now += 60_000
+        uploader.round()
+        assertEquals(DraftNode.TAKEN, store.draft(id)!!.adopted)
+        assertTrue(uploader.asOpened(id, m.id).same)
+    }
+
+    @Test
+    fun `taken over and closed, then deleted on another device, the uploader's check notes it (#347)`() {
+        val m = elsewheres()
+        opened(m)
+        now += 60_000
+        uploader.round()
+        store.saveDraftIfNewer(store.draft(id)!!.copy(rev = 2, open = false))
+        uploader.round()
+        copies.clear()
+        now += 10 * 60_000
+        uploader.round()
+        assertNull(copy()!!.serverId)
+        assertFalse(uploader.asOpened(id, m.id).same)
+    }
+
+    @Test
+    fun `taken over, changed on another device, discarded and undone, it isn't as opened (#347)`() {
+        val m = elsewheres()
+        opened(m)
+        now += 60_000
+        uploader.round()
+        copies.clear()
+        goneAs = CopyState.CHANGED
+        store.removeDraft(id, DraftTombstoneNode.DISCARDED)
+        uploader.round()
+        opened(m, 5)
+        assertFalse(uploader.asOpened(id, m.id).same)
+    }
+
+    @Test
+    fun `taken over before that was noted, it is as opened until another device changes it (#347)`() {
+        val m = elsewheres()
+        opened(m)
+        now += 60_000
+        uploader.round()
+        store.transaction { store.count("MATCH (d:Draft {id: ${'$'}id}) REMOVE d.adopted RETURN count(d)", mapOf("id" to id)) }
+        assertNull(store.draft(id)!!.adopted)
+        assertTrue(uploader.asOpened(id, m.id).same)
+        store.transaction { store.count("MATCH (d:Draft {id: ${'$'}id}) REMOVE d.adopted RETURN count(d)", mapOf("id" to id)) }
+        copies.clear()
+        goneAs = CopyState.CHANGED
+        assertFalse(uploader.asOpened(id, m.id).same)
+    }
+
+    @Test
+    fun `not taken over, before that was noted, and changed on another device since, it isn't as opened though it has a copy (#347)`() {
+        val m = elsewheres()
+        adoptAs = null
+        opened(m)
+        now += 60_000
+        uploader.round()
+        store.transaction { store.count("MATCH (d:Draft {id: ${'$'}id}) REMOVE d.adopted RETURN count(d)", mapOf("id" to id)) }
+        store.deleteMessages(listOf(m.id))
+        assertTrue(copy()!!.serverId in copies)
+        assertFalse(uploader.asOpened(id, m.id).same)
     }
 }
 

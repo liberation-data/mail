@@ -722,6 +722,31 @@ export async function draftBcc(messageId: string, fetcher: typeof fetch = fetch)
   }
 }
 
+/** Whether a draft made elsewhere is as Compose read it: else whether it is known to be changed (not deleted), and its newer version here, if known. */
+export interface AsOpened {
+  readonly same: boolean
+  readonly changed: boolean
+  readonly latest: { readonly id: string; readonly thread: string } | null
+}
+
+/**
+ * Asked before draft [draft] is sent, opened from the draft made elsewhere [from] (its message's id): whether that one is
+ * still the version read (#347). [messageId], its Message-ID, finds its newer version. Null when its server couldn't be
+ * asked now. Never throws.
+ */
+export async function draftAsOpened(draft: string, from: string, messageId?: string, fetcher: typeof fetch = fetch): Promise<AsOpened | null> {
+  try {
+    const res = await fetcher(`/api/drafts/${encodeURIComponent(draft)}/opened?from=${encodeURIComponent(from)}${messageId ? `&messageId=${encodeURIComponent(messageId)}` : ''}`)
+    // Its account signed out of, or it isn't one of its drafts now.
+    if (res.status === 404) return { same: false, changed: false, latest: null }
+    if (!res.ok) return null
+    const { same, changed, latest } = (await res.json()) as Partial<AsOpened>
+    return typeof same === 'boolean' ? { same, changed: changed === true, latest: latest ?? null } : null
+  } catch {
+    return null
+  }
+}
+
 /** What each message gets from its body: the text (the snippet stays when there is none) and the safe HTML. */
 export function bodyPatches(messages: readonly BodyJson[]): Map<string, Partial<Message>> {
   return new Map(

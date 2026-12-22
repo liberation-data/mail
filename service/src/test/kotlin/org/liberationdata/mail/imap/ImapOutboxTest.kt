@@ -903,6 +903,7 @@ class ImapOutboxTest {
             http.send(req.header("X-Mail-Secret", secret).build(), HttpResponse.BodyHandlers.ofString()).let { it.statusCode() to json.readValue(it.body()) }
         fun post(path: String, body: Any) = call(HttpRequest.newBuilder(URI.create("http://127.0.0.1:$port$path")).POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(body))).header("Content-Type", "application/json"))
         fun bccOf(id: String) = call(HttpRequest.newBuilder(URI.create("http://127.0.0.1:$port/api/messages/${java.net.URLEncoder.encode(id, Charsets.UTF_8)}/bcc")).GET())
+        fun openedOf(from: String) = call(HttpRequest.newBuilder(URI.create("http://127.0.0.1:$port/api/drafts/d0000000-0000-4000-8000-000000000347/opened?from=${java.net.URLEncoder.encode(from, Charsets.UTF_8)}")).GET())
         try {
             val add = mapOf(
                 "email" to email, "password" to password, "provider" to "other",
@@ -915,6 +916,9 @@ class ImapOutboxTest {
             val (status, body) = bccOf(draft.id)
             assertEquals(200, status, body.toString())
             assertEquals(listOf(mapOf("email" to "boss@example.com", "name" to "The Boss")), body["bcc"])
+            // As it was read (#347); of an account not shown, nothing is said.
+            assertEquals(200 to mapOf("same" to true, "changed" to false, "latest" to null), openedOf(draft.id))
+            assertEquals(404, openedOf("gmail:other@example.com:m:1").first)
             // Only a draft: never another message's Bcc, nor one Mail doesn't hold.
             val inbox = store.messagesOf(listOf(store.threads(acct, Place.INBOX, 10, null).single().id)).single()
             assertEquals(404, bccOf(inbox.id).first)
@@ -927,11 +931,13 @@ class ImapOutboxTest {
             folder("Drafts").messages.forEach { folder("Drafts").setFlags(Flags(Flags.Flag.DELETED), true, it.uid, null, false) }
             folder("Drafts").expunge()
             assertEquals(404, bccOf(draft.id).first)
+            assertEquals(200 to mapOf("same" to false, "changed" to false, "latest" to null), openedOf(draft.id))
             // Its server can't be asked: 502, in words, never an empty Bcc that would let it go without them.
             green.stop()
             val (down, said) = bccOf(draft.id)
             assertEquals(502, down, said.toString())
             assertEquals(null, said["bcc"])
+            assertEquals(502, openedOf(draft.id).first)
         } finally {
             server.stop()
             accounts.runs().forEach { it.stop() }

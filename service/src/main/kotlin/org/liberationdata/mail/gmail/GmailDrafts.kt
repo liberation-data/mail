@@ -56,6 +56,8 @@ class GmailDrafts(private val gmail: GmailClient) : DraftServer {
 
     override fun storedAs(h: CopyHandle): String? = h.message
 
+    override fun changedTo(h: CopyHandle): String? = call { h.id?.let { gmail.draftMessage(it) } } ?: super.changedTo(h)
+
     override fun bcc(message: MessageNode): List<Address>? = call {
         gmail.header(message.providerId, "Bcc")?.let { Headers.addresses(it) }
     }

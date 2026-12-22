@@ -209,6 +209,9 @@ export const setComposeOpener = (open: (route: string) => void) => {
   openCompose = open
 }
 
+/** Opens [route] in a Compose window, from one (app.tsx's own opener: Compose can't import it). */
+export const openComposer = (route: string): void => openCompose(route)
+
 /** Whether a message taken back opens in a window to change it: not an invitation's answer, nor an event's cancellation. */
 export const editable = (item: Queued): boolean => !item.message.invite && !item.message.cancel
 
