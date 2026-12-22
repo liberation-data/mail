@@ -21,8 +21,8 @@ import java.io.IOException
  * Graph answers. A message's place is its folder, as on IMAP ([Folders]), and each message of the thread is changed
  * where it is, by the same rules as [org.liberationdata.mail.imap.ImapChanges]:
  *
- *  - read: `isRead` true on every unread one; unread: false on the latest (not a draft), as Gmail's Mark as Unread
- *    does. Flag: `flag.flagStatus` flagged on the latest; unflag: notFlagged on every flagged one. Each a PATCH, safe
+ *  - read: `isRead` true on every unread one; unread: false on the latest, as Gmail's Mark as Unread does; neither
+ *    ever on a draft. Flag: `flag.flagStatus` flagged on the latest; unflag: notFlagged on every flagged one. Each a PATCH, safe
  *    to repeat, so tried again after anything ([GraphClient.Write.SAFE]). Another app may have changed one since the
  *    last sync (#332), so the latest is asked for whatever the store has, and which others need it is Graph's to say
  *    too: one listing of the conversation, not a PATCH for each.
@@ -133,8 +133,13 @@ class GraphChanges(
         val listed = if (at.size > 1 && (change.unread == false || change.flagged == false)) listed(at, deadline) else emptyMap()
         var gone = 0
         when (change.unread) {
-            true -> gone += patch(listOf(latest), mapOf("isRead" to false), deadline, { !it.seen }) { it.seen = false }
-            false -> gone += patch(at.filter { at.size == 1 || !it.seen || listed[it.node.providerId]?.first == false }, mapOf("isRead" to true), deadline, { it.seen }) { it.seen = true }
+            // Never a draft, read or unread: Mail shows none unread, and any PATCH can give it a new changeKey, by which
+            // GraphDrafts takes it for one edited elsewhere.
+            true -> gone += patch(listOf(latest).filter { it.role != FolderRole.DRAFTS }, mapOf("isRead" to false), deadline, { !it.seen }) { it.seen = false }
+            false -> {
+                val unread = at.filter { it.role != FolderRole.DRAFTS && (at.size == 1 || !it.seen || listed[it.node.providerId]?.first == false) }
+                gone += patch(unread, mapOf("isRead" to true), deadline, { it.seen }) { it.seen = true }
+            }
             null -> {}
         }
         when (change.flagged) {

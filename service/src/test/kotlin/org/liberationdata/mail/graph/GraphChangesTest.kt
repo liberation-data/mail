@@ -523,11 +523,35 @@ class GraphChangesTest {
     }
 
     @Test
+    fun `a draft Graph has unread is left alone by Mark read and unread, so it isn't taken for one edited elsewhere (#332)`() {
+        ms.deliver(msg("m1"))
+        for ((id, c) in listOf("d2" to "c-1", "d3" to "c-3")) ms.deliver(msg(id, folder = "F-DRAFTS", conversation = c, from = email).copy(isDraft = true))
+        sync()
+        apply(ThreadChange(unread = false))
+        // And one alone in its conversation.
+        apply(ThreadChange(unread = true), thread("d3"))
+        apply(ThreadChange(unread = false), thread("d3"))
+        assertEquals(listOf("m1"), patched())
+        // What GraphDrafts knows its copy by.
+        assertEquals("ck-0", ms.messages.getValue("d2").changeKey)
+        assertEquals("ck-0", ms.messages.getValue("d3").changeKey)
+    }
+
+    @Test
     fun `a conversation Graph won't list is changed as the store has it (#332)`() {
         two()
-        ms.refuseConversations = true
+        ms.refuseConversations = 400
         apply(ThreadChange(unread = false))
         assertTrue(ms.messages.values.all { it.isRead })
+    }
+
+    @Test
+    fun `a conversation's listing that fails otherwise fails the action, with nothing changed (#332)`() {
+        two()
+        ms.refuseConversations = 409
+        assertFailsWith<ChangeFailedException> { apply(ThreadChange(unread = false)) }
+        assertEquals(emptyList(), patched())
+        assertEquals(1, syncs)
     }
 
     @Test
