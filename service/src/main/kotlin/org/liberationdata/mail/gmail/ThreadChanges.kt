@@ -101,9 +101,14 @@ class ThreadChanges(private val store: MailStore, private val gmail: GmailClient
         } catch (e: SendTooSlowException) {
             throw ChangeFailedException(TOO_SLOW)
         } finally {
-            // What Gmail holds now, whatever went through: a change half made shows as half made.
-            runCatching { gmail.threadLabels(t, deadline?.let { it + READ_BACK.toNanos() }) }.getOrNull()?.let { now ->
-                store.setLabels(thread.account, now.mapKeys { (id, _) -> Ids.message(thread.account, id) }.filterKeys { id -> messages.any { it.id == id } })
+            // What Gmail holds now, whatever went through: a change half made shows as half made. Not over labels a sync
+            // wrote while they were read: those may be newer, and are left for the sync to set right.
+            store.watchingLabels { changedHere ->
+                runCatching { gmail.threadLabels(t, deadline?.let { it + READ_BACK.toNanos() }) }.getOrNull()?.let { now ->
+                    store.alone {
+                        store.setLabels(thread.account, now.mapKeys { (id, _) -> Ids.message(thread.account, id) }.filterKeys { id -> id !in changedHere && messages.any { it.id == id } })
+                    }
+                }
             }
         }
     }
