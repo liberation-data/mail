@@ -799,6 +799,29 @@ class SendOnceTest {
         }
     }
 
+    @Test
+    fun `room for that it went and not for the message its copy in Sent is made from, it isn't kept as done (#145)`() {
+        val home = home()
+        MailStore(home.resolve("mail.db")).use { store ->
+            store.saveAccount(AccountNode(id = "a", provider = "imap", email = email))
+            val outcomes = OnceOutbox.Outcomes(store)
+            val request = SendRequest(to = "tess@example.com", subject = "Lunch", text = "Friday works.", html = "<p>Friday works.</p>", sendId = sendId, draft = draftId)
+            store.saveDraftIfNewer(request.asDraft(draftId, "a").copy(sendId = sendId))
+            outcomes.leaving("a", request)
+            // Only what holds the message's words finds no room.
+            fun ask(vararg sql: String) = DriverManager.getConnection("jdbc:sqlite:${home.resolve("mail.db")}").use { c -> c.createStatement().use { s -> sql.forEach(s::execute) } }
+            ask(*listOf("INSERT", "UPDATE").map { "CREATE TRIGGER \"words $it\" BEFORE $it ON drivine_node WHEN instr(NEW.props, 'Friday works') > 0 BEGIN SELECT RAISE(ABORT, 'full'); END" }.toTypedArray())
+            outcomes.taken("a", request, filed = false)
+            assertTrue(store.drafts().isEmpty())
+            assertEquals(SendNode.LEFT, store.sends(sendId).single().state, "as done, a stop of Mail now would leave its copy never made")
+            ask("DROP TRIGGER \"words INSERT\"", "DROP TRIGGER \"words UPDATE\"")
+            assertTrue(store.drafts().isEmpty())
+            assertNull(store.draft(draftId))
+            assertEquals(SendNode.SENT, store.sends(sendId).single().state)
+            assertEquals("Lunch", store.draft(store.sends(sendId).single().id)?.subject)
+        }
+    }
+
     /** Sent, the disk full from when it was taken, and the server turning Mail away as its copy goes to Sent; then both are well again. */
     private fun sentWithDiskFullAndNoCopy(withFile: Boolean = false, withDraft: Boolean = true): Service {
         val mail = Service(home(), imap(Presets.ICLOUD, smtp(files = false)), null)

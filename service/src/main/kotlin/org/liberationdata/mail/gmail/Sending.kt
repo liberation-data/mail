@@ -452,14 +452,15 @@ class OnceOutbox(
             memory[node.id] = node
         }
 
-        /** Writes what couldn't be of the messages that went, if the store can be written again (#145). */
-        private fun writeUnkept() {
-            val store = store ?: return
+        /** Writes what couldn't be of the messages that went, if the store can be written again (#145). Gives the ids of those still not written. */
+        private fun writeUnkept(): Set<String> {
+            val store = store ?: return emptySet()
             for ((id, kept) in unkept) {
                 // Not one that got further, or whose account was signed out of, while this waited to write.
                 val written = runCatching { store.alone { if (unkept[id] === kept) store.saveSend(kept.first, kept.second) } }
                 if (written.isSuccess) unkept.remove(id, kept)
             }
+            return unkept.keys.toSet()
         }
 
         /** [request] surely hasn't gone: it is about to be tried, or was turned down. */

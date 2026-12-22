@@ -294,8 +294,9 @@ class MailStore(private val file: Path) : AutoCloseable {
     /**
      * Set by what sends ([org.liberationdata.mail.gmail.OnceOutbox.Outcomes]): writes the sends that went as it knows them, with
      * the message where its copy in Sent is still to be made. Before [removeUnwritten], which would keep them as [SendNode.FILED].
+     * Gives the ids of those that still couldn't be: there may be room for that, and not for the message.
      */
-    @Volatile internal var writeFirst: () -> Unit = {}
+    @Volatile internal var writeFirst: () -> Set<String> = { emptySet() }
 
     /** Whether the message of draft [id] went and that isn't written yet. */
     fun wentUnwritten(id: String) = unwritten.containsKey(id)
@@ -308,8 +309,9 @@ class MailStore(private val file: Path) : AutoCloseable {
      * again: until then its files are kept, as of one that may be sent again. One changed since stays, and what went stays known.
      */
     private fun removeUnwritten() {
-        writeFirst()
+        val waiting = writeFirst()
         for ((id, s) in unwritten) {
+            if (s.id in waiting) continue
             val written = runCatching {
                 transaction {
                     // One kept as gone already may still wait for its copy in Sent.
