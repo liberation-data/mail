@@ -1058,6 +1058,49 @@ class SendOnceTest {
     }
 
     @Test
+    fun `iCloud - stopped with the disk still full after it went, its copy in Sent not made either, it isn't sent again until the person says so (#145)`() {
+        val mail = sentWithDiskFullAndNoCopy()
+        val home = mail.stoppedNow()
+        val next = Service(home, mail.entry, null)
+        assertEquals(SendNode.LEFT, next.store.sends(sendId).single().state, "nothing more could be written")
+        next.asksFirst()
+    }
+
+    @Test
+    fun `stopped with the disk still full after it went without a draft, it is found in Sent, and told as gone (#145)`() {
+        val mail = Service(home(), imap(Presets.ZOHO, smtp(files = true)), null)
+        at[Moment.HANDED_OVER] = { diskFull(mail.home, true) }
+        assertEquals(200, mail.send("draft" to null).first)
+        val home = mail.stoppedNow()
+        diskFull(home, false)
+        val next = Service(home, mail.entry, null)
+        assertEquals(SendNode.LEFT, next.store.sends(sendId).single().state)
+        val (status, body) = next.sendAgain("draft" to null)
+        assertEquals(200, status)
+        assertEquals(true, body["already"])
+        assertEquals(1, taken.size)
+        assertEquals(1, inSent().size)
+    }
+
+    @Test
+    fun `signed out of before that it went could be written, its draft going from another account now, it is known there to have gone (#145)`() {
+        val home = home()
+        MailStore(home.resolve("mail.db")).use { store ->
+            for (a in listOf("a", "b")) store.saveAccount(AccountNode(id = a, provider = "imap", email = "$a@example.com"))
+            val outcomes = OnceOutbox.Outcomes(store)
+            val request = SendRequest(to = "tess@example.com", subject = "Lunch", text = "Friday works.", html = "<p>Friday works.</p>", sendId = sendId, draft = draftId)
+            store.saveDraftIfNewer(request.asDraft(draftId, "a").copy(sendId = sendId))
+            outcomes.leaving("a", request)
+            diskFull(home, true)
+            outcomes.taken("a", request)
+            diskFull(home, false)
+            store.saveDraftIfNewer(request.asDraft(draftId, "b").copy(sendId = sendId, rev = 2, html = "<p>Saturday works.</p>"))
+            outcomes.forget("a")
+            assertEquals(SendNode.FILED, store.sends(sendId).single { it.account == "b" }.state)
+        }
+    }
+
+    @Test
     fun `Gmail - its answer lost, found with the disk full, its draft is neither listed nor copied, and goes once there is room`() {
         val mail = Service(home(), AccountEntry(email), gmail())
         mail.compose(open = false)

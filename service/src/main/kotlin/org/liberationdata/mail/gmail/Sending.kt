@@ -404,16 +404,6 @@ class OnceOutbox(
         internal val attempts = java.util.concurrent.ConcurrentHashMap<String, Attempt>()
         private val memory = java.util.concurrent.ConcurrentHashMap<String, SendNode>()
 
-        /**
-         * The sends that went though that couldn't be written (the disk full), by id, each with its message where its copy in
-         * Sent is still to be made: written once they can be ([writeUnkept]). In memory only, as [MailStore.hasGone]'s are.
-         */
-        private val unkept = java.util.concurrent.ConcurrentHashMap<String, Pair<SendNode, DraftNode?>>()
-
-        init {
-            store?.writeFirst = ::writeUnkept
-        }
-
         /** The messages whose copy in Sent the outbox that sent them is making now. */
         private val filing: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
 
@@ -437,30 +427,13 @@ class OnceOutbox(
             val node = SendNode(SendNode.idOf(account, sendId), account, sendId, state, request.draft, id, clock(), digest, request.attachments.takeIf { it.isNotEmpty() }, since)
             val message = if (state == SendNode.SENT) request.asDraft(node.id, account) else null
             try {
-                // In one hold of the lock: [writeUnkept] never writes what was known before over it. Not in one transaction: one
-                // that fails as it commits is [MailStore.saveSend]'s to know of, or the draft would still be listed.
-                store?.alone {
-                    store.saveSend(node, message)
-                    unkept.remove(node.id)
-                }
+                store?.saveSend(node, message)
             } catch (e: Exception) {
+                // That it went is known to the store all the same, and written once it can be ([MailStore.writeUnwritten]).
                 if (!node.went) throw e
-                // Not when what it said isn't known: its draft may say something else, and would go with it ([MailStore.saveSend]).
-                if (digest != null || node.draft == null) unkept[node.id] = node to message
             }
             // Not only in the store: that keeps nothing for an account signed out of meanwhile.
             memory[node.id] = node
-        }
-
-        /** Writes what couldn't be of the messages that went, if the store can be written again (#145). Gives the ids of those still not written. */
-        private fun writeUnkept(): Set<String> {
-            val store = store ?: return emptySet()
-            for ((id, kept) in unkept) {
-                // Not one that got further, or whose account was signed out of, while this waited to write.
-                val written = runCatching { store.alone { if (unkept[id] === kept) store.saveSend(kept.first, kept.second) } }
-                if (written.isSuccess) unkept.remove(id, kept)
-            }
-            return unkept.keys.toSet()
         }
 
         /** [request] surely hasn't gone: it is about to be tried, or was turned down. */
@@ -490,7 +463,7 @@ class OnceOutbox(
         /**
          * The server took [request], as [id] if that is known; [filed] when nothing is left to do, else the outbox makes
          * its copy in Sent now, and says [stoppedFiling] after. Never throws: it went, whatever can be kept of that
-         * (not written, [leaving]'s state stays in the store until it can be: [unkept]). [digest]: of what went, when that was an earlier try.
+         * (not written, [leaving]'s state stays in the store until it can be: [MailStore.writeUnwritten]). [digest]: of what went, when that was an earlier try.
          */
         fun taken(account: String, request: SendRequest, id: String? = null, filed: Boolean = true, digest: String? = request.digest(account)) {
             if (!filed) request.sendId?.let { filing += SendNode.idOf(account, it) }
@@ -519,20 +492,15 @@ class OnceOutbox(
 
         /** The messages from [account] that went and whose copy in Sent isn't made, nor being made. */
         fun toFile(account: String): List<SendNode> {
-            writeUnkept()
+            store?.writeUnwritten()
             return (store?.sendsToFile() ?: memory.values.filter { it.state == SendNode.SENT }).filter { it.account == account && it.id !in filing }
         }
 
         internal fun prune(before: Long) {
             attempts.entries.removeIf { it.value.at < before }
             memory.values.removeIf { it.at < before }
-            writeUnkept()
+            store?.writeUnwritten()
             runCatching { store?.pruneSends(before) }
-        }
-
-        /** [account] is gone from the store: what couldn't be written of its sends never is. Not before: signing out can fail (the disk full), and it stays. */
-        fun forgotten(account: String) {
-            unkept.keys.removeIf { it.startsWith(SendNode.idOf(account, "")) }
         }
 
         /**

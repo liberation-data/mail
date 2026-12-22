@@ -243,84 +243,95 @@ class MailStore(private val file: Path) : AutoCloseable {
         QuerySpecification.withStatement("MATCH (s:Send {sendId: \$id}) RETURN properties(s)").bind(mapOf("id" to sendId)).transform(SendNode::class.java),
     )
 
-    /** How far each message from [account] got. */
+    /** How far each message from [account] got, as is known: that one went may not be written yet. */
     fun sendsOf(account: String): List<SendNode> = pm.query(
         QuerySpecification.withStatement("MATCH (s:Send {account: \$a}) RETURN properties(s)").bind(mapOf("a" to account)).transform(SendNode::class.java),
-    )
+    ).map { unwritten[it.id]?.send ?: it }
 
     /**
      * Keeps [s], unless its account has been signed out of. One the server took ([SendNode.went]) takes its draft
      * with it, in the same write, so nothing can open or send that draft again ([removeSent]). [message] is what was
      * sent, kept under [s]'s own id until its copy is in Sent ([SendNode.SENT]), with what its draft noted of the one it answers.
      */
-    fun saveSend(s: SendNode, message: DraftNode? = null): Unit = orUnwritten(s.draft.takeIf { s.went }, s) {
-        if (account(s.account) == null) return@orUnwritten
-        gom.save(s, nullPolicy = NullPolicy.CLEAR)
-        named(s.files.orEmpty())
-        if (s.went) {
-            val answers = message?.let { m -> s.draft?.let(::draft)?.takeIf { it.inReplyTo == m.inReplyTo }?.answered() ?: m.inReplyTo?.let(::whenItLeft) }
-            s.draft?.let { removeSent(it, s) }
-            if (s.state == SendNode.SENT && message != null) gom.save(message.noting(answers), nullPolicy = NullPolicy.CLEAR)
-            else exec("MATCH (d:Draft {id: \$id}) DETACH DELETE d", mapOf("id" to s.id))
+    fun saveSend(s: SendNode, message: DraftNode? = null) {
+        alone {
+            try {
+                transaction {
+                    if (account(s.account) == null) return@transaction
+                    gom.save(s, nullPolicy = NullPolicy.CLEAR)
+                    named(s.files.orEmpty())
+                    if (s.went) {
+                        val answers = message?.let { m -> s.draft?.let(::draft)?.takeIf { it.inReplyTo == m.inReplyTo }?.answered() ?: m.inReplyTo?.let(::whenItLeft) }
+                        s.draft?.let { removeUnlessChanged(it, s) }
+                        if (s.state == SendNode.SENT && message != null) gom.save(message.noting(answers), nullPolicy = NullPolicy.CLEAR)
+                        else exec("MATCH (d:Draft {id: \$id}) DETACH DELETE d", mapOf("id" to s.id))
+                    }
+                }
+                // Its draft changed since, and so still here: known until that goes, so what went, saved late, is never put in its place.
+                if (unwritten[s.id] != null && s.draft?.let(::draft) != null) unwritten[s.id] = Unwritten(s, null, written = true) else unwritten.remove(s.id)
+            } catch (e: Exception) {
+                // Not when what it said isn't known: its draft may say something else, and stays.
+                if (s.went && (s.digest != null || s.draft == null)) unwritten[s.id] = Unwritten(s, message)
+                throw e
+            }
         }
     }
 
     /** Whether [d] says something else than the message [s] as it was handed over: the person has changed it since. */
     private fun changedSince(s: SendNode, d: DraftNode) = d.sendId == s.sendId && s.digest != null && s.digest != d.sendDigest(s.sendId, s.account)
 
-    /** The draft [id] of the message [s], which went, is removed ([removeDraft]), unless it was changed since: those words haven't gone. */
-    fun removeSent(id: String, s: SendNode): Unit = orUnwritten(id, s) {
+    /**
+     * The draft [id] of the message [s], which went, is removed ([removeDraft]), unless it was changed since: those words
+     * haven't gone. When that can't be written, it is known to have gone, as what is kept of its send says, or as [s] does.
+     */
+    fun removeSent(id: String, s: SendNode) {
+        alone {
+            try {
+                transaction { removeUnlessChanged(id, s) }
+            } catch (e: Exception) {
+                // Its copy in Sent may be still to make: written again as it is, not as done.
+                val kept = runCatching { sends(s.sendId).firstOrNull { it.id == s.id && it.went }?.let { Unwritten(it, draft(it.id)) } }.getOrNull()
+                if (s.digest != null) unwritten.putIfAbsent(s.id, kept ?: Unwritten(s, null))
+                throw e
+            }
+        }
+    }
+
+    private fun removeUnlessChanged(id: String, s: SendNode) {
         if (draft(id)?.let { changedSince(s, it) } != true) removeDraft(id, DraftTombstoneNode.SENT)
     }
 
-    /**
-     * The messages that went though that couldn't be written (the disk full), by the draft each was written in: unless it
-     * was changed since, that draft is no more ([hasGone]), and it is removed once it can be ([removeUnwritten]). In
-     * memory only: after a restart its send is [SendNode.LEFT], one that may have gone, and is looked for.
-     */
-    private val unwritten = java.util.concurrent.ConcurrentHashMap<String, SendNode>()
+    /** A send that went, and its message where its copy in Sent is still to be made: what [saveSend] is given. [written]: it has been since, but its draft, changed, is still here. */
+    private class Unwritten(val send: SendNode, val message: DraftNode?, val written: Boolean = false)
 
     /**
-     * [write], in one transaction; when it fails, [s], the message written in draft [id], is still known to have gone. Not
-     * when what it said isn't known: the draft may say something else, and stays.
+     * The sends that went though that couldn't be written (the disk full), by id: written once they can be
+     * ([writeUnwritten]). Until then the draft each was written in is no more, unless it was changed since ([hasGone]). The
+     * only record of them, filled and cleared under the store's lock with the write itself, so none known before is written
+     * over one that got further. In memory only: after a restart such a send is [SendNode.LEFT], one that may have gone, and is looked for.
      */
-    private fun orUnwritten(id: String?, s: SendNode, write: () -> Unit) = try {
-        transaction(write)
-    } catch (e: Exception) {
-        if (id != null && s.digest != null) unwritten[id] = s
-        throw e
-    }
+    private val unwritten = java.util.concurrent.ConcurrentHashMap<String, Unwritten>()
 
-    /**
-     * Set by what sends ([org.liberationdata.mail.gmail.OnceOutbox.Outcomes]): writes the sends that went as it knows them, with
-     * the message where its copy in Sent is still to be made. Before [removeUnwritten], which would keep them as [SendNode.FILED].
-     * Gives the ids of those that still couldn't be: there may be room for that, and not for the message.
-     */
-    @Volatile internal var writeFirst: () -> Set<String> = { emptySet() }
-
-    /** Whether the message of draft [id] went and that isn't written yet. */
-    fun wentUnwritten(id: String) = unwritten.containsKey(id)
+    /** Whether the message of draft [id] went and that couldn't be written with it. */
+    fun wentUnwritten(id: String) = unwritten.values.any { it.send.draft == id }
 
     /** Whether draft [d], still in the store, is of a message that went, and says nothing else: not to be listed, opened or copied. */
-    fun hasGone(d: DraftNode): Boolean = unwritten[d.id]?.let { !changedSince(it, d) } == true
+    fun hasGone(d: DraftNode): Boolean = unwritten.values.any { it.send.draft == d.id && !changedSince(it.send, d) }
 
-    /**
-     * Removes the drafts of messages that went, and keeps that they did, as the send would have, if the store can be written
-     * again: until then its files are kept, as of one that may be sent again. One changed since stays, and what went stays known.
-     */
-    private fun removeUnwritten() {
-        val waiting = writeFirst()
-        for ((id, s) in unwritten) {
-            if (s.id in waiting) continue
-            val written = runCatching {
-                transaction {
-                    // One kept as gone already may still wait for its copy in Sent.
-                    if (sends(s.sendId).none { it.id == s.id && it.went }) saveSend(s.copy(state = SendNode.FILED))
-                    removeSent(id, s)
-                }
+    /** Writes what couldn't be of the messages that went, if the store can be written again (#145): each whole, or not at all. */
+    fun writeUnwritten() {
+        for (u in unwritten.values) runCatching {
+            // Not one that got further, or whose account was signed out of, while this waited for the lock.
+            alone {
+                if (unwritten[u.send.id] !== u) return@alone
+                if (!u.written) saveSend(u.send, u.message) else if (draft(u.send.draft!!) == null) unwritten.remove(u.send.id)
             }
-            if (written.isSuccess && draft(id) == null) unwritten.remove(id, s)
         }
+    }
+
+    /** [account] is gone from the store: what couldn't be written of its sends never is. Once that is committed, as signing out can fail (the disk full), and it stays. */
+    fun forgetUnwritten(account: String) {
+        unwritten.values.removeIf { it.send.account == account }
     }
 
     /**
@@ -426,7 +437,7 @@ class MailStore(private val file: Path) : AutoCloseable {
      * or as its going couldn't be written ([hasGone]).
      */
     fun drafts(): List<DraftNode> {
-        removeUnwritten()
+        writeUnwritten()
         // Told by its id alone: asked of the sends, one that goes between the two reads would be listed, and copied to the account's Drafts.
         return draftsAndGone().filter { !SendNode.isId(it.id) && !hasGone(it) }.sortedByDescending { it.modifiedAt }
     }
