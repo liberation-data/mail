@@ -280,17 +280,23 @@ class GmailOutbox(
             val c = store.draftCopy(draft, account) ?: return null
             val copy = c.serverId ?: return null
             // Not kept (the disk full, say), it goes as any draft's copy does, once the draft is gone.
-            val unlink = { runCatching { store.updateDraftCopy(c) { it.unlinked() } } }
+            // One taken from another app is noted as changed or gone there: should this send fail, the next asks about it (#347).
+            fun unlink(now: String?) = runCatching {
+                store.transaction {
+                    if (d.adopted == DraftNode.TAKEN) store.noteAdopted(draft, if (now != null) DraftNode.CHANGED else DraftNode.GONE, now)
+                    store.updateDraftCopy(c) { it.unlinked() }
+                }
+            }
             val now = runCatching { gmail.draftMessage(copy) }.getOrElse { return null }
             if (now != c.serverMessage) {
-                unlink()
+                unlink(now)
                 return null
             }
             val id = try {
                 gmail.sendDraft(copy, mail, threadId, deadline)
             } catch (e: GmailException) {
                 if (e.status != 404) throw e
-                unlink()
+                unlink(null)
                 return null
             }
             // Gmail removed the copy as it sent it; what was sent needs no copy again, words changed meanwhile do.

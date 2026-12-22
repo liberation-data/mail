@@ -954,6 +954,19 @@ class DraftUploaderTest {
         goneAs = CopyState.CHANGED
         assertFalse(uploader.asOpened(id, m.id).same)
     }
+
+    @Test
+    fun `not taken over, before that was noted, and changed on another device since, it isn't as opened though it has a copy (#347)`() {
+        val m = elsewheres()
+        adoptAs = null
+        opened(m)
+        now += 60_000
+        uploader.round()
+        store.transaction { store.count("MATCH (d:Draft {id: ${'$'}id}) REMOVE d.adopted RETURN count(d)", mapOf("id" to id)) }
+        store.deleteMessages(listOf(m.id))
+        assertTrue(copy()!!.serverId in copies)
+        assertFalse(uploader.asOpened(id, m.id).same)
+    }
 }
 
 /** [m]'s body read and stored, as opening it in Compose does. */

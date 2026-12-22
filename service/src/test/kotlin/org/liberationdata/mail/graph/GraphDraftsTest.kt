@@ -393,6 +393,29 @@ class GraphDraftsTest {
     }
 
     @Test
+    fun `asked before a send, a draft made in Outlook, taken here and edited there since, is given as it is there now, and left there (#347)`() {
+        val first = outlooks("p1")
+        val up = uploader()
+        save(1, adopt = first.id, open = true)
+        up.round()
+        assertEquals("p1", copy()!!.serverId)
+        assertTrue(up.asOpened(id, first.id).same)
+        ms.edit("p1", "Second words")
+        // The sync passes it over as Mail's copy.
+        sync()
+        val now = up.asOpened(id, first.id)
+        assertEquals(listOf("Second words"), listed())
+        repeat(2) { assertEquals(DraftUploader.Opened(false, true, stored("p1").id), if (it == 0) now else up.asOpened(id, first.id)) }
+        // Still open here: neither takes the other's place.
+        up.round()
+        assertNotNull(store.draft(id))
+        store.removeDraft(id, DraftTombstoneNode.SENT)
+        up.round()
+        assertEquals("Second words", ms.messages.getValue("p1").subjectNow)
+        assertEquals(listOf("Second words"), listed())
+    }
+
+    @Test
     fun `a draft edited again in Outlook is listed as it is now, its text read again (#343)`() {
         val first = outlooks("p1")
         sync()

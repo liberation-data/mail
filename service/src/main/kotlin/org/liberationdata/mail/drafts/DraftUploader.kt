@@ -325,9 +325,15 @@ class DraftUploader(
         try {
             val c = store.draftCopy(id, account)
             val h = c?.handle()?.takeIf { it.id != null }
-            // Taken before that was noted: its message went from here as it was.
-            if (c != null && store.draft(id)?.let { it.adopted == null && it.adopt != null && store.messages(listOf(it.adopt)).isEmpty() } == true) store.noteAdopted(id, DraftNode.TAKEN)
-            if (h != null && tookOne(id)) noteAdopted(id, h, server.state(h))
+            // Taken before that was noted: its message went from here as it was. A copy Mail made (or none) doesn't say it was.
+            if (c?.messageId?.startsWith("<d-") == false && store.draft(id)?.let { it.adopted == null && it.adopt != null && store.messages(listOf(it.adopt)).isEmpty() } == true) store.noteAdopted(id, DraftNode.TAKEN)
+            if (h != null && tookOne(id)) {
+                val state = server.state(h)
+                val theirs = if (state == CopyState.CHANGED) server.changed(h) else null
+                noteAdopted(id, h, state)
+                // Passed over by the sync as Mail's copy (Outlook's keeps its id): stored now, so it can be opened, the copy let go.
+                if (theirs != null) store.transaction { if (store.updateDraftCopy(c) { it.unlinked() }) keepTheirs(theirs) }
+            }
             val d = store.draft(id)
             when (d?.adopted) {
                 DraftNode.TAKEN -> return Opened.SAME
