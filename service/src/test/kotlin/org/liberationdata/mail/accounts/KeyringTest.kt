@@ -371,6 +371,90 @@ class KeyringTest {
     }
 
     @Test
+    fun `signed out of while a sign-in from before waits to be moved, that isn't put in the keyring again (#391)`() {
+        val gives = java.util.concurrent.atomic.AtomicBoolean(false)
+        val kept = MemorySecrets()
+        val secrets = object : Secrets by kept {
+            override fun get(name: String): String? = if (gives.get()) kept.get(name) else throw com.github.javakeyring.PasswordAccessException("not given")
+        }
+        val bo = "bo@example.org"
+        fun signIn(email: String) = """{"token":"at","refresh_token":"r","expiry":"2999-01-01T00:00:00Z","account":"$email"}"""
+        kept.put(bo, signIn(bo))
+        val store = org.liberationdata.mail.store.MailStore(dir.resolve("mail.db"))
+        store.saveAccount(org.liberationdata.mail.store.AccountNode(id = Ids.account(bo), provider = "gmail", email = bo))
+        val list = AccountList(dir.resolve("accounts.json"))
+        val accounts = Accounts(
+            store, Keyring({ secrets }, Duration.ofMillis(20)).apply { open() }, list, org.liberationdata.mail.store.ContentFiles(dir), null,
+            gmailFor = { org.liberationdata.mail.gmail.GmailClient(org.liberationdata.mail.gmail.OAuthToken(it)) }, signIn = null, sync = false, log = {},
+        )
+        try {
+            accounts.migrate(Files.writeString(dir.resolve("token.json"), signIn(ada)))
+            assertEquals(setOf(ada, bo), list.all().map { it.email }.toSet())
+            accounts.startAll()
+            assertNotNull(accounts.signOut(Ids.account(ada)))
+            gives.set(true)
+            // Started after the move, in the same turn.
+            until("bo's not started") { accounts.runs().map { it.email } == listOf(bo) }
+            assertNull(kept.get(ada))
+            assertEquals(listOf(bo), list.all().map { it.email })
+        } finally {
+            accounts.runs().forEach { it.stop() }
+            store.close()
+        }
+    }
+
+    @Test
+    fun `signed out of while it waits to be tried again, an account isn't started, and signed in to again it has one work (#391)`() {
+        val fails = java.util.concurrent.atomic.AtomicBoolean(true)
+        val bo = "bo@example.org"
+        fun signedIn() = SignedIn(bo, com.fasterxml.jackson.module.kotlin.jacksonObjectMapper().createObjectNode().put("token", "new").put("refresh_token", "r").put("expiry", "2999-01-01T00:00:00Z").put("account", bo))
+        val log = CopyOnWriteArrayList<String>()
+        withAccounts(ada, bo, log = log, given = { if (fails.get()) throw IllegalStateException("not given") }) { accounts ->
+            accounts.startAll()
+            until("not tried: $log") { log.count { "Couldn't start" in it } == 2 }
+            assertNotNull(accounts.signOut(Ids.account(ada)))
+            fails.set(false)
+            until("bo's not started: $log") { accounts.runs().map { it.email } == listOf(bo) }
+            // At work with the sign-in before, a newer one waiting to be given back.
+            fails.set(true)
+            assertFailsWith<IllegalStateException> { accounts.add(signedIn()) }
+            assertNotNull(accounts.signOut(Ids.account(bo)))
+            fails.set(false)
+            accounts.startAll(idle = true)
+            assertTrue(accounts.runs().isEmpty())
+            accounts.add(signedIn())
+            val now = accounts.runs().single()
+            accounts.startAll(idle = true)
+            assertTrue(accounts.runs().single() === now && !now.stopped)
+        }
+    }
+
+    @Test
+    fun `what is wanted again and again comes later each time, soon again once it isn't, and one that fails ends nothing (#391)`() {
+        val every = Duration.ofMillis(50)
+        val keyring = Keyring({ MemorySecrets() }, every).apply { open() }
+        val failed = CompletableFuture<Unit>()
+        keyring.later { failed.complete(Unit); throw IllegalStateException("made up") }
+        failed.get(5, TimeUnit.SECONDS)
+        val at = CopyOnWriteArrayList<Long>()
+        fun work() {
+            at += System.nanoTime()
+            if (at.size < 6) keyring.later(::work)
+        }
+        keyring.later(::work)
+        until("not done: ${at.size}") { at.size == 6 }
+        // At least: a busy machine only makes them longer.
+        at.zipWithNext { a, b -> b - a }.forEachIndexed { i, gap -> assertTrue(gap >= every.toNanos() shl (i + 1).coerceAtMost(4), "gap $i: $gap") }
+        // One asked for just as the last ends may count as wanted again, so not the first alone.
+        assertTrue((1..3).any {
+            val done = CompletableFuture<Long>()
+            val since = System.nanoTime()
+            keyring.later { done.complete(System.nanoTime() - since) }
+            done.get(5, TimeUnit.SECONDS) < every.toNanos() * 20
+        })
+    }
+
+    @Test
     fun `where reading may ask the person, what couldn't be started isn't read again by itself (#391)`() {
         assertTrue(KeyringSecrets("Mail (test)", null, other = { throw IllegalStateException("not opened") }) { null }.asksToRead)
         assertFalse(secrets().asksToRead)

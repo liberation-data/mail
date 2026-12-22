@@ -92,7 +92,7 @@ class KeyringSecrets internal constructor(
 
     override fun state(): KeyringState = entries?.state() ?: KeyringState.OPEN
 
-    /** The Keychain may, of an app it doesn't know, and KWallet by its own name. */
+    /** The Keychain may, of an app it doesn't know, and KWallet by its own name. Credential Manager doesn't, but what it fails to give is taken for no entry ([get]): nothing to read again. */
     override val asksToRead get() = entries == null
 
     override fun unlock() {

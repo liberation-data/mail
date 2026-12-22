@@ -692,7 +692,8 @@ class Accounts(
         if (old == null || oldEmail == null || !old.hasNonNull("refresh_token")) return list.save(list.all())
         moving = move@{
             try {
-                if (signIns.putIfAbsent(oldEmail.lowercase(), old)) log("Moved the sign-in for $oldEmail from $tokenFile into the keyring")
+                // Signed out of while it waited: not put back.
+                if (list.all().any { it.secretName == oldEmail.lowercase() } && signIns.putIfAbsent(oldEmail.lowercase(), old)) log("Moved the sign-in for $oldEmail from $tokenFile into the keyring")
             } catch (_: KeyringNotOpenException) {
                 return@move
             } catch (_: PasswordAccessException) {
