@@ -226,9 +226,9 @@ class SendOnceTest {
             return json.readTree(HttpClient.newHttpClient().send(req, HttpResponse.BodyHandlers.ofString()).body())["id"].asText()
         }
 
-        fun send(vararg more: Pair<String, Any>) = call("POST", "/api/send", mapOf("to" to "tess@example.com", "subject" to "Lunch", "text" to "Friday works.", "html" to "<p>Friday works.</p>", "sendId" to sendId, "attachments" to attached, "draft" to draftId, "account" to entry.email, *more))
+        fun send(vararg more: Pair<String, Any?>) = call("POST", "/api/send", mapOf("to" to "tess@example.com", "subject" to "Lunch", "text" to "Friday works.", "html" to "<p>Friday works.</p>", "sendId" to sendId, "attachments" to attached, "draft" to draftId, "account" to entry.email, *more))
 
-        fun sendAgain(vararg more: Pair<String, Any>) = send("retry" to true, *more)
+        fun sendAgain(vararg more: Pair<String, Any?>) = send("retry" to true, *more)
 
         @Suppress("UNCHECKED_CAST")
         val drafts get() = call("GET", "/api/drafts").second["drafts"] as List<Map<String, Any?>>
@@ -756,6 +756,65 @@ class SendOnceTest {
         val next = Service(mail.stoppedNow(), mail.entry, null)
         assertTrue(next.drafts.isEmpty())
         assertEquals(409, next.compose(rev = 2).first)
+        assertEquals(1, taken.size)
+    }
+
+    /** Sent, the disk full from when it was taken, and the server turning Mail away as its copy goes to Sent; then both are well again. */
+    private fun sentWithDiskFullAndNoCopy(withFile: Boolean = false, withDraft: Boolean = true): Service {
+        val mail = Service(home(), imap(Presets.ICLOUD, smtp(files = false)), null)
+        if (withFile) attached = listOf(mail.attach("Πλάνο.bin", content))
+        if (withDraft) mail.compose()
+        at[Moment.HANDED_OVER] = { diskFull(mail.home, true) }
+        at[Moment.TAKEN] = { green.managers.userManager.getUser(email).setPassword("gone") }
+        assertEquals(200, (if (withDraft) mail.send() else mail.send("draft" to null)).first)
+        assertTrue(inSent().isEmpty())
+        green.managers.userManager.getUser(email).setPassword("made-up-app-password")
+        diskFull(mail.home, false)
+        return mail
+    }
+
+    @Test
+    fun `iCloud - its copy in Sent not made as the disk was full, it is made once there is room, as it went and once (#145)`() {
+        // Whichever comes first: the drafts looked at (which removes this one's), or the sync's round.
+        for (looked in listOf(true, false)) for (withFile in listOf(false, true)) {
+            taken.clear()
+            sentFolder.deleteAllMessages()
+            attached = emptyList()
+            val mail = sentWithDiskFullAndNoCopy(withFile)
+            if (looked) assertTrue(mail.drafts.isEmpty())
+            // Signed in again, as a refused password has it.
+            mail.accounts.startAll()
+            repeat(2) { mail.round() }
+            val copy = inSent().single()
+            assertEquals(Outgoing.messageIdFor(sendId, email), copy.messageID)
+            assertEquals("Lunch", copy.subject)
+            if (withFile) assertEquals(theFile, filesIn(copy))
+            assertTrue(mail.drafts.isEmpty())
+            assertNull(mail.store.draft(draftId))
+            if (withFile) assertEquals(emptyList(), mail.filesLeft(attached))
+            assertEquals(1, taken.size)
+        }
+    }
+
+    @Test
+    fun `that it went couldn't be written as the disk was full, it is once there is room, though it has no draft (#145)`() {
+        val mail = sentWithDiskFullAndNoCopy(withDraft = false)
+        mail.accounts.startAll()
+        mail.round()
+        // Known by the next service too: nothing is looked for.
+        sentFolder.deleteAllMessages()
+        assertEquals(200 to true, Service(mail.stoppedNow(), mail.entry, null).sendAgain("draft" to null).let { it.first to it.second["already"] })
+        assertEquals(1, taken.size)
+    }
+
+    @Test
+    fun `signed out of before that it went could be written, nothing of the send is stored once there is room (#145)`() {
+        val mail = sentWithDiskFullAndNoCopy()
+        mail.accounts.remove(mail.entry.id)
+        mail.signIn()
+        mail.round()
+        assertTrue(mail.store.sendsOf(mail.entry.id).isEmpty())
+        assertTrue(inSent().isEmpty())
         assertEquals(1, taken.size)
     }
 

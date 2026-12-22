@@ -401,6 +401,12 @@ class OnceOutbox(
         internal val attempts = java.util.concurrent.ConcurrentHashMap<String, Attempt>()
         private val memory = java.util.concurrent.ConcurrentHashMap<String, SendNode>()
 
+        /**
+         * The sends that went though that couldn't be written (the disk full), by id, each with its message where its copy in
+         * Sent is still to be made: written once they can be ([writeUnkept]). In memory only, as [MailStore.hasGone]'s are.
+         */
+        private val unkept = java.util.concurrent.ConcurrentHashMap<String, Pair<SendNode, DraftNode?>>()
+
         /** The messages whose copy in Sent the outbox that sent them is making now. */
         private val filing: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
 
@@ -422,9 +428,21 @@ class OnceOutbox(
         private fun keep(account: String, request: SendRequest, state: String, id: String? = null, digest: String? = request.digest(account), since: Long? = null) {
             val sendId = request.sendId ?: return
             val node = SendNode(SendNode.idOf(account, sendId), account, sendId, state, request.draft, id, clock(), digest, request.attachments.takeIf { it.isNotEmpty() }, since)
-            store?.saveSend(node, if (state == SendNode.SENT) request.asDraft(node.id, account) else null)
+            val message = if (state == SendNode.SENT) request.asDraft(node.id, account) else null
+            try {
+                store?.saveSend(node, message)
+                unkept.remove(node.id)
+            } catch (e: Exception) {
+                if (!node.went) throw e
+                unkept[node.id] = node to message
+            }
             // Not only in the store: that keeps nothing for an account signed out of meanwhile.
             memory[node.id] = node
+        }
+
+        /** Writes what couldn't be of the messages that went, if the store can be written again (#145). */
+        private fun writeUnkept() {
+            for ((id, kept) in unkept) if (runCatching { store?.saveSend(kept.first, kept.second) }.isSuccess) unkept.remove(id, kept)
         }
 
         /** [request] surely hasn't gone: it is about to be tried, or was turned down. */
@@ -454,7 +472,7 @@ class OnceOutbox(
         /**
          * The server took [request], as [id] if that is known; [filed] when nothing is left to do, else the outbox makes
          * its copy in Sent now, and says [stoppedFiling] after. Never throws: it went, whatever can be kept of that
-         * ([leaving]'s state stays, then). [digest]: of what went, when that was an earlier try.
+         * (not written, [leaving]'s state stays in the store until it can be: [unkept]). [digest]: of what went, when that was an earlier try.
          */
         fun taken(account: String, request: SendRequest, id: String? = null, filed: Boolean = true, digest: String? = request.digest(account)) {
             if (!filed) request.sendId?.let { filing += SendNode.idOf(account, it) }
@@ -482,12 +500,15 @@ class OnceOutbox(
         }
 
         /** The messages from [account] that went and whose copy in Sent isn't made, nor being made. */
-        fun toFile(account: String): List<SendNode> =
-            (store?.sendsToFile() ?: memory.values.filter { it.state == SendNode.SENT }).filter { it.account == account && it.id !in filing }
+        fun toFile(account: String): List<SendNode> {
+            writeUnkept()
+            return (store?.sendsToFile() ?: memory.values.filter { it.state == SendNode.SENT }).filter { it.account == account && it.id !in filing }
+        }
 
         internal fun prune(before: Long) {
             attempts.entries.removeIf { it.value.at < before }
             memory.values.removeIf { it.at < before }
+            writeUnkept()
             runCatching { store?.pruneSends(before) }
         }
 
@@ -499,6 +520,7 @@ class OnceOutbox(
          */
         fun forget(account: String) {
             val store = store ?: return
+            unkept.keys.removeIf { it.startsWith(SendNode.idOf(account, "")) }
             for (s in runCatching { store.sendsOf(account) }.getOrDefault(emptyList())) runCatching {
                 memory.putIfAbsent(s.id, s)
                 val other = s.draft?.let(store::draft)?.account?.takeIf { it != account } ?: return@runCatching
