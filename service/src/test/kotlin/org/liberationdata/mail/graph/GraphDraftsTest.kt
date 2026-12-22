@@ -245,7 +245,7 @@ class GraphDraftsTest {
             val phone = "phone-${ways.keys.indexOf(way)}"
             ms.deliver(FakeMicrosoft.Msg(phone, "F-DRAFTS", "From the phone", Instant.parse("2026-12-01T00:00:00Z"), isRead = true, from = email, isDraft = true, to = listOf("tess@example.com" to null)))
             sync()
-            val made = Ids.message(acct, phone)
+            val made = store.heldAs(acct, listOf(phone)).single()
             store.readForTest(store.messages(listOf(made)).single(), acct)
             save(10, subject = "From the phone, edited", adopt = made)
             val up = uploader()
@@ -255,8 +255,8 @@ class GraphDraftsTest {
             sync()
             leave(up)
             assertEquals(listOf("Edited in Outlook"), listed(), way)
-            // Its text read, as the content fetcher does soon; then the draft here again, as the page still names it.
-            store.readForTest(store.messages(listOf(made)).single(), acct)
+            // Its text read, as the content fetcher does soon; then the draft here again, as the page still names the one it opened.
+            store.readForTest(store.messages(store.heldAs(acct, listOf(phone))).single(), acct)
             save(30, subject = "Edited here again", adopt = made)
             up.round()
             save(31, subject = "Edited here again")
@@ -301,6 +301,82 @@ class GraphDraftsTest {
         ms.edit(copy()!!.serverId!!, "Edited in Outlook")
         DraftUploader(acct, store, signsOut, log = { logged += it }, quietMillis = 0, maxWaitMillis = 0, checkEveryMillis = 0).round()
         assertEquals(emptyList(), store.held(acct))
+    }
+
+    /** A draft made in Outlook and stored here, its text read: its message. */
+    private fun outlooks(id: String): org.liberationdata.mail.store.MessageNode {
+        ms.deliver(FakeMicrosoft.Msg(id, "F-DRAFTS", "First words", Instant.parse("2026-12-01T00:00:00Z"), isRead = true, from = email, isDraft = true, to = listOf("tess@example.com" to null)))
+        sync()
+        return stored(id).also { store.readForTest(it, acct) }
+    }
+    private fun stored(id: String) = store.messages(store.heldAs(acct, listOf(id))).single()
+
+    @Test
+    fun `a draft edited again in Outlook is listed as it is now, its text read again (#343)`() {
+        val first = outlooks("p1")
+        sync()
+        assertEquals(first.id, stored("p1").id)
+        assertEquals(true, stored("p1").bodyFetched)
+        ms.edit("p1", "Second words")
+        sync()
+        assertEquals(listOf("Second words"), listed())
+        assertNull(stored("p1").bodyFetched)
+        assertEquals(first.threadId, stored("p1").threadId)
+        // Sent there: the message sent, not the draft before it.
+        ms.edit("p1", "Last words")
+        ms.messages.getValue("p1").isDraft = false
+        ms.move("p1", "F-SENT")
+        sync()
+        assertEquals(emptyList(), listed())
+        assertEquals("Last words", stored("p1").subject)
+    }
+
+    @Test
+    fun `a draft opened here and edited again in Outlook keeps Outlook's words, whether the sync has brought them or not (#343)`() {
+        for (synced in listOf(true, false)) {
+            val opened = outlooks("p-$synced")
+            ms.edit("p-$synced", "Second words")
+            if (synced) {
+                sync()
+                store.readForTest(stored("p-$synced"), acct)
+            }
+            save(if (synced) 1 else 3, subject = "Edited here", adopt = opened.id)
+            uploader().round()
+            assertEquals("Second words", ms.messages.getValue("p-$synced").subjectNow)
+            assertEquals(1, drafts().count { it.subjectNow == "Edited here" })
+            sync()
+            assertEquals(listOf("Second words"), listed())
+            store.execForTest("MATCH (n) WHERE n:Draft OR n:DraftCopy DETACH DELETE n")
+            drafts().forEach { ms.delete(it.id) }
+            sync()
+        }
+    }
+
+    @Test
+    fun `a draft flagged here is still taken by one opened from it (#343)`() {
+        outlooks("p1")
+        GraphChanges(graph, store, acct).apply(stored("p1").threadId, org.liberationdata.mail.gmail.ThreadChange(flagged = true), null)
+        sync()
+        assertTrue("STARRED" in stored("p1").labelIds.orEmpty())
+        store.readForTest(stored("p1"), acct)
+        save(1, subject = "Edited here", adopt = stored("p1").id)
+        uploader().round()
+        assertEquals("p1", copy()!!.serverId)
+    }
+
+    @Test
+    fun `drafts stored before each version had its own id are listed again for it, once (#343)`() {
+        outlooks("p1")
+        store.execForTest("MATCH (m:Message {providerId: 'p1'}) SET m.id = '${Ids.message(acct, "p1")}'")
+        val before = ms.requests.size
+        sync()
+        assertNotEquals(Ids.message(acct, "p1"), stored("p1").id)
+        assertEquals(listOf("First words"), listed())
+        val again = ms.requests.size - before
+        val then = ms.requests.size
+        sync()
+        assertTrue(ms.requests.size - then <= again)
+        assertEquals(listOf("First words"), listed())
     }
 
     @Test

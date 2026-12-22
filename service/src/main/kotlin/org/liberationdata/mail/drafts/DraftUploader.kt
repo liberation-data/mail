@@ -18,6 +18,7 @@ import org.liberationdata.mail.store.MessageNode
 import org.liberationdata.mail.sync.ContentFetcher
 import org.liberationdata.mail.sync.ForgetMessages
 import org.liberationdata.mail.sync.deleteMessages
+import org.liberationdata.mail.sync.saveInPlace
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.LinkedBlockingQueue
@@ -274,7 +275,7 @@ class DraftUploader(
     private fun create(d: DraftNode, before: DraftCopyNode?, messageId: String, theirs: ParsedMessage? = null) {
         val c = store.transaction {
             if (copied(d.id) == null || store.draftCopy(d.id, account) != before) null
-            else store.saveDraftCopy(DraftCopyNode(DraftCopyNode.idOf(d.id, account), d.id, account, messageId)).also { keepTheirs(d.id, theirs) }
+            else store.saveDraftCopy(DraftCopyNode(DraftCopyNode.idOf(d.id, account), d.id, account, messageId)).also { keepTheirs(theirs) }
         } ?: return
         made(c, server.create(copyOf(d, messageId), messageId), d)
     }
@@ -291,8 +292,7 @@ class DraftUploader(
     /** The sync may have stored the copy before its handle was kept: it isn't the server's draft, so it goes. */
     private fun forgetStored(h: CopyHandle) {
         val pid = server.storedAs(h) ?: return
-        val stored = store.messages(listOf(Ids.message(account, pid)))
-        if (stored.isNotEmpty()) store.deleteMessages(stored.map { it.id }, forget)
+        store.deleteMessages(store.heldAs(account, listOf(pid)), forget)
     }
 
     /** Removes draft [id]'s copy, the draft gone, going from another account, or with files now. An Undo meanwhile makes a new one. */
@@ -306,7 +306,7 @@ class DraftUploader(
         val theirs = c.handle()?.let { server.remove(it); server.changed(it) }
         store.transaction {
             // Still a draft here (with files), it keeps its node: the one made elsewhere it may have taken isn't looked for again.
-            if (store.updateDraftCopy(c) { if (mine(id)?.attachments.isNullOrEmpty()) null else it.unlinked(DraftCopyNode.NONE) }) keepTheirs(id, theirs)
+            if (store.updateDraftCopy(c) { if (mine(id)?.attachments.isNullOrEmpty()) null else it.unlinked(DraftCopyNode.NONE) }) keepTheirs(theirs)
         }
     }
 
@@ -449,7 +449,7 @@ class DraftUploader(
         // Changed or opened here meanwhile: kept, and copied anew once it changes.
         val goes = d != null && !d.open && (!due(d, c) || c.says == d.says())
         if (!store.updateDraftCopy(c) { if (goes) null else it.unlinked() }) return@transaction
-        keepTheirs(c.draftId, theirs)
+        keepTheirs(theirs)
         if (goes) {
             store.removeDraft(c.draftId, DraftTombstoneNode.DISCARDED)
             if (sent) c.says?.let { store.noteSentElsewhere(c.draftId, it) }
@@ -458,13 +458,12 @@ class DraftUploader(
     }
 
     /**
-     * Stores [theirs], what draft [id]'s copy is now ([DraftServer.changed]), as its copy is let go, in the same
-     * transaction. Under the id it always had, so were the draft here opened from it, an Undo or a From changed back
-     * would adopt it again, and put this draft's words in place of theirs: it isn't to any more.
+     * Stores [theirs], what a copy let go in this transaction is now ([DraftServer.changed]): a message of its own,
+     * not the version a draft here may have been opened from, so none adopts it again (after an Undo, say) and puts its
+     * words in place of theirs.
      */
-    private fun keepTheirs(id: String, theirs: ParsedMessage?) {
-        store.saveFetched(account, listOf(theirs ?: return))
-        store.adoptsNoMore(id, theirs.node.id)
+    private fun keepTheirs(theirs: ParsedMessage?) {
+        if (theirs != null) store.saveInPlace(account, listOf(theirs), forget)
     }
 
     private fun DraftCopyNode.handle(): CopyHandle? = messageId?.let { CopyHandle(serverId, serverMessage, it) }

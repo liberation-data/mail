@@ -333,9 +333,9 @@ class GraphClient(
     companion object {
         const val BASE = "https://graph.microsoft.com/v1.0"
 
-        /** What Mail reads of each message as it is listed: enough for the list, its conversation and its place. */
+        /** What Mail reads of each message as it is listed: enough for the list, its conversation and its place, and which version it is. */
         const val SELECT = "id,conversationId,internetMessageId,subject,from,toRecipients,ccRecipients,replyTo,receivedDateTime,sentDateTime," +
-            "isRead,isDraft,flag,hasAttachments,bodyPreview,parentFolderId"
+            "isRead,isDraft,flag,hasAttachments,bodyPreview,parentFolderId,changeKey"
 
         /** What a write's answer is read for: where the message is now, and its state. */
         const val CHANGED = "id,parentFolderId,isRead,flag,isDraft,changeKey,internetMessageId"

@@ -61,7 +61,7 @@ class GraphChangesTest {
         FakeMicrosoft.Msg(id, folder, "Subject $id", Instant.parse("2026-12-01T00:00:00Z").plusSeconds(minute * 60), isRead = read, conversation = conversation, from = from)
 
     private fun labels(id: String): Set<String> = store.held(acct).first { it.providerId == id }.labelIds
-    private fun thread(id: String = "m1") = store.messages(listOf(Ids.message(acct, id))).single().threadId
+    private fun thread(id: String = "m1") = store.messages(store.heldAs(acct, listOf(id))).single().threadId
     private fun apply(change: ThreadChange, t: String = thread(), within: Long = 20_000) = changes.apply(t, change, System.nanoTime() + within * 1_000_000)
     private fun listings() = ms.requests.count { it == "GET /me/messages" }
     private fun patched() = ms.requests.filter { it.startsWith("PATCH ") }.map { it.substringAfterLast('/') }

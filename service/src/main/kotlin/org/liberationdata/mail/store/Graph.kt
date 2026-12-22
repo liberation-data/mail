@@ -389,8 +389,7 @@ data class DraftNode(
     val modifiedAt: Long,
     /**
      * A draft made elsewhere that this one was opened from, by its message's store id: adopted by the uploader, which
-     * looks at it once, while the account has no [DraftCopyNode] of this draft. "" once it was adopted, then changed
-     * elsewhere and let go: never again ([MailStore.adoptsNoMore]).
+     * looks at it once, while the account has no [DraftCopyNode] of this draft.
      */
     val adopt: String? = null,
     /**

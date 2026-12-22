@@ -15,7 +15,6 @@ import org.liberationdata.mail.drafts.DraftSignInRefused
 import org.liberationdata.mail.gmail.Address
 import org.liberationdata.mail.gmail.Headers
 import org.liberationdata.mail.gmail.Ids
-import org.liberationdata.mail.gmail.Mapping
 import org.liberationdata.mail.gmail.Outgoing
 import org.liberationdata.mail.gmail.ParsedMessage
 import org.liberationdata.mail.gmail.SignInEndedException
@@ -96,6 +95,8 @@ class GraphDrafts(
     override fun adopt(message: MessageNode): CopyHandle? = call {
         val n = graph.fields(message.providerId, "id,changeKey,isDraft,parentFolderId,internetMessageId") ?: return@call null
         if (!n.path("isDraft").asBoolean(false) || n.path("parentFolderId").asText() != folderId(FolderRole.DRAFTS)) return@call null
+        // Changed in Outlook since the version stored, which the draft here was opened from: taken, it would lose that.
+        if (message.id != GraphSync.draftId(account, n)) return@call null
         val messageId = n.path("internetMessageId").asText("").ifBlank { null } ?: message.messageId?.let { "<${it.removePrefix("<").removeSuffix(">")}>" }
             ?: Outgoing.draftMessageId(Ids.emailOf(account))
         handle(n, messageId)
@@ -104,10 +105,10 @@ class GraphDrafts(
     override fun storedAs(h: CopyHandle): String? = h.id
 
     override fun changed(h: CopyHandle): ParsedMessage? = call {
-        val n = h.id?.let { graph.fields(it, "${GraphClient.SELECT},changeKey") } ?: return@call null
+        val n = h.id?.let { graph.fields(it, GraphClient.SELECT) } ?: return@call null
         // In another folder, the sync has stored it there: only in Drafts is it passed over.
         if (n.path("changeKey").asText() == h.message || n.path("parentFolderId").asText() != folderId(FolderRole.DRAFTS)) null
-        else Mapping.parse(account, GraphSync.message(n, FolderRole.DRAFTS))
+        else GraphSync.parse(account, n, FolderRole.DRAFTS)
     }
 
     override fun bcc(message: MessageNode): List<Address>? = call {
