@@ -67,6 +67,7 @@ One adapter per provider, in order: **Gmail** (REST API; `history.list` from the
 (:DraftCopy)                                  // its copy in an account's own Drafts, one per draft and account (#43)
 (:InviteAnswer)                               // an answer sent to a meeting invitation, by the event's UID (#227)
 (:OrganisedEvent)                             // an invitation sent from Mail: its REQUEST and its guests' answers (#238)
+(:EventTry)                                   // a version of one, kept before it is handed over to be sent (#301)
 ```
 
 **Drafts** (#42; #43: a copy in the account's own Drafts). Each Compose window's message is a `Draft` node (`DraftNode`: its revision `rev`, account, kind, the route it was opened with, the conversation and the message it answers, To, Cc, Bcc, Subject, the editor's HTML, attachments by the ids of the files to send Mail holds (below), the send id, `open`, `modifiedAt`), in the owner-only store like the mail, never logged (ids and counts only). The store is the source of truth; the copy in the account's Drafts (Gmail's drafts, an IMAP server's Drafts folder) follows it.
