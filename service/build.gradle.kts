@@ -204,6 +204,7 @@ object TestTemp {
             }
         }
         var cleared = false
+        var tries = 0
         val letters = "abcdefghijklmnopqrstuvwxyz0123456789"
         val random = SecureRandom()
         while (true) {
@@ -217,7 +218,9 @@ object TestTemp {
             } catch (e: FileAlreadyExistsException) {
                 // Another name.
             } catch (e: NoSuchFileException) {
-                // The parent removed by a run that ended just now, as the last in it (removeRunFolder): made again.
+                // The parent removed by a run that ended just now, as the last in it (removeRunFolder): made again. A few
+                // times only, as a temp folder that is a link to nothing answers so every time (as test-temp.mjs).
+                if (++tries == 10) throw e
             }
         }
     }

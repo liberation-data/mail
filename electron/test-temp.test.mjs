@@ -8,15 +8,19 @@ import { MAX_AGE, makeRunFolder, old, parentFolder, removeFolder } from './test-
 
 const hours = h => Math.floor(Date.now() / 1000) - h * 60 * 60
 
-/** A run in a process of its own, its folder in `parent`: ends (`end`), fails (`fail`) or waits to be stopped (`wait`). */
+/**
+ * A run in a process of its own, its folder in `parent`: ends (`end`), fails (`fail`) or waits to be stopped (`wait`, or
+ * `own`: answering SIGTERM itself, as vitest does, with a listener added before removeAtExit's and its own exit code).
+ */
 function runIn(parent, how) {
   const child = spawn(process.execPath, ['--input-type=module', '-e', `
     import { makeRunFolder, removeAtExit } from ${JSON.stringify(new URL('./test-temp.mjs', import.meta.url).href)}
     const dir = makeRunFolder('e2e', process.argv[1])
+    if (process.argv[2] === 'own') process.once('SIGTERM', () => { process.exitCode = 7; setTimeout(() => process.exit(), 50) })
     removeAtExit(dir)
     console.log(dir)
     if (process.argv[2] === 'fail') throw new Error('a test failed')
-    if (process.argv[2] === 'wait') setInterval(() => {}, 1000)`, parent, how], { stdio: ['ignore', 'pipe', 'pipe'] })
+    if (process.argv[2] === 'wait' || process.argv[2] === 'own') setInterval(() => {}, 1000)`, parent, how], { stdio: ['ignore', 'pipe', 'pipe'] })
   let out = ''
   child.stdout.on('data', d => (out += d))
   const folder = new Promise(resolve => child.stdout.on('data', () => out.includes('\n') && resolve(out.trim())))
@@ -44,7 +48,8 @@ describe('a test run’s temp folder', () => {
   it('is removed as its run ends, passed or failed, and when it is stopped with SIGTERM or SIGINT', async () => {
     const parent = join(mkdtempSync(join(tmpdir(), 'ends-')), 'parent')
     // Windows has no signals to catch: a kill there is a SIGKILL's.
-    const signals = process.platform === 'win32' ? [] : [['wait', 'SIGTERM', 143], ['wait', 'SIGINT', 130]]
+    // And a process that answers the signal itself (vitest's, added first) exits as it says, not as removeAtExit would.
+    const signals = process.platform === 'win32' ? [] : [['wait', 'SIGTERM', 143], ['wait', 'SIGINT', 130], ['own', 'SIGTERM', 7]]
     for (const [how, signal, code] of [['end', null, 0], ['fail', null, 1], ...signals]) {
       const run = runIn(parent, how)
       const folder = await run.folder
@@ -109,6 +114,12 @@ describe('a test run’s temp folder', () => {
     symlinkSync(target, parentFolder(base))
     expect(() => makeRunFolder('vitest', parentFolder(base))).toThrow(/isn't a folder of this user's/)
     expect(existsSync(lookalike)).toBe(true)
+  })
+
+  it.runIf(process.platform !== 'win32')('refuses, rather than trying for ever, a temp folder that is a link to nothing', () => {
+    const base = join(mkdtempSync(join(tmpdir(), 'dangling-')), 'tmp')
+    symlinkSync(join(dirname(base), 'gone'), base)
+    expect(() => makeRunFolder('vitest', parentFolder(base))).toThrow(/ENOENT/)
   })
 
   it('is in an absolute folder, whatever TMPDIR says', () => {

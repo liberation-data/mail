@@ -80,7 +80,7 @@ export function clearOld(parent = parentFolder(), now = Date.now()) {
 /** Clears old runs' folders, then makes this run's, `kind` naming what runs (vitest, e2e). */
 export function makeRunFolder(kind, parent = parentFolder()) {
   let cleared = false
-  for (;;) {
+  for (let tries = 1; ; tries++) {
     try {
       ownParent(parent)
       // Once checked, so nothing is cleared through a link or in someone else's folder.
@@ -88,8 +88,9 @@ export function makeRunFolder(kind, parent = parentFolder()) {
       cleared = true
       return mkdtempSync(join(parent, `${kind}-${Math.floor(Date.now() / 1000)}-`))
     } catch (error) {
-      // The parent removed by a run that ended just now, as the last in it (removeRunFolder): made again.
-      if (error.code !== 'ENOENT') throw error
+      // The parent removed by a run that ended just now, as the last in it (removeRunFolder): made again. A few times
+      // only, as a temp folder that is a link to nothing answers ENOENT every time.
+      if (error.code !== 'ENOENT' || tries === 10) throw error
     }
   }
 }
@@ -107,7 +108,8 @@ export function removeRunFolder(dir) {
 /**
  * Removes `dir` (removeRunFolder) as this process exits, and on SIGINT or SIGTERM: then, unless something else here
  * answers the signal (vitest does, and e2e.mjs while the app runs, each exiting itself), exits as the signal would,
- * 128 + its number.
+ * 128 + its number. Put first, so it sees the others: one added with once() (vitest's, before globalSetup) is gone by
+ * the time a listener after it runs.
  */
 export function removeAtExit(dir) {
   process.on('exit', () => removeRunFolder(dir))
@@ -116,7 +118,7 @@ export function removeAtExit(dir) {
       removeRunFolder(dir)
       if (process.listenerCount(signal) === 1) process.exit(128 + number)
     }
-    process.on(signal, on)
+    process.prependListener(signal, on)
   }
 }
 
