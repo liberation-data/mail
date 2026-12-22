@@ -83,12 +83,13 @@ export interface Change {
   readonly mailbox?: 'inbox' | 'archive' | 'trash'
   readonly quiet?: 'none' | 'newsletter' | 'notification'
 }
-/** A thread whose change couldn't be saved, and why. `forgotten`: an Undo whose step the service no longer knows, as it restarted since. */
+/** A thread whose change couldn't be saved, and why. `forgotten`: an Undo whose step the service no longer knows, as it restarted since. `left`: an Undo made but for a message moved on another device since. */
 export interface Failed {
   readonly id: string
   readonly error: string
   readonly waits?: boolean
   readonly forgotten?: boolean
+  readonly left?: boolean
 }
 /** The step a change is of, by its id; [undo]: it is taken back, in what it changed and no more, and the change only says what this shows. */
 export interface StepOf {
@@ -222,9 +223,12 @@ function save(steps: readonly { readonly from: Thread; readonly to: Thread }[], 
           set({ ...state, threads: state.threads.map(restore) })
           // One gone from the window meanwhile (its account signed out of while a change waited for the keyring) isn't back.
           const here = new Set(state.threads.map(t => t.id))
-          const shown = failed.filter(f => here.has(f.id))
+          const shown = failed.filter(f => here.has(f.id) && !f.left)
+          // Not "back as it was": the rest was taken back (#353). Once, however many conversations.
+          const left = failed.find(f => here.has(f.id) && f.left)
+          if (left) tellFailed(left.error)
           // An Undo not made is said all the same, unless the mail was loaded afresh since (that sign-out).
-          if (step?.undo && loaded === afresh) tellGone(failed.length - shown.length)
+          if (step?.undo && loaded === afresh) tellGone(failed.filter(f => !here.has(f.id)).length)
           const n = shown.length
           // Named only when every failed thread's account has the same one (a selection can span Gmail and Zoho Mail).
           const places = new Set(shown.map(f => changePlace(from.find(t => t.id === f.id)?.account)))

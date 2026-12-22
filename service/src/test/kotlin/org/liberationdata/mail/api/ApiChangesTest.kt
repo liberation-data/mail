@@ -7,9 +7,12 @@ import org.liberationdata.mail.accounts.AccountList
 import org.liberationdata.mail.accounts.Accounts
 import org.liberationdata.mail.accounts.MemorySecrets
 import org.liberationdata.mail.accounts.SignedIn
+import org.liberationdata.mail.gmail.ChangeFailedException
+import org.liberationdata.mail.gmail.Did
 import org.liberationdata.mail.gmail.GmailClient
 import org.liberationdata.mail.gmail.GmailException
 import org.liberationdata.mail.gmail.GmailMessage
+import org.liberationdata.mail.gmail.Steps
 import org.liberationdata.mail.gmail.ThreadChanger
 import org.liberationdata.mail.gmail.ThreadChange
 import org.liberationdata.mail.gmail.SignInEndedException
@@ -261,5 +264,23 @@ class ApiChangesTest {
         assertEquals(emptyList(), calls.toList())
         assertEquals(listOf(mapOf("id" to t, "error" to "Can’t undo this now: Mail restarted since.", "forgotten" to true)), change("""{"threads":["$t"],"undo":"s2"}""").second["failed"])
         assertEquals(emptyList(), calls.toList())
+    }
+
+    @Test
+    fun `Undo that left a message moved since says so, marked as taken back for the rest (#353)`() {
+        val t = Ids.thread(ada, "t1")
+        val at = ServerSocket(0).use { it.localPort }
+        val changer = object : ThreadChanger {
+            override fun apply(threadId: String, change: ThreadChange, deadline: Long?, did: (Did) -> Unit) = did(Did("m", "p"))
+            override fun undo(did: List<Did>, deadline: Long?) = throw ChangeFailedException(Steps.MOVED_SINCE)
+        }
+        val left = ApiServer(store, null, at, secret = secret, accounts = accounts, changesOf = { changer })
+        left.start()
+        try {
+            change("""{"threads":["$t"],"mailbox":"archive","step":"s1"}""", at = at)
+            assertEquals(listOf(mapOf("id" to t, "error" to Steps.MOVED_SINCE, "left" to true)), change("""{"threads":["$t"],"undo":"s1"}""", at = at).second["failed"])
+        } finally {
+            left.stop()
+        }
     }
 }
