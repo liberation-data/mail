@@ -60,8 +60,11 @@ class OwnReplies(
                 try {
                     gmail.modifyMessage(p.node.providerId, remove = listOf(Gmail.UNREAD))
                     marked++
-                    val now = store.labelsOf(listOf(p.node.id))[p.node.id] ?: continue
-                    store.setLabels(account, mapOf(p.node.id to now - Gmail.UNREAD))
+                    // Read and written with no other write between: one meanwhile (the user starring it, say) is kept.
+                    store.alone {
+                        val now = store.labelsOf(listOf(p.node.id))[p.node.id] ?: return@alone
+                        store.setLabels(account, mapOf(p.node.id to now - Gmail.UNREAD))
+                    }
                 } catch (e: Exception) {
                     log("Couldn't mark an own reply read in ${Ids.emailOf(account)} (${e.javaClass.simpleName})")
                 }

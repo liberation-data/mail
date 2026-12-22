@@ -595,8 +595,8 @@ data class InviteAnswerNode(
 }
 
 /**
- * An event this account organised and sent invitations to from Mail (#238): the iCalendar REQUEST as it was sent, and
- * each guest's answer as their replies say it. Written once the invitation has gone; goes with its account.
+ * An event this account organised and sent invitations to from Mail (#238): the iCalendar REQUEST as it was last sent (or
+ * its CANCEL, once cancelled, #241), and each guest's answer as their replies say it. Written once the invitation has gone; goes with its account.
  */
 @NodeFragment(labels = ["OrganisedEvent"])
 data class OrganisedEventNode(
@@ -605,13 +605,24 @@ data class OrganisedEventNode(
     @RangeIndex val account: String,
     val uid: String,
     val sequence: Long,
-    /** The REQUEST's calendar part, as sent: what the banner reads and the calendar's PUBLISH copy is made from. */
+    /** The REQUEST's calendar part (the CANCEL's, once cancelled), as last sent: what the banner reads and the calendar's PUBLISH copy is made from. */
     val calendar: String,
     /** Each guest and their answer, as JSON ([org.liberationdata.mail.invites.Guest]), in the order invited. */
     val guests: String,
+    /** The send that made it what it is: the invitation's, or its last change's or cancellation's (#241). */
     val sendId: String,
-    /** When it went, epoch millis: replies are looked for among the mail that came after. */
+    /** When it first went, epoch millis: replies are looked for among the mail that came after. */
     val sentAt: Long,
+    /**
+     * The SEQUENCE everyone was last asked to answer at (#241): the first, or that of the last change of its time. An
+     * answer to an earlier one doesn't count. Null, one never changed since it was sent: [sequence].
+     */
+    val askedAt: Long? = null,
+    /**
+     * The CANCEL for guests taken off the invitation by its last change, while it hasn't gone to them (#241); null for
+     * none. Kept, so Send again, or the next change, still tells them.
+     */
+    val untold: String? = null,
 ) {
     companion object {
         fun idOf(account: String, uid: String): String {

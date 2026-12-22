@@ -99,6 +99,7 @@ describe('the Outbox', () => {
     box.add(item())
     await vi.advanceTimersByTimeAsync(10_000)
     expect(box.items[0]!.state).toEqual({ k: 'failed', error: "Can't tell yet whether it went.", uncertain: true })
+    expect(box.items[0]!.maybe).toBe(true)
     expect(events.map(e => e.kind)).toEqual(['added', 'failed'])
     box.retry(message().sendId)
     await vi.advanceTimersByTimeAsync(0)

@@ -403,6 +403,9 @@ class GetNewMailTest {
         val began = System.nanoTime()
         until("the usual look") { ask.release(); looked.get() == 1 }
         assertTrue(System.nanoTime() - began > 1_000_000_000, "not before its time")
+        // The polls above leave permits over: take them back, and wait until the sync is parked with none, so it
+        // can't look again until the test lets it.
+        until("the sync is parked") { ask.drainPermits(); ask.hasQueuedThreads() && ask.availablePermits() == 0 }
         val round = assertNotNull(run.checkNow())
         assertFalse(run.checked(round))
         ask.release()
