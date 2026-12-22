@@ -18,6 +18,11 @@ describe('the selected row', () => {
     expect(onWhite([0, 2, 4].map(i => parseInt(accent.slice(i, i + 2), 16) * share))).toBeGreaterThanOrEqual(4.5)
   })
 
+  it('shares that fill with the other blues that carry white words, so none sits beside it a shade off', () => {
+    expect(css).toMatch(/\.swipe-actions\[data-tone="neutral"\] \{\s*background: var\(--mail-selected-focus\);/)
+    expect(css).toMatch(/\.people-list \.desk-popup-option\[data-active\] \{\s*background: var\(--mail-selected-focus\);/)
+  })
+
   it('reads ink for muted, focused or not', () => {
     expect(css).toMatch(/\n\.row\[aria-selected="true"\] \.swipe-content \{[^}]*--desk-muted: var\(--desk-ink\);/)
     expect(css).toMatch(/\n\.list:focus-visible \.row\[aria-selected="true"\] \.swipe-content \{[^}]*--desk-muted: var\(--desk-on-accent\);/)

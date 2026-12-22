@@ -5,7 +5,8 @@
   --mail-flag: #f29a1f;
   --mail-unread: var(--desk-accent);
   --mail-selected: color-mix(in srgb, var(--desk-accent) 30%, var(--desk-surface));
-  /* The accent a shade darker: white words on it at 5.1:1, where on the accent itself they are 3.9:1. */
+  /* The accent a shade darker, for every fill with white words on it (the focused selection, a swipe's neutral button,
+     a chosen person): 5.1:1, where on the accent itself they are 3.9:1. */
   --mail-selected-focus: color-mix(in srgb, var(--desk-accent) 85%, black);
   --mail-side: color-mix(in srgb, var(--desk-ground) 55%, var(--desk-surface));
   /* The first row of the main window's panes: a Desk toolbar's height, more in large text. */
@@ -513,7 +514,7 @@ textarea {
 }
 
 .swipe-actions[data-tone="neutral"] {
-  background: #2470dc; /* the accent, dark enough for white words at 4.7:1 */
+  background: var(--mail-selected-focus);
 }
 
 .swipe-button {
@@ -1544,7 +1545,7 @@ img.quicklook-picture.photo {
 
 @media not (forced-colors: active) {
   .people-list .desk-popup-option[data-active] {
-    background: #2470dc; /* the accent, dark enough for white words at 4.7:1 */
+    background: var(--mail-selected-focus);
   }
 }
 
