@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { ToastProvider } from '@liberation-data/desk/react'
 import type { Message } from './data'
-import { addToCalendar, answerInvite, answersLine, CANCELLED_IN_CALENDAR, handOverAnswer, handOverFailedWords, inviteWhen, loadInvite, pendingAnswer, replySubject, replyWords, watchAnswers } from './invites'
+import { addToCalendar, answerInvite, answersLine, CANCELLED_IN_CALENDAR, guestSays, handOverAnswer, handOverFailedWords, inviteWhen, loadInvite, pendingAnswer, replyNote, replySubject, replyWords, watchAnswers } from './invites'
 import type { Invite } from './invites'
 import { answeredYes, answerWords, InviteBanner, meetingName } from './inviteBanner'
 import { createOutbox, reopen } from './outbox'
@@ -250,6 +250,25 @@ describe('an invitation sent from Mail (#238)', () => {
     const out = banner(reply)
     expect(out).toContain('Answer to your invitation')
     expect(out).not.toContain('<button')
+  })
+
+  it('passed on to someone else (#244): who it went to, and that their answer isn’t counted', () => {
+    const passed: Invite = { ...ours, method: 'reply', guestAnswers: null, reply: { email: 'bo@example.net', name: 'Bo', answer: null, passedTo: { email: 'kai@example.com', name: 'Kai Lee' } } }
+    expect(replyWords(passed, 'Australia/Sydney')).toBe('Bo passed it on to Kai Lee: Planning, Tue 22 Dec 8:00')
+    expect(replyNote(passed)).toBe('Mail counts only a guest’s own answer, so an answer from Kai Lee won’t be counted.')
+    expect(banner(passed)).toContain('<p class="invite-why">Mail counts only a guest’s own answer, so an answer from Kai Lee won’t be counted.</p>')
+    const forBo: Invite = { ...passed, reply: { email: 'kai@example.com', name: null, answer: 'accepted', answeredFor: { email: 'bo@example.net', name: 'Bo' } } }
+    expect(replyWords(forBo, 'Australia/Sydney')).toBe('kai@example.com accepted for Bo: Planning, Tue 22 Dec 8:00')
+    expect(replyNote(forBo)).toBe('kai@example.com isn’t on the guest list, so this answer isn’t counted: Mail counts only a guest’s own.')
+    expect(replyWords({ ...forBo, reply: { ...forBo.reply!, answer: null } }, 'Australia/Sydney')).toBe('kai@example.com answered for Bo: Planning, Tue 22 Dec 8:00')
+    // A guest's own answer has no note.
+    expect(replyNote({ ...passed, reply: { email: 'bo@example.net', name: 'Bo', answer: 'declined' } })).toBeNull()
+    expect(banner({ ...passed, reply: { email: 'bo@example.net', name: 'Bo', answer: 'declined' } })).not.toContain('invite-why')
+    // On the copy in Sent, beside the guest.
+    expect(guestSays({ email: 'bo@example.net', name: 'Bo', answer: null, passedTo: { email: 'kai@example.com', name: null } })).toBe('No answer yet · passed on to kai@example.com')
+    expect(guestSays({ email: 'bo@example.net', name: 'Bo', answer: 'accepted', passedTo: null })).toBe('Accepted')
+    const out = banner({ ...ours, guestAnswers: [{ email: 'bo@example.net', name: 'Bo', answer: null, passedTo: { email: 'kai@example.com', name: 'Kai Lee' } }] })
+    expect(out).toContain('<span class="invite-guest">Bo</span><span class="invite-guest-answer">No answer yet · passed on to Kai Lee</span>')
   })
 
   it('the answers in a line', () => {

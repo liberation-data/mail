@@ -18,9 +18,21 @@ export interface InviteParty {
   readonly name: string | null
 }
 
-/** A guest of an event sent from Mail (#238), and their answer as their replies say; null for none yet. */
+/** A guest of an event sent from Mail (#238), and their answer as their own replies say; null for none yet. */
 export interface GuestAnswer extends InviteParty {
   readonly answer: InviteAnswer | null
+  /** Who they passed the invitation on to, if they did (#244): that one's answer isn't counted. */
+  readonly passedTo?: InviteParty | null
+}
+
+/**
+ * A reply to an event sent from Mail: who answered, and what. A guest passing it on: `passedTo`, no answer. Someone
+ * answering for a guest who passed it to them: their own address and answer, `answeredFor` the guest; not counted (#244).
+ */
+export interface ReplyAnswer extends InviteParty {
+  readonly answer: InviteAnswer | null
+  readonly passedTo?: InviteParty | null
+  readonly answeredFor?: InviteParty | null
 }
 
 /** An invitation as the service reads it. Times are ISO instants, or dates for an all-day event (`end` the day after). */
@@ -57,7 +69,7 @@ export interface Invite {
   /** Its guests, in the order invited, and their answers. */
   readonly guestAnswers?: readonly GuestAnswer[] | null
   /** On a reply to it: who answered, and what. */
-  readonly reply?: (InviteParty & { readonly answer: InviteAnswer }) | null
+  readonly reply?: ReplyAnswer | null
   /**
    * This person's answer, yes or maybe, went from Mail and its event was for their calendar app (#289): on an
    * invitation, the answer it shows; on a cancellation, the one before it. Never where the account's provider keeps
@@ -225,15 +237,36 @@ export function inviteWhen(invite: Invite, timeZone?: string): { readonly here: 
 /** "accepted", "said maybe", "declined": a guest's answer, as a reply's banner says it. */
 export const answeredWords: Record<InviteAnswer, string> = { accepted: 'accepted', tentative: 'said maybe', declined: 'declined' }
 
-/** "Sushila Rao accepted: Planning, Tue 22 Dec 8:00", in the reader's zone ([timeZone], for tests). */
+const named = (p: InviteParty) => p.name ?? p.email
+
+/**
+ * "Sushila Rao accepted: Planning, Tue 22 Dec 8:00", in the reader's zone ([timeZone], for tests); "Bo passed it on to
+ * Kai: …" and "Kai accepted for Bo: …" when it was passed on (#244).
+ */
 export function replyWords(invite: Invite, timeZone?: string): string {
-  const who = invite.reply?.name ?? invite.reply?.email ?? 'A guest'
+  const reply = invite.reply
+  const who = reply ? named(reply) : 'A guest'
   const what = invite.summary ?? '(no title)'
   const start = invite.allDay ? dateOf(invite.start) : new Date(invite.start)
   const zone = invite.allDay ? 'UTC' : timeZone
   const part = (type: string) => new Intl.DateTimeFormat('en-AU', { hour: 'numeric', minute: '2-digit', hourCycle: 'h23', timeZone: zone }).formatToParts(start).find(p => p.type === type)?.value ?? ''
   const when = invite.allDay ? dayOf(start, zone) : `${dayOf(start, zone)} ${Number(part('hour'))}:${part('minute')}`
-  return `${who} ${invite.reply ? answeredWords[invite.reply.answer] : 'answered'}: ${what}, ${when}`
+  const said = reply?.passedTo ? `passed it on to ${named(reply.passedTo)}` : `${reply?.answer ? answeredWords[reply.answer] : 'answered'}${reply?.answeredFor ? ` for ${named(reply.answeredFor)}` : ''}`
+  return `${who} ${said}: ${what}, ${when}`
+}
+
+/** Beside a reply passed on (#244): that Mail counts only a guest's own answer. Null for any other reply. */
+export function replyNote(invite: Invite): string | null {
+  const reply = invite.reply
+  if (reply?.passedTo) return `Mail counts only a guest’s own answer, so an answer from ${named(reply.passedTo)} won’t be counted.`
+  if (reply?.answeredFor) return `${named(reply)} isn’t on the guest list, so this answer isn’t counted: Mail counts only a guest’s own.`
+  return null
+}
+
+/** A guest's answer in words, beside their name: "Accepted", "No answer yet", and who they passed it on to (#244). */
+export function guestSays(g: GuestAnswer): string {
+  const said = g.answer ? answerOf(g.answer).subject : 'No answer yet'
+  return g.passedTo ? `${said} · passed on to ${named(g.passedTo)}` : said
 }
 
 /** "2 accepted, 1 declined, 1 hasn’t answered": the guests' answers in a line, for the banner's summary. */

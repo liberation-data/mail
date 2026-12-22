@@ -1,0 +1,232 @@
+package org.liberationdata.mail.invites
+
+import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
+import org.liberationdata.mail.gmail.GmailMessage
+import org.liberationdata.mail.gmail.Ids
+import org.liberationdata.mail.gmail.Mapping
+import org.liberationdata.mail.gmail.MessageContent
+import org.liberationdata.mail.gmail.MimeAttachment
+import org.liberationdata.mail.store.AccountNode
+import org.liberationdata.mail.store.AttachmentNode
+import org.liberationdata.mail.store.ContentFiles
+import org.liberationdata.mail.store.MailStore
+import org.liberationdata.mail.store.MessageNode
+import org.liberationdata.mail.store.OrganisedEventNode
+import org.liberationdata.mail.sync.ContentFetcher
+import org.liberationdata.mail.sync.ContentSource
+import java.nio.file.Files
+import java.util.Collections
+import kotlin.test.AfterTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+/** Guests' replies to an event organised here, counted as they arrive (#244), not only when a banner asks. */
+class GuestRepliesTest {
+    private val dir = Files.createTempDirectory("guest-replies-test")
+    private val store = MailStore(dir.resolve("mail.db"))
+    private val files = ContentFiles(dir.resolve("data"))
+    private val json = jacksonObjectMapper()
+    private val closing = mutableListOf<AutoCloseable>()
+
+    @AfterTest
+    fun stop() {
+        closing.reversed().forEach { runCatching { it.close() } }
+        store.close()
+    }
+
+    private val uid = "planning-1@example.org"
+    /** 2026-01-01: more than three months ago, so no file is fetched ahead for its own sake. */
+    private val sentAt = 1_767_225_600_000L
+
+    private fun account(provider: String = "gmail"): String {
+        val acct = Ids.account("ada.lovelace@example.org", provider)
+        store.saveAccount(AccountNode(id = acct, provider = provider, email = "ada.lovelace@example.org"))
+        return acct
+    }
+
+    private fun event(acct: String, guests: String = json.writeValueAsString(listOf(Guest("sushila.rao@example.com", "Sushila Rao"), Guest("bo@example.net", null)))) =
+        OrganisedEventNode(OrganisedEventNode.idOf(acct, uid), acct, uid, 0, "", guests, "send-1", sentAt).also(store::saveOrganisedEvent)
+
+    private fun guests(acct: String) = Organised(store, { null }).guests(store.organisedEvent(OrganisedEventNode.idOf(acct, uid))!!)
+    private fun answers(acct: String) = guests(acct).map { it.answer }
+
+    private fun attendee(email: String, partstat: String, extra: String = "") = "ATTENDEE;PARTSTAT=$partstat$extra;CN=Someone:mailto:$email"
+
+    /** A METHOD:REPLY for [uid], with [attendees] (whole ATTENDEE lines). */
+    private fun reply(vararg attendees: String, method: String = "REPLY", of: String = uid) = ICalendar.write(
+        listOf("BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Example//Calendar//EN", "METHOD:$method", "BEGIN:VEVENT", "UID:$of", "SEQUENCE:0",
+            "DTSTAMP:20260102T100000Z", "DTSTART:20260110T210000Z", "DTEND:20260110T220000Z", "ORGANIZER:mailto:ada.lovelace@example.org") +
+            attendees.toList() + listOf("SUMMARY:Planning", "END:VEVENT", "END:VCALENDAR"),
+    )
+
+    /** A message the sync listed, its body not fetched yet. */
+    private fun listed(acct: String, id: String, at: Long, from: String): String {
+        val m = GmailMessage(id, "t-$id", listOf("INBOX"), "", at, 100, "multipart/mixed", mapOf("from" to from, "to" to "ada.lovelace@example.org", "subject" to "Accepted: Planning"))
+        store.saveFetched(acct, listOf(Mapping.parse(acct, m)))
+        return Ids.message(acct, id)
+    }
+
+    /** A message stored with its calendar part, on disk or not, as an older Mail left it ([tell] false: no one told). */
+    private fun stored(acct: String, id: String, at: Long, from: String, calendar: String, onDisk: Boolean = true, tell: Boolean = false): String {
+        val mid = listed(acct, id, at, from)
+        store.saveContent(listOf(MailStore.Content(mid, Ids.thread(acct, "t-$id"), null, listOf(
+            AttachmentNode("$mid:a:0", mid, acct, Ids.thread(acct, "t-$id"), at, "0", "att-$id", "invite.ics", "text/calendar", calendar.length.toLong(), inline = false, listed = true,
+                localPath = if (onDisk) files.saveFile("$mid:a:0", calendar.toByteArray()) else null),
+        ))), tell = tell)
+        return mid
+    }
+
+    private fun onDisk(a: AttachmentNode) = a.localPath?.let(files::file)
+
+    private fun waitFor(what: () -> Boolean) {
+        val until = System.currentTimeMillis() + 20_000
+        while (!what()) {
+            check(System.currentTimeMillis() < until) { "it never came" }
+            Thread.sleep(5)
+        }
+    }
+
+    private fun unread(acct: String) = store.repliesUnread(acct, 0, 10_000)
+
+    @Test
+    fun `a reply is counted as its body is stored, from Gmail, IMAP and Microsoft alike, its file fetched in the background's turn`() {
+        for (provider in Ids.PROVIDERS.sorted()) {
+            val acct = account(provider)
+            event(acct)
+            val mid = listed(acct, "r1", sentAt + 60_000, "Sushila Rao <sushila.rao@example.com>")
+            val asked = Collections.synchronizedList(mutableListOf<Boolean>())
+            // As each provider's content source gives it: a calendar part to fetch on its own, not in the message.
+            val source = object : ContentSource {
+                override fun fetch(m: MessageNode, urgent: () -> Boolean) =
+                    MessageContent("Sushila accepted.", null, listOf(MimeAttachment("2", "invite.ics", "text/calendar", 400, "att-1", null, null, false)))
+                override fun download(m: MessageNode, a: AttachmentNode, urgent: () -> Boolean): ByteArray {
+                    asked += urgent()
+                    return reply(attendee("sushila.rao@example.com", "ACCEPTED")).toByteArray()
+                }
+            }
+            ContentFetcher(source, store, files, null, concurrency = 1, log = {}).use { fetcher ->
+                GuestReplies(store, Organised(store, { null }), open = { a -> onDisk(a) ?: fetcher.fileNow(a.id, urgent = false)?.second }, log = {}).use {
+                    // No banner asks: the body stored is enough.
+                    fetcher.runOnce(acct)
+                    waitFor { answers(acct) == listOf("accepted", null) }
+                    assertEquals(mid, guests(acct)[0].message, provider)
+                    assertEquals(listOf(false), asked.toList(), "$provider: fetched behind anyone waiting, once")
+                    waitFor { unread(acct).isEmpty() }
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `a late reply counts however many calendar parts came after it, read once in batches, and a pass stopped goes on where it was`() {
+        val acct = account()
+        event(acct)
+        // An older Mail's store: the reply, then more invitations than one look used to read (200), none read for replies.
+        stored(acct, "r1", sentAt + 60_000, "Sushila Rao <sushila.rao@example.com>", reply(attendee("sushila.rao@example.com", "DECLINED")))
+        for (i in 1..260) stored(acct, "other-$i", sentAt + 120_000 + i * 1000L, "someone@example.com", reply(attendee("ada.lovelace@example.org", "NEEDS-ACTION"), method = "REQUEST", of = "other-$i@example.com"))
+        val organised = Organised(store, { null }, onDisk = ::onDisk)
+        // A banner asks: one batch at most, the newest, and not the reply yet.
+        organised.current(store.organisedEvent(OrganisedEventNode.idOf(acct, uid))!!)
+        assertEquals(261 - Organised.BATCH, unread(acct).size)
+        // Stopped before it began, and part way: what it read is marked, and the next goes on from there.
+        assertEquals(0, organised.countReplies(acct, ::onDisk, stop = { true }))
+        assertEquals(261 - Organised.BATCH, unread(acct).size)
+        assertEquals(100, organised.countReplies(acct, ::onDisk, most = 100))
+        assertEquals(261 - Organised.BATCH - 100, unread(acct).size)
+        assertEquals(listOf(null, null), answers(acct))
+        assertEquals(261 - Organised.BATCH - 100, organised.countReplies(acct, ::onDisk))
+        assertEquals(listOf("declined", null), answers(acct))
+        assertTrue(unread(acct).isEmpty())
+        // Run again (the next start): nothing left to read.
+        assertEquals(0, organised.countReplies(acct, ::onDisk))
+    }
+
+    @Test
+    fun `the pass at start counts the replies an older Mail kept, and none before the first event organised`() {
+        val acct = account()
+        stored(acct, "before", sentAt - 3_600_000, "bo@example.net", reply(attendee("bo@example.net", "ACCEPTED")))
+        // Without an event organised here, nothing is read at all.
+        assertEquals(0, Organised(store, { null }).countReplies(acct, ::onDisk))
+        event(acct)
+        stored(acct, "r1", sentAt + 60_000, "bo@example.net", reply(attendee("bo@example.net", "TENTATIVE")))
+        GuestReplies(store, Organised(store, { null }), open = ::onDisk, log = {}).also(closing::add).soon(acct)
+        waitFor { answers(acct) == listOf(null, "tentative") }
+        // The one from before the event isn't read, nor marked.
+        waitFor { unread(acct).map { it.messageId } == listOf(Ids.message(acct, "before")) }
+    }
+
+    @Test
+    fun `older stores - guests kept without the newer fields read as before`() {
+        val acct = account()
+        event(acct, guests = """[{"email":"sushila.rao@example.com","name":"Sushila Rao","answer":"accepted","at":1767225660000,"message":"m1"},{"email":"bo@example.net","name":null,"answer":null}]""")
+        assertEquals(listOf(Guest("sushila.rao@example.com", "Sushila Rao", "accepted", 1767225660000, "m1"), Guest("bo@example.net", null)), guests(acct))
+        stored(acct, "r1", sentAt + 60_000, "bo@example.net", reply(attendee("bo@example.net", "DECLINED")))
+        Organised(store, { null }).countReplies(acct, ::onDisk)
+        assertEquals(listOf("accepted", "declined"), answers(acct))
+    }
+
+    @Test
+    fun `a reply whose file can't be had now is left unread, tried again later, and counted once it comes`() {
+        val acct = account()
+        event(acct)
+        val mid = stored(acct, "r1", sentAt + 60_000, "sushila.rao@example.com", reply(attendee("sushila.rao@example.com", "ACCEPTED")), onDisk = false)
+        val organised = Organised(store, { null })
+        val failed = mutableListOf<String>()
+        assertEquals(1, organised.countReplies(acct, open = { null }, failed = { failed += it }))
+        assertEquals(listOf(mid), failed)
+        assertEquals(1, unread(acct).size)
+        // Waiting: not tried in this pass.
+        assertEquals(0, organised.countReplies(acct, open = { error("not tried") }, wait = { it == mid }))
+        // A part its provider won't give is nothing to read, ever: marked, not tried again and again.
+        store.markFileFailed("$mid:a:0")
+        assertEquals(1, organised.countReplies(acct, open = { null }))
+        assertTrue(unread(acct).isEmpty())
+        assertEquals(listOf(null, null), answers(acct))
+
+        // One that does come later is counted.
+        val late = stored(acct, "r2", sentAt + 120_000, "sushila.rao@example.com", reply(attendee("sushila.rao@example.com", "TENTATIVE")), onDisk = false)
+        val retryAfter = 50L
+        var fetched = false
+        GuestReplies(store, organised, open = { a -> if (!fetched) { fetched = true; null } else files.file(files.saveFile(a.id, reply(attendee("sushila.rao@example.com", "TENTATIVE")).toByteArray())) }, retryMillis = retryAfter, log = {})
+            .also(closing::add).soon(acct)
+        waitFor { answers(acct) == listOf("tentative", null) }
+        assertEquals(late, guests(acct)[0].message)
+    }
+
+    @Test
+    fun `a delegate isn't counted - a guest passing it on, or the one they passed it to answering - and who it went to is kept`() {
+        val acct = account()
+        event(acct)
+        val organised = Organised(store, { null }, onDisk = ::onDisk)
+        fun banner(mid: String) = organised.reply(store.messages(listOf(mid)).single(), store.attachmentsOf(listOf(mid))[mid].orEmpty())?.second
+        // Sushila passes it on: no answer of hers, and who to.
+        val passed = stored(acct, "r1", sentAt + 60_000, "sushila.rao@example.com",
+            reply(attendee("sushila.rao@example.com", "DELEGATED", ";DELEGATED-TO=\"mailto:kai@example.com\""), "ATTENDEE;PARTSTAT=NEEDS-ACTION;CN=Kai Lee;DELEGATED-FROM=\"mailto:sushila.rao@example.com\":mailto:kai@example.com"))
+        organised.countReplies(acct, ::onDisk)
+        assertEquals(listOf(null, null), answers(acct))
+        assertEquals(Party("kai@example.com", "Kai Lee"), guests(acct)[0].delegate)
+        assertEquals(ReplyJson("sushila.rao@example.com", "Someone", null, passedTo = PartyJson("kai@example.com", "Kai Lee")), banner(passed))
+        // Kai accepts for her: shown as Kai's, counted for no one.
+        val forHer = stored(acct, "r2", sentAt + 120_000, "Kai Lee <kai@example.com>",
+            reply("ATTENDEE;PARTSTAT=ACCEPTED;CN=Kai Lee;DELEGATED-FROM=\"mailto:sushila.rao@example.com\":mailto:kai@example.com"))
+        organised.countReplies(acct, ::onDisk)
+        assertEquals(listOf(null, null), answers(acct))
+        assertEquals(ReplyJson("kai@example.com", "Kai Lee", "accepted", answeredFor = PartyJson("sushila.rao@example.com", "Sushila Rao")), banner(forHer))
+        // The From rule still: Kai's line From someone else says nothing, and nor does a delegate of no guest's.
+        val forged = stored(acct, "r3", sentAt + 180_000, "mallory@example.com",
+            reply("ATTENDEE;PARTSTAT=ACCEPTED;DELEGATED-FROM=\"mailto:bo@example.net\":mailto:kai@example.com"))
+        val stranger = stored(acct, "r4", sentAt + 240_000, "kai@example.com",
+            reply("ATTENDEE;PARTSTAT=ACCEPTED;DELEGATED-FROM=\"mailto:mallory@example.com\":mailto:kai@example.com"))
+        organised.countReplies(acct, ::onDisk)
+        assertNull(banner(forged))
+        assertNull(banner(stranger))
+        assertNull(guests(acct)[1].delegate)
+        // Her own answer after: it counts, and who it was passed to stays known.
+        stored(acct, "r5", sentAt + 300_000, "sushila.rao@example.com", reply(attendee("sushila.rao@example.com", "ACCEPTED")))
+        organised.countReplies(acct, ::onDisk)
+        assertEquals(listOf("accepted", null), answers(acct))
+        assertEquals("kai@example.com", guests(acct)[0].delegate?.email)
+    }
+}

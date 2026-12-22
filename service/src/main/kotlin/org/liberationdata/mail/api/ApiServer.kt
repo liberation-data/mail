@@ -22,6 +22,7 @@ import org.liberationdata.mail.gmail.Ids
 import org.liberationdata.mail.gmail.NotSentException
 import org.liberationdata.mail.gmail.Outbox
 import org.liberationdata.mail.gmail.SendRefusedException
+import org.liberationdata.mail.invites.GuestReplies
 import org.liberationdata.mail.invites.Invites
 import org.liberationdata.mail.invites.ProviderCalendar
 import org.liberationdata.mail.gmail.SendRequest
@@ -348,6 +349,10 @@ class ApiServer(
         onDisk = { a -> a.localPath?.let { files?.file(it) } },
         ownCalendar = { account -> ProviderCalendar.adds(account, accounts?.imapHostOf(account)) },
     )
+    /** Guests' replies to invitations sent from Mail, counted as they arrive (#244): a file not on disk fetched in the background's turn. */
+    private val guestReplies = GuestReplies(store, invites.organised, open = { a ->
+        a.localPath?.let { files?.file(it) } ?: runCatching { contentOf(a.account ?: Ids.accountOf(a.id))?.fileNow(a.id, urgent = false)?.second }.getOrNull()
+    }, log = log)
     private val media = MediaSearch(store)
     private val mailSearch = MailSearch(store, search)
     private val mailContacts = MailContacts(store)
@@ -376,11 +381,14 @@ class ApiServer(
             }
         }
         server.start()
+        // Once each start: what came since the last, and the replies an older Mail kept unread.
+        shown().forEach(guestReplies::soon)
     }
 
     fun stop() {
         server.stop(0)
         mailContacts.close()
+        guestReplies.close()
     }
 
     private fun handle(ex: HttpExchange) {
@@ -463,7 +471,7 @@ class ApiServer(
             // The organiser's own copy of an event sent from Mail (#238), for the desktop's calendar app: METHOD:PUBLISH.
             segments.size == 4 && segments[1] == "organised" && segments[3] == "calendar" -> {
                 val e = store.organisedEvent(segments[2])?.takeIf { it.account in shown } ?: return send(ex, 404, mapOf("error" to "no such event"))
-                publishCopy(ex, invites.organised.publish(invites.organised.withAnswers(e)))
+                publishCopy(ex, invites.organised.publish(e))
             }
             // A guest's own copy of an event they answered yes or maybe from Mail (#289), for the calendar app: METHOD:PUBLISH.
             segments.size == 4 && segments[1] == "answered" && segments[3] == "calendar" -> {

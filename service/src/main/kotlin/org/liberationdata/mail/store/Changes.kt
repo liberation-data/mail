@@ -6,7 +6,7 @@ import java.util.concurrent.CopyOnWriteArrayList
  * What changed in the store, for the UI's live updates (`GET /api/events`): the threads whose summary was worked out
  * again, once the transaction that changed them has committed. [Kind.MAIL] is mail arriving, going or relabelled
  * (sync); [Kind.CONTENT] is bodies and attachments filled in (the background fetch), which only matters to a window
- * that already has the thread, or has asked for it. [Kind.ARRIVED] is new mail just arrived in the Inbox
+ * that already has the thread, or has asked for it, and to the guests' replies read as they come (GuestReplies, #244). [Kind.ARRIVED] is new mail just arrived in the Inbox
  * (sync's NewMail, which sees to what counts), beside its [Kind.MAIL]: what the window's sound for new mail goes by. [Kind.ACCOUNTS] isn't the store's: its
  * ids are accounts whose sign-in stopped working, or works again (AccountRun), or all of them as their keyring is locked or unlocked, for the window to say so.
  */

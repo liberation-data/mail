@@ -564,16 +564,20 @@ class ContentFetcher(
         }
     }
 
-    /** An attachment's file, fetched now if it isn't on disk; null when the provider no longer has it. An [IOException] when it doesn't answer, or this is closed meanwhile. */
-    fun fileNow(attachmentId: String): Pair<AttachmentNode, Path>? {
+    /**
+     * An attachment's file, fetched now if it isn't on disk; null when the provider no longer has it. An [IOException] when
+     * it doesn't answer, or this is closed meanwhile. [urgent] false: for work in the background (a guest's reply read,
+     * #244), paced as the files fetched ahead are, behind anyone waiting.
+     */
+    fun fileNow(attachmentId: String, urgent: Boolean = true): Pair<AttachmentNode, Path>? {
         val a = store.attachment(attachmentId) ?: return null
-        filesWanted += a.id
+        if (urgent) filesWanted += a.id
         val path = try {
-            fileOf(a, urgent = true)
+            fileOf(a, urgent)
         } catch (e: SyncStoppedException) {
             throw IOException("signed out of meanwhile", e)
         } finally {
-            filesWanted -= a.id
+            if (urgent) filesWanted -= a.id
         } ?: return null
         return a to path
     }
