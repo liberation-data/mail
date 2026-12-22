@@ -425,11 +425,16 @@ function jvmOptions({ env = process.env, version = null } = {}) {
  * MALLOC_ARENA_MAX=2, unless set already: glibc's malloc otherwise keeps an arena of up to 64 MB per thread that
  * mallocs (SQLite's, the JVM's own), most of it never given back.
  *
+ * crashDir, when given, is where the JVM writes its crash report (hs_err_pid<pid>.log, -XX:ErrorFile) if the service
+ * dies in native code (a SIGBUS in SQLite, #297): the app's own logs folder, never the working directory (a checkout,
+ * where it would sit beside the code) nor the shared temp folder. It names the account in a thread's name, so the folder
+ * is the owner's alone. MAIL_JAVA_OPTS, after it, can set another.
+ *
  * packaged true (an installed app) drops MAIL_SECRETS=file unless MAIL_E2E is set too: an installed app keeps its
  * sign-ins in the system keyring, and a variable left in the environment never moves them into a file. The tests'
  * own runs (e2e.mjs, which sets both) and a service started from source keep it.
  */
-function serviceCommand({ env = process.env, roots, port, parentPid, sync = true, secret = null, packaged = false, exists = fs.existsSync, readFile = fs.readFileSync, platform = process.platform, version = javaVersion }) {
+function serviceCommand({ env = process.env, roots, port, parentPid, sync = true, secret = null, packaged = false, crashDir = null, exists = fs.existsSync, readFile = fs.readFileSync, platform = process.platform, version = javaVersion }) {
   const files = serviceFiles({ roots, exists, readFile });
   if (!files) {
     throw new Error('The Mail service is not built. Run `npm run service:build` (or `cd service && ./gradlew installDist`).');
@@ -441,6 +446,7 @@ function serviceCommand({ env = process.env, roots, port, parentPid, sync = true
   return {
     command: java,
     args: [
+      ...(crashDir ? [`-XX:ErrorFile=${path.join(crashDir.replaceAll('%', '%%'), 'hs_err_pid%p.log')}`] : []), // The JVM reads %p as the pid, %% as %.
       ...jvmOptions({ env, version: found }),
       '--enable-native-access=ALL-UNNAMED',
       '-Djava.awt.headless=true',
