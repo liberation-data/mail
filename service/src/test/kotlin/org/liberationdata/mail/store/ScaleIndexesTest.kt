@@ -4,6 +4,7 @@ import org.liberationdata.mail.gmail.GmailMessage
 import org.liberationdata.mail.gmail.Ids
 import org.liberationdata.mail.gmail.Mapping
 import org.liberationdata.mail.sync.NamesAgain
+import org.liberationdata.mail.sync.NamesSource
 import java.nio.file.Files
 import java.nio.file.Path
 import java.sql.DriverManager
@@ -113,7 +114,9 @@ class ScaleIndexesTest {
             store.saveFetched(acct, listOf(Mapping.parse(acct, GmailMessage("m1", "t1", listOf("SENT"), null, 1000, 100, "text/plain", mapOf("from" to "Me <me@example.com>", "to" to "undisclosed-recipients:;")))))
             assertEquals(emptyList(), store.unnamed(acct, 10), "fetched with no recipients: nothing to read again")
             store.execForTest("MATCH (m:Message) SET m.toNames = null, m.ccNames = null", emptyMap())
-            NamesAgain(store, perRound = 10, batchSize = 5).read(acct, { it() }) { error("nobody to ask about") }
+            NamesAgain(store, acct, object : NamesSource {
+                override fun headers(messages: List<MailStore.Unnamed>) = error("nobody to ask about")
+            }).run({ false }) {}
             assertEquals(emptyList(), store.unnamed(acct, 10))
         }
     }

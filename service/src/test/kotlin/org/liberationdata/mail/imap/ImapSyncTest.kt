@@ -14,8 +14,9 @@ import jakarta.mail.internet.MimeMultipart
 import jakarta.mail.util.ByteArrayDataSource
 import org.liberationdata.mail.gmail.Ids
 import org.liberationdata.mail.store.ContentFiles
+import org.liberationdata.mail.store.FolderRole
 import org.liberationdata.mail.store.MailStore
-import org.liberationdata.mail.sync.Looks
+import org.liberationdata.mail.sync.NamesAgain
 import org.liberationdata.mail.store.Place
 import org.liberationdata.mail.store.conversationOf
 import org.liberationdata.mail.sync.ContentFetcher
@@ -30,6 +31,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
+import kotlin.test.assertNotSame
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -441,29 +443,155 @@ class ImapSyncTest {
     @Test
     fun `what a message calls those it went to is kept, and read again once for mail stored before that, whatever its folder (#104)`() {
         append("INBOX", message("In", to = "Ada at work <$email>, bo@example.com"))
+        val gone = append("INBOX", message("Gone", to = "Ada <$email>"))
         append("Sent", message("Out", from = email, to = "\"Kim, of Out\" <kim@example.com>"))
         sync()
         fun names() = store.messages(store.held(acct).map { it.id }).associate { it.subject to it.toNames }
-        val given = mapOf<String?, List<String>?>("In" to listOf("Ada at work", ""), "Out" to listOf("Kim, of Out"))
+        val given = mapOf<String?, List<String>?>("In" to listOf("Ada at work", ""), "Gone" to listOf("Ada"), "Out" to listOf("Kim, of Out"))
         assertEquals(given, names())
         store.execForTest("MATCH (m:Message) SET m.toNames = null, m.ccNames = null", emptyMap())
         sync()
-        assertEquals(given, names())
+        assertEquals(3, store.unnamed(acct, 10).size, "never in a round")
+        folder("INBOX").setFlags(Flags(Flags.Flag.DELETED), true, gone, null, true)
+        folder("INBOX").expunge()
+        NamesAgain(store, acct, ImapNames(connection, store, acct), log = { error(it) }).run({ false }) {}
+        assertEquals(given + ("Gone" to listOf("")), names())
         assertTrue(store.unnamed(acct, 10).isEmpty())
     }
 
     @Test
-    fun `reading names again makes way for a round asked for, whoever waited for this one told first (#104)`() {
-        for (i in 1..5) append("INBOX", message("In $i", to = "Ada at work <$email>"))
+    fun `a message being moved as its names are read isn't taken for one that gives none (#376)`() {
+        append("INBOX", message("In", to = "Ada at work <$email>"))
         sync()
         store.execForTest("MATCH (m:Message) SET m.toNames = null, m.ccNames = null", emptyMap())
-        val leftByThen = mutableListOf<Int>()
-        ImapSync(connection, store, email, batchSize = 2, log = {}).run(object : Looks {
-            override fun due() = true
-            override fun began() {}
-            override fun worked() { leftByThen += store.unnamed(acct, 10).size }
-        })
-        assertEquals(listOf(5), leftByThen)
-        assertEquals(3, store.unnamed(acct, 10).size, "one batch, then the round ends")
+        val before = store.unnamed(acct, 10).single()
+        // Moved on the server, and not in the store yet: the change holds this lock until it is.
+        folder("INBOX").deleteAllMessages()
+        connection.changing.lock()
+        val names = ImapNames(connection, store, acct)
+        var got: Map<String, Map<String, String>>? = null
+        val asking = kotlin.concurrent.thread { got = names.headers(listOf(before)) }
+        try {
+            asking.join(500)
+            assertTrue(asking.isAlive, "waits for the change to be stored")
+            assertNull(got)
+        } finally {
+            connection.changing.unlock()
+        }
+        asking.join(10_000)
+        assertEquals(emptyMap(), got)
+    }
+
+    @Test
+    fun `a message moved to a folder kept open is read there, not taken for one that gives no names (#376)`() {
+        append("INBOX", message("In", to = "Ada at work <$email>"))
+        append("Archive", message("Old", to = "Ada <$email>"))
+        sync()
+        store.execForTest("MATCH (m:Message) SET m.toNames = null, m.ccNames = null", emptyMap())
+        val names = ImapNames(connection, store, acct)
+        val (moved, old) = store.unnamed(acct, 10).partition { it.providerId.startsWith("inbox.") }
+        assertEquals(1, names.headers(old).size)
+        // The Archive stays open from here on, and its server doesn't say what comes to it.
+        val uid = append("Archive", message("In", to = "Ada at work <$email>"))
+        val there = moved.single().copy(providerId = ImapFolders.providerId(FolderRole.ARCHIVE, folder("Archive").uidValidity, uid))
+        assertEquals("Ada at work <$email>", names.headers(listOf(there)).values.singleOrNull()?.get("to"))
+    }
+
+    @Test
+    fun `names read in other folders don't keep a round waiting while a long file is read in one kept open (#376)`() {
+        for (name in listOf("INBOX", "Sent", "Archive")) append(name, message("In $name"))
+        sync()
+        val reading = java.util.concurrent.CountDownLatch(1)
+        val end = java.util.concurrent.CountDownLatch(1)
+        val file = kotlin.concurrent.thread { connection.withFolder("INBOX") { reading.countDown(); end.await() } }
+        reading.await()
+        // Two are kept open: the Inbox makes way.
+        val names = kotlin.concurrent.thread { for (name in listOf("Sent", "Archive")) connection.withFolder(name) { it.uidValidity } }
+        try {
+            names.join(1_000)
+            val round = kotlin.concurrent.thread { sync() }
+            round.join(5_000)
+            assertFalse(round.isAlive, "the round waits for the file")
+        } finally {
+            end.countDown()
+        }
+        file.join(10_000)
+        names.join(10_000)
+        assertFalse(names.isAlive)
+        // The same where a folder is opened afresh as it is read in.
+        val again = java.util.concurrent.CountDownLatch(1)
+        val over = java.util.concurrent.CountDownLatch(1)
+        val other = kotlin.concurrent.thread { connection.withFolder("INBOX") { again.countDown(); over.await() } }
+        again.await()
+        val afresh = kotlin.concurrent.thread { connection.reopen("INBOX") }
+        try {
+            afresh.join(1_000)
+            val round = kotlin.concurrent.thread { sync() }
+            round.join(5_000)
+            assertFalse(round.isAlive, "the round waits for the file")
+        } finally {
+            over.countDown()
+        }
+        other.join(10_000)
+        afresh.join(10_000)
+        assertFalse(afresh.isAlive)
+    }
+
+    @Test
+    fun `names wanted from the folder a long file is read in don't keep a round waiting (#376)`() {
+        append("INBOX", message("In"))
+        sync()
+        val reading = java.util.concurrent.CountDownLatch(1)
+        val end = java.util.concurrent.CountDownLatch(1)
+        val file = kotlin.concurrent.thread { connection.withFolder("INBOX") { reading.countDown(); end.await() } }
+        reading.await()
+        val names = kotlin.concurrent.thread { connection.withFolder("INBOX") { it.uidValidity } }
+        try {
+            names.join(500)
+            assertTrue(names.isAlive, "one at a time in a folder")
+            val round = kotlin.concurrent.thread { sync() }
+            round.join(5_000)
+            assertFalse(round.isAlive, "the round waits for the file")
+        } finally {
+            end.countDown()
+        }
+        file.join(10_000)
+        names.join(10_000)
+        assertFalse(names.isAlive)
+    }
+
+    @Test
+    fun `a folder closed by another before what it was opened for is read in it is opened again (#376)`() {
+        for (name in listOf("INBOX", "Sent", "Archive")) append(name, message("In $name"))
+        val reading = java.util.concurrent.CountDownLatch(1)
+        val end = java.util.concurrent.CountDownLatch(1)
+        val file = kotlin.concurrent.thread { connection.withFolder("INBOX") { reading.countDown(); end.await() } }
+        reading.await()
+        connection.withFolder("Sent") { it.uidValidity }
+        // The Archive takes the Inbox's place, and is open while its reader waits for the file in the Inbox.
+        var got: Result<Int>? = null
+        val names = kotlin.concurrent.thread { got = runCatching { connection.withFolder("Archive") { it.messages.size } } }
+        try {
+            names.join(500)
+            assertTrue(names.isAlive)
+            connection.reopen("Archive")
+        } finally {
+            end.countDown()
+        }
+        file.join(10_000)
+        names.join(10_000)
+        assertEquals(1, got?.getOrThrow())
+    }
+
+    @Test
+    fun `a folder kept open for names is opened afresh after as many messages as for bodies, as it holds each one read in it (#376)`() {
+        for (i in 1..25) append("INBOX", message("In $i", to = "Ada at work <$email>"))
+        sync()
+        store.execForTest("MATCH (m:Message) SET m.toNames = null, m.ccNames = null", emptyMap())
+        val names = ImapNames(connection, store, acct)
+        val some = store.unnamed(acct, 25)
+        val before = connection.withFolder("INBOX") { it }
+        repeat(ImapConnection.REOPEN_AFTER / some.size) { assertEquals(25, names.headers(some).size) }
+        assertNotSame(before, connection.withFolder("INBOX") { it })
     }
 }

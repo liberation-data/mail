@@ -273,13 +273,13 @@ class GmailClient(
      */
     fun threadingHeaders(id: String): GmailMessage? = headersLater(id, "Message-ID,In-Reply-To,References")
 
-    /** A message's To and Cc only, for messages stored before Mail kept the names in them; as [threadingHeaders]. */
-    fun recipientHeaders(id: String): GmailMessage? = headersLater(id, "To,Cc")
+    /** A message's To and Cc only, for messages stored before Mail kept the names in them; as [threadingHeaders], but given up after a few tries, for its caller to put off: they would go on into a sync's round. */
+    fun recipientHeaders(id: String): GmailMessage? = headersLater(id, "To,Cc", putsOff = true)
 
-    private fun headersLater(id: String, headers: String): GmailMessage? {
+    private fun headersLater(id: String, headers: String, putsOff: Boolean = false): GmailMessage? {
         val q = query("format" to "metadata", "metadataHeaders" to headers, "fields" to "id,threadId,payload(headers)")
         val n = try {
-            request("GET", "/messages/${enc(id)}$q", GmailCall.MESSAGES_GET_METADATA, BACKGROUND, later = true)
+            request("GET", "/messages/${enc(id)}$q", GmailCall.MESSAGES_GET_METADATA, BACKGROUND, later = true, putsOff = putsOff)
         } catch (e: GmailException) {
             if (e.status == 404) return null
             throw e
