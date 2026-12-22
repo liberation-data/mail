@@ -32,7 +32,10 @@ class ApiServerTest {
     private val port = ServerSocket(0).use { it.localPort }
     private val files = ContentFiles(dir.resolve("data"))
     private val index = SearchIndex(dir.resolve("search.db"))
-    private val server = ApiServer(store, null, port, files = files, search = index, heartbeatMillis = 200, coalesceMillis = 50)
+    private val server = ApiServer(store, null, port, files = files, search = index, heartbeatMillis = 200, coalesceMillis = 50,
+        gather = { millis -> burst?.await(20, java.util.concurrent.TimeUnit.SECONDS) ?: Thread.sleep(millis) })
+    /** Set: the events stream gathers until it opens, not for its 50 ms, so a burst written on a loaded machine is still one (#346). */
+    @Volatile private var burst: java.util.concurrent.CountDownLatch? = null
     private val http = HttpClient.newHttpClient()
     private val json = jacksonObjectMapper()
 
@@ -431,9 +434,11 @@ class ApiServerTest {
         // Connected, then quiet: a keep-alive.
         assertEquals("retry: 3000", it.next())
         while (it.next() != ": ping") Unit
-        // New mail in one thread, a relabel in another: one burst, one event.
+        // New mail in one thread, a relabel in another: one burst, one event. The stream gathers until both are written.
+        val written = java.util.concurrent.CountDownLatch(1).also { burst = it }
         store.saveFetched(acct, listOf(Mapping.parse(acct, GmailMessage("m9", "t9", listOf("INBOX"), "s", 9000, 1, "text/plain", mapOf("from" to "a@example.org")))))
         store.setLabels(acct, mapOf(Ids.message(acct, "m4") to setOf("INBOX", "UNREAD")))
+        written.countDown()
         var line = it.next()
         while (!line.startsWith("event:")) line = it.next()
         assertEquals("event: threads", line)

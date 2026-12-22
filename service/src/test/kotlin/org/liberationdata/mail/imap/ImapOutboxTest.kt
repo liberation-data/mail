@@ -1,5 +1,6 @@
 package org.liberationdata.mail.imap
 
+import org.liberationdata.mail.aside
 import org.liberationdata.mail.store.FolderRole
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import com.fasterxml.jackson.module.kotlin.readValue
@@ -551,13 +552,13 @@ class ImapOutboxTest {
         val c = connection(settings.copy(imapPort = slowToAppend(appending, release)))
         val (a, one) = attach("a.bin", 300_000)
         val out = withFiles(c)
-        val sending = java.util.concurrent.CompletableFuture.supplyAsync { out.send(acct, hello(a)) }
+        val sending = aside { out.send(acct, hello(a)) }
         try {
             assertTrue(appending.await(20, java.util.concurrent.TimeUnit.SECONDS))
             // A change (ImapChanges) and the sync need the lock; a message opened, the connection.
             val changed = c.changing.tryLock(2, java.util.concurrent.TimeUnit.SECONDS)
             if (changed) c.changing.unlock()
-            val read = runCatching { java.util.concurrent.CompletableFuture.supplyAsync { c.folder("INBOX") { it.messageCount } }.get(5, java.util.concurrent.TimeUnit.SECONDS) }.getOrNull()
+            val read = runCatching { aside { c.folder("INBOX") { it.messageCount } }.get(5, java.util.concurrent.TimeUnit.SECONDS) }.getOrNull()
             assertEquals(true to 0, changed to read)
         } finally {
             release.countDown()
@@ -601,11 +602,11 @@ class ImapOutboxTest {
         val before = outboxThen()
         try {
             // New mail asked for as the copy goes.
-            val round = java.util.concurrent.CompletableFuture.runAsync { before.fileWaiting { appending.count == 0L } }
+            val round = aside { before.fileWaiting { appending.count == 0L } }
             assertTrue(appending.await(20, java.util.concurrent.TimeUnit.SECONDS))
             round.get(5, java.util.concurrent.TimeUnit.SECONDS)
             before.fileWaiting { false }
-            java.util.concurrent.CompletableFuture.runAsync { outboxThen().fileWaiting { false } }.get(5, java.util.concurrent.TimeUnit.SECONDS)
+            aside { outboxThen().fileWaiting { false } }.get(5, java.util.concurrent.TimeUnit.SECONDS)
         } finally {
             release.countDown()
         }
@@ -644,10 +645,10 @@ class ImapOutboxTest {
             accounts.addImap(request, password)
             val a = accounts.outgoing.keep("a.bin", ByteArray(300_000).inputStream()).id
             val run = accounts.run(acct)!!
-            val sending = java.util.concurrent.CompletableFuture.supplyAsync { run.outbox.send(acct, hello(a)) }
+            val sending = aside { run.outbox.send(acct, hello(a)) }
             try {
                 assertTrue(appending.await(40, java.util.concurrent.TimeUnit.SECONDS))
-                java.util.concurrent.CompletableFuture.runAsync { run.stop(wait = 500) }.get(10, java.util.concurrent.TimeUnit.SECONDS)
+                aside { run.stop(wait = 500) }.get(10, java.util.concurrent.TimeUnit.SECONDS)
             } finally {
                 release.countDown()
             }
@@ -678,11 +679,11 @@ class ImapOutboxTest {
             ), password)
             val run = accounts.run(acct)!!
             if (n == 0) unfiled(left)
-            val filing = java.util.concurrent.CompletableFuture.runAsync { way(run) }
+            val filing = aside { way(run) }
             val signingOut = try {
                 assertTrue(looking.await(20, java.util.concurrent.TimeUnit.SECONDS))
                 // Looked for in Sent, and not yet put there.
-                java.util.concurrent.CompletableFuture.supplyAsync { accounts.remove(acct) }.also { Thread.sleep(500) }
+                aside { accounts.remove(acct) }.also { Thread.sleep(500) }
             } finally {
                 release.countDown()
             }
