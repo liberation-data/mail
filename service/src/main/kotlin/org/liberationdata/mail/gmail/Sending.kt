@@ -407,6 +407,10 @@ class OnceOutbox(
          */
         private val unkept = java.util.concurrent.ConcurrentHashMap<String, Pair<SendNode, DraftNode?>>()
 
+        init {
+            store?.writeFirst = ::writeUnkept
+        }
+
         /** The messages whose copy in Sent the outbox that sent them is making now. */
         private val filing: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
 
@@ -512,6 +516,11 @@ class OnceOutbox(
             runCatching { store?.pruneSends(before) }
         }
 
+        /** [account] is gone from the store: what couldn't be written of its sends never is. Not before: signing out can fail (the disk full), and it stays. */
+        fun forgotten(account: String) {
+            unkept.keys.removeIf { it.startsWith(SendNode.idOf(account, "")) }
+        }
+
         /**
          * Signed out of [account]: nothing of its sends stays in the store ([MailStore.removeAccount]). The window's Outbox
          * can still hold one, for when it is signed in to again, so how far each got is remembered until Mail stops. One that
@@ -520,7 +529,6 @@ class OnceOutbox(
          */
         fun forget(account: String) {
             val store = store ?: return
-            unkept.keys.removeIf { it.startsWith(SendNode.idOf(account, "")) }
             for (s in runCatching { store.sendsOf(account) }.getOrDefault(emptyList())) runCatching {
                 memory.putIfAbsent(s.id, s)
                 val other = s.draft?.let(store::draft)?.account?.takeIf { it != account } ?: return@runCatching

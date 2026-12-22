@@ -818,6 +818,44 @@ class SendOnceTest {
         assertEquals(1, taken.size)
     }
 
+    @Test
+    fun `iCloud - its copy in Sent not made as the disk was full, and Mail stopped once there was room but before a round, the next one makes it (#145)`() {
+        val mail = sentWithDiskFullAndNoCopy(withFile = true)
+        assertTrue(mail.drafts.isEmpty())
+        // Its files are kept for the copy, however long the account can't be asked.
+        assertEquals(attached, mail.filesLeft(attached))
+        val next = Service(mail.stoppedNow(), mail.entry, null)
+        repeat(2) { next.round() }
+        assertEquals(theFile, filesIn(inSent().single()))
+        assertTrue(next.drafts.isEmpty())
+        assertEquals(1, taken.size)
+    }
+
+    @Test
+    fun `Gmail - that it went couldn't be written as the disk was full, it is once there is room, though it has no draft (#145)`() {
+        val gmail = gmail()
+        val mail = Service(home(), AccountEntry(email), gmail)
+        at[Moment.HANDED_OVER] = { diskFull(mail.home, true) }
+        assertEquals(200, mail.send("draft" to null).first)
+        diskFull(mail.home, false)
+        assertTrue(mail.drafts.isEmpty())
+        assertEquals(200 to true, Service(mail.stoppedNow(), mail.entry, gmail).sendAgain("draft" to null).let { it.first to it.second["already"] })
+        assertEquals(1, taken.size)
+    }
+
+    @Test
+    fun `signing out failed as the disk was full, a copy in Sent not made before is still made once there is room (#145)`() {
+        val mail = sentWithDiskFullAndNoCopy()
+        diskFull(mail.home, true)
+        assertTrue(runCatching { mail.accounts.remove(mail.entry.id) }.isFailure)
+        diskFull(mail.home, false)
+        mail.signIn()
+        assertTrue(mail.drafts.isEmpty())
+        mail.round()
+        assertEquals("Lunch", inSent().single().subject)
+        assertEquals(1, taken.size)
+    }
+
     /** The files kept once the day has passed in which one nothing names still is. */
     private fun Service.filesLeft(of: List<String>): List<String> {
         store.sweepOutgoing(Long.MAX_VALUE, 0)
@@ -835,6 +873,9 @@ class SendOnceTest {
         diskFull(mail.home, false)
         assertTrue(mail.drafts.isEmpty())
         assertNull(mail.store.draft(draftId))
+        // Its copy went to Sent, and that couldn't be stored either: a round finds it there, and then its file isn't needed.
+        mail.accounts.startAll()
+        mail.round()
         assertEquals(emptyList(), mail.filesLeft(attached))
         assertEquals(listOf(theFile), takenFiles())
         assertEquals(theFile, filesIn(inSent().single()))
@@ -854,6 +895,9 @@ class SendOnceTest {
         assertEquals(attached, mail.drafts.single()["attachments"])
         assertEquals(409, mail.compose(rev = 4, open = false, attachments = went).first)
         assertEquals(attached, mail.drafts.single()["attachments"])
+        // Its copy went to Sent, and that couldn't be stored either: a round finds it there, and then its file isn't needed.
+        mail.accounts.startAll()
+        mail.round()
         assertEquals(attached, mail.filesLeft(went + attached))
         val kept = mail.sendAgain().second["draft"] as Map<*, *>
         assertEquals(attached, kept["attachments"])

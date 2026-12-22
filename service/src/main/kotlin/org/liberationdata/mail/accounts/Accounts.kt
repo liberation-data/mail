@@ -1232,6 +1232,7 @@ class Accounts(
             store.alone {
                 outcomes.forget(entry.id)
                 kept = store.transaction { store.removeAccount(entry.id).also { gone -> runCatching { saveSignedOut(signedOutFiles() + gone) } } }
+                outcomes.forgotten(entry.id)
                 index?.removeAccount(entry.id)
                 list.update { now -> now.filterNot { it.email == entry.email } }
             }
