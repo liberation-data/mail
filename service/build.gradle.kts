@@ -161,6 +161,8 @@ object TestTemp {
     /** When process [pid] started, as text test-temp.mjs reads the same; null once it has gone. */
     fun startOf(pid: Long): String? {
         if (System.getProperty("os.name") == "Linux") {
+            // Another pid namespace's /proc (`unshare --pid` without --mount-proc) names other processes: not read, as test-temp.mjs.
+            if (!procIsOurs) return UNKNOWN
             val stat = try { Files.readString(Path.of("/proc/$pid/stat")) } catch (e: NoSuchFileException) { return null } catch (e: IOException) { return UNKNOWN }
             // After the command's name, in parentheses, which may hold spaces: field 3 on, so field 22 is the 20th.
             return stat.substring(stat.lastIndexOf(')') + 2).split(' ').getOrNull(19) ?: UNKNOWN
@@ -173,6 +175,10 @@ object TestTemp {
         val out = ps.inputStream.readAllBytes().toString(Charsets.UTF_8).trim()
         val status = ps.waitFor()
         return out.ifEmpty { if (status == 1) null else UNKNOWN }
+    }
+
+    private val procIsOurs by lazy {
+        runCatching { Files.readSymbolicLink(Path.of("/proc/self")).toString() == ProcessHandle.current().pid().toString() }.getOrDefault(false)
     }
 
     private fun hash(start: String) = MessageDigest.getInstance("SHA-256").digest(start.toByteArray())

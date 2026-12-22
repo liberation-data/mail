@@ -94,6 +94,19 @@ describe('a test run’s temp folder', () => {
     removeRunFolder(inside.stdout.trim())
   })
 
+  it.runIf(process.platform === 'linux')('refuses in a pid namespace that sees another’s /proc, whose pids are other processes', ctx => {
+    const unshare = ['--user', '--map-current-user', '--pid', '--fork']
+    if (spawnSync('unshare', [...unshare, 'true']).status !== 0) ctx.skip()
+    const base = mkdtempSync(join(tmpdir(), 'hostproc-'))
+    // Its pid 1, read in the host's /proc, is the host's init, there as long as the machine is.
+    const inside = spawnSync('unshare', [...unshare, process.execPath, '--input-type=module', '-e',
+      `import { makeRunFolder, parentFolder, startOf } from ${JSON.stringify(new URL('./test-temp.mjs', import.meta.url).href)}
+       console.log(typeof startOf(process.pid)); makeRunFolder('e2e', parentFolder(process.argv[1]))`, base], { encoding: 'utf8' })
+    expect(inside.stdout.trim()).toBe('symbol')
+    expect(inside.stderr).toMatch(/can't tell when this process started/)
+    expect(inside.status).not.toBe(0)
+  })
+
   it('is in an absolute folder, whatever TMPDIR says', () => {
     expect(isAbsolute(parentFolder('relative'))).toBe(true)
   })

@@ -46,6 +46,9 @@ function namespace() {
 /** When process `pid` started, as text the Kotlin copy reads the same; null once it has gone. */
 export function startOf(pid) {
   if (process.platform === 'linux') {
+    // A pid namespace's process may see another's /proc (`unshare --pid` without --mount-proc), where its pids are other
+    // processes': not read at all, so nothing is judged and this run refuses to start.
+    if (!procIsOurs()) return UNKNOWN
     try {
       const stat = readFileSync(`/proc/${pid}/stat`, 'utf8')
       // After the command's name, in parentheses, which may hold spaces: field 3 on, so field 22 is the 20th.
@@ -66,6 +69,18 @@ export function startOf(pid) {
   if (ps.error) return UNKNOWN
   const out = ps.stdout.trim()
   return out || (ps.status === 1 ? null : UNKNOWN)
+}
+
+let ours
+function procIsOurs() {
+  if (ours === undefined) {
+    try {
+      ours = readlinkSync('/proc/self') === String(process.pid)
+    } catch {
+      ours = false
+    }
+  }
+  return ours
 }
 
 const hash = start => createHash('sha256').update(start).digest('hex').slice(0, 8)
