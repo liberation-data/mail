@@ -72,7 +72,7 @@ private class ChangingGmail(messages: Int, private val email: String = "me@examp
     private var labelsThen = emptyMap<String, Set<String>>()
     @Volatile var late: () -> Boolean = { false }
     /** Whether each label's list being read now lags. */
-    private val lateLists = HashMap<String, Boolean>()
+    private val lateLists = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
     /** Labels asked for by messages.list, a page each. */
     val labelPages = Collections.synchronizedList(mutableListOf<String>())
     /** The messages of the last page of all mail it gave. */
