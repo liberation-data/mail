@@ -99,6 +99,10 @@ describe('a test run’s temp folder', () => {
     mkdirSync(join(dir, 'a', 'b'), { recursive: true })
     writeFileSync(join(dir, 'a', 'b', 'f'), 'x')
     chmodSync(join(dir, 'a'), 0o000)
+    // And one it can read but not write (build.gradle.kts TestTemp.remove opens it the same).
+    mkdirSync(join(dir, 'ro'))
+    writeFileSync(join(dir, 'ro', 'f'), 'x')
+    chmodSync(join(dir, 'ro'), 0o500)
     removeFolder(dir)
     expect(existsSync(dir)).toBe(false)
   })

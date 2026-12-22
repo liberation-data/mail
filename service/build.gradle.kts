@@ -181,11 +181,16 @@ object TestTemp {
         return now == null || (now != UNKNOWN && hash(now) != start)
     }
 
-    /** Removes a folder and all in it, a folder closed to its owner too (a test may chmod 000 one). Never follows a link. */
+    /** Removes a folder and all in it, a folder closed to its owner too (a test may chmod 000 or 500 one). Never follows a link. */
     fun remove(dir: Path) {
         if (!Files.exists(dir, LinkOption.NOFOLLOW_LINKS)) return
         runCatching {
             Files.walkFileTree(dir, object : SimpleFileVisitor<Path>() {
+                override fun preVisitDirectory(d: Path, attrs: BasicFileAttributes): FileVisitResult {
+                    // A folder it can read but not write (AddressBooksTest's, killed before it put it back): opened.
+                    if (posix && Files.isWritable(d).not()) runCatching { Files.setPosixFilePermissions(d, ownerOnly) }
+                    return FileVisitResult.CONTINUE
+                }
                 override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
                     runCatching { Files.delete(file) }
                     return FileVisitResult.CONTINUE
