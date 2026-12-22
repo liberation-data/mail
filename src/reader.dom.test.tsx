@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { cleanup, render, screen } from '@testing-library/react'
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
 import { createDesk } from '@liberation-data/desk'
 import { DeskShell } from '@liberation-data/desk/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -64,5 +64,42 @@ describe('a meeting invitation (#227)', () => {
     // Undo: out of the Outbox, and the answers are offered again.
     reopen(mine[0]!.message.sendId)
     expect(outbox.items.some(i => i.message.invite)).toBe(false)
+  })
+})
+
+describe('a draft in the reader stored under another id, as one flagged on a Microsoft account is (#372)', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs()
+    vi.unstubAllGlobals()
+    vi.resetModules()
+  })
+
+  it('stays open, or closed, with its text asked for again', async () => {
+    vi.stubEnv('VITE_MAIL_SOURCE', 'service')
+    vi.stubGlobal('EventSource', class { addEventListener() {} close() {} })
+    let id = 'd~1'
+    vi.stubGlobal('fetch', vi.fn(async (url: string) =>
+      url.endsWith('/bodies') ? Response.json({ messages: [{ id, text: `All of ${id}`, html: null, remoteImages: false, fetched: true }] }) : new Response(null, { status: 503 })))
+    vi.resetModules()
+    const [{ Reader }, { mergeThreads, threadById, useThreads }, { DeskShell }, { createDesk }] = await Promise.all([import('./reader'), import('./store'), import('@liberation-data/desk/react'), import('@liberation-data/desk')])
+    const come = () => mergeThreads([{
+      id: 't', subject: 'Plans', mailbox: 'drafts', unread: false, flagged: false,
+      messages: [{ id, from: 'me', to: ['tess'], at: '2026-12-01T00:00:00Z', body: 'First words', loaded: false, draft: true }],
+    }])
+    const Shown = () => {
+      useThreads()
+      return <Reader thread={threadById('t')} onReply={() => {}} actions={{ onNewMessage: () => {}, onShowFrom: () => {} }} />
+    }
+    come()
+    const { container } = render(<DeskShell desk={createDesk()}><Shown /></DeskShell>)
+    await waitFor(() => expect(container.textContent).toContain('All of d~1'))
+    id = 'd~2'
+    act(come)
+    await waitFor(() => expect(container.textContent).toContain('All of d~2'))
+    act(() => container.querySelector<HTMLElement>('.message-toggle')!.click())
+    id = 'd~3'
+    act(come)
+    await waitFor(() => expect(threadById('t')!.messages[0]!.loaded).toBe(true))
+    expect(container.querySelector('.message-toggle')!.getAttribute('aria-expanded')).toBe('false')
   })
 })
