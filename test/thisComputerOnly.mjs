@@ -11,15 +11,13 @@ const HERE = /^(localhost|127(\.\d{1,3}){3}|::1|::ffff:127(\.\d{1,3}){3}|0\.0\.0
 const connect = net.Socket.prototype.connect
 
 net.Socket.prototype.connect = function (...args) {
-  // As Node takes them: (options), (port, host), or (path), or what it has already made of those, a list in a list.
-  const [first, second] = Array.isArray(args[0]) ? args[0] : args
-  const { host, path } = first && typeof first === 'object' ? first : typeof first === 'number' || /^\d+$/.test(first) ? { host: typeof second === 'string' ? second : undefined } : { path: first }
-  if (!path && host && !HERE.test(host)) {
-    // As a connection that fails does: after this returns, by an error event. Till then it is connecting: tls and
-    // fetch go on setting it up, and what is written waits.
-    this.connecting = true
-    process.nextTick(() => this.destroy(Object.assign(new Error(`${host}: tests don't leave this computer (#323)`), { code: 'ENOTFOUND' })))
-    return this
-  }
-  return connect.apply(this, args)
+  // As Node takes them: (options), (port, host) or (path), then what to call; or what it has already made of those, a list in a list.
+  const given = Array.isArray(args[0]) ? args[0] : args
+  const [first, second] = given
+  const options = first && typeof first === 'object' ? first : typeof first === 'number' || /^\d+$/.test(first) ? { port: first, host: typeof second === 'string' ? second : undefined } : { path: first }
+  const { host, path } = options
+  if (path || !host || HERE.test(host)) return connect.apply(this, args)
+  // Node's own connection, to a name whose lookup fails: so everything after is as it is offline. A number isn't looked up, so a name takes its place.
+  const lookup = (_name, _options, done) => setImmediate(done, Object.assign(new Error(`${host}: tests don't leave this computer (#323)`), { code: 'ENOTFOUND' }))
+  return connect.call(this, { ...options, host: 'refused.invalid', lookup }, given.findLast(a => typeof a === 'function'))
 }

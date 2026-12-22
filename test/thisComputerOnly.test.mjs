@@ -25,6 +25,24 @@ describe('a test', () => {
     expect((await failed(new net.Socket().connect('443', '192.0.2.1'))).message).toMatch(REFUSED)
   })
 
+  it('is refused as it would be offline: what waits on the connection is told, and the socket can be used again', async () => {
+    const req = http.request('http://write.invalid/', { method: 'POST' })
+    const told = new Promise(r => req.write('x', r))
+    expect((await failed(req)).message).toMatch(REFUSED)
+    expect(await told).toBeInstanceOf(Error)
+    const socket = net.connect(993, 'first.invalid')
+    const closed = new Promise(r => socket.once('close', r))
+    await failed(socket)
+    await closed
+    expect((await failed(socket.connect(993, 'again.invalid'))).message).toMatch(/^again\.invalid/)
+    const { port } = server.address()
+    const other = net.connect(993, 'left.invalid')
+    other.destroy()
+    other.connect(port, '127.0.0.1')
+    await new Promise((resolve, reject) => other.once('connect', resolve).once('error', reject))
+    other.destroy()
+  })
+
   it('reaches this one', async () => {
     const { port } = server.address()
     expect(await (await fetch(`http://127.0.0.1:${port}/`)).text()).toBe('here')
