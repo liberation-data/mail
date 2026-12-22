@@ -145,12 +145,16 @@ const subscribe = (l: () => void) => {
   return () => void listeners.delete(l)
 }
 
-/** Told as an answer goes: kept for the banner, and the service's own view asked for again. */
+/**
+ * Told as an answer goes: kept for the banner, and the service's own view asked for again. So it is when a change or a
+ * cancellation wasn't sent: it may have gone, which the next Change… goes by (`unsure`, #301).
+ */
 export function watchAnswers(box: Outbox = outbox) {
   return box.watch(({ kind, item }) => {
     const invite = item.message.invite
-    if (kind !== 'sent') return
     const version = item.message.change ?? item.message.cancel
+    if (kind === 'failed' && version) return answersCounted([version.event])
+    if (kind !== 'sent') return
     if (version) {
       if (item.message.cancel) cancelledHere.add(version.event)
       // Every copy of the event asks again: what it is now, or that it was cancelled (#241). An older one, or the

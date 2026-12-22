@@ -351,6 +351,22 @@ describe('an invitation sent from Mail (#238)', () => {
     expect([a, b, c].map(f => f.mock.calls.length)).toEqual([2, 2, 1])
   })
 
+  it('a change that may have gone (#301): its event is asked about again, so the next Change… knows', async () => {
+    const event = 'gmail:ada.lovelace@example.org:o:unsure-copies'
+    const mine: Invite = { ...ours, organised: event, sequence: 0, planned: { summary: 'Planning', date: '2026-12-22', start: '08:00', end: '09:00' } }
+    const fetcher = vi.fn(async () => new Response(JSON.stringify({ invite: { ...mine, unsure: fetcher.mock.calls.length > 1 } }), { status: 200 }))
+    const load = () => loadInvite('gmail:ada.lovelace@example.org:m:unsure', fetcher as unknown as typeof fetch)
+    expect((await load())?.unsure).toBe(false)
+    vi.useFakeTimers()
+    const box = createOutbox({ send: async () => ({ sent: false, error: 'x', uncertain: true }) })
+    const stop = watchAnswers(box)
+    cancelEvent(mine, box, 'cancel-unsure')
+    await vi.advanceTimersByTimeAsync(10_000)
+    stop()
+    vi.useRealTimers()
+    expect((await load())?.unsure).toBe(true)
+  })
+
   it('the answers in a line', () => {
     const g = (answer: Invite['answer']) => ({ email: 'x@example.com', name: null, answer })
     expect(answersLine([g('accepted'), g('accepted'), g('declined'), g(null), g(null)])).toBe('2 accepted, 1 declined, 2 haven’t answered')

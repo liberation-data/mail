@@ -30,6 +30,7 @@ import org.liberationdata.mail.gmail.SendTooSlowException
 import org.liberationdata.mail.gmail.SendUncertainException
 import org.liberationdata.mail.gmail.asDraft
 import org.liberationdata.mail.gmail.digest
+import org.liberationdata.mail.gmail.whyNotSent
 import org.liberationdata.mail.html.HtmlSafety
 import org.liberationdata.mail.pictures.SvgSafety
 import org.liberationdata.mail.search.MailSearch
@@ -1025,7 +1026,7 @@ class ApiServer(
             ?: shown.firstOrNull()
             ?: return send(ex, 503, mapOf("error" to "Mail isn't signed in to any account."))
         // Nothing goes now; but an earlier try may have, and isn't said not to.
-        fun notNow(status: Int, why: String) = send(ex, status, mapOf("error" to why) + if (accounts?.mayHaveGone(account, request) == true) mapOf("uncertain" to true) else emptyMap())
+        fun notNow(status: Int, why: String) = send(ex, status, mapOf("error" to why) + if (inviting?.edited == true || accounts?.mayHaveGone(account, request) == true) mapOf("uncertain" to true) else emptyMap())
         if (account !in shown) return notNow(400, "Mail isn't signed in to ${Ids.emailOf(account)}.")
         val service = accounts?.serviceOf(account) ?: "Gmail"
         // Nor is this a try: the window keeps it as it is, and sends it once the keyring is open.
@@ -1037,12 +1038,22 @@ class ApiServer(
             val sent = try {
                 outbox.deliver(account, request)
             } catch (e: Exception) {
-                if (inviting == null || e is SendUncertainException) throw e
+                if (inviting == null) throw e
+                if (e is SendUncertainException) {
+                    invites.organised.mayHaveGone(inviting)
+                    throw e
+                }
                 invites.organised.notSent(inviting)
                 if (!inviting.edited || e is KeyringNotOpenException) throw e
                 // Never told as nothing sent: the guests have, or may have, what an earlier try said (#241).
                 log("What was changed since a try of an invitation couldn't be sent (${e.javaClass.simpleName})")
-                return send(ex, 502, mapOf("error" to "Your changes couldn't be sent. An earlier try may have sent this invitation as it was before you changed it. Send again sends your changes.", "uncertain" to true))
+                val why = if (SyncProblem.of(e) == SyncProblem.SIGN_IN) signInEnded(account, service).trimEnd('.') else whyNotSent(e, service)
+                return send(ex, 502, mapOf("error" to "Your changes couldn't be sent. $why. An earlier try may have sent this invitation as it was before you changed it. Send again sends your changes.", "uncertain" to true))
+            }
+            // Its first try went with other words, and nothing is kept of it (signed out of since): what it says now didn't go.
+            if (inviting?.fresh == true && sent.edited) {
+                invites.organised.notSent(inviting)
+                return send(ex, 502, mapOf("error" to "An earlier try sent this invitation as it was before you changed it, and Mail no longer knows what that said, so your changes weren't sent. Look in Sent.", "uncertain" to true))
             }
             // An invitation answered: the answer is kept, by the event, now that it has gone; an earlier try's going counts.
             // Yes or maybe: the event the desktop hands to the calendar app now (#289), as `calendar`, once it is kept.
@@ -1115,7 +1126,7 @@ class ApiServer(
             send(ex, 502, mapOf("error" to "Gmail didn't send it (HTTP ${e.status}). $why"))
         } catch (e: NotSentException) {
             // A send that surely didn't go (an IMAP account's SMTP server), already in words.
-            send(ex, 502, mapOf("error" to e.message))
+            send(ex, 502, mapOf("error" to e.message) + if (inviting?.edited == true) mapOf("uncertain" to true) else emptyMap())
         } catch (e: IOException) {
             log("A send from ${Ids.emailOf(account)} couldn't reach $service (${e.javaClass.simpleName})")
             send(ex, 502, mapOf("error" to "Mail couldn't reach $service. Nothing was sent; try again."))

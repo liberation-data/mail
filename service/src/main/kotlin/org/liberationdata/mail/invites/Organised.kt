@@ -203,6 +203,14 @@ class Organised(
         if (p.fresh) runCatching { store.dropEventTry(p.attempt.id) }
     }
 
+    /** [p] may have gone: kept still, though another try of the same, over since, surely didn't and dropped it ([notSent]). */
+    fun mayHaveGone(p: Plan): Unit = synchronized(counting) {
+        runCatching {
+            // Never in place of another that has its SEQUENCE by now, which may have gone too.
+            if ((store.organisedEvent(p.event.id)?.sequence ?: -1) < p.attempt.sequence && store.eventTries(p.event.id).none { it.id == p.attempt.id }) store.saveEventTry(p.attempt)
+        }
+    }
+
     /** The CANCEL [e] still owes the guests its last change took off it; null for none. Always the same send, so it goes once. */
     fun owed(e: OrganisedEventNode, asked: SendRequest): SendRequest? {
         val planned = e.untold?.let(Planned::of) ?: return null
@@ -220,7 +228,7 @@ class Organised(
     /** Refuses a change of [e] made from another version than the one kept, unless [asked] itself made that one. */
     private fun stillAsked(e: OrganisedEventNode, asked: SendRequest, version: EventVersion?) {
         if (e.sendId != asked.sendId && e.sequence != version?.sequence) {
-            throw SendRefusedException("This invitation has been changed since, so nothing was sent. Open the newest one in Sent and change it there.")
+            throw SendRefusedException("This invitation has been changed since, so nothing more was sent. Open the newest one in Sent and change it there.")
         }
     }
 

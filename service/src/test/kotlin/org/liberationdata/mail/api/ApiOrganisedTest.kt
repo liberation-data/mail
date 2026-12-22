@@ -4,6 +4,7 @@ import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import com.fasterxml.jackson.module.kotlin.readValue
 import org.liberationdata.mail.accounts.KeyringNotOpenException
 import org.liberationdata.mail.accounts.KeyringState
+import org.liberationdata.mail.accounts.diskFull
 import org.liberationdata.mail.gmail.Address
 import org.liberationdata.mail.gmail.GmailMessage
 import org.liberationdata.mail.gmail.Ids
@@ -15,10 +16,12 @@ import org.liberationdata.mail.gmail.Outbox
 import org.liberationdata.mail.gmail.Outgoing
 import org.liberationdata.mail.gmail.SendRequest
 import org.liberationdata.mail.gmail.SendUncertainException
+import org.liberationdata.mail.gmail.SignInEndedException
 import org.liberationdata.mail.gmail.message
 import org.liberationdata.mail.gmail.recipients
 import org.liberationdata.mail.invites.ICalendar
 import org.liberationdata.mail.invites.Invitation
+import org.liberationdata.mail.invites.NewEvent
 import org.liberationdata.mail.invites.Organised
 import org.liberationdata.mail.store.AccountNode
 import org.liberationdata.mail.store.AttachmentNode
@@ -41,6 +44,7 @@ import java.util.concurrent.TimeUnit
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -56,9 +60,11 @@ class ApiOrganisedTest {
     @Volatile private var refuse: (SendRequest) -> Boolean = { false }
     @Volatile private var lose: (SendRequest) -> Boolean = { false }
     @Volatile private var lock: (SendRequest) -> Boolean = { false }
+    @Volatile private var signedOut = false
     private val inner = object : Outbox {
         override fun send(account: String, request: SendRequest): String {
             if (refuse(request)) throw NotSentException("Turned down.")
+            if (signedOut) throw SignInEndedException("invalid_grant")
             if (lose(request)) throw SendUncertainException("the connection was lost")
             if (lock(request)) throw KeyringNotOpenException(KeyringState.LOCKED)
             // Written as every account's outbox writes it: what can't be written doesn't go.
@@ -88,7 +94,7 @@ class ApiOrganisedTest {
 
     private val meeting = """{"summary":"Planning","date":"2026-12-22","start":"08:00","end":"09:00","zone":"Australia/Sydney","location":"Room 4","note":"Bring the numbers."}"""
 
-    private fun post(body: String): Pair<Int, Map<String, Any?>> {
+    private fun post(body: String, port: Int = this.port): Pair<Int, Map<String, Any?>> {
         val req = HttpRequest.newBuilder(URI.create("http://127.0.0.1:$port/api/send")).POST(HttpRequest.BodyPublishers.ofString(body))
             .header("X-Mail-Secret", secret).header("Content-Type", "application/json").build()
         val res = http.send(req, HttpResponse.BodyHandlers.ofString())
@@ -596,7 +602,7 @@ class ApiOrganisedTest {
         refuse = { true }
         val (status, body) = again()
         assertEquals(502 to true, status to body["uncertain"])
-        assertEquals("Your changes couldn't be sent. An earlier try may have sent this invitation as it was before you changed it. Send again sends your changes.", body["error"])
+        assertEquals("Your changes couldn't be sent. Turned down. An earlier try may have sent this invitation as it was before you changed it. Send again sends your changes.", body["error"])
         refuse = { false }
         lose = { true }
         assertEquals(true to null, again().second.let { it["uncertain"] to it["looked"] })
@@ -604,6 +610,139 @@ class ApiOrganisedTest {
         assertEquals(true, again().second["looked"])
         assertEquals(200, again(""","anyway":true""").first)
         assertEquals(listOf(0L, 1L), sent.map { read(it.second).sequence })
+    }
+
+    @Test
+    fun `what was changed can't be sent, the sign-in withdrawn - it says to sign in again (#301)`() {
+        val sendId = "signin-0000000-1"
+        lose = { true }
+        assertEquals(502, invite(sendId).first)
+        lose = { false }
+        signedOut = true
+        val (status, body) = invite(sendId, event = meeting.replace("Room 4", "Room 5"), extra = ""","retry":true""")
+        assertEquals(502 to true, status to body["uncertain"])
+        assertTrue("Sign in to ada.lovelace@example.org again in Settings › Accounts. An earlier try may have sent" in body["error"] as String, body.toString())
+    }
+
+    @Test
+    fun `changed after a try that may have gone, the disk full - nothing goes, and it isn't told as surely not sent (#301)`() {
+        val sendId = "diskfull-00000-1"
+        lose = { true }
+        assertEquals(502, invite(sendId).first)
+        lose = { false }
+        fun again() = invite(sendId, event = meeting.replace("Room 4", "Room 5"), extra = ""","retry":true""")
+        diskFull(dir, true)
+        val (status, body) = again()
+        assertEquals(502 to true, status to body["uncertain"])
+        assertTrue((body["error"] as String).startsWith("Mail couldn't write to its store on this computer, so nothing more was sent."), body.toString())
+        assertTrue(sent.isEmpty())
+        diskFull(dir, false)
+        assertEquals(200, again().first)
+        assertEquals(listOf(1L), sent.map { read(it.second).sequence })
+    }
+
+    @Test
+    fun `changed after a try that may have gone, its account not connected now - never told as surely not sent (#301)`() {
+        val sendId = "offline-000000-1"
+        lose = { true }
+        assertEquals(502, invite(sendId).first)
+        val other = ServerSocket(0).use { it.localPort }
+        val unconnected = ApiServer(store, null, other, files = files, secret = secret)
+        try {
+            unconnected.start()
+            val (status, body) = post("""{"to":"bo@example.net","subject":"","text":"","html":"","sendId":"$sendId","account":"ada.lovelace@example.org","event":$meeting,"retry":true}""", other)
+            assertEquals(503 to true, status to body["uncertain"])
+        } finally {
+            unconnected.stop()
+        }
+    }
+
+    @Test
+    fun `signed out and in again since a try that went, then changed - never told as sent (#301)`() {
+        val sendId = "signout-000000-1"
+        assertEquals(200, invite(sendId).first)
+        store.removeAccount(acct)
+        store.saveAccount(AccountNode(id = acct, provider = "gmail", email = "ada.lovelace@example.org"))
+        fun again() = invite(sendId, event = meeting.replace("Room 4", "Room 5"), extra = ""","retry":true""")
+        repeat(2) {
+            val (status, body) = again()
+            assertEquals(502 to true, status to body["uncertain"])
+            assertTrue("so your changes weren't sent" in body["error"] as String, body.toString())
+        }
+        assertEquals(1, sent.size)
+        assertNull(store.organisedEvent(OrganisedEventNode.idOf(acct, "$sendId@example.org")))
+    }
+
+    @Test
+    fun `asked twice at once, the first surely not sent and the second maybe - it still counts (#301)`() {
+        val sendId = "twotries-00000-1"
+        val eventId = OrganisedEventNode.idOf(acct, "$sendId@example.org")
+        val going = CountDownLatch(1)
+        val go = CountDownLatch(1)
+        val tries = java.util.concurrent.atomic.AtomicInteger()
+        refuse = { if (tries.incrementAndGet() == 1) { going.countDown(); go.await(20, TimeUnit.SECONDS); true } else false }
+        // The second is lost once the first has been forgotten.
+        lose = { waitFor { store.eventTries(eventId).isEmpty() }; true }
+        val first = CompletableFuture.supplyAsync { invite(sendId) }
+        assertTrue(going.await(20, TimeUnit.SECONDS))
+        val second = CompletableFuture.supplyAsync { invite(sendId, extra = ""","retry":true""") }
+        Thread.sleep(300)
+        go.countDown()
+        assertNull(first.get(30, TimeUnit.SECONDS).second["uncertain"])
+        assertEquals(true, second.get(30, TimeUnit.SECONDS).second["uncertain"])
+        assertEquals(listOf(0L), store.eventTries(eventId).map { it.sequence })
+    }
+
+    @Test
+    fun `changed while the first try is still going - both go, and the later one is what is kept, whichever ends first (#301)`() {
+        val sendId = "overtake-00000-1"
+        val eventId = OrganisedEventNode.idOf(acct, "$sendId@example.org")
+        val going = CountDownLatch(1)
+        val go = CountDownLatch(1)
+        refuse = { if (read(it).sequence == 0L) { going.countDown(); go.await(20, TimeUnit.SECONDS) }; false }
+        val first = CompletableFuture.supplyAsync { invite(sendId) }
+        try {
+            assertTrue(going.await(20, TimeUnit.SECONDS))
+            assertEquals(200, invite(sendId, to = "sushila.rao@example.com", event = meeting.replace("Room 4", "Room 5"), extra = ""","retry":true""").first)
+        } finally {
+            go.countDown()
+        }
+        assertEquals(200, first.get(20, TimeUnit.SECONDS).first)
+        assertEquals(listOf("REQUEST" to 1L, "CANCEL" to 1L, "REQUEST" to 0L), sent.map { it.second.calendarMethod to read(it.second).sequence })
+        assertEquals(1L to null, store.organisedEvent(eventId)!!.let { it.sequence to it.untold })
+        assertEquals(listOf(1L), store.eventTries(eventId).map { it.sequence })
+    }
+
+    @Test
+    fun `a version isn't handed over when another took its place, or when it can't be kept (#301)`() {
+        val home = Files.createDirectory(dir.resolve("other"))
+        val other = MailStore(home.resolve("mail.db"))
+        try {
+            other.saveAccount(AccountNode(id = acct, provider = "gmail", email = "ada.lovelace@example.org"))
+            val organised = Organised(other, { null })
+            fun plan(place: String) = organised.plan(SendRequest(to = "bo@example.net", subject = "", text = "", html = "", sendId = "begin-00000000-1"),
+                NewEvent("Planning", "2026-12-22", "08:00", "09:00", zone = "Australia/Sydney", location = place), acct, null, emptySet())
+            val (a, b) = plan("Room 4") to plan("Room 5")
+            organised.begin(a)
+            assertFailsWith<SendUncertainException> { organised.begin(b) }
+            assertEquals(listOf(a.attempt), other.eventTries(a.event.id))
+            diskFull(home, true)
+            assertFailsWith<NotSentException> { organised.begin(plan("Room 6")) }
+            assertEquals(listOf(a.attempt), other.eventTries(a.event.id))
+        } finally {
+            other.close()
+        }
+    }
+
+    @Test
+    fun `an invitation asked again after another change of it went - never told that nothing was sent at all (#301)`() {
+        val sendId = "stale-00000000-1"
+        assertEquals(200, invite(sendId).first)
+        val eventId = OrganisedEventNode.idOf(acct, "$sendId@example.org")
+        assertEquals(200, change("stale-00000000-2", eventId, 0, "sushila.rao@example.com, bo@example.net", meeting.replace("Room 4", "Room 5")).first)
+        val (status, body) = invite(sendId, extra = ""","retry":true""")
+        assertEquals(400 to "This invitation has been changed since, so nothing more was sent. Open the newest one in Sent and change it there.", status to body["error"])
+        assertEquals(2, sent.size)
     }
 
     @Test

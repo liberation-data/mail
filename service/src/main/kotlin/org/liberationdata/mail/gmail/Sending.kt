@@ -69,6 +69,13 @@ class SendRefusedException(message: String) : IllegalArgumentException(message)
  */
 class NotSentException(message: String) : java.io.IOException(message)
 
+/**
+ * Why a try didn't go, from what it threw ([e]), with no full stop, for when an earlier try may have: without "nothing
+ * was sent", which is true of this try only, and would be read as of both.
+ */
+internal fun whyNotSent(e: Exception, service: String): String = (e as? NotSentException ?: e as? SendRefusedException)?.message?.trimEnd('.')
+    ?.removePrefix("Nothing was sent: ")?.replace(Regex("(, so|;) nothing was sent"), "") ?: "$service didn't take it"
+
 /** Who a message goes to: the To, Cc and Bcc fields as typed, read ([SendRequest.recipients]). */
 data class Recipients(val to: List<Address>, val cc: List<Address>, val bcc: List<Address> = emptyList()) {
     /** Everyone it goes to, each once: the envelope's recipients. */
@@ -563,9 +570,7 @@ class OnceOutbox(
 
     /** This try surely didn't go, for [e], but an earlier one may have: never told as not sent. */
     private fun stillLost(e: Exception, notFound: String): SendUncertainException {
-        // "Nothing was sent" is true of this try only, and would be read as of both.
-        val why = (e as? NotSentException ?: e as? SendRefusedException)?.message?.trimEnd('.')
-            ?.removePrefix("Nothing was sent: ")?.replace(Regex("(, so|;) nothing was sent"), "") ?: "$service didn't take it"
+        val why = whyNotSent(e, service)
         return SendUncertainException("The first try's answer was lost, and sending it again didn't work. $why. $notFound", e, looked = true)
     }
 
