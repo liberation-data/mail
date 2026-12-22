@@ -61,8 +61,11 @@ export function quotedOriginal(mode: ComposeMode, thread: Thread | null | undefi
  */
 export function startingBody(written: string, original: string): { html: string } {
   const above = written ? toHTML(fromPlainText(written)) : '<p><br></p>'
-  return { html: original ? above + toHTML(fromPlainText(original)) : above }
+  return { html: original ? withOriginal(above, original) : above }
 }
+
+/** A body's [html] with the quoted original below it: a reply's draft kept before its text came (#140), opened with it here. */
+export const withOriginal = (html: string, original: string): string => html + toHTML(fromPlainText(original))
 
 /**
  * The quoted original added below what the editor holds, for an original whose body came after the window opened:

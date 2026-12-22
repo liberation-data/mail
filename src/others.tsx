@@ -8,7 +8,7 @@ import type { Attachment, Message, Thread } from './data'
 import { Icon } from './icons'
 import { accountHolding, conversationById, latest, messageHolding, newestFirst, threadById, useThreads } from './store'
 import { Editor, fromHTML, toHTML } from '@liberation-data/desk/editor'
-import { answeredMessage, answersFrom, appendOriginal, standInDraft, replySubject, composeRoute, forwardRoute, fromAccount, fromChoices, holdsForwarded, ownWords, quotedOriginal, quotedRoute, replyRecipients, speaksOfFiles, startingBody, streamDraft, TEXT_KEPT, withoutDrafts, withoutText } from './compose'
+import { answeredMessage, answersFrom, appendOriginal, standInDraft, replySubject, composeRoute, forwardRoute, fromAccount, fromChoices, holdsForwarded, ownWords, quotedOriginal, quotedRoute, replyRecipients, speaksOfFiles, startingBody, streamDraft, TEXT_KEPT, withoutDrafts, withoutText, withOriginal } from './compose'
 import { draftAsOpened, draftBcc, loadBodies, loadDraft, loadForwarded, loadForwardedFiles, SOURCE } from './source'
 import type { NoText } from './source'
 import { openComposer, originalRoute, outbox, takenBack } from './outbox'
@@ -471,7 +471,10 @@ export function Compose() {
   const [textIn, setTextIn] = useState(mode !== 'forward' || (!keptWithout && (original !== '' || Boolean(restored || kept))))
   // A reply's quote: in it, or not yet (#140). Its draft says so, and has the quote put below what was written as it is
   // opened again; Send neither waits for it nor asks.
-  const [quoteIn, setQuoteIn] = useState(!replying || (restored || kept ? !without : elsewhere !== undefined || original !== ''))
+  // Its text here as it opens: it opens with the quote in it, as a new reply does. Not once Send was pressed on it: it
+  // may have gone as it is.
+  const [quotedNow] = useState(() => (replying && kept && without && !kept.sendId && original ? withOriginal(kept.html, original) : null))
+  const [quoteIn, setQuoteIn] = useState(!replying || quotedNow !== null || (restored || kept ? !without : elsewhere !== undefined || original !== ''))
   const keptRoute = replying ? (quoteIn ? quotedRoute(firstRoute) : withoutText(opened.current?.last ? forwardRoute(firstRoute, opened.current.last) : firstRoute)) : textIn ? namedRoute : withoutText(namedRoute)
   const [noText, setNoText] = useState<NoText | 'left' | null>(keptWithout ? 'left' : null)
   const [fetching, setFetching] = useState(false)
@@ -486,7 +489,7 @@ export function Compose() {
   // Send without it was pressed, and waits only for files.
   const goWithout = useRef(false)
   // One written before, here or elsewhere, holds its quote already, or was left without one. A reply kept before it came
-  // still gets it, but not once Send was pressed on it: it may have gone as it is.
+  // still gets it, unless Send was pressed on it.
   const quoted = useRef(kept && !quoteIn && !kept.sendId ? false : original !== '' || Boolean(restored || kept || elsewhere))
   // The quote coming in is not the person's change: the draft isn't saved for it.
   const quoting = useRef(false)
@@ -663,7 +666,7 @@ export function Compose() {
    */
   // Sent or discarded (or its window closed): closing the window then leaves the draft to the Outbox, or deleted.
   const finished = useRef(false)
-  const asOpened = restored?.message.html ?? kept?.html ?? elsewhere?.html ?? null
+  const asOpened = restored?.message.html ?? quotedNow ?? kept?.html ?? elsewhere?.html ?? null
   const html = useRef(asOpened)
   // What the editor made of it as it opened (double spaces and spaces at a line's end go): nothing the person changed,
   // so until they do the body is as it was, and the service doesn't take it for changed since an earlier try.
@@ -1222,7 +1225,7 @@ export function Compose() {
         labelHidden
         label="Message"
         placeholder="Write your message"
-        initial={restored ? { html: restored.message.html } : kept ? { html: kept.html } : elsewhere ? { html: elsewhere.html } : startingBody('', original)}
+        initial={restored ? { html: restored.message.html } : kept ? { html: quotedNow ?? kept.html } : elsewhere ? { html: elsewhere.html } : startingBody('', original)}
         onChange={() => {
           html.current = written()
           if (!quoting.current) save()

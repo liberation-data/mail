@@ -965,6 +965,52 @@ describe('A forward whose text is still on its way (#86)', () => {
       expect(quotes(second.form())).toBe(0)
     })
 
+    it('its text here as it opens, the quote is in what is saved and sent, HTML and text alike', async () => {
+      const again = await kept()
+      await comes()
+      const { form } = again()
+      await settle()
+      expect(quotes(form())).toBe(1)
+      type(form(), 'Subject', 'Re: The lease')
+      await act(() => drafts.flushAll())
+      expect(drafts.items[0]).toMatchObject({ route: 'reply:t-fwd', subject: 'Re: The lease' })
+      expect(drafts.items[0]!.html).toContain(words)
+      fireEvent.submit(form())
+      const { message } = outbox.items[0]!
+      expect(message.html).toContain(words)
+      expect(message.text).toBe(toPlainText(fromHTML(message.html)))
+    })
+
+    it('opened at launch before its conversation is here, it gets the quote as that comes, and is saved with it; who it goes to, from and answers stay', async () => {
+      const scoped = { ...thread(), account: 'me@example.com' }
+      act(() => mergeThreads([scoped]))
+      const again = await kept('reply@me@example.com:t-fwd')
+      const { to, account, inReplyTo } = drafts.items[0]!
+      expect({ account, inReplyTo }).toEqual({ account: 'me@example.com', inReplyTo: 'm-fwd' })
+      act(() => mergeThreads([], ['t-fwd']))
+      const { form } = again()
+      await settle()
+      const came = { ...thread({ body: words, loaded: true }), account: 'me@example.com' }
+      act(() => mergeThreads([{ ...came, messages: [...came.messages, { id: 'm-new', from: 'sam', to: ['me'], at: '2026-12-19T02:00:00Z', body: 'Not this', loaded: true }] }]))
+      await settle()
+      expect(text(form())).toMatch(/^Yes, Friday.*wrote:/)
+      expect(text(form())).not.toContain('Not this')
+      await act(() => drafts.flushAll())
+      expect(drafts.items[0]).toMatchObject({ route: 'reply@me@example.com:t-fwd', kind: 'reply', to, account, inReplyTo })
+      expect(drafts.items[0]!.html).toContain(words)
+    })
+
+    it('one whose Send was pressed before Mail stopped opens as it was sent, and goes so again', async () => {
+      const again = await kept()
+      drafts.add({ ...drafts.items[0]!, rev: drafts.items[0]!.rev + 1, sendId: 'id-0000000000000140' })
+      await comes()
+      const { form } = again()
+      await settle()
+      expect(quotes(form())).toBe(0)
+      fireEvent.submit(form())
+      expect(outbox.items[0]!.message).toMatchObject({ sendId: 'id-0000000000000140', text: 'Yes, Friday' })
+    })
+
     it('quotes the message it was begun from, whatever has come to the conversation since', async () => {
       const again = await kept()
       const newer = { id: 'm-new', from: 'tess', to: ['me'], at: '2026-12-19T02:00:00Z', body: 'Not this', loaded: true }
