@@ -1052,6 +1052,19 @@ describe('A forward whose text is still on its way (#86)', () => {
       expect(text(form())).not.toContain('Not this')
     })
 
+    it('names the thread that holds the message it quotes, which alone is asked for after a restart (#368)', async () => {
+      const first = { ...thread(), id: 't-first', conversation: 't-first', messages: [{ id: 'm-first', from: 'tess', to: ['me'], at: '2026-12-18T01:00:00Z', body: 'Before it', loaded: true }] }
+      act(() => mergeThreads([first, { ...thread(), conversation: 't-first' }]))
+      const again = await kept('reply:t-first')
+      expect(drafts.items[0]!).toMatchObject({ route: 'reply=m-fwd+:t-fwd', threadId: 't-first' })
+      act(() => mergeThreads([], ['t-first', 't-fwd']))
+      await comes()
+      const { form } = again()
+      await settle()
+      expect(text(form())).toMatch(/^Yes, Friday/)
+      expect(text(form())).toContain(words)
+    })
+
     it('Send neither waits for it nor asks, and Undo Send opens the message as it was sent', async () => {
       const { form } = (await kept())()
       fireEvent.submit(form())
