@@ -294,7 +294,8 @@ class GraphChanges(
                 moved(a, to, moved.message, behind)
             }
             // A sync stored the message while Graph was asked, maybe from a listing before the move: it puts that right.
-            if (behind) syncSoon()
+            // A draft put back in Drafts may have only Graph's id here, which none opened from it could take: it gives it its version's (#358).
+            if (behind || (moved is Moved.To && to == FolderRole.DRAFTS)) syncSoon()
             when (moved) {
                 is Moved.To -> return true
                 Moved.Gone -> return false

@@ -592,6 +592,33 @@ class GraphDraftsTest {
     }
 
     @Test
+    fun `a draft put back from the Trash, by Undo or by Archive, asks for a sync, so one opened from it takes it (#358)`() {
+        for ((n, undone) in listOf(true, false).withIndex()) {
+            val draft = "p$n"
+            outlooks(draft)
+            var asked = 0
+            val changes = GraphChanges(graph, store, acct, syncSoon = { asked++ })
+            val did = mutableListOf<org.liberationdata.mail.gmail.Did>()
+            changes.apply(stored(draft).threadId, org.liberationdata.mail.gmail.ThreadChange(mailbox = "trash"), null) { did += it }
+            // In the Trash it goes by Outlook's id alone: no version a draft here could be opened from.
+            sync()
+            assertEquals(0, asked)
+            if (undone) changes.undo(did) else changes.apply(stored(draft).threadId, org.liberationdata.mail.gmail.ThreadChange(mailbox = "archive"), null)
+            assertEquals(1, asked)
+            sync()
+            store.readForTest(stored(draft), acct)
+            assertTrue(uploader().asOpened(id, stored(draft).id).same)
+            save(n + 1L, subject = "Edited here", adopt = stored(draft).id)
+            uploader().round()
+            assertEquals(draft, copy()!!.serverId)
+            assertEquals("Edited here", drafts().single().subjectNow)
+            store.execForTest("MATCH (n) WHERE n:Draft OR n:DraftCopy DETACH DELETE n")
+            ms.delete(draft)
+            sync()
+        }
+    }
+
+    @Test
     fun `a copy let go to Outlook during a listing, then deleted there before its page, goes (#340)`() {
         outlooks("p1")
         save(1)
