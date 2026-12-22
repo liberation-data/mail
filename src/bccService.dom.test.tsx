@@ -21,6 +21,8 @@ describe('a draft made elsewhere with Bcc, with the service', () => {
   /** What GET …/bcc answers: the people, a status, or a wait. */
   let bcc: { people?: { email: string; name: string | null }[]; status?: number; held?: Promise<void> }
   let asked: string[]
+  /** The draft's HTML, if it has any. */
+  let draftHtml: string | null
   /**
    * The drafts the made-up service keeps, as it gives them back: never `server`, as the service doesn't, but `adopt`, the
    * one made elsewhere it is still to adopt (no uploader here: it stays to adopt).
@@ -51,6 +53,7 @@ describe('a draft made elsewhere with Bcc, with the service', () => {
     bcc = { people: [{ email: 'boss@example.com', name: 'Boss' }] }
     opened = { same: true, changed: false, latest: null }
     asked = []
+    draftHtml = null
     kept = {}
     saved = []
     draftsDown = false
@@ -61,7 +64,7 @@ describe('a draft made elsewhere with Bcc, with the service', () => {
       if (url === '/api/accounts') return Response.json({ accounts: [{ id: `gmail:${ADA}`, email: ADA, name: null, state: 'signed-in' }], canSignIn: true, signIn: null })
       if (url.startsWith('/api/threads?ids=')) return Response.json({ me: ADA, mine: [ADA], threads: [url.includes(`${THREAD}2`) ? newer() : thread()], next: null })
       if (url.startsWith('/api/threads?')) return Response.json({ me: ADA, mine: [ADA], threads: url.includes('place=drafts') ? [thread()] : [], next: null, total: 1, totals: {} })
-      if (url.endsWith('/bodies')) return Response.json({ messages: [{ id: url.includes(`${THREAD}2`) ? LATEST : DRAFT, text: 'Hi Tess', html: null, remoteImages: false, fetched: true }] })
+      if (url.endsWith('/bodies')) return Response.json({ messages: [{ id: url.includes(`${THREAD}2`) ? LATEST : DRAFT, text: 'Hi Tess', html: draftHtml, remoteImages: false, fetched: true }] })
       if (url === `/api/messages/${DRAFT}/bcc`) {
         await bcc.held
         if (bcc.status) return Response.json({ error: 'no' }, { status: bcc.status })
@@ -76,8 +79,8 @@ describe('a draft made elsewhere with Bcc, with the service', () => {
       if (url.startsWith('/api/drafts/') && init?.method === 'PUT') {
         const d = JSON.parse(String(init.body)) as Record<string, unknown>
         saved.push(d)
-        const { server: _, openedFrom: __, ...rest } = d
-        kept[String(d.id)] = { ...rest, bccFrom: d.bccFrom || null, adopt: kept[String(d.id)]?.adopt ?? d.server ?? null, openedFrom: kept[String(d.id)]?.openedFrom ?? d.server ?? null, modifiedAt: Date.now() }
+        const { server: _, ...rest } = d
+        kept[String(d.id)] = { ...rest, bccFrom: d.bccFrom || null, adopt: kept[String(d.id)]?.adopt ?? d.server ?? null, openedFrom: kept[String(d.id)]?.openedFrom ?? d.server ?? d.openedFrom ?? null, modifiedAt: Date.now() }
         return Response.json(kept[String(d.id)])
       }
       if (url.startsWith('/api/drafts')) return Response.json({})
@@ -313,6 +316,21 @@ describe('a draft made elsewhere with Bcc, with the service', () => {
     expect(outbox.items).toHaveLength(0)
   })
 
+  it('one Compose can’t hold all of (a table), so kept as a second draft: opened again, it is asked about still (#347)', async () => {
+    draftHtml = '<table><tbody><tr><td>Hi Tess</td></tr></tbody></table>'
+    const { form, outbox, open, close } = await openDraft(true)
+    fireEvent.change(within(form()).getByLabelText('To'), { target: { value: 'tess@example.org, ana@example.org' } })
+    close()
+    await settle()
+    expect(saved.at(-1)).toMatchObject({ server: null, openedFrom: DRAFT, open: false })
+    opened = { same: false, changed: false, latest: null }
+    open(`draft:${String(saved.at(-1)!.id)}`)
+    await settle()
+    fireEvent.submit(form())
+    await sheet()
+    expect(outbox.items).toHaveLength(0)
+  })
+
   it('its server not reached as it is sent: not sent, and said; sent once it answers (#347)', async () => {
     const { form, outbox } = await openDraft()
     opened = { status: 502 }
@@ -332,6 +350,8 @@ describe('a draft made elsewhere with Bcc, with the service', () => {
     expect(asked).toContain(`GET /api/drafts/d-0000000000000001/opened?from=${DRAFT}`)
     expect(outbox.items).toHaveLength(0)
     cleanup()
+    // That window's last save, as it closes, first: it isn't this next one's.
+    await settle()
     asked = []
     const own = await openKept(keptDraft(''))
     fireEvent.submit(own.form())

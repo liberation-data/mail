@@ -863,6 +863,25 @@ class DraftUploaderTest {
     }
 
     @Test
+    fun `one Compose couldn't hold all of is never taken over, and is asked about still once Mail has made its copy (#347)`() {
+        val m = elsewheres()
+        store.saveDraftIfNewer(DraftNode(id = id, rev = 1, account = acct, kind = "new", route = "new", to = "tess@example.com", html = "<p>v1</p>", open = true, modifiedAt = now, adopt = m.id, adopted = DraftNode.APART, bccFrom = ""))
+        now += 60_000
+        uploader.round()
+        assertTrue("w1" in copies)
+        assertTrue(copy()!!.serverId.let { it != null && it != "w1" })
+        assertEquals(listOf(m.id), store.messages(listOf(m.id)).map { it.id })
+        assertTrue(uploader.asOpened(id, null).same)
+        // Kept so through a save and a Discard undone.
+        opened(m, 2)
+        store.removeDraft(id, DraftTombstoneNode.DISCARDED)
+        opened(m, 3)
+        assertEquals(DraftNode.APART, store.draft(id)!!.adopted)
+        adoptAs = null
+        assertFalse(uploader.asOpened(id, null).same)
+    }
+
+    @Test
     fun `gone from its message here, its newer version is found by the Message-ID Compose read (#347)`() {
         val m = elsewheres()
         store.deleteMessages(listOf(m.id))

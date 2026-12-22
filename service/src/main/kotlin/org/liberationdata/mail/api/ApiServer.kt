@@ -291,7 +291,7 @@ data class DraftJson(
      * keeps the two in one window (#260). Not [server]: a page that sent that back would ask for it again.
      */
     val adopt: String? = null,
-    /** Given back only: the draft made elsewhere it was opened from, taken over or not: Compose asks after it before it sends (#347). */
+    /** The draft made elsewhere it was opened from, taken over or not: Compose asks after it before it sends (#347). A save's counts only as the first to name one: without [server], it is never adopted. */
     val openedFrom: String? = null,
 )
 /** A file to send: its name made safe, its type and `kind` ([FileKind]) as the service found them. */
@@ -882,11 +882,13 @@ class ApiServer(
                 val account = given.account?.trim()?.takeIf { it.isNotEmpty() }?.let(::accountByAddress)
                 // Opened from a draft made elsewhere: named if it is one, or has gone from here since (changed there, say),
                 // so Send asks after it (#347). The uploader takes it only if it is still here, in the account this goes from.
-                val adopt = given.server?.takeIf { id -> account != null && id.length <= 2048 && Ids.accountOf(id)?.let(store::account) != null && store.messages(listOf(id)).all { Gmail.DRAFT in it.labelIds.orEmpty() } }
+                // One Compose can't hold all of comes as `openedFrom` alone: named too, never taken ([DraftNode.APART]).
+                val adopt = (given.server ?: given.openedFrom)?.takeIf { id -> account != null && id.length <= 2048 && Ids.accountOf(id)?.let(store::account) != null && store.messages(listOf(id)).all { Gmail.DRAFT in it.labelIds.orEmpty() } }
                 val node = DraftNode(
                     id = rest, rev = given.rev, account = account, kind = given.kind, route = given.route.take(2048), threadId = given.threadId,
                     inReplyTo = given.inReplyTo, to = given.to, cc = given.cc, bcc = given.bcc, subject = given.subject, html = given.html,
                     attachments = given.attachments, sendId = given.sendId, open = given.open, modifiedAt = System.currentTimeMillis(), adopt = adopt,
+                    adopted = if (given.server == null && adopt != null) DraftNode.APART else null,
                     bccFrom = given.bccFrom?.take(2048), fromAddress = account?.let { otherFrom(it, given.fromAddress?.take(320)) },
                 )
                 // An Undo: sent on another device meanwhile, it must not come back to be sent again.
@@ -944,7 +946,7 @@ class ApiServer(
         id = id, rev = rev, account = account?.let(Ids::emailOf), kind = kind, route = route, threadId = threadId, inReplyTo = inReplyTo,
         to = to, cc = cc, bcc = bcc, subject = subject, html = html, attachments = attachments, sendId = sendId, open = open, modifiedAt = modifiedAt,
         bccFrom = bccFrom ?: adopt.orEmpty(), fromAddress = fromAddress,
-        adopt = adopt?.takeIf { account != null && store.draftCopy(id, account) == null }, openedFrom = adopt,
+        adopt = adopt?.takeIf { account != null && adopted != DraftNode.APART && store.draftCopy(id, account) == null }, openedFrom = adopt,
     )
 
     private fun OutgoingFileNode.json() = OutgoingJson(id, name, type, size, kind.json)

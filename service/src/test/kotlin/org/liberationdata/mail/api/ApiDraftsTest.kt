@@ -115,6 +115,20 @@ class ApiDraftsTest {
         store.saveAccount(AccountNode(id = b, provider = "gmail", email = "other@example.com"))
         val (_, fromB) = call(port, "PUT", "/api/drafts/7f1c2d9e-0a4b-4c55-9d1e-3b2a1f0e9c92", draft(id = "7f1c2d9e-0a4b-4c55-9d1e-3b2a1f0e9c92", account = "other@example.com").dropLast(1) + ""","server":"$web"}""")
         assertEquals(web, fromB["openedFrom"])
+        // One Compose can't hold all of (a picture, a table) isn't asked to be adopted, only named: it is given back still,
+        // so opened again, after a restart too, Send asks after it; and it stays a draft of its own.
+        val apart = "7f1c2d9e-0a4b-4c55-9d1e-3b2a1f0e9c93"
+        for (rev in 1L..2L) {
+            val (_, named) = call(port, "PUT", "/api/drafts/$apart", draft(id = apart, rev = rev).dropLast(1) + ""","server":null,"openedFrom":"$web"}""")
+            assertEquals(web, named["openedFrom"])
+            assertNull(named["adopt"])
+        }
+        assertEquals("apart", store.draft(apart)!!.adopted)
+        // One it is to adopt, saved again as the service gave it back (no `server`), is still to be adopted.
+        call(port, "PUT", "/api/drafts/$draftId", draft(rev = 2).dropLast(1) + ""","openedFrom":"$web"}""")
+        assertNull(store.draft(draftId)!!.adopted)
+        assertEquals(web, listed(port).single { it["id"] == draftId }["adopt"])
+        store.removeDraft(apart, org.liberationdata.mail.store.DraftTombstoneNode.DISCARDED)
         store.removeAccount(b)
         store.removeDraft(gone, org.liberationdata.mail.store.DraftTombstoneNode.DISCARDED)
         // A save giving `adopt` back (the page saving a draft as listed) asks for nothing.
@@ -126,14 +140,14 @@ class ApiDraftsTest {
         val copy = store.saveDraftCopy(DraftCopyNode(DraftCopyNode.idOf(draftId, acct), draftId, acct, "<d-1.mail@example.com>", "r-1", "m-1", 1))
         // Adopted (or found it couldn't be: a copy of its own either way), it has none to adopt.
         assertNull(listed(port).single()["adopt"])
-        val (_, later) = call(port, "PUT", "/api/drafts/$draftId", draft(rev = 2, html = "<p>Later</p>"))
+        val (_, later) = call(port, "PUT", "/api/drafts/$draftId", draft(rev = 3, html = "<p>Later</p>"))
         assertNull(later["adopt"])
-        assertEquals(2, store.draft(draftId)!!.rev)
+        assertEquals(3, store.draft(draftId)!!.rev)
         assertEquals(copy, store.draftCopy(draftId, acct))
-        call(port, "DELETE", "/api/drafts/$draftId?rev=2")
+        call(port, "DELETE", "/api/drafts/$draftId?rev=3")
         assertNull(store.draft(draftId))
         assertEquals(copy, store.draftCopy(draftId, acct))
-        call(port, "PUT", "/api/drafts/$draftId", draft(rev = 3))
+        call(port, "PUT", "/api/drafts/$draftId", draft(rev = 4))
         assertEquals(copy, store.draftCopy(draftId, acct))
         assertNull(store.draftTombstone(draftId))
     }

@@ -396,7 +396,8 @@ data class DraftNode(
     /**
      * What became of [adopt] once the uploader looked at it (#347): [TAKEN], this draft's copy since; [CHANGED] or [GONE]
      * on another device after that, which Compose says before this one is sent; or [LEFT], not taken, a draft of its own
-     * there. Null until then, and on a draft kept before this was noted. The service's own, never the page's.
+     * there. [APART] from the first save: Compose can't hold all it says, so the uploader never takes it. Null until
+     * then, and on a draft kept before this was noted. The service's own, never the page's.
      */
     val adopted: String? = null,
     /** [CHANGED]: the provider id its newer version had then, if known. */
@@ -426,6 +427,7 @@ data class DraftNode(
     companion object {
         const val TAKEN = "taken"
         const val LEFT = "left"
+        const val APART = "apart"
         const val CHANGED = "changed"
         const val GONE = "gone"
     }
