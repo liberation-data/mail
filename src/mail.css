@@ -275,7 +275,7 @@ textarea {
 }
 
 .search:focus-within {
-  outline: 2px solid var(--desk-accent);
+  outline: 2px solid var(--desk-focus-ring);
   outline-offset: 0;
 }
 
@@ -377,7 +377,7 @@ textarea {
 }
 
 .link:focus-visible {
-  outline: 2px solid var(--desk-accent);
+  outline: 2px solid var(--desk-focus-ring);
   outline-offset: 2px;
   border-radius: 2px;
 }
@@ -847,7 +847,7 @@ textarea {
 }
 
 .message-toggle:focus-visible {
-  outline: 2px solid var(--desk-accent);
+  outline: 2px solid var(--desk-focus-ring);
   outline-offset: 2px;
 }
 
@@ -907,7 +907,7 @@ textarea {
 }
 
 .sender-name:focus-visible {
-  outline: 2px solid var(--desk-accent);
+  outline: 2px solid var(--desk-focus-ring);
   outline-offset: 2px;
 }
 
@@ -1423,7 +1423,7 @@ img.quicklook-picture.photo {
 
 .tile:hover .tile-picture,
 .tile:focus-visible .tile-picture {
-  outline: 3px solid var(--desk-accent);
+  outline: 3px solid var(--desk-focus-ring);
 }
 
 .tile-name {
@@ -1811,7 +1811,7 @@ button.attached-open:hover {
 }
 
 button.attached-open:focus-visible {
-  outline: 2px solid var(--desk-accent);
+  outline: 2px solid var(--desk-focus-ring);
   outline-offset: 2px;
 }
 
@@ -2074,7 +2074,7 @@ button.attached-open:focus-visible {
 }
 
 .icon-button:focus-visible {
-  outline: 2px solid var(--desk-accent);
+  outline: 2px solid var(--desk-focus-ring);
   outline-offset: 2px;
 }
 
@@ -2088,7 +2088,7 @@ button.attached-open:focus-visible {
 /* Its focus ring, 2 px out, stays inside its row: a margin of 4 holds it, the padding keeps the text where it was. */
 .draft-open { flex: 1; min-width: 0; min-height: 44px; display: flex; flex-direction: column; gap: var(--desk-space-1); margin: var(--desk-space-1); padding: var(--desk-space-2) var(--desk-space-3); border: none; background: none; color: inherit; font: inherit; text-align: start; cursor: default; border-radius: var(--desk-radius-small, 6px); }
 .draft-open:hover { background: var(--desk-hover, color-mix(in srgb, currentColor 6%, transparent)); }
-.draft-open:focus-visible { outline: 2px solid var(--desk-accent); outline-offset: 2px; }
+.draft-open:focus-visible { outline: 2px solid var(--desk-focus-ring); outline-offset: 2px; }
 .draft-line { display: flex; gap: var(--desk-space-2); align-items: baseline; }
 .draft-to { flex: 1; min-width: 0; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .draft-when { display: inline-flex; align-items: center; gap: var(--desk-space-1); flex: none; color: var(--desk-muted); font-size: var(--desk-text-small); font-variant-numeric: tabular-nums; }

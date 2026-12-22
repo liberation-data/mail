@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { contrast, deskCap, deskToken, holdLightness, mailAccent, mailCss } from './contrastTesting'
+import { contrast, deskCss, deskDarkToken, deskFocusRing, deskToken, mailCss } from './contrastTesting'
 
 /* #306: light reads in layers, on Desk's roles (desk#391): the mailboxes and the space behind the message cards on the
    recessed ground, the buttons and the titles on the header band, the cards and the list white in front. Desk makes the
@@ -46,9 +46,45 @@ describe('links on light’s layers', () => {
   })
 
   it('read at 4.5:1 or more on the white list, the band and the recess', () => {
-    const link = holdLightness(mailAccent(), deskCap('desk-link'))
+    expect(deskCss).toMatch(/--desk-link: var\(--desk-link-ink, var\(--desk-focus-ring\)\);/)
+    expect(mailCss).not.toMatch(/--desk-link-ink:/)
+    const link = deskFocusRing('light')
     for (const ground of [deskToken('surface'), deskToken('band'), deskToken('recess')]) {
       expect(contrast(link, ground)).toBeGreaterThanOrEqual(4.5)
     }
+  })
+})
+
+describe('focus rings on light’s layers', () => {
+  const rings = [
+    '.search:focus-within',
+    '.link:focus-visible',
+    '.message-toggle:focus-visible',
+    '.sender-name:focus-visible',
+    '.tile:hover .tile-picture,\n.tile:focus-visible .tile-picture',
+    'button.attached-open:focus-visible',
+    '.icon-button:focus-visible',
+  ]
+
+  it('are Desk’s focus ring, never the raw accent', () => {
+    for (const ring of rings) expect(rule(ring), ring).toMatch(/outline: \d+px solid var\(--desk-focus-ring\);/)
+    expect(css).toMatch(/\.draft-open:focus-visible \{ outline: 2px solid var\(--desk-focus-ring\);/)
+    expect(css).not.toMatch(/outline[^;]*var\(--desk-accent\)/)
+  })
+
+  it('keep the selected row’s link ring in the row’s ink', () => {
+    expect(rule('.row[aria-selected="true"] .link:focus-visible')).toMatch(/outline-color: currentColor;/)
+  })
+
+  it('read at 3:1 or more on the white list, the band and the recess, and on dark’s surface', () => {
+    // The derivation the helper follows, so a change in Desk shows here.
+    expect(deskCss).toMatch(
+      /--desk-focus-ring: color-mix\(in oklab, oklch\(from var\(--desk-accent\) min\(l, var\(--desk-link-cap\)\) c h\), white var\(--desk-link-white\)\);/,
+    )
+    const light = deskFocusRing('light')
+    for (const ground of [deskToken('surface'), deskToken('band'), deskToken('recess')]) {
+      expect(contrast(light, ground)).toBeGreaterThanOrEqual(3)
+    }
+    expect(contrast(deskFocusRing('dark'), deskDarkToken('surface'))).toBeGreaterThanOrEqual(3)
   })
 })
