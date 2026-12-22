@@ -144,8 +144,15 @@ object TestTemp {
     private val posix = FileSystems.getDefault().supportedFileAttributeViews().contains("posix")
     private val ownerOnly = PosixFilePermissions.fromString("rwx------")
 
-    fun parent(): Path = Path.of(System.getProperty("java.io.tmpdir"),
-        "liberation-mail-tests-" + System.getProperty("user.name").replace(Regex("[^A-Za-z0-9._-]"), "_"))
+    /** And -ns<id> after it in a Linux pid namespace other than the first (a container's), as test-temp.mjs. */
+    fun parent(): Path = Path.of(System.getProperty("java.io.tmpdir")).toAbsolutePath().resolve(
+        "liberation-mail-tests-" + System.getProperty("user.name").replace(Regex("[^A-Za-z0-9._-]"), "_") + namespace())
+
+    private fun namespace(): String {
+        if (System.getProperty("os.name") != "Linux") return ""
+        val ns = runCatching { Files.readSymbolicLink(Path.of("/proc/self/ns/pid")).toString().filter(Char::isDigit) }.getOrNull()
+        return if (ns == null || ns == "4026531836") "" else "-ns$ns"
+    }
 
     /** When process [pid] started, as text test-temp.mjs reads the same; null once it has gone. */
     fun startOf(pid: Long): String? {
@@ -206,23 +213,30 @@ object TestTemp {
 
     /** Clears runs gone, then makes this run's folder, [kind] naming what runs. */
     fun makeRunFolder(kind: String, parent: Path = parent()): Path {
-        clearGone(parent)
         val attrs = if (posix) arrayOf(PosixFilePermissions.asFileAttribute(ownerOnly)) else emptyArray()
         val pid = ProcessHandle.current().pid()
-        val own = startOf(pid)?.takeIf { it != UNKNOWN } ?: ""
+        // Unnamed, a run still going would look gone to a run that can tell.
+        val own = checkNotNull(startOf(pid)?.takeIf { it != UNKNOWN }) { "can't tell when this process started, so can't name its temp folder" }
+        // The parent made if it isn't there (the temp folder too, as test-temp.mjs), and refused unless a folder of this
+        // user's, not a link: checked before clearing, so nothing is cleared through a link or in someone else's folder.
+        fun ownParent() {
+            try { Files.createDirectories(parent, *attrs) } catch (e: FileAlreadyExistsException) { /* a file or link: refused below */ }
+            // Owners are checked where POSIX names them as user.name; Windows' are DOMAIN\user (as test-temp.mjs, uid only).
+            check(Files.readAttributes(parent, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS).isDirectory &&
+                (!posix || Files.getOwner(parent, LinkOption.NOFOLLOW_LINKS).name == System.getProperty("user.name"))) {
+                "$parent isn't a folder of this user's: remove it, or set java.io.tmpdir to another temp folder"
+            }
+        }
+        var cleared = false
         val letters = "abcdefghijklmnopqrstuvwxyz0123456789"
         val random = SecureRandom()
         while (true) {
             val name = "$kind-$pid-${hash(own)}-" + (1..6).map { letters[random.nextInt(letters.length)] }.joinToString("")
             try {
-                if (!Files.exists(parent, LinkOption.NOFOLLOW_LINKS)) {
-                    runCatching { Files.createDirectory(parent, *attrs) }
-                }
                 // Both throw NoSuchFileException if it was removed just now, so made again.
-                check(Files.readAttributes(parent, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS).isDirectory &&
-                    Files.getOwner(parent, LinkOption.NOFOLLOW_LINKS).name == System.getProperty("user.name")) {
-                    "$parent isn't a folder of this user's: remove it, or set java.io.tmpdir to another temp folder"
-                }
+                ownParent()
+                if (!cleared) clearGone(parent)
+                cleared = true
                 return Files.createDirectory(parent.resolve(name), *attrs)
             } catch (e: FileAlreadyExistsException) {
                 // Another name.

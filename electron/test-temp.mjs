@@ -11,18 +11,31 @@
 // else in the parent folder is left as it is, and the parent itself is removed by the last run to end in it.
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmdirSync, rmSync } from 'node:fs'
+import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmdirSync, rmSync } from 'node:fs'
 import { tmpdir, userInfo } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 
 /** A run's folder: <kind>-<pid>-<start>-<random>. */
 const RUN = /^[a-z0-9]+-(\d+)-([0-9a-f]{8})-/
 /** Said of a process whose start can't be read (no ps): its folders are kept. */
 const UNKNOWN = Symbol('unknown')
 
-/** The folder every run's folder is in: <tmp>/liberation-mail-tests-<user>. */
+/**
+ * The folder every run's folder is in: <tmp>/liberation-mail-tests-<user>, and -ns<id> after it in a Linux pid
+ * namespace other than the first (a container's, whose pids aren't the host's, so neither may judge the other's runs).
+ */
 export function parentFolder(base = tmpdir()) {
-  return join(base, `liberation-mail-tests-${userInfo().username.replace(/[^A-Za-z0-9._-]/g, '_')}`)
+  return join(resolve(base), `liberation-mail-tests-${userInfo().username.replace(/[^A-Za-z0-9._-]/g, '_')}${namespace()}`)
+}
+
+function namespace() {
+  if (process.platform !== 'linux') return ''
+  try {
+    const ns = readlinkSync('/proc/self/ns/pid').replace(/\D/g, '')
+    return ns === '4026531836' ? '' : `-ns${ns}` // the kernel's first pid namespace's (PROC_PID_INIT_INO)
+  } catch {
+    return ''
+  }
 }
 
 /** When process `pid` started, as text the Kotlin copy reads the same; null once it has gone. */
@@ -111,12 +124,17 @@ export function clearGone(parent = parentFolder()) {
 
 /** Clears runs gone, then makes this run's folder, `kind` naming what runs (vitest, e2e). */
 export function makeRunFolder(kind, parent = parentFolder()) {
-  clearGone(parent)
+  // Unnamed, a run still going would look gone to a run that can tell.
   const start = startOf(process.pid)
+  if (typeof start !== 'string') throw new Error("can't tell when this process started, so can't name its temp folder")
+  let cleared = false
   for (;;) {
     try {
       ownParent(parent)
-      return mkdtempSync(join(parent, `${kind}-${process.pid}-${hash(typeof start === 'string' ? start : '')}-`))
+      // Once checked, so nothing is cleared through a link or in someone else's folder.
+      if (!cleared) clearGone(parent)
+      cleared = true
+      return mkdtempSync(join(parent, `${kind}-${process.pid}-${hash(start)}-`))
     } catch (error) {
       // The parent removed by a run that ended just now, as the last in it (removeRunFolder): made again.
       if (error.code !== 'ENOENT') throw error

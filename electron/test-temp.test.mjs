@@ -1,11 +1,11 @@
 // A temp folder per test run, a killed run's cleared by the next, a running one's never (#305): test-temp.mjs.
-import { spawn } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { basename, dirname, join } from 'node:path'
+import { basename, dirname, isAbsolute, join } from 'node:path'
 import { createHash } from 'node:crypto'
 import { describe, expect, it } from 'vitest'
-import { clearGone, makeRunFolder, parentFolder, removeFolder, startOf } from './test-temp.mjs'
+import { clearGone, makeRunFolder, parentFolder, removeFolder, removeRunFolder, startOf } from './test-temp.mjs'
 
 const hash = start => createHash('sha256').update(start).digest('hex').slice(0, 8)
 const exited = child => new Promise(resolve => (child.exitCode !== null ? resolve() : child.once('exit', resolve)))
@@ -57,6 +57,41 @@ describe('a test run’s temp folder', () => {
     // Once that run has gone too, the next clears it.
     clearGone(parent)
     expect(existsSync(liveRun)).toBe(false)
+  })
+
+  it.runIf(process.platform !== 'win32')('touches nothing through a parent folder that is a link, or not this user’s', async () => {
+    const base = mkdtempSync(join(tmpdir(), 'linked-'))
+    // Someone's link where the parent goes, to a folder of this user's that holds what looks like a killed run's.
+    const target = mkdtempSync(join(tmpdir(), 'target-'))
+    const dead = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'])
+    const deadStart = startOf(dead.pid)
+    dead.kill('SIGKILL')
+    await exited(dead)
+    const lookalike = join(target, `gradle-${dead.pid}-${hash(deadStart)}-abc123`)
+    mkdirSync(lookalike)
+    symlinkSync(target, parentFolder(base))
+    expect(() => makeRunFolder('vitest', parentFolder(base))).toThrow(/isn't a folder of this user's/)
+    expect(existsSync(lookalike)).toBe(true)
+  })
+
+  it.runIf(process.platform === 'linux')('never clears a run in another pid namespace (a container sharing the temp folder)', ctx => {
+    const unshare = ['--user', '--map-current-user', '--pid', '--fork', '--mount-proc']
+    if (spawnSync('unshare', [...unshare, 'true']).status !== 0) ctx.skip()
+    const base = mkdtempSync(join(tmpdir(), 'ns-'))
+    // This process's run, still going: inside the namespace its pid is no one's, or another process's.
+    const host = makeRunFolder('vitest', parentFolder(base))
+    const inside = spawnSync('unshare', [...unshare, process.execPath, '--input-type=module', '-e',
+      `import { makeRunFolder, parentFolder } from ${JSON.stringify(new URL('./test-temp.mjs', import.meta.url).href)}
+       console.log(makeRunFolder('e2e', parentFolder(process.argv[1])))`, base], { encoding: 'utf8' })
+    expect(inside.status, inside.stderr).toBe(0)
+    expect(existsSync(host)).toBe(true)
+    expect(dirname(inside.stdout.trim())).not.toBe(dirname(host))
+    removeRunFolder(host)
+    removeRunFolder(inside.stdout.trim())
+  })
+
+  it('is in an absolute folder, whatever TMPDIR says', () => {
+    expect(isAbsolute(parentFolder('relative'))).toBe(true)
   })
 
   it('removes a folder with a folder closed to its owner in it', () => {
