@@ -731,11 +731,12 @@ export interface AsOpened {
 
 /**
  * Asked before draft [draft] is sent, opened from the draft made elsewhere [from] (its message's id): whether that one is
- * still the version read (#347). Null when its server couldn't be asked now. Never throws.
+ * still the version read (#347). [messageId], its Message-ID, finds its newer version. Null when its server couldn't be
+ * asked now. Never throws.
  */
-export async function draftAsOpened(draft: string, from: string, fetcher: typeof fetch = fetch): Promise<AsOpened | null> {
+export async function draftAsOpened(draft: string, from: string, messageId?: string, fetcher: typeof fetch = fetch): Promise<AsOpened | null> {
   try {
-    const res = await fetcher(`/api/drafts/${encodeURIComponent(draft)}/opened?from=${encodeURIComponent(from)}`)
+    const res = await fetcher(`/api/drafts/${encodeURIComponent(draft)}/opened?from=${encodeURIComponent(from)}${messageId ? `&messageId=${encodeURIComponent(messageId)}` : ''}`)
     // Its account signed out of, or it isn't one of its drafts now.
     if (res.status === 404) return { same: false, changed: false, latest: null }
     if (!res.ok) return null

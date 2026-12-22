@@ -676,6 +676,18 @@ export function Compose() {
   }
   // Send pressed (now, or before it was kept): the draft carries its send id, so sending it after a restart is a retry.
   const pressedSend = useRef(Boolean(restored || kept?.sendId))
+  /*
+   * Opened from a draft another app made (#347): Send asks its server whether that is still the version read here, as
+   * whom it goes to may have changed. Mail's own changes to it are none. Each save names it, so a draft opened again, or
+   * taken back from the Outbox, does before the service has answered for it.
+   */
+  const [madeElsewhere] = useState(() => {
+    if (SOURCE !== 'service') return null
+    const before = kept ?? drafts.get(draftId.current)
+    return (elsewhere ? serverDraftOf(route) : (before?.openedFrom ?? before?.server)) ?? bccFrom
+  })
+  // Its Message-ID as it was read: the sync puts its newer version in its place, found by this.
+  const [madeAs] = useState(() => (elsewhere && madeElsewhere ? messageHolding(madeElsewhere)?.message.messageId : undefined))
   const fields = useRef<Omit<DraftInput, 'html' | 'attachments' | 'sendId'>>(null as unknown as Omit<DraftInput, 'html' | 'attachments' | 'sendId'>)
   fields.current = {
     id: draftId.current,
@@ -692,6 +704,7 @@ export function Compose() {
     open: true,
     modifiedAt: 0,
     server: kept?.server ?? elsewhere?.server ?? null,
+    ...(madeElsewhere ? { openedFrom: madeElsewhere } : {}),
     bccFrom: bccDone.current ? '' : (bccFrom ?? ''),
   }
   // Read when saved: the body as the editor holds it then (typing in it doesn't re-render), else as it last changed,
@@ -724,6 +737,7 @@ export function Compose() {
         finished.current = true
         // Left as it opened: no draft, so a forwarded file on its way isn't wanted.
         if (!changed.current) {
+          if (asksVersion.current) toast.show({ message: 'Not sent. The message is in Drafts.' })
           if (drafts.get(draftId.current)) void drafts.remove(draftId.current)
           return sendFiles.drop(draftId.current)
         }
@@ -833,12 +847,8 @@ export function Compose() {
   const speaks = (about: string, doc: Parameters<typeof ownWords>[0]) => speaksOfFiles(`${mode === 'new' ? about : ''}\n${ownWords(doc)}`)
   const [before] = useState(() => Boolean(restored && !restored.message.attachments && speaks(restored.message.subject, fromHTML(restored.message.html))))
   const answered = useRef(before)
-  /*
-   * Opened from a draft another app made (#347): Send asks its server whether that is still the version read here, as
-   * whom it goes to may have changed. Mail's own changes to it are none. Changed or gone, and changed here too, the
-   * person chooses: the newer version, or this one as this window shows it.
-   */
-  const madeElsewhere = SOURCE !== 'service' ? null : ((elsewhere ? serverDraftOf(route) : (kept ?? drafts.get(draftId.current))?.openedFrom) ?? bccFrom)
+  // Opened from a draft another app made (`madeElsewhere`): changed or gone there, and changed here too, the person
+  // chooses: the newer version, or this one as this window shows it.
   const [versionAsked, setVersionAsked] = useState<{ readonly changed: boolean; readonly latest: string | null } | null>(null)
   const [checking, setChecking] = useState(false)
   const asksVersion = useRef(false)
@@ -980,7 +990,7 @@ export function Compose() {
       if (asksVersion.current) return
       asksVersion.current = true
       setChecking(true)
-      void draftAsOpened(draftId.current, madeElsewhere).then(async now => {
+      void draftAsOpened(draftId.current, madeElsewhere, madeAs).then(async now => {
         // The newer version opens in this window's place, when nothing was changed in this one.
         const latest = now && !now.same && now.latest ? now.latest : null
         if (latest) await loadDraft(latest.thread)

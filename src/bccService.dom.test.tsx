@@ -17,7 +17,7 @@ const LATEST = `gmail:${ADA}:m:web2`
 
 describe('a draft made elsewhere with Bcc, with the service', () => {
   /** What GET …/opened answers (#347): the draft made elsewhere as it was read, unless a test says otherwise; or a status. */
-  let opened: { same?: boolean; changed?: boolean; latest?: { id: string; thread: string } | null; status?: number }
+  let opened: { same?: boolean; changed?: boolean; latest?: { id: string; thread: string } | null; status?: number; held?: Promise<void> }
   /** What GET …/bcc answers: the people, a status, or a wait. */
   let bcc: { people?: { email: string; name: string | null }[]; status?: number; held?: Promise<void> }
   let asked: string[]
@@ -67,14 +67,17 @@ describe('a draft made elsewhere with Bcc, with the service', () => {
         if (bcc.status) return Response.json({ error: 'no' }, { status: bcc.status })
         return Response.json({ bcc: bcc.people })
       }
-      if (url.startsWith('/api/drafts/') && url.includes('/opened?')) return Response.json(opened, { status: opened.status ?? 200 })
+      if (url.startsWith('/api/drafts/') && url.includes('/opened?')) {
+        await opened.held
+        return Response.json(opened, { status: opened.status ?? 200 })
+      }
       if (draftsDown && url.startsWith('/api/drafts')) return Response.json({}, { status: 503 })
       if (url === '/api/drafts') return Response.json({ drafts: Object.values(kept) })
       if (url.startsWith('/api/drafts/') && init?.method === 'PUT') {
         const d = JSON.parse(String(init.body)) as Record<string, unknown>
         saved.push(d)
-        const { server: _, ...rest } = d
-        kept[String(d.id)] = { ...rest, bccFrom: d.bccFrom || null, adopt: kept[String(d.id)]?.adopt ?? d.server ?? null, modifiedAt: Date.now() }
+        const { server: _, openedFrom: __, ...rest } = d
+        kept[String(d.id)] = { ...rest, bccFrom: d.bccFrom || null, adopt: kept[String(d.id)]?.adopt ?? d.server ?? null, openedFrom: kept[String(d.id)]?.openedFrom ?? d.server ?? null, modifiedAt: Date.now() }
         return Response.json(kept[String(d.id)])
       }
       if (url.startsWith('/api/drafts')) return Response.json({})
@@ -258,6 +261,56 @@ describe('a draft made elsewhere with Bcc, with the service', () => {
     await press(await sheet(), 'Send this version')
     await waitFor(() => expect(outbox.items).toHaveLength(1))
     expect(outbox.items[0]!.message).toMatchObject({ to: 'tess@example.org, ana@example.org', bcc: 'boss@example.com' })
+  })
+
+  it('closed while its server is asked, nothing changed in it: nothing is sent, and it is said (#347)', async () => {
+    const { form, outbox, close } = await openDraft()
+    opened = { same: true, held: new Promise(() => {}) }
+    fireEvent.submit(form())
+    await settle()
+    close()
+    expect(await screen.findByText('Not sent. The message is in Drafts.')).toBeTruthy()
+    expect(outbox.items).toHaveLength(0)
+  })
+
+  it('changed here while its server is asked: what the window shows then is sent, once (#347)', async () => {
+    const { form, outbox } = await openDraft()
+    let answer = () => {}
+    opened = { same: true, held: new Promise(r => (answer = r)) }
+    fireEvent.submit(form())
+    fireEvent.submit(form())
+    fireEvent.change(within(form()).getByLabelText('To'), { target: { value: 'ana@example.org' } })
+    await settle()
+    expect(outbox.items).toHaveLength(0)
+    answer()
+    await waitFor(() => expect(outbox.items).toHaveLength(1))
+    await settle()
+    expect(outbox.items).toHaveLength(1)
+    expect(outbox.items[0]!.message).toMatchObject({ to: 'ana@example.org', bcc: 'boss@example.com' })
+    expect(asked.filter(a => a.includes('/opened?'))).toHaveLength(1)
+  })
+
+  it('opened again, or taken back from the Outbox, before the service has answered for it: asked about still (#347)', async () => {
+    const { form, outbox, open, close, app } = await openDraft()
+    draftsDown = true
+    fireEvent.change(within(form()).getByLabelText('To'), { target: { value: 'tess@example.org, ana@example.org' } })
+    fireEvent.submit(form())
+    await waitFor(() => expect(outbox.items).toHaveLength(1))
+    const { reopen } = await import('./outbox')
+    act(() => reopen(outbox.items[0]!.message.sendId))
+    await waitFor(() => expect(form()).not.toBeNull())
+    opened = { same: false, changed: false, latest: null }
+    fireEvent.submit(form())
+    await press(await sheet(), 'Cancel')
+    const { drafts } = await import('./drafts')
+    close()
+    await settle()
+    expect(app.desk.getState().stack.filter(w => w.startsWith('compose'))).toHaveLength(0)
+    open(`draft:${drafts.items[0]!.id}`)
+    await settle()
+    fireEvent.submit(form())
+    await sheet()
+    expect(outbox.items).toHaveLength(0)
   })
 
   it('its server not reached as it is sent: not sent, and said; sent once it answers (#347)', async () => {

@@ -380,6 +380,19 @@ class GraphDraftsTest {
     private fun stored(id: String) = store.messages(store.heldAs(acct, listOf(id))).single()
 
     @Test
+    fun `asked before a send, a draft edited in Outlook since it was opened isn't as opened, and its newer version is found once the sync has it (#347)`() {
+        val first = outlooks("p1")
+        val up = uploader()
+        assertTrue(up.asOpened(id, first.id, first.messageId).same)
+        ms.edit("p1", "Second words")
+        assertEquals(DraftUploader.Opened(false, true, null), up.asOpened(id, first.id, first.messageId))
+        sync()
+        assertEquals(DraftUploader.Opened(false, true, stored("p1").id), up.asOpened(id, first.id, first.messageId))
+        ms.delete("p1")
+        assertEquals(DraftUploader.Opened(false), up.asOpened(id, first.id, first.messageId))
+    }
+
+    @Test
     fun `a draft edited again in Outlook is listed as it is now, its text read again (#343)`() {
         val first = outlooks("p1")
         sync()

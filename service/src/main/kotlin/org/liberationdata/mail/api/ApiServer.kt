@@ -144,7 +144,7 @@ import java.util.concurrent.TimeUnit
  *   GET /api/messages/<id>/bcc          the Bcc of a draft made elsewhere (#254), read from its server now, as the sync
  *                                       stores none: {bcc: [PersonJson]}. 404: not a draft of an account shown, or gone
  *                                       from its server; 502: its server couldn't be asked
- *   GET /api/drafts/<id>/opened?from=<message id>  before a draft opened from one made elsewhere is sent: whether that
+ *   GET /api/drafts/<id>/opened?from=<message id>&messageId=<Message-ID>  before a draft opened from one made elsewhere is sent: whether that
  *                                       one is still as it was read (#347): {same, changed, latest: {id, thread} or null}.
  *                                       404: not of an account shown; 502: its server couldn't be asked
  *   GET /api/pictures/<hash>            a sender's picture (a BIMI logo, made safe: SvgSafety) as image/svg+xml, under a
@@ -880,8 +880,9 @@ class ApiServer(
                     return send(ex, 400, mapOf("error" to "Not a draft Mail can keep."))
                 }
                 val account = given.account?.trim()?.takeIf { it.isNotEmpty() }?.let(::accountByAddress)
-                // Opened from a draft made elsewhere: adopted only if it is one, in the account it goes from.
-                val adopt = given.server?.takeIf { id -> account != null && Ids.accountOf(id) == account && store.messages(listOf(id)).any { Gmail.DRAFT in it.labelIds.orEmpty() } }
+                // Opened from a draft made elsewhere: named if it is one, or has gone from here since (changed there, say),
+                // so Send asks after it (#347). The uploader takes it only if it is still here, in the account this goes from.
+                val adopt = given.server?.takeIf { id -> account != null && id.length <= 2048 && Ids.accountOf(id)?.let(store::account) != null && store.messages(listOf(id)).all { Gmail.DRAFT in it.labelIds.orEmpty() } }
                 val node = DraftNode(
                     id = rest, rev = given.rev, account = account, kind = given.kind, route = given.route.take(2048), threadId = given.threadId,
                     inReplyTo = given.inReplyTo, to = given.to, cc = given.cc, bcc = given.bcc, subject = given.subject, html = given.html,
@@ -918,15 +919,16 @@ class ApiServer(
 
     /**
      * GET /api/drafts/<id>/opened?from=<message id>: before Compose sends draft [id], opened from the draft made elsewhere
-     * `from`, whether that one is still as it was read (#347). `same`; else `changed` (known not to be deleted) and
+     * `from` (and its Message-ID then, `messageId`, if known, which finds its newer version), whether that one is still as it was read (#347). `same`; else `changed` (known not to be deleted) and
      * `latest`, its newer version's message here and its thread, or null. 502 when its server can't be asked now.
      */
     private fun opened(ex: HttpExchange, id: String) {
         if (ex.requestMethod != "GET") return send(ex, 405, mapOf("error" to "GET only"))
-        val from = params(ex.requestURI)["from"]?.take(2048)
+        val asked = params(ex.requestURI)
+        val from = asked["from"]?.take(2048)
         val account = (store.draft(id)?.adopt ?: from)?.let(Ids::accountOf)?.takeIf { it in shown() } ?: return send(ex, 404, mapOf("error" to "no such draft"))
         val now = try {
-            accounts?.draftAsOpened(account, id, from) ?: return send(ex, 404, mapOf("error" to "no such draft"))
+            accounts?.draftAsOpened(account, id, from, asked["messageId"]?.take(998)?.takeIf { it.isNotBlank() }) ?: return send(ex, 404, mapOf("error" to "no such draft"))
         } catch (e: Exception) {
             log("Couldn't ask whether a draft is as it was opened (${e.javaClass.simpleName})")
             return send(ex, 502, mapOf("error" to "Mail couldn't ask ${accounts?.serviceOf(account) ?: "the mail server"} just now."))

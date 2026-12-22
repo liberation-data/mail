@@ -105,6 +105,18 @@ class ApiDraftsTest {
         val (_, notOne) = call(port, "PUT", "/api/drafts/$other", draft(id = other).dropLast(1) + ""","server":"${Ids.message(acct, "in1")}"}""")
         assertNull(store.draft(other)!!.adopt)
         assertNull(notOne["adopt"])
+        // Gone from here before the first save (changed on another device, say), or in another account of Mail's than it goes from, it is named still, so Send asks after it (#347).
+        val gone = "7f1c2d9e-0a4b-4c55-9d1e-3b2a1f0e9c91"
+        val (_, late) = call(port, "PUT", "/api/drafts/$gone", draft(id = gone).dropLast(1) + ""","server":"${Ids.message(acct, "web0")}"}""")
+        assertEquals(Ids.message(acct, "web0"), late["openedFrom"])
+        val (_, moved) = call(port, "PUT", "/api/drafts/$gone", draft(id = gone, rev = 2))
+        assertEquals(Ids.message(acct, "web0"), moved["openedFrom"])
+        val b = "gmail:other@example.com"
+        store.saveAccount(AccountNode(id = b, provider = "gmail", email = "other@example.com"))
+        val (_, fromB) = call(port, "PUT", "/api/drafts/7f1c2d9e-0a4b-4c55-9d1e-3b2a1f0e9c92", draft(id = "7f1c2d9e-0a4b-4c55-9d1e-3b2a1f0e9c92", account = "other@example.com").dropLast(1) + ""","server":"$web"}""")
+        assertEquals(web, fromB["openedFrom"])
+        store.removeAccount(b)
+        store.removeDraft(gone, org.liberationdata.mail.store.DraftTombstoneNode.DISCARDED)
         // A save giving `adopt` back (the page saving a draft as listed) asks for nothing.
         call(port, "PUT", "/api/drafts/$other", draft(id = other, rev = 2).dropLast(1) + ""","adopt":"$web"}""")
         assertEquals(2, store.draft(other)!!.rev)

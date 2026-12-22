@@ -444,8 +444,8 @@ class MailStore(private val file: Path) : AutoCloseable {
      * on its tombstone once it is discarded, for an Undo. What was noted as changed or gone stays so.
      */
     fun noteAdopted(id: String, what: String, changedTo: String? = null): Unit = transaction {
-        draft(id)?.let { if (it.adopted == null || it.adopted == DraftNode.TAKEN) gom.save(it.copy(adopted = what, changedTo = changedTo), nullPolicy = NullPolicy.CLEAR) }
-            ?: draftTombstone(id)?.let { if (it.adopted == null || it.adopted == DraftNode.TAKEN) gom.save(it.copy(adopted = what, changedTo = changedTo), nullPolicy = NullPolicy.CLEAR) }
+        draft(id)?.let { if (it.adopted != DraftNode.CHANGED && it.adopted != DraftNode.GONE) gom.save(it.copy(adopted = what, changedTo = changedTo), nullPolicy = NullPolicy.CLEAR) }
+            ?: draftTombstone(id)?.let { if (it.adopted != DraftNode.CHANGED && it.adopted != DraftNode.GONE) gom.save(it.copy(adopted = what, changedTo = changedTo), nullPolicy = NullPolicy.CLEAR) }
     }
 
     /** [account]'s copy of draft [id] (#43), if there is one. */

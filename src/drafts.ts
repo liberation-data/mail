@@ -81,8 +81,8 @@ export interface Draft {
    */
   readonly adopt?: string | null
   /**
-   * The service's only (a save's is ignored): the draft made elsewhere (its message's id) this one was opened from, taken
-   * over or not. Compose asks after it before it sends (#347). Null or absent: none.
+   * The service's (it ignores a save's, which names it here until the service has answered): the draft made
+   * elsewhere (its message's id) this one was opened from, taken over or not. Compose asks after it before it sends (#347). Null or absent: none.
    */
   readonly openedFrom?: string | null
 }
