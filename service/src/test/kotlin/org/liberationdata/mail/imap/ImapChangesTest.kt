@@ -171,6 +171,19 @@ class ImapChangesTest {
     }
 
     @Test
+    fun `a sent message marked unread is marked read again on the server, though the store never has it unread (#324)`() {
+        val uid = append("Sent", message("Reply", from = email, to = "tess@example.com"), Flags.Flag.SEEN)
+        sync()
+        val t = thread("Reply")
+        changes().apply(t.id, ThreadChange(unread = true))
+        assertFalse(byUid("Sent", uid).isSet(Flags.Flag.SEEN))
+        assertEquals(setOf(Gmail.SENT), store.messagesOf(listOf(t.id)).single().labelIds.orEmpty().toSet())
+        // Mark read, or Undo.
+        changes().apply(t.id, ThreadChange(unread = false))
+        assertTrue(byUid("Sent", uid).isSet(Flags.Flag.SEEN))
+    }
+
+    @Test
     fun `a message gone from the server that needed no change isn't said to be missing (#324)`() {
         val uid = append("INBOX", message("Picnic"), Flags.Flag.SEEN)
         sync()
