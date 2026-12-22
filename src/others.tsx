@@ -350,8 +350,11 @@ export function Compose() {
   // Re-rendered as the store changes, so the original's body is quoted once it has loaded.
   useThreads()
   // The thread a forward's draft names may have gone, its message filed on another device: the conversation it was begun
-  // in may hold it still, under another id.
-  const threadId = forwards && kept?.threadId && !conversationById(named, startFrom) && conversationById(kept.threadId, startFrom) ? kept.threadId : named
+  // in may hold it still, under another id. The one holding it, when only one does, as [loadForwarded] looks in both.
+  const isForwarded = (m: Message) => m.id === forwards || m.messageId === forwards
+  const begunIn = forwards && kept?.threadId ? conversationById(kept.threadId, startFrom) : undefined
+  const namedIn = begunIn && conversationById(named, startFrom)
+  const threadId = begunIn && (!namedIn || (!namedIn.messages.some(isForwarded) && begunIn.messages.some(isForwarded))) ? kept!.threadId : named
   // The conversation as the reader showed it: a reply answers its newest message, whichever thread holds it.
   const whole = conversationById(threadId ?? null, mode === 'new' ? null : startFrom)
   const thread = whole && withoutDrafts(whole)
@@ -433,7 +436,6 @@ export function Compose() {
   const body = useRef<EditorHandle>(null)
 
   const replying = mode === 'reply' || mode === 'replyAll'
-  const isForwarded = (m: Message) => m.id === forwards || m.messageId === forwards
   // A draft opened again: the message it names, or (a reply, or one saved before they did) the newest as it was last written.
   const newestThen = (t: Thread) => (forwards ? t.messages.find(isForwarded) : kept ? t.messages.findLast(m => Date.parse(m.at) <= kept.modifiedAt) : t.messages.at(-1))
   // A reply's own thread is the one holding the message it answers: a conversation's newest may be another account's.

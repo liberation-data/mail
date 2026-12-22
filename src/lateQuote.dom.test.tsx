@@ -224,6 +224,34 @@ describe('a forward’s draft kept without its text (#371)', () => {
     holdsIt(form)
   })
 
+  it('gets it, and its file, begun in its own account’s mailbox from another account’s thread, the only one here', async () => {
+    forwarding()
+    listed = true
+    other = { ...other!, account: 'bea@example.org' }
+    const file = { id: 'a-1', name: 'lease.pdf', mimeType: 'application/pdf', size: 12, image: false, inline: false, local: false }
+    thread = { ...thread!, messages: [{ ...thread!.messages[0]!, hasAttachments: true, attachments: [file] } as ThreadJson['messages'][number]] }
+    draft = { ...draft, route: `forward=${encodeURIComponent(LEASE)}+@${ADA}:${THREAD}` }
+    const form = await start()
+    await include(form)
+    holdsIt(form)
+    expect(within(form).getAllByRole('button', { name: 'Remove lease.pdf' })).toHaveLength(1)
+    const { drafts } = await import('./drafts')
+    await act(() => drafts.flushAll())
+    expect(draft).toMatchObject({ route: `forward=${encodeURIComponent(LEASE)}@${ADA}:${THREAD}`, account: ADA, threadId: FIRST })
+  })
+
+  it('gets it from the one it was begun from, when the one it names is here without it, in a conversation of its own', async () => {
+    forwarding()
+    const id = '<lease@example.org>'
+    const lease = { ...thread!.messages[0]!, messageId: id }
+    thread = { ...thread!, conversation: THREAD, latest: other!.latest, messages: other!.messages }
+    other = { ...other!, latest: { ...lease }, messages: [lease] }
+    draft = { ...draft, route: `forward=${encodeURIComponent(id)}+:${THREAD}` }
+    const form = await start()
+    await include(form)
+    holdsIt(form)
+  })
+
   it('says so when neither has it any more', async () => {
     forwarding()
     listed = true
