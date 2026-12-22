@@ -312,18 +312,20 @@ export function NewInvitation() {
           <PopUpButton label="From" value={fromNow} onChange={setFrom} options={senders.map(a => ({ value: a.email, label: fromLabel(a.email) }))} />
         )}
         <TextField ref={what} label="What" value={form.summary} onChange={e => set('summary', e.target.value)} placeholder="Planning" error={shown.summary} />
-        <div className="invite-when-fields">
-          <TextField label={form.allDay ? 'First day' : 'Date'} type="date" value={form.date} onChange={e => setForm(f => ({ ...f, date: e.target.value, lastDay: f.lastDay < e.target.value ? e.target.value : f.lastDay }))} error={shown.date} />
-          {form.allDay ? (
-            <TextField label="Last day" type="date" value={form.lastDay} min={form.date} onChange={e => set('lastDay', e.target.value)} error={shown.lastDay} />
-          ) : (
-            <>
-              <TextField label="Start" type="time" value={form.start} onChange={e => setForm(f => moveStart(f, e.target.value))} error={shown.start} />
-              <TextField label="End" type="time" value={form.end} onChange={e => set('end', e.target.value)} error={shown.end} />
-            </>
-          )}
+        <div className="invite-times">
+          <div className="invite-when-fields">
+            <TextField label={form.allDay ? 'First day' : 'Date'} type="date" value={form.date} onChange={e => setForm(f => ({ ...f, date: e.target.value, lastDay: f.lastDay < e.target.value ? e.target.value : f.lastDay }))} error={shown.date} />
+            {form.allDay ? (
+              <TextField label="Last day" type="date" value={form.lastDay} min={form.date} onChange={e => set('lastDay', e.target.value)} error={shown.lastDay} />
+            ) : (
+              <>
+                <TextField label="Start" type="time" value={form.start} onChange={e => setForm(f => moveStart(f, e.target.value))} error={shown.start} />
+                <TextField label="End" type="time" value={form.end} onChange={e => set('end', e.target.value)} error={shown.end} />
+              </>
+            )}
+          </div>
+          {elsewhere && <p className="invite-zone">{elsewhere}</p>}
         </div>
-        {elsewhere && <p className="invite-zone">{elsewhere}</p>}
         <Checkbox label="All day" checked={form.allDay} onChange={on => set('allDay', on)} />
         <TextField label="Where" value={form.location} onChange={e => set('location', e.target.value)} placeholder="A place, or a meeting link" />
         <AddressField ref={guestsField} label="Guests" value={form.guests} onChange={v => set('guests', v)} placeholder="name@example.com" error={shown.guests} />

@@ -45,7 +45,7 @@ export function OutboxToasts() {
         if (kind === 'added') {
           toast.show({
             id,
-            message: `Sending to ${item.toShown}…`,
+            message: `Sending ${item.message.cancel ? 'the cancellation ' : ''}to ${item.toShown}…`,
             action: { label: 'Undo', onSelect: () => undo(item) },
             duration: UNDO_SECONDS * 1000,
           })
@@ -65,7 +65,7 @@ export function OutboxToasts() {
           const prototype = SOURCE === 'service' ? '' : ' (a prototype: nothing left this computer)'
           // Found to have gone before, as it was then: who it goes to may have been changed since, so nobody is named.
           const message = !already
-            ? `Sent to ${item.toShown}${prototype}`
+            ? `${item.message.cancel ? 'Cancellation sent' : 'Sent'} to ${item.toShown}${prototype}`
             : draft
               ? "An earlier try had sent this message, so it wasn't sent again. What you changed since didn't go: it's kept in Drafts, as a new message."
               : "An earlier try had sent this message, so it wasn't sent again. See it in Sent."

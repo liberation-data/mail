@@ -1586,7 +1586,13 @@ img.quicklook-picture.photo {
   gap: var(--desk-field-gap);
 }
 
-/* A change of one set in another zone (#241): whose clock its times are. */
+/* A change of one set in another zone (#241): whose clock its times are, close under them. */
+.invite-times {
+  display: flex;
+  flex-direction: column;
+  gap: var(--desk-space-1);
+}
+
 .invite-zone {
   margin: 0;
   font-size: var(--desk-text-small);
