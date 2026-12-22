@@ -12,8 +12,12 @@ import type { ThreadJson } from './source'
 const ADA = 'ada@example.org'
 const THREAD = `gmail:${ADA}:t:9`
 const DRAFT = `gmail:${ADA}:m:web`
+/** Its newer version, made on another device, to someone else. */
+const LATEST = `gmail:${ADA}:m:web2`
 
 describe('a draft made elsewhere with Bcc, with the service', () => {
+  /** What GET …/opened answers (#347): the draft made elsewhere as it was read, unless a test says otherwise; or a status. */
+  let opened: { same?: boolean; changed?: boolean; latest?: { id: string; thread: string } | null; status?: number }
   /** What GET …/bcc answers: the people, a status, or a wait. */
   let bcc: { people?: { email: string; name: string | null }[]; status?: number; held?: Promise<void> }
   let asked: string[]
@@ -36,10 +40,16 @@ describe('a draft made elsewhere with Bcc, with the service', () => {
       messages: [{ id: DRAFT, from, to, cc: [], at, snippet: 'Hi Tess', subject: 'Plans', hasAttachments: false, draft: true } as ThreadJson['messages'][number]],
     }
   }
+  const newer = (): ThreadJson => {
+    const t = thread()
+    const to = [{ email: 'kai@example.org', name: null }]
+    return { ...t, id: `${THREAD}2`, conversation: `${THREAD}2`, latest: { ...t.latest, id: LATEST, to }, messages: [{ ...t.messages[0]!, id: LATEST, to }] }
+  }
   beforeEach(() => {
     vi.stubEnv('VITE_MAIL_SOURCE', 'service')
     localStorage.clear()
     bcc = { people: [{ email: 'boss@example.com', name: 'Boss' }] }
+    opened = { same: true, changed: false, latest: null }
     asked = []
     kept = {}
     saved = []
@@ -49,14 +59,15 @@ describe('a draft made elsewhere with Bcc, with the service', () => {
       const url = decodeURIComponent(input)
       asked.push(`${init?.method ?? 'GET'} ${url}`)
       if (url === '/api/accounts') return Response.json({ accounts: [{ id: `gmail:${ADA}`, email: ADA, name: null, state: 'signed-in' }], canSignIn: true, signIn: null })
-      if (url.startsWith('/api/threads?ids=')) return Response.json({ me: ADA, mine: [ADA], threads: [thread()], next: null })
+      if (url.startsWith('/api/threads?ids=')) return Response.json({ me: ADA, mine: [ADA], threads: [url.includes(`${THREAD}2`) ? newer() : thread()], next: null })
       if (url.startsWith('/api/threads?')) return Response.json({ me: ADA, mine: [ADA], threads: url.includes('place=drafts') ? [thread()] : [], next: null, total: 1, totals: {} })
-      if (url.endsWith('/bodies')) return Response.json({ messages: [{ id: DRAFT, text: 'Hi Tess', html: null, remoteImages: false, fetched: true }] })
+      if (url.endsWith('/bodies')) return Response.json({ messages: [{ id: url.includes(`${THREAD}2`) ? LATEST : DRAFT, text: 'Hi Tess', html: null, remoteImages: false, fetched: true }] })
       if (url === `/api/messages/${DRAFT}/bcc`) {
         await bcc.held
         if (bcc.status) return Response.json({ error: 'no' }, { status: bcc.status })
         return Response.json({ bcc: bcc.people })
       }
+      if (url.startsWith('/api/drafts/') && url.includes('/opened?')) return Response.json(opened, { status: opened.status ?? 200 })
       if (draftsDown && url.startsWith('/api/drafts')) return Response.json({}, { status: 503 })
       if (url === '/api/drafts') return Response.json({ drafts: Object.values(kept) })
       if (url.startsWith('/api/drafts/') && init?.method === 'PUT') {
@@ -195,15 +206,86 @@ describe('a draft made elsewhere with Bcc, with the service', () => {
     expect(outbox.items[0]!.message).toMatchObject({ bcc: 'boss@example.com' })
   })
 
-  it('gone from its server since it opened: not sent, as whom it went to in Bcc can’t be known', async () => {
+  const sheet = () => screen.findByRole('dialog', { name: /^This draft was changed/ })
+  const press = (box: HTMLElement, name: string) => act(async () => void fireEvent.click(within(box).getByRole('button', { name })))
+
+  it('its Bcc never read and gone from its server: not sent till the person says so, told those people aren’t included (#347)', async () => {
     bcc = { status: 404 }
+    opened = { same: false, changed: false, latest: null }
     const { form, outbox } = await openDraft()
     fireEvent.submit(form())
-    await settle()
+    const box = await sheet()
+    expect(within(box).getByText('This draft was changed or deleted on another device')).toBeTruthy()
+    expect(within(box).getByText('You can send this version as it is here. Check who it goes to first. Mail couldn’t read who was in Bcc, so they aren’t included.')).toBeTruthy()
+    expect(within(box).queryByRole('button', { name: 'Open latest version' })).toBeNull()
     expect(outbox.items).toHaveLength(0)
-    expect(screen.getByText('Not sent. This draft was changed or deleted elsewhere since it opened, so Mail can’t tell who it goes to in Bcc. Open it again from Drafts.')).toBeTruthy()
-    expect(document.querySelector('form.compose')).not.toBeNull()
+    await press(box, 'Cancel')
+    expect(outbox.items).toHaveLength(0)
+    fireEvent.submit(form())
+    await press(await sheet(), 'Send this version')
+    await waitFor(() => expect(outbox.items).toHaveLength(1))
+    expect(outbox.items[0]!.message.to).toBe('tess@example.org')
+    expect(outbox.items[0]!.message.bcc).toBeUndefined()
   })
+
+  it('changed on another device since it was read, nothing changed here: the latest version opens in its place, and nothing is sent (#347)', async () => {
+    const { form, outbox, app } = await openDraft()
+    opened = { same: false, changed: true, latest: { id: LATEST, thread: `${THREAD}2` } }
+    fireEvent.submit(form())
+    await waitFor(() => expect(Object.values(app.desk.getState().routes ?? {})).toContain(`server-draft:${LATEST}`))
+    expect(app.desk.getState().stack.filter(w => w.startsWith('compose'))).toHaveLength(1)
+    await waitFor(() => expect(within(form()).getByLabelText<HTMLInputElement>('To').value).toBe('kai@example.org'))
+    expect(screen.getByText('Not sent. This draft was changed on another device. Check who it goes to, then send.')).toBeTruthy()
+    expect(outbox.items).toHaveLength(0)
+  })
+
+  it('changed there, and here too: this window stays with its words, the latest version opens beside it, and this one can be sent (#347)', async () => {
+    const { form, outbox, app } = await openDraft()
+    fireEvent.change(within(form()).getByLabelText('To'), { target: { value: 'tess@example.org, ana@example.org' } })
+    opened = { same: false, changed: true, latest: { id: LATEST, thread: `${THREAD}2` } }
+    fireEvent.submit(form())
+    const box = await sheet()
+    expect(within(box).getByText('This draft was changed on another device')).toBeTruthy()
+    // Never the default, nor where the focus starts: Return doesn't send it.
+    expect(within(box).getByRole('button', { name: 'Send this version' }).dataset.intent).toBe('normal')
+    expect(within(box).getByRole('button', { name: 'Open latest version' }).dataset.intent).toBe('default')
+    expect(document.activeElement).not.toBe(within(box).getByRole('button', { name: 'Send this version' }))
+    await press(box, 'Open latest version')
+    await waitFor(() => expect(app.desk.getState().stack.filter(w => w.startsWith('compose'))).toHaveLength(2))
+    expect(outbox.items).toHaveLength(0)
+    const mine = [...document.querySelectorAll<HTMLElement>('form.compose')].find(f => within(f).getByLabelText<HTMLInputElement>('To').value.includes('ana@'))!
+    fireEvent.submit(mine)
+    await press(await sheet(), 'Send this version')
+    await waitFor(() => expect(outbox.items).toHaveLength(1))
+    expect(outbox.items[0]!.message).toMatchObject({ to: 'tess@example.org, ana@example.org', bcc: 'boss@example.com' })
+  })
+
+  it('its server not reached as it is sent: not sent, and said; sent once it answers (#347)', async () => {
+    const { form, outbox } = await openDraft()
+    opened = { status: 502 }
+    fireEvent.submit(form())
+    expect(await screen.findByText('Not sent. Mail couldn’t check whether this draft was changed on another device. Try again in a moment.')).toBeTruthy()
+    expect(outbox.items).toHaveLength(0)
+    opened = { same: true }
+    fireEvent.submit(form())
+    await waitFor(() => expect(outbox.items).toHaveLength(1))
+  })
+
+  it('a kept draft opened from one is asked about too, as the service names it; one begun here isn’t (#347)', async () => {
+    const { form, outbox } = await openKept({ ...keptDraft(''), openedFrom: DRAFT })
+    opened = { same: false, changed: false, latest: null }
+    fireEvent.submit(form())
+    await sheet()
+    expect(asked).toContain(`GET /api/drafts/d-0000000000000001/opened?from=${DRAFT}`)
+    expect(outbox.items).toHaveLength(0)
+    cleanup()
+    asked = []
+    const own = await openKept(keptDraft(''))
+    fireEvent.submit(own.form())
+    await waitFor(() => expect(own.outbox.items).toHaveLength(1))
+    expect(asked.filter(a => a.includes('/opened'))).toEqual([])
+  })
+
   it('closed before its Bcc was read: kept naming it, opened again it reads it, holds Send until then, and sends to them', async () => {
     let answer = () => {}
     bcc = { ...bcc, held: new Promise(r => (answer = r)) }

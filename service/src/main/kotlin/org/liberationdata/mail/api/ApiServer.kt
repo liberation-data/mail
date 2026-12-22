@@ -144,6 +144,9 @@ import java.util.concurrent.TimeUnit
  *   GET /api/messages/<id>/bcc          the Bcc of a draft made elsewhere (#254), read from its server now, as the sync
  *                                       stores none: {bcc: [PersonJson]}. 404: not a draft of an account shown, or gone
  *                                       from its server; 502: its server couldn't be asked
+ *   GET /api/drafts/<id>/opened?from=<message id>  before a draft opened from one made elsewhere is sent: whether that
+ *                                       one is still as it was read (#347): {same, changed, latest: {id, thread} or null}.
+ *                                       404: not of an account shown; 502: its server couldn't be asked
  *   GET /api/pictures/<hash>            a sender's picture (a BIMI logo, made safe: SvgSafety) as image/svg+xml, under a
  *                                       CSP that allows no script and no fetch; a message names its own by `picture`
  *   GET /api/preferences                the settings the service acts on ({ownRepliesRead, name, downloadAttachments,
@@ -288,6 +291,8 @@ data class DraftJson(
      * keeps the two in one window (#260). Not [server]: a page that sent that back would ask for it again.
      */
     val adopt: String? = null,
+    /** Given back only: the draft made elsewhere it was opened from, taken over or not: Compose asks after it before it sends (#347). */
+    val openedFrom: String? = null,
 )
 /** A file to send: its name made safe, its type and `kind` ([FileKind]) as the service found them. */
 data class OutgoingJson(val id: String, val name: String, val type: String, val size: Long, val kind: String)
@@ -847,6 +852,7 @@ class ApiServer(
             if (ex.requestMethod != "GET") return send(ex, 405, mapOf("error" to "GET only"))
             return send(ex, 200, mapOf("drafts" to store.drafts().map { it.json() }))
         }
+        if (rest.endsWith("/opened") && DRAFT_ID.matches(rest.removeSuffix("/opened"))) return opened(ex, rest.removeSuffix("/opened"))
         if (!DRAFT_ID.matches(rest)) return send(ex, 404, mapOf("error" to "no such draft"))
         when (ex.requestMethod) {
             "GET" -> store.draft(rest)?.takeUnless(store::hasGone)?.let { send(ex, 200, it.json()) } ?: send(ex, 404, mapOf("error" to "no such draft"))
@@ -910,6 +916,24 @@ class ApiServer(
         }
     }
 
+    /**
+     * GET /api/drafts/<id>/opened?from=<message id>: before Compose sends draft [id], opened from the draft made elsewhere
+     * `from`, whether that one is still as it was read (#347). `same`; else `changed` (known not to be deleted) and
+     * `latest`, its newer version's message here and its thread, or null. 502 when its server can't be asked now.
+     */
+    private fun opened(ex: HttpExchange, id: String) {
+        if (ex.requestMethod != "GET") return send(ex, 405, mapOf("error" to "GET only"))
+        val from = params(ex.requestURI)["from"]?.take(2048)
+        val account = (store.draft(id)?.adopt ?: from)?.let(Ids::accountOf)?.takeIf { it in shown() } ?: return send(ex, 404, mapOf("error" to "no such draft"))
+        val now = try {
+            accounts?.draftAsOpened(account, id, from) ?: return send(ex, 404, mapOf("error" to "no such draft"))
+        } catch (e: Exception) {
+            log("Couldn't ask whether a draft is as it was opened (${e.javaClass.simpleName})")
+            return send(ex, 502, mapOf("error" to "Mail couldn't ask ${accounts?.serviceOf(account) ?: "the mail server"} just now."))
+        }
+        send(ex, 200, mapOf("same" to now.same, "changed" to now.changed, "latest" to now.latest?.let { id -> store.messages(listOf(id)).firstOrNull() }?.let { mapOf("id" to it.id, "thread" to it.threadId) }))
+    }
+
     /** [given] as the address a message from [account] goes from, lower case; null when it is the account's own, or none is given. */
     private fun otherFrom(account: String, given: String?): String? =
         given?.trim()?.lowercase()?.takeIf { it.isNotEmpty() && it != Ids.emailOf(account).lowercase() }
@@ -918,7 +942,7 @@ class ApiServer(
         id = id, rev = rev, account = account?.let(Ids::emailOf), kind = kind, route = route, threadId = threadId, inReplyTo = inReplyTo,
         to = to, cc = cc, bcc = bcc, subject = subject, html = html, attachments = attachments, sendId = sendId, open = open, modifiedAt = modifiedAt,
         bccFrom = bccFrom ?: adopt.orEmpty(), fromAddress = fromAddress,
-        adopt = adopt?.takeIf { account != null && store.draftCopy(id, account) == null },
+        adopt = adopt?.takeIf { account != null && store.draftCopy(id, account) == null }, openedFrom = adopt,
     )
 
     private fun OutgoingFileNode.json() = OutgoingJson(id, name, type, size, kind.json)

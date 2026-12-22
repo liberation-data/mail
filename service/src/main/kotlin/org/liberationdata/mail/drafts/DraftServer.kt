@@ -82,6 +82,9 @@ interface DraftServer {
     /** The provider id the sync stores the copy [h] under, if it is known. */
     fun storedAs(h: CopyHandle): String?
 
+    /** The provider id the sync stores the draft under that is in copy [h]'s place now, changed elsewhere, if it can be told. */
+    fun changedTo(h: CopyHandle): String? = find(h.messageId)?.let(::storedAs)
+
     /**
      * The message at copy [h]'s own id, for the store, if another app changed it since Mail made it: the server's own
      * draft, once [h] is let go. The sync passed it over as Mail's copy when the change came, and isn't given it again

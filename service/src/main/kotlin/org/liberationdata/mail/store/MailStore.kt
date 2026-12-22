@@ -430,12 +430,22 @@ class MailStore(private val file: Path) : AutoCloseable {
     fun saveDraftIfNewer(d: DraftNode): DraftNode = transaction {
         val kept = draft(d.id)
         val pressedAt = if (d.sendId == null) null else if (kept?.sendId == d.sendId) kept.pressedAt else if (kept != null || d.rev == 1L) System.currentTimeMillis() else null
+        val left = if (kept == null) draftTombstone(d.id) else null
         if (kept != null && d.rev <= kept.rev) kept
-        else d.copy(adopt = kept?.adopt ?: d.adopt ?: draftTombstone(d.id)?.adopt, bccFrom = d.bccFrom ?: kept?.bccFrom, pressedAt = pressedAt).noting(kept?.takeIf { it.inReplyTo == d.inReplyTo }?.answered() ?: d.inReplyTo?.let(::whenItLeft)).also {
+        else d.copy(adopt = kept?.adopt ?: d.adopt ?: left?.adopt, adopted = kept?.adopted ?: left?.adopted, changedTo = kept?.changedTo ?: left?.changedTo, bccFrom = d.bccFrom ?: kept?.bccFrom, pressedAt = pressedAt).noting(kept?.takeIf { it.inReplyTo == d.inReplyTo }?.answered() ?: d.inReplyTo?.let(::whenItLeft)).also {
             gom.save(it, nullPolicy = NullPolicy.CLEAR)
             named(it.attachments)
             exec("MATCH (g:DraftTombstone {id: \$id, reason: \$why}) DETACH DELETE g", mapOf("id" to d.id, "why" to DraftTombstoneNode.DISCARDED))
         }
+    }
+
+    /**
+     * Notes what became of the draft made elsewhere that draft [id] took over ([DraftNode.adopted], [DraftNode.changedTo]):
+     * on its tombstone once it is discarded, for an Undo. What was noted as changed or gone stays so.
+     */
+    fun noteAdopted(id: String, what: String, changedTo: String? = null): Unit = transaction {
+        draft(id)?.let { if (it.adopted == null || it.adopted == DraftNode.TAKEN) gom.save(it.copy(adopted = what, changedTo = changedTo), nullPolicy = NullPolicy.CLEAR) }
+            ?: draftTombstone(id)?.let { if (it.adopted == null || it.adopted == DraftNode.TAKEN) gom.save(it.copy(adopted = what, changedTo = changedTo), nullPolicy = NullPolicy.CLEAR) }
     }
 
     /** [account]'s copy of draft [id] (#43), if there is one. */
@@ -510,6 +520,7 @@ class MailStore(private val file: Path) : AutoCloseable {
             DraftTombstoneNode(
                 id = id, rev = maxOf(rev, kept?.rev ?: 0, before?.rev ?: 0), reason = if (sent) DraftTombstoneNode.SENT else DraftTombstoneNode.DISCARDED,
                 at = at, sentElsewhere = before?.sentElsewhere, adopt = kept?.adopt ?: before?.adopt,
+                adopted = if (kept != null) kept.adopted else before?.adopted, changedTo = if (kept != null) kept.changedTo else before?.changedTo,
             ),
         )
         kept != null

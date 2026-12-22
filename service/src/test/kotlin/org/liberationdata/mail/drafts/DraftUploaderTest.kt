@@ -16,6 +16,8 @@ import java.nio.file.Files
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -760,6 +762,88 @@ class DraftUploaderTest {
         uploader.round()
         assertEquals("m-new", copy()!!.serverMessage)
         assertTrue(store.threads(acct, Place.DRAFTS, 10, null).isEmpty())
+    }
+
+    // ---- before a send: is the draft made elsewhere still as it was opened (#347)? ----------------------------------
+
+    /** A draft made elsewhere, as the sync stored it, on the server as `w1`. */
+    private fun elsewheres(): MessageNode {
+        val made = GmailMessage("w1", "gt-w1", listOf("DRAFT"), "s", 1000, 100, "text/plain", mapOf("from" to "me@example.com", "to" to "tess@example.com", "subject" to "From the web", "message-id" to "<w1@example.com>"))
+        store.saveFetched(acct, listOf(Mapping.parse(acct, made)))
+        copies["w1"] = "Message-ID: <w1@example.com>"
+        adoptAs = CopyHandle("w1", null, "<w1@example.com>")
+        return store.messagesOf(listOf(store.threads(acct, Place.DRAFTS, 10, null).single().id)).single().also { store.readForTest(it, acct) }
+    }
+
+    private fun opened(m: MessageNode, rev: Long = 1) = store.saveDraftIfNewer(DraftNode(id = id, rev = rev, account = acct, kind = "new", route = "new", to = "tess@example.com", html = "<p>v$rev</p>", open = true, modifiedAt = now, adopt = m.id, bccFrom = ""))
+
+    @Test
+    fun `asked before a send, a draft made elsewhere not taken over yet is as opened only while its server has it so (#347)`() {
+        val m = elsewheres()
+        assertTrue(uploader.asOpened(id, m.id).same)
+        adoptAs = null
+        copies.clear()
+        assertEquals(DraftUploader.Opened(false), uploader.asOpened(id, m.id))
+        // Not kept, and its message gone from here (the sync put its newer version in its place): not the one opened.
+        store.deleteMessages(listOf(m.id))
+        assertEquals(DraftUploader.Opened(false), uploader.asOpened(id, m.id))
+        // One not opened from another is nothing to ask about.
+        assertTrue(uploader.asOpened(id, null).same)
+    }
+
+    @Test
+    fun `asked before a send, one taken over is as opened though Mail changed it, and not once another device did (#347)`() = changedThere(byUploader = false)
+
+    @Test
+    fun `one taken over and changed on another device, found by the uploader, is said though it has a copy of its own since (#347)`() = changedThere(byUploader = true)
+
+    private fun changedThere(byUploader: Boolean) {
+        val m = elsewheres()
+        fun kept(rev: Long) {
+            opened(m, rev)
+            now += 60_000
+            uploader.round()
+        }
+        kept(1)
+        assertEquals(DraftNode.TAKEN, store.draft(id)!!.adopted)
+        assertTrue(uploader.asOpened(id, m.id).same)
+        // Mail's own change to it is none.
+        kept(2)
+        assertTrue(uploader.asOpened(id, m.id).same)
+        copies.clear()
+        goneAs = CopyState.CHANGED
+        if (byUploader) {
+            kept(3)
+            assertTrue(copy()!!.serverId in copies)
+        }
+        repeat(2) { assertEquals(false to true, uploader.asOpened(id, m.id).let { it.same to it.changed }) }
+        // A save says nothing of it, and a Discard undone keeps it.
+        opened(m, 4)
+        store.removeDraft(id, DraftTombstoneNode.DISCARDED)
+        opened(m, 5)
+        assertFalse(uploader.asOpened(id, m.id).same)
+    }
+
+    @Test
+    fun `given files, a draft taken over whose copy Mail removed is as opened still (#347)`() {
+        val m = elsewheres()
+        opened(m)
+        now += 60_000
+        uploader.round()
+        store.saveDraftIfNewer(store.draft(id)!!.copy(rev = 2, attachments = listOf("f1")))
+        uploader.round()
+        assertFalse("w1" in copies)
+        assertTrue(uploader.asOpened(id, m.id).same)
+    }
+
+    @Test
+    fun `asked before a send with its server not reached, it throws (#347)`() {
+        val m = elsewheres()
+        whileAsked = { throw IOException("offline") }
+        opened(m)
+        now += 60_000
+        uploader.round()
+        assertFailsWith<IOException> { uploader.asOpened(id, m.id) }
     }
 }
 

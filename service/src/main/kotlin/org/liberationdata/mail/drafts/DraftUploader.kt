@@ -267,6 +267,7 @@ class DraftUploader(
         }
         // Newer here, but saying what was sent there (a Discard undone before it could be looked for): nothing changed here.
         if (state == CopyState.SENT && !d.open && c!!.says == d.says()) return finishedElsewhere(c, sent = true)
+        if (h != null) noteAdopted(d, h, state!!)
         // None yet; or changed, sent or missing elsewhere, and changed here since: both are kept. The server's stays as
         // it is, and this one is a new copy.
         create(d, c, Outgoing.draftMessageId(email), theirs = h?.takeIf { state == CopyState.CHANGED }?.let(server::changed))
@@ -300,6 +301,53 @@ class DraftUploader(
         store.deleteMessages(store.heldAs(account, listOf(pid)), forget)
     }
 
+    /** [d]'s copy [h], the draft it took from another app, found as [state]: changed or gone there since, it is noted (#347). */
+    private fun noteAdopted(d: DraftNode, h: CopyHandle, state: CopyState) {
+        if (d.adopted != DraftNode.TAKEN) return
+        when (state) {
+            CopyState.SAME -> Unit
+            CopyState.CHANGED -> store.noteAdopted(d.id, DraftNode.CHANGED, server.changedTo(h))
+            CopyState.SENT, CopyState.MISSING -> store.noteAdopted(d.id, DraftNode.GONE)
+        }
+    }
+
+    /**
+     * Whether the draft made elsewhere that draft [id] was opened from is still the version Compose read (#347), asked of
+     * the server now: [opened] is its message's store id, for a draft not kept yet. Throws when the server can't be asked.
+     * Mail's own changes to it, once taken over, are no change.
+     */
+    fun asOpened(id: String, opened: String?): Opened {
+        if (stopped || refused || !lock.tryLock(LOOK_WAIT_MILLIS, TimeUnit.MILLISECONDS)) throw java.io.IOException("the drafts are busy")
+        try {
+            val c = store.draftCopy(id, account)
+            val h = c?.handle()?.takeIf { it.id != null }
+            if (h != null) store.draft(id)?.let { noteAdopted(it, h, server.state(h)) }
+            val d = store.draft(id)
+            when (d?.adopted) {
+                DraftNode.TAKEN -> return Opened.SAME
+                DraftNode.CHANGED, DraftNode.GONE -> return Opened(false, d.adopted == DraftNode.CHANGED, d.changedTo?.let { store.heldAs(account, listOf(it)).firstOrNull() })
+            }
+            val from = d?.adopt ?: opened ?: return Opened.SAME
+            val m = store.messages(listOf(from)).firstOrNull()?.takeIf { it.account == account }
+            if (m != null && server.adopt(m) != null) return Opened.SAME
+            // Taken before that was noted: its message went from here as it was.
+            if (m == null && c != null && d?.adopted == null) return Opened.SAME
+            // Its newer version, if the sync has brought it: an Outlook draft keeps its id, others may keep their Message-ID.
+            val now = m?.messageId?.let { server.find(it) }
+            val latest = now?.let(server::storedAs)?.let { store.heldAs(account, listOf(it)) }.orEmpty().firstOrNull { it != from }
+            return Opened(false, now != null, latest)
+        } finally {
+            lock.unlock()
+        }
+    }
+
+    /** [same]: as Compose read it. Else [changed] when it is known to be changed, not deleted; [latest], the newer version's message here, if known. */
+    data class Opened(val same: Boolean, val changed: Boolean = false, val latest: String? = null) {
+        companion object {
+            val SAME = Opened(true)
+        }
+    }
+
     /** Removes draft [id]'s copy, the draft gone, going from another account, or with files now. An Undo meanwhile makes a new one. */
     private fun remove(id: String): Unit = lock.withLock {
         val c = store.draftCopy(id, account) ?: return
@@ -307,6 +355,8 @@ class DraftUploader(
         noteIfSent(c)
         // Undone, or signed out of, while it was asked.
         if (copied(id) != null || store.draftCopy(id, account) != c) return
+        // Going from another account or with files now, still in a window: Compose is to know if it was changed there.
+        store.draft(id)?.let { d -> if (d.adopted == DraftNode.TAKEN) c.handle()?.takeIf { it.id != null }?.let { noteAdopted(d, it, server.state(it)) } }
         // Left there if it was changed elsewhere: the server's own draft from now on.
         val theirs = c.handle()?.let { server.remove(it); server.changed(it) }
         store.transaction {
@@ -370,6 +420,7 @@ class DraftUploader(
             val none = DraftCopyNode(DraftCopyNode.idOf(id, account), id, account)
             val ours = m != null && h != null && copyHoldsAll(m, now)
             store.saveDraftCopy(if (ours) none.copy(messageId = h!!.messageId, serverId = h.id, serverMessage = h.message) else none)
+            store.noteAdopted(id, if (ours) DraftNode.TAKEN else DraftNode.LEFT)
             ours
         }
         // Now this computer's draft: listed once, as it. Not adopted, it stays the server's draft, listed.
@@ -437,7 +488,10 @@ class DraftUploader(
                     val h = c.handle()?.takeIf { it.id != null } ?: return@withLock
                     when (server.state(h)) {
                         CopyState.SAME -> Unit
-                        CopyState.CHANGED -> finishedElsewhere(c, sent = false, theirs = server.changed(h))
+                        CopyState.CHANGED -> {
+                            mine(c.draftId)?.let { noteAdopted(it, h, CopyState.CHANGED) }
+                            finishedElsewhere(c, sent = false, theirs = server.changed(h))
+                        }
                         CopyState.SENT -> finishedElsewhere(c, sent = true)
                         CopyState.MISSING -> if (store.updateDraftCopy(c) { it.unlinked() }) {
                             log("Drafts: draft ${c.draftId}'s copy isn't in the account's Drafts where Mail left it, and nothing says it was sent or changed there, so it is kept here")

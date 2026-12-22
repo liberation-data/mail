@@ -394,6 +394,14 @@ data class DraftNode(
      */
     val adopt: String? = null,
     /**
+     * What became of [adopt] once the uploader looked at it (#347): [TAKEN], this draft's copy since; [CHANGED] or [GONE]
+     * on another device after that, which Compose says before this one is sent; or [LEFT], not taken, a draft of its own
+     * there. Null until then, and on a draft kept before this was noted. The service's own, never the page's.
+     */
+    val adopted: String? = null,
+    /** [CHANGED]: the provider id its newer version had then, if known. */
+    val changedTo: String? = null,
+    /**
      * The draft made elsewhere, by its message's store id, whose Bcc Compose hasn't read into this one yet (#254): the
      * sync stores none, so Compose reads it as this draft opens again, and the uploader doesn't adopt until it has. ""
      * once read, or none to read; null on a draft kept before #254, whose [adopt] is read in its place (#257).
@@ -415,6 +423,13 @@ data class DraftNode(
     /** The address it goes from when that isn't [account]'s own (#275): see [org.liberationdata.mail.gmail.SendRequest.fromAddress]. */
     val fromAddress: String? = null,
 ) {
+    companion object {
+        const val TAKEN = "taken"
+        const val LEFT = "left"
+        const val CHANGED = "changed"
+        const val GONE = "gone"
+    }
+
     /** [SendNode.digestOf] what it says, as the message [sendId], from [from] if it names no account. */
     fun sendDigest(sendId: String, from: String) = SendNode.digestOf(sendId, account ?: from, to, cc, subject, html, attachments, bcc, fromAddress)
 
@@ -497,8 +512,10 @@ data class DraftTombstoneNode(
      * if it says something else, or the message could be sent a second time.
      */
     val sentElsewhere: String? = null,
-    /** The draft's [DraftNode.adopt], for an Undo. */
+    /** The draft's [DraftNode.adopt], and what became of it ([DraftNode.adopted], [DraftNode.changedTo]), for an Undo. */
     val adopt: String? = null,
+    val adopted: String? = null,
+    val changedTo: String? = null,
 ) {
     companion object {
         const val SENT = "sent"
