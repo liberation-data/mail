@@ -1,5 +1,6 @@
 package org.liberationdata.mail.api
 
+import org.liberationdata.mail.aside
 import org.liberationdata.mail.accounts.AccountRun
 import org.liberationdata.mail.gmail.GmailClient
 import org.liberationdata.mail.gmail.GmailMessage
@@ -21,7 +22,6 @@ import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
 import java.nio.file.Files
-import java.util.concurrent.CompletableFuture
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -63,7 +63,7 @@ class FirstPagesTest {
     fun `with no window asking, the work goes on after the fallback, and a stop ends the wait at once`() {
         var now = 0L
         val lone = FirstPages(fallbackMillis = 1_000, clock = { now })
-        val waiting = CompletableFuture.supplyAsync { lone.await() }
+        val waiting = aside { lone.await() }
         Thread.sleep(300)
         assertFalse(waiting.isDone, "waits while no page has been asked for")
         now = 1_000

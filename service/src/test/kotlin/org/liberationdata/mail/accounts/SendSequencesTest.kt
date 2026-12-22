@@ -1,5 +1,6 @@
 package org.liberationdata.mail.accounts
 
+import org.liberationdata.mail.aside
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import com.fasterxml.jackson.module.kotlin.readValue
 import com.icegreen.greenmail.util.GreenMail
@@ -347,7 +348,7 @@ class SendSequencesTest {
             if (server.slow) {
                 arrived = CountDownLatch(1)
                 letGo = CountDownLatch(1)
-                val answer = CompletableFuture.supplyAsync { runCatching { service.call("POST", "/api/send", body) } }
+                val answer = aside { runCatching { service.call("POST", "/api/send", body) } }
                 while (!arrived.await(5, TimeUnit.MILLISECONDS)) if (answer.isDone) { next = Server.TAKES; return hear(m, answer.get().getOrThrow()) }
                 going = answer
                 goes = m
@@ -358,7 +359,7 @@ class SendSequencesTest {
             if (server == Server.DISK_FULL) atFull()
             val handedBefore = handed.size
             // Asked for again while the first try is still going, or beside another message's that is.
-            val answer = if (!whileGoing) service.call("POST", "/api/send", body) else CompletableFuture.supplyAsync { service.call("POST", "/api/send", body) }.let {
+            val answer = if (!whileGoing) service.call("POST", "/api/send", body) else aside { service.call("POST", "/api/send", body) }.let {
                 Thread.sleep(40)
                 finish()
                 it.get()

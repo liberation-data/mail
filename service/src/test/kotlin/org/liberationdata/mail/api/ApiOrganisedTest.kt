@@ -1,5 +1,6 @@
 package org.liberationdata.mail.api
 
+import org.liberationdata.mail.aside
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import com.fasterxml.jackson.module.kotlin.readValue
 import org.liberationdata.mail.accounts.KeyringNotOpenException
@@ -40,7 +41,6 @@ import java.time.Instant
 import java.time.ZoneId
 import java.util.Base64
 import java.util.Collections
-import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlin.test.AfterTest
@@ -750,9 +750,9 @@ class ApiOrganisedTest {
         refuse = { if (tries.incrementAndGet() == 1) { going.countDown(); go.await(20, TimeUnit.SECONDS); true } else false }
         // The second is lost once the first has been forgotten.
         lose = { waitFor { store.eventTries(eventId).isEmpty() }; true }
-        val first = CompletableFuture.supplyAsync { invite(sendId) }
+        val first = aside { invite(sendId) }
         assertTrue(going.await(20, TimeUnit.SECONDS))
-        val second = CompletableFuture.supplyAsync { invite(sendId, extra = ""","retry":true""") }
+        val second = aside { invite(sendId, extra = ""","retry":true""") }
         Thread.sleep(300)
         go.countDown()
         assertNull(first.get(30, TimeUnit.SECONDS).second["uncertain"])
@@ -767,7 +767,7 @@ class ApiOrganisedTest {
         val going = CountDownLatch(1)
         val go = CountDownLatch(1)
         refuse = { if (read(it).sequence == 0L) { going.countDown(); go.await(20, TimeUnit.SECONDS) }; false }
-        val first = CompletableFuture.supplyAsync { invite(sendId) }
+        val first = aside { invite(sendId) }
         try {
             assertTrue(going.await(20, TimeUnit.SECONDS))
             assertEquals(200, invite(sendId, to = "sushila.rao@example.com", event = meeting.replace("Room 4", "Room 5"), extra = ""","retry":true""").first)
@@ -916,7 +916,7 @@ class ApiOrganisedTest {
         val going = CountDownLatch(1)
         val go = CountDownLatch(1)
         refuse = { if (it.calendarMethod == "CANCEL") { going.countDown(); go.await(20, TimeUnit.SECONDS) }; false }
-        val cancelled = CompletableFuture.supplyAsync { cancel("atonce-0000000-2", eventId, 0) }
+        val cancelled = aside { cancel("atonce-0000000-2", eventId, 0) }
         try {
             assertTrue(going.await(20, TimeUnit.SECONDS))
             assertEquals(400 to "Another change of this invitation is being sent, so this one wasn't. Try again in a moment.",
