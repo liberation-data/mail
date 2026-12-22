@@ -1372,7 +1372,8 @@ img.quicklook-picture.photo {
   gap: var(--desk-space-3);
   align-items: center;
   padding: var(--desk-space-2) var(--desk-space-4);
-  background: color-mix(in srgb, var(--desk-page, var(--desk-surface)) 85%, transparent);
+  /* On the header band in light, as the list's and the reader's bars it stands in for (desk#391); dark's as before. */
+  background: linear-gradient(var(--desk-band) 0 0), color-mix(in srgb, var(--desk-page, var(--desk-surface)) 85%, transparent);
   backdrop-filter: blur(12px);
   border-block-end: 1px solid var(--desk-rule);
 }

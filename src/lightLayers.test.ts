@@ -24,6 +24,10 @@ describe('light’s layers', () => {
     expect(rule('.list-head')).toMatch(/background: var\(--desk-band\);/)
   })
 
+  it('puts Media’s bar on the band too, as the list’s and the reader’s it stands in for, over dark’s own', () => {
+    expect(rule('.gallery-head')).toMatch(/background: linear-gradient\(var\(--desk-band\) 0 0\), color-mix\(/)
+  })
+
   it('draws a message as a white card raised off the recess', () => {
     const card = rule('.message')
     expect(card).toMatch(/background: var\(--desk-surface\);/)
