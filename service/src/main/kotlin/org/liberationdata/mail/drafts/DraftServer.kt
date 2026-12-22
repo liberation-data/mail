@@ -48,7 +48,7 @@ class CopyMessage(val mail: WrittenMail, val threadId: String?) {
 /** The account's sign-in was turned down (or withdrawn): nothing more is uploaded until it is signed in to again. */
 class DraftSignInRefused(message: String) : Exception(message)
 
-/** The server won't take a copy as large as this one, with its files: not tried again until the draft changes. */
+/** The server won't take a copy as large as this one, with its files: not tried again with the same files while Mail runs. */
 class CopyTooLarge : Exception("too large")
 
 /** The account has no Drafts folder Mail can find: its drafts stay on this computer only. */
