@@ -130,7 +130,9 @@ class Organised(
         val id = OrganisedEventNode.idOf(account, planned.uid)
         val kept = asked.change?.let { changing(asked, it) } ?: store.organisedEvent(id)?.also { stillAsked(it, asked, null) }
         val tries = store.eventTries(id)
-        val said = JSON.writeValueAsString(mapOf("to" to asked.to, "event" to e))
+        // The guests as read, not as typed: a comma or a space more, or another order, is no change to send anyone.
+        val guests = planned.guests.map { listOf(Invites.normal(it.email), it.name) }.sortedBy { it.first() }
+        val said = JSON.writeValueAsString(mapOf("to" to guests, "event" to e))
         again(asked, tries, said)?.let { return it }
         val next = update(asked, planned.copy(sequence = above(kept, tries)), kept, unsettled(kept, tries), account)
         return fresh(asked, next, kept, tries, said)

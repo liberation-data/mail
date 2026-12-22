@@ -518,6 +518,34 @@ class ApiOrganisedTest {
     }
 
     @Test
+    fun `asked again with Guests only typed another way - the same version, never an update that changes nothing (#301)`() {
+        val sendId = "retyped-000000-1"
+        assertEquals(200, invite(sendId).first)
+        val (status, body) = invite(sendId, to = "Bo@example.net,  Sushila Rao <sushila.rao@example.com>, ", extra = ""","retry":true""")
+        assertEquals(200 to true, status to body["already"], body.toString())
+        assertEquals(1, sent.size)
+        // A name given is a change: the guests' calendars show it.
+        assertEquals(200, invite(sendId, to = "Sushila Rao <sushila.rao@example.com>, Bo <bo@example.net>", extra = ""","retry":true""").first)
+        assertEquals(listOf(0L, 1L), sent.map { read(it.second).sequence })
+    }
+
+    @Test
+    fun `a change that went and couldn't be kept - the next one is above it still, and the guest only it had is told (#301)`() {
+        val sendId = "unkept-0000000-1"
+        assertEquals(200, invite(sendId).first)
+        val eventId = OrganisedEventNode.idOf(acct, "$sendId@example.org")
+        // The disk fills as it goes.
+        refuse = { diskFull(dir, true); false }
+        assertEquals(200, change("unkept-0000000-2", eventId, 0, "sushila.rao@example.com, bo@example.net, kai@example.com").first)
+        refuse = { false }
+        diskFull(dir, false)
+        assertEquals(0L, store.organisedEvent(eventId)!!.sequence)
+        assertEquals(200, change("unkept-0000000-3", eventId, 0, "sushila.rao@example.com, bo@example.net").first)
+        assertEquals(listOf("REQUEST" to 0L, "REQUEST" to 1L, "REQUEST" to 2L, "CANCEL" to 2L), sent.map { it.second.calendarMethod to read(it.second).sequence })
+        assertEquals("kai@example.com", sent.last().second.to)
+    }
+
+    @Test
     fun `a change that may have gone, abandoned - the next one is above it, and the guest only it had is told (#301)`() {
         val sendId = "abandon-000000-1"
         assertEquals(200, invite(sendId).first)
