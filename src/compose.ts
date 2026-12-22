@@ -138,7 +138,7 @@ export const forwardRoute = (route: string, m: Pick<Message, 'id' | 'messageId'>
 /** A forward's or reply's [route], saying that its draft hasn't the forwarded or quoted text: a quote among what was typed isn't it. A `+`, which [forwardRoute] encodes in an id. */
 export const withoutText = (route: string): string => route.replace(/^(forward|replyAll|reply)(?:=([^@:+]*)\+?)?(?=[@:])/, (_, kind: string, message = '') => `${kind}=${message}+`)
 
-/** A reply's [route] once the text it quotes is in it: as it was first opened, naming no message. */
+/** A reply's [route] once the text it quotes is in it: as a new reply's, naming no message. */
 export const quotedRoute = (route: string): string => route.replace(/^(replyAll|reply)=[^@:]*/, '$1')
 
 /**

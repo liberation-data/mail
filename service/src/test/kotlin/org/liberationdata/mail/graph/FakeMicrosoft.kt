@@ -146,6 +146,8 @@ class FakeMicrosoft(val email: String = "ada@example.org", val name: String? = "
     @Volatile var onLaterPage: (offset: Int) -> Unit = {}
     /** Called as each delta page has been read, before it is answered. */
     @Volatile var beforeAnswer: (offset: Int) -> Unit = {}
+    /** Called as each message asked for by itself (its id) has been read, before it is answered. */
+    @Volatile var afterRead: (id: String) -> Unit = {}
     /** Called as each write (its method and path) has been made, before it is answered: where a sync can come between. */
     @Volatile var afterWrite: (method: String, path: String) -> Unit = { _, _ -> }
 
@@ -275,7 +277,9 @@ class FakeMicrosoft(val email: String = "ada@example.org", val name: String? = "
             // Only the fields asked for, as Graph gives them: a look that leaves one out doesn't see it.
             parts.size == 3 && parts[1] == "messages" -> messages[parts[2]]?.let { m ->
                 val select = q["\$select"]?.split(',')?.toSet()
-                send(ex, 200, fields(m).let { all -> if (select == null) all else all.filterKeys { it == "id" || it in select } })
+                val read = fields(m).let { all -> if (select == null) all else all.filterKeys { it == "id" || it in select } }
+                afterRead(m.id)
+                send(ex, 200, read)
             } ?: send(ex, 404, error("ErrorItemNotFound"))
             parts.size == 4 && parts[1] == "messages" && parts[3] == "\$value" -> {
                 val m = messages[parts[2]] ?: return send(ex, 404, error("ErrorItemNotFound"))

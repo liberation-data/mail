@@ -342,6 +342,26 @@ class GraphSyncTest {
     }
 
     @Test
+    fun `many messages asked for by themselves are stored a hundred at a time, so a stop partway keeps what was read (#369)`() {
+        val quick = GraphClient(token, limiter = org.liberationdata.mail.gmail.RateLimiter(10_000.0), base = ms.base, log = {})
+        for (i in 1..101) ms.deliver(msg("m$i"))
+        GraphSync(quick, store, email, log = {}).run()
+        assertEquals(101, held().size)
+        // All moved to a folder Mail doesn't sync; signed out (or Mail quit) as the last of them is asked for.
+        for (i in 1..101) ms.move("m$i", "F-ELSEWHERE")
+        var asked = 0
+        var stopped = false
+        ms.afterRead = { if (++asked == 101) stopped = true }
+        assertFailsWith<org.liberationdata.mail.sync.SyncStoppedException> { GraphSync(quick, store, email, log = {}, stop = { stopped }).run() }
+        assertEquals(1, held().size)
+        // The page is given again to the next round, which asks only for the one left.
+        ms.afterRead = { asked++ }
+        GraphSync(quick, store, email, log = {}).run()
+        assertEquals(emptySet(), held())
+        assertEquals(102, asked)
+    }
+
+    @Test
     fun `new mail during a long first listing comes in at each look, not only at its end`() {
         for (i in 1..9) ms.deliver(msg("a$i", "F-ARCHIVE"))
         ms.deliver(msg("m1"))
