@@ -1,11 +1,11 @@
-import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
+import { contrast, deskCap, deskToken, holdLightness, mailAccent, mailCss } from './contrastTesting'
 
 /* #306: light reads in layers, on Desk's roles (desk#391): the mailboxes and the space behind the message cards on the
    recessed ground, the buttons and the titles on the header band, the cards and the list white in front. Desk makes the
    band and the recess see-through in dark, so each sits over what Mail drew there before, which dark keeps. */
 
-const css = readFileSync(new URL('./mail.css', import.meta.url), 'utf8')
+const css = mailCss
 const rule = (selector: string) => {
   const at = css.indexOf(`\n${selector} {`)
   expect(at, selector).toBeGreaterThan(-1)
@@ -33,5 +33,18 @@ describe('light’s layers', () => {
 
   it('keeps the title’s room inside the band, not as a margin that would show the recess above it', () => {
     expect(rule('.reader-head h1')).toMatch(/margin: 0 0 /)
+  })
+})
+
+describe('links on light’s layers', () => {
+  it('are Desk’s link colour, never the raw accent', () => {
+    expect(rule('.link')).toMatch(/color: var\(--desk-link\);/)
+  })
+
+  it('read at 4.5:1 or more on the white list, the band and the recess', () => {
+    const link = holdLightness(mailAccent(), deskCap('desk-link'))
+    for (const ground of [deskToken('surface'), deskToken('band'), deskToken('recess')]) {
+      expect(contrast(link, ground)).toBeGreaterThanOrEqual(4.5)
+    }
   })
 })

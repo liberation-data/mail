@@ -366,7 +366,8 @@ textarea {
   border: 0;
   padding: 0;
   background: none;
-  color: var(--desk-accent);
+  /* Desk's link: the accent held dark enough for 4.5:1 on white, the band and the recess, lightened in dark (desk#391). */
+  color: var(--desk-link);
   cursor: pointer;
   text-align: start;
 }
