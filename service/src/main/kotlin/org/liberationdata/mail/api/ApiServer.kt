@@ -276,6 +276,8 @@ data class DraftJson(
      * Given back so Compose reads it as the draft opens again: a draft kept before #254 gives its [DraftNode.adopt] (#257).
      */
     val bccFrom: String? = null,
+    /** The address it goes from when that isn't its account's own (#275), null for the account's. */
+    val fromAddress: String? = null,
     /**
      * Given back only (a save's is ignored): the draft made elsewhere the service is still to adopt for this one
      * ([DraftNode.adopt], while the uploader has made no copy of it: neither adopted nor found it couldn't), so Compose
@@ -857,7 +859,7 @@ class ApiServer(
                     id = rest, rev = given.rev, account = account, kind = given.kind, route = given.route.take(2048), threadId = given.threadId,
                     inReplyTo = given.inReplyTo, to = given.to, cc = given.cc, bcc = given.bcc, subject = given.subject, html = given.html,
                     attachments = given.attachments, sendId = given.sendId, open = given.open, modifiedAt = System.currentTimeMillis(), adopt = adopt,
-                    bccFrom = given.bccFrom?.take(2048),
+                    bccFrom = given.bccFrom?.take(2048), fromAddress = account?.let { otherFrom(it, given.fromAddress?.take(320)) },
                 )
                 // An Undo: sent on another device meanwhile, it must not come back to be sent again.
                 if (account != null && store.draftTombstone(rest)?.let { it.reason == DraftTombstoneNode.DISCARDED && given.rev > it.rev } == true) accounts?.lookForSentDraft(account, rest)
@@ -887,10 +889,14 @@ class ApiServer(
         }
     }
 
+    /** [given] as the address a message from [account] goes from, lower case; null when it is the account's own, or none is given. */
+    private fun otherFrom(account: String, given: String?): String? =
+        given?.trim()?.lowercase()?.takeIf { it.isNotEmpty() && it != Ids.emailOf(account).lowercase() }
+
     private fun DraftNode.json() = DraftJson(
         id = id, rev = rev, account = account?.let(Ids::emailOf), kind = kind, route = route, threadId = threadId, inReplyTo = inReplyTo,
         to = to, cc = cc, bcc = bcc, subject = subject, html = html, attachments = attachments, sendId = sendId, open = open, modifiedAt = modifiedAt,
-        bccFrom = bccFrom ?: adopt.orEmpty(),
+        bccFrom = bccFrom ?: adopt.orEmpty(), fromAddress = fromAddress,
         adopt = adopt?.takeIf { account != null && store.draftCopy(id, account) == null },
     )
 
@@ -1029,17 +1035,21 @@ class ApiServer(
                 return send(ex, 400, mapOf("error" to e.message))
             }
         }
-        val request = answering?.first ?: inviting?.send ?: asked
-        if (request.sendId == null) return send(ex, 400, mapOf("error" to "Not a message Mail can send."))
+        val given = answering?.first ?: inviting?.send?.copy(fromAddress = null) ?: asked
+        val sendId = given.sendId ?: return send(ex, 400, mapOf("error" to "Not a message Mail can send."))
         // From the account asked for; a reply from the account its message is in; else the first.
         val shown = shown()
-        val account = request.account?.let(::accountByAddress)
-            ?: request.inReplyTo?.let(Ids::accountOf)
+        val account = given.account?.let(::accountByAddress)
+            ?: given.inReplyTo?.let(Ids::accountOf)
             ?: shown.firstOrNull()
             ?: return send(ex, 503, mapOf("error" to "Mail isn't signed in to any account."))
+        val request = given.copy(fromAddress = otherFrom(account, given.fromAddress))
         // Nothing goes now; but an earlier try may have, and isn't said not to.
         fun notNow(status: Int, why: String) = send(ex, status, mapOf("error" to why) + if (inviting?.edited == true || accounts?.mayHaveGone(account, request) == true) mapOf("uncertain" to true) else emptyMap())
         if (account !in shown) return notNow(400, "Mail isn't signed in to ${Ids.emailOf(account)}.")
+        request.fromAddress?.takeIf { it !in accounts?.sendsFrom(account).orEmpty() }?.let {
+            return notNow(400, "${Ids.emailOf(account)} doesn’t have $it as another address to send from now. Choose another in From.")
+        }
         val service = accounts?.serviceOf(account) ?: "Gmail"
         // Nor is this a try: the window keeps it as it is, and sends it once the keyring is open.
         fun locked(e: KeyringNotOpenException) = send(ex, 503, mapOf("error" to e.message, "locked" to true, "keyring" to e.state.json))
@@ -1112,7 +1122,7 @@ class ApiServer(
             // knows it has gone, and removes it once it can (MailStore.hasGone). Mail stopped before that, it comes back at the
             // next start, its send then a retry, looked for before it is sent again.
             request.draft?.let { draft ->
-                runCatching { store.removeSent(draft, SendNode(SendNode.idOf(account, request.sendId), account, request.sendId, SendNode.FILED, draft, sent.id, System.currentTimeMillis(), request.digest(account))) }
+                runCatching { store.removeSent(draft, SendNode(SendNode.idOf(account, sendId), account, sendId, SendNode.FILED, draft, sent.id, System.currentTimeMillis(), request.digest(account))) }
                 // A copy still in the account's Drafts (IMAP's; Gmail's drafts.send removed its own) goes now (#43).
                 accounts?.draftsChanged()
             }

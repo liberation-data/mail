@@ -42,6 +42,8 @@ export interface Draft {
   readonly rev: number
   /** The address it goes from; null when none is chosen yet. */
   readonly account: string | null
+  /** The address it says it is from, when not its account's own (#275); null or absent: the account's. */
+  readonly fromAddress?: string | null
   readonly kind: ComposeMode
   /** Compose's route when it was opened ("reply:<thread>"), so it opens again as the same reply or forward. */
   readonly route: string
@@ -278,7 +280,7 @@ export function isDraft(v: unknown): v is Draft {
     isStringOrNull(d.inReplyTo) && isString(d.to) && isString(d.cc) && isString(d.bcc) && isString(d.subject) &&
     isString(d.html) && Array.isArray(d.attachments) && d.attachments.every(isString) && isStringOrNull(d.sendId) &&
     typeof d.open === 'boolean' && Number.isFinite(d.modifiedAt) && (d.server === undefined || isStringOrNull(d.server)) &&
-    (d.bccFrom === undefined || isStringOrNull(d.bccFrom)) && (d.adopt === undefined || isStringOrNull(d.adopt))
+    (d.fromAddress === undefined || isStringOrNull(d.fromAddress)) && (d.bccFrom === undefined || isStringOrNull(d.bccFrom)) && (d.adopt === undefined || isStringOrNull(d.adopt))
   )
 }
 
@@ -288,7 +290,7 @@ export const isBlank = (d: Pick<Draft, 'to' | 'cc' | 'bcc' | 'subject' | 'html' 
 
 /** Whether two versions of a draft say the same: every field but its revision and time (an address in any case). */
 export const sameContent = (a: Draft, b: Draft): boolean =>
-  (a.account?.toLowerCase() ?? null) === (b.account?.toLowerCase() ?? null) && a.kind === b.kind && a.route === b.route &&
+  (a.account?.toLowerCase() ?? null) === (b.account?.toLowerCase() ?? null) && (a.fromAddress?.toLowerCase() || null) === (b.fromAddress?.toLowerCase() || null) && a.kind === b.kind && a.route === b.route &&
   a.threadId === b.threadId && a.inReplyTo === b.inReplyTo && a.to === b.to && a.cc === b.cc && a.bcc === b.bcc &&
   a.subject === b.subject && a.html === b.html && a.sendId === b.sendId && a.open === b.open && (a.bccFrom || null) === (b.bccFrom || null) &&
   a.attachments.length === b.attachments.length && a.attachments.every((x, i) => x === b.attachments[i])
@@ -861,6 +863,8 @@ export function draftFromElsewhere(id: string | null, held: { readonly thread: T
   return {
     server: m.loaded === false || !composeKeeps(m.html ?? '') ? null : id,
     account: held.thread.account ?? null,
+    // As its own From says: an alias it was begun from stays, if Mail can send from it.
+    fromAddress: m.header?.from?.email.toLowerCase() ?? null,
     route: elsewhereRoute(held),
     // The message it names, whatever has come to its conversation since.
     inReplyTo: m.written?.answers?.id ?? null,

@@ -68,7 +68,7 @@ class ApiOrganisedTest {
             if (lose(request)) throw SendUncertainException("the connection was lost")
             if (lock(request)) throw KeyringNotOpenException(KeyringState.LOCKED)
             // Written as every account's outbox writes it: what can't be written doesn't go.
-            val mail = Outgoing.raw(request.message(Address(Ids.emailOf(account), null), request.recipients()))
+            val mail = Outgoing.raw(request.message(Address(Ids.emailOf(account), null), request.recipients(), messageId = null))
             assertTrue("; method=${request.calendarMethod}\r\n" in String(Base64.getUrlDecoder().decode(mail)))
             sent += account to request
             return "sent${sent.size}"

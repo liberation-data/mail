@@ -320,14 +320,14 @@ class MailStore(private val file: Path) : AutoCloseable {
         val kept = if (draftTombstone(edited.id) != null) null else draft(edited.id) ?: (
             before?.copy(
                 id = edited.id, rev = edited.rev, account = edited.account, to = edited.to, cc = edited.cc, bcc = edited.bcc, subject = edited.subject,
-                html = edited.html, attachments = edited.attachments, sendId = null, open = false, modifiedAt = edited.modifiedAt,
+                html = edited.html, attachments = edited.attachments, sendId = null, open = false, modifiedAt = edited.modifiedAt, fromAddress = edited.fromAddress,
             ) ?: edited.noting(edited.inReplyTo?.let(::whenItLeft))
             ).also {
             gom.save(it, nullPolicy = NullPolicy.CLEAR)
             named(it.attachments)
         }
         // Not one changed yet again meanwhile.
-        if (was != null && (before == null || (before.to == edited.to && before.cc.trim() == edited.cc.trim() && before.bcc.trim() == edited.bcc.trim() && before.subject == edited.subject && before.html == edited.html && before.attachments == edited.attachments && before.account == edited.account))) removeDraft(was, DraftTombstoneNode.SENT)
+        if (was != null && (before == null || (before.to == edited.to && before.cc.trim() == edited.cc.trim() && before.bcc.trim() == edited.bcc.trim() && before.subject == edited.subject && before.html == edited.html && before.attachments == edited.attachments && before.account == edited.account && before.fromAddress == edited.fromAddress))) removeDraft(was, DraftTombstoneNode.SENT)
         kept
     }
 
