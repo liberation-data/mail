@@ -659,8 +659,8 @@ class MailStore(private val file: Path) : AutoCloseable {
      * provider id's, and reads every message of the account for each.
      */
     fun heldAs(account: String, providerIds: Collection<String>): List<String> = if (providerIds.isEmpty()) emptyList() else pm.query(
-        QuerySpecification.withStatement("UNWIND \$ps AS p MATCH (m:Message {providerId: p}) RETURN m.id")
-            .bind(mapOf("ps" to providerIds.toList())).transform(String::class.java),
+        QuerySpecification.withStatement(HELD_AS)
+            .bind(mapOf("ids" to providerIds.toList())).transform(String::class.java),
     ).filter { Ids.accountOf(it) == account }
 
     fun saveLabels(labels: Collection<LabelNode>) {
@@ -2035,6 +2035,9 @@ class MailStore(private val file: Path) : AutoCloseable {
 
         /** The fetched messages carrying each Message-ID in `$ids`, in any account ([answeredBy]). */
         internal const val BY_MESSAGE_ID = "UNWIND \$ids AS id MATCH (m:Message {messageId: id}) WHERE m.fetched = true RETURN properties(m)"
+
+        /** The messages stored under each provider id in `$ids`, in any account ([heldAs]). */
+        internal const val HELD_AS = "UNWIND \$ids AS id MATCH (m:Message {providerId: id}) RETURN m.id"
 
         /**
          * Whether `m`'s threading headers haven't been read: stored before Mail kept them, or a draft that answers

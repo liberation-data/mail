@@ -400,6 +400,18 @@ class GraphDraftsTest {
     }
 
     @Test
+    fun `a draft edited in Outlook, then deleted there before the listing that gives the edit ends, goes (#343)`() {
+        outlooks("p1")
+        outlooks("p2")
+        ms.edit("p1", "Second words")
+        ms.edit("p2", "Second words too")
+        ms.givenAgain += "p1"
+        // Its new version stored from the first page; the next page says it is gone.
+        GraphSync(GraphClient(token, base = ms.base, pageSize = 1), store, email, arrived = { ms.delete("p1") }).run()
+        assertEquals(listOf("Second words too"), listed())
+    }
+
+    @Test
     fun `a draft opened here and edited again in Outlook keeps Outlook's words, whether the sync has brought them or not (#343)`() {
         for (synced in listOf(true, false)) {
             val opened = outlooks("p-$synced")

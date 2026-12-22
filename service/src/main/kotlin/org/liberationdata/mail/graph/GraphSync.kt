@@ -215,6 +215,8 @@ class GraphSync(
             }
             if (fresh.isNotEmpty()) {
                 write { store.saveInPlace(account, fresh, forget) }
+                // Under their ids now: a later page may say one of them is gone, and a draft's older version isn't there to delete.
+                heldHere = heldHere + fresh.associate { it.node.providerId to MailStore.Held(it.node.id, it.node.providerId, it.node.labelIds.orEmpty().toSet()) }
                 arrived(fresh)
                 progress.fetchedThisRun.addAndGet(fresh.size.toLong())
             }

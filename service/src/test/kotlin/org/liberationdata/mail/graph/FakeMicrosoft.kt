@@ -108,6 +108,9 @@ class FakeMicrosoft(val email: String = "ada@example.org", val name: String? = "
     }
     @Volatile private var keylessUpTo = -1
 
+    /** Messages a listing gives again on each later page, as they are by then: changed, or gone, since the page that gave them. */
+    val givenAgain: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
     /** The folders listed from the start, one for each time. */
     val listedAfresh = CopyOnWriteArrayList<String>()
 
@@ -312,7 +315,8 @@ class FakeMicrosoft(val email: String = "ada@example.org", val name: String? = "
         val all = listings.getValue(listing)
         if (offset > 0) onLaterPage(offset)
         val late = if (offset == 0) emptyList() else all.take(offset).map { it.removePrefix("c:") }.filter { it in lagging }.mapNotNull { snapshots[listing]?.get(it) }
-        val page = late + all.drop(offset).take(pageSize).map { entry ->
+        val again = all.take(offset).filter { it.removePrefix("c:") in givenAgain }
+        val page = late + (again + all.drop(offset).take(pageSize)).map { entry ->
             val id = entry.removePrefix("c:")
             val m = messages[id]
             if (m != null && m.folder == folder) fields(m).filterKeys { !keyless || it != "changeKey" } else mapOf("id" to id, "@removed" to mapOf("reason" to "deleted"))
