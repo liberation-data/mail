@@ -321,10 +321,14 @@ export function Reader({
     const was = before.current
     before.current = thread
     if (!thread || was?.id !== thread.id) return
-    const draftNotIn = (t: Thread, other: Thread) => t.messages.find(m => m.draft && !other.messages.some(o => o.id === m.id))?.id
-    const old = draftNotIn(was, thread)
-    const now = draftNotIn(thread, was)
-    if (old && now) setOpen(prev => (prev.has(old) ? new Set([...prev, now]) : prev))
+    const draftsNotIn = (t: Thread, other: Thread) => t.messages.filter(m => m.draft && !other.messages.some(o => o.id === m.id))
+    const old = draftsNotIn(was, thread)
+    // Each with the version before it: by its Message-ID, else (it may get another) in their order.
+    const pairs = draftsNotIn(thread, was).map((m, i) => ({ now: m.id, old: (old.find(o => o.messageId && o.messageId === m.messageId) ?? old[i])?.id }))
+    if (pairs.some(p => p.old)) setOpen(prev => {
+      const stay = pairs.filter(p => p.old && prev.has(p.old)).map(p => p.now)
+      return stay.length ? new Set([...prev, ...stay]) : prev
+    })
   }, [thread])
 
   useCommand(Commands.expandAll, () => setOpen(new Set(thread?.messages.map(m => m.id))), { enabled: Boolean(thread && thread.messages.length > 1) })

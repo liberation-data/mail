@@ -2,6 +2,7 @@
 import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
 import { createDesk } from '@liberation-data/desk'
 import { DeskShell } from '@liberation-data/desk/react'
+import { StrictMode } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Thread } from './data'
 import { Reader } from './reader'
@@ -101,5 +102,28 @@ describe('a draft in the reader stored under another id, as one flagged on a Mic
     act(come)
     await waitFor(() => expect(threadById('t')!.messages[0]!.loaded).toBe(true))
     expect(container.querySelector('.message-toggle')!.getAttribute('aria-expanded')).toBe('false')
+  })
+
+  const draft = (id: string, messageId?: string) => ({ id, from: 'me', to: ['tess'], at: '2026-12-01T00:00:00Z', body: id, draft: true as const, ...(messageId ? { messageId } : {}) })
+  it.each([
+    ['both changed at once', [draft('a~1'), draft('b~1')], [draft('a~2'), draft('b~2')], ['b~2']],
+    ['the other discarded meanwhile', [draft('a~1', '<a>'), draft('b~1', '<b>')], [draft('b~2', '<b>')], ['b~2']],
+    ['it discarded, the other changed', [draft('a~1', '<a>'), draft('b~1', '<b>')], [draft('a~2', '<a>')], []],
+    ['it sent', [draft('a~1'), draft('b~1')], [draft('a~1'), { ...draft('b'), draft: undefined }], []],
+  ])('of two in a conversation, the one open stays so: %s', (_, first, then, open) => {
+    const desk = createDesk()
+    const of = (messages: readonly object[]) => (
+      <StrictMode>
+        <DeskShell desk={desk}>
+          <Reader thread={{ id: 't', subject: 'Plans', mailbox: 'drafts', unread: false, flagged: false, messages } as Thread} onReply={() => {}} actions={{ onNewMessage: () => {}, onShowFrom: () => {} }} />
+        </DeskShell>
+      </StrictMode>
+    )
+    const { container, rerender } = render(of(first))
+    const shown = () => [...container.querySelectorAll<HTMLElement>('.message[data-open]')].map(e => e.dataset.message)
+    expect(shown()).toEqual(['b~1'])
+    rerender(of(then))
+    rerender(of(then))
+    expect(shown()).toEqual(open)
   })
 })
