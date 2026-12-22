@@ -40,6 +40,10 @@ import java.io.IOException
  * Graph asks, a 401 renews the sign-in once, and nothing starts after the window's deadline. Each change is noted on the
  * client ([GraphClient.changedNow]) so a sync page behind it (asked for before it, or lagging) doesn't put the old state back.
  *
+ * What the store gets is the message as Graph answers the PATCH or move with (read, flagged), not as the store had it when
+ * the change began: a flag set in Outlook meanwhile is kept. And not over labels a sync stored while Graph was asked
+ * ([MailStore.askThenWrite]): those may be newer, so they stay, and the sync is asked to run (#300).
+ *
  * Errors are said in words, never Graph's own text.
  */
 class GraphChanges(
@@ -58,6 +62,18 @@ class GraphChanges(
         var seen = Gmail.UNREAD !in node.labelIds.orEmpty()
         var flagged = Gmail.STARRED in node.labelIds.orEmpty()
         fun labels(role: FolderRole = this.role) = Folders.labels(role, seen, flagged).toSet()
+
+        /** Read and flagged as Graph says in [n], its answer to a change. */
+        fun took(n: JsonNode) {
+            GraphSync.readAndFlagged(n, seen, flagged).let { (s, f) -> seen = s; flagged = f }
+        }
+    }
+
+    /** A move asked for once: made ([To], the moved message as Graph gives it), to be asked again, or the message gone. */
+    private sealed interface Moved {
+        class To(val message: JsonNode) : Moved
+        data object Again : Moved
+        data object Gone : Moved
     }
 
     override fun apply(threadId: String, change: ThreadChange, deadline: Long?) {
@@ -151,19 +167,26 @@ class GraphChanges(
     private fun draftsIn(trashed: List<At>, deadline: Long?): Set<At> =
         trashed.filter { graph.fields(it.node.providerId, "id,isDraft", deadline)?.path("isDraft")?.asBoolean(false) == true }.toSet()
 
-    /** PATCHes [fields] on each of [items]; the store gets their labels as [made] leaves them. Gives how many were gone. */
+    /**
+     * PATCHes [fields] on each of [items]; the store gets their labels as [made] and Graph's answer leave them, unless a
+     * sync stored newer meanwhile. Gives how many were gone.
+     */
     private fun patch(items: List<At>, fields: Map<String, Any?>, deadline: Long?, made: (At) -> Unit): Int {
         var gone = 0
+        var behind = false
         for (a in items) {
-            val now = graph.update(a.node.providerId, fields, deadline)
-            if (now == null) {
-                gone++
-                continue
+            val now = store.askThenWrite({ graph.update(a.node.providerId, fields, deadline) }) { now, changedHere ->
+                if (now == null) return@askThenWrite
+                made(a)
+                a.took(now)
+                graph.changedNow(a.node.providerId)
+                if (a.node.id in changedHere) behind = true
+                else store.setLabels(account, mapOf(a.node.id to a.labels()))
             }
-            made(a)
-            graph.changedNow(a.node.providerId)
-            store.setLabels(account, mapOf(a.node.id to a.labels()))
+            if (now == null) gone++
         }
+        // A sync stored the message while Graph was asked, maybe from a listing before the change: it puts that right.
+        if (behind) syncSoon()
         return gone
     }
 
@@ -172,37 +195,62 @@ class GraphChanges(
      * A move whose answer was lost is looked for before it is asked again ([MOVE_TRIES] at most).
      */
     private fun move(a: At, to: FolderRole, toId: String, deadline: Long?): Boolean {
-        val id = a.node.providerId
         repeat(MOVE_TRIES) { attempt ->
-            val moved: JsonNode? = try {
-                graph.move(id, to.graph, deadline)
-            } catch (e: GraphUncertainException) {
-                // Where is it now? There already: it moved. Gone: said so. Still elsewhere: moved again.
-                // Not answered either, it says nothing: the move may still have been made.
-                val now = try {
-                    graph.fields(id, "id,parentFolderId", deadline)
-                } catch (look: IOException) {
-                    throw e.apply { addSuppressed(look) }
-                } ?: return false
-                if (now.path("parentFolderId").asText() == toId) now
-                else if (attempt == MOVE_TRIES - 1) throw e
-                else {
-                    log("$SERVICE: a move's answer was lost and it wasn't made, so it is asked again")
-                    return@repeat
-                }
+            var behind = false
+            val moved = store.askThenWrite({ moveOnce(a.node.providerId, to, toId, deadline, last = attempt == MOVE_TRIES - 1) }) { moved, changedHere ->
+                if (moved !is Moved.To) return@askThenWrite
+                behind = a.node.id in changedHere
+                moved(a, to, moved.message, behind)
             }
-            if (moved == null) return false
-            val newId = moved.path("id").asText("").ifEmpty { id }
-            graph.changedNow(id)
-            if (newId != a.node.providerId) {
-                // Immutable ids keep it, as Graph promises; should it come back under another, the stored message takes it.
-                log("$SERVICE gave a moved message another id; the stored one takes it")
-                graph.changedNow(newId)
-                store.moveMessages(account, mapOf(a.node.id to (newId to a.labels(to))))
-            } else store.setLabels(account, mapOf(a.node.id to a.labels(to)))
-            return true
+            // A sync stored the message while Graph was asked, maybe from a listing before the move: it puts that right.
+            if (behind) syncSoon()
+            when (moved) {
+                is Moved.To -> return true
+                Moved.Gone -> return false
+                Moved.Again -> {}
+            }
         }
         return false
+    }
+
+    /** Moves message [id] to [to] once; one whose answer was lost is looked for, and asked again only when [last] isn't. */
+    private fun moveOnce(id: String, to: FolderRole, toId: String, deadline: Long?, last: Boolean): Moved {
+        val moved = try {
+            graph.move(id, to.graph, deadline)
+        } catch (e: GraphUncertainException) {
+            // Where is it now? There already: it moved. Gone: said so. Still elsewhere: moved again.
+            // Not answered either, it says nothing: the move may still have been made.
+            val now = try {
+                graph.fields(id, "id,parentFolderId", deadline)
+            } catch (look: IOException) {
+                throw e.apply { addSuppressed(look) }
+            } ?: return Moved.Gone
+            if (now.path("parentFolderId").asText() == toId) now
+            else if (last) throw e
+            else {
+                log("$SERVICE: a move's answer was lost and it wasn't made, so it is asked again")
+                return Moved.Again
+            }
+        }
+        return moved?.let(Moved::To) ?: Moved.Gone
+    }
+
+    /**
+     * The stored message of [a], moved to [to] as Graph's answer [moved] has it; when a sync stored [newer] labels while
+     * Graph was asked, those stay, and only its id follows.
+     */
+    private fun moved(a: At, to: FolderRole, moved: JsonNode, newer: Boolean) {
+        val id = a.node.providerId
+        val newId = moved.path("id").asText("").ifEmpty { id }
+        a.took(moved)
+        graph.changedNow(id)
+        val labels = if (newer) store.labelsOf(listOf(a.node.id))[a.node.id] ?: return else a.labels(to)
+        if (newId != id) {
+            // Immutable ids keep it, as Graph promises; should it come back under another, the stored message takes it.
+            log("$SERVICE gave a moved message another id; the stored one takes it")
+            graph.changedNow(newId)
+            store.moveMessages(account, mapOf(a.node.id to (newId to labels)))
+        } else if (!newer) store.setLabels(account, mapOf(a.node.id to labels))
     }
 
     private fun noFolder(role: FolderRole) = when (role) {

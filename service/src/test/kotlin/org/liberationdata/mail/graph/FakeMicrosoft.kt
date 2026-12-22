@@ -121,6 +121,8 @@ class FakeMicrosoft(val email: String = "ada@example.org", val name: String? = "
     @Volatile var onLaterPage: (offset: Int) -> Unit = {}
     /** Called as each delta page has been read, before it is answered. */
     @Volatile var beforeAnswer: (offset: Int) -> Unit = {}
+    /** Called as each write (its method and path) has been made, before it is answered: where a sync can come between. */
+    @Volatile var afterWrite: (method: String, path: String) -> Unit = { _, _ -> }
 
     // ---- the identity platform -----------------------------------------------------------------------------------
 
@@ -314,6 +316,7 @@ class FakeMicrosoft(val email: String = "ada@example.org", val name: String? = "
         }
         if (failing && fail == Fail.LOST) return ex.close()
         val (status, answer) = synchronized(this) { made(ex.requestMethod, parts, body) }
+        afterWrite(ex.requestMethod, ex.requestURI.rawPath.removePrefix("/v1.0"))
         if (failing) when (fail) {
             Fail.DROP -> return ex.close()
             Fail.SLOW -> Thread.sleep(slowMillis)
@@ -425,6 +428,13 @@ class FakeMicrosoft(val email: String = "ada@example.org", val name: String? = "
 
     fun delete(id: String) {
         val m = messages.remove(id) ?: return
+        changes += Triple(seq.incrementAndGet(), m.folder, id)
+    }
+
+    /** Flagged or not elsewhere (in Outlook). */
+    fun flag(id: String, flagged: Boolean = true) {
+        val m = messages.getValue(id)
+        m.flagged = flagged
         changes += Triple(seq.incrementAndGet(), m.folder, id)
     }
 
