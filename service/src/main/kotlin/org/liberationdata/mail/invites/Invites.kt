@@ -65,6 +65,8 @@ data class InviteJson(
     /** Sent from Mail and still on: the SEQUENCE it has, and the meeting as New invitation sets it, to change or cancel it (#241). */
     val sequence: Long? = null,
     val planned: NewEvent? = null,
+    /** A later version of it may have gone (#301): its guests may have that one, so even changed back to this it is sent. */
+    val unsure: Boolean = false,
 )
 
 /** A copy of an invitation's event with a higher SEQUENCE: its message, whether it is in the same conversation, and whether it cancels. */
@@ -192,6 +194,7 @@ class Invites(
             organised = ours?.id,
             sequence = ours?.sequence,
             planned = ours?.let(organised::event),
+            unsure = ours?.let(organised::unsure) == true,
             guestAnswers = ours?.let { e -> organised.guests(e).map { g -> GuestJson(g.email, g.name, g.answer, g.delegate?.let { PartyJson(it.email, it.name) }) } },
             handedOver = (if (invite.cancelled) answered else kept)?.let(::handsOver) == true,
         )

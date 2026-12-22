@@ -46,7 +46,7 @@ export interface Queued {
   readonly tries: number
   /** Send again was pressed on one said to have been looked for and not found: this try sends it whether or not it went. */
   readonly anyway?: boolean
-  /** A try of it, as it is now, may have gone: whatever was said since (a keyring locked, Undo of a later try), what it says is kept if it is changed (`tried`, #241). */
+  /** A try of it may have gone, whatever was said or changed since (a keyring locked, Undo of a later try, an edit): an invitation's From stays, and it is sent even if changed back (#241). */
   readonly maybe?: boolean
   /** When it was last said not to have been sent, or that it may have been. */
   readonly toldAt?: number

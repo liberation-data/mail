@@ -237,7 +237,6 @@ describe('New Invitation, in its window', () => {
     await waitFor(() => expect(outbox.items).toHaveLength(1))
     const first = outbox.items[0]!
     expect(first.message).toMatchObject({ change: { event: sentInvite.organised, sequence: 1 }, event: { start: '10:00', end: '11:00', zone: 'Europe/London' }, account: 'ada.lovelace@example.org' })
-    expect(first.message.tried).toBeUndefined()
     // Undone before it was tried: nothing may have gone. The same change still, with its send id.
     act(() => void reopen(first.message.sendId))
     await waitFor(() => expect(forms()).toHaveLength(1))
@@ -251,8 +250,8 @@ describe('New Invitation, in its window', () => {
     press(form(), 'Send')
     await waitFor(() => expect(outbox.items).toHaveLength(1))
     expect(outbox.items[0]!.message).toMatchObject({ sendId: first.message.sendId, to: 'bo@example.net', change: { sequence: 1 } })
-    expect(outbox.items[0]!.message.tried).toBeUndefined()
-    // One that may have gone, then edited: what it said goes along.
+    expect(outbox.items[0]!.maybe).toBeUndefined()
+    // One that may have gone, then edited: still one that may have.
     const maybe = { ...outbox.takeBack(first.message.sendId)!, tries: 1, maybe: true, state: { k: 'failed', error: 'x', uncertain: true } } as const
     takenBack.set(first.message.sendId, maybe)
     act(() => {
@@ -263,8 +262,8 @@ describe('New Invitation, in its window', () => {
     type(form(), 'Where', 'Room 5')
     press(form(), 'Send')
     await waitFor(() => expect(outbox.items).toHaveLength(1))
-    expect(outbox.items[0]!.message.tried).toEqual([{ to: 'bo@example.net', event: maybe.message.event }])
-    // Sent again as it was, undone, and only then changed: the try that may have gone is named still.
+    expect(outbox.items[0]!.maybe).toBe(true)
+    // Sent again as it was, undone, and only then changed: so it stays.
     act(() => void outbox.takeBack(first.message.sendId))
     takenBack.set(first.message.sendId, { ...maybe, state: { k: 'held', keyring: 'locked' } })
     const reopened = async () => {
@@ -277,14 +276,13 @@ describe('New Invitation, in its window', () => {
     await reopened()
     press(form(), 'Send')
     await waitFor(() => expect(outbox.items).toHaveLength(1))
-    expect(outbox.items[0]!.message.tried).toBeUndefined()
+    expect(outbox.items[0]!.maybe).toBe(true)
     act(() => void reopen(first.message.sendId))
     await waitFor(() => expect(forms()).toHaveLength(1))
     type(form(), 'Where', 'Room 6')
     press(form(), 'Send')
     await waitFor(() => expect(outbox.items).toHaveLength(1))
-    expect(outbox.items[0]!.message.tried).toEqual([{ to: 'bo@example.net', event: maybe.message.event }])
-    expect(outbox.items[0]!.maybe).toBeUndefined()
+    expect(outbox.items[0]!.maybe).toBe(true)
     // Put back as the guests first had it: sent all the same, as they may have what that try said.
     act(() => void reopen(first.message.sendId))
     await waitFor(() => expect(forms()).toHaveLength(1))
@@ -293,7 +291,15 @@ describe('New Invitation, in its window', () => {
     type(form(), 'Guests', 'Sushila Rao <sushila.rao@example.com>, bo@example.net')
     press(form(), 'Send')
     await waitFor(() => expect(outbox.items).toHaveLength(1))
-    expect(outbox.items[0]!.message).toMatchObject({ event: { start: '08:00', location: 'Room 4' }, tried: [{ to: 'bo@example.net' }] })
+    expect(outbox.items[0]!.message).toMatchObject({ event: { start: '08:00', location: 'Room 4' } })
+  })
+
+  it('Change… (#301): guests who may have a later version are sent this one, though nothing here is changed', async () => {
+    act(() => changeInvite({ ...sentInvite, unsure: true }))
+    const form = () => [...document.querySelectorAll<HTMLElement>('form.new-invite')].at(-1)!
+    press(form(), 'Send')
+    await waitFor(() => expect(outbox.items).toHaveLength(1))
+    expect(outbox.items[0]!.message).toMatchObject({ change: { event: sentInvite.organised, sequence: 1 }, event: { start: '08:00' } })
   })
 
   it('Change… (#241): a window come back without what it was changing closes, never a new invitation in its place', async () => {
