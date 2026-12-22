@@ -83,7 +83,7 @@ export interface Change {
   readonly mailbox?: 'inbox' | 'archive' | 'trash'
   readonly quiet?: 'none' | 'newsletter' | 'notification'
 }
-/** A thread whose change couldn't be saved, and why. `forgotten`: an Undo whose step the service no longer knows, as it restarted since. `left`: an Undo made but for a message moved on another device since. */
+/** A thread whose change couldn't be saved, and why. `forgotten`: an Undo whose step the service no longer knows, as it restarted since. `left`: an Undo made but for a message moved since. */
 export interface Failed {
   readonly id: string
   readonly error: string
