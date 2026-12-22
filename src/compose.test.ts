@@ -4,7 +4,7 @@ import type { EditorState, Transaction } from 'prosemirror-state'
 import { undo, undoDepth } from 'prosemirror-history'
 import { Fragment } from 'prosemirror-model'
 import { editorState, fromPlainText, insertQuotation, toHTML, toPlainText } from '@liberation-data/desk/editor'
-import { answeredMessage, answerRoute, appendOriginal, forwardRoute, ownWords, quoteStart, speaksOfFiles, streamDraft, replySubject, replyRecipients, composeRoute, fromAccount, newMessageRoute, quotedOriginal, startingBody, withoutText, answersFrom, fromChoices } from './compose'
+import { answeredMessage, answerRoute, appendOriginal, forwardRoute, ownWords, quotedRoute, quoteStart, speaksOfFiles, streamDraft, replySubject, replyRecipients, composeRoute, fromAccount, newMessageRoute, quotedOriginal, startingBody, withoutText, answersFrom, fromChoices } from './compose'
 import { addPeople } from './data'
 import type { Message, Thread } from './data'
 
@@ -122,6 +122,17 @@ describe('composeRoute', () => {
 
   it("keeps a real thread id whole, colons and all", () => {
     expect(composeRoute('reply:gmail:acct:18c0ffee')).toEqual({ mode: 'reply', threadId: 'gmail:acct:18c0ffee', account: null })
+  })
+
+  it('a reply names the message it is still to quote, and once it has it is as it was first opened (#140)', () => {
+    for (const mode of ['reply', 'replyAll'] as const) for (const account of ['me@x.example', null]) {
+      const first = answerRoute(mode, 'gmail:me@x.example:t1', account)
+      expect(composeRoute(withoutText(first))).toEqual({ mode, threadId: 'gmail:me@x.example:t1', account, without: true })
+      const kept = withoutText(forwardRoute(first, { id: 'm1', messageId: '<a:b$&+@mail.example>' }))
+      expect(composeRoute(kept)).toEqual({ mode, threadId: 'gmail:me@x.example:t1', account, message: '<a:b$&+@mail.example>', without: true })
+      expect(quotedRoute(kept)).toBe(first)
+      expect(quotedRoute(first)).toBe(first)
+    }
   })
 
   it('a forward names its message, whatever its Message-ID holds, and round-trips', () => {

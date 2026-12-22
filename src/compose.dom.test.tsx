@@ -912,6 +912,82 @@ describe('A forward whose text is still on its way (#86)', () => {
     expect(drafts.items[0]!.html).toContain(words)
   })
 
+  describe('a reply kept before the text it answers was here (#140)', () => {
+    const quotes = (form: HTMLElement) => form.querySelectorAll('.ProseMirror blockquote').length
+    /** Its text, come: a reply's is loaded with its conversation. */
+    const comes = async () => {
+      act(() => mergeThreads([thread({ body: words, loaded: true })]))
+      await settle()
+    }
+    const kept = async (route = 'reply:t-fwd') => {
+      const w = open(route)
+      await write(w.form(), 'Yes, Friday')
+      act(() => desk.close(w.id))
+      await waitFor(() => expect(drafts.items).toHaveLength(1))
+      await settle()
+      expect(drafts.items[0]!.html).not.toContain('<blockquote')
+      return () => open(`draft:${drafts.items[0]!.id}`)
+    }
+
+    it.each(['reply', 'replyAll'])('%s: opened again it has the quote below what was written, once, and is then a draft like any other', async mode => {
+      const again = await kept(`${mode}:t-fwd`)
+      await comes()
+      const first = again()
+      await settle()
+      expect(text(first.form())).toMatch(/^Yes, Friday.*wrote:/)
+      expect(text(first.form())).toContain(words)
+      expect(within(first.form()).queryByText(/forward/i)).toBeNull()
+      act(() => desk.close(first.id))
+      await settle()
+      expect(drafts.items[0]!).toMatchObject({ route: `${mode}:t-fwd`, kind: mode })
+      expect(drafts.items[0]!.html).toContain(words)
+      const second = again()
+      await settle()
+      expect(quotes(second.form())).toBe(1)
+      fireEvent.submit(second.form())
+      expect(outbox.items[0]!.message.text).toContain(words)
+    })
+
+    it('opened again before the text is here, it gets it when it comes; and one deleted from it stays out', async () => {
+      const again = await kept()
+      const first = again()
+      expect(quotes(first.form())).toBe(0)
+      await comes()
+      expect(quotes(first.form())).toBe(1)
+      await act(async () => {
+        first.form().querySelector('.ProseMirror')!.innerHTML = '<p>Yes, Friday</p>'
+        await new Promise(r => setTimeout(r, 50))
+      })
+      act(() => desk.close(first.id))
+      await settle()
+      const second = again()
+      await settle()
+      expect(quotes(second.form())).toBe(0)
+    })
+
+    it('quotes the message it was begun from, whatever has come to the conversation since', async () => {
+      const again = await kept()
+      const newer = { id: 'm-new', from: 'tess', to: ['me'], at: '2026-12-19T02:00:00Z', body: 'Not this', loaded: true }
+      act(() => mergeThreads([{ ...thread({ body: words, loaded: true }), messages: [...thread({ body: words, loaded: true }).messages, newer] }]))
+      const { form } = again()
+      await settle()
+      expect(text(form())).toContain(words)
+      expect(text(form())).not.toContain('Not this')
+    })
+
+    it('Send neither waits for it nor asks, and Undo Send opens the message as it was sent', async () => {
+      const { form } = (await kept())()
+      fireEvent.submit(form())
+      expect(outbox.items).toHaveLength(1)
+      const { message } = outbox.items[0]!
+      expect(message.text).toBe('Yes, Friday')
+      await comes()
+      act(() => void reopen(message.sendId))
+      await settle()
+      expect(quotes([...document.querySelectorAll<HTMLElement>('form.compose')].at(-1)!)).toBe(0)
+    })
+  })
+
   it('left as it opened, it is still no draft once its text has come', async () => {
     const { id, form } = open('forward:t-fwd')
     await answer(body(words))

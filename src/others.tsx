@@ -8,7 +8,7 @@ import type { Attachment, Message, Thread } from './data'
 import { Icon } from './icons'
 import { accountHolding, conversationById, latest, messageHolding, newestFirst, threadById, useThreads } from './store'
 import { Editor, fromHTML, toHTML } from '@liberation-data/desk/editor'
-import { answeredMessage, answersFrom, appendOriginal, standInDraft, replySubject, composeRoute, forwardRoute, fromAccount, fromChoices, holdsForwarded, ownWords, quotedOriginal, replyRecipients, speaksOfFiles, startingBody, streamDraft, TEXT_KEPT, withoutDrafts, withoutText } from './compose'
+import { answeredMessage, answersFrom, appendOriginal, standInDraft, replySubject, composeRoute, forwardRoute, fromAccount, fromChoices, holdsForwarded, ownWords, quotedOriginal, quotedRoute, replyRecipients, speaksOfFiles, startingBody, streamDraft, TEXT_KEPT, withoutDrafts, withoutText } from './compose'
 import { draftAsOpened, draftBcc, loadBodies, loadDraft, loadForwarded, loadForwardedFiles, SOURCE } from './source'
 import type { NoText } from './source'
 import { openComposer, originalRoute, outbox, takenBack } from './outbox'
@@ -442,6 +442,7 @@ export function Compose() {
   // Quoted: the conversation up to the message that was its newest then (or that one's copy in another account).
   const isLast = (m: Message) => {
     if (forwards) return isForwarded(m)
+    // Read as it is asked: a forward's text may be asked for before its conversation is here ([load]).
     const last = opened.current?.last
     return m.id === last?.id || Boolean(m.messageId && m.messageId === last?.messageId)
   }
@@ -468,7 +469,10 @@ export function Compose() {
   // A forward's text (below): in the message, or why not (`left`: a draft kept without it), or on its way.
   const keptWithout = mode === 'forward' && kept !== undefined && (without || !holdsForwarded(kept.html))
   const [textIn, setTextIn] = useState(mode !== 'forward' || (!keptWithout && (original !== '' || Boolean(restored || kept))))
-  const keptRoute = textIn ? namedRoute : withoutText(namedRoute)
+  // A reply's quote: in it, or not yet (#140). Its draft says so, and has the quote put below what was written as it is
+  // opened again; Send neither waits for it nor asks.
+  const [quoteIn, setQuoteIn] = useState(!replying || (restored || kept ? !without : elsewhere !== undefined || original !== ''))
+  const keptRoute = replying ? (quoteIn ? quotedRoute(firstRoute) : withoutText(opened.current?.last ? forwardRoute(firstRoute, opened.current.last) : firstRoute)) : textIn ? namedRoute : withoutText(namedRoute)
   const [noText, setNoText] = useState<NoText | 'left' | null>(keptWithout ? 'left' : null)
   const [fetching, setFetching] = useState(false)
   // Its files being asked for, its text here already; or they couldn't be, and the person chooses.
@@ -481,8 +485,9 @@ export function Compose() {
   const told = useRef('')
   // Send without it was pressed, and waits only for files.
   const goWithout = useRef(false)
-  // One written before, here or elsewhere, holds its quote already, or was left without one.
-  const quoted = useRef(original !== '' || Boolean(restored || kept || elsewhere))
+  // One written before, here or elsewhere, holds its quote already, or was left without one. A reply kept before it came
+  // still gets it, but not once Send was pressed on it: it may have gone as it is.
+  const quoted = useRef(kept && !quoteIn && !kept.sendId ? false : original !== '' || Boolean(restored || kept || elsewhere))
   // The quote coming in is not the person's change: the draft isn't saved for it.
   const quoting = useRef(false)
   useEffect(() => {
@@ -497,7 +502,7 @@ export function Compose() {
     } finally {
       quoting.current = false
     }
-    if (mode !== 'forward') return
+    setQuoteIn(true)
     setTextIn(true)
     setNoText(null)
     // What was written before it came is a draft already: kept with it, so it isn't opened again without.
