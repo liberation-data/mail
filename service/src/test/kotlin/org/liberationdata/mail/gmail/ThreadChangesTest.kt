@@ -288,4 +288,18 @@ class ThreadChangesTest {
         assertEquals(setOf("CATEGORY_PROMOTIONS"), store.labelsOf(listOf(Ids.message(acct, "gm1"))).values.single())
         assertTrue(shown().flagged == true)
     }
+
+    @Test
+    fun `a message a sync fetches while the change's labels are read back is not written over with the older answer`() {
+        // As above, but the sync fetches the message whole (one it is to fetch anyway: its label changes are left to that).
+        afterRead = {
+            afterRead = null
+            gmail.getValue("gm2").add("STARRED")
+            val m = GmailMessage("gm2", "gt1", gmail.getValue("gm2").toList(), "s", 2000, 100, "text/plain", mapOf("from" to "Tess <tess@example.org>", "to" to "me@example.com", "subject" to "Saturday"))
+            store.saveFetched(acct, listOf(Mapping.parse(acct, m)))
+        }
+        changes().apply(thread, ThreadChange(mailbox = "archive"))
+        assertEquals(setOf("UNREAD", "CATEGORY_PROMOTIONS", "STARRED"), store.labelsOf(listOf(Ids.message(acct, "gm2"))).values.single())
+        assertTrue(shown().flagged == true)
+    }
 }
