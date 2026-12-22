@@ -146,8 +146,9 @@ class ImapConnection(
     /**
      * [block] on [name] kept open between calls (one at a time on it); a folder dropped by the server is opened
      * again and [block] tried once more. So is one another thread closed ([shut]) before [block] had its turn on it.
+     * [messages]: how many [block] reads, for [used].
      */
-    fun <T> withFolder(name: String, block: (IMAPFolder) -> T): T {
+    fun <T> withFolder(name: String, messages: Int = 1, block: (IMAPFolder) -> T): T {
         var tries = 0
         for (attempt in 0..3) {
             val f = openFolder(name)
@@ -158,7 +159,7 @@ class ImapConnection(
                     if (!f.isOpen) throw FolderClosedException(f, "closed before its turn")
                     tries++
                     block(f)
-                }.also { used(name, f) }
+                }.also { used(name, f, messages) }
             } catch (e: MessagingException) {
                 if (attempt == 3 || tries == 2 || !(e is FolderClosedException || e is StoreClosedException || !f.isOpen)) throw e
                 synchronized(this) {
@@ -171,14 +172,14 @@ class ImapConnection(
     }
 
     /**
-     * Counts a use of a kept folder, and closes it after [REOPEN_AFTER]: an open folder keeps every message read in
+     * Counts the [messages] read in a kept folder, and closes it after [REOPEN_AFTER]: an open folder keeps every message read in
      * it, so one opened again now and then holds no more than that.
      */
-    private fun used(name: String, f: IMAPFolder) {
+    private fun used(name: String, f: IMAPFolder, messages: Int) {
         synchronized(this) {
             // Kept no longer: who took it out closes it.
             if (open[name] !== f) return
-            val n = (uses[f] ?: 0) + 1
+            val n = (uses[f] ?: 0) + messages
             if (n < REOPEN_AFTER) {
                 uses[f] = n
                 return

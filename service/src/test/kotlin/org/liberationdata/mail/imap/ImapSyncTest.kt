@@ -31,6 +31,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
+import kotlin.test.assertNotSame
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -580,5 +581,17 @@ class ImapSyncTest {
         file.join(10_000)
         names.join(10_000)
         assertEquals(1, got?.getOrThrow())
+    }
+
+    @Test
+    fun `a folder kept open for names is opened afresh after as many messages as for bodies, as it holds each one read in it (#376)`() {
+        for (i in 1..25) append("INBOX", message("In $i", to = "Ada at work <$email>"))
+        sync()
+        store.execForTest("MATCH (m:Message) SET m.toNames = null, m.ccNames = null", emptyMap())
+        val names = ImapNames(connection, store, acct)
+        val some = store.unnamed(acct, 25)
+        val before = connection.withFolder("INBOX") { it }
+        repeat(ImapConnection.REOPEN_AFTER / some.size) { assertEquals(25, names.headers(some).size) }
+        assertNotSame(before, connection.withFolder("INBOX") { it })
     }
 }

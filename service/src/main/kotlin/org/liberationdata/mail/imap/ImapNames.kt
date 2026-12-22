@@ -14,7 +14,7 @@ class ImapNames(private val connection: ImapConnection, private val store: MailS
         val got = messages.mapNotNull { ImapFolders.parse(it.providerId) }.groupBy({ it.first to it.second }, { it.third }).flatMap { (at, uids) ->
             val (role, uidValidity) = at
             val name = folders[role.id] ?: return@flatMap emptyList()
-            fun look(uids: List<Long>) = connection.withFolder(name) { f -> if (f.uidValidity == uidValidity) ImapSync.fetchHeaders(f, role, uidValidity, uids) else emptyList() }
+            fun look(uids: List<Long>) = connection.withFolder(name, uids.size) { f -> if (f.uidValidity == uidValidity) ImapSync.fetchHeaders(f, role, uidValidity, uids) else emptyList() }
             val found = look(uids)
             val ids = found.mapTo(HashSet()) { it.id }
             val missing = uids.filter { ImapFolders.providerId(role, uidValidity, it) !in ids }
