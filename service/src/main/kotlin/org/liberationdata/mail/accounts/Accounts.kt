@@ -84,7 +84,7 @@ data class AccountEntry(
     val provider: String = "gmail",
     /** An IMAP account's servers and username; null for Gmail. */
     val imap: ImapSettings? = null,
-    /** Its other addresses, the person's own too (#275), lower case: as its provider last gave them ([Accounts.learnAliases]). */
+    /** Its other addresses, the person's own too (#275), lower case: as its provider last gave them ([Accounts.learnAliases]), or an IMAP account's as the person set them ([Accounts.setAliases]). */
     val aliases: List<String> = emptyList(),
 )
 
@@ -522,14 +522,29 @@ class Accounts(
                 val found = read()
                 var changed = false
                 list.update { now ->
-                    now.map { e ->
-                        val aliases = found.map { it.trim().lowercase() }.filter { it != e.email.trim().lowercase() }.distinct().sorted()
-                        if (e.id != id || e.aliases == aliases) e else e.copy(aliases = aliases).also { changed = true }
-                    }
+                    now.map { e -> if (e.id != id) e else e.withAliases(found.sorted()).also { changed = it != e } }
                 }
                 if (changed) tellAccount(id)()
             }
         }
+    }
+
+    /** [this] with [found] as its other addresses: lower case, each once, its own left out. */
+    private fun AccountEntry.withAliases(found: List<String>): AccountEntry =
+        copy(aliases = found.map { it.trim().lowercase() }.filter { it != email.trim().lowercase() }.distinct())
+
+    /**
+     * Sets IMAP account [id]'s other addresses as the person gives them (#275), its server having no way to say, in their
+     * order; null when there's no such account, or its provider says them itself. The window is told of a change.
+     */
+    fun setAliases(id: String, aliases: List<String>): AccountView? {
+        var found = false
+        var changed = false
+        list.update { now ->
+            now.map { e -> if (e.id != id || e.provider != "imap") e else e.withAliases(aliases).also { found = true; changed = it != e } }
+        }
+        if (changed) tellAccount(id)()
+        return if (found) all().firstOrNull { it.id == id } else null
     }
 
     /** [id]'s other addresses, the person's own too (#275). */

@@ -2,6 +2,7 @@ package org.liberationdata.mail.api
 
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import com.fasterxml.jackson.module.kotlin.readValue
+import org.liberationdata.mail.accounts.AccountEntry
 import org.liberationdata.mail.accounts.AccountList
 import org.liberationdata.mail.accounts.Accounts
 import org.liberationdata.mail.accounts.MemorySecrets
@@ -13,8 +14,10 @@ import org.liberationdata.mail.gmail.Mapping
 import org.liberationdata.mail.gmail.OAuthToken
 import org.liberationdata.mail.gmail.Outbox
 import org.liberationdata.mail.gmail.SendRequest
+import org.liberationdata.mail.imap.ImapSettings
 import org.liberationdata.mail.invites.MadeUpInvites
 import org.liberationdata.mail.store.AttachmentNode
+import org.liberationdata.mail.store.Changes
 import org.liberationdata.mail.store.ContentFiles
 import org.liberationdata.mail.store.MailStore
 import java.net.ServerSocket
@@ -132,6 +135,31 @@ class ApiAccountsTest {
         AccountList(dir.resolve("accounts.json")).update { all -> all.map { if (it.email == "ada@example.org") it.copy(aliases = listOf("ada.lovelace@example.org")) else it } }
         assertEquals(true, invite()["answerable"])
         assertEquals("ada.lovelace@example.org", (invite()["me"] as Map<*, *>)["email"])
+    }
+
+    @Test
+    fun `an IMAP account's other addresses are set by the person, the window told, and no other account's are (#275)`() {
+        val cy = "imap:cy@example.net"
+        AccountList(dir.resolve("accounts.json")).update { it + AccountEntry("cy@example.net", provider = "imap", imap = ImapSettings("other", null, "127.0.0.1", 1, "ssl", "127.0.0.1", 1, "ssl", "cy")) }
+        val told = Collections.synchronizedList(mutableListOf<Set<String>>())
+        store.changes.listen { kind, ids -> if (kind == Changes.Kind.ACCOUNTS) told += ids }
+        assertEquals(403, call("PUT", "/api/accounts/${enc(cy)}", """{"aliases":["cy.b@example.net"]}""", withSecret = false).first)
+        val (status, view) = call("PUT", "/api/accounts/${enc(cy)}", """{"aliases":[" Shop@Example.net","cy.b@example.net","CY@example.net","shop@example.net"]}""")
+        assertEquals(200, status)
+        // In their order, lower case, each once, its own left out.
+        assertEquals(listOf("shop@example.net", "cy.b@example.net"), view["aliases"])
+        assertEquals(listOf(setOf(cy)), told)
+        assertEquals(200, call("PUT", "/api/accounts/${enc(cy)}", """{"aliases":["shop@example.net","cy.b@example.net"]}""").first)
+        assertEquals(1, told.size, "nothing changed")
+        assertTrue("shop@example.net" in call("GET", "/api/threads?place=inbox").second["mine"] as List<*>)
+        for (bad in listOf("""{"aliases":"shop@example.net"}""", """{"aliases":[1]}""", """{"aliases":["shop"]}""", """{"aliases":[${(1..51).joinToString(",") { "\"a$it@example.net\"" }}]}""")) {
+            assertEquals(400, call("PUT", "/api/accounts/${enc(cy)}", bad).first, bad.take(40))
+        }
+        assertEquals(listOf("shop@example.net", "cy.b@example.net"), accounts.aliasesOf(cy))
+        // Gmail says its own.
+        assertEquals(404, call("PUT", "/api/accounts/${enc(ada)}", """{"aliases":["ada.l@example.net"]}""").first)
+        assertEquals(emptyList<String>(), call("PUT", "/api/accounts/${enc(cy)}", """{"aliases":[]}""").second["aliases"])
+        assertEquals(2, told.size)
     }
 
     @Test

@@ -7,6 +7,7 @@ import { useEffect, useId, useRef, useState } from 'react'
 import type { ClipboardEvent } from 'react'
 import { flushSync } from 'react-dom'
 import { ActionSheet, Alert, Button, PopUpButton, Section, SegmentedControl, Sheet, TextField, Toggle } from '@liberation-data/desk/react'
+import { listed, readField } from './addresses'
 import { Icon } from './icons'
 import { KeyringNotice } from './keyringView'
 import {
@@ -22,6 +23,7 @@ import {
   pastedAppPassword,
   providerName,
   renameAccount,
+  setAliases,
   sentAs,
   signIn,
   signInAgainForm,
@@ -329,6 +331,39 @@ export function ImapSheet({ service, again, onDone }: { readonly service: ImapSe
   )
 }
 
+/**
+ * An IMAP account's other addresses (#275), which its server can't say: typed as in To, and saved as the field is left or
+ * on Return. One that isn't an address is said, and nothing is saved until it is put right.
+ */
+function OtherAddresses({ account }: { readonly account: AccountJson }) {
+  const kept = (account.aliases ?? []).join(', ')
+  const [typed, setTyped] = useState(kept)
+  const [error, setError] = useState<string | null>(null)
+  // As the service keeps them, once it has: lower case, each once, the account's own left out.
+  useEffect(() => setTyped(kept), [kept])
+  const save = async () => {
+    const { emails, bad } = readField(typed)
+    if (bad.length) return setError(`${listed(bad)} ${bad.length === 1 ? 'isn’t an email address' : 'aren’t email addresses'}. Type whole addresses, with commas between.`)
+    if (emails.map(e => e.toLowerCase()).filter(e => e !== account.email.toLowerCase()).join(', ') === kept) {
+      setError(null)
+      return setTyped(kept)
+    }
+    setError(await setAliases(account.id, emails))
+  }
+  return (
+    <TextField
+      label="Other addresses"
+      value={typed}
+      placeholder="name@example.com"
+      help={`Addresses whose mail also comes to ${account.email}, with commas between. Mail treats them as yours: Reply all leaves them out.`}
+      error={error ?? undefined}
+      onChange={e => setTyped(e.target.value)}
+      onBlur={() => void save()}
+      onKeyDown={e => e.key === 'Enter' && void save()}
+    />
+  )
+}
+
 function AccountRow({ account, oneName, onNotice }: { readonly account: AccountJson; readonly oneName: string | null; readonly onNotice: (notice: string | null, refused?: boolean) => void }) {
   // On: this account sends as a name of its own, over the one name. Kept here too, so turning it on with nothing to
   // prefill (no one name yet) shows the field until a name is typed.
@@ -403,6 +438,7 @@ function AccountRow({ account, oneName, onNotice }: { readonly account: AccountJ
           />
         )}
         {!own && error && <p className="signin-status bad" role="alert">{error}</p>}
+        {imap && account.aliases && <OtherAddresses account={account} />}
         {account.contacts && (
           <Toggle
             checked={suggest ?? account.contacts.on}
