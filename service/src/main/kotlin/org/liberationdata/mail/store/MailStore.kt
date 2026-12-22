@@ -252,6 +252,7 @@ class MailStore(private val file: Path) : AutoCloseable {
      * Keeps [s], unless its account has been signed out of. One the server took ([SendNode.went]) takes its draft
      * with it, in the same write, so nothing can open or send that draft again ([removeSent]). [message] is what was
      * sent, kept under [s]'s own id until its copy is in Sent ([SendNode.SENT]), with what its draft noted of the one it answers.
+     * Throws when it can't be written; that [s] went is known all the same, and written later ([writeUnwritten]).
      */
     fun saveSend(s: SendNode, message: DraftNode? = null) {
         alone {
@@ -261,7 +262,8 @@ class MailStore(private val file: Path) : AutoCloseable {
                     gom.save(s, nullPolicy = NullPolicy.CLEAR)
                     named(s.files.orEmpty())
                     if (s.went) {
-                        val answers = message?.let { m -> s.draft?.let(::draft)?.takeIf { it.inReplyTo == m.inReplyTo }?.answered() ?: m.inReplyTo?.let(::whenItLeft) }
+                        // Noted on it already when it was kept before, and written again ([removeSent]).
+                        val answers = message?.let { m -> m.answered() ?: s.draft?.let(::draft)?.takeIf { it.inReplyTo == m.inReplyTo }?.answered() ?: m.inReplyTo?.let(::whenItLeft) }
                         s.draft?.let { removeUnlessChanged(it, s) }
                         if (s.state == SendNode.SENT && message != null) gom.save(message.noting(answers), nullPolicy = NullPolicy.CLEAR)
                         else exec("MATCH (d:Draft {id: \$id}) DETACH DELETE d", mapOf("id" to s.id))
