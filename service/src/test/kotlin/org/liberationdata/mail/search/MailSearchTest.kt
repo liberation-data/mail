@@ -241,6 +241,32 @@ class MailSearchTest {
     }
 
     @Test
+    fun `every search, a page at a time, gives the threads of one long page - each once, none skipped (#285)`() {
+        // More of each kind, some at the same time as each other, across two accounts shown.
+        for (t in 1..9) {
+            val labels = listOf("INBOX") + (if (t % 2 == 0) listOf("UNREAD") else emptyList()) + (if (t % 3 == 0) listOf("STARRED") else emptyList())
+            mail("p$t", "paged$t", 1500L + (t / 2) * 100, if (t % 2 == 0) ada else bo, "An invoice, page $t", "Invoice_p$t.pdf" to "application/pdf", labels = labels, account = if (t % 4 == 0) work else acct)
+        }
+        val shown = setOf(acct, work)
+        val narrows = listOf(
+            Narrow(unread = true), Narrow(flagged = true), Narrow(unread = true, flagged = true), Narrow(from = setOf(ada)),
+            Narrow(since = 1500), Narrow(kind = HasFile.PDF), Narrow(kind = HasFile.ATTACHMENT, from = setOf(ada)),
+            Narrow(from = setOf(ada), unread = true), Narrow(kind = HasFile.PDF, flagged = true),
+        )
+        for (by in listOf(search, MailSearch(store, index, batch = 2, scan = 40))) {
+            for (words in listOf("", "invoice")) for (narrow in narrows + listOf(Narrow())) for (files in listOf(false, true)) {
+                if (words.isEmpty() && narrow == Narrow()) continue
+                val all = by.find(shown, words, narrow, 1000, files = files, now = 10_000).map { it.thread.id }
+                assertEquals(all, all.distinct(), "$words $narrow $files")
+                for (size in listOf(1, 2)) {
+                    val paged = (0 until all.size + size step size).flatMap { by.find(shown, words, narrow, size, files = files, offset = it, now = 10_000).map { f -> f.thread.id } }
+                    assertEquals(all, paged, "'$words' $narrow files=$files pages of $size")
+                }
+            }
+        }
+    }
+
+    @Test
     fun `a message moved to a conversation of its own is found there`() {
         store.splitOff(Ids.message(acct, "a2"))
         val paid = search.find(setOf(acct), "paid", Narrow(from = setOf(bo)), 50).single()
