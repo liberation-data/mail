@@ -172,6 +172,18 @@ class ImapChangesTest {
     }
 
     @Test
+    fun `what another app did already is stored when Mail is asked for the same (#324)`() {
+        val uid = append("INBOX", message("Picnic"))
+        sync()
+        val t = thread("Picnic")
+        folder("INBOX").setFlags(Flags(Flags.Flag.SEEN), true, uid, null, false)
+        changes().apply(t.id, ThreadChange(unread = false))
+        assertTrue(byUid("INBOX", uid).isSet(Flags.Flag.SEEN))
+        assertEquals(setOf(Gmail.INBOX), store.messagesOf(listOf(t.id)).single().labelIds.orEmpty().toSet())
+        assertEquals(0, syncAsked)
+    }
+
+    @Test
     fun `a sent message marked unread is marked read again on the server, though the store never has it unread (#324)`() {
         val uid = append("Sent", message("Reply", from = email, to = "tess@example.com"), Flags.Flag.SEEN)
         sync()
@@ -179,7 +191,7 @@ class ImapChangesTest {
         changes().apply(t.id, ThreadChange(unread = true))
         assertFalse(byUid("Sent", uid).isSet(Flags.Flag.SEEN))
         assertEquals(setOf(Gmail.SENT), store.messagesOf(listOf(t.id)).single().labelIds.orEmpty().toSet())
-        // Mark read, or Undo.
+        // Undo, pressed while the change was being made.
         changes().apply(t.id, ThreadChange(unread = false))
         assertTrue(byUid("Sent", uid).isSet(Flags.Flag.SEEN))
     }
