@@ -1052,7 +1052,7 @@ describe('A forward whose text is still on its way (#86)', () => {
       expect(text(form())).not.toContain('Not this')
     })
 
-    it('names the thread that holds the message it quotes, which alone is asked for after a restart (#368)', async () => {
+    it('names the thread that holds the message it quotes, to be asked for after a restart (#368)', async () => {
       const first = { ...thread(), id: 't-first', conversation: 't-first', messages: [{ id: 'm-first', from: 'tess', to: ['me'], at: '2026-12-18T01:00:00Z', body: 'Before it', loaded: true }] }
       act(() => mergeThreads([first, { ...thread(), conversation: 't-first' }]))
       const again = await kept('reply:t-first')

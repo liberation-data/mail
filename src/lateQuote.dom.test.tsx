@@ -11,12 +11,16 @@ import type { ThreadJson } from './source'
 
 const ADA = 'ada@example.org'
 const THREAD = `gmail:${ADA}:t:9`
+const FIRST = `gmail:${ADA}:t:1`
 const LEASE = `gmail:${ADA}:m:lease`
 const words = 'The whole of it, to the last word.'
 
 let asked: string[]
 /** The conversation, as the service gives it by its id; null once it has gone. */
 let thread: ThreadJson | null
+/** Another thread of the conversation, the reply begun from it: in the Inbox's first page, or only by its id. */
+let other: ThreadJson | null
+let listed: boolean
 let draft: Record<string, unknown>
 /** Each test's draft has an id of its own: the app of the one before saves what it holds as the next starts. */
 let n = 0
@@ -25,6 +29,8 @@ beforeEach(() => {
   vi.stubEnv('VITE_MAIL_SOURCE', 'service')
   localStorage.clear()
   asked = []
+  other = null
+  listed = false
   const latest = { id: LEASE, from: { email: 'tess@example.org', name: 'Tess Calder' }, to: [{ email: ADA, name: 'Ada' }], at: '2026-01-19T08:00:00Z', snippet: 'The whole' }
   thread = {
     id: THREAD, subject: 'Lease', mailbox: 'archive', quiet: null, unread: false, flagged: false, hasAttachments: false, messageCount: 1, account: ADA, conversation: THREAD, latest,
@@ -39,9 +45,10 @@ beforeEach(() => {
     const url = decodeURIComponent(input)
     asked.push(url)
     if (url === '/api/accounts') return Response.json({ accounts: [{ id: `gmail:${ADA}`, email: ADA, name: null, state: 'signed-in' }], canSignIn: true, signIn: null })
-    if (url.startsWith('/api/threads?ids=')) return Response.json({ me: ADA, mine: [ADA], threads: thread && url.endsWith(`=${THREAD}`) ? [thread] : [], next: null })
+    if (url.startsWith('/api/threads?ids=')) return Response.json({ me: ADA, mine: [ADA], threads: [thread, other].filter(t => t && url.endsWith(`=${t.id}`)), next: null })
+    if (url.startsWith('/api/threads?place=inbox') && other && listed) return Response.json({ me: ADA, mine: [ADA], threads: [other], next: null, total: 1, totals: {} })
     if (url.startsWith('/api/threads?')) return Response.json({ me: ADA, mine: [ADA], threads: [], next: null, total: 0, totals: {} })
-    if (url === `/api/threads/${THREAD}/bodies`) return Response.json({ messages: [{ id: LEASE, text: words, html: null, remoteImages: false, fetched: true }] })
+    if (url === `/api/threads/${THREAD}/bodies` || url === `/api/threads/${FIRST}/bodies`) return Response.json({ messages: [{ id: LEASE, text: words, html: null, remoteImages: false, fetched: true }] })
     if (url === '/api/drafts') return Response.json({ drafts: [draft] })
     if (url === `/api/drafts/${String(draft.id)}` && init?.method === 'PUT') {
       const { server: _, ...given } = JSON.parse(String(init.body)) as Record<string, unknown>
@@ -86,6 +93,27 @@ it('its conversation is asked for, and quoted below what was written; whom it go
   expect(within(form).getByLabelText<HTMLInputElement>('To').value).toBe('tess@example.org')
   expect(draft).toMatchObject({ route: `reply:${THREAD}`, inReplyTo: LEASE, account: ADA })
   expect(draft.html).toContain(words)
+})
+
+it('another thread of its conversation here already, the one holding the message it quotes is asked for', async () => {
+  const before = { ...thread!.latest, id: `gmail:${ADA}:m:before`, at: '2026-01-18T08:00:00Z' }
+  other = { ...thread!, id: FIRST, mailbox: 'inbox', conversation: FIRST, latest: before, messages: [{ ...thread!.messages[0]!, ...before }] }
+  listed = true
+  thread = { ...thread!, conversation: FIRST }
+  draft = { ...draft, threadId: FIRST }
+  const form = await start()
+  expect(body(form).textContent).toMatch(/^Yes, Friday.*Tess Calder wrote:/)
+  expect(body(form).textContent).toContain(words)
+  expect(draft).toMatchObject({ route: `reply:${THREAD}`, threadId: FIRST, inReplyTo: LEASE, to: 'tess@example.org' })
+})
+
+it('the thread it names gone, the message filed in the one the reply was begun from: that is asked for too', async () => {
+  other = { ...thread!, id: FIRST, conversation: FIRST, messages: [{ ...thread!.messages[0]!, messageId: '<lease@example.org>' }] }
+  thread = null
+  draft = { ...draft, threadId: FIRST, route: `reply=${encodeURIComponent('<lease@example.org>')}+:${THREAD}` }
+  const form = await start()
+  expect(body(form).textContent).toContain(words)
+  expect(body(form).querySelectorAll('blockquote')).toHaveLength(1)
 })
 
 it('its conversation gone: it opens as it was kept, still to quote it', async () => {
