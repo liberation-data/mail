@@ -5,6 +5,7 @@ import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import org.liberationdata.mail.gmail.ChangeFailedException
 import org.liberationdata.mail.gmail.Ids
 import org.liberationdata.mail.gmail.OAuthToken
+import org.liberationdata.mail.gmail.Did
 import org.liberationdata.mail.gmail.ThreadChange
 import org.liberationdata.mail.gmail.TokenStore
 import org.liberationdata.mail.store.Gmail
@@ -679,5 +680,144 @@ class GraphChangesTest {
         assertEquals(1, moves())
         assertEquals("F-ARCHIVE", ms.messages.getValue("m1").folder)
         assertEquals(setOf(Gmail.UNREAD, Gmail.STARRED), labels("m1"))
+    }
+
+    private fun done(change: ThreadChange): List<Did> = mutableListOf<Did>().also { did -> changes.apply(thread(), change, null) { did += it } }
+
+    /** Each message's folder, whether it is read and flagged. */
+    private fun now() = ms.messages.values.associate { it.id to Triple(it.folder, it.isRead, it.flagged) }
+
+    @Test
+    fun `Undo puts back each message as it was, and leaves alone a reply that came since (#337)`() {
+        ms.deliver(msg("m1", read = true, folder = "F-SENT", from = email))
+        ms.deliver(msg("m2"))
+        ms.deliver(msg("m3", read = true, folder = "F-ARCHIVE").apply { flagged = true })
+        sync()
+        val was = now()
+        for (change in listOf(ThreadChange(mailbox = "archive"), ThreadChange(mailbox = "trash"), ThreadChange(mailbox = "spam"), ThreadChange(mailbox = "inbox"), ThreadChange(unread = false), ThreadChange(unread = true), ThreadChange(flagged = false), ThreadChange(flagged = true))) {
+            val did = done(change)
+            ms.deliver(msg("m9").apply { flagged = true })
+            sync()
+            val reply = now().getValue("m9")
+            changes.undo(did)
+            assertEquals(was + ("m9" to reply), now(), "$change")
+            sync()
+            assertEquals(was.keys + "m9", store.held(acct).map { it.providerId }.toSet())
+            ms.delete("m9")
+            sync()
+        }
+    }
+
+    @Test
+    fun `Undo leaves a message already read, or unflagged, in Outlook before the change, though Mail didn't have it so yet`() {
+        two()
+        ms.messages.getValue("m1").isRead = true
+        var was = now()
+        changes.undo(done(ThreadChange(unread = false)))
+        assertEquals(was, now())
+        ms.messages.values.forEach { ms.deliver(it.copy(flagged = true)) }
+        sync()
+        ms.messages.getValue("m1").flagged = false
+        was = now()
+        changes.undo(done(ThreadChange(flagged = false)))
+        assertEquals(was, now())
+    }
+
+    @Test
+    fun `Undo takes back a move whose answer was lost, once a sync has found it made`() {
+        ms.deliver(msg("m1"))
+        sync()
+        val was = now()
+        ms.fail = FakeMicrosoft.Fail.DROP
+        ms.failOnly = "/move"
+        ms.failWrites.set(1)
+        ms.throttleLookups = true
+        val did = mutableListOf<Did>()
+        assertFailsWith<ChangeFailedException> { changes.apply(thread(), ThreadChange(mailbox = "archive"), null) { did += it } }
+        ms.throttleLookups = false
+        assertEquals("F-ARCHIVE", ms.messages.getValue("m1").folder)
+        sync()
+        changes.undo(did)
+        assertEquals(was, now())
+    }
+
+    @Test
+    fun `Undo takes back a move whose answer was lost, before a sync has found it made`() {
+        ms.deliver(msg("m1"))
+        sync()
+        val was = now()
+        ms.fail = FakeMicrosoft.Fail.DROP
+        ms.failOnly = "/move"
+        ms.failWrites.set(1)
+        ms.throttleLookups = true
+        val did = mutableListOf<Did>()
+        assertFailsWith<ChangeFailedException> { changes.apply(thread(), ThreadChange(mailbox = "archive"), null) { did += it } }
+        ms.throttleLookups = false
+        assertEquals("F-ARCHIVE", ms.messages.getValue("m1").folder)
+        // Mail still has it in the Inbox.
+        assertEquals(setOf(Gmail.INBOX, Gmail.UNREAD), labels("m1"))
+        changes.undo(did)
+        assertEquals(was, now())
+        // Asked again, it is where it was: nothing is moved.
+        val moved = moves()
+        changes.undo(did)
+        assertEquals(was to moved, now() to moves())
+    }
+
+    @Test
+    fun `Undo puts a draft back in Drafts, and unflags one stored since as another version`() {
+        ms.deliver(msg("m1", read = true))
+        ms.deliver(msg("m2", folder = "F-DRAFTS", read = true, from = email).copy(isDraft = true))
+        sync()
+        val was = now()
+        for (change in listOf(ThreadChange(mailbox = "trash"), ThreadChange(flagged = true))) {
+            // A draft alone is the latest of its conversation once the other is gone.
+            if (change.flagged == true) { ms.delete("m1"); sync() }
+            val did = mutableListOf<Did>()
+            changes.apply(thread("m2"), change, null) { did += it }
+            sync()
+            changes.undo(did)
+            assertEquals(if (change.flagged == true) was - "m1" else was, now(), "$change")
+            sync()
+        }
+    }
+
+    @Test
+    fun `Undo leaves a message where it was moved since`() {
+        two()
+        val did = done(ThreadChange(mailbox = "archive"))
+        ms.move("m2", "F-TRASH")
+        sync()
+        changes.undo(did)
+        assertEquals(mapOf("m1" to "F-INBOX", "m2" to "F-TRASH"), ms.messages.mapValues { it.value.folder })
+    }
+
+    @Test
+    fun `Undo leaves a message where another device moved it, though Mail hasn't heard of it yet`() {
+        two()
+        val did = done(ThreadChange(mailbox = "archive"))
+        ms.move("m2", "F-TRASH")
+        changes.undo(did)
+        assertEquals(mapOf("m1" to "F-INBOX", "m2" to "F-TRASH"), ms.messages.mapValues { it.value.folder })
+        // Mail still has it in the Archive: the sync is asked to put that right.
+        assertEquals(1, syncs)
+    }
+
+    @Test
+    fun `Undo of a move whose answer was lost leaves the message where another device moved it since, and says so when it is gone`() {
+        ms.deliver(msg("m1"))
+        sync()
+        ms.fail = FakeMicrosoft.Fail.DROP
+        ms.failOnly = "/move"
+        ms.failWrites.set(1)
+        ms.throttleLookups = true
+        val did = mutableListOf<Did>()
+        assertFailsWith<ChangeFailedException> { changes.apply(thread(), ThreadChange(mailbox = "archive"), null) { did += it } }
+        ms.throttleLookups = false
+        ms.move("m1", "F-TRASH")
+        changes.undo(did)
+        assertEquals("F-TRASH", ms.messages.getValue("m1").folder)
+        ms.delete("m1")
+        assertFailsWith<ChangeFailedException> { changes.undo(did) }
     }
 }

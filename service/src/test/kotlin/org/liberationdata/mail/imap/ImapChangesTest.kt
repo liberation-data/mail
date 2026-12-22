@@ -14,6 +14,7 @@ import jakarta.mail.internet.MimeMessage
 import org.liberationdata.mail.api.ApiServer
 import org.liberationdata.mail.gmail.ChangeFailedException
 import org.liberationdata.mail.gmail.Ids
+import org.liberationdata.mail.gmail.Did
 import org.liberationdata.mail.gmail.ThreadChange
 import org.liberationdata.mail.store.ContentFiles
 import org.liberationdata.mail.store.Gmail
@@ -734,5 +735,175 @@ class ImapChangesTest {
         } finally {
             server.stop()
         }
+    }
+
+    /** Each message's folder, whether it is read and flagged, on the server. */
+    private fun onServer() = listOf("INBOX", "Sent", "Archive", "Trash", "Spam").flatMap { f ->
+        folder(f).messages.filter { !it.isSet(Flags.Flag.DELETED) }.map { Triple(f, it.isSet(Flags.Flag.SEEN), it.isSet(Flags.Flag.FLAGGED)) to it.mimeMessage.messageID }
+    }.associate { it.second to it.first }
+
+    /** Message [id] of one conversation, an answer to [parent] or its first. */
+    private fun of(id: String, parent: String?, from: String = "Tess <tess@example.com>") =
+        message(if (parent == null) "Picnic plans" else "Re: Picnic plans", from = from, id = "$id@example.com").apply {
+            if (parent != null) for (h in listOf("In-Reply-To", "References")) setHeader(h, "<$parent@example.com>")
+        }
+
+    @Test
+    fun `Undo puts back each message as it was, and leaves alone a reply that came since (#337)`() {
+        listOf("Archive", "Trash", "Spam").forEach(::folder)
+        append("INBOX", of("a", null), at = 1_700_000_000_000)
+        append("Sent", of("b", "a", from = email), Flags.Flag.SEEN, at = 1_700_000_100_000)
+        append("Archive", of("c", "a"), Flags.Flag.SEEN, Flags.Flag.FLAGGED, at = 1_700_000_200_000)
+        sync()
+        val was = onServer()
+        // Each message a thread of its own, one conversation: the window changes them together, as one step.
+        fun threads() = Place.entries.flatMap { store.threads(acct, it, 100, null) }.map { it.id }.distinct()
+        val step = threads()
+        assertEquals(3, step.size)
+        for ((i, change) in listOf(ThreadChange(mailbox = "archive"), ThreadChange(mailbox = "trash"), ThreadChange(mailbox = "inbox"), ThreadChange(unread = false), ThreadChange(unread = true), ThreadChange(flagged = false), ThreadChange(flagged = true)).withIndex()) {
+            val did = mutableListOf<Did>()
+            step.forEach { t -> changes().apply(t, change) { did += it } }
+            val uid = append("INBOX", of("r$i", "a"), Flags.Flag.FLAGGED, at = 1_700_000_300_000)
+            sync()
+            assertEquals(4, store.held(acct).size)
+            changes().undo(did)
+            assertEquals(was + ("<r$i@example.com>" to Triple("INBOX", false, true)), onServer(), "$change")
+            folder("INBOX").setFlags(Flags(Flags.Flag.DELETED), true, uid, null, false)
+            folder("INBOX").expunge()
+            sync()
+        }
+        assertEquals(0, syncAsked)
+    }
+
+    @Test
+    fun `Undo of Mark as unread for sent mail reads it on the server again, though the store never has it unread`() {
+        val uid = append("Sent", message("Reply", from = email, to = "tess@example.com"), Flags.Flag.SEEN)
+        sync()
+        val did = mutableListOf<Did>()
+        changes().apply(thread("Reply").id, ThreadChange(unread = true)) { did += it }
+        assertFalse(byUid("Sent", uid).isSet(Flags.Flag.SEEN))
+        changes().undo(did)
+        assertTrue(byUid("Sent", uid).isSet(Flags.Flag.SEEN))
+    }
+
+    @Test
+    fun `Undo moves a message back on a server without MOVE or UIDPLUS, and says so when Mail no longer has it`() {
+        folder("Archive")
+        append("INBOX", message("Lunch"))
+        sync()
+        val bare = setOf("MOVE", "UIDPLUS")
+        val did = mutableListOf<Did>()
+        changes(bare).apply(thread("Lunch").id, ThreadChange(mailbox = "archive")) { did += it }
+        assertEquals(setOf("Lunch"), subjects("Archive"))
+        changes(bare).undo(did)
+        assertEquals(setOf("Lunch") to emptySet(), subjects("INBOX") to subjects("Archive"))
+        // Gone from here: said so, not taken for done.
+        store.deleteMessages(did.map { it.message })
+        assertFailsWith<ChangeFailedException> { changes(bare).undo(did) }
+    }
+
+    @Test
+    fun `Undo leaves a message where it was moved since`() {
+        folder("Archive"); folder("Trash")
+        append("INBOX", message("Lunch"))
+        sync()
+        val t = thread("Lunch").id
+        val did = mutableListOf<Did>()
+        changes().apply(t, ThreadChange(mailbox = "archive")) { did += it }
+        changes().apply(t, ThreadChange(mailbox = "trash"))
+        changes().undo(did)
+        assertEquals(setOf("Lunch"), subjects("Trash"))
+        assertEquals(emptySet(), subjects("INBOX"))
+    }
+
+    @Test
+    fun `Undo of a move whose answer was lost finds the message where it went, and says so when it is nowhere`() {
+        folder("Archive")
+        val uid = append("INBOX", message("Lunch"), Flags.Flag.FLAGGED)
+        sync()
+        val m = store.messagesOf(listOf(thread("Lunch").id)).single()
+        val did = listOf(Did(m.id, m.providerId, from = org.liberationdata.mail.store.FolderRole.INBOX, to = org.liberationdata.mail.store.FolderRole.ARCHIVE))
+        // Never made: it is where it was, and stays there.
+        changes().undo(did)
+        assertEquals(setOf("Lunch"), subjects("INBOX"))
+        assertEquals(0, syncAsked)
+        fun goes(from: String, uid: Long) = folder(from).run { setFlags(Flags(Flags.Flag.DELETED), true, uid, null, false); expunge() }
+        // Made on the server, which Mail hasn't heard of; and a copy of it there before, which Mail knows.
+        append("Archive", message("Lunch"), Flags.Flag.SEEN)
+        sync()
+        goes("INBOX", uid)
+        append("Archive", message("Lunch"), Flags.Flag.FLAGGED)
+        changes().undo(did)
+        assertEquals(listOf(true), folder("INBOX").messages.map { it.isSet(Flags.Flag.FLAGGED) })
+        assertEquals(listOf(true), folder("Archive").messages.filter { !it.isSet(Flags.Flag.DELETED) }.map { it.isSet(Flags.Flag.SEEN) })
+        assertEquals(setOf(Gmail.INBOX, Gmail.STARRED, Gmail.UNREAD), store.messages(listOf(m.id)).single().labelIds.orEmpty().toSet())
+        // In neither: said, and the account is synced.
+        goes("INBOX", folder("INBOX").messageUids.max())
+        assertFailsWith<ChangeFailedException> { changes().undo(did) }
+        assertEquals(1, syncAsked)
+    }
+
+    /** What a move from the Inbox to the Archive notes of each of [subjects], its answer lost. */
+    private fun lost(vararg subjects: String) = subjects.map { s ->
+        val m = store.messagesOf(listOf(thread(s).id)).single()
+        Did(m.id, m.providerId, from = FolderRole.INBOX, to = FolderRole.ARCHIVE)
+    }
+
+    private fun expunge(name: String, uid: Long) = folder(name).run { setFlags(Flags(Flags.Flag.DELETED), true, uid, null, false); expunge() }
+
+    @Test
+    fun `Undo of a move whose answer was lost takes no message but its own, and moves none when it can't tell`() {
+        folder("Archive")
+        val lunch = append("INBOX", message("Lunch"))
+        // An empty Message-ID, as some senders write, names nothing.
+        val nameless = append("INBOX", message("Nameless", id = ""))
+        sync()
+        val did = lost("Lunch")
+        val none = lost("Nameless")
+        expunge("INBOX", lunch)
+        expunge("INBOX", nameless)
+        // In the Archive, none of them known here: one whose Message-ID only holds this one's, and another with an empty one.
+        append("Archive", message("Another", id = "Old-Lunch@example.com"))
+        append("Archive", message("Another nameless", id = ""))
+        for (d in listOf(did, none)) assertFailsWith<ChangeFailedException> { changes().undo(d) }
+        assertEquals(setOf("Another", "Another nameless") to emptySet(), subjects("Archive") to subjects("INBOX"))
+        // Two copies, either of which may be it.
+        repeat(2) { append("Archive", message("Lunch")) }
+        assertFailsWith<ChangeFailedException> { changes().undo(did) }
+        assertEquals(4 to 0, folder("Archive").messages.size to folder("INBOX").messages.size)
+        assertEquals(3, syncAsked)
+    }
+
+    @Test
+    fun `Undo of a move whose answer was lost puts back those it finds, says one is missing, and the next sync agrees`() {
+        folder("Archive")
+        val uids = listOf("Lunch", "Dinner", "Supper").map { append("INBOX", message(it)) }
+        sync()
+        val did = lost("Lunch", "Dinner", "Supper")
+        val threads = listOf("Lunch", "Supper").map { thread(it).id }
+        uids.forEach { expunge("INBOX", it) }
+        append("Archive", message("Lunch"))
+        append("Archive", message("Supper"))
+        assertFailsWith<ChangeFailedException> { changes().undo(did) }
+        assertEquals(setOf("Lunch", "Supper") to emptySet(), subjects("INBOX") to subjects("Archive"))
+        sync()
+        assertEquals(threads, listOf("Lunch", "Supper").map { thread(it).id })
+        assertEquals(2, store.held(acct).size)
+    }
+
+    @Test
+    fun `Undo of a move whose new UID wasn't found says so before the sync, and moves nothing`() {
+        folder("Archive")
+        append("INBOX", message("Plain", id = null))
+        append("INBOX", message("Theirs"), Flags.Flag.DELETED)
+        sync()
+        val bare = setOf("MOVE", "UIDPLUS")
+        val did = mutableListOf<Did>()
+        // As above: another message lands mid-move, neither with a Message-ID, and the Inbox copy stays marked \Deleted.
+        ImapChanges(connection, store, acct, log = { append("Archive", message("Arrived", id = null)) }, syncSoon = { syncAsked++ }, lacking = bare)
+            .apply(thread("Plain").id, ThreadChange(mailbox = "archive")) { did += it }
+        assertFailsWith<ChangeFailedException> { changes(bare).undo(did) }
+        assertEquals(setOf("Plain", "Arrived") to emptySet(), subjects("Archive") to subjects("INBOX"))
+        assertEquals(2, syncAsked)
     }
 }

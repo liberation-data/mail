@@ -72,6 +72,7 @@ describe('Mail opens where it was left', () => {
     most = 500
     vi.stubEnv('VITE_MAIL_SOURCE', 'service')
     vi.stubGlobal('EventSource', undefined)
+    const steps = new Map<string, typeof mail>()
     vi.stubGlobal('fetch', vi.fn(async (input: string, init?: RequestInit) => {
       const url = decodeURIComponent(input)
       asked.push(`${init?.method ?? 'GET'} ${url}`)
@@ -82,7 +83,9 @@ describe('Mail opens where it was left', () => {
         return Response.json({ revoked: true })
       }
       if (url === '/api/threads/change') {
-        const { threads, unread, mailbox } = JSON.parse(String(init!.body)) as { threads: string[]; unread?: boolean; mailbox?: string }
+        const { threads, unread, mailbox, step, undo } = JSON.parse(String(init!.body)) as { threads: string[]; unread?: boolean; mailbox?: string; step?: string; undo?: string }
+        if (undo) steps.get(undo)?.forEach(was => Object.assign(mail.find(t => t.id === was.id)!, was))
+        if (step) steps.set(step, mail.filter(t => threads.includes(t.id)).map(t => ({ ...t })))
         for (const t of mail) if (threads.includes(t.id)) Object.assign(t, unread !== undefined && { unread }, mailbox !== undefined && { place: mailbox })
         return Response.json({ failed: [] })
       }

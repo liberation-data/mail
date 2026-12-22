@@ -13,12 +13,12 @@ export type ViewId = MailboxId | 'flagged' | 'quiet' | 'media'
 
 interface Step {
   readonly label: string
+  /** The step's name to the service, by which it takes back what the step did to each message ([undo]). */
+  readonly id: string
   /** Each step keeps only the threads it changed, as they were, so undoing it leaves later quiet changes (markRead) alone. */
   readonly before: readonly Thread[]
-  /** The same threads as the step left them, by id: what Undo sends is the way back from here ([undo]). None on a `revert` step. */
+  /** The same threads as the step left them, by id: Undo puts back what differs. None on a `revert` step. */
   readonly after?: ReadonlyMap<string, Thread>
-  /** The step is itself about read state. */
-  readonly unread: boolean
   /** A step that changes how threads are grouped (Move to a new conversation), or none (a draft deleted), takes itself back: no `before` to put back. */
   readonly revert?: () => void
 }
@@ -83,8 +83,20 @@ export interface Change {
   readonly mailbox?: 'inbox' | 'archive' | 'trash'
   readonly quiet?: 'none' | 'newsletter' | 'notification'
 }
+/** A thread whose change couldn't be saved, and why. `forgotten`: an Undo whose step the service no longer knows, as it restarted since. */
+export interface Failed {
+  readonly id: string
+  readonly error: string
+  readonly waits?: boolean
+  readonly forgotten?: boolean
+}
+/** The step a change is of, by its id; [undo]: it is taken back, in what it changed and no more, and the change only says what this shows. */
+export interface StepOf {
+  readonly id: string
+  readonly undo?: true
+}
 /** Saves a change of threads; answers those that failed, each with why. */
-export type ChangeSink = (ids: readonly string[], change: Change) => Promise<readonly { readonly id: string; readonly error: string; readonly waits?: boolean }[]>
+export type ChangeSink = (ids: readonly string[], change: Change, step?: StepOf) => Promise<readonly Failed[]>
 let sink: ChangeSink | null = null
 /** Loads threads again as the service has them, once their changes are settled. */
 let reload: ((ids: readonly string[]) => void) | null = null
@@ -123,14 +135,18 @@ export const onChangeFailed = (l: (message: string) => void) => {
  * the last is answered.
  */
 const inFlight = new Map<string, Promise<void>>()
-/** States of a thread that a change was to bring and that couldn't be saved: Undo has nothing to take back there. */
-const unsaved = new WeakSet<Thread>()
+/** The steps said not to have been made, each by its id and a thread's: one the service doesn't know was never asked of it. */
+const neverMade = new Set<string>()
+/** Steps' ids, no two alike, of this window or another. */
+const stepIds = `${Date.now().toString(36)}${Math.random().toString(36).slice(2)}`
+let steps = 0
+const nextStep = (): string => `${stepIds}-${++steps}`
 
 /**
  * What changed from one state of a thread to another, as Gmail keeps it. Quiet only when it changed within the Inbox:
  * leaving the Inbox clears it here, but Gmail keeps the category, so coming back (Undo of Archive) sends none. Out of
- * the Trash back to Sent or Drafts (Undo) is sent as Archive: out of the Trash with no Inbox, so Gmail shows it in
- * Sent or Drafts again.
+ * the Trash back to Sent or Drafts (Undo) counts as Archive: out of the Trash with no Inbox. An Undo's difference is
+ * only what this window shows, and isn't sent: the service goes by the step ([StepOf]).
  */
 export function diff(from: Thread, to: Thread): Change {
   const kept = to.mailbox === 'inbox' || to.mailbox === 'archive' || to.mailbox === 'trash' ? to.mailbox : from.mailbox === 'trash' ? 'archive' : undefined
@@ -149,15 +165,17 @@ export function diff(from: Thread, to: Thread): Change {
  * change before (see `inFlight`). Those that fail are put back as they were, in what the change touched and still
  * shows (a later change stays), and the failure said. A thread whose step changed nothing in Gmail is settled at once.
  * One the service couldn't make for want of the keyring (`waits`) stays as it is here, and is asked again once that is
- * open: reading a message with the keyring locked still marks it read. [change]: what to send, where that isn't only
- * the difference between the two (Undo).
+ * open: reading a message with the keyring locked still marks it read. [step]: the step these are of, or that is taken
+ * back: then each thread given is sent, whatever this shows, as only the service knows what the step did.
  */
-function save(steps: readonly { readonly from: Thread; readonly to: Thread; readonly change?: Change }[]) {
+function save(steps: readonly { readonly from: Thread; readonly to: Thread }[], step?: StepOf) {
   const send = sink
   if (!send) return
+  const loaded = afresh
   const groups = new Map<string, { change: Change; from: Thread[]; to: Map<string, Thread> }>()
-  for (const { from, to, change = diff(from, to) } of steps) {
-    if (Object.keys(change).length === 0) {
+  for (const { from, to } of steps) {
+    const change = diff(from, to)
+    if (Object.keys(change).length === 0 && !step?.undo) {
       if (!inFlight.has(from.id)) touched.delete(from.id)
       continue
     }
@@ -169,9 +187,11 @@ function save(steps: readonly { readonly from: Thread; readonly to: Thread; read
   }
   for (const { change, from, to } of groups.values()) {
     const ids = from.map(t => t.id)
+    // Undo pressed once its step was said to have failed, not while that was still being asked.
+    const failedBefore = new Set(ids.filter(id => step && neverMade.has(`${step.id} ${id}`)))
     // Those kept for the keyring are asked again inside this same save, so a change made after it still goes after it.
-    const sendAll = async (these: readonly string[]): Promise<readonly { readonly id: string; readonly error: string }[]> => {
-      const answered = await send(these, change).catch(() => these.map(id => ({ id, error: 'Mail couldn’t reach its service.', waits: false })))
+    const sendAll = async (these: readonly string[]): Promise<readonly Failed[]> => {
+      const answered: readonly Failed[] = await send(these, change, step).catch(() => these.map(id => ({ id, error: 'Mail couldn’t reach its service.' })))
       const waits = answered.filter(f => f.waits).map(f => f.id)
       if (waits.length === 0) return answered
       await keyringOpens()
@@ -179,13 +199,13 @@ function save(steps: readonly { readonly from: Thread; readonly to: Thread; read
     }
     const done: Promise<void> = Promise.all(ids.map(id => inFlight.get(id)))
       .then(() => sendAll(ids))
-      .catch(() => ids.map(id => ({ id, error: 'Mail couldn’t reach its service.' })))
-      .then(failed => {
+      .catch((): readonly Failed[] => ids.map(id => ({ id, error: 'Mail couldn’t reach its service.' })))
+      .then(answered => {
+        // A step that never reached the service is unknown to it, and there is nothing to take back: said only where the
+        // window showed it made all the same (the service restarted as it made it), and not only as the step was on its way.
+        const failed = answered.filter(f => !(f.forgotten && step && neverMade.has(`${step.id} ${f.id}`) && (Object.keys(change).length === 0 || !failedBefore.has(f.id))))
         if (failed.length > 0) {
-          for (const f of failed) {
-            const t = to.get(f.id)
-            if (t) unsaved.add(t)
-          }
+          if (step && !step.undo) for (const f of failed) neverMade.add(`${step.id} ${f.id}`)
           const back = new Map(from.filter(t => failed.some(f => f.id === t.id)).map(t => [t.id, t]))
           const restore = (t: Thread): Thread => {
             const b = back.get(t.id)
@@ -194,7 +214,7 @@ function save(steps: readonly { readonly from: Thread; readonly to: Thread; read
               ...t,
               ...('unread' in change && t.unread === change.unread ? { unread: b.unread } : {}),
               ...('flagged' in change && t.flagged === change.flagged ? { flagged: b.flagged } : {}),
-              // Where the step put it: Undo of Trash to Sent is sent as Archive but shows as Sent.
+              // Where the step put it: Undo of Trash to Sent counts as Archive ([diff]) but shows as Sent.
               ...('mailbox' in change && t.mailbox === to.get(t.id)!.mailbox ? { mailbox: b.mailbox, also: b.also, quiet: b.quiet } : {}),
               ...('quiet' in change && (t.quiet ?? 'none') === change.quiet ? { quiet: b.quiet } : {}),
             }
@@ -203,12 +223,14 @@ function save(steps: readonly { readonly from: Thread; readonly to: Thread; read
           // One gone from the window meanwhile (its account signed out of while a change waited for the keyring) isn't back.
           const here = new Set(state.threads.map(t => t.id))
           const shown = failed.filter(f => here.has(f.id))
+          // An Undo not made is said all the same, unless the mail was loaded afresh since (that sign-out).
+          if (step?.undo && loaded === afresh) tellGone(failed.length - shown.length)
           const n = shown.length
           // Named only when every failed thread's account has the same one (a selection can span Gmail and Zoho Mail).
           const places = new Set(shown.map(f => changePlace(from.find(t => t.id === f.id)?.account)))
           const where = places.size === 1 ? [...places][0] : null
           const said = `${n === 1 ? 'A conversation' : `${n} conversations`} couldn’t be changed${where ? ` ${where}` : ''}, so ${n === 1 ? 'it is' : 'they are'} back as ${n === 1 ? 'it was' : 'they were'}: ${shown[0]?.error}`
-          if (n > 0) for (const l of failureListeners) l(said)
+          if (n > 0) for (const l of failureListeners) l(shown.every(f => f.forgotten) ? shown[0]!.error : said)
         }
         const settled = ids.filter(id => inFlight.get(id) === done)
         for (const id of settled) {
@@ -286,16 +308,17 @@ export function setBodies(threadId: string, bodies: ReadonlyMap<string, Partial<
 }
 
 /** Changes the threads named, remembering the step for Undo. Returns the step's label. */
-function change(label: string, ids: readonly string[], patch: (t: Thread) => Thread, unread = false): string {
+function change(label: string, ids: readonly string[], patch: (t: Thread) => Thread): string {
+  const id = nextStep()
   for (const id of ids) touched.add(id)
   const before = state.threads.filter(t => ids.includes(t.id))
   const after = new Map(before.map(t => [t.id, patch(t)]))
   set({
     threads: state.threads.map(t => after.get(t.id) ?? t),
     // At most 50 steps: the oldest goes.
-    undo: [...state.undo.slice(-49), { label, before, after, unread }],
+    undo: [...state.undo.slice(-49), { label, id, before, after }],
   })
-  save(before.map(from => ({ from, to: after.get(from.id)! })))
+  save(before.map(from => ({ from, to: after.get(from.id)! })), { id })
   return label
 }
 
@@ -308,30 +331,32 @@ export const undo = (): string | null => {
     last.revert()
     return last.label
   }
-  // Only a read/unread step takes back the read state: otherwise a thread read since stays read.
+  // What the step changed, and no more: a flag or a reply since stays (#336).
   const restore = (t: Thread): Thread => {
     const b = last.before.find(x => x.id === t.id)
-    // No step changes messages: those here now (bodies come in later) stay.
-    return b ? { ...b, messages: t.messages, unread: last.unread ? b.unread : t.unread } : t
+    const made = last.after?.get(t.id)
+    if (!b || !made) return t
+    return {
+      ...t,
+      ...(b.unread !== made.unread ? { unread: b.unread } : {}),
+      ...(b.flagged !== made.flagged ? { flagged: b.flagged } : {}),
+      // Only from where the step put it: moved since, or brought to the Inbox by a reply, it stays there.
+      ...(t.mailbox === made.mailbox && (b.mailbox !== made.mailbox || b.quiet !== made.quiet || b.also !== made.also) ? { mailbox: b.mailbox, quiet: b.quiet, also: b.also } : {}),
+    }
   }
   const now = state.threads
   set({ threads: now.map(restore), undo: state.undo.slice(0, -1) })
-  for (const t of last.before) touched.add(t.id)
-  // Taken back in Gmail too: each thread from how it is to how it was, and always the reverse of what the step sent,
-  // whatever is shown by now: sent mail marked unread is never shown so on an IMAP or Outlook account, yet its server
-  // has it unread (#333). Not where the step couldn't be saved: there is nothing to take back.
+  // Taken back on the server too: the service knows which messages the step changed, and how (#337). Named even where
+  // nothing here differs: sent mail marked unread is never shown so on an IMAP or Outlook account (#333). Not a thread
+  // that was so already (one flagged, of several flagged): the step never sent it, so the service doesn't know it.
+  const sent = new Set(last.before.filter(b => Object.keys(diff(b, last.after?.get(b.id) ?? b)).length > 0).map(b => b.id))
+  // Gone from here since (on IMAP one moved in another app comes back as another): the service can't take it back either.
+  const gone = sent.size - now.filter(t => sent.has(t.id)).length
+  if (sink) tellGone(gone)
+  for (const t of now) if (sent.has(t.id)) touched.add(t.id)
   save(
-    last.before.flatMap(b => {
-      const t = now.find(x => x.id === b.id)
-      if (!t) return []
-      const to = restore(t)
-      const made = last.after?.get(b.id)
-      const { mailbox, ...back }: Change = made && !unsaved.has(made) ? diff(made, b) : {}
-      // Out of the Trash to Sent or Drafts goes as Archive ([diff]): not once a reply has come to the Inbox since, which
-      // that would archive.
-      const archivesReply = t.mailbox === 'inbox' && mailbox === 'archive' && b.mailbox !== 'archive'
-      return [{ from: t, to, change: { ...diff(t, to), ...back, ...(mailbox && !archivesReply ? { mailbox } : {}) } }]
-    }),
+    now.filter(t => sent.has(t.id)).map(t => ({ from: t, to: restore(t) })),
+    { id: last.id, undo: true },
   )
   return last.label
 }
@@ -377,6 +402,11 @@ const tellFailed = (message: string) => {
   for (const l of failureListeners) l(message)
 }
 
+/** Tells that an Undo couldn't be made for [n] conversations, gone from the window since its step: nothing for none. */
+const tellGone = (n: number) => {
+  if (n > 0) tellFailed(`Can’t undo this for ${n === 1 ? 'a conversation' : `${n} conversations`} moved or deleted since.`)
+}
+
 /**
  * Move to a new conversation: message [id] leaves its conversation for one of its own, as a step Undo takes back.
  * Answers the step's label, or why it couldn't be done.
@@ -410,7 +440,7 @@ export async function splitOff(id: string): Promise<{ readonly label: string } |
 }
 
 /** A step that takes itself back ([Step.revert]). */
-const pushRevert = (label: string, revert: () => void) => set({ ...state, undo: [...state.undo.slice(-49), { label, before: [], unread: false, revert }] })
+const pushRevert = (label: string, revert: () => void) => set({ ...state, undo: [...state.undo.slice(-49), { label, id: nextStep(), before: [], revert }] })
 
 /**
  * Something done outside the threads (a draft deleted), as a step: Edit › Undo takes it back in its turn. Gives that
@@ -465,7 +495,7 @@ export const moveTo = (ids: readonly string[], mailbox: MailboxId) =>
 export const setFlagged = (ids: readonly string[], flagged: boolean) => change(flagged ? 'Flag' : 'Unflag', ids, t => ({ ...t, flagged }))
 
 export const setUnread = (ids: readonly string[], unread: boolean) =>
-  change(unread ? 'Mark as unread' : 'Mark as read', ids, t => ({ ...t, unread }), true)
+  change(unread ? 'Mark as unread' : 'Mark as read', ids, t => ({ ...t, unread }))
 
 /** Reading a message marks it read, quietly: not a step anyone would undo. */
 export const markRead = (id: string) => {

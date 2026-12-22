@@ -2,7 +2,7 @@ import { useSyncExternalStore } from 'react'
 import { addPeople, knownPeople, ME, ownAddresses, setOwnAddresses } from './data'
 import type { Attachment, MailboxId, Message, Named, Person, Thread } from './data'
 import { allThreads, asking, conversationById, dropThreadsBefore, mergeThreads, messageHolding, newestFirst, setBodies, setChangeSink, setSplitter, threadById, threadsBefore } from './store'
-import type { Change, ViewId } from './store'
+import type { Change, Failed, StepOf, ViewId } from './store'
 import type { Draft } from './drafts'
 import type { Filters, Hit } from './search'
 import type { MediaKind } from './others'
@@ -1020,21 +1020,30 @@ export async function sendMessage(message: Outgoing, fetcher: typeof fetch = fet
 export const CHANGE_CHUNK = 25
 
 /**
- * Saves a change of threads in Gmail through the Mail service (POST /api/threads/change), CHANGE_CHUNK at a time.
+ * As CHANGE_CHUNK, for an Undo: a call or two for each message, not one a thread, so fewer threads, for long
+ * conversations to be put back within the time a request has.
+ */
+export const UNDO_CHUNK = 5
+
+/**
+ * Saves a change of threads in Gmail through the Mail service (POST /api/threads/change), CHANGE_CHUNK at a time; or,
+ * with [step].undo, has it take that step back, UNDO_CHUNK at a time.
  * Never throws: answers the threads that failed, each with why, for the store to put them back.
  */
-export async function sendChanges(ids: readonly string[], change: Change, fetcher: typeof fetch = fetch): Promise<{ id: string; error: string; waits?: boolean }[]> {
-  const failed: { id: string; error: string; waits?: boolean }[] = []
-  for (let i = 0; i < ids.length; i += CHANGE_CHUNK) {
-    const chunk = ids.slice(i, i + CHANGE_CHUNK)
+export async function sendChanges(ids: readonly string[], change: Change, fetcher: typeof fetch = fetch, step?: StepOf): Promise<Failed[]> {
+  const failed: Failed[] = []
+  const what = step?.undo ? { undo: step.id } : { ...change, ...(step ? { step: step.id } : {}) }
+  const size = step?.undo ? UNDO_CHUNK : CHANGE_CHUNK
+  for (let i = 0; i < ids.length; i += size) {
+    const chunk = ids.slice(i, i + size)
     try {
-      const res = await fetcher('/api/threads/change', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ threads: chunk, ...change }) })
+      const res = await fetcher('/api/threads/change', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ threads: chunk, ...what }) })
       if (!res.ok) {
         const said = (await res.json().catch(() => null)) as { error?: string } | null
         failed.push(...chunk.map(id => ({ id, error: said?.error ?? `The Mail service said no (HTTP ${res.status}).` })))
         continue
       }
-      failed.push(...(((await res.json()) as { failed?: { id: string; error: string; waits?: boolean }[] }).failed ?? []))
+      failed.push(...(((await res.json()) as { failed?: Failed[] }).failed ?? []))
     } catch {
       failed.push(...chunk.map(id => ({ id, error: 'Mail couldn’t reach its service.' })))
     }
@@ -1083,6 +1092,6 @@ export async function rejoinConversation(split: string, fetcher: typeof fetch = 
 
 // With real mail, what this window changes is saved to Gmail.
 if (SOURCE === 'service') {
-  setChangeSink((ids, change) => sendChanges(ids, change), ids => void refreshThreads(ids).catch(() => {}))
+  setChangeSink((ids, change, step) => sendChanges(ids, change, fetch, step), ids => void refreshThreads(ids).catch(() => {}))
   setSplitter({ split: id => splitConversation(id), rejoin: id => rejoinConversation(id) })
 }

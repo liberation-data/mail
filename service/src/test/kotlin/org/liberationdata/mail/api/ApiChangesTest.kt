@@ -74,7 +74,11 @@ class ApiChangesTest {
                 val call = "${it.requestMethod} ${it.requestURI.path.removePrefix("/gmail")}"
                 calls += call
                 // t2's answer isn't JSON, and holds what an error must never repeat.
-                val body = if (call == "POST /threads/t2/modify") "token=at-secret Dear Ada" else "{}"
+                val body = when (call) {
+                    "POST /threads/t2/modify" -> "token=at-secret Dear Ada"
+                    "GET /threads/t1" -> """{"messages":[{"id":"mt1","labelIds":["INBOX"]}]}"""
+                    else -> "{}"
+                }
                 val bytes = body.toByteArray()
                 it.sendResponseHeaders(200, bytes.size.toLong())
                 it.responseBody.write(bytes)
@@ -187,7 +191,9 @@ class ApiChangesTest {
         val logged = Collections.synchronizedList(mutableListOf<String>())
         fun said(e: Exception): String {
             val at = ServerSocket(0).use { it.localPort }
-            val changer = object : ThreadChanger { override fun apply(threadId: String, change: ThreadChange, deadline: Long?) = throw e }
+            val changer = object : ThreadChanger { override fun apply(threadId: String, change: ThreadChange, deadline: Long?, did: (org.liberationdata.mail.gmail.Did) -> Unit) = throw e
+                override fun undo(did: List<org.liberationdata.mail.gmail.Did>, deadline: Long?) = throw e
+            }
             val failing = ApiServer(store, null, at, secret = secret, accounts = accounts, changesOf = { changer }, log = { logged += it })
             failing.start()
             try {
@@ -241,5 +247,19 @@ class ApiChangesTest {
         } finally {
             slow.stop()
         }
+    }
+
+    @Test
+    fun `Undo names a step and takes back only what it did, once, and one Mail doesn't know is said to be forgotten`() {
+        val t = Ids.thread(ada, "t1")
+        assertEquals(emptyList<Any>(), change("""{"threads":["$t"],"unread":false,"step":"s1"}""").second["failed"])
+        calls.clear()
+        assertEquals(200 to mapOf<String, Any?>("failed" to emptyList<Any>()), change("""{"threads":["$t"],"undo":"s1"}"""))
+        assertEquals(listOf("POST /messages/mt1/modify"), calls.filter { !it.startsWith("GET ") })
+        calls.clear()
+        assertEquals(emptyList<Any>(), change("""{"threads":["$t"],"undo":"s1"}""").second["failed"])
+        assertEquals(emptyList(), calls.toList())
+        assertEquals(listOf(mapOf("id" to t, "error" to "Can’t undo this now: Mail restarted since.", "forgotten" to true)), change("""{"threads":["$t"],"undo":"s2"}""").second["failed"])
+        assertEquals(emptyList(), calls.toList())
     }
 }
