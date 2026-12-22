@@ -782,7 +782,7 @@ describe('the service, live', () => {
       await answer('/api/search', { hits: ['t1', 't2'].map(id => ({ thread: page([id], null).threads[0], score: 1, messageId: `${id}-m2`, passage: null, from: null, at: null })) })
       await answer('/api/threads?place=inbox&limit=100&before=1000', page(['t2', 't3'], null))
       await answer('/api/media', { me: 'me@example.com', threads: page(['t2'], null).threads, files: [], next: null })
-      expect((await found).map(h => h.thread.id)).toEqual(['t1'])
+      expect((await found).hits.map(h => h.thread.id)).toEqual(['t1'])
       await Promise.all([more, media])
       expect(there('t2')).toBeUndefined()
       expect(there('t3')).toBeDefined()
@@ -1155,7 +1155,7 @@ describe('the service, live', () => {
     })
     await source.loadFromService(f)
     const { understand } = await import('./search')
-    const search = async (q: string) => (await source.searchService(understand(q), undefined, f)).map(h => h.thread.id)
+    const search = async (q: string) => (await source.searchService(understand(q), undefined, f)).hits.map(h => h.thread.id)
     expect(await search('from me')).toEqual(['h1', 'h2'])
     expect(await search('from:work@example.org')).toEqual(['h2'])
     expect(asked.filter(u => u.startsWith('/api/search')).map(u => decodeURIComponent(u.split('&from=')[1]!))).toEqual(['me@example.org,work@example.org', 'work@example.org'])
@@ -1183,15 +1183,15 @@ describe('the service, live', () => {
       at: '2026-12-15T09:00:00Z',
     })
     const { f, asked } = fakeFetch({ '/api/search': () => ({ hits: [hit('h1'), hit('h2', { unread: false }), hit('h3', { mailbox: 'spam' })] }) })
-    const found = await source.searchService({ topic: ['kiwi', 'plan'] }, undefined, f)
+    const { hits: found } = await source.searchService({ topic: ['kiwi', 'plan'] }, undefined, f)
     expect(asked).toEqual(['/api/search?q=kiwi%20plan&limit=60'])
     expect(found.map(h => h.thread.id)).toEqual(['h1', 'h2'])
     expect(found[0]!.passage).toEqual({ text: 'the kiwi plan', from: 'ada@example.org', at: '2026-12-15T09:00:00Z' })
     // The threads found can be opened like any other.
     expect(store.threadById('h1')).toBeDefined()
-    const unread = await source.searchService({ topic: ['kiwi'], unread: true }, new Set(['h2']), f)
+    const { hits: unread } = await source.searchService({ topic: ['kiwi'], unread: true }, new Set(['h2']), f)
     expect(unread.map(h => h.thread.id)).toEqual(['h1', 'h2'])
-    expect((await source.searchService({ topic: ['kiwi'], has: 'pdf' }, undefined, f)).length).toBe(0)
+    expect((await source.searchService({ topic: ['kiwi'], has: 'pdf' }, undefined, f)).hits.length).toBe(0)
   })
 
   it('a search by sender alone asks the service for their mail', async () => {
@@ -1238,10 +1238,55 @@ describe('the service, live', () => {
       hit('read', [message('m5', ada, '2026-06-10T09:00:00.000Z', 'pdf')], { unread: false }),
     ]
     const { f } = fakeFetch({ '/api/search': () => ({ hits }) })
-    const found = await source.searchService({
+    const { hits: found } = await source.searchService({
       topic: ['kiwi'], unread: true, has: 'pdf', from: { label: ada!, ids: [ada!] }, since: { label: 'June', at: new Date('2026-06-01T00:00:00Z'), until: new Date('2026-07-01T00:00:00Z') },
     }, undefined, f)
     expect(found.map(h => h.thread.id)).toEqual(['both'])
+  })
+})
+
+describe("the service's search, a page at a time (#285)", () => {
+  let source: typeof import('./source')
+  let store: typeof import('./store')
+  beforeEach(async () => {
+    vi.resetModules()
+    source = await import('./source')
+    store = await import('./store')
+  })
+  const hit = (id: string): HitJson => ({ thread: thread({ id }), score: 1, messageId: `${id}-m2`, passage: null, from: null, at: null })
+
+  it('asks for the page after with the next the page before gave, and says when there are no more', async () => {
+    const { f, asked } = fakeFetch({
+      '/api/search?q=kiwi&limit=60&after=': () => ({ hits: [hit('p2'), hit('p3')], next: null }),
+      '/api/search': () => ({ hits: [hit('p1')], next: '1800000000000:60' }),
+    })
+    const first = await source.searchService({ topic: ['kiwi'] }, undefined, f)
+    expect(first.hits.map(h => h.thread.id)).toEqual(['p1'])
+    expect(first.next).toBe('1800000000000:60')
+    const second = await source.searchService({ topic: ['kiwi'] }, undefined, f, undefined, first.next)
+    expect(asked).toEqual(['/api/search?q=kiwi&limit=60', '/api/search?q=kiwi&limit=60&after=1800000000000%3A60'])
+    expect(second).toMatchObject({ next: null })
+    expect(second.hits.map(h => h.thread.id)).toEqual(['p2', 'p3'])
+    // An older service gives one page and no next: that page is all.
+    const { f: older } = fakeFetch({ '/api/search': () => ({ hits: [hit('p1')] }) })
+    expect((await source.searchService({ topic: ['kiwi'] }, undefined, older)).next).toBeNull()
+  })
+
+  it('a page asked for no more by the time it comes is dropped, its threads not taken', async () => {
+    const abort = new AbortController()
+    const f = (async () => {
+      abort.abort()
+      return Response.json({ hits: [hit('late')], next: null })
+    }) as typeof fetch
+    await expect(source.searchService({ topic: ['kiwi'] }, undefined, f, abort.signal)).rejects.toThrow('aborted')
+    expect(store.threadById('late')).toBeUndefined()
+  })
+
+  it('pages put together hold each thread once, the first page\'s place kept', async () => {
+    const { f } = fakeFetch({ '/api/search': () => ({ hits: [hit('a'), hit('b'), hit('c')] }) })
+    const [a, b, c] = (await source.searchService({ topic: ['kiwi'] }, undefined, f)).hits
+    expect(source.withNextPage([a!, b!], [b!, c!]).map(h => h.thread.id)).toEqual(['a', 'b', 'c'])
+    expect(source.withNextPage([], [c!]).map(h => h.thread.id)).toEqual(['c'])
   })
 })
 

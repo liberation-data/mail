@@ -1,8 +1,11 @@
 package org.liberationdata.mail.search
 
+import org.liberationdata.mail.store.BodyNode
 import java.nio.file.Files
+import java.sql.DriverManager
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class FileSearchTest {
@@ -45,5 +48,38 @@ class FileSearchTest {
     fun `typed syntax is only words`() = index().use { idx ->
         idx.indexFiles(listOf(FileDoc("a1", "m1", "t1", "notes.txt", null, null)))
         assertTrue(idx.searchFiles("\" OR NEAR(", 10).isEmpty())
+    }
+
+    @Test
+    fun `an index from before messages' times were kept is searched as it is until built again, its files kept`() {
+        val file = Files.createTempDirectory("old").resolve("search.db")
+        SearchIndex(file).use { idx ->
+            idx.index(listOf(BodyNode("m1", "t1", "a", 1000, "Hello", "Ada", "kiwi", true)))
+            idx.indexFiles(listOf(FileDoc("a1", "m1", "t1", "kiwi.pdf", "Hello", "Ada")))
+        }
+        // As the index was: no `at`.
+        DriverManager.getConnection("jdbc:sqlite:$file").use { c ->
+            c.createStatement().use { st ->
+                st.execute("CREATE TABLE old AS SELECT rowid, mid, tid FROM doc")
+                st.execute("DROP TABLE doc")
+                st.execute("CREATE TABLE doc (rowid INTEGER PRIMARY KEY, mid TEXT NOT NULL UNIQUE, tid TEXT NOT NULL)")
+                st.execute("INSERT INTO doc SELECT * FROM old")
+                st.execute("DROP TABLE old")
+            }
+        }
+        SearchIndex(file).use { idx ->
+            assertEquals(1, idx.count())
+            assertFalse(idx.built())
+            assertEquals(listOf("m1"), idx.search("kiwi", 10).map { it.messageId })
+            assertEquals(listOf("m1"), idx.ranked("kiwi", 2000, 10, 0).map { it.messageId })
+            assertEquals(listOf("a1"), idx.searchFiles("kiwi", 10).map { it.attachmentId })
+            idx.index(listOf(BodyNode("m1", "t1", "a", 1000, "Hello", "Ada", "kiwi", true)))
+            idx.builtInFull()
+        }
+        // Opened again, it is kept, and known to be built.
+        SearchIndex(file).use {
+            assertEquals(1, it.count())
+            assertTrue(it.built())
+        }
     }
 }

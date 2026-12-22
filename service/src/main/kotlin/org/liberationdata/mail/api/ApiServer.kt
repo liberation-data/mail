@@ -94,7 +94,10 @@ import java.util.concurrent.TimeUnit
  *   GET /api/attachments/<id>/thumb     its thumbnail (JPEG, 256 px), for a picture or a PDF; 404 when it has none (yet)
  *   GET /api/attachments/<id>/pages     a PDF's pages for Quick Look: {count, of} (the first 20 shown, of how many)
  *   GET /api/attachments/<id>/pages/<n> page n (from 0) of a PDF, drawn as a JPEG 1600 px on its longest side
- *   GET /api/search?q=<words>&limit=30  threads whose messages hold the words (bodies, subjects, senders), best first
+ *   GET /api/search?q=<words>&limit=30  threads whose messages hold the words (bodies, subjects, senders), best first:
+ *                                       { query, hits: [HitJson], next: <after for the next page> | null }; every match,
+ *                                       a page at a time, each thread once across the pages (#285)
+ *   GET /api/search?…&after=<next>      the page after: the same search, ranked as of the time its first page was
  *   GET /api/search?q=<words>&files=1   threads with files found: by the file's name first, then files on messages
  *                                       that hold the words; each hit names its files
  *   GET /api/search?q=…&from=<address>,…&since=<ISO time>&until=<ISO time>&unread=1&flagged=1&kind=photo|pdf|attachment
@@ -478,8 +481,12 @@ class ApiServer(
                 } catch (e: IllegalArgumentException) {
                     return send(ex, 400, mapOf("error" to e.message))
                 }
-                val found = mailSearch.find(shown, q["q"].orEmpty(), narrow, limit, files = q["files"] == "1")
-                send(ex, 200, mapOf("query" to q["q"], "hits" to hits(found)))
+                // Where a page starts: the time the first page was ranked as of, so the pages after it follow on, and how many threads came before it.
+                val (now, offset) = q["after"]?.let { searchCursor(it) ?: return send(ex, 400, mapOf("error" to "bad after")) } ?: (System.currentTimeMillis() to 0)
+                // One more than the page: whether there is a next.
+                val found = mailSearch.find(shown, q["q"].orEmpty(), narrow, limit + 1, files = q["files"] == "1", offset = offset, now = now)
+                val next = if (found.size > limit) "$now:${offset + limit}" else null
+                send(ex, 200, mapOf("query" to q["q"], "hits" to hits(found.take(limit)), "next" to next))
             }
             segments == listOf("api", "media") -> {
                 val kind = MediaKind.of(q["kind"] ?: "all") ?: return send(ex, 400, mapOf("error" to "unknown kind"))
@@ -1283,6 +1290,13 @@ class ApiServer(
         ex.responseHeaders.set("Content-Security-Policy", "sandbox; default-src 'none'")
         ex.sendResponseHeaders(200, bytes.size.toLong())
         ex.responseBody.use { it.write(bytes) }
+    }
+
+    /** A search page's `after` (`<now>:<offset>`), as `next` gave it; null when it isn't one. */
+    private fun searchCursor(s: String): Pair<Long, Int>? {
+        val now = s.substringBefore(':', "").toLongOrNull() ?: return null
+        val offset = s.substringAfter(':', "").toIntOrNull()?.takeIf { it >= 0 } ?: return null
+        return now to offset
     }
 
     /** A search's threads as hits: each with the messages that matched, however far back, as the app looks for them in it too. */

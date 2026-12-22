@@ -672,6 +672,50 @@ class ContentFetcherTest {
         }
     }
 
+    @Test
+    fun `a search index stopped part way through being built is built in full the next time`() {
+        MailStore(dir.resolve("mail.db")).use { store ->
+            seed(store)
+            fetcher(store, null, batch = 10).use { it.runOnce(acct) }
+            // As a build stopped after its first page: some bodies in, the rest not.
+            SearchIndex(dir.resolve("fresh.db")).use { it.index(store.bodiesAfter(null, 2)) }
+            SearchIndex(dir.resolve("fresh.db")).use { index ->
+                assertEquals(2, index.count())
+                fetcher(store, index).use { it.runOnce(acct) }
+                assertEquals(6, index.count())
+            }
+        }
+    }
+
+    @Test
+    fun `an index from before messages' times were kept is searched while it is dated again (#285)`() {
+        MailStore(dir.resolve("mail.db")).use { store ->
+            seed(store)
+            fetcher(store, null, batch = 10).use { it.runOnce(acct) }
+            val file = dir.resolve("old.db")
+            SearchIndex(file).use { it.index(store.bodiesAfter(null, 100)) }
+            // As the index was: no `at`.
+            java.sql.DriverManager.getConnection("jdbc:sqlite:$file").use { c ->
+                c.createStatement().use { st ->
+                    st.execute("CREATE TABLE old AS SELECT rowid, mid, tid FROM doc")
+                    st.execute("DROP TABLE doc")
+                    st.execute("CREATE TABLE doc (rowid INTEGER PRIMARY KEY, mid TEXT NOT NULL UNIQUE, tid TEXT NOT NULL)")
+                    st.execute("INSERT INTO doc SELECT * FROM old")
+                    st.execute("DROP TABLE old")
+                    st.execute("PRAGMA user_version = 0")
+                }
+            }
+            SearchIndex(file).use { index ->
+                // Opened, before it is built again: still found.
+                assertEquals(6, index.count())
+                assertEquals(listOf(Ids.message(acct, "m4")), index.ranked("m4", now, 5, 0).map { it.messageId })
+                fetcher(store, index).use { it.runOnce(acct) }
+                // Dated again: of the six alike, the newest first.
+                assertEquals(listOf("m6", "m5", "m4", "m3", "m2", "m1").map { Ids.message(acct, it) }, index.ranked("words", now, 10, 0).map { it.messageId })
+            }
+        }
+    }
+
     private fun fileOf(store: MailStore, id: String) = store.attachment("${Ids.message(acct, id)}:a:1")!!
 
     @Test

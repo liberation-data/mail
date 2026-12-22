@@ -622,11 +622,14 @@ class ContentFetcher(
         return store.attachment(a.id)?.thumbPath?.let(files::file)
     }
 
-    /** The search index is built again from the Body nodes when it is new (deleted, or from before it existed). */
+    /**
+     * The search index is built again from the Body nodes until it has been built in full ([SearchIndex.built]): when it
+     * is new (deleted, or from before it existed), from before messages' times were kept, or stopped part way.
+     */
     private fun reindexIfEmpty() {
         val idx = index ?: return
         if (idx.fileCount() == 0L) reindexFiles(idx)
-        if (idx.count() > 0) return
+        if (idx.built()) return
         var after: String? = null
         var n = 0
         while (true) {
@@ -636,6 +639,7 @@ class ContentFetcher(
             n += page.size
             after = page.last().id
         }
+        idx.builtInFull()
         if (n > 0) log("Search index built again: $n bodies")
     }
 

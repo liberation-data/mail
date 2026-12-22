@@ -323,6 +323,27 @@ class ApiServerTest {
         assertEquals(emptyList<Any>(), get("/api/search?q=").second["hits"])
     }
 
+    @Suppress("UNCHECKED_CAST")
+    @Test
+    fun `search gives every match a page at a time - next says where the page after starts, null at the end`() {
+        val t1 = Ids.thread(acct, "t1")
+        // Two more threads with the word, so three in all, a page of one at a time.
+        index.index(listOf(BodyNode(Ids.message(acct, "m3"), Ids.thread(acct, "t2"), acct, 2000, "About t2", "News", "A kiwi sale", true)))
+        index.index(listOf(BodyNode(Ids.message(acct, "m4"), Ids.thread(acct, "t3"), acct, 500, "About t3", "Bo", "kiwi", true)))
+        val threads = mutableListOf<Any?>()
+        var after: String? = null
+        do {
+            val (status, body) = get("/api/search?q=kiwi&limit=1" + (after?.let { "&after=${enc(it)}" } ?: ""))
+            assertEquals(200, status)
+            threads.addAll((body["hits"] as List<Map<String, Any?>>).map { (it["thread"] as Map<String, Any?>)["id"] })
+            after = body["next"] as String?
+        } while (after != null)
+        assertEquals(3, threads.size)
+        assertEquals(setOf(t1, Ids.thread(acct, "t2"), Ids.thread(acct, "t3")), threads.toSet())
+        assertEquals(null, get("/api/search?q=kiwi").second["next"])
+        for (bad in listOf("1000", "x:1", "1000:-1", "1000:")) assertEquals(400, get("/api/search?q=kiwi&after=${enc(bad)}").first, bad)
+    }
+
     @Test
     fun `who to write to, as it is typed - by name and address, not who is in Quiet, in the field already or oneself`() {
         fun ask(q: String, not: String = "") = get("/api/people?q=${enc(q)}" + if (not.isEmpty()) "" else "&not=${enc(not)}").let { (status, body) ->

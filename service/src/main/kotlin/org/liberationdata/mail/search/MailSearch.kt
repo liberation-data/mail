@@ -4,7 +4,6 @@ import org.liberationdata.mail.store.AttachmentNode
 import org.liberationdata.mail.store.FileKind
 import org.liberationdata.mail.store.MailStore
 import org.liberationdata.mail.store.MessageNode
-import org.liberationdata.mail.store.PageCursor
 import org.liberationdata.mail.store.ThreadNode
 import org.liberationdata.mail.store.facts
 import org.liberationdata.mail.store.live
@@ -15,6 +14,10 @@ import java.time.Instant
  * only those. It narrows before its limit, over the whole store, so "invoice June" isn't looked for in the best few
  * matches alone (#135). What narrows means what it does in the app's own `search` (src/search.ts): unread and flagged
  * are the conversation's; the sender, the date and the kind are to be met by one message.
+ *
+ * With words, every match is found, by one score of the words and how recent ([SearchIndex.ranked]), and given a page
+ * at a time (#285): a page from an [offset] in threads is the same threads that one long page would have there, so
+ * pages one after another hold each thread once, none left out.
  */
 
 /** The kinds of file a search names, as the app's `Filters['has']` (src/search.ts): a photo or a PDF as [FileKind] decides, or any file. */
@@ -73,7 +76,7 @@ data class Narrow(
 /**
  * [candidates]: how many of the index's best matches a narrowed search looks through. [scan]: with no words, how many
  * messages' or files' ids are read, newest first: in one or two reads, as each goes through all of the accounts' own.
- * [batch]: how many messages of those are then read whole at a time, until the limit is filled.
+ * [batch]: how many messages of those, or of the index's matches, are then read whole at a time, until the limit is filled.
  */
 class MailSearch(
     private val store: MailStore,
@@ -96,23 +99,69 @@ class MailSearch(
     )
 
     /**
-     * At most [limit] threads of [accounts], each once: with words, those that hold them, best first ([files], or a kind
-     * asked for: threads with files found); with none, newest first, and nothing when nothing narrows either.
+     * At most [limit] threads of [accounts], each once, after the first [offset] of them: with words, those that hold
+     * them, best first ([files], or a kind asked for: threads with files found), ranked as of [now]; with none, newest
+     * first, and nothing when nothing narrows either.
      */
-    fun find(accounts: Set<String>, words: String, narrow: Narrow, limit: Int, files: Boolean = false): List<Found> = when {
-        words.isBlank() -> newest(accounts, narrow, limit)
-        files || narrow.kind != null -> files(accounts, words, narrow, limit)
-        else -> messages(accounts, words, narrow, limit)
+    fun find(
+        accounts: Set<String>,
+        words: String,
+        narrow: Narrow,
+        limit: Int,
+        files: Boolean = false,
+        offset: Int = 0,
+        now: Long = System.currentTimeMillis(),
+    ): List<Found> = when {
+        words.isBlank() -> newest(accounts, narrow, offset + limit).drop(offset)
+        files || narrow.kind != null -> files(accounts, words, narrow, offset + limit).drop(offset)
+        else -> messages(accounts, words, narrow, limit, offset, now)
     }
 
-    /** Best first: each thread by its best message, with that message's passage. */
-    private fun messages(accounts: Set<String>, words: String, narrow: Narrow, limit: Int): List<Found> {
-        val hits = index?.search(words, if (narrow == Narrow.NOTHING) limit * 5 else candidates).orEmpty()
-        // A part at a time: the best few hundred mostly fill the limit, and no more are looked up then.
-        return hits.asSequence().chunked(500).flatMap { some ->
-            val threads = threadsOf(store.messages(some.map { it.messageId }), accounts, narrow)
-            some.mapNotNull { h -> threads[h.messageId]?.let { Found(it, h.score, h.messageId, h.passage) } }
-        }.distinctBy { it.thread.id }.take(limit).toList()
+    /**
+     * A search with words as far as it has been read: the threads found, in order, each once, and how many of the
+     * index's matches were read for them.
+     */
+    private class Reading {
+        val found = ArrayList<Found>()
+        val seen = HashSet<String>()
+        var read = 0
+        var done = false
+    }
+
+    /** The searches being paged, the last [READINGS] (most recently asked last), by what they are and the time ranked as of. */
+    private val readings = object : LinkedHashMap<List<Any>, Reading>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<List<Any>, Reading>) = size > READINGS
+    }
+
+    /**
+     * Best first: each thread by its best message, with that message's passage. Every match, when nothing narrows: the
+     * index's are read [batch] at a time until the page is filled; narrowed, its best [candidates]. A page after the
+     * first goes on from where the one before it stopped reading (kept for the [READINGS] last searches), so scrolling
+     * on costs a page's reading, not all that came before; a search no longer kept is read again from its start, which
+     * gives the same threads while the mail is the same.
+     */
+    private fun messages(accounts: Set<String>, words: String, narrow: Narrow, limit: Int, offset: Int, now: Long): List<Found> {
+        val index = index ?: return emptyList()
+        val most = if (narrow == Narrow.NOTHING) Int.MAX_VALUE else candidates
+        val key = listOf(accounts, words, narrow, now)
+        // A first page is read afresh: the same search asked again (more mail since) isn't answered from before.
+        val r = synchronized(readings) { (if (offset > 0) readings[key] else null) ?: Reading().also { readings[key] = it } }
+        synchronized(r) {
+            while (!r.done && r.found.size < offset + limit) {
+                val some = if (r.read < most) index.ranked(words, now, minOf(batch, most - r.read), r.read) else emptyList()
+                if (some.isEmpty()) {
+                    r.done = true
+                    break
+                }
+                r.read += some.size
+                val threads = threadsOf(store.messages(some.map { it.messageId }), accounts, narrow)
+                for (h in some) {
+                    val t = threads[h.messageId] ?: continue
+                    if (r.seen.add(t.id)) r.found += Found(t, h.score, h.messageId, h.passage)
+                }
+            }
+            return r.found.drop(offset).take(limit)
+        }
     }
 
     /**
@@ -136,7 +185,8 @@ class MailSearch(
 
     /**
      * Newest first, with no words: read from the listed files when a kind is asked for, else from the messages for a
-     * sender or a date, else from the threads. No score but order.
+     * sender or a date (by each thread's newest matching one), else from the threads. No score but order: the order
+     * read, so a longer [limit] only adds to the end, and pages follow on.
      */
     private fun newest(accounts: Set<String>, narrow: Narrow, limit: Int): List<Found> {
         val matches = when {
@@ -144,7 +194,7 @@ class MailSearch(
             narrow.unread || narrow.flagged -> store.markedThreads(accounts, narrow.unread, narrow.flagged, limit).associateWith { setOf(it.latestMessageId.orEmpty()) }
             else -> emptyMap()
         }
-        return matches.entries.sortedWith { a, b -> PageCursor.NEWEST_FIRST.compare(a.key, b.key) }
+        return matches.entries
             .mapIndexed { i, (thread, messages) -> Found(thread, (matches.size - i).toDouble(), messages.first(), messages = messages) }
     }
 
@@ -205,7 +255,11 @@ class MailSearch(
          * look up as the person types.
          */
         const val CANDIDATES = 4_000
+        /** A month, as the score counts a message's age ([SearchIndex.ranked]): 30 days. */
+        const val MONTH = 30L * 24 * 60 * 60 * 1000
         /** The matching messages of one thread that are named: as many as a thread is sent with (ApiServer.render). */
         private const val PER_THREAD = 30
+        /** How many searches' pages are kept, to go on from: one per window searching, and a few over. */
+        private const val READINGS = 4
     }
 }

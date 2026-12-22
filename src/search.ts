@@ -232,7 +232,8 @@ export function search(threads: readonly Thread[], filters: Filters, keep?: Read
 /*
  * How results are shown, apart from how they are scored. Whatever scores them (the stand-in above, the service's
  * BM25, embeddings later), results come here as a score each, higher being better, and are shown as Apple Mail
- * shows them: a few Top hits, when some stand clearly above the rest, then every result newest first. The rule
+ * shows them: a few Top hits, when some stand clearly above the rest, then every result: best first for a search with
+ * words (its score counts how recent, #285), newest first without. The rule
  * compares scores within one set of results only, never with a number fixed beforehand, so a new scorer, on
  * whatever scale, plugs in unchanged.
  */
@@ -247,7 +248,7 @@ export const TOP_HITS_MIN_RESULTS = 4
  */
 export const TOP_HITS_Z = 3.5
 
-/** Results as shown: the Top hits (best first; none when no result stands out) and every result, newest first. */
+/** Results as shown: the Top hits (best first; none when no result stands out) and every result (`sections`). */
 export interface Sections<T> {
   readonly top: readonly T[]
   readonly all: readonly T[]
@@ -279,8 +280,9 @@ export function standOut(scores: readonly number[]): number[] {
 /**
  * Scored results as sections: up to [TOP_HITS] Top hits, best first, each standing [TOP_HITS_Z] or more above the
  * rest (`standOut`), when there are at least [TOP_HITS_MIN_RESULTS] results and `ranked` (a search with words: one
- * by sender or date alone has nothing to rank); and every result, Top hits too, newest first by `at` (ISO times),
- * then the better score, then `id`, so equal dates keep one order from search to search.
+ * by sender or date alone has nothing to rank); and every result, Top hits too: `ranked`, in the order given, best
+ * first as the scorer ranked them, so a later page of the service's goes below the rows read (#285); else newest
+ * first by `at` (ISO times), then the better score, then `id`, so equal dates keep one order from search to search.
  */
 export function sections<T extends { readonly score: number }>(
   results: readonly T[],
@@ -289,7 +291,7 @@ export function sections<T extends { readonly score: number }>(
   ranked = true,
 ): Sections<T> {
   const newest = (a: T, b: T) => at(b).localeCompare(at(a)) || b.score - a.score || id(a).localeCompare(id(b))
-  const all = [...results].sort(newest)
+  const all = ranked ? [...results] : [...results].sort(newest)
   if (!ranked || results.length < TOP_HITS_MIN_RESULTS) return { top: [], all }
   const zs = standOut(results.map(r => r.score))
   const z = new Map(results.map((r, i) => [r, zs[i]!] as const))
