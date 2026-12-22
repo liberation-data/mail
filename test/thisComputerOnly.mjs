@@ -9,6 +9,8 @@ import net from 'node:net'
 // 0.0.0.0 and :: are this computer too, to connect to: what a server listening on every address gives as its own.
 const HERE = /^(localhost|127(\.\d{1,3}){3}|::1|::ffff:127(\.\d{1,3}){3}|0\.0\.0\.0|::)$/i
 const connect = net.Socket.prototype.connect
+// The real one, kept from a test's fake timers: a refused connection fails with the clock stopped, as a real one does.
+const later = setImmediate
 
 net.Socket.prototype.connect = function (...args) {
   // As Node takes them: (options), (port, host) or (path), then what to call; or what it has already made of those, a list in a list.
@@ -18,6 +20,6 @@ net.Socket.prototype.connect = function (...args) {
   const { host, path } = options
   if (path || !host || HERE.test(host)) return connect.apply(this, args)
   // Node's own connection, to a name whose lookup fails: so everything after is as it is offline. A number isn't looked up, so a name takes its place.
-  const lookup = (_name, _options, done) => setImmediate(done, Object.assign(new Error(`${host}: tests don't leave this computer (#323)`), { code: 'ENOTFOUND' }))
+  const lookup = (_name, _options, done) => later(done, Object.assign(new Error(`${host}: tests don't leave this computer (#323)`), { code: 'ENOTFOUND' }))
   return connect.call(this, { ...options, host: 'refused.invalid', lookup }, given.findLast(a => typeof a === 'function'))
 }

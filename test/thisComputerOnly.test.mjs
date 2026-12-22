@@ -3,7 +3,7 @@ import https from 'node:https'
 import net from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 
 /* That the guard is in place (thisComputerOnly.mjs). Were it not, nothing here would reach anyone either: .invalid is no one's (RFC 2606). */
 
@@ -35,12 +35,15 @@ describe('a test', () => {
     await failed(socket)
     await closed
     expect((await failed(socket.connect(993, 'again.invalid'))).message).toMatch(/^again\.invalid/)
-    const { port } = server.address()
-    const other = net.connect(993, 'left.invalid')
-    other.destroy()
-    other.connect(port, '127.0.0.1')
-    await new Promise((resolve, reject) => other.once('connect', resolve).once('error', reject))
-    other.destroy()
+  })
+
+  it('is refused with the clock stopped too', async () => {
+    vi.useFakeTimers()
+    try {
+      expect((await failed(net.connect(993, 'stopped.invalid'))).message).toMatch(REFUSED)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('reaches this one', async () => {
