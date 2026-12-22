@@ -273,11 +273,12 @@ export function Reader({
   const brands = useBrands()
 
   // Real mail: its bodies, fetched now if the service hasn't yet: those of each thread whose messages it shows, again
-  // when another thread joins the conversation while it is open (loadBodies skips any loaded or loading).
+  // when another thread or message joins the conversation while it is open (loadBodies skips any loaded or loading).
   const showing = thread ? threadsShowing(thread).join('\n') : ''
+  const messageIds = thread ? thread.messages.map(m => m.id).join('\n') : ''
   useEffect(() => {
     if (showing && SOURCE === 'service') for (const id of showing.split('\n')) void loadBodies(id)
-  }, [showing])
+  }, [showing, messageIds])
   // Real mail: which message starts the conversation (`first`, for Move to a new conversation), which list pages
   // leave out: its threads loaded again by id once, and again only if a later page replaces them without it.
   const unmarked = Boolean(thread && thread.messages.length > 1 && thread.messages.some(m => m.first === undefined))
@@ -313,6 +314,22 @@ export function Reader({
     const item = [...(list.current?.children ?? [])].find(e => (e as HTMLElement).dataset.message === id)
     item?.scrollIntoView({ block: 'start' })
   }, [open])
+
+  // A draft changed, or only flagged on a Microsoft account, is stored under another id: open still, if it was (#372).
+  const before = useRef(thread)
+  useEffect(() => {
+    const was = before.current
+    before.current = thread
+    if (!thread || was?.id !== thread.id) return
+    const draftsNotIn = (t: Thread, other: Thread) => t.messages.filter(m => m.draft && !other.messages.some(o => o.id === m.id))
+    const old = draftsNotIn(was, thread)
+    // Each with the version before it: by its Message-ID, else (it may get another) in their order.
+    const pairs = draftsNotIn(thread, was).map((m, i) => ({ now: m.id, old: (old.find(o => o.messageId && o.messageId === m.messageId) ?? old[i])?.id }))
+    if (pairs.some(p => p.old)) setOpen(prev => {
+      const stay = pairs.filter(p => p.old && prev.has(p.old)).map(p => p.now)
+      return stay.length ? new Set([...prev, ...stay]) : prev
+    })
+  }, [thread])
 
   useCommand(Commands.expandAll, () => setOpen(new Set(thread?.messages.map(m => m.id))), { enabled: Boolean(thread && thread.messages.length > 1) })
   // Message › Move to a new conversation, Move back to the original conversation: the message last clicked or
