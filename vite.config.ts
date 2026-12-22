@@ -25,7 +25,7 @@ export default defineConfig(({ mode }) => {
       // One temp folder for the run, removed when it ends, a killed run's by the next (#305): electron/test-temp.mjs.
       globalSetup: ['./electron/test-temp.mjs'],
       // No test connects to another computer (#323).
-      setupFiles: ['./test/thisComputerOnly.mjs'],
+      setupFiles: ['./test/thisComputerOnly.cjs'],
     },
     build: {
       // Mail's page, and the desktop app's splash while the Mail service starts (start.tsx, #51, #57).

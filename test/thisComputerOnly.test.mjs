@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 
-/* That the guard is in place (thisComputerOnly.mjs). Were it not, nothing here would reach anyone either: .invalid is no one's (RFC 2606). */
+/* That the guard is in place (thisComputerOnly.cjs). Were it not, nothing here would reach anyone either: .invalid is no one's (RFC 2606). */
 
 const failed = client => new Promise((resolve, reject) => client.once('error', resolve).once('connect', () => reject(new Error('connected'))))
 const REFUSED = /tests don't leave this computer/

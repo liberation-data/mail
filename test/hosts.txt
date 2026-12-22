@@ -1,0 +1,3 @@
+# The only names Java finds in a program a test starts (thisComputerOnly.cjs).
+127.0.0.1 localhost
+::1 localhost

@@ -21,6 +21,7 @@ import org.liberationdata.mail.gmail.message
 import org.liberationdata.mail.gmail.recipients
 import org.liberationdata.mail.invites.ICalendar
 import org.liberationdata.mail.invites.Invitation
+import org.liberationdata.mail.invites.EventVersion
 import org.liberationdata.mail.invites.NewEvent
 import org.liberationdata.mail.invites.Organised
 import org.liberationdata.mail.store.AccountNode
@@ -35,6 +36,7 @@ import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
 import java.nio.file.Files
+import java.time.Instant
 import java.time.ZoneId
 import java.util.Base64
 import java.util.Collections
@@ -759,6 +761,37 @@ class ApiOrganisedTest {
         assertEquals(listOf("REQUEST" to 1L, "CANCEL" to 1L, "REQUEST" to 0L), sent.map { it.second.calendarMethod to read(it.second).sequence })
         assertEquals(1L to null, store.organisedEvent(eventId)!!.let { it.sequence to it.untold })
         assertEquals(listOf(1L), store.eventTries(eventId).map { it.sequence })
+    }
+
+    @Test
+    fun `the calendar sent is the one kept, however long passes between - invited, asked again, changed, taken off, cancelled (#328)`() {
+        var clock = Instant.parse("2026-12-21T09:30:00Z")
+        val organised = Organised(store, { null }, now = { clock.also { clock = clock.plusSeconds(60) } })
+        val event = NewEvent("Planning", "2026-12-22", "08:00", "09:00", zone = "Australia/Sydney", location = "Room 4")
+        fun asked(sendId: String, to: String) = SendRequest(to = to, subject = "", text = "", html = "", sendId = sendId)
+        fun plan(asked: SendRequest, e: NewEvent = event) = organised.plan(asked, e, acct, null, emptySet())
+
+        val first = asked("stamp-00000000-1", "sushila.rao@example.com, bo@example.net")
+        val invited = plan(first)
+        assertEquals(invited.event.calendar, invited.send.calendar)
+        organised.begin(invited)
+        assertEquals(invited.event.calendar, plan(first.copy(retry = true)).send.calendar)
+        val kept = organised.keep(invited)
+
+        val change = asked("stamp-00000000-2", "sushila.rao@example.com").copy(change = EventVersion(kept.id, kept.sequence))
+        val changed = plan(change, event.copy(location = "Room 5"))
+        assertEquals(changed.event.calendar, changed.send.calendar)
+        organised.begin(changed)
+        val now = organised.keep(changed)
+        assertEquals(assertNotNull(now.untold), organised.owed(now, change)!!.calendar)
+
+        val version = EventVersion(now.id, now.sequence)
+        val cancel = asked("stamp-00000000-3", "").copy(cancel = version)
+        val cancelled = organised.cancel(cancel, version)
+        assertEquals("CANCEL", cancelled.send.calendarMethod)
+        assertEquals(cancelled.event.calendar, cancelled.send.calendar)
+        organised.begin(cancelled)
+        assertEquals(cancelled.event.calendar, organised.cancel(cancel.copy(retry = true), version).send.calendar)
     }
 
     @Test

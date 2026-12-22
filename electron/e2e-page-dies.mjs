@@ -18,6 +18,7 @@ import { existsSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
 import assert from 'node:assert/strict'
+import '../test/thisComputerOnly.cjs'
 import { e2eFolder } from './test-temp.mjs'
 
 const require = createRequire(import.meta.url)
