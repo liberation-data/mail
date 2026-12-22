@@ -89,7 +89,7 @@ data class MessageNode(
     @NodeId @Unique val id: String,
     /** Indexed for an account's counts (GET /api/sync/status), found by `{account: $a}`. */
     @RangeIndex val account: String,
-    /** Indexed for [MailStore.heldAs], asked for every page a Microsoft account's sync stores. */
+    /** Indexed for [MailStore.held] by provider ids, asked for every page of a Microsoft account's listings. */
     @RangeIndex val providerId: String,
     @RangeIndex val threadId: String,
     val fetched: Boolean? = null,
