@@ -189,6 +189,13 @@ fun main(args: Array<String>) {
                 }
                     .onFailure { say("Making old snippets again stopped: ${it.javaClass.simpleName}") }
             }
+            // Each place's listings, for a store from before them (#359): made once, in the background; till then each list page reads every thread of its place.
+            Thread.ofPlatform().daemon().name("listings").priority(Thread.MIN_PRIORITY).start {
+                runCatching {
+                    firstPages.await()
+                    store.keepListings().takeIf { it > 0 }?.let { say("Listed $it threads in their places") }
+                }.onFailure { say("Listing threads in their places stopped: ${it.javaClass.simpleName}") }
+            }
             // Who is in the mail, for Compose's suggestions (#152).
             Thread.ofPlatform().daemon().name("people-first").priority(Thread.MIN_PRIORITY).start {
                 runCatching {

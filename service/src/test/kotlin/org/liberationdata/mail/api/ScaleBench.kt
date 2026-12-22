@@ -348,6 +348,8 @@ class ScaleBench {
             val accounts = Accounts(store, MemorySecrets(), AccountList(dir.resolve("accounts.json")), files, index, gmailFor = { GmailClient(OAuthToken(it)) }, signIn = null, sync = false, log = {})
             val ids = accounts.ids()
             timed("start: resummarise, every account (before the API is up)") { ids.forEach { store.resummarise(it) } }
+            // The service makes them in the background, once its first pages are out; timed alone here, before any page (#359).
+            timed("start: listings made, a store from before them (once)") { store.keepListings() }
             port = ServerSocket(0).use { it.localPort }
             val server = ApiServer(store, null, port, files = files, search = index, accounts = accounts, firstPages = FirstPages.opened())
             server.start()

@@ -20,6 +20,7 @@ import org.drivine.annotation.Unique
  *   (:InviteAnswer)                                                        // an answer sent to an invitation ([InviteAnswerNode])
  *   (:OrganisedEvent)                                                      // an invitation sent from Mail ([OrganisedEventNode])
  *   (:EventTry)                                                            // a version of one, handed over to be sent ([EventTryNode])
+ *   (:Listing), (:ListingSpan)                                             // the threads each place lists, by time ([ListingNode])
  *
  * Every id is the provider's own, namespaced by account (`gmail:<account>:<id>`), so a resync matches what is there
  * rather than adding to it. A few values are kept on the nodes as well as in the edges (a message's sender and
@@ -197,6 +198,44 @@ data class ThreadNode(
      * provider's thread itself.
      */
     @RangeIndex val split: String? = null,
+)
+
+/**
+ * A thread as one place lists it (#359): one for each place a summarised thread is in ([Listings.of]), kept with the
+ * summary as it is saved ([MailStore.refreshThreads]). A list page reads them by account, place and [span], an
+ * equality the index answers, a span at a time ([ListingSpanNode] says which hold any), instead of every thread of the
+ * place: on SQLite, Drivine's SQL looks rows up by an index for an equality only, never for a range or an order.
+ */
+@NodeFragment(labels = ["Listing"])
+@RangeIndex(properties = ["account", "place", "span"])
+data class ListingNode(
+    /** `<thread id>|<place id>` ([Listings.idOf]). */
+    @NodeId @Unique val id: String,
+    val account: String,
+    /** The [Place]'s id. */
+    val place: String,
+    /** The thread's [ThreadNode.lastAt] by [Listings.SPAN_MS] ([Listings.spanOf]). */
+    val span: Long,
+    val lastAt: Long,
+    @RangeIndex val thread: String,
+)
+
+/** How many threads one place of one account lists from one [ListingNode.span]: only spans that list any have one. */
+@NodeFragment(labels = ["ListingSpan"])
+@RangeIndex(properties = ["account", "place"])
+data class ListingSpanNode(
+    /** `<account>|<place id>|<span>` ([Listings.SpanKey.id]). */
+    @NodeId @Unique val id: String,
+    val account: String,
+    val place: String,
+    val span: Long,
+    val n: Long,
+)
+
+/** That every thread has its listings, by the rules of [id] ([Listings.KEPT]): a store from before them has none till [MailStore.keepListings] has run. */
+@NodeFragment(labels = ["ListingsKept"])
+data class ListingsKeptNode(
+    @NodeId @Unique val id: String,
 )
 
 /** The conversation [this] thread is part of: see [ThreadNode.conversation]. */
