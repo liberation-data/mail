@@ -518,6 +518,26 @@ class ApiOrganisedTest {
     }
 
     @Test
+    fun `an invitation says what was set, not what its calendar part reads back as, on every try (#301)`() {
+        val sendId = "asset-00000000-1"
+        // Iceland's time is GMT all year, written in Z; a quote can't be in a CN.
+        val iceland = meeting.replace("Australia/Sydney", "Atlantic/Reykjavik")
+        fun again(extra: String = "") = invite(sendId, to = """\"Bo \\\"Bee\\\" Lee\" <bo@example.net>""", event = iceland, extra = extra)
+        lose = { true }
+        assertEquals(502, again().first)
+        lose = { false }
+        assertEquals(200, again(""","retry":true,"anyway":true""").first)
+        // From a time the clocks skip (Sydney, 4 October 2026, 2:00 to 3:00): read back, it would end before it starts.
+        val skipped = meeting.replace("2026-12-22", "2026-10-04").replace("08:00", "02:30").replace("09:00", "03:00")
+        lose = { true }
+        assertEquals(502 to true, invite("asset-00000000-2", event = skipped).let { it.first to it.second["uncertain"] })
+        lose = { false }
+        assertEquals(200, invite("asset-00000000-2", event = skipped, extra = ""","retry":true,"anyway":true""").first)
+        assertEquals(listOf("Invitation: Planning @ Tue 22 Dec 2026 8:00 - 9:00 (GMT)", "Invitation: Planning @ Sun 4 Oct 2026 2:30 - 3:00 (AEDT)"), sent.map { it.second.subject })
+        assertTrue("Bo \"Bee\" Lee" in sent.first().second.text, sent.first().second.text)
+    }
+
+    @Test
     fun `asked again with Guests only typed another way - the same version, never an update that changes nothing (#301)`() {
         val sendId = "retyped-000000-1"
         assertEquals(200, invite(sendId).first)

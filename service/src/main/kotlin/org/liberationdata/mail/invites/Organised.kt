@@ -133,9 +133,9 @@ class Organised(
         // The guests as read, not as typed: a comma or a space more, or another order, is no change to send anyone.
         val guests = planned.guests.map { listOf(Invites.normal(it.email), it.name) }.sortedBy { it.first() }
         val said = JSON.writeValueAsString(mapOf("to" to guests, "event" to e))
-        again(asked, tries, said)?.let { return it }
+        again(asked, planned, tries, said)?.let { return it }
         val next = update(asked, planned.copy(sequence = above(kept, tries)), kept, unsettled(kept, tries), account)
-        return fresh(asked, next, kept, tries, said)
+        return fresh(asked, planned, next, kept, tries, said)
     }
 
     /**
@@ -145,13 +145,13 @@ class Organised(
     fun cancel(asked: SendRequest, version: EventVersion): Plan {
         val e = changing(asked, version, cancelling = true)
         val tries = store.eventTries(e.id)
-        again(asked, tries, CANCELLING)?.let { return it }
+        again(asked, null, tries, CANCELLING)?.let { return it }
         val was = Planned.of(e.calendar) ?: throw SendRefusedException(UNREADABLE)
         val guests = (guests(e).map { Party(it.email, it.name) } + untold(e) + unsettled(e, tries).flatMap { it.guests }).distinctBy { Invites.normal(it.email) }
         val planned = was.copy(sequence = above(e, tries), guests = guests)
         // Nobody is asked anything by it: a reply to what they were last asked still says who answered what.
         val next = e.copy(sequence = planned.sequence, calendar = InviteRequest.cancel(planned, now()), sendId = asked.sendId!!, askedAt = e.askedAt ?: e.sequence, untold = null)
-        return fresh(asked, next, e, tries, CANCELLING)
+        return fresh(asked, planned, next, e, tries, CANCELLING)
     }
 
     /** Whether a version of [e] later than it was handed over and may have gone (#301): its guests may have that one. */
@@ -166,19 +166,20 @@ class Organised(
 
     private fun next(t: EventTryNode): OrganisedEventNode = JSON.readValue(t.next, OrganisedEventNode::class.java)
 
-    /** [asked] as the version it already is, when the last one handed over was this press saying the same; else null. */
-    private fun again(asked: SendRequest, tries: List<EventTryNode>, said: String): Plan? {
+    /** [asked] as the version it already is, when the last one handed over was this press saying the same ([planned]; null, a cancellation: as kept); else null. */
+    private fun again(asked: SendRequest, planned: Planned?, tries: List<EventTryNode>, said: String): Plan? {
         val last = tries.lastOrNull()?.takeIf { it.press == asked.sendId && it.said == said } ?: return null
         val next = next(last)
-        return Plan(message(asked, next, last.sendId, asked.retry), next, last, fresh = false, edited = tries.any { it.press == asked.sendId && it.id != last.id })
+        val set = planned ?: Planned.of(next.calendar) ?: throw SendRefusedException(UNREADABLE)
+        return Plan(message(asked, set, next, last.sendId, asked.retry), next, last, fresh = false, edited = tries.any { it.press == asked.sendId && it.id != last.id })
     }
 
     /** [asked] as a version not handed over before, [next]: with the page's send id if it is that press's first, else one of its own. */
-    private fun fresh(asked: SendRequest, next: OrganisedEventNode, kept: OrganisedEventNode?, tries: List<EventTryNode>, said: String): Plan {
+    private fun fresh(asked: SendRequest, planned: Planned, next: OrganisedEventNode, kept: OrganisedEventNode?, tries: List<EventTryNode>, said: String): Plan {
         val edited = kept?.sendId == asked.sendId || tries.any { it.press == asked.sendId }
         val sendId = if (edited) derived(asked.sendId!!, "version", next.sequence) else asked.sendId!!
         // One of the service's own making: nothing kept of it means never tried, so it isn't looked for (OnceOutbox).
-        return Plan(message(asked, next, sendId, asked.retry && !edited), next, EventTryNode(EventTryNode.idOf(next.id, next.sequence), next.id, next.account, next.sequence, asked.sendId, sendId, said, JSON.writeValueAsString(next)), fresh = true, edited = edited)
+        return Plan(message(asked, planned, next, sendId, asked.retry && !edited), next, EventTryNode(EventTryNode.idOf(next.id, next.sequence), next.id, next.account, next.sequence, asked.sendId, sendId, said, JSON.writeValueAsString(next)), fresh = true, edited = edited)
     }
 
     /**
@@ -309,12 +310,17 @@ class Organised(
     /** What [guests] have answered, by address: their PARTSTATs. */
     private fun answers(guests: List<Guest>): Map<String, Answer> = guests.mapNotNull { g -> Answer.of(g.answer)?.let { g.email to it } }.toMap()
 
-    /** The version [next] as its message: the first is an invitation, a later one an update, or the event's cancellation. */
-    private fun message(asked: SendRequest, next: OrganisedEventNode, sendId: String, retry: Boolean): SendRequest {
-        val p = Planned.of(next.calendar) ?: throw SendRefusedException(UNREADABLE)
+    /**
+     * The version [next], which sets [planned], as its message: the first is an invitation, a later one an update, or the
+     * event's cancellation. From [planned], not [next]'s calendar read back, which hasn't all of it: a zone always at GMT,
+     * a quote in a name, a time the clocks skip.
+     */
+    private fun message(asked: SendRequest, planned: Planned, next: OrganisedEventNode, sendId: String, retry: Boolean): SendRequest {
+        val p = planned.copy(sequence = next.sequence)
         if (cancelled(next)) return message(asked, p, InviteRequest.Kind.CANCELLED, sendId, retry)
         val kind = if (next.sequence == 0L) InviteRequest.Kind.NEW else InviteRequest.Kind.CHANGED
-        return message(asked, p.copy(answers = answers(guests(next))), kind, sendId, retry)
+        val kept = guests(next).associateBy { Invites.normal(it.email) }
+        return message(asked, p.copy(answers = answers(p.guests.mapNotNull { g -> kept[Invites.normal(g.email)]?.copy(email = g.email) })), kind, sendId, retry)
     }
 
     /** [p] as the message [kind] says, to its guests, sent as [sendId]. */
