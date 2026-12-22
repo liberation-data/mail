@@ -217,7 +217,7 @@ class Organised(
     /** The CANCEL [e] still owes the guests its last change took off it; null for none. Always the same send, so it goes once. */
     fun owed(e: OrganisedEventNode, asked: SendRequest): SendRequest? {
         val planned = e.untold?.let(Planned::of) ?: return null
-        return message(asked, planned, InviteRequest.Kind.REMOVED, derived(e.sendId, "removed", e.sequence), retry = false)
+        return message(asked, planned, InviteRequest.Kind.REMOVED, e.untold, derived(e.sendId, "removed", e.sequence), retry = false)
     }
 
     /** The event a change or a cancellation names, as it is kept: refused when it has gone, was cancelled, or has changed since the page had it. */
@@ -312,19 +312,19 @@ class Organised(
 
     /**
      * The version [next], which sets [planned], as its message: the first is an invitation, a later one an update, or the
-     * event's cancellation. From [planned], not [next]'s calendar read back, which hasn't all of it: a zone always at GMT,
-     * a quote in a name, a time the clocks skip.
+     * event's cancellation. Its words are from [planned], not [next]'s calendar read back, which hasn't all of it: a zone
+     * always at GMT, a quote in a name, a time the clocks skip. Its calendar is [next]'s own, as it is kept (#328).
      */
     private fun message(asked: SendRequest, planned: Planned, next: OrganisedEventNode, sendId: String, retry: Boolean): SendRequest {
         val p = planned.copy(sequence = next.sequence)
-        if (cancelled(next)) return message(asked, p, InviteRequest.Kind.CANCELLED, sendId, retry)
+        if (cancelled(next)) return message(asked, p, InviteRequest.Kind.CANCELLED, next.calendar, sendId, retry)
         val kind = if (next.sequence == 0L) InviteRequest.Kind.NEW else InviteRequest.Kind.CHANGED
         val kept = guests(next).associateBy { Invites.normal(it.email) }
-        return message(asked, p.copy(answers = answers(p.guests.mapNotNull { g -> kept[Invites.normal(g.email)]?.copy(email = g.email) })), kind, sendId, retry)
+        return message(asked, p.copy(answers = answers(p.guests.mapNotNull { g -> kept[Invites.normal(g.email)]?.copy(email = g.email) })), kind, next.calendar, sendId, retry)
     }
 
-    /** [p] as the message [kind] says, to its guests, sent as [sendId]. */
-    private fun message(asked: SendRequest, p: Planned, kind: InviteRequest.Kind, sendId: String, retry: Boolean): SendRequest {
+    /** [p] as the message [kind] says, with [calendar], to its guests, sent as [sendId]. */
+    private fun message(asked: SendRequest, p: Planned, kind: InviteRequest.Kind, calendar: String, sendId: String, retry: Boolean): SendRequest {
         val cancel = kind == InviteRequest.Kind.CANCELLED || kind == InviteRequest.Kind.REMOVED
         return asked.copy(
             to = p.guests.joinToString(", ") { a -> a.name?.let { "\"${it.replace("\\", "").replace("\"", "")}\" <${a.email}>" } ?: a.email },
@@ -339,7 +339,7 @@ class Organised(
             attachments = emptyList(),
             sendId = sendId,
             retry = retry,
-            calendar = if (cancel) InviteRequest.cancel(p, now()) else InviteRequest.request(p, now()),
+            calendar = calendar,
             calendarMethod = if (cancel) "CANCEL" else "REQUEST",
             calendarFile = true,
         )
