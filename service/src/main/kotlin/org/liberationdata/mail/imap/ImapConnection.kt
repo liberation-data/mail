@@ -38,7 +38,7 @@ class ImapSignInException(
  */
 class ImapConnection(
     val settings: ImapSettings,
-    /** Gives the password when a connection is made (and to the outbox, as it sends); it is kept nowhere else here. */
+    /** Gives the password when a connection is made (and to the outbox, as it sends, and the drafts, for an upload's own); it is kept nowhere else here. */
     internal val password: () -> String?,
     private val connectTimeoutMillis: Int = 20_000,
     private val readTimeoutMillis: Int = 60_000,

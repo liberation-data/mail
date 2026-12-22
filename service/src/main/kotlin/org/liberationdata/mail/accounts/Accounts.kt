@@ -746,7 +746,7 @@ class Accounts(
         // Push: a second connection of its own, waiting in IDLE on the Inbox, that wakes the sync when mail comes.
         val idleConnection = ImapConnection(settings, { signIns.get(entry.secretName) }, readTimeoutMillis = ImapIdle.READ_TIMEOUT_MILLIS)
         val idle = ImapIdle(idleConnection, wake = { syncNow.offer(Unit) }, log = log, renewMillis = idleRenewMillis, waitForKeyring = keyring::await)
-        // Its drafts' copies in its Drafts folder (#43), over the same connection.
+        // Its drafts' copies in its Drafts folder (#43), over the same connection, but for one with files as it goes up (#157).
         val drafts = DraftUploader(id, store, ImapDrafts(connection, store, id, log), nameFor = { nameOf(it, id) }, forget = ::forgetMessages, log = log, filesOf = outgoing::forSending)
         run = AccountRun(id, entry.email, engine, content, outbox, ImapChanges(connection, store, id, log, syncSoon = { syncNow.offer(Unit) }), syncNow, everyMillis, log, finish = imapOutbox::finish, onStop = connection::end, refused = { connection.refused }, sendRefused = { imapOutbox.refused }, idle = idle, afterSync = imapOutbox::fileWaiting, startAfter = { firstPages.await(it) }, newMail = newMail, drafts = drafts, stateChanged = tellAccount(id), waitForKeyring = keyring::await)
         replaceWork(entry, run)

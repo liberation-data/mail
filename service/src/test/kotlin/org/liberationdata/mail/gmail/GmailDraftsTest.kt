@@ -926,10 +926,16 @@ class GmailDraftsTest {
         Files.write(dir.resolve("film.mp4"), content)
         val sha = java.security.MessageDigest.getInstance("SHA-256").digest(content).joinToString("") { "%02x".format(it) }
         val film = OutgoingFile("film.mp4", "video/mp4", null, content.size.toLong(), sha, dir.resolve("film.mp4"))
-        val mail = Outgoing.written(OutgoingMessage(from = Address("me@example.com", null), to = emptyList(), subject = "Plans", text = "v1", html = "<p>v1</p>", draft = true, files = listOf(film)))
+        fun mail() = Outgoing.written(OutgoingMessage(from = Address("me@example.com", null), to = emptyList(), subject = "Plans", text = "v1", html = "<p>v1</p>", draft = true, files = listOf(film)))
         cutOff = true
-        assertFailsWith<java.io.IOException> { gmail.updateDraft("r-1", mail, null) }
+        assertFailsWith<java.io.IOException> { gmail.updateDraft("r-1", mail(), null) }
         assertEquals(1, uploadTries.get())
         assertEquals(null, gmail.silentSince)
+        // Nor is a new one: made on the next try, once.
+        assertFailsWith<java.io.IOException> { gmail.createDraft(mail(), null) }
+        assertEquals(2, uploadTries.get())
+        cutOff = false
+        gmail.createDraft(mail(), null)
+        assertEquals(1, drafts.size)
     }
 }

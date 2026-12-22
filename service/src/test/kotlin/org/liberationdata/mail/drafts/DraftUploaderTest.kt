@@ -982,6 +982,24 @@ class DraftUploaderTest {
     }
 
     @Test
+    fun `large files written offline go soon after the connection is back, however long it was away`() {
+        limit = null
+        file("film.mp4", 1024 * 1024)
+        failWith = java.net.ConnectException("offline")
+        saveWith(1, "film.mp4")
+        repeat(5 * 60) {
+            filing.round()
+            now += 60_000
+        }
+        failWith = null
+        repeat(10) {
+            filing.round()
+            now += 60_000
+        }
+        assertEquals(1, copies.size)
+    }
+
+    @Test
     fun `a draft with large files goes after the others, so quitting has time for those`() {
         limit = null
         file("film.mp4", 1024 * 1024)

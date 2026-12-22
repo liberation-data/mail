@@ -28,6 +28,7 @@ import kotlin.io.path.deleteRecursively
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
@@ -645,6 +646,39 @@ class ImapDraftsTest {
         }
         round.join(20_000)
         assertEquals(1, copy()!!.rev)
+    }
+
+    @Test
+    fun `a password turned down as a copy's file goes up isn't tried again, while the account's own connection still works`() {
+        val drafts = ImapDrafts(connection, store, acct)
+        val mail = org.liberationdata.mail.gmail.Outgoing.written(
+            org.liberationdata.mail.gmail.OutgoingMessage(
+                from = Address(email, null), to = emptyList(), subject = "Plans", text = "v1", html = "<p>v1</p>", messageId = "<d-1@example.org>", draft = true,
+                files = java.nio.file.Files.write(dir.resolve("a.txt"), "a".toByteArray()).let { listOf(org.liberationdata.mail.gmail.OutgoingFile("a.txt", "text/plain", null, 1, "ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb", it)) },
+            ),
+        )
+        fun create() = drafts.create(org.liberationdata.mail.drafts.CopyMessage(mail, null), "<d-1@example.org>")
+        user.password = "another"
+        assertFailsWith<org.liberationdata.mail.drafts.DraftSignInRefused> { create() }
+        // Taken by the server now, had it been asked: servers lock accounts that keep failing.
+        user.password = password
+        assertFailsWith<org.liberationdata.mail.drafts.DraftSignInRefused> { create() }
+        assertEquals(0, drafts().size)
+    }
+
+    @Test
+    fun `a copy with a file whose connection can't be made is told from one cut off`() {
+        // The account's own is connected; the upload's can't be.
+        fakeServer({ _, tag, say -> say("$tag NO") }) { port ->
+            var reached = true
+            ImapConnection(settings.copy(imapPort = port), { if (reached) password else throw ImapSignInException("away", refused = false) }).use { c ->
+                c.store()
+                reached = false
+                filing()
+                val mail = org.liberationdata.mail.gmail.Outgoing.written(org.liberationdata.mail.gmail.OutgoingMessage(from = Address(email, null), to = emptyList(), subject = "Plans", text = "v1", html = "<p>v1</p>", draft = true, files = store.outgoing(listOf("plan.pdf")).map { org.liberationdata.mail.gmail.OutgoingFile(it.name, it.type, null, it.size, it.sha256, dir.resolve(it.id)) }))
+                assertFailsWith<java.net.ConnectException> { ImapDrafts(c, store, acct).create(org.liberationdata.mail.drafts.CopyMessage(mail, null), "<d-1@example.org>") }
+            }
+        }
     }
 
     /** [block], given the port of a made-up server that answers OK to all but an APPEND, before its bytes are asked for: [append]'s, given its connection and tag. */

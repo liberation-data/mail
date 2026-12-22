@@ -48,6 +48,9 @@ class ImapDrafts(
     /** Extensions Mail acts as if the server lacked (UIDPLUS): for tests of the paths taken without them. */
     private val lacking: Set<String> = emptySet(),
 ) : DraftServer {
+    /** Signed in to for one upload at a time ([appendFiles]), then closed; kept, so a password turned down on it isn't tried again. */
+    private val uploads = ImapConnection(connection.settings, connection.password)
+
     override val service get() = Presets.label(connection.settings)
 
     /** Not said by most servers: one that turns a copy down for its size is told by its answer ([tooLarge]). */
@@ -162,7 +165,7 @@ class ImapDrafts(
         val mime = mime(m)
         val uidPlus = offers("UIDPLUS")
         val made = try {
-            ImapConnection(connection.settings, connection.password).use { own -> own.folder(name) { f ->
+            uploads.use { own -> own.folder(name) { f ->
                 if (uidPlus) f.appendUIDMessages(arrayOf(mime))?.firstOrNull()?.takeIf { it.uid > 0 }?.let { it.uidvalidity to it.uid }
                 else {
                     f.appendMessages(arrayOf(mime))
@@ -247,7 +250,7 @@ class ImapDrafts(
         block()
     } catch (e: ImapSignInException) {
         if (e.refused) throw DraftSignInRefused("$service turned down the sign-in")
-        throw java.io.IOException("couldn't connect", e)
+        throw java.net.ConnectException("couldn't connect").apply { initCause(e) }
     }
 
     internal companion object {

@@ -56,7 +56,7 @@ class NoDraftsFolder : Exception("no Drafts folder")
 
 /**
  * One account's Drafts. Calls go to the server and may throw: an IOException or a MessagingException (tried again
- * later), [DraftSignInRefused], [NoDraftsFolder]. None of them is told what a draft says beyond the copy's bytes.
+ * later; a ConnectException when nothing was sent, no connection made), [DraftSignInRefused], [NoDraftsFolder]. None of them is told what a draft says beyond the copy's bytes.
  */
 interface DraftServer {
     /** What the person knows it as, for words shown: "Gmail". */

@@ -21,6 +21,8 @@ import org.liberationdata.mail.sync.ContentFetcher
 import org.liberationdata.mail.sync.ForgetMessages
 import org.liberationdata.mail.sync.deleteMessages
 import org.liberationdata.mail.sync.saveInPlace
+import java.net.ConnectException
+import java.net.http.HttpConnectTimeoutException
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
@@ -263,7 +265,8 @@ class DraftUploader(
     }
 
     private fun fail(id: String, e: Exception, words: String, quiet: Boolean = false) {
-        val files = sending
+        // Offline as they were to go, none of them went.
+        val files = sending.takeIf { e !is ConnectException && e !is HttpConnectTimeoutException }
         val n = (failures[id]?.takeIf { it.files == files }?.n ?: 0) + 1
         // Large files may have been sent again whole each time: from 10 minutes, twice as long each time, a day at most.
         val wait = if (files != null) minOf(FILES_RETRY_MILLIS shl minOf(n - 1, 8), DAY_MILLIS) else retryMillis[minOf(n - 1, retryMillis.size - 1)]
