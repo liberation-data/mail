@@ -470,6 +470,62 @@ class KeyringTest {
     }
 
     @Test
+    fun `signed in to again, and locked just after that was kept, its work stops, and starts with the new sign-in once unlocked (#391)`() {
+        val locks = java.util.concurrent.atomic.AtomicBoolean(false)
+        withAccounts(ada, given = { if (locks.get()) fake.locked = true }) { accounts ->
+            accounts.startAll()
+            until("not started") { accounts.runs().size == 1 }
+            val before = accounts.runs().single()
+            locks.set(true)
+            val token = com.fasterxml.jackson.module.kotlin.jacksonObjectMapper().createObjectNode().put("token", "new").put("refresh_token", "r").put("expiry", "2999-01-01T00:00:00Z").put("account", ada)
+            assertEquals("signed-in", accounts.add(SignedIn(ada, token)).state)
+            assertTrue(before.stopped && accounts.runs().isEmpty())
+            locks.set(false)
+            fake.locked = false
+            until("not started again") { accounts.runs().size == 1 }
+            assertEquals("new", accounts.runs().single().google!!.accessToken())
+            assertEquals(0, fake.asked.get())
+        }
+    }
+
+    @Test
+    fun `where reading may ask, an account that couldn't be started is read once, and the log says to sign in, not that Mail tries again (#391)`() {
+        val reads = java.util.concurrent.atomic.AtomicInteger()
+        val asks = object : Secrets by MemorySecrets() {
+            override val asksToRead = true
+            override fun get(name: String): String? {
+                reads.incrementAndGet()
+                throw IllegalStateException("not given")
+            }
+        }
+        val store = org.liberationdata.mail.store.MailStore(dir.resolve("mail.db"))
+        val list = AccountList(dir.resolve("accounts.json")).apply { save(listOf(AccountEntry(ada))) }
+        val log = CopyOnWriteArrayList<String>()
+        val accounts = Accounts(
+            store, Keyring({ asks }, Duration.ofMillis(5)).apply { open() }, list, org.liberationdata.mail.store.ContentFiles(dir), null,
+            gmailFor = { throw IllegalStateException("not read") }, signIn = null, sync = false, log = { log += it },
+        )
+        store.use {
+            accounts.startAll()
+            Thread.sleep(200)
+            assertEquals(1, reads.get())
+            assertEquals(1, log.count { "Couldn't start" in it && it.endsWith("(IllegalStateException). Sign in to it again.") }, "$log")
+        }
+    }
+
+    @Test
+    fun `whether it is wanted at the start can't be read, and an unlock is seen all the same (#391)`() {
+        fake.locked = true
+        fake.answer = false
+        val keyring = keyring()
+        keyring.openSoon(watched = { true }) { throw java.nio.file.NoSuchFileException("accounts.json") }
+        until("not locked") { keyring.state == KeyringState.LOCKED }
+        fake.locked = false
+        until("never looked at again") { keyring.state == KeyringState.OPEN }
+        assertEquals(0, fake.asked.get())
+    }
+
+    @Test
     fun `locked while something waits to be tried again, that isn't tried until it is open (#391)`() {
         val locked = java.util.concurrent.atomic.AtomicBoolean(false)
         val store = object : Secrets by MemorySecrets() {
