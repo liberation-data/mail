@@ -38,7 +38,7 @@ export interface CardActions {
  */
 export function SenderName({ id, name, actions, claim, className }: {
   readonly id: string
-  readonly name?: string
+  readonly name?: string | undefined
   readonly actions: CardActions
   readonly claim?: Claim | null
   readonly className?: string

@@ -439,6 +439,41 @@ class GetNewMailTest {
     }
 
     @Test
+    fun `a round whose mail is in answers who waited for it while it reads older mail's names, and a press then ends those for a round of its own (#104)`() {
+        val started = AtomicInteger()
+        val fail = Semaphore(0)
+        val engine = object : MailSync {
+            override val progress = Progress()
+            override val account = acct
+            override fun run() = error("asked with its looks")
+            override fun run(looks: Looks) {
+                started.incrementAndGet()
+                looks.worked()
+                while (!looks.due()) {
+                    if (fail.tryAcquire(5, java.util.concurrent.TimeUnit.MILLISECONDS)) throw IllegalStateException("the disk is full")
+                }
+            }
+        }
+        val ended = AtomicInteger()
+        val run = run(engine, afterSync = { ended.incrementAndGet() })
+        until("the first round's mail is in") { run.checked(1) }
+        assertEquals(0, ended.get(), "it goes on")
+        val round = assertNotNull(run.checkNow())
+        assertEquals(2, round, "one of its own: this one may have passed the Inbox already")
+        until("its own round's mail is in") { run.checked(round) }
+        assertEquals(2, started.get())
+        assertEquals(1, ended.get(), "the second goes on, as nobody asks for another")
+        assertNull(run.problemOf(round))
+        // One that fails after its mail was in still says so, and a press then has another.
+        fail.release()
+        until("the failure known") { run.problemOf(round) == SyncProblem.FAILED }
+        val next = assertNotNull(run.checkNow())
+        assertEquals(3, next)
+        until("asked again") { run.checked(next) }
+        assertNull(run.problemOf(next))
+    }
+
+    @Test
     fun `an account that doesn't sync isn't asked`() {
         val rounds = Rounds()
         val gmail = gmail()

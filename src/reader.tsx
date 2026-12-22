@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Button, menuAction, useContextMenu, useDesk } from '@liberation-data/desk/react'
 import type { MenuItem } from '@liberation-data/desk/react'
-import { person, ME } from './data'
+import { calledIn, person, ME } from './data'
 import type { Message, Thread } from './data'
 import { Icon } from './icons'
 import { MessageInvite } from './inviteBanner'
@@ -195,7 +195,7 @@ function MessageHead({ m, isOpen, toggle, actions, brands, menu }: {
     ids.map((id, i) => (
       <span key={id}>
         {i > 0 && ', '}
-        <SenderName id={id} actions={here} />
+        <SenderName id={id} name={calledIn(m, id)} actions={here} />
       </span>
     ))
   const to = m.to.filter(id => !cc.has(id))
@@ -211,7 +211,7 @@ function MessageHead({ m, isOpen, toggle, actions, brands, menu }: {
         </span>
         {isOpen ? (
           <span className="message-to">
-            {to.length > 0 && <>To: {names(to)}</>}
+            {m.toNobody ? (m.draft ? 'No recipients' : 'Undisclosed recipients') : to.length > 0 && <>To: {names(to)}</>}
             {to.length > 0 && cc.size > 0 && ' · '}
             {cc.size > 0 && <>Cc: {names([...cc])}</>}
           </span>

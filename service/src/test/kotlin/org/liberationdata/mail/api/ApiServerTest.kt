@@ -122,8 +122,8 @@ class ApiServerTest {
         val messages = t["messages"] as List<Map<String, Any?>>
         assertEquals(listOf("snippet m1", "snippet m2"), messages.map { it["snippet"] })
         assertEquals(mapOf("email" to "ada@example.org", "name" to "Ada"), messages[0]["from"])
-        // A recipient's name comes from the Person node.
-        assertEquals(listOf(mapOf("email" to "me@example.com", "name" to "Me")), messages[0]["to"])
+        // A recipient's name comes from the Person node; what the message itself calls them is given beside it.
+        assertEquals(listOf(mapOf("email" to "me@example.com", "name" to "Me", "given" to "Me")), messages[0]["to"])
         assertEquals("1970-01-01T00:00:03.000Z", (t["latest"] as Map<String, Any?>)["at"])
         assertEquals("3000:" + Ids.thread(acct, "t1"), body["next"])
         assertEquals(2, body["total"])

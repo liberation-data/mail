@@ -114,6 +114,13 @@ data class MessageNode(
     val fromName: String? = null,
     val toEmails: List<String>? = null,
     val ccEmails: List<String>? = null,
+    /**
+     * What this message calls each of [toEmails], in their order: empty for one it gives by address alone. Null on mail
+     * stored before Mail kept them ([org.liberationdata.mail.sync.NamesAgain] reads them again).
+     */
+    val toNames: List<String>? = null,
+    /** [toNames], for [ccEmails]. */
+    val ccNames: List<String>? = null,
     /** Its Reply-To addresses, where a reply goes in place of the sender: null with none (or mail stored before Mail read it). */
     val replyToEmails: List<String>? = null,
     /** The top MIME type. */
