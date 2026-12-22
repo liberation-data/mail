@@ -43,6 +43,8 @@ class ThreadChangesTest {
     private val ended = java.util.concurrent.CountDownLatch(1)
     /** Run once the thread's labels are read for an answer and before it is sent: where a sync can come between. */
     @Volatile private var afterRead: (() -> Unit)? = null
+    /** Run once a thread's change is made in Gmail and before it is answered: before its labels are read back. */
+    @Volatile private var afterModify: (() -> Unit)? = null
 
     init {
         server.createContext("/gmail") { ex -> ex.use { handle(it) } }
@@ -82,7 +84,7 @@ class ThreadChangesTest {
                 afterRead?.invoke()
                 answer(ex, 200, mapOf("messages" to read))
             }
-            call == "POST /threads/gt1/modify" -> edit(gmail.keys).also { answer(ex, 200, mapOf("id" to "gt1")) }
+            call == "POST /threads/gt1/modify" -> edit(gmail.keys).also { afterModify?.invoke() }.also { answer(ex, 200, mapOf("id" to "gt1")) }
             call.startsWith("POST /messages/") && call.endsWith("/modify") -> edit(listOf(path.split('/')[2])).also { answer(ex, 200, mapOf<String, Any>()) }
             // As Gmail's reference has it: trash and untrash take an empty body.
             (call == "POST /threads/gt1/trash" || call == "POST /threads/gt1/untrash") && ex.requestBody.readAllBytes().isNotEmpty() ->
@@ -301,5 +303,17 @@ class ThreadChangesTest {
         changes().apply(thread, ThreadChange(mailbox = "archive"))
         assertEquals(setOf("UNREAD", "CATEGORY_PROMOTIONS", "STARRED"), store.labelsOf(listOf(Ids.message(acct, "gm2"))).values.single())
         assertTrue(shown().flagged == true)
+    }
+
+    @Test
+    fun `labels a sync writes before the change's are read back are written over with the newer answer`() {
+        // The change made, then before it is read back: a sync writes what it read of Gmail before the change.
+        afterModify = {
+            afterModify = null
+            store.setLabels(acct, mapOf(Ids.message(acct, "gm2") to setOf("INBOX", "UNREAD", "CATEGORY_PROMOTIONS")))
+        }
+        changes().apply(thread, ThreadChange(mailbox = "archive"))
+        assertEquals(setOf("UNREAD", "CATEGORY_PROMOTIONS"), store.labelsOf(listOf(Ids.message(acct, "gm2"))).values.single())
+        assertEquals("archive", shown().mailbox)
     }
 }
