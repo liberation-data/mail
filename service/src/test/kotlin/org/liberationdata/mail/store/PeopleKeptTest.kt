@@ -261,6 +261,31 @@ class PeopleKeptTest {
     }
 
     @Test
+    fun `an account signed out while they are made, and signed in again, has only its new mail's people`() {
+        val file = dir.resolve("mail.db")
+        val rnd = Random(9)
+        MailStore(file).use { store ->
+            fill(store, rnd, n = 200, threads = 60)
+            forgetPeople(store)
+        }
+        MailStore(file).use { store ->
+            var batches = 0
+            store.keepPeople(batch = 30, stop = {
+                when (batches++) {
+                    1 -> store.removeAccount(a2)
+                    3 -> {
+                        store.saveAccount(AccountNode(id = a2, provider = Ids.providerOf(a2), email = Ids.emailOf(a2)))
+                        store.saveFetched(a2, messages(a2, rnd, 40, 20, ties))
+                    }
+                }
+                false
+            })
+            assertSame(store, "signed out and in while made")
+            assertEquals(0, store.keepPeople(), "and nothing to keep again at the check")
+        }
+    }
+
+    @Test
     fun `what a Mail from before kept people changed is kept again at the next start, told as changed, and a correspondent counted wrong is counted again`() {
         val file = dir.resolve("mail.db")
         val rnd = Random(12)
