@@ -181,7 +181,7 @@ class GraphChanges(
         throw ChangeFailedException("That message isn't where Mail last saw it in $SERVICE: it was moved or deleted there. Mail is checking $SERVICE again.")
     }
 
-    /** [undo]: read and flagged, then its move, if it is still where that took it. */
+    /** [undo]: read and flagged, then its move, if it is still where that took it, here and as Graph has it now. */
     private fun takeBack(did: List<Did>, deadline: Long?) {
         // By Graph's id: a draft flagged is stored under another of its own by the next sync ([GraphSync.draftId]).
         val at = store.messages(store.heldAs(account, did.map { it.providerId }.distinct())).associate { it.providerId to At(it) }
@@ -195,6 +195,13 @@ class GraphChanges(
         for (d in did) {
             val a = at[d.providerId]?.takeIf { d.to != null && it.role == d.to } ?: continue
             val back = d.from!!
+            // Moved again on another device, which Mail may not have heard of yet: it stays there. Where the step had it
+            // from, Graph may only be behind.
+            val place = graph.fields(d.providerId, "id,parentFolderId", deadline)?.path("parentFolderId")?.asText()
+            if (place != null && place != folders[d.to] && place != folders[back]) {
+                syncSoon()
+                continue
+            }
             if (!move(a, back, folders[back] ?: throw ChangeFailedException(noFolder(back)), deadline)) gone++
         }
         if (gone > 0) notWhereItWas()

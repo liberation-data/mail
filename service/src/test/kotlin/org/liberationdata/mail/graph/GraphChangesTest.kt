@@ -768,4 +768,15 @@ class GraphChangesTest {
         changes.undo(did)
         assertEquals(mapOf("m1" to "F-INBOX", "m2" to "F-TRASH"), ms.messages.mapValues { it.value.folder })
     }
+
+    @Test
+    fun `Undo leaves a message where another device moved it, though Mail hasn't heard of it yet`() {
+        two()
+        val did = done(ThreadChange(mailbox = "archive"))
+        ms.move("m2", "F-TRASH")
+        changes.undo(did)
+        assertEquals(mapOf("m1" to "F-INBOX", "m2" to "F-TRASH"), ms.messages.mapValues { it.value.folder })
+        // Mail still has it in the Archive: the sync is asked to put that right.
+        assertEquals(1, syncs)
+    }
 }
