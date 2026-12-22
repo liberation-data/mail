@@ -190,6 +190,16 @@ class GraphClient(
     fun fields(id: String, select: String, deadline: Long? = null): JsonNode? =
         request("$base/me/messages/${enc(id)}?\$select=$select", URGENT, missing = true, deadline = deadline)?.let { json.readTree(it.body()) }
 
+    /** Every message of [conversation] the mailbox has, in whatever folder: its [select]ed fields. Someone waits for it. */
+    fun conversation(conversation: String, select: String, deadline: Long? = null): List<JsonNode> = buildList {
+        var url: String? = "$base/me/messages?\$filter=${enc("conversationId eq '${conversation.replace("'", "''")}'")}&\$select=$select&\$top=100"
+        while (url != null) {
+            val n = json.readTree(request(url, URGENT, deadline = deadline)!!.body())
+            addAll(n.path("value"))
+            url = n.path("@odata.nextLink").asText(null)
+        }
+    }
+
     /** The messages in [folder] (an id or a well-known name) whose `internetMessageId` is [messageId], newest first. */
     fun withMessageId(folder: String, messageId: String, select: String = SELECT, deadline: Long? = null): List<JsonNode> {
         val filter = enc("internetMessageId eq '${messageId.replace("'", "''")}'")

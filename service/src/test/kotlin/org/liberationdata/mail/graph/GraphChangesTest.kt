@@ -61,6 +61,8 @@ class GraphChangesTest {
     private fun labels(id: String): Set<String> = store.held(acct).first { it.providerId == id }.labelIds
     private fun thread(id: String = "m1") = store.messages(listOf(Ids.message(acct, id))).single().threadId
     private fun apply(change: ThreadChange, t: String = thread(), within: Long = 20_000) = changes.apply(t, change, System.nanoTime() + within * 1_000_000)
+    private fun listings() = ms.requests.count { it == "GET /me/messages" }
+    private fun patched() = ms.requests.filter { it.startsWith("PATCH ") }.map { it.substringAfterLast('/') }
     private fun moves() = ms.requests.count { it.endsWith("/move") }
 
     /** A conversation of two unread messages in the Inbox, synced. */
@@ -469,6 +471,72 @@ class GraphChangesTest {
         assertEquals(setOf(Gmail.UNREAD, Gmail.STARRED), labels("m2"))
         assertEquals(setOf(Gmail.UNREAD), labels("m1"))
         assertEquals(1, syncs)
+    }
+
+    @Test
+    fun `what another app did to a message since the last sync doesn't keep Mail from changing it (#332)`() {
+        ms.deliver(msg("m1"))
+        sync()
+        val m = ms.messages.getValue("m1")
+        // The store has it unread and not flagged; the other app has read it.
+        m.isRead = true
+        apply(ThreadChange(unread = true))
+        assertFalse(m.isRead)
+        assertEquals(setOf(Gmail.INBOX, Gmail.UNREAD), labels("m1"))
+        m.flagged = true
+        apply(ThreadChange(flagged = false))
+        assertFalse(m.flagged)
+
+        // And the other way about: read and flagged by Mail, then neither by the other app.
+        apply(ThreadChange(unread = false, flagged = true))
+        m.isRead = false
+        apply(ThreadChange(unread = false))
+        assertTrue(m.isRead)
+        assertEquals(setOf(Gmail.INBOX, Gmail.STARRED), labels("m1"))
+        // Only now: the change above would have told the store.
+        m.flagged = false
+        apply(ThreadChange(flagged = true))
+        assertTrue(m.flagged)
+        assertEquals(setOf(Gmail.INBOX, Gmail.STARRED), labels("m1"))
+        // One message, so nothing to list.
+        assertEquals(0, listings())
+    }
+
+    @Test
+    fun `of a conversation, only what the store or Graph has otherwise is changed, found with one listing (#332)`() {
+        for (i in 1..5) ms.deliver(msg("m$i", read = i != 5))
+        sync()
+        ms.conversationPage = 2
+        // Marked unread, and flagged, elsewhere since.
+        ms.messages.getValue("m2").isRead = false
+        ms.messages.getValue("m3").flagged = true
+        apply(ThreadChange(unread = false))
+        assertTrue(ms.messages.values.all { it.isRead })
+        assertEquals(listOf("m2", "m5"), patched())
+        assertEquals(3, listings()) // its three pages
+        apply(ThreadChange(flagged = false))
+        assertTrue(ms.messages.values.none { it.flagged })
+        assertEquals(listOf("m2", "m5", "m3"), patched())
+        assertEquals(setOf(Gmail.INBOX), labels("m2"))
+    }
+
+    @Test
+    fun `a conversation Graph won't list is changed as the store has it (#332)`() {
+        two()
+        ms.refuseConversations = true
+        apply(ThreadChange(unread = false))
+        assertTrue(ms.messages.values.all { it.isRead })
+    }
+
+    @Test
+    fun `a message gone from the mailbox that needed no change isn't said to be missing (#332)`() {
+        ms.deliver(msg("m1", read = true))
+        sync()
+        val t = thread()
+        ms.messages.remove("m1")
+        apply(ThreadChange(unread = false), t)
+        assertEquals(0, syncs)
+        assertFailsWith<ChangeFailedException> { apply(ThreadChange(unread = true), t) }
     }
 
     @Test
