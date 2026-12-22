@@ -104,6 +104,10 @@ export interface ListProps {
    */
   /** Pictures or files to show under a row, as search results do. */
   readonly extra?: (t: Thread) => readonly Attachment[] | undefined
+  /**
+   * A line of its own under the subject, as Quiet's reason and Move to Inbox: never in the subject's line, where a long
+   * subject would clip it out of sight (#339).
+   */
   readonly badge?: (t: Thread, row: string) => ReactNode
   /** In place of the snippet: a search result's matching passage. */
   readonly detail?: (t: Thread) => ReactNode
@@ -376,10 +380,8 @@ const MessageRow = memo(function MessageRow({ row, thread: t, chosen, actions, h
                 <When iso={latest(t)} />
               </span>
             </div>
-            <div className="row-subject">
-              {t.subject}
-              {badge}
-            </div>
+            <div className="row-subject">{t.subject}</div>
+            {badge}
             {detail ?? <div className="row-snippet">{t.mailbox === 'drafts' ? <em>Draft: </em> : null}{snippet(last)}</div>}
             {files && files.length > 0 && <RowFiles files={files} />}
           </div>
