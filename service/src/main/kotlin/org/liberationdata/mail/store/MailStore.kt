@@ -35,6 +35,7 @@ class MailStore(private val file: Path) : AutoCloseable {
         val catalog = SchemaCatalog.fromFragments(
             AccountNode::class, MessageNode::class, MessageIdNode::class, ThreadNode::class, PersonNode::class, LabelNode::class, AttachmentNode::class, BodyNode::class, FolderNode::class, PictureNode::class, SplitNode::class, DraftNode::class, DraftCopyNode::class, DraftTombstoneNode::class, SendNode::class, OutgoingFileNode::class, InviteAnswerNode::class, OrganisedEventNode::class, EventTryNode::class,
             ListingNode::class, ListingSpanNode::class, ListingsKeptNode::class,
+            ThreadPeopleNode::class, CorrespondentNode::class, PeopleKeptNode::class,
         ).forDatabase(DB)
         SchemaManager(drivine.persistenceManagerFactory, drivine.databaseRegistry, listOf(catalog)).enforce()
     }
@@ -51,11 +52,17 @@ class MailStore(private val file: Path) : AutoCloseable {
     /** Whether every thread has its listings ([ListingNode]), so list pages read them; until then, the threads themselves. */
     @Volatile private var listingsKept = false
 
+    /** Whether every thread has its people kept ([ThreadPeopleNode]), so Compose's suggestions read the correspondents; until then, every message. */
+    @Volatile private var peopleKept = false
+
     init {
+        val fresh = pm.query(QuerySpecification.withStatement("MATCH (t:Thread) RETURN t.id LIMIT 1").transform(String::class.java)).isEmpty()
         // A new store lists its threads from the first; one from before listings has them made once ([keepListings]).
         listingsKept = count("MATCH (k:ListingsKept {id: \$id}) RETURN count(k)", mapOf("id" to Listings.KEPT)) > 0 ||
-            (pm.query(QuerySpecification.withStatement("MATCH (t:Thread) RETURN t.id LIMIT 1").transform(String::class.java)).isEmpty() &&
-                transaction { gom.save(ListingsKeptNode(Listings.KEPT)); true })
+            (fresh && transaction { gom.save(ListingsKeptNode(Listings.KEPT)); true })
+        // The same for who the mail is from and to ([keepPeople]).
+        peopleKept = count("MATCH (k:PeopleKept {id: \$id}) RETURN count(k)", mapOf("id" to People.KEPT)) > 0 ||
+            (fresh && transaction { gom.save(PeopleKeptNode(People.KEPT)); true })
     }
 
     /**
@@ -145,7 +152,7 @@ class MailStore(private val file: Path) : AutoCloseable {
         for (batch in messages.chunked(500)) exec("UNWIND \$ids AS id MATCH (f:Attachment {messageId: id}) DETACH DELETE f", mapOf("ids" to batch))
         // A draft of no account stays, and what was kept of its sends doesn't: no longer known not to have been sent.
         exec("UNWIND \$ids AS id MATCH (d:Draft {sendId: id}) SET d.pressedAt = null", mapOf("ids" to sendsOf(id).map { it.sendId }))
-        for (label in listOf("Message", "Thread", "Label", "Body", "Attachment", "ImapFolder", "Picture", "Split", "Draft", "DraftCopy", "Send", "InviteAnswer", "OrganisedEvent", "EventTry", "Listing", "ListingSpan")) exec("MATCH (n:$label) WHERE n.account = \$a DETACH DELETE n", mapOf("a" to id))
+        for (label in listOf("Message", "Thread", "Label", "Body", "Attachment", "ImapFolder", "Picture", "Split", "Draft", "DraftCopy", "Send", "InviteAnswer", "OrganisedEvent", "EventTry", "Listing", "ListingSpan", "ThreadPeople", "Correspondent")) exec("MATCH (n:$label) WHERE n.account = \$a DETACH DELETE n", mapOf("a" to id))
         exec("MATCH (a:Account {id: \$a}) DETACH DELETE a", mapOf("a" to id))
         departed.keys.removeIf { Ids.accountOf(it) == id }
         dropUnheldMessageIds(linked)
@@ -243,75 +250,97 @@ class MailStore(private val file: Path) : AutoCloseable {
         QuerySpecification.withStatement("MATCH (s:Send {sendId: \$id}) RETURN properties(s)").bind(mapOf("id" to sendId)).transform(SendNode::class.java),
     )
 
-    /** How far each message from [account] got. */
+    /** How far each message from [account] got, as is known: that one went may not be written yet. */
     fun sendsOf(account: String): List<SendNode> = pm.query(
         QuerySpecification.withStatement("MATCH (s:Send {account: \$a}) RETURN properties(s)").bind(mapOf("a" to account)).transform(SendNode::class.java),
-    )
+    ).map { unwritten[it.id]?.send ?: it }
 
     /**
      * Keeps [s], unless its account has been signed out of. One the server took ([SendNode.went]) takes its draft
      * with it, in the same write, so nothing can open or send that draft again ([removeSent]). [message] is what was
      * sent, kept under [s]'s own id until its copy is in Sent ([SendNode.SENT]), with what its draft noted of the one it answers.
+     * Throws when it can't be written; that [s] went is known all the same, and written later ([writeUnwritten]).
      */
-    fun saveSend(s: SendNode, message: DraftNode? = null): Unit = orUnwritten(s.draft.takeIf { s.went }, s) {
-        if (account(s.account) == null) return@orUnwritten
-        gom.save(s, nullPolicy = NullPolicy.CLEAR)
-        named(s.files.orEmpty())
-        if (s.went) {
-            val answers = message?.let { m -> s.draft?.let(::draft)?.takeIf { it.inReplyTo == m.inReplyTo }?.answered() ?: m.inReplyTo?.let(::whenItLeft) }
-            s.draft?.let { removeSent(it, s) }
-            if (s.state == SendNode.SENT && message != null) gom.save(message.noting(answers), nullPolicy = NullPolicy.CLEAR)
-            else exec("MATCH (d:Draft {id: \$id}) DETACH DELETE d", mapOf("id" to s.id))
+    fun saveSend(s: SendNode, message: DraftNode? = null) {
+        alone {
+            try {
+                transaction {
+                    if (account(s.account) == null) return@transaction
+                    gom.save(s, nullPolicy = NullPolicy.CLEAR)
+                    named(s.files.orEmpty())
+                    if (s.went) {
+                        // Noted on it already when it was kept before, and written again ([removeSent]).
+                        val answers = message?.let { m -> m.answered() ?: s.draft?.let(::draft)?.takeIf { it.inReplyTo == m.inReplyTo }?.answered() ?: m.inReplyTo?.let(::whenItLeft) }
+                        s.draft?.let { removeUnlessChanged(it, s) }
+                        if (s.state == SendNode.SENT && message != null) gom.save(message.noting(answers), nullPolicy = NullPolicy.CLEAR)
+                        else exec("MATCH (d:Draft {id: \$id}) DETACH DELETE d", mapOf("id" to s.id))
+                    }
+                }
+                // Its draft changed since, and so still here: known until that goes, so what went, saved late, is never put in its place.
+                if (unwritten[s.id] != null && s.draft?.let(::draft) != null) unwritten[s.id] = Unwritten(s, null, written = true) else unwritten.remove(s.id)
+            } catch (e: Exception) {
+                // Not when what it said isn't known: its draft may say something else, and stays.
+                if (s.went && (s.digest != null || s.draft == null)) unwritten[s.id] = Unwritten(s, message)
+                throw e
+            }
         }
     }
 
     /** Whether [d] says something else than the message [s] as it was handed over: the person has changed it since. */
     private fun changedSince(s: SendNode, d: DraftNode) = d.sendId == s.sendId && s.digest != null && s.digest != d.sendDigest(s.sendId, s.account)
 
-    /** The draft [id] of the message [s], which went, is removed ([removeDraft]), unless it was changed since: those words haven't gone. */
-    fun removeSent(id: String, s: SendNode): Unit = orUnwritten(id, s) {
+    /**
+     * The draft [id] of the message [s], which went, is removed ([removeDraft]), unless it was changed since: those words
+     * haven't gone. When that can't be written, it is known to have gone, as what is kept of its send says, or as [s] does.
+     */
+    fun removeSent(id: String, s: SendNode) {
+        alone {
+            try {
+                transaction { removeUnlessChanged(id, s) }
+            } catch (e: Exception) {
+                // Its copy in Sent may be still to make: written again as it is, not as done.
+                val kept = runCatching { sends(s.sendId).firstOrNull { it.id == s.id && it.went }?.let { Unwritten(it, draft(it.id)) } }.getOrNull()
+                if (s.digest != null) unwritten.putIfAbsent(s.id, kept ?: Unwritten(s, null))
+                throw e
+            }
+        }
+    }
+
+    private fun removeUnlessChanged(id: String, s: SendNode) {
         if (draft(id)?.let { changedSince(s, it) } != true) removeDraft(id, DraftTombstoneNode.SENT)
     }
 
-    /**
-     * The messages that went though that couldn't be written (the disk full), by the draft each was written in: unless it
-     * was changed since, that draft is no more ([hasGone]), and it is removed once it can be ([removeUnwritten]). In
-     * memory only: after a restart its send is [SendNode.LEFT], one that may have gone, and is looked for.
-     */
-    private val unwritten = java.util.concurrent.ConcurrentHashMap<String, SendNode>()
+    /** A send that went, and its message where its copy in Sent is still to be made: what [saveSend] is given. [written]: it has been since, but its draft, changed, is still here. */
+    private class Unwritten(val send: SendNode, val message: DraftNode?, val written: Boolean = false)
 
     /**
-     * [write], in one transaction; when it fails, [s], the message written in draft [id], is still known to have gone. Not
-     * when what it said isn't known: the draft may say something else, and stays.
+     * The sends that went though that couldn't be written (the disk full), by id: written once they can be
+     * ([writeUnwritten]). Until then the draft each was written in is no more, unless it was changed since ([hasGone]). The
+     * only record of them, filled and cleared under the store's lock with the write itself, so none known before is written
+     * over one that got further. In memory only: after a restart such a send is [SendNode.LEFT], one that may have gone, and is looked for.
      */
-    private fun orUnwritten(id: String?, s: SendNode, write: () -> Unit) = try {
-        transaction(write)
-    } catch (e: Exception) {
-        if (id != null && s.digest != null) unwritten[id] = s
-        throw e
-    }
+    private val unwritten = java.util.concurrent.ConcurrentHashMap<String, Unwritten>()
 
-    /** Whether the message of draft [id] went and that isn't written yet. */
-    fun wentUnwritten(id: String) = unwritten.containsKey(id)
+    /** Whether the message of draft [id] went and that couldn't be written with it. */
+    fun wentUnwritten(id: String) = unwritten.values.any { it.send.draft == id }
 
     /** Whether draft [d], still in the store, is of a message that went, and says nothing else: not to be listed, opened or copied. */
-    fun hasGone(d: DraftNode): Boolean = unwritten[d.id]?.let { !changedSince(it, d) } == true
+    fun hasGone(d: DraftNode): Boolean = unwritten.values.any { it.send.draft == d.id && !changedSince(it.send, d) }
 
-    /**
-     * Removes the drafts of messages that went, and keeps that they did, as the send would have, if the store can be written
-     * again: until then its files are kept, as of one that may be sent again. One changed since stays, and what went stays known.
-     */
-    private fun removeUnwritten() {
-        for ((id, s) in unwritten) {
-            val written = runCatching {
-                transaction {
-                    // One kept as gone already may still wait for its copy in Sent.
-                    if (sends(s.sendId).none { it.id == s.id && it.went }) saveSend(s.copy(state = SendNode.FILED))
-                    removeSent(id, s)
-                }
+    /** Writes what couldn't be of the messages that went, if the store can be written again (#145): each whole, or not at all. */
+    fun writeUnwritten() {
+        for (u in unwritten.values) runCatching {
+            // Not one that got further, or whose account was signed out of, while this waited for the lock.
+            alone {
+                if (unwritten[u.send.id] !== u) return@alone
+                if (!u.written) saveSend(u.send, u.message) else if (draft(u.send.draft!!) == null) unwritten.remove(u.send.id)
             }
-            if (written.isSuccess && draft(id) == null) unwritten.remove(id, s)
         }
+    }
+
+    /** [account] is gone from the store: what couldn't be written of its sends never is. Once that is committed, as signing out can fail (the disk full), and it stays. */
+    fun forgetUnwritten(account: String) {
+        unwritten.values.removeIf { it.send.account == account }
     }
 
     /**
@@ -417,7 +446,7 @@ class MailStore(private val file: Path) : AutoCloseable {
      * or as its going couldn't be written ([hasGone]).
      */
     fun drafts(): List<DraftNode> {
-        removeUnwritten()
+        writeUnwritten()
         // Told by its id alone: asked of the sends, one that goes between the two reads would be listed, and copied to the account's Drafts.
         return draftsAndGone().filter { !SendNode.isId(it.id) && !hasGone(it) }.sortedByDescending { it.modifiedAt }
     }
@@ -904,6 +933,20 @@ class MailStore(private val file: Path) : AutoCloseable {
      */
     private fun passIds(cypher: String, params: Map<String, Any?> = emptyMap()): List<String> =
         pm.query(QuerySpecification.withStatement(cypher).bind(params).transform(String::class.java)).sorted()
+
+    /**
+     * A one-time pass's work ([keepListings], [keepPeople]): [each] of [ids], [batch] at a time, ending between batches
+     * once [stop] says so. Gives how many were done, and whether all were (the pass's marker is saved then).
+     */
+    private fun inBatches(ids: List<String>, batch: Int, stop: () -> Boolean, each: (List<String>) -> Unit): Pair<Int, Boolean> {
+        var n = 0
+        for (some in ids.chunked(batch)) {
+            if (stop()) return n to false
+            each(some)
+            n += some.size
+        }
+        return n to true
+    }
 
     /**
      * The one fallback of threads from headers, JWZ's: a reply whose mail app sent no In-Reply-To or References
@@ -1628,7 +1671,168 @@ class MailStore(private val file: Path) : AutoCloseable {
         if (summaries.isNotEmpty()) gom.saveAll(summaries, nullPolicy = NullPolicy.CLEAR)
         if (empty.isNotEmpty()) exec("UNWIND \$ids AS id MATCH (t:Thread {id: id}) DETACH DELETE t", mapOf("ids" to empty))
         relist(summaries.associateBy { it.id } + empty.associateWith { null })
+        keepPeopleOf(threadIds)
     }
+
+    // ---- who the mail is from and to (#360) -------------------------------------------------------------------------
+    //
+    // Compose's suggestions count who each account's mail is from and to (MailContacts). Read from the messages, that is
+    // every message of every account and every To and Cc relationship of the sent ones: 9 s at 300,000 messages. So
+    // each thread keeps what its mail adds (ThreadPeople), as its summary is saved, and each address of an account the
+    // sum (Correspondent), changed by the difference in the same transaction. The first suggestion reads those.
+
+    /** Makes [threadIds]' people what their messages say, and their correspondents' counts by the difference. Call in a transaction. */
+    private fun keepPeopleOf(threadIds: Collection<String>) {
+        if (threadIds.isEmpty() || peopleUnkeptForTest) return
+        val ids = threadIds.toList()
+        val old = ids.chunked(500).flatMap { batch ->
+            pm.query(QuerySpecification.withStatement(PEOPLE_OF_THREADS).bind(mapOf("ids" to batch)).transform(ThreadPeopleNode::class.java))
+        }
+        val messages = ids.chunked(500).flatMap { rows(MESSAGES_FOR_PEOPLE, mapOf("ids" to it)) }.map(::peopleMessage)
+        val now = People.ofThreads(messages, sentTo(messages))
+        val change = People.change(old, now)
+        for (batch in change.gone.chunked(500)) exec("UNWIND \$ids AS id MATCH (p:ThreadPeople {id: id}) DETACH DELETE p", mapOf("ids" to batch))
+        if (change.saved.isNotEmpty()) gom.saveAll(change.saved, nullPolicy = NullPolicy.CLEAR)
+        if (change.deltas.isEmpty()) return
+        val stored = change.deltas.keys.chunked(500).flatMap { batch ->
+            pm.query(QuerySpecification.withStatement(CORRESPONDENTS_BY_ID).bind(mapOf("ids" to batch)).transform(CorrespondentNode::class.java))
+        }.associateBy { it.id }
+        val saved = ArrayList<CorrespondentNode>()
+        val gone = ArrayList<String>()
+        for ((id, v) in change.deltas) {
+            val (email, delta) = v
+            val account = id.substringBefore('|')
+            val c = try {
+                People.apply(stored[id], id, account, email, delta)
+            } catch (_: People.Recount) {
+                recount(account, email)
+            }
+            if (c == null) { if (id in stored) gone += id } else if (c != stored[id]) saved += c
+        }
+        if (saved.isNotEmpty()) gom.saveAll(saved, nullPolicy = NullPolicy.CLEAR)
+        for (batch in gone.chunked(500)) exec("UNWIND \$ids AS id MATCH (c:Correspondent {id: id}) DETACH DELETE c", mapOf("ids" to batch))
+    }
+
+    private fun peopleMessage(r: Map<*, *>) = People.Message(
+        id = r["id"] as String, thread = r["t"] as String, account = r["a"] as String, fromEmail = r["e"] as String?, fromName = r["n"] as String?,
+        labels = (r["l"] as List<*>?).orEmpty().map { it as String }, at = (r["at"] as Number?)?.toLong(),
+    )
+
+    /** The To and Cc relationships of those of [messages] that were sent, by message: the addresses, once for each. */
+    private fun sentTo(messages: List<People.Message>): Map<String, List<String>> =
+        messages.filter { isSent(it.labels) }.map { it.id }.chunked(500).flatMap { rows(SENT_TO, mapOf("ids" to it)) }
+            .groupBy({ it["m"] as String }, { it["e"] as String })
+
+    /**
+     * [account]'s correspondent [email] from its mail, by the index on account and sender and by the address's own
+     * relationships: of the threads whose people are kept, as a correspondent is their sum (till [keepPeople] has
+     * kept every thread's, not all are). The threads it was counted from are added to [threads].
+     */
+    private fun recount(account: String, email: String, threads: MutableSet<String>? = null): CorrespondentNode? {
+        val from = rows(HEARD_OF, mapOf("a" to account, "e" to email)).map(::peopleMessage)
+        val to = rows(WRITTEN_OF, mapOf("a" to account, "e" to email)).map(::peopleMessage)
+        val kept = (from + to).map { it.thread }.distinct().chunked(500).flatMapTo(HashSet()) { ids(PEOPLE_KEPT_OF, it) }
+        threads?.addAll(kept)
+        val heard = People.entries(from.filter { it.thread in kept }, emptyMap()).first
+        // Each row is one relationship to the address.
+        val written = to.filter { it.thread in kept }.let { rows -> People.entries(rows, rows.associate { it.id to listOf(email) }).second }
+        return People.whole(People.idOf(account, email), account, email, heard, written)
+    }
+
+    /** [keepPeopleOf] [ids] as they are stored, in a transaction of their own. */
+    private fun keepPeopleStored(ids: List<String>) = transaction { keepPeopleOf(ids) }
+
+    /**
+     * Keeps every thread's people ([keepPeopleOf]), [batch] at a time, each batch in its own transaction: once, for a
+     * store from before them (or from before the rules [People.KEPT] names), in the background at start. Until it has
+     * finished, Compose's suggestions read every message, as before. Gives how many threads were looked at; ends between
+     * batches once [stop] says so, the rest left for the next start (what is kept already is found unchanged then).
+     * Once they are kept, it checks them instead ([checkPeople]), and gives how many threads it kept again.
+     */
+    fun keepPeople(batch: Int = 500, stop: () -> Boolean = { false }): Int {
+        if (peopleKept) return checkPeople(batch, stop)
+        val ids = (passIds("MATCH (t:Thread) RETURN t.id") + passIds("MATCH (p:ThreadPeople) RETURN p.id")).distinct().sorted()
+        val (n, all) = inBatches(ids, batch, stop, ::keepPeopleStored)
+        if (all) {
+            transaction { gom.save(PeopleKeptNode(People.KEPT)) }
+            peopleKept = true
+        }
+        return n
+    }
+
+    /**
+     * Once they are kept, at each start ([keepPeople]): each thread's people checked against its mail, an account at a
+     * time. A Mail from before them, run on this store meanwhile, changes threads' mail and leaves their people as
+     * they were; a thread whose mail says otherwise is kept again, in a transaction, from what it reads there, and told
+     * on [changes] as mail changed (Compose's suggestions read again on it). Then each correspondent is checked against
+     * the sum of its threads' people, and one that differs counted again, its threads told as changed too. Read outside the writer lock, so a write
+     * meanwhile may look like a difference. This reads every message, as the suggestions did before, but in the
+     * background and once a start. Gives how many threads were kept again.
+     */
+    private fun checkPeople(batch: Int, stop: () -> Boolean): Int {
+        var n = 0
+        for (a in accounts().map { it.id }) {
+            if (stop()) return n
+            val messages = rows(MESSAGES_OF_ACCOUNT, mapOf("a" to a)).map(::peopleMessage)
+            val wanted = People.ofThreads(messages, sentTo(messages)).associateBy { it.id }
+            fun heldOf() = rows(PEOPLE_OF_ACCOUNT, mapOf("a" to a)).associate { it["id"] as String to ThreadPeopleNode(it["id"] as String, a, it["h"] as String, it["w"] as String) }
+            val held = heldOf()
+            val off = (wanted.keys + held.keys).filterTo(HashSet()) { wanted[it] != held[it] }
+            for (some in off.sorted().chunked(batch)) {
+                transaction { keepPeopleStored(some); changed(Changes.Kind.MAIL, some) }
+                n += some.size
+            }
+            if (stop()) return n
+            // The sums, from the threads' people as they are now.
+            val sums = HashMap<String, People.Delta>()
+            for (p in (if (off.isEmpty()) held else heldOf()).values) {
+                for (e in People.decode(p.heard)) sums.getOrPut(e.email) { People.Delta() }.heardNow += e
+                for (e in People.decode(p.written)) sums.getOrPut(e.email) { People.Delta() }.writtenNow += e
+            }
+            val summed = sums.mapNotNull { (email, d) -> People.whole(People.idOf(a, email), a, email, d.heardNow, d.writtenNow) }.associateBy { it.id }
+            val stored = pm.query(QuerySpecification.withStatement(CORRESPONDENTS).bind(mapOf("a" to a)).transform(CorrespondentNode::class.java)).associateBy { it.id }
+            val wrong = (summed.keys + stored.keys).filter { summed[it] != stored[it] }
+            if (wrong.isEmpty()) continue
+            transaction {
+                // Each counted again in the transaction, from its mail of the threads whose people are kept. Told as
+                // those threads' mail changed: Compose's suggestions, read before the check, hold the count it put right.
+                val now = wrong.chunked(500).flatMap { batch ->
+                    pm.query(QuerySpecification.withStatement(CORRESPONDENTS_BY_ID).bind(mapOf("ids" to batch)).transform(CorrespondentNode::class.java))
+                }.associateBy { it.id }
+                val threads = HashSet<String>()
+                for (id in wrong) {
+                    val mine = HashSet<String>()
+                    val c = recount(a, id.substringAfter('|'), mine)
+                    if (c == null) now[id]?.let { exec("MATCH (c:Correspondent {id: \$id}) DETACH DELETE c", mapOf("id" to it.id)); threads += mine }
+                    else if (c != now[id]) { gom.save(c, nullPolicy = NullPolicy.CLEAR); threads += mine }
+                }
+                if (threads.isNotEmpty()) changed(Changes.Kind.MAIL, threads)
+            }
+        }
+        return n
+    }
+
+    /**
+     * Who [account]'s mail is from and to, for Compose's suggestions: [heardFrom] and [writtenTo], read from the
+     * correspondents kept (mail heard from that MailContacts leaves out isn't among them, and the labels aren't
+     * given), or before they are, from every message. Each in the order of its address and name.
+     */
+    fun correspondents(account: String): Pair<List<Heard>, List<WrittenTo>> {
+        if (!peopleKept) return heardFrom(account).sortedWith(HEARD_ORDER) to writtenTo(account).sortedBy { it.email }
+        // Read as plain rows, which is several times quicker than as nodes.
+        val kept = rows(CORRESPONDENT_ROWS, mapOf("a" to account))
+        val heard = kept.flatMap { c -> People.decodeNamed(c["h"] as String).map { Heard(c["e"] as String, it.name, emptyList(), it.count.toInt(), it.last ?: 0) } }
+        val to = kept.filter { (it["w"] as Number).toLong() > 0 }
+        val names = to.map { it["e"] as String }.chunked(500).flatMap { rows(PERSON_NAMES, mapOf("ids" to it)) }.associate { it["e"] as String to it["n"] as String? }
+        val written = to.map { WrittenTo(it["e"] as String, names[it["e"]], (it["w"] as Number).toInt(), (it["l"] as Number?)?.toLong() ?: 0) }
+        return heard.sortedWith(HEARD_ORDER) to written.sortedBy { it.email }
+    }
+
+    /** For tests: the store changed as a Mail from before kept people changes it, its threads' people left as they were. */
+    @Volatile internal var peopleUnkeptForTest = false
+
+    /** Whether the correspondents are kept ([keepPeople]): for tests. */
+    internal val peopleAreKept get() = peopleKept
 
     // ---- list pages (#359) ------------------------------------------------------------------------------------------
     //
@@ -1680,14 +1884,11 @@ class MailStore(private val file: Path) : AutoCloseable {
         if (listingsKept) return checkListings(batch, stop)
         // Those listed already too: a thread gone that a store from other rules lists.
         val ids = (passIds("MATCH (t:Thread) RETURN t.id") + passIds("MATCH (l:Listing) RETURN DISTINCT l.thread")).distinct().sorted()
-        var n = 0
-        for (some in ids.chunked(batch)) {
-            if (stop()) return n
-            relistStored(some)
-            n += some.size
+        val (n, all) = inBatches(ids, batch, stop, ::relistStored)
+        if (all) {
+            transaction { gom.save(ListingsKeptNode(Listings.KEPT)) }
+            listingsKept = true
         }
-        transaction { gom.save(ListingsKeptNode(Listings.KEPT)) }
-        listingsKept = true
         return n
     }
 
@@ -2120,10 +2321,13 @@ class MailStore(private val file: Path) : AutoCloseable {
     fun matching(query: String, topK: Int): List<Pair<BodyNode, Double>> =
         gom.loadMatching(BodyNode::class.java, query, topK).map { it.value to it.score }
 
-    data class Counts(val messages: Long, val fetched: Long, val unfetchable: Long, val threads: Long, val people: Long, val labels: Long, val edges: Long)
+    data class Counts(val messages: Long, val fetched: Long, val unfetchable: Long, val threads: Long, val people: Long, val labels: Long)
     data class ContentCounts(val bodies: Long, val bodyless: Long, val waiting: Long, val attachments: Long, val listed: Long, val files: Long)
-    /** What every account shares: people and relationships, counted once however many accounts are shown. */
-    data class SharedCounts(val people: Long, val edges: Long)
+    /**
+     * What every account shares: people, counted once however many accounts are shown. Not the relationships: nothing
+     * shows how many, and counting them read every one of the store's, with both its ends (4.1 million at 300,000 messages, #360).
+     */
+    data class SharedCounts(val people: Long)
     /** One account's counts for GET /api/sync/status: what is stored, how many threads each place lists, the content. */
     data class StoredCounts(val counts: Counts, val places: Map<String, Long>, val content: ContentCounts)
 
@@ -2134,7 +2338,6 @@ class MailStore(private val file: Path) : AutoCloseable {
 
     fun sharedCounts(): SharedCounts = SharedCounts(
         people = count("MATCH (p:Person) RETURN count(p)", emptyMap()),
-        edges = count("MATCH ()-[e]->() RETURN count(e)", emptyMap()),
     )
 
     /** Every count of [account] the status shows, with [shared] counted once for every account. */
@@ -2153,7 +2356,6 @@ class MailStore(private val file: Path) : AutoCloseable {
         threads = count(THREAD_COUNT, mapOf("a" to account)),
         people = shared.people,
         labels = count(LABEL_COUNT, mapOf("a" to account)),
-        edges = shared.edges,
     )
 
     fun contentCounts(account: String): ContentCounts = contentCounts(account, messageGroups(account))
@@ -2312,7 +2514,37 @@ class MailStore(private val file: Path) : AutoCloseable {
                 "AND NOT 'DRAFT' IN coalesce(m.labelIds, []) AND NOT 'SPAM' IN coalesce(m.labelIds, []) " +
                 "WITH p.email AS e, p.name AS n, count(m) AS c, max(m.at) AS t RETURN {e: e, n: n, c: c, t: t}"
 
-        /** An account's threads in the mailbox (by the index on account), and its labels (few: a scan of them is cheap). */
+        /** The people of the threads `$ids` ([keepPeopleOf]). */
+        internal const val PEOPLE_OF_THREADS = "UNWIND \$ids AS id MATCH (p:ThreadPeople {id: id}) RETURN properties(p)"
+        /** What [keepPeopleOf] reads of the messages of the threads `$ids`, by the index on thread: every one, fetched or not, as [heardFrom] does. */
+        internal const val MESSAGES_FOR_PEOPLE =
+            "UNWIND \$ids AS tid MATCH (m:Message {threadId: tid}) RETURN {id: m.id, t: m.threadId, a: m.account, e: m.fromEmail, n: m.fromName, l: m.labelIds, at: m.at}"
+        /** The addresses of each message `$ids`'s To and Cc relationships, one row each, as [WRITTEN_TO] counts them. */
+        internal const val SENT_TO = "UNWIND \$ids AS id MATCH (m:Message {id: id})-[:TO|CC]->(p:Person) RETURN {m: m.id, e: p.email}"
+        /** An account's mail from one sender, by the index on account and sender ([recount]). */
+        internal const val HEARD_OF =
+            "MATCH (m:Message {account: \$a, fromEmail: \$e}) RETURN {id: m.id, t: m.threadId, a: m.account, e: m.fromEmail, n: m.fromName, l: m.labelIds, at: m.at}"
+        /** An account's mail to one address, one row for each To and Cc relationship: from the person, by the relationships' index on their end. */
+        internal const val WRITTEN_OF =
+            "MATCH (p:Person {id: \$e})<-[:TO|CC]-(m:Message) WHERE m.account = \$a RETURN {id: m.id, t: m.threadId, a: m.account, e: m.fromEmail, n: m.fromName, l: m.labelIds, at: m.at}"
+        /** Those of the threads `$ids` whose people are kept. */
+        internal const val PEOPLE_KEPT_OF = "UNWIND \$ids AS id MATCH (p:ThreadPeople {id: id}) RETURN p.id"
+        internal const val CORRESPONDENTS_BY_ID = "UNWIND \$ids AS id MATCH (c:Correspondent {id: id}) RETURN properties(c)"
+        /** An account's correspondents, by the index on account ([checkPeople]). */
+        internal const val CORRESPONDENTS = "MATCH (c:Correspondent {account: \$a}) RETURN properties(c)"
+        /** [CORRESPONDENTS] as rows: what Compose's suggestions read ([correspondents]). */
+        internal const val CORRESPONDENT_ROWS = "MATCH (c:Correspondent {account: \$a}) RETURN {e: c.email, h: c.heard, w: c.written, l: c.writtenLast}"
+        /** The names of the people `$ids`. */
+        internal const val PERSON_NAMES = "UNWIND \$ids AS id MATCH (p:Person {id: id}) RETURN {e: p.id, n: p.name}"
+        /** An account's threads' people, by the index on account ([checkPeople]). */
+        internal const val PEOPLE_OF_ACCOUNT = "MATCH (p:ThreadPeople {account: \$a}) RETURN {id: p.id, h: p.heard, w: p.written}"
+        /** What [checkPeople] reads of an account's messages, by the index on account: what [MESSAGES_FOR_PEOPLE] reads of a thread's. */
+        internal const val MESSAGES_OF_ACCOUNT =
+            "MATCH (m:Message {account: \$a}) RETURN {id: m.id, t: m.threadId, a: m.account, e: m.fromEmail, n: m.fromName, l: m.labelIds, at: m.at}"
+        /** [Heard] in the order of address, then name (none first). */
+        private val HEARD_ORDER = compareBy<Heard> { it.email }.thenBy(nullsFirst()) { it.name }
+
+        /** An account's threads in the mailbox, and its labels: each by the index on account. */
         internal const val THREAD_COUNT = "MATCH (t:Thread {account: \$a}) WHERE t.mailbox IS NOT NULL RETURN count(t)"
         internal const val LABEL_COUNT = "MATCH (l:Label {account: \$a}) RETURN count(l)"
 

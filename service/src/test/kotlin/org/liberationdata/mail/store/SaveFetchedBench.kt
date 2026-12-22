@@ -131,7 +131,7 @@ class SaveFetchedBench {
             println("BENCH built $a: $made messages, ${(System.nanoTime() - t0) / 1_000_000} ms so far")
         }
         val c = accounts.map { store.counts(it) }
-        println("BENCH store: messages ${c.sumOf { it.messages }}, threads ${c.sumOf { it.threads }}, people ${c.first().people}, edges ${c.first().edges}")
+        println("BENCH store: messages ${c.sumOf { it.messages }}, threads ${c.sumOf { it.threads }}, people ${c.first().people}, edges ${store.count("MATCH ()-[e]->() RETURN count(e)", emptyMap())}")
 
         // The new IMAP account: each message its own thread; some answer or are mail already held.
         val fresh = Ids.account("new@example.org", "imap")

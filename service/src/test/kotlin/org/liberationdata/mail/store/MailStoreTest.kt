@@ -199,9 +199,8 @@ class MailStoreTest {
         store.saveFetched(acct, listOf(Mapping.parse(acct, gm("m1", "t1", 1000, listOf("INBOX", "UNREAD"), to = "me@example.com, Bo <bo@example.net>"))))
         // Fetched again with other labels: its relationships are replaced, not added to.
         store.saveFetched(acct, listOf(Mapping.parse(acct, gm("m1", "t1", 1000, listOf("INBOX"), to = "me@example.com, Bo <bo@example.net>"))))
-        val c = store.counts(acct)
         // OWNS, IN_THREAD, SENT, 2 TO, 1 LABELLED.
-        assertEquals(6, c.edges)
+        assertEquals(6, store.count("MATCH ()-[e]->() RETURN count(e)", emptyMap()))
         assertEquals(false, store.thread(Ids.thread(acct, "t1"))!!.unread)
     }
 
@@ -230,7 +229,7 @@ class MailStoreTest {
         assertEquals(Place.entries.associate { it.id to store.threads(acct, it, 100, null).size.toLong() }, s.places)
         assertEquals(Place.entries.associate { it.id to store.placeCount(acct, it) }, s.places)
         assertEquals(mapOf("inbox" to 1L, "quiet" to 1L, "flagged" to 1L, "sent" to 1L, "drafts" to 0L, "archive" to 1L, "trash" to 1L, "media" to 1L), s.places)
-        assertEquals(MailStore.Counts(messages = 6, fetched = 5, unfetchable = 0, threads = 5, people = shared.people, labels = 6, edges = shared.edges), s.counts)
+        assertEquals(MailStore.Counts(messages = 6, fetched = 5, unfetchable = 0, threads = 5, people = shared.people, labels = 6), s.counts)
         assertEquals(MailStore.ContentCounts(bodies = 1, bodyless = 1, waiting = 3, attachments = 2, listed = 1, files = 1), s.content)
         assertEquals(s.counts, store.counts(acct))
         assertEquals(s.content, store.contentCounts(acct))
@@ -278,7 +277,7 @@ class MailStoreTest {
             assertEquals(MailStore.Counts(
                 messages = c(""), fetched = c(" AND m.fetched = true"), unfetchable = c(" AND m.fetched = false"),
                 threads = c(" AND t.mailbox IS NOT NULL", "Thread", "t"), people = store.count("MATCH (p:Person) RETURN count(p)", emptyMap()),
-                labels = c("", "Label", "l"), edges = store.count("MATCH ()-[e]->() RETURN count(e)", emptyMap()),
+                labels = c("", "Label", "l"),
             ), s.counts)
             assertEquals(MailStore.ContentCounts(
                 bodies = c(" AND m.bodyFetched = true"), bodyless = c(" AND m.bodyFetched = false"), waiting = c(" AND m.fetched = true AND m.bodyFetched IS NULL"),

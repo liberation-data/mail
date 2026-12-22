@@ -137,7 +137,7 @@ class ScaleBench {
                     for (a in accounts) account(store, index, a, (total * a.share).toInt())
                     index.builtInFull()
                     val c = accounts.map { store.counts(it.id) }
-                    say("store: ${c.sumOf { it.messages }} messages, ${c.sumOf { it.threads }} threads, ${c.first().people} people, ${c.sumOf { it.labels }} labels, ${c.first().edges} relationships; ${index.fileCount()} files indexed")
+                    say("store: ${c.sumOf { it.messages }} messages, ${c.sumOf { it.threads }} threads, ${c.first().people} people, ${c.sumOf { it.labels }} labels, ${store.count("MATCH ()-[e]->() RETURN count(e)", emptyMap())} relationships; ${index.fileCount()} files indexed")
                 }
             }
             AccountList(dir.resolve("accounts.json")).save(accounts.map { AccountEntry(it.email, provider = it.provider) })
@@ -350,6 +350,9 @@ class ScaleBench {
             timed("start: resummarise, every account (before the API is up)") { ids.forEach { store.resummarise(it) } }
             // The service makes or checks them in the background, once its first pages are out; timed alone here, before any page (#359).
             timed("start: listings made (a store from before them, once) or checked (each start after)") { store.keepListings() }
+            // The same for who the mail is from and to (#360), then checked as the next start checks them.
+            timed("start: people kept (a store from before them, once) or checked (each start after)") { store.keepPeople() }
+            timed("start: people checked (each start after)") { store.keepPeople() }
             port = ServerSocket(0).use { it.localPort }
             val server = ApiServer(store, null, port, files = files, search = index, accounts = accounts, firstPages = FirstPages.opened())
             server.start()
@@ -358,6 +361,12 @@ class ScaleBench {
             firstPages("start, cold")
             firstPages("again, warm")
             timed("start: sync status (full)") { get("/api/sync/status") }
+            timed("start: sync status (full), again") { get("/api/sync/status") }
+            // What the full status's counts cost, each kind for every account (#360).
+            say("status: people ${ms { store.sharedCounts() }} ms; messages by fetched and body ${ms { ids.forEach { store.rowsForTest(MailStore.MESSAGE_GROUPS, mapOf("a" to it)) } }} ms; " +
+                "threads ${ms { ids.forEach { store.count(MailStore.THREAD_COUNT, mapOf("a" to it)) } }} ms; labels ${ms { ids.forEach { store.count(MailStore.LABEL_COUNT, mapOf("a" to it)) } }} ms; " +
+                "places ${ms { ids.forEach { store.placeCounts(it) } }} ms; files ${ms { ids.forEach { store.rowsForTest(MailStore.ATTACHMENT_GROUPS, mapOf("a" to it)) } }} ms; " +
+                "(not counted any more: relationships ${ms { store.count("MATCH ()-[e]->() RETURN count(e)", emptyMap()) }} ms)")
             timed("start: sync status (light)") { get("/api/sync/status?light=1") }
 
             // ---- places and a long conversation -------------------------------------------------------------------------
@@ -405,11 +414,16 @@ class ScaleBench {
             // Who is in the mail, for Compose's suggestions: read once after the first pages (people-first), then asked.
             timed("people: the first suggestion (every account's senders and recipients read)") { get("/api/people?q=a") }
             timed("people: the next suggestion") { get("/api/people?q=be") }
+            say("people: every account's correspondents read again (the store's part of the first suggestion): ${ms { ids.forEach { store.correspondents(it) } }} ms")
 
             // ---- sync: a round of a few hundred changes, alone and with others -------------------------------------------
             val big = ids.first()
             val imap = ids.first { it.startsWith("imap:") }
             sync(store, ids.filter { it.startsWith("gmail:") }, imap)
+            // Later, the mail changed by those rounds (#360).
+            timed("after the sync rounds: sync status (full)") { get("/api/sync/status") }
+            timed("after the sync rounds: people, a suggestion") { get("/api/people?q=da") }
+            timed("after the sync rounds: people, the next") { get("/api/people?q=fa") }
             server.stop()
 
             // ---- the one-time passes, each alone (the API stopped: its own guests' replies pass would race this one's) ---

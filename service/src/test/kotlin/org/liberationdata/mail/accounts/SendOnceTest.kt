@@ -15,15 +15,23 @@ import org.liberationdata.mail.gmail.Ids
 import org.liberationdata.mail.gmail.MadeUpSent
 import org.liberationdata.mail.gmail.Mapping
 import org.liberationdata.mail.gmail.OAuthToken
+import org.liberationdata.mail.gmail.OnceOutbox
 import org.liberationdata.mail.gmail.Outgoing
 import org.liberationdata.mail.gmail.RateLimiter
+import org.liberationdata.mail.gmail.SendRequest
+import org.liberationdata.mail.gmail.asDraft
 import org.liberationdata.mail.imap.ImapSettings
 import org.liberationdata.mail.imap.Presets
 import org.liberationdata.mail.imap.Security
 import org.liberationdata.mail.store.AccountNode
+import org.liberationdata.mail.store.AttachmentNode
+import org.liberationdata.mail.store.BodyNode
 import org.liberationdata.mail.store.ContentFiles
+import org.liberationdata.mail.store.DraftNode
 import org.liberationdata.mail.store.DraftTombstoneNode
 import org.liberationdata.mail.store.MailStore
+import org.liberationdata.mail.store.Place
+import org.liberationdata.mail.store.SendNode
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.URI
@@ -50,13 +58,18 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /** The disk of the store in [home] full, or not: each write to it fails. */
-internal fun diskFull(home: Path, full: Boolean) = DriverManager.getConnection("jdbc:sqlite:${home.resolve("mail.db")}").use { c ->
+internal fun diskFull(home: Path, full: Boolean, atCommit: Boolean = false) = DriverManager.getConnection("jdbc:sqlite:${home.resolve("mail.db")}").use { c ->
     fun ask(sql: String) = c.createStatement().use { s -> s.executeQuery(sql).use { r -> generateSequence { if (r.next()) r.getString(1) else null }.toList() } }
     c.createStatement().use { s ->
         s.execute("PRAGMA busy_timeout = 5000")
-        if (full) for (t in ask("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND sql NOT LIKE '%VIRTUAL%'")) for (does in listOf("INSERT", "UPDATE", "DELETE"))
-            s.execute("CREATE TRIGGER \"full $t $does\" BEFORE $does ON \"$t\" BEGIN SELECT RAISE(ABORT, 'full'); END")
+        // A deferred reference to nothing: each write is taken, and its commit fails.
+        if (full && atCommit) s.execute("CREATE TABLE full_none (id INTEGER PRIMARY KEY)")
+        if (full && atCommit) s.execute("CREATE TABLE full_commit (id INTEGER REFERENCES full_none (id) DEFERRABLE INITIALLY DEFERRED)")
+        val fails = if (atCommit) "INSERT INTO full_commit VALUES (1)" else "SELECT RAISE(ABORT, 'full')"
+        if (full) for (t in ask("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE 'full_%' AND sql NOT LIKE '%VIRTUAL%'")) for (does in listOf("INSERT", "UPDATE", "DELETE"))
+            s.execute("CREATE TRIGGER \"full $t $does\" BEFORE $does ON \"$t\" BEGIN $fails; END")
         else for (t in ask("SELECT name FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'full %'")) s.execute("DROP TRIGGER \"$t\"")
+        if (!full) for (t in listOf("full_commit", "full_none")) s.execute("DROP TABLE IF EXISTS $t")
     }
 }
 
@@ -226,9 +239,9 @@ class SendOnceTest {
             return json.readTree(HttpClient.newHttpClient().send(req, HttpResponse.BodyHandlers.ofString()).body())["id"].asText()
         }
 
-        fun send(vararg more: Pair<String, Any>) = call("POST", "/api/send", mapOf("to" to "tess@example.com", "subject" to "Lunch", "text" to "Friday works.", "html" to "<p>Friday works.</p>", "sendId" to sendId, "attachments" to attached, "draft" to draftId, "account" to entry.email, *more))
+        fun send(vararg more: Pair<String, Any?>) = call("POST", "/api/send", mapOf("to" to "tess@example.com", "subject" to "Lunch", "text" to "Friday works.", "html" to "<p>Friday works.</p>", "sendId" to sendId, "attachments" to attached, "draft" to draftId, "account" to entry.email, *more))
 
-        fun sendAgain(vararg more: Pair<String, Any>) = send("retry" to true, *more)
+        fun sendAgain(vararg more: Pair<String, Any?>) = send("retry" to true, *more)
 
         @Suppress("UNCHECKED_CAST")
         val drafts get() = call("GET", "/api/drafts").second["drafts"] as List<Map<String, Any?>>
@@ -769,6 +782,304 @@ class SendOnceTest {
         assertEquals(1, taken.size)
     }
 
+    @Test
+    fun `the disk found full only as the write that it went is committed, its draft isn't listed while its copy goes to Sent either (#145)`() {
+        val home = home()
+        MailStore(home.resolve("mail.db")).use { store ->
+            store.saveAccount(AccountNode(id = "a", provider = "imap", email = email))
+            val outcomes = OnceOutbox.Outcomes(store)
+            val request = SendRequest(to = "tess@example.com", subject = "Lunch", text = "Friday works.", html = "<p>Friday works.</p>", sendId = sendId, draft = draftId)
+            store.saveDraftIfNewer(request.asDraft(draftId, "a").copy(sendId = sendId))
+            outcomes.leaving("a", request)
+            diskFull(home, true, atCommit = true)
+            outcomes.taken("a", request, filed = false)
+            assertEquals(SendNode.LEFT, store.sends(sendId).single().state, "it couldn't be written")
+            assertTrue(store.drafts().isEmpty())
+            diskFull(home, false)
+            assertTrue(store.drafts().isEmpty())
+            assertNull(store.draft(draftId))
+            assertEquals(SendNode.SENT, store.sends(sendId).single().state)
+            assertEquals("Lunch", store.draft(store.sends(sendId).single().id)?.subject)
+        }
+    }
+
+    @Test
+    fun `room for that it went and not for the message its copy in Sent is made from, it isn't kept as done (#145)`() {
+        val home = home()
+        MailStore(home.resolve("mail.db")).use { store ->
+            store.saveAccount(AccountNode(id = "a", provider = "imap", email = email))
+            val outcomes = OnceOutbox.Outcomes(store)
+            val request = SendRequest(to = "tess@example.com", subject = "Lunch", text = "Friday works.", html = "<p>Friday works.</p>", sendId = sendId, draft = draftId)
+            store.saveDraftIfNewer(request.asDraft(draftId, "a").copy(sendId = sendId))
+            outcomes.leaving("a", request)
+            // Only what holds the message's words finds no room.
+            fun ask(vararg sql: String) = DriverManager.getConnection("jdbc:sqlite:${home.resolve("mail.db")}").use { c -> c.createStatement().use { s -> sql.forEach(s::execute) } }
+            ask(*listOf("INSERT", "UPDATE").map { "CREATE TRIGGER \"words $it\" BEFORE $it ON drivine_node WHEN instr(NEW.props, 'Friday works') > 0 BEGIN SELECT RAISE(ABORT, 'full'); END" }.toTypedArray())
+            outcomes.taken("a", request, filed = false)
+            assertTrue(store.drafts().isEmpty())
+            assertEquals(SendNode.LEFT, store.sends(sendId).single().state, "as done, a stop of Mail now would leave its copy never made")
+            ask("DROP TRIGGER \"words INSERT\"", "DROP TRIGGER \"words UPDATE\"")
+            assertTrue(store.drafts().isEmpty())
+            assertNull(store.draft(draftId))
+            assertEquals(SendNode.SENT, store.sends(sendId).single().state)
+            assertEquals("Lunch", store.draft(store.sends(sendId).single().id)?.subject)
+        }
+    }
+
+    /** Sent, the disk full from when it was taken, and the server turning Mail away as its copy goes to Sent; then both are well again. */
+    private fun sentWithDiskFullAndNoCopy(withFile: Boolean = false, withDraft: Boolean = true): Service {
+        val mail = Service(home(), imap(Presets.ICLOUD, smtp(files = false)), null)
+        if (withFile) attached = listOf(mail.attach("Πλάνο.bin", content))
+        if (withDraft) mail.compose()
+        at[Moment.HANDED_OVER] = { diskFull(mail.home, true) }
+        at[Moment.TAKEN] = { green.managers.userManager.getUser(email).setPassword("gone") }
+        assertEquals(200, (if (withDraft) mail.send() else mail.send("draft" to null)).first)
+        assertTrue(inSent().isEmpty())
+        green.managers.userManager.getUser(email).setPassword("made-up-app-password")
+        diskFull(mail.home, false)
+        return mail
+    }
+
+    @Test
+    fun `iCloud - its copy in Sent not made as the disk was full, it is made once there is room, as it went and once (#145)`() {
+        // Whichever comes first: the drafts looked at (which removes this one's), or the sync's round.
+        for (looked in listOf(true, false)) for (withFile in listOf(false, true)) {
+            taken.clear()
+            sentFolder.deleteAllMessages()
+            attached = emptyList()
+            val mail = sentWithDiskFullAndNoCopy(withFile)
+            if (looked) assertTrue(mail.drafts.isEmpty())
+            // Signed in again, as a refused password has it.
+            mail.accounts.startAll()
+            repeat(2) { mail.round() }
+            val copy = inSent().single()
+            assertEquals(Outgoing.messageIdFor(sendId, email), copy.messageID)
+            assertEquals("Lunch", copy.subject)
+            if (withFile) assertEquals(theFile, filesIn(copy))
+            assertTrue(mail.drafts.isEmpty())
+            assertNull(mail.store.draft(draftId))
+            if (withFile) assertEquals(emptyList(), mail.filesLeft(attached))
+            assertEquals(1, taken.size)
+        }
+    }
+
+    @Test
+    fun `iCloud - a draft made elsewhere with a file, taken over and sent with the disk full, goes from there, and its copy in Sent is made once there is room (#145)`() {
+        val mail = Service(home(), imap(Presets.ICLOUD, smtp(files = false)), null)
+        val made = MimeMessage(Session.getInstance(Properties()), ("Message-ID: <made-1@example.org>\r\nFrom: $email\r\nTo: tess@example.com\r\nSubject: Lunch\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n" +
+            "--b\r\nContent-Type: text/plain\r\n\r\nFriday works.\r\n--b\r\nContent-Type: text/plain; name=plan.txt\r\nContent-Disposition: attachment; filename=plan.txt\r\n\r\nmade-up\r\n--b--\r\n").byteInputStream())
+        mailboxes.getFolder(user, "Drafts").appendMessage(made, Flags(Flags.Flag.DRAFT), Date())
+        mail.round()
+        val m = mail.store.threads(mail.entry.id, Place.DRAFTS, 10, null).single().let { mail.store.messagesOf(listOf(it.id)).single() }
+        // Read, as it is to be opened in Compose.
+        mail.store.saveContent(listOf(MailStore.Content(m.id, m.threadId, BodyNode(m.id, m.threadId, mail.entry.id, 1000, m.subject, "ada", "Friday works.", true),
+            listOf(AttachmentNode(id = "${m.id}:1", messageId = m.id, threadId = m.threadId, account = mail.entry.id, name = "plan.txt", mimeType = "text/plain", size = 7, inline = false, listed = true)))))
+        attached = listOf(mail.attach("plan.txt", "made-up".toByteArray()))
+        assertEquals(200, mail.call("PUT", "/api/drafts/$draftId", mapOf("id" to draftId, "rev" to 1, "account" to email, "kind" to "new", "route" to "new", "to" to "tess@example.com", "subject" to "Lunch",
+            "html" to "<p>Friday works.</p>", "attachments" to attached, "sendId" to sendId, "open" to true, "server" to m.id, "serverFiles" to true)).first)
+        mail.copyDrafts()
+        assertEquals(DraftNode.TAKEN, mail.store.draft(draftId)?.adopted)
+        // On connections of its own: the open ones would outlast the password.
+        mail.accounts.startAll()
+        at[Moment.HANDED_OVER] = { diskFull(mail.home, true) }
+        at[Moment.TAKEN] = { green.managers.userManager.getUser(email).setPassword("gone") }
+        assertEquals(200, mail.send().first)
+        green.managers.userManager.getUser(email).setPassword("made-up-app-password")
+        assertTrue(inSent().isEmpty())
+        mail.accounts.startAll()
+        mail.copyDrafts()
+        assertTrue(inDrafts().isEmpty(), "another device would show it ready to send")
+        assertTrue(mail.drafts.isEmpty())
+        diskFull(mail.home, false)
+        repeat(2) { mail.round(); mail.copyDrafts() }
+        assertEquals(listOf("plan.txt" to "made-up".toByteArray().toList()), filesIn(inSent().single()))
+        assertTrue(mail.drafts.isEmpty())
+        assertTrue(inDrafts().isEmpty())
+        assertTrue(mail.store.threads(mail.entry.id, Place.DRAFTS, 10, null).isEmpty())
+        assertEquals(DraftTombstoneNode.SENT, mail.store.draftTombstone(draftId)?.reason)
+        assertEquals(emptyList(), mail.filesLeft(attached))
+        assertEquals(1, taken.size)
+    }
+
+    @Test
+    fun `that it went couldn't be written as the disk was full, it is once there is room, though it has no draft (#145)`() {
+        val mail = sentWithDiskFullAndNoCopy(withDraft = false)
+        mail.accounts.startAll()
+        mail.round()
+        // Known by the next service too: nothing is looked for.
+        sentFolder.deleteAllMessages()
+        assertEquals(200 to true, Service(mail.stoppedNow(), mail.entry, null).sendAgain("draft" to null).let { it.first to it.second["already"] })
+        assertEquals(1, taken.size)
+    }
+
+    @Test
+    fun `signed out of before that it went could be written, nothing of the send is stored once there is room (#145)`() {
+        val mail = sentWithDiskFullAndNoCopy()
+        mail.accounts.remove(mail.entry.id)
+        mail.signIn()
+        mail.round()
+        assertTrue(mail.store.sendsOf(mail.entry.id).isEmpty())
+        assertTrue(inSent().isEmpty())
+        assertEquals(1, taken.size)
+    }
+
+    @Test
+    fun `signed out of before that it went could be written, its draft of no account goes too once there is room (#145)`() {
+        val mail = Service(home(), imap(Presets.ICLOUD, smtp(files = false)), null)
+        // Signing out leaves such a draft: listed again, it would be sent a second time.
+        assertEquals(200, mail.compose(account = "").first)
+        assertNull(mail.store.draft(draftId)?.account)
+        at[Moment.HANDED_OVER] = { diskFull(mail.home, true) }
+        assertEquals(200, mail.send().first)
+        diskFull(mail.home, false)
+        mail.accounts.remove(mail.entry.id)
+        assertTrue(mail.drafts.isEmpty())
+        assertEquals(DraftTombstoneNode.SENT, mail.store.draftTombstone(draftId)?.reason)
+        assertTrue(mail.store.sendsOf(mail.entry.id).isEmpty())
+        assertEquals(1, taken.size)
+    }
+
+    @Test
+    fun `iCloud - its copy in Sent not made as the disk was full, and Mail stopped once there was room but before a round, the next one makes it (#145)`() {
+        val mail = sentWithDiskFullAndNoCopy(withFile = true)
+        assertTrue(mail.drafts.isEmpty())
+        // Its files are kept for the copy, however long the account can't be asked.
+        assertEquals(attached, mail.filesLeft(attached))
+        val next = Service(mail.stoppedNow(), mail.entry, null)
+        repeat(2) { next.round() }
+        assertEquals(theFile, filesIn(inSent().single()))
+        assertTrue(next.drafts.isEmpty())
+        assertEquals(1, taken.size)
+    }
+
+    @Test
+    fun `Gmail - that it went couldn't be written as the disk was full, it is once there is room, though it has no draft (#145)`() {
+        val gmail = gmail()
+        val mail = Service(home(), AccountEntry(email), gmail)
+        at[Moment.HANDED_OVER] = { diskFull(mail.home, true) }
+        assertEquals(200, mail.send("draft" to null).first)
+        diskFull(mail.home, false)
+        assertTrue(mail.drafts.isEmpty())
+        assertEquals(200 to true, Service(mail.stoppedNow(), mail.entry, gmail).sendAgain("draft" to null).let { it.first to it.second["already"] })
+        assertEquals(1, taken.size)
+    }
+
+    @Test
+    fun `that it went couldn't be written as the disk was full, the next message sent has it written (#145)`() {
+        val mail = sentWithDiskFullAndNoCopy(withDraft = false)
+        assertEquals(SendNode.LEFT, mail.store.sends(sendId).single().state)
+        mail.accounts.startAll()
+        assertEquals(200, mail.send("draft" to null, "sendId" to "5d0c7c0e-91c4-4a53-8f0b-6a1f4c2e7b90").first)
+        assertEquals(SendNode.SENT, mail.store.sends(sendId).single().state)
+        assertEquals(2, taken.size)
+    }
+
+    @Test
+    fun `its copy made just as what couldn't be written of it is, it isn't taken for unmade again (#145)`() {
+        val home = home()
+        MailStore(home.resolve("mail.db")).use { store ->
+            store.saveAccount(AccountNode(id = "a", provider = "imap", email = email))
+            val outcomes = OnceOutbox.Outcomes(store)
+            val request = SendRequest(to = "tess@example.com", subject = "Lunch", text = "Friday works.", html = "<p>Friday works.</p>", sendId = sendId)
+            diskFull(home, true)
+            outcomes.taken("a", request, filed = false)
+            diskFull(home, false)
+            val writing = Thread { outcomes.toFile("a") }
+            store.alone {
+                writing.start()
+                val until = System.nanoTime() + 10_000_000_000
+                while (writing.state != Thread.State.WAITING && System.nanoTime() < until) Thread.sleep(5)
+                assertEquals(Thread.State.WAITING, writing.state, "it waits to write that it went")
+                outcomes.taken("a", request, "in-sent")
+            }
+            writing.join()
+            assertEquals(SendNode.FILED to "in-sent", store.sends(sendId).single().let { it.state to it.providerId })
+        }
+    }
+
+    @Test
+    fun `signing out failed as the disk was full, a copy in Sent not made before is still made once there is room (#145)`() {
+        val mail = sentWithDiskFullAndNoCopy()
+        diskFull(mail.home, true)
+        assertTrue(runCatching { mail.accounts.remove(mail.entry.id) }.isFailure)
+        diskFull(mail.home, false)
+        mail.signIn()
+        assertTrue(mail.drafts.isEmpty())
+        mail.round()
+        assertEquals("Lunch", inSent().single().subject)
+        assertEquals(1, taken.size)
+    }
+
+    @Test
+    fun `found in Sent with nothing kept of what it said, and the disk full, the words in its draft stay once there is room (#145)`() {
+        val mail = Service(home(), imap(Presets.ICLOUD, smtp(files = false)), null)
+        val changed = "<p>Saturday works.</p>"
+        mail.compose(html = changed)
+        // Sent by a Mail that kept nothing of it.
+        val went = "Message-ID: ${Outgoing.messageIdFor(sendId, email)}\r\nFrom: $email\r\nTo: tess@example.com\r\nSubject: Lunch\r\n\r\nFriday works.\r\n"
+        sentFolder.appendMessage(MimeMessage(Session.getInstance(Properties()), went.byteInputStream()), Flags(Flags.Flag.SEEN), Date())
+        diskFull(mail.home, true)
+        assertEquals(500, mail.sendAgain("html" to changed).first)
+        diskFull(mail.home, false)
+        assertEquals(changed, mail.drafts.single()["html"])
+        val kept = mail.sendAgain("html" to changed).second["draft"] as Map<*, *>
+        assertEquals(changed, kept["html"])
+        assertEquals(listOf(kept), mail.drafts)
+        assertTrue(taken.isEmpty())
+    }
+
+    @Test
+    fun `iCloud - its copy in Sent not made as the disk was full, and its draft changed since, the copy is what went, and the words stay (#145)`() {
+        val changed = "<p>Saturday works.</p>"
+        val mail = sentWithDiskFullAndNoCopy()
+        assertEquals(200, mail.compose(rev = 2, html = changed, open = false).first)
+        repeat(2) { assertEquals(changed, mail.drafts.single()["html"]) }
+        mail.accounts.startAll()
+        repeat(2) { mail.round() }
+        val copy = inSent().single().inputStream.readAllBytes().decodeToString()
+        assertContains(copy, encoded("<p>Friday works.</p>"))
+        assertEquals(changed, mail.drafts.single()["html"])
+        assertEquals(1, taken.size)
+    }
+
+    @Test
+    fun `a reply waiting for its copy in Sent, asked for again with the disk full, still has it made, as the reply it was (#145)`() {
+        val entry = imap(Presets.ICLOUD, smtp(files = false))
+        val mail = Service(home(), entry, null)
+        val headers = mapOf("from" to "tess@example.com", "subject" to "Lunch", "message-id" to "<q1@example.com>")
+        mail.store.saveFetched(entry.id, listOf(Mapping.parse(entry.id, GmailMessage("inbox.1.99", "inbox.1.99", listOf("INBOX"), "s", 1000, 100, "text/plain", headers))))
+        val answered = Ids.message(entry.id, "inbox.1.99")
+        at[Moment.TAKEN] = { green.managers.userManager.getUser(email).setPassword("gone") }
+        assertEquals(200, mail.send("inReplyTo" to answered).first)
+        green.managers.userManager.getUser(email).setPassword("made-up-app-password")
+        // Noted on the message kept, and after a restart nowhere else.
+        mail.store.deleteMessages(listOf(answered))
+        val next = Service(mail.stoppedNow(), entry, null)
+        diskFull(next.home, true)
+        assertEquals(200 to true, next.sendAgain("inReplyTo" to answered).let { it.first to it.second["already"] })
+        diskFull(next.home, false)
+        assertTrue(next.drafts.isEmpty())
+        assertEquals(SendNode.SENT, next.store.sends(sendId).single().state, "its copy isn't made yet")
+        next.round()
+        assertEquals("<q1@example.com>", inSent().single().getHeader("In-Reply-To")?.single())
+        assertEquals(1, taken.size)
+    }
+
+    @Test
+    fun `without a draft, that it went is written once there is room, though what it said isn't known (#145)`() {
+        val home = home()
+        MailStore(home.resolve("mail.db")).use { store ->
+            store.saveAccount(AccountNode(id = "a", provider = "imap", email = email))
+            val outcomes = OnceOutbox.Outcomes(store)
+            diskFull(home, true)
+            outcomes.taken("a", SendRequest(to = "tess@example.com", subject = "Lunch", text = "Friday works.", html = "<p>Friday works.</p>", sendId = sendId), "in-sent", digest = null)
+            assertTrue(store.sends(sendId).isEmpty())
+            diskFull(home, false)
+            outcomes.toFile("a")
+            assertEquals(SendNode.FILED to "in-sent", store.sends(sendId).single().let { it.state to it.providerId })
+        }
+    }
+
     /** The files kept once the day has passed in which one nothing names still is. */
     private fun Service.filesLeft(of: List<String>): List<String> {
         store.sweepOutgoing(Long.MAX_VALUE, 0)
@@ -786,6 +1097,9 @@ class SendOnceTest {
         diskFull(mail.home, false)
         assertTrue(mail.drafts.isEmpty())
         assertNull(mail.store.draft(draftId))
+        // Its copy went to Sent, and that couldn't be stored either: a round finds it there, and then its file isn't needed.
+        mail.accounts.startAll()
+        mail.round()
         assertEquals(emptyList(), mail.filesLeft(attached))
         assertEquals(listOf(theFile), takenFiles())
         assertEquals(theFile, filesIn(inSent().single()))
@@ -805,6 +1119,9 @@ class SendOnceTest {
         assertEquals(attached, mail.drafts.single()["attachments"])
         assertEquals(409, mail.compose(rev = 4, open = false, attachments = went).first)
         assertEquals(attached, mail.drafts.single()["attachments"])
+        // Its copy went to Sent, and that couldn't be stored either: a round finds it there, and then its file isn't needed.
+        mail.accounts.startAll()
+        mail.round()
         assertEquals(attached, mail.filesLeft(went + attached))
         val kept = mail.sendAgain().second["draft"] as Map<*, *>
         assertEquals(attached, kept["attachments"])
@@ -848,6 +1165,49 @@ class SendOnceTest {
         assertEquals(true, body["already"])
         assertTrue(next.drafts.isEmpty())
         assertEquals(1, taken.size)
+    }
+
+    @Test
+    fun `iCloud - stopped with the disk still full after it went, its copy in Sent not made either, it isn't sent again until the person says so (#145)`() {
+        val mail = sentWithDiskFullAndNoCopy()
+        val home = mail.stoppedNow()
+        val next = Service(home, mail.entry, null)
+        assertEquals(SendNode.LEFT, next.store.sends(sendId).single().state, "nothing more could be written")
+        next.asksFirst()
+    }
+
+    @Test
+    fun `stopped with the disk still full after it went without a draft, it is found in Sent, and told as gone (#145)`() {
+        val mail = Service(home(), imap(Presets.ZOHO, smtp(files = true)), null)
+        at[Moment.HANDED_OVER] = { diskFull(mail.home, true) }
+        assertEquals(200, mail.send("draft" to null).first)
+        val home = mail.stoppedNow()
+        diskFull(home, false)
+        val next = Service(home, mail.entry, null)
+        assertEquals(SendNode.LEFT, next.store.sends(sendId).single().state)
+        val (status, body) = next.sendAgain("draft" to null)
+        assertEquals(200, status)
+        assertEquals(true, body["already"])
+        assertEquals(1, taken.size)
+        assertEquals(1, inSent().size)
+    }
+
+    @Test
+    fun `signed out of before that it went could be written, its draft going from another account now, it is known there to have gone (#145)`() {
+        val home = home()
+        MailStore(home.resolve("mail.db")).use { store ->
+            for (a in listOf("a", "b")) store.saveAccount(AccountNode(id = a, provider = "imap", email = "$a@example.com"))
+            val outcomes = OnceOutbox.Outcomes(store)
+            val request = SendRequest(to = "tess@example.com", subject = "Lunch", text = "Friday works.", html = "<p>Friday works.</p>", sendId = sendId, draft = draftId)
+            store.saveDraftIfNewer(request.asDraft(draftId, "a").copy(sendId = sendId))
+            outcomes.leaving("a", request)
+            diskFull(home, true)
+            outcomes.taken("a", request)
+            diskFull(home, false)
+            store.saveDraftIfNewer(request.asDraft(draftId, "b").copy(sendId = sendId, rev = 2, html = "<p>Saturday works.</p>"))
+            outcomes.forget("a")
+            assertEquals(SendNode.FILED, store.sends(sendId).single { it.account == "b" }.state)
+        }
     }
 
     @Test

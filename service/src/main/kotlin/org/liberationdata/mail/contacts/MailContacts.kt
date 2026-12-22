@@ -2,22 +2,22 @@ package org.liberationdata.mail.contacts
 
 import org.liberationdata.mail.gmail.Ids
 import org.liberationdata.mail.store.Changes
-import org.liberationdata.mail.store.Gmail
 import org.liberationdata.mail.store.MailStore
 import org.liberationdata.mail.store.MailStore.Heard
 import org.liberationdata.mail.store.MailStore.WrittenTo
 import org.liberationdata.mail.store.MessageNode
-import org.liberationdata.mail.store.quietOf
+import org.liberationdata.mail.store.People
 import java.util.concurrent.ConcurrentHashMap
 
 /**
  * The people in the mail itself: those it was written to (To and Cc of what was sent), and those it came from. Not who is
  * only in Quiet or Spam, nor what no one reads ([Automated]), unless they were written to.
  *
- * An account's whole mail is read once, which takes a second or two in a big mailbox, and kept in memory, counted by
- * address. What comes after is added as it is asked for, from the threads that changed; that misses a message deleted, or
- * old mail a sync brings, so the whole is read again behind the answers, [rereadAfter] ms after the last time at the
- * soonest. An account not asked for any more (signed out) is let go of.
+ * An account's people are read once, from those the store keeps counted by address as mail is stored
+ * ([MailStore.correspondents], #360; before a store from an older Mail has them, from every message, which took 9 s at
+ * 300,000 messages), and kept in memory. What comes after is added as it is asked for, from the threads that changed;
+ * that misses a message deleted, or old mail a sync brings, so they are read again behind the answers, [rereadAfter] ms
+ * after the last time at the soonest. An account not asked for any more (signed out) is let go of.
  */
 class MailContacts(
     private val store: MailStore,
@@ -86,8 +86,7 @@ class MailContacts(
         private fun read(): Reading {
             val at = clock()
             stale = false
-            val heard = store.heardFrom(account)
-            val written = store.writtenTo(account)
+            val (heard, written) = store.correspondents(account)
             // Mail dated ahead doesn't hide what comes next.
             val through = minOf(at, maxOf(heard.maxOfOrNull { it.last } ?: 0, written.maxOfOrNull { it.last } ?: 0))
             return Reading(contactsOf(heard, written), through, at)
@@ -123,14 +122,14 @@ class MailContacts(
         }
     }
 
-    private companion object {
+    internal companion object {
         /** More than this between two questions is a first sync: the whole is read again instead. */
-        const val MOST_CHANGED = 500
+        private const val MOST_CHANGED = 500
         /** The names one address is found by: an older one too, after a change of name. */
-        const val NAMES = 3
+        private const val NAMES = 3
 
         fun contactsOf(heard: List<Heard>, written: List<WrittenTo>): List<Contact> {
-            val from = heard.filter { h -> h.labels.none { it == Gmail.SENT || it == Gmail.DRAFT || it == Gmail.SPAM } && quietOf(h.labels.toSet()) == null }.groupBy { it.email }
+            val from = heard.filter { People.heardCounts(it.labels) }.groupBy { it.email }
             val to = written.groupBy { it.email }
             return (from.keys + to.keys).filter { (it in to || !Automated.address(it)) && usable(it) }.map { email ->
                 val h = from[email].orEmpty()

@@ -1288,8 +1288,11 @@ class Accounts(
         var kept = emptyList<String>()
         try {
             store.alone {
+                // A draft of no account outlasts this one: it goes now if its message went, as nothing knows that after.
+                store.writeUnwritten()
                 outcomes.forget(entry.id)
                 kept = store.transaction { store.removeAccount(entry.id).also { gone -> runCatching { saveSignedOut(signedOutFiles() + gone) } } }
+                store.forgetUnwritten(entry.id)
                 index?.removeAccount(entry.id)
                 list.update { now -> now.filterNot { it.email == entry.email } }
             }

@@ -425,7 +425,13 @@ class OnceOutbox(
         private fun keep(account: String, request: SendRequest, state: String, id: String? = null, digest: String? = request.digest(account), since: Long? = null) {
             val sendId = request.sendId ?: return
             val node = SendNode(SendNode.idOf(account, sendId), account, sendId, state, request.draft, id, clock(), digest, request.attachments.takeIf { it.isNotEmpty() }, since)
-            store?.saveSend(node, if (state == SendNode.SENT) request.asDraft(node.id, account) else null)
+            val message = if (state == SendNode.SENT) request.asDraft(node.id, account) else null
+            try {
+                store?.saveSend(node, message)
+            } catch (e: Exception) {
+                // That it went is known to the store all the same, and written once it can be ([MailStore.writeUnwritten]).
+                if (!node.went) throw e
+            }
             // Not only in the store: that keeps nothing for an account signed out of meanwhile.
             memory[node.id] = node
         }
@@ -457,7 +463,7 @@ class OnceOutbox(
         /**
          * The server took [request], as [id] if that is known; [filed] when nothing is left to do, else the outbox makes
          * its copy in Sent now, and says [stoppedFiling] after. Never throws: it went, whatever can be kept of that
-         * ([leaving]'s state stays, then). [digest]: of what went, when that was an earlier try.
+         * (not written, [leaving]'s state stays in the store until it can be: [MailStore.writeUnwritten]). [digest]: of what went, when that was an earlier try.
          */
         fun taken(account: String, request: SendRequest, id: String? = null, filed: Boolean = true, digest: String? = request.digest(account)) {
             if (!filed) request.sendId?.let { filing += SendNode.idOf(account, it) }
@@ -485,12 +491,15 @@ class OnceOutbox(
         }
 
         /** The messages from [account] that went and whose copy in Sent isn't made, nor being made. */
-        fun toFile(account: String): List<SendNode> =
-            (store?.sendsToFile() ?: memory.values.filter { it.state == SendNode.SENT }).filter { it.account == account && it.id !in filing }
+        fun toFile(account: String): List<SendNode> {
+            store?.writeUnwritten()
+            return (store?.sendsToFile() ?: memory.values.filter { it.state == SendNode.SENT }).filter { it.account == account && it.id !in filing }
+        }
 
         internal fun prune(before: Long) {
             attempts.entries.removeIf { it.value.at < before }
             memory.values.removeIf { it.at < before }
+            store?.writeUnwritten()
             runCatching { store?.pruneSends(before) }
         }
 
