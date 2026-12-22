@@ -481,7 +481,7 @@ export function Compose() {
   // may have gone as it is.
   const [quotedNow] = useState(() => (replying && kept && without && !kept.sendId && original ? withOriginal(kept.html, original) : null))
   const [quoteIn, setQuoteIn] = useState(!replying || quotedNow !== null || (restored || kept ? !without : elsewhere !== undefined || original !== ''))
-  const keptRoute = replying ? (quoteIn ? quotedRoute(firstRoute) : withoutText(opened.current?.last ? forwardRoute(firstRoute, opened.current.last) : firstRoute)) : textIn ? namedRoute : withoutText(namedRoute)
+  const keptRoute = replying ? (quoteIn ? quotedRoute(firstRoute) : withoutText(opened.current?.last ? forwardRoute(firstRoute, opened.current.last, opened.current.lastIn) : firstRoute)) : textIn ? namedRoute : withoutText(namedRoute)
   const [noText, setNoText] = useState<NoText | 'left' | null>(keptWithout ? 'left' : null)
   const [fetching, setFetching] = useState(false)
   // Its files being asked for, its text here already; or they couldn't be, and the person chooses.
@@ -497,6 +497,13 @@ export function Compose() {
   // One written before, here or elsewhere, holds its quote already, or was left without one. A reply kept before it came
   // still gets it, unless Send was pressed on it.
   const quoted = useRef(kept && !quoteIn && !kept.sendId ? false : original !== '' || Boolean(restored || kept || elsewhere))
+  // A reply still to quote a message that isn't here: older than the first pages, as Mail starts. Asked for by its thread (#368),
+  // though another of its conversation is here, and by the one the reply was begun from, which may hold it now (above).
+  useEffect(() => {
+    if (SOURCE !== 'service' || !replying || upTo >= 0 || quoted.current) return
+    for (const id of new Set([named, kept?.threadId])) if (id) void loadDraft(id)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
   // The quote coming in is not the person's change: the draft isn't saved for it.
   const quoting = useRef(false)
   useEffect(() => {

@@ -698,7 +698,8 @@ export async function loadForwardedFiles(threadId: string, account: string | nul
 /**
  * A draft made elsewhere, about to open in Compose: told again by the service, then its body. Its own thread isn't told
  * as changed when the message it answers comes, or moves to another id (IMAP: filed on another device), and a reply
- * naming one that has gone couldn't be sent. As it is here when the service can't be asked.
+ * naming one that has gone couldn't be sent. As it is here when the service can't be asked. A reply's draft asks so for the
+ * conversation it is still to quote, too (#368).
  */
 export async function loadDraft(threadId: string, fetcher: typeof fetch = fetch): Promise<void> {
   await loadStarts([threadId], fetcher)
