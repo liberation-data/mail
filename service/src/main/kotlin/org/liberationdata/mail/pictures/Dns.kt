@@ -28,6 +28,8 @@ fun interface TxtResolver {
  */
 class SystemTxtResolver : TxtResolver {
     override fun txt(name: String): TxtAnswer {
+        // Asked of a name server by its number, so the tests' guard, which refuses other computers' names, can't stop it (#323).
+        if (System.getProperty("mail.test") == "true") return TxtAnswer.Failed
         val env = Hashtable<String, String>()
         env["java.naming.factory.initial"] = "com.sun.jndi.dns.DnsContextFactory"
         env["java.naming.provider.url"] = "dns:"
