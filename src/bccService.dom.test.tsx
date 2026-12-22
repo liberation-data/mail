@@ -364,6 +364,42 @@ describe('a draft made elsewhere with Bcc, with the service', () => {
     await waitFor(() => expect(outbox.items).toHaveLength(1))
   })
 
+  it('Send pressed again while its server is asked once more: asked once, nothing sent, and with no one in Bcc none are said to be there (#364)', async () => {
+    bcc = { status: 502, signIn: true }
+    const { form, outbox } = await openDraft()
+    let answer = () => {}
+    bcc = { people: [], held: new Promise(r => (answer = r)) }
+    const before = asked.filter(a => a.endsWith('/bcc')).length
+    fireEvent.submit(form())
+    expect(within(form()).getByRole<HTMLButtonElement>('button', { name: 'Send' }).disabled).toBe(true)
+    fireEvent.submit(form())
+    await settle()
+    answer()
+    expect(await screen.findByText('Not sent yet. Mail has now checked this draft’s Bcc. You can send it now.')).toBeTruthy()
+    expect(asked.filter(a => a.endsWith('/bcc'))).toHaveLength(before + 1)
+    expect(outbox.items).toHaveLength(0)
+    fireEvent.submit(form())
+    await waitFor(() => expect(outbox.items).toHaveLength(1))
+  })
+
+  it('closed while its server is asked once more: nothing is sent, and it is said (#364)', async () => {
+    bcc = { status: 502, signIn: true }
+    const { form, outbox, close } = await openDraft()
+    bcc = { people: [], held: new Promise(() => {}) }
+    fireEvent.submit(form())
+    await settle()
+    close()
+    expect(await screen.findByText('Not sent. The message is in Drafts.')).toBeTruthy()
+    expect(outbox.items).toHaveLength(0)
+  })
+
+  it('a 502 that isn’t the service’s own (no JSON) is its server not answering, not a sign-in (#364)', async () => {
+    const { draftAsOpened, draftBcc } = await import('./source')
+    const page = async () => new Response('<h1>Bad gateway</h1>', { status: 502 })
+    expect(await draftBcc(DRAFT, page)).toBeNull()
+    expect(await draftAsOpened('d-1', DRAFT, undefined, page)).toBeNull()
+  })
+
   it('a kept draft opened from one is asked about too, as the service names it; one begun here isn’t (#347)', async () => {
     const { form, outbox } = await openKept({ ...keptDraft(''), openedFrom: DRAFT })
     opened = { same: false, changed: false, latest: null }

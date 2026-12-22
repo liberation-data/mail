@@ -15,7 +15,10 @@ import jakarta.mail.internet.MimeMultipart
 import org.liberationdata.mail.accounts.AccountList
 import org.liberationdata.mail.accounts.AccountRun
 import org.liberationdata.mail.accounts.Accounts
+import org.liberationdata.mail.accounts.KeyringNotOpenException
+import org.liberationdata.mail.accounts.KeyringState
 import org.liberationdata.mail.accounts.MemorySecrets
+import org.liberationdata.mail.accounts.Secrets
 import org.liberationdata.mail.api.ApiServer
 import org.liberationdata.mail.gmail.Look
 import org.liberationdata.mail.gmail.GmailClient
@@ -103,7 +106,7 @@ class ImapOutboxTest {
      * tests aren't about how long a send may take (OnceOutboxTest's and GraphOutboxTest's are), and on a loaded machine
      * the test's own SMTP server is slow to take a message, which a send then took for a server too slow (#310).
      */
-    private fun accounts(secrets: MemorySecrets = MemorySecrets()) = Accounts(
+    private fun accounts(secrets: Secrets = MemorySecrets()) = Accounts(
         store, secrets, AccountList(dir.resolve("accounts.json")), ContentFiles(dir), null,
         gmailFor = { GmailClient(OAuthToken(it)) }, signIn = null, sync = false, log = { logged += it },
         sendWithin = Duration.ofMinutes(10), startWithin = Duration.ofMinutes(10),
@@ -934,8 +937,11 @@ class ImapOutboxTest {
             assertEquals(404, bccOf(draft.id).first)
             assertEquals(200 to mapOf("same" to false, "changed" to false, "latest" to null), openedOf(draft.id))
             // Mail started again, its password changed at the provider, or none kept: said, with what to do about it (#364).
-            accounts.runs().forEach { it.stop() }
             user.setPassword("changed-at-the-provider")
+            // Its SMTP server alone turned it down so far: the drafts are asked about over IMAP, and no sign-in is said to be needed for them (below, with the server gone).
+            assertEquals(400, post("/api/send", message + ("sendId" to "d".repeat(20))).first)
+            assertEquals("send-refused", accounts.all().single().state)
+            accounts.runs().forEach { it.stop() }
             val first = port
             for ((kept, says) in listOf(secrets to "127.0.0.1 no longer accepts Mail's sign-in. Sign in to $email again in Settings › Accounts.", MemorySecrets() to "Mail isn't signed in to $email. Sign in to it again in Settings › Accounts.")) {
                 val later = accounts(kept).apply { startAll() }
@@ -943,6 +949,23 @@ class ImapOutboxTest {
                 val again = ApiServer(store, null, port, secret = secret, accounts = later).apply { start() }
                 try {
                     for (answer in listOf(bccOf(draft.id), openedOf(draft.id))) assertEquals(502 to mapOf("error" to says, "signIn" to true), answer)
+                } finally {
+                    again.stop()
+                    later.runs().forEach { it.stop() }
+                }
+            }
+            // The keyring locked, from the start or since: it has the sign-in still, so none is asked for.
+            for (atStart in listOf(true, false)) {
+                var locked = atStart
+                val later = accounts(object : Secrets by secrets {
+                    override fun get(name: String) = if (locked) throw KeyringNotOpenException(KeyringState.LOCKED) else secrets.get(name)
+                    override fun peek(name: String) = get(name)
+                }).apply { startAll() }
+                locked = true
+                port = ServerSocket(0).use { it.localPort }
+                val again = ApiServer(store, null, port, secret = secret, accounts = later).apply { start() }
+                try {
+                    for (answer in listOf(bccOf(draft.id), openedOf(draft.id))) assertEquals(502 to mapOf("error" to "Mail couldn't ask 127.0.0.1 just now."), answer)
                 } finally {
                     again.stop()
                     later.runs().forEach { it.stop() }

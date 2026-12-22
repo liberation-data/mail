@@ -2,6 +2,7 @@ package org.liberationdata.mail.api
 
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import com.fasterxml.jackson.module.kotlin.readValue
+import com.sun.net.httpserver.HttpServer
 import org.liberationdata.mail.accounts.AccountEntry
 import org.liberationdata.mail.accounts.AccountList
 import org.liberationdata.mail.accounts.Accounts
@@ -20,6 +21,7 @@ import org.liberationdata.mail.store.AttachmentNode
 import org.liberationdata.mail.store.Changes
 import org.liberationdata.mail.store.ContentFiles
 import org.liberationdata.mail.store.MailStore
+import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.URI
 import java.net.http.HttpClient
@@ -100,6 +102,34 @@ class ApiAccountsTest {
         @Suppress("UNCHECKED_CAST") val through = call("GET", "/api/threads?place=inbox&limit=1&through=${Ids.thread(ada, "t1")}").second["threads"] as List<Map<String, Any?>>
         assertEquals(threads.map { it["id"] }, through.map { it["id"] })
         assertEquals(200, call("GET", "/api/threads/${Ids.thread(ada, "t1")}").first)
+    }
+
+    @Test
+    fun `a Gmail draft can't be asked about - to sign in again only when Google ended the sign-in, not when it is down (#364)`() {
+        var answer = 400 to "invalid_grant"
+        val google = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
+            createContext("/token") { ex ->
+                val bytes = """{"error":"${answer.second}"}""".toByteArray()
+                ex.sendResponseHeaders(answer.first, bytes.size.toLong())
+                ex.responseBody.use { it.write(bytes) }
+            }
+            start()
+        }
+        try {
+            val email = "cleo@example.org"
+            val cleo = Ids.account(email)
+            accounts.add(SignedIn(email, json.createObjectNode().put("refresh_token", "rt").put("token", "at").put("client_id", "c").put("token_uri", "http://127.0.0.1:${google.address.port}/token").put("expiry", "2020-01-01T00:00:00Z")))
+            store.saveFetched(cleo, listOf(Mapping.parse(cleo, GmailMessage("m9", "t9", listOf("DRAFT"), "hi", 3000L, 100, "text/plain", mapOf("from" to email, "to" to "tess@example.com", "subject" to "Plans", "message-id" to "<m9@example.org>")))))
+            val id = enc(Ids.message(cleo, "m9"))
+            fun both() = listOf(call("GET", "/api/messages/$id/bcc"), call("GET", "/api/drafts/d0000000-0000-4000-8000-000000000364/opened?from=$id"))
+            // Not synced since: what is said comes of the asking itself.
+            assertEquals("signed-in", accounts.all().single { it.id == cleo }.state)
+            for (said in both()) assertEquals(502 to mapOf("error" to "Gmail no longer accepts Mail's sign-in. Sign in to $email again in Settings › Accounts.", "signIn" to true), said)
+            answer = 503 to "backend_error"
+            for (said in both()) assertEquals(502 to mapOf("error" to "Mail couldn't ask Gmail just now."), said)
+        } finally {
+            google.stop(0)
+        }
     }
 
     @Test

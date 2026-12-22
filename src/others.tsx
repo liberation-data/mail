@@ -384,14 +384,16 @@ export function Compose() {
   // Why it couldn't be read, when its account has to be signed in to again (#364).
   const bccSignIn = useRef<string | null>(null)
   const readBcc = async () => {
-    if (!bccFrom) return
+    if (!bccFrom) return null
     const ask = ++bccAsk.current
     setBccRead('reading')
     const got = await draftBcc(bccFrom)
-    if (ask !== bccAsk.current) return
+    if (ask !== bccAsk.current) return null
     bccSignIn.current = got !== null && typeof got === 'object' ? got.signIn : null
-    if (got === 'gone') return setBccRead('gone')
-    if (got === null || typeof got === 'object') return setBccRead('failed')
+    if (got === null || got === 'gone' || typeof got === 'object') {
+      setBccRead(got === 'gone' ? 'gone' : 'failed')
+      return got
+    }
     if (got) {
       // Anyone typed in meanwhile stays, after them; one there already isn't put in twice.
       setBcc(now => {
@@ -406,6 +408,7 @@ export function Compose() {
     // Kept with them, and as read: not read again, so one taken out of Bcc after stays out. Not once the window has
     // closed, been sent or discarded: kept closed then, naming it still, it reads it as it opens again.
     if (changed.current && !finished.current) save()
+    return got
   }
   useEffect(() => {
     void readBcc()
@@ -854,6 +857,7 @@ export function Compose() {
   // chooses: the newer version, or this one as this window shows it.
   const [versionAsked, setVersionAsked] = useState<{ readonly changed: boolean; readonly latest: string | null } | null>(null)
   const [checking, setChecking] = useState(false)
+  // Send waits for the draft's server: whether it was changed, or its Bcc once its account may be signed in to again (#364).
   const asksVersion = useRef(false)
   const versionKnown = useRef(false)
   const sendNow = useRef<(without?: boolean) => void>(() => {})
@@ -940,8 +944,13 @@ export function Compose() {
       const asking = readBcc()
       if (!signIn) return refuse(notRead)
       // Said once it is asked again, as the person may have signed in since.
-      void asking.then(() => {
+      asksVersion.current = true
+      setChecking(true)
+      void asking.then(got => {
+        asksVersion.current = false
         if (finished.current) return
+        setChecking(false)
+        if (got === '') return refuse('Not sent yet. Mail has now checked this draft’s Bcc. You can send it now.')
         refuse(bccDone.current ? 'Not sent yet. Mail has now read who this draft goes to in Bcc. Check them, then send.' : bccSignIn.current ? `Not sent. ${bccSignIn.current}` : notRead)
       })
       return
