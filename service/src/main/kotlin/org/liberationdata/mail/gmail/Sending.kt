@@ -434,8 +434,9 @@ class OnceOutbox(
             val node = SendNode(SendNode.idOf(account, sendId), account, sendId, state, request.draft, id, clock(), digest, request.attachments.takeIf { it.isNotEmpty() }, since)
             val message = if (state == SendNode.SENT) request.asDraft(node.id, account) else null
             try {
-                // Together: [writeUnkept] never writes what was known before over it.
-                store?.transaction {
+                // In one hold of the lock: [writeUnkept] never writes what was known before over it. Not in one transaction: one
+                // that fails as it commits is [MailStore.saveSend]'s to know of, or the draft would still be listed.
+                store?.alone {
                     store.saveSend(node, message)
                     unkept.remove(node.id)
                 }
@@ -453,7 +454,7 @@ class OnceOutbox(
             val store = store ?: return
             for ((id, kept) in unkept) {
                 // Not one that got further, or whose account was signed out of, while this waited to write.
-                val written = runCatching { store.transaction { if (unkept[id] === kept) store.saveSend(kept.first, kept.second) } }
+                val written = runCatching { store.alone { if (unkept[id] === kept) store.saveSend(kept.first, kept.second) } }
                 if (written.isSuccess) unkept.remove(id, kept)
             }
         }

@@ -19,6 +19,7 @@ import org.liberationdata.mail.gmail.OnceOutbox
 import org.liberationdata.mail.gmail.Outgoing
 import org.liberationdata.mail.gmail.RateLimiter
 import org.liberationdata.mail.gmail.SendRequest
+import org.liberationdata.mail.gmail.asDraft
 import org.liberationdata.mail.imap.ImapSettings
 import org.liberationdata.mail.imap.Presets
 import org.liberationdata.mail.imap.Security
@@ -53,13 +54,18 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /** The disk of the store in [home] full, or not: each write to it fails. */
-internal fun diskFull(home: Path, full: Boolean) = DriverManager.getConnection("jdbc:sqlite:${home.resolve("mail.db")}").use { c ->
+internal fun diskFull(home: Path, full: Boolean, atCommit: Boolean = false) = DriverManager.getConnection("jdbc:sqlite:${home.resolve("mail.db")}").use { c ->
     fun ask(sql: String) = c.createStatement().use { s -> s.executeQuery(sql).use { r -> generateSequence { if (r.next()) r.getString(1) else null }.toList() } }
     c.createStatement().use { s ->
         s.execute("PRAGMA busy_timeout = 5000")
-        if (full) for (t in ask("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND sql NOT LIKE '%VIRTUAL%'")) for (does in listOf("INSERT", "UPDATE", "DELETE"))
-            s.execute("CREATE TRIGGER \"full $t $does\" BEFORE $does ON \"$t\" BEGIN SELECT RAISE(ABORT, 'full'); END")
+        // A deferred reference to nothing: each write is taken, and its commit fails.
+        if (full && atCommit) s.execute("CREATE TABLE full_none (id INTEGER PRIMARY KEY)")
+        if (full && atCommit) s.execute("CREATE TABLE full_commit (id INTEGER REFERENCES full_none (id) DEFERRABLE INITIALLY DEFERRED)")
+        val fails = if (atCommit) "INSERT INTO full_commit VALUES (1)" else "SELECT RAISE(ABORT, 'full')"
+        if (full) for (t in ask("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE 'full_%' AND sql NOT LIKE '%VIRTUAL%'")) for (does in listOf("INSERT", "UPDATE", "DELETE"))
+            s.execute("CREATE TRIGGER \"full $t $does\" BEFORE $does ON \"$t\" BEGIN $fails; END")
         else for (t in ask("SELECT name FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'full %'")) s.execute("DROP TRIGGER \"$t\"")
+        if (!full) for (t in listOf("full_commit", "full_none")) s.execute("DROP TABLE IF EXISTS $t")
     }
 }
 
@@ -760,6 +766,27 @@ class SendOnceTest {
         assertTrue(next.drafts.isEmpty())
         assertEquals(409, next.compose(rev = 2).first)
         assertEquals(1, taken.size)
+    }
+
+    @Test
+    fun `the disk found full only as the write that it went is committed, its draft isn't listed while its copy goes to Sent either (#145)`() {
+        val home = home()
+        MailStore(home.resolve("mail.db")).use { store ->
+            store.saveAccount(AccountNode(id = "a", provider = "imap", email = email))
+            val outcomes = OnceOutbox.Outcomes(store)
+            val request = SendRequest(to = "tess@example.com", subject = "Lunch", text = "Friday works.", html = "<p>Friday works.</p>", sendId = sendId, draft = draftId)
+            store.saveDraftIfNewer(request.asDraft(draftId, "a").copy(sendId = sendId))
+            outcomes.leaving("a", request)
+            diskFull(home, true, atCommit = true)
+            outcomes.taken("a", request, filed = false)
+            assertEquals(SendNode.LEFT, store.sends(sendId).single().state, "it couldn't be written")
+            assertTrue(store.drafts().isEmpty())
+            diskFull(home, false)
+            assertTrue(store.drafts().isEmpty())
+            assertNull(store.draft(draftId))
+            assertEquals(SendNode.SENT, store.sends(sendId).single().state)
+            assertEquals("Lunch", store.draft(store.sends(sendId).single().id)?.subject)
+        }
     }
 
     /** Sent, the disk full from when it was taken, and the server turning Mail away as its copy goes to Sent; then both are well again. */
