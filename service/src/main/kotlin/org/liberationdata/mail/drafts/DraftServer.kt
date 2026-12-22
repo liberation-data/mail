@@ -1,5 +1,6 @@
 package org.liberationdata.mail.drafts
 
+import org.liberationdata.mail.gmail.ParsedMessage
 import org.liberationdata.mail.store.MessageNode
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.locks.ReentrantLock
@@ -80,6 +81,13 @@ interface DraftServer {
 
     /** The provider id the sync stores the copy [h] under, if it is known. */
     fun storedAs(h: CopyHandle): String?
+
+    /**
+     * The message at copy [h]'s own id, for the store, if another app changed it since Mail made it: the server's own
+     * draft, once [h] is let go. The sync passed it over as Mail's copy when the change came, and isn't given it again
+     * (#340). Null where a changed copy has another id, which the sync stores itself: Gmail and IMAP.
+     */
+    fun changed(h: CopyHandle): ParsedMessage? = null
 }
 
 /**

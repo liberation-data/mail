@@ -61,7 +61,7 @@ class GraphChangesTest {
         FakeMicrosoft.Msg(id, folder, "Subject $id", Instant.parse("2026-12-01T00:00:00Z").plusSeconds(minute * 60), isRead = read, conversation = conversation, from = from)
 
     private fun labels(id: String): Set<String> = store.held(acct).first { it.providerId == id }.labelIds
-    private fun thread(id: String = "m1") = store.messages(listOf(Ids.message(acct, id))).single().threadId
+    private fun thread(id: String = "m1") = store.messages(store.heldAs(acct, listOf(id))).single().threadId
     private fun apply(change: ThreadChange, t: String = thread(), within: Long = 20_000) = changes.apply(t, change, System.nanoTime() + within * 1_000_000)
     private fun listings() = ms.requests.count { it == "GET /me/messages" }
     private fun patched() = ms.requests.filter { it.startsWith("PATCH ") }.map { it.substringAfterLast('/') }
@@ -432,6 +432,59 @@ class GraphChangesTest {
         assertEquals(null, archivedDuringALaggingListing { ms.delete("m4") })
         assertTrue(store.held(acct).none { it.providerId == "m4" })
         assertEquals(setOf(Gmail.INBOX, Gmail.UNREAD), labels("m3"))
+    }
+
+    /**
+     * A first listing of five drafts, two a page, Graph's delta lagging behind d4: once the first page is stored, Mail
+     * flags d4, then [after] runs; the later pages still list it as it was when the listing began.
+     */
+    private fun flaggedDuringALaggingListing(after: () -> Unit) {
+        for (i in 1..5) ms.deliver(FakeMicrosoft.Msg("d$i", "F-DRAFTS", "Draft $i", Instant.parse("2026-12-01T00:00:00Z").plusSeconds(i * 60L), isRead = true, isDraft = true, from = email))
+        ms.lagging += "d4"
+        val paged = GraphClient(token, base = ms.base, pageSize = 2)
+        var flagged = false
+        GraphSync(paged, store, email, arrived = {
+            if (!flagged) {
+                flagged = true
+                GraphChanges(paged, store, acct).apply(thread("d4"), ThreadChange(flagged = true), null)
+                after()
+            }
+        }).run()
+        assertTrue(flagged)
+    }
+
+    @Test
+    fun `a later page lagging behind a draft Mail flagged leaves it flagged, and brings no older words back (#343)`() {
+        flaggedDuringALaggingListing {}
+        assertEquals(setOf(Gmail.DRAFT, Gmail.STARRED), labels("d4"))
+        ms.lagging.clear()
+        ms.edit("d4", "Edited in Outlook")
+        sync()
+        assertEquals("Edited in Outlook", store.messages(store.heldAs(acct, listOf("d4"))).single().subject)
+        assertEquals(setOf(Gmail.DRAFT, Gmail.STARRED), labels("d4"))
+    }
+
+    @Test
+    fun `a draft Mail flagged, changed again in Outlook as the page that lists it is on its way, is stored as it is by now, or goes (#343)`() {
+        ms.deliver(FakeMicrosoft.Msg("d1", "F-DRAFTS", "Draft 1", Instant.parse("2026-12-01T00:00:00Z"), isRead = true, isDraft = true, from = email))
+        sync()
+        /** Flags it here, or not, then syncs, [meanwhile] once Drafts' page has been read. */
+        fun flagThenSync(flagged: Boolean, meanwhile: () -> Unit) {
+            apply(ThreadChange(flagged = flagged), thread("d1"))
+            ms.beforeAnswer = { if (ms.requests.last().contains("F-DRAFTS")) meanwhile().also { ms.beforeAnswer = {} } }
+            sync()
+            ms.beforeAnswer = {}
+        }
+        flagThenSync(true) { ms.edit("d1", "Edited again") }
+        assertEquals("Edited again", store.messages(store.heldAs(acct, listOf("d1"))).single().subject)
+        flagThenSync(false) { ms.delete("d1") }
+        assertEquals(emptyList(), store.heldAs(acct, listOf("d1")))
+    }
+
+    @Test
+    fun `a draft Mail flagged and then deleted in Outlook goes, though a later page lags (#343)`() {
+        flaggedDuringALaggingListing { ms.delete("d4") }
+        assertEquals(emptyList(), store.heldAs(acct, listOf("d4")))
     }
 
     /** Once, as the write to [path] has been made in Graph and before it is answered: [then]. */

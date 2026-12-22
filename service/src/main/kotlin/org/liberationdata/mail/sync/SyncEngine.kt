@@ -70,6 +70,12 @@ fun MailStore.deleteMessages(ids: Collection<String>, forget: ForgetMessages) {
     if (ids.isNotEmpty()) forget(ids, deleteMessages(ids))
 }
 
+/** Stores [fetched], each in place of what is held under its provider id with another id: an older version of a draft. */
+fun MailStore.saveInPlace(account: String, fetched: List<ParsedMessage>, forget: ForgetMessages) = transaction {
+    deleteMessages(heldAs(account, fetched.map { it.node.providerId }) - fetched.map { it.node.id }.toSet(), forget)
+    saveFetched(account, fetched)
+}
+
 /** What the sync is doing now, for `GET /api/sync/status`. */
 data class Progress(
     @Volatile var running: Boolean = false,

@@ -290,4 +290,16 @@ class MailStoreTest {
         val s = store.stored(acct).content
         assertEquals(listOf(3L, 3L, 3L, 6L, 2L, 3L), listOf(s.bodies, s.bodyless, s.waiting, s.attachments, s.listed, s.files))
     }
+
+    @Test
+    fun `what is held under a provider id is the account's own, not another's with the same`() {
+        // Two IMAP accounts' folders number their messages alike.
+        val other = Ids.account("other@example.net", "imap")
+        for (a in listOf(acct, other)) store.saveStubs(a, listOf(MessageNode(id = Ids.message(a, "drafts.1.5"), account = a, providerId = "drafts.1.5", threadId = Ids.thread(a, "drafts.1.5"), listOrder = 1)))
+        assertEquals(listOf(Ids.message(other, "drafts.1.5")), store.heldAs(other, listOf("drafts.1.5", "drafts.1.6")))
+        // By the provider id's index: by the account's, each id asked for reads every message of the account.
+        val plan = store.planOf(MailStore.HELD_AS, mapOf("ids" to listOf("a", "b")))
+        assertTrue(plan.any { it.trim().startsWith("SEARCH") && "USING INDEX" in it && "providerId" in it }, plan.joinToString("\n"))
+        assertTrue(plan.none { it.trim().startsWith("SCAN") && "VIRTUAL TABLE" !in it }, plan.joinToString("\n"))
+    }
 }

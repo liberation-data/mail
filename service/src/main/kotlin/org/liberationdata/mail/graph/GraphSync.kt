@@ -16,6 +16,8 @@ import org.liberationdata.mail.sync.MailSync
 import org.liberationdata.mail.sync.Progress
 import org.liberationdata.mail.sync.SyncStoppedException
 import org.liberationdata.mail.sync.deleteMessages
+import org.liberationdata.mail.sync.saveInPlace
+import java.security.MessageDigest
 import java.time.Instant
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
@@ -31,6 +33,9 @@ import java.time.format.DateTimeFormatter
  *  - a message not stored is stored as Gmail's are (its thread Graph's conversation, joined with the store's threading
  *    by its Message-ID); one stored gets its folder's labels and its read and flagged state again, so a message moved
  *    between folders (the same immutable id) is seen as a move;
+ *  - a draft edited in Outlook keeps its id there, but is another message here ([draftId]), as on Gmail and IMAP: it is
+ *    stored whole in place of the version before it, its text read again, and no draft here opened from that one takes
+ *    it for its own (#343);
  *  - a message `@removed` from the folder (deleted, or moved out) is asked for by itself: gone, it is deleted; in another
  *    folder Mail syncs, it is moved there; in one it doesn't, it is taken off this computer;
  *  - a message Mail changed lately ([GraphClient.changedLately]) whose page says otherwise than the store is asked for
@@ -60,6 +65,12 @@ class GraphSync(
     override val silentSince: Long? get() = graph.silentSince
 
     override fun retryNow() = graph.retryNow()
+
+    /**
+     * Drafts stored before each version had an id of its own ([draftId]) are listed again for it, once a run of Mail at
+     * most: from the start, as Graph's links keep the fields they began with, and a link from before gives no `changeKey`.
+     */
+    private var draftsAgain = false
 
     private fun check() {
         if (stop()) throw SyncStoppedException()
@@ -146,6 +157,10 @@ class GraphSync(
         // stored is confirmed at the end. Looked at now, not when the folder was first known: a change may have put
         // mail here since.
         if (state.delta == null && state.relisting != true && heldHere.isNotEmpty()) state = state.copy(relisting = true).also { write { store.saveFolder(it) } }
+        if (role == FolderRole.DRAFTS && state.delta != null && !draftsAgain && heldHere.values.any { it.id == Ids.message(account, it.providerId) }) {
+            draftsAgain = true
+            state = state.copy(delta = null, relisting = true, complete = false).also { write { store.saveFolder(it) } }
+        }
         if (state.delta == null && heldHere.isEmpty()) log("Microsoft: reading ${f.total ?: "the"} messages in ${role.id}")
         val seen = HashSet<String>()
         while (true) {
@@ -161,6 +176,9 @@ class GraphSync(
                 seen.clear()
                 continue
             }
+            // Drafts as stored by now: an earlier page may have put a version in another's place, or the uploader stored a
+            // copy it let go, and this page may say it is gone.
+            if (role == FolderRole.DRAFTS && page.items.isNotEmpty()) heldHere = held()[role].orEmpty().associateBy { it.providerId }
             val items = page.items.associateBy { it.path("id").asText() }.filterKeys { it.isNotEmpty() }
             val removed = items.filterValues { it.has("@removed") }.keys
             val present = items.filterValues { !it.has("@removed") }
@@ -169,7 +187,7 @@ class GraphSync(
 
             val fresh = ArrayList<ParsedMessage>()
             val relabel = HashMap<String, Set<String>>()
-            // Those Mail changed lately, as stored now (heldHere is as the listing began). A page saying otherwise may be
+            // Those Mail changed lately, as stored now (heldHere is as the listing began, but for Drafts). A page saying otherwise may be
             // behind Mail's change, asked for before it or lagging after it (#266), or say a later change made elsewhere
             // (moved back in Outlook): only the message asked for by itself can tell, so it is.
             val lately = present.keys.filter(graph::changedLately).toSet()
@@ -178,27 +196,28 @@ class GraphSync(
             for ((id, n) in present) {
                 if (id in lately) {
                     val now = mine[id]
-                    if (now != null) {
+                    // A draft Mail flagged is another version too, by its id: stored as the message itself says it is now.
+                    if (now != null && !(role == FolderRole.DRAFTS && now.id != draftId(account, n))) {
                         if (labels(n, role, now.labelIds).toSet() != now.labelIds) ask += now
                         continue
                     }
                     // Not stored (given another id by the change, or gone from here since): stored only if it is here still.
-                    val whole = graph.message(id)?.takeIf { it.path("parentFolderId").asText() == f.id } ?: continue
-                    fresh += Mapping.parse(account, message(whole, role))
+                    val whole = graph.message(id)?.takeIf { it.path("parentFolderId").asText() == f.id }
+                    if (whole != null) fresh += parse(account, whole, role) else if (now != null) ask += now
                     continue
                 }
                 val h = heldHere[id]
-                if (h == null) {
+                if (h == null || (role == FolderRole.DRAFTS && h.id != draftId(account, n))) {
                     // A change Graph gives without the message's fields: it is asked for whole.
                     val whole = if (n.hasNonNull("receivedDateTime")) n else graph.message(id) ?: continue
-                    fresh += Mapping.parse(account, message(whole, role))
+                    fresh += parse(account, whole, role)
                 } else {
                     val labels = labels(n, role, h.labelIds).toSet()
                     if (labels != h.labelIds) relabel[h.id] = labels
                 }
             }
             if (fresh.isNotEmpty()) {
-                write { store.saveFetched(account, fresh) }
+                write { store.saveInPlace(account, fresh, forget) }
                 arrived(fresh)
                 progress.fetchedThisRun.addAndGet(fresh.size.toLong())
             }
@@ -282,6 +301,19 @@ class GraphSync(
             n.path("isRead").takeIf { it.isBoolean }?.asBoolean() ?: seen,
             n.path("flag").path("flagStatus").takeIf { it.isTextual }?.asText()?.let { it == "flagged" } ?: flagged,
         )
+
+        /** [n] as it is stored, from the folder of [role]: a draft under its version's own id. */
+        fun parse(account: String, n: JsonNode, role: FolderRole): ParsedMessage {
+            val m = Mapping.parse(account, message(n, role))
+            return if (role == FolderRole.DRAFTS) m.copy(node = m.node.copy(id = draftId(account, n))) else m
+        }
+
+        /** The store's id of draft [n] as it is now: Graph's id, and what its `changeKey` makes, new with every change. */
+        fun draftId(account: String, n: JsonNode): String {
+            val key = n.path("changeKey").asText("").ifEmpty { null } ?: return Ids.message(account, n.path("id").asText())
+            val version = MessageDigest.getInstance("SHA-256").digest(key.toByteArray()).take(8).joinToString("") { "%02x".format(it) }
+            return Ids.message(account, "${n.path("id").asText()}~$version")
+        }
 
         /**
          * A Graph message (its delta fields, [GraphClient.SELECT]) as a Gmail message would come, for [Mapping.parse]:

@@ -16,6 +16,7 @@ import org.liberationdata.mail.gmail.Address
 import org.liberationdata.mail.gmail.Headers
 import org.liberationdata.mail.gmail.Ids
 import org.liberationdata.mail.gmail.Outgoing
+import org.liberationdata.mail.gmail.ParsedMessage
 import org.liberationdata.mail.gmail.SignInEndedException
 import org.liberationdata.mail.store.FolderRole
 import org.liberationdata.mail.store.MailStore
@@ -40,6 +41,9 @@ import java.util.Properties
  *   one changed elsewhere since is the server's own draft, and left. One gone already is done.
  * - **What it is now** ([state]): the same `changeKey` in Drafts, the same; another, changed elsewhere; gone, or in Sent
  *   Items, sent when Sent Items holds its Message-ID; anything else (deleted, moved to another folder) missing.
+ *
+ * A copy changed elsewhere keeps its id, so the sync, which passes Mail's copies over, has passed it over too: it is
+ * read and stored as it stops being Mail's ([changed]).
  *
  * [CopyHandle.id] is the immutable id (what the sync stores it under), [CopyHandle.message] its `changeKey`. A sign-in
  * Microsoft turned down stops the uploader ([DraftSignInRefused]); anything else is tried again.
@@ -91,12 +95,21 @@ class GraphDrafts(
     override fun adopt(message: MessageNode): CopyHandle? = call {
         val n = graph.fields(message.providerId, "id,changeKey,isDraft,parentFolderId,internetMessageId") ?: return@call null
         if (!n.path("isDraft").asBoolean(false) || n.path("parentFolderId").asText() != folderId(FolderRole.DRAFTS)) return@call null
+        // Changed in Outlook since the version stored, which the draft here was opened from: taken, it would lose that.
+        if (message.id != GraphSync.draftId(account, n)) return@call null
         val messageId = n.path("internetMessageId").asText("").ifBlank { null } ?: message.messageId?.let { "<${it.removePrefix("<").removeSuffix(">")}>" }
             ?: Outgoing.draftMessageId(Ids.emailOf(account))
         handle(n, messageId)
     }
 
     override fun storedAs(h: CopyHandle): String? = h.id
+
+    override fun changed(h: CopyHandle): ParsedMessage? = call {
+        val n = h.id?.let { graph.fields(it, GraphClient.SELECT) } ?: return@call null
+        // In another folder, the sync has stored it there: only in Drafts is it passed over.
+        if (n.path("changeKey").asText() == h.message || n.path("parentFolderId").asText() != folderId(FolderRole.DRAFTS)) null
+        else GraphSync.parse(account, n, FolderRole.DRAFTS)
+    }
 
     override fun bcc(message: MessageNode): List<Address>? = call {
         val n = graph.fields(message.providerId, "id,isDraft,parentFolderId,bccRecipients") ?: return@call null
