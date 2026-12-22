@@ -653,11 +653,15 @@ class MailStore(private val file: Path) : AutoCloseable {
         Held(r["id"] as String, r["p"] as String, labels, answersUnread = r["r"] != null && r["a"] == null && Gmail.DRAFT in labels, fetched = r["f"] == true)
     }
 
-    /** The ids of [account]'s messages stored under [providerIds]: another than the provider id makes for a version of a Microsoft draft. */
+    /**
+     * The ids of [account]'s messages stored under [providerIds]: another than the provider id makes for a version of a
+     * Microsoft draft. The account is looked at here: asked for in the query too, SQLite goes by its index, not the
+     * provider id's, and reads every message of the account for each.
+     */
     fun heldAs(account: String, providerIds: Collection<String>): List<String> = if (providerIds.isEmpty()) emptyList() else pm.query(
-        QuerySpecification.withStatement("MATCH (m:Message) WHERE m.account = \$a AND m.providerId IN \$ps RETURN m.id")
-            .bind(mapOf("a" to account, "ps" to providerIds.toList())).transform(String::class.java),
-    )
+        QuerySpecification.withStatement("UNWIND \$ps AS p MATCH (m:Message {providerId: p}) RETURN m.id")
+            .bind(mapOf("ps" to providerIds.toList())).transform(String::class.java),
+    ).filter { Ids.accountOf(it) == account }
 
     fun saveLabels(labels: Collection<LabelNode>) {
         if (labels.isNotEmpty()) transaction { gom.saveAll(labels) }

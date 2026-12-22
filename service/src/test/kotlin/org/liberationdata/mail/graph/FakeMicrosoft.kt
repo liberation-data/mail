@@ -99,6 +99,18 @@ class FakeMicrosoft(val email: String = "ada@example.org", val name: String? = "
     }
     private val expiredListings: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
+    /**
+     * Every delta link handed out so far, and those that follow from it, gives no `changeKey`: they were asked for
+     * without it, and Graph keeps the fields a listing began with in its links.
+     */
+    fun forgetChangeKeys() {
+        keylessUpTo = seq.get()
+    }
+    @Volatile private var keylessUpTo = -1
+
+    /** The folders listed from the start, one for each time. */
+    val listedAfresh = CopyOnWriteArrayList<String>()
+
     /** A delta query from the start is answered 410 Gone as well: a Graph that won't list the folder at all. */
     @Volatile var freshGone = false
 
@@ -271,7 +283,9 @@ class FakeMicrosoft(val email: String = "ada@example.org", val name: String? = "
     private fun delta(ex: HttpExchange, folder: String, q: Map<String, String>) {
         val pageSize = Regex("odata.maxpagesize=(\\d+)").find(ex.requestHeaders.getFirst("Prefer").orEmpty())?.groupValues?.get(1)?.toInt() ?: 10
         val link = "$base/me/mailFolders/$folder/messages/delta"
-        val deltaToken = q["\$deltatoken"]
+        val given = q["\$deltatoken"]
+        val deltaToken = given?.removeSuffix(KEYLESS)
+        val keyless = given != null && (given != deltaToken || given.toInt() <= keylessUpTo)
         if (deltaToken != null && deltaToken.toInt() <= expiredUpTo) {
             ex.responseHeaders.add("Location", "$link?\$deltatoken=")
             return send(ex, 410, error("SyncStateNotFound"))
@@ -289,6 +303,7 @@ class FakeMicrosoft(val email: String = "ada@example.org", val name: String? = "
                 newListing(touched.map { "c:$it" }) to 0
             }
             else -> {
+                listedAfresh += folder
                 require(q["\$orderby"] == "receivedDateTime desc") { "the delta asks newest first" }
                 val listed = messages.values.filter { it.folder == folder && it.id !in unlisted }.sortedByDescending { it.received }
                 newListing(listed.map { "c:${it.id}" }).also { l -> snapshots[l] = listed.associate { it.id to fields(it) } } to 0
@@ -300,12 +315,12 @@ class FakeMicrosoft(val email: String = "ada@example.org", val name: String? = "
         val page = late + all.drop(offset).take(pageSize).map { entry ->
             val id = entry.removePrefix("c:")
             val m = messages[id]
-            if (m != null && m.folder == folder) fields(m) else mapOf("id" to id, "@removed" to mapOf("reason" to "deleted"))
+            if (m != null && m.folder == folder) fields(m).filterKeys { !keyless || it != "changeKey" } else mapOf("id" to id, "@removed" to mapOf("reason" to "deleted"))
         }
         beforeAnswer(offset)
         val next = offset + pageSize
         val body = if (next < all.size) mapOf("value" to page, "@odata.nextLink" to "$link?\$skiptoken=$listing:$next")
-        else mapOf("value" to page, "@odata.deltaLink" to "$link?\$deltatoken=${seq.get()}")
+        else mapOf("value" to page, "@odata.deltaLink" to "$link?\$deltatoken=${seq.get()}${if (keyless) KEYLESS else ""}")
         send(ex, 200, body)
     }
 
@@ -499,4 +514,9 @@ class FakeMicrosoft(val email: String = "ada@example.org", val name: String? = "
     }
 
     private fun query(raw: String?): Map<String, String> = BrowserSignIn.query(raw)
+
+    private companion object {
+        /** Ends a delta link's token whose listing began without `changeKey`. */
+        const val KEYLESS = "-keyless"
+    }
 }

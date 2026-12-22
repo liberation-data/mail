@@ -290,4 +290,12 @@ class MailStoreTest {
         val s = store.stored(acct).content
         assertEquals(listOf(3L, 3L, 3L, 6L, 2L, 3L), listOf(s.bodies, s.bodyless, s.waiting, s.attachments, s.listed, s.files))
     }
+
+    @Test
+    fun `what is held under a provider id is the account's own, not another's with the same`() {
+        // Two IMAP accounts' folders number their messages alike.
+        val other = Ids.account("other@example.net", "imap")
+        for (a in listOf(acct, other)) store.saveStubs(a, listOf(MessageNode(id = Ids.message(a, "drafts.1.5"), account = a, providerId = "drafts.1.5", threadId = Ids.thread(a, "drafts.1.5"), listOrder = 1)))
+        assertEquals(listOf(Ids.message(other, "drafts.1.5")), store.heldAs(other, listOf("drafts.1.5", "drafts.1.6")))
+    }
 }

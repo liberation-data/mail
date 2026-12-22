@@ -66,7 +66,10 @@ class GraphSync(
 
     override fun retryNow() = graph.retryNow()
 
-    /** Drafts stored before each version had an id of its own ([draftId]) are listed again for it, once a run of Mail at most. */
+    /**
+     * Drafts stored before each version had an id of its own ([draftId]) are listed again for it, once a run of Mail at
+     * most: from the start, as Graph's links keep the fields they began with, and a link from before gives no `changeKey`.
+     */
     private var draftsAgain = false
 
     private fun check() {

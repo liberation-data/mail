@@ -448,6 +448,100 @@ class GraphDraftsTest {
     }
 
     @Test
+    fun `a draft that comes by a delta link from before versions were asked for gets its version's id, and follows Outlook's edits (#343)`() {
+        // Drafts was empty as Mail was updated, so nothing stored asks for another listing.
+        ms.forgetChangeKeys()
+        outlooks("p1")
+        assertEquals(Ids.message(acct, "p1"), stored("p1").id)
+        ms.edit("p1", "Second words")
+        sync()
+        assertEquals(listOf("Second words"), listed())
+        val second = stored("p1").id
+        assertNotEquals(Ids.message(acct, "p1"), second)
+        ms.edit("p1", "Third words")
+        sync()
+        assertEquals(listOf("Third words"), listed())
+        assertNotEquals(second, stored("p1").id)
+    }
+
+    @Test
+    fun `drafts Graph gives no version of are listed again once a run, not at every round (#343)`() {
+        ms.deliver(FakeMicrosoft.Msg("p1", "F-DRAFTS", "First words", Instant.parse("2026-12-01T00:00:00Z"), isRead = true, from = email, isDraft = true, changeKey = ""))
+        sync()
+        ms.listedAfresh.clear()
+        val run = GraphSync(graph, store, email)
+        repeat(3) { run.run() }
+        assertEquals(listOf("F-DRAFTS"), ms.listedAfresh.toList())
+        assertEquals(listOf("First words"), listed())
+    }
+
+    @Test
+    fun `a draft moved to the Trash and back, in Outlook or from Mail, is one message all along, and its last version (#343)`() {
+        val thread = outlooks("p1").threadId
+        val changes = GraphChanges(graph, store, acct)
+        fun trashed() = store.threads(acct, Place.TRASH, 10, null).map { it.subject }
+        val inOutlook = { to: String -> ms.move("p1", to) }
+        val inMail = { to: String -> changes.apply(thread, org.liberationdata.mail.gmail.ThreadChange(mailbox = if (to == "F-TRASH") "trash" else "archive"), null) }
+        var n = 0
+        for (out in listOf(inOutlook, inMail)) for (back in listOf(inOutlook, inMail)) {
+            out("F-TRASH")
+            sync()
+            assertEquals(emptyList(), listed())
+            assertEquals(1, trashed().size)
+            stored("p1")
+            back("F-DRAFTS")
+            assertEquals("F-DRAFTS", ms.messages.getValue("p1").folder)
+            ms.edit("p1", "Words ${++n}")
+            sync()
+            assertEquals(listOf("Words $n"), listed())
+            assertEquals(emptyList(), trashed())
+            assertEquals(GraphSync.draftId(acct, json.valueToTree(ms.fields(ms.messages.getValue("p1")))), stored("p1").id)
+        }
+    }
+
+    @Test
+    fun `the text of a version replaced while it was fetched isn't kept for the next, which is fetched itself (#343)`() {
+        ms.deliver(FakeMicrosoft.Msg("p1", "F-DRAFTS", "First words", Instant.parse("2026-12-01T00:00:00Z"), isRead = true, from = email, isDraft = true))
+        sync()
+        val first = stored("p1").id
+        val source = GraphContent(graph)
+        var editing = true
+        val slow = object : org.liberationdata.mail.sync.ContentSource by source {
+            override fun fetch(m: org.liberationdata.mail.store.MessageNode, urgent: () -> Boolean) = source.fetch(m, urgent).also {
+                if (editing) {
+                    editing = false
+                    ms.edit("p1", "Second words")
+                    sync()
+                }
+            }
+        }
+        org.liberationdata.mail.sync.ContentFetcher(slow, store, org.liberationdata.mail.store.ContentFiles(dir), null, log = { logged += it }).use { content ->
+            content.bodiesNow(listOf(first))
+            assertNull(stored("p1").bodyFetched)
+            assertEquals(emptyMap(), store.bodies(listOf(first, stored("p1").id)))
+            content.bodiesNow(listOf(stored("p1").id))
+            assertEquals(true, stored("p1").bodyFetched)
+        }
+    }
+
+    @Test
+    fun `a copy the sync stored as it was being made, Outlook giving it another Message-ID, isn't listed beside the draft here (#343)`() {
+        save(1)
+        ms.afterWrite = { method, path ->
+            if (method == "POST" && path.endsWith("/drafts/messages")) {
+                ms.afterWrite = { _, _ -> }
+                val made = drafts().single()
+                ms.messages[made.id] = made.copy(internetMessageId = "<another@outlook.example>")
+                sync()
+                assertEquals(listOf("Plans"), listed())
+            }
+        }
+        uploader().round()
+        assertNotNull(copy()!!.serverId)
+        assertEquals(emptyList(), listed())
+    }
+
+    @Test
     fun `a draft stays until what its copy is now has been read (#340)`() {
         save(1)
         val up = uploader()
