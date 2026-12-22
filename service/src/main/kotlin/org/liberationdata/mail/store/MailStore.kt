@@ -431,7 +431,7 @@ class MailStore(private val file: Path) : AutoCloseable {
         val kept = draft(d.id)
         val pressedAt = if (d.sendId == null) null else if (kept?.sendId == d.sendId) kept.pressedAt else if (kept != null || d.rev == 1L) System.currentTimeMillis() else null
         if (kept != null && d.rev <= kept.rev) kept
-        else d.copy(adopt = kept?.adopt ?: d.adopt ?: draftTombstone(d.id)?.adopt, bccFrom = d.bccFrom ?: kept?.bccFrom, pressedAt = pressedAt).noting(kept?.takeIf { it.inReplyTo == d.inReplyTo }?.answered() ?: d.inReplyTo?.let(::whenItLeft)).also {
+        else d.copy(adopt = kept?.adopt ?: draftTombstone(d.id)?.adopt ?: d.adopt, bccFrom = d.bccFrom ?: kept?.bccFrom, pressedAt = pressedAt).noting(kept?.takeIf { it.inReplyTo == d.inReplyTo }?.answered() ?: d.inReplyTo?.let(::whenItLeft)).also {
             gom.save(it, nullPolicy = NullPolicy.CLEAR)
             named(it.attachments)
             exec("MATCH (g:DraftTombstone {id: \$id, reason: \$why}) DETACH DELETE g", mapOf("id" to d.id, "why" to DraftTombstoneNode.DISCARDED))
@@ -479,6 +479,11 @@ class MailStore(private val file: Path) : AutoCloseable {
             // under another id is another app's version, the server's own draft (Gmail's sync never brings it again).
             messageIds = linked.filter { it.serverId == null }.map { bareMessageId(it.messageId!!) }.toSet(),
         )
+    }
+
+    /** Draft [id], kept or discarded, is not to adopt [message] (again), whatever a save of it names: its [DraftNode.adopt] is "". */
+    fun adoptsNoMore(id: String, message: String) = transaction {
+        for (label in listOf("Draft", "DraftTombstone")) exec("MATCH (d:$label {id: \$id}) WHERE d.adopt = \$m SET d.adopt = ''", mapOf("id" to id, "m" to message))
     }
 
     /** Notes that the discarded draft [id]'s copy, saying [says], was sent on another device ([DraftTombstoneNode.sentElsewhere]). */

@@ -232,6 +232,78 @@ class GraphDraftsTest {
     }
 
     @Test
+    fun `a draft made in Outlook, taken here and changed there again, is never taken a second time, so Outlook's words stay (#340)`() {
+        val other = "microsoft:other@example.org"
+        // How the draft here stops having the copy, and is then wanted again.
+        val ways = mapOf<String, (DraftUploader) -> Unit>(
+            "discarded and undone" to { up -> store.removeDraft(id, DraftTombstoneNode.DISCARDED); up.round() },
+            "given a copy of its own, discarded and undone" to { up -> save(20, subject = "Edited here"); up.round(); store.removeDraft(id, DraftTombstoneNode.DISCARDED); up.round() },
+            "gone by rule 3 and undone" to { up -> up.round() },
+            "moved to another account and back" to { up -> store.saveDraftIfNewer(store.draft(id)!!.copy(rev = 20, account = other)); up.round() },
+        )
+        for ((way, leave) in ways) {
+            val phone = "phone-${ways.keys.indexOf(way)}"
+            ms.deliver(FakeMicrosoft.Msg(phone, "F-DRAFTS", "From the phone", Instant.parse("2026-12-01T00:00:00Z"), isRead = true, from = email, isDraft = true, to = listOf("tess@example.com" to null)))
+            sync()
+            val made = Ids.message(acct, phone)
+            store.readForTest(store.messages(listOf(made)).single(), acct)
+            save(10, subject = "From the phone, edited", adopt = made)
+            val up = uploader()
+            up.round()
+            assertEquals(phone, copy()!!.serverId, way)
+            ms.edit(phone, "Edited in Outlook")
+            sync()
+            leave(up)
+            assertEquals(listOf("Edited in Outlook"), listed(), way)
+            // Its text read, as the content fetcher does soon; then the draft here again, as the page still names it.
+            store.readForTest(store.messages(listOf(made)).single(), acct)
+            save(30, subject = "Edited here again", adopt = made)
+            up.round()
+            save(31, subject = "Edited here again")
+            up.round()
+            assertEquals("Edited in Outlook", ms.messages.getValue(phone).subjectNow, way)
+            assertEquals(setOf("Edited in Outlook", "Edited here again"), drafts().map { it.subjectNow }.toSet(), way)
+            assertEquals(listOf("Edited in Outlook"), listed(), way)
+            // For the next way.
+            store.execForTest("MATCH (n) WHERE n:Draft OR n:DraftTombstone OR n:DraftCopy DETACH DELETE n")
+            drafts().forEach { ms.delete(it.id) }
+            sync()
+            assertEquals(emptyList(), listed(), way)
+        }
+    }
+
+    @Test
+    fun `a copy edited in Outlook is listed as Outlook's once the draft here is given files or goes from another account, and not as its account is signed out of (#340)`() {
+        val ways = mapOf<String, () -> Unit>(
+            "files" to { store.saveDraftIfNewer(store.draft(id)!!.copy(rev = 20, attachments = listOf("f0000000-0000-4000-8000-000000000001"))) },
+            "from" to { store.saveDraftIfNewer(store.draft(id)!!.copy(rev = 20, account = "microsoft:other@example.org")) },
+        )
+        for ((way, change) in ways) {
+            save(10)
+            val up = uploader()
+            up.round()
+            val copy = copy()!!.serverId!!
+            ms.edit(copy, "Edited in Outlook")
+            sync()
+            change()
+            up.round()
+            assertNotNull(store.draft(id), way)
+            assertEquals(listOf("Edited in Outlook"), listed(), way)
+            store.execForTest("MATCH (n) WHERE n:Draft OR n:DraftCopy DETACH DELETE n")
+            ms.delete(copy)
+            sync()
+        }
+        save(10)
+        val signsOut = object : org.liberationdata.mail.drafts.DraftServer by GraphDrafts(graph, store, acct) {
+            override fun changed(h: org.liberationdata.mail.drafts.CopyHandle) = GraphDrafts(graph, store, acct).changed(h).also { store.removeAccount(acct) }
+        }
+        uploader().round()
+        ms.edit(copy()!!.serverId!!, "Edited in Outlook")
+        DraftUploader(acct, store, signsOut, log = { logged += it }, quietMillis = 0, maxWaitMillis = 0, checkEveryMillis = 0).round()
+        assertEquals(emptyList(), store.held(acct))
+    }
+
+    @Test
     fun `a draft stays until what its copy is now has been read (#340)`() {
         save(1)
         val up = uploader()

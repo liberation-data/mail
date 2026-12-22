@@ -274,7 +274,7 @@ class DraftUploader(
     private fun create(d: DraftNode, before: DraftCopyNode?, messageId: String, theirs: ParsedMessage? = null) {
         val c = store.transaction {
             if (copied(d.id) == null || store.draftCopy(d.id, account) != before) null
-            else store.saveDraftCopy(DraftCopyNode(DraftCopyNode.idOf(d.id, account), d.id, account, messageId)).also { store.saveFetched(account, listOfNotNull(theirs)) }
+            else store.saveDraftCopy(DraftCopyNode(DraftCopyNode.idOf(d.id, account), d.id, account, messageId)).also { keepTheirs(d.id, theirs) }
         } ?: return
         made(c, server.create(copyOf(d, messageId), messageId), d)
     }
@@ -306,7 +306,7 @@ class DraftUploader(
         val theirs = c.handle()?.let { server.remove(it); server.changed(it) }
         store.transaction {
             // Still a draft here (with files), it keeps its node: the one made elsewhere it may have taken isn't looked for again.
-            if (store.updateDraftCopy(c) { if (mine(id)?.attachments.isNullOrEmpty()) null else it.unlinked(DraftCopyNode.NONE) }) store.saveFetched(account, listOfNotNull(theirs))
+            if (store.updateDraftCopy(c) { if (mine(id)?.attachments.isNullOrEmpty()) null else it.unlinked(DraftCopyNode.NONE) }) keepTheirs(id, theirs)
         }
     }
 
@@ -449,12 +449,22 @@ class DraftUploader(
         // Changed or opened here meanwhile: kept, and copied anew once it changes.
         val goes = d != null && !d.open && (!due(d, c) || c.says == d.says())
         if (!store.updateDraftCopy(c) { if (goes) null else it.unlinked() }) return@transaction
-        store.saveFetched(account, listOfNotNull(theirs))
+        keepTheirs(c.draftId, theirs)
         if (goes) {
             store.removeDraft(c.draftId, DraftTombstoneNode.DISCARDED)
             if (sent) c.says?.let { store.noteSentElsewhere(c.draftId, it) }
             log("Drafts: draft ${c.draftId} was changed or sent in the account's Drafts elsewhere, so it is removed here")
         }
+    }
+
+    /**
+     * Stores [theirs], what draft [id]'s copy is now ([DraftServer.changed]), as its copy is let go, in the same
+     * transaction. Under the id it always had, so were the draft here opened from it, an Undo or a From changed back
+     * would adopt it again, and put this draft's words in place of theirs: it isn't to any more.
+     */
+    private fun keepTheirs(id: String, theirs: ParsedMessage?) {
+        store.saveFetched(account, listOf(theirs ?: return))
+        store.adoptsNoMore(id, theirs.node.id)
     }
 
     private fun DraftCopyNode.handle(): CopyHandle? = messageId?.let { CopyHandle(serverId, serverMessage, it) }
