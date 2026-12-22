@@ -93,6 +93,37 @@ class ScaleIndexesTest {
         }
     }
 
+    /** [cypher] reads nothing whole: each row it reads is found by [uses], an index (or the relationships' own, `drivine_edge_src` or `_dst`). */
+    private fun MailStore.findsBy(uses: String, cypher: String, params: Map<String, Any?>) {
+        val plan = planOf(cypher, params)
+        assertTrue(plan.any { it.trim().startsWith("SEARCH") && "USING INDEX $uses" in it }, "$cypher\n${plan.joinToString("\n")}")
+        assertTrue(plan.none { it.trim().startsWith("SCAN") && "VIRTUAL TABLE" !in it }, "$cypher\n${plan.joinToString("\n")}")
+    }
+
+    @Test
+    fun `who the mail is from and to is kept and read by indexes, and the status's labels counted by account (#360)`() {
+        MailStore(dir.resolve("mail.db")).use { store ->
+            // Compose's first suggestion: an account's correspondents.
+            store.searchesBy("Correspondentaccount", MailStore.CORRESPONDENTS, mapOf("a" to acct), equalities = 2)
+            store.searchesBy("Correspondentaccount", MailStore.CORRESPONDENT_ROWS, mapOf("a" to acct), equalities = 2)
+            store.findsBy("drivine_uq2_Personid_", MailStore.PERSON_NAMES, mapOf("ids" to listOf("ada@example.org")))
+            // As mail is stored: the threads' people and messages, the sent ones' To and Cc, and the correspondents by id.
+            store.findsBy("drivine_uq2_ThreadPeopleid_", MailStore.PEOPLE_OF_THREADS, mapOf("ids" to listOf("t1", "t2")))
+            store.findsBy("drivine_uq2_ThreadPeopleid_", MailStore.PEOPLE_KEPT_OF, mapOf("ids" to listOf("t1", "t2")))
+            store.searchesBy("MessagethreadId", MailStore.MESSAGES_FOR_PEOPLE, mapOf("ids" to listOf("t1", "t2")), equalities = 2)
+            store.findsBy("drivine_edge_src", MailStore.SENT_TO, mapOf("ids" to listOf("m1", "m2")))
+            store.findsBy("drivine_uq2_Correspondentid_", MailStore.CORRESPONDENTS_BY_ID, mapOf("ids" to listOf("c1", "c2")))
+            // An address counted again: its mail by account and sender, and the relationships to it.
+            store.searchesBy("MessageaccountfromEmail", MailStore.HEARD_OF, mapOf("a" to acct, "e" to "ada@example.org"), equalities = 4)
+            store.findsBy("drivine_edge_dst", MailStore.WRITTEN_OF, mapOf("a" to acct, "e" to "ada@example.org"))
+            // The check at each start: an account's messages and threads' people.
+            store.searchesBy("Messageaccount", MailStore.MESSAGES_OF_ACCOUNT, mapOf("a" to acct), equalities = 2)
+            store.searchesBy("ThreadPeopleaccount", MailStore.PEOPLE_OF_ACCOUNT, mapOf("a" to acct), equalities = 2)
+            // The status: an account's labels, not every label of every account.
+            store.searchesBy("Labelaccount", MailStore.LABEL_COUNT, mapOf("a" to acct), equalities = 2)
+        }
+    }
+
     @Test
     fun `a list page reads its place's listings by the index on account, place and span, never every thread of the place (#359)`() {
         MailStore(dir.resolve("mail.db")).use { store ->

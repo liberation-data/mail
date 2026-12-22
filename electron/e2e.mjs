@@ -274,7 +274,7 @@ async function reused() {
     assert.equal(r.service.reused, true)
     assert.equal(r.status, 200)
     assert.equal(service.exitCode, null, 'and left it running at quit')
-    assert.ok(await svc.serviceStatus(`http://127.0.0.1:${port}`), 'it still answers')
+    assert.ok(await svc.serviceStatus(`http://127.0.0.1:${port}`, 10000, { light: true }), 'it still answers')
     console.log(`ok - reused service: the app used port ${port} and left it running`)
   } finally {
     await svc.stopChild(service)

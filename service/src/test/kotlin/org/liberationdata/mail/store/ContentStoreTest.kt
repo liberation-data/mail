@@ -82,7 +82,7 @@ class ContentStoreTest {
         assertEquals(MailStore.ContentCounts(bodies = 2, bodyless = 0, waiting = 0, attachments = 2, listed = 1, files = 1), counts)
         // OWNS, IN_THREAD, SENT, TO and LABELLED for each message, then HAS_BODY twice and HAS_ATTACHMENT twice: once
         // each, however often saved.
-        assertEquals(14, store.counts(acct).edges)
+        assertEquals(14, store.count("MATCH ()-[e]->() RETURN count(e)", emptyMap()))
 
         // The recent files to fetch ahead: only the one without a file, in the window.
         assertEquals(listOf("${mid("m1")}:a:0.1"), store.filesToPreload(acct, since = 0, limit = 10).map { it.id })
