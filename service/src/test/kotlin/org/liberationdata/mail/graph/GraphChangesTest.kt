@@ -489,6 +489,71 @@ class GraphChangesTest {
         assertEquals(emptyList(), store.heldAs(acct, listOf("d4")))
     }
 
+    /** Once, as message [id], asked for by itself, has been read at Graph and before it is answered: [then]. */
+    private fun onceRead(id: String, then: () -> Unit) {
+        ms.afterRead = {
+            if (it == id) {
+                ms.afterRead = {}
+                then()
+            }
+        }
+    }
+
+    @Test
+    fun `a change made while a sync asks for the message itself is not written over with what it was before (#369)`() {
+        two()
+        // Archived in Outlook, so gone from the Inbox's page: asked for, and archived still as it is read; then put in the Trash here.
+        ms.move("m2", "F-ARCHIVE")
+        onceRead("m2") { changes.apply(thread("m2"), ThreadChange(mailbox = "trash"), null) }
+        // Stopped once the Inbox is done: the Trash, listed later in the round, would put it right.
+        assertFailsWith<org.liberationdata.mail.sync.SyncStoppedException> { GraphSync(graph, store, email, stop = { "F-SENT" in ms.requests.last() }).run() }
+        assertEquals("F-TRASH", ms.messages.getValue("m2").folder)
+        assertEquals(setOf(Gmail.TRASH, Gmail.UNREAD), labels("m2"))
+        sync()
+        assertEquals(setOf(Gmail.TRASH, Gmail.UNREAD), labels("m2"))
+    }
+
+    @Test
+    fun `mail read as out of the folders Mail syncs, then back and changed here, is asked for again before it goes (#369)`() {
+        two()
+        // In a folder Mail doesn't sync as it is read, which takes it off this computer; back, and flagged here, before the answer.
+        ms.move("m2", "F-ELSEWHERE")
+        onceRead("m2") {
+            ms.move("m2", "F-INBOX")
+            changes.apply(thread("m2"), ThreadChange(flagged = true), null)
+        }
+        sync()
+        assertEquals(setOf(Gmail.INBOX, Gmail.UNREAD, Gmail.STARRED), labels("m2"))
+    }
+
+    @Test
+    fun `a message changed here each time a sync asks for it is asked for until it isn't, so a move made in Outlook is kept (#369)`() {
+        two()
+        // Archived in Outlook; flagged here while it is asked for, and unflagged while it is asked for again.
+        ms.move("m2", "F-ARCHIVE")
+        onceRead("m2") {
+            changes.apply(thread("m2"), ThreadChange(flagged = true), null)
+            onceRead("m2") { changes.apply(thread("m2"), ThreadChange(flagged = false), null) }
+        }
+        // Stopped once the Inbox is done: Archive, listed later in the round, would put it right.
+        assertFailsWith<org.liberationdata.mail.sync.SyncStoppedException> { GraphSync(graph, store, email, stop = { "F-SENT" in ms.requests.last() }).run() }
+        assertEquals(3, ms.requests.count { it == "GET /me/messages/m2" })
+        assertEquals(setOf(Gmail.UNREAD), labels("m2"))
+    }
+
+    @Test
+    fun `a sync stopped while it asks for a message writes nothing of it (#369)`() {
+        two()
+        ms.move("m2", "F-ELSEWHERE")
+        var stopped = false
+        onceRead("m2") { stopped = true }
+        assertFailsWith<org.liberationdata.mail.sync.SyncStoppedException> { GraphSync(graph, store, email, stop = { stopped }).run() }
+        assertEquals(setOf(Gmail.INBOX, Gmail.UNREAD), labels("m2"))
+        // The next round is given it again.
+        sync()
+        assertEquals(emptyList(), store.heldAs(acct, listOf("m2")))
+    }
+
     /** Once, as the write to [path] has been made in Graph and before it is answered: [then]. */
     private fun once(method: String, path: String, then: () -> Unit) {
         ms.afterWrite = { m, p ->
