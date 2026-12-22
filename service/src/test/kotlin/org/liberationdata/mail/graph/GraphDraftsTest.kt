@@ -511,6 +511,31 @@ class GraphDraftsTest {
     }
 
     @Test
+    fun `a draft edited in Outlook, then put in the Trash from Mail, has its last words there, read once, and Undo puts it back (#358)`() {
+        outlooks("p1")
+        ms.edit("p1", "Second words")
+        val changes = GraphChanges(graph, store, acct)
+        val did = mutableListOf<org.liberationdata.mail.gmail.Did>()
+        changes.apply(stored("p1").threadId, org.liberationdata.mail.gmail.ThreadChange(mailbox = "trash"), null) { did += it }
+        sync()
+        assertEquals("F-TRASH", ms.messages.getValue("p1").folder)
+        assertEquals(listOf("Second words"), store.threads(acct, Place.TRASH, 10, null).map { it.subject })
+        assertNull(stored("p1").bodyFetched)
+        // Its text read, a later round that gives it again leaves it.
+        store.readForTest(stored("p1"), acct)
+        ms.flag("p1")
+        sync()
+        assertEquals(true, stored("p1").bodyFetched)
+        assertTrue("STARRED" in stored("p1").labelIds.orEmpty())
+        changes.undo(did)
+        assertEquals(listOf("Second words"), listed())
+        sync()
+        assertEquals(listOf("Second words"), listed())
+        assertEquals("F-DRAFTS", ms.messages.getValue("p1").folder)
+        assertEquals(emptyList(), store.threads(acct, Place.TRASH, 10, null).map { it.subject })
+    }
+
+    @Test
     fun `a copy let go to Outlook during a listing, then deleted there before its page, goes (#340)`() {
         outlooks("p1")
         save(1)
