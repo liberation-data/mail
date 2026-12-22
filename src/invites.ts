@@ -9,7 +9,7 @@ import { useEffect, useState, useSyncExternalStore } from 'react'
 import type { Attachment, Message } from './data'
 import { outbox } from './outbox'
 import type { Outbox, OutboxEvent, Queued } from './outbox'
-import { SOURCE } from './source'
+import { setAnswersTold, SOURCE } from './source'
 
 export type InviteAnswer = 'accepted' | 'tentative' | 'declined'
 
@@ -95,6 +95,8 @@ export const calendarFile = (a: Attachment): boolean => {
 const asked = new Map<string, Promise<Invite | null>>()
 /** The event each message asked about is for, so an answer that goes asks again for every copy of it. */
 const eventOf = new Map<string, string>()
+/** The event organised here each Sent copy asked about is, so a guest's answer counted asks again for it (#244). */
+const organisedOf = new Map<string, string>()
 
 /** The invitation on message [id], from the service; null for none (or none Mail can read). Asked once, until [forgetInvite]. */
 export function loadInvite(id: string, fetcher: typeof fetch = fetch): Promise<Invite | null> {
@@ -104,6 +106,7 @@ export function loadInvite(id: string, fetcher: typeof fetch = fetch): Promise<I
       .then(async res => (res.ok ? (((await res.json()) as { invite?: Invite | null }).invite ?? null) : null))
       .then(invite => {
         if (invite) eventOf.set(id, invite.event)
+        if (invite?.organised) organisedOf.set(id, invite.organised)
         return invite
       })
       .catch(() => {
@@ -142,6 +145,20 @@ export function watchAnswers(box: Outbox = outbox) {
   })
 }
 watchAnswers()
+
+/**
+ * Guests' answers counted by the service as they came (#244), for [events] (null: any, as after the stream dropped):
+ * the Sent copies of those asked for again, so a banner shown learns of it without being opened again.
+ */
+export function answersCounted(events: readonly string[] | null) {
+  let any = false
+  for (const [id, event] of organisedOf) if (!events || events.includes(event)) {
+    forgetInvite(id)
+    any = true
+  }
+  if (any) changed()
+}
+setAnswersTold(answersCounted)
 
 /** The invitation on [m] as the banner shows it, the answers sent in this run over it; null for none, or while asked. */
 export function useInvite(m: Message): Invite | null {

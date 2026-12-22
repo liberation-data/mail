@@ -7,6 +7,7 @@ import org.liberationdata.mail.gmail.SendRefusedException
 import org.liberationdata.mail.gmail.SendRequest
 import org.liberationdata.mail.gmail.addressed
 import org.liberationdata.mail.store.AttachmentNode
+import org.liberationdata.mail.store.Changes
 import org.liberationdata.mail.store.MailStore
 import org.liberationdata.mail.store.MessageNode
 import org.liberationdata.mail.store.OrganisedEventNode
@@ -254,7 +255,8 @@ class Organised(
             if (next == g) return Count(true, e, h)
             guests[h.guest] = next
             val kept = e.copy(guests = JSON.writeValueAsString(guests))
-            runCatching { store.saveOrganisedEvent(kept) }
+            // The window told, so a banner on its Sent copy shows it without being opened again.
+            runCatching { store.saveOrganisedEvent(kept) }.onSuccess { store.changes.publish(Changes.Kind.ANSWERS, setOf(kept.id)) }
             return Count(true, kept, h)
         }
     }

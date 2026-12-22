@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { ToastProvider } from '@liberation-data/desk/react'
 import type { Message } from './data'
-import { addToCalendar, answerInvite, answersLine, CANCELLED_IN_CALENDAR, guestSays, handOverAnswer, handOverFailedWords, inviteWhen, loadInvite, pendingAnswer, replyNote, replySubject, replyWords, watchAnswers } from './invites'
+import { addToCalendar, answerInvite, answersCounted, answersLine, CANCELLED_IN_CALENDAR, guestSays, handOverAnswer, handOverFailedWords, inviteWhen, loadInvite, pendingAnswer, replyNote, replySubject, replyWords, watchAnswers } from './invites'
 import type { Invite } from './invites'
 import { answeredYes, answerWords, InviteBanner, meetingName } from './inviteBanner'
 import { createOutbox, reopen } from './outbox'
@@ -269,6 +269,29 @@ describe('an invitation sent from Mail (#238)', () => {
     expect(guestSays({ email: 'bo@example.net', name: 'Bo', answer: 'accepted', passedTo: null })).toBe('Accepted')
     const out = banner({ ...ours, guestAnswers: [{ email: 'bo@example.net', name: 'Bo', answer: null, passedTo: { email: 'kai@example.com', name: 'Kai Lee' } }] })
     expect(out).toContain('<span class="invite-guest">Bo</span><span class="invite-guest-answer">No answer yet · passed on to Kai Lee</span>')
+  })
+
+  it('a guest’s answer counted by the service (#244) asks again for the Sent copies of that event, and only those', async () => {
+    let shown: Invite = ours
+    const fetcher = vi.fn(async () => new Response(JSON.stringify({ invite: shown }), { status: 200 }))
+    const f = fetcher as unknown as typeof fetch
+    const theirs = vi.fn(async () => new Response(JSON.stringify({ invite }), { status: 200 }))
+    expect((await loadInvite('gmail:ada.lovelace@example.org:m:sent1', f))?.guestAnswers?.[0]?.answer).toBe(ours.guestAnswers![0]!.answer)
+    await loadInvite('gmail:a@x.org:m:other', theirs as unknown as typeof fetch)
+    // Another event's: nothing asked again.
+    answersCounted(['gmail:ada.lovelace@example.org:o:ffff'])
+    await loadInvite('gmail:ada.lovelace@example.org:m:sent1', f)
+    expect(fetcher).toHaveBeenCalledTimes(1)
+    shown = { ...ours, guestAnswers: ours.guestAnswers!.map(g => ({ ...g, answer: 'declined' as const })) }
+    answersCounted([ours.organised!])
+    expect((await loadInvite('gmail:ada.lovelace@example.org:m:sent1', f))?.guestAnswers?.every(g => g.answer === 'declined')).toBe(true)
+    expect(fetcher).toHaveBeenCalledTimes(2)
+    // After the stream dropped (null): every Sent copy, not a guest's own invitation.
+    answersCounted(null)
+    await loadInvite('gmail:ada.lovelace@example.org:m:sent1', f)
+    await loadInvite('gmail:a@x.org:m:other', theirs as unknown as typeof fetch)
+    expect(fetcher).toHaveBeenCalledTimes(3)
+    expect(theirs).toHaveBeenCalledTimes(1)
   })
 
   it('the answers in a line', () => {

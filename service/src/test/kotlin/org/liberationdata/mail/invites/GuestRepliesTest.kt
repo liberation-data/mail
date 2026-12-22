@@ -8,6 +8,7 @@ import org.liberationdata.mail.gmail.MessageContent
 import org.liberationdata.mail.gmail.MimeAttachment
 import org.liberationdata.mail.store.AccountNode
 import org.liberationdata.mail.store.AttachmentNode
+import org.liberationdata.mail.store.Changes
 import org.liberationdata.mail.store.ContentFiles
 import org.liberationdata.mail.store.MailStore
 import org.liberationdata.mail.store.MessageNode
@@ -165,6 +166,22 @@ class GuestRepliesTest {
         stored(acct, "r1", sentAt + 60_000, "bo@example.net", reply(attendee("bo@example.net", "DECLINED")))
         Organised(store, { null }).countReplies(acct, ::onDisk)
         assertEquals(listOf("accepted", "declined"), answers(acct))
+    }
+
+    @Test
+    fun `an answer counted in the background tells the window which event, so a banner already shown learns of it`() {
+        val acct = account()
+        event(acct)
+        val told = Collections.synchronizedList(mutableListOf<Pair<Changes.Kind, Set<String>>>())
+        closing += store.changes.listen { kind, ids -> if (kind == Changes.Kind.ANSWERS) told += kind to ids }
+        val organised = Organised(store, { null })
+        stored(acct, "r1", sentAt + 60_000, "bo@example.net", reply(attendee("bo@example.net", "ACCEPTED")))
+        organised.countReplies(acct, ::onDisk)
+        assertEquals(listOf(Changes.Kind.ANSWERS to setOf(OrganisedEventNode.idOf(acct, uid))), told.toList())
+        // A reply that changes nothing (from someone not invited): no word.
+        stored(acct, "r2", sentAt + 60_000, "someone@example.com", reply(attendee("someone@example.com", "ACCEPTED")))
+        organised.countReplies(acct, ::onDisk)
+        assertEquals(1, told.size)
     }
 
     @Test

@@ -444,6 +444,10 @@ class ApiServerTest {
         store.changes.publish(Changes.Kind.ACCOUNTS, setOf(acct))
         while (!line.startsWith("event: accounts")) line = it.next().also { l -> assertTrue(l != "event: threads") }
         assertEquals(mapOf("ids" to listOf(acct)), json.readValue(it.next().removePrefix("data: "), Map::class.java))
+        // A guest's answer counted (#244): the event, by a name of its own too.
+        store.changes.publish(Changes.Kind.ANSWERS, setOf("$acct:o:abc"))
+        while (!line.startsWith("event: answers")) line = it.next().also { l -> assertTrue(l != "event: threads") }
+        assertEquals(mapOf("ids" to listOf("$acct:o:abc")), json.readValue(it.next().removePrefix("data: "), Map::class.java))
         lines.body().close()
     }
 
