@@ -46,7 +46,7 @@ interface Looks {
     fun due(): Boolean
     /** One begins: what is asked for from now on is the next one's. */
     fun began()
-    /** It worked: everything up to its beginning is here. */
+    /** It worked: everything up to its beginning is here. Told too by a round that goes on to older mail's names ([NamesAgain]). */
     fun worked()
 
     companion object {
@@ -515,7 +515,7 @@ class SyncEngine(
         }
     }
 
-    private fun readNames(account: String, looks: Looks) = names.read(account, { write(it) }, looks::due) { unnamed ->
+    private fun readNames(account: String, looks: Looks) = names.read(account, { write(it) }, looks) { unnamed ->
         check()
         val pool = Executors.newFixedThreadPool(concurrency)
         try {

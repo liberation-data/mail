@@ -15,6 +15,7 @@ import jakarta.mail.util.ByteArrayDataSource
 import org.liberationdata.mail.gmail.Ids
 import org.liberationdata.mail.store.ContentFiles
 import org.liberationdata.mail.store.MailStore
+import org.liberationdata.mail.sync.Looks
 import org.liberationdata.mail.store.Place
 import org.liberationdata.mail.store.conversationOf
 import org.liberationdata.mail.sync.ContentFetcher
@@ -449,5 +450,20 @@ class ImapSyncTest {
         sync()
         assertEquals(given, names())
         assertTrue(store.unnamed(acct, 10).isEmpty())
+    }
+
+    @Test
+    fun `reading names again makes way for a round asked for, whoever waited for this one told first (#104)`() {
+        for (i in 1..5) append("INBOX", message("In $i", to = "Ada at work <$email>"))
+        sync()
+        store.execForTest("MATCH (m:Message) SET m.toNames = null, m.ccNames = null", emptyMap())
+        val leftByThen = mutableListOf<Int>()
+        ImapSync(connection, store, email, batchSize = 2, log = {}).run(object : Looks {
+            override fun due() = true
+            override fun began() {}
+            override fun worked() { leftByThen += store.unnamed(acct, 10).size }
+        })
+        assertEquals(listOf(5), leftByThen)
+        assertEquals(3, store.unnamed(acct, 10).size, "one batch, then the round ends")
     }
 }

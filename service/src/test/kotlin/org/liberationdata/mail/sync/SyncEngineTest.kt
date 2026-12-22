@@ -520,12 +520,17 @@ class SyncEngineTest {
             gets.clear()
             assertFailsWith<SyncStoppedException> { engine(store, stop = { gets.isNotEmpty() }).run() }
             assertEquals(all.size, store.unnamed(acct, 1000).size)
-            // Get new mail pressed: one batch (5 here), then the round ends for the next to begin.
-            engine.run(object : Looks {
+            // Get new mail pressed: one batch (5 here), then the round ends for the next to begin. Whoever waited for this
+            // one is told before the names are read, not after them.
+            gets.clear()
+            val askedByThen = mutableListOf<Int>()
+            val pressed = object : Looks {
                 override fun due() = true
                 override fun began() {}
-                override fun worked() {}
-            })
+                override fun worked() { askedByThen += gets.size }
+            }
+            engine.run(pressed)
+            assertEquals(listOf(0), askedByThen)
             assertEquals(all.size - 5, store.unnamed(acct, 1000).size)
             engine.run()
             assertEquals(0, store.unnamed(acct, 1000).size)

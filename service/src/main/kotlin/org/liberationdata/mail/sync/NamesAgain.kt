@@ -16,15 +16,17 @@ class NamesAgain(private val store: MailStore, private val perRound: Int, privat
     /**
      * One round's of [account], the same each time. [ask] gives the To and Cc headers (by lowercased name) of the messages it is given, by provider id;
      * one it leaves out is gone, or refused for good: stored as giving no names, so it isn't asked for again. [write]
-     * runs what writes to the store, or throws once the sync is stopped. Once another round is [due] it ends after the batch it is at.
+     * runs what writes to the store, or throws once the sync is stopped. [looks] are told that the round worked before anything is asked for, so
+     * Get new mail doesn't wait for the names; once they say another is due it ends after the batch it is at.
      */
-    fun read(account: String, write: (() -> Unit) -> Unit, due: () -> Boolean = { false }, ask: (List<MailStore.Unnamed>) -> Map<String, Map<String, String>>) {
+    fun read(account: String, write: (() -> Unit) -> Unit, looks: Looks = Looks.NONE, ask: (List<MailStore.Unnamed>) -> Map<String, Map<String, String>>) {
         if (done || perRound <= 0) return
         val unnamed = store.unnamed(account, perRound)
         if (unnamed.isEmpty()) {
             done = true
             return
         }
+        looks.worked()
         for (batch in unnamed.chunked(batchSize)) {
             val headers = try {
                 batch.filter { it.to.isNotEmpty() || it.cc.isNotEmpty() }.let { if (it.isEmpty()) emptyMap() else ask(it) }
@@ -41,7 +43,7 @@ class NamesAgain(private val store: MailStore, private val perRound: Int, privat
                 Triple(m, Mapping.names(m.to, h["to"]), Mapping.names(m.cc, h["cc"]))
             }
             write { store.saveNames(named) }
-            if (due()) return
+            if (looks.due()) return
         }
     }
 }

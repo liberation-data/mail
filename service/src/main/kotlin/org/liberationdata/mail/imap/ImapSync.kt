@@ -20,6 +20,7 @@ import org.liberationdata.mail.store.AccountNode
 import org.liberationdata.mail.store.FolderNode
 import org.liberationdata.mail.store.MailStore
 import org.liberationdata.mail.sync.ForgetMessages
+import org.liberationdata.mail.sync.Looks
 import org.liberationdata.mail.sync.MailSync
 import org.liberationdata.mail.sync.NamesAgain
 import org.liberationdata.mail.sync.deleteMessages
@@ -76,7 +77,9 @@ class ImapSync(
         block()
     }
 
-    override fun run() {
+    override fun run() = run(Looks.NONE)
+
+    override fun run(looks: Looks) {
         progress.running = true
         progress.runStartedAt = clock()
         progress.lastError = null
@@ -145,7 +148,7 @@ class ImapSync(
                 log("${Presets.label(connection.settings)}: joined the conversations of $joined stored messages again")
                 write { store.saveAccount((store.account(account) ?: acct).copy(siblingsJoined = true)) }
             }
-            names.read(account, { write(it) }) { unnamed -> headersOf(unnamed.map { it.providerId }, chosen) }
+            names.read(account, { write(it) }, looks) { unnamed -> headersOf(unnamed.map { it.providerId }, chosen) }
         } catch (e: SyncStoppedException) {
             throw e
         } catch (e: Exception) {

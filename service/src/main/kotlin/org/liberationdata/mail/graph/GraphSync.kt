@@ -137,7 +137,7 @@ class GraphSync(
                 firstSyncFinishedAt = acct.firstSyncFinishedAt ?: if (complete) clock() else null,
             )
             write { store.saveAccount(acct) }
-            names.read(account, { write(it) }, looks::due) { unnamed ->
+            names.read(account, { write(it) }, looks) { unnamed ->
                 unnamed.mapNotNull { m ->
                     check()
                     val n = try {
