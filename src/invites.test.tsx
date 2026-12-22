@@ -294,6 +294,15 @@ describe('an invitation sent from Mail (#238)', () => {
     expect(theirs).toHaveBeenCalledTimes(1)
   })
 
+  it('asked again (#244) and the service fails: the banner keeps what it showed, not none', async () => {
+    const id = 'gmail:ada.lovelace@example.org:m:sent2'
+    await loadInvite(id, (async () => new Response(JSON.stringify({ invite: ours }), { status: 200 })) as unknown as typeof fetch)
+    answersCounted([ours.organised!])
+    expect(await loadInvite(id, (async () => new Response('{}', { status: 503 })) as unknown as typeof fetch)).toEqual(ours)
+    answersCounted(null)
+    expect(await loadInvite(id, (async () => Promise.reject(new TypeError('offline'))) as unknown as typeof fetch)).toEqual(ours)
+  })
+
   it('the answers in a line', () => {
     const g = (answer: Invite['answer']) => ({ email: 'x@example.com', name: null, answer })
     expect(answersLine([g('accepted'), g('accepted'), g('declined'), g(null), g(null)])).toBe('2 accepted, 1 declined, 2 haven’t answered')

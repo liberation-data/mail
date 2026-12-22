@@ -97,21 +97,25 @@ const asked = new Map<string, Promise<Invite | null>>()
 const eventOf = new Map<string, string>()
 /** The event organised here each Sent copy asked about is, so a guest's answer counted asks again for it (#244). */
 const organisedOf = new Map<string, string>()
+/** The invitation each message last had from the service: what a banner asked again keeps when the service fails, not none. */
+const lastOf = new Map<string, Invite>()
 
-/** The invitation on message [id], from the service; null for none (or none Mail can read). Asked once, until [forgetInvite]. */
+/** The invitation on message [id], from the service; null for none (or none Mail can read), or the one it had when asked again fails. Asked once, until [forgetInvite]. */
 export function loadInvite(id: string, fetcher: typeof fetch = fetch): Promise<Invite | null> {
   let p = asked.get(id)
   if (!p) {
     p = fetcher(`/api/invites/${encodeURIComponent(id)}`)
-      .then(async res => (res.ok ? (((await res.json()) as { invite?: Invite | null }).invite ?? null) : null))
+      .then(async res => (res.ok ? (((await res.json()) as { invite?: Invite | null }).invite ?? null) : (lastOf.get(id) ?? null)))
       .then(invite => {
+        if (invite) lastOf.set(id, invite)
+        else lastOf.delete(id)
         if (invite) eventOf.set(id, invite.event)
         if (invite?.organised) organisedOf.set(id, invite.organised)
         return invite
       })
       .catch(() => {
         asked.delete(id)
-        return null
+        return lastOf.get(id) ?? null
       })
     asked.set(id, p)
   }
