@@ -3,94 +3,29 @@
 // the service's tests, in Kotlin, and the two must stay alike: either may clear the other's.
 //
 // Every run's folder is in one per-user folder of the system's temp folder, <tmp>/liberation-mail-tests-<user>/, named
-// <kind>-<pid>-<start>-<random>: the run's process id, and a hash of when that process started (Linux: field 22 of
-// /proc/<pid>/stat; macOS: `ps -o lstart=`, in C and UTC; Windows: only whether it is running). The folder and its name
-// are made in one step, so a folder is never there without its owner. A run that is killed can't remove its own, so
-// each run, as it starts, removes those whose process has gone, or is another process now holding the same id (another
-// start). A run that is still going is never touched, however long it has run, in this checkout or another. Anything
-// else in the parent folder is left as it is, and the parent itself is removed by the last run to end in it.
-import { spawnSync } from 'node:child_process'
-import { createHash } from 'node:crypto'
-import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmdirSync, rmSync } from 'node:fs'
+// <kind>-<made>-<random>, <made> the time it was made in seconds since 1970. A run removes its own as it ends, passed or
+// failed, and on SIGINT or SIGTERM. A run killed outright (SIGKILL) can't, so each run, as it starts, removes the
+// folders whose name says they were made more than a day ago (MAX_AGE). No run lasts that long, and nothing else is
+// asked, neither the run's process nor the folder's times. A run going on for more than a day would lose its folder.
+// Names that don't read so are left as they are, and the parent itself is removed by the last run to end in it.
+import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, rmdirSync, rmSync } from 'node:fs'
 import { tmpdir, userInfo } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 
-/** A run's folder: <kind>-<pid>-<start>-<random>. */
-const RUN = /^[a-z0-9]+-(\d+)-([0-9a-f]{8})-/
-/** Said of a process whose start can't be read (no ps): its folders are kept. */
-const UNKNOWN = Symbol('unknown')
+/** A run's folder: <kind>-<made>-<random>; the Kotlin copy's is the same text. */
+export const RUN = /^[a-z][a-z0-9]*-(\d{1,12})-[A-Za-z0-9]{6}$/
+/** How old a run's folder is when a run starting takes it for a killed run's, in seconds: a day. */
+export const MAX_AGE = 24 * 60 * 60
 
-/**
- * The folder every run's folder is in: <tmp>/liberation-mail-tests-<user>, and -ns<id> after it in a Linux pid
- * namespace other than the first (a container's, whose pids aren't the host's, so neither may judge the other's runs),
- * and -time<id> in a time namespace other than the first (whose start times are shifted by its boot time's offset).
- */
+/** The folder every run's folder is in: <tmp>/liberation-mail-tests-<user>. */
 export function parentFolder(base = tmpdir()) {
-  return join(resolve(base), `liberation-mail-tests-${userInfo().username.replace(/[^A-Za-z0-9._-]/g, '_')}${namespace()}`)
+  return join(resolve(base), `liberation-mail-tests-${userInfo().username.replace(/[^A-Za-z0-9._-]/g, '_')}`)
 }
 
-function namespace() {
-  if (process.platform !== 'linux') return ''
-  // The kernel's first namespaces' (PROC_PID_INIT_INO, PROC_TIME_INIT_INO): none where it has none (an older kernel's time).
-  const other = (kind, first, mark) => {
-    try {
-      const ns = readlinkSync(`/proc/self/ns/${kind}`).replace(/\D/g, '')
-      return ns === first ? '' : `${mark}${ns}`
-    } catch {
-      return ''
-    }
-  }
-  return other('pid', '4026531836', '-ns') + other('time', '4026531834', '-time')
-}
-
-/** When process `pid` started, as text the Kotlin copy reads the same; null once it has gone. */
-export function startOf(pid) {
-  if (process.platform === 'linux') {
-    // A pid namespace's process may see another's /proc (`unshare --pid` without --mount-proc), where its pids are other
-    // processes': not read at all, so nothing is judged and this run refuses to start.
-    if (!procIsOurs()) return UNKNOWN
-    try {
-      const stat = readFileSync(`/proc/${pid}/stat`, 'utf8')
-      // After the command's name, in parentheses, which may hold spaces: field 3 on, so field 22 is the 20th.
-      return stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19] ?? UNKNOWN
-    } catch (error) {
-      return error.code === 'ENOENT' || error.code === 'ESRCH' ? null : UNKNOWN
-    }
-  }
-  if (process.platform === 'win32') {
-    try {
-      process.kill(pid, 0)
-      return 'running'
-    } catch (error) {
-      return error.code === 'ESRCH' ? null : 'running'
-    }
-  }
-  const ps = spawnSync('ps', ['-o', 'lstart=', '-p', String(pid)], { encoding: 'utf8', env: { ...process.env, LC_ALL: 'C', TZ: 'UTC' } })
-  if (ps.error) return UNKNOWN
-  const out = ps.stdout.trim()
-  return out || (ps.status === 1 ? null : UNKNOWN)
-}
-
-let ours
-function procIsOurs() {
-  if (ours === undefined) {
-    try {
-      ours = readlinkSync('/proc/self') === String(process.pid)
-    } catch {
-      ours = false
-    }
-  }
-  return ours
-}
-
-const hash = start => createHash('sha256').update(start).digest('hex').slice(0, 8)
-
-/** Whether the run that made folder `name` has gone: its process has, or its id is another process's now. */
-export function gone(name) {
-  const [, pid, start] = RUN.exec(name) ?? []
-  if (!pid) return false
-  const now = startOf(Number(pid))
-  return now === null || (now !== UNKNOWN && hash(now) !== start)
+/** Whether folder `name` is a run's made more than MAX_AGE before `now` (in ms). */
+export function old(name, now = Date.now()) {
+  const made = RUN.exec(name)?.[1]
+  return made !== undefined && Math.floor(now / 1000) - Number(made) > MAX_AGE
 }
 
 /** Removes a folder and all in it, a folder closed to its owner too (a test may chmod 000 one). Never follows a link. */
@@ -131,30 +66,27 @@ function ownParent(parent) {
   }
 }
 
-/** Removes the folders of runs that have gone. */
-export function clearGone(parent = parentFolder()) {
+/** Removes the folders of runs made more than MAX_AGE ago: runs killed before they could remove their own. */
+export function clearOld(parent = parentFolder(), now = Date.now()) {
   let names
   try {
     names = readdirSync(parent)
   } catch {
     return
   }
-  for (const name of names) if (gone(name)) removeFolder(join(parent, name))
+  for (const name of names) if (old(name, now)) removeFolder(join(parent, name))
 }
 
-/** Clears runs gone, then makes this run's folder, `kind` naming what runs (vitest, e2e). */
+/** Clears old runs' folders, then makes this run's, `kind` naming what runs (vitest, e2e). */
 export function makeRunFolder(kind, parent = parentFolder()) {
-  // Unnamed, a run still going would look gone to a run that can tell.
-  const start = startOf(process.pid)
-  if (typeof start !== 'string') throw new Error("can't tell when this process started, so can't name its temp folder")
   let cleared = false
   for (;;) {
     try {
       ownParent(parent)
       // Once checked, so nothing is cleared through a link or in someone else's folder.
-      if (!cleared) clearGone(parent)
+      if (!cleared) clearOld(parent)
       cleared = true
-      return mkdtempSync(join(parent, `${kind}-${process.pid}-${hash(start)}-`))
+      return mkdtempSync(join(parent, `${kind}-${Math.floor(Date.now() / 1000)}-`))
     } catch (error) {
       // The parent removed by a run that ended just now, as the last in it (removeRunFolder): made again.
       if (error.code !== 'ENOENT') throw error
@@ -169,6 +101,22 @@ export function removeRunFolder(dir) {
     rmdirSync(dirname(dir))
   } catch {
     // Another run's folder is in it (or something else): left.
+  }
+}
+
+/**
+ * Removes `dir` (removeRunFolder) as this process exits, and on SIGINT or SIGTERM: then, unless something else here
+ * answers the signal (vitest does, and e2e.mjs while the app runs, each exiting itself), exits as the signal would,
+ * 128 + its number.
+ */
+export function removeAtExit(dir) {
+  process.on('exit', () => removeRunFolder(dir))
+  for (const [signal, number] of [['SIGINT', 2], ['SIGTERM', 15]]) {
+    const on = () => {
+      removeRunFolder(dir)
+      if (process.listenerCount(signal) === 1) process.exit(128 + number)
+    }
+    process.on(signal, on)
   }
 }
 
@@ -189,19 +137,19 @@ export function e2eFolder() {
   if (!e2e) {
     e2e = makeRunFolder('e2e')
     useAsTemp(e2e)
-    process.on('exit', () => removeRunFolder(e2e))
+    removeAtExit(e2e)
   }
   return e2e
 }
 
 // vitest's globalSetup (vite.config.ts): one folder for the run, which every test's tmpdir() and every process a test
-// starts use, made before the workers start, and removed after the last test, or as vitest exits.
+// starts use, made before the workers start, and removed after the last test, or as vitest exits or is stopped.
 let run = null
 
 export function setup() {
   run = makeRunFolder('vitest')
   useAsTemp(run)
-  process.on('exit', () => removeRunFolder(run))
+  removeAtExit(run)
 }
 
 export function teardown() {

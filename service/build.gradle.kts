@@ -12,7 +12,6 @@ import java.nio.file.Path
 import java.nio.file.SimpleFileVisitor
 import java.nio.file.attribute.BasicFileAttributes
 import java.nio.file.attribute.PosixFilePermissions
-import java.security.MessageDigest
 import java.security.SecureRandom
 
 plugins {
@@ -130,65 +129,30 @@ tasks.named("installDist") { dependsOn(checkRuntimeClasspath) }
 /**
  * A temp folder for each test run, removed when the run ends (#305), as electron/test-temp.mjs does for vitest and the
  * end-to-end scripts; the two must stay alike, as either may clear the other's. Each run's folder is in
- * <tmp>/liberation-mail-tests-<user>/, named <kind>-<pid>-<start>-<random>: the run's process id and a hash of when that
- * process started (Linux: field 22 of /proc/<pid>/stat; macOS: `ps -o lstart=`, in C and UTC; Windows: only whether it
- * is running), made in one step with its folder. A killed run can't remove its own, so each run first removes those
- * whose process has gone or whose id another process holds now; one still going is never touched, however long it has
- * run, in this checkout or another. Anything else in the parent folder is left as it is, and the parent itself is
- * removed by the last run to end in it.
+ * <tmp>/liberation-mail-tests-<user>/, named <kind>-<made>-<random>, <made> the time it was made in seconds since 1970.
+ * The build removes its own as it ends, passed, failed or cancelled, and as its JVM stops on SIGINT or SIGTERM. A build
+ * killed outright (SIGKILL) can't, so each run, as it starts, removes the folders whose name says they were made more
+ * than a day ago ([MAX_AGE]): no run lasts that long, and nothing else is asked, neither the run's process nor the
+ * folder's times. A run going on for more than a day would lose its folder. Names that don't read so are left as they
+ * are, and the parent itself is removed by the last run to end in it.
  */
 object TestTemp {
-    private val run = Regex("^[a-z0-9]+-(\\d+)-([0-9a-f]{8})-")
-    private const val UNKNOWN = "\u0000unknown"
-    private val windows = System.getProperty("os.name").startsWith("Windows")
+    /** test-temp.mjs's RUN, the same text (RunTempFolderTest checks it is). */
+    val run = Regex("^[a-z][a-z0-9]*-(\\d{1,12})-[A-Za-z0-9]{6}$")
+    /** In seconds: a day, as test-temp.mjs's MAX_AGE. */
+    const val MAX_AGE = 24L * 60 * 60
     private val posix = FileSystems.getDefault().supportedFileAttributeViews().contains("posix")
     private val ownerOnly = PosixFilePermissions.fromString("rwx------")
 
-    /** And -ns<id> after it in a Linux pid namespace other than the first (a container's), -time<id> in a time one, as test-temp.mjs. */
     fun parent(): Path = Path.of(System.getProperty("java.io.tmpdir")).toAbsolutePath().resolve(
-        "liberation-mail-tests-" + System.getProperty("user.name").replace(Regex("[^A-Za-z0-9._-]"), "_") + namespace())
+        "liberation-mail-tests-" + System.getProperty("user.name").replace(Regex("[^A-Za-z0-9._-]"), "_"))
 
-    private fun namespace(): String {
-        if (System.getProperty("os.name") != "Linux") return ""
-        // A time namespace's start times are shifted by its boot time's offset, so its runs can't judge the host's either.
-        fun other(kind: String, first: String, mark: String): String {
-            val ns = runCatching { Files.readSymbolicLink(Path.of("/proc/self/ns/$kind")).toString().filter(Char::isDigit) }.getOrNull()
-            return if (ns == null || ns == first) "" else "$mark$ns"
-        }
-        return other("pid", "4026531836", "-ns") + other("time", "4026531834", "-time")
-    }
+    private fun now() = System.currentTimeMillis() / 1000
 
-    /** When process [pid] started, as text test-temp.mjs reads the same; null once it has gone. */
-    fun startOf(pid: Long): String? {
-        if (System.getProperty("os.name") == "Linux") {
-            // Another pid namespace's /proc (`unshare --pid` without --mount-proc) names other processes: not read, as test-temp.mjs.
-            if (!procIsOurs) return UNKNOWN
-            val stat = try { Files.readString(Path.of("/proc/$pid/stat")) } catch (e: NoSuchFileException) { return null } catch (e: IOException) { return UNKNOWN }
-            // After the command's name, in parentheses, which may hold spaces: field 3 on, so field 22 is the 20th.
-            return stat.substring(stat.lastIndexOf(')') + 2).split(' ').getOrNull(19) ?: UNKNOWN
-        }
-        if (windows) return if (ProcessHandle.of(pid).map { it.isAlive }.orElse(false)) "running" else null
-        val ps = try {
-            ProcessBuilder("ps", "-o", "lstart=", "-p", "$pid").redirectError(ProcessBuilder.Redirect.DISCARD)
-                .also { it.environment()["LC_ALL"] = "C"; it.environment()["TZ"] = "UTC" }.start()
-        } catch (e: IOException) { return UNKNOWN }
-        val out = ps.inputStream.readAllBytes().toString(Charsets.UTF_8).trim()
-        val status = ps.waitFor()
-        return out.ifEmpty { if (status == 1) null else UNKNOWN }
-    }
-
-    private val procIsOurs by lazy {
-        runCatching { Files.readSymbolicLink(Path.of("/proc/self")).toString() == ProcessHandle.current().pid().toString() }.getOrDefault(false)
-    }
-
-    private fun hash(start: String) = MessageDigest.getInstance("SHA-256").digest(start.toByteArray())
-        .joinToString("") { "%02x".format(it) }.take(8)
-
-    /** Whether the run that made folder [name] has gone: its process has, or its id is another process's now. */
-    fun gone(name: String): Boolean {
-        val (pid, start) = run.find(name)?.destructured ?: return false
-        val now = startOf(pid.toLong())
-        return now == null || (now != UNKNOWN && hash(now) != start)
+    /** Whether folder [name] is a run's made more than [MAX_AGE] before now. */
+    fun old(name: String): Boolean {
+        val made = run.find(name)?.groupValues?.get(1)?.toLong() ?: return false
+        return now() - made > MAX_AGE
     }
 
     /** Removes a folder and all in it, a folder closed to its owner too (a test may chmod 000 or 500 one). Never follows a link. */
@@ -220,18 +184,15 @@ object TestTemp {
         }
     }
 
-    /** Removes the folders of runs that have gone. */
-    fun clearGone(parent: Path = parent()) {
+    /** Removes the folders of runs made more than [MAX_AGE] ago: runs killed before they could remove their own. */
+    fun clearOld(parent: Path = parent()) {
         val names = runCatching { Files.list(parent).use { s -> s.map { it.fileName.toString() }.toList() } }.getOrNull() ?: return
-        for (name in names) if (gone(name)) remove(parent.resolve(name))
+        for (name in names) if (old(name)) remove(parent.resolve(name))
     }
 
-    /** Clears runs gone, then makes this run's folder, [kind] naming what runs. */
+    /** Clears old runs' folders, then makes this run's, [kind] naming what runs. */
     fun makeRunFolder(kind: String, parent: Path = parent()): Path {
         val attrs = if (posix) arrayOf(PosixFilePermissions.asFileAttribute(ownerOnly)) else emptyArray()
-        val pid = ProcessHandle.current().pid()
-        // Unnamed, a run still going would look gone to a run that can tell.
-        val own = checkNotNull(startOf(pid)?.takeIf { it != UNKNOWN }) { "can't tell when this process started, so can't name its temp folder" }
         // The parent made if it isn't there (the temp folder too, as test-temp.mjs), and refused unless a folder of this
         // user's, not a link: checked before clearing, so nothing is cleared through a link or in someone else's folder.
         fun ownParent() {
@@ -246,11 +207,11 @@ object TestTemp {
         val letters = "abcdefghijklmnopqrstuvwxyz0123456789"
         val random = SecureRandom()
         while (true) {
-            val name = "$kind-$pid-${hash(own)}-" + (1..6).map { letters[random.nextInt(letters.length)] }.joinToString("")
+            val name = "$kind-${now()}-" + (1..6).map { letters[random.nextInt(letters.length)] }.joinToString("")
             try {
                 // Both throw NoSuchFileException if it was removed just now, so made again.
                 ownParent()
-                if (!cleared) clearGone(parent)
+                if (!cleared) clearOld(parent)
                 cleared = true
                 return Files.createDirectory(parent.resolve(name), *attrs)
             } catch (e: FileAlreadyExistsException) {
@@ -269,12 +230,23 @@ object TestTemp {
     }
 }
 
-/** The service tests' run folder: made as the first Test task starts, removed when the build ends, failed or not. */
+/**
+ * The service tests' run folder: made as the first Test task starts, removed when the build ends (close(): passed, failed
+ * or cancelled), or as the JVM stops on SIGINT or SIGTERM without ending the build (a shutdown hook, --no-daemon's case).
+ */
 abstract class TestTempRoot : BuildService<BuildServiceParameters.None>, AutoCloseable {
-    private val made = lazy { TestTemp.makeRunFolder("gradle") }
+    private var hook: Thread? = null
+    private val made = lazy {
+        TestTemp.makeRunFolder("gradle").also { dir ->
+            hook = Thread { TestTemp.removeRunFolder(dir) }.also { Runtime.getRuntime().addShutdownHook(it) }
+        }
+    }
     val folder: Path get() = made.value
     override fun close() {
-        if (made.isInitialized()) TestTemp.removeRunFolder(made.value)
+        if (!made.isInitialized()) return
+        // Not held past the build, in a daemon that goes on; refused while the JVM is stopping, when the hook runs anyway.
+        hook?.let { runCatching { Runtime.getRuntime().removeShutdownHook(it) } }
+        TestTemp.removeRunFolder(made.value)
     }
 }
 
@@ -294,6 +266,8 @@ tasks.withType<Test> {
         val dir = root.get().folder.toString()
         systemProperty("java.io.tmpdir", dir)
         environment("TMPDIR", dir)
+        // For RunTempFolderTest, which checks test-temp.mjs reads run folders the same.
+        systemProperty("mail.test.runFolder", "${TestTemp.run.pattern}\n${TestTemp.MAX_AGE}")
     }
 }
 
