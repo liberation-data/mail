@@ -369,6 +369,23 @@ describe('the service, live', () => {
     stop()
   })
 
+  it('all that is held is asked for again when whose mail is the person’s changed (#275), and not for another change of an account', async () => {
+    const { f, asked } = fakeFetch({ '/api/threads?place=': () => page(['t1'], null) })
+    await source.loadFromService(f)
+    const listeners: Record<string, (e: unknown) => void> = {}
+    const es = { addEventListener: (k: string, l: (e: unknown) => void) => (listeners[k] = l), close: vi.fn() }
+    const stop = source.connectEvents(f, () => es as unknown as EventSource)
+    const before = asked.length
+    source.setAccountsTold(() => Promise.resolve(false))
+    listeners.accounts!({ data: '{}' })
+    await new Promise(r => setTimeout(r))
+    expect(asked.length).toBe(before)
+    source.setAccountsTold(() => Promise.resolve(true))
+    listeners.accounts!({ data: '{}' })
+    await vi.waitFor(() => expect(asked.slice(before).some(u => u.startsWith('/api/threads?place='))).toBe(true))
+    stop()
+  })
+
   it('mail the service says just arrived has the sound, and nothing else does: not mail changed, nor the pages again after a drop', async () => {
     const { f, asked } = fakeFetch({
       '/api/threads?ids=': url => page(decodeURIComponent(url.split('ids=')[1]!).split(','), null),

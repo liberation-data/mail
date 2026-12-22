@@ -186,9 +186,21 @@ class GmailClient(
             .firstOrNull { it.path("sendAsEmail").asText().equals(email, ignoreCase = true) }
             ?.path("displayName")?.asText(null)?.takeIf { it.isNotBlank() }
 
-    /** Every address Gmail sends as for the account (settings.sendAs, a read): its own and its aliases, lower case. */
-    fun sendAsEmails(): List<String> =
-        get("/settings/sendAs", GmailCall.SEND_AS_LIST, URGENT).path("sendAs").mapNotNull { it.path("sendAsEmail").asText(null)?.lowercase()?.takeIf { e -> '@' in e } }
+    /** Every address Gmail sends as for the account (settings.sendAs, a read): its own and its aliases, lower case; none still to be verified. */
+    fun sendAsEmails(): List<String> = sendAs(URGENT).map { it.first }
+
+    /**
+     * The addresses that are the person's own (#275), as [sendAsEmails], for the sync's thread: without those Gmail is
+     * told not to treat as an alias (`treatAsAlias`), as someone else's that they may send as, who still gets replies.
+     */
+    fun aliases(): List<String> = sendAs(BACKGROUND).filter { it.second }.map { it.first }
+
+    /** Each verified send-as address, lower case, and whether it is the person's own: a `treatAsAlias` left out is false, as JSON from Google may leave a false out. */
+    private fun sendAs(urgent: () -> Boolean): List<Pair<String, Boolean>> =
+        get("/settings/sendAs", GmailCall.SEND_AS_LIST, urgent).path("sendAs").mapNotNull { n ->
+            val email = n.path("sendAsEmail").asText("").trim().lowercase().takeIf { '@' in it && n.path("verificationStatus").asText("accepted") == "accepted" }
+            email?.let { it to (n.path("isPrimary").asBoolean(false) || n.path("treatAsAlias").asBoolean(false)) }
+        }
 
     /**
      * Looks for the message sent as [sendId], with the Message-ID [messageId], among those in Sent since [since] (epoch

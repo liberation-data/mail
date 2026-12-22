@@ -13,6 +13,8 @@ import org.liberationdata.mail.gmail.Mapping
 import org.liberationdata.mail.gmail.OAuthToken
 import org.liberationdata.mail.gmail.Outbox
 import org.liberationdata.mail.gmail.SendRequest
+import org.liberationdata.mail.invites.MadeUpInvites
+import org.liberationdata.mail.store.AttachmentNode
 import org.liberationdata.mail.store.ContentFiles
 import org.liberationdata.mail.store.MailStore
 import java.net.ServerSocket
@@ -41,7 +43,13 @@ class ApiAccountsTest {
     private val accounts = Accounts(
         store, MemorySecrets(), AccountList(dir.resolve("accounts.json")), files, null,
         gmailFor = { GmailClient(OAuthToken(it)) }, signIn = null, sync = false, log = {},
-        outboxFor = { _, _, _ -> Outbox { account, request -> sent += account to request; "sent1" } },
+        outboxFor = { _, _, _ ->
+            object : Outbox {
+                override fun send(account: String, request: SendRequest): String { sent += account to request; return "sent1" }
+                // Someone else's that Ada may send as, among what Gmail sends as for her.
+                override fun addresses(account: String) = super.addresses(account) + if (account == ada) setOf("manager@example.org") else emptySet()
+            }
+        },
     )
     private val ada = Ids.account("ada@example.org")
     private val bob = Ids.account("bob@example.org")
@@ -89,6 +97,41 @@ class ApiAccountsTest {
         @Suppress("UNCHECKED_CAST") val through = call("GET", "/api/threads?place=inbox&limit=1&through=${Ids.thread(ada, "t1")}").second["threads"] as List<Map<String, Any?>>
         assertEquals(threads.map { it["id"] }, through.map { it["id"] })
         assertEquals(200, call("GET", "/api/threads/${Ids.thread(ada, "t1")}").first)
+    }
+
+    @Test
+    fun `an account's aliases are the person's own, in the lists and among guests, but no other account's (#275)`() {
+        AccountList(dir.resolve("accounts.json")).update { all -> all.map { if (it.email == "ada@example.org") it.copy(aliases = listOf("ada.l@example.net")) else it } }
+        assertEquals(listOf("ada@example.org", "bob@example.org", "ada.l@example.net"), call("GET", "/api/threads?place=inbox").second["mine"])
+        @Suppress("UNCHECKED_CAST") val views = call("GET", "/api/accounts").second["accounts"] as List<Map<String, Any?>>
+        assertEquals(listOf(listOf("ada.l@example.net"), emptyList<String>()), views.map { it["aliases"] })
+        fun invite(sendId: String, from: String, to: String) = call("POST", "/api/send", json.writeValueAsString(mapOf(
+            "to" to to, "subject" to "", "text" to "", "html" to "", "sendId" to sendId, "account" to from,
+            "event" to mapOf("summary" to "Planning", "date" to "2026-12-22", "start" to "08:00", "end" to "09:00", "zone" to "Australia/Sydney"),
+        )))
+        val (status, body) = invite("aliases-000000-1", "ada@example.org", "Ada <Ada.L@example.net>")
+        assertEquals(400, status)
+        assertTrue("invite" in body["error"].toString(), body.toString())
+        assertTrue(sent.isEmpty())
+        assertEquals(200, invite("aliases-000000-2", "bob@example.org", "Ada <Ada.L@example.net>").first)
+        assertEquals("bob@example.org", Ids.emailOf(sent.single().first))
+        // Someone else's that Ada may send as is a guest.
+        assertEquals(200, invite("aliases-000000-3", "ada@example.org", "manager@example.org").first)
+    }
+
+    @Test
+    fun `an invitation to an account's alias is answered as the account's, where its provider's sending names no aliases (#275)`() {
+        val mid = Ids.message(ada, "m1")
+        val file = "$mid:a:0"
+        val text = MadeUpInvites.google.toByteArray()
+        store.saveContent(listOf(MailStore.Content(mid, Ids.thread(ada, "t1"), null, listOf(
+            AttachmentNode(file, mid, ada, Ids.thread(ada, "t1"), 1000, "0", null, "invite.ics", "text/calendar", text.size.toLong(), inline = false, listed = true, localPath = files.saveFile(file, text)),
+        ))))
+        @Suppress("UNCHECKED_CAST") fun invite() = call("GET", "/api/invites/${enc(mid)}").second["invite"] as Map<String, Any?>
+        assertEquals(false, invite()["answerable"])
+        AccountList(dir.resolve("accounts.json")).update { all -> all.map { if (it.email == "ada@example.org") it.copy(aliases = listOf("ada.lovelace@example.org")) else it } }
+        assertEquals(true, invite()["answerable"])
+        assertEquals("ada.lovelace@example.org", (invite()["me"] as Map<*, *>)["email"])
     }
 
     @Test
