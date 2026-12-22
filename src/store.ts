@@ -15,6 +15,8 @@ interface Step {
   readonly label: string
   /** Each step keeps only the threads it changed, as they were, so undoing it leaves later quiet changes (markRead) alone. */
   readonly before: readonly Thread[]
+  /** The same threads as the step left them, by id: what Undo sends is the way back from here ([undo]). None on a `revert` step. */
+  readonly after?: ReadonlyMap<string, Thread>
   /** The step is itself about read state. */
   readonly unread: boolean
   /** A step that changes how threads are grouped (Move to a new conversation), or none (a draft deleted), takes itself back: no `before` to put back. */
@@ -121,6 +123,8 @@ export const onChangeFailed = (l: (message: string) => void) => {
  * the last is answered.
  */
 const inFlight = new Map<string, Promise<void>>()
+/** States of a thread that a change was to bring and that couldn't be saved: Undo has nothing to take back there. */
+const unsaved = new WeakSet<Thread>()
 
 /**
  * What changed from one state of a thread to another, as Gmail keeps it. Quiet only when it changed within the Inbox:
@@ -145,14 +149,14 @@ export function diff(from: Thread, to: Thread): Change {
  * change before (see `inFlight`). Those that fail are put back as they were, in what the change touched and still
  * shows (a later change stays), and the failure said. A thread whose step changed nothing in Gmail is settled at once.
  * One the service couldn't make for want of the keyring (`waits`) stays as it is here, and is asked again once that is
- * open: reading a message with the keyring locked still marks it read.
+ * open: reading a message with the keyring locked still marks it read. [change]: what to send, where that isn't only
+ * the difference between the two (Undo).
  */
-function save(steps: readonly { readonly from: Thread; readonly to: Thread }[]) {
+function save(steps: readonly { readonly from: Thread; readonly to: Thread; readonly change?: Change }[]) {
   const send = sink
   if (!send) return
   const groups = new Map<string, { change: Change; from: Thread[]; to: Map<string, Thread> }>()
-  for (const { from, to } of steps) {
-    const change = diff(from, to)
+  for (const { from, to, change = diff(from, to) } of steps) {
     if (Object.keys(change).length === 0) {
       if (!inFlight.has(from.id)) touched.delete(from.id)
       continue
@@ -178,6 +182,10 @@ function save(steps: readonly { readonly from: Thread; readonly to: Thread }[]) 
       .catch(() => ids.map(id => ({ id, error: 'Mail couldn’t reach its service.' })))
       .then(failed => {
         if (failed.length > 0) {
+          for (const f of failed) {
+            const t = to.get(f.id)
+            if (t) unsaved.add(t)
+          }
           const back = new Map(from.filter(t => failed.some(f => f.id === t.id)).map(t => [t.id, t]))
           const restore = (t: Thread): Thread => {
             const b = back.get(t.id)
@@ -285,7 +293,7 @@ function change(label: string, ids: readonly string[], patch: (t: Thread) => Thr
   set({
     threads: state.threads.map(t => after.get(t.id) ?? t),
     // At most 50 steps: the oldest goes.
-    undo: [...state.undo.slice(-49), { label, before, unread }],
+    undo: [...state.undo.slice(-49), { label, before, after, unread }],
   })
   save(before.map(from => ({ from, to: after.get(from.id)! })))
   return label
@@ -309,8 +317,22 @@ export const undo = (): string | null => {
   const now = state.threads
   set({ threads: now.map(restore), undo: state.undo.slice(0, -1) })
   for (const t of last.before) touched.add(t.id)
-  // Taken back in Gmail too: each thread from how it is to how it was.
-  save(now.filter(t => last.before.some(b => b.id === t.id)).map(t => ({ from: t, to: restore(t) })))
+  // Taken back in Gmail too: each thread from how it is to how it was, and always the reverse of what the step sent,
+  // whatever is shown by now: sent mail marked unread is never shown so on an IMAP or Outlook account, yet its server
+  // has it unread (#333). Not where the step couldn't be saved: there is nothing to take back.
+  save(
+    last.before.flatMap(b => {
+      const t = now.find(x => x.id === b.id)
+      if (!t) return []
+      const to = restore(t)
+      const made = last.after?.get(b.id)
+      const { mailbox, ...back }: Change = made && !unsaved.has(made) ? diff(made, b) : {}
+      // Out of the Trash to Sent or Drafts goes as Archive ([diff]): not once a reply has come to the Inbox since, which
+      // that would archive.
+      const archivesReply = t.mailbox === 'inbox' && mailbox === 'archive' && b.mailbox !== 'archive'
+      return [{ from: t, to, change: { ...diff(t, to), ...back, ...(mailbox && !archivesReply ? { mailbox } : {}) } }]
+    }),
+  )
   return last.label
 }
 
