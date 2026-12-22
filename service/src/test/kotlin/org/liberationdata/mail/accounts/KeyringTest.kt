@@ -1,5 +1,6 @@
 package org.liberationdata.mail.accounts
 
+import org.liberationdata.mail.aside
 import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.liberationdata.mail.gmail.Ids
 import java.nio.file.Files
@@ -93,7 +94,7 @@ class KeyringTest {
         val keyring = keyring()
         keyring.openSoon { true }
         until("never asked") { fake.asked.get() == 1 }
-        val presses = (1..5).map { CompletableFuture.supplyAsync { keyring.ask() } }
+        val presses = (1..5).map { aside { keyring.ask() } }
         // While the question is up: the presses wait for it.
         Thread.sleep(1000)
         assertEquals(1, fake.asked.get())

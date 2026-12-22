@@ -312,6 +312,8 @@ class ApiServer(
     /** How long an events stream stays quiet before a keep-alive comment, and how long it gathers a burst. */
     private val heartbeatMillis: Long = 25_000,
     private val coalesceMillis: Long = 300,
+    /** How a burst is gathered: [coalesceMillis] slept. Tests wait instead until their whole burst is in. */
+    private val gather: (millis: Long) -> Unit = { Thread.sleep(it) },
     /** Sends mail; null when this service has no Gmail (no sync). */
     private val outbox: Outbox? = null,
     /** The Mail app's secret for this run, which every write must carry; null: no writes. */
@@ -1446,7 +1448,7 @@ class ApiServer(
                     write(": ping\n\n")
                     continue
                 }
-                if (coalesceMillis > 0) Thread.sleep(coalesceMillis)
+                if (coalesceMillis > 0) gather(coalesceMillis)
                 val burst = mutableListOf(first)
                 queue.drainTo(burst)
                 val byKind = burst.groupBy({ it.first }, { it.second }).mapValuesTo(mutableMapOf()) { (_, v) -> v.flatten().toSortedSet() }
