@@ -31,6 +31,8 @@ export const PAGE = 100
 interface PersonJson {
   readonly email: string
   readonly name: string | null
+  /** What the message itself calls them, in its To or Cc: none when it gives the address alone, or it isn't known yet. */
+  readonly given?: string
 }
 interface AttachmentJson {
   readonly id: string
@@ -170,11 +172,8 @@ export function toAttachment(a: AttachmentJson): Attachment {
   }
 }
 
-/**
- * Someone it went to, by address alone: the service keeps no names from To and Cc, and gives the last one seen for the
- * address in any mail, which may be what someone else calls them.
- */
-const address = (p: PersonJson): Named => ({ email: p.email })
+/** Someone it went to, as the message calls them: never by the last name seen for the address, which may be what someone else does. */
+const recipient = (p: PersonJson): Named => named({ email: p.email, name: p.given ?? null })
 /** The sender as the message's header has them, the name as it may be shown. */
 const named = (p: PersonJson): Named => {
   const name = shownName(p.name ?? '').trim()
@@ -210,7 +209,7 @@ export function toThreads(pages: readonly ThreadsJson[]): { threads: Thread[]; p
       if (seen.has(t.id) || !MAILBOXES.includes(t.mailbox as MailboxId)) continue
       seen.add(t.id)
       const at = (iso: string | null) => iso ?? t.latest.at ?? new Date(0).toISOString()
-      // The list names the first recipient of a sent message: give one even when the header had none.
+      // The list names the first recipient of a sent message: give one even when the header had none (`toNobody`).
       // `to` is everyone it went to, To and Cc together (as replies and lists use it); `cc` says which were Cc.
       const message = (id: string, from: PersonJson | null, to: readonly PersonJson[], when: string | null, body: string | null, files?: readonly AttachmentJson[], messageId?: string | null, copied: readonly PersonJson[] = [], picture?: string | null, answerTo?: readonly PersonJson[]): Message => {
         const cc = copied.map(idOf)
@@ -218,11 +217,11 @@ export function toThreads(pages: readonly ThreadsJson[]): { threads: Thread[]; p
         const ids = [...new Set([...to.map(idOf), ...cc])]
         const attachments = files?.length ? files.map(toAttachment) : undefined
         const fromName = shownName(from?.name ?? '').trim() || undefined
-        const header = { ...(from ? { from: named(from) } : {}), to: to.map(address), cc: copied.map(address) }
+        const header = { ...(from ? { from: named(from) } : {}), to: to.map(recipient), cc: copied.map(recipient) }
         return { id, header, from: idOf(from), ...(fromName ? { fromName } : {}), to: ids.length ? ids : [ME], ...(cc.length ? { cc } : {}), ...(replyTo ? { replyTo } : {}), at: at(when), body: body ?? '', loaded: false, ...(attachments ? { attachments } : {}), ...(messageId ? { messageId } : {}), ...(picture && /^[0-9a-f]{64}$/.test(picture) ? { picture: senderPictureUrl(picture) } : {}) }
       }
       const messages: Message[] = t.messages.length
-        ? t.messages.map(m => ({ ...message(m.id, m.from, m.to, m.at, m.snippet, m.attachments, m.messageId, m.cc, m.picture, m.replyTo), ...(typeof m.first === 'boolean' ? { first: m.first } : {}), ...(m.draft === true ? { draft: true, written: { subject: m.subject ?? '', to: addresses(m.to), cc: addresses(m.cc), ...(m.answers ? { answers: m.answers } : {}) } } : {}) }))
+        ? t.messages.map(m => ({ ...message(m.id, m.from, m.to, m.at, m.snippet, m.attachments, m.messageId, m.cc, m.picture, m.replyTo), ...(m.from && !m.to.length && !m.cc?.length ? { toNobody: true as const } : {}), ...(typeof m.first === 'boolean' ? { first: m.first } : {}), ...(m.draft === true ? { draft: true, written: { subject: m.subject ?? '', to: addresses(m.to), cc: addresses(m.cc), ...(m.answers ? { answers: m.answers } : {}) } } : {}) }))
         : [message(t.latest.id ?? `${t.id}:latest`, t.latest.from, t.latest.to, t.latest.at, t.latest.snippet)]
       const also = [...(t.inSent && t.mailbox !== 'sent' ? ['sent' as const] : []), ...(t.inDrafts && t.mailbox !== 'drafts' ? ['drafts' as const] : [])]
       threads.push({

@@ -186,7 +186,13 @@ import java.util.concurrent.TimeUnit
  * can't know the secret. A service started without a secret sends nothing.
  */
 
-data class PersonJson(val email: String, val name: String?)
+/** Someone, by the name last seen for their address in any mail; [given], what this message itself calls them, where that is known. */
+data class PersonJson(
+    val email: String,
+    val name: String?,
+    @get:com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    val given: String? = null,
+)
 /**
  * A file: `local` when it is on this computer; `thumb` when it has a thumbnail (GET …/thumb); `kind` what it is
  * ([FileKind]: photo, pdf, text or file), which the app shows it as.
@@ -1243,6 +1249,8 @@ class ApiServer(
             messages.values.flatten().flatMap { it.toEmails.orEmpty() + it.ccEmails.orEmpty() + listOfNotNull(it.fromEmail) }
         val people = store.people(emails.toSet())
         fun person(email: String?, name: String? = null): PersonJson? = email?.let { PersonJson(it, name ?: people[it]?.name) }
+        fun recipients(emails: List<String>?, names: List<String>?) =
+            emails.orEmpty().mapIndexed { i, email -> PersonJson(email, people[email]?.name, names?.getOrNull(i)?.ifEmpty { null }) }
         val shown = threads.associate { t ->
             val all = messages[t.id].orEmpty().filter { shownIn(it, t) }
             val newest = all.takeLast(perThread)
@@ -1272,7 +1280,7 @@ class ApiServer(
                 latest = LatestJson(t.latestMessageId, person(t.latestFromEmail, t.latestFromName), t.latestToEmails.orEmpty().mapNotNull { person(it) }, iso(t.lastAt), t.latestSnippet),
                 messages = ms.map { m ->
                     MessageJson(
-                        m.id, person(m.fromEmail, m.fromName), m.toEmails.orEmpty().mapNotNull { person(it) }, m.ccEmails.orEmpty().mapNotNull { person(it) },
+                        m.id, person(m.fromEmail, m.fromName), recipients(m.toEmails, m.toNames), recipients(m.ccEmails, m.ccNames),
                         iso(m.at), m.snippet, m.subject, m.hasAttachments == true,
                         attachments = atts[m.id].orEmpty().filter { it.listed == true }.map(::attachmentJson),
                         bodyFetched = m.bodyFetched == true,

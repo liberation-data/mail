@@ -1133,6 +1133,31 @@ class MailStore(private val file: Path) : AutoCloseable {
         }
     }
 
+    /** A message whose To and Cc names aren't stored ([MessageNode.toNames]): its ids, and the addresses it went to. */
+    data class Unnamed(val id: String, val providerId: String, val to: List<String>, val cc: List<String>)
+
+    /** The newest [limit] fetched messages of [account] stored before Mail kept what each calls those it went to. */
+    fun unnamed(account: String, limit: Int): List<Unnamed> = pm.query(
+        QuerySpecification.withStatement(UNNAMED).bind(mapOf("a" to account, "limit" to limit)).transform(Map::class.java),
+    ).map { r ->
+        fun list(k: String) = (r[k] as? Collection<*>).orEmpty().map { it.toString() }
+        Unnamed(r["id"] as String, r["p"] as String, list("t"), list("c"))
+    }
+
+    /**
+     * Stores what each of [named] calls those it went to: its To names, then its Cc names. Sets only those, on messages
+     * still held as they were: one moved meanwhile has another provider id, and is asked for again under it.
+     */
+    fun saveNames(named: List<Triple<Unnamed, List<String>, List<String>>>) {
+        if (named.isEmpty()) return
+        transaction {
+            exec(
+                "UNWIND \$rows AS r MATCH (m:Message {id: r.m}) WHERE m.providerId = r.p SET m.toNames = r.t, m.ccNames = r.c",
+                mapOf("rows" to named.map { (m, to, cc) -> mapOf("m" to m.id, "p" to m.providerId, "t" to to, "c" to cc) }),
+            )
+        }
+    }
+
     // ---- splitting a conversation ------------------------------------------------------------------------------
 
     /** What [splitOff] did: the split made and the threads it changed, or why it made none, in words. */
@@ -2028,6 +2053,11 @@ class MailStore(private val file: Path) : AutoCloseable {
         /** Keyed messages with their threading headers read and no In-Reply-To: those a subject may join ([joinStoredSubjects]). */
         internal const val STORED_UNTHREADED =
             "MATCH (m:Message) WHERE m.account = \$a AND m.subjectKey IS NOT NULL AND m.idsRead = true AND m.inReplyTo IS NULL RETURN m.id"
+
+        /** Fetched messages with no names kept for their To and Cc, newest first ([unnamed]). */
+        internal const val UNNAMED =
+            "MATCH (m:Message) WHERE m.account = \$a AND m.fetched = true AND m.toNames IS NULL " +
+                "RETURN {id: m.id, p: m.providerId, t: m.toEmails, c: m.ccEmails} ORDER BY m.at DESC LIMIT \$limit"
 
         /** The threads of each conversation in `$ids` that another thread names: `{a: conversation, b: thread}`. */
         internal const val MEMBERS_BY_CONVERSATION = "UNWIND \$ids AS id MATCH (t:Thread {conversation: id}) RETURN {a: id, b: t.id}"

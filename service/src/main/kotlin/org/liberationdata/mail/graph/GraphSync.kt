@@ -13,6 +13,7 @@ import org.liberationdata.mail.store.MailStore
 import org.liberationdata.mail.sync.ForgetMessages
 import org.liberationdata.mail.sync.Looks
 import org.liberationdata.mail.sync.MailSync
+import org.liberationdata.mail.sync.NamesAgain
 import org.liberationdata.mail.sync.Progress
 import org.liberationdata.mail.sync.SyncStoppedException
 import org.liberationdata.mail.sync.deleteMessages
@@ -60,9 +61,12 @@ class GraphSync(
     private val arrived: (List<ParsedMessage>) -> Unit = {},
     /** How many of the Inbox's newest messages a look during a first listing asks for. */
     private val lookSize: Int = 50,
+    /** The most messages one round asks for again for the names in their To and Cc ([NamesAgain]), each by itself. */
+    namesPerRound: Int = 200,
 ) : MailSync {
     override val progress = Progress()
     override val account: String = Ids.account(email, "microsoft")
+    private val names = NamesAgain(store, namesPerRound, batchSize = 20, log)
 
     override val silentSince: Long? get() = graph.silentSince
 
@@ -135,6 +139,19 @@ class GraphSync(
                 firstSyncFinishedAt = acct.firstSyncFinishedAt ?: if (complete) clock() else null,
             )
             write { store.saveAccount(acct) }
+            names.read(account, { write(it) }, looks) { unnamed ->
+                unnamed.mapNotNull { m ->
+                    check()
+                    val n = try {
+                        graph.recipients(m.providerId)
+                    } catch (e: GraphException) {
+                        // Refused for good, as Gmail's 400 is.
+                        if (e.status != 400) throw e
+                        null
+                    }
+                    n?.let { m.providerId to recipients(it) }
+                }.toMap()
+            }
         } catch (e: SyncStoppedException) {
             throw e
         } catch (e: Exception) {
@@ -387,8 +404,7 @@ class GraphSync(
             val sent = n.path("sentDateTime").asText(null)?.let { runCatching { Instant.parse(it) }.getOrNull() } ?: received
             val headers = buildMap {
                 address(n.path("from"))?.let { put("from", it) }
-                addresses(n.path("toRecipients"))?.let { put("to", it) }
-                addresses(n.path("ccRecipients"))?.let { put("cc", it) }
+                putAll(recipients(n))
                 addresses(n.path("replyTo"))?.let { put("reply-to", it) }
                 n.path("subject").asText(null)?.let { put("subject", it.replace(Regex("[\r\n]+"), " ")) }
                 sent?.let { put("date", RFC_1123.format(it)) }
@@ -405,6 +421,12 @@ class GraphSync(
                 mimeType = if (n.path("hasAttachments").asBoolean(false)) "multipart/mixed" else null,
                 headers = headers,
             )
+        }
+
+        /** Whom message [n] went to, as its To and Cc headers. */
+        private fun recipients(n: JsonNode): Map<String, String> = buildMap {
+            addresses(n.path("toRecipients"))?.let { put("to", it) }
+            addresses(n.path("ccRecipients"))?.let { put("cc", it) }
         }
 
         private fun addresses(list: JsonNode): String? = list.mapNotNull(::address).ifEmpty { null }?.joinToString(", ")
