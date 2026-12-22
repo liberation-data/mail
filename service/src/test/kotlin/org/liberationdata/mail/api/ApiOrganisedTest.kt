@@ -242,6 +242,23 @@ class ApiOrganisedTest {
         }
     }
 
+    @Test
+    fun `stopped while the pass at start still waits for the first pages, it stops at once and the pass never comes (#310)`() {
+        val sendId = "stops-00000000-1"
+        assertEquals(200, invite(sendId).first)
+        val eventId = OrganisedEventNode.idOf(acct, "$sendId@example.org")
+        message("r1", 2_000_000_100_000, "sushila.rao@example.com", reply("$sendId@example.org", "sushila.rao@example.com" to "ACCEPTED"), tell = false)
+        val restarted = ApiServer(store, null, ServerSocket(0).use { it.localPort }, files = files, secret = secret, firstPages = FirstPages(fallbackMillis = 60_000))
+        restarted.start()
+        Thread.sleep(300)
+        val began = System.nanoTime()
+        restarted.stop()
+        assertTrue(System.nanoTime() - began < TimeUnit.SECONDS.toNanos(5), "stop waited for the first pages")
+        assertTrue(Thread.getAllStackTraces().keys.none { it.name == "guest-replies-start" && it.isAlive })
+        Thread.sleep(300)
+        assertEquals(listOf(null, null), Organised(store, { null }).guests(store.organisedEvent(eventId)!!).map { it.answer })
+    }
+
     @Suppress("UNCHECKED_CAST")
     @Test
     fun `a guest who passes it on isn't counted, nor is the one they passed it to, and the banners say so (#244)`() {

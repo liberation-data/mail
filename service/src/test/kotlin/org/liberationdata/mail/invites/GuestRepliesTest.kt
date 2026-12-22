@@ -397,4 +397,55 @@ class GuestRepliesTest {
         assertEquals(listOf("accepted", null), answers(acct))
         assertEquals("kai@example.com", guests(acct)[0].delegate?.email)
     }
+
+    /** A file fetch that doesn't heed the interrupt (a blocking socket read): it goes on until [release] opens. */
+    private fun deaf(release: java.util.concurrent.CountDownLatch, opened: java.util.concurrent.CountDownLatch): (AttachmentNode) -> java.nio.file.Path? = {
+        opened.countDown()
+        while (true) {
+            try {
+                release.await()
+                break
+            } catch (_: InterruptedException) {
+            }
+        }
+        null
+    }
+
+    @Test
+    fun `closing waits for a pass under way, so nothing reads the store after it (#310)`() {
+        val acct = account()
+        event(acct)
+        stored(acct, "r1", sentAt + 60_000, "sushila.rao@example.com", reply(attendee("sushila.rao@example.com", "ACCEPTED")), onDisk = false)
+        val release = java.util.concurrent.CountDownLatch(1)
+        val opened = java.util.concurrent.CountDownLatch(1)
+        val replies = GuestReplies(store, Organised(store, { null }), open = deaf(release, opened), log = {})
+        replies.soon(acct)
+        assertTrue(opened.await(10, java.util.concurrent.TimeUnit.SECONDS))
+        Thread { Thread.sleep(500); release.countDown() }.start()
+        replies.close()
+        assertEquals(1, replies.passes)
+    }
+
+    @Test
+    fun `closing waits for a pass that won't end only so long, and says so (#310)`() {
+        val acct = account()
+        event(acct)
+        stored(acct, "r1", sentAt + 60_000, "sushila.rao@example.com", reply(attendee("sushila.rao@example.com", "ACCEPTED")), onDisk = false)
+        val release = java.util.concurrent.CountDownLatch(1)
+        val opened = java.util.concurrent.CountDownLatch(1)
+        val logged = Collections.synchronizedList(mutableListOf<String>())
+        val replies = GuestReplies(store, Organised(store, { null }), open = deaf(release, opened), log = { logged += it }, closingMillis = 300)
+        try {
+            replies.soon(acct)
+            assertTrue(opened.await(10, java.util.concurrent.TimeUnit.SECONDS))
+            val began = System.nanoTime()
+            replies.close()
+            assertTrue(System.nanoTime() - began < 5_000_000_000L)
+            assertEquals(0, replies.passes)
+            assertEquals(listOf("Guests' replies: a pass still under way after 0.3 s, not waited for"), logged.toList())
+        } finally {
+            release.countDown()
+            waitFor { replies.passes == 1 }
+        }
+    }
 }

@@ -35,9 +35,12 @@ export function authorityFile(cookie) {
   return Buffer.concat([family, ...field(Buffer.alloc(0)), ...field(Buffer.alloc(0)), ...field(Buffer.from('MIT-MAGIC-COOKIE-1')), ...field(cookie)])
 }
 
-/** Starts Xvfb with these arguments; resolves its display number once it takes connections. */
+/**
+ * Starts Xvfb with these arguments; resolves its display number once it takes connections. Through setpriv
+ * (util-linux), so Xvfb is stopped as this script goes however it goes: killed (SIGKILL, a test's timeout) included.
+ */
 function startXvfb(args, auth) {
-  const xvfb = spawn('Xvfb', ['-displayfd', '3', '-nolisten', 'tcp', '-auth', auth, ...args], { stdio: ['ignore', 'ignore', 'pipe', 'pipe'] })
+  const xvfb = spawn('setpriv', ['--pdeathsig', 'TERM', '--', 'Xvfb', '-displayfd', '3', '-nolisten', 'tcp', '-auth', auth, ...args], { stdio: ['ignore', 'ignore', 'pipe', 'pipe'] })
   let said = ''
   let errors = ''
   xvfb.stderr.on('data', d => (errors += d))

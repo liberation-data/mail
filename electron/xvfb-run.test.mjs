@@ -61,6 +61,28 @@ describe.skipIf(!canRun)('a command on an Xvfb screen of its own', () => {
     expect(r).toMatchObject({ code: 7, connected: true })
   }, 60000)
 
+  it('stops its Xvfb when it is killed itself, as a test that times out kills it', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'mail-xvfb-run-'))
+    temps.push(dir)
+    const said = join(dir, 'said.json')
+    // A command that never ends: says its display and pid, then waits.
+    writeFileSync(join(dir, 'stays.cjs'), `require('fs').writeFileSync(${JSON.stringify(said)}, JSON.stringify({ display: process.env.DISPLAY, pid: process.pid })); setInterval(() => {}, 1000)`)
+    const wrapper = spawn(process.execPath, [XVFB_RUN, process.execPath, join(dir, 'stays.cjs')], { stdio: 'ignore' })
+    const until = async (what, ms = 20000) => {
+      for (const end = Date.now() + ms; !what(); await new Promise(r => setTimeout(r, 50))) if (Date.now() > end) throw new Error('timed out')
+    }
+    await until(() => existsSync(said))
+    const { display, pid } = JSON.parse(readFileSync(said, 'utf8'))
+    try {
+      const socket = `/tmp/.X11-unix/X${display.slice(1)}`
+      expect(existsSync(socket)).toBe(true)
+      wrapper.kill('SIGKILL')
+      await until(() => !existsSync(socket))
+    } finally {
+      try { process.kill(pid, 'SIGKILL') } catch { /* gone with its screen */ }
+    }
+  }, 60000)
+
   it('writes a cookie any display matches, for Xvfb and the command alike', () => {
     const cookie = Buffer.alloc(16, 0xab)
     const file = authorityFile(cookie)
