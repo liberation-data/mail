@@ -304,6 +304,23 @@ class ThumbsTest {
     }
 
     @Test
+    fun `the backlog passes over files deleted or tried after its list was read`() {
+        val newest = attachment("m1", 3000, "newest.jpg", "image/jpeg", Samples.picture(300, 200))
+        val tried = attachment("m2", 2000, "tried.jpg", "image/jpeg", Samples.picture(300, 200))
+        val oldest = attachment("m3", 1000, "oldest.jpg", "image/jpeg", Samples.picture(300, 200))
+        // Asked first once the list is read: the newest's message deleted, the next one tried meanwhile.
+        var asked = false
+        val stop = {
+            if (!asked) { asked = true; store.deleteMessages(listOf(Ids.message(acct, "m1"))); store.markNoThumb(tried) }
+            false
+        }
+        assertEquals(1, Thumbs(store, files).backlog(stop = stop, batch = 1, pauseMillis = 0))
+        assertNull(store.attachment(newest))
+        assertNull(store.attachment(tried)!!.thumbPath)
+        assertNotNull(store.attachment(oldest)!!.thumbPath)
+    }
+
+    @Test
     fun `an account signed out takes its thumbnails with it`() {
         val photo = attachment("m1", 1000, "photo.jpg", "image/jpeg", Samples.picture(300, 200))
         Thumbs(store, files).backlog(pauseMillis = 0)
