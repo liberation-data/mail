@@ -16,9 +16,9 @@
 import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import assert from 'node:assert/strict'
+import { e2eFolder } from './test-temp.mjs'
 
 const require = createRequire(import.meta.url)
 const svc = require('./service.cjs')
@@ -148,7 +148,7 @@ export async function pageDies() {
   // Under xvfb-run, so never on the person's screen; and closing the window quits here, as it doesn't on a Mac.
   if (process.platform !== 'linux') throw new Error('e2e-page-dies.mjs runs on Linux only')
   if (spawnSync('which', ['xvfb-run']).status !== 0) throw new Error('xvfb-run is needed, so no window opens on the screen')
-  const dir = mkdtempSync(join(process.env.MAIL_E2E_DIR || tmpdir(), 'mail-e2e-'))
+  const dir = mkdtempSync(join(e2eFolder(), 'mail-e2e-'))
   const port = await svc.freePort()
   const command = join(dir, 'mail-service')
   writeFileSync(command, `import(${JSON.stringify(join(import.meta.dirname, 'e2e-service.mjs'))})\n`)

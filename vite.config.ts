@@ -1,3 +1,4 @@
+/// <reference types="vitest/config" />
 import { readFileSync } from 'node:fs'
 import react from '@vitejs/plugin-react'
 import { defineConfig, loadEnv } from 'vite'
@@ -19,6 +20,10 @@ export default defineConfig(({ mode }) => {
         transformIndexHtml: () => [{ tag: 'script', children: colorSchemeScript('system'), injectTo: 'head-prepend' }],
       },
     ],
+    test: {
+      // One temp folder for the run, removed when it ends, a killed run's by the next (#305): electron/test-temp.mjs.
+      globalSetup: ['./electron/test-temp.mjs'],
+    },
     build: {
       // Mail's page, and the desktop app's splash while the Mail service starts (start.tsx, #51, #57).
       rolldownOptions: { input: { main: 'index.html', start: 'start.html' } },
