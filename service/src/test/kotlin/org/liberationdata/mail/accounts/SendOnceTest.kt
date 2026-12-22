@@ -24,9 +24,13 @@ import org.liberationdata.mail.imap.ImapSettings
 import org.liberationdata.mail.imap.Presets
 import org.liberationdata.mail.imap.Security
 import org.liberationdata.mail.store.AccountNode
+import org.liberationdata.mail.store.AttachmentNode
+import org.liberationdata.mail.store.BodyNode
 import org.liberationdata.mail.store.ContentFiles
+import org.liberationdata.mail.store.DraftNode
 import org.liberationdata.mail.store.DraftTombstoneNode
 import org.liberationdata.mail.store.MailStore
+import org.liberationdata.mail.store.Place
 import org.liberationdata.mail.store.SendNode
 import java.net.InetSocketAddress
 import java.net.ServerSocket
@@ -857,6 +861,44 @@ class SendOnceTest {
             if (withFile) assertEquals(emptyList(), mail.filesLeft(attached))
             assertEquals(1, taken.size)
         }
+    }
+
+    @Test
+    fun `iCloud - a draft made elsewhere with a file, taken over and sent with the disk full, goes from there, and its copy in Sent is made once there is room (#145)`() {
+        val mail = Service(home(), imap(Presets.ICLOUD, smtp(files = false)), null)
+        val made = MimeMessage(Session.getInstance(Properties()), ("Message-ID: <made-1@example.org>\r\nFrom: $email\r\nTo: tess@example.com\r\nSubject: Lunch\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n" +
+            "--b\r\nContent-Type: text/plain\r\n\r\nFriday works.\r\n--b\r\nContent-Type: text/plain; name=plan.txt\r\nContent-Disposition: attachment; filename=plan.txt\r\n\r\nmade-up\r\n--b--\r\n").byteInputStream())
+        mailboxes.getFolder(user, "Drafts").appendMessage(made, Flags(Flags.Flag.DRAFT), Date())
+        mail.round()
+        val m = mail.store.threads(mail.entry.id, Place.DRAFTS, 10, null).single().let { mail.store.messagesOf(listOf(it.id)).single() }
+        // Read, as it is to be opened in Compose.
+        mail.store.saveContent(listOf(MailStore.Content(m.id, m.threadId, BodyNode(m.id, m.threadId, mail.entry.id, 1000, m.subject, "ada", "Friday works.", true),
+            listOf(AttachmentNode(id = "${m.id}:1", messageId = m.id, threadId = m.threadId, account = mail.entry.id, name = "plan.txt", mimeType = "text/plain", size = 7, inline = false, listed = true)))))
+        attached = listOf(mail.attach("plan.txt", "made-up".toByteArray()))
+        assertEquals(200, mail.call("PUT", "/api/drafts/$draftId", mapOf("id" to draftId, "rev" to 1, "account" to email, "kind" to "new", "route" to "new", "to" to "tess@example.com", "subject" to "Lunch",
+            "html" to "<p>Friday works.</p>", "attachments" to attached, "sendId" to sendId, "open" to true, "server" to m.id, "serverFiles" to true)).first)
+        mail.copyDrafts()
+        assertEquals(DraftNode.TAKEN, mail.store.draft(draftId)?.adopted)
+        // On connections of its own: the open ones would outlast the password.
+        mail.accounts.startAll()
+        at[Moment.HANDED_OVER] = { diskFull(mail.home, true) }
+        at[Moment.TAKEN] = { green.managers.userManager.getUser(email).setPassword("gone") }
+        assertEquals(200, mail.send().first)
+        green.managers.userManager.getUser(email).setPassword("made-up-app-password")
+        assertTrue(inSent().isEmpty())
+        mail.accounts.startAll()
+        mail.copyDrafts()
+        assertTrue(inDrafts().isEmpty(), "another device would show it ready to send")
+        assertTrue(mail.drafts.isEmpty())
+        diskFull(mail.home, false)
+        repeat(2) { mail.round(); mail.copyDrafts() }
+        assertEquals(listOf("plan.txt" to "made-up".toByteArray().toList()), filesIn(inSent().single()))
+        assertTrue(mail.drafts.isEmpty())
+        assertTrue(inDrafts().isEmpty())
+        assertTrue(mail.store.threads(mail.entry.id, Place.DRAFTS, 10, null).isEmpty())
+        assertEquals(DraftTombstoneNode.SENT, mail.store.draftTombstone(draftId)?.reason)
+        assertEquals(emptyList(), mail.filesLeft(attached))
+        assertEquals(1, taken.size)
     }
 
     @Test
