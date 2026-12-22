@@ -95,7 +95,7 @@ export interface ThreadJson {
 }
 export interface ThreadsJson {
   readonly me: string | null
-  /** Every signed-in account's address: each is "me". */
+  /** Every signed-in account's address, and their aliases (#275): each is "me". */
   readonly mine?: readonly string[]
   readonly threads: readonly ThreadJson[]
   /** Where the next page starts, the service's to make: only handed back (`before`). Null: no more. */
@@ -131,7 +131,7 @@ const hueOf = (email: string): number => [...email].reduce((h, c) => (h * 31 + c
 
 /** The account's own address, from the first page that named it. */
 let me: string | null = null
-/** Every signed-in account's address, as the service last said: mail from any of them is from ME. */
+/** Every signed-in account's address and its aliases, as the service last said: mail from any of them is from ME. */
 let mine: ReadonlySet<string> = new Set()
 
 /** "48 KB", "1.2 MB". */

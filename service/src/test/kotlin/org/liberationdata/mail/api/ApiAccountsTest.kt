@@ -41,7 +41,13 @@ class ApiAccountsTest {
     private val accounts = Accounts(
         store, MemorySecrets(), AccountList(dir.resolve("accounts.json")), files, null,
         gmailFor = { GmailClient(OAuthToken(it)) }, signIn = null, sync = false, log = {},
-        outboxFor = { _, _, _ -> Outbox { account, request -> sent += account to request; "sent1" } },
+        outboxFor = { _, _, _ ->
+            object : Outbox {
+                override fun send(account: String, request: SendRequest): String { sent += account to request; return "sent1" }
+                // Someone else's that Ada may send as, among what Gmail sends as for her.
+                override fun addresses(account: String) = super.addresses(account) + if (account == ada) setOf("manager@example.org") else emptySet()
+            }
+        },
     )
     private val ada = Ids.account("ada@example.org")
     private val bob = Ids.account("bob@example.org")
@@ -107,6 +113,8 @@ class ApiAccountsTest {
         assertTrue(sent.isEmpty())
         assertEquals(200, invite("aliases-000000-2", "bob@example.org", "Ada <Ada.L@example.net>").first)
         assertEquals("bob@example.org", Ids.emailOf(sent.single().first))
+        // Someone else's that Ada may send as is a guest.
+        assertEquals(200, invite("aliases-000000-3", "ada@example.org", "manager@example.org").first)
     }
 
     @Test

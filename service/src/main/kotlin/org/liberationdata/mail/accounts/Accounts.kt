@@ -158,10 +158,12 @@ class AccountRun(
     internal val idle: ImapIdle? = null,
     /**
      * Run on the sync's thread after each round that worked. Gmail's: senders' pictures looked up
-     * ([SenderPictures.refresh]); an IMAP account's mail never has a DMARC domain to look one up for
+     * ([SenderPictures.refresh]), after its aliases, as a Microsoft account's ([Accounts.learnAliases]); an IMAP account's mail never has a DMARC domain to look one up for
      * ([org.liberationdata.mail.store.MessageNode.dmarcDomain]). An IMAP account's: copies in Sent left unmade ([ImapOutbox.fileWaiting]).
      */
     internal val afterSync: ((stop: () -> Boolean) -> Unit)? = null,
+    /** Run on it too after each look for new mail in a first sync, which may go on for long: its aliases learned ([Accounts.learnAliases]). */
+    private val afterLook: ((stop: () -> Boolean) -> Unit)? = null,
     /**
      * Waited on by its sync and content fetch before their first round: at start, until the window's first pages are
      * out ([FirstPages.await]), so they don't compete with them. Returns at once when the stop check says so.
@@ -237,7 +239,10 @@ class AccountRun(
             roundBegins()
         }
 
-        override fun worked() = roundWorked()
+        override fun worked() {
+            roundWorked()
+            afterLook?.invoke { stopped || syncNow.isNotEmpty() }
+        }
     }
 
     /** Starts its sync and content fetch; with [sync] false, neither (the API alone: its outbox still sends). */
@@ -504,8 +509,8 @@ class Accounts(
     }
 
     /**
-     * [id]'s other addresses learned after a sync round (#275), from [read], its provider: at the first since the service
-     * started, then every hour. Kept with the account, so they are known before the next start's first round, and with no
+     * [id]'s other addresses learned after a sync round, or a first sync's look for new mail (#275), from [read], its
+     * provider: at the first since the service started, then every hour. Kept with the account, so they are known before the next start's first round, and with no
      * network; a read that fails leaves them as they were, and is made again after an hour. The window is told of a change.
      */
     private fun learnAliases(id: String, read: () -> List<String>): (() -> Boolean) -> Unit {
@@ -553,6 +558,7 @@ class Accounts(
     private var moving: (() -> Unit)? = null
 
     init {
+        store.aliases = { list.all().flatMapTo(HashSet()) { it.aliases } }
         keyring.changed = { now ->
             if (now == KeyringState.OPEN) opened()
             synchronized(telling) { keyringState = keyring.state }
@@ -664,7 +670,7 @@ class Accounts(
         val aliases = learnAliases(id, gmail::aliases)
         val pictures = picturesAfterSync(id)
         val drafts = DraftUploader(id, store, GmailDrafts(gmail), nameFor = ::nameOf, forget = ::forgetMessages, log = log)
-        run = AccountRun(id, email, engine, content, outbox, ThreadChanges(store, gmail), syncNow, everyMillis, log, afterSync = { stop -> aliases(stop); pictures(stop) }, startAfter = { firstPages.await(it) }, newMail = newMail, drafts = drafts, stateChanged = tellAccount(id), google = gmail.token, waitForKeyring = keyring::await)
+        run = AccountRun(id, email, engine, content, outbox, ThreadChanges(store, gmail), syncNow, everyMillis, log, afterSync = { stop -> aliases(stop); pictures(stop) }, afterLook = aliases, startAfter = { firstPages.await(it) }, newMail = newMail, drafts = drafts, stateChanged = tellAccount(id), google = gmail.token, waitForKeyring = keyring::await)
         replaceWork(entry, run)
     }
 
@@ -679,7 +685,7 @@ class Accounts(
         startContacts(entry)
     }
 
-    /** Tells the window (`GET /api/events`) that [id]'s [AccountRun.state] changed. */
+    /** Tells the window (`GET /api/events`) that [id]'s [AccountRun.state], contacts or aliases changed. */
     private fun tellAccount(id: String): () -> Unit = { store.changes.publish(Changes.Kind.ACCOUNTS, setOf(id)) }
 
     /** Every address of Mail's accounts, their aliases among them, signed in or out (still the user's own), lowercased. */
@@ -728,9 +734,10 @@ class Accounts(
         val content = ContentFetcher(GraphContent(graph), store, files, index, concurrency = 2, log = log, download = { preferences.get().download() })
         val graphOutbox = GraphOutbox(graph, store, id, nameFor = ::nameOf, log = log, syncSoon = { syncNow.offer(Unit) }, outcomes = outcomes, filesOf = outgoing::forSending)
         val outbox = OnceOutbox(graphOutbox, graphOutbox::findSent, service = MICROSOFT, outcomes = outcomes)
+        val aliases = learnAliases(id, graph::aliases)
         val changes = GraphChanges(graph, store, id, log, syncSoon = { syncNow.offer(Unit) })
         val drafts = DraftUploader(id, store, GraphDrafts(graph, store, id), nameFor = ::nameOf, forget = ::forgetMessages, log = log)
-        run = AccountRun(id, entry.email, engine, content, outbox, changes, syncNow, everyMillis, log, afterSync = learnAliases(id, graph::aliases), startAfter = { firstPages.await(it) }, newMail = newMail, drafts = drafts, stateChanged = tellAccount(id), waitForKeyring = keyring::await)
+        run = AccountRun(id, entry.email, engine, content, outbox, changes, syncNow, everyMillis, log, afterSync = aliases, afterLook = aliases, startAfter = { firstPages.await(it) }, newMail = newMail, drafts = drafts, stateChanged = tellAccount(id), waitForKeyring = keyring::await)
         replaceWork(entry, run)
     }
 
