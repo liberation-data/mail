@@ -253,6 +253,8 @@ export function NewInvitation() {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   useEffect(() => void (lost && close()), [lost])
 
+  // A try that may have gone went from this account: from another, what is sent now couldn't be a later version of it (#241).
+  const fromFixed = Boolean(restored?.maybe || restored?.message.tried?.length)
   const zone = change?.event.zone
   const elsewhere = zone && !form.allDay && zone !== Intl.DateTimeFormat().resolvedOptions().timeZone ? `Times are in ${zone.replace(/_/g, ' ')}.` : null
 
@@ -271,8 +273,9 @@ export function NewInvitation() {
     takenBack.delete(sendId.current)
     // What a try that may have gone said, if it has been changed since: those only it invited are then told (#241).
     const was = restored?.message
-    const mayHaveGone = restored?.state.k === 'failed' && restored.state.uncertain && was?.event && !sameMeeting(event, form.guests, was.event, was.to)
-    const tried = [...(was?.tried ?? []), ...(mayHaveGone ? [{ to: was!.to, event: was!.event! }] : [])].slice(-MAX_TRIED)
+    const maybe = restored?.maybe && was?.event ? { to: was.to, event: was.event } : null
+    const same = maybe && sameMeeting(event, form.guests, maybe.event, maybe.to)
+    const tried = [...(was?.tried ?? []), ...(maybe && !same ? [maybe] : [])].slice(-MAX_TRIED)
     outbox.add({
       message: {
         to: form.guests,
@@ -288,6 +291,7 @@ export function NewInvitation() {
       route: change ? changeRoute(change.version.event) : INVITE_ROUTE,
       toShown: fieldShown(form.guests),
       tries: restored?.tries ?? 0,
+      ...(same ? { maybe: true } : {}),
     })
     close()
   }
@@ -308,7 +312,7 @@ export function NewInvitation() {
       }}
     >
       <div className="compose-fields invite-fields">
-        {!change && senders.length > 1 && fromNow && (
+        {!change && !fromFixed && senders.length > 1 && fromNow && (
           <PopUpButton label="From" value={fromNow} onChange={setFrom} options={senders.map(a => ({ value: a.email, label: fromLabel(a.email) }))} />
         )}
         <TextField ref={what} label="What" value={form.summary} onChange={e => set('summary', e.target.value)} placeholder="Planning" error={shown.summary} />

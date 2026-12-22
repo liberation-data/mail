@@ -1030,16 +1030,29 @@ class ApiServer(
             inviting?.let { plan ->
                 val follows = sent.edited && cancelling == null
                 val gone = if (!follows) plan else invites.organised.follow(asked, asked.event!!, account, accounts?.nameOf(Ids.emailOf(account)), invites.own(account))
-                val went = if (follows) outbox.deliver(account, gone.send) else sent
+                val went = if (!follows) sent else try {
+                    outbox.deliver(account, gone.send)
+                } catch (e: KeyringNotOpenException) {
+                    throw e
+                } catch (e: Exception) {
+                    // Never told as nothing sent: the guests have the earlier try's.
+                    log("An invitation went as an earlier try had it; what was changed since couldn't follow (${e.javaClass.simpleName})")
+                    val looked = e is SendUncertainException && e.looked
+                    val why = when {
+                        looked -> "Mail can't tell whether your changes went too. Look in Sent; Send again sends them now, a second time if they did."
+                        e is SendUncertainException -> "Mail can't tell yet whether your changes went too. Send again won't send them twice."
+                        else -> "Your changes couldn't be sent. Send again sends them."
+                    }
+                    return send(ex, 502, mapOf("error" to "An earlier try sent this invitation as it was before you changed it. $why", "uncertain" to true) + if (looked) mapOf("looked" to true) else emptyMap())
+                }
                 val kept = runCatching { invites.organised.keep(gone.event) }
                     .onFailure { log("An invitation went and its event couldn't be kept (${it.javaClass.simpleName})") }.getOrDefault(gone.event)
                 // Those a change took off it: told once the others have it. Not told, they are kept, and Send again tells them.
                 invites.organised.owed(kept, asked)?.let { owed ->
                     try {
                         outbox.deliver(account, owed)
-                    } catch (e: KeyringNotOpenException) {
-                        throw e
                     } catch (e: Exception) {
+                        // The keyring locked by now too: held as not sent yet, it would say the change hadn't gone.
                         log("A change of an invitation went; those taken off it couldn't be told (${e.javaClass.simpleName})")
                         return send(ex, 502, mapOf("error" to "The change was sent, but Mail couldn't tell those you took off the invitation. Send again tells them, and sends nothing twice to the others.", "uncertain" to true) +
                             if (e is SendUncertainException && e.looked) mapOf("looked" to true) else emptyMap())
@@ -1450,9 +1463,9 @@ class ApiServer(
         const val MAX_FILES = 100
         /** The most read and dropped of a file turned down. */
         const val DRAIN_BYTES = 1024L * 1024 * 1024
-        /** A send id, and a draft's id: Compose makes both (UUIDs). */
         /** The most earlier tries a changed invitation names ([SendRequest.tried]). */
         private const val MAX_TRIED = 20
+        /** A send id, and a draft's id: Compose makes both (UUIDs). */
         private val SEND_ID = Regex("[A-Za-z0-9-]{16,64}")
         private val DRAFT_ID = SEND_ID
         /**

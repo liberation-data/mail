@@ -2,6 +2,8 @@ package org.liberationdata.mail.api
 
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import com.fasterxml.jackson.module.kotlin.readValue
+import org.liberationdata.mail.accounts.KeyringNotOpenException
+import org.liberationdata.mail.accounts.KeyringState
 import org.liberationdata.mail.gmail.GmailMessage
 import org.liberationdata.mail.gmail.Ids
 import org.liberationdata.mail.gmail.Look
@@ -10,6 +12,7 @@ import org.liberationdata.mail.gmail.NotSentException
 import org.liberationdata.mail.gmail.OnceOutbox
 import org.liberationdata.mail.gmail.Outbox
 import org.liberationdata.mail.gmail.SendRequest
+import org.liberationdata.mail.gmail.SendUncertainException
 import org.liberationdata.mail.invites.ICalendar
 import org.liberationdata.mail.invites.Invitation
 import org.liberationdata.mail.invites.Organised
@@ -43,9 +46,13 @@ class ApiOrganisedTest {
     private val secret = "s".repeat(64)
     private val sent = Collections.synchronizedList(mutableListOf<Pair<String, SendRequest>>())
     @Volatile private var refuse: (SendRequest) -> Boolean = { false }
+    @Volatile private var lose: (SendRequest) -> Boolean = { false }
+    @Volatile private var lock: (SendRequest) -> Boolean = { false }
     private val inner = object : Outbox {
         override fun send(account: String, request: SendRequest): String {
             if (refuse(request)) throw NotSentException("Turned down.")
+            if (lose(request)) throw SendUncertainException("the connection was lost")
+            if (lock(request)) throw KeyringNotOpenException(KeyringState.LOCKED)
             sent += account to request
             return "sent${sent.size}"
         }
@@ -364,6 +371,76 @@ class ApiOrganisedTest {
         assertEquals(200, change("untold-0000000-2", eventId, 0, "sushila.rao@example.com", extra = ""","retry":true""").first)
         assertEquals(listOf("REQUEST", "REQUEST", "CANCEL"), sent.map { it.second.calendarMethod })
         assertNull(store.organisedEvent(eventId)!!.untold)
+    }
+
+    @Test
+    fun `the keyring locked before those taken off are told - said as the change having gone, not as waiting to go (#241)`() {
+        val sendId = "locked-0000000-1"
+        assertEquals(200, invite(sendId).first)
+        val eventId = OrganisedEventNode.idOf(acct, "$sendId@example.org")
+        lock = { it.calendarMethod == "CANCEL" }
+        val (status, body) = change("locked-0000000-2", eventId, 0, "sushila.rao@example.com")
+        assertEquals(listOf(502, true, null), listOf(status, body["uncertain"], body["locked"]))
+        assertTrue((body["error"] as String).startsWith("The change was sent, but "), body.toString())
+        assertNotNull(store.organisedEvent(eventId)!!.untold)
+    }
+
+    @Test
+    fun `sent anyway after a try that may have gone, changed since - a version above it, and a guest only it had is told (#241)`() {
+        val sendId = "anyway-0000000-1"
+        lose = { true }
+        assertEquals(502 to true, invite(sendId).let { it.first to it.second["uncertain"] })
+        lose = { false }
+        val eventId = OrganisedEventNode.idOf(acct, "$sendId@example.org")
+        val first = """{"to":"Sushila Rao <sushila.rao@example.com>, bo@example.net","event":$meeting}"""
+        fun again(extra: String = "") = invite(sendId, to = "sushila.rao@example.com", event = meeting.replace("Room 4", "Room 5"), extra = ""","retry":true,"tried":[$first]$extra""")
+        // Looked for and not found: nothing goes until the person says so.
+        assertEquals(502 to true, again().let { it.first to it.second["looked"] })
+        assertTrue(sent.isEmpty())
+        val (status, body) = again(""","anyway":true""")
+        assertEquals(200, status, body.toString())
+        val (request, removed) = sent.map { it.second }
+        assertEquals("REQUEST" to 1L, request.calendarMethod to read(request).sequence)
+        assertTrue(request.subject.startsWith("Invitation: "), request.subject)
+        assertEquals("CANCEL" to "bo@example.net", removed.calendarMethod to removed.to)
+        // The time is the first try's, so an answer to that one counts.
+        assertEquals(1L to 0L, store.organisedEvent(eventId)!!.let { it.sequence to it.askedAt })
+        assertEquals(200, again().first)
+        assertEquals(2, sent.size)
+        assertEquals(1, store.organisedEvent(eventId)!!.sequence)
+    }
+
+    @Test
+    fun `what was changed since a try that went can't follow - never told as nothing sent (#241)`() {
+        val sendId = "follow-0000000-1"
+        assertEquals(200, invite(sendId).first)
+        val first = """{"to":"Sushila Rao <sushila.rao@example.com>, bo@example.net","event":$meeting}"""
+        fun again(extra: String = "") = invite(sendId, event = meeting.replace("Room 4", "Room 5"), extra = ""","retry":true,"tried":[$first]$extra""")
+        refuse = { true }
+        val (status, body) = again()
+        assertEquals(502 to true, status to body["uncertain"])
+        assertEquals("An earlier try sent this invitation as it was before you changed it. Your changes couldn't be sent. Send again sends them.", body["error"])
+        refuse = { false }
+        lose = { true }
+        assertTrue((again().second["error"] as String).endsWith("Mail can't tell yet whether your changes went too. Send again won't send them twice."))
+        lose = { false }
+        assertEquals(true, again().second["looked"])
+        assertEquals(200, again(""","anyway":true""").first)
+        assertEquals(listOf(0L, 1L), sent.map { read(it.second).sequence })
+    }
+
+    @Test
+    fun `those taken off and not told yet are told by a cancellation (#241)`() {
+        val sendId = "owed-000000000-1"
+        assertEquals(200, invite(sendId).first)
+        val eventId = OrganisedEventNode.idOf(acct, "$sendId@example.org")
+        refuse = { it.calendarMethod == "CANCEL" }
+        assertEquals(502, change("owed-000000000-2", eventId, 0, "sushila.rao@example.com").first)
+        refuse = { false }
+        assertEquals(200, cancel("owed-000000000-3", eventId, 1).first)
+        assertEquals(3, sent.size)
+        assertEquals(listOf("sushila.rao@example.com", "bo@example.net"), guestsOf(sent.last().second).map { it.first })
+        assertEquals(2, read(sent.last().second).sequence)
     }
 
     @Test

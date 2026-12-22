@@ -46,6 +46,8 @@ export interface Queued {
   readonly tries: number
   /** Send again was pressed on one said to have been looked for and not found: this try sends it whether or not it went. */
   readonly anyway?: boolean
+  /** A try of it, as it is now, may have gone: whatever was said since (a keyring locked, Undo of a later try), what it says is kept if it is changed (`tried`, #241). */
+  readonly maybe?: boolean
   /** When it was last said not to have been sent, or that it may have been. */
   readonly toldAt?: number
 }
@@ -118,6 +120,7 @@ export function createOutbox({ send = sendMessage as Send, now = () => Date.now(
       ...current,
       tries: current.tries + 1,
       anyway: false,
+      ...(result.uncertain ? { maybe: true } : {}),
       toldAt: now(),
       state: { k: 'failed', error: result.error, uncertain: result.uncertain, ...(result.looked ? { looked: true } : {}) },
     }

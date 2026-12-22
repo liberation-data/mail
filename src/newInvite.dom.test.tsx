@@ -245,7 +245,7 @@ describe('New Invitation, in its window', () => {
     expect(outbox.items[0]!.message).toMatchObject({ sendId: first.message.sendId, to: 'bo@example.net', change: { sequence: 1 } })
     expect(outbox.items[0]!.message.tried).toBeUndefined()
     // One that may have gone, then edited: what it said goes along.
-    const maybe = { ...outbox.takeBack(first.message.sendId)!, tries: 1, state: { k: 'failed', error: 'x', uncertain: true } } as const
+    const maybe = { ...outbox.takeBack(first.message.sendId)!, tries: 1, maybe: true, state: { k: 'failed', error: 'x', uncertain: true } } as const
     takenBack.set(first.message.sendId, maybe)
     act(() => {
       const id = desk.openInstance('invite', { route: `outbox:${first.message.sendId}` })
@@ -256,6 +256,27 @@ describe('New Invitation, in its window', () => {
     press(form(), 'Send')
     await waitFor(() => expect(outbox.items).toHaveLength(1))
     expect(outbox.items[0]!.message.tried).toEqual([{ to: 'bo@example.net', event: maybe.message.event }])
+    // Sent again as it was, undone, and only then changed: the try that may have gone is named still.
+    act(() => void outbox.takeBack(first.message.sendId))
+    takenBack.set(first.message.sendId, { ...maybe, state: { k: 'held', keyring: 'locked' } })
+    const reopened = async () => {
+      act(() => {
+        const id = desk.openInstance('invite', { route: `outbox:${first.message.sendId}` })
+        desk.setRoute(id, `outbox:${first.message.sendId}`)
+      })
+      await waitFor(() => expect(forms()).toHaveLength(1))
+    }
+    await reopened()
+    press(form(), 'Send')
+    await waitFor(() => expect(outbox.items).toHaveLength(1))
+    expect(outbox.items[0]!.message.tried).toBeUndefined()
+    act(() => void reopen(first.message.sendId))
+    await waitFor(() => expect(forms()).toHaveLength(1))
+    type(form(), 'Where', 'Room 6')
+    press(form(), 'Send')
+    await waitFor(() => expect(outbox.items).toHaveLength(1))
+    expect(outbox.items[0]!.message.tried).toEqual([{ to: 'bo@example.net', event: maybe.message.event }])
+    expect(outbox.items[0]!.maybe).toBeUndefined()
   })
 
   it('nothing to call it, no guests, an end before its start: said, and nothing sent', async () => {

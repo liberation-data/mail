@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { ToastProvider } from '@liberation-data/desk/react'
 import type { Message } from './data'
-import { addToCalendar, answerInvite, answersCounted, answersLine, cancelEvent, CANCELLED_IN_CALENDAR, guestSays, handOverAnswer, handOverFailedWords, inviteWhen, loadInvite, pendingAnswer, replyNote, replySubject, replyWords, watchAnswers } from './invites'
+import { addToCalendar, answerInvite, answersCounted, answersLine, cancelEvent, changeWords, CANCELLED_IN_CALENDAR, guestSays, handOverAnswer, handOverFailedWords, inviteWhen, loadInvite, pendingAnswer, replyNote, replySubject, replyWords, watchAnswers } from './invites'
 import type { Invite } from './invites'
 import { answeredYes, answerWords, InviteBanner, meetingName } from './inviteBanner'
 import { createOutbox, reopen } from './outbox'
@@ -316,6 +316,10 @@ describe('an invitation sent from Mail (#238)', () => {
     const held = renderToStaticMarkup(<ToastProvider><InviteBanner m={m} invite={on} items={box.items} /></ToastProvider>)
     expect(held.match(/disabled=""/g)).toHaveLength(2)
     expect(held).toContain('Sending your cancellation')
+    const item = box.items[0]!
+    expect(changeWords({ ...item, state: { k: 'held', keyring: 'locked' } })).toBe('Your cancellation waits in the Outbox')
+    expect(changeWords({ ...item, state: { k: 'failed', error: 'x', uncertain: true } })).toBe('Your cancellation may have been sent. See the Outbox.')
+    expect(changeWords({ ...item, message: { ...item.message, cancel: undefined, change: { event: 'e', sequence: 0 } }, state: { k: 'failed', error: 'x', uncertain: false } })).toBe('Your change wasn’t sent. See the Outbox.')
     // Undo: out of the Outbox, nothing opened.
     expect(reopen('cancel-1', box)).toBe(true)
     expect(box.items).toHaveLength(0)

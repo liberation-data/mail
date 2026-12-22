@@ -39,7 +39,7 @@ data class Planned(
     val time: Pair<Any, Any> get() =
         if (allDay) startDate!! to endDate!! else start!!.atZone(zone).toInstant() to end!!.atZone(zone).toInstant()
 
-    /** As New invitation sets it, so it can be changed there. */
+    /** As New invitation sets it, so it can be changed there. All day it has no zone: given times, it is in the person's own. */
     fun event(): NewEvent = NewEvent(
         summary = summary,
         date = (startDate ?: start!!.toLocalDate()).toString(),
@@ -47,7 +47,7 @@ data class Planned(
         end = end?.toLocalTime()?.toString(),
         endDate = (endDate?.minusDays(1) ?: end!!.toLocalDate()).takeIf { it != (startDate ?: start!!.toLocalDate()) }?.toString(),
         allDay = allDay,
-        zone = zone.id,
+        zone = zone.id.takeIf { !allDay },
         location = location,
         note = note,
     )

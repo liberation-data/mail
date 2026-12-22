@@ -16,6 +16,7 @@ import java.util.Base64
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /** An invitation sent from Mail (#238), exactly: iTIP's REQUEST (RFC 5546 §3.2.2) in Google Calendar's shape. */
@@ -117,6 +118,8 @@ class InviteRequestTest {
         // All day, and in UTC: read back as they were set.
         val days = p.copy(allDay = true, startDate = LocalDate.of(2026, 12, 26), endDate = LocalDate.of(2026, 12, 28), start = null, end = null)
         assertEquals("2026-12-26" to "2026-12-27", Planned.of(InviteRequest.request(days, now))!!.event().let { it.date to it.endDate })
+        // No zone of its own: given times in New invitation, they are the person's, not UTC's.
+        assertNull(Planned.of(InviteRequest.request(days, now))!!.event().zone)
         assertEquals("08:00" to "UTC", Planned.of(InviteRequest.request(planned(zone = ZoneId.of("UTC")), now))!!.event().let { it.start to it.zone })
     }
 
