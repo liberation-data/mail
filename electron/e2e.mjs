@@ -34,6 +34,7 @@ import { createRequire } from 'node:module'
 import { tmpdir, userInfo } from 'node:os'
 import { dirname, join } from 'node:path'
 import assert from 'node:assert/strict'
+import { chromium } from '../test/thisComputerOnly.cjs'
 import { pageDies } from './e2e-page-dies.mjs'
 import { restartsToUpdate } from './e2e-updates.mjs'
 
@@ -149,7 +150,7 @@ async function runApp(dir, name, extraEnv = {}) {
   let command = electron
   // A packaged app is its own folder; an unpacked Linux one has no setuid chrome-sandbox (an installed package sets it
   // up), so it runs without Chromium's sandbox, as Fornax4j Studio's packaged check does.
-  const appArgs = packaged ? (linux ? ['--no-sandbox'] : []) : [root]
+  const appArgs = packaged ? [chromium, ...(linux ? ['--no-sandbox'] : [])] : [root]
   let args = appArgs
   if (linux) {
     delete env.WAYLAND_DISPLAY
