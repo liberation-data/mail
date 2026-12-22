@@ -21,6 +21,7 @@ import kotlin.io.path.deleteRecursively
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
@@ -533,6 +534,61 @@ class GraphDraftsTest {
         assertEquals(listOf("Second words"), listed())
         assertEquals("F-DRAFTS", ms.messages.getValue("p1").folder)
         assertEquals(emptyList(), store.threads(acct, Place.TRASH, 10, null).map { it.subject })
+    }
+
+    @Test
+    fun `a draft put in the Trash from Mail before Mail was started again, or while Drafts lags behind it, has its last words there (#358)`() {
+        // Started again, Mail no longer knows it changed it lately.
+        outlooks("p1")
+        ms.edit("p1", "Second words")
+        GraphChanges(graph, store, acct).apply(stored("p1").threadId, org.liberationdata.mail.gmail.ThreadChange(mailbox = "trash"), null)
+        GraphSync(GraphClient(token, base = ms.base), store, email).run()
+        assertEquals(listOf("Second words"), store.threads(acct, Place.TRASH, 10, null).map { it.subject })
+        assertNull(stored("p1").bodyFetched)
+        ms.delete("p1")
+        sync()
+        // Drafts listed from the start gives it again after it was put in the Trash: asked for by itself, it is there.
+        outlooks("p2")
+        outlooks("p3")
+        ms.expireDeltas()
+        ms.lagging += "p2"
+        val client = GraphClient(token, base = ms.base, pageSize = 1)
+        ms.onLaterPage = {
+            ms.onLaterPage = {}
+            ms.edit("p2", "Second words")
+            GraphChanges(client, store, acct).apply(stored("p2").threadId, org.liberationdata.mail.gmail.ThreadChange(mailbox = "trash"), null)
+        }
+        // Stopped once Drafts is listed, before the Trash is.
+        assertFailsWith<org.liberationdata.mail.sync.SyncStoppedException> {
+            GraphSync(client, store, email, stop = { "F-ARCHIVE" in ms.requests.last() }).run()
+        }
+        assertEquals(listOf("Second words"), store.threads(acct, Place.TRASH, 10, null).map { it.subject })
+        assertEquals(Ids.message(acct, "p2"), stored("p2").id)
+        assertEquals(listOf("First words"), listed())
+    }
+
+    @Test
+    fun `a draft in the Trash stored anew while its Undo is under way is put back by the sync that Undo asks for (#358)`() {
+        outlooks("p1")
+        var asked = 0
+        val changes = GraphChanges(graph, store, acct, syncSoon = { asked++ })
+        val did = mutableListOf<org.liberationdata.mail.gmail.Did>()
+        changes.apply(stored("p1").threadId, org.liberationdata.mail.gmail.ThreadChange(flagged = true, mailbox = "trash"), null) { did += it }
+        // A round between the Undo's two steps, the flag and the move: it finds the draft in the Trash still.
+        ms.afterWrite = { method, _ ->
+            if (method == "PATCH") {
+                ms.afterWrite = { _, _ -> }
+                sync()
+            }
+        }
+        changes.undo(did)
+        assertEquals("F-DRAFTS", ms.messages.getValue("p1").folder)
+        // Neither step could be stored on the version it began with.
+        assertEquals(2, asked)
+        sync()
+        assertEquals(listOf("First words"), listed())
+        assertEquals(emptyList(), store.threads(acct, Place.TRASH, 10, null).map { it.subject })
+        assertTrue("STARRED" !in stored("p1").labelIds.orEmpty())
     }
 
     @Test
