@@ -436,4 +436,18 @@ class ImapSyncTest {
         assertTrue(store.bodies(listOf(goneId)).isEmpty())
         assertEquals(listOf("Staying"), store.bodies(store.held(acct).map { it.id }).values.map { it.subject })
     }
+
+    @Test
+    fun `what a message calls those it went to is kept, and read again once for mail stored before that, whatever its folder (#104)`() {
+        append("INBOX", message("In", to = "Ada at work <$email>, bo@example.com"))
+        append("Sent", message("Out", from = email, to = "\"Kim, of Out\" <kim@example.com>"))
+        sync()
+        fun names() = store.messages(store.held(acct).map { it.id }).associate { it.subject to it.toNames }
+        val given = mapOf<String?, List<String>?>("In" to listOf("Ada at work", ""), "Out" to listOf("Kim, of Out"))
+        assertEquals(given, names())
+        store.execForTest("MATCH (m:Message) SET m.toNames = null, m.ccNames = null", emptyMap())
+        sync()
+        assertEquals(given, names())
+        assertTrue(store.unnamed(acct, 10).isEmpty())
+    }
 }

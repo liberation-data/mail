@@ -17,7 +17,12 @@ const page = (m: object) => {
 const forwarded = (m: object) => quotedOriginal('forward', page(m), () => 'Tue 15 Dec 2026')
 
 describe('a forward of real mail names who the message names', () => {
-  it('you, by your own address: the service knows no names of To and Cc but the last seen anywhere', () => {
+  it('those it went to as it calls them, you too, a line break in a name on the same line (#104)', () => {
+    const text = forwarded({ to: [{ ...you, given: 'Ines at work' }], cc: [{ email: 'bo@example.net', name: 'Bo', given: 'Bobby\nBcc: Kim' }] })
+    expect(text).toContain('> To: Ines at work <Ines@example.net>\n> Cc: Bobby Bcc: Kim <bo@example.net>\n')
+  })
+
+  it('one it gives by address alone, by that: the name last seen for them may be what someone else calls them', () => {
     expect(forwarded({ cc: [{ email: 'bo@example.net', name: null }] })).toBe(
       'Begin forwarded message:\n\n> From: Ada Lindqvist <ada@example.org>\n> Subject: Plans\n> Date: Tue 15 Dec 2026\n> To: Ines@example.net\n> Cc: bo@example.net\n>\n> Hello',
     )

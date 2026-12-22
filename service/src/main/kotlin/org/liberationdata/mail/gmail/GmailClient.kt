@@ -271,8 +271,13 @@ class GmailClient(
      * A message's Message-ID, In-Reply-To and References headers only, for messages stored before Mail kept them
      * (threads from headers): null when it is gone. They take turns with the bodies, as the list is whole without them.
      */
-    fun threadingHeaders(id: String): GmailMessage? {
-        val q = query("format" to "metadata", "metadataHeaders" to "Message-ID,In-Reply-To,References", "fields" to "id,threadId,payload(headers)")
+    fun threadingHeaders(id: String): GmailMessage? = headersLater(id, "Message-ID,In-Reply-To,References")
+
+    /** A message's To and Cc only, for messages stored before Mail kept the names in them; as [threadingHeaders]. */
+    fun recipientHeaders(id: String): GmailMessage? = headersLater(id, "To,Cc")
+
+    private fun headersLater(id: String, headers: String): GmailMessage? {
+        val q = query("format" to "metadata", "metadataHeaders" to headers, "fields" to "id,threadId,payload(headers)")
         val n = try {
             request("GET", "/messages/${enc(id)}$q", GmailCall.MESSAGES_GET_METADATA, BACKGROUND, later = true)
         } catch (e: GmailException) {

@@ -140,6 +140,10 @@ class GraphClient(
     /** One message's fields as a delta page gives them; null when the mailbox no longer has it. */
     fun message(id: String): JsonNode? = get("$base/me/messages/${enc(id)}?\$select=$SELECT", BACKGROUND, missing = true)
 
+    /** Whom message [id] went to, To and Cc only; null when it is gone. Behind the sync's own calls. */
+    fun recipients(id: String): JsonNode? =
+        request("$base/me/messages/${enc(id)}?\$select=toRecipients,ccRecipients", BACKGROUND, later = true, missing = true)?.let { json.readTree(it.body()) }
+
     /**
      * A message whole, as MIME (`/$value`, [outlook-get-mime-message](https://learn.microsoft.com/en-us/graph/outlook-get-mime-message)):
      * its body and its files. Null when it is gone. Behind the sync's own calls ([RateLimiter]'s `later`), unless

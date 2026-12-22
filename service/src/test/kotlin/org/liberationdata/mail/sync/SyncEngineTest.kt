@@ -51,6 +51,7 @@ class SyncEngineTest {
     /** Gmail keeps history from here on; an older startHistoryId is answered 404. */
     private var historyFloor = 0L
     /** A message's own From, and its Authentication-Results headers topmost first, where a test gives them. */
+    private val toOf = HashMap<String, String>()
     private val fromOf = HashMap<String, String>()
     private val authOf = HashMap<String, List<String>>()
 
@@ -93,7 +94,7 @@ class SyncEngineTest {
                     "id" to id, "threadId" to thread, "labelIds" to labels, "snippet" to "snippet $id", "internalDate" to at.toString(), "sizeEstimate" to 100,
                     "payload" to mapOf("mimeType" to "text/plain", "headers" to authOf[id].orEmpty().map { mapOf("name" to "Authentication-Results", "value" to it) } + listOf(
                         mapOf("name" to "From", "value" to (fromOf[id] ?: "Sender ${id.drop(1).toInt() % 4} <s${id.drop(1).toInt() % 4}@example.org>")),
-                        mapOf("name" to "To", "value" to "me@example.com"),
+                        mapOf("name" to "To", "value" to (toOf[id] ?: "me@example.com")),
                         mapOf("name" to "Subject", "value" to "Thread $thread"),
                         mapOf("name" to "Message-ID", "value" to "<$id@example.org>"),
                     ) + (id.drop(1).toInt().takeIf { it % 2 == 0 }?.let { listOf(mapOf("name" to "In-Reply-To", "value" to "<m${it - 1}@example.org>")) } ?: emptyList())),
@@ -117,11 +118,11 @@ class SyncEngineTest {
     /** Every message the engine said arrived, in the order told. */
     private val arrived = Collections.synchronizedList(mutableListOf<String>())
 
-    private fun engine(store: MailStore, stop: () -> Boolean = { false }, threadingPerRun: Int = 1000, log: (String) -> Unit = {}, number: Int = 1, logEvery: Int = 2000, clock: () -> Long = System::currentTimeMillis): SyncEngine {
+    private fun engine(store: MailStore, stop: () -> Boolean = { false }, threadingPerRun: Int = 1000, namesPerRun: Int = 1000, log: (String) -> Unit = {}, number: Int = 1, logEvery: Int = 2000, clock: () -> Long = System::currentTimeMillis): SyncEngine {
         val token = dir.resolve("token.json")
         if (!Files.exists(token)) Files.writeString(token, """{"token":"t","refresh_token":"r","token_uri":"http://127.0.0.1:1/none","client_id":"c","client_secret":"s","expiry":"2999-01-01T00:00:00Z"}""")
         val gmail = GmailClient(OAuthToken(token), RateLimiter(1e6, burst = 1e6), base = "http://127.0.0.1:${server.address.port}/gmail")
-        return SyncEngine(gmail, store, concurrency = 3, batchSize = 5, log = log, pageSize = 4, stop = stop, arrived = { _, ms -> arrived += ms.map { it.node.providerId } }, threadingPerRun = threadingPerRun, number = { number }, logEvery = logEvery, clock = clock)
+        return SyncEngine(gmail, store, namesPerRun = namesPerRun, concurrency = 3, batchSize = 5, log = log, pageSize = 4, stop = stop, arrived = { _, ms -> arrived += ms.map { it.node.providerId } }, threadingPerRun = threadingPerRun, number = { number }, logEvery = logEvery, clock = clock)
     }
 
     private val acct = Ids.account("me@example.com")
@@ -467,5 +468,39 @@ class SyncEngineTest {
         }
         // Only ever GETs.
         assertEquals(setOf("GET"), methods)
+    }
+
+    @Test
+    fun `mail stored before Mail kept what it calls those it went to has its To and Cc read again, a capped number a run (#104)`() {
+        MailStore(dir.resolve("mail.db")).use { store ->
+            engine(store).run()
+            val all = store.held(acct).filter { it.fetched }.size
+            store.execForTest("MATCH (m:Message) SET m.toNames = null, m.ccNames = null", emptyMap())
+            val waiting = store.unnamed(acct, 1000)
+            assertEquals(all, waiting.size)
+            toOf["m1"] = "Me at work <me@example.com>"
+            mailbox.remove("m3")
+            gets.clear()
+            val engine = engine(store, namesPerRun = 12)
+            engine.run()
+            assertEquals(all - 12, store.unnamed(acct, 1000).size)
+            repeat(all / 12 + 1) { engine.run() }
+            assertEquals(0, store.unnamed(acct, 1000).size)
+            assertEquals(listOf("Me at work"), store.messages(listOf(Ids.message(acct, "m1"))).single().toNames)
+            assertEquals(listOf(""), store.messages(listOf(Ids.message(acct, "m2"))).single().toNames)
+            assertTrue(gets.values.all { it.get() == 1 }, "each asked for once")
+            assertEquals(setOf("GET"), methods, "read-only")
+        }
+    }
+
+    @Test
+    fun `names read again aren't stored on a message that has moved meanwhile`() {
+        MailStore(dir.resolve("mail.db")).use { store ->
+            engine(store).run()
+            store.execForTest("MATCH (m:Message) SET m.toNames = null, m.ccNames = null", emptyMap())
+            val m = store.unnamed(acct, 1).single()
+            store.saveNames(listOf(Triple(m.copy(providerId = "elsewhere"), listOf("X"), emptyList())))
+            assertEquals(m, store.unnamed(acct, 1).single())
+        }
     }
 }

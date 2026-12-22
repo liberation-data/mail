@@ -3,6 +3,7 @@ import { matchesShortcut, parseShortcut } from '@liberation-data/desk'
 import { Loading, useContextMenu } from '@liberation-data/desk/react'
 import type { MenuItem } from '@liberation-data/desk/react'
 import type { KeyboardEvent, ReactNode } from 'react'
+import { calledIn } from './data'
 import type { Attachment, Thread } from './data'
 import { Picture } from './art'
 import { Icon } from './icons'
@@ -358,7 +359,8 @@ const MessageRow = memo(function MessageRow({ row, thread: t, chosen, actions, h
   const senderName = senderLatest?.fromName
   const shown = usePerson(outgoing ? last.to[0]! : senders.at(-1)!)
   // A draft made elsewhere to no one yet says so, as one written here does, not that it is to oneself.
-  const fromName = last.written?.to === '' && !last.written.cc ? 'No recipients' : outgoing ? `To ${shown.name}` : senderName ?? shown.name
+  const to = last.toNobody ? 'undisclosed recipients' : (calledIn(last, last.to[0]!) ?? shown.name)
+  const fromName = last.written?.to === '' && !last.written.cc ? 'No recipients' : outgoing ? `To ${to}` : senderName ?? shown.name
   const a = actions(t, row)
   return (
     <div id={`row-${row}`} data-thread={t.id} role="option" aria-selected={chosen} className="row" data-unread={t.unread || undefined} onClick={() => handlers.onSelect(t.id, row)} onDoubleClick={e => !(e.target as HTMLElement).closest('button') && handlers.onOpen(t, row)}>

@@ -38,6 +38,12 @@ data class ParsedMessage(
 }
 
 object Mapping {
+    /** What [header] (a To or Cc) calls each of [emails], in their order: empty for one it gives no name, or doesn't hold. */
+    fun names(emails: List<String>, header: String?): List<String> {
+        val given = Headers.addresses(header).associate { it.email to it.name.orEmpty() }
+        return emails.map { given[it].orEmpty() }
+    }
+
     /**
      * The From domain [m] passed DMARC for, by Gmail's own Authentication-Results ([AuthResults]); null for mail the
      * user sent or drafted (Gmail adds none to those, so the topmost would be one that came with the message) and for
@@ -70,6 +76,8 @@ object Mapping {
             fromName = from?.name,
             toEmails = to.map { it.email },
             ccEmails = cc.map { it.email },
+            toNames = to.map { it.name.orEmpty() },
+            ccNames = cc.map { it.name.orEmpty() },
             replyToEmails = replyTo.map { it.email }.ifEmpty { null },
             mimeType = m.mimeType,
             hasAttachments = m.mimeType.equals("multipart/mixed", ignoreCase = true),

@@ -118,6 +118,8 @@ class SyncEngine(
      * [readThreading]): a cap, so new mail never waits long behind it; the rest come in later runs.
      */
     private val threadingPerRun: Int = 1000,
+    /** The most messages whose To and Cc one run reads again for the names in them: see [NamesAgain]. */
+    namesPerRun: Int = 1000,
     /** Deleted messages' files and search entries taken away: see [ForgetMessages]. */
     private val forget: ForgetMessages = { _, _ -> },
     /** Which account this is, for the log: its place in the list of accounts, never its address. */
@@ -145,6 +147,7 @@ class SyncEngine(
         block()
     }
 
+    private val names = NamesAgain(store, namesPerRun, batchSize)
     @Volatile override var account: String? = null
         private set
 
@@ -221,6 +224,7 @@ class SyncEngine(
             }
             readThreading(id)
             compareThreading(id)
+            readNames(id)
         } catch (e: SyncStoppedException) {
             throw e
         } catch (e: Exception) {
@@ -506,6 +510,16 @@ class SyncEngine(
                 progress.threadingLeft = maxOf(0, left)
             }
             log("Read threading headers of $done messages; ${maxOf(0, left)} to go")
+        } finally {
+            pool.shutdownNow()
+        }
+    }
+
+    private fun readNames(account: String) = names.read(account, { write(it) }) { unnamed ->
+        check()
+        val pool = Executors.newFixedThreadPool(concurrency)
+        try {
+            fetch(pool, unnamed.map { it.providerId }, gmail::recipientHeaders).mapNotNull { (id, r) -> (r as? Fetch.Got)?.let { id to it.message.headers } }.toMap()
         } finally {
             pool.shutdownNow()
         }

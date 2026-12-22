@@ -68,10 +68,12 @@ export interface Message {
    * (GitHub sends as "<whoever acted> <notifications@github.com>"), so the person's one name would be wrong.
    */
   readonly fromName?: string
-  /** Real mail: who it is from, by name, and the addresses it went to, yours among them (as ids, you are only ME): a forward says so. */
+  /** Real mail: who it is from and went to, as it names them, yours among them (as ids, you are only ME): a forward says so. */
   readonly header?: { readonly from?: Named; readonly to: readonly Named[]; readonly cc: readonly Named[] }
-  /** Everyone it went to: To and Cc together, as replies and the list use it. */
+  /** Everyone it went to: To and Cc together, as replies and the list use it. You alone when it names nobody (`toNobody`). */
   readonly to: readonly string[]
+  /** Real mail: its To and Cc are empty (it went to people in Bcc only, or is a draft to no one yet). */
+  readonly toNobody?: true
   /** Those of `to` who were Cc, for the reader to show apart. */
   readonly cc?: readonly string[]
   /** Its Reply-To, as ids: where Reply and Reply all send in place of the sender (#272). Absent with none. */
@@ -112,6 +114,10 @@ export interface Message {
    */
   readonly written?: { readonly subject: string; readonly to: string; readonly cc: string; readonly bcc?: string; readonly answers?: { readonly id: string; readonly thread: string } }
 }
+
+/** What [m] itself calls [id], one it went to: none when it gives only the address, or for you, who are Me. */
+export const calledIn = (m: Message, id: string): string | undefined =>
+  id === ME ? undefined : [...(m.header?.to ?? []), ...(m.header?.cc ?? [])].find(p => p.name && p.email.toLowerCase() === id)?.name
 
 export interface Thread {
   readonly id: string

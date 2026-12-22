@@ -285,4 +285,17 @@ class ApiChangesTest {
             left.stop()
         }
     }
+
+    @Test
+    fun `a thread's JSON gives what each message calls those it went to, apart from the name last seen for them (#104)`() {
+        fun said(id: String, to: String, cc: String, at: Long) = store.saveFetched(ada, listOf(Mapping.parse(ada, GmailMessage(id, "t5", listOf("INBOX"), "hi", at, 100, "text/plain",
+            mapOf("from" to "Tess <tess@example.com>", "to" to to, "cc" to cc, "subject" to "Hi")))))
+        said("n1", "Kimmy <kim@example.com>, bo@example.com", "Lee <lee@example.com>", 1000L)
+        said("n2", "Kim Park <kim@example.com>", "", 2000L)
+        val (one, two) = server.render(store.threadsById(setOf(Ids.thread(ada, "t5")))).single().messages
+        assertEquals(listOf(PersonJson("kim@example.com", "Kim Park", "Kimmy"), PersonJson("bo@example.com", null, null)), one.to)
+        assertEquals(listOf(PersonJson("lee@example.com", "Lee", "Lee")), one.cc)
+        assertEquals(listOf(PersonJson("kim@example.com", "Kim Park", "Kim Park")), two.to)
+        assertEquals("""{"email":"bo@example.com","name":null}""", json.writeValueAsString(one.to[1]))
+    }
 }
