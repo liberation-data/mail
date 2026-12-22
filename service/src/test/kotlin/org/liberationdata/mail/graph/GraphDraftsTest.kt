@@ -691,6 +691,33 @@ class GraphDraftsTest {
     }
 
     @Test
+    fun `a draft flagged or unflagged from Mail, or that undone, asks for a sync, so one opened from it takes it (#372)`() {
+        outlooks("p1")
+        var asked = 0
+        val changes = GraphChanges(graph, store, acct, syncSoon = { asked++ })
+        val did = mutableListOf<org.liberationdata.mail.gmail.Did>()
+        fun flag(flagged: Boolean) = changes.apply(stored("p1").threadId, org.liberationdata.mail.gmail.ThreadChange(flagged = flagged), null) { did += it }
+        for ((n, change) in listOf<() -> Unit>({ flag(true) }, { flag(false) }, { changes.undo(listOf(did.last())) }).withIndex()) {
+            change()
+            assertEquals(n + 1, asked)
+            sync()
+            store.readForTest(stored("p1"), acct)
+            assertTrue(uploader().asOpened(id, stored("p1").id).same)
+        }
+        assertTrue("STARRED" in stored("p1").labelIds.orEmpty())
+    }
+
+    @Test
+    fun `flagged, mail that is no draft asks for no sync (#372)`() {
+        ms.deliver(FakeMicrosoft.Msg("m1", "F-INBOX", "Lunch", Instant.parse("2026-12-01T00:00:00Z")))
+        sync()
+        var asked = 0
+        GraphChanges(graph, store, acct, syncSoon = { asked++ }).apply(stored("m1").threadId, org.liberationdata.mail.gmail.ThreadChange(flagged = true), null)
+        assertTrue(ms.messages.getValue("m1").flagged)
+        assertEquals(0, asked)
+    }
+
+    @Test
     fun `a copy let go to Outlook during a listing, then deleted there before its page, goes (#340)`() {
         outlooks("p1")
         save(1)
