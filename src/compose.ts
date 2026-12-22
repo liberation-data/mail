@@ -61,8 +61,11 @@ export function quotedOriginal(mode: ComposeMode, thread: Thread | null | undefi
  */
 export function startingBody(written: string, original: string): { html: string } {
   const above = written ? toHTML(fromPlainText(written)) : '<p><br></p>'
-  return { html: original ? above + toHTML(fromPlainText(original)) : above }
+  return { html: original ? withOriginal(above, original) : above }
 }
+
+/** A body's [html] with the quoted original below it: a reply's draft kept before its text came (#140), opened with it here. */
+export const withOriginal = (html: string, original: string): string => html + toHTML(fromPlainText(original))
 
 /**
  * The quoted original added below what the editor holds, for an original whose body came after the window opened:
@@ -78,6 +81,7 @@ export const appendOriginal = (state: EditorState, original: string): Transactio
  * whose mailbox was showing. A reply's or forward's may name that account too, "<mode>@<address>:<thread id>"
  * ([answerRoute]); one without it (any saved before) reads the whole conversation. A forward's, once its conversation is
  * here, names the message it forwards (`message`, [forwardRoute]), and says whether its text isn't in it yet (`without`, [withoutText]).
+ * A reply's says both only while the text it quotes isn't in it (#140).
  */
 export function composeRoute(route: string): { mode: ComposeMode; threadId: string | null; account: string | null; to?: string; message?: string; without?: boolean } {
   const at = route.indexOf(':')
@@ -96,15 +100,16 @@ export function composeRoute(route: string): { mode: ComposeMode; threadId: stri
     to = decoded(named.slice(4))
     named = 'new'
   }
-  // A forward of one message: "forward=<its Message-ID or id, URI-encoded>", the same.
+  // A forward of one message, or a reply to quote one: "forward=<its Message-ID or id, URI-encoded>", the same.
   let message: string | undefined
   let without = false
-  if (named.startsWith('forward=')) {
+  const naming = /^(forward|replyAll|reply)=/.exec(named)
+  if (naming) {
     const end = named.includes('@') ? named.indexOf('@') : named.length
-    const m = named.slice(8, end)
+    const m = named.slice(naming[0].length, end)
     without = m.endsWith('+')
     message = decoded(without ? m.slice(0, -1) : m)
-    named = `forward${named.slice(end)}`
+    named = `${naming[1]}${named.slice(end)}`
   }
   const by = named.indexOf('@')
   const kind = by < 0 ? named : named.slice(0, by)
@@ -121,17 +126,20 @@ export const answerRoute = (mode: Exclude<ComposeMode, 'new'>, threadId: string,
   account ? `${mode}@${account}:${threadId}` : `${mode}:${threadId}`
 
 /**
- * A forward's [route], naming the message it forwards: kept with its draft, so one opened again never takes the text of
+ * A forward's [route], naming the message it forwards (or a reply's, the one it is still to quote): kept with its draft, so one opened again never takes the text of
  * another that has come to the conversation since. By its Message-ID, which stays though the message is filed elsewhere.
  * And by the [thread] holding it, when given: the conversation's id may be another thread's, which asked for alone hasn't it.
  */
 export const forwardRoute = (route: string, m: Pick<Message, 'id' | 'messageId'>, thread?: string): string =>
   // A draft's route is kept up to 2,048 characters.
-  route.replace(/^forward(?:=[^@:]*)?(@[^:]*)?:(.*)$/s, (_, by: string | undefined, id: string) =>
-    `forward=${encodeURIComponent(m.messageId && m.messageId.length <= 300 ? m.messageId : m.id)}${by ?? ''}:${thread ?? id}`)
+  route.replace(/^(forward|replyAll|reply)(?:=[^@:]*)?(@[^:]*)?:(.*)$/s, (_, kind: string, by: string | undefined, id: string) =>
+    `${kind}=${encodeURIComponent(m.messageId && m.messageId.length <= 300 ? m.messageId : m.id)}${by ?? ''}:${thread ?? id}`)
 
-/** A forward's [route], saying that its draft hasn't the forwarded text: a quote among what was typed isn't it. A `+`, which [forwardRoute] encodes in an id. */
-export const withoutText = (route: string): string => route.replace(/^forward(?:=([^@:+]*)\+?)?(?=[@:])/, (_, message = '') => `forward=${message}+`)
+/** A forward's or reply's [route], saying that its draft hasn't the forwarded or quoted text: a quote among what was typed isn't it. A `+`, which [forwardRoute] encodes in an id. */
+export const withoutText = (route: string): string => route.replace(/^(forward|replyAll|reply)(?:=([^@:+]*)\+?)?(?=[@:])/, (_, kind: string, message = '') => `${kind}=${message}+`)
+
+/** A reply's [route] once the text it quotes is in it: as it was first opened, naming no message. */
+export const quotedRoute = (route: string): string => route.replace(/^(replyAll|reply)=[^@:]*/, '$1')
 
 /**
  * A new message's route, starting from [account] when one's mailbox is showing, or (the sender card's New message)
