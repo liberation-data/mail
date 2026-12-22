@@ -83,6 +83,12 @@ describe.skipIf(!canRun)('a command on an Xvfb screen of its own', () => {
     }
   }, 60000)
 
+  it('exits as a shell does for a command a signal ended, whichever signal (a crash too)', async () => {
+    const child = spawn(process.execPath, [XVFB_RUN, 'sh', '-c', 'kill -USR2 $$'], { stdio: 'ignore' })
+    const code = await new Promise((resolve, reject) => (child.on('error', reject), child.on('exit', resolve)))
+    expect(code).toBe(128 + 12)
+  }, 60000)
+
   it('writes a cookie any display matches, for Xvfb and the command alike', () => {
     const cookie = Buffer.alloc(16, 0xab)
     const file = authorityFile(cookie)

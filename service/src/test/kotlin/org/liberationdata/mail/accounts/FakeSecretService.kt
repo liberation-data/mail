@@ -84,6 +84,9 @@ class FakeSecretService(dir: Path) : AutoCloseable {
     private val address: String = bus.inputReader().readLine()
     private val transport = TransportBuilder.create(address).build()
 
+    /** The bus's answers waited for ([askBus]), by the serial of the call they answer: set before the reader starts. */
+    private val replies = ConcurrentHashMap<Long, CompletableFuture<Message>>()
+
     init {
         write(busCall("Hello", ""))
         write(busCall("RequestName", "su", Static.Service.SECRETS, UInt32(0)))
@@ -99,9 +102,6 @@ class FakeSecretService(dir: Path) : AutoCloseable {
             }
         }
     }
-
-    /** The bus's answers waited for ([askBus]), by the serial of the call they answer. */
-    private val replies = ConcurrentHashMap<Long, CompletableFuture<Message>>()
 
     /**
      * Asks the bus, and waits for its answer: until then a client's call, on a connection of its own, may still reach the

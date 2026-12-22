@@ -10,7 +10,7 @@
 import { spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { constants, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -90,7 +90,7 @@ async function main(argv) {
       child.on('error', reject)
       child.on('exit', (c, s) => resolve([c, s]))
     })
-    return code ?? 128 + ({ SIGHUP: 1, SIGINT: 2, SIGKILL: 9, SIGTERM: 15 }[signal] ?? 0)
+    return code ?? 128 + (constants.signals[signal] ?? 0)
   } catch (e) {
     console.error(e.message)
     return 1
