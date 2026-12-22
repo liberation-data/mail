@@ -237,6 +237,16 @@ describe('serviceCommand', () => {
     expect(zgc.at(-1)).toBe('-XX:+UseZGC')
   })
 
+  it('writes the JVM’s crash report to the crash folder it is given, before MAIL_JAVA_OPTS, and nowhere set without one (#297)', () => {
+    const { args } = serviceCommand({ env: { MAIL_JAVA_OPTS: '-XX:ErrorFile=/elsewhere/%p.log' }, roots: [staged('25')], port: 6000, parentPid: 42, crashDir: '/logs' })
+    const jvm = jvmArgs(args)
+    expect(jvm[0]).toBe(`-XX:ErrorFile=${join('/logs', 'hs_err_pid%p.log')}`)
+    expect(jvm.at(-3)).toBe('-XX:ErrorFile=/elsewhere/%p.log')
+    expect(jvmArgs(serviceCommand({ env: {}, roots: [staged('25')], port: 6000, parentPid: 42 }).args).some(a => a.startsWith('-XX:ErrorFile'))).toBe(false)
+    // A % of the folder's own isn't taken for the pid's.
+    expect(jvmArgs(serviceCommand({ env: {}, roots: [staged('25')], port: 6000, parentPid: 42, crashDir: '/100%p' }).args)[0]).toBe(`-XX:ErrorFile=${join('/100%%p', 'hs_err_pid%p.log')}`)
+  })
+
   // The terminal launcher (service/build.gradle.kts, from package.json's mailService.jvm.memory) gets the same flags.
   const launcher = new URL('../service/build/install/mail-service/bin/mail-service', import.meta.url)
   // Only a launcher built since the list and the Gradle script last changed says anything: an older one is stale.

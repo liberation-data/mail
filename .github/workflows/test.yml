@@ -58,6 +58,10 @@ jobs:
           cache-dependency-path: |
             service/*.gradle.kts
             service/gradle/wrapper/gradle-wrapper.properties
+      # Node's own SQLite (node:sqlite), for SharedStoreTest: another program reading the live store as Drivine Studio does (#297).
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
       - working-directory: service
         run: ./gradlew --no-daemon -Dkotlin.compiler.daemon=false test
       - name: Keep the test report when one fails
