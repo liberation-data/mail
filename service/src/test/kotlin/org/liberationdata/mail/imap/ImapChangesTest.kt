@@ -140,6 +140,47 @@ class ImapChangesTest {
     }
 
     @Test
+    fun `what another app did to a message since the last sync doesn't keep Mail from changing it (#324)`() {
+        val uid = append("INBOX", message("Picnic"))
+        sync()
+        val t = thread("Picnic")
+        fun elsewhere(flag: Flags.Flag, set: Boolean) = folder("INBOX").setFlags(Flags(flag), set, uid, null, false)
+        fun onServer(flag: Flags.Flag) = byUid("INBOX", uid).isSet(flag)
+        fun labels() = store.messagesOf(listOf(t.id)).single().labelIds.orEmpty().toSet()
+
+        // The store has it unread and not flagged; the other app has read it.
+        elsewhere(Flags.Flag.SEEN, true)
+        changes().apply(t.id, ThreadChange(unread = true))
+        assertFalse(onServer(Flags.Flag.SEEN))
+        assertEquals(setOf(Gmail.INBOX, Gmail.UNREAD), labels())
+        elsewhere(Flags.Flag.FLAGGED, true)
+        changes().apply(t.id, ThreadChange(flagged = false))
+        assertFalse(onServer(Flags.Flag.FLAGGED))
+
+        // And the other way about: read and flagged by Mail, then neither by the other app.
+        changes().apply(t.id, ThreadChange(unread = false, flagged = true))
+        elsewhere(Flags.Flag.SEEN, false)
+        elsewhere(Flags.Flag.FLAGGED, false)
+        changes().apply(t.id, ThreadChange(unread = false))
+        assertTrue(onServer(Flags.Flag.SEEN))
+        assertEquals(setOf(Gmail.INBOX), labels())
+        changes().apply(t.id, ThreadChange(flagged = true))
+        assertTrue(onServer(Flags.Flag.FLAGGED))
+        assertEquals(setOf(Gmail.INBOX, Gmail.STARRED), labels())
+        assertEquals(0, syncAsked)
+    }
+
+    @Test
+    fun `a message gone from the server that needed no change isn't said to be missing (#324)`() {
+        val uid = append("INBOX", message("Picnic"), Flags.Flag.SEEN)
+        sync()
+        val t = thread("Picnic")
+        folder("INBOX").setFlags(Flags(Flags.Flag.DELETED), true, uid, null, false)
+        changes().apply(t.id, ThreadChange(unread = false))
+        assertFailsWith<ChangeFailedException> { changes().apply(t.id, ThreadChange(unread = true)) }
+    }
+
+    @Test
     fun `Archive moves the message to the Archive folder, and the thread keeps its id through the next sync`() {
         folder("Archive")
         append("INBOX", message("Receipt"))
