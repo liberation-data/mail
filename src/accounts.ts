@@ -198,8 +198,9 @@ setAccountsTold(async () => {
 
 /** After a sign-in or sign-out: the mail shown again from every account now signed in, and the app told. */
 async function changed(fetcher: typeof fetch) {
-  await refreshAccounts(fetcher)
-  await loadFromService(fetcher)
+  const now = await refreshAccounts(fetcher)
+  // Whole, so an alias that went with its account, given again later, is a change again.
+  if ((await loadFromService(fetcher)) && now) heldWith = aliasesIn(now)
   native()?.accountsChanged?.()
 }
 

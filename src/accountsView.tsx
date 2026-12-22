@@ -339,15 +339,23 @@ function OtherAddresses({ account }: { readonly account: AccountJson }) {
   const kept = (account.aliases ?? []).join(', ')
   const [typed, setTyped] = useState(kept)
   const [error, setError] = useState<string | null>(null)
-  // As the service keeps them, once it has: lower case, each once, the account's own left out.
-  useEffect(() => setTyped(kept), [kept])
+  /** The field as last saved, or as the service gave it: anything else in it was typed since. */
+  const saved = useRef(kept)
+  // As the service keeps them, once it has: lower case, each once, the account's own left out. Never over what was typed on meanwhile.
+  useEffect(() => {
+    const before = saved.current
+    saved.current = kept
+    setTyped(now => (now === before ? kept : now))
+  }, [kept])
   const save = async () => {
     const { emails, bad } = readField(typed)
     if (bad.length) return setError(`${listed(bad)} ${bad.length === 1 ? 'isn’t an email address' : 'aren’t email addresses'}. Type whole addresses, with commas between.`)
     if (emails.map(e => e.toLowerCase()).filter(e => e !== account.email.toLowerCase()).join(', ') === kept) {
       setError(null)
+      saved.current = kept
       return setTyped(kept)
     }
+    saved.current = typed
     setError(await setAliases(account.id, emails))
   }
   return (

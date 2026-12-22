@@ -9,6 +9,8 @@ describe('an IMAP account’s other addresses', () => {
   let puts: { url: string; body: unknown }[]
   let refuse: string | null
   let pages: number
+  let there: boolean
+  let slow: Promise<void> | null
   beforeEach(() => {
     vi.resetModules()
     vi.stubEnv('VITE_MAIL_SOURCE', 'service')
@@ -16,18 +18,27 @@ describe('an IMAP account’s other addresses', () => {
     puts = []
     refuse = null
     pages = 0
+    there = true
+    slow = null
     vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
       if (init?.method === 'PUT') {
         const body = JSON.parse(init.body as string) as { aliases: string[] }
         puts.push({ url, body })
+        await slow
         if (refuse) return Response.json({ error: refuse }, { status: 400 })
         aliases = body.aliases.map(a => a.toLowerCase())
+        return Response.json({})
+      }
+      if (init?.method === 'DELETE' || init?.method === 'POST') {
+        // Signed out of, its other addresses go with it.
+        there = init.method === 'POST'
+        aliases = []
         return Response.json({})
       }
       if (url === '/api/accounts')
         return Response.json({
           accounts: [
-            { id: 'imap:cy@example.net', email: 'cy@example.net', name: null, state: 'signed-in', provider: 'imap', service: 'other', contacts: null, aliases },
+            ...(there ? [{ id: 'imap:cy@example.net', email: 'cy@example.net', name: null, state: 'signed-in', provider: 'imap', service: 'other', contacts: null, aliases }] : []),
             { id: 'gmail:ada@example.org', email: 'ada@example.org', name: null, state: 'signed-in', provider: 'gmail', contacts: null, aliases: ['ada.l@example.org'] },
           ],
           canSignIn: true,
@@ -59,6 +70,10 @@ describe('an IMAP account’s other addresses', () => {
     fireEvent.change(field, { target: { value: 'shop@example.net, ' } })
     fireEvent.blur(field)
     await waitFor(() => expect(field.value).toBe('shop@example.net'))
+    // The account's own is no other address.
+    fireEvent.change(field, { target: { value: 'shop@example.net, CY@example.net' } })
+    fireEvent.blur(field)
+    await waitFor(() => expect(field.value).toBe('shop@example.net'))
     expect(puts).toEqual([])
     fireEvent.change(field, { target: { value: 'shop@example.net; Cy.B@example.net' } })
     fireEvent.keyDown(field, { key: 'Enter' })
@@ -68,6 +83,25 @@ describe('an IMAP account’s other addresses', () => {
     fireEvent.change(field, { target: { value: '' } })
     fireEvent.blur(field)
     await waitFor(() => expect(puts.at(-1)!.body).toEqual({ aliases: [] }))
+  })
+
+  it('what is typed on after Return, before the service has answered, stays, and is saved in its turn', async () => {
+    const field = await open()
+    let answer = () => {}
+    slow = new Promise<void>(done => (answer = done))
+    fireEvent.change(field, { target: { value: 'Cy.B@example.net' } })
+    fireEvent.keyDown(field, { key: 'Enter' })
+    await waitFor(() => expect(puts).toHaveLength(1))
+    fireEvent.change(field, { target: { value: 'Cy.B@example.net, sho' } })
+    const { useAccounts } = await import('./accounts')
+    const Kept = () => <output>{useAccounts()?.accounts[0]?.aliases?.join()}</output>
+    render(<Kept />)
+    answer()
+    await screen.findByText('cy.b@example.net')
+    expect(field.value).toBe('Cy.B@example.net, sho')
+    fireEvent.change(field, { target: { value: 'Cy.B@example.net, shop@example.net' } })
+    fireEvent.blur(field)
+    await waitFor(() => expect(field.value).toBe('cy.b@example.net, shop@example.net'))
   })
 
   it('one that isn’t an address is said and nothing saved; what the service refuses is said too', async () => {
@@ -93,6 +127,21 @@ describe('an IMAP account’s other addresses', () => {
     fireEvent.blur(field)
     await waitFor(() => expect(field.value).toBe('shop@example.net, cy.b@example.net'))
     await waitFor(() => expect(puts).toHaveLength(1))
+    const before = pages
+    heard.accounts!({ data: '{}' })
+    await waitFor(() => expect(pages).toBeGreaterThan(before))
+    stop()
+  })
+
+  it('given again after signing out and in, the mail held since is asked for again too', async () => {
+    await open()
+    const { addImapAccount, emptyImapForm, setAliases, signOut } = await import('./accounts')
+    const { connectEvents } = await import('./source')
+    const heard: Record<string, (e: unknown) => void> = {}
+    const stop = connectEvents(fetch, () => ({ addEventListener: (k: string, l: (e: unknown) => void) => (heard[k] = l), close() {} }) as unknown as EventSource)
+    await signOut('imap:cy@example.net')
+    expect((await addImapAccount({ ...emptyImapForm('icloud'), email: 'cy@example.net', password: 'made-up' })).error).toBeUndefined()
+    expect(await setAliases('imap:cy@example.net', ['shop@example.net'])).toBeNull()
     const before = pages
     heard.accounts!({ data: '{}' })
     await waitFor(() => expect(pages).toBeGreaterThan(before))
