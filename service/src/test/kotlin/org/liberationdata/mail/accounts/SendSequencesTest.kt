@@ -510,6 +510,8 @@ class SendSequencesTest {
 
         /** What is in Sent went, each once, as it went; [all] that did is there after a round. */
         fun inSent(e: AccountEntry, all: Boolean) {
+            // One with files that couldn't be made waits 10 minutes for its next try (ImapOutbox.copyAgain): its account's work started again doesn't.
+            if (all && mail.store.sendsToFile().any { !it.files.isNullOrEmpty() }) { mail.accounts.startAll(); mail.round(e.id) }
             val copies = green.managers.imapHostManager.getFolder(green.managers.userManager.getUser(e.email), "Sent").messages.map { it.mimeMessage }
             for ((id, n) in copies.groupingBy { it.messageID }.eachCount()) if (n > 1) fail("$id is in Sent $n times")
             for (c in copies) if (taken.none { it.sendId in c.messageID && it.words == wordsIn(c) }) fail("${c.subject} is in Sent, and that didn't go")
@@ -603,6 +605,6 @@ class SendSequencesTest {
     }
 
     private companion object {
-        val SEEDS = listOf(197, 214, 285, 4099, 4161, 4378, 4397, 4537)
+        val SEEDS = listOf(197, 214, 285, 945, 4099, 4161, 4378, 4397, 4537)
     }
 }
