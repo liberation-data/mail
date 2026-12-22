@@ -38,6 +38,8 @@ class GuestReplies(
     /** Messages whose files couldn't be had. */
     private val waits = ConcurrentHashMap<String, Wait>()
     private val mostWait = retryMillis shl MOST_DOUBLINGS
+    /** How many messages are remembered as waiting, or as having waited not long ago: for tests. */
+    internal val waiting: Int get() = waits.size
     private val worker: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor { r ->
         Thread(r, "guest-replies").apply { isDaemon = true; priority = Thread.MIN_PRIORITY }
     }
@@ -79,8 +81,9 @@ class GuestReplies(
         } catch (e: Exception) {
             if (!closed) log("Guests' replies couldn't be read (${e.javaClass.simpleName}): read again with the next mail")
         }
-        // Ended for failing in a row: those not tried yet go in the next pass, not after the longest wait.
-        if (inARow >= DOWN) retry = retryMillis
+        // Ended for failing in a row: those not tried yet go in the next pass, not after the longest wait; one passed over
+        // that is due sooner still has its pass then.
+        if (inARow >= DOWN) retry = minOf(retry, retryMillis)
         if (retry != Long.MAX_VALUE && !closed) runCatching { worker.schedule({ soon(account) }, retry, TimeUnit.MILLISECONDS) }
         // Forgotten once a whole longest wait has gone by since it was due, with no failure since: read, or gone.
         val now = clock()

@@ -17,6 +17,8 @@ import org.liberationdata.mail.sync.ContentFetcher
 import org.liberationdata.mail.sync.ContentSource
 import java.nio.file.Files
 import java.util.Collections
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -256,6 +258,84 @@ class GuestRepliesTest {
         Thread.sleep(300)
         assertEquals(GuestReplies.DOWN, tries.size)
         assertEquals(12, unread(acct).size)
+    }
+
+    @Test
+    fun `a file that can't be had, step by step - its wait doubles to the most, a new reply is read meanwhile, it is read once it comes, then forgotten`() {
+        val acct = account()
+        event(acct)
+        // Waits go by this clock; the retry passes, by the real one, are a minute off, so only those asked here come.
+        val r = 60_000L
+        val now = AtomicLong(0)
+        val gives = AtomicBoolean(false)
+        val r1 = stored(acct, "r1", sentAt + 60_000, "sushila.rao@example.com", reply(attendee("sushila.rao@example.com", "ACCEPTED")), onDisk = false)
+        val tries = Collections.synchronizedList(mutableListOf<String>())
+        val replies = GuestReplies(store, Organised(store, { null }), open = { a ->
+            tries += a.messageId
+            onDisk(a) ?: if (gives.get()) files.file(files.saveFile(a.id, reply(attendee("sushila.rao@example.com", "ACCEPTED")).toByteArray())) else null
+        }, retryMillis = r, clock = now::get, log = {}).also(closing::add)
+        fun pass(at: Long, tried: Boolean) {
+            now.set(at)
+            val before = tries.size
+            replies.soon(acct)
+            if (tried) waitFor { tries.size == before + 1 } else { Thread.sleep(150); assertEquals(before, tries.size, "tried at ${at / r}r") }
+        }
+        // Fails: 1r, then 2r, 4r, 8r and 16r, each passed over until it is due.
+        pass(0, tried = true)
+        var due = 0L
+        for (wait in listOf(1L, 2, 4, 8, 16)) {
+            due += wait * r
+            pass(due - 1, tried = false)
+            pass(due, tried = true)
+        }
+        // Then no longer than the longest: 16r, not 32r.
+        due += 16 * r
+        pass(due - 1, tried = false)
+        pass(due, tried = true)
+        assertEquals(1, replies.waiting)
+        // A new reply while it waits is read at once, as its body is stored; the one waiting isn't tried for it.
+        now.set(due + r)
+        val r2 = stored(acct, "r2", sentAt + 120_000, "bo@example.net", reply(attendee("bo@example.net", "TENTATIVE")), tell = true)
+        waitFor { answers(acct) == listOf(null, "tentative") }
+        assertEquals(listOf(r2), tries.drop(tries.lastIndexOf(r1) + 1))
+        // Its file comes: read when its wait is up.
+        due += 16 * r
+        gives.set(true)
+        pass(due, tried = true)
+        waitFor { answers(acct) == listOf("accepted", "tentative") }
+        assertTrue(unread(acct).isEmpty())
+        // Remembered a longest wait more, then forgotten.
+        pass(due + 16 * r - 1, tried = false)
+        assertEquals(1, replies.waiting)
+        now.set(due + 16 * r)
+        replies.soon(acct)
+        waitFor { replies.waiting == 0 }
+    }
+
+    @Test
+    fun `a pass ended by failures in a row - the rest are tried in the next, and one it passed over, due sooner, has its own pass then`() {
+        val acct = account()
+        event(acct)
+        val r = 60_000L
+        val now = AtomicLong(0)
+        val tries = Collections.synchronizedList(mutableListOf<String>())
+        // Only the newest at first: it fails and waits r.
+        val newest = stored(acct, "a", sentAt + 600_000, "sushila.rao@example.com", reply(attendee("sushila.rao@example.com", "ACCEPTED")), onDisk = false)
+        val replies = GuestReplies(store, Organised(store, { null }), open = { a -> tries += a.messageId; null }, retryMillis = r, clock = now::get, log = {}).also(closing::add)
+        replies.soon(acct)
+        waitFor { tries.size == 1 }
+        // Older ones turn up unread (as at start, from an older Mail), a little before the newest is due: it's passed over,
+        // four fail, the pass ends.
+        val older = (1..8).map { i -> stored(acct, "o$i", sentAt + 60_000 + i * 1000L, "sushila.rao@example.com", reply(attendee("sushila.rao@example.com", "ACCEPTED")), onDisk = false) }.reversed()
+        now.set(r - 50)
+        replies.soon(acct)
+        waitFor { tries.size == 1 + GuestReplies.DOWN }
+        assertEquals(older.take(GuestReplies.DOWN), tries.drop(1))
+        // Its wait is up: a pass comes for it then, not a whole retry later, and goes on with those not tried yet (its own
+        // failure the first of the next four in a row).
+        now.set(r)
+        waitFor { tries.size == 1 + 2 * GuestReplies.DOWN }
+        assertEquals(listOf(newest) + older.drop(GuestReplies.DOWN).take(GuestReplies.DOWN - 1), tries.drop(1 + GuestReplies.DOWN))
     }
 
     @Test
