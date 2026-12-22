@@ -678,7 +678,7 @@ class ContentFetcherTest {
             seed(store)
             fetcher(store, null, batch = 10).use { it.runOnce(acct) }
             // As a build stopped after its first page: some bodies in, the rest not.
-            SearchIndex(dir.resolve("fresh.db")).use { it.index(store.bodiesAfter(null, 2)) }
+            SearchIndex(dir.resolve("fresh.db")).use { it.index(store.bodies(store.bodyIds().take(2)).values) }
             SearchIndex(dir.resolve("fresh.db")).use { index ->
                 assertEquals(2, index.count())
                 fetcher(store, index).use { it.runOnce(acct) }
@@ -693,7 +693,7 @@ class ContentFetcherTest {
             seed(store)
             fetcher(store, null, batch = 10).use { it.runOnce(acct) }
             val file = dir.resolve("old.db")
-            SearchIndex(file).use { it.index(store.bodiesAfter(null, 100)) }
+            SearchIndex(file).use { it.index(store.bodies(store.bodyIds()).values) }
             // As the index was: no `at`.
             java.sql.DriverManager.getConnection("jdbc:sqlite:$file").use { c ->
                 c.createStatement().use { st ->

@@ -272,7 +272,7 @@ class ThumbsTest {
         val zip = attachment("m3", 2000, "code.zip", "application/zip", byteArrayOf(1, 2, 3))
         val gone = attachment("m4", 4000, "gone.png", "image/png", null)
         val broken = attachment("m5", 500, "broken.jpg", "image/jpeg", byteArrayOf(1, 2, 3))
-        assertEquals(listOf(gone, pdf, zip, photo, broken), store.thumbsToMake(10).map { it.id })
+        assertEquals(listOf(gone, pdf, zip, photo, broken), store.thumbsToMake())
 
         // Stopped after the first batch of two: the newest two only.
         var batches = 0
@@ -290,7 +290,7 @@ class ThumbsTest {
         assertEquals(true, store.attachment(zip)!!.noThumb)
         assertEquals(true, store.attachment(broken)!!.noThumb)
         assertNull(store.attachment(broken)!!.thumbPath)
-        assertTrue(store.thumbsToMake(10).isEmpty())
+        assertTrue(store.thumbsToMake().isEmpty())
         // Once: nothing to do the next time.
         assertEquals(0, thumbs.backlog(pauseMillis = 0))
 
@@ -309,6 +309,6 @@ class ThumbsTest {
         Thumbs(store, files).backlog(pauseMillis = 0)
         val thumb = store.attachment(photo)!!.thumbPath!!
         assertTrue(thumb in store.removeAccount(acct))
-        assertFalse(store.thumbsToMake(10).any())
+        assertFalse(store.thumbsToMake().any())
     }
 }

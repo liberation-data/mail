@@ -27,6 +27,7 @@ build/install/mail-service/bin/mail-service status    # counts
 build/install/mail-service/bin/mail-service models    # whether Fornax4j runs on this computer, and each role's model (--try: one small chat and embedding)
 VITE_MAIL_SOURCE=service npm run dev                  # the UI on the service's threads (Vite proxies /api)
 MAIL_BENCH=40000 ./gradlew test --tests '*SaveFetchedBench*'   # times saving batches of 200 in a made-up 40k-message store
+MAIL_SCALE_BENCH=300000 ./gradlew test --rerun --tests '*ScaleBench*'   # a made-up mailbox of 300k messages in five accounts: start, lists, search, sync, passes, memory (#298)
 ```
 
 The first sync of a 30k-message mailbox took about 90 minutes. Gmail allows an account [6,000 quota units a minute](https://developers.google.com/workspace/gmail/api/reference/quota), and reading a message costs 20 of them for its headers and 60 whole, so 10,000 messages take about 50 minutes for their headers, with some of the bodies among them, and then two hours for the rest of their bodies, newest first. `MAIL_GMAIL_UNITS` is the pace in those units, 85 a second unless set (raise it only where a project is allowed more; before December 2026 it counted every message as 5 units, so a value set then is far too high now), and `MAIL_GMAIL_CONCURRENCY` (4) is how many requests go at once. A stopped sync carries on where it was when run again.

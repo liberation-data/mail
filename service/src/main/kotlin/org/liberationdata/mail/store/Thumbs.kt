@@ -386,10 +386,16 @@ class Thumbs(private val store: MailStore, private val files: ContentFiles, priv
      */
     fun backlog(stop: () -> Boolean = { false }, batch: Int = 10, pauseMillis: Long = 200): Int {
         var made = 0
-        while (!stop()) {
-            val todo = store.thumbsToMake(batch)
-            if (todo.isEmpty()) break
+        // Their ids read once, each batch read again by them (#298): asked for a batch at a time, every batch read every file.
+        val queue = ArrayDeque(store.thumbsToMake())
+        while (!stop() && queue.isNotEmpty()) {
+            val ids = List(minOf(batch, queue.size)) { queue.removeFirst() }
+            // Tried meanwhile (a file opened gets its thumbnail as it is fetched), or deleted: passed over.
+            val now = store.attachments(ids).associateBy { it.id }
+            val todo = ids.mapNotNull(now::get).filter { it.localPath != null && it.thumbPath == null && it.noThumb == null }
+            if (todo.isEmpty()) continue
             var progressed = false
+            val busy = ArrayList<String>()
             for (a in todo) {
                 if (stop()) break
                 val path = a.localPath?.let(files::file)
@@ -412,9 +418,11 @@ class Thumbs(private val store: MailStore, private val files: ContentFiles, priv
                         store.markNoThumb(a.id)
                         progressed = true
                     }
-                    Drawn.Busy -> {}
+                    Drawn.Busy -> busy += a.id
                 }
             }
+            // Tried again first, as the newest left.
+            for (id in busy.asReversed()) queue.addFirst(id)
             // Every drawing thread is held by files that won't stop: the rest wait for the next start.
             if (!progressed) break
             if (pauseMillis > 0) Thread.sleep(pauseMillis)

@@ -39,13 +39,12 @@ class SnippetRepair(
     }
 
     private fun snippets(batch: Int, maxBatches: Int): Int {
-        var after: String? = null
         var changed = 0
         var written = 0
-        while (written < maxBatches) {
-            val page = store.snippetsWithBracket(after, batch)
-            if (page.isEmpty()) break
-            after = page.last().id
+        // Their ids read once, then a batch at a time by them (#298).
+        for (some in store.snippetIdsWithBracket().chunked(batch)) {
+            if (written >= maxBatches) break
+            val page = store.messages(some)
             val marked = page.filter { m -> m.snippet?.let(Snippets::hasMarkup) == true }
             val bodies = store.bodies(marked.map { it.id })
             val fixed = marked.associate { m -> m.id to snippetOf(m.snippet!!, bodies[m.id]) }.filter { (id, s) -> s != marked.first { it.id == id }.snippet }
@@ -60,13 +59,11 @@ class SnippetRepair(
     }
 
     private fun bodies(batch: Int, maxBatches: Int): Int {
-        var after: String? = null
         var changed = 0
         var written = 0
-        while (written < maxBatches) {
-            val page = store.plainBodiesStartingWithBracket(after, batch)
-            if (page.isEmpty()) break
-            after = page.last().id
+        for (some in store.plainBodyIdsStartingWithBracket().chunked(batch)) {
+            if (written >= maxBatches) break
+            val page = store.bodies(some).values
             val fixed = page.filter { b -> b.text?.let(Snippets::isHtml) == true }.map { b -> b.copy(text = HtmlSafety.text(b.text!!), plain = false) }
             if (fixed.isEmpty()) continue
             store.alone {

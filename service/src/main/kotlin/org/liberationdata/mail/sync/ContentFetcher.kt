@@ -634,14 +634,11 @@ class ContentFetcher(
         val idx = index ?: return
         if (idx.fileCount() == 0L) reindexFiles(idx)
         if (idx.built()) return
-        var after: String? = null
         var n = 0
-        while (true) {
+        // Every body's id read once, then a page at a time by them (#298).
+        for (some in store.bodyIds().chunked(PAGE)) {
             // Read and indexed in one, so none of an account signed out of between the two is.
-            val page = writing { store.bodiesAfter(after, 100).also(idx::index) }
-            if (page.isEmpty()) break
-            n += page.size
-            after = page.last().id
+            n += writing { store.bodies(some).values.also(idx::index) }.size
         }
         idx.builtInFull()
         if (n > 0) log("Search index built again: $n bodies")
@@ -649,17 +646,13 @@ class ContentFetcher(
 
     /** Files are indexed from the bodies kept (a file's message gives its subject and sender), a page at a time. */
     private fun reindexFiles(idx: SearchIndex) {
-        var after: String? = null
         var n = 0
-        while (true) {
-            val page = writing {
-                store.bodiesAfter(after, 100).also { page ->
-                    val files = store.attachmentsOf(page.map { it.id })
-                    n += page.flatMap { b -> fileDocs(MailStore.Content(b.id, b.threadId, b, files[b.id].orEmpty())) }.also(idx::indexFiles).size
-                }
+        for (some in store.bodyIds().chunked(PAGE)) {
+            writing {
+                val page = store.bodies(some).values
+                val files = store.attachmentsOf(page.map { it.id })
+                n += page.flatMap { b -> fileDocs(MailStore.Content(b.id, b.threadId, b, files[b.id].orEmpty())) }.also(idx::indexFiles).size
             }
-            if (page.isEmpty()) break
-            after = page.last().id
         }
         if (n > 0) log("File search built again: $n files")
     }
@@ -669,6 +662,9 @@ class ContentFetcher(
         internal fun fileDocs(c: MailStore.Content): List<FileDoc> = c.attachments
             .filter { it.listed == true && !it.name.isNullOrBlank() }
             .map { FileDoc(it.id, c.messageId, c.threadId, it.name!!, c.body?.subject, c.body?.sender) }
+
+        /** How many bodies a page of the search index built again holds: read and indexed with the store's lock held. */
+        private const val PAGE = 100
 
         /** How often whoever waits for a message looks whether it is to stop. */
         private const val LOOK_MILLIS = 50L
