@@ -166,7 +166,7 @@ export function diff(from: Thread, to: Thread): Change {
  * shows (a later change stays), and the failure said. A thread whose step changed nothing in Gmail is settled at once.
  * One the service couldn't make for want of the keyring (`waits`) stays as it is here, and is asked again once that is
  * open: reading a message with the keyring locked still marks it read. [step]: the step these are of, or that is taken
- * back: then each thread is sent, whatever this shows, as only the service knows what the step did.
+ * back: then each thread given is sent, whatever this shows, as only the service knows what the step did.
  */
 function save(steps: readonly { readonly from: Thread; readonly to: Thread }[], step?: StepOf) {
   const send = sink
@@ -340,11 +340,13 @@ export const undo = (): string | null => {
   }
   const now = state.threads
   set({ threads: now.map(restore), undo: state.undo.slice(0, -1) })
-  for (const t of last.before) touched.add(t.id)
   // Taken back on the server too: the service knows which messages the step changed, and how (#337). Named even where
-  // nothing here differs: sent mail marked unread is never shown so on an IMAP or Outlook account (#333).
+  // nothing here differs: sent mail marked unread is never shown so on an IMAP or Outlook account (#333). Not a thread
+  // that was so already (one flagged, of several flagged): the step never sent it, so the service doesn't know it.
+  const sent = new Set(last.before.filter(b => Object.keys(diff(b, last.after?.get(b.id) ?? b)).length > 0).map(b => b.id))
+  for (const id of sent) touched.add(id)
   save(
-    now.filter(t => last.after?.has(t.id)).map(t => ({ from: t, to: restore(t) })),
+    now.filter(t => sent.has(t.id)).map(t => ({ from: t, to: restore(t) })),
     { id: last.id, undo: true },
   )
   return last.label

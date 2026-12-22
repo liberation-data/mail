@@ -787,6 +787,22 @@ class ImapChangesTest {
     }
 
     @Test
+    fun `Undo moves a message back on a server without MOVE or UIDPLUS, and says so when Mail no longer has it`() {
+        folder("Archive")
+        append("INBOX", message("Lunch"))
+        sync()
+        val bare = setOf("MOVE", "UIDPLUS")
+        val did = mutableListOf<Did>()
+        changes(bare).apply(thread("Lunch").id, ThreadChange(mailbox = "archive")) { did += it }
+        assertEquals(setOf("Lunch"), subjects("Archive"))
+        changes(bare).undo(did)
+        assertEquals(setOf("Lunch") to emptySet(), subjects("INBOX") to subjects("Archive"))
+        // Gone from here: said so, not taken for done.
+        store.deleteMessages(did.map { it.message })
+        assertFailsWith<ChangeFailedException> { changes(bare).undo(did) }
+    }
+
+    @Test
     fun `Undo leaves a message where it was moved since`() {
         folder("Archive"); folder("Trash")
         append("INBOX", message("Lunch"))

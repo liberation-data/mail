@@ -2075,6 +2075,10 @@ describe('changes saved through the service', () => {
     await sendChanges(['t1'], { mailbox: 'archive' }, f, { id: 's1' })
     await sendChanges(['t1'], { mailbox: 'inbox' }, f, { id: 's1', undo: true })
     expect(bodies).toEqual([{ threads: ['t1'], mailbox: 'archive', step: 's1' }, { threads: ['t1'], undo: 's1' }])
+    // Fewer at a time: it is a call or two for each message.
+    bodies.length = 0
+    await sendChanges(['t1', 't2', 't3', 't4', 't5', 't6'], {}, f, { id: 's1', undo: true })
+    expect(bodies).toEqual([{ threads: ['t1', 't2', 't3', 't4', 't5'], undo: 's1' }, { threads: ['t6'], undo: 's1' }])
   })
 
   it('a refusal without words still says what the service answered', async () => {

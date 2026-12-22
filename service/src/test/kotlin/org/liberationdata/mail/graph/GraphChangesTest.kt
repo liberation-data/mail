@@ -709,6 +709,57 @@ class GraphChangesTest {
     }
 
     @Test
+    fun `Undo leaves a message already read, or unflagged, in Outlook before the change, though Mail didn't have it so yet`() {
+        two()
+        ms.messages.getValue("m1").isRead = true
+        var was = now()
+        changes.undo(done(ThreadChange(unread = false)))
+        assertEquals(was, now())
+        ms.messages.values.forEach { ms.deliver(it.copy(flagged = true)) }
+        sync()
+        ms.messages.getValue("m1").flagged = false
+        was = now()
+        changes.undo(done(ThreadChange(flagged = false)))
+        assertEquals(was, now())
+    }
+
+    @Test
+    fun `Undo takes back a move whose answer was lost, once a sync has found it made`() {
+        ms.deliver(msg("m1"))
+        sync()
+        val was = now()
+        ms.fail = FakeMicrosoft.Fail.DROP
+        ms.failOnly = "/move"
+        ms.failWrites.set(1)
+        ms.throttleLookups = true
+        val did = mutableListOf<Did>()
+        assertFailsWith<ChangeFailedException> { changes.apply(thread(), ThreadChange(mailbox = "archive"), null) { did += it } }
+        ms.throttleLookups = false
+        assertEquals("F-ARCHIVE", ms.messages.getValue("m1").folder)
+        sync()
+        changes.undo(did)
+        assertEquals(was, now())
+    }
+
+    @Test
+    fun `Undo puts a draft back in Drafts, and unflags one stored since as another version`() {
+        ms.deliver(msg("m1", read = true))
+        ms.deliver(msg("m2", folder = "F-DRAFTS", read = true, from = email).copy(isDraft = true))
+        sync()
+        val was = now()
+        for (change in listOf(ThreadChange(mailbox = "trash"), ThreadChange(flagged = true))) {
+            // A draft alone is the latest of its conversation once the other is gone.
+            if (change.flagged == true) { ms.delete("m1"); sync() }
+            val did = mutableListOf<Did>()
+            changes.apply(thread("m2"), change, null) { did += it }
+            sync()
+            changes.undo(did)
+            assertEquals(if (change.flagged == true) was - "m1" else was, now(), "$change")
+            sync()
+        }
+    }
+
+    @Test
     fun `Undo leaves a message where it was moved since`() {
         two()
         val did = done(ThreadChange(mailbox = "archive"))

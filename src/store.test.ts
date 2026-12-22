@@ -592,6 +592,21 @@ describe('saving changes to Gmail', () => {
     off()
   })
 
+  it('Undo names only the threads its step asked the service to change, not one that was so already', async () => {
+    const sent = sink()
+    store.setFlagged(['t-falls'], true)
+    await settle()
+    store.setFlagged(['t-falls', 't-ride'], true)
+    await settle()
+    store.undo()
+    await settle()
+    expect(sent.slice(1)).toEqual([
+      { ids: ['t-ride'], change: { flagged: true } },
+      { ids: ['t-ride'], change: { flagged: false }, undo: true },
+    ])
+    expect([get('t-falls').flagged, get('t-ride').flagged]).toEqual([true, false])
+  })
+
   it('Undo of a step that never reached the service says nothing more', async () => {
     const said: string[] = []
     const off = store.onChangeFailed(m => said.push(m))

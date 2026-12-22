@@ -1020,15 +1020,22 @@ export async function sendMessage(message: Outgoing, fetcher: typeof fetch = fet
 export const CHANGE_CHUNK = 25
 
 /**
+ * As CHANGE_CHUNK, for an Undo: a call or two for each message, not one a thread, so fewer threads, for long
+ * conversations to be put back within the time a request has.
+ */
+export const UNDO_CHUNK = 5
+
+/**
  * Saves a change of threads in Gmail through the Mail service (POST /api/threads/change), CHANGE_CHUNK at a time; or,
- * with [step].undo, has it take that step back.
+ * with [step].undo, has it take that step back, UNDO_CHUNK at a time.
  * Never throws: answers the threads that failed, each with why, for the store to put them back.
  */
 export async function sendChanges(ids: readonly string[], change: Change, fetcher: typeof fetch = fetch, step?: StepOf): Promise<Failed[]> {
   const failed: Failed[] = []
   const what = step?.undo ? { undo: step.id } : { ...change, ...(step ? { step: step.id } : {}) }
-  for (let i = 0; i < ids.length; i += CHANGE_CHUNK) {
-    const chunk = ids.slice(i, i + CHANGE_CHUNK)
+  const size = step?.undo ? UNDO_CHUNK : CHANGE_CHUNK
+  for (let i = 0; i < ids.length; i += size) {
+    const chunk = ids.slice(i, i + size)
     try {
       const res = await fetcher('/api/threads/change', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ threads: chunk, ...what }) })
       if (!res.ok) {

@@ -392,6 +392,56 @@ class ThreadChangesTest {
     }
 
     @Test
+    fun `Undo of Move to Trash brings out a reply Gmail trashed with the thread before Mail had it, synced since or not`() {
+        for (synced in listOf(false, true)) {
+            gmail["gm3"] = mutableSetOf("INBOX", "UNREAD")
+            val did = done(ThreadChange(mailbox = "trash"))
+            assertTrue("TRASH" in gmail.getValue("gm3"))
+            if (synced) arrives("gm3", *gmail.getValue("gm3").toTypedArray())
+            changes().undo(did)
+            assertEquals(emptySet(), gmail.filterValues { "TRASH" in it }.keys, "synced $synced")
+        }
+    }
+
+    @Test
+    fun `Undo puts back the rest when Gmail no longer has one message, though Mail still does, and says so when it has none`() {
+        val did = done(ThreadChange(mailbox = "archive"))
+        refuse["POST /messages/gm2/modify"] = 404
+        changes().undo(did)
+        assertTrue("INBOX" in gmail.getValue("gm1"))
+        refuse["POST /messages/gm1/modify"] = 404
+        assertEquals("That conversation is gone from Gmail.", assertFailsWith<ChangeFailedException> { changes().undo(did) }.message)
+    }
+
+    @Test
+    fun `Undo takes back a change that was made though neither its answer nor Gmail's labels came`() {
+        val was = gmail.mapValues { it.value.toSet() }
+        val did = mutableListOf<Did>()
+        refuse["POST /threads/gt1/modify"] = 400
+        refuse["GET /threads/gt1"] = 400
+        assertFailsWith<ChangeFailedException> { changes().apply(thread, ThreadChange(mailbox = "archive"), null) { did += it } }
+        gmail.values.forEach { it.remove("INBOX") }
+        assertEquals("inbox", shown().mailbox)
+        refuse.clear()
+        changes().undo(did)
+        assertEquals(was, gmail.mapValues { it.value.toSet() })
+    }
+
+    @Test
+    fun `Undo in a conversation split off a Gmail thread leaves the rest of Gmail's thread alone`() {
+        val split = (store.splitOff(Ids.message(acct, "gm2")) as MailStore.SplitResult.Done).split
+        val part = org.liberationdata.mail.store.Splits.part(thread, split)
+        val was = gmail.mapValues { it.value.toSet() }
+        for (mailbox in listOf("archive", "trash")) {
+            val did = mutableListOf<Did>()
+            changes().apply(part, ThreadChange(mailbox = mailbox), null) { did += it }
+            assertEquals(listOf("gm2"), did.map { it.providerId }, mailbox)
+            changes().undo(did)
+            assertEquals(was, gmail.mapValues { it.value.toSet() }, mailbox)
+        }
+    }
+
+    @Test
     fun `the steps kept are the latest, each thread's apart, and one taken back has nothing more to take back`() {
         val steps = Steps(most = 2)
         val d = Did("m", "p")

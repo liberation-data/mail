@@ -6,6 +6,7 @@ import org.liberationdata.mail.store.FolderRole
  * What a change did to one message ([ThreadChanger.apply]), kept for its Undo: the labels it was given and those it lost,
  * `UNREAD` and `STARRED` for read and flagged whatever the provider (sent mail marked unread on IMAP too, which the store
  * never shows so); and the place it went from and to: a folder, or on Gmail what its labels make it (none of them, Archive).
+ * No [from]: Mail didn't have the message yet, and Gmail moved it with its thread.
  */
 data class Did(
     val message: String,
