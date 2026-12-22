@@ -12,6 +12,9 @@ import org.liberationdata.mail.drafts.DraftSignInRefused
 import org.liberationdata.mail.drafts.DraftUploader
 import org.liberationdata.mail.gmail.GmailClient
 import org.liberationdata.mail.gmail.GmailException
+import org.liberationdata.mail.store.AccountNode
+import org.liberationdata.mail.gmail.Mapping
+import org.liberationdata.mail.gmail.GmailMessage
 import org.liberationdata.mail.gmail.Ids
 import org.liberationdata.mail.gmail.OAuthToken
 import org.liberationdata.mail.gmail.Outbox
@@ -28,6 +31,8 @@ import org.liberationdata.mail.sync.ContentFetcher
 import org.liberationdata.mail.sync.GmailContent
 import org.liberationdata.mail.sync.Looks
 import org.liberationdata.mail.sync.MailSync
+import org.liberationdata.mail.sync.NamesAgain
+import org.liberationdata.mail.sync.NamesSource
 import org.liberationdata.mail.sync.Progress
 import org.liberationdata.mail.sync.SyncProblem
 import java.io.IOException
@@ -90,10 +95,10 @@ class GetNewMailTest {
         return GmailClient(OAuthToken(token), RateLimiter(1e6, burst = 1e6), base = base)
     }
 
-    private fun run(engine: MailSync, everyMillis: Long = 600_000, sendRefused: () -> Boolean = { false }, stateChanged: () -> Unit = {}, drafts: DraftUploader? = null, afterLook: ((() -> Boolean) -> Unit)? = null, afterSync: ((() -> Boolean) -> Unit)? = null): AccountRun {
+    private fun run(engine: MailSync, everyMillis: Long = 600_000, sendRefused: () -> Boolean = { false }, stateChanged: () -> Unit = {}, drafts: DraftUploader? = null, names: NamesAgain? = null, afterLook: ((() -> Boolean) -> Unit)? = null, afterSync: ((() -> Boolean) -> Unit)? = null): AccountRun {
         val gmail = gmail()
         val content = ContentFetcher(GmailContent(gmail), store, ContentFiles(dir.resolve("data")), null, concurrency = 1, log = {})
-        return AccountRun(acct, "me@example.com", engine, content, Outbox { _, _ -> "sent" }, ThreadChanges(store, gmail), LinkedBlockingQueue(), everyMillis, {}, sendRefused = sendRefused, afterSync = afterSync, afterLook = afterLook, drafts = drafts, stateChanged = stateChanged)
+        return AccountRun(acct, "me@example.com", engine, content, Outbox { _, _ -> "sent" }, ThreadChanges(store, gmail), LinkedBlockingQueue(), everyMillis, {}, sendRefused = sendRefused, afterSync = afterSync, afterLook = afterLook, drafts = drafts, stateChanged = stateChanged, names = names)
             .also { runs += it; it.start(sync = true) }
     }
 
@@ -439,41 +444,6 @@ class GetNewMailTest {
     }
 
     @Test
-    fun `a round whose mail is in answers who waited for it while it reads older mail's names, and a press then ends those for a round of its own (#104)`() {
-        val started = AtomicInteger()
-        val fail = Semaphore(0)
-        val engine = object : MailSync {
-            override val progress = Progress()
-            override val account = acct
-            override fun run() = error("asked with its looks")
-            override fun run(looks: Looks) {
-                started.incrementAndGet()
-                looks.worked()
-                while (!looks.due()) {
-                    if (fail.tryAcquire(5, java.util.concurrent.TimeUnit.MILLISECONDS)) throw IllegalStateException("the disk is full")
-                }
-            }
-        }
-        val ended = AtomicInteger()
-        val run = run(engine, afterSync = { ended.incrementAndGet() })
-        until("the first round's mail is in") { run.checked(1) }
-        assertEquals(0, ended.get(), "it goes on")
-        val round = assertNotNull(run.checkNow())
-        assertEquals(2, round, "one of its own: this one may have passed the Inbox already")
-        until("its own round's mail is in") { run.checked(round) }
-        assertEquals(2, started.get())
-        assertEquals(1, ended.get(), "the second goes on, as nobody asks for another")
-        assertNull(run.problemOf(round))
-        // One that fails after its mail was in still says so, and a press then has another.
-        fail.release()
-        until("the failure known") { run.problemOf(round) == SyncProblem.FAILED }
-        val next = assertNotNull(run.checkNow())
-        assertEquals(3, next)
-        until("asked again") { run.checked(next) }
-        assertNull(run.problemOf(next))
-    }
-
-    @Test
     fun `an account that doesn't sync isn't asked`() {
         val rounds = Rounds()
         val gmail = gmail()
@@ -550,5 +520,47 @@ class GetNewMailTest {
             call.join(5_000)
             server.stop(0)
         }
+    }
+
+    @Test
+    fun `older mail's names are read only while the sync rests after a round that worked, and rounds come as often as ever (#376)`() {
+        val account = AccountNode(id = acct, provider = "gmail", email = "me@example.com")
+        store.saveAccount(account)
+        store.saveFetched(acct, (1..2000).map { Mapping.parse(acct, GmailMessage("m$it", "t$it", listOf("INBOX"), null, 1000L + it, 100, "text/plain", mapOf("from" to "Tess <tess@example.com>", "to" to "Bobby <bo@example.com>"))) })
+        store.execForTest("MATCH (m:Message) SET m.toNames = null, m.ccNames = null", emptyMap())
+        val rounds = Rounds()
+        val asked = AtomicInteger()
+        val names = NamesAgain(store, acct, object : NamesSource {
+            override fun headers(messages: List<MailStore.Unnamed>): Map<String, Map<String, String>> {
+                asked.addAndGet(messages.size)
+                Thread.sleep(5)
+                return messages.associate { it.providerId to mapOf("to" to "Bobby <bo@example.com>") }
+            }
+        })
+        val run = run(rounds, everyMillis = 1_500, names = names)
+        until("the first round") { rounds.started.get() == 1 }
+        Thread.sleep(600)
+        assertEquals(0, asked.get(), "not while a round runs")
+        rounds.outcome = IllegalStateException("the disk is full")
+        rounds.go.release()
+        until("it failed") { run.problemOf(1) == SyncProblem.FAILED }
+        Thread.sleep(600)
+        assertEquals(0, asked.get(), "nor after one that failed")
+        until("the next") { rounds.started.get() == 2 }
+        rounds.outcome = null
+        val ended = System.nanoTime()
+        rounds.go.release()
+        until("the third round") { rounds.started.get() == 3 }
+        val after = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - ended)
+        assertTrue(after in 1_400..2_500, "$after ms, with names still to read")
+        assertTrue(asked.get() > 0)
+        // One on its way as the round began ends; no other begins.
+        Thread.sleep(300)
+        val then = asked.get()
+        assertTrue(then < 2000, "still some to read")
+        Thread.sleep(600)
+        assertEquals(then, asked.get())
+        // Signed out of: at once.
+        assertTrue(run.stop(5_000))
     }
 }

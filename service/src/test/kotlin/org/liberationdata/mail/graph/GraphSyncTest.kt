@@ -9,6 +9,7 @@ import org.liberationdata.mail.gmail.TokenStore
 import org.liberationdata.mail.store.Gmail
 import org.liberationdata.mail.store.MailStore
 import org.liberationdata.mail.sync.Looks
+import org.liberationdata.mail.sync.NamesAgain
 import org.liberationdata.mail.sync.SyncProblem
 import java.nio.file.Files
 import java.time.Instant
@@ -518,7 +519,7 @@ class GraphSyncTest {
     }
 
     @Test
-    fun `what a message calls those it went to is kept, and asked for again once for mail stored before that, newest first, a few a round (#104)`() {
+    fun `what a message calls those it went to is kept, and asked for again once for mail stored before that, newest first (#104)`() {
         for (i in 1..3) ms.deliver(msg("m$i").apply { to = listOf(email to "Me at work", "bo@example.com" to null); cc = listOf("kim@example.com" to "Kim, of m$i") })
         sync()
         fun names() = listOf("m1", "m2", "m3").map { id -> store.messages(listOf(Ids.message(acct, id))).single().let { it.toNames to it.ccNames } }
@@ -527,45 +528,37 @@ class GraphSyncTest {
         store.execForTest("MATCH (m:Message) SET m.toNames = null, m.ccNames = null", emptyMap())
         ms.messages.remove("m2")
         val before = ms.requests.size
-        fun asked() = ms.requests.drop(before).filter { it.substringAfterLast('/') in setOf("m1", "m2", "m3") }.map { it.substringAfterLast('/') }
-        val engine = GraphSync(graph, store, email, log = {}, namesPerRound = 2)
-        engine.run()
-        assertEquals(listOf("m3", "m2"), asked())
-        assertEquals(listOf(null to null, listOf("", "") to listOf(""), given[2]), names(), "one gone gives none, and isn't asked for again")
-        engine.run()
-        engine.run()
-        assertEquals(listOf("m3", "m2", "m1"), asked())
-        assertEquals(given[0], names()[0])
+        fun asked() = ms.requests.drop(before).map { it.substringAfterLast('/') }
+        sync()
+        assertEquals(emptyList(), asked().filter { it in setOf("m1", "m2", "m3") }, "never in a round")
+        fun read() = NamesAgain(store, acct, GraphNames(graph), retryMillis = 1).run({ false }) {}
+        read()
+        read()
+        assertEquals(listOf("m3", "m2", "m1"), asked().filter { it in setOf("m1", "m2", "m3") })
+        assertEquals(listOf(given[0], listOf("", "") to listOf(""), given[2]), names(), "one gone gives none, and isn't asked for again")
     }
 
     @Test
-    fun `names that can't be read again don't fail the round that brought the mail, and one message Graph refuses for good keeps none from the rest (#104)`() {
+    fun `a message Graph refuses for good gives no names, and one it can't give now is asked for twice, then passed over until the next start (#376)`() {
         for (i in 1..3) ms.deliver(msg("m$i").apply { to = listOf("bo@example.com" to "Bobby") })
         sync()
         fun names() = listOf("m1", "m2", "m3").map { store.messages(listOf(Ids.message(acct, it))).single().toNames }
         store.execForTest("MATCH (m:Message) SET m.toNames = null, m.ccNames = null", emptyMap())
         ms.refused["m3"] = 409
-        val engine = GraphSync(graph, store, email, log = { logged += it })
-        engine.run()
-        assertNull(engine.progress.lastError)
-        assertEquals(listOf<List<String>?>(null, null, null), names(), "asked for again in a later round")
-        ms.refused["m3"] = 400
-        engine.run()
-        assertEquals(listOf(listOf("Bobby"), listOf("Bobby"), listOf("")), names())
+        ms.refused["m2"] = 400
+        fun read() = NamesAgain(store, acct, GraphNames(graph), retryMillis = 1, log = { logged += it }).run({ false }) {}
+        read()
+        assertEquals(listOf(listOf("Bobby"), listOf(""), null), names())
+        assertEquals(2, logged.count { "To and Cc" in it })
+        ms.refused.clear()
+        read()
+        assertEquals(listOf("Bobby"), names()[2])
     }
 
     @Test
-    fun `reading names again makes way for a round asked for, whoever waited for this one told first (#104)`() {
-        for (i in 1..21) ms.deliver(msg("m$i").apply { to = listOf("bo@example.com" to "Bobby") })
-        sync()
-        store.execForTest("MATCH (m:Message) SET m.toNames = null, m.ccNames = null", emptyMap())
-        val leftByThen = mutableListOf<Int>()
-        sync(object : Looks {
-            override fun due() = leftByThen.isNotEmpty()
-            override fun began() {}
-            override fun worked() { leftByThen += store.unnamed(acct, 100).size }
-        })
-        assertEquals(listOf(21), leftByThen)
-        assertEquals(1, store.unnamed(acct, 100).size, "one batch, then the round ends")
+    fun `Graph failing is asked three times for a message's names, not on into the next round (#376)`() {
+        ms.refused["m1"] = 503
+        assertEquals(503, assertFailsWith<GraphException> { graph.recipients("m1") }.status)
+        assertEquals(3, ms.requests.count { it.substringAfterLast('/') == "m1" })
     }
 }
