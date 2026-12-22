@@ -64,9 +64,15 @@ private class ChangingGmail(messages: Int, private val email: String = "me@examp
     /** When its last answer to history.list was made. */
     var historyAt = 0L
         private set
-    /** The labels a label's list goes by when [late] says so: those at the last profile, as if the list lagged behind. */
+    /**
+     * The labels a label's list goes by when [late] says so: those at the last profile, as if the list lagged behind.
+     * Asked at a list's first page, for the whole list: one that went back in time between two pages, with [byPlace],
+     * would leave out messages that no change made since could account for, every time it was read again.
+     */
     private var labelsThen = emptyMap<String, Set<String>>()
     @Volatile var late: () -> Boolean = { false }
+    /** Whether each label's list being read now lags. */
+    private val lateLists = HashMap<String, Boolean>()
     /** Labels asked for by messages.list, a page each. */
     val labelPages = Collections.synchronizedList(mutableListOf<String>())
     /** The messages of the last page of all mail it gave. */
@@ -173,7 +179,7 @@ private class ChangingGmail(messages: Int, private val email: String = "me@examp
             val skip = q["pageToken"]?.takeIf { byPlace }?.toInt() ?: 0
             val label = q["labelIds"]
             if (label != null) labelPages += label
-            val late = label != null && late()
+            val late = label != null && (if (q["pageToken"] == null) late().also { lateLists[label] = it } else lateLists[label] == true)
             val rest = mailbox.values.filter { it.at < from && (label == null || label in (if (late) labelsThen[it.id].orEmpty() else it.labels)) }.sortedByDescending { it.at }.drop(skip)
             val page = rest.take(q["maxResults"]!!.toInt())
             if (label == null) this.page = page.map { it.id }
