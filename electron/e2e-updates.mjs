@@ -12,9 +12,9 @@
 import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import assert from 'node:assert/strict'
+import { e2eFolder } from './test-temp.mjs'
 import { launch, until } from './e2e-page-dies.mjs'
 
 const require = createRequire(import.meta.url)
@@ -23,7 +23,7 @@ const svc = require('./service.cjs')
 export async function restartsToUpdate() {
   if (process.platform !== 'linux') throw new Error('e2e-updates.mjs runs on Linux only')
   if (spawnSync('which', ['xvfb-run']).status !== 0) throw new Error('xvfb-run is needed, so no window opens on the screen')
-  const dir = mkdtempSync(join(process.env.MAIL_E2E_DIR || tmpdir(), 'mail-e2e-'))
+  const dir = mkdtempSync(join(e2eFolder(), 'mail-e2e-'))
   const did = join(dir, 'did.txt')
   const standIn = join(dir, 'updates.cjs')
   writeFileSync(standIn, `

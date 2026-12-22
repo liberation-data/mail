@@ -18,6 +18,7 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.security.KeyFactory
 import java.security.KeyPairGenerator
+import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import javax.crypto.Cipher
@@ -29,10 +30,11 @@ import javax.crypto.spec.IvParameterSpec
 import javax.crypto.spec.SecretKeySpec
 
 /**
- * A Secret Service on a session bus of its own, whose socket is in [dir]: never the user's bus or keyring, whatever the
- * environment says, and a bus that starts no service itself ([canRun]: where there is a dbus-daemon). It refuses as
- * GNOME's does: with an error on the bus, which the library answers null for. Its calls are read and answered as
- * messages: dbus-java keeps one class for an interface's name, and the library has its own.
+ * A Secret Service on a session bus of its own, its configuration in [dir] and its socket in the run's temp folder
+ * (dbus-daemon refuses a socket path of 100 characters or more, and [dir] may be deep in it, #305): never the user's
+ * bus or keyring, whatever the environment says, and a bus that starts no service itself ([canRun]: where there is a
+ * dbus-daemon). It refuses as GNOME's does: with an error on the bus, which the library answers null for. Its calls
+ * are read and answered as messages: dbus-java keeps one class for an interface's name, and the library has its own.
  */
 class FakeSecretService(dir: Path) : AutoCloseable {
     class Entry(val its: Map<String, String>, @Volatile var value: String)
@@ -63,12 +65,15 @@ class FakeSecretService(dir: Path) : AutoCloseable {
     val asked = AtomicInteger()
     val opened = AtomicInteger()
 
+    /** A short name, directly in the run's temp folder: removed at [close], and with the folder if the run is killed. */
+    private val socket: Path =
+        Path.of(System.getProperty("java.io.tmpdir")).resolve("bus-${UUID.randomUUID().toString().take(8)}")
     private val bus: Process = ProcessBuilder(
         "dbus-daemon", "--nofork", "--nopidfile", "--print-address",
         "--config-file=" + Files.writeString(dir.resolve("bus.conf"), """
             <!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN" "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
             <busconfig>
-              <listen>unix:path=${dir.resolve("bus")}</listen>
+              <listen>unix:path=$socket</listen>
               <policy context="default"><allow send_destination="*"/><allow eavesdrop="true"/><allow own="*"/></policy>
             </busconfig>
         """.trimIndent()),
@@ -110,6 +115,7 @@ class FakeSecretService(dir: Path) : AutoCloseable {
         transport.close()
         bus.destroy()
         bus.waitFor()
+        Files.deleteIfExists(socket)
     }
 
     /** One at a time: the test's and the service's own. */

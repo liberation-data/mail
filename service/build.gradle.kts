@@ -1,6 +1,18 @@
 import org.gradle.api.artifacts.result.ResolvedComponentResult
 import org.gradle.api.artifacts.result.ResolvedDependencyResult
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+import java.io.IOException
+import java.nio.file.FileAlreadyExistsException
+import java.nio.file.FileSystems
+import java.nio.file.FileVisitResult
+import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.nio.file.NoSuchFileException
+import java.nio.file.Path
+import java.nio.file.SimpleFileVisitor
+import java.nio.file.attribute.BasicFileAttributes
+import java.nio.file.attribute.PosixFilePermissions
+import java.security.SecureRandom
 
 plugins {
     kotlin("jvm") version "2.2.20"
@@ -114,12 +126,159 @@ val checkRuntimeClasspath by tasks.registering {
 tasks.named("check") { dependsOn(checkRuntimeClasspath) }
 tasks.named("installDist") { dependsOn(checkRuntimeClasspath) }
 
+/**
+ * A temp folder for each test run, removed when the run ends (#305), as electron/test-temp.mjs does for vitest and the
+ * end-to-end scripts; the two must stay alike, as either may clear the other's. Each run's folder is in
+ * <tmp>/liberation-mail-tests-<user>/, named <kind>-<made>-<random>, <made> the time it was made in seconds since 1970.
+ * The build removes its own as it ends, passed, failed or cancelled, and as its JVM stops on SIGINT or SIGTERM. A build
+ * killed outright (SIGKILL) can't, so each run, as it starts, removes the folders whose name says they were made more
+ * than a day ago ([MAX_AGE]): no run lasts that long, and nothing else is asked, neither the run's process nor the
+ * folder's times. A run going on for more than a day would lose its folder. Names that don't read so are left as they
+ * are, and the parent itself is removed by the last run to end in it.
+ */
+object TestTemp {
+    /** test-temp.mjs's RUN, the same text (RunTempFolderTest checks it is). */
+    val run = Regex("^[a-z][a-z0-9]*-(\\d{1,12})-[A-Za-z0-9]{6}$")
+    /** In seconds: a day, as test-temp.mjs's MAX_AGE. */
+    const val MAX_AGE = 24L * 60 * 60
+    private val posix = FileSystems.getDefault().supportedFileAttributeViews().contains("posix")
+    private val ownerOnly = PosixFilePermissions.fromString("rwx------")
+
+    fun parent(): Path = Path.of(System.getProperty("java.io.tmpdir")).toAbsolutePath().resolve(
+        "liberation-mail-tests-" + System.getProperty("user.name").replace(Regex("[^A-Za-z0-9._-]"), "_"))
+
+    private fun now() = System.currentTimeMillis() / 1000
+
+    /** Whether folder [name] is a run's made more than [MAX_AGE] before now. */
+    fun old(name: String): Boolean {
+        // matchEntire: Java's $ also matches before a last line break, as JavaScript's doesn't (RunTempFolderTest).
+        val made = run.matchEntire(name)?.groupValues?.get(1)?.toLong() ?: return false
+        return now() - made > MAX_AGE
+    }
+
+    /** Removes a folder and all in it, a folder closed to its owner too (a test may chmod 000 or 500 one). Never follows a link. */
+    fun remove(dir: Path) {
+        if (!Files.exists(dir, LinkOption.NOFOLLOW_LINKS)) return
+        runCatching {
+            Files.walkFileTree(dir, object : SimpleFileVisitor<Path>() {
+                override fun preVisitDirectory(d: Path, attrs: BasicFileAttributes): FileVisitResult {
+                    // A folder it can read but not write (AddressBooksTest's, killed before it put it back): opened.
+                    if (posix && Files.isWritable(d).not()) runCatching { Files.setPosixFilePermissions(d, ownerOnly) }
+                    return FileVisitResult.CONTINUE
+                }
+                override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
+                    runCatching { Files.delete(file) }
+                    return FileVisitResult.CONTINUE
+                }
+                override fun visitFileFailed(file: Path, exc: IOException): FileVisitResult {
+                    // A folder it can't read: opened to its owner, and walked again. What is left, the next run tries again.
+                    if (posix && Files.isDirectory(file, LinkOption.NOFOLLOW_LINKS) && Files.isReadable(file).not()) {
+                        if (runCatching { Files.setPosixFilePermissions(file, ownerOnly) }.isSuccess) remove(file)
+                    } else runCatching { Files.delete(file) }
+                    return FileVisitResult.CONTINUE
+                }
+                override fun postVisitDirectory(d: Path, exc: IOException?): FileVisitResult {
+                    runCatching { Files.delete(d) }
+                    return FileVisitResult.CONTINUE
+                }
+            })
+        }
+    }
+
+    /** Removes the folders of runs made more than [MAX_AGE] ago: runs killed before they could remove their own. */
+    fun clearOld(parent: Path = parent()) {
+        val names = runCatching { Files.list(parent).use { s -> s.map { it.fileName.toString() }.toList() } }.getOrNull() ?: return
+        for (name in names) if (old(name)) remove(parent.resolve(name))
+    }
+
+    /** Clears old runs' folders, then makes this run's, [kind] naming what runs. */
+    fun makeRunFolder(kind: String, parent: Path = parent()): Path {
+        val attrs = if (posix) arrayOf(PosixFilePermissions.asFileAttribute(ownerOnly)) else emptyArray()
+        // The parent made if it isn't there (the temp folder too, as test-temp.mjs), and refused unless a folder of this
+        // user's, not a link: checked before clearing, so nothing is cleared through a link or in someone else's folder.
+        fun ownParent() {
+            try { Files.createDirectories(parent, *attrs) } catch (e: FileAlreadyExistsException) { /* a file or link: refused below */ }
+            // Owners are checked where POSIX names them as user.name; Windows' are DOMAIN\user (as test-temp.mjs, uid only).
+            check(Files.readAttributes(parent, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS).isDirectory &&
+                (!posix || Files.getOwner(parent, LinkOption.NOFOLLOW_LINKS).name == System.getProperty("user.name"))) {
+                "$parent isn't a folder of this user's: remove it, or set java.io.tmpdir to another temp folder"
+            }
+        }
+        var cleared = false
+        var tries = 0
+        val letters = "abcdefghijklmnopqrstuvwxyz0123456789"
+        val random = SecureRandom()
+        while (true) {
+            val name = "$kind-${now()}-" + (1..6).map { letters[random.nextInt(letters.length)] }.joinToString("")
+            try {
+                // Both throw NoSuchFileException if it was removed just now, so made again.
+                ownParent()
+                if (!cleared) clearOld(parent)
+                cleared = true
+                return Files.createDirectory(parent.resolve(name), *attrs)
+            } catch (e: FileAlreadyExistsException) {
+                // Another name.
+            } catch (e: NoSuchFileException) {
+                // The parent removed by a run that ended just now, as the last in it (removeRunFolder): made again. A few
+                // times only, as a temp folder that is a link to nothing answers so every time (as test-temp.mjs).
+                if (++tries == 10) throw e
+            }
+        }
+    }
+
+    /** Removes a run's folder, and the parent folder too when no other run's is in it, so nothing is left behind. */
+    fun removeRunFolder(dir: Path) {
+        remove(dir)
+        // Refused while another run's folder (or anything else) is in it.
+        runCatching { Files.delete(dir.parent) }
+    }
+}
+
+/**
+ * The service tests' run folder: made as the first Test task starts, removed when the build ends (close(): passed, failed
+ * or cancelled), or as the JVM stops on SIGINT or SIGTERM without ending the build (a shutdown hook, --no-daemon's case).
+ */
+abstract class TestTempRoot : BuildService<BuildServiceParameters.None>, AutoCloseable {
+    private var hook: Thread? = null
+    private val made = lazy {
+        TestTemp.makeRunFolder("gradle").also { dir ->
+            hook = Thread { TestTemp.removeRunFolder(dir) }.also { Runtime.getRuntime().addShutdownHook(it) }
+        }
+    }
+    val folder: Path get() = made.value
+    override fun close() {
+        if (!made.isInitialized()) return
+        // Not held past the build, in a daemon that goes on; refused while the JVM is stopping, when the hook runs anyway.
+        hook?.let { runCatching { Runtime.getRuntime().removeShutdownHook(it) } }
+        TestTemp.removeRunFolder(made.value)
+    }
+}
+
+val testTempRoot = gradle.sharedServices.registerIfAbsent("testTempRoot", TestTempRoot::class) {}
+
 tasks.withType<Test> {
     useJUnitPlatform()
     jvmArgs("--enable-native-access=ALL-UNNAMED")
     // Never the real mailbox, token or database: tests use fixtures and temp files.
     systemProperty("mail.test", "true")
     systemProperty("java.awt.headless", "true")
+    // Every temp file a test makes, and those of the libraries and processes it starts (SQLite's native library, a
+    // dbus-daemon), in the run's own folder (#305). Set as the task starts, so not an input: the task stays up to date.
+    usesService(testTempRoot)
+    val root = testTempRoot
+    doFirst {
+        val dir = root.get().folder.toString()
+        systemProperty("java.io.tmpdir", dir)
+        environment("TMPDIR", dir)
+        // For RunTempFolderTest, which checks test-temp.mjs reads run folders the same.
+        systemProperty("mail.test.runFolder", "${TestTemp.run.pattern}\n${TestTemp.MAX_AGE}")
+        // And what this copy makes of some names, for it to ask the Node copy the same: a pattern's text alone reads
+        // differently in Java and JavaScript (a name ending in a line break). "/" between them: no name holds one.
+        val now = System.currentTimeMillis() / 1000
+        val names = listOf("gradle-${now - 25 * 3600}-abc123", "vitest-${now - 23 * 3600}-AbC123", "e2e-${now + 25 * 3600}-abc123",
+            "gradle-${now - 25 * 3600}-abc123\n", "e2e-${now - 25 * 3600}-abc", "E2E-${now - 25 * 3600}-abc123")
+        systemProperty("mail.test.runFolderOld", names.joinToString("/") { "$it=${TestTemp.old(it)}" })
+    }
 }
 
 // The service JVM's memory flags, the desktop app's too: package.json's mailService.jvm.memory (docs/DESKTOP.md, "The

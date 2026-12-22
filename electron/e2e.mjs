@@ -25,8 +25,9 @@
 //                                         Mail, win-unpacked/Liberation Mail.exe): its own service and runtime, run 1 only
 //   MAIL_E2E_VERSION=<x.y.z>              and the version it must say it is (a release build's tag)
 //   MAIL_E2E_TIMEOUT_MS=<ms>              how long a run may take before it is killed, with all it started (120000)
-//   MAIL_E2E_DIR=<dir>                    where each run's temp folder (its store) is made, rather than the OS's temp
-//                                         folder: on Windows one outside the profile (the runner's temp, D:\a\_temp), whose
+//   MAIL_E2E_DIR=<dir>                    where each run's temp folder (its store) is made, and left, rather than a folder
+//                                         of this script's own in the OS's temp folder, removed as it exits (test-temp.mjs,
+//                                         #305), which the app and services take as their temp folder too: on Windows one outside the profile (the runner's temp, D:\a\_temp), whose
 //                                         access list the service must replace with the running user's alone (OwnerOnly.kt)
 import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync, realpathSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
@@ -36,6 +37,7 @@ import { dirname, join } from 'node:path'
 import assert from 'node:assert/strict'
 import { chromium } from '../test/thisComputerOnly.cjs'
 import { pageDies } from './e2e-page-dies.mjs'
+import { e2eFolder } from './test-temp.mjs'
 import { restartsToUpdate } from './e2e-updates.mjs'
 
 const require = createRequire(import.meta.url)
@@ -52,7 +54,7 @@ if (linux && spawnSync('which', ['xvfb-run']).status !== 0) {
 }
 
 const windows = process.platform === 'win32'
-const base = process.env.MAIL_E2E_DIR || tmpdir()
+const base = e2eFolder()
 
 /** On Windows, the user this runs as, as the service finds it (OwnerOnly.runningUser) and Get-Acl names it: DOMAIN\name. */
 const runningUser = windows ? `${process.env.USERDOMAIN}\\${process.env.USERNAME}` : null
