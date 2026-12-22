@@ -622,6 +622,27 @@ describe('saving changes to Gmail', () => {
     off()
   })
 
+  // The service answers for several threads at once: a sync can take one from the window before that.
+  it('Undo that fails on a conversation gone while it was asked says so, unless its account was signed out of', async () => {
+    for (const signedOut of [false, true]) {
+      const said: string[] = []
+      const off = store.onChangeFailed(m => said.push(m))
+      let answer: (failed: readonly import('./store').Failed[]) => void = () => {}
+      store.setChangeSink((_, __, step) => (step?.undo ? new Promise(done => (answer = done)) : Promise.resolve([])))
+      store.moveTo(['t-ride'], 'archive')
+      await settle()
+      store.undo()
+      await settle()
+      if (signedOut) store.dropThreadsBefore(store.asking())
+      else store.mergeThreads([], ['t-ride'])
+      answer([{ id: 't-ride', error: 'That message isn’t there.' }])
+      await settle()
+      expect(said).toEqual(signedOut ? [] : ['Can’t undo this for a conversation moved or deleted since.'])
+      off()
+      store.replaceThreads(THREADS)
+    }
+  })
+
   it('Undo of a step that never reached the service says nothing more', async () => {
     const said: string[] = []
     const off = store.onChangeFailed(m => said.push(m))

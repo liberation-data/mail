@@ -171,6 +171,7 @@ export function diff(from: Thread, to: Thread): Change {
 function save(steps: readonly { readonly from: Thread; readonly to: Thread }[], step?: StepOf) {
   const send = sink
   if (!send) return
+  const loaded = afresh
   const groups = new Map<string, { change: Change; from: Thread[]; to: Map<string, Thread> }>()
   for (const { from, to } of steps) {
     const change = diff(from, to)
@@ -222,6 +223,8 @@ function save(steps: readonly { readonly from: Thread; readonly to: Thread }[], 
           // One gone from the window meanwhile (its account signed out of while a change waited for the keyring) isn't back.
           const here = new Set(state.threads.map(t => t.id))
           const shown = failed.filter(f => here.has(f.id))
+          // An Undo not made is said all the same, unless the mail was loaded afresh since (that sign-out).
+          if (step?.undo && loaded === afresh) tellGone(failed.length - shown.length)
           const n = shown.length
           // Named only when every failed thread's account has the same one (a selection can span Gmail and Zoho Mail).
           const places = new Set(shown.map(f => changePlace(from.find(t => t.id === f.id)?.account)))
@@ -349,7 +352,7 @@ export const undo = (): string | null => {
   const sent = new Set(last.before.filter(b => Object.keys(diff(b, last.after?.get(b.id) ?? b)).length > 0).map(b => b.id))
   // Gone from here since (on IMAP one moved in another app comes back as another): the service can't take it back either.
   const gone = sent.size - now.filter(t => sent.has(t.id)).length
-  if (sink && gone > 0) tellFailed(`Can’t undo this for ${gone === 1 ? 'a conversation' : `${gone} conversations`} moved or deleted since.`)
+  if (sink) tellGone(gone)
   for (const t of now) if (sent.has(t.id)) touched.add(t.id)
   save(
     now.filter(t => sent.has(t.id)).map(t => ({ from: t, to: restore(t) })),
@@ -397,6 +400,11 @@ export function canSplit(t: Thread, id: string): boolean {
 /** Tells the window, in words, that something couldn't be done: as a change that failed is told. */
 const tellFailed = (message: string) => {
   for (const l of failureListeners) l(message)
+}
+
+/** Tells that an Undo couldn't be made for [n] conversations, gone from the window since its step: nothing for none. */
+const tellGone = (n: number) => {
+  if (n > 0) tellFailed(`Can’t undo this for ${n === 1 ? 'a conversation' : `${n} conversations`} moved or deleted since.`)
 }
 
 /**
