@@ -93,6 +93,19 @@ class ScaleIndexesTest {
     }
 
     @Test
+    fun `a list page reads its place's listings by the index on account, place and span, never every thread of the place (#359)`() {
+        MailStore(dir.resolve("mail.db")).use { store ->
+            store.searchesBy("Listingaccountplacespan", MailStore.LISTINGS_IN, mapOf("a" to acct, "p" to "inbox", "spans" to listOf(1L, 2L)), equalities = 6)
+            store.searchesBy("Listingaccountplacespan", MailStore.LISTED_FROM, mapOf("a" to acct, "p" to "inbox", "s" to 1L, "at" to 5L), equalities = 6)
+            store.searchesBy("ListingSpanaccountplace", MailStore.LISTING_SPANS, mapOf("a" to acct, "p" to "inbox"), equalities = 4)
+            store.searchesBy("Listingthread", MailStore.LISTINGS_OF_THREADS, mapOf("ids" to listOf("t1", "t2")), equalities = 2)
+            // The check at each start: a place's listings, and an account's threads.
+            store.searchesBy("Listingaccountplacespan", MailStore.LISTINGS_OF_PLACE, mapOf("a" to acct, "p" to "inbox"), equalities = 4)
+            store.searchesBy("ThreadaccountmailboxlastAt", MailStore.THREADS_TO_LIST, mapOf("a" to acct), equalities = 2)
+        }
+    }
+
+    @Test
     fun `messages without the names of those they went to are found by the index on account, and one that went to nobody is done too (#104)`() {
         MailStore(dir.resolve("mail.db")).use { store ->
             store.searchesBy("Messageaccount", MailStore.UNNAMED, mapOf("a" to acct, "limit" to 10), equalities = 2)

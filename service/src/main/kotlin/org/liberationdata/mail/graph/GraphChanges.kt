@@ -56,7 +56,7 @@ class GraphChanges(
     private val store: MailStore,
     private val account: String,
     private val log: (String) -> Unit = ::println,
-    /** Asks the account's sync to run now: after a change Graph may have made only in part, or mail not where it was. */
+    /** Asks the account's sync to run now: after a change Graph may have made only in part, mail not where it was, or a draft whose version the store doesn't have yet. */
     private val syncSoon: () -> Unit = {},
 ) : ThreadChanger {
     private val email = Ids.emailOf(account)
@@ -272,6 +272,8 @@ class GraphChanges(
                 else store.setLabels(account, mapOf(a.node.id to a.labels()))
             }
             if (now != null) did(a) else if (!so(a)) gone++
+            // A draft flagged is another version there, by its changeKey: until it is stored so, Send would take one opened from it for changed elsewhere (#372).
+            if (now != null && a.role == FolderRole.DRAFTS) behind = true
         }
         // A sync stored the message while Graph was asked, maybe from a listing before the change: it puts that right.
         if (behind) syncSoon()
