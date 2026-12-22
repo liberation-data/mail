@@ -204,6 +204,14 @@ fun main(args: Array<String>) {
                     api.warmPeople()
                 }.onFailure { say("Reading who is in the mail stopped: ${it.javaClass.simpleName}") }
             }
+            // Who each thread's mail is from and to, counted by address, for a store from before them (#360): made once,
+            // in the background; till then the suggestions read every message. Once made, checked at each start.
+            Thread.ofPlatform().daemon().name("people").priority(Thread.MIN_PRIORITY).start {
+                runCatching {
+                    firstPages.await()
+                    store.keepPeople().takeIf { it > 0 }?.let { say("Counted who $it threads are from and to") }
+                }.onFailure { say("Counting who the mail is from and to stopped: ${it.javaClass.simpleName}") }
+            }
             // Thumbnails for the files kept before they were made: once, newest first, in small batches, a minute after
             // the start so the first sync goes first.
             Thread.ofPlatform().daemon().name("thumbnail-backlog").priority(Thread.MIN_PRIORITY).start {
@@ -275,7 +283,7 @@ private fun printCounts(store: MailStore, account: String?) {
     val stored = store.stored(account)
     val c = stored.counts
     say("Mailbox: ${a?.messagesTotal} messages, ${a?.threadsTotal} threads; phase ${a?.phase}, historyId ${a?.historyId}")
-    say("Stored: ${c.messages} messages (${c.fetched} fetched), ${c.threads} threads, ${c.people} people, ${c.labels} labels, ${c.edges} relationships")
+    say("Stored: ${c.messages} messages (${c.fetched} fetched), ${c.threads} threads, ${c.people} people, ${c.labels} labels")
     say("Places: ${stored.places}")
     val cc = stored.content
     say("Bodies: ${cc.bodies} stored, ${cc.waiting} to fetch, ${cc.bodyless} with none; attachments: ${cc.attachments} (${cc.listed} listed), ${cc.files} files on disk")

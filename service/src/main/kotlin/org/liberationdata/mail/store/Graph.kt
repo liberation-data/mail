@@ -21,6 +21,7 @@ import org.drivine.annotation.Unique
  *   (:OrganisedEvent)                                                      // an invitation sent from Mail ([OrganisedEventNode])
  *   (:EventTry)                                                            // a version of one, handed over to be sent ([EventTryNode])
  *   (:Listing), (:ListingSpan)                                             // the threads each place lists, by time ([ListingNode])
+ *   (:ThreadPeople), (:Correspondent)                                      // who the mail is from and to ([CorrespondentNode])
  *
  * Every id is the provider's own, namespaced by account (`gmail:<account>:<id>`), so a resync matches what is there
  * rather than adding to it. A few values are kept on the nodes as well as in the edges (a message's sender and
@@ -245,6 +246,44 @@ data class ListingsKeptNode(
     @NodeId @Unique val id: String,
 )
 
+/**
+ * Who one thread's mail is from and to, as the people Compose suggests count them ([People]): kept with the thread's
+ * summary ([MailStore.refreshThreads]), so that each [CorrespondentNode] is changed by the difference when the thread is
+ * (#360). `heard` and `written` are [People.Entry]s, as JSON. A thread whose mail counts no one has none.
+ */
+@NodeFragment(labels = ["ThreadPeople"])
+data class ThreadPeopleNode(
+    /** The thread's id. */
+    @NodeId @Unique val id: String,
+    @RangeIndex val account: String,
+    val heard: String,
+    val written: String,
+)
+
+/**
+ * One address of one account's mail, as Compose's suggestions count it ([org.liberationdata.mail.contacts.MailContacts]):
+ * the mail heard from it by each name it gave, and the mail sent to it, summed over the threads' [ThreadPeopleNode]s.
+ * Read by the index on account, so the first suggestion reads these and not every message (#360).
+ */
+@NodeFragment(labels = ["Correspondent"])
+data class CorrespondentNode(
+    /** `<account>|<address>` ([People.idOf]). */
+    @NodeId @Unique val id: String,
+    @RangeIndex val account: String,
+    val email: String,
+    /** By name: how many messages came from the address with it, and the newest's time ([People.Named], as JSON). */
+    val heard: String,
+    /** How many times sent mail went to it (To and Cc), and the newest's time. */
+    val written: Long,
+    val writtenLast: Long? = null,
+)
+
+/** That every thread has its [ThreadPeopleNode], by the rules of [id] ([People.KEPT]): a store from before them has none till [MailStore.keepPeople] has run. */
+@NodeFragment(labels = ["PeopleKept"])
+data class PeopleKeptNode(
+    @NodeId @Unique val id: String,
+)
+
 /** The conversation [this] thread is part of: see [ThreadNode.conversation]. */
 val ThreadNode.conversationOf: String get() = conversation ?: id
 
@@ -279,7 +318,8 @@ data class PersonNode(
 @NodeFragment(labels = ["Label"])
 data class LabelNode(
     @NodeId @Unique val id: String,
-    val account: String,
+    /** Indexed for an account's counts (GET /api/sync/status), found by `{account: $a}`: not every label of every account (#360). */
+    @RangeIndex val account: String,
     val providerId: String,
     val name: String? = null,
     /** system or user, as Gmail says. */

@@ -1520,7 +1520,7 @@ class ApiServer(
 
     /**
      * The first account's status at the top, and every account's under `accounts`: each worked out once, and what the
-     * accounts share (people, relationships) counted once. [light] leaves the counts out (`stored`, `places` and
+     * accounts share (people) counted once. [light] leaves the counts out (`stored`, `places` and
      * `content.stored` are null): the sync's state alone, at once however large the mailbox, for the app's sign-in check.
      */
     private fun status(account: String?, shown: Set<String>, light: Boolean): Map<String, Any?> {

@@ -841,7 +841,8 @@ async function runE2E(win) {
     result.windows = BrowserWindow.getAllWindows().length;
     result.splashOpen = !!splash;
     const fromPageResult = await win.webContents.executeJavaScript(`(async () => {
-      const res = await fetch('/api/sync/status');
+      // The light status, as the app asks for it: the counts aren't shown anywhere.
+      const res = await fetch('/api/sync/status?light=1');
       return { status: res.status, body: await res.json(), title: document.title, native: typeof window.mailNative,
         signIn: await window.mailNative?.signIn(), service: await window.mailNative?.service(),
         menubar: !!document.querySelector('[role="menubar"]') };
