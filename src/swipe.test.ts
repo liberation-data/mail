@@ -52,16 +52,16 @@ describe('lockAxis', () => {
     expect(g.row).toBe(row)
     // Fingers again: slow at first, then faster. The swipe starts once it is clearly faster, two steps in a row, and
     // counts its steps from the slowest on. The pause before them could be a stall the glide comes back from, so they
-    // must be clearly faster than the glide would have slowed to by then (0.67 px/ms, 0.998 a ms over 120 ms).
+    // must be clearly faster than the glide would have slowed to by then (0.67 px/ms, 0.998 a ms over 120 ms and
+    // more, 1.25 times that): -14 (0.69 px/ms over two steps) and -20 (1.06) are.
     lockAxis(g, -2, 0, (t += 120), next)
     lockAxis(g, -8, 0, (t += 16), next)
     lockAxis(g, -14, 0, (t += 16), next)
-    lockAxis(g, -20, 0, (t += 16), next)
     expect(g.row).toBe(row)
-    expect(lockAxis(g, -26, 0, (t += 16), next)).toBe('x')
+    expect(lockAxis(g, -20, 0, (t += 16), next)).toBe('x')
     expect(g.row).toBe(next)
     expect(g.spent).toBeNull()
-    expect(g.dx).toBe(-68)
+    expect(g.dx).toBe(-42)
   })
   it('a spent glide that stalls and comes back with a frame’s travel is still the old gesture (#220)', () => {
     // As recorded on a Magic Mouse: 132 px a frame, 101 ms with nothing, then 104 px and on, slowing.

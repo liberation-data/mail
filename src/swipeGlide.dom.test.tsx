@@ -14,7 +14,8 @@ import { List, WIDTH, type Wheel, play, rowEl, shownX } from './swipeTesting'
  * - A laptop trackpad's fling slows much faster (0.99 a ms), and comes in big steps.
  * - The page gets one wheel event a frame (16 or, now and then, 33 ms; or 8.3 at 120 Hz), the device's steps since the last added
  *   together: a step's size follows the time since the one before. While the page is busy (the list redrawing as a
- *   row leaves) none come at all, and then one with all that was missed. `jitter`: up to this many ms off each time.
+ *   row leaves) none come at all, and then one with all that was missed; or, `lost` (as recorded on a Magic Mouse), only
+ *   a frame's worth, the rest gone. `jitter`: up to this many ms off each time.
  *
  * Positive dx is towards Trash (a row drawn to the left); the rows are 364 px wide, and the pointer stays where it
  * is, over whichever row is now first.
@@ -48,8 +49,11 @@ const RAMP = 80
 /** A seeded random, so a sequence is the same each run. */
 const random = (seed: number) => () => (seed = (seed * 1664525 + 1013904223) % 2 ** 32) / 2 ** 32
 
-/** The wheel events the page gets from these touches; `busy`: [from, ms] the page takes no events; `frame`: the page's, ms. */
-function wheel(touches: readonly Touch[], device: Device, { seed = 1, busy = [] as readonly (readonly [number, number])[], skip = 0.25, jitter = 0, frame = 16 } = {}): Wheel[] {
+/**
+ * The wheel events the page gets from these touches; `busy`: [from, ms] the page takes no events (`lost`: and what the
+ * device sent meanwhile, all but its last frame, is gone); `frame`: the page's, ms.
+ */
+function wheel(touches: readonly Touch[], device: Device, { seed = 1, busy = [] as readonly (readonly [number, number])[], skip = 0.25, jitter = 0, frame = 16, lost = false } = {}): Wheel[] {
   const speed = (t: number, down: boolean) => {
     const touch = touches.findLast(o => o.at <= t)
     if (!touch) return 0
@@ -94,6 +98,7 @@ function wheel(touches: readonly Touch[], device: Device, { seed = 1, busy = [] 
     at += next() < skip ? 2 * frame + 1 : frame
     const stall = busy.find(([from, ms]) => at > from && at < from + ms)
     if (stall) at = stall[0] + stall[1]
+    if (stall && lost) while (i < sent.length && sent[i]!.t <= at - frame) i++
   }
   return got
 }
@@ -243,6 +248,33 @@ describe('what is left of a swipe that sent its row away moves no other row (#22
       expect({ seed, done: ran.done, b: ran.moved.b, c: ran.moved.c }).toEqual({ seed, done: ['Trash a'], b: 0, c: 0 })
     }
     expect(committed).toBe(60)
+  })
+
+  it('a glide that comes back from a stall, short or long, with only a frame’s travel, at 60 and 120 Hz', () => {
+    // As recorded on a Magic Mouse (src/fixtures/swipe-capture-3.jsonl): 52 ms without a step, after 8 ms frames, then
+    // the glide on at the speed it had. Taken over the gap, its first step back read as the glide all but stopped.
+    // (Smooth glides, as recorded: one in whole notches back with a notch can't be told from a slow swipe's fingers.)
+    let committed = 0
+    for (let seed = 1; seed <= 120; seed++) {
+      const next = random(seed * 7841)
+      const device = MOUSETOUCH
+      const ramp = 30 + 120 * next()
+      const first: Touch = { at: 0, speed: 1.5 + 6 * next(), hold: 250 + 400 * next(), ramp }
+      const busy: [number, number][] = []
+      let at = ramp + first.hold + 30 * next()
+      for (let i = 0, n = 1 + Math.floor(3 * next()); i < n; i++) {
+        at += 20 + 300 * next()
+        const ms = next() < 0.6 ? 25 + 60 * next() : 100 + 600 * next()
+        busy.push([at, ms])
+        at += ms
+      }
+      const frame = seed % 2 ? 25 / 3 : 16
+      const ran = play(wheel([first], device, { seed, busy, skip: 0.1 * next(), jitter: next(), frame, lost: true }))
+      cleanup()
+      if (ran.done[0] === 'Trash a') committed++
+      expect({ seed, done: ran.done, b: ran.moved.b, c: ran.moved.c }).toEqual({ seed, done: ['Trash a'], b: 0, c: 0 })
+    }
+    expect(committed).toBe(120)
   })
 
   it('a laptop trackpad’s fling, with the list busy as the row leaves', () => {

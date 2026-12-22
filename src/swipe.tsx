@@ -83,21 +83,36 @@ const RISE_STEPS = 2
 const SPENT_MAX_MS = 2500 // ...or once this long has gone by since: no glide lasts longer (mousetouch's longest is about 2.3 s)
 const MIN_DT = 4 // ms: a step less than this after the last (two at once, or a time out of order) is part of it, not a burst of speed
 /**
- * A step more than STALL_MS after the last, and more than STALL_RATIO times as long as the shorter of the two steps
- * before it took, comes after a stall (the driver or the page paused), and a glide may go on after it: over it, the
- * slowest drops only as far as a glide slows, GLIDE_DECAY a ms (`startsAgain`, #220). From swipes recorded on a Magic
+ * A step more than GAP_MS after the last, and more than GAP_RATIO times as long as the shorter of the two steps before
+ * it took, comes after a stall (the driver or the page paused), and a glide may go on after it: over it, the slowest
+ * drops only as far as a glide slows, GLIDE_DECAY a ms (`paceOf`, `startsAgain`, #220). In whole notches (each step a
+ * whole number of the one before, both at least NOTCH_PX), STALL_MS and STALL_RATIO instead: a slow swipe's fingers send
+ * notches far apart, and the step after a stall can't be told from one of those. From swipes recorded on a Magic
  * Mouse (src/fixtures):
  * - its glide's frames come 16 ms apart, now and then 8 or 24, or 33-35 after one the page missed; fingers' steps 11 or
- *   22 ms apart, and up to 90 as they start slowly, each less than twice the last; so 60 ms and 4 times is never
- *   a step of a moving swipe;
+ *   22 ms apart, and up to 90 as they start slowly, each less than twice the last (in whole notches of 48 px); so
+ *   60 ms and 4 times is never a step of a moving swipe in notches;
  * - its glide stalled for 101, 266 and 786 ms (5.6 to 49 times its frame), and each time came back with about a
- *   frame's travel, at the speed it would have slowed to by then, not with the stall's travel;
+ *   frame's travel, at the speed it would have slowed to by then, not with the stall's travel; and once for only 52 ms,
+ *   3.25 times a 16 ms frame (swipe-capture-3), after which the frames read as fingers speeding up and took the next
+ *   row; a smooth glide's step 20 ms and twice its frame after the last is a stall, then;
  * - its glide slows by 0.998 a ms (90 to 67 px a frame in 138 ms, 157 to 132 in 127, 58 to 44 in 129).
  * The shorter of two steps, as the one just before a stall can be a frame the page missed (101 ms is not 4 times 33).
  * At 2 times, gentle swipes in whole notches just after a glide could stay dead (four in 600 modelled ones, against one).
  */
 const STALL_MS = 60
 const STALL_RATIO = 4
+const GAP_MS = 20
+const GAP_RATIO = 2
+const NOTCH_PX = 30
+/**
+ * After a stall, fingers that touched down then and speed up can read as no faster than the glide was (a gentle second
+ * swipe after a fast one), and a glide back with a frame's travel as no slower than its slowest: the step after the
+ * stall is all that tells them apart. For PAUSE_MS after a stall, a step RISE times faster than the stall's own and
+ * PAST_GLIDE times faster than the glide would have slowed to counts as a rise: a glide never goes faster.
+ */
+const PAUSE_MS = 120
+const PAST_GLIDE = 1.25
 const GLIDE_DECAY = 0.998
 const GLIDE_STEPS = 4 // this many steps in a row, each a steady fraction of the last, are a glide, not fingers
 const LINE_PX = 16 // a wheel that counts in lines (a tilt wheel): px per line
@@ -149,6 +164,11 @@ export interface Gesture {
   /** The last step across, px (before wheelStep), and the time it covered: for the speed `startsAgain` reads. */
   lastD: number
   lastDt: number
+  /** The time the step before that took, ms. */
+  prevDt: number
+  /** How fast it is going, px/ms, read so a stall doesn't read as slowing (`paceOf`), and whether the last step came after one. */
+  pace: number
+  stalled: boolean
   /** It committed: what is left of it moves no row, until `startsAgain`. */
   spent: Spent | null
 }
@@ -160,19 +180,17 @@ interface Spent {
   /** The slowest it has gone since, px/ms, and how many steps since have been at least RISE times that. */
   floor: number
   rising: number
-  /** The last step came after a stall: the next one's speed is its own, not over the two. */
-  stalled: boolean
-  /** The time the step before the last took, ms. */
-  prevDt: number
+  /** The last stall: when it ended, the speed over it, and the speed the glide would have slowed to by then, px/ms. */
+  pause: { at: number; low: number; glide: number } | null
   /** The steps from the slowest on, which count for a swipe that starts there. */
   carry: { dx: number; ax: number; ay: number; n: number }
 }
 
-export const newGesture = (): Gesture => ({ axis: null, ax: 0, ay: 0, dx: 0, n: 0, last: -Infinity, row: null, lastD: 0, lastDt: Infinity, spent: null })
+export const newGesture = (): Gesture => ({ axis: null, ax: 0, ay: 0, dx: 0, n: 0, last: -Infinity, row: null, lastD: 0, lastDt: Infinity, prevDt: Infinity, pace: 0, stalled: false, spent: null })
 
 /** The gesture committed its row, going `dir` (the sign of its steps across): the rest of it is spent. */
 export function spend(g: Gesture, dir: number) {
-  g.spent = { at: g.last, dir, floor: Infinity, rising: 0, stalled: false, prevDt: Infinity, carry: { dx: 0, ax: 0, ay: 0, n: 0 } }
+  g.spent = { at: g.last, dir, floor: Infinity, rising: 0, pause: null, carry: { dx: 0, ax: 0, ay: 0, n: 0 } }
 }
 
 /**
@@ -186,11 +204,12 @@ export function spend(g: Gesture, dir: number) {
  * that step read as a glide all but stopped, so the frames after it read as a rise and took the next row (#220, a
  * Magic Mouse glide back after 101 and 266 ms). So over a stall the slowest drops only as far as the glide would have
  * slowed by then (GLIDE_DECAY), and the step after a stall reads alone, not over the stall with it. Fingers starting
- * from rest still read as slow, then fast: their first steps after the stall are as slow as they are (and after a
- * swipe that left no glide, nothing read since the commit, so is the stall's own step); and the rise still reads over
- * the real time, so a stall's travel that comes all at once after it (the page busy) is no burst of speed.
+ * from rest still read as slow, then fast: their first steps after the stall are as slow as they are; and the rise
+ * still reads over the real time, so a stall's travel that comes all at once after it (the page busy) is no burst of
+ * speed. A stall can be short (52 ms) and come just before the commit, so every step's speed is read this way
+ * (`paceOf`). Fingers that touch down in a stall and go about as fast as the glide did rise past it: see PAST_GLIDE.
  */
-function startsAgain(g: Gesture, s: Spent, dx: number, dy: number, raw: number, now: number, dt: number) {
+function startsAgain(g: Gesture, s: Spent, dx: number, dy: number, raw: number, now: number, dt: number, { pace, stalled, own, glide }: Pace) {
   if (now - s.at > SPENT_MAX_MS || raw * s.dir < 0) {
     s.carry = { dx: 0, ax: 0, ay: 0, n: 0 }
     return said(true, raw * s.dir < 0 ? 'other way' : 'timed out')
@@ -202,24 +221,47 @@ function startsAgain(g: Gesture, s: Spent, dx: number, dy: number, raw: number, 
   }
   // Over this step and the one before, so a step that came early or late doesn't read as a change of speed.
   const speed = (Math.abs(raw) + g.lastD) / (dt + g.lastDt)
-  // For the slowest: over a stall, no slower than a glide would have slowed to; the step after one, its own speed.
-  const stalled = dt > Math.max(STALL_MS, STALL_RATIO * Math.min(g.lastDt, s.prevDt))
-  s.prevDt = g.lastDt
-  const own = Math.abs(raw) / dt
-  const pace = stalled ? (Number.isFinite(s.floor) ? Math.max(own, s.floor * GLIDE_DECAY ** dt) : own) : s.stalled ? own : speed
-  s.stalled = stalled
   const slowest = s.floor
+  if (stalled) s.pause = { at: now, low: Math.min(s.floor, own), glide }
+  const p = s.pause
+  const pastGlide = !!p && now - p.at <= PAUSE_MS && speed >= RISE * p.low && speed > PAST_GLIDE * p.glide * GLIDE_DECAY ** (now - p.at)
+  const rose = speed >= RISE * s.floor || pastGlide
   let why = 'not rising'
   if (pace < s.floor) {
     s.floor = pace
     s.rising = 0
     s.carry = { dx: 0, ax: 0, ay: 0, n: 0 }
     why = 'slowest yet'
-  } else if (speed < RISE * s.floor) s.rising = 0
+  } else if (!rose) s.rising = 0
   else if (++s.rising >= RISE_STEPS) return said(true, 'rose', speed, slowest, s.rising, pace)
   else why = 'rising'
   s.carry = { dx: s.carry.dx + dx, ax: s.carry.ax + Math.abs(dx), ay: s.carry.ay + Math.abs(dy), n: s.carry.n + 1 }
   return said(false, why, speed, slowest, s.rising, pace)
+}
+
+interface Pace {
+  /** How fast it is going, px/ms; whether the step came after a stall; its own speed; the speed before, slowed since. */
+  pace: number
+  stalled: boolean
+  own: number
+  glide: number
+}
+
+/**
+ * How fast the wheel is going at a step across, px/ms, for the slowest `startsAgain` reads: over this step and the
+ * one before; the step after a stall, alone; and over a stall no slower than the glide would have slowed to. Read for
+ * every step, not only once spent, so a stall just before the commit doesn't read as the glide all but stopped.
+ */
+function paceOf(g: Gesture, raw: number, dt: number): Pace {
+  const own = Math.abs(raw) / dt
+  const frame = Math.min(g.lastDt, g.prevDt)
+  const lo = Math.min(Math.abs(raw), g.lastD)
+  const hi = Math.max(Math.abs(raw), g.lastD)
+  const notch = lo >= NOTCH_PX && Math.abs(hi / lo - Math.round(hi / lo)) < 1e-6
+  const stalled = notch ? dt > Math.max(STALL_MS, STALL_RATIO * frame) : dt > Math.max(GAP_MS, GAP_RATIO * frame)
+  const glide = g.pace * GLIDE_DECAY ** dt
+  if (stalled) return { pace: Math.max(own, glide), stalled, own, glide }
+  return { pace: g.stalled ? own : (Math.abs(raw) + g.lastD) / (dt + g.lastDt), stalled, own, glide }
 }
 
 /**
@@ -233,17 +275,22 @@ export function lockAxis(g: Gesture, dx: number, dy: number, now: number, row: o
   // The real time since the last step: a frame is 8 ms at 120 Hz, and taking it as more halves a glide's speed in the
   // steps that came alone, so one that came with two device steps in it read as a new swipe.
   const dt = now - g.last
-  if (g.spent ? startsAgain(g, g.spent, dx, dy, raw, now, dt) : now - g.last > WHEEL_END_MS) {
+  const read = raw && dt >= MIN_DT ? paceOf(g, raw, dt) : { pace: g.pace, stalled: g.stalled, own: 0, glide: 0 }
+  const { pace, stalled } = read
+  if (g.spent ? startsAgain(g, g.spent, dx, dy, raw, now, dt, read) : now - g.last > WHEEL_END_MS) {
     // A swipe that started on the slow steps before it counts them.
     const { dx: cdx, ax, ay, n } = g.spent?.carry ?? { dx: 0, ax: 0, ay: 0, n: 0 }
     Object.assign(g, newGesture(), { row, dx: cdx, ax, ay, n })
   }
+  g.pace = pace
+  g.stalled = stalled
   // Begun over a row on its way out (`row` null): the next row under the pointer takes it up.
   g.row ??= row
   g.last = Math.max(g.last, now)
   if (raw && dt < MIN_DT) g.lastD += Math.abs(raw)
   else if (raw) {
     g.lastD = Math.abs(raw)
+    g.prevDt = g.lastDt
     g.lastDt = dt
   }
   g.n++
