@@ -629,6 +629,19 @@ describe('saving changes to Gmail', () => {
     off()
   })
 
+  it('Undo pressed before its step is said to have failed says nothing more, and leaves it as it was', async () => {
+    const said: string[] = []
+    const off = store.onChangeFailed(m => said.push(m))
+    sink(s => s.ids.map(id => ({ id, error: s.undo ? 'forgotten' : 'too slow', ...(s.undo ? { forgotten: true } : {}) })))
+    store.moveTo(['t-falls'], 'archive')
+    store.undo()
+    await settle()
+    await settle()
+    expect(said).toEqual([expect.stringContaining('too slow')])
+    expect(get('t-falls').mailbox).toBe('inbox')
+    off()
+  })
+
   it('Undo of an Archive sends the Inbox back, not a Quiet category Gmail still has', async () => {
     const sent = sink()
     store.moveTo(['t-rail'], 'archive')

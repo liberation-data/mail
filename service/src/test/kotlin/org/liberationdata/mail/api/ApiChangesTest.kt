@@ -74,7 +74,11 @@ class ApiChangesTest {
                 val call = "${it.requestMethod} ${it.requestURI.path.removePrefix("/gmail")}"
                 calls += call
                 // t2's answer isn't JSON, and holds what an error must never repeat.
-                val body = if (call == "POST /threads/t2/modify") "token=at-secret Dear Ada" else "{}"
+                val body = when (call) {
+                    "POST /threads/t2/modify" -> "token=at-secret Dear Ada"
+                    "GET /threads/t1" -> """{"messages":[{"id":"mt1","labelIds":["INBOX"]}]}"""
+                    else -> "{}"
+                }
                 val bytes = body.toByteArray()
                 it.sendResponseHeaders(200, bytes.size.toLong())
                 it.responseBody.write(bytes)

@@ -419,6 +419,20 @@ class ThreadChangesTest {
     }
 
     @Test
+    fun `Undo of Move to Trash, or Junk, brings out a reply a sync stored, as it was before, while the thread was moved`() {
+        for (mailbox in listOf("trash", "spam")) {
+            store.deleteMessages(listOf(Ids.message(acct, "gm3")))
+            gmail["gm3"] = mutableSetOf("INBOX", "UNREAD")
+            // Between Gmail's being asked and the move: Mail has it in the Inbox until the next sync.
+            afterRead = { afterRead = null; arrives("gm3", "INBOX", "UNREAD") }
+            val did = done(ThreadChange(mailbox = mailbox))
+            assertTrue(mailbox.uppercase() in gmail.getValue("gm3"))
+            changes().undo(did)
+            assertEquals(setOf("INBOX", "UNREAD"), gmail.getValue("gm3").toSet(), mailbox)
+        }
+    }
+
+    @Test
     fun `Undo of Move to Trash leaves there what the person had trashed in Gmail before Mail heard of it`() {
         // gm0: not here yet (the first sync hasn't come to it). gm1: here, still in the Inbox as far as Mail knows.
         gmail["gm0"] = mutableSetOf("TRASH")
@@ -427,6 +441,27 @@ class ThreadChangesTest {
         changes().undo(did)
         assertEquals(setOf("gm0", "gm1"), gmail.filterValues { "TRASH" in it }.keys)
         assertEquals(setOf("INBOX", "UNREAD", "CATEGORY_PROMOTIONS"), gmail.getValue("gm2").toSet())
+    }
+
+    @Test
+    fun `Undo in a split-off conversation leaves in the Trash what the person had put there before Mail heard of it`() {
+        val split = (store.splitOff(Ids.message(acct, "gm2")) as MailStore.SplitResult.Done).split
+        gmail["gm2"] = mutableSetOf("TRASH")
+        gmail["gm3"] = mutableSetOf("INBOX")
+        val did = mutableListOf<Did>()
+        changes().apply(org.liberationdata.mail.store.Splits.part(thread, split), ThreadChange(mailbox = "trash"), null) { did += it }
+        changes().undo(did)
+        assertEquals(setOf("TRASH"), gmail.getValue("gm2").toSet())
+        assertEquals(setOf("INBOX"), gmail.getValue("gm3").toSet())
+    }
+
+    @Test
+    fun `Undo leaves a message where another device moved it, though Mail hasn't heard of it yet`() {
+        val did = done(ThreadChange(mailbox = "archive"))
+        gmail.getValue("gm2").add("TRASH")
+        changes().undo(did)
+        assertTrue("INBOX" in gmail.getValue("gm1"))
+        assertEquals(setOf("TRASH", "UNREAD", "CATEGORY_PROMOTIONS"), gmail.getValue("gm2").toSet())
     }
 
     @Test
@@ -451,10 +486,10 @@ class ThreadChangesTest {
     @Test
     fun `Undo puts back the rest when Gmail no longer has one message, though Mail still does, and says so when it has none`() {
         val did = done(ThreadChange(mailbox = "archive"))
-        refuse["POST /messages/gm2/modify"] = 404
+        gmail.remove("gm2")
         changes().undo(did)
         assertTrue("INBOX" in gmail.getValue("gm1"))
-        refuse["POST /messages/gm1/modify"] = 404
+        gmail.remove("gm1")
         assertEquals("That conversation is gone from Gmail.", assertFailsWith<ChangeFailedException> { changes().undo(did) }.message)
     }
 

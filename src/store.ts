@@ -186,6 +186,8 @@ function save(steps: readonly { readonly from: Thread; readonly to: Thread }[], 
   }
   for (const { change, from, to } of groups.values()) {
     const ids = from.map(t => t.id)
+    // Undo pressed once its step was said to have failed, not while that was still being asked.
+    const failedBefore = new Set(ids.filter(id => step && neverMade.has(`${step.id} ${id}`)))
     // Those kept for the keyring are asked again inside this same save, so a change made after it still goes after it.
     const sendAll = async (these: readonly string[]): Promise<readonly Failed[]> => {
       const answered: readonly Failed[] = await send(these, change, step).catch(() => these.map(id => ({ id, error: 'Mail couldn’t reach its service.' })))
@@ -199,8 +201,8 @@ function save(steps: readonly { readonly from: Thread; readonly to: Thread }[], 
       .catch((): readonly Failed[] => ids.map(id => ({ id, error: 'Mail couldn’t reach its service.' })))
       .then(answered => {
         // A step that never reached the service is unknown to it, and there is nothing to take back: said only where the
-        // window showed it made all the same (the service restarted as it made it).
-        const failed = answered.filter(f => !(f.forgotten && step && neverMade.has(`${step.id} ${f.id}`) && Object.keys(change).length === 0))
+        // window showed it made all the same (the service restarted as it made it), and not only as the step was on its way.
+        const failed = answered.filter(f => !(f.forgotten && step && neverMade.has(`${step.id} ${f.id}`) && (Object.keys(change).length === 0 || !failedBefore.has(f.id))))
         if (failed.length > 0) {
           if (step && !step.undo) for (const f of failed) neverMade.add(`${step.id} ${f.id}`)
           const back = new Map(from.filter(t => failed.some(f => f.id === t.id)).map(t => [t.id, t]))

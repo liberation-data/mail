@@ -97,26 +97,29 @@ class ThreadChanges(private val store: MailStore, private val gmail: GmailClient
         /** Gmail takes a message to the Trash out of the Inbox and Spam. */
         val outOf = listOf(Gmail.INBOX, Gmail.SPAM)
         /**
-         * Before Gmail's whole thread goes to the Trash or Spam ([label]), Gmail is asked what it holds: a reply it had
-         * before Mail did goes too, and is noted for Undo to bring back; a message the person had put there already,
+         * Before the messages go to the Trash or Spam ([label]), Gmail is asked what the thread holds: a reply it had
+         * before Mail did goes too (not where the thread is split here), and is noted for Undo to bring back; a message the person had put there already,
          * which Mail hasn't heard of yet, isn't, so Undo leaves it there.
          */
         fun askFirst(label: String) {
             for ((id, has) in gmail.threadLabels(t, deadline).orEmpty()) {
                 val m = Ids.message(thread.account, id)
                 if (m in labels) labels[m] = has.toMutableSet()
-                else if (label !in has) did(Did(m, id, added = setOf(label), removed = has intersect outOf.toSet() - label, to = placeOf(has + label)))
+                else if (!split && label !in has) did(Did(m, id, setOf(label), has intersect outOf.toSet() - label, placeOf(has), placeOf(has + label)))
             }
         }
         making(t, thread.account, messages, deadline) {
             when (change.mailbox) {
-                "trash" -> if (split) messages.forEach { note(listOf(it), listOf(Gmail.TRASH), outOf); gmail.trashMessage(it.providerId, deadline) } else {
+                "trash" -> {
                     askFirst(Gmail.TRASH)
-                    note(messages, listOf(Gmail.TRASH), outOf)
-                    gmail.trashThread(t, deadline)
+                    if (split) messages.forEach { note(listOf(it), listOf(Gmail.TRASH), outOf); gmail.trashMessage(it.providerId, deadline) }
+                    else {
+                        note(messages, listOf(Gmail.TRASH), outOf)
+                        gmail.trashThread(t, deadline)
+                    }
                 }
                 "spam" -> {
-                    if (!split) askFirst(Gmail.SPAM)
+                    askFirst(Gmail.SPAM)
                     modify(add = listOf(Gmail.SPAM), remove = listOf(Gmail.INBOX))
                 }
                 "inbox", "archive" -> {
@@ -149,40 +152,27 @@ class ThreadChanges(private val store: MailStore, private val gmail: GmailClient
         }
     }
 
+    /**
+     * Gmail is asked where the messages are now, not the store: that may not have heard yet of one moved or deleted on
+     * another device, nor of a reply the change took along.
+     */
     override fun undo(did: List<Did>, deadline: Long?) {
         if (did.isEmpty()) return
-        // One listed but not fetched yet isn't here: where it is isn't known.
-        val stored = store.messages(did.map { it.message }.distinct()).filter { it.fetched == true }.associateBy { it.id }
-        // One deleted since has nothing to put back.
-        if (stored.isEmpty()) throw ChangeFailedException(GONE)
-        var here = false
-        /** [block], on one message: one deleted in Gmail since (a draft saved again is another message) doesn't stop the rest. */
-        fun unlessGone(block: () -> Unit) {
-            try {
-                block()
-                here = true
-            } catch (e: GmailException) {
-                if (e.status != 404) throw e
+        val stored = store.messages(did.map { it.message }.distinct())
+        // All of one Gmail thread, though it may have been split here since.
+        val thread = stored.firstNotNullOfOrNull { store.thread(it.threadId) } ?: throw ChangeFailedException(GONE)
+        making(thread.providerId, thread.account, stored, deadline) {
+            val now = gmail.threadLabels(thread.providerId, deadline).orEmpty()
+            // One deleted since (a draft saved again is another message) has nothing to put back.
+            val there = did.filter { it.providerId in now }
+            if (there.isEmpty()) throw ChangeFailedException(GONE)
+            // The last done first.
+            for (d in there.asReversed()) {
+                // Moved again since, by another app or a later step: it stays there.
+                val stays = placeOf(now.getValue(d.providerId)) != there.last { it.providerId == d.providerId }.to
+                takeBack(d.providerId, if (stays) d.copy(added = d.added - PLACES, removed = d.removed - PLACES) else d, deadline)
             }
         }
-        val threads = stored.values.groupBy { it.threadId }
-        for ((threadId, messages) in threads) {
-            val thread = store.thread(threadId) ?: throw ChangeFailedException(GONE)
-            making(thread.providerId, thread.account, messages, deadline) {
-                // The last done first.
-                for (d in did.asReversed()) {
-                    val m = messages.firstOrNull { it.id == d.message } ?: continue
-                    // Moved again since, by another app or a later step: it stays there. Still where it was before the
-                    // change, as the store has it: the change's answer was lost, and Gmail's labels not read since.
-                    val its = did.filter { it.message == d.message }
-                    val back = if (placeOf(m.labelIds.orEmpty()) in setOf(its.last().to, its.first().from)) d else d.copy(added = d.added - PLACES, removed = d.removed - PLACES)
-                    unlessGone { takeBack(m.providerId, back, deadline) }
-                }
-                // Not here yet, as when it was noted ([apply]'s askFirst).
-                for (d in did) if (d.from == null && d.message !in stored) unlessGone { takeBack(d.providerId, d, deadline) }
-            }
-        }
-        if (!here) throw ChangeFailedException(GONE)
     }
 
     /** The reverse of [did] on Gmail's message [id]. */
