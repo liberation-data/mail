@@ -74,8 +74,12 @@ describe('a test run’s temp folder', () => {
     expect(existsSync(lookalike)).toBe(true)
   })
 
-  it.runIf(process.platform === 'linux')('never clears a run in another pid namespace (a container sharing the temp folder)', ctx => {
-    const unshare = ['--user', '--map-current-user', '--pid', '--fork', '--mount-proc']
+  it.runIf(process.platform === 'linux').for([
+    ['pid namespace (a container sharing the temp folder)', ['--pid', '--fork', '--mount-proc']],
+    // Where every start time reads shifted by the offset, so a run still going looks like another process's.
+    ['time namespace, its boot time moved', ['--time', '--boottime', '100000', '--fork']],
+  ])('never clears a run in another %s', ([, namespace], ctx) => {
+    const unshare = ['--user', '--map-current-user', ...namespace]
     if (spawnSync('unshare', [...unshare, 'true']).status !== 0) ctx.skip()
     const base = mkdtempSync(join(tmpdir(), 'ns-'))
     // This process's run, still going: inside the namespace its pid is no one's, or another process's.

@@ -144,14 +144,18 @@ object TestTemp {
     private val posix = FileSystems.getDefault().supportedFileAttributeViews().contains("posix")
     private val ownerOnly = PosixFilePermissions.fromString("rwx------")
 
-    /** And -ns<id> after it in a Linux pid namespace other than the first (a container's), as test-temp.mjs. */
+    /** And -ns<id> after it in a Linux pid namespace other than the first (a container's), -time<id> in a time one, as test-temp.mjs. */
     fun parent(): Path = Path.of(System.getProperty("java.io.tmpdir")).toAbsolutePath().resolve(
         "liberation-mail-tests-" + System.getProperty("user.name").replace(Regex("[^A-Za-z0-9._-]"), "_") + namespace())
 
     private fun namespace(): String {
         if (System.getProperty("os.name") != "Linux") return ""
-        val ns = runCatching { Files.readSymbolicLink(Path.of("/proc/self/ns/pid")).toString().filter(Char::isDigit) }.getOrNull()
-        return if (ns == null || ns == "4026531836") "" else "-ns$ns"
+        // A time namespace's start times are shifted by its boot time's offset, so its runs can't judge the host's either.
+        fun other(kind: String, first: String, mark: String): String {
+            val ns = runCatching { Files.readSymbolicLink(Path.of("/proc/self/ns/$kind")).toString().filter(Char::isDigit) }.getOrNull()
+            return if (ns == null || ns == first) "" else "$mark$ns"
+        }
+        return other("pid", "4026531836", "-ns") + other("time", "4026531834", "-time")
     }
 
     /** When process [pid] started, as text test-temp.mjs reads the same; null once it has gone. */

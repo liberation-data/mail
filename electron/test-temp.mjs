@@ -22,7 +22,8 @@ const UNKNOWN = Symbol('unknown')
 
 /**
  * The folder every run's folder is in: <tmp>/liberation-mail-tests-<user>, and -ns<id> after it in a Linux pid
- * namespace other than the first (a container's, whose pids aren't the host's, so neither may judge the other's runs).
+ * namespace other than the first (a container's, whose pids aren't the host's, so neither may judge the other's runs),
+ * and -time<id> in a time namespace other than the first (whose start times are shifted by its boot time's offset).
  */
 export function parentFolder(base = tmpdir()) {
   return join(resolve(base), `liberation-mail-tests-${userInfo().username.replace(/[^A-Za-z0-9._-]/g, '_')}${namespace()}`)
@@ -30,12 +31,16 @@ export function parentFolder(base = tmpdir()) {
 
 function namespace() {
   if (process.platform !== 'linux') return ''
-  try {
-    const ns = readlinkSync('/proc/self/ns/pid').replace(/\D/g, '')
-    return ns === '4026531836' ? '' : `-ns${ns}` // the kernel's first pid namespace's (PROC_PID_INIT_INO)
-  } catch {
-    return ''
+  // The kernel's first namespaces' (PROC_PID_INIT_INO, PROC_TIME_INIT_INO): none where it has none (an older kernel's time).
+  const other = (kind, first, mark) => {
+    try {
+      const ns = readlinkSync(`/proc/self/ns/${kind}`).replace(/\D/g, '')
+      return ns === first ? '' : `${mark}${ns}`
+    } catch {
+      return ''
+    }
   }
+  return other('pid', '4026531836', '-ns') + other('time', '4026531834', '-time')
 }
 
 /** When process `pid` started, as text the Kotlin copy reads the same; null once it has gone. */
