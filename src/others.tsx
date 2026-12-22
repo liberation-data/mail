@@ -15,7 +15,7 @@ import { originalRoute, outbox, takenBack } from './outbox'
 import { asWritten, draftFromElsewhere, draftIdOf, drafts, editorLines, isBlank, liveDraft, serverDraftOf, triesBefore } from './drafts'
 import { deleteDraft } from './draftsView'
 import type { DraftInput } from './drafts'
-import { canSendFrom, useAccounts } from './accounts'
+import { canSendFrom, refreshAccounts, useAccounts } from './accounts'
 import type { EditorHandle } from '@liberation-data/desk/editor'
 import { modelDoes } from './models'
 import { askForThread, Avatar, BCC_KEY, bccKeyNamed, Commands, FileThumb, fullDate, ModelNote, SEND_KEY, sendKeyNamed, SHOW_THREAD, When } from './ui'
@@ -616,20 +616,29 @@ export function Compose() {
   const answers = (opened.current?.account ?? null) === threadAccount ? opened.current?.answers : null
   const inReplyTo = replying ? asWritten(restored?.message.inReplyTo ?? kept?.inReplyTo ?? elsewhere?.inReplyTo, answers) : null
   const from = fromAccount({ replying, threadAccount, chosen, startFrom, senders: senders.map(a => a.email) })
-  const fromMenu = fromChoices(senders, replying ? from : null)
+  const fromMenu = fromChoices(senders, replying ? from : null, accounts?.accounts)
   /*
    * The address it goes from: the one chosen, or kept with it as it was written, while the account still has it; a new
-   * reply starts from the one its message was sent to; else the account's own. With the account's addresses not known
-   * (the accounts not read yet, or it can't send now), one kept stays: saved or sent then, it isn't lost.
+   * reply starts from the one its message was sent to, though its account can't send now (it goes once it can); else the
+   * account's own. With the account's addresses not known (the accounts not read yet, or it can't send now), one
+   * kept stays: saved or sent then, it isn't lost.
    */
   const wrote = restored?.message ?? kept ?? elsewhere
   const [chosenAddress, setChosenAddress] = useState<string | null>(() => wrote?.fromAddress ?? null)
-  const wanted = chosenAddress ?? (replying && !wrote ? answersFrom(opened.current?.answered, fromMenu) : null)
+  const wanted = chosenAddress ?? (replying && !wrote ? answersFrom(opened.current?.answered, fromChoices(accounts?.accounts ?? [], from)) : null)
   const fromChoice = fromMenu.find(c => c.account === from && c.address === wanted) ?? fromMenu.find(c => c.account === from)
   const address = fromChoice ? fromChoice.address : wanted
   const fromAddress = from && address !== from ? address : null
+  /** Whose an address is when it's someone else's; and which account sends it, when two have it, as they'd look the same. */
+  const fromHelp = (c: { readonly account: string; readonly address: string; readonly theirs: boolean }) =>
+    c.theirs ? { description: `Someone else’s address. ${c.account} can send as it.` }
+    : fromMenu.filter(x => x.address === c.address).length > 1 ? { description: `Sent by ${c.account}.` }
+    : {}
   const fromLabel = (c: { readonly account: string; readonly address: string; readonly theirs?: boolean }) => {
-    const name = c.theirs ? null : senders.find(a => a.email === c.account)?.name
+    // Whose it is, as the service names it (Accounts.nameOf): the account it goes from, else another that has it.
+    const all = accounts?.accounts ?? []
+    const has = (a: (typeof all)[number]) => a.email === c.address || Boolean(a.aliases?.includes(c.address))
+    const name = c.theirs ? null : (all.find(a => a.email === c.account && has(a)) ?? all.find(a => a.email === c.address) ?? all.find(has))?.name
     return name ? `${name} <${c.address}>` : c.address
   }
 
@@ -886,7 +895,11 @@ export function Compose() {
       return refuse('Not sent. Mail couldn’t read who this draft goes to in Bcc just now. Try again in a moment.')
     }
     // Which address of yours its message was sent to isn't known yet: it would go from the account's own (#275).
-    if (SOURCE === 'service' && replying && !wrote && !accounts) return refuse('Not sent yet. Mail is still getting your accounts. Try again in a moment.')
+    if (SOURCE === 'service' && replying && !wrote && !accounts) {
+      // Asked again, as a read of them that failed isn't made again by itself.
+      void refreshAccounts()
+      return refuse('Not sent yet. Mail is still getting your accounts. Try again in a moment.')
+    }
     const toRead = readField(to)
     const ccRead = readField(cc)
     const bccEntries = readField(bcc)
@@ -1049,7 +1062,7 @@ export function Compose() {
                 setChosenAddress(c.address)
                 save()
               }}
-              options={fromMenu.map(c => ({ value: fromKey(c), label: fromLabel(c), ...(c.theirs ? { description: `Someone else’s address. ${c.account} can send as it.` } : {}) }))} />
+              options={fromMenu.map(c => ({ value: fromKey(c), label: fromLabel(c), ...fromHelp(c) }))} />
           )
         )}
         <div className="compose-address">

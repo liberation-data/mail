@@ -320,6 +320,9 @@ describe('From’s addresses (#275)', () => {
       'ada@x.org ada@x.org', 'ada@x.org ada.l@x.net', 'ada@x.org shop@x.net', 'bob@y.org bob@y.org', 'bob@y.org b@y.org', 'mo@z.org mo@z.org', 'ada@x.org boss@x.org theirs',
     ])
     expect(fromChoices([ada, bob], 'bob@y.org').map(c => c.address)).toEqual(['bob@y.org', 'b@y.org'])
+    // Someone else's to Gmail, but another account of the person's, though it can't send now.
+    const boss = { email: 'boss@x.org', provider: 'gmail' as const }
+    expect(fromChoices([ada], null, [ada, boss]).at(-1)).toEqual({ account: 'ada@x.org', address: 'boss@x.org', theirs: false })
     // A service from before gives neither.
     expect(fromChoices([{ email: 'old@x.org' }], null)).toEqual([{ account: 'old@x.org', address: 'old@x.org', theirs: false }])
   })

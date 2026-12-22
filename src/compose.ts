@@ -166,20 +166,22 @@ export interface FromChoice {
   readonly theirs: boolean
 }
 
-/** Whether Mail can send from [a]'s aliases: not a Microsoft account's yet, as Exchange may put its main address in their place (#317). */
-const sendsFromAliases = (a: Pick<AccountJson, 'provider'>) => a.provider !== 'microsoft'
+/** An account as From needs it. A Microsoft account's aliases aren't offered yet, as Exchange may put its main address in their place (#317). */
+type SendsFrom = Pick<AccountJson, 'email' | 'provider' | 'aliases' | 'sendsAs'>
 
 /**
  * What From offers: each account's address and then its aliases, and after them all someone else's addresses (#275).
- * An address two accounts have is offered from each. [only]: a reply's account, whose addresses alone it can go from.
+ * An address two accounts have is offered from each, and one Gmail has for someone else's that is another account of the
+ * person's in [known] (every account, those that can't send now too) is the person's own. [only]: a reply's account, whose
+ * addresses alone it can go from.
  */
-export function fromChoices(senders: readonly Pick<AccountJson, 'email' | 'provider' | 'aliases' | 'sendsAs'>[], only: string | null): FromChoice[] {
-  const from = senders.filter(a => only === null || a.email === only)
-  const more = from.filter(sendsFromAliases)
-  return [
-    ...from.flatMap(a => [a.email, ...(sendsFromAliases(a) ? (a.aliases ?? []) : [])].map(address => ({ account: a.email, address, theirs: false }))),
-    ...more.flatMap(a => (a.sendsAs ?? []).map(address => ({ account: a.email, address, theirs: true }))),
-  ]
+export function fromChoices(senders: readonly SendsFrom[], only: string | null, known: readonly SendsFrom[] = senders): FromChoice[] {
+  const own = new Set(known.flatMap(a => [a.email, ...(a.aliases ?? [])]))
+  const all = senders.filter(a => only === null || a.email === only).flatMap(a => {
+    const other = a.provider === 'microsoft' ? [] : [...(a.aliases ?? []), ...(a.sendsAs ?? [])]
+    return [a.email, ...other].map(address => ({ account: a.email, address, theirs: !own.has(address) }))
+  })
+  return [...all.filter(c => !c.theirs), ...all.filter(c => c.theirs)]
 }
 
 /**

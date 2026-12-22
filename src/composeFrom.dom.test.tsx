@@ -97,6 +97,34 @@ describe('From, with aliases', () => {
     expect(outbox.items[0]!.message.fromAddress).toBe(SHOP)
   })
 
+  it('a new reply in an account that can’t send now still goes from the alias its message was sent to, once it can', async () => {
+    accounts = [{ ...accounts![0], state: 'refused' }]
+    const { outbox } = await compose(`reply:${THREAD}`)
+    const { refreshAccounts } = await import('./accounts')
+    await act(async () => void (await refreshAccounts()))
+    await send()
+    await waitFor(() => expect(outbox.items).toHaveLength(1))
+    expect(outbox.items[0]!.message).toMatchObject({ account: ADA, fromAddress: SHOP })
+  })
+
+  it('a new reply sent when the accounts couldn’t be read asks for them again', async () => {
+    const good = accounts
+    accounts = null
+    const { from } = await compose(`reply:${THREAD}`)
+    accounts = good
+    await send()
+    await waitFor(() => expect(document.body.textContent).toContain('Not sent yet.'))
+    await waitFor(() => expect(from().textContent).toContain(SHOP))
+  })
+
+  it('an address Gmail has for someone else’s that is another account of the person’s is their own, under that account’s name', async () => {
+    accounts = [...accounts!, { id: `gmail:${BOSS}`, email: BOSS, name: 'Ada, the boss', state: 'signed-in', provider: 'gmail' }]
+    const { from } = await compose('new')
+    await waitFor(() => expect(from().textContent).toContain(ADA))
+    fireEvent.click(from())
+    expect(options()).toEqual([`Ada <${ADA}>`, 'Ada <ada.l@example.net>', `Ada <${SHOP}>`, `Ada, the boss <${BOSS}>Sent by ${ADA}.`, `Ada, the boss <${BOSS}>Sent by ${BOSS}.`])
+  })
+
   it('a reply to mail sent to someone else’s address starts from the account’s own, which goes as no other', async () => {
     to = [{ email: BOSS, name: null }]
     const { outbox, from } = await compose(`reply:${THREAD}`)
@@ -114,6 +142,28 @@ describe('From, with aliases', () => {
     fireEvent.click([...document.querySelectorAll('.desk-popup-list [role=option]')].at(-1)!)
     expect(from().textContent).toContain(BOSS)
     await waitFor(() => expect(drafts.items.map(d => [d.account, d.fromAddress])).toEqual([[ADA, BOSS]]), { timeout: 3000 })
+  })
+
+  it('an address two accounts have goes from the one it was chosen under, there and back, by the keyboard too', async () => {
+    const BOB = 'bob@example.org'
+    accounts = [...accounts!, { id: `imap:${BOB}`, email: BOB, name: 'Bob', state: 'signed-in', provider: 'imap', aliases: [SHOP] }]
+    const { drafts } = await import('./drafts')
+    const { from } = await compose('new')
+    await waitFor(() => expect(from().textContent).toContain(ADA))
+    const pick = (key: string, times: number) => {
+      fireEvent.keyDown(from(), { key: 'ArrowDown' })
+      for (let i = 0; i < times; i++) fireEvent.keyDown(document.querySelector('.desk-popup-list')!, { key })
+      fireEvent.keyDown(document.querySelector('.desk-popup-list')!, { key: 'Enter' })
+    }
+    const goes = () => drafts.items.map(d => [d.account, d.fromAddress])
+    pick('ArrowDown', 4)
+    expect(from().textContent).toContain(`Bob <${SHOP}>`)
+    await waitFor(() => expect(goes()).toEqual([[BOB, SHOP]]), { timeout: 3000 })
+    pick('ArrowUp', 2)
+    expect(from().textContent).toContain(`Ada <${SHOP}>`)
+    await waitFor(() => expect(goes()).toEqual([[ADA, SHOP]]), { timeout: 3000 })
+    pick('ArrowUp', 2)
+    await waitFor(() => expect(goes()).toEqual([[ADA, null]]), { timeout: 3000 })
   })
 
   it('a draft kept from the account’s own stays so, whichever alias its message was sent to; one from an alias since gone goes to the account’s', async () => {
