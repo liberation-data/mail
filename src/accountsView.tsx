@@ -365,7 +365,7 @@ function OtherAddresses({ account }: { readonly account: AccountJson }) {
         spellCheck={false}
         value={typed}
         placeholder="name@example.com"
-        help={`Addresses whose mail also comes to ${account.email}, with commas between. Mail treats them as yours: Reply all leaves them out.`}
+        help={`Addresses whose mail also comes to ${account.email}, with commas between. Mail treats them as yours: Reply all leaves them out, and From offers them.`}
         error={error ?? undefined}
         onChange={e => setTyped(e.target.value)}
         onBlur={() => void save()}
