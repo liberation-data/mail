@@ -67,4 +67,15 @@ class MappingTest {
         assertEquals("?format=metadata&metadataHeaders=From&metadataHeaders=To", GmailClient.query("format" to "metadata", "metadataHeaders" to "From,To", "pageToken" to null))
         assertEquals("", GmailClient.query("pageToken" to null))
     }
+
+    @Test
+    fun `the names in To and Cc line up with the addresses, read with the message or again later (#104)`() {
+        val to = "\"Park, Kim\" <Kim@Example.com>, bo@example.com, Not an address, KIM@example.com, Team: =?UTF-8?Q?Zo=C3=AB?= <zoe@example.com>, lee@example.com;"
+        val m = Mapping.parse("gmail:me@example.com", GmailMessage("m1", "t1", emptyList(), null, 1000, 100, "text/plain", mapOf("to" to to))).node
+        assertEquals(listOf("kim@example.com", "bo@example.com", "zoe@example.com", "lee@example.com"), m.toEmails)
+        assertEquals(listOf("Park, Kim", "", "Zoë", ""), m.toNames)
+        assertEquals(m.toNames, Mapping.names(m.toEmails!!, to))
+        assertEquals(emptyList(), m.ccNames)
+        assertEquals(listOf("", ""), Mapping.names(listOf("bo@example.com", "gone@example.com"), null))
+    }
 }

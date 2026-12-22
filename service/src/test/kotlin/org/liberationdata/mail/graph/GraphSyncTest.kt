@@ -517,4 +517,20 @@ class GraphSyncTest {
         assertEquals(listOf("m3", "m2", "m1"), asked())
         assertEquals(given[0], names()[0])
     }
+
+    @Test
+    fun `names that can't be read again don't fail the round that brought the mail, and one message Graph refuses for good keeps none from the rest (#104)`() {
+        for (i in 1..3) ms.deliver(msg("m$i").apply { to = listOf("bo@example.com" to "Bobby") })
+        sync()
+        fun names() = listOf("m1", "m2", "m3").map { store.messages(listOf(Ids.message(acct, it))).single().toNames }
+        store.execForTest("MATCH (m:Message) SET m.toNames = null, m.ccNames = null", emptyMap())
+        ms.refused["m3"] = 409
+        val engine = GraphSync(graph, store, email, log = { logged += it })
+        engine.run()
+        assertNull(engine.progress.lastError)
+        assertEquals(listOf<List<String>?>(null, null, null), names(), "asked for again in a later round")
+        ms.refused["m3"] = 400
+        engine.run()
+        assertEquals(listOf(listOf("Bobby"), listOf("Bobby"), listOf("")), names())
+    }
 }

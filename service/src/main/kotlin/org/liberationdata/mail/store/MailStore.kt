@@ -1138,10 +1138,7 @@ class MailStore(private val file: Path) : AutoCloseable {
 
     /** The newest [limit] fetched messages of [account] stored before Mail kept what each calls those it went to. */
     fun unnamed(account: String, limit: Int): List<Unnamed> = pm.query(
-        QuerySpecification.withStatement(
-            "MATCH (m:Message) WHERE m.account = \$a AND m.fetched = true AND m.toNames IS NULL " +
-                "RETURN {id: m.id, p: m.providerId, t: m.toEmails, c: m.ccEmails} ORDER BY m.at DESC LIMIT \$limit",
-        ).bind(mapOf("a" to account, "limit" to limit)).transform(Map::class.java),
+        QuerySpecification.withStatement(UNNAMED).bind(mapOf("a" to account, "limit" to limit)).transform(Map::class.java),
     ).map { r ->
         fun list(k: String) = (r[k] as? Collection<*>).orEmpty().map { it.toString() }
         Unnamed(r["id"] as String, r["p"] as String, list("t"), list("c"))
@@ -2056,6 +2053,11 @@ class MailStore(private val file: Path) : AutoCloseable {
         /** Keyed messages with their threading headers read and no In-Reply-To: those a subject may join ([joinStoredSubjects]). */
         internal const val STORED_UNTHREADED =
             "MATCH (m:Message) WHERE m.account = \$a AND m.subjectKey IS NOT NULL AND m.idsRead = true AND m.inReplyTo IS NULL RETURN m.id"
+
+        /** Fetched messages with no names kept for their To and Cc, newest first ([unnamed]). */
+        internal const val UNNAMED =
+            "MATCH (m:Message) WHERE m.account = \$a AND m.fetched = true AND m.toNames IS NULL " +
+                "RETURN {id: m.id, p: m.providerId, t: m.toEmails, c: m.ccEmails} ORDER BY m.at DESC LIMIT \$limit"
 
         /** The threads of each conversation in `$ids` that another thread names: `{a: conversation, b: thread}`. */
         internal const val MEMBERS_BY_CONVERSATION = "UNWIND \$ids AS id MATCH (t:Thread {conversation: id}) RETURN {a: id, b: t.id}"

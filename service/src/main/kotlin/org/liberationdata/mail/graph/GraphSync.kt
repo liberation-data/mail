@@ -64,7 +64,7 @@ class GraphSync(
 ) : MailSync {
     override val progress = Progress()
     override val account: String = Ids.account(email, "microsoft")
-    private val names = NamesAgain(store, namesPerRound, batchSize = 20)
+    private val names = NamesAgain(store, namesPerRound, batchSize = 20, log)
 
     override val silentSince: Long? get() = graph.silentSince
 
@@ -137,10 +137,17 @@ class GraphSync(
                 firstSyncFinishedAt = acct.firstSyncFinishedAt ?: if (complete) clock() else null,
             )
             write { store.saveAccount(acct) }
-            names.read(account, { write(it) }) { unnamed ->
+            names.read(account, { write(it) }, looks::due) { unnamed ->
                 unnamed.mapNotNull { m ->
                     check()
-                    graph.recipients(m.providerId)?.let { m.providerId to recipients(it) }
+                    val n = try {
+                        graph.recipients(m.providerId)
+                    } catch (e: GraphException) {
+                        // Refused for good, as Gmail's 400 is.
+                        if (e.status != 400) throw e
+                        null
+                    }
+                    n?.let { m.providerId to recipients(it) }
                 }.toMap()
             }
         } catch (e: SyncStoppedException) {

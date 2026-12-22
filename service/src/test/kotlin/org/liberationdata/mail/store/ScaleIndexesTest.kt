@@ -3,6 +3,7 @@ package org.liberationdata.mail.store
 import org.liberationdata.mail.gmail.GmailMessage
 import org.liberationdata.mail.gmail.Ids
 import org.liberationdata.mail.gmail.Mapping
+import org.liberationdata.mail.sync.NamesAgain
 import java.nio.file.Files
 import java.nio.file.Path
 import java.sql.DriverManager
@@ -88,6 +89,19 @@ class ScaleIndexesTest {
             for (q in listOf(MailStore.STORED_WITH_MESSAGE_ID, MailStore.STORED_WITH_SUBJECT, MailStore.STORED_UNTHREADED)) {
                 store.searchesBy("Messageaccount", q, mapOf("a" to acct), equalities = 2)
             }
+        }
+    }
+
+    @Test
+    fun `messages without the names of those they went to are found by the index on account, and one that went to nobody is done too (#104)`() {
+        MailStore(dir.resolve("mail.db")).use { store ->
+            store.searchesBy("Messageaccount", MailStore.UNNAMED, mapOf("a" to acct, "limit" to 10), equalities = 2)
+            store.saveAccount(AccountNode(id = acct, provider = "gmail", email = "me@example.com"))
+            store.saveFetched(acct, listOf(Mapping.parse(acct, GmailMessage("m1", "t1", listOf("SENT"), null, 1000, 100, "text/plain", mapOf("from" to "Me <me@example.com>", "to" to "undisclosed-recipients:;")))))
+            assertEquals(emptyList(), store.unnamed(acct, 10), "fetched with no recipients: nothing to read again")
+            store.execForTest("MATCH (m:Message) SET m.toNames = null, m.ccNames = null", emptyMap())
+            NamesAgain(store, perRound = 10, batchSize = 5).read(acct, { it() }) { error("nobody to ask about") }
+            assertEquals(emptyList(), store.unnamed(acct, 10))
         }
     }
 }

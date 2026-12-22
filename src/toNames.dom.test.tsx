@@ -43,6 +43,9 @@ describe('those a message went to', () => {
     expect(row(t)).toBe('To Kimmy')
     cleanup()
     expect(row(page({ to: [kim] }))).toBe('To Kim Park')
+    cleanup()
+    // Your own message in the Trash is listed by who it went to.
+    expect(row(page({ to: [{ ...kim, given: 'Kimmy' }] }, 'trash'))).toBe('Kimmy')
   })
 
   it('are undisclosed when it names nobody (Bcc only), not you', () => {

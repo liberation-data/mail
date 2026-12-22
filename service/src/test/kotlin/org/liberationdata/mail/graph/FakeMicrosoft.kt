@@ -123,6 +123,9 @@ class FakeMicrosoft(val email: String = "ada@example.org", val name: String? = "
     /** Asking for one message whole (as a listing gives it) is answered 409, as long as this says so. */
     @Volatile var refuseWhole = false
 
+    /** Asking for one of these messages by its id is answered with its status here. */
+    val refused: MutableMap<String, Int> = ConcurrentHashMap()
+
     /** A listing of a conversation gives this many messages a page, or is turned down with this status (400: a filter Graph won't take). */
     @Volatile var conversationPage = 100
     @Volatile var refuseConversations: Int? = null
@@ -268,6 +271,7 @@ class FakeMicrosoft(val email: String = "ada@example.org", val name: String? = "
                 send(ex, 429, error("ApplicationThrottled"))
             }
             parts.size == 3 && parts[1] == "messages" && refuseWhole && "conversationId" in q["\$select"].orEmpty() -> send(ex, 409, error("ErrorIrresolvableConflict"))
+            parts.size == 3 && parts[1] == "messages" && ex.requestMethod == "GET" && parts[2] in refused -> send(ex, refused.getValue(parts[2]), error("ErrorRefused"))
             // Only the fields asked for, as Graph gives them: a look that leaves one out doesn't see it.
             parts.size == 3 && parts[1] == "messages" -> messages[parts[2]]?.let { m ->
                 val select = q["\$select"]?.split(',')?.toSet()

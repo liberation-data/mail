@@ -30,6 +30,7 @@ import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
@@ -501,6 +502,33 @@ class SyncEngineTest {
             val m = store.unnamed(acct, 1).single()
             store.saveNames(listOf(Triple(m.copy(providerId = "elsewhere"), listOf("X"), emptyList())))
             assertEquals(m, store.unnamed(acct, 1).single())
+        }
+    }
+
+    @Test
+    fun `reading names again leaves a round that worked as it was when Gmail fails, makes way for a round asked for, and ends with a stop (#104)`() {
+        MailStore(dir.resolve("mail.db")).use { store ->
+            engine(store).run()
+            store.execForTest("MATCH (m:Message) SET m.toNames = null, m.ccNames = null", emptyMap())
+            val all = store.unnamed(acct, 1000)
+            failOn = all.first().providerId
+            val engine = engine(store)
+            engine.run()
+            assertNull(engine.progress.lastError)
+            assertEquals(all.size, store.unnamed(acct, 1000).size)
+            failOn = null
+            gets.clear()
+            assertFailsWith<SyncStoppedException> { engine(store, stop = { gets.isNotEmpty() }).run() }
+            assertEquals(all.size, store.unnamed(acct, 1000).size)
+            // Get new mail pressed: one batch (5 here), then the round ends for the next to begin.
+            engine.run(object : Looks {
+                override fun due() = true
+                override fun began() {}
+                override fun worked() {}
+            })
+            assertEquals(all.size - 5, store.unnamed(acct, 1000).size)
+            engine.run()
+            assertEquals(0, store.unnamed(acct, 1000).size)
         }
     }
 }

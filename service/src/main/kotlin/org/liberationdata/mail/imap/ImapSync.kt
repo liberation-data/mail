@@ -61,7 +61,7 @@ class ImapSync(
 ) : MailSync {
     override val progress = Progress()
     override val account: String = Ids.account(email, "imap")
-    private val names = NamesAgain(store, namesPerRound, batchSize)
+    private val names = NamesAgain(store, namesPerRound, batchSize, log)
 
     private fun check() {
         if (stop()) throw SyncStoppedException()

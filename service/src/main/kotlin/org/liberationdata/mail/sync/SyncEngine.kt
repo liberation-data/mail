@@ -147,7 +147,7 @@ class SyncEngine(
         block()
     }
 
-    private val names = NamesAgain(store, namesPerRun, batchSize)
+    private val names = NamesAgain(store, namesPerRun, minOf(batchSize, NAMES_BATCH), log)
     @Volatile override var account: String? = null
         private set
 
@@ -224,7 +224,7 @@ class SyncEngine(
             }
             readThreading(id)
             compareThreading(id)
-            readNames(id)
+            readNames(id, looks)
         } catch (e: SyncStoppedException) {
             throw e
         } catch (e: Exception) {
@@ -515,7 +515,7 @@ class SyncEngine(
         }
     }
 
-    private fun readNames(account: String) = names.read(account, { write(it) }) { unnamed ->
+    private fun readNames(account: String, looks: Looks) = names.read(account, { write(it) }, looks::due) { unnamed ->
         check()
         val pool = Executors.newFixedThreadPool(concurrency)
         try {
@@ -677,6 +677,9 @@ private const val NEWEST_PAGES = 2
 
 /** How many of those are written at once: the first show after six seconds, not after the 47 that a batch of 200 takes. */
 private const val NEWEST_BATCH = 25
+
+/** How many messages' To and Cc are read again at once ([NamesAgain]): twelve seconds of Gmail's quota, the longest a round asked for waits behind them. */
+private const val NAMES_BATCH = 50
 
 /** How often a sync waiting for Gmail, or for its own writes, looks whether it is to stop. */
 private const val STOP_LOOK_MILLIS = 50L
