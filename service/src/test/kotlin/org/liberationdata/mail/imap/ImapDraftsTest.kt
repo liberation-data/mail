@@ -647,32 +647,72 @@ class ImapDraftsTest {
         assertEquals(1, copy()!!.rev)
     }
 
+    /** [block], given the port of a made-up server that answers OK to all but an APPEND, before its bytes are asked for: [append]'s, given its connection and tag. */
+    private fun fakeServer(append: (java.net.Socket, String, (String) -> Unit) -> Unit, block: (Int) -> Unit) = java.net.ServerSocket(0).use { socket ->
+        Thread {
+            while (true) {
+                val c = runCatching { socket.accept() }.getOrNull() ?: break
+                Thread {
+                    runCatching {
+                        val input = c.getInputStream().bufferedReader(Charsets.US_ASCII)
+                        fun say(line: String) { c.getOutputStream().write("$line\r\n".toByteArray()); c.getOutputStream().flush() }
+                        say("* OK fake")
+                        while (true) {
+                            val (tag, command) = (input.readLine() ?: break).split(' ').let { it[0] to it.getOrElse(1) { "" }.uppercase() }
+                            if (command == "CAPABILITY") say("* CAPABILITY IMAP4rev1 UIDPLUS")
+                            if (command == "EXAMINE") { say("* 0 EXISTS"); say("* OK [UIDVALIDITY 1] UIDs valid") }
+                            if (command == "APPEND") append(c, tag, ::say) else { onCommand(c); say("$tag OK") }
+                        }
+                    }
+                }.apply { isDaemon = true; start() }
+            }
+        }.apply { isDaemon = true; start() }
+        block(socket.localPort)
+    }
+
+    /** Told of each other command [fakeServer] is given, and on which connection. */
+    private var onCommand: (java.net.Socket) -> Unit = {}
+
+    @Test
+    fun `the server drops the account's other connections while a copy's file goes up, and new mail doesn't wait for it`() {
+        filing()
+        val connections = java.util.concurrent.ConcurrentHashMap.newKeySet<java.net.Socket>()
+        onCommand = { connections += it }
+        val sending = java.util.concurrent.CountDownLatch(1)
+        val done = java.util.concurrent.CountDownLatch(1)
+        fakeServer({ c, _, say ->
+            say("+ go on")
+            for (other in connections) if (other !== c) other.close()
+            sending.countDown()
+            // The rest of it is minutes away.
+            done.await()
+            c.close()
+        }) { port ->
+            ImapConnection(settings.copy(imapPort = port), { password }).use { c ->
+                val up = DraftUploader(
+                    acct, store, ImapDrafts(c, store, acct, log = { logged += it }), log = { logged += it }, quietMillis = 0, maxWaitMillis = 0,
+                    filesOf = { ids -> store.outgoing(ids).map { org.liberationdata.mail.gmail.OutgoingFile(it.name, it.type, null, it.size, it.sha256, dir.resolve(it.id)) } },
+                )
+                saveWithFile(1)
+                val round = Thread { up.round() }.apply { isDaemon = true; start() }
+                try {
+                    assertTrue(sending.await(20, java.util.concurrent.TimeUnit.SECONDS))
+                    // As the sync's next round.
+                    java.util.concurrent.CompletableFuture.supplyAsync { c.folder("INBOX") { it.messageCount } }.get(10, java.util.concurrent.TimeUnit.SECONDS)
+                } finally {
+                    done.countDown()
+                    round.join(20_000)
+                }
+            }
+        }
+    }
+
     @Test
     fun `a copy its server says is too big is said to be on this computer only, and not sent again`() {
         filing()
         var appends = 0
-        java.net.ServerSocket(0).use { socket ->
-            Thread {
-                while (true) {
-                    val c = runCatching { socket.accept() }.getOrNull() ?: break
-                    Thread {
-                        runCatching {
-                            val input = c.getInputStream().bufferedReader(Charsets.US_ASCII)
-                            fun say(line: String) { c.getOutputStream().write("$line\r\n".toByteArray()); c.getOutputStream().flush() }
-                            say("* OK fake")
-                            while (true) {
-                                val (tag, command) = (input.readLine() ?: break).split(' ').let { it[0] to it.getOrElse(1) { "" }.uppercase() }
-                                if (command == "CAPABILITY") say("* CAPABILITY IMAP4rev1 UIDPLUS")
-                                if (command == "EXAMINE") { say("* 0 EXISTS"); say("* OK [UIDVALIDITY 1] UIDs valid") }
-                                // Turned down before its bytes are asked for.
-                                if (command == "APPEND") appends++
-                                say(if (command == "APPEND") "$tag NO [TOOBIG] Not this one" else "$tag OK")
-                            }
-                        }
-                    }.apply { isDaemon = true; start() }
-                }
-            }.apply { isDaemon = true; start() }
-            ImapConnection(settings.copy(imapPort = socket.localPort), { password }).use { c ->
+        fakeServer({ _, tag, say -> appends++; say("$tag NO [TOOBIG] Not this one") }) { port ->
+            ImapConnection(settings.copy(imapPort = port), { password }).use { c ->
                 val up = DraftUploader(
                     acct, store, ImapDrafts(c, store, acct, log = { logged += it }), log = { logged += it }, quietMillis = 0, maxWaitMillis = 0,
                     filesOf = { ids -> store.outgoing(ids).map { org.liberationdata.mail.gmail.OutgoingFile(it.name, it.type, null, it.size, it.sha256, dir.resolve(it.id)) } },

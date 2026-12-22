@@ -941,6 +941,26 @@ class DraftUploaderTest {
     }
 
     @Test
+    fun `a draft discarded or sent while its large files wait for another try, its copy goes at once`() {
+        limit = null
+        file("film.mp4", 1024 * 1024)
+        saveWith(1)
+        filing.round()
+        failWith = java.io.IOException("away")
+        saveWith(2, "film.mp4")
+        repeat(4) {
+            filing.round()
+            now += 24 * 60 * 60_000L
+        }
+        filing.round()
+        store.removeDraft(id, DraftTombstoneNode.SENT)
+        now += 1_000
+        filing.round()
+        assertTrue(copies.isEmpty())
+        assertNull(copy())
+    }
+
+    @Test
     fun `failures before a large file is sent, offline say, are tried again as any draft's`() {
         limit = null
         file("film.mp4", 1024 * 1024)

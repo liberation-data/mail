@@ -168,8 +168,9 @@ class DraftUploader(
         val wanted = whole.map { it.id }.toSet()
         val withFiles = filed.map { it.id }.toSet()
         refusedFor.keys.retainAll(withFiles)
-        // Without the files whose sending failed, it needn't wait as long as they do.
-        for (d in drafts) if (failures[d.id]?.files?.let { it != d.attachments } == true) failures.remove(d.id)
+        // Without the files whose sending failed (or gone, its copy to be removed), it needn't wait as long as they do.
+        val files = drafts.associate { it.id to it.attachments }
+        failures.entries.removeIf { (id, f) -> f.files != null && f.files != files[id] }
         for (c in store.draftCopiesIn(account)) {
             if (stopped || refused) return next
             if (c.draftId in wanted || (c.messageId == null && c.draftId in withFiles)) continue
@@ -180,7 +181,7 @@ class DraftUploader(
 
         firstPending.keys.retainAll(wanted)
         // Those with large files last: the others needn't wait for them, nor miss the few seconds quitting gives.
-        for (d in drafts.sortedBy(::large)) {
+        for (d in drafts.partition(::large).let { (large, others) -> others + large }) {
             if (stopped || refused) return next
             if (d.adopt != null && d.adopted != DraftNode.APART && store.draftCopy(d.id, account) == null) {
                 // Compose hasn't read the Bcc of the one it was opened from yet (#254): adopting now would find none

@@ -62,6 +62,10 @@ class GmailDraftsTest {
     /** The JSON that came with each upload, and whether Gmail turns them down as too large. */
     private val uploadedAbout = Collections.synchronizedList(mutableListOf<String>())
     @Volatile private var tooLarge = false
+
+    /** Every upload tried, and whether each is cut off as it begins. */
+    private val uploadTries = java.util.concurrent.atomic.AtomicInteger()
+    @Volatile private var cutOff = false
     private var n = 0
 
     /** Gmail's answer to every write of a draft instead, while set: its status and reason. */
@@ -81,6 +85,8 @@ class GmailDraftsTest {
         // drafts.create and drafts.update at the upload address (multipart/related: the draft's JSON, then the message).
         server.createContext("/upload/gmail") { ex ->
             ex.use {
+                uploadTries.incrementAndGet()
+                if (cutOff) return@use
                 val whole = String(ex.requestBody.readAllBytes(), StandardCharsets.ISO_8859_1)
                 if (tooLarge) return@use ex.sendResponseHeaders(413, -1)
                 val boundary = ex.requestHeaders.getFirst("Content-Type").substringAfter("boundary=\"").substringBefore('"')
@@ -912,5 +918,18 @@ class GmailDraftsTest {
         repeat(2) { up.round(all = true) }
         assertTrue(drafts.isEmpty())
         assertEquals("Kept on this computer only: too large for Gmail’s Drafts", up.keptHere(store.draft(id)!!))
+    }
+
+    @Test
+    fun `an upload in a copy's place cut off before its end isn't sent again at once, and doesn't say Gmail is away (#157)`() {
+        val content = ByteArray(12_000_000) { (it % 251).toByte() }
+        Files.write(dir.resolve("film.mp4"), content)
+        val sha = java.security.MessageDigest.getInstance("SHA-256").digest(content).joinToString("") { "%02x".format(it) }
+        val film = OutgoingFile("film.mp4", "video/mp4", null, content.size.toLong(), sha, dir.resolve("film.mp4"))
+        val mail = Outgoing.written(OutgoingMessage(from = Address("me@example.com", null), to = emptyList(), subject = "Plans", text = "v1", html = "<p>v1</p>", draft = true, files = listOf(film)))
+        cutOff = true
+        assertFailsWith<java.io.IOException> { gmail.updateDraft("r-1", mail, null) }
+        assertEquals(1, uploadTries.get())
+        assertEquals(null, gmail.silentSince)
     }
 }

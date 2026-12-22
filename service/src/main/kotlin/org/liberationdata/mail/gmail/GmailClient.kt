@@ -381,7 +381,7 @@ class GmailClient(
      */
     fun createDraft(mail: WrittenMail, threadId: String?): GmailDraft = draftOf(writeDraft("POST", "/drafts", GmailCall.DRAFTS_CREATE, null, mail, threadId))
 
-    /** drafts.update of draft [id] with [mail]: the same draft, a new message. Made twice to no harm, so tried again. */
+    /** drafts.update of draft [id] with [mail]: the same draft, a new message. Made twice to no harm, so tried again, but for an upload cut off before its end. */
     fun updateDraft(id: String, mail: WrittenMail, threadId: String?): GmailDraft =
         draftOf(writeDraft("PUT", "/drafts/${enc(id)}", GmailCall.DRAFTS_UPDATE, id, mail, threadId, idempotent = true))
 
@@ -561,7 +561,8 @@ class GmailClient(
                 upload?.failure?.let { throw it }
                 // No connection was made (this computer is offline, say): the request never left, so nothing was sent.
                 if (write && (e is ConnectException || e is HttpConnectTimeoutException)) throw e
-                if (write && upload?.giveUp() == true) {
+                // Nor is a draft's upload sent whole again at once: the uploader has its own waits.
+                if (upload?.giveUp() == true) {
                     throw if (e is HttpTimeoutException) SendTooSlowException()
                     else NotSentException("Nothing was sent: the connection to Gmail was lost while the files were on their way. Try again in a moment.")
                 }

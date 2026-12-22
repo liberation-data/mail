@@ -154,20 +154,21 @@ class ImapDrafts(
     private fun mime(m: CopyMessage) = FilesMime.of(Session.getInstance(Properties()), m.mail).apply { setFlags(Flags().apply { add(Flags.Flag.DRAFT); add(Flags.Flag.SEEN) }, true) }
 
     /**
-     * [append] of one with files, which can take minutes: on the open folder's own connection and not under the changes'
-     * lock, as the copy in Sent goes ([ImapOutbox]), so the account's sync and changes never wait for it. A sync that sees
+     * [append] of one with files, which can take minutes: not under the changes' lock, and signed in to for it alone, so
+     * the account's sync and changes never wait for it: [connection] made again after the server drops it waits for all on it. A sync that sees
      * it first may store it as another app's; the uploader takes that away once the copy's id is kept.
      */
     private fun appendFiles(name: String, m: CopyMessage, messageId: String): CopyHandle {
         val mime = mime(m)
+        val uidPlus = offers("UIDPLUS")
         val made = try {
-            connection.folder(name) { f ->
-                if (offers("UIDPLUS")) f.appendUIDMessages(arrayOf(mime))?.firstOrNull()?.takeIf { it.uid > 0 }?.let { it.uidvalidity to it.uid }
+            ImapConnection(connection.settings, connection.password).use { own -> own.folder(name) { f ->
+                if (uidPlus) f.appendUIDMessages(arrayOf(mime))?.firstOrNull()?.takeIf { it.uid > 0 }?.let { it.uidvalidity to it.uid }
                 else {
                     f.appendMessages(arrayOf(mime))
                     null
                 }
-            }
+            } }
         } catch (e: MessagingException) {
             m.mail.failure?.let { throw it }
             if (tooLarge(e)) throw CopyTooLarge()
