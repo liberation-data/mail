@@ -627,6 +627,27 @@ class DraftUploaderTest {
     }
 
     @Test
+    fun `running, a draft kept for a recipient half typed whose new copy can't be made waits for its retry (#341)`() {
+        save(1, open = false)
+        store.saveDraftIfNewer(store.draft(id)!!.copy(rev = 2, to = "Be"))
+        uploader.round()
+        copies.clear()
+        goneAs = CopyState.CHANGED
+        failWith = IOException("offline")
+        val running = DraftUploader(acct, store, server, log = { logged += it }, clock = { now }).start()
+        try {
+            // Its first round checks; the one after, at once and not woken, copies.
+            val until = System.nanoTime() + 10_000_000_000
+            while (logged.isEmpty() && System.nanoTime() < until) Thread.sleep(10)
+            Thread.sleep(200)
+            assertEquals(listOf("create", "create"), calls)
+            assertEquals(2L, store.draft(id)?.rev)
+        } finally {
+            running.close()
+        }
+    }
+
+    @Test
     fun `a draft whose recipients are all whole goes when its copy is changed elsewhere`() {
         save(1, open = false)
         store.saveDraftIfNewer(store.draft(id)!!.copy(rev = 2, to = "Tess <tess@example.com>; ben@example.com, "))
