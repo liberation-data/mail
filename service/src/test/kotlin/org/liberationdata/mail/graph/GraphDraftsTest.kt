@@ -592,6 +592,52 @@ class GraphDraftsTest {
     }
 
     @Test
+    fun `a draft put in the Trash and taken back while a sync asks for it is in Drafts, not in the Trash again (#369)`() {
+        outlooks("p1")
+        val changes = GraphChanges(graph, store, acct)
+        val did = mutableListOf<org.liberationdata.mail.gmail.Did>()
+        changes.apply(stored("p1").threadId, org.liberationdata.mail.gmail.ThreadChange(mailbox = "trash"), null) { did += it }
+        // The Trash lists it, and it is asked for by itself, as Mail changed it lately: read as in the Trash still, then taken back whole.
+        var back = false
+        ms.afterRead = {
+            if (!back) {
+                back = true
+                changes.undo(did)
+            }
+        }
+        sync()
+        assertTrue(back)
+        assertEquals("F-DRAFTS", ms.messages.getValue("p1").folder)
+        assertEquals(emptyList(), store.threads(acct, Place.TRASH, 10, null).map { it.subject })
+        assertEquals(listOf("First words"), listed())
+        sync()
+        assertEquals(listOf("First words"), listed())
+    }
+
+    @Test
+    fun `a draft put in the Trash while another of its page is asked for is not in Drafts again (#369)`() {
+        outlooks("p1")
+        outlooks("p2")
+        val changes = GraphChanges(graph, store, acct)
+        fun change(id: String, change: org.liberationdata.mail.gmail.ThreadChange) = changes.apply(stored(id).threadId, change, null)
+        // Mail flagged p1, which is another version since, so it is asked for by itself; p2 was edited in Outlook.
+        change("p1", org.liberationdata.mail.gmail.ThreadChange(flagged = true))
+        ms.edit("p2", "Second words")
+        var asked = false
+        ms.afterRead = {
+            if (it == "p1" && !asked) {
+                asked = true
+                change("p2", org.liberationdata.mail.gmail.ThreadChange(mailbox = "trash"))
+            }
+        }
+        // Stopped once Drafts is done: the Trash, listed later in the round, would put it right.
+        assertFailsWith<org.liberationdata.mail.sync.SyncStoppedException> { GraphSync(graph, store, email, stop = { "F-ARCHIVE" in ms.requests.last() }).run() }
+        assertTrue(asked)
+        assertEquals(listOf("First words"), listed())
+        assertEquals(listOf("Second words"), store.threads(acct, Place.TRASH, 10, null).map { it.subject })
+    }
+
+    @Test
     fun `a draft put back from the Trash, by Undo or by Archive, asks for a sync, so one opened from it takes it (#358)`() {
         for ((n, undone) in listOf(true, false).withIndex()) {
             val draft = "p$n"
