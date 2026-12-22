@@ -15,7 +15,9 @@ import org.liberationdata.mail.drafts.DraftSignInRefused
 import org.liberationdata.mail.gmail.Address
 import org.liberationdata.mail.gmail.Headers
 import org.liberationdata.mail.gmail.Ids
+import org.liberationdata.mail.gmail.Mapping
 import org.liberationdata.mail.gmail.Outgoing
+import org.liberationdata.mail.gmail.ParsedMessage
 import org.liberationdata.mail.gmail.SignInEndedException
 import org.liberationdata.mail.store.FolderRole
 import org.liberationdata.mail.store.MailStore
@@ -40,6 +42,9 @@ import java.util.Properties
  *   one changed elsewhere since is the server's own draft, and left. One gone already is done.
  * - **What it is now** ([state]): the same `changeKey` in Drafts, the same; another, changed elsewhere; gone, or in Sent
  *   Items, sent when Sent Items holds its Message-ID; anything else (deleted, moved to another folder) missing.
+ *
+ * A copy changed elsewhere keeps its id, so the sync, which passes Mail's copies over, has passed it over too: it is
+ * read and stored as it stops being Mail's ([changed]).
  *
  * [CopyHandle.id] is the immutable id (what the sync stores it under), [CopyHandle.message] its `changeKey`. A sign-in
  * Microsoft turned down stops the uploader ([DraftSignInRefused]); anything else is tried again.
@@ -97,6 +102,13 @@ class GraphDrafts(
     }
 
     override fun storedAs(h: CopyHandle): String? = h.id
+
+    override fun changed(h: CopyHandle): ParsedMessage? = call {
+        val n = h.id?.let { graph.fields(it, "${GraphClient.SELECT},changeKey") } ?: return@call null
+        // In another folder, the sync has stored it there: only in Drafts is it passed over.
+        if (n.path("changeKey").asText() == h.message || n.path("parentFolderId").asText() != folderId(FolderRole.DRAFTS)) null
+        else Mapping.parse(account, GraphSync.message(n, FolderRole.DRAFTS))
+    }
 
     override fun bcc(message: MessageNode): List<Address>? = call {
         val n = graph.fields(message.providerId, "id,isDraft,parentFolderId,bccRecipients") ?: return@call null

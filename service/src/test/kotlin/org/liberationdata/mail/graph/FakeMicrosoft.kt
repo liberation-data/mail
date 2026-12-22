@@ -105,6 +105,9 @@ class FakeMicrosoft(val email: String = "ada@example.org", val name: String? = "
     /** Asking for one message by its id gets a 429 (with [retryAfter]), as long as this says so. */
     @Volatile var throttleLookups = false
 
+    /** Asking for one message whole (as a listing gives it) is answered 409, as long as this says so. */
+    @Volatile var refuseWhole = false
+
     /** A listing of a conversation gives this many messages a page, or is turned down with this status (400: a filter Graph won't take). */
     @Volatile var conversationPage = 100
     @Volatile var refuseConversations: Int? = null
@@ -249,6 +252,7 @@ class FakeMicrosoft(val email: String = "ada@example.org", val name: String? = "
                 retryAfter?.let { ex.responseHeaders.add("Retry-After", it) }
                 send(ex, 429, error("ApplicationThrottled"))
             }
+            parts.size == 3 && parts[1] == "messages" && refuseWhole && "conversationId" in q["\$select"].orEmpty() -> send(ex, 409, error("ErrorIrresolvableConflict"))
             // Only the fields asked for, as Graph gives them: a look that leaves one out doesn't see it.
             parts.size == 3 && parts[1] == "messages" -> messages[parts[2]]?.let { m ->
                 val select = q["\$select"]?.split(',')?.toSet()
@@ -461,6 +465,14 @@ class FakeMicrosoft(val email: String = "ada@example.org", val name: String? = "
     fun flag(id: String, flagged: Boolean = true) {
         val m = messages.getValue(id)
         m.flagged = flagged
+        changes += Triple(seq.incrementAndGet(), m.folder, id)
+    }
+
+    /** A draft edited elsewhere (in Outlook): a new `changeKey`. */
+    fun edit(id: String, subject: String) {
+        val m = messages.getValue(id)
+        m.subjectNow = subject
+        m.changeKey = "ck-${changeKeys.incrementAndGet()}"
         changes += Triple(seq.incrementAndGet(), m.folder, id)
     }
 

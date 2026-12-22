@@ -186,6 +186,71 @@ class GraphDraftsTest {
         assertTrue(ms.requests.none { it.endsWith("/permanentDelete") })
     }
 
+    private fun listed() = store.threads(acct, Place.DRAFTS, 10, null).map { it.subject }
+
+    @Test
+    fun `an unchanged draft whose copy was edited in Outlook is listed as Outlook's, whether the sync or the check came first (#340)`() {
+        for (syncFirst in listOf(true, false)) {
+            save(if (syncFirst) 1 else 2)
+            val up = uploader()
+            up.round()
+            val copy = copy()!!.serverId!!
+            sync()
+            assertEquals(emptyList(), listed())
+            ms.edit(copy, "Edited in Outlook")
+            // Still Mail's own copy as the sync is given the change, which it isn't given again.
+            if (syncFirst) sync()
+            up.round()
+            assertNull(store.draft(id))
+            assertNull(copy())
+            assertEquals(listOf("Edited in Outlook"), listed())
+            sync()
+            assertEquals(listOf("Edited in Outlook"), listed())
+            ms.delete(copy)
+            sync()
+            assertEquals(emptyList(), listed())
+        }
+    }
+
+    @Test
+    fun `a copy edited in Outlook is listed as Outlook's once the draft here has one of its own, or is discarded (#340)`() {
+        save(1)
+        val up = uploader()
+        up.round()
+        ms.edit(copy()!!.serverId!!, "Edited in Outlook")
+        sync()
+        save(2, subject = "Edited here")
+        up.round()
+        sync()
+        assertEquals(listOf("Edited in Outlook"), listed())
+
+        ms.edit(copy()!!.serverId!!, "Edited in Outlook too")
+        sync()
+        store.removeDraft(id, DraftTombstoneNode.DISCARDED, rev = 2)
+        up.round()
+        assertEquals(setOf("Edited in Outlook", "Edited in Outlook too"), listed().toSet())
+    }
+
+    @Test
+    fun `a draft stays until what its copy is now has been read (#340)`() {
+        save(1)
+        val up = uploader()
+        up.round()
+        ms.edit(copy()!!.serverId!!, "Edited in Outlook")
+        sync()
+        // Known to be changed, but Graph won't say what it is now.
+        ms.refuseWhole = true
+        up.round()
+        assertNotNull(store.draft(id))
+        assertNotNull(copy())
+        assertEquals(emptyList(), listed())
+        // The next time it does.
+        ms.refuseWhole = false
+        uploader().round()
+        assertNull(store.draft(id))
+        assertEquals(listOf("Edited in Outlook"), listed())
+    }
+
     @Test
     fun `a copy sent from Outlook (gone, its Message-ID in Sent Items) takes the unchanged draft from here`() {
         save(1)

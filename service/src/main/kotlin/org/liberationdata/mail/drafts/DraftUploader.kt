@@ -6,6 +6,7 @@ import org.liberationdata.mail.gmail.Addresses
 import org.liberationdata.mail.gmail.Ids
 import org.liberationdata.mail.gmail.Outgoing
 import org.liberationdata.mail.gmail.OutgoingMessage
+import org.liberationdata.mail.gmail.ParsedMessage
 import org.liberationdata.mail.html.HtmlSafety
 import org.liberationdata.mail.store.Answered
 import org.liberationdata.mail.store.DraftCopyNode
@@ -262,17 +263,18 @@ class DraftUploader(
         if (state == CopyState.SENT && !d.open && c!!.says == d.says()) return finishedElsewhere(c, sent = true)
         // None yet; or changed, sent or missing elsewhere, and changed here since: both are kept. The server's stays as
         // it is, and this one is a new copy.
-        create(d, c, Outgoing.draftMessageId(email))
+        create(d, c, Outgoing.draftMessageId(email), theirs = h?.takeIf { state == CopyState.CHANGED }?.let(server::changed))
     }
 
     /**
      * Makes a copy of [d] carrying [messageId], written to its node first, in place of [before]. None is made when the
      * draft went, or goes from another account, or its copy isn't [before] any more: the server was asked about it since.
+     * [theirs]: what [before] is now, changed elsewhere, stored as the server's own draft ([DraftServer.changed]).
      */
-    private fun create(d: DraftNode, before: DraftCopyNode?, messageId: String) {
+    private fun create(d: DraftNode, before: DraftCopyNode?, messageId: String, theirs: ParsedMessage? = null) {
         val c = store.transaction {
             if (copied(d.id) == null || store.draftCopy(d.id, account) != before) null
-            else store.saveDraftCopy(DraftCopyNode(DraftCopyNode.idOf(d.id, account), d.id, account, messageId))
+            else store.saveDraftCopy(DraftCopyNode(DraftCopyNode.idOf(d.id, account), d.id, account, messageId)).also { store.saveFetched(account, listOfNotNull(theirs)) }
         } ?: return
         made(c, server.create(copyOf(d, messageId), messageId), d)
     }
@@ -300,9 +302,12 @@ class DraftUploader(
         noteIfSent(c)
         // Undone, or signed out of, while it was asked.
         if (copied(id) != null || store.draftCopy(id, account) != c) return
-        c.handle()?.let { server.remove(it) }
-        // Still a draft here (with files), it keeps its node: the one made elsewhere it may have taken isn't looked for again.
-        store.updateDraftCopy(c) { if (mine(id)?.attachments.isNullOrEmpty()) null else it.unlinked(DraftCopyNode.NONE) }
+        // Left there if it was changed elsewhere: the server's own draft from now on.
+        val theirs = c.handle()?.let { server.remove(it); server.changed(it) }
+        store.transaction {
+            // Still a draft here (with files), it keeps its node: the one made elsewhere it may have taken isn't looked for again.
+            if (store.updateDraftCopy(c) { if (mine(id)?.attachments.isNullOrEmpty()) null else it.unlinked(DraftCopyNode.NONE) }) store.saveFetched(account, listOfNotNull(theirs))
+        }
     }
 
     /** The draft of copy [c] was discarded: noted if the copy was sent on another device before that, for an Undo. */
@@ -424,9 +429,11 @@ class DraftUploader(
                 lock.withLock {
                     val c = store.draftCopy(listed.draftId, account) ?: return@withLock
                     if (mine(c.draftId)?.takeIf { !it.open && !due(it, c) } == null) return@withLock
-                    when (val state = server.state(c.handle()?.takeIf { it.id != null } ?: return@withLock)) {
+                    val h = c.handle()?.takeIf { it.id != null } ?: return@withLock
+                    when (server.state(h)) {
                         CopyState.SAME -> Unit
-                        CopyState.CHANGED, CopyState.SENT -> finishedElsewhere(c, sent = state == CopyState.SENT)
+                        CopyState.CHANGED -> finishedElsewhere(c, sent = false, theirs = server.changed(h))
+                        CopyState.SENT -> finishedElsewhere(c, sent = true)
                         CopyState.MISSING -> if (store.updateDraftCopy(c) { it.unlinked() }) {
                             log("Drafts: draft ${c.draftId}'s copy isn't in the account's Drafts where Mail left it, and nothing says it was sent or changed there, so it is kept here")
                         }
@@ -436,12 +443,14 @@ class DraftUploader(
         }
     }
 
-    /** Copy [c] was changed or sent elsewhere, its draft unchanged here when it was looked at: rule 3. [sent] is noted too: the page may list it a while yet, to be deleted and undone. */
-    private fun finishedElsewhere(c: DraftCopyNode, sent: Boolean): Unit = store.transaction {
+    /** Copy [c] was changed or sent elsewhere, its draft unchanged here when it was looked at: rule 3. [sent] is noted too: the page may list it a while yet, to be deleted and undone. [theirs]: what it is now, stored as the server's own draft ([DraftServer.changed]). */
+    private fun finishedElsewhere(c: DraftCopyNode, sent: Boolean, theirs: ParsedMessage? = null): Unit = store.transaction {
         val d = mine(c.draftId)
         // Changed or opened here meanwhile: kept, and copied anew once it changes.
         val goes = d != null && !d.open && (!due(d, c) || c.says == d.says())
-        if (store.updateDraftCopy(c) { if (goes) null else it.unlinked() } && goes) {
+        if (!store.updateDraftCopy(c) { if (goes) null else it.unlinked() }) return@transaction
+        store.saveFetched(account, listOfNotNull(theirs))
+        if (goes) {
             store.removeDraft(c.draftId, DraftTombstoneNode.DISCARDED)
             if (sent) c.says?.let { store.noteSentElsewhere(c.draftId, it) }
             log("Drafts: draft ${c.draftId} was changed or sent in the account's Drafts elsewhere, so it is removed here")
