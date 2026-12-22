@@ -317,7 +317,7 @@ jobs:
         if: matrix.tests
         run: npm test
 
-      # The app from source end to end, under xvfb-run (as e2e.mjs requires on Linux): its own service, and one reused.
+      # The app from source end to end, on an Xvfb screen of its own (as e2e.mjs requires on Linux): its own service, and one reused.
       - name: Test the app end to end
         if: matrix.tests
         run: npm run electron:test
@@ -559,7 +559,7 @@ jobs:
           fi
           echo "$checked native libraries inside the jars: Developer ID, team $team, timestamped"
 
-      # The packaged app, with its own service and Java runtime, started and stopped once: on Linux under xvfb-run, with
+      # The packaged app, with its own service and Java runtime, started and stopped once: on Linux on its own Xvfb, with
       # no Chromium sandbox (the unpacked tree has no setuid helper); elsewhere in the background. It must say the version.
       # Its store is in the runner's temp folder: on Windows outside the profile (D:\a\_temp), where the service must
       # make the folder the running user's alone, which e2e.mjs checks with icacls and Get-Acl, after first making it

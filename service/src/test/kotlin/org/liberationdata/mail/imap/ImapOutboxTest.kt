@@ -81,13 +81,32 @@ class ImapOutboxTest {
     @OptIn(kotlin.io.path.ExperimentalPathApi::class)
     @AfterTest
     fun stop() {
+        // Nothing may still use the store as it closes and its folder goes (#310): the copies on their way to Sent, each
+        // on an outbox's thread of its own that a send or a round waits for only so long, are waited for to their end.
+        val until = System.currentTimeMillis() + 60_000
+        for (t in Thread.getAllStackTraces().keys.filter { it.name.startsWith("sent cop") }) t.join(maxOf(1, until - System.currentTimeMillis()))
+        assertEquals(emptyList(), Thread.getAllStackTraces().keys.filter { it.isAlive && it.name.startsWith("sent cop") }.map { it.name }, "copies still on their way to Sent")
         connections.forEach { it.close() }
         green.stop()
         store.close()
+        // SQLite removes these as the store's last connection closes: one still there, something held a connection.
+        assertEquals(listOf("mail.db"), Files.list(dir).use { all -> all.map { it.fileName.toString() }.filter { it.startsWith("mail.db") }.sorted().toList() })
         dir.deleteRecursively()
+        assertFalse(Files.exists(dir))
     }
 
     private fun connection(s: ImapSettings = settings, pw: String = password) = ImapConnection(s, { pw }).also { connections += it }
+
+    /**
+     * The accounts, on this store, sending through the API's outbox. Their sends are given all the time they need: these
+     * tests aren't about how long a send may take (OnceOutboxTest's and GraphOutboxTest's are), and on a loaded machine
+     * the test's own SMTP server is slow to take a message, which a send then took for a server too slow (#310).
+     */
+    private fun accounts(secrets: MemorySecrets = MemorySecrets()) = Accounts(
+        store, secrets, AccountList(dir.resolve("accounts.json")), ContentFiles(dir), null,
+        gmailFor = { GmailClient(OAuthToken(it)) }, signIn = null, sync = false, log = { logged += it },
+        sendWithin = Duration.ofMinutes(10), startWithin = Duration.ofMinutes(10),
+    )
 
     private fun outbox(
         c: ImapConnection = connection(),
@@ -351,10 +370,7 @@ class ImapOutboxTest {
     @Test
     fun `an account whose SMTP password is turned down shows as send-refused, and signing in again clears it`() {
         folder("Sent")
-        val accounts = Accounts(
-            store, MemorySecrets(), AccountList(dir.resolve("accounts.json")), ContentFiles(dir), null,
-            gmailFor = { GmailClient(OAuthToken(it)) }, signIn = null, sync = false, log = { logged += it },
-        )
+        val accounts = accounts()
         accounts.migrate(dir.resolve("no-token.json"))
         val request = ImapRequest(
             email = email, service = Presets.OTHER, imapHost = "127.0.0.1", imapPort = green.imap.port, imapSecurity = Security.NONE,
@@ -618,10 +634,7 @@ class ImapOutboxTest {
         folder("Sent")
         val appending = java.util.concurrent.CountDownLatch(1)
         val release = java.util.concurrent.CountDownLatch(1)
-        val accounts = Accounts(
-            store, MemorySecrets(), AccountList(dir.resolve("accounts.json")), ContentFiles(dir), null,
-            gmailFor = { GmailClient(OAuthToken(it)) }, signIn = null, sync = false, log = { logged += it },
-        )
+        val accounts = accounts()
         accounts.migrate(dir.resolve("no-token.json"))
         val request = ImapRequest(
             email = email, service = Presets.OTHER, imapHost = "127.0.0.1", imapPort = slowToAppend(appending, release), imapSecurity = Security.NONE,
@@ -657,10 +670,7 @@ class ImapOutboxTest {
         for ((n, way) in listOf<(AccountRun) -> Unit>({ it.afterSync!!.invoke { it.stopped } }, { it.outbox.send(acct, hello()) }).withIndex()) {
             val looking = java.util.concurrent.CountDownLatch(1)
             val release = java.util.concurrent.CountDownLatch(1)
-            val accounts = Accounts(
-                store, MemorySecrets(), AccountList(dir.resolve("accounts.json")), ContentFiles(dir), null,
-                gmailFor = { GmailClient(OAuthToken(it)) }, signIn = null, sync = false, log = { logged += it },
-            )
+            val accounts = accounts()
             accounts.migrate(dir.resolve("no-token.json"))
             accounts.addImap(ImapRequest(
                 email = email, service = Presets.OTHER, imapHost = "127.0.0.1", imapPort = slowToAppend(looking, release, at = " SEARCH "), imapSecurity = Security.NONE,
@@ -820,10 +830,7 @@ class ImapOutboxTest {
     fun `the API sends from an IMAP account through the same outbox, and once however often it is asked`() {
         folder("Sent")
         val secrets = MemorySecrets()
-        val accounts = Accounts(
-            store, secrets, AccountList(dir.resolve("accounts.json")), ContentFiles(dir), null,
-            gmailFor = { GmailClient(OAuthToken(it)) }, signIn = null, sync = false, log = { logged += it },
-        )
+        val accounts = accounts(secrets)
         accounts.migrate(dir.resolve("no-token.json"))
         val secret = "s".repeat(64)
         val port = ServerSocket(0).use { it.localPort }
@@ -884,10 +891,7 @@ class ImapOutboxTest {
             },
             Flags(), Date(),
         )
-        val accounts = Accounts(
-            store, MemorySecrets(), AccountList(dir.resolve("accounts.json")), ContentFiles(dir), null,
-            gmailFor = { GmailClient(OAuthToken(it)) }, signIn = null, sync = false, log = { logged += it },
-        )
+        val accounts = accounts()
         accounts.migrate(dir.resolve("no-token.json"))
         val secret = "s".repeat(64)
         val port = ServerSocket(0).use { it.localPort }

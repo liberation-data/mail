@@ -8,6 +8,7 @@ import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { XVFB_RUN } from '../electron/xvfb-run.mjs'
 
 const require = createRequire(import.meta.url)
 const REFUSED = "mail.invalid: tests don't leave this computer (#323)"
@@ -77,7 +78,7 @@ describe('a program a test starts', () => {
   }, 60000)
 
   // On a Mac no window opens either, but Electron shows in the Dock (frame-fit.test.mjs).
-  it.skipIf(process.platform === 'darwin' || (linux && spawnSync('which', ['xvfb-run']).status !== 0))('reaches this computer alone: Electron, its pages and its own Node', async () => {
+  it.skipIf(process.platform === 'darwin' || (linux && spawnSync('which', ['Xvfb']).status !== 0))('reaches this computer alone: Electron, its pages and its own Node', async () => {
     const main = join(dir, 'main.cjs')
     const result = join(dir, 'result.json')
     writeFileSync(main, `const { app, net } = require('electron'); ${ASK}
@@ -89,9 +90,9 @@ describe('a program a test starts', () => {
       })`)
     const env = { ...process.env, ELECTRON_ENABLE_LOGGING: '0' }
     delete env.ELECTRON_RUN_AS_NODE
-    delete env.WAYLAND_DISPLAY // Xvfb's display, never the session's
     const electron = require('electron')
-    await said(...(linux ? ['xvfb-run', ['-a', electron, '--ozone-platform=x11', main]] : [electron, [main]]), env)
+    // Xvfb's display, never the session's: xvfb-run.mjs passes no WAYLAND_DISPLAY on.
+    await said(...(linux ? [process.execPath, [XVFB_RUN, electron, '--ozone-platform=x11', main]] : [electron, [main]]), env)
     expect(JSON.parse(readFileSync(result, 'utf8'))).toEqual({
       pages: ['here', 'net::ERR_NAME_NOT_RESOLVED', 'net::ERR_NAME_NOT_RESOLVED'],
       node: ['here', REFUSED, REFUSED.replace('mail.invalid', '192.0.2.1')],

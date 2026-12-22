@@ -1,7 +1,7 @@
 #!/usr/bin/env node
-// Restart to update (#20) in the real app, on Linux under xvfb-run, so never on the person's screen: a made-up GitHub
-// and updater (MAIL_TEST_UPDATES), which only write down when they are asked to install, and made-up mail from a
-// stand-in service (e2e-service.mjs). Nothing is downloaded, installed or sent anywhere.
+// Restart to update (#20) in the real app, on Linux on an Xvfb screen of its own (xvfb-run.mjs), so never on the
+// person's screen: a made-up GitHub and updater (MAIL_TEST_UPDATES), which only write down when they are asked to
+// install, and made-up mail from a stand-in service (e2e-service.mjs). Nothing is downloaded, installed or sent anywhere.
 //
 //   1. nothing is asked of GitHub by itself as Mail starts; asked by hand, the version is announced once downloaded;
 //   2. with a message being sent and a draft open, Restart to update asks first: Cancel installs nothing, and Mail, the
@@ -22,7 +22,7 @@ const svc = require('./service.cjs')
 
 export async function restartsToUpdate() {
   if (process.platform !== 'linux') throw new Error('e2e-updates.mjs runs on Linux only')
-  if (spawnSync('which', ['xvfb-run']).status !== 0) throw new Error('xvfb-run is needed, so no window opens on the screen')
+  if (spawnSync('which', ['Xvfb']).status !== 0) throw new Error('Xvfb is needed, so no window opens on the screen')
   const dir = mkdtempSync(join(e2eFolder(), 'mail-e2e-'))
   const did = join(dir, 'did.txt')
   const standIn = join(dir, 'updates.cjs')

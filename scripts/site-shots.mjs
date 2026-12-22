@@ -3,16 +3,21 @@
 // title bar of its own. In a plain browser tab the page draws a desktop instead, a menu bar above a framed window.
 //   npx vite --port 5226 & node scripts/site-shots.mjs <outDir>    (MAIL_URL to point elsewhere)
 import puppeteer from 'puppeteer-core'
-import { mkdirSync, mkdtempSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
+import { makeRunFolder, removeAtExit, useAsTemp } from '../electron/test-temp.mjs'
 
 const out = process.argv[2] ?? 'site-shots'
 mkdirSync(out, { recursive: true })
+// Chrome's profile, and its own temp files, in a run folder of this script's (electron/test-temp.mjs): removed as it
+// exits, done or failed or stopped, and by a later run if it was killed.
+const run = makeRunFolder('shots')
+useAsTemp(run)
+removeAtExit(run)
 const browser = await puppeteer.launch({
   executablePath: process.env.CHROME ?? '/usr/bin/google-chrome-stable',
   headless: true,
-  userDataDir: mkdtempSync(join(tmpdir(), 'mail-site-shots-')),
+  userDataDir: join(run, 'profile'),
   args: ['--no-first-run', '--no-default-browser-check', '--hide-scrollbars'],
 })
 const errors = []

@@ -1,7 +1,8 @@
 // Spellcheck with the app's own dictionaries (spellcheck.cjs): the copying and the download URL without Electron, then
-// Electron itself (on Linux under xvfb-run, so no window reaches the screen; skipped on a Mac, which uses the system's
-// spellchecker) with every request it makes through a proxy of the test's own: none may go out, every bundled
-// language loads without a download, and a misspelling gets a suggestion from the bundled dictionary.
+// Electron itself (on Linux on an Xvfb screen of its own, xvfb-run.mjs, so no window reaches the person's; skipped on
+// a Mac, which uses the system's spellchecker) with every request it makes through a proxy of the test's own: none may
+// go out, every bundled language loads without a download, and a misspelling gets a suggestion from the bundled
+// dictionary.
 import { spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import * as fs from 'node:fs'
@@ -11,6 +12,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, describe, expect, it } from 'vitest'
 import { COMMIT, DICTIONARIES, REPO } from '../scripts/dictionaries.mjs'
+import { XVFB_RUN } from './xvfb-run.mjs'
 
 const require = createRequire(import.meta.url)
 const spellcheck = require('./spellcheck.cjs')
@@ -207,7 +209,7 @@ app.whenReady().then(async () => {
 `
 
 const linux = process.platform === 'linux'
-const canRun = process.platform !== 'darwin' && (!linux || spawnSync('which', ['xvfb-run']).status === 0)
+const canRun = process.platform !== 'darwin' && (!linux || spawnSync('which', ['Xvfb']).status === 0)
 
 async function runElectron({ bundled: useBundled, languages, words }) {
   const dir = temp()
@@ -230,7 +232,7 @@ async function runElectron({ bundled: useBundled, languages, words }) {
     ELECTRON_ENABLE_LOGGING: '0',
   }
   delete env.ELECTRON_RUN_AS_NODE
-  const [command, args] = linux ? ['xvfb-run', ['-a', electron, main]] : [electron, [main]]
+  const [command, args] = linux ? [process.execPath, [XVFB_RUN, electron, '--ozone-platform=x11', main]] : [electron, [main]]
   return new Promise((resolve, reject) => {
     const child = spawn(command, args, { env, stdio: ['ignore', 'ignore', 'pipe'] })
     let stderr = ''

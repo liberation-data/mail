@@ -10,6 +10,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Counts guests' replies to events organised here as they arrive (#244), whatever the provider: a message's calendar
@@ -29,6 +30,8 @@ class GuestReplies(
     private val retryMillis: Long = RETRY_MILLIS,
     private val clock: () -> Long = System::currentTimeMillis,
     private val log: (String) -> Unit = ::println,
+    /** How long [close] waits for a pass under way. */
+    private val closingMillis: Long = CLOSING,
 ) : AutoCloseable {
     @Volatile private var closed = false
     /** Accounts with a pass to come: one each, however many changes ask meanwhile. */
@@ -40,6 +43,9 @@ class GuestReplies(
     private val mostWait = retryMillis shl MOST_DOUBLINGS
     /** How many messages are remembered as waiting, or as having waited not long ago: for tests. */
     internal val waiting: Int get() = waits.size
+    private val ended = AtomicInteger()
+    /** How many passes have ended, their waits written down: for tests, to move their clock on only between passes. */
+    internal val passes: Int get() = ended.get()
     private val worker: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor { r ->
         Thread(r, "guest-replies").apply { isDaemon = true; priority = Thread.MIN_PRIORITY }
     }
@@ -88,12 +94,22 @@ class GuestReplies(
         // Forgotten once a whole longest wait has gone by since it was due, with no failure since: read, or gone.
         val now = clock()
         waits.values.removeIf { it.until + mostWait <= now }
+        ended.incrementAndGet()
     }
 
+    /**
+     * Ends its passes; one under way is waited for ([closingMillis] at most), so nothing reads the store after this
+     * returns. One still going then (a file fetch that doesn't heed the interrupt) is logged, and left to end by itself.
+     */
     override fun close() {
         closed = true
         listening.close()
         worker.shutdownNow()
+        try {
+            if (!worker.awaitTermination(closingMillis, TimeUnit.MILLISECONDS)) log("Guests' replies: a pass still under way after ${closingMillis / 1000.0} s, not waited for")
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+        }
     }
 
     companion object {
@@ -103,5 +119,7 @@ class GuestReplies(
         const val MOST_DOUBLINGS = 4
         /** Failures in a row, nothing opened between, that end a pass. */
         const val DOWN = 4
+        /** How long [close] waits for a pass under way: a file being fetched for it is interrupted, the store's reads are short. */
+        const val CLOSING = 10_000L
     }
 }

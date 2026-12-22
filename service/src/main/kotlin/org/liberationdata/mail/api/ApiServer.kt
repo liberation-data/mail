@@ -361,6 +361,9 @@ class ApiServer(
     private val mailContacts = MailContacts(store)
     private val contacts = ContactBook(listOfNotNull(accounts?.addressBooks, mailContacts))
     private lateinit var server: HttpServer
+    @Volatile private var stopping = false
+    /** The start's own work ([start]), waited for by [stop]. */
+    private var starting: Thread? = null
 
     fun start() {
         server = HttpServer.create(InetSocketAddress("127.0.0.1", port), 0)
@@ -386,14 +389,17 @@ class ApiServer(
         server.start()
         // Once each start: what came since the last, and the replies an older Mail kept unread. Once the window's first
         // pages are out: the accounts' work has started by then (a file can be fetched), and the window goes first.
-        Thread.ofPlatform().daemon().name("guest-replies-start").priority(Thread.MIN_PRIORITY).start {
-            firstPages?.await()
-            runCatching { shown().forEach(guestReplies::soon) }
+        starting = Thread.ofPlatform().daemon().name("guest-replies-start").priority(Thread.MIN_PRIORITY).start {
+            firstPages?.await { stopping }
+            if (!stopping) runCatching { shown().forEach(guestReplies::soon) }
         }
     }
 
+    /** Stops answering, and the work it started with it: none of it reads or writes the store once this returns. */
     fun stop() {
+        stopping = true
         server.stop(0)
+        starting?.join()
         mailContacts.close()
         guestReplies.close()
     }
