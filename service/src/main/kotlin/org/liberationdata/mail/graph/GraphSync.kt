@@ -197,8 +197,8 @@ class GraphSync(
             for ((id, n) in present) {
                 if (id in lately) {
                     val now = stored[id]
-                    // A draft Mail flagged is another version too, by its id: stored as the message itself says it is now.
-                    if (now != null && !(role == FolderRole.DRAFTS && now.id != draftId(account, n))) {
+                    // A draft Mail flagged, or put in the Trash, is another version too, by its id: stored as the message itself says it is now.
+                    if (now != null && !otherVersion(now, n, role)) {
                         if (labels(n, role, now.labelIds).toSet() != now.labelIds) ask += now
                         continue
                     }
@@ -208,7 +208,7 @@ class GraphSync(
                     continue
                 }
                 val h = here[id]
-                if (h == null || (role == FolderRole.DRAFTS && h.id != draftId(account, n))) {
+                if (h == null || otherVersion(h, n, role)) {
                     // A change Graph gives without the message's fields: it is asked for whole.
                     val whole = if (n.hasNonNull("receivedDateTime")) n else graph.message(id) ?: continue
                     fresh += parse(account, whole, role)
@@ -265,8 +265,7 @@ class GraphSync(
                 gone += h.id
                 continue
             }
-            val draft = if (role == FolderRole.DRAFTS || Folders.roleOf(h.labelIds) == FolderRole.DRAFTS) parse(account, n, role) else null
-            if (draft != null && draft.node.id != h.id) whole += draft
+            if (otherVersion(h, n, role)) whole += parse(account, n, role)
             else labels(n, role, h.labelIds).toSet().takeIf { it != h.labelIds }?.let { moved[h.id] = it }
         }
         if (gone.isNotEmpty()) write { store.deleteMessages(gone, forget) }
@@ -276,6 +275,13 @@ class GraphSync(
             arrived(whole)
         }
     }
+
+    /**
+     * Whether [h] is a version of a draft that message [n], in [role]'s folder, no longer is: edited since, or out of
+     * Drafts, where only Graph's id names it (#355, #358).
+     */
+    private fun otherVersion(h: MailStore.Held, n: JsonNode, role: FolderRole): Boolean =
+        h.id != if (role == FolderRole.DRAFTS) draftId(account, n) else Ids.message(account, h.providerId)
 
     /** A look for new mail during a long first listing: the Inbox's newest messages, those not stored yet stored. */
     private fun look(looks: Looks, inbox: GraphFolder) {

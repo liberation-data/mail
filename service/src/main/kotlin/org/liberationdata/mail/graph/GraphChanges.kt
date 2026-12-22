@@ -268,7 +268,7 @@ class GraphChanges(
                 made(a)
                 a.took(now)
                 graph.changedNow(a.node.providerId)
-                if (a.node.id in changedHere) behind = true
+                if (newer(a, changedHere)) behind = true
                 else store.setLabels(account, mapOf(a.node.id to a.labels()))
             }
             if (now != null) did(a) else if (!so(a)) gone++
@@ -277,6 +277,9 @@ class GraphChanges(
         if (behind) syncSoon()
         return gone
     }
+
+    /** Whether a sync stored [a] since it was read here: its labels ([changedHere]), or another version of a draft in its place (#358). */
+    private fun newer(a: At, changedHere: Set<String>) = a.node.id in changedHere || store.messages(listOf(a.node.id)).isEmpty()
 
     /**
      * Moves [a] to [to] (whose folder id is [toId]), then its stored message: false when the mailbox no longer has it.
@@ -287,11 +290,12 @@ class GraphChanges(
             var behind = false
             val moved = store.askThenWrite({ moveOnce(a.node.providerId, to, toId, deadline, last = attempt == MOVE_TRIES - 1) }) { moved, changedHere ->
                 if (moved !is Moved.To) return@askThenWrite
-                behind = a.node.id in changedHere
+                behind = newer(a, changedHere)
                 moved(a, to, moved.message, behind)
             }
             // A sync stored the message while Graph was asked, maybe from a listing before the move: it puts that right.
-            if (behind) syncSoon()
+            // A draft put back in Drafts may have only Graph's id here, which none opened from it could take: it gives it its version's (#358).
+            if (behind || (moved is Moved.To && to == FolderRole.DRAFTS)) syncSoon()
             when (moved) {
                 is Moved.To -> return true
                 Moved.Gone -> return false
